@@ -41,6 +41,10 @@ use glam::Vec3;
 const CS_MODINFO: u16 = 40;
 /// `ET_PLAYER`.
 const ET_PLAYER: i32 = 1;
+/// etlded antiwarp (`DoClientThinks`, `LAG_MAX_DELTA 25`, `LAG_DECAY 1.02`) splits a usercmd
+/// into server-chosen sub-steps once `speed * timeDelta / 1.02 >= 25`, i.e. for a full-speed
+/// command spaced >= 26 ms after the previous one. The real client predicts the unsplit move.
+const ANTIWARP_SPLIT_GAP_MS: i32 = 26;
 /// Differential prediction threshold from #111 (Quake units).
 pub const MAX_PREDICTION_ERROR: f32 = 0.01;
 /// Required fraction of frames with `cg_time` inside the received snapshot window (#50).
@@ -582,6 +586,8 @@ struct PredSample {
     ground: i32,
     /// The replay that produced this prediction clipped against a moving entity.
     touched_moving: bool,
+    /// Largest usercmd spacing (ms) inside this prediction's replay window.
+    max_cmd_gap: i32,
 }
 
 impl PredSample {
@@ -596,6 +602,7 @@ impl PredSample {
             event_sequence: ps.event_sequence,
             ground: ps.ground_entity_num,
             touched_moving: false,
+            max_cmd_gap: 0,
         }
     }
 }
@@ -607,8 +614,11 @@ pub struct ParityStats {
     pub compared: usize,
     /// Snapshots with no prediction for their `command_time`.
     pub unmatched: usize,
-    /// Snapshots skipped because the player stood on a mover.
+    /// Snapshots skipped because the player stood on or clipped against a moving entity.
     pub skipped_mover: usize,
+    /// Snapshots skipped because a usercmd in the prediction's replay window was spaced
+    /// `>= ANTIWARP_SPLIT_GAP_MS` after its predecessor (etlded antiwarp may split it).
+    pub skipped_antiwarp: usize,
     /// Largest origin divergence (Quake units).
     pub max_origin_error: f32,
     /// Largest `PredictionState::last_prediction_error` while comparing.
@@ -645,11 +655,12 @@ impl ParityStats {
     /// Human-readable summary.
     pub fn summary(&self) -> String {
         let mut s = format!(
-            "compared={} unmatched={} skipped_mover={} max_origin_error={:.5} \
-             max_last_prediction_error={:.5} mismatches={:?}",
+            "compared={} unmatched={} skipped_mover={} skipped_antiwarp={} \
+             max_origin_error={:.5} max_last_prediction_error={:.5} mismatches={:?}",
             self.compared,
             self.unmatched,
             self.skipped_mover,
+            self.skipped_antiwarp,
             self.max_origin_error,
             self.max_reported_error,
             self.mismatches_by_field
@@ -756,6 +767,11 @@ pub struct LiveSession {
     last_compared_time: Option<i32>,
     /// The latest prediction pass touched a moving entity (see `touched_moving_entity`).
     frame_touched_moving: bool,
+    /// Previous frame's exclusion state (moving contact or antiwarp-sized command gap), for
+    /// `last_prediction_error`, which compares that frame's prediction with this frame's.
+    prev_frame_excluded: bool,
+    /// Server times of the usercmds sent (oldest first, bounded).
+    cmd_times: std::collections::VecDeque<i32>,
     /// A server-side level transition (`map_restart` / `map` / `devmap` via rcon) is pending:
     /// the clock oracle is suspended until the transition reaches the client.
     clock_suspended: bool,
@@ -814,6 +830,8 @@ impl LiveSession {
             last_teleport_bit: None,
             last_compared_time: None,
             frame_touched_moving: false,
+            prev_frame_excluded: false,
+            cmd_times: std::collections::VecDeque::new(),
             clock_suspended: false,
             next_frame: None,
             last_connected_send: None,
@@ -862,6 +880,12 @@ impl LiveSession {
                 self.cg_time = cf.server_time;
                 self.record_clock(cf.extrapolating);
                 let cmd = self.build_cmd(cf.server_time);
+                if self.cmd_times.back().is_none_or(|&t| cf.server_time > t) {
+                    self.cmd_times.push_back(cf.server_time);
+                    if self.cmd_times.len() > 512 {
+                        self.cmd_times.pop_front();
+                    }
+                }
                 self.client.push_usercmd(cmd);
                 self.runtime.push_usercmd(cmd);
                 self.send();
@@ -1082,6 +1106,10 @@ impl LiveSession {
             return;
         };
         let on_mover = |g: i32| g != ENTITYNUM_NONE && g != ENTITYNUM_WORLD;
+        if pred.max_cmd_gap >= ANTIWARP_SPLIT_GAP_MS {
+            self.parity.skipped_antiwarp += 1;
+            return;
+        }
         if on_mover(pred.ground) || on_mover(ps.ground_entity_num) || pred.touched_moving {
             self.parity.skipped_mover += 1;
             return;
@@ -1177,6 +1205,22 @@ impl LiveSession {
         }
     }
 
+    /// Largest spacing between consecutive usercmds whose server time lies in `(base, t]`.
+    fn max_cmd_gap(&self, base: i32, t: i32) -> i32 {
+        let mut gap = 0;
+        let mut prev: Option<i32> = None;
+        for &c in &self.cmd_times {
+            if let Some(p) = prev
+                && c > base
+                && c <= t
+            {
+                gap = gap.max(c - p);
+            }
+            prev = Some(c);
+        }
+        gap
+    }
+
     /// Did the prediction pass just run clip against an entity whose pose is not fixed (a player,
     /// or a mover with a non-stationary `pos` / `apos` trajectory, e.g. battery's rotating radar
     /// `func_rotating`)? `CG_ClipMoveToEntities` places movers at `cg.physicsTime` (the
@@ -1250,17 +1294,28 @@ impl LiveSession {
     fn record_prediction(&mut self) {
         self.record_pm_debug();
         let touched_moving = self.frame_touched_moving;
+        let base = self
+            .latest
+            .as_ref()
+            .map_or(i32::MIN, |s| s.player_state.command_time);
         let ps = self.runtime.prediction.predicted_player_state();
+        let max_cmd_gap = self.max_cmd_gap(base, ps.command_time);
         self.predictions
             .entry(ps.command_time)
             .or_insert_with(|| PredSample {
                 touched_moving,
+                max_cmd_gap,
                 ..PredSample::of(ps)
             });
-        if self.comparing() {
+        // `last_prediction_error` is the gap between last frame's prediction and this frame's
+        // replay of the same command time (ET's "Prediction miss"); it inherits the same
+        // ET-client blind spots as the parity oracle, so exclude it under the same conditions.
+        let excluded = touched_moving || max_cmd_gap >= ANTIWARP_SPLIT_GAP_MS;
+        if self.comparing() && !excluded && !self.prev_frame_excluded {
             let e = self.runtime.prediction.last_prediction_error;
             self.parity.max_reported_error = self.parity.max_reported_error.max(e);
         }
+        self.prev_frame_excluded = excluded;
     }
 
     /// `ETGOLD_LIVE_PM_DEBUG=<file>`: enable `g_debugMove 2`-style client tracing and append
@@ -1812,6 +1867,9 @@ impl NetsimProxy {
             let mut to_server: Queue = BinaryHeap::new();
             let mut to_client: Queue = BinaryHeap::new();
             let (mut seq, mut last_up, mut last_down) = (0u64, 0u64, 0u64);
+            // Latest scheduled downstream delivery and latest scheduled netchan fragment.
+            let mut last_down_due: Option<Instant> = None;
+            let mut frag_barrier: Option<Instant> = None;
             let mut client: Option<SocketAddr> = None;
             let mut buf = vec![0u8; 65_536];
             while !stop_flag.load(Ordering::Relaxed) {
@@ -1839,7 +1897,27 @@ impl NetsimProxy {
                         stats.dropped += 1;
                     } else {
                         seq += 1;
-                        let due = now + base + down_jitter;
+                        let mut due = now + base + down_jitter;
+                        // Q3 / ET netchan drops any packet whose sequence is not newer than the
+                        // last one accepted and cannot reassemble fragments that arrive out of
+                        // order, so a fragmented message (the gamestate) is only deliverable if
+                        // nothing overtakes its fragments. Keep fragments FIFO behind everything
+                        // already scheduled and let nothing overtake a fragment; independent
+                        // single-datagram messages (snapshots) still reorder freely.
+                        let header = buf
+                            .get(..4)
+                            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                        let fragment = header.is_some_and(|h| h != -1 && h < 0);
+                        if let Some(barrier) = frag_barrier {
+                            due = due.max(barrier);
+                        }
+                        if fragment {
+                            if let Some(last) = last_down_due {
+                                due = due.max(last);
+                            }
+                            frag_barrier = Some(due);
+                        }
+                        last_down_due = Some(last_down_due.map_or(due, |l| l.max(due)));
                         to_client.push(Reverse((due, seq, buf[..n].to_vec())));
                     }
                 }
