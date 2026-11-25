@@ -1,0 +1,18 @@
+[package]
+name = "etgold-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+etgold-cvar.workspace = true
+etgold-vfs.workspace = true
+glam.workspace = true
+serde.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

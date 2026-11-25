@@ -1,0 +1,19 @@
+[package]
+name = "etgold-cgame"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+etgold-cvar.workspace = true
+etgold-models.workspace = true
+etgold-net.workspace = true
+etgold-physics.workspace = true
+glam.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
