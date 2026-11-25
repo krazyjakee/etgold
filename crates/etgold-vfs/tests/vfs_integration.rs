@@ -1,0 +1,797 @@
+//! Comprehensive unit and integration tests for `etgold-vfs` (Issues #3, #4, #17).
+
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use etgold_vfs::{
+    com_block_checksum, com_block_checksum_key, crc32_bytes, encode_crc32_table,
+    normalize_vfs_dir, normalize_vfs_path, sanitize_download_path, DownloadProgress,
+    HttpDownloadConfig, HttpDownloader, PureState, UdpBlockStatus, UdpDownloadSession, Vfs,
+    VfsConfig, VfsError,
+};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Minimal std-only temporary directory guard (no external dev-dependency needed).
+struct TestDir {
+    path: PathBuf,
+}
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        let id = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "etgold-vfs-test-{}-{}-{}",
+            label,
+            std::process::id(),
+            id
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("failed to create temp test directory");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Write a synthetic `.pk3` (ZIP) archive to `path` containing optional directory entries and
+/// file entries `(name, bytes, compression)`.
+fn write_synthetic_pk3(path: &Path, dirs: &[&str], files: &[(&str, &[u8], CompressionMethod)]) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent dirs for pk3");
+    }
+    let file = File::create(path).expect("create pk3 file");
+    let mut writer = ZipWriter::new(file);
+
+    for &dir in dirs {
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        writer.add_directory(dir, opts).expect("add dir to pk3");
+    }
+    for &(name, data, method) in files {
+        let opts = SimpleFileOptions::default().compression_method(method);
+        writer.start_file(name, opts).expect("start file in pk3");
+        writer.write_all(data).expect("write file payload to pk3");
+    }
+
+    writer.finish().expect("finish synthetic pk3");
+}
+
+/// Build an in-memory `.pk3` byte buffer for HTTP/UDP transfer tests.
+fn build_pk3_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut cursor);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+        for &(name, data) in files {
+            writer.start_file(name, opts).expect("start file");
+            writer.write_all(data).expect("write file");
+        }
+        writer.finish().expect("finish zip");
+    }
+    cursor.into_inner()
+}
+
+fn write_loose(root: &Path, rel: &str, data: &[u8]) {
+    let full = root.join(rel);
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).expect("create loose parent dir");
+    }
+    fs::write(full, data).expect("write loose file");
+}
+
+// ============================================================================
+// Issue #3: Layered PK3 VFS, Path Normalization, Precedence, Hot-Mount
+// ============================================================================
+
+#[test]
+fn normalize_vfs_path_handles_case_slashes_and_rejects_traversal() {
+    assert_eq!(
+        normalize_vfs_path("Maps\\Oasis.BSP").unwrap(),
+        "maps/oasis.bsp"
+    );
+    assert_eq!(
+        normalize_vfs_path("scripts//common.shader").unwrap(),
+        "scripts/common.shader"
+    );
+    assert_eq!(
+        normalize_vfs_path("./textures/Egypt/Wall.TGA").unwrap(),
+        "textures/egypt/wall.tga"
+    );
+
+    // Strictly reject traversal, leading/trailing slashes, null bytes, drive prefixes, empty.
+    for bad in [
+        "",
+        "/",
+        "\\",
+        "/etc/passwd",
+        "\\etc\\passwd",
+        "../secret.txt",
+        "maps/../secret.txt",
+        "maps/../../etc/passwd",
+        "maps/..",
+        "maps/oasis.bsp/",
+        "maps/oasis.bsp\0.txt",
+        "C:/windows/system32/cmd.exe",
+        "c:\\boot.ini",
+        ".",
+    ] {
+        assert!(
+            matches!(normalize_vfs_path(bad), Err(VfsError::InvalidPath { .. })),
+            "expected InvalidPath for {bad:?}"
+        );
+    }
+
+    // Directory normalization permits "" and trailing slashes, still blocks traversal.
+    assert_eq!(normalize_vfs_dir("").unwrap(), "");
+    assert_eq!(normalize_vfs_dir(".").unwrap(), "");
+    assert_eq!(normalize_vfs_dir("Maps/").unwrap(), "maps");
+    assert_eq!(normalize_vfs_dir("Textures\\Egypt\\").unwrap(), "textures/egypt");
+    assert!(normalize_vfs_dir("../maps").is_err());
+    assert!(normalize_vfs_dir("/maps").is_err());
+    assert!(normalize_vfs_dir("maps\0").is_err());
+}
+
+#[test]
+fn vfs_exact_wet_precedence_all_eight_tiers() {
+    let tmp = TestDir::new("precedence");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+
+    // Tier 8 (lowest): base/etmain/pak0.pk3
+    write_synthetic_pk3(
+        &base.join("etmain/pak0.pk3"),
+        &["scripts/"],
+        &[
+            ("scripts/tier.txt", b"base-etmain-pak0", CompressionMethod::Deflated),
+            ("scripts/only_pak0.txt", b"from-pak0", CompressionMethod::Stored),
+            ("maps/oasis.bsp", b"bsp-base", CompressionMethod::Deflated),
+        ],
+    );
+    // Tier 8 higher lex: base/etmain/zzz.pk3 overrides base/etmain/pak0.pk3
+    write_synthetic_pk3(
+        &base.join("etmain/zzz.pk3"),
+        &[],
+        &[
+            ("scripts/tier.txt", b"base-etmain-zzz", CompressionMethod::Deflated),
+            ("scripts/etmain_pk3.txt", b"base-etmain-zzz", CompressionMethod::Deflated),
+        ],
+    );
+    // Tier 7: home/etmain/pak0.pk3 overrides base/etmain/zzz.pk3
+    write_synthetic_pk3(
+        &home.join("etmain/pak0.pk3"),
+        &[],
+        &[
+            ("scripts/tier.txt", b"home-etmain-pak0", CompressionMethod::Deflated),
+            ("scripts/home_etmain_pk3.txt", b"home-etmain-pak0", CompressionMethod::Deflated),
+        ],
+    );
+    // Tier 7 reverse lex: home/etmain/zzz.pk3 overrides home/etmain/pak0.pk3
+    write_synthetic_pk3(
+        &home.join("etmain/zzz.pk3"),
+        &[],
+        &[
+            ("scripts/home_etmain_pk3.txt", b"home-etmain-zzz", CompressionMethod::Deflated),
+        ],
+    );
+    // Tier 6: base/etmain unpacked overrides home/etmain/*.pk3
+    write_loose(&base.join("etmain"), "scripts/base_etmain_loose.txt", b"base-etmain-loose");
+    write_loose(&base.join("etmain"), "scripts/tier.txt", b"base-etmain-loose");
+
+    // Tier 5: home/etmain unpacked overrides base/etmain unpacked
+    write_loose(&home.join("etmain"), "scripts/home_etmain_loose.txt", b"home-etmain-loose");
+    write_loose(&home.join("etmain"), "scripts/tier.txt", b"home-etmain-loose");
+
+    // Tier 4: base/legacy/*.pk3 overrides home/etmain unpacked
+    write_synthetic_pk3(
+        &base.join("legacy/pak0.pk3"),
+        &[],
+        &[
+            ("scripts/tier.txt", b"base-mod-pak0", CompressionMethod::Deflated),
+            ("scripts/mod_pk3.txt", b"base-mod-pak0", CompressionMethod::Deflated),
+        ],
+    );
+    write_synthetic_pk3(
+        &base.join("legacy/zzz.pk3"),
+        &[],
+        &[
+            ("scripts/tier.txt", b"base-mod-zzz", CompressionMethod::Deflated),
+            ("scripts/mod_pk3.txt", b"base-mod-zzz", CompressionMethod::Deflated),
+        ],
+    );
+
+    // Tier 3: home/legacy/*.pk3 overrides base/legacy/*.pk3
+    write_synthetic_pk3(
+        &home.join("legacy/aaa.pk3"),
+        &[],
+        &[
+            ("scripts/tier.txt", b"home-mod-aaa", CompressionMethod::Deflated),
+            ("scripts/home_mod_pk3.txt", b"home-mod-aaa", CompressionMethod::Deflated),
+        ],
+    );
+    write_synthetic_pk3(
+        &home.join("legacy/zzz.pk3"),
+        &[],
+        &[
+            ("scripts/home_mod_pk3.txt", b"home-mod-zzz", CompressionMethod::Deflated),
+        ],
+    );
+
+    // Tier 2: base/legacy unpacked overrides home/legacy/*.pk3
+    write_loose(&base.join("legacy"), "scripts/tier.txt", b"base-mod-loose");
+    write_loose(&base.join("legacy"), "scripts/base_mod_loose.txt", b"base-mod-loose");
+
+    // Tier 1 (highest): home/legacy unpacked overrides everything
+    write_loose(&home.join("legacy"), "scripts/tier.txt", b"home-mod-loose");
+    // Mixed-case on disk to test case-insensitive loose lookup on Linux!
+    write_loose(&home.join("legacy"), "Scripts/MixedCase.CFG", b"seta r_mode 4");
+
+    let vfs = Vfs::mount(VfsConfig::new(&base, &home, "legacy")).expect("mount vfs");
+
+    assert_eq!(vfs.read_string("scripts/tier.txt").unwrap(), "home-mod-loose");
+    assert_eq!(vfs.read_string("SCRIPTS\\BASE_MOD_LOOSE.TXT").unwrap(), "base-mod-loose");
+    assert_eq!(vfs.read_string("scripts/home_mod_pk3.txt").unwrap(), "home-mod-zzz");
+    assert_eq!(vfs.read_string("scripts/mod_pk3.txt").unwrap(), "base-mod-zzz");
+    assert_eq!(vfs.read_string("scripts/home_etmain_loose.txt").unwrap(), "home-etmain-loose");
+    assert_eq!(vfs.read_string("scripts/base_etmain_loose.txt").unwrap(), "base-etmain-loose");
+    assert_eq!(vfs.read_string("scripts/home_etmain_pk3.txt").unwrap(), "home-etmain-zzz");
+    assert_eq!(vfs.read_string("scripts/etmain_pk3.txt").unwrap(), "base-etmain-zzz");
+    assert_eq!(vfs.read_string("scripts/only_pak0.txt").unwrap(), "from-pak0");
+    assert_eq!(vfs.read_string("scripts/mixedcase.cfg").unwrap(), "seta r_mode 4");
+    assert!(vfs.exists("MAPS/OASIS.BSP"));
+    assert!(!vfs.exists("../outside.txt"));
+    assert!(!vfs.exists("maps/missing.bsp"));
+
+    // Verify deduplicated list_files across loose + pk3 layers.
+    let txt_files = vfs.list_files("scripts", Some(".txt")).unwrap();
+    assert_eq!(
+        txt_files,
+        vec![
+            "scripts/base_etmain_loose.txt",
+            "scripts/base_mod_loose.txt",
+            "scripts/etmain_pk3.txt",
+            "scripts/home_etmain_loose.txt",
+            "scripts/home_etmain_pk3.txt",
+            "scripts/home_mod_pk3.txt",
+            "scripts/mod_pk3.txt",
+            "scripts/only_pak0.txt",
+            "scripts/tier.txt",
+        ]
+    );
+    // Extension without leading dot works identically.
+    assert_eq!(
+        vfs.list_files("maps", Some("BSP")).unwrap(),
+        vec!["maps/oasis.bsp"]
+    );
+}
+
+#[test]
+fn vfs_hot_mount_pk3_overrides_lower_paks() {
+    let tmp = TestDir::new("hotmount");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+
+    write_synthetic_pk3(
+        &base.join("etmain/pak0.pk3"),
+        &[],
+        &[("maps/goldrush.bsp", b"old-bsp", CompressionMethod::Stored)],
+    );
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
+    assert_eq!(vfs.read_bytes("maps/goldrush.bsp").unwrap(), b"old-bsp");
+    assert!(!vfs.exists("maps/custom.bsp"));
+
+    // Simulate autodownloading zzz_custom.pk3 into home/etmain/ and hot-mounting it.
+    let new_pk3 = home.join("etmain/zzz_custom.pk3");
+    write_synthetic_pk3(
+        &new_pk3,
+        &[],
+        &[
+            ("maps/goldrush.bsp", b"patched-bsp", CompressionMethod::Deflated),
+            ("maps/custom.bsp", b"brand-new-map", CompressionMethod::Deflated),
+        ],
+    );
+    let info = vfs.mount_pk3(&new_pk3).unwrap();
+    assert_eq!(info.name, "zzz_custom");
+    assert_eq!(info.game_dir, "etmain");
+    assert_eq!(info.entry_count, 2);
+
+    assert_eq!(vfs.read_bytes("maps/goldrush.bsp").unwrap(), b"patched-bsp");
+    assert_eq!(vfs.read_bytes("maps/custom.bsp").unwrap(), b"brand-new-map");
+}
+
+// ============================================================================
+// Issue #4: sv_pure 1 MD4/CRC32 Checksums, PureState, Read Filtering, `cp`
+// ============================================================================
+
+#[test]
+fn com_block_checksum_and_keyed_match_md4_xor_vectors() {
+    // RFC 1320 MD4("") = 31d6cfe0 d16ae931 b73c59d7 e0c089c0
+    // LE u32 XOR = 0xe0cfd631 ^ 0x31e96ad1 ^ 0xd7593cb7 ^ 0xc089c0e0 = 0xc6f640b7
+    assert_eq!(com_block_checksum(b""), 0xc6f6_40b7);
+
+    // RFC 1320 MD4("abc") = a448017a af21d852 5fc10ae8 7aa6729d
+    // LE u32 XOR = 0x7a0148a4 ^ 0x52d821af ^ 0xe80ac15f ^ 0x9d72a67a = 0x5da10e2e
+    assert_eq!(com_block_checksum(b"abc"), 0x5da1_0e2e);
+
+    // Keyed version must equal unkeyed checksum over [key.to_le_bytes(), data].
+    let payload = b"Wolfenstein: Enemy Territory";
+    let key = 0x1234_5678u32;
+    let mut combined = Vec::from(key.to_le_bytes());
+    combined.extend_from_slice(payload);
+    assert_eq!(
+        com_block_checksum_key(payload, key),
+        com_block_checksum(&combined)
+    );
+    assert_ne!(
+        com_block_checksum_key(payload, key),
+        com_block_checksum_key(payload, key ^ 1)
+    );
+}
+
+#[test]
+fn pk3_checksum_matches_fs_load_zip_file_algorithm() {
+    let tmp = TestDir::new("pak_checksum");
+    let pk3_path = tmp.path().join("etmain/test_pak.pk3");
+    let a = b"alpha shader data";
+    let b = b"beta map geometry";
+    write_synthetic_pk3(
+        &pk3_path,
+        &["scripts/", "maps/"],
+        &[
+            ("scripts/a.shader", a, CompressionMethod::Deflated),
+            ("maps/b.bsp", b, CompressionMethod::Stored),
+        ],
+    );
+
+    let expected_crcs = [crc32_bytes(a), crc32_bytes(b)];
+    let expected_table = encode_crc32_table(&expected_crcs);
+    let expected_checksum = com_block_checksum(&expected_table) as i32;
+    let feed = 0xDEAD_BEEFu32;
+    let expected_pure = com_block_checksum_key(&expected_table, feed) as i32;
+
+    let mut vfs = Vfs::mount(VfsConfig::new(tmp.path(), tmp.path(), "etmain")).unwrap();
+    let paks = vfs.paks();
+    assert_eq!(paks.len(), 1);
+    assert_eq!(paks[0].name, "test_pak");
+    assert_eq!(paks[0].entry_count, 2);
+    assert_eq!(paks[0].checksum, expected_checksum);
+
+    vfs.set_pure_server(feed, &[expected_checksum], &["test_pak".to_owned()]);
+    let paks_after = vfs.paks();
+    assert_eq!(paks_after[0].pure_checksum, expected_pure);
+}
+
+#[test]
+fn sv_pure_enforces_pak_allowlist_and_tracks_referenced_paks() {
+    let tmp = TestDir::new("sv_pure");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+
+    write_synthetic_pk3(
+        &base.join("etmain/pak0.pk3"),
+        &[],
+        &[
+            ("scripts/common.shader", b"pure-pak0-shader", CompressionMethod::Deflated),
+            ("maps/oasis.bsp", b"pure-oasis", CompressionMethod::Deflated),
+        ],
+    );
+    write_synthetic_pk3(
+        &base.join("etmain/pak1.pk3"),
+        &[],
+        &[("scripts/common.shader", b"pure-pak1-shader", CompressionMethod::Deflated)],
+    );
+    // Unauthorized local pak and loose override
+    write_synthetic_pk3(
+        &home.join("etmain/zzz_wallhack.pk3"),
+        &[],
+        &[
+            ("scripts/common.shader", b"cheat-shader", CompressionMethod::Stored),
+            ("scripts/cheat_only.shader", b"only-in-cheat", CompressionMethod::Stored),
+        ],
+    );
+    write_loose(&home.join("etmain"), "scripts/common.shader", b"loose-override");
+    write_loose(&home.join("etmain"), "scripts/loose_only.shader", b"loose-only");
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
+
+    // With sv_pure 0, loose file wins.
+    assert_eq!(
+        vfs.read_string("scripts/common.shader").unwrap(),
+        "loose-override"
+    );
+
+    let pak0 = vfs.paks().into_iter().find(|p| p.name == "pak0").unwrap();
+    let pak1 = vfs.paks().into_iter().find(|p| p.name == "pak1").unwrap();
+
+    // Activate sv_pure 1 with server order [pak1, pak0] and a missing third pak.
+    let feed = 0x55AA_1337u32;
+    let missing_checksum = 999_999i32;
+    vfs.set_pure_server(
+        feed,
+        &[pak1.checksum, pak0.checksum, missing_checksum],
+        &[
+            "pak1".to_owned(),
+            "pak0".to_owned(),
+            "etmain/missing_map".to_owned(),
+        ],
+    );
+    assert!(vfs.is_pure());
+
+    // Missing pak detection reports the missing server pak.
+    assert_eq!(
+        vfs.missing_pure_paks(),
+        vec![("etmain/missing_map".to_owned(), missing_checksum)]
+    );
+
+    // Loose override and unauthorized zzz_wallhack.pk3 are bypassed; pak1 wins per sv_paks order.
+    assert_eq!(
+        vfs.read_string("scripts/common.shader").unwrap(),
+        "pure-pak1-shader"
+    );
+    assert_eq!(vfs.read_string("maps/oasis.bsp").unwrap(), "pure-oasis");
+
+    // Files only in loose dir or unauthorized pk3 return PureViolation and exists() == false.
+    assert!(!vfs.exists("scripts/loose_only.shader"));
+    assert!(!vfs.exists("scripts/cheat_only.shader"));
+    assert!(matches!(
+        vfs.read_bytes("scripts/loose_only.shader"),
+        Err(VfsError::PureViolation(_))
+    ));
+    assert!(matches!(
+        vfs.read_bytes("scripts/cheat_only.shader"),
+        Err(VfsError::PureViolation(_))
+    ));
+    assert!(matches!(
+        vfs.read_bytes("scripts/truly_missing.shader"),
+        Err(VfsError::NotFound(_))
+    ));
+
+    // list_files respects sv_pure 1 (excludes loose_only and cheat_only).
+    assert_eq!(
+        vfs.list_files("scripts", Some(".shader")).unwrap(),
+        vec!["scripts/common.shader"]
+    );
+
+    // Reading pak1 again must not duplicate it in referenced_paks.
+    let _ = vfs.read_string("scripts/common.shader").unwrap();
+    assert_eq!(vfs.referenced_paks(), vec![pak1.checksum, pak0.checksum]);
+
+    let updated_pak1 = vfs.paks().into_iter().find(|p| p.name == "pak1").unwrap();
+    let updated_pak0 = vfs.paks().into_iter().find(|p| p.name == "pak0").unwrap();
+    let expected_pure_str = format!("{} {}", updated_pak1.pure_checksum, updated_pak0.pure_checksum);
+    assert_eq!(vfs.referenced_pak_pure_checksums(), expected_pure_str);
+    assert_eq!(
+        vfs.build_cp_command(12345),
+        format!("cp 12345 {expected_pure_str}")
+    );
+}
+
+#[test]
+fn pure_state_standalone_api() {
+    let mut pure = PureState::new();
+    assert!(!pure.is_pure());
+    assert_eq!(pure.build_cp_command(7), "cp 7");
+
+    pure.set_pure_server(42, &[100, -200], &["pak0".into(), "pak1".into()]);
+    assert!(pure.is_pure());
+    assert!(pure.is_pak_allowed(100));
+    assert!(!pure.is_pak_allowed(300));
+
+    pure.record_referenced_pak(100, -1111);
+    pure.record_referenced_pak(100, -1111); // duplicate ignored
+    pure.record_referenced_pak(-200, 2222);
+
+    assert_eq!(pure.referenced_paks(), &[100, -200]);
+    assert_eq!(pure.referenced_pak_pure_checksums(), "-1111 2222");
+    assert_eq!(pure.build_cp_command(99), "cp 99 -1111 2222");
+
+    pure.clear_pure_server();
+    assert!(!pure.is_pure());
+    assert!(pure.referenced_paks().is_empty());
+}
+
+// ============================================================================
+// Issue #17: Download Path Sanitization, HTTP Autodownload, UDP Reassembly
+// ============================================================================
+
+#[test]
+fn sanitize_download_path_strict_security_checks() {
+    assert_eq!(
+        sanitize_download_path("etmain/pak0.pk3").unwrap(),
+        PathBuf::from("etmain").join("pak0.pk3")
+    );
+    assert_eq!(
+        sanitize_download_path("legacy/etl_bin_v2.83-rc1.pk3").unwrap(),
+        PathBuf::from("legacy").join("etl_bin_v2.83-rc1.pk3")
+    );
+
+    for bad in [
+        "",
+        "pak0.pk3",
+        "/etmain/pak0.pk3",
+        "etmain/pak0.pk3/",
+        "etmain/sub/pak0.pk3",
+        "../etmain/pak0.pk3",
+        "etmain/../pak0.pk3",
+        "../evil.pk3",
+        "etmain/..evil.pk3",
+        "etmain/a..b.pk3",
+        ".hidden/pak0.pk3",
+        "etmain/.hidden.pk3",
+        "etmain/.pk3",
+        "etmain/PAK0.PK3",
+        "etmain/pak0.Pk3",
+        "etmain/cgame.so",
+        "etmain/cgame.dll",
+        "etmain/autoexec.cfg",
+        "etmain\\pak0.pk3",
+        "C:/evil.pk3",
+        "C:etmain/evil.pk3",
+        "etmain/evil.pk3\0",
+        "etmain/evil map.pk3",
+        "etmain/evil$map.pk3",
+        "etmain//pak0.pk3",
+    ] {
+        assert!(
+            matches!(
+                sanitize_download_path(bad),
+                Err(VfsError::UnsafeDownloadPath { .. })
+            ),
+            "expected UnsafeDownloadPath for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn http_downloader_streams_atomic_pk3_reports_progress_and_enforces_guards() {
+    let tmp = TestDir::new("http_dl");
+    let home = tmp.path().join("home");
+    let payload = build_pk3_bytes(&[("maps/http_test.bsp", &vec![b'X'; 48 * 1024])]);
+
+    // Spin up a minimal localhost HTTP/1.1 server serving the synthetic PK3.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost");
+    let addr = listener.local_addr().unwrap();
+    let served = payload.clone();
+
+    let server = thread::spawn(move || {
+        // Handle 3 requests: (1) normal download, (2) oversized check, (3) cancelled mid-stream.
+        for req_idx in 0..3 {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n",
+                served.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            if req_idx == 2 {
+                // Trickle in chunks so the cancellation callback triggers mid-download.
+                for chunk in served.chunks(4096) {
+                    if stream.write_all(chunk).is_err() {
+                        break;
+                    }
+                    let _ = stream.flush();
+                    thread::sleep(Duration::from_millis(5));
+                }
+            } else {
+                let _ = stream.write_all(&served);
+            }
+        }
+    });
+
+    let base_url = format!("http://{addr}/files");
+
+    // 1. Successful download with progress reporting + hot-mount verification.
+    let downloader = HttpDownloader::new(HttpDownloadConfig {
+        max_bytes: 1024 * 1024,
+        referer: Some("ET://127.0.0.1:27960".to_owned()),
+        ..HttpDownloadConfig::default()
+    });
+    let cancel = AtomicBool::new(false);
+    let mut progress_events: Vec<DownloadProgress> = Vec::new();
+    let downloaded_path = downloader
+        .download_pk3(
+            &base_url,
+            "etmain/http_map.pk3",
+            &home,
+            &cancel,
+            |p| progress_events.push(p.clone()),
+        )
+        .expect("HTTP download should succeed");
+
+    assert_eq!(downloaded_path, home.join("etmain/http_map.pk3"));
+    assert!(downloaded_path.is_file());
+    assert!(!home.join("etmain/http_map.pk3.tmp").exists());
+    assert_eq!(fs::read(&downloaded_path).unwrap(), payload);
+    assert!(!progress_events.is_empty());
+    let last = progress_events.last().unwrap();
+    assert_eq!(last.file, "etmain/http_map.pk3");
+    assert_eq!(last.bytes_received, payload.len() as u64);
+    assert_eq!(last.total_bytes, Some(payload.len() as u64));
+
+    // Hot-mount the downloaded PK3 into Vfs and read its entry.
+    let mut vfs = Vfs::mount(VfsConfig::new(&home, &home, "etmain")).unwrap();
+    let info = vfs.mount_pk3(&downloaded_path).unwrap();
+    assert_eq!(info.entry_count, 1);
+    assert_eq!(vfs.read_bytes("maps/http_test.bsp").unwrap().len(), 48 * 1024);
+
+    // 2. Max size guard rejects oversized file before writing final target.
+    let tiny_downloader = HttpDownloader::new(HttpDownloadConfig {
+        max_bytes: 16,
+        ..HttpDownloadConfig::default()
+    });
+    let err = tiny_downloader
+        .download_pk3(&base_url, "etmain/too_big.pk3", &home, &cancel, |_| {})
+        .unwrap_err();
+    assert!(matches!(err, VfsError::DownloadTooLarge { .. }));
+    assert!(!home.join("etmain/too_big.pk3").exists());
+    assert!(!home.join("etmain/too_big.pk3.tmp").exists());
+
+    // 3. Cancellation flag aborts in-flight download and cleans up .tmp file.
+    let cancel_mid = Arc::new(AtomicBool::new(false));
+    let cancel_trigger = Arc::clone(&cancel_mid);
+    let err = downloader
+        .download_pk3(
+            &base_url,
+            "etmain/cancelled.pk3",
+            &home,
+            &cancel_mid,
+            move |_| {
+                cancel_trigger.store(true, Ordering::Relaxed);
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(err, VfsError::DownloadCancelled));
+    assert!(!home.join("etmain/cancelled.pk3").exists());
+    assert!(!home.join("etmain/cancelled.pk3.tmp").exists());
+
+    // 4. Reject non-HTTP(S) URL schemes and unsafe paths without touching network.
+    assert!(matches!(
+        downloader.download_pk3("file:///etc", "etmain/a.pk3", &home, &cancel, |_| {}),
+        Err(VfsError::InvalidUrl { .. })
+    ));
+    assert!(matches!(
+        downloader.download_pk3(&base_url, "../evil.pk3", &home, &cancel, |_| {}),
+        Err(VfsError::UnsafeDownloadPath { .. })
+    ));
+
+    server.join().expect("server thread finished cleanly");
+}
+
+#[test]
+fn udp_download_session_reassembles_blocks_handles_dups_ooo_and_cleanup() {
+    let tmp = TestDir::new("udp_dl");
+    let home = tmp.path().join("home");
+    let pk3_bytes = build_pk3_bytes(&[("scripts/udp.shader", b"udp-delivered-shader")]);
+
+    // Reject unsafe paths immediately.
+    assert!(matches!(
+        UdpDownloadSession::start(&home, "../escape.pk3", 1024 * 1024),
+        Err(VfsError::UnsafeDownloadPath { .. })
+    ));
+
+    let mut session =
+        UdpDownloadSession::start(&home, "legacy/udp_map.pk3", 1024 * 1024).unwrap();
+    assert_eq!(session.expected_block(), 0);
+    assert!(session.tmp_path().exists());
+    assert!(!session.target_path().exists());
+
+    let chunks: Vec<&[u8]> = pk3_bytes.chunks(64).collect();
+    assert!(chunks.len() >= 2);
+
+    // Block 0 accepted.
+    assert_eq!(
+        session.receive_block(0, chunks[0]).unwrap(),
+        UdpBlockStatus::InProgress {
+            next_block: 1,
+            bytes_received: chunks[0].len() as u64,
+        }
+    );
+
+    // Duplicate block 0 ignored gracefully.
+    assert_eq!(
+        session.receive_block(0, chunks[0]).unwrap(),
+        UdpBlockStatus::Duplicate { expected_block: 1 }
+    );
+
+    // Out-of-order block 5 returns error without killing the session.
+    assert!(matches!(
+        session.receive_block(5, b"future"),
+        Err(VfsError::UnexpectedDownloadBlock {
+            expected: 1,
+            got: 5
+        })
+    ));
+    assert_eq!(session.expected_block(), 1);
+
+    // Remaining sequential blocks succeed.
+    for (idx, chunk) in chunks.iter().enumerate().skip(1) {
+        let status = session.receive_block(idx as u32, chunk).unwrap();
+        assert!(matches!(status, UdpBlockStatus::InProgress { .. }));
+    }
+
+    // Empty block signals EOF -> atomic rename .tmp -> .pk3.
+    let eof_block = chunks.len() as u32;
+    let done = session.receive_block(eof_block, &[]).unwrap();
+    assert_eq!(
+        done,
+        UdpBlockStatus::Completed {
+            path: home.join("legacy/udp_map.pk3"),
+            bytes_received: pk3_bytes.len() as u64,
+        }
+    );
+    assert!(session.is_completed());
+    assert!(!session.tmp_path().exists());
+    assert_eq!(fs::read(session.target_path()).unwrap(), pk3_bytes);
+
+    // Hot-mount the UDP-assembled PK3 to verify end-to-end ZIP integrity.
+    let mut vfs = Vfs::mount(VfsConfig::new(&home, &home, "legacy")).unwrap();
+    vfs.mount_pk3(session.target_path()).unwrap();
+    assert_eq!(
+        vfs.read_string("scripts/udp.shader").unwrap(),
+        "udp-delivered-shader"
+    );
+
+    // Dropping an incomplete session removes its .tmp file automatically.
+    let tmp_path = {
+        let mut abandoned = UdpDownloadSession::start(&home, "legacy/partial.pk3", 1024).unwrap();
+        abandoned.receive_block(0, b"partial-data").unwrap();
+        assert!(abandoned.tmp_path().exists());
+        abandoned.tmp_path().to_path_buf()
+    };
+    assert!(!tmp_path.exists());
+    assert!(!home.join("legacy/partial.pk3").exists());
+}
+
+// ============================================================================
+// Optional Real-Asset Sanity Check (runs only if local ET:Legacy pak0.pk3 exists)
+// ============================================================================
+
+#[test]
+fn optional_local_etlegacy_pak0_mount_and_checksum() {
+    let pak0_path = Path::new("/home/krazy/etlegacy/etmain/pak0.pk3");
+    if !pak0_path.is_file() {
+        return;
+    }
+
+    let tmp = TestDir::new("real_pak0");
+    let mut vfs = Vfs::mount(VfsConfig::new(tmp.path(), tmp.path(), "etmain")).unwrap();
+    let info = vfs.mount_pk3(pak0_path).expect("mount real pak0.pk3");
+
+    assert_eq!(info.name, "pak0");
+    assert_eq!(info.game_dir, "etmain");
+    assert!(info.entry_count > 1000);
+    assert_ne!(info.checksum, 0);
+
+    let feed = 0x1357_2468u32;
+    vfs.set_pure_server(feed, &[info.checksum], &["pak0".to_owned()]);
+    let updated = vfs.paks().into_iter().next().unwrap();
+    assert_ne!(updated.pure_checksum, info.checksum);
+
+    let shaders = vfs.list_files("scripts", Some(".shader")).unwrap();
+    assert!(!shaders.is_empty());
+    let first_shader = vfs.read_bytes(&shaders[0]).unwrap();
+    assert!(!first_shader.is_empty());
+    assert_eq!(vfs.referenced_paks(), vec![info.checksum]);
+    assert_eq!(
+        vfs.build_cp_command(1),
+        format!("cp 1 {}", updated.pure_checksum)
+    );
+}
