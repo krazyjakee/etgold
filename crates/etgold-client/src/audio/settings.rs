@@ -1,7 +1,8 @@
 //! Audio cvars and console commands: `s_volume` / `s_musicvolume` aliases of the bus cvars,
 //! `s_muteWhenUnfocused` / `s_muteWhenMinimized`, output device selection (`s_device`,
-//! `s_listdevices`), voice / announcer cvars, and `music` / `stopmusic` / `VoiceChat` /
-//! `VoiceTeamChat` / `VoiceFireTeamChat` / `wm_sayPlayerClass` / `wm_ftsayPlayerClass`.
+//! `s_listdevices`), the output stream restart (`snd_restart`), voice / announcer cvars, and
+//! `music` / `stopmusic` / `VoiceChat` / `VoiceTeamChat` / `VoiceFireTeamChat` /
+//! `wm_sayPlayerClass` / `wm_ftsayPlayerClass`.
 
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowOccluded};
@@ -11,7 +12,7 @@ use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 
 use crate::audio::buses::{AudioBusVolumes, AudioMixGains};
 use crate::audio::voice::{VoiceCvars, voice_command_to_server};
-use crate::cmd::{CmdContext, CommandRegistry};
+use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
 use crate::ui::CvarStore;
 
 /// Bus cvars synced into [`AudioBusVolumes`] (`s_musicvolume` is the same cvar as
@@ -110,6 +111,12 @@ pub fn register_audio_cvars_and_commands(
         "s_listdevices",
         "Lists audio output devices.",
         cmd_list_devices,
+    );
+    // Client-side (`CL_Snd_Restart_f`): never forwarded to the server.
+    reg.add(
+        "snd_restart",
+        "Restarts the audio output stream.",
+        cmd_dispatch,
     );
     reg.add(
         "VoiceChat",
@@ -223,12 +230,23 @@ pub fn update_focus_mute(
     }
 }
 
-/// Applies `s_device` to the cpal output stream (restarts the stream on change).
+/// Applies `s_device` to the cpal output stream (restarts the stream on change) and restarts
+/// it on `snd_restart`.
 pub fn apply_output_device(
     cvars: Res<CvarStore>,
-    config: Option<ResMut<AudioStreamConfig<CpalConfig>>>,
+    mut config: Option<ResMut<AudioStreamConfig<CpalConfig>>>,
     mut last: Local<Option<String>>,
+    mut local_cmds: MessageReader<LocalCommandEvent>,
 ) {
+    let mut restart = false;
+    for ev in local_cmds.read() {
+        restart |= ev.name() == "snd_restart";
+    }
+    if restart && let Some(config) = config.as_mut() {
+        tracing::info!("snd_restart: restarting the audio output stream");
+        // A changed stream config makes bevy_seedling rebuild the output stream.
+        config.set_changed();
+    }
     let wanted = cvars.0.get_str("s_device").unwrap_or("").trim().to_owned();
     if last.as_deref() == Some(wanted.as_str()) {
         return;
@@ -261,6 +279,40 @@ pub fn apply_output_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snd_restart_runs_locally_instead_of_reaching_the_server() {
+        use crate::cmd::{CommandBuffer, execute_string};
+        use crate::input::{KButtons, KeyBindTable};
+        use crate::ui::ConsoleState;
+
+        let mut app = App::new();
+        app.insert_resource(CommandRegistry::with_builtins())
+            .add_systems(Update, register_audio_cvars_and_commands);
+        app.update();
+
+        let mut buffer = CommandBuffer::new();
+        let mut cvars = CvarRegistry::new();
+        let mut binds = KeyBindTable::empty();
+        let mut buttons = KButtons::default();
+        let mut console = ConsoleState::default();
+        let mut ctx = CmdContext {
+            buffer: &mut buffer,
+            registry: app.world().resource::<CommandRegistry>(),
+            cvars: &mut cvars,
+            binds: &mut binds,
+            buttons: &mut buttons,
+            console: &mut console,
+            vfs: None,
+            connected: true,
+            dispatched: Vec::new(),
+            forwarded: Vec::new(),
+        };
+        execute_string(&mut ctx, "snd_restart");
+        assert!(ctx.forwarded.is_empty(), "forwarded: {:?}", ctx.forwarded);
+        assert_eq!(ctx.dispatched.len(), 1);
+        assert_eq!(ctx.dispatched[0].argv(0), "snd_restart");
+    }
 
     #[test]
     fn mute_rules() {

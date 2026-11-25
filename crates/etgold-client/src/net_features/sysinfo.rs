@@ -10,9 +10,10 @@
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cvar::SvCvarEnforcer;
+use etgold_cvar::{CvarRegistry, SvCvarEnforcer};
 use etgold_net::{
-    CS_SVCVAR, CS_SYSTEMINFO, ConnectionState, apply_system_info, client_uinfo, sync_userinfo_cvars,
+    CS_SVCVAR, CS_SYSTEMINFO, ConnectionState, SystemInfoChange, apply_system_info, client_uinfo,
+    sync_userinfo_cvars,
 };
 use etgold_vfs::Vfs;
 
@@ -56,6 +57,17 @@ pub fn target_game_dir(server_fs_game: &str) -> &str {
     } else {
         server_fs_game
     }
+}
+
+/// `CL_SystemInfoChanged`: a systeminfo without a valid `fs_game` puts the `fs_game` cvar back
+/// on the base game (ET:Legacy clears it), so demos, screenshots and configs follow the server's
+/// game folder. Returns `true` when the cvar changed.
+pub fn reset_unset_server_game(cvars: &mut CvarRegistry, change: &SystemInfoChange) -> bool {
+    let current = cvars.get_str("fs_game").map(str::trim);
+    if !change.fs_game.is_empty() || current.is_none_or(|g| g.eq_ignore_ascii_case(BASE_GAME)) {
+        return false;
+    }
+    cvars.force_set("fs_game", BASE_GAME).is_ok()
 }
 
 /// Remounts the VFS for `fs_game` with the gamestate's pure manifest and publishes it to the
@@ -188,6 +200,7 @@ pub fn systeminfo_system(
         if state.last_systeminfo.as_deref() != Some(sysinfo) {
             let sysinfo = sysinfo.to_owned();
             let change = apply_system_info(&mut cvars.0, &sysinfo);
+            reset_unset_server_game(&mut cvars.0, &change);
             let pmove = &mut session.cgame.prediction.pmove_config;
             if let Some(fixed) = change.pmove_fixed {
                 pmove.pmove_fixed = fixed;
@@ -251,7 +264,33 @@ pub fn systeminfo_system(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use etgold_cvar::{CvarFlags, CvarRegistry};
+    use etgold_cvar::CvarFlags;
+
+    #[test]
+    fn server_fs_game_reaches_the_cvar_and_home_folder() {
+        let mut cvars = crate::ui::CvarStore::default().0;
+        let _ = cvars.force_set("fs_homepath", "/home/et");
+        let change = apply_system_info(&mut cvars, r"\sv_serverid\1\fs_game\legacy");
+        assert_eq!(change.fs_game, "legacy");
+        assert!(!change.rejected.iter().any(|k| k == "fs_game"));
+        assert!(!reset_unset_server_game(&mut cvars, &change));
+        assert_eq!(cvars.get_str("fs_game"), Some("legacy"));
+        assert_eq!(
+            crate::cmd::home_game_dir(&cvars),
+            Some(std::path::Path::new("/home/et").join("legacy"))
+        );
+
+        // A server without `fs_game` (or with an invalid one) runs the base game again.
+        let change = apply_system_info(&mut cvars, r"\sv_serverid\2\fs_game\..");
+        assert!(reset_unset_server_game(&mut cvars, &change));
+        assert_eq!(cvars.get_str("fs_game"), Some(BASE_GAME));
+        let change = apply_system_info(&mut cvars, r"\sv_serverid\3");
+        assert!(!reset_unset_server_game(&mut cvars, &change), "already the base game");
+        assert_eq!(
+            crate::cmd::home_game_dir(&cvars),
+            Some(std::path::Path::new("/home/et").join(BASE_GAME))
+        );
+    }
 
     #[test]
     fn invalidating_the_mount_forces_pure_reapply() {

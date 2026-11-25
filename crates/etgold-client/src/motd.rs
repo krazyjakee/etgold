@@ -7,6 +7,7 @@
 //! the console, and is embedded inside the Server Browser's `MESSAGE OF THE DAY` subwindow.
 //! One request per session.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -44,32 +45,62 @@ pub fn motd_target(server: &str) -> (String, u16) {
     }
 }
 
-/// Random-enough decimal challenge (`rand()` in ET:Legacy).
+/// Unpredictable decimal challenge (`rand()` in ET:Legacy): OS-seeded [`RandomState`] keys
+/// mixed with the clock, so a spoofed reply cannot guess it from the time and pid.
 fn make_challenge() -> String {
+    let mut hasher = RandomState::new().build_hasher();
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.subsec_nanos());
-    (nanos ^ std::process::id().rotate_left(16)).to_string()
+        .map_or(0, |d| d.as_nanos());
+    hasher.write_u128(nanos);
+    (hasher.finish() & u64::from(u32::MAX)).to_string()
+}
+
+/// Resolved MOTD addresses, IPv4 first: an IPv4-only host often still gets an AAAA record
+/// first, and the IPv6 send then fails.
+fn ordered_targets(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut addrs: Vec<SocketAddr> = addrs.into_iter().collect();
+    addrs.sort_by_key(|a| !a.is_ipv4());
+    addrs.dedup();
+    addrs
+}
+
+/// Binds a socket of `addr`'s family and sends `packet` to it.
+fn send_motd_query(addr: SocketAddr, packet: &[u8]) -> std::io::Result<UdpSocket> {
+    let bind = if addr.is_ipv4() {
+        SocketAddr::from(([0, 0, 0, 0], 0))
+    } else {
+        SocketAddr::from(([0u16; 8], 0))
+    };
+    let socket = UdpSocket::bind(bind)?;
+    socket.send_to(packet, addr)?;
+    Ok(socket)
 }
 
 /// Sends `getmotd` and waits for a matching `motd` reply (background thread only).
 fn request_motd(server: &str) -> Result<String, String> {
     let (host, port) = motd_target(server);
-    let addr = (host.as_str(), port)
-        .to_socket_addrs()
-        .map_err(|e| format!("couldn't resolve {host}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("couldn't resolve {host}"))?;
-    let bind: SocketAddr = if addr.is_ipv4() {
-        "0.0.0.0:0".parse().map_err(|_| "bind")?
-    } else {
-        "[::]:0".parse().map_err(|_| "bind")?
-    };
-    let socket = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
+    let targets = ordered_targets(
+        (host.as_str(), port)
+            .to_socket_addrs()
+            .map_err(|e| format!("couldn't resolve {host}: {e}"))?,
+    );
     let challenge = make_challenge();
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let packet = build_getmotd(&challenge, env!("CARGO_PKG_VERSION"), &platform);
-    socket.send_to(&packet, addr).map_err(|e| e.to_string())?;
+    // Use the first address this host can actually reach.
+    let mut last_err = format!("couldn't resolve {host}");
+    let mut sent = None;
+    for target in targets {
+        match send_motd_query(target, &packet) {
+            Ok(socket) => {
+                sent = Some((socket, target));
+                break;
+            }
+            Err(err) => last_err = format!("{target}: {err}"),
+        }
+    }
+    let (socket, addr) = sent.ok_or(last_err)?;
     let deadline = Instant::now() + MOTD_TIMEOUT;
     let mut buf = [0u8; 2048];
     loop {
@@ -186,6 +217,15 @@ mod tests {
         assert_eq!(motd_target("[::1]:5000"), ("::1".to_owned(), 5000));
         assert_eq!(motd_target("::1"), ("::1".to_owned(), PORT_MOTD));
         assert!(make_challenge().chars().all(|c| c.is_ascii_digit()));
+        assert_ne!(make_challenge(), make_challenge());
+    }
+
+    #[test]
+    fn ipv4_motd_addresses_are_tried_first() {
+        let v6: SocketAddr = "[2001:db8::1]:27951".parse().unwrap();
+        let v4: SocketAddr = "192.0.2.1:27951".parse().unwrap();
+        assert_eq!(ordered_targets([v6, v4, v6]), vec![v4, v6]);
+        assert!(ordered_targets(std::iter::empty()).is_empty());
     }
 
     #[test]

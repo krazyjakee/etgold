@@ -294,17 +294,36 @@ pub fn sync_connection_ui_system(
     }
 }
 
+/// Whether the server's audio (`CS_MUSIC`, map speakers) may be playing: a gamestate arrived.
+fn has_session_audio(phase: &LinkPhase) -> bool {
+    !matches!(phase, LinkPhase::Idle | LinkPhase::Handshake)
+}
+
 /// `Update`: Abort / Connect from the connecting screen and dialogs.
 pub fn handle_connection_ui_actions_system(
     mut reader: MessageReader<ConnectionUiAction>,
     mut session: ResMut<ClientGameSession>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut commands: MessageWriter<ConsoleCommandEvent>,
+    mut cmds: Commands,
+    mut audio: net_loop::NetAudioParams<'_>,
 ) {
     for action in reader.read() {
         match action {
             ConnectionUiAction::Abort => {
+                // `CL_Disconnect`: the gamestate may already have started the server's music
+                // and map speakers while loading; stop them with the connection.
+                let stop_music = has_session_audio(&session.link.phase);
                 net_loop::disconnect(&mut session);
+                if let Some(speakers) = audio.speakers.as_deref_mut() {
+                    speakers.clear(&mut cmds);
+                }
+                audio.clear_sounds.write(crate::audio::ClearLoopingSoundsEvent);
+                if stop_music {
+                    audio
+                        .music
+                        .write(crate::audio::MusicCommand::Stop { fade_out_ms: 0 });
+                }
                 next_screen.set(UiScreen::ServerBrowser);
             }
             ConnectionUiAction::Connect { server, password } => {
@@ -430,6 +449,59 @@ mod tests {
             desired_screen(UiScreen::Connecting, Some(ConnectStage::Loading), &hs),
             None
         );
+    }
+
+    #[test]
+    fn abort_while_loading_stops_the_server_audio() {
+        use crate::audio::{ClearLoopingSoundsEvent, MusicCommand, ScriptSpeakers};
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<ScriptSpeakers>()
+            .add_message::<ConnectionUiAction>()
+            .add_message::<ConsoleCommandEvent>()
+            .add_message::<MusicCommand>()
+            .add_message::<ClearLoopingSoundsEvent>()
+            .add_systems(Update, handle_connection_ui_actions_system);
+
+        let abort = |app: &mut App, phase: LinkPhase| {
+            {
+                let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+                session.link.phase = phase;
+            }
+            app.world_mut().write_message(ConnectionUiAction::Abort);
+            app.update();
+            let music: Vec<MusicCommand> = app
+                .world()
+                .resource::<Messages<MusicCommand>>()
+                .iter_current_update_messages()
+                .cloned()
+                .collect();
+            let cleared = app
+                .world()
+                .resource::<Messages<ClearLoopingSoundsEvent>>()
+                .iter_current_update_messages()
+                .count();
+            let session = app.world().resource::<ClientGameSession>();
+            assert_eq!(session.link.phase, LinkPhase::Idle);
+            assert!(session.target_server.is_none());
+            (music, cleared)
+        };
+
+        // The gamestate started `CS_MUSIC` and the map's speakers.
+        let loading = LinkPhase::Loading {
+            map: "oasis".to_owned(),
+        };
+        let (music, cleared) = abort(&mut app, loading);
+        assert_eq!(music, vec![MusicCommand::Stop { fade_out_ms: 0 }]);
+        assert_eq!(cleared, 1);
+
+        // Still challenging: no server music yet, so the menu music is left alone.
+        let (music, cleared) = abort(&mut app, LinkPhase::Handshake);
+        assert!(music.is_empty());
+        assert_eq!(cleared, 1);
     }
 
     #[test]

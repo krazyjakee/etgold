@@ -101,7 +101,8 @@ impl Default for CvarStore {
         // Filesystem paths & startup intro cinematic
         let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE);
         let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE);
-        let _ = reg.register("fs_game", "etmain", CvarFlags::INIT);
+        // `SYSTEMINFO`: a server's `fs_game` switches the game folder (`CL_SystemInfoChanged`).
+        let _ = reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO);
         let _ = reg.register("com_introplayed", "0", CvarFlags::ARCHIVE);
 
         // Renderer & BSP dev debug cvars
