@@ -170,10 +170,7 @@ pub fn render_main_menu_and_browser_system(
             );
         }
         UiScreen::ServerBrowser => {
-            let motd_text = assets
-                .motd
-                .as_deref()
-                .and_then(|m| m.text.as_deref());
+            let motd_text = assets.motd.as_deref().and_then(|m| m.text.as_deref());
             render_server_browser(
                 ctx,
                 &textures,
@@ -266,7 +263,7 @@ fn render_main_menu(
             }
             ui.add_space(4.0);
             if et_button(ui, &tr("CREDITS"), btn_size).clicked()
-                && let Some(credits) = credits.as_deref_mut()
+                && let Some(credits) = credits.as_mut()
             {
                 credits.show_credits = !credits.show_credits;
             }
@@ -276,16 +273,19 @@ fn render_main_menu(
             }
         });
 
-    // Classic ET:Legacy bottom-left crimson version string (`^1` look).
+    // Classic ET:Legacy bottom-left crimson version string (`^1` look), cleanly below `logo_sd`.
     egui::Area::new(egui::Id::new("etgold_version_label"))
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -8.0))
+        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -4.0))
         .interactable(false)
         .show(ctx, |ui| {
-            ui.label(
-                egui::RichText::new(format!("ETGold {}", env!("CARGO_PKG_VERSION")))
-                    .size(12.0)
-                    .strong()
-                    .color(egui_colors::ACCENT_CRIMSON),
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("ETGold {}", env!("CARGO_PKG_VERSION")))
+                        .size(12.0)
+                        .strong()
+                        .color(egui_colors::ACCENT_CRIMSON),
+                )
+                .extend(),
             );
         });
 }
@@ -665,6 +665,7 @@ impl Plugin for BrowserUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BrowserExtras>()
             .add_message::<BrowserPingRequest>()
+            .add_systems(Startup, register_browser_commands_system)
             .add_systems(
                 Update,
                 (
@@ -674,6 +675,22 @@ impl Plugin for BrowserUiPlugin {
                 )
                     .chain(),
             );
+    }
+}
+
+fn cmd_dispatch_browser(ctx: &mut crate::cmd::CmdContext<'_>, args: &etgold_cvar::CmdArgs) {
+    ctx.dispatched.push(args.clone());
+}
+
+fn register_browser_commands_system(registry: Option<ResMut<crate::cmd::CommandRegistry>>) {
+    if let Some(mut registry) = registry
+        && !registry.contains("playonline")
+    {
+        registry.add(
+            "playonline",
+            "Opens the Play Online server browser.",
+            cmd_dispatch_browser,
+        );
     }
 }
 
@@ -1118,8 +1135,11 @@ fn render_preview_pane(
         let preview_h = (preview_w * 0.62).clamp(84.0, 124.0);
         let (rect, _) =
             ui.allocate_exact_size(egui::vec2(preview_w, preview_h), egui::Sense::hover());
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::ET_WINDOW_INGAME_BG);
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::ZERO,
+            egui_colors::ET_WINDOW_INGAME_BG,
+        );
         if let Some((tex_id, _)) = textures.preview_levelshot {
             ui.painter().image(
                 tex_id,
@@ -1334,8 +1354,10 @@ fn render_server_info_modal(
                 });
             } else {
                 ui.label(
-                    egui::RichText::new(tr("Select a server from the list to inspect its details."))
-                        .color(egui_colors::TEXT_MUTED),
+                    egui::RichText::new(tr(
+                        "Select a server from the list to inspect its details.",
+                    ))
+                    .color(egui_colors::TEXT_MUTED),
                 );
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1789,6 +1811,7 @@ fn render_server_browser(
             // Middle: SERVER BROWSER subwindow (leaves room for status + 2-row action bar)
             let bottom_reserved = 82.0;
             let browser_list_h = (ui.available_height() - bottom_reserved - 56.0).max(110.0);
+            let total_servers = browser.servers.len();
             et_subwindow_with_header(
                 ui,
                 &tr("SERVER BROWSER"),
@@ -1812,7 +1835,7 @@ fn render_server_browser(
                         do_refresh_list = true;
                     }
                     ui.label(
-                        egui::RichText::new(format!("{} / {}", rows.len(), browser.servers.len()))
+                        egui::RichText::new(format!("{} / {}", rows.len(), total_servers))
                             .size(11.0)
                             .monospace()
                             .color(egui_colors::ET_TEXT_BUTTON),

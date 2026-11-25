@@ -23,7 +23,7 @@ use etgold_cvar::{CvarRegistry, strip_colors};
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CommandRegistry, CompletionContext, complete_line};
 use crate::input::{ConsoleCommandEvent, InputKey};
-use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays};
+use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays, UiScreen};
 use crate::ui::theme::{egui_colors, monospace_quake_colored};
 
 /// Default scrollback length in lines (`con_scrollback`).
@@ -609,6 +609,8 @@ pub fn render_console_and_devtools_system(
     mut contexts: EguiContexts,
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    screen: Res<State<UiScreen>>,
+    ingame_menu: Option<Res<crate::ui::ingame_menu::IngameMenuState>>,
     mut overlays: ResMut<UiOverlays>,
     mut console: ResMut<ConsoleState>,
     mut cvars: ResMut<CvarStore>,
@@ -673,12 +675,17 @@ pub fn render_console_and_devtools_system(
         console.open_fraction = (console.open_fraction - speed).max(target);
     }
 
+    let ui_menu_open = *screen.get() != UiScreen::InGame
+        || overlays.show_limbo
+        || overlays.show_settings
+        || ingame_menu.as_deref().is_some_and(|m| m.open);
     if overlays.show_console {
         // `Con_ToggleConsole_f` clears the notify lines.
         if !console.notify.is_empty() {
             console.clear_notify();
         }
-    } else if console.open_fraction <= 0.01 {
+    } else if console.open_fraction <= 0.01 && !ui_menu_open {
+        // `Con_DrawNotify` suppresses notify text while a menu catches input (`KEYCATCH_UI`).
         render_notify_lines(ctx, &console, &cvars.0, time.elapsed_secs_f64());
     }
 
