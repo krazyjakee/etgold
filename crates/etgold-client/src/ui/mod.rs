@@ -6,14 +6,21 @@ pub mod browser;
 pub mod connection;
 pub mod console;
 pub mod credits;
+pub mod fonts;
 pub mod hud;
+pub mod ingame_menu;
 pub mod irc;
 pub mod limbo;
+pub mod menu_backdrop;
 pub mod quickmessage;
 pub mod scoreboard;
 pub mod settings;
 pub mod state;
 pub mod theme;
+pub mod vfs_assets;
+pub mod video;
+pub mod virtual_screen;
+pub mod vote_menu;
 pub mod wizard;
 
 use bevy::prelude::*;
@@ -49,6 +56,11 @@ impl Plugin for EtUiPlugin {
         app.add_plugins(connection::ConnectionUiPlugin);
         app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
         app.add_plugins(quickmessage::QuickMessagePlugin);
+        app.add_plugins((
+            browser::BrowserUiPlugin,
+            ingame_menu::IngameMenuPlugin,
+            video::VideoSettingsPlugin,
+        ));
 
         app.init_state::<UiScreen>()
             .init_resource::<UiOverlays>()
@@ -88,6 +100,8 @@ impl Plugin for EtUiPlugin {
                 (
                     dispatch_ui_console_commands_system.after(CmdSystems::Execute),
                     sync_gameplay_input_capture_system,
+                    ingame_menu::release_gameplay_input_system
+                        .after(sync_gameplay_input_capture_system),
                     hud::update_hud_visibility_system,
                     hud::handle_hud_interactive_input_system,
                     settings::capture_keybind_remap_system,
