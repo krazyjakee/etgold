@@ -137,17 +137,28 @@ pub fn demo_keys_system(
     }
 }
 
-/// `EguiPrimaryContextPass`: the timeline / control bar (hidden while capturing video).
+/// `EguiPrimaryContextPass`: the timeline / control bar (hidden while capturing video or when a
+/// blocking in-game menu/overlay is open).
+#[allow(clippy::too_many_arguments)]
 pub fn demo_timeline_system(
     mut contexts: EguiContexts,
     demo: Res<DemoPlayback>,
     capture: Res<VideoCapture>,
     cvars: Res<CvarStore>,
+    overlays: Option<Res<UiOverlays>>,
+    ingame_menu: Option<Res<crate::ui::ingame_menu::IngameMenuState>>,
+    debriefing: Option<Res<crate::ui::debriefing::DebriefingState>>,
     mut ui_state: ResMut<DemoUiState>,
     mut commands: MessageWriter<ConsoleCommandEvent>,
 ) {
+    let blocked = overlays
+        .as_deref()
+        .is_some_and(|o| o.show_limbo || o.show_scoreboard || o.show_settings || o.show_console)
+        || ingame_menu.as_deref().is_some_and(|m| m.open)
+        || debriefing.as_deref().is_some_and(|d| d.show);
     if demo.phase != DemoPhase::Playing
         || capture.recording()
+        || blocked
         || cvars.0.get_i32("cl_avidemo").unwrap_or(0) != 0
         || cvars.0.get_i32("demo_drawTimeline").unwrap_or(1) == 0
     {
@@ -281,8 +292,11 @@ pub fn demo_browser_system(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
-    let mut open = true;
+    let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut out: Vec<String> = Vec::new();
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x - 24.0).clamp(360.0, 500.0);
+    let win_h = (viewport.y - 80.0).clamp(300.0, 440.0);
     let state = &mut *ui_state;
     egui::Window::new("DEMOS")
         .id(egui::Id::new("etgold_demo_browser"))
@@ -291,7 +305,8 @@ pub fn demo_browser_system(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_size(egui::vec2(500.0, 440.0))
+        .default_size(egui::vec2(win_w, win_h))
+        .max_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
             et_titlebar(ui, "REPLAYS / DEMOS", |ui| {
                 if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -301,17 +316,27 @@ pub fn demo_browser_system(
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("Filter:");
-                ui.text_edit_singleline(&mut state.filter);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.filter)
+                        .desired_width((ui.available_width() - 94.0).max(120.0)),
+                );
                 if et_button(ui, "REFRESH", egui::vec2(82.0, 22.0)).clicked() {
                     state.dirty = true;
                 }
             });
             ui.add_space(6.0);
-            let filter = state.filter.to_ascii_lowercase();
+            let filter = state.filter.trim().to_ascii_lowercase();
             et_subwindow(ui, "RECORDED DEMOS", |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height(300.0)
+                    .max_height((win_h - 150.0).max(140.0))
                     .show(ui, |ui| {
+                        let matching: Vec<&String> = state
+                            .entries
+                            .iter()
+                            .filter(|n| {
+                                filter.is_empty() || n.to_ascii_lowercase().contains(&filter)
+                            })
+                            .collect();
                         if state.entries.is_empty() {
                             ui.label(
                                 egui::RichText::new(format!(
@@ -320,10 +345,13 @@ pub fn demo_browser_system(
                                 ))
                                 .color(egui_colors::TEXT_MUTED),
                             );
+                        } else if matching.is_empty() {
+                            ui.label(
+                                egui::RichText::new("No demos match the filter.")
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
                         }
-                        for name in state.entries.iter().filter(|n| {
-                            filter.is_empty() || n.to_ascii_lowercase().contains(&filter)
-                        }) {
+                        for name in matching {
                             let selected = state.selected.as_deref() == Some(name.as_str());
                             let response = ui.selectable_label(selected, name.as_str());
                             if response.clicked() {

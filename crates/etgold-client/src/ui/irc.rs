@@ -44,15 +44,21 @@ fn render_irc_pane_system(
         return;
     };
     let connected = irc.is_connected();
-    let mut open = true;
+    let mut open = !ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut send: Option<String> = None;
     let mut action: Option<&'static str> = None;
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x - 24.0).clamp(380.0, 560.0);
+    let win_h = (viewport.y - 80.0).clamp(300.0, 400.0);
     egui::Window::new(tr("IRC CHAT"))
         .id(egui::Id::new("etgold_irc_pane"))
         .title_bar(false)
         .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
-        .default_size([540.0, 380.0])
+        .resizable(false)
+        .default_size([win_w, win_h])
+        .max_size([win_w, win_h])
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("IRC CHAT"), |ui| {
                 if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -61,11 +67,11 @@ fn render_irc_pane_system(
             });
             ui.add_space(6.0);
             et_subwindow(ui, &tr("CONNECTION"), |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for (label, cvar, width) in [
-                        ("Server", "irc_server", 140.0),
-                        ("Channel", "irc_channel", 90.0),
-                        ("Nickname", "irc_nick", 100.0),
+                        ("Server", "irc_server", 136.0),
+                        ("Channel", "irc_channel", 86.0),
+                        ("Nickname", "irc_nick", 96.0),
                     ] {
                         ui.label(tr(label));
                         let mut value = cvars.0.get_str(cvar).unwrap_or_default().to_owned();
@@ -103,10 +109,17 @@ fn render_irc_pane_system(
             let input_height = 38.0;
             et_subwindow(ui, &tr("CHANNEL LOG"), |ui| {
                 egui::ScrollArea::vertical()
-                    .max_height((ui.available_height() - input_height).max(80.0))
+                    .max_height((ui.available_height() - input_height).max(96.0))
                     .stick_to_bottom(true)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        if irc.lines.is_empty() {
+                            ui.label(
+                                egui::RichText::new(tr("Connect to a server to join IRC chat."))
+                                    .size(11.5)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        }
                         for line in &irc.lines {
                             label_quake_colored(ui, line);
                         }
@@ -114,9 +127,10 @@ fn render_irc_pane_system(
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
+                let input_w = (ui.available_width() - 84.0).max(120.0);
                 let response = ui.add_enabled(
                     irc.channel.is_some(),
-                    egui::TextEdit::singleline(&mut irc.input).desired_width(420.0),
+                    egui::TextEdit::singleline(&mut irc.input).desired_width(input_w),
                 );
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let clicked = ui

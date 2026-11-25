@@ -484,8 +484,8 @@ fn render_crash_prompt_system(
             );
             if let Some(log) = &crash_log {
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(tr("A crash report was saved to:"));
+                ui.label(tr("A crash report was saved to:"));
+                ui.horizontal_wrapped(|ui| {
                     ui.monospace(log.display().to_string());
                     if let Some(dir) = log.parent()
                         && et_button(ui, &tr("OPEN FOLDER"), egui::vec2(100.0, 22.0)).clicked()
@@ -684,8 +684,11 @@ fn render_profile_manager_system(
     let active = active_profile(&cvars.0);
     let default = read_default_profile(&game_dir);
     let profiles = list_profiles(&game_dir);
-    let mut open = state.open;
+    let mut open = state.open && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut action: Option<&'static str> = None;
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x - 24.0).clamp(360.0, 460.0);
+    let win_h = (viewport.y - 80.0).clamp(280.0, 360.0);
 
     egui::Window::new(tr("PROFILES"))
         .id(egui::Id::new("etgold_profile_manager"))
@@ -694,7 +697,8 @@ fn render_profile_manager_system(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_size([440.0, 340.0])
+        .default_size([win_w, win_h])
+        .max_size([win_w, win_h])
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("PROFILES"), |ui| {
                 if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -703,8 +707,17 @@ fn render_profile_manager_system(
             });
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
-                .max_height(175.0)
+                .max_height((win_h - 165.0).max(110.0))
                 .show(ui, |ui| {
+                    if profiles.is_empty() {
+                        ui.label(
+                            egui::RichText::new(tr(
+                                "No profiles found. Enter a name below and click CREATE.",
+                            ))
+                            .size(11.5)
+                            .color(egui_colors::TEXT_MUTED),
+                        );
+                    }
                     for name in &profiles {
                         let is_active = active
                             .as_deref()
@@ -747,8 +760,12 @@ fn render_profile_manager_system(
                 .as_deref()
                 .zip(active.as_deref())
                 .is_some_and(|(s, a)| s.eq_ignore_ascii_case(a));
-            let btn = egui::vec2(76.0, 24.0);
+            let can_delete = has_sel && !(sel_is_active && profiles.len() <= 1);
+            let gap = 4.0;
+            let bw = ((ui.available_width() - 4.0 * gap) / 5.0).max(66.0);
+            let btn = egui::vec2(bw, 24.0);
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
                 let can_load = has_sel && !sel_is_active;
                 if ui
                     .add_enabled_ui(can_load, |ui| et_primary_button(ui, &tr("LOAD"), btn))
@@ -767,17 +784,16 @@ fn render_profile_manager_system(
                 {
                     action = Some("rename");
                 }
-                if ui
-                    .add_enabled_ui(has_sel, |ui| et_button(ui, &tr("DELETE"), btn))
-                    .inner
-                    .clicked()
-                {
+                let del_resp = ui
+                    .add_enabled_ui(can_delete, |ui| et_button(ui, &tr("DELETE"), btn))
+                    .inner;
+                if !can_delete && sel_is_active && profiles.len() <= 1 {
+                    let _ = del_resp.on_disabled_hover_text("Cannot delete the only profile.");
+                } else if del_resp.clicked() {
                     action = Some("delete");
                 }
                 if ui
-                    .add_enabled_ui(has_sel, |ui| {
-                        et_button(ui, &tr("DEFAULT"), egui::vec2(84.0, 24.0))
-                    })
+                    .add_enabled_ui(has_sel, |ui| et_button(ui, &tr("DEFAULT"), btn))
                     .inner
                     .clicked()
                 {

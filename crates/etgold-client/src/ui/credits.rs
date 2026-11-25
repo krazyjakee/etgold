@@ -179,8 +179,11 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let viewport = ctx.content_rect().size();
     if state.show_credits {
-        let mut close = false;
+        let mut close = escape_pressed;
+        let win_w = (viewport.x - 24.0).clamp(320.0, 480.0);
         egui::Window::new(tr("CREDITS"))
             .id(egui::Id::new("etgold_credits"))
             .title_bar(false)
@@ -188,7 +191,8 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(480.0)
+            .default_width(win_w)
+            .max_width(win_w)
             .show(ctx, |ui| {
                 et_titlebar(ui, &tr("CREDITS"), |ui| {
                     if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -238,13 +242,18 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
         }
     }
     if state.show_changelog {
-        let mut close = false;
+        let mut close = escape_pressed;
+        let win_w = (viewport.x - 24.0).clamp(340.0, 520.0);
+        let win_h = (viewport.y - 80.0).clamp(260.0, 380.0);
         egui::Window::new(tr("CHANGELOG"))
             .id(egui::Id::new("etgold_changelog"))
             .title_bar(false)
             .frame(et_ingame_frame())
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
-            .default_size([520.0, 380.0])
+            .resizable(false)
+            .default_size([win_w, win_h])
+            .max_size([win_w, win_h])
             .show(ctx, |ui| {
                 et_titlebar(ui, &tr("CHANGELOG"), |ui| {
                     if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -253,7 +262,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                 });
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
-                    .max_height(300.0)
+                    .max_height((win_h - 82.0).max(160.0))
                     .show(ui, |ui| {
                         for (version, entries) in CHANGELOG {
                             ui.label(

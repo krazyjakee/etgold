@@ -17,6 +17,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cgame::{CGameState, Team as CgTeam};
 
+use crate::audio::UiAudioCue;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::input::ConsoleCommandEvent;
@@ -29,6 +30,7 @@ use crate::ui::state::{
 };
 use crate::ui::theme::{
     egui_colors, et_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
+    wire_ui_button_audio,
 };
 use crate::ui::vfs_assets::{
     UiVfsImages, class_icon_path, egui_texture, team_flag_path, weapon_icon_path,
@@ -263,16 +265,29 @@ pub fn render_limbo_menu_system(
                 ui.vertical(|ui| {
                     ui.set_min_width(right_width);
                     ui.set_max_width(right_width);
+                    let is_spectator = limbo.selected_team == Team::Spectator;
                     et_subwindow(ui, "TEAM", |ui| {
                         render_team_selector(ui, &mut limbo, &icons, &mut actions);
                     });
                     ui.add_space(5.0);
                     et_subwindow(ui, "CLASS", |ui| {
-                        render_class_selector(ui, &mut limbo, &icons, &mut actions);
+                        ui.add_enabled_ui(!is_spectator, |ui| {
+                            render_class_selector(ui, &mut limbo, &icons, &mut actions);
+                        });
                     });
                     ui.add_space(5.0);
                     et_subwindow(ui, "WEAPONS", |ui| {
-                        render_weapon_selector(ui, &mut limbo, &icons, &mut actions);
+                        if is_spectator {
+                            ui.label(
+                                egui::RichText::new(
+                                    "Spectators observe the match without a class or weapon loadout.",
+                                )
+                                .size(11.0)
+                                .color(egui_colors::TEXT_MUTED),
+                            );
+                        } else {
+                            render_weapon_selector(ui, &mut limbo, &icons, &mut actions);
+                        }
                     });
                     ui.add_space(5.0);
                     et_subwindow(ui, "DEPLOYMENT", |ui| {
@@ -452,6 +467,29 @@ fn render_offline_command_map(
             egui::StrokeKind::Inside,
         );
 
+        // Helper to draw a legible tactical tag pill behind map labels, clamped inside `map_rect`.
+        let paint_map_tag =
+            |pos: egui::Pos2, text: String, font: egui::FontId, fg: egui::Color32| {
+                let galley = painter.layout_no_wrap(text, font, fg);
+                let pad = egui::vec2(4.0, 1.5);
+                let sz = galley.size() + pad * 2.0;
+                let cx = pos.x.clamp(
+                    map_rect.left() + sz.x * 0.5 + 2.0,
+                    map_rect.right() - sz.x * 0.5 - 2.0,
+                );
+                let cy = pos.y.clamp(
+                    map_rect.top() + sz.y * 0.5 + 2.0,
+                    map_rect.bottom() - sz.y * 0.5 - 2.0,
+                );
+                let pill = egui::Rect::from_center_size(egui::pos2(cx, cy), sz);
+                painter.rect_filled(
+                    pill,
+                    egui::CornerRadius::ZERO,
+                    egui::Color32::from_rgba_unmultiplied(10, 14, 10, 195),
+                );
+                painter.galley(pill.min + pad, galley, fg);
+            };
+
         // Objective, hazard, and teammate markers.
         for marker in &limbo.markers {
             let pos = map_norm_to_screen(map_rect, marker.norm_pos);
@@ -462,9 +500,23 @@ fn render_offline_command_map(
                 MapMarkerKind::Hazard => (egui_colors::ACCENT_CRIMSON, "!", 7.0),
             };
             painter.circle_filled(pos, radius, color);
-            painter.text(
-                pos + egui::vec2(0.0, -radius - 7.5),
-                egui::Align2::CENTER_CENTER,
+            painter.circle_stroke(
+                pos,
+                radius + 1.0,
+                egui::Stroke::new(1.0, egui::Color32::from_black_alpha(180)),
+            );
+            // Offset label above marker, shifting further up if a spawn pin sits right above it.
+            let near_spawn_above = limbo.spawn_points.iter().any(|p| {
+                let sp = map_norm_to_screen(map_rect, p.norm_pos);
+                (sp.x - pos.x).abs() < 64.0 && sp.y <= pos.y && (pos.y - sp.y) < 34.0
+            });
+            let label_y = if near_spawn_above {
+                pos.y + radius + 11.0
+            } else {
+                pos.y - radius - 10.5
+            };
+            paint_map_tag(
+                egui::pos2(pos.x, label_y),
                 format!("{glyph}: {}", marker.label),
                 egui::FontId::proportional(10.0),
                 egui_colors::TEXT_PARCHMENT,
@@ -503,11 +555,10 @@ fn render_offline_command_map(
                 egui::FontId::monospace(10.0),
                 egui_colors::TEXT_PARCHMENT,
             );
-            painter.text(
-                pos + egui::vec2(0.0, radius + 9.0),
-                egui::Align2::CENTER_CENTER,
-                &pin.name,
-                egui::FontId::proportional(10.5),
+            paint_map_tag(
+                pos + egui::vec2(0.0, radius + 11.0),
+                pin.name.clone(),
+                egui::FontId::proportional(10.0),
                 if is_selected {
                     egui_colors::ACCENT_GOLD
                 } else {
@@ -566,7 +617,7 @@ fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
     } else {
         egui_colors::ET_TEXT_BUTTON
     };
-    ui.add(
+    let resp = ui.add(
         egui::Button::new(
             egui::RichText::new(label)
                 .size(11.0)
@@ -577,8 +628,9 @@ fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
         .stroke(stroke)
         .corner_radius(egui::CornerRadius::ZERO)
         .min_size(egui::vec2(0.0, 20.0)),
-    )
-    .clicked()
+    );
+    wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
+    resp.clicked()
 }
 
 /// Scrollable mission briefing and objective summary below the Command Map.
@@ -677,6 +729,15 @@ fn render_team_selector(
                 })
                 .response
                 .interact(egui::Sense::click());
+            if !selected && resp.hovered() {
+                ui.painter().rect_stroke(
+                    resp.rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.0, accent),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
 
             if resp.clicked() && select_team(limbo, team) {
                 actions.write(LimboActionEvent::JoinTeam(team));
@@ -746,6 +807,15 @@ fn render_class_selector(
             })
             .response
             .interact(egui::Sense::click());
+        if !selected && resp.hovered() && ui.is_enabled() {
+            ui.painter().rect_stroke(
+                resp.rect,
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
+                egui::StrokeKind::Inside,
+            );
+        }
+        wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
 
         if resp.clicked() && select_class(limbo, class) {
             actions.write(LimboActionEvent::SelectClass(class));
@@ -802,6 +872,15 @@ fn render_weapon_selector(
                 })
                 .response
                 .interact(egui::Sense::click());
+            if !selected && resp.hovered() {
+                ui.painter().rect_stroke(
+                    resp.rect,
+                    egui::CornerRadius::ZERO,
+                    egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
 
             if resp.clicked() {
                 limbo.selected_weapon = weapon.to_owned();
@@ -819,6 +898,23 @@ fn render_deployment_summary(
     icons: &LimboIcons,
     spawn_label: &str,
 ) {
+    if limbo.selected_team == Team::Spectator {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                egui::RichText::new("SPECTATOR")
+                    .size(11.5)
+                    .strong()
+                    .color(team_egui_color(Team::Spectator)),
+            );
+            ui.label(egui::RichText::new("|").color(egui_colors::ET_BORDER));
+            ui.label(
+                egui::RichText::new("Free / follow camera observer")
+                    .size(11.0)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+        });
+        return;
+    }
     ui.horizontal_wrapped(|ui| {
         if let Some((tex, nat)) = icons.team_flag(limbo.selected_team) {
             let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));

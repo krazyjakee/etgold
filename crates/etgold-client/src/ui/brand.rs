@@ -124,11 +124,45 @@ pub fn render_branded_fallback_backdrop_system(
     let screen_rect = ctx.content_rect();
     let painter = ctx.layer_painter(egui::LayerId::background());
 
-    // Deep olive-charcoal tactical field fill
+    // Deep olive-charcoal tactical bunker field with a subtle stepped center plate so ultrawide
+    // monitors have intentional depth rather than a flat clear-color void.
     painter.rect_filled(screen_rect, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
 
-    // Subtle top/bottom bunker gradient bars & hairline tactical frame
     let bar_h = 54.0;
+    let inner_field = egui::Rect::from_min_max(
+        egui::pos2(screen_rect.min.x + 10.0, screen_rect.min.y + bar_h),
+        egui::pos2(screen_rect.max.x - 10.0, screen_rect.max.y - bar_h),
+    );
+    if inner_field.is_positive() {
+        painter.rect_filled(
+            inner_field,
+            egui::CornerRadius::ZERO,
+            egui::Color32::from_rgb(0x21, 0x28, 0x1e),
+        );
+        // Subtle darker outer vignette bands on wide viewports for visual framing.
+        let side_w = ((inner_field.width() - 960.0) * 0.22).max(0.0);
+        if side_w > 12.0 {
+            let side_col = egui::Color32::from_rgba_unmultiplied(10, 13, 9, 90);
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    inner_field.min,
+                    egui::pos2(inner_field.min.x + side_w, inner_field.max.y),
+                ),
+                egui::CornerRadius::ZERO,
+                side_col,
+            );
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(inner_field.max.x - side_w, inner_field.min.y),
+                    inner_field.max,
+                ),
+                egui::CornerRadius::ZERO,
+                side_col,
+            );
+        }
+    }
+
+    // Subtle top/bottom bunker gradient bars & hairline tactical frame
     painter.rect_filled(
         egui::Rect::from_min_max(
             screen_rect.min,
@@ -154,6 +188,22 @@ pub fn render_branded_fallback_backdrop_system(
             egui::Stroke::new(1.0, egui_colors::BORDER_GUNMETAL),
             egui::StrokeKind::Inside,
         );
+        // Subtle corner tactical bracket accents.
+        let bracket = 18.0;
+        let bracket_stroke = egui::Stroke::new(
+            1.5,
+            egui::Color32::from_rgba_unmultiplied(0xd8, 0xae, 0x48, 90),
+        );
+        for (cx, cy, dx, dy) in [
+            (frame_rect.min.x, frame_rect.min.y, 1.0, 1.0),
+            (frame_rect.max.x, frame_rect.min.y, -1.0, 1.0),
+            (frame_rect.min.x, frame_rect.max.y, 1.0, -1.0),
+            (frame_rect.max.x, frame_rect.max.y, -1.0, -1.0),
+        ] {
+            let corner = egui::pos2(cx, cy);
+            painter.line_segment([corner, egui::pos2(cx + dx * bracket, cy)], bracket_stroke);
+            painter.line_segment([corner, egui::pos2(cx, cy + dy * bracket)], bracket_stroke);
+        }
     }
 
     // Subtle tactical crosshair accent lines across the background

@@ -311,6 +311,8 @@ pub struct DebriefingState {
     pub intermission: bool,
     /// Window shown (re-opened at each intermission).
     pub show: bool,
+    /// Whether the player has clicked READY in this intermission.
+    pub ready_sent: bool,
     /// `imwa` per client.
     pub accuracies: BTreeMap<i32, (f32, f32)>,
     /// `impt` per client.
@@ -522,9 +524,20 @@ pub fn render_debriefing_system(
         return;
     };
     let state = &session.cgame.state;
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x - 32.0).clamp(560.0, 880.0);
+    let win_h = (viewport.y - 64.0).clamp(380.0, 580.0);
     let mut sends: Vec<String> = Vec::new();
-    let mut close = false;
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let db = &mut *db;
+    let title = if state.match_info.map_name.trim().is_empty() {
+        "DEBRIEFING".to_owned()
+    } else {
+        format!(
+            "DEBRIEFING — {}",
+            state.match_info.map_name.trim().to_ascii_uppercase()
+        )
+    };
     egui::Window::new("DEBRIEFING")
         .id(egui::Id::new("etgold_debriefing"))
         .title_bar(false)
@@ -532,20 +545,14 @@ pub fn render_debriefing_system(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_size([860.0, 560.0])
+        .default_size([win_w, win_h])
+        .max_size([win_w, win_h])
         .show(ctx, |ui| {
-            et_titlebar(
-                ui,
-                &format!(
-                    "DEBRIEFING — {}",
-                    state.match_info.map_name.to_ascii_uppercase()
-                ),
-                |ui| {
-                    if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
-                        close = true;
-                    }
-                },
-            );
+            et_titlebar(ui, &title, |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    close = true;
+                }
+            });
             ui.add_space(6.0);
             // Result & campaign.
             ui.horizontal(|ui| {
@@ -559,17 +566,21 @@ pub fn render_debriefing_system(
                 ui.label(egui::RichText::new(text).strong().size(20.0).color(color));
                 if state.match_info.gametype == GT_WOLF_CAMPAIGN {
                     let campaign = InfoString::parse(&db.serverinfo);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "  •  Campaign {}  -  map {}",
-                            campaign.get("g_currentCampaign").unwrap_or("?"),
-                            campaign.get("g_currentCampaignMap").map_or(0, atoi) + 1
-                        ))
-                        .color(egui_colors::TEXT_PARCHMENT),
-                    );
+                    let cname = campaign
+                        .get("g_currentCampaign")
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let map_num = campaign.get("g_currentCampaignMap").map_or(0, atoi) + 1;
+                    let summary = match cname {
+                        Some(name) => format!("  •  Campaign {name}  -  Map {map_num}"),
+                        None => format!("  •  Campaign  -  Map {map_num}"),
+                    };
+                    ui.label(egui::RichText::new(summary).color(egui_colors::TEXT_PARCHMENT));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if et_primary_button(ui, "READY", egui::vec2(88.0, 24.0)).clicked() {
+                    let ready_label = if db.ready_sent { "READY ✔" } else { "READY" };
+                    if et_primary_button(ui, ready_label, egui::vec2(96.0, 24.0)).clicked() {
+                        db.ready_sent = true;
                         sends.push("imready".to_owned());
                     }
                 });
@@ -685,28 +696,33 @@ fn player_list(
             ))
             .size(11.5),
         );
-        egui::Grid::new("db_weapons").striped(true).show(ui, |ui| {
-            for h in ["Weapon", "Shots", "Hits", "Acc", "Kills"] {
-                ui.label(
-                    egui::RichText::new(h)
-                        .size(11.0)
-                        .color(egui_colors::TEXT_MUTED),
-                );
-            }
-            ui.end_row();
-            for &(w, shots, hits, kills) in &ws.weapons {
-                ui.label(WEAPON_STATS_INFO[w].1);
-                ui.label(shots.to_string());
-                ui.label(hits.to_string());
-                ui.label(if shots > 0 {
-                    format!("{:.1}", hits as f32 * 100.0 / shots as f32)
-                } else {
-                    "-".to_owned()
+        egui::ScrollArea::vertical()
+            .id_salt("db_weapons_scroll")
+            .max_height(150.0)
+            .show(ui, |ui| {
+                egui::Grid::new("db_weapons").striped(true).show(ui, |ui| {
+                    for h in ["Weapon", "Shots", "Hits", "Acc", "Kills"] {
+                        ui.label(
+                            egui::RichText::new(h)
+                                .size(11.0)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                    }
+                    ui.end_row();
+                    for &(w, shots, hits, kills) in &ws.weapons {
+                        ui.label(WEAPON_STATS_INFO[w].1);
+                        ui.label(shots.to_string());
+                        ui.label(hits.to_string());
+                        ui.label(if shots > 0 {
+                            format!("{:.1}", hits as f32 * 100.0 / shots as f32)
+                        } else {
+                            "-".to_owned()
+                        });
+                        ui.label(kills.to_string());
+                        ui.end_row();
+                    }
                 });
-                ui.label(kills.to_string());
-                ui.end_row();
-            }
-        });
+            });
     }
 }
 
@@ -745,25 +761,30 @@ fn awards_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
 fn map_vote_panel(ui: &mut egui::Ui, db: &mut DebriefingState, sends: &mut Vec<String>) {
     let mv = &mut db.map_vote;
     let mut clicked = None;
-    for (i, m) in mv.maps.iter().enumerate() {
-        let votes = mv.votes.get(i).copied().unwrap_or(0);
-        let rank = mv.picks.iter().position(|&p| p == m.id);
-        let label = format!(
-            "{}{}  ({} vote{}){}",
-            rank.map_or(String::new(), |r| format!("[{}] ", r + 1)),
-            m.bsp,
-            votes,
-            if votes == 1 { "" } else { "s" },
-            if m.last_played > 0 {
-                format!("  - played {} maps ago", m.last_played)
-            } else {
-                String::new()
+    egui::ScrollArea::vertical()
+        .id_salt("db_map_vote_scroll")
+        .max_height(180.0)
+        .show(ui, |ui| {
+            for (i, m) in mv.maps.iter().enumerate() {
+                let votes = mv.votes.get(i).copied().unwrap_or(0);
+                let rank = mv.picks.iter().position(|&p| p == m.id);
+                let label = format!(
+                    "{}{}  ({} vote{}){}",
+                    rank.map_or(String::new(), |r| format!("[{}] ", r + 1)),
+                    m.bsp,
+                    votes,
+                    if votes == 1 { "" } else { "s" },
+                    if m.last_played > 0 {
+                        format!("  - played {} maps ago", m.last_played)
+                    } else {
+                        String::new()
+                    }
+                );
+                if ui.selectable_label(rank.is_some(), label).clicked() {
+                    clicked = Some(m.id);
+                }
             }
-        );
-        if ui.selectable_label(rank.is_some(), label).clicked() {
-            clicked = Some(m.id);
-        }
-    }
+        });
     if let Some(id) = clicked {
         if mv.multi {
             if let Some(pos) = mv.picks.iter().position(|&p| p == id) {

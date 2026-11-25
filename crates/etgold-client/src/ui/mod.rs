@@ -140,10 +140,6 @@ impl Plugin for EtUiPlugin {
                 ),
             )
             .add_systems(
-                OnExit(UiScreen::MainMenu),
-                close_main_menu_modals_on_exit_system,
-            )
-            .add_systems(
                 Update,
                 (
                     vfs_assets::load_ui_vfs_assets_system,
@@ -319,6 +315,7 @@ fn dispatch_ui_console_commands_system(
 /// Snapshot of which centered front-end modals were open on the previous frame.
 #[derive(Default, Clone, Copy)]
 struct FrontendModalSnapshot {
+    prev_screen: Option<UiScreen>,
     settings: bool,
     map_explorer: bool,
     profiles: bool,
@@ -328,9 +325,11 @@ struct FrontendModalSnapshot {
     irc: bool,
 }
 
-/// Ensures at most one centered front-end modal is open at a time on `UiScreen::MainMenu` so
-/// Options, Explore Map, Profiles, Replays, Credits, Changelog, and IRC Chat never stack on top
-/// of each other.
+/// Coordinates centered front-end modals on `UiScreen::MainMenu`:
+/// 1. Enforces mutual exclusion so Options, Explore Map, Profiles, Replays, Credits, Changelog,
+///    and IRC Chat never stack on top of each other.
+/// 2. Closes any open Main Menu modal when genuinely leaving `UiScreen::MainMenu` for another
+///    screen (e.g., `ServerBrowser` or `InGame`), without misfiring on same-state transitions.
 #[allow(clippy::too_many_arguments)]
 fn coordinate_frontend_modals_system(
     screen: Res<State<UiScreen>>,
@@ -342,12 +341,36 @@ fn coordinate_frontend_modals_system(
     mut irc: Option<ResMut<crate::irc::IrcClient>>,
     mut prev: Local<FrontendModalSnapshot>,
 ) {
-    if *screen.get() != UiScreen::MainMenu {
-        *prev = FrontendModalSnapshot::default();
+    let current_screen = *screen.get();
+    if current_screen != UiScreen::MainMenu {
+        if prev.prev_screen == Some(UiScreen::MainMenu) {
+            overlays.show_settings = false;
+            if let Some(m) = map_explorer.as_deref_mut() {
+                m.close_modal();
+            }
+            if let Some(p) = profiles.as_deref_mut() {
+                p.open = false;
+            }
+            if let Some(d) = demos.as_deref_mut() {
+                d.show_browser = false;
+            }
+            if let Some(c) = credits.as_deref_mut() {
+                c.show_credits = false;
+                c.show_changelog = false;
+            }
+            if let Some(i) = irc.as_deref_mut() {
+                i.show_pane = false;
+            }
+        }
+        *prev = FrontendModalSnapshot {
+            prev_screen: Some(current_screen),
+            ..FrontendModalSnapshot::default()
+        };
         return;
     }
 
     let cur = FrontendModalSnapshot {
+        prev_screen: Some(current_screen),
         settings: overlays.show_settings,
         map_explorer: map_explorer.as_deref().is_some_and(|m| m.open),
         profiles: profiles.as_deref().is_some_and(|p| p.open),
@@ -431,6 +454,7 @@ fn coordinate_frontend_modals_system(
     }
 
     *prev = FrontendModalSnapshot {
+        prev_screen: Some(current_screen),
         settings: overlays.show_settings,
         map_explorer: map_explorer.as_deref().is_some_and(|m| m.open),
         profiles: profiles.as_deref().is_some_and(|p| p.open),
@@ -439,35 +463,6 @@ fn coordinate_frontend_modals_system(
         changelog: credits.as_deref().is_some_and(|c| c.show_changelog),
         irc: irc.as_deref().is_some_and(|i| i.show_pane),
     };
-}
-
-/// Closes Main Menu centered modals when transitioning away from `UiScreen::MainMenu` (e.g., to
-/// the Server Browser or InGame) so they never linger over the next screen.
-fn close_main_menu_modals_on_exit_system(
-    mut overlays: ResMut<UiOverlays>,
-    mut map_explorer: Option<ResMut<MapExplorerState>>,
-    mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
-    mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
-    mut credits: Option<ResMut<credits::CreditsUiState>>,
-    mut irc: Option<ResMut<crate::irc::IrcClient>>,
-) {
-    overlays.show_settings = false;
-    if let Some(m) = map_explorer.as_deref_mut() {
-        m.close_modal();
-    }
-    if let Some(p) = profiles.as_deref_mut() {
-        p.open = false;
-    }
-    if let Some(d) = demos.as_deref_mut() {
-        d.show_browser = false;
-    }
-    if let Some(c) = credits.as_deref_mut() {
-        c.show_credits = false;
-        c.show_changelog = false;
-    }
-    if let Some(i) = irc.as_deref_mut() {
-        i.show_pane = false;
-    }
 }
 
 /// Synchronizes [`InputState::capture_gameplay_input`] and [`InputSettings`] from UI focus and cvars.

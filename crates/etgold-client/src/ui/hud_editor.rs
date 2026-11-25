@@ -209,15 +209,20 @@ pub fn render_hud_editor_system(
     }
 
     // --- Side panel -------------------------------------------------------------------------
-    let mut close = false;
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut save = false;
+    let panel_w = (content.width() - 24.0).clamp(300.0, 380.0);
+    let panel_max_h = (content.height() - 48.0).clamp(280.0, 660.0);
+    let default_x = (content.min.x + (content.width() - panel_w) * 0.5).max(content.min.x + 12.0);
+    let default_y = (content.min.y + 24.0).min(content.max.y - 160.0);
     egui::Window::new("HUD Editor")
         .id(egui::Id::new("etgold_hud_editor"))
         .title_bar(false)
         .frame(et_ingame_frame())
         .collapsible(false)
-        .default_pos(content.min + egui::vec2(content.width() * 0.5 - 180.0, 40.0))
-        .default_width(360.0)
+        .default_pos(egui::pos2(default_x, default_y))
+        .default_width(panel_w)
+        .max_height(panel_max_h)
         .resizable(true)
         .show(ctx, |ui| {
             et_titlebar(ui, "HUD EDITOR", |ui| {
@@ -229,240 +234,249 @@ pub fn render_hud_editor_system(
                 }
             });
             ui.add_space(6.0);
-            let active_name = layout.active_hud().name.clone();
-            let builtin = layout.active_hud().builtin;
-            et_subwindow(ui, "HUD PROFILE", |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("HUD:");
-                    egui::ComboBox::from_id_salt("etgold_hud_select")
-                        .selected_text(active_name.as_str())
-                        .show_ui(ui, |ui| {
-                            let names: Vec<(usize, String, bool)> = layout
-                                .huds
-                                .iter()
-                                .enumerate()
-                                .map(|(i, h)| (i, h.name.clone(), h.builtin))
-                                .collect();
-                            for (i, name, builtin) in names {
-                                let label = if builtin {
-                                    format!("{i}: {name}")
-                                } else {
-                                    format!("{i}: {name} *")
-                                };
-                                if ui.selectable_label(i == layout.active, label).clicked() {
-                                    let value = if i == 0 { "0".to_owned() } else { name };
-                                    let _ = cvars.0.set("cg_altHud", &value);
-                                    layout.select(&value);
-                                    state.rename.clear();
-                                }
-                            }
-                        });
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if et_button(ui, "CLONE", egui::vec2(66.0, 22.0)).clicked() {
-                        let name = layout.clone_active();
-                        let _ = cvars.0.set("cg_altHud", &name);
-                        state.rename.clear();
-                    }
-                    if ui
-                        .add_enabled_ui(!builtin, |ui| {
-                            et_button(ui, "DELETE", egui::vec2(68.0, 22.0))
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        let idx = layout.active;
-                        layout.huds.remove(idx);
-                        layout.active = 0;
-                        layout.dirty = true;
-                        state.rename.clear();
-                        let _ = cvars.0.set("cg_altHud", "0");
-                    }
-                    if et_primary_button(ui, "SAVE", egui::vec2(66.0, 22.0)).clicked() {
-                        save = true;
-                    }
-                    if et_cancel_button(ui, "CLOSE", egui::vec2(66.0, 22.0)).clicked() {
-                        close = true;
-                    }
-                });
-                if !builtin {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Name:");
-                        if state.rename.is_empty() {
-                            state.rename.clone_from(&active_name);
-                        }
-                        let resp = ui.text_edit_singleline(&mut state.rename);
-                        let wanted = state.rename.trim().to_owned();
-                        if resp.lost_focus()
-                            && !wanted.is_empty()
-                            && wanted != active_name
-                            && !layout
-                                .huds
-                                .iter()
-                                .any(|h| h.name.eq_ignore_ascii_case(&wanted))
-                        {
-                            let idx = layout.active;
-                            layout.huds[idx].name.clone_from(&wanted);
-                            layout.dirty = true;
-                            let _ = cvars.0.set("cg_altHud", &wanted);
-                        }
-                    });
-                } else {
-                    state.rename.clear();
-                    ui.label(
-                        egui::RichText::new("Built-in HUD: the first edit creates a copy.")
-                            .size(11.0)
-                            .color(egui_colors::TEXT_MUTED),
-                    );
-                }
-                ui.checkbox(&mut state.show_hidden, "Show hidden components");
-            });
-            ui.add_space(6.0);
-
-            let names: Vec<(String, bool)> = layout
-                .active_hud()
-                .components
-                .iter()
-                .map(|(n, c)| (n.clone(), c.visible))
-                .collect();
-            et_subwindow(ui, "COMPONENTS", |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("etgold_hud_components")
-                    .max_height(170.0)
-                    .show(ui, |ui| {
-                        for (name, visible) in names {
-                            ui.horizontal(|ui| {
-                                let mut v = visible;
-                                if ui.checkbox(&mut v, "").changed() {
-                                    edit_component(&mut layout, &mut cvars, &name, |c| {
-                                        c.visible = v;
-                                    });
-                                }
-                                let selected = state.selected.as_deref() == Some(name.as_str());
-                                if ui.selectable_label(selected, name.as_str()).clicked() {
-                                    state.selected = Some(name.clone());
-                                }
-                            });
-                        }
-                    });
-            });
-            ui.add_space(6.0);
-
-            let Some(name) = state.selected.clone() else {
-                ui.label(
-                    egui::RichText::new("Click a component to edit it.")
-                        .color(egui_colors::TEXT_MUTED),
-                );
-                return;
-            };
-            let Some(original) = layout.active_hud().components.get(&name).cloned() else {
-                return;
-            };
-            let mut c = original.clone();
-            let mut reset = false;
-            et_subwindow(ui, &name.to_ascii_uppercase(), |ui| {
-                egui::Grid::new("etgold_hud_component_grid")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Visible");
-                        ui.checkbox(&mut c.visible, "");
-                        ui.end_row();
-                        ui.label("X / Y");
+            egui::ScrollArea::vertical()
+                .id_salt("etgold_hud_editor_body_scroll")
+                .max_height((panel_max_h - 46.0).max(200.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let active_name = layout.active_hud().name.clone();
+                    let builtin = layout.active_hud().builtin;
+                    et_subwindow(ui, "HUD PROFILE", |ui| {
                         ui.horizontal(|ui| {
-                            ui.add(egui::DragValue::new(&mut c.rect.x).speed(0.5));
-                            ui.add(egui::DragValue::new(&mut c.rect.y).speed(0.5));
-                        });
-                        ui.end_row();
-                        ui.label("W / H");
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut c.rect.w)
-                                    .speed(0.5)
-                                    .range(1.0..=640.0),
-                            );
-                            ui.add(
-                                egui::DragValue::new(&mut c.rect.h)
-                                    .speed(0.5)
-                                    .range(1.0..=480.0),
-                            );
-                        });
-                        ui.end_row();
-                        for (label, point) in [
-                            ("Anchor", &mut c.anchor),
-                            ("Parent anchor", &mut c.parent_anchor),
-                        ] {
-                            ui.label(label);
-                            egui::ComboBox::from_id_salt(("etgold_hud_anchor", label))
-                                .selected_text(point.label())
+                            ui.label("HUD:");
+                            egui::ComboBox::from_id_salt("etgold_hud_select")
+                                .selected_text(active_name.as_str())
                                 .show_ui(ui, |ui| {
-                                    for p in AnchorPoint::ALL {
-                                        ui.selectable_value(point, p, p.label());
+                                    let names: Vec<(usize, String, bool)> = layout
+                                        .huds
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(i, h)| (i, h.name.clone(), h.builtin))
+                                        .collect();
+                                    for (i, name, builtin) in names {
+                                        let label = if builtin {
+                                            format!("{i}: {name}")
+                                        } else {
+                                            format!("{i}: {name} *")
+                                        };
+                                        if ui.selectable_label(i == layout.active, label).clicked()
+                                        {
+                                            let value = if i == 0 { "0".to_owned() } else { name };
+                                            let _ = cvars.0.set("cg_altHud", &value);
+                                            layout.select(&value);
+                                            state.rename.clear();
+                                        }
                                     }
                                 });
-                            ui.end_row();
-                        }
-                        ui.label("Parent");
-                        egui::ComboBox::from_id_salt("etgold_hud_parent")
-                            .selected_text(c.parent.as_deref().unwrap_or("screen"))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut c.parent, None, "screen");
-                                for other in layout.active_hud().components.keys() {
-                                    if *other != name {
-                                        ui.selectable_value(
-                                            &mut c.parent,
-                                            Some(other.clone()),
-                                            other.as_str(),
-                                        );
-                                    }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            if et_button(ui, "CLONE", egui::vec2(66.0, 22.0)).clicked() {
+                                let name = layout.clone_active();
+                                let _ = cvars.0.set("cg_altHud", &name);
+                                state.rename.clear();
+                            }
+                            if ui
+                                .add_enabled_ui(!builtin, |ui| {
+                                    et_button(ui, "DELETE", egui::vec2(68.0, 22.0))
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                let idx = layout.active;
+                                layout.huds.remove(idx);
+                                layout.active = 0;
+                                layout.dirty = true;
+                                state.rename.clear();
+                                let _ = cvars.0.set("cg_altHud", "0");
+                            }
+                            if et_primary_button(ui, "SAVE", egui::vec2(66.0, 22.0)).clicked() {
+                                save = true;
+                            }
+                            if et_cancel_button(ui, "CLOSE", egui::vec2(66.0, 22.0)).clicked() {
+                                close = true;
+                            }
+                        });
+                        if !builtin {
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label("Name:");
+                                if state.rename.is_empty() {
+                                    state.rename.clone_from(&active_name);
+                                }
+                                let resp = ui.text_edit_singleline(&mut state.rename);
+                                let wanted = state.rename.trim().to_owned();
+                                if resp.lost_focus()
+                                    && !wanted.is_empty()
+                                    && wanted != active_name
+                                    && !layout
+                                        .huds
+                                        .iter()
+                                        .any(|h| h.name.eq_ignore_ascii_case(&wanted))
+                                {
+                                    let idx = layout.active;
+                                    layout.huds[idx].name.clone_from(&wanted);
+                                    layout.dirty = true;
+                                    let _ = cvars.0.set("cg_altHud", &wanted);
                                 }
                             });
-                        ui.end_row();
-                        ui.label("Scale %");
-                        ui.add(
-                            egui::DragValue::new(&mut c.scale)
-                                .speed(1.0)
-                                .range(10.0..=400.0),
-                        );
-                        ui.end_row();
-                        ui.label("Style");
-                        ui.add(egui::DragValue::new(&mut c.style));
-                        ui.end_row();
-                        rgba_edit(ui, "Main colour", &mut c.main_color);
-                        rgba_edit(ui, "Secondary colour", &mut c.secondary_color);
-                        ui.label("Background");
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut c.show_background, "");
-                            ui.color_edit_button_rgba_unmultiplied(&mut c.background_color);
-                        });
-                        ui.end_row();
-                        ui.label("Border");
-                        ui.horizontal(|ui| {
-                            ui.checkbox(&mut c.show_border, "");
-                            ui.color_edit_button_rgba_unmultiplied(&mut c.border_color);
-                        });
-                        ui.end_row();
+                        } else {
+                            state.rename.clear();
+                            ui.label(
+                                egui::RichText::new("Built-in HUD: the first edit creates a copy.")
+                                    .size(11.0)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        }
+                        ui.checkbox(&mut state.show_hidden, "Show hidden components");
                     });
-                ui.add_space(4.0);
-                if et_button(ui, "RESET TO STOCK", egui::vec2(130.0, 22.0)).clicked() {
-                    reset = true;
-                }
-            });
-            if reset {
-                if let Some(stock) = crate::ui::hud_layout::stock_components().remove(&name) {
-                    edit_component(&mut layout, &mut cvars, &name, |comp| *comp = stock);
-                }
-            } else if c != original {
-                let anchors_changed = c.anchor != original.anchor
-                    || c.parent_anchor != original.parent_anchor
-                    || c.parent != original.parent;
-                if anchors_changed {
-                    rebase_component(&mut layout, &mut cvars, &name, &c);
-                } else {
-                    edit_component(&mut layout, &mut cvars, &name, |comp| *comp = c);
-                }
-            }
+                    ui.add_space(6.0);
+
+                    let names: Vec<(String, bool)> = layout
+                        .active_hud()
+                        .components
+                        .iter()
+                        .map(|(n, c)| (n.clone(), c.visible))
+                        .collect();
+                    et_subwindow(ui, "COMPONENTS", |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("etgold_hud_components")
+                            .max_height(170.0)
+                            .show(ui, |ui| {
+                                for (name, visible) in names {
+                                    ui.horizontal(|ui| {
+                                        let mut v = visible;
+                                        if ui.checkbox(&mut v, "").changed() {
+                                            edit_component(&mut layout, &mut cvars, &name, |c| {
+                                                c.visible = v;
+                                            });
+                                        }
+                                        let selected =
+                                            state.selected.as_deref() == Some(name.as_str());
+                                        if ui.selectable_label(selected, name.as_str()).clicked() {
+                                            state.selected = Some(name.clone());
+                                        }
+                                    });
+                                }
+                            });
+                    });
+                    ui.add_space(6.0);
+
+                    let Some(name) = state.selected.clone() else {
+                        ui.label(
+                            egui::RichText::new("Click a component to edit it.")
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        return;
+                    };
+                    let Some(original) = layout.active_hud().components.get(&name).cloned() else {
+                        return;
+                    };
+                    let mut c = original.clone();
+                    let mut reset = false;
+                    et_subwindow(ui, &name.to_ascii_uppercase(), |ui| {
+                        egui::Grid::new("etgold_hud_component_grid")
+                            .num_columns(2)
+                            .show(ui, |ui| {
+                                ui.label("Visible");
+                                ui.checkbox(&mut c.visible, "");
+                                ui.end_row();
+                                ui.label("X / Y");
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut c.rect.x).speed(0.5));
+                                    ui.add(egui::DragValue::new(&mut c.rect.y).speed(0.5));
+                                });
+                                ui.end_row();
+                                ui.label("W / H");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut c.rect.w)
+                                            .speed(0.5)
+                                            .range(1.0..=640.0),
+                                    );
+                                    ui.add(
+                                        egui::DragValue::new(&mut c.rect.h)
+                                            .speed(0.5)
+                                            .range(1.0..=480.0),
+                                    );
+                                });
+                                ui.end_row();
+                                for (label, point) in [
+                                    ("Anchor", &mut c.anchor),
+                                    ("Parent anchor", &mut c.parent_anchor),
+                                ] {
+                                    ui.label(label);
+                                    egui::ComboBox::from_id_salt(("etgold_hud_anchor", label))
+                                        .selected_text(point.label())
+                                        .show_ui(ui, |ui| {
+                                            for p in AnchorPoint::ALL {
+                                                ui.selectable_value(point, p, p.label());
+                                            }
+                                        });
+                                    ui.end_row();
+                                }
+                                ui.label("Parent");
+                                egui::ComboBox::from_id_salt("etgold_hud_parent")
+                                    .selected_text(c.parent.as_deref().unwrap_or("screen"))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut c.parent, None, "screen");
+                                        for other in layout.active_hud().components.keys() {
+                                            if *other != name {
+                                                ui.selectable_value(
+                                                    &mut c.parent,
+                                                    Some(other.clone()),
+                                                    other.as_str(),
+                                                );
+                                            }
+                                        }
+                                    });
+                                ui.end_row();
+                                ui.label("Scale %");
+                                ui.add(
+                                    egui::DragValue::new(&mut c.scale)
+                                        .speed(1.0)
+                                        .range(10.0..=400.0),
+                                );
+                                ui.end_row();
+                                ui.label("Style");
+                                ui.add(egui::DragValue::new(&mut c.style));
+                                ui.end_row();
+                                rgba_edit(ui, "Main colour", &mut c.main_color);
+                                rgba_edit(ui, "Secondary colour", &mut c.secondary_color);
+                                ui.label("Background");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut c.show_background, "");
+                                    ui.color_edit_button_rgba_unmultiplied(&mut c.background_color);
+                                });
+                                ui.end_row();
+                                ui.label("Border");
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut c.show_border, "");
+                                    ui.color_edit_button_rgba_unmultiplied(&mut c.border_color);
+                                });
+                                ui.end_row();
+                            });
+                        ui.add_space(4.0);
+                        if et_button(ui, "RESET TO STOCK", egui::vec2(130.0, 22.0)).clicked() {
+                            reset = true;
+                        }
+                    });
+                    if reset {
+                        if let Some(stock) = crate::ui::hud_layout::stock_components().remove(&name)
+                        {
+                            edit_component(&mut layout, &mut cvars, &name, |comp| *comp = stock);
+                        }
+                    } else if c != original {
+                        let anchors_changed = c.anchor != original.anchor
+                            || c.parent_anchor != original.parent_anchor
+                            || c.parent != original.parent;
+                        if anchors_changed {
+                            rebase_component(&mut layout, &mut cvars, &name, &c);
+                        } else {
+                            edit_component(&mut layout, &mut cvars, &name, |comp| *comp = c);
+                        }
+                    }
+                });
         });
 
     if save || (close && layout.dirty) {
