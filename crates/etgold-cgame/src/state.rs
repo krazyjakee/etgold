@@ -1,0 +1,921 @@
+//! Unified `CGameState` (scoreboard, fireteams, command map objectives, votes, class HUD state)
+//! and [`CGameRuntime`] implementing [`CGameModule`] across interpolation, prediction, weapons,
+//! events, and objectives for Issues #18, #23, #26, and #27.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use etgold_net::{Gamestate, PlayerState, Snapshot, UserCmd};
+use etgold_physics::{ClipMap, PmoveConfig, calc_lean_view_origin};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use tracing::debug;
+
+use crate::classes::{
+    ClassSpecificState, ClassStateUpdate, PlayerClass, Team, primary_weapons_for,
+};
+use crate::engine_api::{
+    CGameError, CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameModule, CGameOutput,
+    CGameRenderEvent, ClientEngineApi, HudAlertChannel,
+};
+use crate::events::{EventContext, EventDispatcher};
+use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
+use crate::objectives::{
+    ActiveVote, ConfigstringDecoder, DecodedConfigstring, FireteamInfo, GameStateKind, MatchInfo,
+    ObjectiveMarker, ObjectiveState, PlayerInfo, SpawnPointInfo, VOTE_DURATION_MS,
+};
+use crate::predict::PredictionState;
+use crate::weapons::{ViewModelState, WeaponId};
+
+/// Maximum retained entries in the rolling HUD kill feed.
+pub const MAX_KILL_FEED_ENTRIES: usize = 8;
+
+/// Limbo menu selection state (team, class, primary weapon, spawnpoint).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimboState {
+    /// Whether the Limbo overlay is open.
+    pub open: bool,
+    /// Pending selected team.
+    pub selected_team: Team,
+    /// Pending selected class.
+    pub selected_class: PlayerClass,
+    /// Pending selected primary weapon.
+    pub selected_weapon: WeaponId,
+    /// Selected spawnpoint index (`0` = default auto-spawn, `1..=16` = specific spawn).
+    pub selected_spawn_point: u8,
+}
+
+impl Default for LimboState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            selected_team: Team::Allies,
+            selected_class: PlayerClass::Soldier,
+            selected_weapon: WeaponId::Thompson,
+            selected_spawn_point: 0,
+        }
+    }
+}
+
+impl LimboState {
+    /// Build reliable `team` / `class` / `setspawnpt` client commands for the current Limbo
+    /// selection, validating weapon availability against `(selected_team, selected_class)`.
+    #[must_use]
+    pub fn build_commit_commands(&self) -> Vec<String> {
+        let mut cmds = Vec::new();
+        let team_tok = match self.selected_team {
+            Team::Axis => "r",
+            Team::Allies => "b",
+            Team::Spectator | Team::Free => "s",
+        };
+        if matches!(self.selected_team, Team::Spectator | Team::Free) {
+            cmds.push("team s".to_owned());
+            return cmds;
+        }
+
+        let allowed = primary_weapons_for(self.selected_team, self.selected_class);
+        let weapon = if allowed.contains(&self.selected_weapon) {
+            self.selected_weapon
+        } else {
+            allowed.first().copied().unwrap_or(WeaponId::None)
+        };
+        cmds.push(format!(
+            "team {team_tok} {} {}",
+            self.selected_class as u8,
+            weapon.as_i32()
+        ));
+        cmds.push(format!("setspawnpt {}", self.selected_spawn_point));
+        cmds
+    }
+}
+
+/// Complete client-side game state backing the HUD, Scoreboard, Command Map, and Limbo menu.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CGameState {
+    /// Local client slot (`0..63`), set from `Gamestate` or `Snapshot::player_state`.
+    pub local_client_num: i32,
+    /// Latest server simulation timestamp in milliseconds.
+    pub server_time_ms: i32,
+    /// Global match info, timers, and reinforcement waves.
+    pub match_info: MatchInfo,
+    /// Connected players keyed by `client_num` (`0..63`).
+    pub players: BTreeMap<i32, PlayerInfo>,
+    /// Active fireteams keyed by fireteam ID (`0..11`).
+    pub fireteams: BTreeMap<u8, FireteamInfo>,
+    /// Command Map objective markers keyed by objective index (`0..17`).
+    pub objectives: BTreeMap<u8, ObjectiveMarker>,
+    /// Limbo / Command Map spawnpoints keyed by slot (`0..15`).
+    pub spawn_points: BTreeMap<u8, SpawnPointInfo>,
+    /// Networked model table (`CS_MODELS`, index `0..255` -> VFS path).
+    pub models: BTreeMap<usize, String>,
+    /// Networked sound table (`CS_SOUNDS`, index `0..255` -> VFS path).
+    pub sounds: BTreeMap<usize, String>,
+    /// Currently open vote, if any.
+    pub active_vote: Option<ActiveVote>,
+    /// Rolling killfeed history.
+    pub kill_feed: VecDeque<CGameKillFeedEntry>,
+    /// Active local player class-specific HUD state.
+    pub class_state: ClassSpecificState,
+    /// Local Limbo menu selection state.
+    pub limbo: LimboState,
+    /// Latest centerprint message text, if any.
+    pub last_center_print: Option<String>,
+}
+
+impl CGameState {
+    /// Create an empty [`CGameState`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reset all level-scoped state (players, objectives, models, sounds, votes).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Populate all configstrings and `local_client_num` from an initial [`Gamestate`].
+    pub fn apply_gamestate(&mut self, gs: &Gamestate) {
+        self.reset();
+        self.local_client_num = gs.client_num;
+        for (&idx, val) in &gs.configstrings {
+            self.apply_configstring(idx, val);
+        }
+    }
+
+    /// Decode and apply a single Protocol 84 configstring `(index, value)`.
+    pub fn apply_configstring(&mut self, index: u16, value: &str) {
+        match ConfigstringDecoder::decode(index, value) {
+            DecodedConfigstring::ServerInfo(info) => {
+                if let Some(m) = info.get("mapname") {
+                    self.match_info.map_name = m.to_owned();
+                }
+                if let Some(h) = info.get("sv_hostname") {
+                    self.match_info.hostname = h.to_owned();
+                }
+                if let Some(tl) = info.get("timelimit").and_then(|v| v.parse::<f32>().ok()) {
+                    self.match_info.time_limit_min = tl;
+                }
+                if let Some(v) = info.get("g_redlimbotime").and_then(|s| s.parse::<i32>().ok()) {
+                    self.match_info.axis_reinforce_interval_ms = v;
+                }
+                if let Some(v) = info
+                    .get("g_bluelimbotime")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.match_info.allies_reinforce_interval_ms = v;
+                }
+                if let Some(v) = info
+                    .get("g_soldierChargeTime")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.match_info.charge_config.soldier_ms = v;
+                }
+                if let Some(v) = info
+                    .get("g_medicChargeTime")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.match_info.charge_config.medic_ms = v;
+                }
+                if let Some(v) = info
+                    .get("g_engineerChargeTime")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.match_info.charge_config.engineer_ms = v;
+                }
+                if let Some(v) = info
+                    .get("g_LTChargeTime")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.match_info.charge_config.fieldops_ms = v;
+                }
+                if let Some(v) = info
+                    .get("g_covertopschargeTime")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
+                    self.match_info.charge_config.covertops_ms = v;
+                }
+            }
+            DecodedConfigstring::SystemInfo(info) => {
+                if let Some(fps) = info
+                    .get("sv_fps")
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .filter(|&f| f > 0)
+                {
+                    self.match_info.sv_fps = fps;
+                }
+                if let Some(pure) = info.get("sv_pure").and_then(|v| v.parse::<i32>().ok()) {
+                    self.match_info.sv_pure = pure != 0;
+                }
+            }
+            DecodedConfigstring::MapMessage(msg) => {
+                self.match_info.map_message = msg;
+            }
+            DecodedConfigstring::WarmupEndTime(t) => {
+                self.match_info.warmup_end_time_ms = t;
+            }
+            DecodedConfigstring::VoteTime(start_time_ms) => {
+                if start_time_ms <= 0 {
+                    self.active_vote = None;
+                } else {
+                    let vote = self.active_vote.get_or_insert_with(|| ActiveVote {
+                        start_time_ms,
+                        vote_string: String::new(),
+                        yes_votes: 0,
+                        no_votes: 0,
+                        duration_ms: VOTE_DURATION_MS,
+                    });
+                    vote.start_time_ms = start_time_ms;
+                }
+            }
+            DecodedConfigstring::VoteString(text) => {
+                let vote = self.active_vote.get_or_insert_with(|| ActiveVote {
+                    start_time_ms: self.server_time_ms,
+                    vote_string: String::new(),
+                    yes_votes: 0,
+                    no_votes: 0,
+                    duration_ms: VOTE_DURATION_MS,
+                });
+                vote.vote_string = text;
+            }
+            DecodedConfigstring::VoteYes(yes) => {
+                if let Some(vote) = &mut self.active_vote {
+                    vote.yes_votes = yes;
+                }
+            }
+            DecodedConfigstring::VoteNo(no) => {
+                if let Some(vote) = &mut self.active_vote {
+                    vote.no_votes = no;
+                }
+            }
+            DecodedConfigstring::GameVersion(ver) => {
+                self.match_info.game_version = ver;
+            }
+            DecodedConfigstring::LevelStartTime(t) => {
+                self.match_info.level_start_time_ms = t;
+            }
+            DecodedConfigstring::Intermission(active) => {
+                if active {
+                    self.match_info.game_state = GameStateKind::Intermission;
+                }
+            }
+            DecodedConfigstring::MultiInfo {
+                defender,
+                num_objectives,
+            } => {
+                self.match_info.defender_team = defender;
+                self.match_info.num_objectives = num_objectives;
+            }
+            DecodedConfigstring::MapWinner(winner) => {
+                self.match_info.winner = winner;
+            }
+            DecodedConfigstring::WolfInfo {
+                game_state,
+                axis_offset_ms,
+                allies_offset_ms,
+            } => {
+                self.match_info.game_state = game_state;
+                if let Some(v) = axis_offset_ms {
+                    self.match_info.axis_reinforce_offset_ms = v;
+                }
+                if let Some(v) = allies_offset_ms {
+                    self.match_info.allies_reinforce_offset_ms = v;
+                }
+            }
+            DecodedConfigstring::MainAxisObjective(idx) => {
+                self.match_info.main_axis_objective = idx;
+            }
+            DecodedConfigstring::MainAlliesObjective(idx) => {
+                self.match_info.main_allies_objective = idx;
+            }
+            DecodedConfigstring::Model { index, path } => {
+                if path.is_empty() {
+                    self.models.remove(&index);
+                } else {
+                    self.models.insert(index, path);
+                }
+            }
+            DecodedConfigstring::Sound { index, path } => {
+                if path.is_empty() {
+                    self.sounds.remove(&index);
+                } else {
+                    self.sounds.insert(index, path);
+                }
+            }
+            DecodedConfigstring::Player { client_num, info } => {
+                if let Some(mut p) = info {
+                    if let Some(prev) = self.players.get(&client_num) {
+                        p.score = prev.score;
+                        p.ping = prev.ping;
+                        p.fireteam_id = prev.fireteam_id;
+                    }
+                    self.players.insert(client_num, p);
+                } else {
+                    self.players.remove(&client_num);
+                }
+            }
+            DecodedConfigstring::SpawnTarget { index, spawn } => {
+                if let Some(s) = spawn {
+                    self.spawn_points.insert(index, s);
+                } else {
+                    self.spawn_points.remove(&index);
+                }
+            }
+            DecodedConfigstring::OidTrigger { index, name } => {
+                if name.is_empty() {
+                    self.objectives.remove(&index);
+                } else {
+                    let entry = self.objectives.entry(index).or_insert_with(|| ObjectiveMarker {
+                        index,
+                        name: String::new(),
+                        owner: Team::Free,
+                        origin: Vec3::ZERO,
+                        state: ObjectiveState::Active,
+                        constructible_stage: 0,
+                    });
+                    entry.name = name;
+                }
+            }
+            DecodedConfigstring::OidData {
+                index,
+                owner,
+                origin,
+                state,
+                stage,
+            } => {
+                let entry = self.objectives.entry(index).or_insert_with(|| ObjectiveMarker {
+                    index,
+                    name: format!("Objective {}", index + 1),
+                    owner,
+                    origin,
+                    state,
+                    constructible_stage: stage,
+                });
+                entry.owner = owner;
+                entry.origin = origin;
+                entry.state = state;
+                entry.constructible_stage = stage;
+            }
+            DecodedConfigstring::Fireteam { id, fireteam } => {
+                if let Some(ft) = fireteam {
+                    for &member in &ft.members {
+                        if let Some(player) = self.players.get_mut(&member) {
+                            player.fireteam_id = Some(ft.id);
+                        }
+                    }
+                    self.fireteams.insert(id, ft);
+                } else if let Some(old) = self.fireteams.remove(&id) {
+                    for member in old.members {
+                        if let Some(player) = self.players.get_mut(&member)
+                            && player.fireteam_id == Some(old.id)
+                        {
+                            player.fireteam_id = None;
+                        }
+                    }
+                }
+            }
+            DecodedConfigstring::Other { .. } => {}
+        }
+    }
+
+    /// Process a reliable `svc_serverCommand` string (`cs`, `scores`, `cp`, `cpm`, `print`, `chat`).
+    pub fn apply_server_command(&mut self, command: &str, out: &mut CGameOutput) {
+        let trimmed = command.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let head = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("").trim();
+
+        match head {
+            "cs" => {
+                let mut cs_parts = rest.splitn(2, char::is_whitespace);
+                if let Some(idx_str) = cs_parts.next()
+                    && let Ok(idx) = idx_str.parse::<u16>()
+                {
+                    let raw_val = cs_parts.next().unwrap_or("").trim();
+                    let unquoted = raw_val
+                        .strip_prefix('"')
+                        .and_then(|s| s.strip_suffix('"'))
+                        .unwrap_or(raw_val);
+                    self.apply_configstring(idx, unquoted);
+                }
+            }
+            "scores" => {
+                // W:ET format: `scores <num_players> <team1_score> <team2_score> (<client> <score> <ping> ...)`
+                let toks: Vec<&str> = rest.split_whitespace().collect();
+                if let Some(count) = toks.first().and_then(|s| s.parse::<usize>().ok()) {
+                    let mut i = 3usize;
+                    for _ in 0..count {
+                        if i + 2 >= toks.len() {
+                            break;
+                        }
+                        if let (Ok(cid), Ok(score), Ok(ping)) = (
+                            toks[i].parse::<i32>(),
+                            toks[i + 1].parse::<i32>(),
+                            toks[i + 2].parse::<i32>(),
+                        ) && let Some(p) = self.players.get_mut(&cid)
+                        {
+                            p.score = score;
+                            p.ping = ping;
+                        }
+                        // Standard W:ET `scores` sends 13 tokens per player; fallback to stride 3
+                        // for compact synthetic test commands when remaining length is small.
+                        if i + 13 <= toks.len() && count * 13 + 3 <= toks.len() {
+                            i += 13;
+                        } else {
+                            i += 3;
+                        }
+                    }
+                }
+            }
+            "cp" => {
+                let msg = unquote(rest).to_owned();
+                self.last_center_print = Some(msg.clone());
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::CenterPrint,
+                    message: msg,
+                    team: None,
+                    duration_ms: 3000,
+                });
+            }
+            "cpm" => {
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Popup,
+                    message: unquote(rest).to_owned(),
+                    team: None,
+                    duration_ms: 4000,
+                });
+            }
+            "print" | "chat" | "tchat" => {
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Chat,
+                    message: unquote(rest).to_owned(),
+                    team: None,
+                    duration_ms: 5000,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Borrow the local player's [`PlayerInfo`], if present in `CS_PLAYERS`.
+    #[must_use]
+    pub fn local_player(&self) -> Option<&PlayerInfo> {
+        self.players.get(&self.local_client_num)
+    }
+
+    /// Build a scoreboard view sorted by team (`Axis`, `Allies`, `Spectator`) and descending score.
+    #[must_use]
+    pub fn scoreboard_sorted(&self) -> Vec<&PlayerInfo> {
+        let mut list: Vec<&PlayerInfo> = self.players.values().collect();
+        list.sort_by(|a, b| {
+            a.team
+                .cmp(&b.team)
+                .then_with(|| b.score.cmp(&a.score))
+                .then_with(|| a.client_num.cmp(&b.client_num))
+        });
+        list
+    }
+
+    /// Build a map of `client_num -> clean_name` for obituary / event dispatch.
+    #[must_use]
+    pub fn player_name_map(&self) -> BTreeMap<i32, String> {
+        self.players
+            .iter()
+            .map(|(&cid, p)| (cid, p.clean_name.clone()))
+            .collect()
+    }
+
+    /// Push new killfeed entries into the bounded rolling HUD history.
+    pub fn record_kill_feed(&mut self, entries: &[CGameKillFeedEntry]) {
+        for entry in entries {
+            if self.kill_feed.len() >= MAX_KILL_FEED_ENTRIES {
+                self.kill_feed.pop_front();
+            }
+            self.kill_feed.push_back(entry.clone());
+        }
+    }
+
+    /// Refresh class-specific client HUD state from the latest predicted player state and
+    /// interpolated world entities.
+    pub fn update_class_state(
+        &mut self,
+        predicted_ps: &PlayerState,
+        entities: &[InterpolatedEntity],
+    ) {
+        let (class, team, skill, disguised_name, disguised_rank) = match self.local_player() {
+            Some(p) => (
+                p.class,
+                p.team,
+                p.active_class_skill_level(),
+                p.disguised_name.as_deref(),
+                p.disguised_rank,
+            ),
+            None => (
+                PlayerClass::from_i32(i32::from(predicted_ps.stats[5]))
+                    .unwrap_or(PlayerClass::Soldier),
+                Team::from_i32(predicted_ps.team_num),
+                0,
+                None,
+                0,
+            ),
+        };
+
+        self.class_state = ClassSpecificState::build_from_frame(&ClassStateUpdate {
+            class,
+            team,
+            primary_skill_level: skill,
+            disguised_name,
+            disguised_rank,
+            ps: predicted_ps,
+            entities,
+            server_time_ms: self.server_time_ms,
+            charge_config: &self.match_info.charge_config,
+        });
+    }
+}
+
+fn unquote(s: &str) -> &str {
+    s.strip_prefix('"')
+        .and_then(|v| v.strip_suffix('"'))
+        .unwrap_or(s)
+}
+
+/// Complete Pure-Rust `cgame` runtime integrating [`CGameState`], [`SnapshotInterpolator`],
+/// [`PredictionState`], [`ViewModelState`], and [`EventDispatcher`].
+#[derive(Debug, Clone)]
+pub struct CGameRuntime {
+    /// Decoded match, player, objective, and class HUD state.
+    pub state: CGameState,
+    /// Snapshot window & entity trajectory interpolator.
+    pub interpolator: SnapshotInterpolator,
+    /// Client-side movement prediction & `cg_errordecay` smoother.
+    pub prediction: PredictionState,
+    /// First-person viewmodel dynamics (bob, sway, recoil, overheat, scoped FOV).
+    pub viewmodel: ViewModelState,
+    /// Deduplicated entity & playerState event dispatcher.
+    pub events: EventDispatcher,
+    /// Latest interpolated visible entities from the most recent frame.
+    latest_entities: Vec<InterpolatedEntity>,
+    /// Whether [`CGameModule::init`] has been called.
+    initialized: bool,
+}
+
+impl Default for CGameRuntime {
+    fn default() -> Self {
+        Self::new(PmoveConfig::default())
+    }
+}
+
+impl CGameRuntime {
+    /// Construct a new [`CGameRuntime`] with the given [`PmoveConfig`].
+    #[must_use]
+    pub fn new(pmove_config: PmoveConfig) -> Self {
+        Self {
+            state: CGameState::new(),
+            interpolator: SnapshotInterpolator::new(),
+            prediction: PredictionState::new(pmove_config),
+            viewmodel: ViewModelState::default(),
+            events: EventDispatcher::new(),
+            latest_entities: Vec::new(),
+            initialized: false,
+        }
+    }
+
+    /// Execute a single `cgame` frame directly against a [`ClipMap`] without needing a trait
+    /// object wrapper (ergonomic helper for `etgold-client` ECS systems and tests).
+    pub fn tick_frame(
+        &mut self,
+        clipmap: &ClipMap,
+        input: CGameFrameInput,
+    ) -> Result<CGameOutput, CGameError> {
+        let mut out = CGameOutput::new();
+
+        self.interpolator.advance_time(input.cg_time_ms);
+        self.state.server_time_ms = input.cg_time_ms;
+
+        let interpolated = self.interpolator.interpolate_entities();
+        let dynamic_colliders = self
+            .interpolator
+            .build_dynamic_colliders(&interpolated, self.state.local_client_num);
+
+        // Predict local player state from the latest snapshot's authoritative PlayerState.
+        let predicted_ps = if let Some(snap) = self.interpolator.snap() {
+            let auth_ps = snap.player_state.clone();
+            if self.state.local_client_num == 0 && auth_ps.client_num != 0 {
+                self.state.local_client_num = auth_ps.client_num;
+            }
+            self.prediction
+                .predict_player_state(&auth_ps, input.cg_time_ms, clipmap, &dynamic_colliders)
+                .clone()
+        } else {
+            self.prediction.predicted_player_state().clone()
+        };
+
+        // Advance viewmodel bob/sway/recoil/overheat/FOV/crosshair spread.
+        self.viewmodel
+            .update(&predicted_ps, input.dt_sec, input.look_delta_deg, input.base_fov_deg);
+
+        // Refresh class-specific HUD state (Medic/Engineer/FieldOps/CovertOps/Soldier).
+        self.state.update_class_state(&predicted_ps, &interpolated);
+
+        // Apply Medic adrenaline FOV boost on top of viewmodel FOV when un-scoped.
+        let mut effective_fov = self.viewmodel.current_fov_deg;
+        if !self.viewmodel.is_scoped
+            && let ClassSpecificState::Medic(m) = &self.state.class_state
+        {
+            effective_fov += m.adrenaline_fov_boost_deg;
+        }
+
+        // Compute smoothed + wall-clipped leaning camera origin.
+        let smoothed_origin = self.prediction.smoothed_origin(input.cg_time_ms);
+        let eye_origin = calc_lean_view_origin(
+            smoothed_origin,
+            predicted_ps.viewheight,
+            predicted_ps.viewangles,
+            predicted_ps.leanf,
+            clipmap,
+        );
+
+        out.render.push(CGameRenderEvent::CameraUpdate {
+            origin: eye_origin,
+            angles_deg: predicted_ps.viewangles,
+            fov_x_deg: effective_fov,
+            leanf: predicted_ps.leanf,
+            scoped: self.viewmodel.is_scoped,
+        });
+
+        let active_def = self.viewmodel.active_weapon.def();
+        out.render.push(CGameRenderEvent::ViewModelUpdate {
+            weapon: self.viewmodel.active_weapon,
+            model_path: active_def.viewmodel_path.to_owned(),
+            offset: self.viewmodel.total_offset(),
+            angles_deg: self.viewmodel.total_angles_deg(),
+            overheat: self.viewmodel.overheat,
+            reload_progress: self.viewmodel.reload_progress(),
+            crosshair_spread: self.viewmodel.crosshair_spread_radius,
+        });
+
+        // Dispatch entity & local player events, and emit entity render sync commands.
+        let player_names = self.state.player_name_map();
+        let ev_ctx = EventContext {
+            sound_table: &self.state.sounds,
+            player_names: &player_names,
+            server_time_ms: input.cg_time_ms,
+        };
+
+        self.events
+            .dispatch_player_events(&predicted_ps, &ev_ctx, &mut out);
+
+        for ent in &interpolated {
+            self.events
+                .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, &mut out);
+
+            let model_path = if ent.model_index > 0 {
+                self.state.models.get(&(ent.model_index as usize)).cloned()
+            } else {
+                None
+            };
+            out.render.push(CGameRenderEvent::EntitySync {
+                entity_num: ent.number,
+                origin: ent.origin,
+                angles_deg: ent.angles,
+                inline_model: ent.inline_model_index,
+                model_path,
+                weapon: WeaponId::from_i32(ent.weapon),
+                e_type: ent.e_type,
+            });
+        }
+
+        if !out.kill_feed.is_empty() {
+            self.state.record_kill_feed(&out.kill_feed);
+        }
+
+        self.latest_entities = interpolated;
+        Ok(out)
+    }
+}
+
+impl CGameModule for CGameRuntime {
+    fn init(&mut self, engine: &mut dyn ClientEngineApi) -> Result<(), CGameError> {
+        self.shutdown();
+        if let Some(decay) = engine
+            .get_cvar("cg_errordecay")
+            .and_then(|s| s.parse::<i32>().ok())
+        {
+            self.prediction.error_decay_ms = decay.clamp(0, 500);
+        }
+        if let Some(fixed) = engine
+            .get_cvar("pmove_fixed")
+            .and_then(|s| s.parse::<i32>().ok())
+        {
+            self.prediction.pmove_config.pmove_fixed = fixed != 0;
+        }
+        if let Some(msec) = engine
+            .get_cvar("pmove_msec")
+            .and_then(|s| s.parse::<i32>().ok())
+        {
+            self.prediction.pmove_config.pmove_msec = msec.clamp(8, 33);
+        }
+        self.initialized = true;
+        debug!("etgold-cgame initialized");
+        Ok(())
+    }
+
+    fn shutdown(&mut self) {
+        self.state.reset();
+        self.interpolator.reset();
+        self.prediction.reset();
+        self.viewmodel = ViewModelState::default();
+        self.events.reset();
+        self.latest_entities.clear();
+        self.initialized = false;
+    }
+
+    fn on_gamestate(&mut self, gamestate: &Gamestate) -> Result<(), CGameError> {
+        self.state.apply_gamestate(gamestate);
+        self.interpolator.reset();
+        self.prediction.reset();
+        self.events.reset();
+        Ok(())
+    }
+
+    fn on_configstring(&mut self, index: u16, value: &str) -> Result<(), CGameError> {
+        self.state.apply_configstring(index, value);
+        Ok(())
+    }
+
+    fn on_server_command(&mut self, command: &str) -> Result<CGameOutput, CGameError> {
+        let mut out = CGameOutput::new();
+        self.state.apply_server_command(command, &mut out);
+        Ok(out)
+    }
+
+    fn on_snapshot(&mut self, snapshot: Snapshot) -> Result<(), CGameError> {
+        if !snapshot.valid {
+            return Err(CGameError::InvalidSnapshot(
+                "attempted to ingest invalid snapshot".to_owned(),
+            ));
+        }
+        self.interpolator.push_snapshot(snapshot);
+        Ok(())
+    }
+
+    fn push_usercmd(&mut self, cmd: UserCmd) -> i32 {
+        self.prediction.record_usercmd(cmd)
+    }
+
+    fn frame(
+        &mut self,
+        engine: &mut dyn ClientEngineApi,
+        input: CGameFrameInput,
+    ) -> Result<CGameOutput, CGameError> {
+        if !self.initialized {
+            return Err(CGameError::NotInitialized);
+        }
+        let out = self.tick_frame(engine.clipmap(), input)?;
+        for cmd in &out.client_commands {
+            engine.send_client_command(cmd);
+        }
+        engine.submit_output(out.clone());
+        Ok(out)
+    }
+
+    fn interpolated_entities(&self) -> &[InterpolatedEntity] {
+        &self.latest_entities
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_net::{EntityState, Trajectory, TrajectoryType};
+
+    use super::*;
+    use crate::engine_api::RecordingEngineApi;
+    use crate::events::EntityEvent;
+    use crate::objectives::{
+        CS_FIRETEAMS, CS_LEVEL_START_TIME, CS_MODELS, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO,
+        CS_SOUNDS, CS_VOTE_NO, CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WOLFINFO,
+    };
+
+    #[test]
+    fn cgame_runtime_lifecycle_decodes_gamestate_votes_fireteams_and_runs_frame() {
+        let mut engine = RecordingEngineApi::default();
+        engine.set_cvar("cg_errordecay", "100");
+        engine.set_cvar("pmove_fixed", "1");
+
+        let mut rt = CGameRuntime::default();
+        rt.init(&mut engine).expect("init succeeds");
+
+        let mut gs = Gamestate {
+            client_num: 1,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_SERVERINFO, r"\mapname\oasis\sv_hostname\ETGold Test\timelimit\20".to_owned());
+        gs.configstrings
+            .insert(CS_LEVEL_START_TIME, "1000".to_owned());
+        gs.configstrings
+            .insert(CS_WOLFINFO, r"\gamestate\0".to_owned());
+        gs.configstrings
+            .insert(CS_MODELS + 3, "models/weapons2/mp40/mp40.md3".to_owned());
+        gs.configstrings
+            .insert(CS_SOUNDS + 2, "sound/vo/general/axis_win.wav".to_owned());
+        gs.configstrings.insert(
+            CS_PLAYERS + 1,
+            r"\n\^2PlayerOne\t\2\c\2\w\8\r\4\s\1321100".to_owned(),
+        );
+        gs.configstrings.insert(
+            CS_PLAYERS + 2,
+            r"\n\^1EnemyTwo\t\1\c\0\w\3\r\2\s\1000010".to_owned(),
+        );
+        gs.configstrings
+            .insert(CS_FIRETEAMS, r"\id\0\t\2\l\1\m\1\p\0".to_owned());
+        gs.configstrings
+            .insert(CS_OID_TRIGGERS, "Old City Water Pump".to_owned());
+        gs.configstrings.insert(CS_VOTE_TIME, "2000".to_owned());
+        gs.configstrings
+            .insert(CS_VOTE_STRING, "map goldrush".to_owned());
+        gs.configstrings.insert(CS_VOTE_YES, "4".to_owned());
+        gs.configstrings.insert(CS_VOTE_NO, "1".to_owned());
+
+        rt.on_gamestate(&gs).expect("gamestate applied");
+        assert_eq!(rt.state.match_info.map_name, "oasis");
+        assert_eq!(rt.state.players.len(), 2);
+        assert_eq!(rt.state.fireteams.len(), 1);
+        assert_eq!(rt.state.objectives.len(), 1);
+        assert_eq!(
+            rt.state.active_vote.as_ref().map(|v| v.yes_votes),
+            Some(4)
+        );
+
+        let cmd_out = rt
+            .on_server_command(r#"cp "Defend the Old City!""#)
+            .expect("server cmd");
+        assert_eq!(cmd_out.alerts.len(), 1);
+        assert_eq!(
+            rt.state.last_center_print.as_deref(),
+            Some("Defend the Old City!")
+        );
+
+        // Ingest a snapshot containing a firing enemy entity.
+        let enemy = EntityState {
+            number: 2,
+            client_num: 2,
+            modelindex: 3,
+            weapon: WeaponId::Mp40.as_i32(),
+            event: EntityEvent::FireWeapon.as_raw(),
+            pos: Trajectory {
+                tr_type: TrajectoryType::Stationary,
+                tr_base: Vec3::new(120.0, 0.0, 24.0),
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        };
+        let snap = Snapshot {
+            server_time: 2500,
+            message_num: 1,
+            valid: true,
+            player_state: PlayerState {
+                client_num: 1,
+                command_time: 2500,
+                origin: Vec3::new(0.0, 0.0, 24.0),
+                weapon: WeaponId::Thompson.as_i32(),
+                ..PlayerState::default()
+            },
+            entities: vec![enemy],
+            ..Snapshot::default()
+        };
+        rt.on_snapshot(snap).expect("snapshot accepted");
+
+        let frame_out = rt
+            .frame(
+                &mut engine,
+                CGameFrameInput {
+                    cg_time_ms: 2500,
+                    dt_sec: 1.0 / 60.0,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame ok");
+
+        assert!(frame_out.render.iter().any(|r| matches!(r, CGameRenderEvent::CameraUpdate { .. })));
+        assert!(frame_out.render.iter().any(|r| matches!(r, CGameRenderEvent::ViewModelUpdate { .. })));
+        assert!(frame_out.render.iter().any(|r| matches!(r, CGameRenderEvent::EntitySync { entity_num: 2, .. })));
+        assert!(!frame_out.audio.is_empty());
+        assert_eq!(engine.submitted_outputs.len(), 1);
+
+        // Verify Limbo commit command validation.
+        let limbo = LimboState {
+            open: true,
+            selected_team: Team::Axis,
+            selected_class: PlayerClass::Engineer,
+            selected_weapon: WeaponId::Kar98,
+            selected_spawn_point: 2,
+        };
+        let cmds = limbo.build_commit_commands();
+        assert_eq!(cmds[0], format!("team r 2 {}", WeaponId::Kar98.as_i32()));
+        assert_eq!(cmds[1], "setspawnpt 2");
+    }
+}

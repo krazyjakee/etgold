@@ -1,0 +1,896 @@
+//! Wolfenstein: Enemy Territory configstring indices, map objective & spawnpoint models,
+//! fireteam/vote/match timer state, and [`ConfigstringDecoder`] for Issue #27.
+
+use etgold_cvar::{InfoString, strip_colors};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use crate::classes::{ClassChargeConfig, PlayerClass, SK_NUM_SKILLS, Team};
+use crate::weapons::WeaponId;
+
+// ---------------------------------------------------------------------------
+// Exact W:ET / ET:Legacy Configstring Slot Indices (`bg_public.h`)
+// ---------------------------------------------------------------------------
+
+/// `CS_SERVERINFO` (`0`): mapname, sv_hostname, timelimit, etc.
+pub const CS_SERVERINFO: u16 = 0;
+/// `CS_SYSTEMINFO` (`1`): sv_serverid, sv_pure, sv_paks, sv_fps, etc.
+pub const CS_SYSTEMINFO: u16 = 1;
+/// `CS_MUSIC` (`2`): background music track.
+pub const CS_MUSIC: u16 = 2;
+/// `CS_MESSAGE` (`3`): map title / message.
+pub const CS_MESSAGE: u16 = 3;
+/// `CS_MOTD` (`4`): message of the day.
+pub const CS_MOTD: u16 = 4;
+/// `CS_WARMUP` (`5`): warmup countdown end timestamp (ms).
+pub const CS_WARMUP: u16 = 5;
+/// `CS_VOTE_TIME` (`6`): active vote start timestamp (ms).
+pub const CS_VOTE_TIME: u16 = 6;
+/// `CS_VOTE_STRING` (`7`): active vote prompt text.
+pub const CS_VOTE_STRING: u16 = 7;
+/// `CS_VOTE_YES` (`8`): current yes vote count.
+pub const CS_VOTE_YES: u16 = 8;
+/// `CS_VOTE_NO` (`9`): current no vote count.
+pub const CS_VOTE_NO: u16 = 9;
+/// `CS_GAME_VERSION` (`10`): game/mod version string.
+pub const CS_GAME_VERSION: u16 = 10;
+/// `CS_LEVEL_START_TIME` (`11`): level start server timestamp (ms).
+pub const CS_LEVEL_START_TIME: u16 = 11;
+/// `CS_INTERMISSION` (`12`): non-zero during end-of-round intermission.
+pub const CS_INTERMISSION: u16 = 12;
+/// `CS_MULTI_INFO` (`13`): number of objectives & defender team.
+pub const CS_MULTI_INFO: u16 = 13;
+/// `CS_MULTI_MAPWINNER` (`14`): winning team (`\winner\0|1`).
+pub const CS_MULTI_MAPWINNER: u16 = 14;
+/// `CS_MULTI_OBJECTIVE` (`15`): objective status bitflags.
+pub const CS_MULTI_OBJECTIVE: u16 = 15;
+/// `CS_WOLFINFO` (`21`): `gamestate`, `g_currentRound`, reinforcement offsets/intervals.
+pub const CS_WOLFINFO: u16 = 21;
+/// `CS_MAIN_AXIS_OBJECTIVE` (`25`): primary Axis objective index.
+pub const CS_MAIN_AXIS_OBJECTIVE: u16 = 25;
+/// `CS_MAIN_ALLIES_OBJECTIVE` (`26`): primary Allies objective index.
+pub const CS_MAIN_ALLIES_OBJECTIVE: u16 = 26;
+
+/// `CS_MODELS` (`64`), `MAX_MODELS = 256` (`64..320`).
+pub const CS_MODELS: u16 = 64;
+/// Maximum networked model configstrings.
+pub const MAX_MODELS: u16 = 256;
+
+/// `CS_SOUNDS` (`320`), `MAX_SOUNDS = 256` (`320..576`).
+pub const CS_SOUNDS: u16 = 320;
+/// Maximum networked sound configstrings.
+pub const MAX_SOUNDS: u16 = 256;
+
+/// `CS_PLAYERS` (`689`), `MAX_CLIENTS = 64` (`689..753`).
+pub const CS_PLAYERS: u16 = 689;
+/// Maximum player slots.
+pub const MAX_CLIENTS: u16 = 64;
+
+/// `CS_MULTI_SPAWNTARGETS` (`753`), `MAX_MULTI_SPAWNTARGETS = 16` (`753..769`).
+pub const CS_MULTI_SPAWNTARGETS: u16 = 753;
+/// Maximum spawnpoint entries.
+pub const MAX_MULTI_SPAWNTARGETS: u16 = 16;
+
+/// `CS_OID_TRIGGERS` (`769`), `MAX_OID_TRIGGERS = 18` (`769..787`).
+pub const CS_OID_TRIGGERS: u16 = 769;
+/// `CS_OID_DATA` (`787`), `MAX_OID_TRIGGERS = 18` (`787..805`).
+pub const CS_OID_DATA: u16 = 787;
+/// Maximum objective info triggers.
+pub const MAX_OID_TRIGGERS: u16 = 18;
+
+/// `CS_FIRETEAMS` (`960`), `MAX_FIRETEAMS = 12` (`960..972`).
+pub const CS_FIRETEAMS: u16 = 960;
+/// Maximum fireteam slots.
+pub const MAX_FIRETEAMS: u16 = 12;
+
+/// Default vote duration in milliseconds (`VOTE_TIME = 30_000`).
+pub const VOTE_DURATION_MS: i32 = 30_000;
+
+/// Match lifecycle phase from `CS_WOLFINFO` (`gamestate_t`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GameStateKind {
+    /// Active match (`GS_PLAYING = 0`).
+    #[default]
+    Playing,
+    /// Waiting for players / ready up (`GS_WARMUP = 2`).
+    Warmup,
+    /// Pre-match countdown (`GS_WARMUP_COUNTDOWN = 3`).
+    WarmupCountdown,
+    /// End-of-round intermission (`GS_INTERMISSION = 4`).
+    Intermission,
+    /// Waiting for initial players (`GS_WAITING_FOR_PLAYERS = 5`).
+    WaitingForPlayers,
+    /// Match reset transition (`GS_RESET = 1`).
+    Reset,
+}
+
+impl GameStateKind {
+    /// Decode W:ET `gamestate_t` integer.
+    #[must_use]
+    pub const fn from_i32(v: i32) -> Self {
+        match v {
+            0 => Self::Playing,
+            1 => Self::Reset,
+            2 => Self::Warmup,
+            3 => Self::WarmupCountdown,
+            4 => Self::Intermission,
+            5 => Self::WaitingForPlayers,
+            _ => Self::Playing,
+        }
+    }
+}
+
+/// Match timers, reinforcement wave intervals, and global server metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MatchInfo {
+    /// Active map name (`mapname` from `CS_SERVERINFO`).
+    pub map_name: String,
+    /// Server hostname (`sv_hostname` from `CS_SERVERINFO`).
+    pub hostname: String,
+    /// Map title (`CS_MESSAGE`).
+    pub map_message: String,
+    /// Game version / mod string (`CS_GAME_VERSION`).
+    pub game_version: String,
+    /// Current round phase (`CS_WOLFINFO` `gamestate`).
+    pub game_state: GameStateKind,
+    /// Server timestamp when the round started (`CS_LEVEL_START_TIME`).
+    pub level_start_time_ms: i32,
+    /// Round time limit in minutes (`timelimit` from `CS_SERVERINFO`).
+    pub time_limit_min: f32,
+    /// Warmup countdown target timestamp (`CS_WARMUP`).
+    pub warmup_end_time_ms: i32,
+    /// Axis reinforcement wave interval in milliseconds (`g_redlimbotime`, default `30_000`).
+    pub axis_reinforce_interval_ms: i32,
+    /// Allies reinforcement wave interval in milliseconds (`g_bluelimbotime`, default `20_000`).
+    pub allies_reinforce_interval_ms: i32,
+    /// Axis wave phase offset in milliseconds (`g_axisReinforceOffset` / `CS_WOLFINFO`).
+    pub axis_reinforce_offset_ms: i32,
+    /// Allies wave phase offset in milliseconds.
+    pub allies_reinforce_offset_ms: i32,
+    /// Defending team from `CS_MULTI_INFO` (`d`).
+    pub defender_team: Team,
+    /// Total map objective count from `CS_MULTI_INFO` (`numobjectives`).
+    pub num_objectives: u8,
+    /// Primary Axis objective index (`CS_MAIN_AXIS_OBJECTIVE`).
+    pub main_axis_objective: u8,
+    /// Primary Allies objective index (`CS_MAIN_ALLIES_OBJECTIVE`).
+    pub main_allies_objective: u8,
+    /// Winning team from `CS_MULTI_MAPWINNER`, if match ended.
+    pub winner: Option<Team>,
+    /// Server-configured class recharge durations.
+    pub charge_config: ClassChargeConfig,
+    /// Server tick rate (`sv_fps` from `CS_SYSTEMINFO`, default `20`).
+    pub sv_fps: i32,
+    /// Whether `sv_pure` is active.
+    pub sv_pure: bool,
+}
+
+impl Default for MatchInfo {
+    fn default() -> Self {
+        Self {
+            map_name: String::new(),
+            hostname: String::new(),
+            map_message: String::new(),
+            game_version: String::new(),
+            game_state: GameStateKind::Playing,
+            level_start_time_ms: 0,
+            time_limit_min: 30.0,
+            warmup_end_time_ms: 0,
+            axis_reinforce_interval_ms: 30_000,
+            allies_reinforce_interval_ms: 20_000,
+            axis_reinforce_offset_ms: 0,
+            allies_reinforce_offset_ms: 0,
+            defender_team: Team::Axis,
+            num_objectives: 0,
+            main_axis_objective: 0,
+            main_allies_objective: 0,
+            winner: None,
+            charge_config: ClassChargeConfig::default(),
+            sv_fps: 20,
+            sv_pure: false,
+        }
+    }
+}
+
+impl MatchInfo {
+    /// Remaining time in milliseconds before the next Axis reinforcement wave spawns.
+    #[must_use]
+    pub fn axis_respawn_remaining_ms(&self, server_time_ms: i32) -> i32 {
+        reinforce_remaining_ms(
+            server_time_ms,
+            self.level_start_time_ms,
+            self.axis_reinforce_interval_ms,
+            self.axis_reinforce_offset_ms,
+        )
+    }
+
+    /// Remaining time in milliseconds before the next Allies reinforcement wave spawns.
+    #[must_use]
+    pub fn allies_respawn_remaining_ms(&self, server_time_ms: i32) -> i32 {
+        reinforce_remaining_ms(
+            server_time_ms,
+            self.level_start_time_ms,
+            self.allies_reinforce_interval_ms,
+            self.allies_reinforce_offset_ms,
+        )
+    }
+
+    /// Remaining match time in milliseconds (`None` if `time_limit_min <= 0.0`).
+    #[must_use]
+    pub fn match_remaining_ms(&self, server_time_ms: i32) -> Option<i32> {
+        if self.time_limit_min <= 0.0 {
+            return None;
+        }
+        let total_ms = (self.time_limit_min * 60_000.0).round() as i32;
+        let elapsed = (server_time_ms - self.level_start_time_ms).max(0);
+        Some((total_ms - elapsed).max(0))
+    }
+}
+
+fn reinforce_remaining_ms(
+    server_time_ms: i32,
+    level_start_ms: i32,
+    interval_ms: i32,
+    offset_ms: i32,
+) -> i32 {
+    if interval_ms <= 0 {
+        return 0;
+    }
+    let elapsed = (server_time_ms - level_start_ms + offset_ms).rem_euclid(interval_ms);
+    let rem = interval_ms - elapsed;
+    if rem == interval_ms { 0 } else { rem }
+}
+
+/// Decoded scoreboard & HUD metadata for a single connected player (`CS_PLAYERS + client_num`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayerInfo {
+    /// Client slot (`0..63`).
+    pub client_num: i32,
+    /// Raw player name (with Quake `^` color codes).
+    pub name: String,
+    /// Color-stripped plain player name.
+    pub clean_name: String,
+    /// Active team.
+    pub team: Team,
+    /// Active player class.
+    pub class: PlayerClass,
+    /// Latched class selected in Limbo for next respawn.
+    pub latched_class: PlayerClass,
+    /// Active primary weapon.
+    pub weapon: WeaponId,
+    /// Latched weapon selected in Limbo for next respawn.
+    pub latched_weapon: WeaponId,
+    /// Military rank (`0..=10`).
+    pub rank: u8,
+    /// Earned medals bitmask.
+    pub medals: u32,
+    /// Skill levels (`0..=4`) across all 7 [`crate::classes::SkillCategory`] tracks.
+    pub skill_levels: [u8; SK_NUM_SKILLS],
+    /// Current XP / score (updated via `scores` server command).
+    pub score: i32,
+    /// Network ping in milliseconds.
+    pub ping: i32,
+    /// Spoofed enemy player name when Covert Ops disguised (`dn` key).
+    pub disguised_name: Option<String>,
+    /// Spoofed rank when Covert Ops disguised (`dr` key).
+    pub disguised_rank: u8,
+    /// Active fireteam ID (`0..11`), if member of a fireteam.
+    pub fireteam_id: Option<u8>,
+}
+
+impl PlayerInfo {
+    /// Parse a `CS_PLAYERS` infostring (`\n\name\t\1\c\0\r\3\m\0000000\s\1234000\w\3...`).
+    #[must_use]
+    pub fn parse_configstring(client_num: i32, raw: &str) -> Option<Self> {
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let info = InfoString::parse(raw);
+        let name = info.get("n").unwrap_or("").to_owned();
+        if name.is_empty() {
+            return None;
+        }
+        let clean_name = strip_colors(&name);
+        let team = info
+            .get("t")
+            .and_then(|v| v.parse::<i32>().ok())
+            .map(Team::from_i32)
+            .unwrap_or(Team::Spectator);
+        let class = info
+            .get("c")
+            .and_then(|v| v.parse::<i32>().ok())
+            .and_then(PlayerClass::from_i32)
+            .unwrap_or(PlayerClass::Soldier);
+        let latched_class = info
+            .get("lc")
+            .and_then(|v| v.parse::<i32>().ok())
+            .and_then(PlayerClass::from_i32)
+            .unwrap_or(class);
+        let weapon = info
+            .get("w")
+            .and_then(|v| v.parse::<i32>().ok())
+            .and_then(WeaponId::from_i32)
+            .unwrap_or(WeaponId::None);
+        let latched_weapon = info
+            .get("lw")
+            .and_then(|v| v.parse::<i32>().ok())
+            .and_then(WeaponId::from_i32)
+            .unwrap_or(weapon);
+        let rank = info
+            .get("r")
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0)
+            .min(10);
+
+        let mut skill_levels = [0u8; SK_NUM_SKILLS];
+        if let Some(s) = info.get("s") {
+            for (i, ch) in s.chars().take(SK_NUM_SKILLS).enumerate() {
+                if let Some(d) = ch.to_digit(10) {
+                    skill_levels[i] = (d as u8).min(4);
+                }
+            }
+        }
+
+        let mut medals = 0u32;
+        if let Some(m) = info.get("m") {
+            for (i, ch) in m.chars().take(SK_NUM_SKILLS).enumerate() {
+                if ch != '0' {
+                    medals |= 1u32 << i;
+                }
+            }
+        }
+
+        let disguised_name = info
+            .get("dn")
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let disguised_rank = info
+            .get("dr")
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0)
+            .min(10);
+
+        Some(Self {
+            client_num,
+            name,
+            clean_name,
+            team,
+            class,
+            latched_class,
+            weapon,
+            latched_weapon,
+            rank,
+            medals,
+            skill_levels,
+            score: 0,
+            ping: 0,
+            disguised_name,
+            disguised_rank,
+            fireteam_id: None,
+        })
+    }
+
+    /// Return this player's skill level in their active class's primary skill category.
+    #[must_use]
+    pub const fn active_class_skill_level(&self) -> u8 {
+        self.skill_levels[self.class.primary_skill() as usize]
+    }
+}
+
+/// Decoded fireteam entry (`CS_FIRETEAMS + id`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FireteamInfo {
+    /// Fireteam slot index (`0..11`).
+    pub id: u8,
+    /// Fireteam designation (e.g. `"Alpha"`, `"Bravo"`, or custom).
+    pub name: String,
+    /// Owning team.
+    pub team: Team,
+    /// Fireteam leader client number.
+    pub leader_client_num: i32,
+    /// Member client slots.
+    pub members: Vec<i32>,
+    /// Whether fireteam is invite-only / private.
+    pub private: bool,
+}
+
+impl FireteamInfo {
+    /// Parse a `CS_FIRETEAMS` infostring (`\id\0\l\2\c\0004...` or `\n\Alpha\t\2\l\1\m\1,2,3`).
+    #[must_use]
+    pub fn parse_configstring(slot_id: u8, raw: &str) -> Option<Self> {
+        if raw.trim().is_empty() {
+            return None;
+        }
+        let info = InfoString::parse(raw);
+        let leader = info.get("l").and_then(|v| v.parse::<i32>().ok())?;
+        let id = info
+            .get("id")
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(slot_id);
+        let team = info
+            .get("t")
+            .and_then(|v| v.parse::<i32>().ok())
+            .map(Team::from_i32)
+            .unwrap_or(Team::Allies);
+        let private = info
+            .get("p")
+            .and_then(|v| v.parse::<i32>().ok())
+            .is_some_and(|v| v != 0);
+
+        let default_names = [
+            "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India",
+            "Juliet", "Kilo", "Lima",
+        ];
+        let name = info
+            .get("n")
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| {
+                default_names
+                    .get(usize::from(id))
+                    .copied()
+                    .unwrap_or("Fireteam")
+                    .to_owned()
+            });
+
+        let mut members = Vec::new();
+        if let Some(m_list) = info.get("m") {
+            for tok in m_list.split([',', ' ']).filter(|t| !t.is_empty()) {
+                if let Ok(cid) = tok.parse::<i32>()
+                    && !members.contains(&cid)
+                {
+                    members.push(cid);
+                }
+            }
+        }
+        if !members.contains(&leader) {
+            members.insert(0, leader);
+        }
+
+        Some(Self {
+            id,
+            name,
+            team,
+            leader_client_num: leader,
+            members,
+            private,
+        })
+    }
+}
+
+/// Objective completion / construction state on the Command Map.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ObjectiveState {
+    /// Objective active / uncompleted.
+    #[default]
+    Active,
+    /// Constructible built or objective captured.
+    Constructed,
+    /// Objective destroyed / blown up.
+    Destroyed,
+}
+
+/// Command Map objective marker decoded from `CS_OID_TRIGGERS` / `CS_OID_DATA`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObjectiveMarker {
+    /// Objective slot (`0..17`).
+    pub index: u8,
+    /// Display name (e.g. `"Old City Wall"`, `"Tank Barrier #1"`).
+    pub name: String,
+    /// Controlling team.
+    pub owner: Team,
+    /// World origin (Z-up) for Command Map projection.
+    pub origin: Vec3,
+    /// Current objective status.
+    pub state: ObjectiveState,
+    /// Constructible stage (`0` = unbuilt, `1..` = built stages).
+    pub constructible_stage: u8,
+}
+
+/// Limbo / Command Map spawnpoint entry (`CS_MULTI_SPAWNTARGETS + idx`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpawnPointInfo {
+    /// Spawnpoint index (`1..=16`).
+    pub index: u8,
+    /// Spawnpoint display label (e.g. `"Allied Old City Spawn"`).
+    pub name: String,
+    /// Team currently owning this spawnpoint.
+    pub team: Team,
+    /// Whether this spawnpoint is selectable.
+    pub active: bool,
+    /// Optional world coordinates (Z-up).
+    pub origin: Option<Vec3>,
+}
+
+/// Active callvote state decoded from `CS_VOTE_TIME`, `CS_VOTE_STRING`, `CS_VOTE_YES`, `CS_VOTE_NO`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveVote {
+    /// Server timestamp when the vote started (`CS_VOTE_TIME`).
+    pub start_time_ms: i32,
+    /// Vote question string (`CS_VOTE_STRING`).
+    pub vote_string: String,
+    /// Current yes count (`CS_VOTE_YES`).
+    pub yes_votes: i32,
+    /// Current no count (`CS_VOTE_NO`).
+    pub no_votes: i32,
+    /// Vote timeout duration in milliseconds (default `30_000`).
+    pub duration_ms: i32,
+}
+
+impl ActiveVote {
+    /// Remaining vote time in milliseconds (`0` when expired).
+    #[must_use]
+    pub fn remaining_ms(&self, server_time_ms: i32) -> i32 {
+        (self.start_time_ms + self.duration_ms - server_time_ms).max(0)
+    }
+
+    /// Returns `true` if the vote is still open at `server_time_ms`.
+    #[must_use]
+    pub fn is_active(&self, server_time_ms: i32) -> bool {
+        self.start_time_ms > 0 && self.remaining_ms(server_time_ms) > 0
+    }
+}
+
+/// Semantic update emitted by [`ConfigstringDecoder::decode`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum DecodedConfigstring {
+    /// `CS_SERVERINFO` (`0`) parsed.
+    ServerInfo(InfoString),
+    /// `CS_SYSTEMINFO` (`1`) parsed.
+    SystemInfo(InfoString),
+    /// `CS_MESSAGE` (`3`).
+    MapMessage(String),
+    /// `CS_WARMUP` (`5`).
+    WarmupEndTime(i32),
+    /// `CS_VOTE_TIME` (`6`).
+    VoteTime(i32),
+    /// `CS_VOTE_STRING` (`7`).
+    VoteString(String),
+    /// `CS_VOTE_YES` (`8`).
+    VoteYes(i32),
+    /// `CS_VOTE_NO` (`9`).
+    VoteNo(i32),
+    /// `CS_GAME_VERSION` (`10`).
+    GameVersion(String),
+    /// `CS_LEVEL_START_TIME` (`11`).
+    LevelStartTime(i32),
+    /// `CS_INTERMISSION` (`12`).
+    Intermission(bool),
+    /// `CS_MULTI_INFO` (`13`).
+    MultiInfo {
+        /// Defending team.
+        defender: Team,
+        /// Number of map objectives.
+        num_objectives: u8,
+    },
+    /// `CS_MULTI_MAPWINNER` (`14`).
+    MapWinner(Option<Team>),
+    /// `CS_WOLFINFO` (`21`).
+    WolfInfo {
+        /// Match game state.
+        game_state: GameStateKind,
+        /// Axis reinforcement offset in ms (if present).
+        axis_offset_ms: Option<i32>,
+        /// Allies reinforcement offset in ms (if present).
+        allies_offset_ms: Option<i32>,
+    },
+    /// `CS_MAIN_AXIS_OBJECTIVE` (`25`).
+    MainAxisObjective(u8),
+    /// `CS_MAIN_ALLIES_OBJECTIVE` (`26`).
+    MainAlliesObjective(u8),
+    /// `CS_MODELS + offset`.
+    Model {
+        /// Zero-based model index (`0..255`).
+        index: usize,
+        /// VFS model path.
+        path: String,
+    },
+    /// `CS_SOUNDS + offset`.
+    Sound {
+        /// Zero-based sound index (`0..255`).
+        index: usize,
+        /// VFS sound path.
+        path: String,
+    },
+    /// `CS_PLAYERS + client_num`.
+    Player {
+        /// Client slot (`0..63`).
+        client_num: i32,
+        /// Decoded player metadata (`None` if disconnected / cleared).
+        info: Option<PlayerInfo>,
+    },
+    /// `CS_MULTI_SPAWNTARGETS + offset`.
+    SpawnTarget {
+        /// Zero-based spawn slot (`0..15`).
+        index: u8,
+        /// Decoded spawnpoint (`None` if cleared).
+        spawn: Option<SpawnPointInfo>,
+    },
+    /// `CS_OID_TRIGGERS + offset`.
+    OidTrigger {
+        /// Objective index (`0..17`).
+        index: u8,
+        /// Objective display name (`""` if cleared).
+        name: String,
+    },
+    /// `CS_OID_DATA + offset`.
+    OidData {
+        /// Objective index (`0..17`).
+        index: u8,
+        /// Controlling team.
+        owner: Team,
+        /// World origin (Z-up).
+        origin: Vec3,
+        /// Objective state.
+        state: ObjectiveState,
+        /// Constructible stage.
+        stage: u8,
+    },
+    /// `CS_FIRETEAMS + offset`.
+    Fireteam {
+        /// Fireteam slot (`0..11`).
+        id: u8,
+        /// Decoded fireteam (`None` if disbanded).
+        fireteam: Option<FireteamInfo>,
+    },
+    /// Unhandled or informational configstring index.
+    Other {
+        /// Raw configstring index.
+        index: u16,
+        /// Raw string value.
+        value: String,
+    },
+}
+
+/// Stateless decoder translating raw Protocol 84 `(index, value)` configstrings into typed
+/// [`DecodedConfigstring`] updates.
+pub struct ConfigstringDecoder;
+
+impl ConfigstringDecoder {
+    /// Decode a single configstring entry `(index, value)`.
+    #[must_use]
+    pub fn decode(index: u16, value: &str) -> DecodedConfigstring {
+        match index {
+            CS_SERVERINFO => DecodedConfigstring::ServerInfo(InfoString::parse(value)),
+            CS_SYSTEMINFO => DecodedConfigstring::SystemInfo(InfoString::parse(value)),
+            CS_MESSAGE => DecodedConfigstring::MapMessage(value.to_owned()),
+            CS_WARMUP => DecodedConfigstring::WarmupEndTime(value.trim().parse().unwrap_or(0)),
+            CS_VOTE_TIME => DecodedConfigstring::VoteTime(value.trim().parse().unwrap_or(0)),
+            CS_VOTE_STRING => DecodedConfigstring::VoteString(value.to_owned()),
+            CS_VOTE_YES => DecodedConfigstring::VoteYes(value.trim().parse().unwrap_or(0)),
+            CS_VOTE_NO => DecodedConfigstring::VoteNo(value.trim().parse().unwrap_or(0)),
+            CS_GAME_VERSION => DecodedConfigstring::GameVersion(value.to_owned()),
+            CS_LEVEL_START_TIME => {
+                DecodedConfigstring::LevelStartTime(value.trim().parse().unwrap_or(0))
+            }
+            CS_INTERMISSION => DecodedConfigstring::Intermission(
+                value.trim().parse::<i32>().is_ok_and(|v| v != 0),
+            ),
+            CS_MULTI_INFO => {
+                let info = InfoString::parse(value);
+                // W:ET CS_MULTI_INFO encodes `d` as 0 = Axis, 1 = Allies.
+                let defender = match info.get("d").and_then(|v| v.parse::<i32>().ok()) {
+                    Some(1) => Team::Allies,
+                    _ => Team::Axis,
+                };
+                let num_objectives = info
+                    .get("numobjectives")
+                    .or_else(|| info.get("o"))
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(0);
+                DecodedConfigstring::MultiInfo {
+                    defender,
+                    num_objectives,
+                }
+            }
+            CS_MULTI_MAPWINNER => {
+                let info = InfoString::parse(value);
+                let winner = match info.get("winner").and_then(|v| v.parse::<i32>().ok()) {
+                    Some(0) => Some(Team::Axis),
+                    Some(1) => Some(Team::Allies),
+                    _ => None,
+                };
+                DecodedConfigstring::MapWinner(winner)
+            }
+            CS_WOLFINFO => {
+                let info = InfoString::parse(value);
+                let gs = info
+                    .get("gamestate")
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .map(GameStateKind::from_i32)
+                    .unwrap_or(GameStateKind::Playing);
+                let axis_offset_ms = info
+                    .get("g_axisReinforceOffset")
+                    .or_else(|| info.get("r"))
+                    .and_then(|v| v.parse::<i32>().ok());
+                let allies_offset_ms = info
+                    .get("g_alliedReinforceOffset")
+                    .or_else(|| info.get("b"))
+                    .and_then(|v| v.parse::<i32>().ok());
+                DecodedConfigstring::WolfInfo {
+                    game_state: gs,
+                    axis_offset_ms,
+                    allies_offset_ms,
+                }
+            }
+            CS_MAIN_AXIS_OBJECTIVE => {
+                DecodedConfigstring::MainAxisObjective(value.trim().parse().unwrap_or(0))
+            }
+            CS_MAIN_ALLIES_OBJECTIVE => {
+                DecodedConfigstring::MainAlliesObjective(value.trim().parse().unwrap_or(0))
+            }
+            i if (CS_MODELS..(CS_MODELS + MAX_MODELS)).contains(&i) => DecodedConfigstring::Model {
+                index: usize::from(i - CS_MODELS),
+                path: value.to_owned(),
+            },
+            i if (CS_SOUNDS..(CS_SOUNDS + MAX_SOUNDS)).contains(&i) => DecodedConfigstring::Sound {
+                index: usize::from(i - CS_SOUNDS),
+                path: value.to_owned(),
+            },
+            i if (CS_PLAYERS..(CS_PLAYERS + MAX_CLIENTS)).contains(&i) => {
+                let client_num = i32::from(i - CS_PLAYERS);
+                DecodedConfigstring::Player {
+                    client_num,
+                    info: PlayerInfo::parse_configstring(client_num, value),
+                }
+            }
+            i if (CS_MULTI_SPAWNTARGETS..(CS_MULTI_SPAWNTARGETS + MAX_MULTI_SPAWNTARGETS))
+                .contains(&i) =>
+            {
+                let slot = (i - CS_MULTI_SPAWNTARGETS) as u8;
+                let spawn = if value.trim().is_empty() {
+                    None
+                } else {
+                    let info = InfoString::parse(value);
+                    let name = info
+                        .get("n")
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| value.to_owned());
+                    let team = info
+                        .get("t")
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .map(Team::from_i32)
+                        .unwrap_or(Team::Free);
+                    let active = info
+                        .get("a")
+                        .and_then(|v| v.parse::<i32>().ok())
+                        .is_none_or(|v| v != 0);
+                    let origin = parse_origin_fields(&info);
+                    Some(SpawnPointInfo {
+                        index: slot + 1,
+                        name,
+                        team,
+                        active,
+                        origin,
+                    })
+                };
+                DecodedConfigstring::SpawnTarget { index: slot, spawn }
+            }
+            i if (CS_OID_TRIGGERS..(CS_OID_TRIGGERS + MAX_OID_TRIGGERS)).contains(&i) => {
+                DecodedConfigstring::OidTrigger {
+                    index: (i - CS_OID_TRIGGERS) as u8,
+                    name: value.to_owned(),
+                }
+            }
+            i if (CS_OID_DATA..(CS_OID_DATA + MAX_OID_TRIGGERS)).contains(&i) => {
+                let info = InfoString::parse(value);
+                let owner = info
+                    .get("t")
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .map(Team::from_i32)
+                    .unwrap_or(Team::Free);
+                let origin = parse_origin_fields(&info).unwrap_or(Vec3::ZERO);
+                let stage = info
+                    .get("c")
+                    .and_then(|v| v.parse::<u8>().ok())
+                    .unwrap_or(0);
+                let state = match info.get("s").and_then(|v| v.parse::<i32>().ok()) {
+                    Some(1) => ObjectiveState::Constructed,
+                    Some(2) => ObjectiveState::Destroyed,
+                    _ => ObjectiveState::Active,
+                };
+                DecodedConfigstring::OidData {
+                    index: (i - CS_OID_DATA) as u8,
+                    owner,
+                    origin,
+                    state,
+                    stage,
+                }
+            }
+            i if (CS_FIRETEAMS..(CS_FIRETEAMS + MAX_FIRETEAMS)).contains(&i) => {
+                let id = (i - CS_FIRETEAMS) as u8;
+                DecodedConfigstring::Fireteam {
+                    id,
+                    fireteam: FireteamInfo::parse_configstring(id, value),
+                }
+            }
+            _ => DecodedConfigstring::Other {
+                index,
+                value: value.to_owned(),
+            },
+        }
+    }
+}
+
+fn parse_origin_fields(info: &InfoString) -> Option<Vec3> {
+    let x = info.get("x").and_then(|v| v.parse::<f32>().ok())?;
+    let y = info.get("y").and_then(|v| v.parse::<f32>().ok())?;
+    let z = info
+        .get("z")
+        .and_then(|v| v.parse::<f32>().ok())
+        .unwrap_or(0.0);
+    Some(Vec3::new(x, y, z))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configstring_decoder_handles_players_objectives_votes_and_wolfinfo() {
+        let player_cs =
+            r"\n\^1Axis^7Medic\t\1\c\1\lc\1\w\3\lw\3\r\5\s\2141301\m\0010000\dn\AlliedGuy\dr\2";
+        match ConfigstringDecoder::decode(CS_PLAYERS + 4, player_cs) {
+            DecodedConfigstring::Player {
+                client_num,
+                info: Some(p),
+            } => {
+                assert_eq!(client_num, 4);
+                assert_eq!(p.clean_name, "AxisMedic");
+                assert_eq!(p.team, Team::Axis);
+                assert_eq!(p.class, PlayerClass::Medic);
+                assert_eq!(p.weapon, WeaponId::Mp40);
+                assert_eq!(p.rank, 5);
+                assert_eq!(p.active_class_skill_level(), 4);
+                assert_eq!(p.disguised_name.as_deref(), Some("AlliedGuy"));
+                assert_eq!(p.disguised_rank, 2);
+            }
+            other => panic!("unexpected decode: {other:?}"),
+        }
+
+        match ConfigstringDecoder::decode(CS_MULTI_INFO, r"\d\1\numobjectives\4") {
+            DecodedConfigstring::MultiInfo {
+                defender,
+                num_objectives,
+            } => {
+                assert_eq!(defender, Team::Allies);
+                assert_eq!(num_objectives, 4);
+            }
+            other => panic!("unexpected decode: {other:?}"),
+        }
+
+        match ConfigstringDecoder::decode(
+            CS_WOLFINFO,
+            r"\gamestate\0\g_axisReinforceOffset\5000\g_alliedReinforceOffset\2000",
+        ) {
+            DecodedConfigstring::WolfInfo {
+                game_state,
+                axis_offset_ms,
+                allies_offset_ms,
+            } => {
+                assert_eq!(game_state, GameStateKind::Playing);
+                assert_eq!(axis_offset_ms, Some(5000));
+                assert_eq!(allies_offset_ms, Some(2000));
+            }
+            other => panic!("unexpected decode: {other:?}"),
+        }
+
+        match ConfigstringDecoder::decode(CS_OID_TRIGGERS + 2, "Old City Wall") {
+            DecodedConfigstring::OidTrigger { index, name } => {
+                assert_eq!(index, 2);
+                assert_eq!(name, "Old City Wall");
+            }
+            other => panic!("unexpected decode: {other:?}"),
+        }
+
+        let match_info = MatchInfo {
+            level_start_time_ms: 1000,
+            time_limit_min: 10.0,
+            axis_reinforce_interval_ms: 30_000,
+            axis_reinforce_offset_ms: 0,
+            ..MatchInfo::default()
+        };
+        assert_eq!(match_info.axis_respawn_remaining_ms(11_000), 20_000);
+        assert_eq!(match_info.match_remaining_ms(61_000), Some(540_000));
+    }
+}

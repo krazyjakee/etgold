@@ -1,1 +1,56 @@
-//! Client-side `etmain` / ET:Legacy game logic, prediction reconciliation, weapons, and classes.
+//! Client-side `etmain` / ET:Legacy game logic, prediction reconciliation, entity trajectory
+//! interpolation, weapons, entity event dispatch, all 5 W:ET classes, and map objectives.
+//!
+//! This crate is 100% pure Rust (Bevy-free) and exposes the ADR #2 [`ClientEngineApi`] /
+//! [`CGameModule`] boundary so engine integration stays cleanly decoupled from game rules.
+
+pub mod classes;
+pub mod engine_api;
+pub mod events;
+pub mod interp;
+pub mod objectives;
+pub mod predict;
+pub mod state;
+pub mod weapons;
+
+pub use classes::{
+    ActiveBarrageWarning, BarrageKind, ClassChargeConfig, ClassSpecificState, ClassStateUpdate,
+    CovertOpsClassState, DownedTeammateIcon, EngineerActionKind, EngineerClassState,
+    FieldOpsClassState, MedicClassState, NUM_RANKS, PlantedDynamiteAlert, PlayerClass,
+    RANK_XP_THRESHOLDS, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS, SkillCategory, SoldierClassState,
+    SpottedLandmineMarker, Team, calculate_charge_fraction, class_recharge_time_ms,
+    primary_weapons_for, rank_for_xp, rank_title, sidearm_for, skill_level_for_xp,
+};
+pub use engine_api::{
+    CGameAudioEvent, CGameDecalEvent, CGameError, CGameFrameInput, CGameHudAlert,
+    CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGameRenderEvent,
+    CGameVfxEvent, ClientEngineApi, DecalKind, HudAlertChannel, RecordingEngineApi, VfxKind,
+};
+pub use events::{
+    EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
+    decode_byte_dir,
+};
+pub use interp::{
+    DEFAULT_GRAVITY, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS, SOLID_BMODEL,
+    SnapshotInterpolator, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
+    bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_with_gravity,
+    decode_packed_solid_bounds, encode_packed_solid_bounds, lerp_angle, lerp_angles,
+    normalize_angle_360, shortest_angle_delta,
+};
+pub use objectives::{
+    ActiveVote, CS_FIRETEAMS, CS_GAME_VERSION, CS_INTERMISSION, CS_LEVEL_START_TIME,
+    CS_MAIN_ALLIES_OBJECTIVE, CS_MAIN_AXIS_OBJECTIVE, CS_MESSAGE, CS_MODELS, CS_MOTD,
+    CS_MULTI_INFO, CS_MULTI_MAPWINNER, CS_MULTI_OBJECTIVE, CS_MULTI_SPAWNTARGETS, CS_MUSIC,
+    CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO, CS_SOUNDS, CS_SYSTEMINFO, CS_VOTE_NO,
+    CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO, ConfigstringDecoder,
+    DecodedConfigstring, FireteamInfo, GameStateKind, MAX_CLIENTS, MAX_MODELS,
+    MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS, MatchInfo, ObjectiveMarker,
+    ObjectiveState, PlayerInfo, SpawnPointInfo, VOTE_DURATION_MS,
+};
+pub use predict::{
+    DEFAULT_ERROR_DECAY_MS, MAX_PREDICT_ERROR_UNITS, MIN_PREDICT_ERROR_UNITS, PredictionState,
+    apply_pmove_to_player_state, net_pm_type_to_physics, physics_pm_type_to_net,
+    player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
+};
+pub use state::{CGameRuntime, CGameState, LimboState, MAX_KILL_FEED_ENTRIES};
+pub use weapons::{ViewModelState, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, weapon_def};
