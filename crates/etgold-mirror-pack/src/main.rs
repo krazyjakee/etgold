@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use etgold_mirror_pack::{DenyList, LinkMode, PackOptions, pack};
+use etgold_mirror_pack::{CompressMode, DenyList, LinkMode, PackOptions, pack};
 
 const USAGE: &str = "\
 etgold-mirror-pack - build a flat ETGold community .pk3 mirror
@@ -17,12 +17,15 @@ ARGS:
                             single .pk3 files
 
 OPTIONS:
-    -o, --output <DIR>      Output directory (<sha256>.pk3, index.tsv, index.tsv.gz)
-        --mode <MODE>       copy (default), hardlink or symlink
+    -o, --output <DIR>      Output directory (<sha256>.pk3[.gz|.zst], index.tsv, index.tsv.gz)
+        --compress <MODE>   none, gzip, zstd or auto (default): auto keeps the smaller of
+                            gzip and zstd when it saves at least 5% over the raw .pk3
+        --import-wrapped    Also accept .zip / .gz / .zst inputs holding a single .pk3
+        --mode <MODE>       copy (default), hardlink or symlink (uncompressed objects only)
         --exclude <FILE>    Deny-list file: one <mod>/<name>.pk3, <name>.pk3 or SHA-256 per line
                             (repeatable; '#' starts a comment)
         --flat-mod <MOD>    Mod folder for .pk3 files directly inside an input (default: etmain)
-        --prune             Delete <sha256>.pk3 objects that are no longer indexed
+        --prune             Delete objects that are no longer indexed (or stored differently)
     -h, --help              Print this help
     -V, --version           Print the version
 
@@ -82,6 +85,7 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<PackOptions>, String> {
     let mut inputs = Vec::new();
     let mut output: Option<PathBuf> = None;
     let mut options = PackOptions::new(Vec::new(), PathBuf::new());
+    options.compress = CompressMode::Auto;
     let mut args = args.into_iter();
     let mut only_inputs = false;
     while let Some(arg) = args.next() {
@@ -123,6 +127,10 @@ fn parse_args(args: Vec<OsString>) -> Result<Option<PackOptions>, String> {
             "--flat-mod" => {
                 options.flat_mod = value(&flag)?.to_string_lossy().into_owned();
             }
+            "--compress" => {
+                options.compress = value(&flag)?.to_string_lossy().parse::<CompressMode>()?;
+            }
+            "--import-wrapped" => options.import_wrapped = true,
             "--prune" => options.prune = true,
             other => return Err(format!("unknown option '{other}'")),
         }

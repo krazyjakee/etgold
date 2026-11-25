@@ -4,8 +4,8 @@
 //! A mirror is a flat static HTTP(S) directory:
 //!
 //! ```text
-//! <base>/index.tsv.gz        (or index.tsv)
-//! <base>/<sha256_hex64>.pk3  immutable, content-addressed
+//! <base>/index.tsv.gz                         (or index.tsv)
+//! <base>/<sha256_hex64>.pk3[.gz|.zst|.zip]    immutable, content-addressed
 //! ```
 //!
 //! The index starts with [`MIRROR_INDEX_HEADER`] followed by deterministically sorted,
@@ -13,7 +13,12 @@
 //!
 //! ```text
 //! <pak_checksum_hex8>\t<sha256_hex64>\t<size_bytes>\t<canonical_name>
+//! <pak_checksum_hex8>\t<sha256_hex64>\t<size_bytes>\t<canonical_name>\t<encoding>\t<transfer_size>
 //! ```
+//!
+//! The optional `encoding` / `transfer_size` columns (#223) describe compressed objects (see
+//! [`crate::codec`]); records without them are `identity` objects exactly as in v1 indexes, and
+//! the SHA-256 and size always describe the decompressed `.pk3`.
 //!
 //! `canonical_name` is `<mod>/<file>.pk3`. Game servers only publish the 32-bit unkeyed
 //! `Com_BlockChecksum` of each pak (`sv_referencedPaks`) next to its name
@@ -33,8 +38,12 @@ use sha2::{Digest, Sha256};
 use tracing::warn;
 use zip::ZipArchive;
 
+use crate::codec::{
+    MIRROR_ACCEPT_ENCODING, MirrorEncoding, decode_mirror_object, http_content_coding,
+};
 use crate::download::{
-    DownloadProgress, HttpDownloader, hex_lower, sanitized_to_forward_slash, validate_http_url,
+    DownloadProgress, HttpDownloader, hex_lower, sanitized_to_forward_slash, temp_path_for,
+    validate_http_url, verify_and_commit,
 };
 use crate::error::VfsError;
 use crate::path::sanitize_download_path;
@@ -81,12 +90,19 @@ pub fn is_sha256_hex(value: &str) -> bool {
 pub struct MirrorEntry {
     /// Unkeyed id Tech 3 pak checksum (`sv_referencedPaks` value).
     pub checksum: i32,
-    /// Lowercase hex SHA-256 of the whole file; also its object name on the mirror.
+    /// Lowercase hex SHA-256 of the whole (decompressed) file; also its object name on the
+    /// mirror.
     pub sha256: String,
-    /// File size in bytes.
+    /// Size of the (decompressed) `.pk3` in bytes.
     pub size: u64,
     /// `<mod>/<file>.pk3` the pak is known as.
     pub canonical_name: String,
+    /// How the object is stored on the mirror ([`MirrorEncoding::Identity`] for v1 records).
+    pub encoding: MirrorEncoding,
+    /// Size of a compressed object in bytes, when the index lists it (always `None` for
+    /// identity objects, whose `Content-Length` is not checked up front so that a mirror
+    /// serving compressed bytes under the plain name is still caught by magic-byte sniffing).
+    pub transfer_size: Option<u64>,
 }
 
 impl MirrorEntry {
@@ -96,10 +112,11 @@ impl MirrorEntry {
         format!("{:08x}", self.checksum as u32)
     }
 
-    /// Object name on the mirror (`<sha256>.pk3`).
+    /// Object name on the mirror (`<sha256>.pk3`, plus `.gz` / `.zst` / `.zip` for compressed
+    /// objects).
     #[must_use]
     pub fn object_name(&self) -> String {
-        format!("{}.pk3", self.sha256)
+        format!("{}.pk3{}", self.sha256, self.encoding.object_suffix())
     }
 
     /// Full object URL below `base_url` (the only place mirror object URLs are built).
@@ -112,13 +129,15 @@ impl MirrorEntry {
         )
     }
 
-    fn sort_key(&self) -> (u32, String, &str, &str, u64) {
+    fn sort_key(&self) -> (u32, String, &str, &str, u64, &MirrorEncoding, Option<u64>) {
         (
             self.checksum as u32,
             self.canonical_name.to_ascii_lowercase(),
             self.canonical_name.as_str(),
             self.sha256.as_str(),
             self.size,
+            &self.encoding,
+            self.transfer_size,
         )
     }
 
@@ -171,7 +190,8 @@ impl MirrorIndex {
     }
 
     /// Parses the TSV text form. Malformed records and stock paks are skipped with a warning;
-    /// a missing or unknown header is an error. Columns after the fourth are ignored.
+    /// a missing or unknown header is an error. The optional fifth (`encoding`) and sixth
+    /// (`transfer_size`) columns are read; further columns are ignored.
     pub fn parse_tsv(text: &str) -> Result<Self, VfsError> {
         let mut lines = text.lines();
         let header = lines.next().unwrap_or_default().trim_end_matches('\r');
@@ -286,12 +306,21 @@ impl MirrorIndex {
         out.push('\n');
         for e in &self.entries {
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}",
                 e.checksum_hex(),
                 e.sha256,
                 e.size,
                 e.canonical_name
             ));
+            // Identity records stay byte-identical to v1 indexes.
+            if e.encoding != MirrorEncoding::Identity {
+                out.push('\t');
+                out.push_str(e.encoding.token());
+                if let Some(transfer) = e.transfer_size {
+                    out.push_str(&format!("\t{transfer}"));
+                }
+            }
+            out.push('\n');
         }
         out
     }
@@ -310,7 +339,16 @@ fn parse_record(line: &str) -> Option<MirrorEntry> {
     let sha256 = fields.next()?;
     let size = fields.next()?;
     let name = fields.next()?;
-    // Further columns are reserved for later index revisions and ignored here.
+    // Optional #223 columns; anything after them is reserved for later index revisions.
+    let encoding = match fields.next() {
+        Some(token) => MirrorEncoding::from_token(token)?,
+        None => MirrorEncoding::Identity,
+    };
+    let transfer = fields.next().map(str::trim).filter(|raw| !raw.is_empty());
+    let transfer_size = match (&encoding, transfer) {
+        (MirrorEncoding::Identity | MirrorEncoding::Other(_), _) | (_, None) => None,
+        (_, Some(raw)) => Some(raw.parse::<u64>().ok().filter(|&s| s > 0)?),
+    };
     if checksum.len() != 8 || !checksum.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
@@ -328,6 +366,8 @@ fn parse_record(line: &str) -> Option<MirrorEntry> {
         sha256: sha256.to_ascii_lowercase(),
         size,
         canonical_name: name.to_owned(),
+        encoding,
+        transfer_size,
     })
 }
 
@@ -649,11 +689,15 @@ impl HttpDownloader {
 
     /// Downloads `entry` from the mirror at `base_url` into `home_path/local`.
     ///
-    /// Streams `<base_url>/<sha256>.pk3` into `<local>.tmp` and only renames it to `local`
-    /// after the size matches the index, the SHA-256 matches `entry.sha256`, the file opens as
-    /// a ZIP archive and its `Com_BlockChecksum` equals `expected_checksum` (the server's
-    /// `sv_referencedPaks` value). Any mismatch deletes the `.tmp` file. Stock paks are refused.
-    /// No `Referer` is sent (the game server address is not leaked to mirrors).
+    /// Streams `<base_url>/<object_name>` into `<local>.tmp`, decoding compressed and
+    /// ZIP-wrapped objects on the fly (see [`crate::codec`]: magic bytes decide, HTTP
+    /// `Content-Encoding: gzip` / `zstd` is removed exactly once, and every layer is bounded in
+    /// size and compression ratio). The result is only renamed to `local` after the decoded
+    /// size matches the index, the SHA-256 matches `entry.sha256`, the file opens as a ZIP
+    /// archive and its `Com_BlockChecksum` equals `expected_checksum` (the server's
+    /// `sv_referencedPaks` value). Any mismatch deletes the `.tmp` file. Stock paks and
+    /// encodings this build cannot decode are refused before any request. No `Referer` is sent
+    /// (the game server address is not leaked to mirrors).
     #[allow(clippy::too_many_arguments)]
     pub fn download_mirror_pk3<F>(
         &self,
@@ -663,7 +707,7 @@ impl HttpDownloader {
         expected_checksum: i32,
         home_path: &Path,
         cancel: &AtomicBool,
-        on_progress: F,
+        mut on_progress: F,
     ) -> Result<PathBuf, VfsError>
     where
         F: FnMut(&DownloadProgress),
@@ -683,6 +727,12 @@ impl HttpDownloader {
                 entry.sha256
             )));
         }
+        if !entry.encoding.is_supported() {
+            return Err(VfsError::UnsupportedEncoding(format!(
+                "mirror object encoding '{}'",
+                entry.encoding
+            )));
+        }
         if entry.checksum != expected_checksum {
             return Err(VfsError::ChecksumMismatch {
                 path: rel_display,
@@ -690,35 +740,95 @@ impl HttpDownloader {
                 actual: entry.checksum,
             });
         }
-        if entry.size > self.config().max_bytes {
+        let max_bytes = self.config().max_bytes;
+        if entry.size > max_bytes {
             return Err(VfsError::DownloadTooLarge {
                 received: entry.size,
-                limit: self.config().max_bytes,
+                limit: max_bytes,
             });
         }
 
-        let response = self.get_validated(&entry.object_url(base_url), &[], cancel)?;
-        if let Some(len) = response.body().content_length()
-            && len != entry.size
-        {
-            return Err(VfsError::IncompleteDownload {
-                received: len,
-                expected: entry.size,
-            });
+        // Already-compressed objects must not be compressed again in transit.
+        let accept = match entry.encoding {
+            MirrorEncoding::Identity => MIRROR_ACCEPT_ENCODING,
+            _ => "identity",
+        };
+        let headers = [("Accept-Encoding", accept)];
+        let response = self.get_validated(&entry.object_url(base_url), &headers, cancel)?;
+        let content_encoding = response
+            .headers()
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok());
+        let http = http_content_coding(content_encoding)?;
+        // `ureq` reports no length for bodies it decompresses itself. The decoded size is
+        // checked exactly before install; an indexed transfer size lets a wrong compressed
+        // object fail before its body is read.
+        if let Some(len) = response.body().content_length() {
+            if len > max_bytes {
+                return Err(VfsError::DownloadTooLarge {
+                    received: len,
+                    limit: max_bytes,
+                });
+            }
+            if content_encoding.is_none()
+                && entry.encoding != MirrorEncoding::Identity
+                && let Some(expected) = entry.transfer_size
+                && len != expected
+            {
+                return Err(VfsError::IncompleteDownload {
+                    received: len,
+                    expected,
+                });
+            }
         }
+
+        let target_path = home_path.join(&sanitized);
+        if let Some(parent) = target_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = temp_path_for(&target_path);
         let expected_sha = entry.sha256.to_ascii_lowercase();
         let reader = response.into_body().into_reader();
-        self.stream_reader_to_pk3(
+        let progress = |bytes_received: u64| {
+            on_progress(&DownloadProgress {
+                file: rel_display.clone(),
+                bytes_received,
+                total_bytes: Some(entry.size),
+            });
+        };
+        let committed = decode_mirror_object(
             reader,
-            &sanitized,
-            &rel_display,
-            home_path,
-            Some(entry.size),
-            Some(expected_checksum),
-            Some(&expected_sha),
+            http,
+            &tmp_path,
+            &expected_sha,
+            entry.size,
+            max_bytes,
             cancel,
-            on_progress,
+            progress,
         )
+        .and_then(|(size, sha256)| {
+            if sha256 != expected_sha {
+                return Err(VfsError::Sha256Mismatch {
+                    path: rel_display.clone(),
+                    expected: expected_sha.clone(),
+                    actual: sha256,
+                });
+            }
+            verify_and_commit(
+                &tmp_path,
+                &target_path,
+                &rel_display,
+                size,
+                Some(entry.size),
+                Some(expected_checksum),
+                true,
+            )
+        });
+        if let Err(err) = committed {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        Ok(target_path)
     }
 }
 
@@ -732,6 +842,8 @@ mod tests {
             sha256: sha_byte.to_string().repeat(64),
             size: 100,
             canonical_name: name.to_owned(),
+            encoding: MirrorEncoding::Identity,
+            transfer_size: None,
         }
     }
 

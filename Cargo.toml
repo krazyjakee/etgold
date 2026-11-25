@@ -63,6 +63,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 winnow = "1.0.5"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = "1.1.11"
+# Already in the lock graph via bevy_image; pure-Rust zstd for compressed mirror objects (#223).
+ruzstd = "0.9.1"
 md4 = "0.11.0"
 sha2 = "0.11.1"
 digest = "0.11.3"

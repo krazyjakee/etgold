@@ -685,7 +685,7 @@ impl Drop for UdpDownloadSession {
 /// Rejects size mismatches against the announced size, empty files, files that are not ZIP
 /// archives (e.g. an HTML error page served with `200 OK`; checked when `validate_zip` is set or
 /// a checksum is expected), and paks whose checksum differs from the one the server referenced.
-fn verify_and_commit(
+pub(crate) fn verify_and_commit(
     tmp_path: &Path,
     target_path: &Path,
     rel_display: &str,
@@ -936,7 +936,7 @@ impl Resolver for DestinationResolver {
     }
 }
 
-fn temp_path_for(target_path: &Path) -> PathBuf {
+pub(crate) fn temp_path_for(target_path: &Path) -> PathBuf {
     let mut os = target_path.as_os_str().to_os_string();
     os.push(".tmp");
     PathBuf::from(os)

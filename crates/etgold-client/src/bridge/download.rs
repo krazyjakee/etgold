@@ -14,9 +14,10 @@
 //! Community mirror fallback (`cl_mirrorFallback`, `cl_mirrorURLs`): server FastDL is always
 //! tried first. When the server answers with UDP block 0 (no HTTP service, or after its HTTP
 //! download failed) and a mirror index lists the pak, the client sends `stopdl`, fetches
-//! `<mirror>/<sha256>.pk3` (verified against both the index SHA-256 and the server checksum),
-//! and continues with the next file. A mirror miss goes straight to UDP; a failed mirror
-//! transfer re-requests the file from the server over UDP.
+//! `<mirror>/<sha256>.pk3` or its compressed `.gz` / `.zst` / `.zip` variant (unpacked with
+//! bounded streaming decoders, then verified against both the index SHA-256 and the server
+//! checksum), and continues with the next file. A mirror miss goes straight to UDP; a failed
+//! mirror transfer re-requests the file from the server over UDP.
 
 use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -1458,6 +1459,8 @@ mod tests {
             sha256: "a".repeat(64),
             size: 10,
             canonical_name: name.to_owned(),
+            encoding: etgold_vfs::MirrorEncoding::Identity,
+            transfer_size: None,
         }
     }
 
@@ -1699,20 +1702,44 @@ mod tests {
 
     #[test]
     fn udp_only_server_pak_is_fetched_and_verified_from_a_loopback_mirror() {
-        let home = temp_home("mirror-e2e");
+        fetch_from_loopback_mirror("mirror-e2e", etgold_vfs::MirrorEncoding::Identity);
+    }
+
+    #[test]
+    fn compressed_mirror_objects_are_unpacked_before_install() {
+        use etgold_vfs::MirrorEncoding;
+        fetch_from_loopback_mirror("mirror-e2e-gz", MirrorEncoding::Gzip);
+        fetch_from_loopback_mirror("mirror-e2e-zst", MirrorEncoding::Zstd);
+        fetch_from_loopback_mirror("mirror-e2e-zip", MirrorEncoding::Zip);
+    }
+
+    /// Packs one pak as an `encoding` mirror object, serves it from a loopback mirror and
+    /// checks that the UDP-only server's pak is installed byte-identical to the original.
+    fn fetch_from_loopback_mirror(label: &str, encoding: etgold_vfs::MirrorEncoding) {
+        let home = temp_home(label);
         let payload = pk3_bytes(&[("maps/mirrored.bsp", b"mirrored-bsp")]);
         let checksum = pk3_checksum(&payload, &home);
+        let source = home.join("src/mirrored.pk3");
+        let packed = home.join("src/object");
+        std::fs::create_dir_all(home.join("src")).unwrap();
+        std::fs::write(&source, &payload).unwrap();
+        let transfer =
+            etgold_vfs::encode_object(&source, &encoding, "mirrored.pk3", &packed).unwrap();
+        let object = std::fs::read(&packed).unwrap();
+        let compressed = encoding != etgold_vfs::MirrorEncoding::Identity;
         let entry = MirrorEntry {
             checksum,
             sha256: etgold_vfs::sha256_hex(&payload),
             size: payload.len() as u64,
             canonical_name: "etmain/mirrored.pk3".to_owned(),
+            encoding,
+            transfer_size: compressed.then_some(transfer),
         };
         let index = MirrorIndex::from_entries([entry.clone()]);
         let (host, server) = serve_files(
             vec![
                 ("/m/index.tsv.gz".to_owned(), index.to_tsv_gz().unwrap()),
-                (format!("/m/{}", entry.object_name()), payload.clone()),
+                (format!("/m/{}", entry.object_name()), object),
             ],
             2,
         );

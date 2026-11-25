@@ -27,7 +27,8 @@ Client cvars:
 
 A mirrored file is installed only if **both** checks pass: its SHA-256 matches the mirror
 index, and its `Com_BlockChecksum` matches the value the game server lists in
-`sv_referencedPaks`. A malicious or broken mirror can only waste bandwidth. It cannot get a pak
+`sv_referencedPaks`. Compressed mirror objects (section 2) are unpacked first, and both checks
+run on the unpacked `.pk3`. A malicious or broken mirror can only waste bandwidth. It cannot get a pak
 loaded that the server did not ask for. Files are saved exactly as with server downloads
 (`<fs_homepath>/<mod>/<name>.pk3`, or `<name>.<checksum>.pk3` when a different file with that
 name already exists), so `sv_pure 1` servers work unchanged.
@@ -43,9 +44,10 @@ A mirror is one flat directory:
 
 ```text
 <base_url>/
-├── index.tsv.gz          # preferred by clients
-├── index.tsv             # same content, uncompressed
-├── <sha256_hex64>.pk3    # immutable, content-addressed archives
+├── index.tsv.gz              # preferred by clients
+├── index.tsv                 # same content, uncompressed
+├── <sha256_hex64>.pk3        # immutable, content-addressed archives
+├── <sha256_hex64>.pk3.gz     # ... or a compressed copy of one (see "Compressed objects")
 └── ...
 ```
 
@@ -55,21 +57,26 @@ per pak:
 ```text
 # etgold-mirror-index v1
 <pak_checksum_hex8>	<sha256_hex64>	<size_bytes>	<canonical_name>
+<pak_checksum_hex8>	<sha256_hex64>	<size_bytes>	<canonical_name>	<encoding>	<transfer_size>
 ```
 
 | Column | Example | Notes |
 | :--- | :--- | :--- |
 | `pak_checksum_hex8` | `9f3a01c2` | Unkeyed id Tech 3 `Com_BlockChecksum` of the archive as 8 lowercase hex digits (the `sv_referencedPaks` value as an unsigned 32-bit number) |
-| `sha256_hex64` | `e3b0…b855` | SHA-256 of the whole file. It is also the object name `<sha256>.pk3` |
-| `size_bytes` | `18342011` | Exact file size |
+| `sha256_hex64` | `e3b0…b855` | SHA-256 of the whole (unpacked) `.pk3`. It is also the object name `<sha256>.pk3`, plus a suffix for compressed objects |
+| `size_bytes` | `18342011` | Exact size of the unpacked `.pk3` |
 | `canonical_name` | `etmain/goldrush_te.pk3` | `<mod>/<file>.pk3` as servers reference it. Only `A–Z a–z 0–9 _ - .` are allowed |
+| `encoding` (optional) | `gzip` | How the object is stored: `identity` (the default when the column is missing), `gzip`, `zstd`, `xz` or `zip` |
+| `transfer_size` (optional) | `9120334` | Size of the stored (compressed) object in bytes |
 
 Rules:
 
 - Records are sorted by checksum (as an unsigned number), then by name, then by SHA-256, so a
   rebuild with the same inputs produces exactly the same bytes.
-- Lines starting with `#` after the header are comments. Clients skip malformed records and
-  ignore any columns after the fourth, which are reserved for later index versions.
+- Lines starting with `#` after the header are comments. Clients skip malformed records.
+  Columns after the sixth are reserved for later index versions and ignored. Records written
+  for plain objects have exactly four columns, so an index without compressed objects is
+  byte-identical to the original v1 format.
 - Clients accept an index of at most 16 MiB after decompression.
 - **Collisions:** servers publish only a 32-bit checksum, so two different files can share one.
   The index keeps every colliding file, each with its own object. Clients choose between them
@@ -78,6 +85,43 @@ Rules:
   lookup misses, and the client uses the server's UDP download.
 - One file stored under several names (for example `etmain/x.pk3` and `legacy/x.pk3`) is a
   single object with one index record per name.
+
+### Compressed objects
+
+Many community `.pk3` files use stored (uncompressed) entries, so a compressed copy can cut
+mirror bandwidth considerably. A mirror may store an object compressed instead of as plain
+`<sha256>.pk3`:
+
+| `encoding` | Object name | Content |
+| :--- | :--- | :--- |
+| `identity` | `<sha256>.pk3` | The `.pk3` itself |
+| `gzip` | `<sha256>.pk3.gz` | gzip-compressed `.pk3` |
+| `zstd` | `<sha256>.pk3.zst` | Zstandard-compressed `.pk3` (window up to 32 MiB) |
+| `zip` | `<sha256>.pk3.zip` | A ZIP holding exactly one `.pk3` (plus optional readme or screenshot files) |
+| `xz` | `<sha256>.pk3.xz` | Reserved. This client cannot decode xz and skips such objects |
+
+The SHA-256 in the object name, `size_bytes`, and the pak checksum always describe the
+**unpacked** `.pk3`. How the client handles a compressed object:
+
+- It sends `Accept-Encoding: identity` for compressed objects and `Accept-Encoding: gzip, zstd`
+  for plain ones. HTTP `Content-Encoding: gzip` or `zstd` is decoded exactly once. Any other
+  coding (for example `br`) fails the transfer.
+- It checks magic bytes (`1f 8b` gzip, `28 b5 2f fd` zstd, `fd 37 7a 58 5a 00` xz, `PK` ZIP)
+  instead of trusting the index. A compressed body under a plain name is still unpacked, and a
+  body the web server already decoded is used as-is.
+- A ZIP is unwrapped only when its central directory holds exactly one `*.pk3` file and no game
+  content (`maps/`, `scripts/`, `.bsp`, ...). A ZIP that is itself a pak is used unchanged.
+  Wrappers with more than one `.pk3`, more than 64 entries, nested archives, path traversal,
+  symlinks or encrypted entries are rejected.
+- Decoding is streamed and bounded. The unpacked data may not exceed `size_bytes` (plus 16 MiB
+  for a ZIP wrapper) or 512 MiB, and the compression ratio may not exceed 100:1 after the first
+  MiB. Nested compression (for example gzip inside gzip) is rejected.
+- Any failure (unsupported encoding, bomb, size or ratio violation, unsafe wrapper, SHA-256 or
+  checksum mismatch) deletes the temporary file and moves on to the next mirror, then to the
+  server's UDP download.
+
+Clients from before compressed objects (#221 builds) read the same index but only request
+`<sha256>.pk3`. If you still serve such clients, pack with `--compress none`.
 
 ### Legal rules
 
@@ -110,7 +154,9 @@ etgold-mirror-pack --output /srv/etgold-mirror \
 | `--mode copy\|hardlink\|symlink` | How objects are placed. Use `copy` (the default) if unsure. `hardlink` saves space when the input and output are on the same filesystem. `symlink` requires sync tools that follow links (`rsync -L`, `rclone --copy-links`) |
 | `--exclude <FILE>` | Deny-list. Each line holds one `<mod>/<name>.pk3`, `<name>.pk3`, or SHA-256, and `#` starts a comment. Can be repeated |
 | `--flat-mod <MOD>` | Mod folder recorded for `.pk3` files lying directly inside an input directory (default `etmain`) |
-| `--prune` | Delete `<sha256>.pk3` objects that are no longer in the index |
+| `--compress none\|gzip\|zstd\|auto` | How new objects are stored (default `auto`). `auto` compresses with gzip and zstd and keeps the smaller result only if it saves at least 5% over the plain `.pk3`. Otherwise the object stays plain. `xz` is not available |
+| `--import-wrapped` | Also accept `.zip`, `.gz` and `.zst` inputs (including `.pk3.gz` and similar) that hold a single `.pk3`. The inner pak is unwrapped with the client's limits and indexed. For a ZIP, the inner file name becomes the pak name |
+| `--prune` | Delete objects that are no longer in the index, including stale plain or compressed copies of paks whose encoding changed |
 
 What the packer does:
 
@@ -121,8 +167,13 @@ What the packer does:
   decompressed and checked against its CRC and declared size.
 - Computes the SHA-256, the size, and the `Com_BlockChecksum` using the same `etgold-vfs` code
   the client uses.
-- Writes each new object to `<sha256>.pk3` with an atomic rename. Objects that already exist are
-  reused, so repeated runs are cheap.
+- Writes each new object to `<sha256>.pk3` (or `.pk3.gz` / `.pk3.zst`) with an atomic rename,
+  and records its encoding and transfer size in the index. Objects that already exist are
+  reused, so repeated runs are cheap. `auto` keeps the encoding an object already has in the
+  index, so a pak is never compressed again. To re-evaluate a mirror that was packed with
+  `--compress none`, run once with `--compress gzip` or `--compress zstd`. Compressed output
+  is deterministic (fixed gzip header, one zstd frame), and `--mode hardlink|symlink` only
+  applies to plain objects.
 - Writes `index.tsv` and `index.tsv.gz` only when their content changes, which keeps
   `rsync` and `rclone sync` diffs small.
 - Prints a warning for every 32-bit checksum collision and keeps all the colliding files.
@@ -199,9 +250,12 @@ rclone copy --include 'index.tsv*' --http-url https://upstream.example.net/pk3 :
 
 Recommended HTTP behavior:
 
-- `*.pk3`: `Content-Type: application/octet-stream`, `Cache-Control: public, max-age=31536000, immutable`
-  (objects never change). Never compress them on the fly. They are ZIP archives, and the
-  client checks the exact bytes.
+- `*.pk3`, `*.pk3.gz`, `*.pk3.zst`, `*.pk3.zip`: `Content-Type: application/octet-stream`,
+  `Cache-Control: public, max-age=31536000, immutable` (objects never change), and **no**
+  `Content-Encoding`. Do not compress them on the fly, and do not let the server announce
+  `.gz` files as `Content-Encoding: gzip` (Apache `AddEncoding`, nginx `gzip_static`, Caddy
+  `precompressed`). The client copes with a single gzip or zstd content coding, but it wastes
+  CPU and breaks `Content-Length` checks.
 - `index.tsv.gz`: `Content-Type: application/gzip` **without** `Content-Encoding: gzip` (the
   client unpacks it itself), with an `ETag` and a short TTL (`Cache-Control: public, max-age=300`).
 - `index.tsv`: `text/tab-separated-values`, `ETag`, short TTL.
@@ -214,7 +268,7 @@ mirror.example.net {
     root * /srv/etgold-mirror
     file_server
 
-    @pk3 path *.pk3
+    @pk3 path *.pk3 *.pk3.gz *.pk3.zst *.pk3.zip
     header @pk3 {
         Content-Type application/octet-stream
         Cache-Control "public, max-age=31536000, immutable"
@@ -228,7 +282,7 @@ mirror.example.net {
 ```
 
 Caddy issues TLS certificates automatically and sends `ETag` / `Last-Modified` for static files.
-Do not enable `encode` for this site.
+Do not enable `encode` or `file_server precompressed` for this site.
 
 ### nginx
 
@@ -247,12 +301,13 @@ server {
     sendfile on;
     tcp_nopush on;
     etag on;
-    gzip off;            # never re-compress .pk3 or .tsv.gz
+    gzip off;            # never re-compress .pk3, .pk3.gz or .tsv.gz
+    gzip_static off;     # never serve .gz files as Content-Encoding: gzip
 
     limit_conn etmirror_conn 8;
     limit_req  zone=etmirror_req burst=40 nodelay;
 
-    location ~ "^/[0-9a-f]{64}\.pk3$" {
+    location ~ "^/[0-9a-f]{64}\.pk3(\.gz|\.zst|\.zip)?$" {
         types { } default_type application/octet-stream;
         add_header Cache-Control "public, max-age=31536000, immutable";
     }
@@ -282,7 +337,7 @@ server {
 ### Object storage and CDN (Cloudflare R2, Backblaze B2, S3)
 
 Pack locally, then sync the output to a public bucket. Upload the objects first and the index
-last:
+last. Never set `Content-Encoding` metadata on the objects, including `.pk3.gz`:
 
 ```bash
 # one-time: rclone config  (create a remote named "r2", "b2" or "s3")
@@ -342,6 +397,11 @@ curl -s https://mirror.example.net/index.tsv.gz | gunzip | head -3
 SHA=$(curl -s https://mirror.example.net/index.tsv | sed -n 2p | cut -f2)
 curl -s https://mirror.example.net/$SHA.pk3 | sha256sum
 # expect the same SHA-256
+
+# compressed objects: the SHA-256 is that of the unpacked .pk3
+curl -sI https://mirror.example.net/$SHA.pk3.gz      # expect no Content-Encoding header
+curl -s https://mirror.example.net/$SHA.pk3.gz | gunzip | sha256sum
+curl -s https://mirror.example.net/$SHA.pk3.zst | zstd -dc | sha256sum
 ```
 
 ETGold caches each mirror's index (and its `ETag`) under `<fs_homepath>/etgold-cache/mirrors/`.
@@ -362,6 +422,7 @@ Test from the client:
    the **MIRROR** transport with progress and ETA, and the client log (`RUST_LOG=info`) contains
    `server sends UDP; trying community mirror` and `mirror download complete`.
 4. If you see `mirror download failed; using server UDP`, check the warning just before it for a
-   size, SHA-256, or checksum mismatch, and repack the mirror.
+   size, SHA-256, or checksum mismatch, an `unsupported encoding`, or a `rejected compressed
+   mirror object` (ratio, size or wrapper limits), and repack the mirror.
 
 To turn mirrors off, run `set cl_mirrorFallback 0` or `set cl_mirrorURLs ""`.
