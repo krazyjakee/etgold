@@ -130,6 +130,41 @@ pub fn linear_to_seedling_volume(linear: f32) -> SeedlingVolume {
     }
 }
 
+/// Runtime gain multipliers on top of [`AudioBusVolumes`]: focus/minimize muting
+/// (`s_muteWhenUnfocused` / `s_muteWhenMinimized`), the music stream fade (`mu_fade`,
+/// `mu_start` fade-in) and the global fade (`snd_fade`).
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct AudioMixGains {
+    /// Output muted (window unfocused / minimized).
+    pub muted: bool,
+    /// Music stream fade `0..=1`.
+    pub music_fade: f32,
+    /// Global fade `0..=1`.
+    pub all_fade: f32,
+}
+
+impl Default for AudioMixGains {
+    fn default() -> Self {
+        Self {
+            muted: false,
+            music_fade: 1.0,
+            all_fade: 1.0,
+        }
+    }
+}
+
+impl AudioMixGains {
+    /// Linear gain applied to the main bus on top of `s_volume`.
+    #[must_use]
+    pub fn master_factor(&self) -> f32 {
+        if self.muted {
+            0.0
+        } else {
+            self.all_fade.clamp(0.0, 1.0)
+        }
+    }
+}
+
 /// Firewheel node label for the `Effects` mixing bus (routes into [`MainBus`]).
 #[derive(NodeLabel, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EffectsBusNode;
@@ -249,6 +284,7 @@ pub fn setup_audio_buses(mut commands: Commands, volumes: Res<AudioBusVolumes>) 
 #[allow(clippy::type_complexity)]
 pub fn sync_bus_volumes(
     volumes: Res<AudioBusVolumes>,
+    gains: Res<AudioMixGains>,
     mut main_bus: Query<&mut VolumeNode, With<MainBus>>,
     mut effects_bus: Query<&mut VolumeNode, (With<EffectsBusNode>, Without<MainBus>)>,
     mut music_bus: Query<
@@ -279,18 +315,21 @@ pub fn sync_bus_volumes(
         ),
     >,
 ) {
-    if !volumes.is_changed() {
+    if !volumes.is_changed() && !gains.is_changed() {
         return;
     }
 
     for mut node in &mut main_bus {
-        node.volume = volumes.local_bus_seedling_volume(AudioBus::Master);
+        node.volume =
+            linear_to_seedling_volume(volumes.get(AudioBus::Master) * gains.master_factor());
     }
     for mut node in &mut effects_bus {
         node.volume = volumes.local_bus_seedling_volume(AudioBus::Effects);
     }
     for mut node in &mut music_bus {
-        node.volume = volumes.local_bus_seedling_volume(AudioBus::Music);
+        node.volume = linear_to_seedling_volume(
+            volumes.get(AudioBus::Music) * gains.music_fade.clamp(0.0, 1.0),
+        );
     }
     for mut node in &mut voice_bus {
         node.volume = volumes.local_bus_seedling_volume(AudioBus::Voice);
@@ -339,5 +378,12 @@ mod tests {
         vols.set(AudioBus::Master, 1.0);
         vols.set(AudioBus::Effects, 1.0);
         assert!((vols.effective_db(AudioBus::Effects)).abs() < 1e-6);
+
+        let mut gains = AudioMixGains::default();
+        assert_eq!(gains.master_factor(), 1.0);
+        gains.all_fade = 0.5;
+        assert_eq!(gains.master_factor(), 0.5);
+        gains.muted = true;
+        assert_eq!(gains.master_factor(), 0.0);
     }
 }

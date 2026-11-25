@@ -1,0 +1,275 @@
+//! Audio cvars and console commands: `s_volume` / `s_musicvolume` aliases of the bus cvars,
+//! `s_muteWhenUnfocused` / `s_muteWhenMinimized`, output device selection (`s_device`,
+//! `s_listdevices`), voice / announcer cvars, and `music` / `stopmusic` / `VoiceChat` /
+//! `VoiceTeamChat` / `VoiceFireTeamChat` / `wm_sayPlayerClass` / `wm_ftsayPlayerClass`.
+
+use bevy::prelude::*;
+use bevy::window::{PrimaryWindow, WindowOccluded};
+use bevy_seedling::platform::cpal::{CpalConfig, default_host_enumerator};
+use bevy_seedling::prelude::AudioStreamConfig;
+use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
+
+use crate::audio::buses::{AudioBusVolumes, AudioMixGains};
+use crate::audio::voice::{VoiceCvars, voice_command_to_server};
+use crate::cmd::{CmdContext, CommandRegistry};
+use crate::ui::CvarStore;
+
+/// Bus cvars synced into [`AudioBusVolumes`] (`s_musicvolume` is the same cvar as
+/// `s_musicVolume`: cvar names are case-insensitive).
+const BUS_CVARS: [&str; 5] = [
+    "s_masterVolume",
+    "s_sfxVolume",
+    "s_musicVolume",
+    "s_voiceVolume",
+    "s_uiVolume",
+];
+
+/// Registers audio cvars (`Cvar_Get`; existing values from configs are kept).
+pub fn register_audio_cvars(reg: &mut CvarRegistry) {
+    let a = CvarFlags::ARCHIVE;
+    let _ = reg.register_f32("s_volume", 0.8, a);
+    let _ = reg.register_f32("s_musicvolume", 0.25, a);
+    let _ = reg.register_bool("s_muteWhenUnfocused", false, a);
+    let _ = reg.register_bool("s_muteWhenMinimized", true, a);
+    let _ = reg.register("s_device", "", a);
+    let _ = reg.register_bool("cg_announcer", true, a);
+    let _ = reg.register_i32("cg_reinforceWarningTime", 0, a);
+    let _ = reg.register_bool("cg_reinforceWarningAudio", false, a);
+    let _ = reg.register_bool("cg_voiceChats", true, a);
+    let _ = reg.register_bool("cg_voiceText", true, a);
+    let _ = reg.register_bool("cg_teamVoiceChatsOnly", false, a);
+    let _ = reg.register_i32("cg_voiceSpriteTime", 6000, a);
+    let _ = reg.register_bool("cg_quickMessageAlt", false, a);
+}
+
+/// Voice cvars from the registry.
+#[must_use]
+pub fn voice_cvars(reg: &CvarRegistry) -> VoiceCvars {
+    let d = VoiceCvars::default();
+    VoiceCvars {
+        voice_chats: reg.get_bool("cg_voiceChats").unwrap_or(d.voice_chats),
+        voice_text: reg.get_bool("cg_voiceText").unwrap_or(d.voice_text),
+        team_only: reg.get_bool("cg_teamVoiceChatsOnly").unwrap_or(d.team_only),
+        sprite_time_ms: reg.get_i32("cg_voiceSpriteTime").unwrap_or(d.sprite_time_ms),
+    }
+}
+
+/// Command handler that hands the command to the audio systems as a `LocalCommandEvent`.
+fn cmd_dispatch(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.dispatched.push(args.clone());
+}
+
+/// `VoiceChat` / `VoiceTeamChat` / `VoiceFireTeamChat <id>` -> `vsay*` to the server.
+fn cmd_voice_chat(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    let Some(text) = voice_command_to_server(args) else {
+        ctx.print(format!("usage: {} <voice chat id>", args.argv(0)));
+        return;
+    };
+    if ctx.connected {
+        ctx.forwarded.push(text);
+    } else {
+        ctx.print("Not connected to a server.");
+    }
+}
+
+/// `s_listdevices`: prints output devices for `s_device`.
+fn cmd_list_devices(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
+    let devices = default_host_enumerator().output_devices();
+    if devices.is_empty() {
+        ctx.print("No audio output devices found.");
+    }
+    for d in devices {
+        let mark = if d.is_default { "*" } else { " " };
+        ctx.print(format!(
+            "{mark} {} ({})",
+            d.name.as_deref().unwrap_or("<unnamed>"),
+            d.id
+        ));
+    }
+    ctx.print("Set s_device to a name or id above (empty = system default).");
+}
+
+/// Startup: registers audio cvars and commands.
+pub fn register_audio_cvars_and_commands(
+    cvars: Option<ResMut<CvarStore>>,
+    registry: Option<ResMut<CommandRegistry>>,
+) {
+    if let Some(mut cvars) = cvars {
+        register_audio_cvars(&mut cvars.0);
+    }
+    let Some(mut reg) = registry else { return };
+    reg.add("music", "Plays background music: music <intro> [loop]", cmd_dispatch);
+    reg.add("stopmusic", "Stops the background music.", cmd_dispatch);
+    reg.add("s_listdevices", "Lists audio output devices.", cmd_list_devices);
+    reg.add("VoiceChat", "Sends a global voice chat: VoiceChat <id>", cmd_voice_chat);
+    reg.add("VoiceTeamChat", "Sends a team voice chat: VoiceTeamChat <id>", cmd_voice_chat);
+    reg.add(
+        "VoiceFireTeamChat",
+        "Sends a fireteam voice chat: VoiceFireTeamChat <id>",
+        cmd_voice_chat,
+    );
+    reg.add("wm_sayPlayerClass", "Announces your class to your team.", cmd_dispatch);
+    reg.add(
+        "wm_ftsayPlayerClass",
+        "Announces your class to your fireteam.",
+        cmd_dispatch,
+    );
+}
+
+/// Keeps `s_volume` and `s_masterVolume` in sync and mirrors the bus cvars into
+/// [`AudioBusVolumes`] (so `seta s_volume 0.3` from an imported config sets the master bus).
+pub fn sync_volume_cvars(
+    mut cvars: ResMut<CvarStore>,
+    mut volumes: ResMut<AudioBusVolumes>,
+    mut last: Local<Option<(u64, u64)>>,
+) {
+    if !cvars.is_changed() && last.is_some() {
+        return;
+    }
+    let mc = |reg: &CvarRegistry, n: &str| reg.get(n).map_or(0, |c| c.modification_count());
+    let reg = &cvars.0;
+    let (vol_mc, master_mc) = (mc(reg, "s_volume"), mc(reg, "s_masterVolume"));
+    let s_volume = reg.get("s_volume");
+    let volume = s_volume.map(|c| c.as_f32());
+    let master = reg.get_f32("s_masterVolume");
+    let use_volume = match *last {
+        None => s_volume.is_some_and(|c| c.value() != c.reset_value()),
+        Some((lv, _)) => vol_mc != lv,
+    };
+    let use_master = !use_volume && last.is_none_or(|(_, lm)| master_mc != lm);
+    if let (Some(v), Some(m)) = (volume, master)
+        && (v - m).abs() > 1e-4
+    {
+        if use_volume {
+            let _ = cvars.0.set_f32("s_masterVolume", v);
+        } else if use_master {
+            let _ = cvars.0.set_f32("s_volume", m);
+        }
+    }
+    let reg = &cvars.0;
+    *last = Some((mc(reg, "s_volume"), mc(reg, "s_masterVolume")));
+
+    let mut next = *volumes;
+    for (i, name) in BUS_CVARS.iter().enumerate() {
+        let Some(v) = reg.get_f32(name) else { continue };
+        let v = v.clamp(0.0, 1.0);
+        match i {
+            0 => next.master = v,
+            1 => next.effects = v,
+            2 => next.music = v,
+            3 => next.voice = v,
+            _ => next.ui = v,
+        }
+    }
+    if next != *volumes {
+        *volumes = next;
+    }
+}
+
+/// Whether output should be muted (`S_Update` with `com_unfocused` / `com_minimized`).
+#[must_use]
+pub fn should_mute(focused: bool, minimized: bool, mute_unfocused: bool, mute_minimized: bool) -> bool {
+    (mute_unfocused && !focused) || (mute_minimized && minimized)
+}
+
+/// Mutes the main bus while unfocused / minimized according to the cvars.
+pub fn update_focus_mute(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut occluded: MessageReader<WindowOccluded>,
+    mut minimized: Local<bool>,
+    cvars: Res<CvarStore>,
+    mut gains: ResMut<AudioMixGains>,
+) {
+    for ev in occluded.read() {
+        *minimized = ev.occluded;
+    }
+    let focused = windows.iter().next().is_none_or(|w| w.focused);
+    let reg = &cvars.0;
+    let muted = should_mute(
+        focused,
+        *minimized,
+        reg.get_bool("s_muteWhenUnfocused").unwrap_or(false),
+        reg.get_bool("s_muteWhenMinimized").unwrap_or(true),
+    );
+    if gains.muted != muted {
+        gains.muted = muted;
+    }
+}
+
+/// Applies `s_device` to the cpal output stream (restarts the stream on change).
+pub fn apply_output_device(
+    cvars: Res<CvarStore>,
+    config: Option<ResMut<AudioStreamConfig<CpalConfig>>>,
+    mut last: Local<Option<String>>,
+) {
+    let wanted = cvars.0.get_str("s_device").unwrap_or("").trim().to_owned();
+    if last.as_deref() == Some(wanted.as_str()) {
+        return;
+    }
+    let first = last.is_none();
+    *last = Some(wanted.clone());
+    let Some(mut config) = config else { return };
+    if wanted.is_empty() {
+        if !first && config.0.output.device_id.is_some() {
+            config.0.output.device_id = None;
+        }
+        return;
+    }
+    let devices = default_host_enumerator().output_devices();
+    let found = devices.into_iter().find(|d| {
+        d.id.to_string().eq_ignore_ascii_case(&wanted)
+            || d.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&wanted))
+    });
+    match found {
+        Some(d) => {
+            tracing::info!(device = %d.id, "audio output device selected");
+            config.0.output.device_id = Some(d.id);
+        }
+        None => tracing::warn!(device = %wanted, "s_device: output device not found"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mute_rules() {
+        assert!(should_mute(false, false, true, true));
+        assert!(!should_mute(false, false, false, true));
+        assert!(should_mute(true, true, false, true));
+        assert!(!should_mute(true, false, true, true));
+    }
+
+    #[test]
+    fn imported_s_volume_sets_master_bus() {
+        let mut app = App::new();
+        app.insert_resource(CvarStore::default())
+            .init_resource::<AudioBusVolumes>()
+            .add_systems(Update, sync_volume_cvars);
+        {
+            let mut cvars = app.world_mut().resource_mut::<CvarStore>();
+            register_audio_cvars(&mut cvars.0);
+            // `seta s_volume 0.3` from an imported etconfig.cfg.
+            let _ = cvars.0.set_with_flags("s_volume", "0.3", CvarFlags::ARCHIVE);
+            let _ = cvars.0.set("s_musicvolume", "0.4");
+        }
+        app.update();
+        let vols = *app.world().resource::<AudioBusVolumes>();
+        assert!((vols.master - 0.3).abs() < 1e-6);
+        assert!((vols.music - 0.4).abs() < 1e-6);
+        let reg = &app.world().resource::<CvarStore>().0;
+        assert!((reg.get_f32("s_masterVolume").unwrap() - 0.3).abs() < 1e-6);
+
+        // Changing the new-style cvar updates the alias too.
+        let _ = app
+            .world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("s_masterVolume", "0.6");
+        app.update();
+        let reg = &app.world().resource::<CvarStore>().0;
+        assert!((reg.get_f32("s_volume").unwrap() - 0.6).abs() < 1e-6);
+        assert!((app.world().resource::<AudioBusVolumes>().master - 0.6).abs() < 1e-6);
+    }
+}
