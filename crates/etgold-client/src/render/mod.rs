@@ -33,9 +33,10 @@ use bevy::prelude::*;
 
 pub use bsp_loader::{
     EtViewAxes, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster,
-    Q3DeformedSurface, SubmodelMeshPart, TextureCache, build_shader_material,
-    create_missing_texture_image, find_map_spawn_transform, foliage_radix,
-    handle_load_map_requests_system, pvs_visibility_system, update_q3_deforms_system,
+    Q3DeformedSurface, SubmodelMeshPart, TextureCache, apply_latched_render_cvars,
+    build_shader_material, create_missing_texture_image, find_map_spawn_transform, foliage_radix,
+    handle_load_map_requests_system, handle_vid_restart_system, pvs_visibility_system,
+    update_q3_deforms_system,
 };
 pub use characters::{
     CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system,
@@ -77,8 +78,10 @@ pub use models::{
     tag_transform_to_bevy, update_skeletal_characters_system,
 };
 pub use presets::{
-    PresetProfile, RenderSettings, VisualPreset, apply_brightness_to_camera,
-    apply_preset_to_camera, apply_render_settings_system, make_bloom, preset_hotkey_system,
+    GraphicsOverrides, PresetProfile, RenderAntiAliasing, RenderSettings, VisualPreset,
+    apply_brightness_to_camera, apply_preset_to_camera, apply_render_settings_system, make_bloom,
+    preset_hotkey_system, sync_graphics_cvars_system, sync_render_scale_system,
+    write_preset_graphics_cvars,
 };
 pub use shader_remap::{RemappedSurface, ShaderRemapEvent, ShaderRemapState, ShaderRemapTable};
 pub use sky::{
@@ -138,6 +141,7 @@ impl Plugin for EtRenderPlugin {
         .init_resource::<ModelLodSettings>()
         .add_message::<LoadMapRequest>()
         .add_message::<ShaderRemapEvent>()
+        .add_message::<crate::ui::video::VidRestartEvent>()
         .add_systems(Startup, image_quality::register_render_cvars_system)
         .add_systems(
             Update,
@@ -152,10 +156,15 @@ impl Plugin for EtRenderPlugin {
         .add_systems(
             Update,
             (
+                handle_vid_restart_system
+                    .after(image_quality::apply_brightness_system)
+                    .before(handle_load_map_requests_system),
                 handle_load_map_requests_system.after(image_quality::sync_render_cvars_system),
                 preset_hotkey_system,
+                sync_graphics_cvars_system.after(preset_hotkey_system),
+                sync_render_scale_system,
                 apply_render_settings_system
-                    .after(preset_hotkey_system)
+                    .after(sync_graphics_cvars_system)
                     .after(image_quality::apply_brightness_system),
                 update_q3_materials_system.after(apply_render_settings_system),
                 update_q3_deforms_system.after(handle_load_map_requests_system),

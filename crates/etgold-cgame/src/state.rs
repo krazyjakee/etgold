@@ -19,8 +19,9 @@ use crate::engine_api::{
     CGameKillFeedEntry, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap,
     CGameVoiceChat, CGameXpGain, ClientEngineApi, HudAlertChannel, PopupIcon, VoiceChatMode,
 };
-use crate::events::{EventContext, EventDispatcher, et_events_base};
+use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
+use crate::items::{ItemType, item_by_index};
 use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
     ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring, FireteamInfo,
@@ -30,7 +31,10 @@ use crate::objectives::{
 };
 use crate::predict::{PredictionFrame, PredictionState};
 use crate::view::{ViewInput, ViewState};
-use crate::weapons::{ViewModelState, WeaponId, WeaponSelectContext, WeaponSelection};
+use crate::weapons::{
+    ViewModelState, WeaponCategory, WeaponId, WeaponSelectContext, WeaponSelection,
+    weapon_selectable,
+};
 
 /// Maximum retained entries in the rolling HUD kill feed.
 pub const MAX_KILL_FEED_ENTRIES: usize = 8;
@@ -1031,6 +1035,12 @@ pub struct CGameRuntime {
     /// Entity indices that emitted `CGameAudioEvent::Looping` on the previous frame so
     /// entities whose `loop_sound` clears or that leave the snapshot emit `StopEntity`.
     active_looping_entities: BTreeSet<i32>,
+    /// `cg_autoswitch` mode: `0` = Off, `1` = Always, `2` = If new, `3` = If better,
+    /// `4` = New or better.
+    pub auto_switch: i32,
+    /// Previous frame's `ps.weapons` bitmask used to detect newly acquired weapons for
+    /// `cg_autoswitch` modes 2 and 4.
+    prev_weapons: [i32; 2],
 }
 
 /// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
@@ -1071,6 +1081,8 @@ impl CGameRuntime {
             demo_playback: false,
             identify_client_request: 0,
             active_looping_entities: BTreeSet::new(),
+            auto_switch: 1,
+            prev_weapons: [0; 2],
         }
     }
 
@@ -1151,6 +1163,9 @@ impl CGameRuntime {
         c.autoactivate = b("cg_autoactivate", c.autoactivate);
         c.predict_items = b("cg_predictItems", c.predict_items);
         c.activate_lean = b("cg_activateLean", c.activate_lean);
+        if let Some(v) = i("cg_autoswitch") {
+            self.auto_switch = v.clamp(0, 4);
+        }
         self.prediction.pmove_config.auto_reload = c.auto_reload;
 
         let uinfo = c.cg_uinfo(
@@ -1263,6 +1278,7 @@ impl CGameRuntime {
         self.view.reset();
         self.latest_entities.clear();
         self.active_looping_entities.clear();
+        self.prev_weapons = [0; 2];
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
         self.last_server_count = None;
@@ -1407,7 +1423,7 @@ impl CGameRuntime {
         };
         self.weapon_selection
             .update(&ctx, &mut out.console_commands);
-        for (event, _parm) in self.events.take_player_events() {
+        for (event, parm) in self.events.take_player_events() {
             if !following {
                 self.weapon_selection.on_player_event(
                     &ctx,
@@ -1415,8 +1431,10 @@ impl CGameRuntime {
                     predicted_ps.weapon,
                     &mut out.console_commands,
                 );
+                self.handle_pickup_autoswitch(&ctx, event, parm, &mut out.console_commands);
             }
         }
+        self.prev_weapons = predicted_ps.weapons;
 
         // View reactions: `EV_SHAKE` and damage kicks.
         for (origin, radius) in self.events.take_shakes() {
@@ -1507,6 +1525,97 @@ impl CGameRuntime {
         self.latest_entities = interpolated;
         Ok(out)
     }
+
+    /// Evaluates `cg_autoswitch` (`0` = Off, `1` = Always, `2` = If new, `3` = If better,
+    /// `4` = New or better) on local `EV_ITEM_PICKUP*` weapon / ammo pickup events.
+    fn handle_pickup_autoswitch(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        event: EntityEvent,
+        item_index: i32,
+        console: &mut Vec<String>,
+    ) {
+        if self.auto_switch <= 0 {
+            return;
+        }
+        if !matches!(
+            event,
+            EntityEvent::ItemPickup | EntityEvent::ItemPickupQuiet | EntityEvent::GlobalItemPickup
+        ) {
+            return;
+        }
+        // Do not auto-switch while dead (`PM_DEAD = 3`) or frozen (`PM_FREEZE = 4`).
+        if matches!(ctx.snap_ps.pm_type, 3 | 4) {
+            return;
+        }
+        let Some(item) = item_by_index(item_index) else {
+            return;
+        };
+        if !matches!(item.item_type, ItemType::Weapon | ItemType::Ammo) {
+            return;
+        }
+        let picked = item.weapon;
+        if !is_autoswitch_combat_weapon(picked) {
+            return;
+        }
+        let picked_id = picked.as_i32();
+        let current_id = if self.weapon_selection.weapon_select != 0 {
+            self.weapon_selection.weapon_select
+        } else {
+            ctx.ps.weapon
+        };
+        if picked_id == current_id || !weapon_selectable(ctx.ps, picked_id) {
+            return;
+        }
+        let current = WeaponId::from_i32(current_id).unwrap_or(WeaponId::None);
+        let is_new = !picked.is_owned_in_mask(self.prev_weapons);
+        let is_better = weapon_autoswitch_priority(picked) > weapon_autoswitch_priority(current);
+
+        let should_switch = match self.auto_switch {
+            1 => true,
+            2 => is_new,
+            3 => is_better,
+            4 => is_new || is_better,
+            _ => false,
+        };
+        if should_switch {
+            self.weapon_selection
+                .finish_weapon_change(ctx, current_id, picked_id, console);
+        }
+    }
+}
+
+/// Returns `true` if `weapon` is a real combat weapon eligible for `cg_autoswitch`.
+#[must_use]
+const fn is_autoswitch_combat_weapon(weapon: WeaponId) -> bool {
+    !matches!(
+        weapon,
+        WeaponId::None
+            | WeaponId::Medpack
+            | WeaponId::AmmoPack
+            | WeaponId::DummyMg42
+            | WeaponId::SmokeTrail
+            | WeaponId::MapMortar
+            | WeaponId::VeryBigExplosion
+            | WeaponId::Airstrike
+            | WeaponId::Artillery
+    )
+}
+
+/// Relative combat tier for `cg_autoswitch` "If better" (`3`) and "New or better" (`4`).
+#[must_use]
+pub const fn weapon_autoswitch_priority(weapon: WeaponId) -> u8 {
+    match weapon.def().category {
+        WeaponCategory::None => 0,
+        WeaponCategory::Melee => 1,
+        WeaponCategory::Tool | WeaponCategory::Supply | WeaponCategory::Optics => 2,
+        WeaponCategory::Explosive => 3,
+        WeaponCategory::Pistol => 4,
+        WeaponCategory::Rifle => 5,
+        WeaponCategory::ScopedRifle => 6,
+        WeaponCategory::Smg => 7,
+        WeaponCategory::Heavy => 8,
+    }
 }
 
 /// `entityType_t::ET_PLAYER`.
@@ -1560,6 +1669,7 @@ impl CGameModule for CGameRuntime {
         self.view.reset();
         self.latest_entities.clear();
         self.active_looping_entities.clear();
+        self.prev_weapons = [0; 2];
         self.last_frame_time = None;
         self.last_server_count = None;
         self.identify_client_request = 0;
@@ -1575,6 +1685,7 @@ impl CGameModule for CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.active_looping_entities.clear();
+        self.prev_weapons = [0; 2];
         self.last_server_count = None;
         // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction.
         if let Some(info) = gamestate.configstrings.get(&crate::objectives::CS_MODINFO) {
@@ -2052,6 +2163,187 @@ mod tests {
         assert!(
             out3.audio
                 .contains(&CGameAudioEvent::StopEntity { entity_num: 20 })
+        );
+    }
+
+    #[test]
+    fn cg_autoswitch_respects_all_modes_on_weapon_and_ammo_pickups() {
+        let clipmap = ClipMap::empty();
+        let make_ps = |weapons: &[WeaponId], active: WeaponId, ev_seq: i32, item_idx: i32| {
+            let mut ps = PlayerState {
+                client_num: 0,
+                command_time: 1000 + ev_seq * 50,
+                weapon: active.as_i32(),
+                event_sequence: ev_seq,
+                ..PlayerState::default()
+            };
+            ps.stats[0] = 100;
+            for &w in weapons {
+                let id = w.as_i32() as usize;
+                ps.weapons[id / 32] |= 1 << (id % 32);
+                ps.ammo[id] = 30;
+                ps.ammoclip[id] = 30;
+            }
+            if ev_seq > 0 {
+                let slot = ((ev_seq - 1) & 3) as usize;
+                ps.events[slot] = EntityEvent::ItemPickup.as_raw();
+                ps.event_parms[slot] = item_idx;
+            }
+            ps
+        };
+
+        let run_pickup = |mode: i32,
+                          initial_weaps: &[WeaponId],
+                          current: WeaponId,
+                          after_weaps: &[WeaponId],
+                          item_idx: i32|
+         -> u8 {
+            let mut rt = CGameRuntime::default();
+            rt.update_cvars(&|name| (name == "cg_autoswitch").then(|| mode.to_string()));
+            assert_eq!(rt.auto_switch, mode);
+
+            // Frame 1: initial loadout, no pickup event.
+            rt.on_snapshot(Snapshot {
+                server_time: 1000,
+                message_num: 1,
+                valid: true,
+                player_state: make_ps(initial_weaps, current, 0, 0),
+                ..Snapshot::default()
+            })
+            .unwrap();
+            rt.tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1000,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .unwrap();
+
+            // Frame 2: player picks up `item_idx`.
+            rt.on_snapshot(Snapshot {
+                server_time: 1050,
+                message_num: 2,
+                valid: true,
+                player_state: make_ps(after_weaps, current, 1, item_idx),
+                ..Snapshot::default()
+            })
+            .unwrap();
+            rt.tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1050,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .unwrap();
+            rt.user_cmd_value().weapon
+        };
+
+        let mp40_item = crate::items::item_by_classname("weapon_mp40").unwrap().0 as i32;
+        let luger_item = crate::items::item_by_classname("weapon_luger").unwrap().0 as i32;
+        let ammo_9mm_item = crate::items::item_by_classname("ammo_9mm").unwrap().0 as i32;
+
+        // Mode 0 (Off): never switches even when picking up a new better weapon (MP40 over Luger).
+        assert_eq!(
+            run_pickup(
+                0,
+                &[WeaponId::Luger],
+                WeaponId::Luger,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                mp40_item
+            ),
+            WeaponId::Luger.as_i32() as u8
+        );
+
+        // Mode 1 (Always): switches even to an already-owned weaker weapon (Luger over MP40).
+        assert_eq!(
+            run_pickup(
+                1,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                WeaponId::Mp40,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                luger_item
+            ),
+            WeaponId::Luger.as_i32() as u8
+        );
+
+        // Mode 1 (Always): ammo pickup for owned Luger while holding Knife switches to Luger.
+        assert_eq!(
+            run_pickup(
+                1,
+                &[WeaponId::Knife, WeaponId::Luger],
+                WeaponId::Knife,
+                &[WeaponId::Knife, WeaponId::Luger],
+                ammo_9mm_item
+            ),
+            WeaponId::Luger.as_i32() as u8
+        );
+
+        // Mode 2 (If new): switches to newly acquired Luger over MP40, skips already-owned MP40.
+        assert_eq!(
+            run_pickup(
+                2,
+                &[WeaponId::Mp40],
+                WeaponId::Mp40,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                luger_item
+            ),
+            WeaponId::Luger.as_i32() as u8
+        );
+        assert_eq!(
+            run_pickup(
+                2,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                WeaponId::Luger,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                mp40_item
+            ),
+            WeaponId::Luger.as_i32() as u8
+        );
+
+        // Mode 3 (If better): switches to already-owned MP40 over Luger, skips weaker Luger.
+        assert_eq!(
+            run_pickup(
+                3,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                WeaponId::Luger,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                mp40_item
+            ),
+            WeaponId::Mp40.as_i32() as u8
+        );
+        assert_eq!(
+            run_pickup(
+                3,
+                &[WeaponId::Mp40],
+                WeaponId::Mp40,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                luger_item
+            ),
+            WeaponId::Mp40.as_i32() as u8
+        );
+
+        // Mode 4 (New or better): switches for either new (Luger) or better (MP40).
+        assert_eq!(
+            run_pickup(
+                4,
+                &[WeaponId::Mp40],
+                WeaponId::Mp40,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                luger_item
+            ),
+            WeaponId::Luger.as_i32() as u8
+        );
+        assert_eq!(
+            run_pickup(
+                4,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                WeaponId::Luger,
+                &[WeaponId::Luger, WeaponId::Mp40],
+                mp40_item
+            ),
+            WeaponId::Mp40.as_i32() as u8
         );
     }
 }

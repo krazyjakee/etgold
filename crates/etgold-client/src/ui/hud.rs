@@ -1278,6 +1278,8 @@ fn bitmap_role_text(
 pub fn update_hud_metrics_system(
     time: Res<Time>,
     overlays: Res<UiOverlays>,
+    cvars: Option<Res<CvarStore>>,
+    mut synced_cvars: Local<bool>,
     mut hud: ResMut<HudViewModel>,
     mut texts: Query<(&HudTextRole, &mut Text, &mut TextColor)>,
     mut labels: Query<&mut HudBitmapLabel>,
@@ -1286,6 +1288,18 @@ pub fn update_hud_metrics_system(
     mut panels: Query<(&HudPanelRole, &mut Visibility), Without<HudVitalsGroup>>,
     mut vitals: Query<&mut Visibility, (With<HudVitalsGroup>, Without<HudPanelRole>)>,
 ) {
+    if let Some(cvars) = cvars
+        && (!*synced_cvars || cvars.is_changed())
+    {
+        *synced_cvars = true;
+        if let Some(scale) = cvars.0.get_f32("cg_hudScale").filter(|v| v.is_finite()) {
+            let clamped = scale.clamp(0.5, 2.0);
+            if (hud.hud_scale - clamped).abs() > 1e-4 {
+                hud.hud_scale = clamped;
+            }
+        }
+    }
+
     let dt = time.delta_secs();
     for mut vis in &mut vitals {
         vis.set_if_neq(if hud.feedback.free_spectating {
@@ -1573,7 +1587,7 @@ pub fn update_hud_crosshair_system(
         }
         let d = style.dot_width + 2.0 * style.dot_outline_width;
         for (mut node, mut bg, mut border, mut vis) in &mut dot {
-            vis.set_if_neq(show(drawn && style.kind.has_dot()));
+            vis.set_if_neq(show(drawn && style.kind.has_dot() && style.dot_width > 0.0));
             node.left = Val::Px(off.x - d * 0.5);
             node.top = Val::Px(off.y - d * 0.5);
             node.width = Val::Px(d);
@@ -1599,7 +1613,7 @@ pub fn update_hud_crosshair_system(
         0.0
     };
     let gap = cfg.gap + spread;
-    let arm_len = cfg.size.clamp(2.0, 40.0);
+    let arm_len = cfg.size.clamp(2.0, 96.0);
     let thick = cfg.thickness.clamp(1.0, 8.0);
     let half_t = thick * 0.5;
 
@@ -2133,5 +2147,37 @@ mod tests {
             *app.world().get::<Visibility>(root).unwrap(),
             Visibility::Visible
         );
+    }
+
+    #[test]
+    fn cg_hud_scale_syncs_to_hud_view_model_across_full_range() {
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        store.0.set_f32("cg_hudScale", 1.85).unwrap();
+        app.init_resource::<Time>()
+            .init_resource::<UiOverlays>()
+            .insert_resource(store)
+            .init_resource::<HudViewModel>()
+            .add_systems(Update, update_hud_metrics_system);
+
+        app.update();
+        assert!((app.world().resource::<HudViewModel>().hud_scale - 1.85).abs() < 1e-4);
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_f32("cg_hudScale", 0.5)
+            .unwrap();
+        app.update();
+        assert!((app.world().resource::<HudViewModel>().hud_scale - 0.5).abs() < 1e-4);
+
+        // Values outside 0.5..=2.0 clamp cleanly.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_f32("cg_hudScale", 3.5)
+            .unwrap();
+        app.update();
+        assert!((app.world().resource::<HudViewModel>().hud_scale - 2.0).abs() < 1e-4);
     }
 }

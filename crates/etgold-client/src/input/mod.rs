@@ -306,6 +306,7 @@ impl InputSettings {
         }
         if let Some(v) = finite("m_pitch") {
             self.m_pitch = v;
+            self.invert_y = v < 0.0;
         }
         if let Some(v) = finite("m_yaw") {
             self.m_yaw = v;
@@ -390,6 +391,19 @@ impl InputSettings {
                 *slot = v;
             }
         }
+    }
+
+    /// Sets vertical pitch inversion using `m_pitch`'s sign as the single source of truth
+    /// (`m_pitch < 0.0` <-> `invert_y = true`), preserving its magnitude (defaulting to `0.022`
+    /// if currently zero).
+    pub fn set_invert_y(&mut self, invert: bool) {
+        let magnitude = if self.m_pitch.is_finite() && self.m_pitch.abs() > f32::EPSILON {
+            self.m_pitch.abs()
+        } else {
+            0.022
+        };
+        self.m_pitch = if invert { -magnitude } else { magnitude };
+        self.invert_y = invert;
     }
 
     /// Whether the mouse drives the view at all (`in_mouse`).
@@ -477,14 +491,20 @@ impl InputState {
         strafe: bool,
         mlook: bool,
     ) -> movement::MouseMoveParams {
+        // `m_pitch`'s sign is the single source of truth for vertical inversion (`m_pitch < 0`
+        // is already inverted, so never negate a negative `m_pitch` a second time). If a caller
+        // sets `invert_y = true` on a positive `m_pitch` struct literal, honour that once.
+        let m_pitch = if settings.m_pitch < 0.0 {
+            settings.m_pitch
+        } else if settings.invert_y {
+            -settings.m_pitch
+        } else {
+            settings.m_pitch
+        };
         movement::MouseMoveParams {
             sensitivity: settings.sensitivity,
             accel: settings.cl_mouse_accel,
-            m_pitch: if settings.invert_y {
-                -settings.m_pitch
-            } else {
-                settings.m_pitch
-            },
+            m_pitch,
             m_yaw: settings.m_yaw,
             m_side: settings.m_side,
             m_forward: settings.m_forward,
@@ -1184,5 +1204,45 @@ mod tests {
         );
         state.joystick_axes[1] = movement::apply_deadzone(-1.0, settings.joy.threshold);
         assert_eq!(state.create_cmd(&settings, 8).forward_move, 127);
+    }
+
+    #[test]
+    fn invert_y_uses_m_pitch_sign_without_double_inversion() {
+        let mut cvars = CvarRegistry::new();
+        cvars
+            .register_f32("m_pitch", -0.025, etgold_cvar::CvarFlags::ARCHIVE)
+            .unwrap();
+
+        let mut settings = InputSettings::default();
+        settings.sync_from_cvars(&cvars);
+        assert!(settings.invert_y, "negative m_pitch must sync invert_y=true");
+        assert!((settings.m_pitch + 0.025).abs() < 1e-6);
+
+        // Moving mouse downward (+Y) with negative m_pitch must pitch negative (up) ONCE,
+        // never double-inverting back to positive.
+        let mut state = InputState::default();
+        state.apply_mouse_delta(Vec2::new(0.0, 100.0), 0.016, &settings);
+        assert!(
+            state.view_angles_deg[0] < 0.0,
+            "expected inverted pitch < 0, got {}",
+            state.view_angles_deg[0]
+        );
+
+        // Disabling invert_y flips m_pitch positive while preserving custom magnitude.
+        settings.set_invert_y(false);
+        assert!(!settings.invert_y);
+        assert!((settings.m_pitch - 0.025).abs() < 1e-6);
+        let mut state_normal = InputState::default();
+        state_normal.apply_mouse_delta(Vec2::new(0.0, 100.0), 0.016, &settings);
+        assert!(
+            state_normal.view_angles_deg[0] > 0.0,
+            "expected normal pitch > 0, got {}",
+            state_normal.view_angles_deg[0]
+        );
+
+        // Re-enabling invert_y flips m_pitch negative again.
+        settings.set_invert_y(true);
+        assert!(settings.invert_y);
+        assert!((settings.m_pitch + 0.025).abs() < 1e-6);
     }
 }

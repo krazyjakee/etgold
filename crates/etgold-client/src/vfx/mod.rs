@@ -16,6 +16,8 @@ pub mod weather;
 use bevy::prelude::*;
 use bevy_hanabi::HanabiPlugin;
 
+use crate::ui::CvarStore;
+
 pub use decals::{
     DECAL_SURFACE_OFFSET, DEFAULT_DECAL_CAP, DecalAssets, DecalKind, DecalPool, DecalSlot,
     SpawnDecalEvent, compute_decal_transform,
@@ -57,6 +59,128 @@ pub fn et_dir_to_bevy(v: glam::Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
 }
 
+/// Granular particle quality budget driven by `r_particleQuality` (`0..=3`: Low, Medium, High,
+/// Ultra). Keeps [`VfxQuality`] and [`CombatLightPool`] budgets synchronized with the cvar.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticleQualityBudget {
+    /// Active `r_particleQuality` tier (`0` = Low, `1` = Medium, `2` = High, `3` = Ultra).
+    pub level: u8,
+    /// Whether `r_particleQuality` explicitly drove the current tier (prevents clobbering
+    /// standalone `VfxQuality`-only tests).
+    pub cvar_driven: bool,
+}
+
+impl Default for ParticleQualityBudget {
+    fn default() -> Self {
+        Self {
+            level: 2,
+            cvar_driven: false,
+        }
+    }
+}
+
+impl ParticleQualityBudget {
+    /// Constructs a budget from a raw `r_particleQuality` cvar integer (clamped to `0..=3`).
+    #[must_use]
+    pub const fn from_level(level: i32) -> Self {
+        let clamped = if level <= 0 {
+            0
+        } else if level >= 3 {
+            3
+        } else {
+            level as u8
+        };
+        Self {
+            level: clamped,
+            cvar_driven: true,
+        }
+    }
+
+    /// Maps this tier to the engine's [`VfxQuality`] enum.
+    #[must_use]
+    pub const fn vfx_quality(self) -> VfxQuality {
+        vfx_quality_from_particle_cvar(self.level as i32)
+    }
+
+    /// Decorative particle emission density multiplier for this tier.
+    #[must_use]
+    pub const fn density_scale(self) -> f32 {
+        match self.level {
+            0 => 0.45,
+            1 => 0.75,
+            2 => 1.0,
+            _ => 1.5,
+        }
+    }
+
+    /// Dynamic combat point-light cap for this tier (`0 => 2`, `1 => 4`, `2 => 8`, `3 => 16`).
+    #[must_use]
+    pub const fn max_combat_lights(self) -> usize {
+        match self.level {
+            0 => 2,
+            1 => 4,
+            2 => 8,
+            _ => 16,
+        }
+    }
+}
+
+/// Maps `r_particleQuality` (`0` = Low, `1` = Medium, `2` = High, `3` = Ultra) to [`VfxQuality`].
+#[must_use]
+pub const fn vfx_quality_from_particle_cvar(level: i32) -> VfxQuality {
+    if level <= 0 {
+        VfxQuality::Classic
+    } else if level >= 3 {
+        VfxQuality::Ultra
+    } else {
+        VfxQuality::Enhanced
+    }
+}
+
+/// Synchronizes `r_particleQuality` (`0..=3`) into [`VfxQuality`], [`ParticleQualityBudget`],
+/// and [`CombatLightPool`] without clobbering standalone preset changes.
+pub fn sync_particle_quality_system(
+    mut commands: Commands,
+    cvars: Option<Res<CvarStore>>,
+    mut quality: ResMut<VfxQuality>,
+    mut budget: ResMut<ParticleQualityBudget>,
+    mut pool: ResMut<CombatLightPool>,
+    mut last_mc: Local<Option<u64>>,
+) {
+    if let Some(cvars) = cvars
+        && let Some(cvar) = cvars.0.get("r_particleQuality")
+    {
+        let mc = cvar.modification_count();
+        let should_apply = match *last_mc {
+            None => mc > 0 || cvar.value() != cvar.reset_value(),
+            Some(prev) => prev != mc,
+        };
+        *last_mc = Some(mc);
+        if should_apply {
+            let level = cvar.as_i32().clamp(0, 3);
+            let next_budget = ParticleQualityBudget::from_level(level);
+            if *budget != next_budget {
+                *budget = next_budget;
+            }
+            let target_quality = next_budget.vfx_quality();
+            if *quality != target_quality {
+                *quality = target_quality;
+            }
+        }
+    }
+
+    if budget.cvar_driven {
+        let cap = budget.max_combat_lights();
+        if pool.max_lights() != cap {
+            for evicted in pool.set_budget(cap, Vec3::ZERO) {
+                if let Some(entity) = evicted.entity {
+                    commands.entity(entity).despawn();
+                }
+            }
+        }
+    }
+}
+
 /// Top-level Bevy plugin wiring all ETGold VFX subsystems:
 /// - `bevy_hanabi` GPU particles & explosions ([`particles`])
 /// - Gameplay-fair tactical smoke plumes ([`smoke`])
@@ -73,6 +197,7 @@ impl Plugin for EtVfxPlugin {
         }
 
         app.init_resource::<VfxQuality>()
+            .init_resource::<ParticleQualityBudget>()
             .init_resource::<CombatLightPool>()
             .init_resource::<DecalPool>()
             .init_resource::<GoreSettings>()
@@ -95,6 +220,9 @@ impl Plugin for EtVfxPlugin {
                 Update,
                 (
                     lights::sync_light_budget_from_quality,
+                    sync_particle_quality_system
+                        .after(lights::sync_light_budget_from_quality)
+                        .before(particles::handle_spawn_vfx_events),
                     gore::sync_gore_settings_system.before(particles::handle_spawn_vfx_events),
                     particles::handle_spawn_vfx_events,
                     particles::tick_tracers,
@@ -111,5 +239,55 @@ impl Plugin for EtVfxPlugin {
                     weather::sync_map_fog_to_cameras,
                 ),
             );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r_particle_quality_updates_vfx_quality_and_light_budget() {
+        let mut app = App::new();
+        app.init_resource::<CvarStore>()
+            .init_resource::<VfxQuality>()
+            .init_resource::<ParticleQualityBudget>()
+            .init_resource::<CombatLightPool>()
+            .add_systems(
+                Update,
+                (
+                    lights::sync_light_budget_from_quality,
+                    sync_particle_quality_system.after(lights::sync_light_budget_from_quality),
+                ),
+            );
+
+        for (level, expected_q, expected_lights) in [
+            (0, VfxQuality::Classic, 2),
+            (1, VfxQuality::Enhanced, 4),
+            (2, VfxQuality::Enhanced, 8),
+            (3, VfxQuality::Ultra, 16),
+        ] {
+            app.world_mut()
+                .resource_mut::<CvarStore>()
+                .0
+                .set_i32("r_particleQuality", level)
+                .unwrap();
+            app.update();
+            app.update();
+            assert_eq!(
+                *app.world().resource::<VfxQuality>(),
+                expected_q,
+                "level={level}"
+            );
+            assert_eq!(
+                app.world().resource::<ParticleQualityBudget>().level,
+                level as u8
+            );
+            assert_eq!(
+                app.world().resource::<CombatLightPool>().max_lights(),
+                expected_lights,
+                "level={level}"
+            );
+        }
     }
 }
