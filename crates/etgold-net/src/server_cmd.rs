@@ -99,6 +99,12 @@ impl ServerCommandFilter {
         self.last_executed
     }
 
+    /// A `bcs0` started a big configstring that no `bcs2` has completed yet.
+    #[must_use]
+    pub fn in_big_configstring(&self) -> bool {
+        self.in_bcs
+    }
+
     /// Execute reliable server command `sequence`. Commands must be fed in increasing
     /// sequence order; a jump of more than `MAX_RELIABLE_COMMANDS` means intermediate commands
     /// were overwritten in the ring buffer and the connection is dropped, as in the C client.

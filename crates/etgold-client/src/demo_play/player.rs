@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, ClientEngineApi};
 use etgold_cvar::CvarRegistry;
 use etgold_net::{ClientEvent, DemoInfo, DemoReader, NetError};
@@ -30,6 +31,11 @@ pub const MIN_TIMESCALE: f32 = 0.0;
 pub const MAX_TIMESCALE: f32 = 100.0;
 /// Seconds allowed for the renderer to load the demo's map.
 pub const DEMO_MAP_LOAD_TIMEOUT_SECS: f64 = 60.0;
+
+/// `to - from` in ms, clamped to `0..=i32::MAX` (demo times are untrusted).
+fn span_ms(from: i32, to: i32) -> i32 {
+    i32::try_from((i64::from(to) - i64::from(from)).max(0)).unwrap_or(i32::MAX)
+}
 
 /// Clamps a `timescale` value; non-finite values mean `1`.
 #[must_use]
@@ -219,12 +225,25 @@ impl DemoPlayback {
         self.reader.as_ref().map(DemoReader::info)
     }
 
-    /// Playback position relative to the first snapshot, in ms.
+    /// `(first, last)` snapshot server times of the map being played (each map change in a
+    /// demo restarts the server time).
+    #[must_use]
+    pub fn timeline(&self) -> Option<(i32, i32)> {
+        self.reader.as_ref().map(DemoReader::current_range)
+    }
+
+    /// Playback position relative to the first snapshot of the current map, in ms.
     #[must_use]
     pub fn position_ms(&self) -> i32 {
-        self.info().map_or(0, |i| {
-            (self.clock.server_time() - i.first_server_time).max(0)
-        })
+        self.timeline()
+            .map_or(0, |(first, _)| span_ms(first, self.clock.server_time()))
+    }
+
+    /// Length of the current map's part of the demo, in ms.
+    #[must_use]
+    pub fn duration_ms(&self) -> i32 {
+        self.timeline()
+            .map_or(0, |(first, last)| span_ms(first, last))
     }
 
     /// `CL_PlayDemo_f`: closes any live connection, resets the cgame and applies the first
@@ -359,12 +378,20 @@ impl DemoPlayback {
         let Some(reader) = self.reader.as_mut() else {
             return Ok(ApplyEffects::default());
         };
-        let info = reader.info();
-        let target = server_time.clamp(info.first_server_time, info.last_server_time);
+        let (first, last) = reader.current_range();
+        let segment = reader.current_segment();
+        let target = server_time.clamp(first, last);
         let events = reader.seek(target)?;
+        // Seeking past this map's last snapshot lands on the next map's first snapshot, whose
+        // server time restarted.
+        let landed = if reader.current_segment() == segment {
+            target
+        } else {
+            reader.snap_server_time().unwrap_or(target)
+        };
         let effects = self.apply_events(session, cvars, events, false);
         self.pending_output = CGameOutput::default();
-        self.clock.set(target);
+        self.clock.set(landed);
         Ok(effects)
     }
 
@@ -383,7 +410,7 @@ impl DemoPlayback {
                 .as_ref()
                 .and_then(DemoReader::snap_server_time)
                 .unwrap_or(self.clock.server_time());
-            let step = (next - self.clock.server_time()).max(0);
+            let step = span_ms(self.clock.server_time(), next);
             self.clock.set(next);
             step
         } else {
@@ -462,12 +489,16 @@ pub fn demo_advance_system(
     let target = demo.clock.server_time();
     let read = demo.reader.as_mut().map(|reader| {
         reader.read_until(target).map(|events| {
-            let finished =
-                reader.is_finished() && reader.snap_server_time().is_none_or(|t| target >= t);
-            (events, finished)
+            // A mid-demo gamestate (map change / restart) restarts the server time.
+            let new_segment = events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Gamestate(_)));
+            let snap = reader.snap_server_time();
+            let finished = !new_segment && reader.is_finished() && snap.is_none_or(|t| target >= t);
+            (events, finished, snap.filter(|_| new_segment))
         })
     });
-    let (events, finished) = match read {
+    let (events, finished, restart_at) = match read {
         None => return,
         Some(Ok(read)) => read,
         Some(Err(err)) => {
@@ -476,6 +507,9 @@ pub fn demo_advance_system(
             return;
         }
     };
+    if let Some(t) = restart_at {
+        demo.clock.set(t);
+    }
     let mut effects = demo.apply_events(session, &cvars.0, events, true);
     emit_effects(&mut effects, &mut music, &mut load_map);
     if let Some(reason) = effects.ended {
@@ -545,19 +579,38 @@ pub fn demo_loading_system(
 }
 
 /// `PostUpdate` (after the bridge's net frame, before output routing): one cgame frame at the
-/// demo clock into [`LiveFrame`].
+/// demo clock into [`LiveFrame`], with the viewport and cgame cvars synced as for live play.
 pub fn demo_frame_system(
     cvars: Res<CvarStore>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
     mut frame: ResMut<LiveFrame>,
+    mut last_cvar_gen: Local<Option<u64>>,
 ) {
     if demo.phase != DemoPhase::Playing {
+        *last_cvar_gen = None;
         return;
     }
     let Some(clipmap) = demo.clipmap.clone() else {
         return;
     };
+    // `cgs.glconfig.vidWidth/Height` for the Hor+ FOV, then `CG_UpdateCvars`.
+    if let Ok(window) = windows.single() {
+        session.cgame.set_viewport(
+            window.physical_width() as f32,
+            window.physical_height() as f32,
+        );
+    }
+    let cvar_gen = cvars.0.generation();
+    if *last_cvar_gen != Some(cvar_gen) {
+        let reg = &cvars.0;
+        // `cg_uinfo` only matters to a server; nothing is sent during playback.
+        let _ = session
+            .cgame
+            .update_cvars(&|name: &str| reg.get(name).map(|c| c.value().to_owned()));
+        *last_cvar_gen = Some(cvar_gen);
+    }
     let input = CGameFrameInput {
         cg_time_ms: demo.clock.server_time(),
         dt_sec: demo.frame_ms as f32 / 1000.0,

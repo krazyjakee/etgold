@@ -56,8 +56,8 @@ pub use demo::{
     read_demo_messages,
 };
 pub use demo_reader::{
-    DEFAULT_MAX_REWIND_BACKUPS, DemoInfo, DemoReader, MIN_KEYFRAME_INTERVAL_MS, REWIND_LEAD_MS,
-    SeekPlan, plan_seek,
+    DEFAULT_MAX_REWIND_BACKUPS, DemoInfo, DemoReader, MAX_REWIND_BACKUPS, MIN_KEYFRAME_INTERVAL_MS,
+    REWIND_LEAD_MS, SeekPlan, plan_seek,
 };
 pub use error::NetError;
 pub use etkey::{

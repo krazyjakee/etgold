@@ -115,14 +115,18 @@ fn loopback_refresh_lists_and_pings_server() {
                 .unwrap();
         }
         if let Ok((n, from)) = server.recv_from(&mut buf)
-            && buf[4..n].starts_with(b"getinfo")
+            && let Some(challenge) = buf[4..n].strip_prefix(b"getinfo ")
         {
-            server
-                .send_to(
-                    b"\xff\xff\xff\xffinfoResponse\n\\challenge\\xxx\\hostname\\Loopback\\protocol\\84",
-                    from,
+            // `SVC_Info` echoes the browser's challenge.
+            let challenge = String::from_utf8_lossy(challenge).into_owned();
+            let mut reply = b"\xff\xff\xff\xff".to_vec();
+            reply.extend_from_slice(
+                format!(
+                    "infoResponse\n\\challenge\\{challenge}\\hostname\\Loopback\\protocol\\84"
                 )
-                .unwrap();
+                .as_bytes(),
+            );
+            server.send_to(&reply, from).unwrap();
         }
         std::thread::sleep(Duration::from_millis(2));
     }

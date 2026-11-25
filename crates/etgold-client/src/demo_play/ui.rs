@@ -171,7 +171,7 @@ pub fn demo_timeline_system(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
-    let duration_s = info.duration_ms() as f32 / 1000.0;
+    let duration_s = demo.duration_ms() as f32 / 1000.0;
     let position_s = demo.position_ms() as f32 / 1000.0;
     let timescale = clamp_timescale(cvars.0.get_f32("timescale").unwrap_or(1.0));
     let mut out: Vec<String> = Vec::new();
@@ -236,7 +236,7 @@ pub fn demo_timeline_system(
                         egui::RichText::new(format!(
                             "{} / {}",
                             format_clock(demo.position_ms()),
-                            format_clock(info.duration_ms())
+                            format_clock(demo.duration_ms())
                         ))
                         .monospace(),
                     );

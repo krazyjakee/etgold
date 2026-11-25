@@ -858,7 +858,9 @@ impl NetClient {
         std::mem::take(&mut self.auth_commands)
     }
 
-    /// Saves one parsed server message to the active demo.
+    /// Saves one parsed server message to the active demo. While waiting for the first
+    /// uncompressed snapshot only a new gamestate (map change) is saved: it is a complete
+    /// resync point that supersedes the header's configstrings and baselines.
     fn record_demo_message(&mut self, sequence: i32, payload: &[u8], events: &[ServerEvent]) {
         let Some(demo) = self.demo.as_mut() else {
             return;
@@ -870,7 +872,10 @@ impl NetClient {
         {
             demo.waiting = false;
         }
-        if demo.waiting {
+        let gamestate = events
+            .iter()
+            .any(|ev| matches!(ev, ServerEvent::Gamestate(_)));
+        if demo.waiting && !gamestate {
             return;
         }
         if let Err(err) = demo.writer.write_message(sequence, payload) {
@@ -1911,21 +1916,27 @@ mod tests {
             ..Snapshot::default()
         });
         client.record_demo_message(51, &[1, 2, 3], std::slice::from_ref(&delta));
-        client.record_demo_message(52, &[4, 5], std::slice::from_ref(&full));
-        client.record_demo_message(53, &[6], std::slice::from_ref(&delta));
+        // A map change before the first uncompressed snapshot is kept (#185).
+        let new_map = ServerEvent::Gamestate(Gamestate::default());
+        client.record_demo_message(52, &[9], std::slice::from_ref(&new_map));
+        assert!(client.demo_status().is_some_and(|s| s.waiting));
+        client.record_demo_message(53, &[1, 2, 3], std::slice::from_ref(&delta));
+        client.record_demo_message(54, &[4, 5], std::slice::from_ref(&full));
+        client.record_demo_message(55, &[6], std::slice::from_ref(&delta));
         assert!(client.demo_status().is_some_and(|s| !s.waiting));
 
         // Disconnecting finishes the file.
         client.disconnect().unwrap();
         assert!(client.demo_status().is_none());
         let records = read_demo_messages(&std::fs::read(&path).unwrap());
-        assert_eq!(records.len(), 3);
+        assert_eq!(records.len(), 4);
         assert_eq!(
             records[0].0, 49,
             "header is stamped serverMessageSequence - 1"
         );
-        assert_eq!(records[1], (52, vec![4, 5]));
-        assert_eq!(records[2], (53, vec![6]));
+        assert_eq!(records[1], (52, vec![9]));
+        assert_eq!(records[2], (54, vec![4, 5]));
+        assert_eq!(records[3], (55, vec![6]));
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(&bytes[bytes.len() - 8..], &[0xff; 8]);
         let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
