@@ -1,9 +1,12 @@
 [package]
 name = "etgold-cvar"
+description = "Pure-Rust Quake3/W:ET cvar registry, InfoString, color codes, and .cfg parser for ETGold"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [lints]
 workspace = true

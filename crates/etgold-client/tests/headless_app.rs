@@ -1231,3 +1231,215 @@ fn scenario_6_audio_runtime_sanity() {
         "SoundCache must clear when AudioVfs is replaced"
     );
 }
+
+#[test]
+fn release_onboarding_eula_download_verify_and_brand_polish_end_to_end() {
+    use etgold_client::i18n;
+    use etgold_client::ui::asset_downloader::{
+        OfficialAssetDownloader, OfficialPakSpec, is_eula_accepted, record_eula_accepted,
+    };
+    use etgold_client::ui::brand::{
+        EMBLEM_PNG, STARTUP_CLEAR_COLOR, WINDOW_APP_ID, WINDOW_ICON_PNG, decode_png_rgba,
+        primary_window_resize_constraints,
+    };
+    use etgold_client::ui::wizard::{OnboardingStep, WizardIdentity, complete_onboarding};
+    use sha2::{Digest, Sha256};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Instant;
+
+    fn build_minimal_zip_pk3(entry_name: &str, contents: &[u8]) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            zw.start_file(entry_name, zip::write::SimpleFileOptions::default())
+                .expect("start zip entry");
+            zw.write_all(contents).expect("write zip entry");
+            zw.finish().expect("finish zip");
+        }
+        cursor.into_inner()
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let digest = Sha256::digest(bytes);
+        let mut out = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+
+    // 1. Verify brand assets, dark ClearColor, and window constraints (#138).
+    assert_eq!(WINDOW_APP_ID, "etgold");
+    let c = primary_window_resize_constraints();
+    assert!(c.min_width >= 800.0 && c.min_height >= 600.0);
+    let clear = STARTUP_CLEAR_COLOR.to_srgba();
+    assert!(clear.red < 0.15 && clear.green < 0.15 && clear.blue < 0.15);
+    assert_eq!(
+        decode_png_rgba(WINDOW_ICON_PNG).map(|(_, w, h)| (w, h)),
+        Some((64, 64))
+    );
+    assert_eq!(
+        decode_png_rgba(EMBLEM_PNG).map(|(_, w, h)| (w, h)),
+        Some((256, 256))
+    );
+
+    // 2. Verify built-in i18n language selector only advertises real catalogs (#141).
+    let langs = i18n::available_languages(None);
+    assert!(langs.iter().any(|l| l == "en"));
+    for lang in &langs {
+        assert!(!i18n::language_name(lang).is_empty());
+        if lang != "en" {
+            let cat = i18n::load_catalog(lang, |_| None).expect("bundled catalog loads");
+            assert!(!cat.is_empty(), "catalog for {lang} should not be empty");
+        }
+    }
+
+    // 3. Full-plugin headless onboarding: EULA -> mock-HTTP PK3 download -> SHA-256 verify
+    //    -> atomic install -> complete_onboarding -> VFS mounted -> MainMenu (#135).
+    let home = TempDir::new("onboarding_e2e");
+    assert!(!is_eula_accepted(home.path()));
+    record_eula_accepted(home.path()).expect("record eula acceptance");
+    assert!(is_eula_accepted(home.path()));
+
+    let pk0 = build_minimal_zip_pk3("maps/oasis.bsp", b"IBSP");
+    let pk1 = build_minimal_zip_pk3("scripts/test1.txt", b"ok1");
+    let pk2 = build_minimal_zip_pk3("scripts/test2.txt", b"ok2");
+    let specs = vec![
+        OfficialPakSpec {
+            filename: "pak0.pk3".to_owned(),
+            expected_bytes: pk0.len() as u64,
+            sha256_hex: sha256_hex(&pk0),
+        },
+        OfficialPakSpec {
+            filename: "pak1.pk3".to_owned(),
+            expected_bytes: pk1.len() as u64,
+            sha256_hex: sha256_hex(&pk1),
+        },
+        OfficialPakSpec {
+            filename: "pak2.pk3".to_owned(),
+            expected_bytes: pk2.len() as u64,
+            sha256_hex: sha256_hex(&pk2),
+        },
+    ];
+    let files = [
+        ("pak0.pk3".to_owned(), pk0),
+        ("pak1.pk3".to_owned(), pk1),
+        ("pak2.pk3".to_owned(), pk2),
+    ];
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock mirror");
+    let addr = listener.local_addr().expect("local addr");
+    let _server = std::thread::spawn(move || {
+        for _ in 0..files.len() {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut req_line = String::new();
+            let _ = reader.read_line(&mut req_line);
+            let path = req_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/")
+                .trim_start_matches('/')
+                .to_owned();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                    break;
+                }
+            }
+            if let Some((_, body)) = files.iter().find(|(n, _)| n == &path) {
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(hdr.as_bytes());
+                let _ = stream.write_all(body);
+            }
+        }
+    });
+
+    let (mut app, _) = build_headless_app(home.path(), None, &[]);
+    {
+        let mut wizard = app.world_mut().resource_mut::<WizardState>();
+        wizard.eula_checked = true;
+        wizard.step = OnboardingStep::DownloadAssets;
+        wizard.downloader = Some(OfficialAssetDownloader::start_with_specs(
+            home.path().to_path_buf(),
+            vec![format!("http://{addr}")],
+            specs,
+        ));
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut downloaded = false;
+    while Instant::now() < deadline {
+        if app
+            .world_mut()
+            .resource_mut::<WizardState>()
+            .poll_download()
+        {
+            downloaded = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    assert!(downloaded, "mock official PK3 download should complete");
+    assert_eq!(
+        app.world().resource::<WizardState>().step,
+        OnboardingStep::ProfileSetup
+    );
+
+    // Complete onboarding through the real helper and verify live VFS mount + MainMenu.
+    let home_owned = home.path().to_path_buf();
+    app.add_systems(
+        Update,
+        move |wizard: Res<WizardState>,
+              mut cvars: ResMut<CvarStore>,
+              mut confirmed: MessageWriter<EtDataPathConfirmedEvent>,
+              mut next: ResMut<NextState<UiScreen>>,
+              mut ran: Local<bool>| {
+            if *ran {
+                return;
+            }
+            *ran = true;
+            let mut w = WizardState {
+                resolved_base_path: wizard.resolved_base_path.clone(),
+                identity: Some(WizardIdentity {
+                    profile_name: "SoldierOne".to_owned(),
+                    player_name: "^3Soldier^7One".to_owned(),
+                    sensitivity: 3.0,
+                    invert_mouse: false,
+                }),
+                ..Default::default()
+            };
+            w.eula_checked = true;
+            complete_onboarding(
+                &w,
+                &mut cvars.0,
+                &home_owned,
+                DEFAULT_GAME,
+                &mut confirmed,
+                &mut next,
+            );
+        },
+    );
+    app.update();
+    app.update();
+
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::MainMenu
+    );
+    assert!(
+        app.world().resource::<ClientGameSession>().vfs.is_some(),
+        "VFS should mount live immediately upon completing onboarding"
+    );
+    assert_eq!(
+        app.world().resource::<CvarStore>().0.get_str("cl_profile"),
+        Some("SoldierOne")
+    );
+}

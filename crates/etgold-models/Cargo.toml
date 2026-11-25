@@ -1,9 +1,12 @@
 [package]
 name = "etgold-models"
+description = "Pure-Rust MD3/MDC/MDM/MDX/MDS character, weapon, skin, and animation parsers for ETGold"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [lints]
 workspace = true

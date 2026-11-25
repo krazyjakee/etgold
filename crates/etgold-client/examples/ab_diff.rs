@@ -34,8 +34,8 @@ use image::imageops::{self, FilterType};
 use image::{Rgb, RgbImage};
 
 const DEFAULT_MAPS: &[&str] = &["oasis", "goldrush", "radar", "fueldump", "battery"];
-/// ETGold's `ClearColor(Color::srgb(0.46, 0.62, 0.80))` in 8-bit sRGB.
-const CLEAR_COLOR_RGB: [u8; 3] = [117, 158, 204];
+/// ETGold's startup `ClearColor` (`BG_DARK` `#131712`) in 8-bit sRGB.
+const CLEAR_COLOR_RGB: [u8; 3] = [0x13, 0x17, 0x12];
 /// Per-channel tolerance around [`CLEAR_COLOR_RGB`] to accommodate GPU rounding/gamma.
 const CLEAR_COLOR_TOLERANCE: i16 = 12;
 

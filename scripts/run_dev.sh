@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# Launch ETGold locally for development, with optional local etlded dedicated server.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}"
+
+PROFILE="dev"
+WITH_SERVER=0
+AUTO_CONNECT=1
+AUTO_ET_DIR=1
+DEBUG_LOG=0
+DRY_RUN=0
+SERVER_LOG=""
+
+CLIENT_ARGS=()
+HAS_ET_DIR=0
+HAS_MAP=0
+HAS_PRESET=0
+HAS_CONNECT=0
+
+usage() {
+  cat <<'EOF'
+Usage: ./scripts/run_dev.sh [script-options] [etgold-client args...]
+
+Launch the ETGold client locally via Cargo with developer-friendly defaults.
+Unrecognized flags (such as --et-dir, --map, --preset, --screenshot, +set, +connect)
+are forwarded directly to etgold-client.
+
+Script options:
+  --release            Build and run with Cargo's release profile (faster 3D FPS)
+  --server             Also start a local etlded server (scripts/etlded/run_test_server.sh)
+  --with-server        Alias for --server
+  --no-connect         With --server, do not auto-pass +connect 127.0.0.1:<port>
+  --server-log <path>  Write etlded stdout/stderr to <path> (default: temp file)
+  --no-auto-et-dir     Do not auto-pass --et-dir (useful to test the setup wizard)
+  -v, --debug-log      Enable debug logging for etgold_* crates
+  --dry-run            Print the resolved command(s) without executing
+  -h, --help           Show this help message
+  --                   Forward all remaining arguments verbatim to etgold-client
+
+Environment variables:
+  ETGOLD_ET_DIR        Base ET / ET:Legacy install dir (auto-detected at ~/etlegacy if valid)
+  ETGOLD_MAP           Default map (--map in offline mode, server map with --server)
+  ETGOLD_PRESET        Default visual preset (classic | enhanced | ultra)
+  ETGOLD_PORT          Local etlded UDP port with --server (default: 27969)
+  ETGOLD_MOD           Local etlded fs_game mod with --server (default: legacy)
+  RUST_LOG             Tracing filter (default: info,wgpu=warn,naga=warn)
+  RUST_BACKTRACE       Backtrace level (default: 1)
+  CARGO_TARGET_DIR     Cargo target directory (default: <repo>/target)
+
+Examples:
+  ./scripts/run_dev.sh
+  ./scripts/run_dev.sh --map oasis --preset enhanced
+  ./scripts/run_dev.sh --release --map goldrush
+  ./scripts/run_dev.sh --server
+  ETGOLD_MAP=radar ./scripts/run_dev.sh --server --release +set name DevPlayer
+  ./scripts/run_dev.sh --no-auto-et-dir
+EOF
+}
+
+record_client_arg() {
+  local arg="$1"
+  case "$arg" in
+    --et-dir) HAS_ET_DIR=1 ;;
+    --map) HAS_MAP=1 ;;
+    --preset) HAS_PRESET=1 ;;
+    +connect) HAS_CONNECT=1 ;;
+  esac
+  CLIENT_ARGS+=("$arg")
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --release)
+      PROFILE="release"
+      shift
+      ;;
+    --server|--with-server)
+      WITH_SERVER=1
+      shift
+      ;;
+    --no-connect)
+      AUTO_CONNECT=0
+      shift
+      ;;
+    --server-log)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --server-log requires a file path" >&2
+        exit 2
+      fi
+      SERVER_LOG="$2"
+      shift 2
+      ;;
+    --no-auto-et-dir)
+      AUTO_ET_DIR=0
+      shift
+      ;;
+    -v|--debug-log)
+      DEBUG_LOG=1
+      shift
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --)
+      shift
+      while [[ $# -gt 0 ]]; do
+        record_client_arg "$1"
+        shift
+      done
+      ;;
+    *)
+      record_client_arg "$1"
+      shift
+      ;;
+  esac
+done
+
+# Resolve logging & backtrace defaults.
+if [[ "$DEBUG_LOG" -eq 1 && -z "${RUST_LOG:-}" ]]; then
+  export RUST_LOG="info,wgpu=warn,naga=warn,etgold_client=debug,etgold_net=debug,etgold_cgame=debug,etgold_physics=debug,etgold_shader=debug"
+else
+  export RUST_LOG="${RUST_LOG:-info,wgpu=warn,naga=warn}"
+fi
+export RUST_BACKTRACE="${RUST_BACKTRACE:-1}"
+
+# Resolve ET data directory if not already passed on CLI.
+RESOLVED_ET_DIR=""
+if [[ "$HAS_ET_DIR" -eq 0 && "$AUTO_ET_DIR" -eq 1 ]]; then
+  if [[ -n "${ETGOLD_ET_DIR:-}" ]]; then
+    RESOLVED_ET_DIR="$ETGOLD_ET_DIR"
+  elif [[ -f "$HOME/etlegacy/etmain/pak0.pk3" ]]; then
+    RESOLVED_ET_DIR="$HOME/etlegacy"
+  fi
+fi
+
+# Build final client argument list (auto-detected defaults first, then user args).
+FINAL_CLIENT_ARGS=()
+if [[ -n "$RESOLVED_ET_DIR" ]]; then
+  FINAL_CLIENT_ARGS+=(--et-dir "$RESOLVED_ET_DIR")
+fi
+if [[ "$WITH_SERVER" -eq 0 && "$HAS_MAP" -eq 0 && -n "${ETGOLD_MAP:-}" ]]; then
+  FINAL_CLIENT_ARGS+=(--map "$ETGOLD_MAP")
+fi
+if [[ "$HAS_PRESET" -eq 0 && -n "${ETGOLD_PRESET:-}" ]]; then
+  FINAL_CLIENT_ARGS+=(--preset "$ETGOLD_PRESET")
+fi
+
+SERVER_PORT="${ETGOLD_PORT:-27969}"
+if [[ "$WITH_SERVER" -eq 1 && "$AUTO_CONNECT" -eq 1 && "$HAS_CONNECT" -eq 0 ]]; then
+  FINAL_CLIENT_ARGS+=(+connect "127.0.0.1:${SERVER_PORT}")
+fi
+if [[ "${#CLIENT_ARGS[@]}" -gt 0 ]]; then
+  FINAL_CLIENT_ARGS+=("${CLIENT_ARGS[@]}")
+fi
+
+CARGO_FLAGS=(-p etgold-client --target-dir "$TARGET_DIR")
+if [[ "$PROFILE" == "release" ]]; then
+  CARGO_FLAGS=(--release "${CARGO_FLAGS[@]}")
+fi
+
+print_cmd() {
+  printf '%q ' "$@"
+  printf '\n'
+}
+
+if [[ "$DRY_RUN" -eq 1 ]]; then
+  echo "RUST_LOG=$RUST_LOG"
+  echo "RUST_BACKTRACE=$RUST_BACKTRACE"
+  if [[ "$WITH_SERVER" -eq 1 ]]; then
+    echo "Server: $ROOT_DIR/scripts/etlded/run_test_server.sh (port=$SERVER_PORT, mod=${ETGOLD_MOD:-legacy}, map=${ETGOLD_MAP:-oasis})"
+    printf 'Build:  '
+    print_cmd cargo build "${CARGO_FLAGS[@]}"
+  fi
+  printf 'Run:    '
+  if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
+    print_cmd cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+  else
+    print_cmd cargo run "${CARGO_FLAGS[@]}"
+  fi
+  exit 0
+fi
+
+cd "$ROOT_DIR"
+
+if [[ "$WITH_SERVER" -eq 0 ]]; then
+  if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
+    exec cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+  else
+    exec cargo run "${CARGO_FLAGS[@]}"
+  fi
+fi
+
+# --server mode: build client first so etlded only runs while the client is active.
+SERVER_SCRIPT="$ROOT_DIR/scripts/etlded/run_test_server.sh"
+if [[ ! -x "$SERVER_SCRIPT" ]]; then
+  echo "ERROR: Server helper not found or not executable: $SERVER_SCRIPT" >&2
+  exit 1
+fi
+
+echo "==> Building etgold-client ($PROFILE)..."
+cargo build "${CARGO_FLAGS[@]}"
+
+CREATED_HOMEPATH=0
+if [[ -z "${ETGOLD_HOMEPATH:-}" ]]; then
+  ETGOLD_HOMEPATH="$(mktemp -d -t etgold-dev-etlded-XXXXXX)"
+  export ETGOLD_HOMEPATH
+  CREATED_HOMEPATH=1
+fi
+
+if [[ -z "$SERVER_LOG" ]]; then
+  SERVER_LOG="$(mktemp -t etgold-dev-etlded-XXXXXX.log)"
+fi
+
+SERVER_PID=""
+cleanup() {
+  if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "==> Stopping local etlded (pid $SERVER_PID)..."
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  if [[ "$CREATED_HOMEPATH" -eq 1 && -z "${ETGOLD_KEEP_HOMEPATH:-}" && -d "${ETGOLD_HOMEPATH:-}" ]]; then
+    rm -rf "$ETGOLD_HOMEPATH"
+  fi
+}
+trap cleanup EXIT INT TERM
+
+echo "==> Starting local etlded on 127.0.0.1:${SERVER_PORT} (log: $SERVER_LOG)"
+ETGOLD_PORT="$SERVER_PORT" "$SERVER_SCRIPT" >"$SERVER_LOG" 2>&1 &
+SERVER_PID=$!
+
+# Wait briefly for etlded to bind its UDP port (or fail fast if it exits).
+port_listening() {
+  if command -v ss >/dev/null 2>&1; then
+    ss -H -lun "sport = :${SERVER_PORT}" 2>/dev/null | grep -q .
+  elif command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iUDP:"${SERVER_PORT}" >/dev/null 2>&1
+  else
+    return 2
+  fi
+}
+
+ready=0
+for i in $(seq 1 50); do
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "ERROR: Local etlded exited prematurely. Last log lines:" >&2
+    tail -n 30 "$SERVER_LOG" >&2 || true
+    exit 1
+  fi
+  port_rc=0
+  port_listening || port_rc=$?
+  if [[ "$port_rc" -eq 0 ]]; then
+    ready=1
+    break
+  elif [[ "$port_rc" -eq 2 && "$i" -ge 8 ]]; then
+    ready=1
+    break
+  fi
+  sleep 0.2
+done
+
+if [[ "$ready" -eq 0 ]]; then
+  echo "WARNING: Timed out waiting for UDP port ${SERVER_PORT}; launching client anyway (see $SERVER_LOG)" >&2
+fi
+
+echo "==> Launching etgold-client..."
+if [[ "${#FINAL_CLIENT_ARGS[@]}" -gt 0 ]]; then
+  cargo run "${CARGO_FLAGS[@]}" -- "${FINAL_CLIENT_ARGS[@]}"
+else
+  cargo run "${CARGO_FLAGS[@]}"
+fi

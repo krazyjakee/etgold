@@ -105,3 +105,27 @@ msgstr "Basé sur"
 
 msgid "Special thanks"
 msgstr "Remerciements"
+
+msgid "WELCOME"
+msgstr "BIENVENUE"
+
+msgid "PLAY"
+msgstr "JOUER"
+
+msgid "EXPLORE MAP"
+msgstr "EXPLORER LA CARTE"
+
+msgid "REPLAYS"
+msgstr "REDIFFUSIONS"
+
+msgid "OPTIONS"
+msgstr "OPTIONS"
+
+msgid "PROFILE"
+msgstr "PROFIL"
+
+msgid "EXIT"
+msgstr "QUITTER"
+
+msgid "BACK"
+msgstr "RETOUR"

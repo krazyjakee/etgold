@@ -1,5 +1,6 @@
 //! ETGold Bevy 0.20 Wolfenstein: Enemy Territory client.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 // Bevy system queries are inherently verbose; Bevy recommends allowing this lint.
 #![allow(clippy::type_complexity)]
 
@@ -31,7 +32,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
-use bevy::window::{PrimaryWindow, WindowResolution};
+use bevy::window::{MonitorSelection, PrimaryWindow, WindowPosition, WindowResolution};
 use etgold_cgame::{GameStateKind, PlayerInfo, Team as CgTeam};
 use etgold_vfs::VfsConfig;
 use tracing::{info, warn};
@@ -68,10 +69,20 @@ use crate::ui::{
 };
 use crate::vfx::{EtVfxPlugin, VfxQuality};
 
+/// Early-exit CLI actions handled before initializing Bevy/windowing (#141).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CliEarlyAction {
+    ShowHelp,
+    ShowVersion,
+    UnknownFlag(String),
+}
+
 /// Startup CLI options for launching directly into a map, capturing UI/map screenshots, or
 /// benchmarking frame times.
 #[derive(Resource, Debug, Clone, Default)]
 struct LaunchArgs {
+    /// Early-exit CLI action (`--help`, `--version`, or unrecognized `--*` option).
+    early_action: Option<CliEarlyAction>,
     et_dir: Option<PathBuf>,
     map: Option<String>,
     preset: VisualPreset,
@@ -270,6 +281,16 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     args.benchmark_out = Some(PathBuf::from(p));
                 }
             }
+            "-h" | "--help" => {
+                if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::ShowHelp);
+                }
+            }
+            "-V" | "--version" => {
+                if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::ShowVersion);
+                }
+            }
             "--cam-pos" => {
                 if let Some(v) = it.next() {
                     args.cam_pos_et = parse_vec3_csv(&v);
@@ -280,7 +301,11 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     args.cam_look_et = parse_vec3_csv(&v);
                 }
             }
-            flag if flag.starts_with("--") => {}
+            flag if flag.starts_with("--") => {
+                if args.early_action.is_none() {
+                    args.early_action = Some(CliEarlyAction::UnknownFlag(flag.to_owned()));
+                }
+            }
             url if !after_connect
                 && url
                     .get(..5)
@@ -332,10 +357,58 @@ fn default_log_filter() -> String {
     format!("{DEFAULT_FILTER},wgpu=warn,naga=warn")
 }
 
+fn cli_version_text() -> String {
+    format!(
+        "ETGold {} ({}-{})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    )
+}
+
+fn cli_help_text() -> String {
+    format!(
+        "{ver}\n\
+         Modern Wolfenstein: Enemy Territory (Protocol 84) game client\n\n\
+         USAGE:\n  \
+           etgold [OPTIONS] [+command args...] [et://host[:port][/password]]\n\n\
+         OPTIONS:\n  \
+           -h, --help                Print this help information and exit\n  \
+           -V, --version             Print version information and exit\n  \
+           --et-dir <DIR>            Override Wolfenstein: Enemy Territory base data directory\n  \
+           --map <NAME>              Load a map directly on startup (e.g. oasis, goldrush)\n  \
+           --preset <PRESET>         Initial visual preset: ultra | enhanced | classic\n  \
+           --width <PX>              Initial window width in pixels (min 320)\n  \
+           --height <PX>             Initial window height in pixels (min 240)\n\n\
+         CONSOLE COMMANDS:\n  \
+           +set <cvar> <value>       Set a console variable at startup (e.g. +set fs_homepath ...)\n  \
+           +connect <host[:port]>    Connect directly to a server\n  \
+           +exec <file.cfg>          Execute a config script\n  \
+           et://host[:port][/pass]   Launch and connect via ET URI scheme",
+        ver = cli_version_text()
+    )
+}
+
 fn main() {
+    let mut launch = parse_launch_args();
+    if let Some(action) = &launch.early_action {
+        match action {
+            CliEarlyAction::ShowHelp => {
+                println!("{}", cli_help_text());
+                return;
+            }
+            CliEarlyAction::ShowVersion => {
+                println!("{}", cli_version_text());
+                return;
+            }
+            CliEarlyAction::UnknownFlag(flag) => {
+                eprintln!("error: unrecognized option '{flag}'\n\nRun 'etgold --help' for usage.");
+                std::process::exit(2);
+            }
+        }
+    }
     // First, so a panic anywhere during startup still leaves a crash log (#101).
     crash::install_panic_hook();
-    let mut launch = parse_launch_args();
     let mut lines = launch.console_lines.clone();
     if launch.screenshot_path.is_some() || launch.benchmark_frames.is_some() {
         // Automated captures and benchmarks must never wait on the crash safe-mode prompt.
@@ -404,7 +477,9 @@ fn main() {
             ready: false,
         });
     }
-    app.insert_resource(ClearColor(Color::srgb(0.46, 0.62, 0.80)))
+    let track_pipelines_idle =
+        launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
+    app.insert_resource(ClearColor(crate::ui::brand::STARTUP_CLEAR_COLOR))
         .insert_resource(launch)
         .insert_resource(startup)
         .init_resource::<ScreenshotCaptureState>()
@@ -413,7 +488,10 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "ETGold — Wolfenstein: Enemy Territory".to_string(),
+                        name: Some(crate::ui::brand::WINDOW_APP_ID.to_owned()),
                         resolution: WindowResolution::new(win_w, win_h),
+                        position: WindowPosition::Centered(MonitorSelection::Primary),
+                        resize_constraints: crate::ui::brand::primary_window_resize_constraints(),
                         ..default()
                     }),
                     ..default()
@@ -470,7 +548,7 @@ fn main() {
 
     let pipelines_idle = PipelinesIdle::default();
     app.insert_resource(pipelines_idle.clone());
-    if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+    if track_pipelines_idle && let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         render_app.insert_resource(pipelines_idle).add_systems(
             bevy::render::Render,
             track_pipelines_idle_system.in_set(bevy::render::RenderSystems::Cleanup),
@@ -1261,5 +1339,29 @@ mod tests {
         assert_eq!(resolve_initial_window_size(&args, &startup), (2560, 1080));
         let plain = parse(&[]);
         assert_eq!(resolve_initial_window_size(&plain, &startup), (1920, 1080));
+    }
+
+    #[test]
+    fn cli_help_version_and_unknown_flags_trigger_early_action() {
+        assert_eq!(
+            parse(&["--help"]).early_action,
+            Some(CliEarlyAction::ShowHelp)
+        );
+        assert_eq!(parse(&["-h"]).early_action, Some(CliEarlyAction::ShowHelp));
+        assert_eq!(
+            parse(&["--version"]).early_action,
+            Some(CliEarlyAction::ShowVersion)
+        );
+        assert_eq!(
+            parse(&["-V"]).early_action,
+            Some(CliEarlyAction::ShowVersion)
+        );
+        assert_eq!(
+            parse(&["--bogus-flag"]).early_action,
+            Some(CliEarlyAction::UnknownFlag("--bogus-flag".to_owned()))
+        );
+        assert!(cli_version_text().starts_with("ETGold "));
+        assert!(cli_help_text().contains("--version"));
+        assert!(cli_help_text().contains("et://"));
     }
 }

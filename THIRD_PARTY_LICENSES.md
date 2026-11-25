@@ -1,0 +1,35 @@
+# Third-Party Licenses & Notices
+
+ETGold is licensed under the **GNU General Public License v3.0 or later** (`LICENSE`).
+It bundles or incorporates the following third-party components and open-source libraries:
+
+---
+
+## Bundled Fonts
+
+### Noto Sans & Noto Sans Mono
+- **Copyright:** Google LLC
+- **License:** SIL Open Font License 1.1 (`crates/etgold-client/assets/fonts/OFL.txt`, bundled as `OFL.txt` in release packages)
+- **Files:** `NotoSans-Bold.ttf`, `NotoSansMono-Bold.ttf`
+
+---
+
+## Official Game Data Notice
+
+Wolfenstein: Enemy Territory base game archives (`pak0.pk3`, `pak1.pk3`, `pak2.pk3`) are **not bundled** in ETGold installers or archives. On first run, players review and accept the official id Software Limited Use Software License Agreement (`EULA_Wolfenstein_Enemy_Territory.txt`) before ETGold downloads and verifies those free official archives directly from public mirrors.
+
+Wolfenstein: Enemy Territory is a trademark of id Software LLC / ZeniMax Media Inc. ETGold is an independent community project and is not affiliated with or endorsed by id Software, Splash Damage, or Activision.
+
+---
+
+## Key Rust & Engine Dependencies
+
+ETGold is built with open-source Rust crates (all permissively licensed under MIT, Apache-2.0, BSD, or Zlib unless noted), including:
+
+- **Bevy** (`bevy`, `bevy_winit`, `wgpu`, `naga`, `winit`) — MIT / Apache-2.0
+- **egui / bevy_egui** — MIT / Apache-2.0
+- **bevy_hanabi** — MIT / Apache-2.0
+- **bevy_seedling** (Firewheel audio) — MIT / Apache-2.0
+- **glam**, **bytemuck**, **bitflags**, **serde**, **thiserror**, **tracing**, **winnow**, **image**, **zip**, **flate2**, **ureq**, **sha2**, **md4**, **crc32fast**, **socket2** — MIT / Apache-2.0 / Zlib
+
+See `Cargo.lock` for the complete exact dependency graph and versions.

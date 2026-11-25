@@ -17,6 +17,20 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
 license = "GPL-3.0-or-later"
+repository = "http://192.168.1.144:3030/krazyjakee/etgold"
+readme = "README.md"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
@@ -47,11 +61,13 @@ winnow = "1.0.5"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 flate2 = "1.1.11"
 md4 = "0.11.0"
+sha2 = "0.11.1"
 digest = "0.11.3"
 crc32fast = "1.5.6"
 socket2 = "0.6.5"
 ureq = "3.5.2"
 image = { version = "0.25.10", default-features = false, features = ["tga", "jpeg", "png", "dds"] }
+winit = { version = "0.30.13", default-features = false }
 
 # Bevy 0.20 ecosystem (ONLY for etgold-client)
 bevy = "0.20.1"

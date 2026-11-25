@@ -14,8 +14,28 @@ cargo build --release -p etgold-client --target-dir "$TARGET_DIR"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/docs"
 cp "$TARGET_DIR/release/etgold-client" "$STAGE_DIR/etgold"
-cp "$ROOT_DIR/README.md" "$STAGE_DIR/"
+chmod +x "$STAGE_DIR/etgold"
+
+# Legal compliance & player-facing documentation
+cp "$ROOT_DIR/LICENSE" "$STAGE_DIR/"
+cp "$ROOT_DIR/crates/etgold-client/assets/fonts/OFL.txt" "$STAGE_DIR/OFL.txt"
+cp "$ROOT_DIR/THIRD_PARTY_LICENSES.md" "$STAGE_DIR/"
+cp "$ROOT_DIR/CHANGELOG.md" "$STAGE_DIR/"
+cp "$ROOT_DIR/docs/QUICKSTART.md" "$STAGE_DIR/QUICKSTART.md"
 cp "$ROOT_DIR/docs/html/index.html" "$STAGE_DIR/docs/manual.html"
 
-tar -czf "$ROOT_DIR/dist/${DIST_NAME}.tar.gz" -C "$ROOT_DIR/dist" "$DIST_NAME"
-echo "Packaged release archive: $ROOT_DIR/dist/${DIST_NAME}.tar.gz"
+# Linux desktop integration assets
+if [[ "$OS" == "linux" ]]; then
+  cp "$ROOT_DIR/dist/linux/install.sh" "$STAGE_DIR/install.sh"
+  chmod +x "$STAGE_DIR/install.sh"
+  mkdir -p "$STAGE_DIR/share/applications" \
+           "$STAGE_DIR/share/metainfo" \
+           "$STAGE_DIR/share/icons/hicolor/scalable/apps"
+  cp "$ROOT_DIR/dist/linux/etgold.desktop" "$STAGE_DIR/share/applications/"
+  cp "$ROOT_DIR/dist/linux/com.cattrall.etgold.metainfo.xml" "$STAGE_DIR/share/metainfo/"
+  cp "$ROOT_DIR/dist/icons/etgold.svg" "$STAGE_DIR/share/icons/hicolor/scalable/apps/etgold.svg"
+  cp -R "$ROOT_DIR/dist/icons/hicolor/." "$STAGE_DIR/share/icons/hicolor/"
+fi
+
+tar -czf "$ROOT_DIR/dist/${DIST_NAME}.tgz" -C "$ROOT_DIR/dist" "$DIST_NAME"
+echo "Packaged release archive: $ROOT_DIR/dist/${DIST_NAME}.tgz"
