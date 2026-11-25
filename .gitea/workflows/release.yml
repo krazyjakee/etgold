@@ -5,6 +5,11 @@ name: Release Packaging & Signing
 #
 # Tagged macOS and Windows artifacts fail closed: missing signing credentials
 # or failed signature/notarization/trust verification blocks publication.
+#
+# Public releases ship from .github/workflows/release.yml to GitHub Releases;
+# this Gitea pipeline stays as a rehearsal host with the same assets (point
+# `com_updatefeed` at the Gitea repository URL to exercise the in-app updater
+# against it). Keep both workflows' asset names in sync with crates/etgold-update.
 # SHA256SUMS.txt, optional detached checksums.asc, and etgold-update.txt are
 # generated post-signing, uploaded as workflow artifacts, and published to the
 # tagged Gitea Release automatically on `v*` tag pushes.
@@ -185,7 +190,7 @@ jobs:
             Write-Host "::warning::Inno Setup (iscc.exe) not found; skipping Windows installer build."
           }
 
-      - name: Sign, notarize & package styled DMG (macOS)
+      - name: Sign, notarize & package styled DMG + update zip (macOS)
         if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -197,7 +202,8 @@ jobs:
           ./dist/sign-macos.sh \
             "target/${{ matrix.target }}/release/etgold-client" \
             "${{ steps.version.outputs.APP_VERSION }}" \
-            "${{ matrix.artifact }}.dmg"
+            "${{ matrix.artifact }}.dmg" \
+            "${{ matrix.artifact }}.zip"
 
       - name: Package unsigned archive (macOS manual dispatch fallback)
         if: matrix.platform == 'macos' && env.DEVID_AVAILABLE != 'true' && github.event_name == 'workflow_dispatch'
@@ -310,6 +316,12 @@ jobs:
             --local-user "$KEY" --armor --detach-sign \
             --output artifacts/checksums.asc artifacts/SHA256SUMS.txt
           gpg --verify artifacts/checksums.asc artifacts/SHA256SUMS.txt
+
+      - name: Verify checksums before publishing
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum --check --strict SHA256SUMS.txt
 
       - name: Generate release update feed (etgold-update.txt)
         run: |

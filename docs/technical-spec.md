@@ -73,6 +73,8 @@ graph TD
 | `etgold-net` | No | Protocol 84 UDP transport, OOB commands (`getstatus`, `getinfo`, `getchallenge`, `connect`, master `getservers`), Netchan sequence/fragmentation, exact adaptive Huffman bitstream (`msg.c`), delta-compressed `entityState_t` & `playerState_t` snapshots, reliable server/client commands, `usercmd_t` encoding, ET:Legacy protocol extensions. |
 | `etgold-physics` | No | Exact BSP `ClipMap` (`CM_BoxTrace`, `CM_TransformedBoxTrace`, `CM_PointContents`, brush-model traces for doors/tanks/bridges) and `bg_pmove` movement simulation (ground/air/water/ladder, strafe-jump acceleration, step-slide, `SnapVector`, `pmove_fixed`, crouch/prone stances, stamina). |
 | `etgold-cgame` | No | Client-side game state machine for `etmain` and `legacy`: configstring decoding, snapshot interpolation, client-side prediction & error smoothing, entity event dispatch (gunfire, footsteps, explosions, brass/particles), weapon state machines, player bone posing, HUD/limbo/command-map view-models. |
+| `etgold-update` | No | Self-updater: rate-limit-free GitHub Releases discovery, `SHA256SUMS.txt` verification, bounded archive extraction, install planning (in-place swap, macOS `.app` swap, Windows installer handoff, manual fallback) and `clean_previous`. |
+| `etgold-mirror-pack` | No | CLI that packs a directory of `.pk3`s into the flat `<sha256>.pk3` + `index.tsv(.gz)` community mirror layout consumed by `etgold-vfs`'s mirror fallback. |
 | `etgold-client` | **Yes** | Bevy 0.20 application shell: `idTech3 → Bevy` coordinate bridge, BSP/model mesh builders, Q3 shader-to-WGSL `Material` pipeline, PVS culling, `bevy_seedling` spatial audio, `bevy_ui` HUD/menus, `bevy_egui` dev tools & console, raw mouse + Quake keybind input dispatcher. |
 
 ---

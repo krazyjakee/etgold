@@ -4,7 +4,7 @@ Thank you for your interest in contributing to **ETGold**!
 
 ## Architecture Rules
 
-1. **Keep domain crates Bevy-free:** `etgold-cvar`, `etgold-vfs`, `etgold-bsp`, `etgold-models`, `etgold-shader`, `etgold-net`, `etgold-physics`, and `etgold-cgame` must never depend on `bevy`. All rendering, audio, windowing, and UI code lives in `etgold-client`.
+1. **Keep domain crates Bevy-free:** `etgold-cvar`, `etgold-vfs`, `etgold-bsp`, `etgold-models`, `etgold-shader`, `etgold-net`, `etgold-physics`, `etgold-cgame`, `etgold-update`, and `etgold-mirror-pack` must never depend on `bevy`. All rendering, audio, windowing, and UI code lives in `etgold-client`.
 2. **Never commit proprietary game assets:** `.pk3`, `.bsp`, `.md3`, `.mdm`, `.mdx`, `.dm_84`, `etkey`, and personal `etconfig.cfg` files are strictly excluded via `.gitignore`.
 3. **Preserve isolated testing:** Automated tests and scripts must always use a temporary isolated `fs_homepath` and never mutate the developer's personal home directory.
 

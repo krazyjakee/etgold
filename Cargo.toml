@@ -9,6 +9,7 @@ members = [
     "crates/etgold-net",
     "crates/etgold-physics",
     "crates/etgold-cgame",
+    "crates/etgold-update",
     "crates/etgold-client",
     "crates/etgold-mirror-pack",
 ]
@@ -18,7 +19,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.97.1"
 license = "GPL-3.0-or-later"
-repository = "http://192.168.1.144:3030/krazyjakee/etgold"
+repository = "https://github.com/krazyjakee/etgold"
 readme = "README.md"
 
 [profile.dev]
@@ -49,6 +50,7 @@ etgold-shader = { path = "crates/etgold-shader" }
 etgold-net = { path = "crates/etgold-net" }
 etgold-physics = { path = "crates/etgold-physics" }
 etgold-cgame = { path = "crates/etgold-cgame" }
+etgold-update = { path = "crates/etgold-update" }
 
 # Core / Pure-Rust dependencies
 glam = { version = "0.33.2", features = ["bytemuck", "serde"] }
