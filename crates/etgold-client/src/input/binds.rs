@@ -446,6 +446,24 @@ impl KeyBindTable {
         }
         out
     }
+
+    /// `Key_WriteBindings`: `unbindall` followed by every binding, so executing the text
+    /// reproduces exactly this table.
+    #[must_use]
+    pub fn write_bindings(&self) -> String {
+        let mut out = String::from("unbindall\n");
+        out.push_str(&self.export_cfg());
+        out
+    }
+
+    /// `Key_Bindlist_f` output lines: `<key padded to 15> "<command>"`.
+    #[must_use]
+    pub fn bindlist_lines(&self) -> Vec<String> {
+        self.sorted_entries()
+            .into_iter()
+            .map(|(key, cmd)| format!("{:<15} \"{cmd}\"", key.to_quake_name()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -523,6 +541,9 @@ mod tests {
         let cfg = table.export_cfg();
         assert!(cfg.contains("bind K \"kill\""));
         assert!(cfg.contains("bind MOUSE1 \"+attack\""));
+
+        assert!(table.write_bindings().starts_with("unbindall\nbind K \"kill\"\n"));
+        assert_eq!(table.bindlist_lines()[0], "K               \"kill\"");
 
         assert_eq!(table.unbind_name("k"), Some("kill".to_owned()));
         assert_eq!(table.len(), 1);

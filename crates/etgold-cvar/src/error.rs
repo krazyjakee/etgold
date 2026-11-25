@@ -21,6 +21,18 @@ pub enum CvarError {
     #[error("cvar '{0}' is cheat-protected (cheats are disabled)")]
     CheatProtected(String),
 
+    /// A server or VM tried to modify a `CvarFlags::PROTECTED` cvar.
+    #[error("cvar '{0}' is protected and cannot be set by a server")]
+    Protected(String),
+
+    /// A server tried to modify a cvar that is not server-settable (`CL_SystemInfoChanged`).
+    #[error("server is not allowed to set cvar '{0}'")]
+    ServerNotAllowed(String),
+
+    /// `unset` on a cvar that was registered by the engine rather than created by the user.
+    #[error("cvar '{0}' is not user created")]
+    NotUserCreated(String),
+
     /// Named cvar does not exist in the registry.
     #[error("cvar '{0}' not found")]
     NotFound(String),

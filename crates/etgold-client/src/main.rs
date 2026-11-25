@@ -3,30 +3,32 @@
 pub mod audio;
 pub mod bridge;
 pub mod cmd;
+pub mod config;
 pub mod input;
+pub mod logging;
 pub mod render;
 pub mod ui;
 pub mod vfx;
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use bevy::audio::AudioPlugin as BevyDefaultAudioPlugin;
+use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::window::WindowResolution;
-use etgold_shader::ShaderLibrary;
-use etgold_vfs::{Vfs, VfsConfig};
-use bevy::log::{DEFAULT_FILTER, LogPlugin};
+use etgold_vfs::VfsConfig;
 use tracing::{info, warn};
 
-use crate::audio::{AudioVfs, EtAudioPlugin};
+use crate::audio::EtAudioPlugin;
 use crate::bridge::{ClientGameSession, EtBridgePlugin};
 use crate::cmd::EtCmdPlugin;
+use crate::config::{ConfigState, EtConfigPlugin, StartupCommands};
 use crate::input::{ConsoleCommandEvent, EtInputPlugin};
+use crate::logging::EtConsoleIoPlugin;
 use crate::render::{
-    EtRenderPlugin, FreeCamController, LoadedMapAssets, MapVfsResource, RenderSettings,
-    VisualPreset, spawn_freecam_camera,
+    EtRenderPlugin, FreeCamController, LoadedMapAssets, RenderSettings, VisualPreset,
+    spawn_freecam_camera,
 };
 use crate::ui::{EtUiPlugin, HudViewModel, PlayerClass, Team};
 use crate::vfx::{EtVfxPlugin, VfxQuality};
@@ -42,6 +44,12 @@ struct LaunchArgs {
     cam_pos_et: Option<glam::Vec3>,
     /// Optional ET Z-up camera look-at target `[x, y, z]`.
     cam_look_et: Option<glam::Vec3>,
+    /// `+cmd args...` console lines (`+set name Foo`, `+exec x`, `+connect host:port`).
+    console_lines: Vec<String>,
+    /// Resolved `fs_homepath` (default `~/.etgold`, or `+set fs_homepath`).
+    home_path: PathBuf,
+    /// Resolved `fs_game` (default `etmain`, or `+set fs_game`).
+    fs_game: String,
 }
 
 /// Internal state machine for `--screenshot <path>` automated frame capture.
@@ -65,9 +73,27 @@ fn parse_vec3_csv(raw: &str) -> Option<glam::Vec3> {
 }
 
 fn parse_launch_args() -> LaunchArgs {
+    let mut args = parse_launch_args_from(std::env::args().skip(1));
+    if args.et_dir.is_none()
+        && let Ok(env_dir) = std::env::var("ETGOLD_ET_DIR")
+        && !env_dir.trim().is_empty()
+    {
+        args.et_dir = Some(PathBuf::from(env_dir));
+    }
+    args
+}
+
+/// Parses `--flag value` options and ET-style `+command args...` console lines
+/// (`Com_ParseCommandLine`): every `+word` starts a new line, following plain words are its
+/// arguments, and `--` flags are handled separately wherever they appear.
+fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs {
     let mut args = LaunchArgs::default();
-    let mut it = std::env::args().skip(1);
+    let mut it = argv.into_iter();
     while let Some(arg) = it.next() {
+        if let Some(cmd) = arg.strip_prefix('+').filter(|c| !c.is_empty()) {
+            args.console_lines.push(cmd.to_owned());
+            continue;
+        }
         match arg.as_str() {
             "--et-dir" => {
                 if let Some(p) = it.next() {
@@ -103,14 +129,14 @@ fn parse_launch_args() -> LaunchArgs {
                     args.cam_look_et = parse_vec3_csv(&v);
                 }
             }
-            _ => {}
+            flag if flag.starts_with("--") => {}
+            word => {
+                if let Some(line) = args.console_lines.last_mut() {
+                    line.push(' ');
+                    line.push_str(&config::quote_arg(word));
+                }
+            }
         }
-    }
-    if args.et_dir.is_none()
-        && let Ok(env_dir) = std::env::var("ETGOLD_ET_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        args.et_dir = Some(PathBuf::from(env_dir));
     }
     args
 }
@@ -122,7 +148,19 @@ fn default_log_filter() -> String {
 }
 
 fn main() {
-    let launch = parse_launch_args();
+    let mut launch = parse_launch_args();
+    let startup = StartupCommands {
+        lines: launch.console_lines.clone(),
+    };
+    launch.home_path = startup.home_path(crate::ui::wizard::default_etgold_home_path);
+    launch.fs_game = startup.fs_game();
+    if launch.et_dir.is_none()
+        && let Some(base) = config::persisted_base_path(&launch.home_path, &launch.fs_game)
+        && crate::ui::validate_et_data_dir(&base).is_valid()
+    {
+        // Setup was completed on an earlier launch: mount it directly, no wizard.
+        launch.et_dir = Some(base);
+    }
     let initial_preset = launch.preset;
     let initial_vfx = match initial_preset {
         VisualPreset::Ultra => VfxQuality::Ultra,
@@ -139,6 +177,7 @@ fn main() {
     }
     app.insert_resource(ClearColor(Color::srgb(0.46, 0.62, 0.80)))
         .insert_resource(launch)
+        .insert_resource(startup)
         .init_resource::<ScreenshotCaptureState>()
         .add_plugins(
             DefaultPlugins
@@ -152,6 +191,8 @@ fn main() {
                 })
                 .set(LogPlugin {
                     filter: default_log_filter(),
+                    // Copies warnings/errors (and info with `developer 1`) into the console.
+                    custom_layer: logging::console_log_layer,
                     ..default()
                 })
                 .disable::<BevyDefaultAudioPlugin>(),
@@ -164,6 +205,8 @@ fn main() {
             EtCmdPlugin,
             EtUiPlugin,
             EtBridgePlugin,
+            EtConfigPlugin,
+            EtConsoleIoPlugin,
         ))
         .insert_resource(initial_vfx)
         .add_systems(
@@ -189,27 +232,15 @@ fn apply_launch_args_system(
     mut commands: Commands,
     launch: Res<LaunchArgs>,
     mut session: ResMut<ClientGameSession>,
+    mut config_state: ResMut<ConfigState>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     mut hud: ResMut<HudViewModel>,
 ) {
     if let Some(et_dir) = &launch.et_dir {
-        let home = crate::ui::wizard::default_etgold_home_path();
-        match Vfs::mount(VfsConfig::new(et_dir, home, "etmain")) {
-            Ok(vfs) => {
-                info!(dir = %et_dir.display(), "Mounted VFS from --et-dir");
-                let shaders = Arc::new(ShaderLibrary::load_from_vfs(&vfs));
-                let shared = Arc::new(vfs);
-                session.vfs = Some(Arc::clone(&shared));
-                commands.insert_resource(MapVfsResource {
-                    vfs: Arc::clone(&shared),
-                    shaders,
-                });
-                commands.insert_resource(AudioVfs(shared));
-            }
-            Err(err) => {
-                warn!(dir = %et_dir.display(), "Failed to mount --et-dir VFS: {err}");
-            }
-        }
+        // `--et-dir`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
+        let vfs_config = VfsConfig::new(et_dir, &launch.home_path, &launch.fs_game);
+        config::mount_vfs(&mut commands, &mut session, &vfs_config);
+        config_state.record_mount(vfs_config);
     }
 
     if let Some(map_name) = &launch.map {
@@ -281,5 +312,55 @@ fn screenshot_capture_system(
             warn!(path = %path.display(), "Timed out waiting for screenshot file; exiting");
             exit_writer.write(AppExit::Success);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> LaunchArgs {
+        parse_launch_args_from(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    #[test]
+    fn plus_commands_become_console_lines() {
+        let args = parse(&[
+            "+set",
+            "name",
+            "Foo",
+            "--et-dir",
+            "/opt/et",
+            "+exec",
+            "my.cfg",
+            "+connect",
+            "host:27960",
+            "+set",
+            "cl_note",
+            "two words",
+        ]);
+        assert_eq!(args.et_dir, Some(PathBuf::from("/opt/et")));
+        assert_eq!(
+            args.console_lines,
+            vec![
+                "set name Foo",
+                "exec my.cfg",
+                "connect host:27960",
+                "set cl_note \"two words\"",
+            ]
+        );
+
+        let startup = StartupCommands {
+            lines: args.console_lines,
+        };
+        assert_eq!(startup.variable("cl_note").as_deref(), Some("two words"));
+        assert_eq!(startup.commands(), vec!["exec my.cfg", "connect host:27960"]);
+    }
+
+    #[test]
+    fn plain_words_before_any_plus_command_are_ignored() {
+        let args = parse(&["stray", "--map", "oasis", "+", "+map_restart"]);
+        assert_eq!(args.map.as_deref(), Some("oasis"));
+        assert_eq!(args.console_lines, vec!["map_restart"]);
     }
 }

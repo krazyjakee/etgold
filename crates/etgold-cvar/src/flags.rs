@@ -34,6 +34,17 @@ bitflags! {
         const NORESTART    = 0x0400;
         /// Wolfenstein: Enemy Territory multiplayer info (`CVAR_WOLFINFO`).
         const WOLFINFO     = 0x0800;
+        /// Unsafe system cvar; archived as `seta x "v" unsafe` (`CVAR_UNSAFE`).
+        const UNSAFE         = 0x0000_1000;
+        /// Created by a server's `systeminfo`; cleared on engine registration
+        /// (`CVAR_SERVER_CREATED`).
+        const SERVER_CREATED = 0x0000_4000;
+        /// Cannot be modified by a server or VM, only locally (`CVAR_PROTECTED`).
+        const PROTECTED      = 0x0001_0000;
+        /// Hidden from console tab-completion (`CVAR_NOTABCOMPLETE`).
+        const NOTABCOMPLETE  = 0x0004_0000;
+        /// Not written to the config while it equals its default (`CVAR_NODEFAULT`).
+        const NODEFAULT      = 0x0008_0000;
     }
 }
 
@@ -43,6 +54,9 @@ impl CvarFlags {
         .union(Self::SERVERINFO)
         .union(Self::SYSTEMINFO)
         .union(Self::WOLFINFO);
+
+    /// `CVAR_ARCHIVE_ND`: archived, but only when changed from the default.
+    pub const ARCHIVE_ND: Self = Self::ARCHIVE.union(Self::NODEFAULT);
 }
 
 #[cfg(test)]
@@ -63,6 +77,12 @@ mod tests {
         assert_eq!(CvarFlags::CHEAT.bits(), 0x0200);
         assert_eq!(CvarFlags::NORESTART.bits(), 0x0400);
         assert_eq!(CvarFlags::WOLFINFO.bits(), 0x0800);
+        // ET:Legacy extensions (`q_shared.h` BIT(12), BIT(14), BIT(16), BIT(18), BIT(19)).
+        assert_eq!(CvarFlags::UNSAFE.bits(), 1 << 12);
+        assert_eq!(CvarFlags::SERVER_CREATED.bits(), 1 << 14);
+        assert_eq!(CvarFlags::PROTECTED.bits(), 1 << 16);
+        assert_eq!(CvarFlags::NOTABCOMPLETE.bits(), 1 << 18);
+        assert_eq!(CvarFlags::NODEFAULT.bits(), 1 << 19);
 
         assert_eq!(CvarFlags::default(), CvarFlags::empty());
         let combined = CvarFlags::ARCHIVE | CvarFlags::USERINFO;

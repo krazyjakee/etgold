@@ -155,7 +155,7 @@ fn set_cvar(
     result.err()
 }
 
-fn print_cvar(ctx: &mut CmdContext<'_>, name: &str) {
+pub(super) fn print_cvar(ctx: &mut CmdContext<'_>, name: &str) {
     let line = match ctx.cvars.get(name) {
         Some(cvar) => {
             let latched = cvar
@@ -175,7 +175,7 @@ fn print_cvar(ctx: &mut CmdContext<'_>, name: &str) {
 }
 
 /// `Q_atoi`: leading optional sign and digits, `0` otherwise.
-fn atoi(s: &str) -> i64 {
+pub(super) fn atoi(s: &str) -> i64 {
     let s = s.trim_start();
     let (neg, digits) = match s.as_bytes().first() {
         Some(b'-') => (true, &s[1..]),
@@ -200,7 +200,9 @@ pub fn default_extension(name: &str, ext: &str) -> String {
     }
 }
 
-fn home_game_dir(cvars: &CvarRegistry) -> Option<std::path::PathBuf> {
+/// `fs_homepath/<fs_game>`, where configs, `condump` and `etconsole.log` are written.
+#[must_use]
+pub fn home_game_dir(cvars: &CvarRegistry) -> Option<std::path::PathBuf> {
     let home = cvars
         .get_str("fs_homepath")
         .map(str::trim)
@@ -275,8 +277,10 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
     );
     reg.add("unbind", "Removes a key binding: unbind <key>", cmd_unbind);
     reg.add("unbindall", "Removes all key bindings.", cmd_unbindall);
-    reg.add("cvarlist", "Lists cvars: cvarlist [filter]", cmd_cvarlist);
-    reg.add("cmdlist", "Lists commands: cmdlist [filter]", cmd_cmdlist);
+    reg.add("bindlist", "Lists all key bindings.", cmd_bindlist);
+    reg.add("cmdlist", "Lists commands: cmdlist [filter*]", cmd_cmdlist);
+    super::cvars::register(reg);
+    super::files::register(reg);
     reg.add("clear", "Clears the console.", cmd_clear);
     reg.add("help", "Shows console help.", cmd_help);
     reg.add(
@@ -309,7 +313,7 @@ impl CommandRegistry {
     }
 }
 
-fn complete_cvar_name(cvars: &CvarRegistry, partial: &str) -> Vec<String> {
+pub(super) fn complete_cvar_name(cvars: &CvarRegistry, partial: &str) -> Vec<String> {
     cvars
         .complete_prefix(partial)
         .into_iter()
@@ -394,7 +398,9 @@ fn cmd_set(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
         "setu" => CvarFlags::USERINFO,
         _ => CvarFlags::empty(),
     };
-    if let Some(err) = set_cvar(ctx.cvars, args.argv(1), &args.args_from(2), flags) {
+    // `seta r_mode "4" unsafe` as written for CVAR_UNSAFE cvars.
+    let value = etgold_cvar::parser::set_value(args.tokens());
+    if let Some(err) = set_cvar(ctx.cvars, args.argv(1), &value, flags) {
         ctx.print(format!("^1{err}"));
     }
 }
@@ -445,38 +451,23 @@ fn cmd_unbindall(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
     ctx.binds.unbind_all();
 }
 
-fn cmd_cvarlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
-    let filter = (args.argc() > 1).then(|| args.argv(1).to_ascii_lowercase());
-    let lines: Vec<String> = ctx
-        .cvars
-        .iter()
-        .filter(|c| {
-            filter
-                .as_ref()
-                .is_none_or(|f| c.name().to_ascii_lowercase().contains(f))
-        })
-        .take(40)
-        .map(|c| format!("  ^7{} ^9= ^3\"{}\"", c.name(), c.value()))
-        .collect();
+fn cmd_bindlist(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
+    let lines = ctx.binds.bindlist_lines();
+    ctx.print("key             bind");
+    ctx.print("-----------------------------------");
     let count = lines.len();
     for line in lines {
         ctx.print(line);
     }
-    if count == 40 {
-        ctx.print("^9... (narrow with `cvarlist <prefix>`)");
-    }
-    ctx.print(format!("^2Listed {count} cvars."));
+    ctx.print(format!("{count} bind(s)"));
 }
 
 fn cmd_cmdlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
-    let filter = (args.argc() > 1).then(|| args.argv(1).to_ascii_lowercase());
+    let filter = (args.argc() > 1).then(|| args.argv(1).to_owned());
     let registry = ctx.registry;
     let mut count = 0usize;
     for def in registry.iter() {
-        if filter
-            .as_ref()
-            .is_some_and(|f| !def.name.to_ascii_lowercase().starts_with(f))
-        {
+        if filter.as_ref().is_some_and(|f| !super::cvars::com_filter(f, &def.name)) {
             continue;
         }
         ctx.print(format!("  ^7{} ^9{}", def.name, def.description));
@@ -491,8 +482,9 @@ fn cmd_clear(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
 
 fn cmd_help(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
     ctx.print(
-        "^3Commands: ^7cmdlist, cvarlist, set/seta, vstr, exec, wait, bind, unbind, echo, clear, \
-         netgraph, devtools, connect <ip:port>, map <name>, cmd <server command>",
+        "^3Commands: ^7cmdlist, cvarlist, set/seta, toggle, cycle, vstr, +vstr, exec, wait, bind, \
+         bindlist, writeconfig, condump, echo, clear, netgraph, devtools, connect <ip:port>, \
+         map <name>, cmd <server command>",
     );
 }
 
@@ -753,5 +745,147 @@ mod tests {
         assert_eq!(atoi(" 12abc"), 12);
         assert_eq!(atoi("-3"), -3);
         assert_eq!(atoi("x"), 0);
+    }
+
+    fn temp_home(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("etgold-cmd-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn toggle_cycles_value_lists_and_booleans() {
+        let mut h = Harness::new();
+        h.run("toggle cg_fov 90 100 110");
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(100));
+        h.run("toggle cg_fov 90 100 110");
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(110));
+        h.run("toggle cg_fov 90 100 110");
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(90));
+        // No match falls back to the first value.
+        h.run("cg_fov 95; toggle cg_fov 90 100 110");
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(90));
+
+        h.run("toggle r_x");
+        assert_eq!(h.cvars.get_str("r_x"), Some("1"));
+        h.run("toggle r_x");
+        assert_eq!(h.cvars.get_str("r_x"), Some("0"));
+        h.run("toggle r_x 1");
+        assert_eq!(h.printed().last().unwrap(), "toggle: nothing to toggle to");
+    }
+
+    #[test]
+    fn cycle_wraps_both_directions() {
+        let mut h = Harness::new();
+        h.run("set c 1");
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            h.run("cycle c 1 3");
+            seen.push(h.cvars.get_i32("c").unwrap());
+        }
+        assert_eq!(seen, vec![2, 3, 1, 2]);
+        h.run("set c 0");
+        h.run("cycle c 4 0 2");
+        assert_eq!(h.cvars.get_i32("c"), Some(3), "Cvar_Cycle_f wrap arithmetic");
+        h.run("cycle c 4 0 2");
+        assert_eq!(h.cvars.get_i32("c"), Some(1));
+    }
+
+    #[test]
+    fn plus_vstr_runs_press_and_release_cvars() {
+        let mut h = Harness::new();
+        h.run("set a \"echo pressed\"; set b \"echo released\"; bind k \"+vstr a b\"");
+        let binding = h.binds.get_by_name("k").unwrap().to_owned();
+        h.queue_all(bind_press_commands(&binding, "K"));
+        h.frame();
+        assert_eq!(h.printed(), vec!["pressed"]);
+        h.queue_all(bind_release_commands(&binding, "K"));
+        h.frame();
+        assert_eq!(h.printed(), vec!["pressed", "released"]);
+    }
+
+    #[test]
+    fn writeconfig_round_trips_through_exec() {
+        let dir = temp_home("writeconfig");
+        let mut h = Harness::new();
+        h.cvars.set("fs_homepath", dir.to_str().unwrap()).unwrap();
+        h.run("seta cg_fov 120; seta my_cfg_var \"a b\"; bind k \"say hi; echo x\"");
+        h.run("bind MOUSE1 +attack; writeconfig foo");
+        assert_eq!(h.printed().last().unwrap(), "Writing foo.cfg.");
+        let written = std::fs::read_to_string(dir.join("etmain/foo.cfg")).unwrap();
+        assert!(written.starts_with(crate::cmd::CONFIG_HEADER));
+        assert!(written.contains("unbindall\n"));
+
+        let mut fresh = Harness::new();
+        fresh.cvars.set("fs_homepath", dir.to_str().unwrap()).unwrap();
+        fresh.binds.bind_name("j", "+jump");
+        fresh.run("exec foo.cfg");
+        assert_eq!(fresh.cvars.get_i32("cg_fov"), Some(120));
+        assert_eq!(fresh.cvars.get_str("my_cfg_var"), Some("a b"));
+        assert_eq!(fresh.binds.get_by_name("MOUSE1"), Some("+attack"));
+        assert_eq!(fresh.binds.get_by_name("k"), Some("say hi; echo x"));
+        assert_eq!(fresh.binds.get_by_name("j"), None, "unbindall clears stale binds");
+        assert_eq!(fresh.binds, h.binds);
+
+        // `-nd` omits cvars at their default; reserved and non-.cfg names are refused.
+        h.run("cg_fov 90; writeconfig -nd nd.cfg");
+        let nd = std::fs::read_to_string(dir.join("etmain/nd.cfg")).unwrap();
+        assert!(!nd.contains("cg_fov"));
+        assert!(!nd.contains("my_cfg_var"), "user cvars default to their first value");
+        assert!(nd.contains("seta fs_homepath"));
+        h.run("writeconfig default");
+        assert!(h.printed().last().unwrap().contains("is reserved"));
+        h.run("writeconfig x.txt");
+        assert!(h.printed().last().unwrap().contains("Only the '.cfg'"));
+        h.run("writeconfig ../escape");
+        assert!(h.printed().last().unwrap().starts_with("^1Couldn't write"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn condump_writes_plain_text() {
+        let dir = temp_home("condump");
+        let mut h = Harness::new();
+        h.cvars.set("fs_homepath", dir.to_str().unwrap()).unwrap();
+        h.run("echo ^1red ^7and ^3yellow");
+        h.run("condump test.txt");
+        let text = std::fs::read_to_string(dir.join("etmain/test.txt")).unwrap();
+        assert_eq!(text, "red and yellow\nDumped console text to test.txt.\n");
+        assert!(!text.contains('^'));
+        h.run("condump test.log");
+        assert!(h.printed().last().unwrap().contains("Only the '.txt'"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cvar_utilities_list_unset_trim_restart_and_unsafe() {
+        let mut h = Harness::new();
+        for i in 0..60 {
+            h.cvars.set(&format!("zz_{i:02}"), "1").unwrap();
+        }
+        h.run("cvarlist zz_*");
+        let printed = h.printed();
+        assert_eq!(printed.last().unwrap(), "63 total cvars, 60 selected cvars");
+        assert!(printed[0].starts_with("          ? "), "flag columns: {}", printed[0]);
+
+        h.run("unset cg_fov");
+        assert!(h.printed().last().unwrap().contains("is not user created"));
+        h.run("unset zz_00");
+        assert!(!h.cvars.contains("zz_00"));
+        h.run("cvar_trim");
+        assert!(h.cvars.contains("zz_01"), "cvar_trim needs -f");
+        h.run("cvar_trim -fs");
+        assert!(!h.cvars.contains("zz_01"));
+
+        h.cvars.set("fs_homepath", "/tmp/keep").unwrap();
+        h.run("set tmp 1; cg_fov 110; cvar_restart");
+        assert!(!h.cvars.contains("tmp"));
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(90));
+        assert_eq!(h.cvars.get_str("fs_homepath"), Some("/tmp/keep"));
+
+        h.run("seta r_mode \"4\" unsafe; print r_mode");
+        assert_eq!(h.cvars.get_str("r_mode"), Some("4"));
+        assert!(h.printed().last().unwrap().contains("\"r_mode\" is:\"4"));
     }
 }
