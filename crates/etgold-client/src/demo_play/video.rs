@@ -76,7 +76,11 @@ pub struct FrameStepper {
 impl FrameStepper {
     /// Length of the next frame in ms at `fps` (clamped to `1..=1000`).
     pub fn next_step_ms(&mut self, fps: f32) -> i32 {
-        let fps = if fps.is_finite() { fps.clamp(1.0, MAX_VIDEO_FPS) } else { 1.0 };
+        let fps = if fps.is_finite() {
+            fps.clamp(1.0, MAX_VIDEO_FPS)
+        } else {
+            1.0
+        };
         self.remainder += (1000.0 / f64::from(fps)).max(1.0);
         let step = (self.remainder + 1e-9).floor();
         self.remainder -= step;
@@ -95,7 +99,11 @@ impl FrameStepper {
 pub fn effective_capture_fps(video_fps: i32, timescale: f32) -> f32 {
     let ts = clamp_timescale(timescale);
     let fps = video_fps.max(1) as f32;
-    if ts > 0.0 { (fps / ts).min(MAX_VIDEO_FPS) } else { fps }
+    if ts > 0.0 {
+        (fps / ts).min(MAX_VIDEO_FPS)
+    } else {
+        fps
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -104,7 +112,12 @@ pub fn effective_capture_fps(video_fps: i32, timescale: f32) -> f32 {
 
 /// Canonical 44-byte PCM WAV header (`CL_WriteWaveHeader`).
 #[must_use]
-pub fn wav_header(sample_rate: u32, channels: u16, bits_per_sample: u16, data_bytes: u32) -> [u8; 44] {
+pub fn wav_header(
+    sample_rate: u32,
+    channels: u16,
+    bits_per_sample: u16,
+    data_bytes: u32,
+) -> [u8; 44] {
     let block_align = channels * (bits_per_sample / 8);
     let byte_rate = sample_rate * u32::from(block_align);
     let mut h = [0u8; 44];
@@ -168,8 +181,12 @@ impl<W: Write + Seek> WavWriter<W> {
     /// Patches the header sizes and returns the sink.
     pub fn finish(mut self) -> io::Result<W> {
         self.out.seek(SeekFrom::Start(0))?;
-        self.out
-            .write_all(&wav_header(self.sample_rate, self.channels, 16, self.data_bytes))?;
+        self.out.write_all(&wav_header(
+            self.sample_rate,
+            self.channels,
+            16,
+            self.data_bytes,
+        ))?;
         self.out.seek(SeekFrom::End(0))?;
         self.out.flush()?;
         Ok(self.out)
@@ -392,7 +409,13 @@ fn shown(path: &Path, base: &Path) -> String {
 
 /// The `ffmpeg` command line for raw RGBA frames on stdin (`CL_OpenAVIForWriting` pipe).
 #[must_use]
-pub fn ffmpeg_pipe_args(width: u32, height: u32, fps: i32, format: &str, out: &Path) -> Vec<String> {
+pub fn ffmpeg_pipe_args(
+    width: u32,
+    height: u32,
+    fps: i32,
+    format: &str,
+    out: &Path,
+) -> Vec<String> {
     let mut args: Vec<String> = [
         "-y",
         "-f",
@@ -419,7 +442,13 @@ pub fn ffmpeg_pipe_args(width: u32, height: u32, fps: i32, format: &str, out: &P
 /// The `ffmpeg` command line muxing `video` and `wav` into `out`. `atempo` fits the audio to
 /// the video length when they differ by more than 0.5 %.
 #[must_use]
-pub fn ffmpeg_mux_args(video: &Path, wav: &Path, out: &Path, audio_secs: f64, video_secs: f64) -> Vec<String> {
+pub fn ffmpeg_mux_args(
+    video: &Path,
+    wav: &Path,
+    out: &Path,
+    audio_secs: f64,
+    video_secs: f64,
+) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "-y".into(),
         "-i".into(),
@@ -484,7 +513,10 @@ impl FrameWorker {
             } => {
                 let path = dir.join(format!("{prefix}{index:06}.{}", format.extension()));
                 if let Err(err) = write_image(&dynamic, &path, *format, *quality, false) {
-                    self.error = Some(format!("couldn't write {}: {err}", shown(&path, &self.base)));
+                    self.error = Some(format!(
+                        "couldn't write {}: {err}",
+                        shown(&path, &self.base)
+                    ));
                     return;
                 }
             }
@@ -528,7 +560,12 @@ impl FrameWorker {
                     return;
                 };
                 if rgba.dimensions() != (*w, *h) {
-                    rgba = image::imageops::resize(&rgba, *w, *h, image::imageops::FilterType::Triangle);
+                    rgba = image::imageops::resize(
+                        &rgba,
+                        *w,
+                        *h,
+                        image::imageops::FilterType::Triangle,
+                    );
                 }
                 if let Err(err) = stdin.write_all(rgba.as_raw()) {
                     self.error = Some(format!("ffmpeg pipe closed ({err}), see the -log.txt"));
@@ -832,7 +869,9 @@ fn screenshot_format(cvars: &CvarRegistry) -> (ScreenshotFormat, u8) {
         .unwrap_or(ScreenshotFormat::Tga);
     let quality = cvars
         .get_i32("r_screenshotJpegQuality")
-        .map_or(DEFAULT_JPEG_QUALITY, |q| u8::try_from(q.clamp(1, 100)).unwrap_or(90));
+        .map_or(DEFAULT_JPEG_QUALITY, |q| {
+            u8::try_from(q.clamp(1, 100)).unwrap_or(90)
+        });
     (format, quality)
 }
 
@@ -846,10 +885,14 @@ pub fn video_command(
 ) -> Vec<String> {
     let cmd = args.argv(0).to_ascii_lowercase();
     if !demo.active() {
-        return vec![format!("The {cmd} command can only be used when playing back demos")];
+        return vec![format!(
+            "The {cmd} command can only be used when playing back demos"
+        )];
     }
     if cvars.get_i32("cl_avidemo").unwrap_or(0) != 0 {
-        return vec![format!("The {cmd} command cannot be used unless cl_avidemo is 0")];
+        return vec![format!(
+            "The {cmd} command cannot be used unless cl_avidemo is 0"
+        )];
     }
     if capture.recording() {
         return vec!["Already recording a video; use stopvideo".to_owned()];
@@ -862,7 +905,15 @@ pub fn video_command(
         .get_i32("cl_aviFrameRate")
         .unwrap_or(DEFAULT_AVI_FRAME_RATE)
         .clamp(1, 1000);
-    match start_video(capture, demo, tap, cvars, (args.argc() >= 2).then(|| args.argv(1)), fps, pipe) {
+    match start_video(
+        capture,
+        demo,
+        tap,
+        cvars,
+        (args.argc() >= 2).then(|| args.argv(1)),
+        fps,
+        pipe,
+    ) {
         Ok(line) => vec![line],
         Err(err) => vec![err],
     }
@@ -880,19 +931,18 @@ pub fn start_video(
 ) -> Result<String, String> {
     let base = base_dir(cvars)?;
     let videos = base.join(VIDEO_DIR);
-    let demo_name = demo
-        .name
-        .rsplit('/')
-        .next()
-        .unwrap_or("demo")
-        .to_owned();
+    let demo_name = demo.name.rsplit('/').next().unwrap_or("demo").to_owned();
     let ext = cvars
         .get_str("cl_aviPipeExtension")
         .map(str::trim)
         .filter(|e| !e.is_empty())
         .unwrap_or(DEFAULT_PIPE_EXTENSION)
         .to_owned();
-    let suffix = if pipe { format!(".{ext}") } else { String::new() };
+    let suffix = if pipe {
+        format!(".{ext}")
+    } else {
+        String::new()
+    };
     let target = match name {
         Some(n) if n.eq_ignore_ascii_case("$demo") => videos.join(format!("{demo_name}{suffix}")),
         Some(n) => {
@@ -910,7 +960,14 @@ pub fn start_video(
             .unwrap_or(DEFAULT_PIPE_FORMAT)
             .to_owned();
         let wav = target.with_extension("tmp.wav");
-        (SinkKind::Pipe { out: target.clone(), format, fps }, wav)
+        (
+            SinkKind::Pipe {
+                out: target.clone(),
+                format,
+                fps,
+            },
+            wav,
+        )
     } else {
         let (format, quality) = screenshot_format(cvars);
         let wav = target.with_extension("wav");
@@ -923,11 +980,19 @@ pub fn start_video(
         (kind, wav)
     };
     capture.start_session(kind, base.clone(), fps, false, Some((wav, rate)))?;
-    Ok(format!("Recording video to {} at {fps} fps", shown(&target, &base)))
+    Ok(format!(
+        "Recording video to {} at {fps} fps",
+        shown(&target, &base)
+    ))
 }
 
 /// `CL_WriteWaveOpen`: `wav_record [name]`.
-pub fn wav_record_command(capture: &mut VideoCapture, tap: &AudioTap, cvars: &CvarRegistry, args: &CmdArgs) -> String {
+pub fn wav_record_command(
+    capture: &mut VideoCapture,
+    tap: &AudioTap,
+    cvars: &CvarRegistry,
+    args: &CmdArgs,
+) -> String {
     if args.argc() > 2 {
         return "wav_record <wavname>".to_owned();
     }
@@ -1000,12 +1065,24 @@ pub fn video_frame_system(
     // `cl_avidemo N` starts / stops an image sequence.
     if avidemo > 0 && (playing || force) && capture.session.is_none() {
         let result = base_dir(&cvars.0).map(|base| {
-            let name = if demo.name.is_empty() { "avidemo" } else { demo.name.as_str() };
+            let name = if demo.name.is_empty() {
+                "avidemo"
+            } else {
+                demo.name.as_str()
+            };
             let (format, quality) = screenshot_format(&cvars.0);
             let dir = base
                 .join(crate::screenshot::SCREENSHOT_DIR)
                 .join(name.replace('/', "_"));
-            (SinkKind::Images { dir, prefix: "shot".to_owned(), format, quality }, base)
+            (
+                SinkKind::Images {
+                    dir,
+                    prefix: "shot".to_owned(),
+                    format,
+                    quality,
+                },
+                base,
+            )
         });
         match result {
             Ok((kind, base)) => {
@@ -1048,7 +1125,8 @@ pub fn video_frame_system(
     }
 
     // Audio.
-    let want_audio = capture.wav.is_some() || capture.session.as_ref().is_some_and(|s| s.wav.is_some());
+    let want_audio =
+        capture.wav.is_some() || capture.session.as_ref().is_some_and(|s| s.wav.is_some());
     tap.set_enabled(want_audio);
     if want_audio {
         let samples = tap.drain();
@@ -1063,7 +1141,8 @@ pub fn video_frame_system(
     // Capture this frame.
     let paused = demo.paused;
     let active = capture.session.is_some() && (playing || force) && !paused;
-    if active && std::mem::take(&mut capture.capture_pending)
+    if active
+        && std::mem::take(&mut capture.capture_pending)
         && let Some(session) = capture.session.as_mut()
     {
         session.capture(&mut commands);
@@ -1072,11 +1151,17 @@ pub fn video_frame_system(
     // Democlip: count frames.
     if let Some(clip) = capture.clip.as_ref()
         && clip.recording
-        && capture.session.as_ref().is_some_and(|s| s.requested >= clip.frames)
+        && capture
+            .session
+            .as_ref()
+            .is_some_and(|s| s.requested >= clip.frames)
     {
         capture.stop_session(now);
         if let Some(clip) = capture.clip.take() {
-            console.push_line(format!("democlip: {}: {} frames at {} fps", clip.name, clip.frames, clip.fps));
+            console.push_line(format!(
+                "democlip: {}: {} frames at {} fps",
+                clip.name, clip.frames, clip.fps
+            ));
         }
         demo.end_request = Some(String::new());
     }
@@ -1141,7 +1226,9 @@ mod tests {
     fn avidemo_writes_exactly_fps_frames_per_demo_second() {
         for fps in [24, 25, 30, 60, 125, 144, 1000] {
             let mut stepper = FrameStepper::default();
-            let steps: Vec<i32> = (0..fps * 3).map(|_| stepper.next_step_ms(fps as f32)).collect();
+            let steps: Vec<i32> = (0..fps * 3)
+                .map(|_| stepper.next_step_ms(fps as f32))
+                .collect();
             assert!(steps.iter().all(|&s| s >= 1));
             for second in steps.chunks(fps as usize) {
                 assert_eq!(second.iter().sum::<i32>(), 1000, "{fps} fps");
@@ -1193,17 +1280,35 @@ mod tests {
 
     #[test]
     fn ffmpeg_command_lines() {
-        let args = ffmpeg_pipe_args(1280, 720, 60, "-c:v libx264 -crf 23", Path::new("v/a.tmp.mp4"));
+        let args = ffmpeg_pipe_args(
+            1280,
+            720,
+            60,
+            "-c:v libx264 -crf 23",
+            Path::new("v/a.tmp.mp4"),
+        );
         let line = args.join(" ");
         assert!(line.starts_with("-y -f rawvideo -pix_fmt rgba -s 1280x720 -r 60 -i -"));
         assert!(line.ends_with("-c:v libx264 -crf 23 v/a.tmp.mp4"));
 
-        let mux = ffmpeg_mux_args(Path::new("a.tmp.mp4"), Path::new("a.wav"), Path::new("a.mp4"), 30.0, 30.0)
-            .join(" ");
+        let mux = ffmpeg_mux_args(
+            Path::new("a.tmp.mp4"),
+            Path::new("a.wav"),
+            Path::new("a.mp4"),
+            30.0,
+            30.0,
+        )
+        .join(" ");
         assert!(!mux.contains("atempo"), "{mux}");
         assert!(mux.ends_with("-shortest a.mp4"));
-        let mux = ffmpeg_mux_args(Path::new("a.tmp.mp4"), Path::new("a.wav"), Path::new("a.mp4"), 33.0, 30.0)
-            .join(" ");
+        let mux = ffmpeg_mux_args(
+            Path::new("a.tmp.mp4"),
+            Path::new("a.wav"),
+            Path::new("a.mp4"),
+            33.0,
+            30.0,
+        )
+        .join(" ");
         assert!(mux.contains("-af atempo=1.100000"), "{mux}");
     }
 
@@ -1212,9 +1317,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("etgold-video-names-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(next_free_numbered(&dir, "demo1", ".mp4").unwrap(), dir.join("demo1_0000.mp4"));
+        assert_eq!(
+            next_free_numbered(&dir, "demo1", ".mp4").unwrap(),
+            dir.join("demo1_0000.mp4")
+        );
         std::fs::write(dir.join("demo1_0000.mp4"), b"x").unwrap();
-        assert_eq!(next_free_numbered(&dir, "demo1", ".mp4").unwrap(), dir.join("demo1_0001.mp4"));
+        assert_eq!(
+            next_free_numbered(&dir, "demo1", ".mp4").unwrap(),
+            dir.join("demo1_0001.mp4")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

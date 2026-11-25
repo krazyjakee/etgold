@@ -193,11 +193,14 @@ impl LoadedCharacter {
                 })
         });
 
-        let group_path = def.animation_group.clone().ok_or_else(|| ModelError::ParseText {
-            format: "char",
-            line: 0,
-            message: format!("{char_path}: missing 'animationgroup'"),
-        })?;
+        let group_path = def
+            .animation_group
+            .clone()
+            .ok_or_else(|| ModelError::ParseText {
+                format: "char",
+                line: 0,
+                message: format!("{char_path}: missing 'animationgroup'"),
+            })?;
         let group = AnimGroup::load_from_vfs(vfs, &group_path)?;
         let mut animations = CharacterAnimations::from_group(&group);
         let mut cache: HashMap<String, Option<MdxSkeleton>> = HashMap::new();
@@ -296,8 +299,9 @@ impl LoadedCharacter {
             }
             let anim = &mut self.animations.animations[i];
             if ok && anim.frame_lerp > 0 {
-                anim.move_speed =
-                    ((total / anim.num_frames as f32) * 1000.0 / anim.frame_lerp as f32).round() as i32;
+                anim.move_speed = ((total / anim.num_frames as f32) * 1000.0
+                    / anim.frame_lerp as f32)
+                    .round() as i32;
             }
         }
     }
@@ -321,7 +325,11 @@ impl LoadedCharacter {
             count: 0,
         })?;
         let frame = |model: usize, frame: i32| {
-            let skel = self.skeletons.get(model).and_then(Option::as_ref).unwrap_or(reference);
+            let skel = self
+                .skeletons
+                .get(model)
+                .and_then(Option::as_ref)
+                .unwrap_or(reference);
             let num_frames = skel.frames.len();
             usize::try_from(frame)
                 .ok()
@@ -465,7 +473,13 @@ impl LerpFrame {
     }
 
     /// Restart on `animation` at `time` (`CG_ClearLerpFrameRate`).
-    pub fn clear(&mut self, anims: &CharacterAnimations, animation: i32, part: LerpPart, time: i32) {
+    pub fn clear(
+        &mut self,
+        anims: &CharacterAnimations,
+        animation: i32,
+        part: LerpPart,
+        time: i32,
+    ) {
         self.frame_time = time;
         self.old_frame_time = time;
         self.set_animation_rate(anims, animation, part, time);
@@ -597,8 +611,8 @@ impl LerpFrame {
                 }
                 self.frame_time = o.frame_time;
             } else {
-                self.frame_time =
-                    self.old_frame_time + (frame_lerp as f32 * (1.0 / self.anim_speed_scale)) as i32;
+                self.frame_time = self.old_frame_time
+                    + (frame_lerp as f32 * (1.0 / self.anim_speed_scale)) as i32;
                 if self.frame_time < time {
                     self.frame_time = time;
                 }
@@ -637,7 +651,15 @@ impl LerpFrame {
                 if recursion > 4 {
                     self.frame_time = time;
                 } else {
-                    self.run_inner(anims, new_animation, time, part, move_speed, other, recursion + 1);
+                    self.run_inner(
+                        anims,
+                        new_animation,
+                        time,
+                        part,
+                        move_speed,
+                        other,
+                        recursion + 1,
+                    );
                 }
             }
             self.old_animation_number = self.animation_number;
@@ -652,7 +674,8 @@ impl LerpFrame {
         self.backlerp = if self.frame_time == self.old_frame_time {
             0.0
         } else {
-            1.0 - (time - self.old_frame_time) as f32 / (self.frame_time - self.old_frame_time) as f32
+            1.0 - (time - self.old_frame_time) as f32
+                / (self.frame_time - self.old_frame_time) as f32
         };
     }
 }
@@ -806,17 +829,57 @@ impl PlayerAngles {
                 (head.y + 0.35 * input.move_yaw, 90.0)
             };
             let ft = input.frametime_ms;
-            swing_angles(torso_dest, 25.0, clamp, speed, ft, &mut self.torso_yaw, &mut self.torso_yawing);
+            swing_angles(
+                torso_dest,
+                25.0,
+                clamp,
+                speed,
+                ft,
+                &mut self.torso_yaw,
+                &mut self.torso_yawing,
+            );
             if input.idle {
                 self.legs_yawing = Swing::None;
-                swing_angles(legs_dest, 20.0, 150.0, 0.5 * speed, ft, &mut self.legs_yaw, &mut self.legs_yawing);
+                swing_angles(
+                    legs_dest,
+                    20.0,
+                    150.0,
+                    0.5 * speed,
+                    ft,
+                    &mut self.legs_yaw,
+                    &mut self.legs_yawing,
+                );
             } else if input.strafing {
                 self.legs_yawing = Swing::None;
-                swing_angles(head.y, 0.0, 150.0, speed, ft, &mut self.legs_yaw, &mut self.legs_yawing);
+                swing_angles(
+                    head.y,
+                    0.0,
+                    150.0,
+                    speed,
+                    ft,
+                    &mut self.legs_yaw,
+                    &mut self.legs_yawing,
+                );
             } else if self.legs_yawing != Swing::None {
-                swing_angles(legs_dest, 0.0, 150.0, speed, ft, &mut self.legs_yaw, &mut self.legs_yawing);
+                swing_angles(
+                    legs_dest,
+                    0.0,
+                    150.0,
+                    speed,
+                    ft,
+                    &mut self.legs_yaw,
+                    &mut self.legs_yawing,
+                );
             } else {
-                swing_angles(legs_dest, 40.0, 150.0, speed, ft, &mut self.legs_yaw, &mut self.legs_yawing);
+                swing_angles(
+                    legs_dest,
+                    40.0,
+                    150.0,
+                    speed,
+                    ft,
+                    &mut self.legs_yaw,
+                    &mut self.legs_yawing,
+                );
             }
             torso.y = self.torso_yaw;
             legs.y = self.legs_yaw;
@@ -829,7 +892,15 @@ impl PlayerAngles {
         if input.prone {
             torso.x = legs.x - 3.0;
         } else {
-            swing_angles(pitch_dest, 15.0, 30.0, 0.1, input.frametime_ms, &mut self.torso_pitch, &mut self.torso_pitching);
+            swing_angles(
+                pitch_dest,
+                15.0,
+                30.0,
+                0.1,
+                input.frametime_ms,
+                &mut self.torso_pitch,
+                &mut self.torso_pitching,
+            );
             torso.x = self.torso_pitch;
         }
         (legs, torso, head)
@@ -892,7 +963,11 @@ mod tests {
         );
         let mesh = def.mesh.as_deref().unwrap();
         assert_eq!(
-            format!("{}_{}.skin", strip_extension(mesh), def.skin.as_deref().unwrap()),
+            format!(
+                "{}_{}.skin",
+                strip_extension(mesh),
+                def.skin.as_deref().unwrap()
+            ),
             "models/players/temperate/allied/soldier/body_soldier.skin"
         );
         assert_eq!(AccessoryKind::Back.tag(), "tag_back");

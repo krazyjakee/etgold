@@ -79,7 +79,9 @@ fn request_motd(server: &str) -> Result<String, String> {
         if left.is_zero() {
             return Err("no reply".to_owned());
         }
-        socket.set_read_timeout(Some(left)).map_err(|e| e.to_string())?;
+        socket
+            .set_read_timeout(Some(left))
+            .map_err(|e| e.to_string())?;
         match socket.recv_from(&mut buf) {
             Ok((n, from)) if from == addr => {
                 if let Some(motd) = parse_motd_response(&buf[..n], &challenge) {
@@ -147,7 +149,11 @@ fn poll_motd_system(
     mut cvars: ResMut<CvarStore>,
     mut console: ResMut<ConsoleState>,
 ) {
-    let result = match state.pending.as_ref().map(|rx| rx.lock().map(|rx| rx.try_recv())) {
+    let result = match state
+        .pending
+        .as_ref()
+        .map(|rx| rx.lock().map(|rx| rx.try_recv()))
+    {
         Some(Ok(Ok(result))) => result,
         Some(Ok(Err(TryRecvError::Empty))) | None => return,
         Some(_) => Err("request thread stopped".to_owned()),
@@ -207,8 +213,14 @@ mod tests {
 
     #[test]
     fn motd_server_targets() {
-        assert_eq!(motd_target("motd.etlegacy.com"), ("motd.etlegacy.com".to_owned(), 27951));
-        assert_eq!(motd_target("example.org:1234"), ("example.org".to_owned(), 1234));
+        assert_eq!(
+            motd_target("motd.etlegacy.com"),
+            ("motd.etlegacy.com".to_owned(), 27951)
+        );
+        assert_eq!(
+            motd_target("example.org:1234"),
+            ("example.org".to_owned(), 1234)
+        );
         assert_eq!(motd_target("1.2.3.4:99"), ("1.2.3.4".to_owned(), 99));
         assert_eq!(motd_target("[::1]:5000"), ("::1".to_owned(), 5000));
         assert_eq!(motd_target("::1"), ("::1".to_owned(), PORT_MOTD));

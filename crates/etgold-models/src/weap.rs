@@ -139,7 +139,12 @@ impl WeaponAnimation {
 /// sequences back to back, so the offset is the length of every earlier sequence animating
 /// this part. Returns `0` (rest pose) when the part is static in sequence `anim`.
 #[must_use]
-pub fn part_frame(anims: &[WeaponAnimation], anim: usize, part: usize, hands_frame: usize) -> usize {
+pub fn part_frame(
+    anims: &[WeaponAnimation],
+    anim: usize,
+    part: usize,
+    hands_frame: usize,
+) -> usize {
     let Some(current) = anims.get(anim) else {
         return 0;
     };
@@ -215,9 +220,7 @@ impl Tokens {
     }
 
     fn line(&self) -> usize {
-        self.toks
-            .get(self.pos.saturating_sub(1))
-            .map_or(0, |t| t.1)
+        self.toks.get(self.pos.saturating_sub(1)).map_or(0, |t| t.1)
     }
 
     fn err(&self, message: impl Into<String>) -> ModelError {
@@ -409,7 +412,10 @@ impl WeaponFile {
             toks: tokenize(text),
             pos: 0,
         };
-        if !t.next().is_some_and(|s| s.eq_ignore_ascii_case("weaponDef")) {
+        if !t
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("weaponDef"))
+        {
             return Err(t.err("expected 'weaponDef'"));
         }
         t.expect_open()?;
@@ -564,7 +570,8 @@ impl WeapLerpFrame {
             } else {
                 self.frame_time = self.old_frame_time + anim.frame_lerp_ms;
             }
-            let mut f = ((self.frame_time - self.animation_time) / anim.frame_lerp_ms).max(0) as usize;
+            let mut f =
+                ((self.frame_time - self.animation_time) / anim.frame_lerp_ms).max(0) as usize;
             if f >= anim.num_frames {
                 f -= anim.num_frames;
                 if anim.loop_frames > 0 {
@@ -641,13 +648,28 @@ mod tests {
     #[test]
     fn parses_stock_style_weap() {
         let w = WeaponFile::parse(MP40).unwrap();
-        assert_eq!(w.hands_model.as_deref(), Some("models/weapons2/mp40/v_mp40_hand.mdc"));
-        assert_eq!(w.pickup_model.as_deref(), Some("models/weapons2/mp40/mp40.md3"));
-        assert_eq!(w.stand_model.as_deref(), Some("models/weapons2/mp40/mp40_stand.mdc"));
-        assert_eq!(w.weapon_config.as_deref(), Some("models/weapons2/mp40/weapon.cfg"));
+        assert_eq!(
+            w.hands_model.as_deref(),
+            Some("models/weapons2/mp40/v_mp40_hand.mdc")
+        );
+        assert_eq!(
+            w.pickup_model.as_deref(),
+            Some("models/weapons2/mp40/mp40.md3")
+        );
+        assert_eq!(
+            w.stand_model.as_deref(),
+            Some("models/weapons2/mp40/mp40_stand.mdc")
+        );
+        assert_eq!(
+            w.weapon_config.as_deref(),
+            Some("models/weapons2/mp40/weapon.cfg")
+        );
         assert_eq!(w.missile_model, None);
         assert_eq!(w.flash_dlight_color, Some([1.0, 0.6, 0.23]));
-        assert_eq!(w.first_person.model.as_deref(), Some("models/weapons2/mp40/v_mp40.md3"));
+        assert_eq!(
+            w.first_person.model.as_deref(),
+            Some("models/weapons2/mp40/v_mp40.md3")
+        );
         assert_eq!(
             w.first_person.flash_model.as_deref(),
             Some("models/weapons2/mp40/v_mp40_flash.mdc")
@@ -659,7 +681,10 @@ mod tests {
             w.first_person.parts[1].axis_skin.as_deref(),
             Some("models/weapons2/mp40/mp40_axis.skin")
         );
-        assert_eq!(w.third_person.model.as_deref(), Some("models/weapons2/mp40/ss_mp40.md3"));
+        assert_eq!(
+            w.third_person.model.as_deref(),
+            Some("models/weapons2/mp40/ss_mp40.md3")
+        );
         assert_eq!(
             w.third_person.flash_model.as_deref(),
             Some("models/weapons2/mp40/mp40_flash.mdc")
@@ -675,7 +700,10 @@ mod tests {
         assert_eq!(w.missile_model.as_deref(), Some("models/ammo/grenade1.md3"));
         assert!(w.dropped_angles_hack);
         assert!(WeaponFile::parse("client { }").is_err());
-        assert!(WeaponFile::parse("weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }").is_err());
+        assert!(
+            WeaponFile::parse("weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }")
+                .is_err()
+        );
     }
 
     const CFG: &str = "newfmt\n// header\n0 1 20 1 0 0 0 // IDLE1\n0 1 20 1 0 0 0\n1 3 20 2 1 0 0\n1 3 20 2 0 0 0\n1 3 20 2 0 0 0\n7 5 20 0 0 0 0\n12 4 16 0 0 0 0\n17 48 20 1 3 0 4\n";

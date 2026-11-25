@@ -65,17 +65,21 @@ fn entity_angles(e: &BspEntity) -> (f32, f32) {
 }
 
 fn viewpoints(args: &[String]) -> ExitCode {
-    let et_dir = flag(args, "--et-dir").map(PathBuf::from).unwrap_or_else(|| {
-        std::env::var("ETGOLD_ET_DIR").map_or_else(
-            |_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("etlegacy"),
-            PathBuf::from,
-        )
-    });
+    let et_dir = flag(args, "--et-dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var("ETGOLD_ET_DIR").map_or_else(
+                |_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("etlegacy"),
+                PathBuf::from,
+            )
+        });
     let maps: Vec<String> = flag(args, "--maps").map_or_else(
         || DEFAULT_MAPS.iter().map(|m| (*m).to_owned()).collect(),
         |m| m.split(',').map(str::to_owned).collect(),
     );
-    let per_map: usize = flag(args, "--per-map").and_then(|v| v.parse().ok()).unwrap_or(2);
+    let per_map: usize = flag(args, "--per-map")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
     let vfs = match Vfs::mount(VfsConfig::new(&et_dir, &et_dir, "etmain")) {
         Ok(v) => v,
         Err(e) => {
@@ -115,7 +119,11 @@ fn viewpoints(args: &[String]) -> ExitCode {
             views.push(("intermission".to_owned(), origin, pitch, yaw));
             break;
         }
-        for class in ["team_CTF_redplayer", "team_CTF_blueplayer", "info_player_deathmatch"] {
+        for class in [
+            "team_CTF_redplayer",
+            "team_CTF_blueplayer",
+            "info_player_deathmatch",
+        ] {
             if let Some(e) = bsp.entities.iter().find(|e| e.classname() == Some(class))
                 && let Some(origin) = e.origin()
             {
@@ -131,7 +139,11 @@ fn viewpoints(args: &[String]) -> ExitCode {
             );
         }
     }
-    if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 struct Metrics {
@@ -170,7 +182,11 @@ fn mean_luma(img: &RgbImage) -> f64 {
 
 fn metrics(a: &RgbImage, b: &RgbImage) -> Metrics {
     let (mae, rmse) = mae_rmse(a, b);
-    let psnr = if rmse == 0.0 { f64::INFINITY } else { 20.0 * (255.0 / rmse).log10() };
+    let psnr = if rmse == 0.0 {
+        f64::INFINITY
+    } else {
+        20.0 * (255.0 / rmse).log10()
+    };
     let luma_ratio = mean_luma(a) / mean_luma(b).max(1e-6);
     let (mirror_mae, _) = mae_rmse(a, &imageops::flip_horizontal(b));
     let (vflip_mae, _) = mae_rmse(a, &imageops::flip_vertical(b));
@@ -206,7 +222,9 @@ fn diff(args: &[String]) -> ExitCode {
         return usage();
     };
     let max_mae: Option<f64> = flag(args, "--max-mae").and_then(|v| v.parse().ok());
-    let thumb_w: u32 = flag(args, "--thumb").and_then(|v| v.parse().ok()).unwrap_or(426);
+    let thumb_w: u32 = flag(args, "--thumb")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(426);
     let text = match std::fs::read_to_string(manifest) {
         Ok(t) => t,
         Err(e) => {
@@ -218,12 +236,14 @@ fn diff(args: &[String]) -> ExitCode {
         eprintln!("{}: {e}", out_dir.display());
         return ExitCode::from(2);
     }
-    let mut report = String::from(
-        "row\tlabel\tmae\trmse\tpsnr\tluma_ratio\tmirror_mae\tvflip_mae\tflags\n",
-    );
+    let mut report =
+        String::from("row\tlabel\tmae\trmse\tpsnr\tluma_ratio\tmirror_mae\tvflip_mae\tflags\n");
     let mut rows: Vec<[RgbImage; 3]> = Vec::new();
     let mut failed = false;
-    for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+    for line in text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+    {
         let cols: Vec<&str> = line.split('\t').collect();
         let [label, a_path, b_path] = cols.as_slice() else {
             eprintln!("bad manifest line (need label<TAB>etgold<TAB>etl): {line}");
@@ -233,7 +253,11 @@ fn diff(args: &[String]) -> ExitCode {
         let (a, b) = match (load_rgb(Path::new(a_path)), load_rgb(Path::new(b_path))) {
             (Ok(a), Ok(b)) => (a, b),
             (a, b) => {
-                let why = [a.err(), b.err()].into_iter().flatten().collect::<Vec<_>>().join("; ");
+                let why = [a.err(), b.err()]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 let _ = writeln!(report, "-\t{label}\t\t\t\t\t\t\tMISSING {why}");
                 failed = true;
                 continue;
@@ -288,7 +312,12 @@ fn diff(args: &[String]) -> ExitCode {
         let mut y = 0;
         for (row, h) in rows.iter().zip(&row_h) {
             for (col, img) in row.iter().enumerate() {
-                imageops::replace(&mut sheet, img, i64::from(col as u32 * (thumb_w + 4)), i64::from(y));
+                imageops::replace(
+                    &mut sheet,
+                    img,
+                    i64::from(col as u32 * (thumb_w + 4)),
+                    i64::from(y),
+                );
             }
             y += h + 4;
         }
@@ -299,5 +328,9 @@ fn diff(args: &[String]) -> ExitCode {
         }
         println!("contact sheet: {}", sheet_path.display());
     }
-    if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }

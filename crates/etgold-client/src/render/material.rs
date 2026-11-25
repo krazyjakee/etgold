@@ -185,7 +185,10 @@ impl Q3EnhancedUniform {
             || self.tc_mod_a.x.abs() > 1e-6
             || self.tc_mod_a.y.abs() > 1e-6
             || self.tc_mod_a.z.abs() > 1e-6
-            || self.layers.iter().any(Q3StageLayerUniform::is_time_animated)
+            || self
+                .layers
+                .iter()
+                .any(Q3StageLayerUniform::is_time_animated)
     }
 }
 
@@ -595,7 +598,9 @@ pub fn stage_tc_params(stage: &ShaderStage) -> (Vec4, Vec4, Vec4) {
 #[must_use]
 pub fn build_stage_layer(stage: &ShaderStage, time_sec: f32) -> Q3StageLayerUniform {
     let blend = stage.blend_func;
-    let (src, dst) = blend.map_or((1, 0), |b| (blend_factor_code(b.src), blend_factor_code(b.dst)));
+    let (src, dst) = blend.map_or((1, 0), |b| {
+        (blend_factor_code(b.src), blend_factor_code(b.dst))
+    });
 
     let mut flags = Q3_LAYER_ACTIVE;
     if matches!(stage.rgb_gen, RgbGen::Vertex | RgbGen::ExactVertex) {
@@ -1279,15 +1284,23 @@ mod tests {
         let plan = plan_stage_layers(terrain);
         assert_eq!(
             plan.base.and_then(|s| s.map.clone()),
-            Some(MapSource::Map("textures/desert_sd/sand_wave_desert.tga".to_owned()))
+            Some(MapSource::Map(
+                "textures/desert_sd/sand_wave_desert.tga".to_owned()
+            ))
         );
         // Lightmap stage is realised by the Bevy lightmap, not a layer.
         assert_eq!(plan.layers.len(), 2);
         assert_eq!(plan.dropped, 0);
 
         let blend_layer = build_stage_layer(plan.layers[0], 0.0);
-        assert_eq!(blend_layer.modes.x, blend_factor_code(BlendFactor::SrcAlpha));
-        assert_eq!(blend_layer.modes.y, blend_factor_code(BlendFactor::OneMinusSrcAlpha));
+        assert_eq!(
+            blend_layer.modes.x,
+            blend_factor_code(BlendFactor::SrcAlpha)
+        );
+        assert_eq!(
+            blend_layer.modes.y,
+            blend_factor_code(BlendFactor::OneMinusSrcAlpha)
+        );
         assert_ne!(blend_layer.modes.z & Q3_LAYER_ACTIVE, 0);
         assert_ne!(blend_layer.modes.z & Q3_LAYER_ALPHA_VERTEX, 0);
         assert_eq!(blend_layer.modes.z & Q3_LAYER_POST_LIGHT, 0);
@@ -1310,7 +1323,10 @@ mod tests {
         let enc = VertexColorEncoding::for_shader(terrain, true, 1.8);
         assert_eq!(enc.rgb, VertexRgbUse::Neutral);
         assert!(enc.alpha);
-        assert_eq!(enc.encode([16, 16, 18, 128]), [1.0, 1.0, 1.0, 128.0 / 255.0]);
+        assert_eq!(
+            enc.encode([16, 16, 18, 128]),
+            [1.0, 1.0, 1.0, 128.0 / 255.0]
+        );
     }
 
     #[test]
@@ -1401,7 +1417,10 @@ mod tests {
         // Script-less textures use the default diffuse + lightmap shader.
         let fallback = ShaderLibrary::default_for_texture("textures/test/plain");
         assert!(shader_uses_lightmap(&fallback));
-        assert_eq!(lighting_model(&fallback, false), Q3LightingModel::VertexLight);
+        assert_eq!(
+            lighting_model(&fallback, false),
+            Q3LightingModel::VertexLight
+        );
     }
 
     #[test]

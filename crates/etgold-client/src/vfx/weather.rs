@@ -502,7 +502,14 @@ pub fn tick_weather_particles(
     quality: Res<VfxQuality>,
     ceiling: Res<SkyCeilingMap>,
     assets: Option<Res<WeatherAssets>>,
-    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     mut particles: Query<(Entity, &mut Transform, &WeatherParticle)>,
     mut seed: Local<u64>,
 ) {

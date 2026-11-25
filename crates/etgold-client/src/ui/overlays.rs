@@ -429,11 +429,41 @@ pub fn scope_reticle_quads(
     let mut q = Vec::new();
     match style {
         ScopeStyle::Cross => {
-            q.push(fill((x - line * 0.5) * 0.80, y - line * 0.5, (x - line * 0.5) * 0.20, line, color));
-            q.push(fill(0.0, y - line, (x - line * 0.5) * 0.80, line * 2.0, color));
-            q.push(fill(x, y - line * 0.5, (x - line * 0.5) * 0.80, line, color));
-            q.push(fill(w - x * 0.80, y - line, (x - line * 0.5) * 0.80, line * 2.0, color));
-            q.push(fill(x - line, 0.0, line * 2.0, (y - line * 0.5) * 0.65, color));
+            q.push(fill(
+                (x - line * 0.5) * 0.80,
+                y - line * 0.5,
+                (x - line * 0.5) * 0.20,
+                line,
+                color,
+            ));
+            q.push(fill(
+                0.0,
+                y - line,
+                (x - line * 0.5) * 0.80,
+                line * 2.0,
+                color,
+            ));
+            q.push(fill(
+                x,
+                y - line * 0.5,
+                (x - line * 0.5) * 0.80,
+                line,
+                color,
+            ));
+            q.push(fill(
+                w - x * 0.80,
+                y - line,
+                (x - line * 0.5) * 0.80,
+                line * 2.0,
+                color,
+            ));
+            q.push(fill(
+                x - line,
+                0.0,
+                line * 2.0,
+                (y - line * 0.5) * 0.65,
+                color,
+            ));
             q.push(fill(
                 x - line * 0.5,
                 (y - line * 0.5) * 0.65,
@@ -441,7 +471,13 @@ pub fn scope_reticle_quads(
                 (y - line * 0.5) * 0.35,
                 color,
             ));
-            q.push(fill(x - line * 0.5, y + line * 0.5, line, (y - 1.0) * 0.35, color));
+            q.push(fill(
+                x - line * 0.5,
+                y + line * 0.5,
+                line,
+                (y - 1.0) * 0.35,
+                color,
+            ));
             q.push(fill(
                 x - line,
                 y + 1.0 + (y - line * 0.5) * 0.35,
@@ -454,7 +490,13 @@ pub fn scope_reticle_quads(
         ScopeStyle::Post => {
             q.push(fill(0.0, y - line, x * 0.85, line * 2.0, color));
             q.push(fill(w - x * 0.85, y - line, x * 0.85, line * 2.0, color));
-            q.push(fill(x - line * 0.5, y + line * 0.5, line, (y - line * 0.5) * 0.25, color));
+            q.push(fill(
+                x - line * 0.5,
+                y + line * 0.5,
+                line,
+                (y - line * 0.5) * 0.25,
+                color,
+            ));
             q.push(fill(
                 x - line,
                 y + line * 0.5 + (y - line * 0.5) * 0.25,
@@ -479,7 +521,13 @@ pub fn scope_reticle_quads(
     if square.y > 0.0 {
         q.push(fill(square.x, 0.0, square.w, square.y, BLACK));
         let bottom = square.y + square.h;
-        q.push(fill(square.x, bottom, square.w, (h - bottom).max(0.0), BLACK));
+        q.push(fill(
+            square.x,
+            bottom,
+            square.w,
+            (h - bottom).max(0.0),
+            BLACK,
+        ));
     }
     q.push(ReticleQuad {
         rect: square,
@@ -500,7 +548,12 @@ pub fn binocular_reticle_quads(w: f32, h: f32, has_image: bool) -> Vec<ReticleQu
     let mut q = Vec::new();
     if has_image {
         q.push(ReticleQuad {
-            rect: ScreenRect { x: 0.0, y: 0.0, w, h },
+            rect: ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                w,
+                h,
+            },
             color: [1.0; 4],
             kind: QuadKind::Image(RETICLE_BINOC),
         });
@@ -570,7 +623,10 @@ pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec
         }
         if i % 3 == major {
             let printval = (min - val * 15 + 180).rem_euclid(360);
-            labels.push((VRect::new(500.0 - local - 10.0, 236.0, 20.0, 8.0), printval.to_string()));
+            labels.push((
+                VRect::new(500.0 - local - 10.0, 236.0, 20.0, 8.0),
+                printval.to_string(),
+            ));
             rect(500.0 - local, 248.0, 1.0, 16.0, color);
             val += 1;
         } else {
@@ -593,7 +649,10 @@ pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec
             } else if printval >= 180 {
                 printval -= 180;
             }
-            labels.push((VRect::new(310.0, 164.0 + local - 4.0, 20.0, 8.0), printval.to_string()));
+            labels.push((
+                VRect::new(310.0, 164.0 + local - 4.0, 20.0, 8.0),
+                printval.to_string(),
+            ));
             rect(296.0, 164.0 + local, 12.0, 1.0, color);
             rect(333.0, 164.0 + local, 12.0, 1.0, color);
             val += 1;
@@ -818,7 +877,11 @@ fn ps_view(session: &ClientGameSession) -> Option<PsView> {
         powerups,
         team: snap.persistant.get(PERS_TEAM).copied().map_or(0, i32::from),
         health: snap.stats.get(STAT_HEALTH).copied().map_or(0, i32::from),
-        air: pred.stats.get(STAT_AIRLEFT).copied().map_or(HOLDBREATHTIME, i32::from),
+        air: pred
+            .stats
+            .get(STAT_AIRLEFT)
+            .copied()
+            .map_or(HOLDBREATHTIME, i32::from),
         weapon: pred.weapon,
         weaponstate: pred.weaponstate,
         e_flags: pred.e_flags,
@@ -857,15 +920,48 @@ fn update_hud_overlays_system(
     session: Option<Res<ClientGameSession>>,
     mut memory: Local<HintMemory>,
     mut icon_q: Query<
-        (&mut ImageNode, &mut Visibility, &mut UiTransform, &HudAnchor),
+        (
+            &mut ImageNode,
+            &mut Visibility,
+            &mut UiTransform,
+            &HudAnchor,
+        ),
         (With<CursorHintIcon>, Without<PowerupIcon>),
     >,
-    mut bar_q: Query<&mut Visibility, (With<CursorHintBar>, Without<CursorHintIcon>, Without<PowerupIcon>, Without<BreathBar>)>,
-    mut bar_fill_q: Query<(&mut Node, &mut BackgroundColor), (With<CursorHintBarFill>, Without<BreathBarFill>)>,
-    mut powerup_q: Query<(&mut ImageNode, &mut Visibility), (With<PowerupIcon>, Without<CursorHintIcon>)>,
-    mut breath_q: Query<&mut Visibility, (With<BreathBar>, Without<CursorHintIcon>, Without<PowerupIcon>, Without<CursorHintBar>)>,
-    mut breath_fill_q: Query<(&mut Node, &mut BackgroundColor), (With<BreathBarFill>, Without<CursorHintBarFill>)>,
-    mut weapon_icons: Query<(&HudDynamicIcon, &mut ImageNode), (Without<CursorHintIcon>, Without<PowerupIcon>)>,
+    mut bar_q: Query<
+        &mut Visibility,
+        (
+            With<CursorHintBar>,
+            Without<CursorHintIcon>,
+            Without<PowerupIcon>,
+            Without<BreathBar>,
+        ),
+    >,
+    mut bar_fill_q: Query<
+        (&mut Node, &mut BackgroundColor),
+        (With<CursorHintBarFill>, Without<BreathBarFill>),
+    >,
+    mut powerup_q: Query<
+        (&mut ImageNode, &mut Visibility),
+        (With<PowerupIcon>, Without<CursorHintIcon>),
+    >,
+    mut breath_q: Query<
+        &mut Visibility,
+        (
+            With<BreathBar>,
+            Without<CursorHintIcon>,
+            Without<PowerupIcon>,
+            Without<CursorHintBar>,
+        ),
+    >,
+    mut breath_fill_q: Query<
+        (&mut Node, &mut BackgroundColor),
+        (With<BreathBarFill>, Without<CursorHintBarFill>),
+    >,
+    mut weapon_icons: Query<
+        (&HudDynamicIcon, &mut ImageNode),
+        (Without<CursorHintIcon>, Without<PowerupIcon>),
+    >,
 ) {
     let now = time.elapsed_secs_f64() * 1000.0;
     let reg = &cvars.0;
@@ -875,7 +971,10 @@ fn update_hud_overlays_system(
     // --- Cursor hints -----------------------------------------------------------------------
     let hints_on = reg.get_i32("cg_cursorHints").unwrap_or(1) != 0;
     let fade = f64::from(reg.get_i32("cg_cursorHintsFade").unwrap_or(50).max(0));
-    let hint_alpha = reg.get_f32("cg_cursorHintsAlpha").unwrap_or(1.0).clamp(0.0, 1.0);
+    let hint_alpha = reg
+        .get_f32("cg_cursorHintsAlpha")
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
     let mut progress = None;
     if let Some(ps) = ps.filter(|p| hints_on && p.team != TEAM_SPECTATOR) {
         match cursor_hint_icon(ps.hint) {
@@ -893,7 +992,9 @@ fn update_hud_overlays_system(
         memory.icon = None;
     }
     let hint_live = cursor_hint_visible(now, memory.last_seen_ms, fade.max(1.0));
-    let style = layout.placement("cursorhints").map_or(1, |p| p.component.style);
+    let style = layout
+        .placement("cursorhints")
+        .map_or(1, |p| p.component.style);
     let (extra, pulse_alpha) = cursor_hint_pulse(style, now);
     for (mut image, mut vis, mut transform, anchor) in &mut icon_q {
         let path = memory.icon.filter(|p| ui_images.contains(p) && hint_live);
@@ -909,12 +1010,17 @@ fn update_hud_overlays_system(
             image.color = color;
         }
         let w = anchor.rect.w.max(1.0);
-        let scale = Vec2::new((w + extra) / w, (anchor.rect.h.max(1.0) + extra) / anchor.rect.h.max(1.0));
+        let scale = Vec2::new(
+            (w + extra) / w,
+            (anchor.rect.h.max(1.0) + extra) / anchor.rect.h.max(1.0),
+        );
         if transform.scale != scale {
             transform.scale = scale;
         }
     }
-    let bar_comp = layout.placement("cursorhintsbar").map(|p| p.component.clone());
+    let bar_comp = layout
+        .placement("cursorhintsbar")
+        .map(|p| p.component.clone());
     let bar_on = hint_live && progress.is_some();
     for mut vis in &mut bar_q {
         vis.set_if_neq(show(bar_on));
@@ -922,7 +1028,9 @@ fn update_hud_overlays_system(
     if let Some(frac) = progress {
         let (main, secondary) = bar_comp
             .as_ref()
-            .map_or(([0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]), |c| (c.main_color, c.secondary_color));
+            .map_or(([0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]), |c| {
+                (c.main_color, c.secondary_color)
+            });
         let mut c = lerp_rgba(secondary, main, frac);
         c[3] *= hint_alpha;
         for (mut node, mut bg) in &mut bar_fill_q {
@@ -978,9 +1086,9 @@ fn update_hud_overlays_system(
     }
 
     // --- Weapon icon flash --------------------------------------------------------------------
-    let (style, main) = layout
-        .placement("weaponicon")
-        .map_or((1, [1.0; 4]), |p| (p.component.style, p.component.main_color));
+    let (style, main) = layout.placement("weaponicon").map_or((1, [1.0; 4]), |p| {
+        (p.component.style, p.component.main_color)
+    });
     let tint = rgba(ps.map_or(main, |p| weapon_flash_color(style, p.weaponstate, main)));
     for (icon, mut image) in &mut weapon_icons {
         if *icon == HudDynamicIcon::Weapon && image.color != tint {
@@ -1043,8 +1151,12 @@ fn update_reticle_system(
                 style,
                 w,
                 h,
-                reg.get_f32("cg_scopeReticleLineThickness").unwrap_or(2.0).clamp(1.0, 5.0),
-                reg.get_f32("cg_scopeReticleDotThickness").unwrap_or(2.0).clamp(1.0, 5.0),
+                reg.get_f32("cg_scopeReticleLineThickness")
+                    .unwrap_or(2.0)
+                    .clamp(1.0, 5.0),
+                reg.get_f32("cg_scopeReticleDotThickness")
+                    .unwrap_or(2.0)
+                    .clamp(1.0, 5.0),
                 color,
                 dot_color,
                 ui_images.contains(RETICLE_SCOPE),
@@ -1153,8 +1265,14 @@ mod tests {
             panic!("constructible has an icon");
         };
         assert_eq!(build, &["gfx/2d/buildHint"]);
-        assert_eq!(cursor_hint_icon(hint::BUILD), cursor_hint_icon(hint::CONSTRUCTIBLE));
-        assert_eq!(cursor_hint_icon(hint::DYNAMITE), cursor_hint_icon(hint::BREAKABLE_DYNAMITE));
+        assert_eq!(
+            cursor_hint_icon(hint::BUILD),
+            cursor_hint_icon(hint::CONSTRUCTIBLE)
+        );
+        assert_eq!(
+            cursor_hint_icon(hint::DYNAMITE),
+            cursor_hint_icon(hint::BREAKABLE_DYNAMITE)
+        );
         assert_eq!(
             cursor_hint_icon(hint::LADDER),
             HintIcon::Paths(&["gfx/2d/ladderHint"])
@@ -1230,8 +1348,20 @@ mod tests {
 
     #[test]
     fn scope_reticle_is_full_screen() {
-        let q = scope_reticle_quads(ScopeStyle::Post, 1920.0, 1080.0, 2.0, 2.0, BLACK, BLACK, true);
-        let img = q.iter().find(|q| q.kind == QuadKind::Image(RETICLE_SCOPE)).unwrap();
+        let q = scope_reticle_quads(
+            ScopeStyle::Post,
+            1920.0,
+            1080.0,
+            2.0,
+            2.0,
+            BLACK,
+            BLACK,
+            true,
+        );
+        let img = q
+            .iter()
+            .find(|q| q.kind == QuadKind::Image(RETICLE_SCOPE))
+            .unwrap();
         assert!((img.rect.h - 1080.0).abs() < 1e-3);
         assert!((img.rect.x + img.rect.w * 0.5 - 960.0).abs() < 1e-3);
         // Masks cover both sides up to the screen edges.
@@ -1241,10 +1371,27 @@ mod tests {
         assert!((right.rect.x + right.rect.w - 1920.0).abs() < 1e-3);
         // Post style: left / right posts + bottom post; dot omitted when colours match.
         assert_eq!(q.iter().filter(|q| q.kind == QuadKind::Fill).count(), 4 + 2);
-        let ring = scope_reticle_quads(ScopeStyle::Plain, 800.0, 600.0, 2.0, 2.0, BLACK, BLACK, false);
+        let ring = scope_reticle_quads(
+            ScopeStyle::Plain,
+            800.0,
+            600.0,
+            2.0,
+            2.0,
+            BLACK,
+            BLACK,
+            false,
+        );
         assert!(ring.iter().any(|q| q.kind == QuadKind::Ring));
         let binoc = binocular_reticle_quads(1280.0, 720.0, true);
-        assert_eq!(binoc[0].rect, ScreenRect { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 });
+        assert_eq!(
+            binoc[0].rect,
+            ScreenRect {
+                x: 0.0,
+                y: 0.0,
+                w: 1280.0,
+                h: 720.0
+            }
+        );
         assert_eq!(binoc.len(), 9);
         let mortar = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0);
         assert!(mortar.iter().any(|q| matches!(q.kind, QuadKind::Text(..))));
@@ -1259,7 +1406,11 @@ mod tests {
         assert!(breath_visible(1, 100, 11_000));
         assert!(!breath_visible(TEAM_SPECTATOR, 100, 0));
         assert!(!breath_visible(2, 0, 0));
-        let c = lerp_rgba([1.0, 0.1, 0.0, 0.5], [0.0, 0.1, 1.0, 0.5], breath_fraction(6000));
+        let c = lerp_rgba(
+            [1.0, 0.1, 0.0, 0.5],
+            [0.0, 0.1, 1.0, 0.5],
+            breath_fraction(6000),
+        );
         assert_eq!(c, [0.5, 0.1, 0.5, 0.5]);
     }
 
@@ -1273,8 +1424,14 @@ mod tests {
         pw[pw::ADRENALINE] = 9000;
         assert_eq!(powerup_icon(&pw, 1, 0), Some(("gfx/hud/adrenaline", true)));
         pw[pw::OPS_DISGUISED] = 1;
-        assert_eq!(powerup_icon(&pw, TEAM_AXIS, 0), Some(("sprites/uniform_allied_hud", false)));
-        assert_eq!(powerup_icon(&pw, 2, 0), Some(("sprites/uniform_axis_hud", false)));
+        assert_eq!(
+            powerup_icon(&pw, TEAM_AXIS, 0),
+            Some(("sprites/uniform_allied_hud", false))
+        );
+        assert_eq!(
+            powerup_icon(&pw, 2, 0),
+            Some(("sprites/uniform_axis_hud", false))
+        );
         // Carrying the objective wins.
         pw[pw::REDFLAG] = 1;
         assert_eq!(powerup_icon(&pw, 2, 0), Some(("sprites/objective", false)));
@@ -1284,9 +1441,18 @@ mod tests {
     #[test]
     fn weapon_icon_flash() {
         let main = [1.0, 1.0, 1.0, 0.8];
-        assert_eq!(weapon_flash_color(1, WEAPON_FIRING, main), [1.0, 0.0, 0.0, 0.8]);
-        assert_eq!(weapon_flash_color(1, WEAPON_RELOADING, main), [1.0, 1.0, 0.0, 0.8]);
-        assert_eq!(weapon_flash_color(1, WEAPON_RAISING, main), [1.0, 1.0, 0.0, 0.8]);
+        assert_eq!(
+            weapon_flash_color(1, WEAPON_FIRING, main),
+            [1.0, 0.0, 0.0, 0.8]
+        );
+        assert_eq!(
+            weapon_flash_color(1, WEAPON_RELOADING, main),
+            [1.0, 1.0, 0.0, 0.8]
+        );
+        assert_eq!(
+            weapon_flash_color(1, WEAPON_RAISING, main),
+            [1.0, 1.0, 0.0, 0.8]
+        );
         assert_eq!(weapon_flash_color(1, 0, main), main);
         assert_eq!(weapon_flash_color(0, WEAPON_FIRING, main), main);
     }

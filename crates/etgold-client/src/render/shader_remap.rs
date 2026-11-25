@@ -148,10 +148,8 @@ impl ShaderRemapState {
         shader: &str,
         has_lightmap: bool,
     ) {
-        self.material_shaders.insert(
-            material.id(),
-            (normalize_shader_name(shader), has_lightmap),
-        );
+        self.material_shaders
+            .insert(material.id(), (normalize_shader_name(shader), has_lightmap));
     }
 
     /// Forgets per-map materials (map change); the remap table itself is kept.
@@ -268,9 +266,7 @@ pub fn apply_shader_remaps_system(
             material.0 = handle;
         }
         if remapped.is_none() {
-            commands
-                .entity(entity)
-                .insert(RemappedSurface { original });
+            commands.entity(entity).insert(RemappedSurface { original });
         }
     }
 }
@@ -282,21 +278,26 @@ mod tests {
     #[test]
     fn remap_table_applies_resolves_and_reverts() {
         let mut table = ShaderRemapTable::default();
-        assert!(table.apply(
-            "textures/radar/door_off.tga",
-            "textures/radar/door_on",
-            1.5
-        ));
+        assert!(table.apply("textures/radar/door_off.tga", "textures/radar/door_on", 1.5));
         assert_eq!(table.len(), 1);
-        assert_eq!(table.resolve("Textures/Radar/Door_Off"), "textures/radar/door_on");
-        assert_eq!(table.get("textures/radar/door_off").map(|e| e.time_offset), Some(1.5));
+        assert_eq!(
+            table.resolve("Textures/Radar/Door_Off"),
+            "textures/radar/door_on"
+        );
+        assert_eq!(
+            table.get("textures/radar/door_off").map(|e| e.time_offset),
+            Some(1.5)
+        );
         // Unrelated shaders resolve to themselves.
         assert_eq!(table.resolve("textures/x/y"), "textures/x/y");
         // Re-applying the same remap is not a change.
         assert!(!table.apply("textures/radar/door_off", "textures/radar/door_on", 1.5));
         // Retargeting is a change; single hop only.
         assert!(table.apply("textures/radar/door_on", "textures/radar/door_broken", 0.0));
-        assert_eq!(table.resolve("textures/radar/door_off"), "textures/radar/door_on");
+        assert_eq!(
+            table.resolve("textures/radar/door_off"),
+            "textures/radar/door_on"
+        );
         // Remapping to itself or to an empty name reverts.
         assert!(table.apply("textures/radar/door_off", "textures/radar/door_off", 0.0));
         assert!(table.apply("textures/radar/door_on", "", 0.0));

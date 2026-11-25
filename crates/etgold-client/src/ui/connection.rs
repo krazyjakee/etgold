@@ -130,7 +130,10 @@ pub fn classify_drop(reason: &str, server: &str) -> ConnectionDialog {
 #[must_use]
 pub fn connect_target(server: &str, password: Option<&str>) -> String {
     let server = server.trim();
-    let bare = if server.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("et://")) {
+    let bare = if server
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("et://"))
+    {
         let rest = &server[5..];
         rest.split_once('/').map_or(rest, |(host, _)| host)
     } else {
@@ -245,9 +248,16 @@ fn render_connecting_screen(
     levelshot: Option<&egui::TextureHandle>,
 ) -> bool {
     let mut abort = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    egui::CentralPanel::default()
-        .frame(egui::Frame::new().fill(egui_colors::BG_DARK).inner_margin(24.0))
+    // Full-screen backdrop (egui 0.36 panels only nest inside a `Ui`).
+    let screen = ctx.content_rect();
+    egui::Area::new(egui::Id::new("etgold_connecting_screen"))
+        .fixed_pos(screen.min)
+        .order(egui::Order::Background)
         .show(ctx, |ui| {
+            ui.painter().rect_filled(screen, 0.0, egui_colors::BG_DARK);
+            ui.set_min_size(screen.size());
+            ui.set_max_width(screen.width());
+            ui.add_space(24.0);
             ui.vertical_centered(|ui| {
                 ui.label(
                     egui::RichText::new("CONNECTING")

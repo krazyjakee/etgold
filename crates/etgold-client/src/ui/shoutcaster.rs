@@ -23,7 +23,9 @@ use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::world::ET_MISSILE;
-use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
+use crate::cmd::{
+    CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent,
+};
 use crate::render::SkyPortalCamera;
 use crate::render::multiview::MultiviewCamera;
 use crate::ui::command_map::register_local_command;
@@ -44,15 +46,23 @@ pub const SC_PLAYER_LIST_ALLIES: VRect = VRect::new(483.0, 300.0, 142.0, 168.0);
 const TRAIL_TIME_MS: f64 = 600.0;
 
 /// Follow-by-slot command (bindable form of the F1-F12 shoutcaster keys).
-pub const SC_FOLLOW_COMMAND: (&str, &str) =
-    ("scfollow", "Shoutcaster: follows list slot 1-12 (F1-F6 Axis, F7-F12 Allies).");
+pub const SC_FOLLOW_COMMAND: (&str, &str) = (
+    "scfollow",
+    "Shoutcaster: follows list slot 1-12 (F1-F6 Axis, F7-F12 Allies).",
+);
 
 /// Reads the override cvars.
 #[must_use]
 pub fn read_overrides(reg: &CvarRegistry) -> ShoutcastOverrides {
     ShoutcastOverrides {
-        red_name: reg.get_str("cg_shoutcastTeamNameRed").unwrap_or("Axis").to_owned(),
-        blue_name: reg.get_str("cg_shoutcastTeamNameBlue").unwrap_or("Allies").to_owned(),
+        red_name: reg
+            .get_str("cg_shoutcastTeamNameRed")
+            .unwrap_or("Axis")
+            .to_owned(),
+        blue_name: reg
+            .get_str("cg_shoutcastTeamNameBlue")
+            .unwrap_or("Allies")
+            .to_owned(),
         red_score: reg.get_i32("cg_shoutcastTeamScoreRed").unwrap_or(0),
         blue_score: reg.get_i32("cg_shoutcastTeamScoreBlue").unwrap_or(0),
     }
@@ -83,7 +93,10 @@ fn cmd_sc_score(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     apply_score_command(&mut *ctx.cvars, args.argv(0));
 }
 
-fn register_shoutcaster_system(registry: Option<ResMut<CommandRegistry>>, cvars: Option<ResMut<CvarStore>>) {
+fn register_shoutcaster_system(
+    registry: Option<ResMut<CommandRegistry>>,
+    cvars: Option<ResMut<CvarStore>>,
+) {
     if let Some(mut cvars) = cvars {
         register_shoutcaster_cvars(&mut cvars.0);
     }
@@ -187,13 +200,22 @@ fn team_bar_color(team: CgTeam, alpha: u8) -> egui::Color32 {
 
 /// One player-list row: `(F-key label, class tag + name, health text)`.
 #[must_use]
-pub fn player_row_text(slot: usize, class: etgold_cgame::PlayerClass, name: &str, health: i32) -> (String, String, String) {
+pub fn player_row_text(
+    slot: usize,
+    class: etgold_cgame::PlayerClass,
+    name: &str,
+    health: i32,
+) -> (String, String, String) {
     let health = if health > 0 {
         format!("^7{health}")
     } else {
         "^1DEAD".to_owned()
     };
-    (format!("F{slot}"), format!("{} ^7{name}", class_tag(class)), health)
+    (
+        format!("F{slot}"),
+        format!("{} ^7{name}", class_tag(class)),
+        health,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -209,7 +231,12 @@ fn render_shoutcaster_overlay_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
-        (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>, Without<MultiviewCamera>),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+            Without<MultiviewCamera>,
+        ),
     >,
 ) {
     let caster = frame.active && is_local_shoutcaster(&session);
@@ -220,7 +247,13 @@ fn render_shoutcaster_overlay_system(
             cvars.0.cheats_enabled(),
             cvars.0.get_i32("cg_shoutcastGrenadeTrail").unwrap_or(0),
         );
-    update_trails(&mut sc, &frame, trails_on, now, cvars.0.get_f32("cg_railTrailTime"));
+    update_trails(
+        &mut sc,
+        &frame,
+        trails_on,
+        now,
+        cvars.0.get_f32("cg_railTrailTime"),
+    );
     if !caster && sc.trails.is_empty() {
         return;
     }
@@ -241,7 +274,11 @@ fn render_shoutcaster_overlay_system(
             let pts: Vec<egui::Pos2> = trail
                 .points
                 .iter()
-                .filter_map(|(_, p)| camera.world_to_viewport(cam_xf, crate::vfx::et_pos_to_bevy(*p)).ok())
+                .filter_map(|(_, p)| {
+                    camera
+                        .world_to_viewport(cam_xf, crate::vfx::et_pos_to_bevy(*p))
+                        .ok()
+                })
                 .map(|v| egui::pos2(v.x * to_points, v.y * to_points))
                 .collect();
             if pts.len() >= 2 {
@@ -257,7 +294,9 @@ fn render_shoutcaster_overlay_system(
     let place = |name: &str, rect: VRect| {
         let anchor = layout
             .as_ref()
-            .map_or(Some(crate::ui::hud::HudAnchor::auto(rect)), |l| l.place(name, rect))?;
+            .map_or(Some(crate::ui::hud::HudAnchor::auto(rect)), |l| {
+                l.place(name, rect)
+            })?;
         let r = vs.to_screen(anchor.rect, anchor.h, anchor.v);
         Some(egui::Rect::from_min_size(
             content.min + egui::vec2(r.x, r.y),
@@ -272,7 +311,11 @@ fn render_shoutcaster_overlay_system(
                 egui::Color32::WHITE,
             ))
         });
-        painter.galley(align.anchor_size(pos, galley.size()).min, galley, egui::Color32::WHITE);
+        painter.galley(
+            align.anchor_size(pos, galley.size()).min,
+            galley,
+            egui::Color32::WHITE,
+        );
     };
 
     // Team name / score bars.
@@ -285,8 +328,18 @@ fn render_shoutcaster_overlay_system(
             continue;
         };
         painter.rect_filled(r, 2.0, egui::Color32::from_black_alpha(180));
-        painter.rect_stroke(r, 2.0, egui::Stroke::new(2.0, team_bar_color(team, 255)), egui::StrokeKind::Inside);
-        text(r.center(), egui::Align2::CENTER_CENTER, &overrides.label_text(team), vs.px(14.0));
+        painter.rect_stroke(
+            r,
+            2.0,
+            egui::Stroke::new(2.0, team_bar_color(team, 255)),
+            egui::StrokeKind::Inside,
+        );
+        text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            &overrides.label_text(team),
+            vs.px(14.0),
+        );
     }
 
     // Player lists with health.
@@ -295,7 +348,12 @@ fn render_shoutcaster_overlay_system(
     let followed = ps.map(|p| p.client_num);
     for (team, name, rect, first_slot) in [
         (CgTeam::Axis, "scPlayerListAxis", SC_PLAYER_LIST_AXIS, 1),
-        (CgTeam::Allies, "scPlayerListAllies", SC_PLAYER_LIST_ALLIES, 7),
+        (
+            CgTeam::Allies,
+            "scPlayerListAllies",
+            SC_PLAYER_LIST_ALLIES,
+            7,
+        ),
     ] {
         let Some(r) = place(name, rect) else {
             continue;
@@ -318,12 +376,22 @@ fn render_shoutcaster_overlay_system(
             );
             painter.rect_filled(bar, 0.0, team_bar_color(team, 200));
             if followed == Some(client) {
-                painter.rect_stroke(row, 0.0, egui::Stroke::new(1.5, egui::Color32::YELLOW), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    row,
+                    0.0,
+                    egui::Stroke::new(1.5, egui::Color32::YELLOW),
+                    egui::StrokeKind::Inside,
+                );
             }
             let (key, label, hp) = player_row_text(first_slot + i, p.class, &p.name, health);
             let size = (row_h * 0.45).max(8.0);
             let mid = egui::pos2(row.min.x + 3.0, row.min.y + row_h * 0.4);
-            text(mid, egui::Align2::LEFT_CENTER, &format!("^3{key} {label}"), size);
+            text(
+                mid,
+                egui::Align2::LEFT_CENTER,
+                &format!("^3{key} {label}"),
+                size,
+            );
             text(
                 egui::pos2(row.max.x - 3.0, mid.y),
                 egui::Align2::RIGHT_CENTER,
@@ -335,12 +403,20 @@ fn render_shoutcaster_overlay_system(
 }
 
 /// Tracks grenade positions (`CG_GrenadeTrail` with `cg_shoutcastGrenadeTrail`).
-fn update_trails(sc: &mut ShoutcasterState, frame: &LiveFrame, on: bool, now: f64, trail_ms: Option<f32>) {
+fn update_trails(
+    sc: &mut ShoutcasterState,
+    frame: &LiveFrame,
+    on: bool,
+    now: f64,
+    trail_ms: Option<f32>,
+) {
     if !on {
         sc.trails.clear();
         return;
     }
-    let life = trail_ms.filter(|t| *t > 0.0).map_or(TRAIL_TIME_MS, f64::from);
+    let life = trail_ms
+        .filter(|t| *t > 0.0)
+        .map_or(TRAIL_TIME_MS, f64::from);
     for ev in &frame.output.render {
         let CGameRenderEvent::EntitySync {
             entity_num,
@@ -358,11 +434,22 @@ fn update_trails(sc: &mut ShoutcasterState, frame: &LiveFrame, on: bool, now: f6
         let Some([r, g, b]) = grenade_trail_color(*weapon) else {
             continue;
         };
-        let trail = sc.trails.entry(*entity_num).or_insert_with(|| GrenadeTrail {
-            color: egui::Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8),
-            points: VecDeque::new(),
-        });
-        if trail.points.back().is_none_or(|(_, p)| p.distance_squared(*origin) > 1.0) {
+        let trail = sc
+            .trails
+            .entry(*entity_num)
+            .or_insert_with(|| GrenadeTrail {
+                color: egui::Color32::from_rgb(
+                    (r * 255.0) as u8,
+                    (g * 255.0) as u8,
+                    (b * 255.0) as u8,
+                ),
+                points: VecDeque::new(),
+            });
+        if trail
+            .points
+            .back()
+            .is_none_or(|(_, p)| p.distance_squared(*origin) > 1.0)
+        {
             trail.points.push_back((now, *origin));
         }
     }
@@ -410,7 +497,10 @@ mod tests {
         assert_eq!(reg.get_str("cg_shoutcastTeamNameBlue"), Some("^1Wolves"));
         assert_eq!(reg.get_i32("cg_shoutcastTeamScoreRed"), Some(-1));
         assert_eq!(reg.get_i32("cg_shoutcastTeamScoreBlue"), Some(2));
-        assert_eq!(read_overrides(&reg).label_text(CgTeam::Allies), "2 ^1Wolves");
+        assert_eq!(
+            read_overrides(&reg).label_text(CgTeam::Allies),
+            "2 ^1Wolves"
+        );
         assert!(apply_score_command(&mut reg, "scResetBlueScore"));
         assert_eq!(reg.get_i32("cg_shoutcastTeamScoreBlue"), Some(0));
         assert!(!apply_score_command(&mut reg, "scores"));
@@ -427,7 +517,13 @@ mod tests {
     #[test]
     fn player_rows() {
         let (k, l, h) = player_row_text(3, etgold_cgame::PlayerClass::Medic, "^2Doc", 87);
-        assert_eq!((k.as_str(), l.as_str(), h.as_str()), ("F3", "^7M ^7^2Doc", "^787"));
-        assert_eq!(player_row_text(7, etgold_cgame::PlayerClass::Soldier, "x", 0).2, "^1DEAD");
+        assert_eq!(
+            (k.as_str(), l.as_str(), h.as_str()),
+            ("F3", "^7M ^7^2Doc", "^787")
+        );
+        assert_eq!(
+            player_row_text(7, etgold_cgame::PlayerClass::Soldier, "x", 0).2,
+            "^1DEAD"
+        );
     }
 }

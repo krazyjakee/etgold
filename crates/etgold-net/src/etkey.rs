@@ -318,7 +318,9 @@ mod tests {
         let mut cvars = CvarRegistry::new();
         // A stale value from etconfig.cfg must not win over the derived GUID.
         let _ = cvars.set("cl_guid", "E7601D00000000000000000000000001");
-        cvars.register("name", "^3Gold", CvarFlags::USERINFO | CvarFlags::ARCHIVE).unwrap();
+        cvars
+            .register("name", "^3Gold", CvarFlags::USERINFO | CvarFlags::ARCHIVE)
+            .unwrap();
         register_cl_guid(&mut cvars, "101C78A2CF5FAAFA3B38855362F6F579").unwrap();
 
         let cvar = cvars.get("cl_guid").unwrap();
@@ -335,7 +337,10 @@ mod tests {
         defaults.set("name", "ETGoldPlayer").unwrap();
         defaults.set("rate", "25000").unwrap();
         let info = userinfo_from_cvars(&cvars, &defaults);
-        assert_eq!(info.get("cl_guid"), Some("101C78A2CF5FAAFA3B38855362F6F579"));
+        assert_eq!(
+            info.get("cl_guid"),
+            Some("101C78A2CF5FAAFA3B38855362F6F579")
+        );
         assert_eq!(info.get("name"), Some("^3Gold"));
         assert_eq!(info.get("rate"), Some("25000"));
     }

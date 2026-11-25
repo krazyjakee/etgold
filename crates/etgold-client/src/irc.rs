@@ -107,7 +107,9 @@ impl IrcMessage {
     /// Nick part of the prefix.
     #[must_use]
     pub fn nick(&self) -> Option<&str> {
-        self.prefix.as_deref().map(|p| p.split(['!', '@']).next().unwrap_or(p))
+        self.prefix
+            .as_deref()
+            .map(|p| p.split(['!', '@']).next().unwrap_or(p))
     }
 
     /// Parameter `i`, or `""`.
@@ -120,7 +122,9 @@ impl IrcMessage {
 /// Removes CR, LF and NUL so user text can't inject extra commands.
 #[must_use]
 pub fn sanitize_text(text: &str) -> String {
-    text.chars().filter(|c| !matches!(c, '\r' | '\n' | '\0')).collect()
+    text.chars()
+        .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+        .collect()
 }
 
 /// Truncates to at most `max` bytes on a char boundary.
@@ -268,7 +272,11 @@ impl IrcSession {
     pub fn registration(&self) -> Vec<String> {
         vec![
             format_line("NICK", &[self.nick.as_str()], None),
-            format_line("USER", &[self.nick.as_str(), "0", "*"], Some("ETGold player")),
+            format_line(
+                "USER",
+                &[self.nick.as_str(), "0", "*"],
+                Some("ETGold player"),
+            ),
         ]
     }
 
@@ -447,7 +455,12 @@ fn run_connection(config: IrcConfig, commands: &Receiver<Outgoing>, events: &Sen
                 return;
             }
             Ok(n) => pending.extend_from_slice(&buf[..n]),
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
                 continue;
             }
             Err(e) => {
@@ -590,7 +603,11 @@ impl Plugin for EtIrcPlugin {
             .add_systems(Startup, register_irc_system)
             .add_systems(
                 Update,
-                (irc_command_system.after(CmdSystems::Execute), pump_irc_system).chain(),
+                (
+                    irc_command_system.after(CmdSystems::Execute),
+                    pump_irc_system,
+                )
+                    .chain(),
             );
     }
 }
@@ -610,10 +627,16 @@ fn cmd_dispatch_local(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
 /// Registers the `irc_*` commands.
 pub fn register_irc_commands(reg: &mut CommandRegistry) {
     for (name, desc) in [
-        ("irc_connect", "Connects to the IRC server (irc_server / irc_channel / irc_nick)."),
+        (
+            "irc_connect",
+            "Connects to the IRC server (irc_server / irc_channel / irc_nick).",
+        ),
         ("irc_quit", "Disconnects from IRC."),
         ("irc_disconnect", "Disconnects from IRC."),
-        ("irc_say", "Sends a message to the IRC channel: irc_say <text>"),
+        (
+            "irc_say",
+            "Sends a message to the IRC channel: irc_say <text>",
+        ),
         ("irc_chat", "Opens or closes the IRC chat pane."),
     ] {
         reg.add(name, desc, cmd_dispatch_local);
@@ -722,7 +745,10 @@ mod tests {
 
     #[test]
     fn formats_lines_without_injection() {
-        assert_eq!(format_line("JOIN", &["#etlegacy"], None), "JOIN #etlegacy\r\n");
+        assert_eq!(
+            format_line("JOIN", &["#etlegacy"], None),
+            "JOIN #etlegacy\r\n"
+        );
         assert_eq!(
             format_line("PRIVMSG", &["#c"], Some("hi\r\nQUIT :x")),
             "PRIVMSG #c :hiQUIT :x\r\n"
@@ -734,7 +760,10 @@ mod tests {
         assert_eq!(sanitize_nick("^1Big ^7Boss!"), "Big_Boss");
         assert_eq!(sanitize_nick("123abc"), "abc");
         assert_eq!(sanitize_nick("^1"), FALLBACK_NICK);
-        assert_eq!(sanitize_nick("averyveryverylongnickname").len(), MAX_NICK_LEN);
+        assert_eq!(
+            sanitize_nick("averyveryverylongnickname").len(),
+            MAX_NICK_LEN
+        );
         assert_eq!(truncate_bytes("héllo", 2), "h");
     }
 
@@ -773,17 +802,24 @@ mod tests {
 
         let (line, echo) = s.say("  hello\n#etlegacy  ").unwrap();
         assert_eq!(line, "PRIVMSG #etlegacy :hello#etlegacy\r\n");
-        assert_eq!(echo, IrcEvent::Line("^3<Tester_>^7 hello#etlegacy".to_owned()));
+        assert_eq!(
+            echo,
+            IrcEvent::Line("^3<Tester_>^7 hello#etlegacy".to_owned())
+        );
 
         let (_, ev) = handle(&mut s, "ERROR :Closing Link: timeout");
-        assert_eq!(ev, vec![IrcEvent::Disconnected("Closing Link: timeout".to_owned())]);
+        assert_eq!(
+            ev,
+            vec![IrcEvent::Disconnected("Closing Link: timeout".to_owned())]
+        );
     }
 
     #[test]
     fn config_from_cvars() {
         let mut reg = CvarRegistry::new();
         register_irc_cvars(&mut reg);
-        reg.register("name", "^1Sni^7per", CvarFlags::ARCHIVE).unwrap();
+        reg.register("name", "^1Sni^7per", CvarFlags::ARCHIVE)
+            .unwrap();
         let cfg = IrcConfig::from_cvars(&reg);
         assert_eq!(cfg.server, DEFAULT_SERVER);
         assert_eq!(cfg.port, 6667);

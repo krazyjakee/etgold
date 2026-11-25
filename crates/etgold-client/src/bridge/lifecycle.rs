@@ -24,14 +24,13 @@ pub fn launch_connect_commands<S: AsRef<str>>(args: &[S]) -> Vec<String> {
     let mut out = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         let arg = arg.as_ref().trim();
-        if !arg.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("et://")) {
+        if !arg
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("et://"))
+        {
             continue;
         }
-        let after_connect = i > 0
-            && args[i - 1]
-                .as_ref()
-                .trim()
-                .eq_ignore_ascii_case("+connect");
+        let after_connect = i > 0 && args[i - 1].as_ref().trim().eq_ignore_ascii_case("+connect");
         if after_connect {
             continue;
         }
@@ -212,10 +211,12 @@ pub fn sync_connection_ui_system(
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut ui: ResMut<ConnectionUiState>,
 ) {
-    let (state, awaiting_info) = session.net.as_ref().map_or(
-        (ConnectionState::Disconnected, false),
-        |n| (n.state(), n.awaiting_server_info()),
-    );
+    let (state, awaiting_info) = session
+        .net
+        .as_ref()
+        .map_or((ConnectionState::Disconnected, false), |n| {
+            (n.state(), n.awaiting_server_info())
+        });
     let stage = connect_stage(
         state,
         awaiting_info,
@@ -291,7 +292,10 @@ pub fn handle_connection_ui_actions_system(
             }
             ConnectionUiAction::Connect { server, password } => {
                 let target = connect_target(server, password.as_deref());
-                commands.write(ConsoleCommandEvent(format!("connect {}", quote_arg(&target))));
+                commands.write(ConsoleCommandEvent(format!(
+                    "connect {}",
+                    quote_arg(&target)
+                )));
             }
         }
     }
@@ -353,14 +357,21 @@ mod tests {
             connect_stage(S::Disconnected, false, &LinkPhase::Idle, true),
             Some(ConnectStage::Downloading)
         );
-        assert_eq!(connect_stage(S::Active, false, &LinkPhase::Active, false), None);
+        assert_eq!(
+            connect_stage(S::Active, false, &LinkPhase::Active, false),
+            None
+        );
     }
 
     #[test]
     fn screens_follow_the_connection() {
         let hs = LinkPhase::Handshake;
         assert_eq!(
-            desired_screen(UiScreen::ServerBrowser, Some(ConnectStage::Challenging), &hs),
+            desired_screen(
+                UiScreen::ServerBrowser,
+                Some(ConnectStage::Challenging),
+                &hs
+            ),
             Some(UiScreen::Connecting)
         );
         assert_eq!(
@@ -376,7 +387,10 @@ mod tests {
             Some(UiScreen::ServerBrowser)
         );
         // Local map exploration (`map oasis`) is left alone.
-        assert_eq!(desired_screen(UiScreen::InGame, None, &LinkPhase::Idle), None);
+        assert_eq!(
+            desired_screen(UiScreen::InGame, None, &LinkPhase::Idle),
+            None
+        );
         assert_eq!(
             desired_screen(UiScreen::Connecting, Some(ConnectStage::Loading), &hs),
             None

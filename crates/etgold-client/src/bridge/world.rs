@@ -115,8 +115,16 @@ pub const fn entity_visual_kind(e_type: i32) -> EntityVisualKind {
         ET_PLAYER | ET_CORPSE => EntityVisualKind::Character,
         ET_ITEM => EntityVisualKind::Item,
         ET_MISSILE | ET_FLAMEBARREL => EntityVisualKind::Missile,
-        ET_GENERAL | ET_MOVER | ET_EXPLOSIVE | ET_ALARMBOX | ET_TRAP | ET_GAMEMODEL | ET_PROP
-        | ET_CONSTRUCTIBLE_MARKER | ET_MG42_BARREL | ET_AAGUN => EntityVisualKind::Model,
+        ET_GENERAL
+        | ET_MOVER
+        | ET_EXPLOSIVE
+        | ET_ALARMBOX
+        | ET_TRAP
+        | ET_GAMEMODEL
+        | ET_PROP
+        | ET_CONSTRUCTIBLE_MARKER
+        | ET_MG42_BARREL
+        | ET_AAGUN => EntityVisualKind::Model,
         ET_CONSTRUCTIBLE => EntityVisualKind::Constructible,
         ET_CABINET_H => EntityVisualKind::Cabinet(true),
         ET_CABINET_A => EntityVisualKind::Cabinet(false),
@@ -210,7 +218,10 @@ enum LiveVisual {
     /// Vertex model.
     Model(String),
     /// Dropped weapon positioned on its stand model's `tag_stand` (`CG_Item`).
-    OnStand { model: String, stand: String },
+    OnStand {
+        model: String,
+        stand: String,
+    },
 }
 
 #[derive(Default)]
@@ -497,8 +508,8 @@ pub fn sync_live_entities_system(
         let kind = entity_visual_kind(*e_type);
 
         // Inline brush models (`cgs.inlineDrawModel`): movers, explosives, constructibles.
-        let brush_pose = Transform::from_translation(translation)
-            .with_rotation(model_rotation(*angles_deg));
+        let brush_pose =
+            Transform::from_translation(translation).with_rotation(model_rotation(*angles_deg));
         if let Some(index) = inline_model {
             brush_poses.insert(*index, brush_pose);
         }
@@ -568,10 +579,7 @@ pub fn sync_live_entities_system(
                     (None, ItemType::Weapon, Some(vfs)) => {
                         let assets = weapons.weapon(vfs, item.weapon as i32);
                         scale = Vec3::splat(1.5);
-                        let pickup = assets
-                            .pickup_model()
-                            .or(item.model())
-                            .map(str::to_owned);
+                        let pickup = assets.pickup_model().or(item.model()).map(str::to_owned);
                         match (pickup, assets.file.stand_model.clone()) {
                             (Some(model), Some(stand)) => LiveVisual::OnStand { model, stand },
                             (Some(model), None) => {
@@ -583,9 +591,9 @@ pub fn sync_live_entities_system(
                             (None, _) => continue,
                         }
                     }
-                    (None, ItemType::Team, _) => LiveVisual::Model(
-                        item.model().unwrap_or(OBJECTIVE_MODEL).to_owned(),
-                    ),
+                    (None, ItemType::Team, _) => {
+                        LiveVisual::Model(item.model().unwrap_or(OBJECTIVE_MODEL).to_owned())
+                    }
                     (None, _, _) => match item.model() {
                         Some(path) => LiveVisual::Model(path.to_owned()),
                         None => continue,
@@ -629,7 +637,10 @@ pub fn sync_live_entities_system(
                 } else {
                     CABINET_AMMO_MODEL
                 };
-                (LiveVisual::Model(path.to_owned()), model_rotation(*angles_deg))
+                (
+                    LiveVisual::Model(path.to_owned()),
+                    model_rotation(*angles_deg),
+                )
             }
             EntityVisualKind::Model => {
                 let s = state;
@@ -644,8 +655,8 @@ pub fn sync_live_entities_system(
                     .then(|| cs_model(&session, modelindex2))
                     .flatten()
                     .or_else(|| {
-                        let bmodel = inline_model.is_some()
-                            || s.is_some_and(|s| s.solid == SOLID_BMODEL);
+                        let bmodel =
+                            inline_model.is_some() || s.is_some_and(|s| s.solid == SOLID_BMODEL);
                         (!bmodel)
                             .then(|| model_path.clone())
                             .flatten()
@@ -766,7 +777,8 @@ pub fn sync_live_camera_system(
         (
             With<Camera3d>,
             Without<LiveEntity>,
-            Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
             Without<FirstPersonViewModel>,
         ),
     >,

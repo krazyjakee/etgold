@@ -453,8 +453,7 @@ impl CvarRegistry {
         if flags.contains(CvarFlags::PROTECTED) {
             return Err(CvarError::Protected(name.to_string()));
         }
-        let settable =
-            CvarFlags::SYSTEMINFO | CvarFlags::SERVER_CREATED | CvarFlags::USER_CREATED;
+        let settable = CvarFlags::SYSTEMINFO | CvarFlags::SERVER_CREATED | CvarFlags::USER_CREATED;
         if !flags.intersects(settable) {
             return Err(CvarError::ServerNotAllowed(name.to_string()));
         }
@@ -475,7 +474,8 @@ impl CvarRegistry {
         if !flags.contains(CvarFlags::USER_CREATED) {
             return Err(CvarError::NotUserCreated(name.to_string()));
         }
-        self.remove(name).ok_or_else(|| CvarError::NotFound(name.to_string()))
+        self.remove(name)
+            .ok_or_else(|| CvarError::NotFound(name.to_string()))
     }
 
     /// `cvar_trim`: removes every `USER_CREATED` cvar, returning their names.
@@ -1171,15 +1171,21 @@ exec autoexec.cfg
     fn nodefault_and_unsafe_archive_semantics() {
         let mut reg = CvarRegistry::new();
         reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
-        reg.register("con_autoclear", "1", CvarFlags::ARCHIVE_ND).unwrap();
-        reg.register("r_mode", "4", CvarFlags::ARCHIVE | CvarFlags::UNSAFE).unwrap();
-        reg.register("name", "ETPlayer", CvarFlags::ARCHIVE_ND).unwrap();
+        reg.register("con_autoclear", "1", CvarFlags::ARCHIVE_ND)
+            .unwrap();
+        reg.register("r_mode", "4", CvarFlags::ARCHIVE | CvarFlags::UNSAFE)
+            .unwrap();
+        reg.register("name", "ETPlayer", CvarFlags::ARCHIVE_ND)
+            .unwrap();
         reg.set("name", "etplayer").unwrap(); // case-insensitive default match
 
         let all = reg.archive_cfg();
         assert!(all.contains("seta cg_fov \"90\"\n"));
         assert!(all.contains("seta r_mode \"4\" unsafe\n"));
-        assert!(!all.contains("con_autoclear"), "NODEFAULT at default is skipped");
+        assert!(
+            !all.contains("con_autoclear"),
+            "NODEFAULT at default is skipped"
+        );
         assert!(!all.contains("seta name"));
 
         reg.set("con_autoclear", "0").unwrap();
@@ -1202,8 +1208,10 @@ exec autoexec.cfg
         let mut reg = CvarRegistry::new();
         reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
         reg.register("cl_guid", "x", CvarFlags::PROTECTED).unwrap();
-        reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO).unwrap();
-        reg.register("r_secret", "0", CvarFlags::NOTABCOMPLETE).unwrap();
+        reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO)
+            .unwrap();
+        reg.register("r_secret", "0", CvarFlags::NOTABCOMPLETE)
+            .unwrap();
         reg.set("my_alias", "echo hi").unwrap();
         reg.set("other_alias", "echo yo").unwrap();
         reg.set("cg_fov", "110").unwrap();
@@ -1229,12 +1237,28 @@ exec autoexec.cfg
         reg.set_from_server("fs_game", "legacy").unwrap();
         assert_eq!(reg.get_str("fs_game"), Some("legacy"));
         let created = reg.set_from_server("sv_newthing", "1").unwrap();
-        assert!(created.flags().contains(CvarFlags::SERVER_CREATED | CvarFlags::ROM));
+        assert!(
+            created
+                .flags()
+                .contains(CvarFlags::SERVER_CREATED | CvarFlags::ROM)
+        );
         // An engine registration clears SERVER_CREATED; servers cannot add it later.
-        reg.register("sv_newthing", "1", CvarFlags::empty()).unwrap();
-        assert!(!reg.get("sv_newthing").unwrap().flags().contains(CvarFlags::SERVER_CREATED));
-        reg.register("cg_fov", "90", CvarFlags::SERVER_CREATED).unwrap();
-        assert!(!reg.get("cg_fov").unwrap().flags().contains(CvarFlags::SERVER_CREATED));
+        reg.register("sv_newthing", "1", CvarFlags::empty())
+            .unwrap();
+        assert!(
+            !reg.get("sv_newthing")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::SERVER_CREATED)
+        );
+        reg.register("cg_fov", "90", CvarFlags::SERVER_CREATED)
+            .unwrap();
+        assert!(
+            !reg.get("cg_fov")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::SERVER_CREATED)
+        );
 
         // cvar_restart drops user cvars and resets the rest (INIT stays).
         assert_eq!(reg.restart(), vec!["other_alias".to_owned()]);

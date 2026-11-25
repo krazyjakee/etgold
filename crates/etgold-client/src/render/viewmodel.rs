@@ -488,7 +488,8 @@ pub fn sync_viewmodel_system(
         draw_gun,
         weapon: vm.map_or(0, |v| v.0),
     };
-    let Some((weapon, fallback_model, offset, sway)) = vm.filter(|_| !viewmodel_hidden(&hide_input))
+    let Some((weapon, fallback_model, offset, sway)) =
+        vm.filter(|_| !viewmodel_hidden(&hide_input))
     else {
         rig.hide(&mut nodes);
         return;
@@ -515,7 +516,14 @@ pub fn sync_viewmodel_system(
     let team = hide_input.team;
     if rig.key != Some((weapon, team)) {
         let assets = cache.weapon(&vfs.vfs, weapon);
-        rig.rebuild(&mut commands, &mut cache, &mut ctx, assets, fallback_model, team);
+        rig.rebuild(
+            &mut commands,
+            &mut cache,
+            &mut ctx,
+            assets,
+            fallback_model,
+            team,
+        );
         rig.key = Some((weapon, team));
     }
     let Some(assets) = rig.assets.clone() else {
@@ -527,7 +535,11 @@ pub fn sync_viewmodel_system(
     rig.lerp.run(&assets.anims, ps.weap_anim, now_ms);
     let anim_index = (ps.weap_anim & !etgold_models::ANIM_TOGGLEBIT).max(0) as usize;
     let (old, cur, backlerp) = (rig.lerp.old_frame, rig.lerp.frame, rig.lerp.backlerp);
-    let current_anim = rig.lerp.animation.and_then(|a| assets.anims.get(a)).copied();
+    let current_anim = rig
+        .lerp
+        .animation
+        .and_then(|a| assets.anims.get(a))
+        .copied();
 
     let mut tag_weapon = None;
     if let Some(hands) = rig.hands.as_mut() {
@@ -698,7 +710,7 @@ mod tests {
         assert!(((c - eye).normalize() - (p - eye).normalize()).length() < 1e-5);
         assert!(((c - eye).length() - (p - eye).length() * VIEWMODEL_DEPTH_SCALE).abs() < 1e-4);
         // The nearest geometry ET draws (r_znear 3) stays in front of the near plane.
-        assert!(3.0 * VIEWMODEL_DEPTH_SCALE >= LIVE_CAMERA_NEAR - 1e-6);
+        const { assert!(3.0 * VIEWMODEL_DEPTH_SCALE >= LIVE_CAMERA_NEAR - 1e-6) };
     }
 
     #[test]

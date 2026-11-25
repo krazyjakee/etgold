@@ -21,8 +21,8 @@ use crate::render::MapVfsResource;
 use crate::ui::hud::{HudAnchor, HudRoot, HudSized, spawn_quake_text};
 use crate::ui::hud_layout::HudComponentTag;
 use crate::ui::state::{
-    BigPopupKind, BigPopupRequest, CvarStore, HudViewModel, ObituaryInfo, PopupKind,
-    PopupRequest, XpGainRequest,
+    BigPopupKind, BigPopupRequest, CvarStore, HudViewModel, ObituaryInfo, PopupKind, PopupRequest,
+    XpGainRequest,
 };
 use crate::ui::vfs_assets::{UiVfsImages, load_vfs_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
@@ -123,7 +123,7 @@ impl FeedTiming {
             return Some(1.0);
         }
         let t = (now_ms - fade_start) / self.fade_ms.max(1.0);
-        (t < 1.0).then(|| (1.0 - t) as f32)
+        (t < 1.0).then_some((1.0 - t) as f32)
     }
 }
 
@@ -254,13 +254,23 @@ pub fn obituary_filtered(ob: &ObituaryInfo, filter: i32) -> bool {
 #[must_use]
 pub const fn obituary_messages(
     m: MeansOfDeath,
-) -> (&'static str, &'static str, &'static str, Option<&'static str>) {
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+) {
     use MeansOfDeath as M;
     const KILLED: &str = "was killed by";
     const SELF: &str = "killed himself";
     match m {
         M::Machinegun => ("was perforated by", "'s crew-served MG", SELF, None),
-        M::Browning => ("was perforated by", "'s tank-mounted browning 30cal", SELF, None),
+        M::Browning => (
+            "was perforated by",
+            "'s tank-mounted browning 30cal",
+            SELF,
+            None,
+        ),
         M::Mg42 => ("was perforated by", "'s tank-mounted MG 42", SELF, None),
         M::Grenade => (
             "was blasted by",
@@ -277,15 +287,38 @@ pub const fn obituary_messages(
         M::Garand | M::Carbine => (KILLED, "'s Garand", SELF, None),
         M::Fg42 => (KILLED, "'s FG 42", SELF, None),
         M::Fg42Scope => ("was sniped by", "'s FG 42", SELF, None),
-        M::Panzerfaust => ("was blasted by", "'s Panzerfaust", "vaporized himself", None),
-        M::GrenadeLauncher | M::GrenadePineapple => {
-            ("was exploded by", "'s grenade", "dove on his own grenade", None)
-        }
+        M::Panzerfaust => (
+            "was blasted by",
+            "'s Panzerfaust",
+            "vaporized himself",
+            None,
+        ),
+        M::GrenadeLauncher | M::GrenadePineapple => (
+            "was exploded by",
+            "'s grenade",
+            "dove on his own grenade",
+            None,
+        ),
         M::Flamethrower => ("was cooked by", "'s flamethrower", "played with fire", None),
-        M::MapMortar => (KILLED, "", SELF, Some("had an appointment with the map mortar")),
+        M::MapMortar => (
+            KILLED,
+            "",
+            SELF,
+            Some("had an appointment with the map mortar"),
+        ),
         M::MapMortarSplash => (KILLED, "", SELF, Some("took a map mortar shell shower")),
-        M::Dynamite => ("was blasted by", "'s dynamite", "dynamited himself to pieces", None),
-        M::Airstrike => ("was blasted by", "'s support fire", "obliterated himself", None),
+        M::Dynamite => (
+            "was blasted by",
+            "'s dynamite",
+            "dynamited himself to pieces",
+            None,
+        ),
+        M::Airstrike => (
+            "was blasted by",
+            "'s support fire",
+            "obliterated himself",
+            None,
+        ),
         M::Artillery => (
             "was shelled by",
             "'s artillery support",
@@ -307,8 +340,18 @@ pub const fn obituary_messages(
             Some("was pulverized by an explosion"),
         ),
         M::Kar98 | M::K43 => (KILLED, "'s K43", SELF, None),
-        M::Gpg40 | M::M7 => (KILLED, "'s rifle grenade", "ate his own rifle grenade", None),
-        M::Landmine => ("failed to spot", "'s Landmine", "failed to spot his own landmine", None),
+        M::Gpg40 | M::M7 => (
+            KILLED,
+            "'s rifle grenade",
+            "ate his own rifle grenade",
+            None,
+        ),
+        M::Landmine => (
+            "failed to spot",
+            "'s Landmine",
+            "failed to spot his own landmine",
+            None,
+        ),
         M::Satchel => (
             "was blasted by",
             "'s Satchel Charge",
@@ -324,7 +367,12 @@ pub const fn obituary_messages(
             "engineered himself into oblivion",
             None,
         ),
-        M::CrushConstructionDeath => ("got burried under", "'s rubble", "buried himself alive", None),
+        M::CrushConstructionDeath => (
+            "got burried under",
+            "'s rubble",
+            "buried himself alive",
+            None,
+        ),
         M::CrushConstructionDeathNoAttacker => {
             (KILLED, "", SELF, Some("got buried under a pile of rubble"))
         }
@@ -450,7 +498,11 @@ pub fn obituary_line(ob: &ObituaryInfo, style: i32) -> Option<PopupLine> {
             (attacker, victim)
         };
         let color = if team_kill { "^1" } else { "" };
-        line(format!("{color}{left}"), Some(obituary_icon(m)), format!("{color}{right}"))
+        line(
+            format!("{color}{left}"),
+            Some(obituary_icon(m)),
+            format!("{color}{right}"),
+        )
     } else if team_kill {
         line(
             format!("{victim}^1 {msg1}^7 "),
@@ -458,7 +510,11 @@ pub fn obituary_line(ob: &ObituaryInfo, style: i32) -> Option<PopupLine> {
             format!("{attacker}^1{msg2}"),
         )
     } else {
-        line(format!("{victim} {msg1} "), None, format!("{attacker}{msg2}"))
+        line(
+            format!("{victim} {msg1} "),
+            None,
+            format!("{attacker}{msg2}"),
+        )
     })
 }
 
@@ -506,7 +562,8 @@ pub fn add_xp_gain(
     timing: &FeedTiming,
 ) {
     let reason = gain.reason.trim();
-    let force = reason.eq_ignore_ascii_case("constructing") || reason.eq_ignore_ascii_case("repairing");
+    let force =
+        reason.eq_ignore_ascii_case("constructing") || reason.eq_ignore_ascii_case("repairing");
     if style & POPUP_XPGAIN_NO_STACK == 0 || force {
         let newest = feed
             .waiting
@@ -658,7 +715,11 @@ pub fn register_popup_cvars(cvars: &mut CvarStore) {
     let _ = reg.register_i32("cg_popupStayTime", 2000, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_popupFadeTime", 2500, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_popupBigFilter", 0, CvarFlags::ARCHIVE);
-    let _ = reg.register_i32("cg_popupXPGainFilter", POPUP_XPGAIN_SCROLL_DOWN, CvarFlags::ARCHIVE);
+    let _ = reg.register_i32(
+        "cg_popupXPGainFilter",
+        POPUP_XPGAIN_SCROLL_DOWN,
+        CvarFlags::ARCHIVE,
+    );
     let _ = reg.register_i32("cg_popupXPGainTime", 200, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_popupXPGainStayTime", 1000, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_popupXPGainFadeTime", 250, CvarFlags::ARCHIVE);
@@ -741,9 +802,15 @@ fn update_popups_system(
     mut last: Local<[Vec<(u64, u8)>; 3]>,
 ) {
     let now = time.elapsed_secs_f64() * 1000.0;
-    let filter = cvars.0.get_i32("cg_popupFilter").unwrap_or(POPUP_WEAPON_ICON);
+    let filter = cvars
+        .0
+        .get_i32("cg_popupFilter")
+        .unwrap_or(POPUP_WEAPON_ICON);
     let big_filter = cvars.0.get_i32("cg_popupBigFilter").unwrap_or(0);
-    let xp_style = cvars.0.get_i32("cg_popupXPGainFilter").unwrap_or(POPUP_XPGAIN_SCROLL_DOWN);
+    let xp_style = cvars
+        .0
+        .get_i32("cg_popupXPGainFilter")
+        .unwrap_or(POPUP_XPGAIN_SCROLL_DOWN);
     let pm_timing = timing(
         &cvars,
         "cg_popupTime",
@@ -763,8 +830,8 @@ fn update_popups_system(
     let state = &mut *state;
     for req in fb.popups.drain(..) {
         let line = match req {
-            PopupRequest::Message { kind, text } => (!kind_filtered(kind, filter)).then(|| {
-                PopupLine {
+            PopupRequest::Message { kind, text } => {
+                (!kind_filtered(kind, filter)).then(|| PopupLine {
                     icon: Some(
                         match kind {
                             PopupKind::Connect => "gfx/hud/pm_radiogreendot",
@@ -777,8 +844,8 @@ fn update_popups_system(
                     text,
                     weapon_icon: None,
                     text2: String::new(),
-                }
-            }),
+                })
+            }
             PopupRequest::Obituary(ob) => {
                 if obituary_filtered(&ob, filter) {
                     None
@@ -926,12 +993,20 @@ fn update_popups_system(
     }
 }
 
-fn spawn_popup_row(parent: &mut ChildSpawnerCommands<'_>, line: &PopupLine, alpha: f32, font_px: f32) {
+fn spawn_popup_row(
+    parent: &mut ChildSpawnerCommands<'_>,
+    line: &PopupLine,
+    alpha: f32,
+    font_px: f32,
+) {
     let tint = Color::srgba(1.0, 1.0, 1.0, alpha);
     let icon_node = |path: &str, w: f32| {
         (
             Node::default(),
-            HudSized { w, h: font_px * 1.2 },
+            HudSized {
+                w,
+                h: font_px * 1.2,
+            },
             vfs_image_bundle(path.to_owned()),
         )
     };
@@ -993,15 +1068,21 @@ mod tests {
         assert_eq!(kill.text2, "Att^7's MP 40");
         assert_eq!(kill.icon.as_deref(), Some("gfx/hud/pm_death"));
 
-        let tk = obituary_line(&ob(MeansOfDeath::Thompson, Some((3, "Mate", Team::Allies))), 0)
-            .unwrap();
+        let tk = obituary_line(
+            &ob(MeansOfDeath::Thompson, Some((3, "Mate", Team::Allies))),
+            0,
+        )
+        .unwrap();
         assert_eq!(tk.text, "Vic^7^1 was killed by^7 ");
         assert_eq!(tk.text2, "Mate^7^1's Thompson");
 
         let fall = obituary_line(&ob(MeansOfDeath::Falling, None), 0).unwrap();
         assert_eq!(fall.text, "^3Vic^7 ^3rediscovered gravity.");
-        let suicide = obituary_line(&ob(MeansOfDeath::Panzerfaust, Some((2, "Vic", Team::Allies))), 0)
-            .unwrap();
+        let suicide = obituary_line(
+            &ob(MeansOfDeath::Panzerfaust, Some((2, "Vic", Team::Allies))),
+            0,
+        )
+        .unwrap();
         assert_eq!(suicide.text, "^3Vic^7 ^3vaporized himself.");
         assert!(obituary_line(&ob(MeansOfDeath::SwitchTeam, None), 0).is_none());
         let mut head = ob(MeansOfDeath::Luger, Some((1, "Att", Team::Axis)));
@@ -1017,12 +1098,21 @@ mod tests {
         let o = ob(MeansOfDeath::K43Scope, Some((1, "Att", Team::Axis)));
         let line = obituary_line(&o, POPUP_WEAPON_ICON).unwrap();
         assert_eq!(line.text, "Att^7");
-        assert_eq!(line.weapon_icon.as_deref(), Some("icons/iconw_mauser_1_select"));
+        assert_eq!(
+            line.weapon_icon.as_deref(),
+            Some("icons/iconw_mauser_1_select")
+        );
         assert_eq!(line.text2, "Vic^7");
         assert!(line.icon.is_none());
         let swapped = obituary_line(&o, POPUP_WEAPON_ICON | POPUP_SWAP_VICTIM_KILLER).unwrap();
-        assert_eq!((swapped.text.as_str(), swapped.text2.as_str()), ("Vic^7", "Att^7"));
-        assert_eq!(obituary_icon(MeansOfDeath::Mp40), "icons/iconw_MP40_1_select");
+        assert_eq!(
+            (swapped.text.as_str(), swapped.text2.as_str()),
+            ("Vic^7", "Att^7")
+        );
+        assert_eq!(
+            obituary_icon(MeansOfDeath::Mp40),
+            "icons/iconw_MP40_1_select"
+        );
         assert_eq!(obituary_icon(MeansOfDeath::Lava), "gfx/hud/pm_lava");
         assert_eq!(obituary_icon(MeansOfDeath::Telefrag), "gfx/hud/pm_death");
     }
@@ -1042,7 +1132,10 @@ mod tests {
         assert!(obituary_filtered(&enemy, POPUP_FILTER_ENEMY));
         let suicide = ob(MeansOfDeath::Dynamite, Some((2, "Vic", Team::Allies)));
         assert!(obituary_filtered(&suicide, POPUP_FILTER_SUICIDE));
-        assert!(!obituary_filtered(&ob(MeansOfDeath::Falling, None), POPUP_FILTER_ENEMY));
+        assert!(!obituary_filtered(
+            &ob(MeansOfDeath::Falling, None),
+            POPUP_FILTER_ENEMY
+        ));
     }
 
     #[test]
@@ -1068,7 +1161,10 @@ mod tests {
         feed.update(9000.0, &t);
         assert_eq!(feed.shown().count(), 0);
 
-        let spaced = FeedTiming { feed_ms: 200.0, ..t };
+        let spaced = FeedTiming {
+            feed_ms: 200.0,
+            ..t
+        };
         let mut feed = Feed::default();
         feed.push(1, 0.0, &spaced);
         feed.push(2, 50.0, &spaced);
@@ -1100,19 +1196,58 @@ mod tests {
 
         // No add-up keeps equal amounts, no-stack always queues, no-reason drops the text.
         let mut feed = Feed::default();
-        add_xp_gain(&mut feed, &gain(3.0, "kill"), POPUP_XPGAIN_NO_XP_ADD_UP, 0.0, &t);
-        add_xp_gain(&mut feed, &gain(3.0, "kill"), POPUP_XPGAIN_NO_XP_ADD_UP, 1.0, &t);
+        add_xp_gain(
+            &mut feed,
+            &gain(3.0, "kill"),
+            POPUP_XPGAIN_NO_XP_ADD_UP,
+            0.0,
+            &t,
+        );
+        add_xp_gain(
+            &mut feed,
+            &gain(3.0, "kill"),
+            POPUP_XPGAIN_NO_XP_ADD_UP,
+            1.0,
+            &t,
+        );
         assert_eq!(feed.shown().next().unwrap().item.text(), "+3 XP kill (x2)");
         let mut feed = Feed::default();
-        add_xp_gain(&mut feed, &gain(-1.0, "tk"), POPUP_XPGAIN_NO_STACK | POPUP_XPGAIN_NO_REASON, 0.0, &t);
-        add_xp_gain(&mut feed, &gain(-1.0, "tk"), POPUP_XPGAIN_NO_STACK | POPUP_XPGAIN_NO_REASON, 1.0, &t);
+        add_xp_gain(
+            &mut feed,
+            &gain(-1.0, "tk"),
+            POPUP_XPGAIN_NO_STACK | POPUP_XPGAIN_NO_REASON,
+            0.0,
+            &t,
+        );
+        add_xp_gain(
+            &mut feed,
+            &gain(-1.0, "tk"),
+            POPUP_XPGAIN_NO_STACK | POPUP_XPGAIN_NO_REASON,
+            1.0,
+            &t,
+        );
         assert_eq!(feed.shown().next().unwrap().item.text(), "-1 XP");
         assert_eq!(feed.waiting_len(), 1);
         // Constructing always stacks without a multiplier.
         let mut feed = Feed::default();
-        add_xp_gain(&mut feed, &gain(0.5, "constructing"), POPUP_XPGAIN_NO_STACK, 0.0, &t);
-        add_xp_gain(&mut feed, &gain(0.5, "constructing"), POPUP_XPGAIN_NO_STACK, 1.0, &t);
-        assert_eq!(feed.shown().next().unwrap().item.text(), "+1 XP constructing");
+        add_xp_gain(
+            &mut feed,
+            &gain(0.5, "constructing"),
+            POPUP_XPGAIN_NO_STACK,
+            0.0,
+            &t,
+        );
+        add_xp_gain(
+            &mut feed,
+            &gain(0.5, "constructing"),
+            POPUP_XPGAIN_NO_STACK,
+            1.0,
+            &t,
+        );
+        assert_eq!(
+            feed.shown().next().unwrap().item.text(),
+            "+1 XP constructing"
+        );
     }
 
     #[test]
@@ -1123,7 +1258,10 @@ mod tests {
             icon: String::new(),
         };
         let mut lane = BigLane::default();
-        assert_eq!(lane.push(req(BigPopupKind::Rank), 0.0), Some(BigPopupKind::Rank));
+        assert_eq!(
+            lane.push(req(BigPopupKind::Rank), 0.0),
+            Some(BigPopupKind::Rank)
+        );
         assert_eq!(lane.push(req(BigPopupKind::Skill), 10.0), None);
         assert_eq!(lane.update(2000.0), None);
         assert_eq!(lane.update(2600.0), Some(BigPopupKind::Skill));

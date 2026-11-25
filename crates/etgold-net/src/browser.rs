@@ -49,7 +49,8 @@ pub const MAX_PINGREQUESTS: usize = 16;
 /// Number of consecutive server ports probed by LAN discovery (`27960..=27963`).
 pub const NUM_LAN_PORTS: u16 = 4;
 /// IPv6 LAN discovery multicast group (`NET_MULTICAST_IP6`).
-pub const NET_MULTICAST_IP6: Ipv6Addr = Ipv6Addr::new(0xff04, 0, 0, 0, 0, 0x696f, 0x7175, 0x616b, 0x6533);
+pub const NET_MULTICAST_IP6: Ipv6Addr =
+    Ipv6Addr::new(0xff04, 0, 0, 0, 0x696f, 0x7175, 0x616b, 0x6533);
 /// Challenge echoed by servers in browser `getinfo` / `getstatus` replies.
 pub const BROWSER_CHALLENGE: &str = "xxx";
 
@@ -140,7 +141,11 @@ pub fn register_browser_cvars(cvars: &mut CvarRegistry) -> Result<(), CvarError>
     for i in 3..=MAX_MASTER_SERVERS {
         cvars.register(&format!("sv_master{i}"), "", CvarFlags::ARCHIVE)?;
     }
-    cvars.register(CL_MAXPING, &DEFAULT_MAX_PING_MS.to_string(), CvarFlags::ARCHIVE_ND)?;
+    cvars.register(
+        CL_MAXPING,
+        &DEFAULT_MAX_PING_MS.to_string(),
+        CvarFlags::ARCHIVE_ND,
+    )?;
     cvars.register(
         NET_ENABLED,
         "3",
@@ -764,7 +769,10 @@ impl ServerBrowser {
                 sent
             }
             // Late or duplicate reply: refresh info, keep the measured ping.
-            PingState::Replied(_) | PingState::TimedOut | PingState::Queued | PingState::Skipped => {
+            PingState::Replied(_)
+            | PingState::TimedOut
+            | PingState::Queued
+            | PingState::Skipped => {
                 if let Ok(info) = parse_info_response(data, from, 0) {
                     self.servers[row].info = Some(info.info);
                 }
@@ -1043,8 +1051,7 @@ mod tests {
     fn info(host: &str) -> Vec<u8> {
         let mut v = b"\xff\xff\xff\xff".to_vec();
         v.extend_from_slice(
-            format!("infoResponse\n\\challenge\\xxx\\hostname\\{host}\\mapname\\oasis")
-                .as_bytes(),
+            format!("infoResponse\n\\challenge\\xxx\\hostname\\{host}\\mapname\\oasis").as_bytes(),
         );
         v
     }
@@ -1091,7 +1098,11 @@ mod tests {
         let s1 = v4([10, 0, 0, 1], 27960);
         let s2 = v4([10, 0, 0, 2], 27961);
         let s6: SocketAddr = "[2001:db8::42]:27960".parse().unwrap();
-        assert!(b.handle_packet(m1, &master_list("getserversResponse", &[s1, s2], &[], false), t0));
+        assert!(b.handle_packet(
+            m1,
+            &master_list("getserversResponse", &[s1, s2], &[], false),
+            t0
+        ));
         assert!(b.handle_packet(
             m2,
             &master_list("getserversExtResponse", &[s1], &[s6], true),
@@ -1141,7 +1152,12 @@ mod tests {
         assert_eq!(sent[0].to, addrs[2]);
         assert_eq!(b.server(addrs[0]).unwrap().ping_ms(), Some(42));
         assert_eq!(
-            b.server(addrs[0]).unwrap().info.as_ref().unwrap().get("hostname"),
+            b.server(addrs[0])
+                .unwrap()
+                .info
+                .as_ref()
+                .unwrap()
+                .get("hostname"),
             Some("one")
         );
 
@@ -1185,8 +1201,16 @@ mod tests {
         b.take_outgoing();
         let bad = v4([10, 0, 0, 66], 27960);
         let good = v4([10, 0, 0, 7], 27960);
-        b.handle_packet(m, &master_list("getserversResponse", &[bad, good], &[], false), t0);
-        b.handle_packet(m, &master_list("getBlockedServersResponse", &[bad], &[], true), t0);
+        b.handle_packet(
+            m,
+            &master_list("getserversResponse", &[bad, good], &[], false),
+            t0,
+        );
+        b.handle_packet(
+            m,
+            &master_list("getBlockedServersResponse", &[bad], &[], true),
+            t0,
+        );
         assert!(b.server(bad).unwrap().blocked);
         b.poll(t0);
         let sent: Vec<_> = b.take_outgoing().into_iter().map(|d| d.to).collect();
@@ -1227,7 +1251,11 @@ mod tests {
 
         // After the window, unsolicited infoResponses are ignored.
         b.poll(t0 + Duration::from_secs(1));
-        assert!(!b.handle_packet(v4([192, 168, 1, 21], 27960), &info("x"), t0 + Duration::from_secs(1)));
+        assert!(!b.handle_packet(
+            v4([192, 168, 1, 21], 27960),
+            &info("x"),
+            t0 + Duration::from_secs(1)
+        ));
     }
 
     #[test]
@@ -1277,7 +1305,10 @@ mod tests {
         let cfg = BrowserConfig::from_cvars(&cvars);
         assert_eq!(
             cfg.masters,
-            vec![ID_MASTER_SERVER_NAME.to_owned(), MASTER_SERVER_NAME.to_owned()]
+            vec![
+                ID_MASTER_SERVER_NAME.to_owned(),
+                MASTER_SERVER_NAME.to_owned()
+            ]
         );
         assert!(cfg.ipv4 && cfg.ipv6);
         cvars.set("sv_master3", "[2001:db8::5]:27951").unwrap();

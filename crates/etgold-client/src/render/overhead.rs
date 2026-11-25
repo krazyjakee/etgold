@@ -19,14 +19,14 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_cgame::{CGameModule, PlayerClass, Team};
-use etgold_net::PlayerState;
 use etgold_cvar::{CvarFlags, CvarRegistry};
+use etgold_net::PlayerState;
 use etgold_physics::MASK_SOLID;
 
+use super::MapVfsResource;
 use super::coords::et_to_bevy_pos;
 use super::fog::MapCollision;
 use super::sky::SkyPortalCamera;
-use super::MapVfsResource;
 use crate::audio::settings::voice_cvars;
 use crate::audio::voice::resolve_voice_chat;
 use crate::audio::{VoiceChatEvent, VoiceChatLists};
@@ -149,7 +149,11 @@ pub struct SpriteTarget {
 /// before the dead adjustment).
 #[must_use]
 pub const fn icon_height(icon_is_objective: bool, dead: bool) -> f32 {
-    if dead && !icon_is_objective { 8.0 } else { 56.0 }
+    if dead && !icon_is_objective {
+        8.0
+    } else {
+        56.0
+    }
 }
 
 /// `CG_PlayerSprites`: icons in slot order (max 9, `CG_PlayerFloatSprite` drops the rest).
@@ -271,8 +275,12 @@ impl DynamicIconCvars {
             enabled: reg.get_i32("cg_dynamicIcons").unwrap_or(0) != 0,
             distance: reg.get_i32("cg_dynamicIconsDistance").unwrap_or(d.distance),
             size: reg.get_i32("cg_dynamicIconsSize").unwrap_or(d.size),
-            min_scale: reg.get_f32("cg_dynamicIconsMinScale").unwrap_or(d.min_scale),
-            max_scale: reg.get_f32("cg_dynamicIconsMaxScale").unwrap_or(d.max_scale),
+            min_scale: reg
+                .get_f32("cg_dynamicIconsMinScale")
+                .unwrap_or(d.min_scale),
+            max_scale: reg
+                .get_f32("cg_dynamicIconsMaxScale")
+                .unwrap_or(d.max_scale),
         }
     }
 
@@ -334,7 +342,14 @@ pub struct OverheadVoiceSprites {
 
 impl OverheadVoiceSprites {
     /// Starts a voice sprite for `duration_ms` (already doubled for medic / ammo calls).
-    pub fn start(&mut self, client: i32, shader: &str, duration_ms: i32, now: f64, at_max_health: bool) {
+    pub fn start(
+        &mut self,
+        client: i32,
+        shader: &str,
+        duration_ms: i32,
+        now: f64,
+        at_max_health: bool,
+    ) {
         let medic = shader.eq_ignore_ascii_case(VOICE_MEDIC_SHADER);
         self.sprites.insert(
             client,
@@ -391,7 +406,11 @@ pub fn client_health(state: &etgold_cgame::CGameState, client: i32) -> Option<(i
         .values()
         .filter(|p| p.team == info.team && p.class == PlayerClass::Medic)
         .count();
-    let max = player_max_health(medics, info.skill_levels[0], info.class == PlayerClass::Medic);
+    let max = player_max_health(
+        medics,
+        info.skill_levels[0],
+        info.class == PlayerClass::Medic,
+    );
     Some((health, max))
 }
 
@@ -549,8 +568,19 @@ pub fn update_overhead_sprites_system(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    cameras: Query<(&Camera, &Transform), (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>, Without<OverheadSpriteBillboard>)>,
-    mut billboards: Query<(&mut Transform, &mut MeshMaterial3d<StandardMaterial>), With<OverheadSpriteBillboard>>,
+    cameras: Query<
+        (&Camera, &Transform),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+            Without<OverheadSpriteBillboard>,
+        ),
+    >,
+    mut billboards: Query<
+        (&mut Transform, &mut MeshMaterial3d<StandardMaterial>),
+        With<OverheadSpriteBillboard>,
+    >,
 ) {
     let state = &mut *state;
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
@@ -607,11 +637,14 @@ pub fn update_overhead_sprites_system(
         let head = ent.origin + glam::Vec3::new(0.0, 0.0, HEAD_HEIGHT);
         let carrier = ent.state.powerups & ((1 << PW_REDFLAG) | (1 << PW_BLUEFLAG)) != 0;
         let head_visible = carrier
-            && collision.as_ref().and_then(|c| c.clip.as_ref()).is_none_or(|clip| {
-                clip.box_trace(eye, head, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, MASK_SOLID)
-                    .fraction
-                    >= 1.0
-            });
+            && collision
+                .as_ref()
+                .and_then(|c| c.clip.as_ref())
+                .is_none_or(|clip| {
+                    clip.box_trace(eye, head, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, MASK_SOLID)
+                        .fraction
+                        >= 1.0
+                });
         let target = SpriteTarget {
             team: info.team,
             e_flags: ent.e_flags,
@@ -625,12 +658,16 @@ pub fn update_overhead_sprites_system(
         }
         let scale = dynamic.icon_scale(
             ent.origin,
-            players.iter().filter(|o| o.number != ent.number).map(|o| o.origin),
+            players
+                .iter()
+                .filter(|o| o.number != ent.number)
+                .map(|o| o.origin),
         );
         let dead = ent.e_flags & EF_DEAD != 0;
         for (slot, icon) in icons.iter().enumerate() {
             let height = icon_height(*icon == OverheadIcon::Objective, dead);
-            let Some((h, z)) = sprite_slot_offset(slot, height, ent.state.anim_movetype != 0) else {
+            let Some((h, z)) = sprite_slot_offset(slot, height, ent.state.anim_movetype != 0)
+            else {
                 break;
             };
             let pos = et_to_bevy_pos(ent.origin + glam::Vec3::new(0.0, 0.0, z)) + right * h;
@@ -765,7 +802,9 @@ mod tests {
             vec![OverheadIcon::Revive]
         );
         assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Medic, 0), &wounded).is_empty());
-        assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 50), &wounded).is_empty());
+        assert!(
+            player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 50), &wounded).is_empty()
+        );
         assert!(player_sprites(&viewer(Team::Axis, PlayerClass::Medic, 50), &wounded).is_empty());
     }
 
@@ -778,7 +817,9 @@ mod tests {
             voice_sprite: Some("sprites/voiceChat".to_owned()),
             head_visible: false,
         };
-        assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 100), &enemy).is_empty());
+        assert!(
+            player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 100), &enemy).is_empty()
+        );
         // Enemy flag carrier only shows when the head is visible.
         let carrier = SpriteTarget {
             powerups: 1 << PW_REDFLAG,
@@ -804,7 +845,10 @@ mod tests {
             powerups: 1 << PW_INVULNERABLE,
             ..default()
         };
-        assert_eq!(player_sprites(&spec, &target), vec![OverheadIcon::Disconnect]);
+        assert_eq!(
+            player_sprites(&spec, &target),
+            vec![OverheadIcon::Disconnect]
+        );
     }
 
     #[test]
@@ -853,7 +897,11 @@ mod tests {
         let near = glam::Vec3::new(100.0, 0.0, 500.0); // height ignored
         let far = glam::Vec3::new(1000.0, 0.0, 0.0);
         assert!((player_distance_scaling(p, [far], 400, 0.5, 1.0) - 1.0).abs() < 1e-6);
-        assert!((player_distance_scaling(p, [glam::Vec3::new(300.0, 0.0, 0.0)], 400, 0.5, 1.0) - 0.75).abs() < 1e-6);
+        assert!(
+            (player_distance_scaling(p, [glam::Vec3::new(300.0, 0.0, 0.0)], 400, 0.5, 1.0) - 0.75)
+                .abs()
+                < 1e-6
+        );
         assert!((player_distance_scaling(p, [far, near], 400, 0.5, 1.0) - 0.5).abs() < 1e-6);
         assert!((player_distance_scaling(p, [near], 0, 0.5, 1.0) - 1.0).abs() < 1e-6);
         let off = DynamicIconCvars::default();

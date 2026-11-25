@@ -9,8 +9,8 @@ use glam::Vec3;
 
 use crate::clipmap::TraceResult;
 use crate::contents::{
-    ENTITYNUM_NONE, SURF_CARPET, SURF_GRASS, SURF_GRAVEL, SURF_METAL,
-    SURF_NODAMAGE, SURF_NOSTEPS, SURF_ROOF, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
+    ENTITYNUM_NONE, SURF_CARPET, SURF_GRASS, SURF_GRAVEL, SURF_METAL, SURF_NODAMAGE, SURF_NOSTEPS,
+    SURF_ROOF, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
 };
 use crate::pmove::{
     Buttons, EntityFlags, GroundState, HOLDBREATHTIME, MAX_PS_EVENTS, PERS_HWEAPON_USE, PmFlags,
@@ -351,7 +351,7 @@ pub fn pm_footsteps(
             }
             1 => bg_add_predictable_event(ps, EV_FOOTSPLASH, 0), // Splashing.
             2 => bg_add_predictable_event(ps, EV_SWIM, 0),       // Wading / swimming at surface.
-            _ => {}                                              // No sound when completely underwater.
+            _ => {} // No sound when completely underwater.
         }
     }
 }

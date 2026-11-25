@@ -142,7 +142,9 @@ pub fn poll_gamepads_system(
     if let Some(mut cvars) = cvars {
         let names = list
             .iter()
-            .map(|(e, _, name)| name.map_or_else(|| format!("{e}"), |n| n.as_str().replace(' ', "_")))
+            .map(|(e, _, name)| {
+                name.map_or_else(|| format!("{e}"), |n| n.as_str().replace(' ', "_"))
+            })
             .collect::<Vec<_>>()
             .join(" ");
         if cvars.0.get_str("in_availableJoysticks") != Some(names.as_str()) {
@@ -208,10 +210,7 @@ pub fn joystick_info_lines(
                 .collect::<Vec<_>>()
                 .join(" ")
         ),
-        format!(
-            "Use Analog: {}",
-            if joy.use_analog { "Yes" } else { "No" }
-        ),
+        format!("Use Analog: {}", if joy.use_analog { "Yes" } else { "No" }),
         "Is Gamepad: Yes".to_owned(),
     ]
 }
@@ -271,7 +270,11 @@ mod tests {
             use_analog: false,
             ..joy
         };
-        assert!(!is_analog_translated(PadKey::LeftStickUp, "+forward", &digital));
+        assert!(!is_analog_translated(
+            PadKey::LeftStickUp,
+            "+forward",
+            &digital
+        ));
     }
 
     #[test]

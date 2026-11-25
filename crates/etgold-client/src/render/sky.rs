@@ -38,9 +38,7 @@ use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache, decode_rg
 use super::coords::et_to_bevy_pos;
 use super::image_quality::{RenderCvarState, TextureLoadFlags, build_texture_image};
 use super::lighting::MapEntity;
-use super::material::{
-    Q3_LAYER_ACTIVE, Q3StageLayerUniform, build_stage_layer, stage_color_mod,
-};
+use super::material::{Q3_LAYER_ACTIVE, Q3StageLayerUniform, build_stage_layer, stage_color_mod};
 
 /// Stable handle of the embedded `q3_sky.wgsl` shader.
 pub const Q3_SKY_SHADER_HANDLE: Handle<Shader> =
@@ -164,7 +162,8 @@ pub fn select_sky_shader(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<Shader
         let def = shaders.get_or_default(&bsp_shader.name);
         let is_sky = def.sky_parms.is_some()
             || (def.is_sky() && !def.stages.is_empty())
-            || ((bsp_shader.surface_flags & SURF_SKY) != 0 && shaders.get(&bsp_shader.name).is_some());
+            || ((bsp_shader.surface_flags & SURF_SKY) != 0
+                && shaders.get(&bsp_shader.name).is_some());
         if !is_sky || (def.is_nodraw() && def.sky_parms.is_none()) {
             continue;
         }
@@ -238,7 +237,12 @@ pub fn build_farbox_atlas(faces: &[Option<RgbaImage>; 6]) -> Option<RgbaImage> {
             &resized
         };
         let (col, row) = skybox_atlas_cell(idx);
-        image::imageops::replace(&mut atlas, src, i64::from(col * cell), i64::from(row * cell));
+        image::imageops::replace(
+            &mut atlas,
+            src,
+            i64::from(col * cell),
+            i64::from(row * cell),
+        );
     }
     Some(atlas)
 }
@@ -266,10 +270,13 @@ pub fn inward_cube_mesh() -> Mesh {
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
-    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32(indices))
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_indices(Indices::U32(indices))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -332,8 +339,9 @@ impl SkyPortal {
     pub fn from_entity(ent: &BspEntity) -> Option<Self> {
         let origin = ent.origin()?;
         let fov = ent.get_f32("fov").unwrap_or(90.0);
-        let has_fog =
-            ent.get("fogcolor").is_some() || ent.get("fognear").is_some() || ent.get("fogfar").is_some();
+        let has_fog = ent.get("fogcolor").is_some()
+            || ent.get("fognear").is_some()
+            || ent.get("fogfar").is_some();
         let fog = has_fog
             .then(|| SkyPortalFog {
                 color: ent.get_vec3("fogcolor").unwrap_or(Vec3::ZERO),
@@ -523,7 +531,11 @@ pub fn spawn_map_sky_system(
         (true, portal.clone(), SKY_PORTAL_LAYER),
     ] {
         commands.spawn((
-            Name::new(if portal_view { "SkyPortalViewSky" } else { "Sky" }),
+            Name::new(if portal_view {
+                "SkyPortalViewSky"
+            } else {
+                "Sky"
+            }),
             MapEntity,
             SkySurface {
                 portal_view,
@@ -555,7 +567,15 @@ pub fn spawn_map_sky_system(
 /// Gives main cameras the [`SKY_MAIN_LAYER`] (in addition to the default layer 0).
 pub fn ensure_camera_sky_layers_system(
     mut commands: Commands,
-    cameras: Query<Entity, (With<Camera3d>, Without<RenderLayers>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    cameras: Query<
+        Entity,
+        (
+            With<Camera3d>,
+            Without<RenderLayers>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
 ) {
     for entity in &cameras {
         commands
@@ -574,7 +594,11 @@ pub fn update_sky_portal_camera_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     main_cameras: Query<
         (&GlobalTransform, &Projection),
-        (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
     >,
     mut portal_cameras: Query<(&mut Transform, &mut Projection), With<SkyPortalCamera>>,
     mut images: ResMut<Assets<Image>>,
@@ -594,15 +618,11 @@ pub fn update_sky_portal_camera_system(
     };
 
     // (Re)create the render target at the window's physical size.
-    let size = windows
-        .iter()
-        .next()
-        .map_or(UVec2::new(1280, 720), |w| {
-            UVec2::new(w.physical_width().max(1), w.physical_height().max(1))
-        });
+    let size = windows.iter().next().map_or(UVec2::new(1280, 720), |w| {
+        UVec2::new(w.physical_width().max(1), w.physical_height().max(1))
+    });
     if state.portal_target.is_none() || state.portal_target_size != size {
-        let mut image =
-            Image::new_target_texture(size.x, size.y, TextureFormat::Rgba16Float, None);
+        let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba16Float, None);
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             label: Some("sky_portal_target".into()),
             mag_filter: ImageFilterMode::Linear,
@@ -685,14 +705,24 @@ pub fn update_sky_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
-    main_cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    main_cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     portal_cameras: Query<&GlobalTransform, With<SkyPortalCamera>>,
     mut skies: Query<(&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let elapsed = time.elapsed_secs();
     let main_pos = main_cameras.iter().next().map(GlobalTransform::translation);
-    let portal_pos = portal_cameras.iter().next().map(GlobalTransform::translation);
+    let portal_pos = portal_cameras
+        .iter()
+        .next()
+        .map(GlobalTransform::translation);
     let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
 
     for (surface, mut transform, material) in &mut skies {
@@ -788,7 +818,10 @@ textures/skies/sd_goldrush
         let def = lib.get_or_default("textures/skies/sd_goldrush");
         // The last `skyparms` wins (stock goldrush declares two).
         let parms = def.sky_parms.clone().expect("skyparms");
-        assert_eq!(parms.farbox.as_deref(), Some("textures/skies_sd/wurzburg_env/sky"));
+        assert_eq!(
+            parms.farbox.as_deref(),
+            Some("textures/skies_sd/wurzburg_env/sky")
+        );
         assert_eq!(
             skybox_face_paths(parms.farbox.as_deref().unwrap_or_default())[3],
             "textures/skies_sd/wurzburg_env/sky_ft"
@@ -813,8 +846,21 @@ textures/skies/sd_goldrush
 
     #[test]
     fn farbox_atlas_packs_faces_in_suffix_order() {
-        let face = |v: u8, size: u32| Some(RgbaImage::from_pixel(size, size, image::Rgba([v, v, v, 255])));
-        let faces = [face(10, 8), face(20, 8), face(30, 4), None, face(50, 8), face(60, 8)];
+        let face = |v: u8, size: u32| {
+            Some(RgbaImage::from_pixel(
+                size,
+                size,
+                image::Rgba([v, v, v, 255]),
+            ))
+        };
+        let faces = [
+            face(10, 8),
+            face(20, 8),
+            face(30, 4),
+            None,
+            face(50, 8),
+            face(60, 8),
+        ];
         let atlas = build_farbox_atlas(&faces).expect("atlas");
         assert_eq!(atlas.dimensions(), (24, 16));
         assert_eq!(atlas.get_pixel(1, 1).0[0], 10); // rt at (0, 0)
@@ -850,8 +896,9 @@ textures/skies/sd_goldrush
     #[test]
     fn sky_portal_configstring_and_entity_parse() {
         // `SP_skyportal`: "%.2f %.2f %.2f %.1f %i %.2f %.2f %.2f %i %i".
-        let p = SkyPortal::parse_configstring("2104.00 -1248.00 -8.00 90.0 3 0.50 0.60 0.70 64 2048")
-            .expect("portal");
+        let p =
+            SkyPortal::parse_configstring("2104.00 -1248.00 -8.00 90.0 3 0.50 0.60 0.70 64 2048")
+                .expect("portal");
         assert_eq!(p.origin, Vec3::new(2104.0, -1248.0, -8.0));
         assert_eq!(p.fov, 90.0);
         assert_eq!(

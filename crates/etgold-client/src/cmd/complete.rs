@@ -350,10 +350,18 @@ mod tests {
         let vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
 
         let mut cvars = CvarRegistry::new();
-        cvars.register("fs_homepath", home.to_str().unwrap(), CvarFlags::empty()).unwrap();
-        cvars.register("fs_game", "etmain", CvarFlags::INIT).unwrap();
-        cvars.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
-        cvars.register("cl_hidden", "1", CvarFlags::NOTABCOMPLETE).unwrap();
+        cvars
+            .register("fs_homepath", home.to_str().unwrap(), CvarFlags::empty())
+            .unwrap();
+        cvars
+            .register("fs_game", "etmain", CvarFlags::INIT)
+            .unwrap();
+        cvars
+            .register_i32("cg_fov", 90, CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register("cl_hidden", "1", CvarFlags::NOTABCOMPLETE)
+            .unwrap();
         let commands = CommandRegistry::with_builtins();
         let ctx = CompletionContext {
             cvars: &cvars,
@@ -368,15 +376,27 @@ mod tests {
         let c = complete_line("/map oa", &ctx);
         assert_eq!(c.head, "map ");
         assert_eq!(c.matches, vec!["oasis"]);
-        assert_eq!(complete_line("devmap ", &ctx).matches, vec!["goldrush", "oasis"]);
+        assert_eq!(
+            complete_line("devmap ", &ctx).matches,
+            vec!["goldrush", "oasis"]
+        );
 
         let c = complete_line("echo x; bind MOU", &ctx);
         assert_eq!(c.head, "echo x; bind ");
-        assert_eq!(c.matches[..5], ["MOUSE1", "MOUSE2", "MOUSE3", "MOUSE4", "MOUSE5"]);
+        assert_eq!(
+            c.matches[..5],
+            ["MOUSE1", "MOUSE2", "MOUSE3", "MOUSE4", "MOUSE5"]
+        );
         assert!(c.matches.iter().all(|k| k.starts_with("MOUSE")));
-        assert_eq!(complete_line("bind k +atta", &ctx).matches, vec!["+attack", "+attack2"]);
+        assert_eq!(
+            complete_line("bind k +atta", &ctx).matches,
+            vec!["+attack", "+attack2"]
+        );
         assert!(complete_line("bind k +attack x", &ctx).matches.is_empty());
-        assert_eq!(complete_line("unbind mwheelu", &ctx).matches, vec!["MWHEELUP"]);
+        assert_eq!(
+            complete_line("unbind mwheelu", &ctx).matches,
+            vec!["MWHEELUP"]
+        );
 
         // Command / cvar names; NOTABCOMPLETE cvars are hidden.
         assert_eq!(complete_line("cg_f", &ctx).matches, vec!["cg_fov"]);
@@ -387,7 +407,10 @@ mod tests {
         // `<cvar> <Tab>` shows value and default.
         let c = complete_line("cg_fov ", &ctx);
         assert!(c.matches.is_empty());
-        assert_eq!(c.info.as_deref(), Some("^7\"cg_fov\" is:\"90^7\" ^9default:\"90^9\""));
+        assert_eq!(
+            c.info.as_deref(),
+            Some("^7\"cg_fov\" is:\"90^7\" ^9default:\"90^9\"")
+        );
         // Quoted `;` is not a separator; unbalanced quotes complete nothing.
         assert!(complete_line("echo \"a; cg_f", &ctx).matches.is_empty());
         let _ = std::fs::remove_dir_all(&root);

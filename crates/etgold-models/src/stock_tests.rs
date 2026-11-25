@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 
 use etgold_vfs::{Vfs, VfsConfig};
 
+use crate::anim::AnimGroup;
 use crate::animscript::{
     ANIM_TOGGLEBIT, AnimConditions, AnimScript, CharacterAnimations, PlayerAnimState, cond,
     movetype,
 };
-use crate::anim::AnimGroup;
 use crate::character::{LerpFrame, LerpPart, LoadedCharacter, character_file};
 use crate::lod::Md3LodSet;
 use crate::md3::Md3Model;
@@ -35,10 +35,11 @@ fn pak0_only_vfs() -> Option<Vfs> {
 
 fn legacy_vfs() -> Option<Vfs> {
     let legacy = Path::new(ET_ROOT).join("legacy");
-    let has_pk3 = std::fs::read_dir(&legacy)
-        .ok()?
-        .flatten()
-        .any(|e| e.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("pk3")));
+    let has_pk3 = std::fs::read_dir(&legacy).ok()?.flatten().any(|e| {
+        e.path()
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("pk3"))
+    });
     if !has_pk3 || pak0().is_none() {
         return None;
     }
@@ -51,7 +52,11 @@ fn every_pak0_mdc_parses_and_matches_reference_decode() {
         return;
     };
     let files = vfs.list_files_recursive("", Some("mdc")).expect("list mdc");
-    assert!(files.len() >= 100, "expected the stock .mdc set, found {}", files.len());
+    assert!(
+        files.len() >= 100,
+        "expected the stock .mdc set, found {}",
+        files.len()
+    );
     for path in &files {
         let mdc = MdcModel::load_from_vfs(&vfs, path).unwrap_or_else(|e| panic!("{path}: {e}"));
         let md3 = mdc.to_md3();
@@ -61,7 +66,10 @@ fn every_pak0_mdc_parses_and_matches_reference_decode() {
                 let verts = md3.surfaces[si].frame_vertices(frame).expect("frame");
                 for ((p, _), v) in reference.iter().zip(verts) {
                     let err = (v.position() - *p).abs().max_element();
-                    assert!(err <= 1.0 / 64.0, "{path} surf {si} frame {frame}: err {err}");
+                    assert!(
+                        err <= 1.0 / 64.0,
+                        "{path} surf {si} frame {frame}: err {err}"
+                    );
                 }
             }
             let mesh = mdc.evaluate_surface(si, 0, 0, 0.0).expect("evaluate");
@@ -143,20 +151,35 @@ fn stock_characters_load_and_animate() {
     for axis in [false, true] {
         for class in 0..5 {
             let path = character_file(axis, class).unwrap();
-            let ch = LoadedCharacter::load_from_vfs(&vfs, &path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let ch = LoadedCharacter::load_from_vfs(&vfs, &path)
+                .unwrap_or_else(|e| panic!("{path}: {e}"));
             assert!(ch.skin.is_some(), "{path}: {:?}", ch.warnings);
             assert!(ch.head.is_some(), "{path}");
             assert!(ch.script.is_some(), "{path}: {:?}", ch.warnings);
-            assert!(ch.skeletons.iter().all(Option::is_some), "{path}: {:?}", ch.warnings);
+            assert!(
+                ch.skeletons.iter().all(Option::is_some),
+                "{path}: {:?}",
+                ch.warnings
+            );
             assert!(!ch.accessories.is_empty(), "{path}");
             // `-1` move speeds were derived from the feet (`CG_CalcMoveSpeeds`).
-            let run = ch.animations.index_of("alert_run_2h").expect("alert_run_2h");
+            let run = ch
+                .animations
+                .index_of("alert_run_2h")
+                .expect("alert_run_2h");
             assert!(ch.animations.animations[run].move_speed > 0);
 
             let mut legs = LerpFrame::default();
             let mut torso = LerpFrame::default();
             for t in (0..1000).step_by(16) {
-                legs.run(&ch.animations, run as i32, t, LerpPart::Legs, Some(200.0), Some(&torso));
+                legs.run(
+                    &ch.animations,
+                    run as i32,
+                    t,
+                    LerpPart::Legs,
+                    Some(200.0),
+                    Some(&torso),
+                );
                 torso.run(&ch.animations, 35, t, LerpPart::Torso, None, Some(&legs));
                 let pose = ch
                     .evaluate_pose(&legs, &torso, glam::Vec3::new(5.0, 10.0, 0.0))

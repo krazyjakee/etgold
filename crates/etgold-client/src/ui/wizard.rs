@@ -9,7 +9,9 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cvar::CvarRegistry;
 use etgold_net::NetError;
-use etgold_net::etkey::{ETKEY_GAME_DIR, ensure_cl_guid, etkey_path, import_etkey, read_etkey_guid};
+use etgold_net::etkey::{
+    ETKEY_GAME_DIR, ensure_cl_guid, etkey_path, import_etkey, read_etkey_guid,
+};
 use etgold_vfs::VfsConfig;
 
 use crate::cmd::home_game_dir;
@@ -377,9 +379,10 @@ pub fn init_wizard_scan_system(
     if let Some(dir) = launch_override {
         // The launcher already mounts this directory; only record it.
         let _ = cvars.0.set("fs_basepath", &dir.0.display().to_string());
-        let _ = cvars
-            .0
-            .set("fs_homepath", &default_etgold_home_path().display().to_string());
+        let _ = cvars.0.set(
+            "fs_homepath",
+            &default_etgold_home_path().display().to_string(),
+        );
         apply_player_identity(&mut cvars.0, None);
         next_screen.set(UiScreen::MainMenu);
         return;
@@ -389,8 +392,7 @@ pub fn init_wizard_scan_system(
 
     // First launch with an importable identity or without a player profile: show the wizard
     // so the player can choose.
-    if wizard.offers_etkey_import() || needs_first_profile(&default_etgold_home_path(), "etmain")
-    {
+    if wizard.offers_etkey_import() || needs_first_profile(&default_etgold_home_path(), "etmain") {
         next_screen.set(UiScreen::FirstLaunchWizard);
         return;
     }
@@ -653,31 +655,33 @@ fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdentity) {
             .strong()
             .color(egui_colors::ACCENT_GOLD),
     );
-    egui::Grid::new("wizard_identity").num_columns(2).show(ui, |ui| {
-        ui.label("Profile:");
-        ui.add(
-            egui::TextEdit::singleline(&mut identity.profile_name)
-                .desired_width(220.0)
-                .hint_text("profile folder name"),
-        );
-        ui.end_row();
-        ui.label("Player name:");
-        ui.add(
-            egui::TextEdit::singleline(&mut identity.player_name)
-                .desired_width(220.0)
-                .hint_text("^1E^7T^4Player (Quake colour codes)"),
-        );
-        ui.end_row();
-        ui.label("Preview:");
-        monospace_quake_colored(ui, &identity.player_name, 16.0);
-        ui.end_row();
-        ui.label("Mouse sensitivity:");
-        ui.add(egui::Slider::new(&mut identity.sensitivity, 0.1..=20.0));
-        ui.end_row();
-        ui.label("");
-        ui.checkbox(&mut identity.invert_mouse, "Invert mouse");
-        ui.end_row();
-    });
+    egui::Grid::new("wizard_identity")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Profile:");
+            ui.add(
+                egui::TextEdit::singleline(&mut identity.profile_name)
+                    .desired_width(220.0)
+                    .hint_text("profile folder name"),
+            );
+            ui.end_row();
+            ui.label("Player name:");
+            ui.add(
+                egui::TextEdit::singleline(&mut identity.player_name)
+                    .desired_width(220.0)
+                    .hint_text("^1E^7T^4Player (Quake colour codes)"),
+            );
+            ui.end_row();
+            ui.label("Preview:");
+            monospace_quake_colored(ui, &identity.player_name, 16.0);
+            ui.end_row();
+            ui.label("Mouse sensitivity:");
+            ui.add(egui::Slider::new(&mut identity.sensitivity, 0.1..=20.0));
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut identity.invert_mouse, "Invert mouse");
+            ui.end_row();
+        });
     if profile::sanitize_profile_name(&identity.profile_name).is_none() {
         ui.label(
             egui::RichText::new("Enter a profile name (letters, digits, _ - .).")
@@ -774,8 +778,7 @@ mod tests {
 
         // Without an import, a fresh home generates its own identity.
         let other_home = root.join(".etgold2");
-        let other =
-            finalize_player_identity(&mut CvarRegistry::new(), &other_home, None).unwrap();
+        let other = finalize_player_identity(&mut CvarRegistry::new(), &other_home, None).unwrap();
         assert_eq!(other.len(), 32);
         assert_ne!(other, guid);
 
@@ -802,10 +805,18 @@ mod tests {
         assert!(needs_first_profile(&home, "etmain"));
 
         let mut cvars = CvarRegistry::new();
-        cvars.register("name", "^1Rambo", CvarFlags::ARCHIVE).unwrap();
-        cvars.register_f32("sensitivity", 3.0, CvarFlags::ARCHIVE).unwrap();
-        cvars.register_f32("m_pitch", 0.022, CvarFlags::ARCHIVE).unwrap();
-        cvars.register("fs_homepath", home.to_str().unwrap(), CvarFlags::ARCHIVE).unwrap();
+        cvars
+            .register("name", "^1Rambo", CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register_f32("sensitivity", 3.0, CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register_f32("m_pitch", 0.022, CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register("fs_homepath", home.to_str().unwrap(), CvarFlags::ARCHIVE)
+            .unwrap();
         let mut identity = WizardIdentity::from_cvars(&cvars);
         assert_eq!(identity.profile_name, "Rambo");
         assert_eq!(identity.player_name, "^1Rambo");

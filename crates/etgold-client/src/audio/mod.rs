@@ -27,8 +27,8 @@ use bevy_seedling::prelude::{DefaultSpatialScale, SeedlingPlugins};
 pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
     AudioBus, AudioBusVolumes, AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool,
-    MusicBusNode, MusicBusPool, UiBusNode, UiBusPool, VoiceBusNode, VoiceBusPool,
-    VoiceSpatialPool, setup_audio_buses, sync_bus_volumes,
+    MusicBusNode, MusicBusPool, UiBusNode, UiBusPool, VoiceBusNode, VoiceBusPool, VoiceSpatialPool,
+    setup_audio_buses, sync_bus_volumes,
 };
 pub use cache::{AudioVfs, SoundCache, normalize_sound_path};
 pub use channels::{SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags, et_distance_gain};

@@ -58,7 +58,8 @@ fn follow_view_interpolates_without_replaying_usercmds_and_hard_cuts_on_switch()
     let clipmap = ClipMap::empty();
     let mut rt = CGameRuntime::default();
     rt.interpolator.push_snapshot(follow_snapshot(1000, 5, 0.0));
-    rt.interpolator.push_snapshot(follow_snapshot(1050, 5, 100.0));
+    rt.interpolator
+        .push_snapshot(follow_snapshot(1050, 5, 100.0));
     for t in [1005, 1015, 1025] {
         rt.prediction.record_usercmd(UserCmd {
             server_time: t,
@@ -68,15 +69,35 @@ fn follow_view_interpolates_without_replaying_usercmds_and_hard_cuts_on_switch()
     }
 
     let (origin, angles) = camera(&mut rt, &clipmap, 1025);
-    assert!((origin.x - 50.0).abs() < 1e-3, "smooth follow view: {origin:?}");
-    assert!((origin.z - 40.0).abs() < 1e-3, "eye height of the followed player");
-    assert!((angles.y - 5.0).abs() < 1e-3, "followed player's view angles lerp too");
-    assert_eq!(rt.prediction.last_replayed_count(), 0, "zero usercmds replayed");
+    assert!(
+        (origin.x - 50.0).abs() < 1e-3,
+        "smooth follow view: {origin:?}"
+    );
+    assert!(
+        (origin.z - 40.0).abs() < 1e-3,
+        "eye height of the followed player"
+    );
+    assert!(
+        (angles.y - 5.0).abs() < 1e-3,
+        "followed player's view angles lerp too"
+    );
+    assert_eq!(
+        rt.prediction.last_replayed_count(),
+        0,
+        "zero usercmds replayed"
+    );
 
     // Switch from client 5 to client 7 across the map.
-    rt.interpolator.push_snapshot(follow_snapshot(1100, 7, 5000.0));
+    rt.interpolator
+        .push_snapshot(follow_snapshot(1100, 7, 5000.0));
     let (origin, _) = camera(&mut rt, &clipmap, 1075);
-    assert!((origin.x - 100.0).abs() < 1e-3, "no lerp across the map: {origin:?}");
+    assert!(
+        (origin.x - 100.0).abs() < 1e-3,
+        "no lerp across the map: {origin:?}"
+    );
     let (origin, _) = camera(&mut rt, &clipmap, 1100);
-    assert!((origin.x - 5000.0).abs() < 1e-3, "snaps to the new target: {origin:?}");
+    assert!(
+        (origin.x - 5000.0).abs() < 1e-3,
+        "snaps to the new target: {origin:?}"
+    );
 }

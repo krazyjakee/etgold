@@ -31,14 +31,20 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("messagemode2", "Opens the team chat prompt."),
     ("messagemode3", "Opens the fireteam chat prompt."),
     ("netgraph", "Toggles the lagometer / netgraph window."),
-    ("toggle_netgraph", "Toggles the lagometer / netgraph window."),
+    (
+        "toggle_netgraph",
+        "Toggles the lagometer / netgraph window.",
+    ),
     ("devtools", "Toggles the developer tools window."),
     ("toggle_devtools", "Toggles the developer tools window."),
     ("open_settings", "Opens the settings window."),
     ("connect", "Connects to a server: connect <host[:port]>"),
     ("reconnect", "Reconnects to the last server."),
     ("rcon", "Sends a remote console command: rcon <command>"),
-    ("serverstatus", "Queries a server's status: serverstatus [host[:port]]"),
+    (
+        "serverstatus",
+        "Queries a server's status: serverstatus [host[:port]]",
+    ),
     ("ping", "Pings a server: ping <host[:port]>"),
     ("clientinfo", "Prints client connection info."),
     ("configstrings", "Lists the current config strings."),
@@ -51,8 +57,14 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("weapprev", "Selects the previous weapon."),
     ("weapalt", "Switches to the alternate weapon mode."),
     ("weapon", "Selects a weapon bank: weapon <bank>"),
-    ("weapnextinbank", "Selects the next weapon in the current bank."),
-    ("weapprevinbank", "Selects the previous weapon in the current bank."),
+    (
+        "weapnextinbank",
+        "Selects the next weapon in the current bank.",
+    ),
+    (
+        "weapprevinbank",
+        "Selects the previous weapon in the current bank.",
+    ),
     ("weaplastused", "Switches back to the last used weapon."),
     ("zoomin", "Zooms the sniper scope in."),
     ("zoomout", "Zooms the sniper scope out."),
@@ -61,9 +73,18 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
         "screenshot",
         "Saves a screenshot: screenshot [silent|levelshot|<name>]",
     ),
-    ("screenshotJPEG", "Saves a JPEG screenshot: screenshotJPEG [silent|<name>]"),
-    ("screenshotPNG", "Saves a PNG screenshot: screenshotPNG [silent|<name>]"),
-    ("autoscreenshot", "Saves a screenshot named after the date and map."),
+    (
+        "screenshotJPEG",
+        "Saves a JPEG screenshot: screenshotJPEG [silent|<name>]",
+    ),
+    (
+        "screenshotPNG",
+        "Saves a PNG screenshot: screenshotPNG [silent|<name>]",
+    ),
+    (
+        "autoscreenshot",
+        "Saves a screenshot named after the date and map.",
+    ),
     ("profiles", "Opens the player profile manager."),
 ];
 
@@ -477,7 +498,10 @@ fn cmd_cmdlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     let registry = ctx.registry;
     let mut count = 0usize;
     for def in registry.iter() {
-        if filter.as_ref().is_some_and(|f| !super::cvars::com_filter(f, &def.name)) {
+        if filter
+            .as_ref()
+            .is_some_and(|f| !super::cvars::com_filter(f, &def.name))
+        {
             continue;
         }
         ctx.print(format!("  ^7{} ^9{}", def.name, def.description));
@@ -719,10 +743,7 @@ mod tests {
         assert_eq!(h.cvars.get_i32("cg_fov"), Some(120));
         assert_eq!(h.binds.get_by_name("k"), None);
         assert_eq!(h.binds.get_by_name("j"), Some("echo jump"));
-        assert_eq!(
-            h.printed(),
-            vec!["execing autoexec.cfg", "loaded", "after"]
-        );
+        assert_eq!(h.printed(), vec!["execing autoexec.cfg", "loaded", "after"]);
 
         h.run("execq autoexec.cfg");
         assert_eq!(h.printed().last().unwrap(), "loaded");
@@ -736,7 +757,10 @@ mod tests {
             vfs: None,
             commands: &h.registry,
         };
-        assert_eq!(complete_cfg_name(&ctx, 1, "auto"), vec!["autoexec.cfg".to_owned()]);
+        assert_eq!(
+            complete_cfg_name(&ctx, 1, "auto"),
+            vec!["autoexec.cfg".to_owned()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -806,7 +830,11 @@ mod tests {
         assert_eq!(seen, vec![2, 3, 1, 2]);
         h.run("set c 0");
         h.run("cycle c 4 0 2");
-        assert_eq!(h.cvars.get_i32("c"), Some(3), "Cvar_Cycle_f wrap arithmetic");
+        assert_eq!(
+            h.cvars.get_i32("c"),
+            Some(3),
+            "Cvar_Cycle_f wrap arithmetic"
+        );
         h.run("cycle c 4 0 2");
         assert_eq!(h.cvars.get_i32("c"), Some(1));
     }
@@ -837,21 +865,31 @@ mod tests {
         assert!(written.contains("unbindall\n"));
 
         let mut fresh = Harness::new();
-        fresh.cvars.set("fs_homepath", dir.to_str().unwrap()).unwrap();
+        fresh
+            .cvars
+            .set("fs_homepath", dir.to_str().unwrap())
+            .unwrap();
         fresh.binds.bind_name("j", "+jump");
         fresh.run("exec foo.cfg");
         assert_eq!(fresh.cvars.get_i32("cg_fov"), Some(120));
         assert_eq!(fresh.cvars.get_str("my_cfg_var"), Some("a b"));
         assert_eq!(fresh.binds.get_by_name("MOUSE1"), Some("+attack"));
         assert_eq!(fresh.binds.get_by_name("k"), Some("say hi; echo x"));
-        assert_eq!(fresh.binds.get_by_name("j"), None, "unbindall clears stale binds");
+        assert_eq!(
+            fresh.binds.get_by_name("j"),
+            None,
+            "unbindall clears stale binds"
+        );
         assert_eq!(fresh.binds, h.binds);
 
         // `-nd` omits cvars at their default; reserved and non-.cfg names are refused.
         h.run("cg_fov 90; writeconfig -nd nd.cfg");
         let nd = std::fs::read_to_string(dir.join("etmain/nd.cfg")).unwrap();
         assert!(!nd.contains("cg_fov"));
-        assert!(!nd.contains("my_cfg_var"), "user cvars default to their first value");
+        assert!(
+            !nd.contains("my_cfg_var"),
+            "user cvars default to their first value"
+        );
         assert!(nd.contains("seta fs_homepath"));
         h.run("writeconfig default");
         assert!(h.printed().last().unwrap().contains("is reserved"));
@@ -886,7 +924,11 @@ mod tests {
         h.run("cvarlist zz_*");
         let printed = h.printed();
         assert_eq!(printed.last().unwrap(), "63 total cvars, 60 selected cvars");
-        assert!(printed[0].starts_with("          ? "), "flag columns: {}", printed[0]);
+        assert!(
+            printed[0].starts_with("          ? "),
+            "flag columns: {}",
+            printed[0]
+        );
 
         h.run("unset cg_fov");
         assert!(h.printed().last().unwrap().contains("is not user created"));

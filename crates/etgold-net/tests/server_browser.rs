@@ -108,7 +108,10 @@ fn loopback_refresh_lists_and_pings_server() {
             && buf[4..n].starts_with(b"getservers ")
         {
             master
-                .send_to(&list_packet("getserversResponse", &[server_addr], true), from)
+                .send_to(
+                    &list_packet("getserversResponse", &[server_addr], true),
+                    from,
+                )
                 .unwrap();
         }
         if let Ok((n, from)) = server.recv_from(&mut buf)

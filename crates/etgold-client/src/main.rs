@@ -1,5 +1,8 @@
 //! ETGold Bevy 0.20 Wolfenstein: Enemy Territory client.
 
+// Bevy system queries are inherently verbose; Bevy recommends allowing this lint.
+#![allow(clippy::type_complexity)]
+
 pub mod audio;
 pub mod bridge;
 pub mod cmd;
@@ -153,7 +156,9 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
             }
             flag if flag.starts_with("--") => {}
             url if !after_connect
-                && url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("et://")) => {}
+                && url
+                    .get(..5)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("et://")) => {}
             word => {
                 if let Some(line) = args.console_lines.last_mut() {
                     line.push(' ');
@@ -387,13 +392,19 @@ mod tests {
             lines: args.console_lines,
         };
         assert_eq!(startup.variable("cl_note").as_deref(), Some("two words"));
-        assert_eq!(startup.commands(), vec!["exec my.cfg", "connect host:27960"]);
+        assert_eq!(
+            startup.commands(),
+            vec!["exec my.cfg", "connect host:27960"]
+        );
     }
 
     #[test]
     fn et_urls_become_connect_lines() {
         let args = parse(&["+set", "name", "Foo", "et://example.org:27961"]);
-        assert_eq!(args.console_lines, vec!["set name Foo", "connect et://example.org:27961"]);
+        assert_eq!(
+            args.console_lines,
+            vec!["set name Foo", "connect \"et://example.org:27961\""]
+        );
         let args = parse(&["+connect", "et://example.org"]);
         assert_eq!(args.console_lines, vec!["connect et://example.org"]);
     }

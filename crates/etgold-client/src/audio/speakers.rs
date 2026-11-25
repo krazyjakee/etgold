@@ -94,7 +94,10 @@ impl SpeakerDef {
 pub fn parse_speaker_script(text: &str) -> Result<Vec<SpeakerDef>, String> {
     let tokens: Vec<String> = tokenize_script(text).into_iter().map(|t| t.text).collect();
     let mut it = tokens.iter().map(String::as_str);
-    if !it.next().is_some_and(|t| t.eq_ignore_ascii_case("speakerScript")) {
+    if !it
+        .next()
+        .is_some_and(|t| t.eq_ignore_ascii_case("speakerScript"))
+    {
         return Err("expected 'speakerScript'".into());
     }
     if it.next() != Some("{") {
@@ -123,8 +126,7 @@ fn parse_speaker_def<'a>(it: &mut impl Iterator<Item = &'a str>) -> Result<Speak
             .map(|f| f as i32)
             .ok_or_else(|| format!("expected {what} value"))
     };
-    loop {
-        let Some(key) = it.next() else { break };
+    while let Some(key) = it.next() {
         if key == "}" {
             break;
         }
@@ -270,8 +272,9 @@ impl ScriptSpeakers {
             if s.def.looped == SpeakerLoop::No {
                 if now_ms >= s.next_activate_ms && (s.def.wait > 0 || s.def.random > 0) {
                     s.active = true;
-                    s.next_activate_ms =
-                        now_ms + f64::from(s.def.wait) + f64::from(s.def.random) * f64::from(crandom());
+                    s.next_activate_ms = now_ms
+                        + f64::from(s.def.wait)
+                        + f64::from(s.def.random) * f64::from(crandom());
                 }
                 if s.active {
                     cues.push(SpeakerCue::PlayOnce(i));
@@ -358,13 +361,20 @@ mod tests {
             index: 2,
             action: SpeakerAction::Toggle,
         });
-        assert_eq!(speakers.tick(5001.0, || 0.0), vec![SpeakerCue::StartLoop(2)]);
+        assert_eq!(
+            speakers.tick(5001.0, || 0.0),
+            vec![SpeakerCue::StartLoop(2)]
+        );
     }
 
     #[test]
     fn rejects_bad_speaker_scripts() {
         assert!(parse_speaker_script("soundScript { }").is_err());
         assert!(parse_speaker_script("speakerScript { speakerDef { looped maybe } }").is_err());
-        assert!(parse_speaker_script("speakerScript { }").unwrap().is_empty());
+        assert!(
+            parse_speaker_script("speakerScript { }")
+                .unwrap()
+                .is_empty()
+        );
     }
 }

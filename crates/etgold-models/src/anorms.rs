@@ -1,6 +1,8 @@
 //! `.mdc` compressed-vertex normal lookup table (ET:Legacy `renderercommon/anorms256.h`).
 
 #[rustfmt::skip]
+// Values are copied verbatim from the reference table; some coincide with std constants.
+#[allow(clippy::approx_constant)]
 /// 256-entry `.mdc` compressed-vertex normal table (`anorms256.h`, `r_anormals`).
 pub const MDC_ANORMALS: [[f32; 3]; 256] = [
     [1.000000, 0.000000, 0.000000],

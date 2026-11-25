@@ -172,8 +172,7 @@ impl RateEstimator {
 #[must_use]
 pub fn eta_secs(received: u64, total: Option<u64>, bytes_per_sec: f64) -> Option<f64> {
     let total = total?;
-    (bytes_per_sec > 1.0 && received < total)
-        .then(|| (total - received) as f64 / bytes_per_sec)
+    (bytes_per_sec > 1.0 && received < total).then(|| (total - received) as f64 / bytes_per_sec)
 }
 
 enum HttpUpdate {
@@ -335,11 +334,8 @@ impl DownloadDriver {
                     self.reconnect_after = true;
                 }
                 cur.total = u64::try_from(size).ok().filter(|&s| s > 0);
-                cur.transfer = Transfer::Http(spawn_http(
-                    base,
-                    cur.file.remote.clone(),
-                    self.home.clone(),
-                ));
+                cur.transfer =
+                    Transfer::Http(spawn_http(base, cur.file.remote.clone(), self.home.clone()));
             }
             DownloadMessage::Block(block) => {
                 if matches!(cur.transfer, Transfer::Requested | Transfer::HttpFailed)
@@ -539,7 +535,10 @@ mod tests {
                 local: "legacy/legacy_v2.83.pk3".to_owned(),
             }]
         );
-        assert_eq!(missing_pak_names(&refs(), &have), vec!["legacy/legacy_v2.83"]);
+        assert_eq!(
+            missing_pak_names(&refs(), &have),
+            vec!["legacy/legacy_v2.83"]
+        );
     }
 
     #[test]
@@ -560,7 +559,10 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("checksum"));
-        let evil = vec![(5, "../etc/passwd".to_owned()), (6, "etmain/a/b".to_owned())];
+        let evil = vec![
+            (5, "../etc/passwd".to_owned()),
+            (6, "etmain/a/b".to_owned()),
+        ];
         assert!(
             missing_downloads(&evil, &HashSet::new(), |_| false, &[])
                 .unwrap()
@@ -574,7 +576,10 @@ mod tests {
             www_base_url("http://dl.example.com/et/etmain/map.pk3", "etmain/map.pk3").as_deref(),
             Some("http://dl.example.com/et")
         );
-        assert_eq!(www_base_url("ftp://x/etmain/map.pk3", "etmain/map.pk3"), None);
+        assert_eq!(
+            www_base_url("ftp://x/etmain/map.pk3", "etmain/map.pk3"),
+            None
+        );
         assert_eq!(www_base_url("http://x/other.pk3", "etmain/map.pk3"), None);
     }
 
@@ -608,7 +613,10 @@ mod tests {
         }));
         assert_eq!(step.commands, vec!["nextdl 0".to_owned()]);
         let (progress, _) = driver.progress(0.0).unwrap();
-        assert_eq!((progress.bytes_received, progress.total_bytes), (4, Some(4)));
+        assert_eq!(
+            (progress.bytes_received, progress.total_bytes),
+            (4, Some(4))
+        );
         // A stale block is ignored without an ack.
         let stale = driver.on_message(DownloadMessage::Block(DownloadBlock {
             block: 0,

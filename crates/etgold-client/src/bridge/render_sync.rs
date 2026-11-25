@@ -122,7 +122,10 @@ mod tests {
         let diff = remap_diff(&applied, &current);
         assert_eq!(
             diff,
-            vec![ShaderRemapEvent::new("e", "f"), ShaderRemapEvent::new("c", "c")]
+            vec![
+                ShaderRemapEvent::new("e", "f"),
+                ShaderRemapEvent::new("c", "c")
+            ]
         );
     }
 }

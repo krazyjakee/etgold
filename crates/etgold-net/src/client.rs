@@ -967,7 +967,9 @@ impl NetClient {
         {
             match self.state {
                 ConnectionState::Challenging => self.send_getchallenge()?,
-                ConnectionState::Connecting if self.awaiting_info => self.send_handshake_getinfo()?,
+                ConnectionState::Connecting if self.awaiting_info => {
+                    self.send_handshake_getinfo()?
+                }
                 ConnectionState::Connecting => self.send_connect()?,
                 _ => {}
             }
@@ -1320,7 +1322,10 @@ impl NetClient {
                     && self.last_packet_recv.elapsed() < DISCONNECT_SPOOF_WINDOW
                 {
                     // Sequenced packets arrived recently: possibly a spoofed disconnect.
-                    debug!(?reason, "ignoring OOB disconnect within the anti-spoof window");
+                    debug!(
+                        ?reason,
+                        "ignoring OOB disconnect within the anti-spoof window"
+                    );
                 } else {
                     warn!(?reason, "received OOB disconnect from server");
                     let reason = reason.unwrap_or_else(|| UNKNOWN_DISCONNECT_MESSAGE.to_owned());
@@ -1732,7 +1737,10 @@ mod tests {
         // ...but `//auth-srv` reaches the auth handler, once.
         assert!(client.execute_server_command(1, "//auth-srv challenge 123", &mut events));
         assert!(client.execute_server_command(2, "//other 1", &mut events));
-        assert_eq!(client.take_auth_commands(), vec!["auth-srv challenge 123".to_owned()]);
+        assert_eq!(
+            client.take_auth_commands(),
+            vec!["auth-srv challenge 123".to_owned()]
+        );
         assert!(client.take_auth_commands().is_empty());
     }
 
@@ -1765,7 +1773,10 @@ mod tests {
         let path = std::env::temp_dir()
             .join(format!("etgold-netclient-demo-{}", std::process::id()))
             .join("demos/test.dm_84");
-        assert!(client.start_demo_recording(&path, "test").is_err(), "not in a level");
+        assert!(
+            client.start_demo_recording(&path, "test").is_err(),
+            "not in a level"
+        );
 
         let mut gs = Gamestate::default();
         gs.configstrings.insert(0, r"\mapname\oasis".to_owned());
@@ -1775,7 +1786,11 @@ mod tests {
         client.server_command_sequence = 7;
         client.start_demo_recording(&path, "test").unwrap();
         assert!(client.start_demo_recording(&path, "again").is_err());
-        assert!(client.demo_status().is_some_and(|s| s.waiting && s.name == "test"));
+        assert!(
+            client
+                .demo_status()
+                .is_some_and(|s| s.waiting && s.name == "test")
+        );
 
         let delta = ServerEvent::Snapshot(Snapshot {
             delta_num: 49,
@@ -1797,7 +1812,10 @@ mod tests {
         assert!(client.demo_status().is_none());
         let records = read_demo_messages(&std::fs::read(&path).unwrap());
         assert_eq!(records.len(), 3);
-        assert_eq!(records[0].0, 49, "header is stamped serverMessageSequence - 1");
+        assert_eq!(
+            records[0].0, 49,
+            "header is stamped serverMessageSequence - 1"
+        );
         assert_eq!(records[1], (52, vec![4, 5]));
         assert_eq!(records[2], (53, vec![6]));
         let bytes = std::fs::read(&path).unwrap();
@@ -1886,7 +1904,9 @@ mod tests {
         if let Some(v) = version {
             info.push_str(&format!("\\version\\{v}"));
         }
-        server.send_to(&build_oob_print(&info), client_addr).unwrap();
+        server
+            .send_to(&build_oob_print(&info), client_addr)
+            .unwrap();
         let events = poll_until(&mut client, |evs| {
             evs.iter()
                 .any(|e| matches!(e, ClientEvent::ProfileDetected { .. }))
@@ -1904,7 +1924,10 @@ mod tests {
         assert_eq!(client.config().profile, ProtocolProfile::EtLegacy);
         assert!(events.iter().any(|e| matches!(
             e,
-            ClientEvent::ProfileDetected { profile: ProtocolProfile::EtLegacy, .. }
+            ClientEvent::ProfileDetected {
+                profile: ProtocolProfile::EtLegacy,
+                ..
+            }
         )));
 
         let (client, _server, _) = handshake_with_version(None);
@@ -1921,7 +1944,8 @@ mod tests {
             .send_to(&build_oob_print("print\nServer is full.\n"), client_addr)
             .unwrap();
         let events = poll_until(&mut client, |evs| {
-            evs.iter().any(|e| matches!(e, ClientEvent::Disconnected(_)))
+            evs.iter()
+                .any(|e| matches!(e, ClientEvent::Disconnected(_)))
         });
         assert!(events.contains(&ClientEvent::Disconnected(Some(
             "Server is full.".to_owned()
@@ -1982,14 +2006,25 @@ mod tests {
         let mut client = connected_client(server, ConnectionState::Active);
         let mut events = Vec::new();
         client
-            .handle_oob(server, b"\xff\xff\xff\xffprint\n[err_dialog]Banned.\n", &mut events)
+            .handle_oob(
+                server,
+                b"\xff\xff\xff\xffprint\n[err_dialog]Banned.\n",
+                &mut events,
+            )
             .unwrap();
-        assert_eq!(events, vec![ClientEvent::Disconnected(Some("Banned.".to_owned()))]);
+        assert_eq!(
+            events,
+            vec![ClientEvent::Disconnected(Some("Banned.".to_owned()))]
+        );
 
         let mut client = connected_client(server, ConnectionState::Connecting);
         let mut events = Vec::new();
         client
-            .handle_oob(server, b"\xff\xff\xff\xffprint\net://10.0.0.1:27961\n", &mut events)
+            .handle_oob(
+                server,
+                b"\xff\xff\xff\xffprint\net://10.0.0.1:27961\n",
+                &mut events,
+            )
             .unwrap();
         assert_eq!(
             events,
@@ -2007,7 +2042,11 @@ mod tests {
             .unwrap();
         let stranger = SocketAddr::from(([10, 9, 9, 9], 1));
         client
-            .handle_oob(stranger, b"\xff\xff\xff\xffprint\n[err_dialog]x\n", &mut events)
+            .handle_oob(
+                stranger,
+                b"\xff\xff\xff\xffprint\n[err_dialog]x\n",
+                &mut events,
+            )
             .unwrap();
         assert_eq!(
             events,
@@ -2147,7 +2186,11 @@ mod tests {
         let mut client = connected_client(server.local_addr(), ConnectionState::Active);
         let mut events = Vec::new();
         client
-            .handle_oob(server.local_addr(), b"\xff\xff\xff\xffecho abc123", &mut events)
+            .handle_oob(
+                server.local_addr(),
+                b"\xff\xff\xff\xffecho abc123",
+                &mut events,
+            )
             .unwrap();
         let (pkt, _) = recv(&server).expect("echo reply");
         assert_eq!(pkt, b"\xff\xff\xff\xffabc123");
@@ -2203,10 +2246,9 @@ mod tests {
 
     #[test]
     fn connect_to_ipv6_literal_rebinds_socket_family() {
-        let Ok(server) = UdpTransport::bind(
-            "[::1]:0".parse().unwrap(),
-            UdpTransportConfig::default(),
-        ) else {
+        let Ok(server) =
+            UdpTransport::bind("[::1]:0".parse().unwrap(), UdpTransportConfig::default())
+        else {
             eprintln!("SKIP: IPv6 loopback unavailable");
             return;
         };

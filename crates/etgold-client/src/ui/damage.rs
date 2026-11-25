@@ -49,7 +49,11 @@ pub const fn hit_sound(kind: HitKind, bits: i32) -> Option<&'static str> {
 /// `CG_DamageFeedback` view kick (`5..=10`): stronger at low health.
 #[must_use]
 pub fn damage_kick(damage: i32, health: i32) -> f32 {
-    let scale = if health < 40 { 1.0 } else { 40.0 / health as f32 };
+    let scale = if health < 40 {
+        1.0
+    } else {
+        40.0 / health as f32
+    };
     (damage as f32 * scale).clamp(5.0, 10.0)
 }
 
@@ -57,7 +61,12 @@ pub fn damage_kick(damage: i32, health: i32) -> f32 {
 /// (`0` = front / top of screen, `90` = right, `180` = behind, `270` = left), from the
 /// `damageYaw` / `damagePitch` bytes. `None` (`255`, `255`) means undirected damage.
 #[must_use]
-pub fn damage_angle(yaw_byte: i32, pitch_byte: i32, view_pitch_deg: f32, view_yaw_deg: f32) -> Option<f32> {
+pub fn damage_angle(
+    yaw_byte: i32,
+    pitch_byte: i32,
+    view_pitch_deg: f32,
+    view_yaw_deg: f32,
+) -> Option<f32> {
     if yaw_byte == 255 && pitch_byte == 255 {
         return None;
     }
@@ -178,7 +187,10 @@ impl Plugin for DamagePlugin {
             let _ = reg.register_f32("cg_bloodDamageBlend", 0.0, CvarFlags::ARCHIVE);
         }
         app.init_resource::<DamageFeedbackState>()
-            .add_systems(Startup, spawn_damage_overlay_system.after(crate::ui::hud::spawn_hud_system))
+            .add_systems(
+                Startup,
+                spawn_damage_overlay_system.after(crate::ui::hud::spawn_hud_system),
+            )
             .add_systems(
                 Update,
                 update_damage_feedback_system.after(crate::ui::hud::update_hud_crosshair_system),
@@ -242,7 +254,10 @@ fn update_damage_feedback_system(
     mut state: ResMut<DamageFeedbackState>,
     mut sounds: MessageWriter<PlaySoundEvent>,
     mut hitmarker: Query<(&mut BorderColor, &mut Visibility), With<HudHitmarker>>,
-    mut sectors: Query<(&DamageSector, &mut BackgroundColor), (Without<DamageBlend>, Without<LowHealthVignette>)>,
+    mut sectors: Query<
+        (&DamageSector, &mut BackgroundColor),
+        (Without<DamageBlend>, Without<LowHealthVignette>),
+    >,
     mut blend: Query<&mut BackgroundColor, (With<DamageBlend>, Without<DamageSector>)>,
     mut vignette: Query<&mut BorderColor, (With<LowHealthVignette>, Without<HudHitmarker>)>,
 ) {
@@ -264,8 +279,7 @@ fn update_damage_feedback_system(
     for hit in std::mem::take(&mut hud.feedback.damage) {
         state.flash_until_ms = now + flash_time;
         state.flash_angle = hit.angle_deg;
-        let duration =
-            f64::from(hit.kick * 50.0 * if hit.angle_deg.is_none() { 3.0 } else { 1.0 });
+        let duration = f64::from(hit.kick * 50.0 * if hit.angle_deg.is_none() { 3.0 } else { 1.0 });
         state.blend_until_ms = now + duration;
         state.blend_duration_ms = duration.max(1.0);
     }
@@ -307,7 +321,10 @@ fn update_damage_feedback_system(
     }
 
     // `CG_DamageBlendBlob` (screen-space approximation).
-    let blend_amount = reg.get_f32("cg_bloodDamageBlend").unwrap_or(0.0).clamp(0.0, 1.0);
+    let blend_amount = reg
+        .get_f32("cg_bloodDamageBlend")
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
     let blend_alpha = if blend_amount > 0.0 && state.blend_until_ms > now {
         ((state.blend_until_ms - now) / state.blend_duration_ms) as f32 * blend_amount * 0.35
     } else {
@@ -321,9 +338,8 @@ fn update_damage_feedback_system(
     }
 
     // Low-health pulse (<= 25 % health, alive players only).
-    let low = hud.team != Team::Spectator
-        && hud.health > 0
-        && hud.health * 4 <= hud.max_health.max(1);
+    let low =
+        hud.team != Team::Spectator && hud.health > 0 && hud.health * 4 <= hud.max_health.max(1);
     let pulse = if low {
         0.18 + 0.12 * (time.elapsed_secs() * 5.0).sin()
     } else {
@@ -348,9 +364,15 @@ mod tests {
         assert_eq!(hit_sound(HitKind::Team, 1), Some(SOUND_TEAMSHOT));
         assert_eq!(hit_sound(HitKind::Body, 0), None);
         assert_eq!(hit_sound(HitKind::Head, 0), None);
-        assert_eq!(hit_sound(HitKind::Head, 1 | HITSOUNDS_NOHEADSHOT), Some(SOUND_BODYSHOT));
         assert_eq!(
-            hit_sound(HitKind::Head, 1 | HITSOUNDS_NOHEADSHOT | HITSOUNDS_NOBODYSHOT),
+            hit_sound(HitKind::Head, 1 | HITSOUNDS_NOHEADSHOT),
+            Some(SOUND_BODYSHOT)
+        );
+        assert_eq!(
+            hit_sound(
+                HitKind::Head,
+                1 | HITSOUNDS_NOHEADSHOT | HITSOUNDS_NOBODYSHOT
+            ),
             None
         );
         assert_eq!(hit_sound(HitKind::Team, 1 | HITSOUNDS_NOTEAMSHOT), None);

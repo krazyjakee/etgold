@@ -171,11 +171,12 @@ fn frame_limiter_system(
         pacer.minimized = ev.occluded;
     }
     let cvars = cvars.as_deref();
-    let (focused, zero_size) = windows
-        .single()
-        .map_or((true, false), |w| {
-            (w.focused, w.physical_width() == 0 || w.physical_height() == 0)
-        });
+    let (focused, zero_size) = windows.single().map_or((true, false), |w| {
+        (
+            w.focused,
+            w.physical_width() == 0 || w.physical_height() == 0,
+        )
+    });
     let min_msec = min_frame_msec(
         cvar_i32(cvars, "com_maxfps", 125),
         cvar_i32(cvars, "com_maxfpsUnfocused", -1),
@@ -184,8 +185,7 @@ fn frame_limiter_system(
         pacer.minimized || zero_size,
     );
 
-    let ms_since =
-        |instant: Instant| instant.saturating_duration_since(origin).as_millis() as u64;
+    let ms_since = |instant: Instant| instant.saturating_duration_since(origin).as_millis() as u64;
     let frame_start = origin + real_time.elapsed();
     let work_start = Instant::now();
     // `lastTime`: this frame started at the previous release (see `ManualInstant` below).
@@ -213,7 +213,10 @@ fn frame_limiter_system(
     let frame_msec = pacer.limiter.release(release_ms);
     *strategy = TimeUpdateStrategy::ManualInstant(release);
 
-    let work_ms = work_start.saturating_duration_since(frame_start).as_secs_f32() * 1000.0;
+    let work_ms = work_start
+        .saturating_duration_since(frame_start)
+        .as_secs_f32()
+        * 1000.0;
     let wait_ms = release.saturating_duration_since(work_start).as_secs_f32() * 1000.0;
     let fps = if frame_msec > 0 {
         1000.0 / frame_msec as f32
@@ -234,7 +237,11 @@ fn frame_limiter_system(
         acc.0 += 1;
         acc.1 += work_ms;
         acc.2 += wait_ms;
-        acc.3 = if acc.0 == 1 { frame_msec } else { acc.3.min(frame_msec) };
+        acc.3 = if acc.0 == 1 {
+            frame_msec
+        } else {
+            acc.3.min(frame_msec)
+        };
         acc.4 = acc.4.max(frame_msec);
         if release_ms.saturating_sub(pacer.speeds_last_print_ms) >= 1000 {
             let (frames, work, wait, min, max) = pacer.speeds_accum;

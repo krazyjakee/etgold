@@ -1216,7 +1216,7 @@ mod tests {
                 other_entity_num: 3,
                 other_entity_num2: 9,
                 event_parm: 50, // MOD_K43
-                loop_sound: 1, // headshot
+                loop_sound: 1,  // headshot
                 weapon: WeaponId::K43.as_i32(),
                 ..EntityState::default()
             };
@@ -1293,7 +1293,10 @@ mod tests {
         // Predicted footstep (seq 0) and landing (seq 1).
         let ops = window(0, [0; 4]);
         let ps = window(2, [1, 16, 0, 0]);
-        assert_eq!(check_playerstate_events(&ps, &ops), vec![(0, 1, 0), (1, 16, 0)]);
+        assert_eq!(
+            check_playerstate_events(&ps, &ops),
+            vec![(0, 1, 0), (1, 16, 0)]
+        );
 
         // Re-predicting the same commands from an older snapshot yields the same window:
         // nothing fires again.
@@ -1322,7 +1325,11 @@ mod tests {
         };
         let mut out = CGameOutput::new();
         dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
-        assert_eq!(dispatcher.issued_player_event_count(), 0, "first state only primes");
+        assert_eq!(
+            dispatcher.issued_player_event_count(),
+            0,
+            "first state only primes"
+        );
 
         ps.event_sequence = 4;
         ps.events[3] = 16;

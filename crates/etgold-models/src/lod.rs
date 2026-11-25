@@ -91,7 +91,14 @@ impl Md3LodSet {
 
     /// Select the LOD for a model whose origin lies `view_depth` units along the view axis.
     #[must_use]
-    pub fn select(&self, radius: f32, view_depth: f32, proj_y: f32, lod_scale: f32, lod_bias: i32) -> usize {
+    pub fn select(
+        &self,
+        radius: f32,
+        view_depth: f32,
+        proj_y: f32,
+        lod_scale: f32,
+        lod_bias: i32,
+    ) -> usize {
         compute_lod(
             project_radius(radius, view_depth, proj_y),
             self.lods.len(),
@@ -144,6 +151,9 @@ mod tests {
         assert_eq!(compute_lod(0.15, 3, 5.0, 1), 2);
         assert_eq!(compute_lod(0.15, 3, 5.0, -5), 0);
         // lod scale is capped at 20.
-        assert_eq!(compute_lod(0.04, 2, 100.0, 0), compute_lod(0.04, 2, 20.0, 0));
+        assert_eq!(
+            compute_lod(0.04, 2, 100.0, 0),
+            compute_lod(0.04, 2, 20.0, 0)
+        );
     }
 }

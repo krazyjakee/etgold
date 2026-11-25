@@ -121,7 +121,11 @@ pub fn music_from_configstring(index: u16, value: &str) -> Option<MusicCommand> 
 pub fn music_from_configstrings(configstrings: &BTreeMap<u16, String>) -> Vec<MusicCommand> {
     [CS_MUSIC, CS_MUSIC_QUEUE]
         .into_iter()
-        .filter_map(|i| configstrings.get(&i).and_then(|v| music_from_configstring(i, v)))
+        .filter_map(|i| {
+            configstrings
+                .get(&i)
+                .and_then(|v| music_from_configstring(i, v))
+        })
         .filter(|c| !matches!(c, MusicCommand::Queue { track } if track.is_empty()))
         .collect()
 }
@@ -371,7 +375,10 @@ mod tests {
         assert_eq!(m.fade.value(1000.0), 0.0);
         assert!((m.fade.value(2000.0) - 0.5).abs() < 1e-6);
         assert_eq!(m.fade.value(3000.0), 1.0);
-        assert!(m.tick(1000.0).is_empty(), "fading in does not stop the stream");
+        assert!(
+            m.tick(1000.0).is_empty(),
+            "fading in does not stop the stream"
+        );
         // The loop restarts when the track ends.
         assert_eq!(
             m.on_track_finished(),
@@ -384,10 +391,19 @@ mod tests {
     #[test]
     fn queued_loop_starts_after_one_shot_ends() {
         let mut m = MusicState::default();
-        m.apply(&parse_music_server_command("mu_start sound/music/a.wav").unwrap(), 0.0);
-        m.apply(&parse_music_server_command("mu_play sound/music/once.wav").unwrap(), 0.0);
+        m.apply(
+            &parse_music_server_command("mu_start sound/music/a.wav").unwrap(),
+            0.0,
+        );
+        m.apply(
+            &parse_music_server_command("mu_play sound/music/once.wav").unwrap(),
+            0.0,
+        );
         assert_eq!(m.loop_track.as_deref(), Some("sound/music/a.wav"));
-        m.apply(&music_from_configstring(CS_MUSIC_QUEUE, "sound/music/loop.wav").unwrap(), 0.0);
+        m.apply(
+            &music_from_configstring(CS_MUSIC_QUEUE, "sound/music/loop.wav").unwrap(),
+            0.0,
+        );
         assert_eq!(
             m.on_track_finished(),
             vec![MusicAction::Play {
@@ -396,7 +412,10 @@ mod tests {
         );
         assert!(m.queue.is_none());
         // mu_play returns to the previous loop afterwards.
-        m.apply(&parse_music_server_command("mu_play sound/music/sting.wav").unwrap(), 0.0);
+        m.apply(
+            &parse_music_server_command("mu_play sound/music/sting.wav").unwrap(),
+            0.0,
+        );
         assert_eq!(
             m.on_track_finished(),
             vec![MusicAction::Play {
@@ -414,7 +433,10 @@ mod tests {
         assert!((m.fade.value(600.0) - 0.5).abs() < 1e-6);
         assert_eq!(m.tick(1100.0), vec![MusicAction::Stop]);
         assert!(m.current.is_none() && m.loop_track.is_none());
-        m.apply(&parse_music_server_command("snd_fade 0 100 1").unwrap(), 0.0);
+        m.apply(
+            &parse_music_server_command("snd_fade 0 100 1").unwrap(),
+            0.0,
+        );
         assert_eq!(m.tick(200.0), vec![MusicAction::Stop, MusicAction::StopAll]);
         m.apply(&parse_music_server_command("rockandroll").unwrap(), 300.0);
         assert_eq!(m.all_fade.value(1300.0), 1.0);

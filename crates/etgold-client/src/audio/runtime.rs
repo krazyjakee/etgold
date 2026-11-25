@@ -144,7 +144,13 @@ pub fn tick_script_speakers(
                     SOUND_RANGE_DEFAULT
                 };
                 let entity = if def.is_global() {
-                    spawn_global_player(&mut commands, handle, def.gain(), AudioBus::Effects, looping)
+                    spawn_global_player(
+                        &mut commands,
+                        handle,
+                        def.gain(),
+                        AudioBus::Effects,
+                        looping,
+                    )
                 } else {
                     spawn_spatial_player(
                         &mut commands,
@@ -196,9 +202,10 @@ pub fn handle_voice_chats(
                 continue;
             };
             if let Some(ms) = out.sprite_ms {
-                sprites
-                    .until_secs
-                    .insert(ev.chat.client_num, time.elapsed_secs_f64() + f64::from(ms) / 1000.0);
+                sprites.until_secs.insert(
+                    ev.chat.client_num,
+                    time.elapsed_secs_f64() + f64::from(ms) / 1000.0,
+                );
             }
             if let Some(line) = out.text {
                 console.write(ConsolePrintEvent(line.clone()));
@@ -329,7 +336,9 @@ pub fn drive_music(
     }
     actions.extend(p.state.tick(now));
 
-    let rate = sample_rate.map_or(NonZeroU32::new(48_000).unwrap_or(NonZeroU32::MIN), |r| r.get());
+    let rate = sample_rate.map_or(NonZeroU32::new(48_000).unwrap_or(NonZeroU32::MIN), |r| {
+        r.get()
+    });
     for action in actions {
         match action {
             MusicAction::Play { path } => {
@@ -403,7 +412,10 @@ pub fn run_announcer(
     let (interval, offset) = if team == Team::Axis {
         (mi.axis_reinforce_interval_ms, mi.axis_reinforce_offset_ms)
     } else {
-        (mi.allies_reinforce_interval_ms, mi.allies_reinforce_offset_ms)
+        (
+            mi.allies_reinforce_interval_ms,
+            mi.allies_reinforce_offset_ms,
+        )
     };
     let reg = &cvars.0;
     let input = AnnouncerInput {

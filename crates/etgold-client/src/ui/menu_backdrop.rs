@@ -137,13 +137,14 @@ pub fn update_menu_backdrop_system(
     ui_scale: Res<UiScale>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut roots: Query<&mut Visibility, With<MenuBackdropRoot>>,
-    mut layers: Query<(&BackdropLayer, &crate::ui::vfs_assets::VfsImageSlot, &mut Node)>,
+    mut layers: Query<(
+        &BackdropLayer,
+        &crate::ui::vfs_assets::VfsImageSlot,
+        &mut Node,
+    )>,
 ) {
     let has_art = ui_images.contains(CLOUDS) || ui_images.contains(LOGO);
-    let on_menu = matches!(
-        screen.get(),
-        UiScreen::MainMenu | UiScreen::ServerBrowser
-    );
+    let on_menu = matches!(screen.get(), UiScreen::MainMenu | UiScreen::ServerBrowser);
     let visible = has_art && on_menu;
     for mut vis in &mut roots {
         vis.set_if_neq(if visible {

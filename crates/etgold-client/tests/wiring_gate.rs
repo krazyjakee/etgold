@@ -22,14 +22,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// `(item, reason)` pairs exempt from the gate.
-const ALLOW: &[(&str, &str)] = &[];
+const ALLOW: &[(&str, &str)] = &[(
+    "CGameOutput::lights",
+    "combat dynamic lights are spawned by the VFX layer (vfx/particles.rs) from the same \
+     muzzle-flash/explosion vfx events; routing CGameOutput.lights too would double-light",
+)];
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
 fn rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
     entries.sort();
     for p in entries {
@@ -103,7 +109,14 @@ fn lex(src: &str) -> (String, Vec<String>) {
                 if k >= b.len() {
                     break;
                 }
-                if b[k] == b'"' && b[k + 1..].iter().take(hashes).filter(|&&h| h == b'#').count() == hashes {
+                if b[k] == b'"'
+                    && b[k + 1..]
+                        .iter()
+                        .take(hashes)
+                        .filter(|&&h| h == b'#')
+                        .count()
+                        == hashes
+                {
                     break;
                 }
                 k += 1;
@@ -239,7 +252,12 @@ fn top_level_names(body: &str, skip_pub: bool) -> Vec<String> {
                 angle = 0;
                 expecting = true;
             }
-            c if expecting && brace == 0 && bracket == 0 && paren == 0 && (c.is_alphabetic() || c == '_') => {
+            c if expecting
+                && brace == 0
+                && bracket == 0
+                && paren == 0
+                && (c.is_alphabetic() || c == '_') =>
+            {
                 let mut end = i + c.len_utf8();
                 while let Some(&(j, n)) = chars.peek() {
                     if n.is_alphanumeric() || n == '_' {
@@ -312,7 +330,12 @@ fn every_cgame_event_variant_has_a_client_consumer() {
     assert!(!client.is_empty(), "no client sources found");
     let mut report = BTreeMap::new();
     let mut missing = Vec::new();
-    for enum_name in ["CGameRenderEvent", "CGameAudioEvent", "VfxKind", "DecalKind"] {
+    for enum_name in [
+        "CGameRenderEvent",
+        "CGameAudioEvent",
+        "VfxKind",
+        "DecalKind",
+    ] {
         let body = item_body(&api, "enum", enum_name)
             .unwrap_or_else(|| panic!("enum {enum_name} not found in engine_api.rs"));
         let variants = top_level_names(body, false);
@@ -322,7 +345,13 @@ fn every_cgame_event_variant_has_a_client_consumer() {
             let consumers: Vec<String> = client
                 .iter()
                 .filter(|f| names_variant(f, enum_name, &v))
-                .map(|f| f.path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+                .map(|f| {
+                    f.path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                })
                 .collect();
             if consumers.is_empty() && !allowed(&item) {
                 missing.push(item.clone());
@@ -403,7 +432,10 @@ fn every_client_message_type_has_a_reader() {
             let attr = &f.compact[i..];
             let Some(end) = attr.find(")]") else { continue };
             let derives = &attr[9..end];
-            if !derives.split(',').any(|d| d.rsplit("::").next() == Some("Message")) {
+            if !derives
+                .split(',')
+                .any(|d| d.rsplit("::").next() == Some("Message"))
+            {
                 continue;
             }
             // Next `struct Name` / `enum Name` after the attribute(s), in compact code.
@@ -443,7 +475,9 @@ fn every_client_message_type_has_a_reader() {
         .collect();
     let unwritten: Vec<&String> = messages.keys().filter(|m| !writers.contains(*m)).collect();
     if !unwritten.is_empty() {
-        println!("note: messages without a MessageWriter<..> producer (may use write_message): {unwritten:?}");
+        println!(
+            "note: messages without a MessageWriter<..> producer (may use write_message): {unwritten:?}"
+        );
     }
     assert!(
         unread.is_empty(),
@@ -467,7 +501,11 @@ fn stock_default_cfg_binds_resolve_to_known_commands() {
             .and_then(|vfs| vfs.read_string("default.cfg").ok())
     });
     let Some(cfg) = cfg else {
-        assert!(!required, "ETGOLD_REQUIRE_LIVE=1 but no default.cfg under {}", et_dir.display());
+        assert!(
+            !required,
+            "ETGOLD_REQUIRE_LIVE=1 but no default.cfg under {}",
+            et_dir.display()
+        );
         eprintln!(
             "\n==== SKIP stock_default_cfg_binds_resolve_to_known_commands: no default.cfg under {} ====\n",
             et_dir.display()
@@ -476,7 +514,12 @@ fn stock_default_cfg_binds_resolve_to_known_commands() {
     };
 
     let mut known = BTreeSet::new();
-    for dir in ["etgold-client/src", "etgold-cgame/src", "etgold-cvar/src", "etgold-net/src"] {
+    for dir in [
+        "etgold-client/src",
+        "etgold-cgame/src",
+        "etgold-cvar/src",
+        "etgold-net/src",
+    ] {
         for f in load(&workspace().join("crates").join(dir)) {
             for s in f.strings {
                 for tok in s.split([' ', ';', '\n', '\t']).filter(|t| !t.is_empty()) {

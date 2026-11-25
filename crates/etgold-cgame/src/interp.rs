@@ -564,7 +564,11 @@ impl SnapshotInterpolator {
             return;
         }
 
-        if let Some(latest) = self.queue.back().or(self.next_snap.as_ref()).or(self.snap.as_ref())
+        if let Some(latest) = self
+            .queue
+            .back()
+            .or(self.next_snap.as_ref())
+            .or(self.snap.as_ref())
             && server_count_changed(latest, &snap)
             && snap.server_time <= latest.server_time
         {
@@ -665,7 +669,10 @@ impl SnapshotInterpolator {
 
         let frac = self.frame_interpolation;
         let cg_time = self.cg_time;
-        let next_time = self.next_snap.as_ref().map_or(snap.server_time, |ns| ns.server_time);
+        let next_time = self
+            .next_snap
+            .as_ref()
+            .map_or(snap.server_time, |ns| ns.server_time);
         // A server restart invalidates every entity's history: hard-cut everything.
         let restarted = self
             .next_snap
@@ -694,7 +701,8 @@ impl SnapshotInterpolator {
 
             let (origin, velocity) = if lerp_pos {
                 let next = next_ent.expect("checked is_some above");
-                let a = bg_evaluate_trajectory_with_gravity(&ent.pos, snap.server_time, self.gravity);
+                let a =
+                    bg_evaluate_trajectory_with_gravity(&ent.pos, snap.server_time, self.gravity);
                 let b = bg_evaluate_trajectory_with_gravity(&next.pos, next_time, self.gravity);
                 (a.lerp(b, frac), (b - a) / snap_dt_sec)
             } else {
@@ -1090,13 +1098,22 @@ mod tests {
         let rider = Vec3::new(100.0, 0.0, 0.0);
         let (out, delta) = adjust_position_for_mover(rider, &turntable, 0, 1000, rider);
         assert!((delta.y - 90.0).abs() < 1e-4);
-        assert!((out - Vec3::new(0.0, 100.0, 0.0)).length() < 1e-3, "{out:?}");
+        assert!(
+            (out - Vec3::new(0.0, 100.0, 0.0)).length() < 1e-3,
+            "{out:?}"
+        );
 
         // Non-movers, the world and out-of-range numbers are left alone.
         let ents = [lift.clone()];
         let p = Vec3::new(1.0, 2.0, 3.0);
-        assert_eq!(adjust_position_for_mover_num(p, 0, &ents, 1000, 1100, p).0, p);
-        assert_eq!(adjust_position_for_mover_num(p, 7, &ents, 1000, 1100, p).0, p);
+        assert_eq!(
+            adjust_position_for_mover_num(p, 0, &ents, 1000, 1100, p).0,
+            p
+        );
+        assert_eq!(
+            adjust_position_for_mover_num(p, 7, &ents, 1000, 1100, p).0,
+            p
+        );
         assert_eq!(
             adjust_position_for_mover_num(p, ENTITYNUM_MAX_NORMAL, &ents, 1000, 1100, p).0,
             p
@@ -1158,7 +1175,13 @@ mod tests {
             },
             entities: vec![EntityState {
                 number: 3,
-                pos: make_tr(TrajectoryType::Interpolate, 0, 0, Vec3::new(x, 0.0, 0.0), Vec3::ZERO),
+                pos: make_tr(
+                    TrajectoryType::Interpolate,
+                    0,
+                    0,
+                    Vec3::new(x, 0.0, 0.0),
+                    Vec3::ZERO,
+                ),
                 ..EntityState::default()
             }],
             ..Snapshot::default()
@@ -1190,7 +1213,11 @@ mod tests {
         assert!((out.velocity.x - 125.0).abs() < 1e-4);
         assert!((out.viewangles.x - 2.5).abs() < 1e-5);
         // Shortest arc 350 -> 10 (+20 degrees), not -340.
-        assert!((out.viewangles.y - 355.0).abs() < 1e-4, "{}", out.viewangles.y);
+        assert!(
+            (out.viewangles.y - 355.0).abs() < 1e-4,
+            "{}",
+            out.viewangles.y
+        );
         // bobCycle 250 -> 6 wraps through 256: 250 + 0.25 * 12 = 253.
         assert_eq!(out.bob_cycle, 253);
         assert!((out.leanf - 0.25).abs() < 1e-6);
@@ -1215,7 +1242,10 @@ mod tests {
         interp.advance_time(1075);
         assert!(interp.next_frame_teleport());
         let ps = interp.interpolated_player_state(false).expect("ps");
-        assert_eq!(ps.origin.x, 100.0, "no lerp across the map before the switch");
+        assert_eq!(
+            ps.origin.x, 100.0,
+            "no lerp across the map before the switch"
+        );
         interp.advance_time(1100);
         let ps = interp.interpolated_player_state(false).expect("ps");
         assert_eq!((ps.client_num, ps.origin.x), (9, 5000.0));
@@ -1275,20 +1305,36 @@ mod tests {
         let mut interp = SnapshotInterpolator::new();
         let client = |x: f32, t: i32| EntityState {
             number: 2,
-            pos: make_tr(TrajectoryType::LinearStop, t, 50, Vec3::new(x, 0.0, 0.0), Vec3::new(1000.0, 0.0, 0.0)),
+            pos: make_tr(
+                TrajectoryType::LinearStop,
+                t,
+                50,
+                Vec3::new(x, 0.0, 0.0),
+                Vec3::new(1000.0, 0.0, 0.0),
+            ),
             ..EntityState::default()
         };
         let mut a = ps_snapshot(1000, 0, 0.0, 0);
         a.entities = vec![client(0.0, 1000)];
         let mut b = ps_snapshot(1050, 0, 0.0, 0);
         // Server corrected the client back to x=20 in the next snapshot.
-        b.entities = vec![client(20.0, 1050), EntityState { number: 7, ..EntityState::default() }];
+        b.entities = vec![
+            client(20.0, 1050),
+            EntityState {
+                number: 7,
+                ..EntityState::default()
+            },
+        ];
         interp.push_snapshot(a);
         interp.push_snapshot(b);
         interp.advance_time(1025);
         let ents = interp.interpolate_entities();
         // Lerp between eval(a, 1000) = 0 and eval(b, 1050) = 20, not extrapolation (25).
-        assert!((ents[0].origin.x - 10.0).abs() < 1e-4, "{:?}", ents[0].origin);
+        assert!(
+            (ents[0].origin.x - 10.0).abs() < 1e-4,
+            "{:?}",
+            ents[0].origin
+        );
         // Entity 7 only exists in the next snapshot: not interpolated until it is current.
         assert_eq!(ents.len(), 1);
     }

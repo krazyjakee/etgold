@@ -47,12 +47,18 @@ fn lifecycle(test: &str, spec: ServerSpec) {
     // 2. map_restart keeps the connection and respawns everyone.
     let restarts = s.map_restarts;
     s.rcon(&server, "map_restart 0");
-    s.run_until("map_restart", Duration::from_secs(20), |s| s.map_restarts > restarts);
+    s.run_until("map_restart", Duration::from_secs(20), |s| {
+        s.map_restarts > restarts
+    });
     s.join_and_spawn(COVERT_STEN, SPAWN_TIMEOUT);
     s.run_scenarios(&quick_scenarios()[..3]);
 
     // 3. Map change: new gamestate, new pure checksums, new real BSP clipmap.
-    let next_map = if spec.map.eq_ignore_ascii_case("goldrush") { "oasis" } else { "goldrush" };
+    let next_map = if spec.map.eq_ignore_ascii_case("goldrush") {
+        "oasis"
+    } else {
+        "goldrush"
+    };
     let gamestates = s.gamestates;
     let map_cmd = if spec.devmap { "devmap" } else { "map" };
     s.rcon(&server, &format!("{map_cmd} {next_map}"));
@@ -67,7 +73,9 @@ fn lifecycle(test: &str, spec: ServerSpec) {
     let gamestates = s.gamestates;
     s.expect_disconnect = true;
     s.client.reconnect().expect("reconnect");
-    s.run_until("reconnect gamestate", CONNECT_TIMEOUT, |s| s.gamestates > gamestates);
+    s.run_until("reconnect gamestate", CONNECT_TIMEOUT, |s| {
+        s.gamestates > gamestates
+    });
     s.wait_active(CONNECT_TIMEOUT);
     s.expect_disconnect = false;
     s.join_and_spawn(COVERT_STEN, SPAWN_TIMEOUT);
@@ -111,17 +119,87 @@ macro_rules! matrix_cell {
 }
 
 // Acceptance matrix: etmain + legacy, sv_pure 1, sv_fps 20/40, pmove_fixed 0/1.
-matrix_cell!(live_matrix_legacy_pure1_fps20_fixed0, "legacy", pure = 1, fps = 20, fixed = false, gametype = Some(2));
-matrix_cell!(live_matrix_legacy_pure1_fps20_fixed1, "legacy", pure = 1, fps = 20, fixed = true, gametype = Some(2));
-matrix_cell!(live_matrix_legacy_pure1_fps40_fixed0, "legacy", pure = 1, fps = 40, fixed = false, gametype = Some(2));
-matrix_cell!(live_matrix_legacy_pure1_fps40_fixed1, "legacy", pure = 1, fps = 40, fixed = true, gametype = Some(2));
-matrix_cell!(live_matrix_etmain_pure1_fps20_fixed0, "etmain", pure = 1, fps = 20, fixed = false, gametype = Some(2));
-matrix_cell!(live_matrix_etmain_pure1_fps20_fixed1, "etmain", pure = 1, fps = 20, fixed = true, gametype = Some(2));
-matrix_cell!(live_matrix_etmain_pure1_fps40_fixed0, "etmain", pure = 1, fps = 40, fixed = false, gametype = Some(2));
-matrix_cell!(live_matrix_etmain_pure1_fps40_fixed1, "etmain", pure = 1, fps = 40, fixed = true, gametype = Some(2));
+matrix_cell!(
+    live_matrix_legacy_pure1_fps20_fixed0,
+    "legacy",
+    pure = 1,
+    fps = 20,
+    fixed = false,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_legacy_pure1_fps20_fixed1,
+    "legacy",
+    pure = 1,
+    fps = 20,
+    fixed = true,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_legacy_pure1_fps40_fixed0,
+    "legacy",
+    pure = 1,
+    fps = 40,
+    fixed = false,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_legacy_pure1_fps40_fixed1,
+    "legacy",
+    pure = 1,
+    fps = 40,
+    fixed = true,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_etmain_pure1_fps20_fixed0,
+    "etmain",
+    pure = 1,
+    fps = 20,
+    fixed = false,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_etmain_pure1_fps20_fixed1,
+    "etmain",
+    pure = 1,
+    fps = 20,
+    fixed = true,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_etmain_pure1_fps40_fixed0,
+    "etmain",
+    pure = 1,
+    fps = 40,
+    fixed = false,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_etmain_pure1_fps40_fixed1,
+    "etmain",
+    pure = 1,
+    fps = 40,
+    fixed = true,
+    gametype = Some(2)
+);
 // sv_pure 0 and a gametype variant (stopwatch).
-matrix_cell!(live_matrix_legacy_pure0_fps20_fixed0, "legacy", pure = 0, fps = 20, fixed = false, gametype = Some(2));
-matrix_cell!(live_matrix_legacy_stopwatch_fps20, "legacy", pure = 1, fps = 20, fixed = false, gametype = Some(3));
+matrix_cell!(
+    live_matrix_legacy_pure0_fps20_fixed0,
+    "legacy",
+    pure = 0,
+    fps = 20,
+    fixed = false,
+    gametype = Some(2)
+);
+matrix_cell!(
+    live_matrix_legacy_stopwatch_fps20,
+    "legacy",
+    pure = 1,
+    fps = 20,
+    fixed = false,
+    gametype = Some(3)
+);
 
 /// Full trajectory set (incl. prone against a wall, overheat, BSP-discovered water and ladder
 /// via `setviewpos`) on a real stock map.
@@ -204,7 +282,7 @@ fn live_netsim_loss_jitter_reorder() {
         10,
         Duration::from_millis(30),
         Duration::from_millis(60),
-        0x5eed_e7_90_1d,
+        0x005e_ede7_901d,
     );
     let mut opts = SessionOptions::new(&format!("{test} [{}]", spec.label()), spec.sv_fps);
     // Lost usercmds legitimately change the server's pmove msec, so the parity oracle is off.
@@ -223,7 +301,11 @@ fn live_netsim_loss_jitter_reorder() {
         "[{test}] proxy {stats:?}; snapshots={} invalid={} protocol_errors={:?}",
         s.snapshots, s.invalid_snapshots, s.protocol_errors
     );
-    assert!(s.disconnects.is_empty(), "disconnected under impairment: {:?}", s.disconnects);
+    assert!(
+        s.disconnects.is_empty(),
+        "disconnected under impairment: {:?}",
+        s.disconnects
+    );
     assert!(
         s.protocol_errors.is_empty(),
         "Netchan / XOR / Huffman desync under impairment: {:?}",

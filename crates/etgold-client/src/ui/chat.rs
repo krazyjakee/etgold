@@ -34,8 +34,16 @@ impl Plugin for ChatPlugin {
 /// `cg_teamChatTime`, `cg_teamChatHeight`, `cg_teamChatsOnly`, `cg_teamChatMention`.
 pub fn register_chat_cvars(cvars: &mut CvarStore) {
     let reg = &mut cvars.0;
-    let _ = reg.register_i32("cg_teamChatTime", DEFAULT_TEAM_CHAT_TIME_MS, CvarFlags::ARCHIVE);
-    let _ = reg.register_i32("cg_teamChatHeight", DEFAULT_TEAM_CHAT_HEIGHT, CvarFlags::ARCHIVE);
+    let _ = reg.register_i32(
+        "cg_teamChatTime",
+        DEFAULT_TEAM_CHAT_TIME_MS,
+        CvarFlags::ARCHIVE,
+    );
+    let _ = reg.register_i32(
+        "cg_teamChatHeight",
+        DEFAULT_TEAM_CHAT_HEIGHT,
+        CvarFlags::ARCHIVE,
+    );
     let _ = reg.register_i32("cg_teamChatsOnly", 0, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_teamChatMention", 1, CvarFlags::ARCHIVE);
 }
@@ -100,10 +108,9 @@ pub fn format_chat_line(
                 text = match body.strip_prefix("[nol]") {
                     Some(rest) => format!("({}^7)^{color}: {rest}", chat.sender_name),
                     None => match chat.location {
-                        Some(loc) => format!(
-                            "({}^7)^3({loc}^3)^{color}: {}",
-                            chat.sender_name, chat.text
-                        ),
+                        Some(loc) => {
+                            format!("({}^7)^3({loc}^3)^{color}: {}", chat.sender_name, chat.text)
+                        }
                         None => format!("({}^7)^{color}: {}", chat.sender_name, chat.text),
                     },
                 };
@@ -184,10 +191,7 @@ impl LocationGrid {
             (cells - cells.trunc()) * step[i]
         };
         Self {
-            start: [
-                world_mins[0] + 0.5 * frac(0),
-                world_mins[1] - 0.5 * frac(1),
-            ],
+            start: [world_mins[0] + 0.5 * frac(0), world_mins[1] - 0.5 * frac(1)],
             step,
         }
     }
@@ -242,17 +246,31 @@ mod tests {
 
     #[test]
     fn mention_highlights_lines_naming_the_local_player() {
-        let at = format_chat_line(&chat("^1Bob^7: ^2hey @play", false, None), 1, "^4Player", true);
+        let at = format_chat_line(
+            &chat("^1Bob^7: ^2hey @play", false, None),
+            1,
+            "^4Player",
+            true,
+        );
         assert!(at.mentioned);
         assert!(at.text.starts_with(MENTION_PREFIX));
-        let plain = format_chat_line(&chat("^1Bob^7: ^2nice shot player", false, None), 1, "Player", true);
+        let plain = format_chat_line(
+            &chat("^1Bob^7: ^2nice shot player", false, None),
+            1,
+            "Player",
+            true,
+        );
         assert!(plain.mentioned);
         let none = format_chat_line(&chat("^1Bob^7: ^2hello", false, None), 1, "Player", true);
         assert!(!none.mentioned);
         // Too short, disabled, or our own line.
         assert!(!format_chat_line(&chat("^1Bob^7: @pl", false, None), 1, "Player", true).mentioned);
-        assert!(!format_chat_line(&chat("^1Bob^7: player", false, None), 1, "Player", false).mentioned);
-        assert!(!format_chat_line(&chat("^1Bob^7: player", false, None), 3, "Player", true).mentioned);
+        assert!(
+            !format_chat_line(&chat("^1Bob^7: player", false, None), 1, "Player", false).mentioned
+        );
+        assert!(
+            !format_chat_line(&chat("^1Bob^7: player", false, None), 3, "Player", true).mentioned
+        );
     }
 
     #[test]
@@ -260,7 +278,11 @@ mod tests {
         assert!(hidden_by_team_chats_only(ChatChannel::Global, true, false));
         assert!(!hidden_by_team_chats_only(ChatChannel::Global, true, true));
         assert!(!hidden_by_team_chats_only(ChatChannel::Team, true, false));
-        assert!(!hidden_by_team_chats_only(ChatChannel::Global, false, false));
+        assert!(!hidden_by_team_chats_only(
+            ChatChannel::Global,
+            false,
+            false
+        ));
     }
 
     #[test]
@@ -268,7 +290,10 @@ mod tests {
         // 8400 x 8400 map: 7 cells of 1200 units, no remainder.
         let grid = LocationGrid::new([-4200.0, 4200.0], [4200.0, -4200.0]);
         assert_eq!(grid.location(-4100.0, 4100.0), "A,0");
-        assert_eq!(grid.location(-4200.0 + 1200.0 * 2.5, 4200.0 - 1200.0 * 3.5), "C,3");
+        assert_eq!(
+            grid.location(-4200.0 + 1200.0 * 2.5, 4200.0 - 1200.0 * 3.5),
+            "C,3"
+        );
         assert_eq!(grid.location(-9999.0, 9999.0), "A,0");
         let same = LocationGrid::from_bounds([-4200.0, -4200.0], [4200.0, 4200.0]);
         assert_eq!(same, grid);

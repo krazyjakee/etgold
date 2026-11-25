@@ -501,8 +501,15 @@ pub const PORT_MOTD: u16 = 27951;
 #[must_use]
 pub fn build_getmotd(challenge: &str, version: &str, platform: &str) -> Vec<u8> {
     let mut info = InfoString::new();
-    for (key, value) in [("challenge", challenge), ("version", version), ("platform", platform)] {
-        let value: String = value.chars().filter(|c| !matches!(c, '\\' | '"' | ';')).collect();
+    for (key, value) in [
+        ("challenge", challenge),
+        ("version", version),
+        ("platform", platform),
+    ] {
+        let value: String = value
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '"' | ';'))
+            .collect();
         let _ = info.set(key, &value);
     }
     build_oob_print(&format!("getmotd \"{}\"", info.to_wire_string()))
@@ -669,7 +676,10 @@ impl ServerStatus {
         }
         out.push_str("\nPlayers:\nnum: score: ping: name:\n");
         for (i, p) in self.players.iter().enumerate() {
-            out.push_str(&format!("{i:<3}  {:<5}  {:<4}  {}\n", p.score, p.ping, p.name));
+            out.push_str(&format!(
+                "{i:<3}  {:<5}  {:<4}  {}\n",
+                p.score, p.ping, p.name
+            ));
         }
         out
     }
@@ -771,10 +781,7 @@ mod tests {
             ServerPrint::classify("[err_dialog]Banned.\n"),
             ServerPrint::Dialog("Banned.\n".to_owned())
         );
-        assert_eq!(
-            ServerPrint::classify("[ERR_DIALOG]x").user_message(),
-            "x"
-        );
+        assert_eq!(ServerPrint::classify("[ERR_DIALOG]x").user_message(), "x");
         assert_eq!(
             ServerPrint::classify("[err_prot]whatever").user_message(),
             PROTOCOL_MISMATCH_ERROR_LONG
@@ -800,9 +807,23 @@ mod tests {
             b"getmotd \"\\challenge\\1234\\version\\0.1.0\\platform\\linuxx86_64\""
         );
         let reply = build_oob_print("motd \"\\challenge\\1234\\motd\\^1Welcome ^7to ET\"\n");
-        assert_eq!(parse_motd_response(&reply, "1234").as_deref(), Some("^1Welcome ^7to ET"));
-        assert_eq!(parse_motd_response(&reply, "999"), None, "challenge mismatch");
-        assert_eq!(parse_motd_response(&build_oob_print("print hi"), "1234"), None);
-        assert_eq!(parse_motd_response(b"motd x", "1234"), None, "missing OOB header");
+        assert_eq!(
+            parse_motd_response(&reply, "1234").as_deref(),
+            Some("^1Welcome ^7to ET")
+        );
+        assert_eq!(
+            parse_motd_response(&reply, "999"),
+            None,
+            "challenge mismatch"
+        );
+        assert_eq!(
+            parse_motd_response(&build_oob_print("print hi"), "1234"),
+            None
+        );
+        assert_eq!(
+            parse_motd_response(b"motd x", "1234"),
+            None,
+            "missing OOB header"
+        );
     }
 }

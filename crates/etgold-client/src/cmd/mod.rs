@@ -98,12 +98,12 @@ fn execute_command_buffer_system(
     }
 
     let mut ctx = CmdContext {
-        buffer: &mut *buffer,
-        registry: &*registry,
+        buffer: &mut buffer,
+        registry: &registry,
         cvars: &mut cvars.0,
-        binds: &mut *binds,
+        binds: &mut binds,
         buttons: &mut input.buttons,
-        console: &mut *console,
+        console: &mut console,
         vfs: session.vfs.as_deref(),
         connected: session.is_connected(),
         dispatched: Vec::new(),

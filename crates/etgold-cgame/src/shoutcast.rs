@@ -115,13 +115,28 @@ pub enum ScoreCommand {
 
 /// `(command, description)` of the score / label commands.
 pub const SCORE_COMMANDS: &[(&str, &str)] = &[
-    ("scPlusRedScore", "Adds a point to the shoutcaster Axis score."),
-    ("scMinusRedScore", "Removes a point from the shoutcaster Axis score."),
+    (
+        "scPlusRedScore",
+        "Adds a point to the shoutcaster Axis score.",
+    ),
+    (
+        "scMinusRedScore",
+        "Removes a point from the shoutcaster Axis score.",
+    ),
     ("scResetRedScore", "Resets the shoutcaster Axis score."),
-    ("scPlusBlueScore", "Adds a point to the shoutcaster Allied score."),
-    ("scMinusBlueScore", "Removes a point from the shoutcaster Allied score."),
+    (
+        "scPlusBlueScore",
+        "Adds a point to the shoutcaster Allied score.",
+    ),
+    (
+        "scMinusBlueScore",
+        "Removes a point from the shoutcaster Allied score.",
+    ),
     ("scResetBlueScore", "Resets the shoutcaster Allied score."),
-    ("scSwapTeamLabels", "Swaps the shoutcaster team names and scores."),
+    (
+        "scSwapTeamLabels",
+        "Swaps the shoutcaster team names and scores.",
+    ),
 ];
 
 impl ScoreCommand {
@@ -256,10 +271,9 @@ pub fn grenade_trail_enabled(shoutcaster: bool, sv_cheats: bool, cvar: i32) -> b
 pub fn grenade_trail_color(weapon: WeaponId) -> Option<[f32; 3]> {
     match weapon {
         WeaponId::SmokeGrenade => Some([0.0, 0.0, 1.0]),
-        WeaponId::GrenadeLauncher
-        | WeaponId::GrenadePineapple
-        | WeaponId::Gpg40
-        | WeaponId::M7 => Some([1.0, 0.0, 0.0]),
+        WeaponId::GrenadeLauncher | WeaponId::GrenadePineapple | WeaponId::Gpg40 | WeaponId::M7 => {
+            Some([1.0, 0.0, 0.0])
+        }
         _ => None,
     }
 }
@@ -321,10 +335,22 @@ mod tests {
         assert_eq!(team_label_text("Axis", 2, 1), "Axis 2");
         assert_eq!(team_label_text("Allies", 3, 3), "3 Allies");
 
-        assert_eq!(ScoreCommand::parse("scPlusRedScore"), Some(ScoreCommand::Plus(Team::Axis)));
-        assert_eq!(ScoreCommand::parse("SCMINUSBLUESCORE"), Some(ScoreCommand::Minus(Team::Allies)));
-        assert_eq!(ScoreCommand::parse("scResetBlueScore"), Some(ScoreCommand::Reset(Team::Allies)));
-        assert_eq!(ScoreCommand::parse("scSwapTeamLabels"), Some(ScoreCommand::SwapLabels));
+        assert_eq!(
+            ScoreCommand::parse("scPlusRedScore"),
+            Some(ScoreCommand::Plus(Team::Axis))
+        );
+        assert_eq!(
+            ScoreCommand::parse("SCMINUSBLUESCORE"),
+            Some(ScoreCommand::Minus(Team::Allies))
+        );
+        assert_eq!(
+            ScoreCommand::parse("scResetBlueScore"),
+            Some(ScoreCommand::Reset(Team::Allies))
+        );
+        assert_eq!(
+            ScoreCommand::parse("scSwapTeamLabels"),
+            Some(ScoreCommand::SwapLabels)
+        );
         assert_eq!(ScoreCommand::parse("scPlusGreenScore"), None);
         for (name, _) in SCORE_COMMANDS {
             assert!(ScoreCommand::parse(name).is_some(), "{name}");
@@ -369,8 +395,10 @@ mod tests {
                 ping: 0,
             },
         );
-        let mut ps = PlayerState::default();
-        ps.client_num = 2;
+        let mut ps = PlayerState {
+            client_num: 2,
+            ..PlayerState::default()
+        };
         ps.stats[STAT_HEALTH] = 90;
         assert_eq!(player_health(Some(&ps), &tinfo, 2), 90);
         assert_eq!(player_health(Some(&ps), &tinfo, 1), 64);
@@ -385,8 +413,14 @@ mod tests {
         assert!(grenade_trail_enabled(false, true, 1));
         assert!(!grenade_trail_enabled(true, false, 0));
         assert!(!grenade_trail_enabled(false, false, 1));
-        assert_eq!(grenade_trail_color(WeaponId::SmokeGrenade), Some([0.0, 0.0, 1.0]));
-        assert_eq!(grenade_trail_color(WeaponId::GrenadeLauncher), Some([1.0, 0.0, 0.0]));
+        assert_eq!(
+            grenade_trail_color(WeaponId::SmokeGrenade),
+            Some([0.0, 0.0, 1.0])
+        );
+        assert_eq!(
+            grenade_trail_color(WeaponId::GrenadeLauncher),
+            Some([1.0, 0.0, 0.0])
+        );
         assert_eq!(grenade_trail_color(WeaponId::Mp40), None);
     }
 }

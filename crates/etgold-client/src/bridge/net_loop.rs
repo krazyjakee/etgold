@@ -19,8 +19,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{
-    CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
-    DecalKind as CgDecalKind, VfxKind, events::et_events_base,
+    CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi, DecalKind as CgDecalKind, VfxKind,
+    events::et_events_base,
 };
 use etgold_cvar::{CmdArgs, CvarRegistry};
 use etgold_net::{
@@ -34,15 +34,15 @@ use tracing::{debug, info, warn};
 use super::ClientGameSession;
 use super::download::{missing_downloads, missing_pak_names, referenced_paks};
 use super::viewmodels;
-use crate::ui::connection::{ConnectionUiState, classify_drop};
 use crate::audio::{PlaySoundEvent, et_pos_to_bevy};
 use crate::input::{ConsoleCommandEvent, InputState};
-use crate::vfx::gore::GoreSettings;
 use crate::render::{LoadMapRequest, LoadedMapAssets};
+use crate::ui::connection::{ConnectionUiState, classify_drop};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
     CvarStore, HudViewModel, NetGraphHistory, NetGraphSample, ServerBrowserState, UiScreen,
 };
+use crate::vfx::gore::GoreSettings;
 use crate::vfx::{
     DecalKind, ExplosionKind, ImpactSurface, SmokeKind, SpawnDecalEvent, SpawnVfxEvent,
     et_dir_to_bevy,
@@ -512,7 +512,9 @@ pub fn net_receive_system(
                 ClientEvent::Print { message, .. } => print_console(&mut console, &message),
                 // The following `Disconnected(et://...)` opens the redirect confirmation.
                 ClientEvent::Redirect(url) => {
-                    console.write(ConsolePrintEvent(format!("Server is full, redirect to: {url}")));
+                    console.write(ConsolePrintEvent(format!(
+                        "Server is full, redirect to: {url}"
+                    )));
                 }
                 ClientEvent::Download(msg) => {
                     let step = session.download.on_message(msg);
@@ -626,11 +628,11 @@ pub fn finish_loading_system(
     // `SP_worldspawn` map coordinates and `CG_LoadLocations` named locations (falling back to
     // `target_location` entities).
     let locations = &mut session.cgame.state.map_locations;
-    locations.load_map_entities(bsp.entities.iter().map(|e| {
-        e.properties
+    locations.load_map_entities(
+        bsp.entities
             .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-    }));
+            .map(|e| e.properties.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+    );
     if let Some(text) = session.vfs.as_ref().and_then(|vfs| {
         ["_loc_local.dat", "_loc_override.dat", "_loc.dat"]
             .iter()
@@ -733,8 +735,7 @@ pub fn net_frame_system(
         since_last_send_ms,
         max_packets,
         lan,
-    )
-        && let Err(err) = net.send_packet(false)
+    ) && let Err(err) = net.send_packet(false)
     {
         debug!(%err, "failed to send client packet");
     }
@@ -832,7 +833,10 @@ pub fn route_cgame_output_system(
         sounds.write(crate::audio::play_sound_from_cgame(ev));
     }
     for chat in &out.voice_chat {
-        voice.write(crate::audio::VoiceChatEvent::from_cgame(chat, &session.cgame.state));
+        voice.write(crate::audio::VoiceChatEvent::from_cgame(
+            chat,
+            &session.cgame.state,
+        ));
     }
 
     for ev in &out.vfx {
@@ -900,7 +904,11 @@ pub fn route_cgame_output_system(
             VfxKind::WaterSplash => {
                 splashes.write(crate::render::splash::WaterSplashEvent {
                     pos,
-                    normal: if dir.length_squared() > 0.0 { dir } else { Vec3::Y },
+                    normal: if dir.length_squared() > 0.0 {
+                        dir
+                    } else {
+                        Vec3::Y
+                    },
                     radius: 16.0 * ev.scale.max(0.25),
                     duration_sec: if ev.duration_ms > 0 {
                         ev.duration_ms as f32 / 1000.0

@@ -35,7 +35,12 @@ const HUD_BORDER: Color = Color::srgba(0.5, 0.5, 0.5, 0.5);
 /// `CG_SpawnTimerText`: seconds until the enemy spawns, wrapping every `period_s`, counted from
 /// the `timerSet` moment `set_ms` (both relative to `cgs.levelStartTime`). `None` when unset.
 #[must_use]
-pub fn spawn_timer_secs(time_limit_ms: i32, elapsed_ms: i32, set_ms: i32, period_s: i32) -> Option<i32> {
+pub fn spawn_timer_secs(
+    time_limit_ms: i32,
+    elapsed_ms: i32,
+    set_ms: i32,
+    period_s: i32,
+) -> Option<i32> {
     if set_ms < 0 || period_s <= 0 {
         return None;
     }
@@ -130,13 +135,25 @@ pub fn register_timer_cvars(cvars: &mut CvarStore) {
 
 /// Console commands dispatched to [`handle_timer_commands_system`].
 pub const TIMER_COMMANDS: &[(&str, &str)] = &[
-    ("timerSet", "Starts the enemy spawn timer: timerSet [1-60] (no argument disables it)."),
+    (
+        "timerSet",
+        "Starts the enemy spawn timer: timerSet [1-60] (no argument disables it).",
+    ),
     ("timerReset", "Restarts the enemy spawn timer now."),
     ("resetTimer", "Restarts the enemy spawn timer now (ETPro)."),
     ("sharetimer", "Shares the enemy spawn timer with the team."),
-    ("sharetimer_buddy", "Shares the enemy spawn timer with the fireteam."),
-    ("sharetimerNL", "Shares the enemy spawn timer with the team (no location)."),
-    ("sharetimer_buddyNL", "Shares the enemy spawn timer with the fireteam (no location)."),
+    (
+        "sharetimer_buddy",
+        "Shares the enemy spawn timer with the fireteam.",
+    ),
+    (
+        "sharetimerNL",
+        "Shares the enemy spawn timer with the team (no location).",
+    ),
+    (
+        "sharetimer_buddyNL",
+        "Shares the enemy spawn timer with the fireteam (no location).",
+    ),
     ("resetmaxspeed", "Resets the speed meter maximum."),
 ];
 
@@ -237,7 +254,11 @@ fn handle_timer_commands_system(
                 let Some(timer) = current_spawn_timer(&hud, &cvars) else {
                     continue;
                 };
-                let configured = cvars.0.get_str("cg_sharetimerText").unwrap_or("").to_owned();
+                let configured = cvars
+                    .0
+                    .get_str("cg_sharetimerText")
+                    .unwrap_or("")
+                    .to_owned();
                 let template = if configured.is_empty() {
                     ev.0.args_from(1)
                 } else {
@@ -331,7 +352,11 @@ impl Readout {
     const fn boxed(self) -> bool {
         !matches!(
             self,
-            Self::WarmupTitle | Self::WarmupText | Self::Reinforcement | Self::LivesLeft | Self::Demo
+            Self::WarmupTitle
+                | Self::WarmupText
+                | Self::Reinforcement
+                | Self::LivesLeft
+                | Self::Demo
         )
     }
 
@@ -394,10 +419,7 @@ fn spawn_timer_readouts_system(mut commands: Commands, root: Query<Entity, With<
                 },
             ));
             if readout.boxed() {
-                e.insert((
-                    BackgroundColor(HUD_BG),
-                    BorderColor::all(HUD_BORDER),
-                ));
+                e.insert((BackgroundColor(HUD_BG), BorderColor::all(HUD_BORDER)));
             }
         }
         hud.spawn((
@@ -495,12 +517,24 @@ fn update_timer_readouts_system(
                     .map_or(0, |d| d.as_secs());
                 format!("^7{}", format_clock_utc(secs))
             }),
-            Readout::Fps => (on("cg_drawFPS", 0) && avg > 0.0)
-                .then(|| format!("^7{:.0} FPS", 1.0 / avg)),
-            Readout::Ping => on("cg_drawPing", 0)
-                .then(|| format!("^7{} MS", fb.ping_ms.map_or("-".to_owned(), |p| p.to_string()))),
+            Readout::Fps => {
+                (on("cg_drawFPS", 0) && avg > 0.0).then(|| format!("^7{:.0} FPS", 1.0 / avg))
+            }
+            Readout::Ping => on("cg_drawPing", 0).then(|| {
+                format!(
+                    "^7{} MS",
+                    fb.ping_ms.map_or("-".to_owned(), |p| p.to_string())
+                )
+            }),
             Readout::Speed => on("cg_drawSpeed", 0).then(|| {
-                format!("^7{}", format_speed(speed.speed, speed.max, reg.get_i32("cg_drawUnit").unwrap_or(0)))
+                format!(
+                    "^7{}",
+                    format_speed(
+                        speed.speed,
+                        speed.max,
+                        reg.get_i32("cg_drawUnit").unwrap_or(0)
+                    )
+                )
             }),
             Readout::Snapshot => on("cg_drawSnapshot", 0).then(|| {
                 format!(
@@ -556,7 +590,11 @@ fn update_lagometer_system(
         && hud.feedback.lag_frame_offset_ms.is_some()
         && layout.as_ref().is_none_or(|l| l.draws("lagometer"));
     for mut node in &mut root {
-        let display = if visible { Display::Flex } else { Display::None };
+        let display = if visible {
+            Display::Flex
+        } else {
+            Display::None
+        };
         if node.display != display {
             node.display = display;
         }
@@ -627,7 +665,14 @@ mod tests {
         // 10:42 left, spawn in 12 s -> enemy spawns at :30.
         let cmd = sharetimer_command(642_000, 12, 30, "", false, false);
         assert_eq!(cmd, "say_team Enemy spawns every 30 seconds: next at 30");
-        let cmd = sharetimer_command(605_000, 12, 20, "next ${nextspawn} / ${enemylimbotime}", true, true);
+        let cmd = sharetimer_command(
+            605_000,
+            12,
+            20,
+            "next ${nextspawn} / ${enemylimbotime}",
+            true,
+            true,
+        );
         assert_eq!(cmd, "say_buddy [nol]next 53 / 20");
     }
 

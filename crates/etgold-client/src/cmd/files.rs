@@ -68,7 +68,10 @@ fn file_name(path: &str) -> &str {
 fn cmd_writeconfig(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     let mut arg = 1;
     let mut nodefaults = false;
-    if matches!(args.argv(1).to_ascii_lowercase().as_str(), "-nd" | "-no-defaults") {
+    if matches!(
+        args.argv(1).to_ascii_lowercase().as_str(),
+        "-nd" | "-no-defaults"
+    ) {
         nodefaults = true;
         arg = 2;
     }
@@ -84,10 +87,16 @@ fn cmd_writeconfig(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     }
     let base = file_name(&filename);
     if base.eq_ignore_ascii_case("default.cfg") || base.eq_ignore_ascii_case("default_left.cfg") {
-        ctx.print(format!("Com_WriteConfig_f: filename '{filename}' is reserved."));
+        ctx.print(format!(
+            "Com_WriteConfig_f: filename '{filename}' is reserved."
+        ));
         return;
     }
-    let suffix = if nodefaults { " (no default values)" } else { "" };
+    let suffix = if nodefaults {
+        " (no default values)"
+    } else {
+        ""
+    };
     ctx.print(format!("Writing {filename}{suffix}."));
     let text = config_text(ctx.cvars, ctx.binds, nodefaults);
     if let Err(err) = write_home_file(ctx.cvars, &filename, &text) {

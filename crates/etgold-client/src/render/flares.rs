@@ -64,7 +64,10 @@ pub fn corona_color(ent: &BspEntity) -> Vec3 {
 pub fn extract_flare_sources(bsp: &BspMap) -> Vec<FlareSource> {
     let mut out = Vec::new();
     for ent in &bsp.entities {
-        if !ent.classname().is_some_and(|c| c.eq_ignore_ascii_case("corona")) {
+        if !ent
+            .classname()
+            .is_some_and(|c| c.eq_ignore_ascii_case("corona"))
+        {
             continue;
         }
         if ent.get("targetname").is_some()
@@ -267,7 +270,14 @@ pub fn update_flares_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     collision: Res<MapCollision>,
-    cameras: Query<(&GlobalTransform, &Projection), (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    cameras: Query<
+        (&GlobalTransform, &Projection),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     mut flares: Query<(&mut FlareBillboard, &mut Transform, &mut Visibility)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -387,9 +397,21 @@ mod tests {
         assert!((near - 2.0 * (6.25 + 8.0)).abs() < 1e-3);
         assert!((far - 2.0 * (62.5 + 8.0)).abs() < 1e-2);
 
-        assert!(flare_in_view_cone(Vec3::new(100.0, 10.0, 0.0), Vec3::X, fov));
-        assert!(!flare_in_view_cone(Vec3::new(-100.0, 0.0, 0.0), Vec3::X, fov));
-        assert!(!flare_in_view_cone(Vec3::new(10.0, 100.0, 0.0), Vec3::X, fov));
+        assert!(flare_in_view_cone(
+            Vec3::new(100.0, 10.0, 0.0),
+            Vec3::X,
+            fov
+        ));
+        assert!(!flare_in_view_cone(
+            Vec3::new(-100.0, 0.0, 0.0),
+            Vec3::X,
+            fov
+        ));
+        assert!(!flare_in_view_cone(
+            Vec3::new(10.0, 100.0, 0.0),
+            Vec3::X,
+            fov
+        ));
     }
 
     #[test]

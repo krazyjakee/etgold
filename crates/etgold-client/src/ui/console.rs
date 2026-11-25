@@ -489,7 +489,11 @@ impl ConsoleState {
             self.push_line_skip_notify(info);
             return;
         }
-        let head = format!("{}{}", slash.map(String::from).unwrap_or_default(), result.head);
+        let head = format!(
+            "{}{}",
+            slash.map(String::from).unwrap_or_default(),
+            result.head
+        );
         match result.matches.len() {
             0 => {}
             1 => self.input_line = format!("{head}{} ", result.matches[0]),
@@ -586,7 +590,10 @@ pub fn console_keys_system(
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let shift_esc = shift && keys.just_pressed(KeyCode::Escape);
     let bound = || {
-        let value = cvars.0.get_str("cl_consoleKeys").unwrap_or(DEFAULT_CONSOLE_KEYS);
+        let value = cvars
+            .0
+            .get_str("cl_consoleKeys")
+            .unwrap_or(DEFAULT_CONSOLE_KEYS);
         parse_console_keys(value)
             .into_iter()
             .any(|k| k != KeyCode::Backquote && keys.just_pressed(k))
@@ -648,7 +655,9 @@ pub fn render_console_and_devtools_system(
             .0
             .get_f32("con_defaultHeight")
             .unwrap_or(DEFAULT_CONSOLE_HEIGHT);
-        console.size.fraction(default_height, viewport_height, row_height)
+        console
+            .size
+            .fraction(default_height, viewport_height, row_height)
     } else {
         0.0
     };
@@ -723,7 +732,9 @@ fn render_notify_lines(
     cvars: &CvarRegistry,
     now: f64,
 ) {
-    let notify_time = cvars.get_f32("con_notifytime").unwrap_or(DEFAULT_NOTIFY_TIME);
+    let notify_time = cvars
+        .get_f32("con_notifytime")
+        .unwrap_or(DEFAULT_NOTIFY_TIME);
     let max_lines = cvars
         .get_i32("con_numNotifies")
         .map_or(DEFAULT_NUM_NOTIFIES, |n| usize::try_from(n).unwrap_or(0))
@@ -812,7 +823,6 @@ fn render_dropdown_console(
 ) {
     let viewport = ctx.viewport_rect();
     let height = (viewport.height() * console.open_fraction - 20.0).max(40.0);
-    let mut clipboard = clipboard;
 
     egui::Area::new(egui::Id::new("etgold_dropdown_console"))
         .fixed_pos(egui::pos2(0.0, 0.0))
@@ -865,7 +875,11 @@ fn render_dropdown_console(
                     // Scrollback: the rows ending `scroll_offset` lines before the newest,
                     // drawn bottom-up and clipped at the top (`Con_DrawSolidConsole`).
                     let show_matches = console.completion_active();
-                    let reserved = if show_matches { 72.0 + view.row_height } else { 72.0 };
+                    let reserved = if show_matches {
+                        72.0 + view.row_height
+                    } else {
+                        72.0
+                    };
                     let scroll_height = (height - reserved).max(view.row_height);
                     let rows = (scroll_height / view.row_height).floor().max(1.0) as usize;
                     let (rect, response) = ui.allocate_exact_size(
@@ -916,11 +930,12 @@ fn render_dropdown_console(
                         ui.horizontal(|ui| {
                             for (i, cand) in console.completion_candidates.iter().enumerate() {
                                 let selected = console.completion_index == Some(i);
-                                let text = egui::RichText::new(cand).monospace().color(if selected {
-                                    egui_colors::BG_DARK
-                                } else {
-                                    egui_colors::TEXT_MUTED
-                                });
+                                let text =
+                                    egui::RichText::new(cand).monospace().color(if selected {
+                                        egui_colors::BG_DARK
+                                    } else {
+                                        egui_colors::TEXT_MUTED
+                                    });
                                 let text = if selected {
                                     text.background_color(egui_colors::ACCENT_GOLD)
                                 } else {
@@ -974,12 +989,14 @@ fn render_dropdown_console(
                                 cmd_writer.write(ConsoleCommandEvent("clear".to_owned()));
                             }
                             let pasted = if keys.paste {
-                                clipboard.as_deref_mut().and_then(EguiClipboard::get_text)
+                                clipboard.and_then(EguiClipboard::get_text)
                             } else {
                                 None
                             };
                             if let Some(text) = pasted {
-                                console.input_line.push_str(text.lines().next().unwrap_or(""));
+                                console
+                                    .input_line
+                                    .push_str(text.lines().next().unwrap_or(""));
                                 set_cursor_to_end(ui, resp.id, &console.input_line);
                             }
                         }
@@ -1264,9 +1281,15 @@ mod tests {
     fn completion_fixture() -> (CvarRegistry, CommandRegistry) {
         use etgold_cvar::CvarFlags;
         let mut cvars = CvarRegistry::new();
-        cvars.register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE).unwrap();
-        cvars.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
-        cvars.register_i32("cg_fovMax", 120, CvarFlags::ARCHIVE).unwrap();
+        cvars
+            .register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register_i32("cg_fov", 90, CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register_i32("cg_fovMax", 120, CvarFlags::ARCHIVE)
+            .unwrap();
         (cvars, CommandRegistry::with_builtins())
     }
 
@@ -1326,12 +1349,20 @@ mod tests {
         for n in 1..=count {
             console.complete_input(&ctx, false, false);
             assert_eq!(console.input_line, format!("bind MOUSE{n}"));
-            assert_eq!(console.completion_index, Some(n - 1), "highlighted candidate");
+            assert_eq!(
+                console.completion_index,
+                Some(n - 1),
+                "highlighted candidate"
+            );
         }
         console.complete_input(&ctx, false, false);
         assert_eq!(console.input_line, "bind MOUSE1", "wraps around");
         console.complete_input(&ctx, true, false);
-        assert_eq!(console.input_line, format!("bind MOUSE{count}"), "Shift+Tab goes back");
+        assert_eq!(
+            console.input_line,
+            format!("bind MOUSE{count}"),
+            "Shift+Tab goes back"
+        );
 
         // Editing the line starts a fresh completion.
         console.input_line = "cg_fo".to_owned();
@@ -1413,7 +1444,11 @@ mod tests {
         console.scroll_up(4);
         assert_eq!(console.visible_lines(3), vec!["l3", "l4", "l5"]);
         console.push_line("l10");
-        assert_eq!(console.visible_lines(3), vec!["l3", "l4", "l5"], "view stays put");
+        assert_eq!(
+            console.visible_lines(3),
+            vec!["l3", "l4", "l5"],
+            "view stays put"
+        );
         console.scroll_to_top();
         assert_eq!(console.visible_lines(3), vec!["l0"]);
         console.scroll_down(2);
@@ -1431,7 +1466,11 @@ mod tests {
         assert_eq!(toggle_console(None, true, false), Some(Short));
         assert_eq!(toggle_console(None, false, true), Some(Full));
         assert_eq!(toggle_console(Some(Normal), false, false), None);
-        assert_eq!(toggle_console(Some(Normal), true, false), Some(Short), "resize");
+        assert_eq!(
+            toggle_console(Some(Normal), true, false),
+            Some(Short),
+            "resize"
+        );
         assert_eq!(toggle_console(Some(Short), true, false), None);
         assert_eq!(toggle_console(Some(Short), false, true), Some(Full));
         assert_eq!(toggle_console(Some(Full), false, true), None);
@@ -1440,7 +1479,11 @@ mod tests {
         assert_eq!(Normal.fraction(0.5, 1000.0, 15.0), 0.5);
         let short = Short.fraction(0.5, 1000.0, 15.0);
         assert!((short - 0.152).abs() < 1e-4);
-        assert_eq!(Normal.fraction(0.05, 1000.0, 15.0), short, "clamped to the short size");
+        assert_eq!(
+            Normal.fraction(0.05, 1000.0, 15.0),
+            short,
+            "clamped to the short size"
+        );
 
         assert_eq!(
             parse_console_background("0.2 0.2 0.2 0.8"),
@@ -1449,27 +1492,42 @@ mod tests {
         assert_eq!(parse_console_background(""), None);
         assert_eq!(parse_console_background("1 x 0"), None);
 
-        assert_eq!(parse_console_keys(DEFAULT_CONSOLE_KEYS), vec![KeyCode::Backquote]);
-        assert_eq!(parse_console_keys("F1 0x7e bogus"), vec![KeyCode::F1, KeyCode::Backquote]);
+        assert_eq!(
+            parse_console_keys(DEFAULT_CONSOLE_KEYS),
+            vec![KeyCode::Backquote]
+        );
+        assert_eq!(
+            parse_console_keys("F1 0x7e bogus"),
+            vec![KeyCode::F1, KeyCode::Backquote]
+        );
     }
 
     #[test]
     fn notify_lines_expire_after_notify_time() {
         let mut console = ConsoleState::default();
-        assert!(console.notify_lines(0.0, 7.0, 4).is_empty(), "banner is not notify text");
+        assert!(
+            console.notify_lines(0.0, 7.0, 4).is_empty(),
+            "banner is not notify text"
+        );
         console.now = 10.0;
         console.push_line("^2first");
         console.now = 12.0;
         console.print_text("second\nthird\n");
         console.print_text("[skipnotify]hidden");
 
-        assert_eq!(console.notify_lines(12.5, 3.0, 4), vec!["^2first", "second", "third"]);
+        assert_eq!(
+            console.notify_lines(12.5, 3.0, 4),
+            vec!["^2first", "second", "third"]
+        );
         // Only the last `con_numNotifies` lines are candidates.
         assert_eq!(console.notify_lines(12.5, 3.0, 2), vec!["second", "third"]);
         // `first` expires after con_notifytime seconds, the rest a bit later.
         assert_eq!(console.notify_lines(13.5, 3.0, 4), vec!["second", "third"]);
         assert!(console.notify_lines(15.0, 3.0, 4).is_empty());
-        assert_eq!(console.scrollback.back().map(String::as_str), Some("hidden"));
+        assert_eq!(
+            console.scrollback.back().map(String::as_str),
+            Some("hidden")
+        );
 
         console.clear_notify();
         assert!(console.notify_lines(12.5, 3.0, 4).is_empty());

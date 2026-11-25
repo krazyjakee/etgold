@@ -738,7 +738,10 @@ fn parses_all_pak0_shaders_when_local_etlegacy_present() {
     }
     let mut keys: Vec<_> = warned.into_iter().collect();
     keys.sort();
-    assert!(keys.is_empty(), "stock shader scripts emitted warnings: {keys:?}");
+    assert!(
+        keys.is_empty(),
+        "stock shader scripts emitted warnings: {keys:?}"
+    );
 }
 
 #[test]
@@ -969,7 +972,12 @@ fn q3map_baseshader_inheritance_fills_missing_properties() {
     assert!(stageless.expects_lightmap());
 
     // Cycles and missing bases degrade gracefully.
-    assert!(lib.get("textures/terrain/lm_cycle_a").expect("a").stages.is_empty());
+    assert!(
+        lib.get("textures/terrain/lm_cycle_a")
+            .expect("a")
+            .stages
+            .is_empty()
+    );
     assert!(lib.get("textures/terrain/lm_missing_base").is_some());
 
     // Re-resolving is idempotent.
@@ -1029,7 +1037,10 @@ fn parses_fogvars_waterfogvars_and_distance_cull() {
     assert_eq!(hazy.color, Vec3::new(0.5, 0.6, 0.7));
 
     let cull = defs[3].distance_cull.expect("distanceCull");
-    assert_eq!((cull.inner, cull.outer, cull.alpha_threshold), (512.0, 1792.0, 0.49));
+    assert_eq!(
+        (cull.inner, cull.outer, cull.alpha_threshold),
+        (512.0, 1792.0, 0.49)
+    );
     assert!(cull.is_visible_at(0.0));
     assert!(cull.is_visible_at(1000.0));
     assert!(!cull.is_visible_at(1500.0));

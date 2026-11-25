@@ -233,7 +233,11 @@ impl DemoReader {
 
     /// Scans demo file bytes with [`DEFAULT_MAX_REWIND_BACKUPS`] keyframes.
     pub fn from_bytes(bytes: &[u8], profile: ProtocolProfile) -> Result<Self, NetError> {
-        Self::from_records(read_demo_messages(bytes), profile, DEFAULT_MAX_REWIND_BACKUPS)
+        Self::from_records(
+            read_demo_messages(bytes),
+            profile,
+            DEFAULT_MAX_REWIND_BACKUPS,
+        )
     }
 
     /// Scans `(sequence, message)` records once, collecting [`DemoInfo`] and up to
@@ -283,7 +287,11 @@ impl DemoReader {
             for ev in &msg.events {
                 match ev {
                     ServerEvent::Gamestate(gs) => {
-                        info.map = gs.server_info().get("mapname").unwrap_or_default().to_owned();
+                        info.map = gs
+                            .server_info()
+                            .get("mapname")
+                            .unwrap_or_default()
+                            .to_owned();
                         info.client_num = gs.client_num;
                         info.sv_fps = gs.sv_fps();
                     }
@@ -474,7 +482,9 @@ impl DemoReader {
         }
 
         if first_seq.is_none() {
-            return Err(NetError::Command("democlip: no snapshot in range".to_owned()));
+            return Err(NetError::Command(
+                "democlip: no snapshot in range".to_owned(),
+            ));
         }
         Ok(writer.finish()?)
     }
@@ -520,14 +530,29 @@ mod tests {
     fn seek_plan_prefers_the_closest_start() {
         let kf = [10_000, 20_000, 30_000];
         // Ahead of the current snapshot with no closer keyframe: keep reading.
-        assert_eq!(plan_seek(Some(12_000), &kf, 15_000, 1_000), SeekPlan::Forward);
+        assert_eq!(
+            plan_seek(Some(12_000), &kf, 15_000, 1_000),
+            SeekPlan::Forward
+        );
         // Far ahead: jump to the keyframe past the current position.
-        assert_eq!(plan_seek(Some(12_000), &kf, 35_000, 1_000), SeekPlan::Keyframe(2));
+        assert_eq!(
+            plan_seek(Some(12_000), &kf, 35_000, 1_000),
+            SeekPlan::Keyframe(2)
+        );
         // Behind: rewind to the last keyframe a second before the target.
-        assert_eq!(plan_seek(Some(32_000), &kf, 20_500, 1_000), SeekPlan::Keyframe(0));
-        assert_eq!(plan_seek(Some(32_000), &kf, 21_000, 1_000), SeekPlan::Keyframe(1));
+        assert_eq!(
+            plan_seek(Some(32_000), &kf, 20_500, 1_000),
+            SeekPlan::Keyframe(0)
+        );
+        assert_eq!(
+            plan_seek(Some(32_000), &kf, 21_000, 1_000),
+            SeekPlan::Keyframe(1)
+        );
         // Before every keyframe, or nothing read yet without a keyframe: restart.
-        assert_eq!(plan_seek(Some(32_000), &kf, 9_500, 1_000), SeekPlan::Restart);
+        assert_eq!(
+            plan_seek(Some(32_000), &kf, 9_500, 1_000),
+            SeekPlan::Restart
+        );
         assert_eq!(plan_seek(None, &[], 5_000, 1_000), SeekPlan::Restart);
         assert_eq!(plan_seek(None, &kf, 25_000, 1_000), SeekPlan::Keyframe(1));
     }

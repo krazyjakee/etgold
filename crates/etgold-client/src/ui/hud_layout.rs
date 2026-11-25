@@ -72,7 +72,9 @@ impl AnchorPoint {
     /// Parses an `anchorPoint_t` number.
     #[must_use]
     pub fn from_i32(v: i32) -> Option<Self> {
-        usize::try_from(v).ok().and_then(|i| Self::ALL.get(i).copied())
+        usize::try_from(v)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
     }
 
     /// `anchorPoint_t` number.
@@ -249,7 +251,11 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("staminabar", VRect::new(4.0, 388.0, 12.0, 72.0), true),
     ("breathbar", VRect::new(4.0, 388.0, 12.0, 72.0), true),
     ("healthbar", VRect::new(24.0, 388.0, 12.0, 72.0), true),
-    ("weaponchargebar", VRect::new(624.0, 388.0, 12.0, 72.0), true),
+    (
+        "weaponchargebar",
+        VRect::new(624.0, 388.0, 12.0, 72.0),
+        true,
+    ),
     ("clipbar", VRect::new(610.0, 388.0, 12.0, 72.0), false),
     ("healthtext", VRect::new(47.0, 465.0, 57.0, 14.0), true),
     ("xptext", VRect::new(108.0, 465.0, 57.0, 14.0), true),
@@ -265,7 +271,11 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("hudhead", VRect::new(44.0, 384.0, 62.0, 80.0), true),
     ("cursorhints", VRect::new(296.0, 260.0, 48.0, 48.0), true),
     ("cursorhintsbar", VRect::new(296.0, 316.0, 48.0, 8.0), true),
-    ("cursorhintstext", VRect::new(344.0, 294.0, 57.0, 14.0), false),
+    (
+        "cursorhintstext",
+        VRect::new(344.0, 294.0, 57.0, 14.0),
+        false,
+    ),
     ("weaponstability", VRect::new(50.0, 208.0, 10.0, 64.0), true),
     ("livesleft", VRect::new(4.0, 360.0, 48.0, 24.0), true),
     ("roundtimer", VRect::new(560.0, 152.0, 77.0, 14.0), true),
@@ -280,7 +290,11 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("missilecamera", VRect::new(4.0, 120.0, 160.0, 120.0), true),
     ("sprinttext", VRect::new(20.0, 384.0, 57.0, 14.0), false),
     ("breathtext", VRect::new(20.0, 384.0, 57.0, 14.0), false),
-    ("weaponchargetext", VRect::new(624.0, 384.0, 57.0, 14.0), false),
+    (
+        "weaponchargetext",
+        VRect::new(624.0, 384.0, 57.0, 14.0),
+        false,
+    ),
     ("fps", VRect::new(580.0, 200.0, 57.0, 14.0), true),
     ("snapshot", VRect::new(580.0, 315.0, 57.0, 28.0), true),
     ("ping", VRect::new(580.0, 216.0, 57.0, 14.0), true),
@@ -288,7 +302,11 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("lagometer", VRect::new(580.0, 232.0, 57.0, 57.0), true),
     ("disconnect", VRect::new(580.0, 216.0, 57.0, 57.0), true),
     ("chat", VRect::new(165.0, 406.0, 364.0, 72.0), true),
-    ("spectatorstatus", VRect::new(250.0, 421.0, 140.0, 24.0), true),
+    (
+        "spectatorstatus",
+        VRect::new(250.0, 421.0, 140.0, 24.0),
+        true,
+    ),
     ("pmitemsbig", VRect::new(347.0, 292.0, 290.0, 57.0), true),
     ("warmuptitle", VRect::new(109.0, 120.0, 422.0, 24.0), true),
     ("warmuptext", VRect::new(109.0, 310.0, 422.0, 39.0), true),
@@ -303,10 +321,26 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     ("objectiveline", VRect::new(400.0, 168.0, 237.0, 12.0), true),
     ("vsay", VRect::new(4.0, 104.0, 220.0, 94.0), true),
     // Shoutcaster overlay (#106).
-    ("scTeamNamesAxis", VRect::new(100.0, 12.0, 190.0, 30.0), true),
-    ("scTeamNamesAllies", VRect::new(350.0, 12.0, 190.0, 30.0), true),
-    ("scPlayerListAxis", VRect::new(15.0, 300.0, 142.0, 168.0), true),
-    ("scPlayerListAllies", VRect::new(483.0, 300.0, 142.0, 168.0), true),
+    (
+        "scTeamNamesAxis",
+        VRect::new(100.0, 12.0, 190.0, 30.0),
+        true,
+    ),
+    (
+        "scTeamNamesAllies",
+        VRect::new(350.0, 12.0, 190.0, 30.0),
+        true,
+    ),
+    (
+        "scPlayerListAxis",
+        VRect::new(15.0, 300.0, 142.0, 168.0),
+        true,
+    ),
+    (
+        "scPlayerListAllies",
+        VRect::new(483.0, 300.0, 142.0, 168.0),
+        true,
+    ),
 ];
 
 /// Stock absolute rectangle of a component.
@@ -328,8 +362,7 @@ pub fn stock_components() -> BTreeMap<String, HudComponent> {
             // Weapon flash (style 1), sin-pulsing cursor hints (style 1).
             "weaponicon" | "cursorhints" => comp.style = 1,
             "healthtext" => comp.style = 2,
-            "roundtimer" | "spawntimer" | "localtime" | "fps" | "ping" | "speed" | "snapshot"
-            | "lagometer" => {
+            "spawntimer" | "localtime" | "fps" | "ping" | "speed" | "snapshot" | "lagometer" => {
                 comp.show_background = true;
                 comp.show_border = true;
             }
@@ -343,6 +376,8 @@ pub fn stock_components() -> BTreeMap<String, HudComponent> {
             }
             // Stacked under the compass: keep the top edge distance on tall windows.
             "roundtimer" => {
+                comp.show_background = true;
+                comp.show_border = true;
                 comp.anchor = AnchorPoint::TopRight;
                 comp.parent_anchor = AnchorPoint::TopRight;
                 comp.rebase(rect, None);
@@ -393,7 +428,9 @@ impl HudProfile {
     fn resolve_depth(&self, name: &str, depth: u32) -> Option<HudAnchor> {
         let c = self.components.get(name)?;
         let parent = if depth < 10 {
-            c.parent.as_deref().and_then(|p| self.resolve_depth(p, depth + 1))
+            c.parent
+                .as_deref()
+                .and_then(|p| self.resolve_depth(p, depth + 1))
         } else {
             None
         };
@@ -429,8 +466,16 @@ pub fn anchored_rect(c: &HudComponent, parent: VRect) -> VRect {
 /// onto the component's current rectangle `placed` (translate + scale).
 #[must_use]
 pub fn map_authored(stock: VRect, placed: VRect, authored: VRect) -> VRect {
-    let sx = if stock.w > 0.0 { placed.w / stock.w } else { 1.0 };
-    let sy = if stock.h > 0.0 { placed.h / stock.h } else { 1.0 };
+    let sx = if stock.w > 0.0 {
+        placed.w / stock.w
+    } else {
+        1.0
+    };
+    let sy = if stock.h > 0.0 {
+        placed.h / stock.h
+    } else {
+        1.0
+    };
     VRect::new(
         placed.x + (authored.x - stock.x) * sx,
         placed.y + (authored.y - stock.y) * sy,
@@ -449,10 +494,7 @@ pub fn select_hud_index(huds: &[HudProfile], value: &str) -> Option<usize> {
     if let Some(i) = huds.iter().position(|h| h.name.eq_ignore_ascii_case(value)) {
         return Some(i);
     }
-    value
-        .parse::<usize>()
-        .ok()
-        .filter(|&i| i < huds.len())
+    value.parse::<usize>().ok().filter(|&i| i < huds.len())
 }
 
 /// `cg_draw2D` gating: the 2D HUD is drawn only in game with `cg_draw2D != 0`; the crosshair
@@ -630,7 +672,11 @@ impl HudLayout {
         self.huds = builtins;
         for mut hud in parsed {
             hud.builtin = false;
-            if let Some(i) = self.huds.iter().position(|h| h.name.eq_ignore_ascii_case(&hud.name)) {
+            if let Some(i) = self
+                .huds
+                .iter()
+                .position(|h| h.name.eq_ignore_ascii_case(&hud.name))
+            {
                 if self.huds[i].builtin {
                     continue;
                 }
@@ -1005,7 +1051,13 @@ impl JsonParser<'_> {
 #[must_use]
 pub fn color_to_hex(c: [f32; 4]) -> String {
     let b = |v: f32| ((v.clamp(0.0, 1.0) * 255.0) as i32) & 0xff;
-    format!("{:02x}{:02x}{:02x}{:02x}", b(c[0]), b(c[1]), b(c[2]), b(c[3]))
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        b(c[0]),
+        b(c[1]),
+        b(c[2]),
+        b(c[3])
+    )
 }
 
 /// Parses `rrggbb[aa]` (optional `#` / `0x`).
@@ -1019,7 +1071,11 @@ pub fn hex_to_color(s: &str) -> Option<[f32; 4]> {
     if !(s.len() == 6 || s.len() == 8) || !s.is_ascii() {
         return None;
     }
-    let byte = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok().map(|v| f32::from(v) / 255.0);
+    let byte = |i: usize| {
+        u8::from_str_radix(&s[i..i + 2], 16)
+            .ok()
+            .map(|v| f32::from(v) / 255.0)
+    };
     Some([
         byte(0)?,
         byte(2)?,
@@ -1090,7 +1146,12 @@ fn merge_component(c: &mut HudComponent, obj: &Json) {
     let color = |k: &str| obj.get(k).and_then(Json::as_str).and_then(hex_to_color);
     if let Some(r) = obj.get("rect") {
         let g = |k: &str, d: f32| r.get(k).and_then(Json::as_f64).map_or(d, |v| v as f32);
-        c.rect = VRect::new(g("x", c.rect.x), g("y", c.rect.y), g("w", c.rect.w), g("h", c.rect.h));
+        c.rect = VRect::new(
+            g("x", c.rect.x),
+            g("y", c.rect.y),
+            g("w", c.rect.w),
+            g("h", c.rect.h),
+        );
     }
     if let Some(v) = obj.get("visible").and_then(Json::as_bool) {
         c.visible = v;
@@ -1252,8 +1313,14 @@ pub fn apply_hud_layout_system(
             *anchor = target;
         }
         if tag.owns_display {
-            let visible = layout.placement(tag.name).is_none_or(|p| p.component.visible);
-            let display = if visible { Display::Flex } else { Display::None };
+            let visible = layout
+                .placement(tag.name)
+                .is_none_or(|p| p.component.visible);
+            let display = if visible {
+                Display::Flex
+            } else {
+                Display::None
+            };
             if node.display != display {
                 node.display = display;
             }
@@ -1270,7 +1337,10 @@ pub fn register_hud_layout_cvars(reg: &mut CvarRegistry) {
 pub const HUD_COMMANDS: &[(&str, &str)] = &[
     ("edithud", "Opens / closes the HUD editor."),
     ("savehud", "Saves the user HUDs to the profile HUD file."),
-    ("loadhud", "Reloads the HUD file, or selects a HUD: loadhud [name|number]."),
+    (
+        "loadhud",
+        "Reloads the HUD file, or selects a HUD: loadhud [name|number].",
+    ),
     ("listhuds", "Lists the available HUDs."),
 ];
 
@@ -1395,7 +1465,10 @@ fn handle_hud_commands_system(
                 for (i, hud) in layout.huds.iter().enumerate() {
                     let marker = if i == layout.active { "*" } else { " " };
                     let kind = if hud.builtin { "built-in" } else { "user" };
-                    print.write(ConsolePrintEvent(format!("{marker}{i:2}: {} ({kind})", hud.name)));
+                    print.write(ConsolePrintEvent(format!(
+                        "{marker}{i:2}: {} ({kind})",
+                        hud.name
+                    )));
                 }
             }
             _ => {}
@@ -1409,7 +1482,10 @@ fn save_and_report(
     print: &mut MessageWriter<ConsolePrintEvent>,
 ) {
     match save_huds(layout, cvars) {
-        Ok(path) => print.write(ConsolePrintEvent(format!("Saved HUDs to {}", path.display()))),
+        Ok(path) => print.write(ConsolePrintEvent(format!(
+            "Saved HUDs to {}",
+            path.display()
+        ))),
         Err(err) => print.write(ConsolePrintEvent(format!("^1Failed to save HUDs: {err}"))),
     };
 }
@@ -1473,13 +1549,19 @@ mod tests {
         assert_eq!(c.anchor, AnchorPoint::BottomRight);
         assert!(approx(c.rect, VRect::new(-4.0, -4.0, 20.0, 10.0)));
         let parent = VRect::new(0.0, 0.0, 640.0, 480.0);
-        assert!(approx(anchored_rect(&c, parent), VRect::new(616.0, 466.0, 20.0, 10.0)));
+        assert!(approx(
+            anchored_rect(&c, parent),
+            VRect::new(616.0, 466.0, 20.0, 10.0)
+        ));
         // Centered on a parent's bottom-middle point.
         c.anchor = AnchorPoint::TopMiddle;
         c.parent_anchor = AnchorPoint::BottomMiddle;
         c.rect = VRect::new(0.0, 2.0, 20.0, 10.0);
         let p = VRect::new(100.0, 100.0, 60.0, 40.0);
-        assert!(approx(anchored_rect(&c, p), VRect::new(120.0, 142.0, 20.0, 10.0)));
+        assert!(approx(
+            anchored_rect(&c, p),
+            VRect::new(120.0, 142.0, 20.0, 10.0)
+        ));
         // Rebase keeps the absolute rect.
         let abs = VRect::new(10.0, 20.0, 30.0, 40.0);
         c.rebase(abs, Some(p));
@@ -1505,7 +1587,10 @@ mod tests {
         let stock = VRect::new(504.0, 0.0, 132.0, 132.0);
         let placed = VRect::new(4.0, 4.0, 66.0, 66.0);
         let inner = VRect::new(508.0, 4.0, 124.0, 124.0);
-        assert!(approx(map_authored(stock, placed, inner), VRect::new(6.0, 6.0, 62.0, 62.0)));
+        assert!(approx(
+            map_authored(stock, placed, inner),
+            VRect::new(6.0, 6.0, 62.0, 62.0)
+        ));
         assert!(approx(map_authored(stock, stock, inner), inner));
     }
 
@@ -1567,7 +1652,10 @@ mod tests {
         assert!(!hb.visible);
         assert!((hb.main_color[3] - 128.0 / 255.0).abs() < 1e-6);
         // Untouched components inherit from the parent HUD.
-        assert_eq!(hud.components["xptext"], HudProfile::stock().components["xptext"]);
+        assert_eq!(
+            hud.components["xptext"],
+            HudProfile::stock().components["xptext"]
+        );
         assert!(parse_huds_json("{\"huds\": 3}", &[]).is_err());
         assert!(Json::parse("{\"a\": [1, 2,").is_err());
     }
@@ -1617,17 +1705,30 @@ mod tests {
         assert_eq!(draw_2d_gate(true, false, false), (false, true));
         assert_eq!(draw_2d_gate(true, false, true), (false, false));
         assert_eq!(draw_2d_gate(false, true, false), (false, false));
-        let mut layout = HudLayout::default();
-        layout.draw_2d = false;
-        assert!(layout.place("compass", VRect::new(504.0, 0.0, 132.0, 132.0)).is_none());
+        let mut layout = HudLayout {
+            draw_2d: false,
+            ..HudLayout::default()
+        };
+        assert!(
+            layout
+                .place("compass", VRect::new(504.0, 0.0, 132.0, 132.0))
+                .is_none()
+        );
         assert!(!layout.draws("chat"));
         layout.draw_2d = true;
-        assert!(layout.place("compass", VRect::new(504.0, 0.0, 132.0, 132.0)).is_some());
+        assert!(
+            layout
+                .place("compass", VRect::new(504.0, 0.0, 132.0, 132.0))
+                .is_some()
+        );
     }
 
     #[test]
     fn hud_file_paths() {
         assert_eq!(hud_file_rel_path(None), "huds/hud_v9.dat");
-        assert_eq!(hud_file_rel_path(Some("player")), "profiles/player/huds/hud_v9.dat");
+        assert_eq!(
+            hud_file_rel_path(Some("player")),
+            "profiles/player/huds/hud_v9.dat"
+        );
     }
 }

@@ -49,7 +49,11 @@ pub const FEED_TIMEOUT: Duration = Duration::from_secs(10);
 /// `Com_VersionInfo_f` output.
 #[must_use]
 pub fn version_info_lines(gpu: Option<&str>) -> Vec<String> {
-    let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     vec![
         format!("Client: {}", crate::crash::version_string()),
         format!(
@@ -184,12 +188,14 @@ impl PartialOrd for Version {
 
 impl Ord for Version {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.numbers.cmp(&other.numbers).then_with(|| match (&self.pre, &other.pre) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Greater,
-            (Some(_), None) => Ordering::Less,
-            (Some(a), Some(b)) => a.cmp(b),
-        })
+        self.numbers
+            .cmp(&other.numbers)
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => Ordering::Equal,
+                (None, Some(_)) => Ordering::Greater,
+                (Some(_), None) => Ordering::Less,
+                (Some(a), Some(b)) => a.cmp(b),
+            })
     }
 }
 
@@ -401,7 +407,11 @@ fn poll_update_check_system(
     mut cvars: ResMut<CvarStore>,
     mut console: ResMut<ConsoleState>,
 ) {
-    let result = match state.pending.as_ref().map(|rx| rx.lock().map(|rx| rx.try_recv())) {
+    let result = match state
+        .pending
+        .as_ref()
+        .map(|rx| rx.lock().map(|rx| rx.try_recv()))
+    {
         Some(Ok(Ok(result))) => result,
         Some(Ok(Err(TryRecvError::Empty))) => return,
         Some(_) => UpdateResult::Failed("the update check thread stopped".to_owned()),
@@ -419,7 +429,9 @@ fn poll_update_check_system(
             state.available = Some(feed);
         }
         UpdateResult::UpToDate(version) => {
-            console.push_line(format!("update: ETGold {CLIENT_VERSION} is up to date ({version})"));
+            console.push_line(format!(
+                "update: ETGold {CLIENT_VERSION} is up to date ({version})"
+            ));
             let _ = cvars.0.force_set("com_updateavailable", "");
             state.available = None;
         }
@@ -497,7 +509,10 @@ mod tests {
         assert!(is_newer("0.2.0", "0.1.0"));
         assert!(is_newer("v1.0", "0.9.9"));
         assert!(is_newer("0.1.10", "0.1.9"), "numeric, not lexical");
-        assert!(is_newer("1.0.0", "1.0.0-rc2"), "release beats its pre-release");
+        assert!(
+            is_newer("1.0.0", "1.0.0-rc2"),
+            "release beats its pre-release"
+        );
         assert!(is_newer("1.0.0-rc2", "1.0.0-rc1"));
         assert!(!is_newer("0.1.0", "0.1.0"));
         assert!(!is_newer("0.1.0+build5", "0.1.0"));
@@ -514,8 +529,16 @@ mod tests {
         let feed = parse_feed(text).unwrap();
         assert_eq!(feed.version, "0.2.0");
         assert_eq!(feed.url.as_deref(), Some("https://example.org/r/0.2.0"));
-        assert_eq!(parse_feed("url: javascript:alert(1)\nversion: 1.0").unwrap().url, None);
-        assert!(parse_feed("url https://x\n").is_none(), "a version is required");
+        assert_eq!(
+            parse_feed("url: javascript:alert(1)\nversion: 1.0")
+                .unwrap()
+                .url,
+            None
+        );
+        assert!(
+            parse_feed("url https://x\n").is_none(),
+            "a version is required"
+        );
 
         assert_eq!(
             evaluate_feed(Ok(text.to_owned()), "0.1.0"),

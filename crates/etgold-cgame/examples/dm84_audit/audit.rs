@@ -157,7 +157,11 @@ fn cs_table() -> Vec<(u16, u16, &'static str)> {
         (CS_SKINS, MAX_CS_SKINS, "CS_SKINS"),
         (CS_CHARACTERS, MAX_CHARACTERS, "CS_CHARACTERS"),
         (CS_PLAYERS, MAX_CLIENTS, "CS_PLAYERS"),
-        (CS_MULTI_SPAWNTARGETS, MAX_MULTI_SPAWNTARGETS, "CS_MULTI_SPAWNTARGETS"),
+        (
+            CS_MULTI_SPAWNTARGETS,
+            MAX_MULTI_SPAWNTARGETS,
+            "CS_MULTI_SPAWNTARGETS",
+        ),
         (CS_OID_TRIGGERS, MAX_OID_TRIGGERS, "CS_OID_TRIGGERS"),
         (CS_OID_DATA, MAX_OID_TRIGGERS, "CS_OID_DATA"),
         (CS_DLIGHTS, MAX_DLIGHT_CONFIGSTRINGS, "CS_DLIGHTS"),
@@ -209,17 +213,23 @@ impl AuditOptions {
 /// `etgold-cgame`, `etgold-client` and `etgold-net` sources of this workspace.
 pub fn default_source_roots() -> Vec<PathBuf> {
     let ws = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    ["crates/etgold-cgame/src", "crates/etgold-client/src", "crates/etgold-net/src"]
-        .iter()
-        .map(|p| ws.join(p))
-        .filter(|p| p.is_dir())
-        .collect()
+    [
+        "crates/etgold-cgame/src",
+        "crates/etgold-client/src",
+        "crates/etgold-net/src",
+    ]
+    .iter()
+    .map(|p| ws.join(p))
+    .filter(|p| p.is_dir())
+    .collect()
 }
 
 /// Concatenated non-test source text under `roots`.
 pub fn load_sources(roots: &[PathBuf]) -> String {
     fn walk(dir: &Path, out: &mut String) {
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
         entries.sort();
         for p in entries {
@@ -303,10 +313,16 @@ impl AuditReport {
             f.push(format!("unknown EV_* values: {:?}", self.unknown_events));
         }
         if !self.unknown_entity_types.is_empty() {
-            f.push(format!("unknown entityType_t values: {:?}", self.unknown_entity_types));
+            f.push(format!(
+                "unknown entityType_t values: {:?}",
+                self.unknown_entity_types
+            ));
         }
         if !self.unknown_weapons.is_empty() {
-            f.push(format!("unknown weapon_t values: {:?}", self.unknown_weapons));
+            f.push(format!(
+                "unknown weapon_t values: {:?}",
+                self.unknown_weapons
+            ));
         }
         if !self.unknown_configstrings.is_empty() {
             f.push(format!(
@@ -416,8 +432,13 @@ impl Assets {
         let vfs = &self.vfs;
         self.shader_names.get_or_insert_with(|| {
             let mut names = BTreeSet::new();
-            for file in vfs.list_files("scripts", Some("shader")).unwrap_or_default() {
-                let Ok(text) = vfs.read_string(&file) else { continue };
+            for file in vfs
+                .list_files("scripts", Some("shader"))
+                .unwrap_or_default()
+            {
+                let Ok(text) = vfs.read_string(&file) else {
+                    continue;
+                };
                 let mut depth = 0i32;
                 let mut prev: Option<String> = None;
                 for line in text.lines() {
@@ -512,7 +533,11 @@ struct Auditor<'a> {
 }
 
 impl Auditor<'_> {
-    fn cgame<T>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> Result<T, String>) -> Option<T> {
+    fn cgame<T>(
+        &mut self,
+        what: &str,
+        f: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Option<T> {
         if !self.opts.run_cgame {
             return None;
         }
@@ -528,7 +553,9 @@ impl Auditor<'_> {
                     .cloned()
                     .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
                     .unwrap_or_default();
-                self.report.cgame_errors.push(format!("{what}: PANIC {msg}"));
+                self.report
+                    .cgame_errors
+                    .push(format!("{what}: PANIC {msg}"));
                 None
             }
         }
@@ -566,7 +593,8 @@ impl Auditor<'_> {
         }
         self.fs_game = Some(fs_game.to_owned());
         let Some(et_dir) = &self.opts.et_dir else {
-            self.report.asset_check_skipped = Some("no ET install (--et-dir / ETGOLD_ET_DIR)".into());
+            self.report.asset_check_skipped =
+                Some("no ET install (--et-dir / ETGOLD_ET_DIR)".into());
             return;
         };
         match Vfs::mount(VfsConfig::new(et_dir, et_dir, fs_game)) {
@@ -595,14 +623,20 @@ impl Auditor<'_> {
             .unwrap_or("etmain")
             .to_owned();
         self.mount_assets(&fs_game);
-        let map = gs.server_info().get("mapname").unwrap_or_default().to_owned();
+        let map = gs
+            .server_info()
+            .get("mapname")
+            .unwrap_or_default()
+            .to_owned();
         let clipmap = self
             .assets
             .as_ref()
             .and_then(|a| BspMap::load_from_vfs(&a.vfs, &map).ok())
             .map(|bsp| ClipMap::from_bsp(&bsp));
         if self.assets.is_some() && clipmap.is_none() {
-            self.report.missing_assets.insert(format!("bsp maps/{map}.bsp"));
+            self.report
+                .missing_assets
+                .insert(format!("bsp maps/{map}.bsp"));
         }
         self.engine.clipmap = clipmap.unwrap_or_else(ClipMap::empty);
         self.engine
@@ -669,7 +703,9 @@ impl Auditor<'_> {
 
     fn entity(&mut self, e: &EntityState) {
         let base = et_events_base(self.opts.profile);
-        let prev = self.prev_entity_events.insert(e.number, (e.e_type, e.event));
+        let prev = self
+            .prev_entity_events
+            .insert(e.number, (e.e_type, e.event));
         if e.e_type >= base {
             if prev != Some((e.e_type, e.event)) {
                 self.event(e.e_type - base);
@@ -723,7 +759,10 @@ impl Auditor<'_> {
                 cg_time_ms: time,
                 ..CGameFrameInput::default()
             };
-            let out = a.runtime.frame(&mut a.engine, input).map_err(|e| e.to_string());
+            let out = a
+                .runtime
+                .frame(&mut a.engine, input)
+                .map_err(|e| e.to_string());
             a.engine.submitted_outputs.clear();
             a.engine.sent_commands.clear();
             out
@@ -745,7 +784,10 @@ impl Auditor<'_> {
                 }
                 _ => {}
             }
-            count(&mut self.report.render_events, variant_name(&format!("{r:?}")));
+            count(
+                &mut self.report.render_events,
+                variant_name(&format!("{r:?}")),
+            );
         }
         for a in &out.audio {
             match a {
@@ -756,13 +798,19 @@ impl Auditor<'_> {
                 }
                 _ => {}
             }
-            count(&mut self.report.audio_events, variant_name(&format!("{a:?}")));
+            count(
+                &mut self.report.audio_events,
+                variant_name(&format!("{a:?}")),
+            );
         }
         for v in &out.vfx {
             count(&mut self.report.vfx, variant_name(&format!("{:?}", v.kind)));
         }
         for d in &out.decals {
-            count(&mut self.report.decals, variant_name(&format!("{:?}", d.kind)));
+            count(
+                &mut self.report.decals,
+                variant_name(&format!("{:?}", d.kind)),
+            );
         }
         for r in &out.shader_remaps {
             self.asset_refs.insert(("shader", r.new_shader.clone()));
@@ -776,7 +824,9 @@ impl Auditor<'_> {
                 continue;
             }
             if !self.sources.contains(&format!("\"{head}\"")) {
-                self.report.unreferenced_server_commands.insert(head.clone());
+                self.report
+                    .unreferenced_server_commands
+                    .insert(head.clone());
             }
         }
         for t in &self.seen_entity_types {
@@ -794,7 +844,9 @@ impl Auditor<'_> {
                     if !found {
                         let key = path.trim().to_ascii_lowercase();
                         if self.opts.allow_missing.contains(&key) {
-                            self.report.allowed_missing_assets.insert(format!("{kind} {path}"));
+                            self.report
+                                .allowed_missing_assets
+                                .insert(format!("{kind} {path}"));
                         } else {
                             self.report.missing_assets.insert(format!("{kind} {path}"));
                         }

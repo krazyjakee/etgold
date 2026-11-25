@@ -369,7 +369,9 @@ pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
     {
         return Some(img.to_rgba8());
     }
-    image::load_from_memory(bytes).ok().map(|img| img.to_rgba8())
+    image::load_from_memory(bytes)
+        .ok()
+        .map(|img| img.to_rgba8())
 }
 
 /// Uploads decoded RGBA pixels as a linear-filtered sRGB UI image.
@@ -553,7 +555,10 @@ mod tests {
     #[test]
     fn image_key_strips_known_extensions_and_case() {
         assert_eq!(image_key("gfx/hud/IC_Health.TGA"), "gfx/hud/ic_health");
-        assert_eq!(image_key("\\icons\\iconw_MP40_1_select"), "icons/iconw_mp40_1_select");
+        assert_eq!(
+            image_key("\\icons\\iconw_MP40_1_select"),
+            "icons/iconw_mp40_1_select"
+        );
         assert_eq!(
             image_key("ui/assets/portraits/axis_win_flag.jpg"),
             "ui/assets/portraits/axis_win_flag"
@@ -598,14 +603,20 @@ mod tests {
 
     #[test]
     fn hud_icon_path_helpers() {
-        assert_eq!(class_icon_path(PlayerClass::FieldOps), "gfx/limbo/ic_fieldops");
+        assert_eq!(
+            class_icon_path(PlayerClass::FieldOps),
+            "gfx/limbo/ic_fieldops"
+        );
         assert_eq!(team_flag_path(Team::Axis), Some("gfx/limbo/flag_axis"));
         assert_eq!(team_flag_path(Team::Spectator), None);
         assert_eq!(rank_icon_path(0), None);
         assert_eq!(rank_icon_path(1).as_deref(), Some("gfx/hud/ranks/rank2"));
         assert_eq!(rank_icon_path(10).as_deref(), Some("gfx/hud/ranks/rank11"));
         assert_eq!(rank_icon_path(11), None);
-        assert_eq!(fireteam_icon_path("Charlie").as_deref(), Some("gfx/hud/fireteam/fireteam3"));
+        assert_eq!(
+            fireteam_icon_path("Charlie").as_deref(),
+            Some("gfx/hud/fireteam/fireteam3")
+        );
         assert_eq!(fireteam_icon_path("Zulu"), None);
         assert_eq!(crosshair_path(0).as_deref(), Some("gfx/2d/crosshaira"));
         assert_eq!(crosshair_path(13).as_deref(), Some("gfx/2d/crosshaird"));
@@ -615,20 +626,44 @@ mod tests {
     #[test]
     fn weapon_names_map_to_stock_icons() {
         assert_eq!(weapon_icon_path("MP 40"), Some("icons/iconw_MP40_1_select"));
-        assert_eq!(weapon_icon_path("Silenced Luger"), Some("icons/iconw_silencer_1_select"));
+        assert_eq!(
+            weapon_icon_path("Silenced Luger"),
+            Some("icons/iconw_silencer_1_select")
+        );
         assert_eq!(
             weapon_icon_path("M7 Rifle Grenade"),
             Some("icons/iconw_m1_garand_gren_1_select")
         );
-        assert_eq!(weapon_icon_path("M1 Garand Scoped"), Some("icons/iconw_m1_garand_1_select"));
-        assert_eq!(weapon_icon_path("K43 Scoped"), Some("icons/iconw_mauser_1_select"));
-        assert_eq!(weapon_icon_path("Mobile MG42 (Bipod)"), Some("icons/iconw_mg42_1_select"));
-        assert_eq!(weapon_icon_path("Allied Grenade"), Some("icons/iconw_pineapple_1_select"));
-        assert_eq!(weapon_icon_path("Axis Grenade"), Some("icons/iconw_grenade_1_select"));
+        assert_eq!(
+            weapon_icon_path("M1 Garand Scoped"),
+            Some("icons/iconw_m1_garand_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("K43 Scoped"),
+            Some("icons/iconw_mauser_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Mobile MG42 (Bipod)"),
+            Some("icons/iconw_mg42_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Allied Grenade"),
+            Some("icons/iconw_pineapple_1_select")
+        );
+        assert_eq!(
+            weapon_icon_path("Axis Grenade"),
+            Some("icons/iconw_grenade_1_select")
+        );
         assert_eq!(weapon_icon_path(""), None);
         assert_eq!(weapon_icon_path("Railgun"), None);
         // Every mapped icon is part of the preload list.
-        for name in ["Knife", "Thompson", "Panzerfaust", "Satchel Detonator", "Binoculars"] {
+        for name in [
+            "Knife",
+            "Thompson",
+            "Panzerfaust",
+            "Satchel Detonator",
+            "Binoculars",
+        ] {
             let path = weapon_icon_path(name).unwrap();
             assert!(UI_VFS_IMAGE_PATHS.contains(&path), "{path} not preloaded");
         }

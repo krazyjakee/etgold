@@ -23,11 +23,10 @@ use crate::events::{EventContext, EventDispatcher};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
 use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
-    ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring,
-    FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo,
-    ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo,
-    TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities,
-    parse_shader_state,
+    ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring, FireteamInfo,
+    GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo, ObjectiveMarker,
+    ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo, TeamInfoEntry,
+    TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities, parse_shader_state,
 };
 use crate::predict::{PredictionFrame, PredictionState};
 use crate::view::{ViewInput, ViewState};
@@ -91,7 +90,10 @@ pub fn unescape_unicode(text: &str) -> String {
 
 fn clean_chat(text: &str) -> String {
     // `Q_UnescapeUnicodeInPlace` + `CG_RemoveChatEscapeChar`.
-    unescape_unicode(text).chars().filter(|&c| c != '\x19').collect()
+    unescape_unicode(text)
+        .chars()
+        .filter(|&c| c != '\x19')
+        .collect()
 }
 
 /// Limbo menu selection state (team, class, primary weapon, spawnpoint).
@@ -608,7 +610,11 @@ impl CGameState {
                     return;
                 };
                 let team = self.players.get(&client_num).map(|p| p.team);
-                let prefix = if team == Some(Team::Axis) { "axis" } else { "allies" };
+                let prefix = if team == Some(Team::Axis) {
+                    "axis"
+                } else {
+                    "allies"
+                };
                 out.voice_chat.push(CGameVoiceChat {
                     mode: VoiceChatMode::Hq,
                     client_num,
@@ -1134,8 +1140,7 @@ impl CGameRuntime {
         c.weapalt_mg_auto_prone = b("cg_weapaltMgAutoProne", c.weapalt_mg_auto_prone);
         c.no_ammo_auto_switch = b("cg_noAmmoAutoSwitch", c.no_ammo_auto_switch);
         c.weapon_cycle_delay_ms = i("cg_weaponCycleDelay").unwrap_or(c.weapon_cycle_delay_ms);
-        c.weap_switch_no_ammo_sounds =
-            b("cg_weapSwitchNoAmmoSounds", c.weap_switch_no_ammo_sounds);
+        c.weap_switch_no_ammo_sounds = b("cg_weapSwitchNoAmmoSounds", c.weap_switch_no_ammo_sounds);
         c.use_weaps_for_zoom = i("cg_useWeapsForZoom").unwrap_or(c.use_weaps_for_zoom);
         c.auto_reload = b("cg_autoReload", c.auto_reload);
         c.auto_action = i("cg_autoAction").unwrap_or(c.auto_action);
@@ -1387,7 +1392,8 @@ impl CGameRuntime {
 
         // View reactions: `EV_SHAKE` and damage kicks.
         for (origin, radius) in self.events.take_shakes() {
-            self.view.on_shake_event(snap_ps.origin, origin, radius, time);
+            self.view
+                .on_shake_event(snap_ps.origin, origin, radius, time);
         }
         self.view
             .check_damage(&predicted_ps, predicted_ps.viewangles, time);
@@ -1422,7 +1428,10 @@ impl CGameRuntime {
         {
             fov_x += m.adrenaline_fov_boost_deg;
             let aspect = self.view.settings.viewport_width / self.view.settings.viewport_height;
-            fov_y = 2.0 * ((fov_x * 0.5).to_radians().tan() / aspect).atan().to_degrees();
+            fov_y = 2.0
+                * ((fov_x * 0.5).to_radians().tan() / aspect)
+                    .atan()
+                    .to_degrees();
         }
 
         out.render.push(CGameRenderEvent::CameraUpdate {
@@ -1757,7 +1766,11 @@ mod tests {
                 Some(PopupIcon::Disconnect),
             ]
         );
-        assert!(out.alerts.iter().all(|a| a.channel == HudAlertChannel::Popup));
+        assert!(
+            out.alerts
+                .iter()
+                .all(|a| a.channel == HudAlertChannel::Popup)
+        );
     }
 
     #[test]
@@ -1784,7 +1797,10 @@ mod tests {
         assert!(out.chat[0].team_only);
         assert_eq!(out.chat[1].location, None);
         assert!(out.chat[1].origin.is_some());
-        assert_eq!((out.chat[2].origin, out.chat[2].location.as_deref()), (None, None));
+        assert_eq!(
+            (out.chat[2].origin, out.chat[2].location.as_deref()),
+            (None, None)
+        );
 
         // Map locations survive a new gamestate (they come from the map load).
         state.apply_gamestate(&Gamestate::default());

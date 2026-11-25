@@ -258,7 +258,10 @@ fn live_server(session: &ClientGameSession) -> LiveServer {
         disabled_votes: vote_menu::vote_flags(&serverinfo),
         serverinfo,
         toggles,
-        address: session.net.as_ref().and_then(etgold_net::NetClient::server_addr),
+        address: session
+            .net
+            .as_ref()
+            .and_then(etgold_net::NetClient::server_addr),
         players,
         status_players,
     }
@@ -274,7 +277,10 @@ fn load_map_lists(menu: &mut IngameMenuState, session: &ClientGameSession) {
         .map(|paths| vote_menu::map_names_from_paths(&paths))
         .unwrap_or_default();
     let mut campaigns = Vec::new();
-    for path in vfs.list_files("scripts", Some("campaign")).unwrap_or_default() {
+    for path in vfs
+        .list_files("scripts", Some("campaign"))
+        .unwrap_or_default()
+    {
         if let Ok(text) = vfs.read_string(&path) {
             campaigns.extend(vote_menu::parse_campaign_shortnames(&text));
         }
@@ -362,9 +368,17 @@ pub fn render_ingame_menu_system(
                         }
                         if let Some(addr) = live.address {
                             let fav = browser.is_favorite(addr);
-                            if menu_button(ui, if fav { "★ REMOVE FAVOURITE" } else { "☆ ADD TO FAVOURITES" }) {
+                            if menu_button(
+                                ui,
+                                if fav {
+                                    "★ REMOVE FAVOURITE"
+                                } else {
+                                    "☆ ADD TO FAVOURITES"
+                                },
+                            ) {
                                 if browser.toggle_favorite(addr) {
-                                    let name = live.serverinfo.get("sv_hostname").unwrap_or_default();
+                                    let name =
+                                        live.serverinfo.get("sv_hostname").unwrap_or_default();
                                     extras.favourite_names.insert(addr, name.to_owned());
                                 } else {
                                     extras.favourite_names.remove(&addr);
@@ -406,7 +420,9 @@ pub fn render_ingame_menu_system(
                     let map_ok = vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_MAP);
                     ui.horizontal(|ui| {
                         ui.label("Filter:");
-                        ui.add(egui::TextEdit::singleline(&mut menu.map_filter).desired_width(160.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut menu.map_filter).desired_width(160.0),
+                        );
                     });
                     ui.columns(2, |cols| {
                         vote_menu::heading(&mut cols[0], "MAPS");
@@ -416,7 +432,10 @@ pub fn render_ingame_menu_system(
                             .max_height(220.0)
                             .show(&mut cols[0], |ui| {
                                 if menu.maps.is_empty() {
-                                    ui.label(egui::RichText::new("No maps found in the game data.").color(egui_colors::TEXT_MUTED));
+                                    ui.label(
+                                        egui::RichText::new("No maps found in the game data.")
+                                            .color(egui_colors::TEXT_MUTED),
+                                    );
                                 }
                                 for map in menu.maps.iter().filter(|m| m.contains(&needle)) {
                                     let sel = menu.selected_map.as_deref() == Some(map.as_str());
@@ -474,11 +493,22 @@ pub fn render_ingame_menu_system(
                             .selected_text(current)
                             .show_ui(ui, |ui| {
                                 for (i, (name, _)) in GAMETYPES.iter().enumerate().skip(2) {
-                                    ui.selectable_value(&mut menu.gametype, i32::try_from(i).unwrap_or(0), *name);
+                                    ui.selectable_value(
+                                        &mut menu.gametype,
+                                        i32::try_from(i).unwrap_or(0),
+                                        *name,
+                                    );
                                 }
                             });
-                        if vote_button(ui, "Vote Gametype", vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_GAMETYPE)) {
-                            send.push(callvote_command("gametype", Some(menu.gametype.to_string().as_str())));
+                        if vote_button(
+                            ui,
+                            "Vote Gametype",
+                            vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_GAMETYPE),
+                        ) {
+                            send.push(callvote_command(
+                                "gametype",
+                                Some(menu.gametype.to_string().as_str()),
+                            ));
                             close = true;
                         }
                     });
@@ -490,7 +520,10 @@ pub fn render_ingame_menu_system(
                         .max_height(220.0)
                         .show(ui, |ui| {
                             if live.players.is_empty() {
-                                ui.label(egui::RichText::new("No players.").color(egui_colors::TEXT_MUTED));
+                                ui.label(
+                                    egui::RichText::new("No players.")
+                                        .color(egui_colors::TEXT_MUTED),
+                                );
                             }
                             for (num, name, team) in &live.players {
                                 ui.horizontal(|ui| {
@@ -498,10 +531,15 @@ pub fn render_ingame_menu_system(
                                     if ui.selectable_label(sel, format!("{num:>2}")).clicked() {
                                         menu.selected_player = Some(*num);
                                     }
-                                    if label_quake_colored(ui, name).interact(egui::Sense::click()).clicked() {
+                                    if label_quake_colored(ui, name)
+                                        .interact(egui::Sense::click())
+                                        .clicked()
+                                    {
                                         menu.selected_player = Some(*num);
                                     }
-                                    ui.label(egui::RichText::new(*team).color(egui_colors::TEXT_MUTED));
+                                    ui.label(
+                                        egui::RichText::new(*team).color(egui_colors::TEXT_MUTED),
+                                    );
                                 });
                             }
                         });
@@ -536,7 +574,9 @@ pub fn render_ingame_menu_system(
                     });
                     ui.horizontal(|ui| {
                         ui.label("Warn reason:");
-                        ui.add(egui::TextEdit::singleline(&mut menu.warn_reason).desired_width(200.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut menu.warn_reason).desired_width(200.0),
+                        );
                         if vote_button(ui, "Warn", target.is_some())
                             && let Some(t) = &target
                         {
@@ -560,11 +600,17 @@ pub fn render_ingame_menu_system(
                     ui.horizontal(|ui| {
                         ui.label("Timelimit (min):");
                         ui.add(egui::TextEdit::singleline(&mut menu.timelimit).desired_width(60.0));
-                        let value = menu.timelimit.trim().parse::<f32>().ok().filter(|v| *v >= 0.0);
+                        let value = menu
+                            .timelimit
+                            .trim()
+                            .parse::<f32>()
+                            .ok()
+                            .filter(|v| *v >= 0.0);
                         if vote_button(
                             ui,
                             "Vote Timelimit",
-                            value.is_some() && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_TIMELIMIT),
+                            value.is_some()
+                                && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_TIMELIMIT),
                         ) && let Some(v) = value
                         {
                             send.push(callvote_command("timelimit", Some(v.to_string().as_str())));
@@ -573,11 +619,14 @@ pub fn render_ingame_menu_system(
                     });
                     ui.horizontal(|ui| {
                         ui.label("Poll:");
-                        ui.add(egui::TextEdit::singleline(&mut menu.poll_text).desired_width(240.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut menu.poll_text).desired_width(240.0),
+                        );
                         if vote_button(
                             ui,
                             "Start Poll",
-                            !menu.poll_text.trim().is_empty() && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_POLL),
+                            !menu.poll_text.trim().is_empty()
+                                && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_POLL),
                         ) {
                             send.push(callvote_command("poll", Some(menu.poll_text.trim())));
                             menu.poll_text.clear();
@@ -589,7 +638,11 @@ pub fn render_ingame_menu_system(
                     vote_menu::heading(ui, "REFEREE");
                     ui.horizontal(|ui| {
                         ui.label("Password:");
-                        ui.add(egui::TextEdit::singleline(&mut menu.ref_password).password(true).desired_width(140.0));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut menu.ref_password)
+                                .password(true)
+                                .desired_width(140.0),
+                        );
                         if ui.button("Login").clicked() && !menu.ref_password.is_empty() {
                             send.push(ref_command(&menu.ref_password, &[]));
                             menu.ref_password.clear();
@@ -608,9 +661,14 @@ pub fn render_ingame_menu_system(
                     });
                     ui.horizontal(|ui| {
                         ui.label("ref");
-                        let resp = ui.add(egui::TextEdit::singleline(&mut menu.ref_command).desired_width(260.0));
-                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.button("Send").clicked() || enter) && !menu.ref_command.trim().is_empty() {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut menu.ref_command).desired_width(260.0),
+                        );
+                        let enter =
+                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (ui.button("Send").clicked() || enter)
+                            && !menu.ref_command.trim().is_empty()
+                        {
                             send.push(format!("ref {}", menu.ref_command.trim()));
                             menu.ref_command.clear();
                         }
@@ -619,21 +677,41 @@ pub fn render_ingame_menu_system(
                     vote_menu::heading(ui, "RCON");
                     ui.horizontal(|ui| {
                         ui.label("rconPassword:");
-                        let mut pw = cvars.0.get_str("rconPassword").unwrap_or_default().to_owned();
-                        if ui.add(egui::TextEdit::singleline(&mut pw).password(true).desired_width(140.0)).changed() {
+                        let mut pw = cvars
+                            .0
+                            .get_str("rconPassword")
+                            .unwrap_or_default()
+                            .to_owned();
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut pw)
+                                    .password(true)
+                                    .desired_width(140.0),
+                            )
+                            .changed()
+                        {
                             let _ = cvars.0.set("rconPassword", &pw);
                         }
                     });
                     ui.horizontal(|ui| {
                         ui.label("rcon");
-                        let resp = ui.add(egui::TextEdit::singleline(&mut menu.rcon_command).desired_width(260.0));
-                        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.button("Send").clicked() || enter) && !menu.rcon_command.trim().is_empty() {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut menu.rcon_command).desired_width(260.0),
+                        );
+                        let enter =
+                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if (ui.button("Send").clicked() || enter)
+                            && !menu.rcon_command.trim().is_empty()
+                        {
                             local.push(format!("rcon {}", menu.rcon_command.trim()));
                             menu.rcon_command.clear();
                         }
                     });
-                    ui.label(egui::RichText::new("Replies appear in the console (~).").size(11.5).color(egui_colors::TEXT_MUTED));
+                    ui.label(
+                        egui::RichText::new("Replies appear in the console (~).")
+                            .size(11.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
                 }
                 IngamePage::ServerInfo => {
                     ui.set_min_width(620.0);
@@ -641,9 +719,18 @@ pub fn render_ingame_menu_system(
                         label_quake_colored(ui, name);
                     }
                     if let Some(addr) = live.address {
-                        ui.label(egui::RichText::new(addr.to_string()).monospace().color(egui_colors::TEXT_MUTED));
+                        ui.label(
+                            egui::RichText::new(addr.to_string())
+                                .monospace()
+                                .color(egui_colors::TEXT_MUTED),
+                        );
                     }
-                    render_server_details(ui, "ingame_serverinfo", &live.status_players, Some(&live.serverinfo));
+                    render_server_details(
+                        ui,
+                        "ingame_serverinfo",
+                        &live.status_players,
+                        Some(&live.serverinfo),
+                    );
                 }
                 IngamePage::ConfirmDisconnect => {
                     ui.label("Disconnect from this server?");
@@ -722,7 +809,10 @@ mod tests {
         press_esc(&mut app);
         app.world_mut().resource_mut::<IngameMenuState>().page = IngamePage::VoteMap;
         press_esc(&mut app);
-        assert_eq!(app.world().resource::<IngameMenuState>().page, IngamePage::Vote);
+        assert_eq!(
+            app.world().resource::<IngameMenuState>().page,
+            IngamePage::Vote
+        );
 
         // Esc with the vsay menu open belongs to the HUD.
         app.world_mut().resource_mut::<IngameMenuState>().close();

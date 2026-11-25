@@ -129,7 +129,10 @@ pub fn render_compass_system(
     ));
     let live = LiveMapView::from_session(&session);
     let coords = data.effective_coords(state);
-    let style = cvars.0.get_i32("cg_compassStyle").unwrap_or(COMPASS_DECOR | COMPASS_CARDINAL_POINTS);
+    let style = cvars
+        .0
+        .get_i32("cg_compassStyle")
+        .unwrap_or(COMPASS_DECOR | COMPASS_CARDINAL_POINTS);
     let zoom = cvars
         .0
         .get_f32("cg_automapZoom")
@@ -150,8 +153,9 @@ pub fn render_compass_system(
             v: VAnchor::Top,
         });
         let r = vs.to_screen(anchor.rect, anchor.h, anchor.v);
-        let outer = egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h))
-            .shrink(vs.px(4.0));
+        let outer =
+            egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h))
+                .shrink(vs.px(4.0));
         // The decor ring is drawn 1.25x the map area (`CG_DrawCircleCompassCase`).
         let inner = egui::Rect::from_center_size(outer.center(), outer.size() / 1.25);
         let square = style & COMPASS_SQUARE != 0;
@@ -174,7 +178,11 @@ pub fn render_compass_system(
                     egui::Color32::WHITE,
                 );
             } else if square {
-                painter.rect_filled(outer, 2.0, egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128));
+                painter.rect_filled(
+                    outer,
+                    2.0,
+                    egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128),
+                );
             } else {
                 painter.circle_filled(
                     outer.center(),
@@ -187,11 +195,28 @@ pub fn render_compass_system(
         let centre = Vec2::new(inner.center().x, inner.center().y);
         let size = Vec2::new(inner.width(), inner.height());
         let proj = coords.as_ref().map(|c| {
-            MapProjection::automap(c, centre, size, live.origin.truncate(), zoom, live.yaw, north_up)
+            MapProjection::automap(
+                c,
+                centre,
+                size,
+                live.origin.truncate(),
+                zoom,
+                live.yaw,
+                north_up,
+            )
         });
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
             paint_map_background(&painter, shape, proj, Some(c), &textures, 1.0);
-            paint_map_icons(&painter, shape, proj, &textures, &icons, icon_px, Some(edge_scale), false);
+            paint_map_icons(
+                &painter,
+                shape,
+                proj,
+                &textures,
+                &icons,
+                icon_px,
+                Some(edge_scale),
+                false,
+            );
         } else {
             // No map data at all: dark disc + local arrow.
             let fallback = MapProjection {
@@ -210,10 +235,15 @@ pub fn render_compass_system(
                 .filter(|i| i.kind == crate::ui::command_map::MapIconKind::LocalPlayer)
                 .cloned()
                 .collect();
-            paint_map_icons(&painter, shape, &fallback, &textures, &me, icon_px, None, false);
+            paint_map_icons(
+                &painter, shape, &fallback, &textures, &me, icon_px, None, false,
+            );
         }
 
-        let border = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(128, 128, 128, 160));
+        let border = egui::Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(128, 128, 128, 160),
+        );
         match shape {
             MapShape::Circle { center, radius } => {
                 painter.circle_stroke(center, radius, border);
@@ -247,19 +277,38 @@ pub fn render_compass_system(
         && let Some(c) = coords.as_ref()
     {
         let r = vs.to_screen(
-            VRect::new(640.0 - EXPANDED_SIZE - 20.0, 20.0, EXPANDED_SIZE, EXPANDED_SIZE),
+            VRect::new(
+                640.0 - EXPANDED_SIZE - 20.0,
+                20.0,
+                EXPANDED_SIZE,
+                EXPANDED_SIZE,
+            ),
             HAnchor::Right,
             VAnchor::Top,
         );
-        let rect = egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h));
-        let proj = MapProjection::full_map(c, Vec2::new(rect.min.x, rect.min.y), Vec2::new(rect.width(), rect.height()));
+        let rect =
+            egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h));
+        let proj = MapProjection::full_map(
+            c,
+            Vec2::new(rect.min.x, rect.min.y),
+            Vec2::new(rect.width(), rect.height()),
+        );
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Middle,
             egui::Id::new("etgold_expanded_automap"),
         ));
         let shape = MapShape::Rect(rect);
         paint_map_background(&painter, shape, &proj, Some(c), &textures, 0.7);
-        paint_map_icons(&painter, shape, &proj, &textures, &icons, vs.px(6.0).max(5.0), None, false);
+        paint_map_icons(
+            &painter,
+            shape,
+            &proj,
+            &textures,
+            &icons,
+            vs.px(6.0).max(5.0),
+            None,
+            false,
+        );
         painter.rect_stroke(
             rect,
             0.0,
@@ -319,7 +368,15 @@ mod tests {
         use crate::ui::command_map::MapCoords;
         let c = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
         for yaw in [0.0f32, 33.0, 90.0, 200.0, 315.0] {
-            let proj = MapProjection::automap(&c, Vec2::ZERO, Vec2::splat(100.0), Vec2::ZERO, 5.0, yaw, false);
+            let proj = MapProjection::automap(
+                &c,
+                Vec2::ZERO,
+                Vec2::splat(100.0),
+                Vec2::ZERO,
+                5.0,
+                yaw,
+                false,
+            );
             let north = proj.world_to_screen(Vec2::new(0.0, 100.0)).normalize();
             let marker = screen_dir(compass_screen_angle(0.0, yaw, false));
             assert!((north - marker).length() < 1e-3, "yaw {yaw}");

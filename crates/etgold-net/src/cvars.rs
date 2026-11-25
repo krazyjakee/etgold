@@ -121,7 +121,13 @@ mod tests {
         let mut cvars = CvarRegistry::new();
         register_net_cvars(&mut cvars).unwrap();
         assert_eq!(cvars.get_i32(CL_TIMEOUT), Some(200));
-        assert!(cvars.get(CL_PACKETLOSS).unwrap().flags().contains(CvarFlags::CHEAT));
+        assert!(
+            cvars
+                .get(CL_PACKETLOSS)
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::CHEAT)
+        );
 
         cvars.set(CL_TIMENUDGE, "-50").unwrap();
         cvars.set(CL_TIMEOUT, "30").unwrap();

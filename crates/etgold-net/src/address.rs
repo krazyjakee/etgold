@@ -58,7 +58,10 @@ impl ServerTarget {
     pub fn parse(s: &str) -> Result<Self, NetError> {
         let mut text = s.trim();
         let mut password = None;
-        if text.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("et://")) {
+        if text
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("et://"))
+        {
             text = &text[5..];
             if let Some(slash) = text.find('/')
                 && slash > 0

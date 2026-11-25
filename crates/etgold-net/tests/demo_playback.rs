@@ -96,7 +96,9 @@ fn build_demo(count: i32) -> Vec<u8> {
         let old = (i >= DELTA_LAG).then(|| &snaps[(i - DELTA_LAG) as usize]);
         write_snapshot(&mut w, snap, old, &gs.baselines, PROFILE).unwrap();
         w.write_byte(SvcOp::Eof as u8).unwrap();
-        writer.write_message(snap.message_num, &w.into_bytes()).unwrap();
+        writer
+            .write_message(snap.message_num, &w.into_bytes())
+            .unwrap();
     }
     writer.finish().unwrap()
 }
@@ -156,7 +158,10 @@ fn read_until_keeps_the_next_snapshot_buffered() {
     assert!(matches!(events.first(), Some(ClientEvent::Gamestate(_))));
     assert_eq!(reader.snap_server_time(), Some(FIRST_TIME + 150));
     let events = reader.read_until(FIRST_TIME + 120).unwrap();
-    assert!(events.is_empty(), "nothing more is needed for the same time");
+    assert!(
+        events.is_empty(),
+        "nothing more is needed for the same time"
+    );
 }
 
 fn assert_within_one_snapshot(reader: &DemoReader, target: i32) {
@@ -173,7 +178,10 @@ fn seek_and_rewind_land_within_one_snapshot() {
     let bytes = build_demo(1200);
     let mut reader = DemoReader::from_records(read_demo_messages(&bytes), PROFILE, 4).unwrap();
     let keyframes = reader.keyframe_times();
-    assert!(keyframes.len() <= 5 && keyframes.len() >= 2, "{keyframes:?}");
+    assert!(
+        keyframes.len() <= 5 && keyframes.len() >= 2,
+        "{keyframes:?}"
+    );
     assert!(keyframes.windows(2).all(|w| w[0] < w[1]));
 
     // `seek 50`: forward from the start.
@@ -189,10 +197,19 @@ fn seek_and_rewind_land_within_one_snapshot() {
     let Some(ClientEvent::Gamestate(gs)) = events.first() else {
         panic!("a rewind restarts the cgame with a gamestate");
     };
-    assert_eq!(gs.configstrings[&20], "hello", "configstrings as of the keyframe");
+    assert_eq!(
+        gs.configstrings[&20], "hello",
+        "configstrings as of the keyframe"
+    );
     let snaps = snapshots(&events);
-    assert!(snaps.first().unwrap().server_time <= target, "a snapshot before the target");
-    assert!(snaps.iter().all(|s| s.valid), "deltas resolve after the restore");
+    assert!(
+        snaps.first().unwrap().server_time <= target,
+        "a snapshot before the target"
+    );
+    assert!(
+        snaps.iter().all(|s| s.valid),
+        "deltas resolve after the restore"
+    );
 
     // Seeking before the first keyframe restarts; past the end clamps.
     let target = FIRST_TIME + 1_000;
@@ -200,7 +217,10 @@ fn seek_and_rewind_land_within_one_snapshot() {
     assert_within_one_snapshot(&reader, target);
     assert!(matches!(events.first(), Some(ClientEvent::Gamestate(_))));
     reader.seek(i32::MAX).unwrap();
-    assert_eq!(reader.snap_server_time(), Some(reader.info().last_server_time));
+    assert_eq!(
+        reader.snap_server_time(),
+        Some(reader.info().last_server_time)
+    );
     assert!(reader.is_finished());
 }
 
@@ -227,14 +247,24 @@ fn democlip_exports_a_playable_range() {
     let Some(ClientEvent::Gamestate(gs)) = events.first() else {
         panic!("clip starts with a gamestate");
     };
-    assert_eq!(gs.configstrings[&20], "hello", "configstrings set before the clip are kept");
+    assert_eq!(
+        gs.configstrings[&20], "hello",
+        "configstrings set before the clip are kept"
+    );
     let snaps = snapshots(&events);
     assert_eq!(snaps.len(), 61);
-    assert!(snaps.iter().all(|s| s.valid), "deltas into the cut part were re-encoded");
+    assert!(
+        snaps.iter().all(|s| s.valid),
+        "deltas into the cut part were re-encoded"
+    );
     assert_eq!(snaps[0].delta_num, -1);
     assert_eq!(snaps[10].entities[0].time, 110);
 
-    assert!(reader.clip(FIRST_TIME + 50_000, FIRST_TIME + 60_000).is_err());
+    assert!(
+        reader
+            .clip(FIRST_TIME + 50_000, FIRST_TIME + 60_000)
+            .is_err()
+    );
     assert!(reader.clip(end, start).is_err());
 }
 

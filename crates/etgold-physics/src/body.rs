@@ -319,7 +319,8 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
             ps.mins = STAND_MINS;
             ps.maxs = CROUCH_MAXS;
 
-            let legs_end = ps.origin + legs_collision_box_offset(ps.view_angles, EntityFlags::PRONE);
+            let legs_end =
+                ps.origin + legs_collision_box_offset(ps.view_angles, EntityFlags::PRONE);
             let mut trace = world.trace(
                 ps.origin,
                 legs_end,

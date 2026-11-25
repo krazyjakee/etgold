@@ -125,12 +125,12 @@ fn run_action(
                 .as_ref()
                 .map(|n| n.config().userinfo.clone())
                 .unwrap_or_else(|| cvars.userinfo_string());
-            auth.spawn(move |http| {
-                match http.challenge_response(&token, &challenge, &userinfo) {
+            auth.spawn(
+                move |http| match http.challenge_response(&token, &challenge, &userinfo) {
                     Ok(response) => AuthResult::ChallengeResponse(response),
                     Err(err) => AuthResult::Failed(err.to_string()),
-                }
-            });
+                },
+            );
             Vec::new()
         }
     }
@@ -238,12 +238,22 @@ mod tests {
         auth.state.set_login(None, "bob");
         let mut session = ClientGameSession::default();
         let cvars = CvarRegistry::new();
-        let lines = auth_command(&mut auth, &mut session, &cvars, &CmdArgs::tokenize("auth logout"));
+        let lines = auth_command(
+            &mut auth,
+            &mut session,
+            &cvars,
+            &CmdArgs::tokenize("auth logout"),
+        );
         assert!(lines.is_empty());
         assert!(auth.state.token.is_empty());
         assert_eq!(etgold_net::read_token(&home), None);
         assert_eq!(
-            auth_command(&mut auth, &mut session, &cvars, &CmdArgs::tokenize("auth logout")),
+            auth_command(
+                &mut auth,
+                &mut session,
+                &cvars,
+                &CmdArgs::tokenize("auth logout")
+            ),
             vec!["Not logged in".to_owned()]
         );
         let _ = std::fs::remove_dir_all(&home);

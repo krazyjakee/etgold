@@ -10,9 +10,9 @@ use winnow::prelude::*;
 use winnow::token::{any, rest, take_until, take_while};
 
 use crate::ir::{
-    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc,
-    DistanceCull, FogParms, FogVars, MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey, SunLightDef,
-    SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
+    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, DistanceCull,
+    FogParms, FogVars, MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey,
+    SunLightDef, SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 use crate::pbr::{PbrSurfaceHint, derive_pbr_hint};
 
@@ -694,8 +694,8 @@ fn apply_surface_directive(
         }
         // Recognized Q3/W:ET compiler, editor, and engine-hint directives without IR fields.
         "nocompress" | "tesssize" | "entitymergable" | "sunshader" | "foggen" | "fogonly"
-        | "light" | "sky" | "backsided"
-        | "cloudparms" | "allowcompress" | "nodynamiclight" | "lightmap" => {}
+        | "light" | "sky" | "backsided" | "cloudparms" | "allowcompress" | "nodynamiclight"
+        | "lightmap" => {}
         other if other.starts_with("q3map_") || other.starts_with("qer_") => {}
         _ => {
             warn_once(

@@ -50,7 +50,9 @@ pub fn voice_cvars(reg: &CvarRegistry) -> VoiceCvars {
         voice_chats: reg.get_bool("cg_voiceChats").unwrap_or(d.voice_chats),
         voice_text: reg.get_bool("cg_voiceText").unwrap_or(d.voice_text),
         team_only: reg.get_bool("cg_teamVoiceChatsOnly").unwrap_or(d.team_only),
-        sprite_time_ms: reg.get_i32("cg_voiceSpriteTime").unwrap_or(d.sprite_time_ms),
+        sprite_time_ms: reg
+            .get_i32("cg_voiceSpriteTime")
+            .unwrap_or(d.sprite_time_ms),
     }
 }
 
@@ -98,17 +100,37 @@ pub fn register_audio_cvars_and_commands(
         register_audio_cvars(&mut cvars.0);
     }
     let Some(mut reg) = registry else { return };
-    reg.add("music", "Plays background music: music <intro> [loop]", cmd_dispatch);
+    reg.add(
+        "music",
+        "Plays background music: music <intro> [loop]",
+        cmd_dispatch,
+    );
     reg.add("stopmusic", "Stops the background music.", cmd_dispatch);
-    reg.add("s_listdevices", "Lists audio output devices.", cmd_list_devices);
-    reg.add("VoiceChat", "Sends a global voice chat: VoiceChat <id>", cmd_voice_chat);
-    reg.add("VoiceTeamChat", "Sends a team voice chat: VoiceTeamChat <id>", cmd_voice_chat);
+    reg.add(
+        "s_listdevices",
+        "Lists audio output devices.",
+        cmd_list_devices,
+    );
+    reg.add(
+        "VoiceChat",
+        "Sends a global voice chat: VoiceChat <id>",
+        cmd_voice_chat,
+    );
+    reg.add(
+        "VoiceTeamChat",
+        "Sends a team voice chat: VoiceTeamChat <id>",
+        cmd_voice_chat,
+    );
     reg.add(
         "VoiceFireTeamChat",
         "Sends a fireteam voice chat: VoiceFireTeamChat <id>",
         cmd_voice_chat,
     );
-    reg.add("wm_sayPlayerClass", "Announces your class to your team.", cmd_dispatch);
+    reg.add(
+        "wm_sayPlayerClass",
+        "Announces your class to your team.",
+        cmd_dispatch,
+    );
     reg.add(
         "wm_ftsayPlayerClass",
         "Announces your class to your fireteam.",
@@ -168,7 +190,12 @@ pub fn sync_volume_cvars(
 
 /// Whether output should be muted (`S_Update` with `com_unfocused` / `com_minimized`).
 #[must_use]
-pub fn should_mute(focused: bool, minimized: bool, mute_unfocused: bool, mute_minimized: bool) -> bool {
+pub fn should_mute(
+    focused: bool,
+    minimized: bool,
+    mute_unfocused: bool,
+    mute_minimized: bool,
+) -> bool {
     (mute_unfocused && !focused) || (mute_minimized && minimized)
 }
 
@@ -218,7 +245,9 @@ pub fn apply_output_device(
     let devices = default_host_enumerator().output_devices();
     let found = devices.into_iter().find(|d| {
         d.id.to_string().eq_ignore_ascii_case(&wanted)
-            || d.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(&wanted))
+            || d.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(&wanted))
     });
     match found {
         Some(d) => {
@@ -251,7 +280,9 @@ mod tests {
             let mut cvars = app.world_mut().resource_mut::<CvarStore>();
             register_audio_cvars(&mut cvars.0);
             // `seta s_volume 0.3` from an imported etconfig.cfg.
-            let _ = cvars.0.set_with_flags("s_volume", "0.3", CvarFlags::ARCHIVE);
+            let _ = cvars
+                .0
+                .set_with_flags("s_volume", "0.3", CvarFlags::ARCHIVE);
             let _ = cvars.0.set("s_musicvolume", "0.4");
         }
         app.update();

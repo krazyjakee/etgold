@@ -21,9 +21,9 @@ pub mod sky;
 mod tests;
 
 pub use ir::{
-    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc,
-    DistanceCull, FogParms, FogVars, MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms,
-    SkyParms, SortKey, SunLightDef, SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
+    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, DistanceCull,
+    FogParms, FogVars, MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey,
+    SunLightDef, SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 pub use library::{ShaderLibrary, normalize_shader_name};
 pub use parser::parse_shader_script;

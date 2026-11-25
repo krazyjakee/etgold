@@ -365,7 +365,8 @@ mod tests {
 
     #[test]
     fn location_file_parses_comments_and_repeats() {
-        let text = "// header\n/* block\n still */\n10 20 30 \"Main Gate\"\n40 50 60 @\n0 0 0 \"x\"\n";
+        let text =
+            "// header\n/* block\n still */\n10 20 30 \"Main Gate\"\n40 50 60 @\n0 0 0 \"x\"\n";
         let locs = parse_location_file(text);
         assert_eq!(locs.len(), 2);
         assert_eq!(locs[0].name, "Main Gate");
@@ -391,7 +392,10 @@ mod tests {
         );
         // Flag not enabled: grid coordinates only.
         locs.mode = 0;
-        assert_eq!(locs.build_location_string(3, near, LOC_TCHAT, local), "^3D,3");
+        assert_eq!(
+            locs.build_location_string(3, near, LOC_TCHAT, local),
+            "^3D,3"
+        );
         // No named locations: "Unknown" (ET:Legacy never falls back to the grid here).
         locs.mode = DEFAULT_LOCATIONS_MODE;
         locs.locations.clear();
@@ -404,6 +408,9 @@ mod tests {
             locs.build_location_string(3, Vec3::new(110.0, 290.0, 30.0), LOC_TCHAT, local),
             "^3 100.00"
         );
-        assert_eq!(locs.build_location_string(0, near, LOC_TCHAT, local), "^3     ");
+        assert_eq!(
+            locs.build_location_string(0, near, LOC_TCHAT, local),
+            "^3     "
+        );
     }
 }

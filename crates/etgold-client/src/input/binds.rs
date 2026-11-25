@@ -742,7 +742,11 @@ mod tests {
         assert!(cfg.contains("bind K \"kill\""));
         assert!(cfg.contains("bind MOUSE1 \"+attack\""));
 
-        assert!(table.write_bindings().starts_with("unbindall\nbind K \"kill\"\n"));
+        assert!(
+            table
+                .write_bindings()
+                .starts_with("unbindall\nbind K \"kill\"\n")
+        );
         assert_eq!(table.bindlist_lines()[0], "K               \"kill\"");
 
         assert_eq!(table.unbind_name("k"), Some("kill".to_owned()));

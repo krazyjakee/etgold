@@ -472,7 +472,9 @@ impl CharacterAnimations {
     #[must_use]
     pub fn get(&self, networked: i32) -> Option<&CharacterAnimation> {
         let idx = networked & !ANIM_TOGGLEBIT;
-        usize::try_from(idx).ok().and_then(|i| self.animations.get(i))
+        usize::try_from(idx)
+            .ok()
+            .and_then(|i| self.animations.get(i))
     }
 
     /// Number of animations.
@@ -574,7 +576,11 @@ impl AnimConditions {
     /// `BG_GetConditionBitFlag`.
     #[must_use]
     pub fn has_bit(&self, condition: usize, bit: u32) -> bool {
-        bit < 64 && self.values.get(condition).is_some_and(|v| v & (1 << bit) != 0)
+        bit < 64
+            && self
+                .values
+                .get(condition)
+                .is_some_and(|v| v & (1 << bit) != 0)
     }
 
     /// Raw stored value.
@@ -820,7 +826,9 @@ impl AnimScript {
                         .to_owned();
                     match p.next(false) {
                         Some("=") => {}
-                        Some(other) => return Err(err(line, format!("expected '=', found '{other}'"))),
+                        Some(other) => {
+                            return Err(err(line, format!("expected '=', found '{other}'")));
+                        }
                         None => return Err(err(line, "expected '=', found end of line")),
                     }
                     let bits = script.parse_condition_bits(&mut p, ty)?;
@@ -857,7 +865,9 @@ impl AnimScript {
                             return Err(err(p.line(), "expected 'state'"));
                         }
                         let line = p.line();
-                        let st = p.next(false).ok_or_else(|| err(line, "expected state type"))?;
+                        let st = p
+                            .next(false)
+                            .ok_or_else(|| err(line, "expected state type"))?;
                         indexes[0] = index_for(st, &AI_STATE_NAMES)
                             .ok_or_else(|| err(line, format!("unknown state '{st}'")))?
                             as i32;
@@ -882,7 +892,8 @@ impl AnimScript {
                         let line = p.line();
                         let item = script.parse_conditions(&mut p)?;
                         indexes[indent] = 1;
-                        let slot = current.ok_or_else(|| err(line, "condition outside a script"))?;
+                        let slot =
+                            current.ok_or_else(|| err(line, "condition outside a script"))?;
                         let list = script.slot_mut(slot);
                         list.push(item);
                         current_item = Some((slot, list.len() - 1));
@@ -914,10 +925,7 @@ impl AnimScript {
     fn parse_conditions(&mut self, p: &mut Cursor<'_>) -> Result<ScriptItem, ModelError> {
         let mut item = ScriptItem::default();
         let line = p.line();
-        loop {
-            let Some(mut token) = p.next(false) else {
-                break;
-            };
+        while let Some(mut token) = p.next(false) {
             if token.eq_ignore_ascii_case("default") {
                 return Ok(item);
             }
@@ -934,9 +942,9 @@ impl AnimScript {
             let value = match condition_table(index) {
                 (CondType::BitFlags, _) => self.parse_condition_bits(p, index)?,
                 (CondType::Value, ValueTable::Strings(table)) => {
-                    let t = p
-                        .next(false)
-                        .ok_or_else(|| err(p.line(), "expected condition value, found end of line"))?;
+                    let t = p.next(false).ok_or_else(|| {
+                        err(p.line(), "expected condition value, found end of line")
+                    })?;
                     let t = t.strip_suffix(',').unwrap_or(t);
                     index_for(t, table)
                         .ok_or_else(|| err(p.line(), format!("unknown condition value '{t}'")))?
@@ -957,7 +965,11 @@ impl AnimScript {
     }
 
     /// `BG_ParseConditionBits`: `a AND b MINUS c` up to a `,` or end of line.
-    fn parse_condition_bits(&mut self, p: &mut Cursor<'_>, cond_index: usize) -> Result<u64, ModelError> {
+    fn parse_condition_bits(
+        &mut self,
+        p: &mut Cursor<'_>,
+        cond_index: usize,
+    ) -> Result<u64, ModelError> {
         let mut result = 0u64;
         let mut current = String::new();
         let mut minus = false;
@@ -1026,7 +1038,12 @@ impl AnimScript {
         Ok(result)
     }
 
-    fn resolve_condition_bits(&mut self, name: &str, cond_index: usize, line: usize) -> Result<u64, ModelError> {
+    fn resolve_condition_bits(
+        &mut self,
+        name: &str,
+        cond_index: usize,
+        line: usize,
+    ) -> Result<u64, ModelError> {
         if name.eq_ignore_ascii_case("all") {
             return Ok(!0);
         }
@@ -1068,9 +1085,8 @@ impl AnimScript {
         movetype: usize,
         client_num: i32,
     ) -> Option<&ScriptCommand> {
-        let item = (ai_state..MAX_AISTATES).find_map(|state| {
-            Self::first_valid(self.anims.get(state)?.get(movetype)?, conds)
-        })?;
+        let item = (ai_state..MAX_AISTATES)
+            .find_map(|state| Self::first_valid(self.anims.get(state)?.get(movetype)?, conds))?;
         let n = item.commands.len();
         (n > 0).then(|| &item.commands[client_num.rem_euclid(n as i32) as usize])
     }
@@ -1091,7 +1107,12 @@ impl AnimScript {
 
     /// Event script item lookup (`BG_AnimScriptEvent`); `pick` replaces `rand()`.
     #[must_use]
-    pub fn script_event(&self, conds: &AnimConditions, event: usize, pick: usize) -> Option<&ScriptCommand> {
+    pub fn script_event(
+        &self,
+        conds: &AnimConditions,
+        event: usize,
+        pick: usize,
+    ) -> Option<&ScriptCommand> {
         let item = Self::first_valid(self.events.get(event)?, conds)?;
         let n = item.commands.len();
         (n > 0).then(|| &item.commands[pick % n])
@@ -1107,10 +1128,7 @@ fn parse_commands(
     parse_event: Option<usize>,
 ) -> Result<(), ModelError> {
     let mut part = 0usize;
-    loop {
-        let Some(token) = p.next(part < 1) else {
-            break;
-        };
+    while let Some(token) = p.next(part < 1) {
         if token == "}" {
             p.unget();
             break;
@@ -1119,7 +1137,9 @@ fn parse_commands(
             if item.commands.len() >= MAX_ANIMSCRIPT_ANIMCOMMANDS {
                 return Err(err(
                     p.line(),
-                    format!("exceeded maximum number of animations ({MAX_ANIMSCRIPT_ANIMCOMMANDS})"),
+                    format!(
+                        "exceeded maximum number of animations ({MAX_ANIMSCRIPT_ANIMCOMMANDS})"
+                    ),
                 ));
             }
             item.commands.push(ScriptCommand::default());
@@ -1136,7 +1156,9 @@ fn parse_commands(
         };
         if let Some(body) = body {
             let line = p.line();
-            let anim_name = p.next(false).ok_or_else(|| err(line, "expected animation"))?;
+            let anim_name = p
+                .next(false)
+                .ok_or_else(|| err(line, "expected animation"))?;
             let anim_index = animations
                 .index_of(anim_name)
                 .ok_or_else(|| err(line, format!("unknown animation '{anim_name}'")))?;
@@ -1144,7 +1166,10 @@ fn parse_commands(
             if parse_movetype != movetype::UNUSED && body != BodyPart::Torso {
                 anim.movetype |= 1 << parse_movetype;
             }
-            if matches!(parse_event, Some(event::FIREWEAPON | event::FIREWEAPONPRONE)) {
+            if matches!(
+                parse_event,
+                Some(event::FIREWEAPON | event::FIREWEAPONPRONE)
+            ) {
                 anim.flags |= ANIMFL_FIRINGANIM;
                 anim.initial_lerp = 40;
             }
@@ -1253,7 +1278,8 @@ impl PlayerAnimState {
             }
             if self.torso_timer < 50 || new.priority >= cur_priority {
                 if !is_continue || (self.torso_anim & !ANIM_TOGGLEBIT) != anim_i {
-                    self.torso_anim = ((self.torso_anim & ANIM_TOGGLEBIT) ^ ANIM_TOGGLEBIT) | anim_i;
+                    self.torso_anim =
+                        ((self.torso_anim & ANIM_TOGGLEBIT) ^ ANIM_TOGGLEBIT) | anim_i;
                     if set_timer {
                         self.torso_timer = duration;
                     }
@@ -1280,7 +1306,14 @@ impl PlayerAnimState {
         for part in command.parts.iter().flatten() {
             let d = first_duration.unwrap_or(part.duration) + 50;
             duration = d;
-            let r = self.play_anim(anims, part.anim_index, part.body_part, d, set_timer, is_continue);
+            let r = self.play_anim(
+                anims,
+                part.anim_index,
+                part.body_part,
+                d,
+                set_timer,
+                is_continue,
+            );
             if matches!(part.body_part, BodyPart::Both | BodyPart::Legs) {
                 played_legs = r > -1;
             }
@@ -1461,7 +1494,10 @@ fireweapon
         assert!(firing.flags & ANIMFL_FIRINGANIM != 0);
         // duration = lerp(40) + 40*4 + 100.
         assert_eq!(firing.duration, 40 + 160 + 100);
-        assert_eq!(anims.get(5 | ANIM_TOGGLEBIT).map(|a| a.name.as_str()), Some("firing_mg"));
+        assert_eq!(
+            anims.get(5 | ANIM_TOGGLEBIT).map(|a| a.name.as_str()),
+            Some("firing_mg")
+        );
     }
 
     #[test]
@@ -1480,7 +1516,10 @@ fireweapon
             idle[1].conditions[1].value,
             (1 << movetype::IDLECR) | (1 << movetype::WALKCR)
         );
-        assert_eq!(idle[1].commands[0].parts[0].unwrap().body_part, BodyPart::Legs);
+        assert_eq!(
+            idle[1].commands[0].parts[0].unwrap().body_part,
+            BodyPart::Legs
+        );
         assert_eq!(idle[1].commands[0].parts[1].unwrap().anim_index, 0);
         // NOT crouching
         assert!(idle[3].conditions[1].negative);
@@ -1504,7 +1543,9 @@ fireweapon
     fn condition_evaluation_picks_first_matching_item() {
         let (anims, script) = setup();
         let name = |c: &AnimConditions, mt| {
-            let idx = script.script_animation(c, 0, mt, 0).unwrap().parts[0].unwrap().anim_index;
+            let idx = script.script_animation(c, 0, mt, 0).unwrap().parts[0]
+                .unwrap()
+                .anim_index;
             anims.animations[idx].name.clone()
         };
         let mut c = conds(3, movetype::IDLE);
@@ -1530,11 +1571,17 @@ fireweapon
         let (anims, script) = setup();
         let mut ps = PlayerAnimState::default();
         let mut c = conds(3, movetype::IDLE);
-        assert_eq!(ps.script_animation(&script, &anims, &mut c, 0, movetype::WALK, 0, true), 1);
+        assert_eq!(
+            ps.script_animation(&script, &anims, &mut c, 0, movetype::WALK, 0, true),
+            1
+        );
         assert_eq!(ps.legs_anim, 3 | ANIM_TOGGLEBIT);
         assert!(c.has_bit(cond::MOVETYPE, movetype::WALK as u32));
         // continuing the same animation does not flip the bit again
-        assert_eq!(ps.script_animation(&script, &anims, &mut c, 0, movetype::WALK, 0, true), 0);
+        assert_eq!(
+            ps.script_animation(&script, &anims, &mut c, 0, movetype::WALK, 0, true),
+            0
+        );
         assert_eq!(ps.legs_anim, 3 | ANIM_TOGGLEBIT);
         // fire event sets the torso with a timer
         let d = ps.script_event(&script, &anims, &c, event::FIREWEAPON, 0, false);
@@ -1544,11 +1591,17 @@ fireweapon
         // a lower priority torso animation cannot interrupt while the timer runs
         ps.weapon_firing = true;
         let before = ps.torso_anim;
-        assert_eq!(ps.play_anim(&anims, 1, BodyPart::Torso, 0, false, false), -1);
+        assert_eq!(
+            ps.play_anim(&anims, 1, BodyPart::Torso, 0, false, false),
+            -1
+        );
         assert_eq!(ps.torso_anim, before);
         // dead players only accept death movetypes
         ps.dead = true;
-        assert_eq!(ps.script_animation(&script, &anims, &mut c, 0, movetype::IDLE, 0, false), -1);
+        assert_eq!(
+            ps.script_animation(&script, &anims, &mut c, 0, movetype::IDLE, 0, false),
+            -1
+        );
     }
 
     #[test]
@@ -1566,7 +1619,8 @@ fireweapon
         let unterminated = "ANIMATIONS\nSTATE COMBAT\n{\n idle\n {\n";
         assert!(AnimScript::parse(unterminated, &mut anims).is_err());
         // unknown weapons are only warnings
-        let s = AnimScript::parse("DEFINES\nset weapons x = Raygun AND Luger\n", &mut anims).unwrap();
+        let s =
+            AnimScript::parse("DEFINES\nset weapons x = Raygun AND Luger\n", &mut anims).unwrap();
         assert_eq!(s.warnings.len(), 1);
         assert_eq!(s.defines[cond::WEAPON][0].1, 1 << 2);
     }

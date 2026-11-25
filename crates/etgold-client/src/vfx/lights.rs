@@ -316,7 +316,14 @@ pub fn sync_light_budget_from_quality(
     mut commands: Commands,
     quality: Res<VfxQuality>,
     mut pool: ResMut<CombatLightPool>,
-    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
 ) {
     if !quality.is_changed() {
         return;
@@ -337,7 +344,14 @@ pub fn handle_combat_light_events(
     mut commands: Commands,
     mut events: MessageReader<SpawnCombatLightEvent>,
     mut pool: ResMut<CombatLightPool>,
-    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
 ) {
     let viewer_pos = cameras
         .iter()

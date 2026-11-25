@@ -629,7 +629,10 @@ mod tests {
 
         clock.config.time_nudge = 100; // clamped to 30
         let f = clock.set_cgame_time(516, 16, 1.0).unwrap().unwrap();
-        assert_eq!(f.server_time, 1000, "would be 1016 - 30 = 986: held at old time");
+        assert_eq!(
+            f.server_time, 1000,
+            "would be 1016 - 30 = 986: held at old time"
+        );
         let f = clock.set_cgame_time(560, 16, 1.0).unwrap().unwrap();
         assert_eq!(f.server_time, 1060 - 30);
 

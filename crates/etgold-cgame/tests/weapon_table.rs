@@ -51,7 +51,11 @@ fn weapon_id_matches_bg_public_weapon_t() {
             .find(|w| w.reference_name() == *name)
             .unwrap_or_else(|| panic!("{name} has no WeaponId variant"));
         assert_eq!(i64::from(id.as_i32()), *value, "{name} as_i32");
-        assert_eq!(WeaponId::from_i32(*value as i32), Some(id), "{name} from_i32");
+        assert_eq!(
+            WeaponId::from_i32(*value as i32),
+            Some(id),
+            "{name} from_i32"
+        );
         checked += 1;
     }
     assert_eq!(checked, WeaponId::ALL.len());
@@ -67,15 +71,11 @@ fn weapon_id_matches_bg_public_weapon_t() {
 #[test]
 fn weapon_banks_match_weap_banks_multiplayer() {
     let reference = reference();
-    for bank in 0..MAX_WEAP_BANKS_MP {
-        for cycle in 0..MAX_WEAPS_IN_BANK_MP {
+    for (bank, row) in WEAPON_BANKS_MP.iter().enumerate().take(MAX_WEAP_BANKS_MP) {
+        for (cycle, weapon) in row.iter().enumerate().take(MAX_WEAPS_IN_BANK_MP) {
             let key = format!("weapBanksMultiPlayer_{bank}_{cycle}");
             let expected = reference.get(key.as_str()).copied().unwrap_or(0);
-            assert_eq!(
-                i64::from(WEAPON_BANKS_MP[bank][cycle].as_i32()),
-                expected,
-                "{key}"
-            );
+            assert_eq!(i64::from(weapon.as_i32()), expected, "{key}");
             if expected != 0 {
                 assert_eq!(weapon_bank_index(expected as i32), Some((bank, cycle)));
             }

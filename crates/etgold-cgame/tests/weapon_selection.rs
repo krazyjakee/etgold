@@ -68,59 +68,101 @@ fn step(
 }
 
 fn selection(current: WeaponId) -> WeaponSelection {
-    WeaponSelection {
-        weapon_select: current.as_i32(),
-        ..WeaponSelection::default()
-    }
+    let mut sel = WeaponSelection::default();
+    sel.weapon_select = current.as_i32();
+    sel
 }
 
 #[test]
 fn weapon_banks_unroll_smg_collisions_when_disabled() {
     use WeaponId as W;
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Mp40, W::MobileMg42, W::GrenadeLauncher], W::Luger);
+    let mut ps = player(
+        AXIS,
+        &[
+            W::Knife,
+            W::Luger,
+            W::Mp40,
+            W::MobileMg42,
+            W::GrenadeLauncher,
+        ],
+        W::Luger,
+    );
     let mut sel = selection(W::Luger);
-    assert!(!sel.config.weap_bank_collisions, "cg_weapBankCollisions defaults to 0");
+    assert!(
+        !sel.config.weap_bank_collisions,
+        "cg_weapBankCollisions defaults to 0"
+    );
     let mut t = 1000;
 
     // Soldier with an SMG and a heavy weapon: bank 2 is the SMG, bank 3 the heavy weapon.
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 3, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 3, con)
+    });
     assert_eq!(w, W::MobileMg42);
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 2, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 2, con)
+    });
     assert_eq!(w, W::Mp40);
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 1, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 1, con)
+    });
     assert_eq!(w, W::Knife);
 
     // Covert Ops carrying both SMGs: bank 2 is the own team's, bank 3 the enemy's.
     let mut ps = player(ALLIES, &[W::Knife, W::Colt, W::Thompson, W::Mp40], W::Colt);
     let mut sel = selection(W::Colt);
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 2, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 2, con)
+    });
     assert_eq!(w, W::Thompson);
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 3, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 3, con)
+    });
     assert_eq!(w, W::Mp40);
 }
 
 #[test]
 fn weapon_banks_cycle_with_collisions_enabled_and_skip_empty_weapons() {
     use WeaponId as W;
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Mp40, W::MobileMg42, W::GrenadeLauncher], W::Luger);
+    let mut ps = player(
+        AXIS,
+        &[
+            W::Knife,
+            W::Luger,
+            W::Mp40,
+            W::MobileMg42,
+            W::GrenadeLauncher,
+        ],
+        W::Luger,
+    );
     let mut sel = selection(W::Luger);
     sel.config.weap_bank_collisions = true;
     let mut t = 1000;
 
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 3, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 3, con)
+    });
     assert_eq!(w, W::Mp40, "first weapon of bank 3");
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 3, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 3, con)
+    });
     assert_eq!(w, W::MobileMg42, "pressing the bank again cycles inside it");
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 3, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 3, con)
+    });
     assert_eq!(w, W::Mp40, "and wraps around");
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 2, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 2, con)
+    });
     assert_eq!(w, W::Luger);
 
     // An empty MP40 is skipped.
     empty(&mut ps, W::Mp40);
     let mut sel = selection(W::Luger);
     sel.config.weap_bank_collisions = true;
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 3, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 3, con)
+    });
     assert_eq!(w, W::MobileMg42);
 
     // Bank keys are rate limited by cg_weaponCycleDelay.
@@ -133,7 +175,17 @@ fn weapon_banks_cycle_with_collisions_enabled_and_skip_empty_weapons() {
 #[test]
 fn weapnext_and_weapprev_cycle_banks_skipping_unusable_weapons() {
     use WeaponId as W;
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Mp40, W::MobileMg42, W::GrenadeLauncher], W::Knife);
+    let mut ps = player(
+        AXIS,
+        &[
+            W::Knife,
+            W::Luger,
+            W::Mp40,
+            W::MobileMg42,
+            W::GrenadeLauncher,
+        ],
+        W::Knife,
+    );
     let mut sel = selection(W::Knife);
     let mut t = 1000;
     let next = |sel: &mut WeaponSelection, ps: &mut PlayerState, t: &mut i32| {
@@ -193,42 +245,76 @@ fn weaplastused_switches_back_to_the_previous_weapon() {
     let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Mp40], W::Mp40);
     let mut sel = selection(W::Mp40);
     let mut t = 1000;
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.weapon_bank(c, 2, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.weapon_bank(c, 2, con)
+    });
     assert_eq!(w, W::Luger);
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.last_weapon_used(c, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.last_weapon_used(c, con)
+    });
     assert_eq!(w, W::Mp40);
-    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| s.last_weapon_used(c, con));
+    let (w, _) = step(&mut sel, &mut ps, &mut t, |s, c, con| {
+        s.last_weapon_used(c, con)
+    });
     assert_eq!(w, W::Luger);
 }
 
 #[test]
 fn no_ammo_auto_switch() {
     use WeaponId as W;
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Mp40, W::GrenadeLauncher], W::Mp40);
+    let mut ps = player(
+        AXIS,
+        &[W::Knife, W::Luger, W::Mp40, W::GrenadeLauncher],
+        W::Mp40,
+    );
     empty(&mut ps, W::Mp40);
     let mut sel = selection(W::Mp40);
     let mut console = Vec::new();
-    sel.on_player_event(&ctx(&ps, 1000), EntityEvent::NoAmmo, ps.weapon, &mut console);
+    sel.on_player_event(
+        &ctx(&ps, 1000),
+        EntityEvent::NoAmmo,
+        ps.weapon,
+        &mut console,
+    );
     assert_eq!(sel.selected(), W::Luger, "rifle/SMG bank empty -> pistol");
 
     // cg_noAmmoAutoSwitch 0 keeps the empty SMG.
     let mut sel = selection(W::Mp40);
     sel.config.no_ammo_auto_switch = false;
-    sel.on_player_event(&ctx(&ps, 1000), EntityEvent::NoAmmo, ps.weapon, &mut console);
+    sel.on_player_event(
+        &ctx(&ps, 1000),
+        EntityEvent::NoAmmo,
+        ps.weapon,
+        &mut console,
+    );
     assert_eq!(sel.selected(), W::Mp40);
 
     // Thrown / one-shot weapons always switch: dynamite -> pliers.
-    let mut ps = player(AXIS, &[W::Knife, W::Luger, W::Pliers, W::Dynamite], W::Dynamite);
+    let mut ps = player(
+        AXIS,
+        &[W::Knife, W::Luger, W::Pliers, W::Dynamite],
+        W::Dynamite,
+    );
     let mut sel = selection(W::Dynamite);
     sel.config.no_ammo_auto_switch = false;
-    sel.on_player_event(&ctx(&ps, 1000), EntityEvent::NoAmmo, ps.weapon, &mut console);
+    sel.on_player_event(
+        &ctx(&ps, 1000),
+        EntityEvent::NoAmmo,
+        ps.weapon,
+        &mut console,
+    );
     assert_eq!(sel.selected(), W::Pliers);
 
     // A spent rifle grenade returns to its rifle.
     ps = player(ALLIES, &[W::Knife, W::Colt, W::Carbine, W::M7], W::M7);
     empty(&mut ps, W::M7);
     let mut sel = selection(W::M7);
-    sel.on_player_event(&ctx(&ps, 1000), EntityEvent::NoAmmo, ps.weapon, &mut console);
+    sel.on_player_event(
+        &ctx(&ps, 1000),
+        EntityEvent::NoAmmo,
+        ps.weapon,
+        &mut console,
+    );
     assert_eq!(sel.selected(), W::Carbine);
 }
 
@@ -267,7 +353,11 @@ fn runtime_weapon_commands_drive_the_usercmd_weapon() {
         ..CGameFrameInput::default()
     };
     rt.tick_frame(&clipmap, frame(1000)).expect("frame");
-    assert_eq!(rt.user_cmd_value().weapon, W::Mp40.as_i32() as u8, "adopts the server weapon");
+    assert_eq!(
+        rt.user_cmd_value().weapon,
+        W::Mp40.as_i32() as u8,
+        "adopts the server weapon"
+    );
     assert_eq!(rt.user_cmd_value().sensitivity, 1.0);
 
     assert!(rt.weapon_command(&CmdArgs::tokenize("say hi")).is_none());
