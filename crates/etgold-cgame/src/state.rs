@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, Snapshot, UserCmd};
 use etgold_physics::{ClipMap, PmoveConfig, calc_lean_view_origin};
 use glam::Vec3;
@@ -14,8 +15,8 @@ use crate::classes::{
     ClassSpecificState, ClassStateUpdate, PlayerClass, Team, primary_weapons_for,
 };
 use crate::engine_api::{
-    CGameError, CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameModule, CGameOutput,
-    CGameRenderEvent, ClientEngineApi, HudAlertChannel,
+    CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameModule,
+    CGameOutput, CGameRenderEvent, ClientEngineApi, HudAlertChannel,
 };
 use crate::events::{EventContext, EventDispatcher};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
@@ -386,33 +387,24 @@ impl CGameState {
         }
     }
 
-    /// Process a reliable `svc_serverCommand` string (`cs`, `scores`, `cp`, `cpm`, `print`, `chat`).
+    /// Process a reliable `svc_serverCommand` string (`cs`, `scores`, `cp`, `cpm`, `print`,
+    /// `chat`, `tchat`), tokenized with `Cmd_TokenizeString` semantics.
     pub fn apply_server_command(&mut self, command: &str, out: &mut CGameOutput) {
-        let trimmed = command.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let head = parts.next().unwrap_or("");
-        let rest = parts.next().unwrap_or("").trim();
+        self.apply_server_args(&CmdArgs::tokenize(command), out);
+    }
 
-        match head {
+    /// Process an already tokenized reliable server command (`CG_ServerCommand`).
+    pub fn apply_server_args(&mut self, args: &CmdArgs, out: &mut CGameOutput) {
+        match args.argv(0) {
             "cs" => {
-                let mut cs_parts = rest.splitn(2, char::is_whitespace);
-                if let Some(idx_str) = cs_parts.next()
-                    && let Ok(idx) = idx_str.parse::<u16>()
-                {
-                    let raw_val = cs_parts.next().unwrap_or("").trim();
-                    let unquoted = raw_val
-                        .strip_prefix('"')
-                        .and_then(|s| s.strip_suffix('"'))
-                        .unwrap_or(raw_val);
-                    self.apply_configstring(idx, unquoted);
+                // `CL_ConfigstringModified` stores `Cmd_ArgsFrom(2)`.
+                if let Ok(idx) = args.argv(1).parse::<u16>() {
+                    self.apply_configstring(idx, &args.args_from(2));
                 }
             }
             "scores" => {
                 // W:ET format: `scores <num_players> <team1_score> <team2_score> (<client> <score> <ping> ...)`
-                let toks: Vec<&str> = rest.split_whitespace().collect();
+                let toks: Vec<&str> = args.tokens()[1..].iter().map(String::as_str).collect();
                 if let Some(count) = toks.first().and_then(|s| s.parse::<usize>().ok()) {
                     let mut i = 3usize;
                     for _ in 0..count {
@@ -439,7 +431,12 @@ impl CGameState {
                 }
             }
             "cp" => {
-                let msg = unquote(rest).to_owned();
+                // `cp <text> [priority] [prefix]`: with 4 args the prefix is prepended.
+                let msg = if args.argc() == 4 {
+                    format!("{}{}", args.argv(3), args.argv(1))
+                } else {
+                    args.argv(1).to_owned()
+                };
                 self.last_center_print = Some(msg.clone());
                 out.alerts.push(CGameHudAlert {
                     channel: HudAlertChannel::CenterPrint,
@@ -451,17 +448,37 @@ impl CGameState {
             "cpm" => {
                 out.alerts.push(CGameHudAlert {
                     channel: HudAlertChannel::Popup,
-                    message: unquote(rest).to_owned(),
+                    message: args.argv(1).to_owned(),
                     team: None,
                     duration_ms: 4000,
                 });
             }
-            "print" | "chat" | "tchat" => {
+            "print" => {
                 out.alerts.push(CGameHudAlert {
                     channel: HudAlertChannel::Chat,
-                    message: unquote(rest).to_owned(),
+                    message: args.argv(1).to_owned(),
                     team: None,
                     duration_ms: 5000,
+                });
+            }
+            head @ ("chat" | "tchat") => {
+                // `chat <text> [clientNum]` / `tchat <text> <clientNum> <x> <y> <z>`.
+                let team_only = head == "tchat";
+                let client_num = (team_only || args.argc() >= 3)
+                    .then(|| atoi(args.argv(2)))
+                    .filter(|&n| n >= 0);
+                // `CG_RemoveChatEscapeChar`.
+                let text: String = args.argv(1).chars().filter(|&c| c != '\x19').collect();
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Chat,
+                    message: text.clone(),
+                    team: None,
+                    duration_ms: 5000,
+                });
+                out.chat.push(CGameChatMessage {
+                    client_num,
+                    text,
+                    team_only,
                 });
             }
             _ => {}
@@ -545,10 +562,19 @@ impl CGameState {
     }
 }
 
-fn unquote(s: &str) -> &str {
-    s.strip_prefix('"')
-        .and_then(|v| v.strip_suffix('"'))
-        .unwrap_or(s)
+/// C `atoi`: optional leading whitespace and sign, then decimal digits; `0` if none.
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let (neg, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let mut v: i32 = 0;
+    for b in digits.bytes().take_while(u8::is_ascii_digit) {
+        v = v.wrapping_mul(10).wrapping_add(i32::from(b - b'0'));
+    }
+    if neg { v.wrapping_neg() } else { v }
 }
 
 /// Complete Pure-Rust `cgame` runtime integrating [`CGameState`], [`SnapshotInterpolator`],
@@ -590,6 +616,19 @@ impl CGameRuntime {
             latest_entities: Vec::new(),
             initialized: false,
         }
+    }
+
+    /// Handle `map_restart` (`CG_MapRestart` + the engine clearing `cl.cmds`): drop stale
+    /// prediction commands, buffered snapshots, event cursors and transient HUD state while
+    /// keeping configstring-derived level state.
+    pub fn map_restart(&mut self) {
+        self.interpolator.reset();
+        self.prediction.reset();
+        self.events.reset();
+        self.viewmodel = ViewModelState::default();
+        self.latest_entities.clear();
+        self.state.kill_feed.clear();
+        self.state.last_center_print = None;
     }
 
     /// Execute a single `cgame` frame directly against a [`ClipMap`] without needing a trait
@@ -761,7 +800,12 @@ impl CGameModule for CGameRuntime {
 
     fn on_server_command(&mut self, command: &str) -> Result<CGameOutput, CGameError> {
         let mut out = CGameOutput::new();
-        self.state.apply_server_command(command, &mut out);
+        let args = CmdArgs::tokenize(command);
+        if args.argv(0) == "map_restart" {
+            self.map_restart();
+        } else {
+            self.state.apply_server_args(&args, &mut out);
+        }
         Ok(out)
     }
 
