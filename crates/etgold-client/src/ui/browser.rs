@@ -3,6 +3,7 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
+use crate::ui::connection::{ConnectionDialog, ConnectionUiState, connect_target};
 use crate::ui::state::{
     DownloadOverlayState, ModCompatibility, ServerBrowserActionEvent, ServerBrowserState,
     ServerSortColumn, UiOverlays, UiScreen,
@@ -20,6 +21,7 @@ pub fn render_main_menu_and_browser_system(
     mut download: ResMut<DownloadOverlayState>,
     mut browser_actions: MessageWriter<ServerBrowserActionEvent>,
     mut app_exit: MessageWriter<AppExit>,
+    mut connection: ResMut<ConnectionUiState>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -30,11 +32,18 @@ pub fn render_main_menu_and_browser_system(
             render_main_menu(ctx, &mut next_screen, &mut overlays, &mut app_exit);
         }
         UiScreen::ServerBrowser => {
-            render_server_browser(ctx, &mut next_screen, &mut browser, &mut browser_actions);
+            render_server_browser(
+                ctx,
+                &mut next_screen,
+                &mut browser,
+                &mut browser_actions,
+                &mut connection,
+            );
         }
         UiScreen::Downloading => {
             render_download_modal(ctx, &mut next_screen, &mut download, &mut browser_actions);
         }
+        UiScreen::Connecting => {}
         UiScreen::FirstLaunchWizard | UiScreen::InGame => {
             if download.active {
                 render_download_modal(ctx, &mut next_screen, &mut download, &mut browser_actions);
@@ -142,9 +151,11 @@ fn render_server_browser(
     next_screen: &mut NextState<UiScreen>,
     browser: &mut ServerBrowserState,
     actions: &mut MessageWriter<ServerBrowserActionEvent>,
+    connection: &mut ConnectionUiState,
 ) {
     let mut toggle_fav: Option<std::net::SocketAddr> = None;
-    let mut connect_target: Option<String> = None;
+    let mut connect_to: Option<String> = None;
+    let mut select: Option<std::net::SocketAddr> = None;
 
     egui::Window::new("SERVER BROWSER — PROTOCOL 84 / ET:LEGACY")
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -158,9 +169,23 @@ fn render_server_browser(
                     next_screen.set(UiScreen::MainMenu);
                 }
                 if ui
+                    .selectable_label(!browser.lan_mode, "Internet")
+                    .clicked()
+                {
+                    browser.lan_mode = false;
+                }
+                if ui.selectable_label(browser.lan_mode, "LAN").clicked() {
+                    browser.lan_mode = true;
+                }
+                let refresh_label = if browser.lan_mode {
+                    "Refresh LAN"
+                } else {
+                    "Refresh Master List"
+                };
+                if ui
                     .add(
                         egui::Button::new(
-                            egui::RichText::new("Refresh Master List")
+                            egui::RichText::new(refresh_label)
                                 .strong()
                                 .color(egui_colors::BG_DARK),
                         )
@@ -168,8 +193,14 @@ fn render_server_browser(
                     )
                     .clicked()
                 {
-                    browser.status_message = "Querying Protocol 84 master servers...".to_owned();
-                    actions.write(ServerBrowserActionEvent::RefreshMasterList);
+                    if browser.lan_mode {
+                        browser.status_message = "Searching the local network...".to_owned();
+                        actions.write(ServerBrowserActionEvent::RefreshLan);
+                    } else {
+                        browser.status_message =
+                            "Querying Protocol 84 master servers...".to_owned();
+                        actions.write(ServerBrowserActionEvent::RefreshMasterList);
+                    }
                 }
 
                 ui.separator();
@@ -179,12 +210,22 @@ fn render_server_browser(
                         .desired_width(180.0)
                         .hint_text("ip:port"),
                 );
-                let enter_pressed =
+                let mut enter_pressed =
                     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let pw = ui.add(
+                    egui::TextEdit::singleline(&mut browser.direct_connect_password)
+                        .password(true)
+                        .desired_width(110.0)
+                        .hint_text("password"),
+                );
+                enter_pressed |= pw.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if (ui.button("Connect").clicked() || enter_pressed)
                     && !browser.direct_connect_addr.trim().is_empty()
                 {
-                    connect_target = Some(browser.direct_connect_addr.trim().to_owned());
+                    connect_to = Some(connect_target(
+                        &browser.direct_connect_addr,
+                        Some(browser.direct_connect_password.as_str()),
+                    ));
                 }
             });
 
@@ -297,9 +338,14 @@ fn render_server_browser(
                                     toggle_fav = Some(srv.address);
                                 }
 
-                                let name_resp = label_quake_colored(ui, &srv.hostname);
+                                let lock = if srv.needs_password { "🔒 " } else { "" };
+                                let name_resp = label_quake_colored(
+                                    ui,
+                                    &format!("{lock}{}", srv.hostname),
+                                )
+                                .interact(egui::Sense::click());
                                 if name_resp.clicked() {
-                                    browser.selected = Some(srv.address);
+                                    select = Some(srv.address);
                                 }
 
                                 ui.label(egui::RichText::new(&srv.map_name).monospace());
@@ -357,12 +403,56 @@ fn render_server_browser(
                                 );
                                 if join_btn.clicked() {
                                     browser.selected = Some(srv.address);
-                                    connect_target = Some(srv.address.to_string());
+                                    if srv.needs_password {
+                                        // `g_needpass`: ask before connecting.
+                                        connection.dialog = Some(ConnectionDialog::Password {
+                                            server: srv.address.to_string(),
+                                            message: String::new(),
+                                            input: String::new(),
+                                        });
+                                    } else {
+                                        connect_to = Some(srv.address.to_string());
+                                    }
                                 }
                                 ui.end_row();
                             }
                         });
                 });
+
+            if let Some(sel) = browser.selected
+                && let Some(srv) = browser.servers.iter().find(|s| s.address == sel)
+            {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    label_quake_colored(ui, &srv.hostname);
+                    ui.label(
+                        egui::RichText::new(format!("{}  •  {}  •  {}", srv.address, srv.map_name, srv.fs_game))
+                            .monospace()
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                });
+                if browser.selected_players.is_empty() {
+                    ui.label(egui::RichText::new("No players.").color(egui_colors::TEXT_MUTED));
+                } else {
+                    egui::ScrollArea::vertical()
+                        .id_salt("server_browser_players")
+                        .max_height(110.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("server_browser_players_grid")
+                                .num_columns(3)
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for p in &browser.selected_players {
+                                        label_quake_colored(ui, &p.name);
+                                        ui.label(egui::RichText::new(p.score.to_string()).monospace());
+                                        let ping = if p.ping == 0 { "BOT".to_owned() } else { format!("{} ms", p.ping) };
+                                        ui.label(egui::RichText::new(ping).monospace());
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+            }
 
             ui.separator();
             ui.horizontal(|ui| {
@@ -382,7 +472,14 @@ fn render_server_browser(
     if let Some(addr) = toggle_fav {
         browser.toggle_favorite(addr);
     }
-    if let Some(addr_str) = connect_target {
+    if let Some(addr) = select
+        && browser.selected != Some(addr)
+    {
+        browser.selected = Some(addr);
+        browser.selected_players.clear();
+        actions.write(ServerBrowserActionEvent::RequestStatus(addr));
+    }
+    if let Some(addr_str) = connect_to {
         browser.status_message = format!("Connecting to {addr_str}...");
         actions.write(ServerBrowserActionEvent::ConnectTo(addr_str));
     }

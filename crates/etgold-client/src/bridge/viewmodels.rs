@@ -280,8 +280,8 @@ pub fn apply_limbo(limbo: &mut LimboViewModel, state: &CGameState) {
         .values()
         .filter(|s| s.active)
         .map(|s| SpawnPointPin {
-            // `setspawnpt` major spawn numbers are 1-based (`0` = auto).
-            id: u32::from(s.index) + 1,
+            // `SpawnPointInfo::index` is already the 1-based `setspawnpt` number (`0` = auto).
+            id: u32::from(s.index),
             name: s.name.clone(),
             norm_pos: s.origin.map_or([0.5, 0.5], &project),
             team: ui_team(s.team),

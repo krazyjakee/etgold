@@ -1,0 +1,128 @@
+//! Server-driven renderer state: `CS_FOGVARS` / `CS_SKYBOXORG` / `CS_GLOBALFOGVARS` configstrings
+//! and cgame shader remaps (`CS_SHADERSTATE` / `remapShader`), cleared on disconnect.
+
+use std::collections::BTreeMap;
+
+use bevy::prelude::*;
+use etgold_cgame::CGameShaderRemap;
+use etgold_net::ConnectionState;
+
+use super::ClientGameSession;
+use crate::render::{GlobalFogState, ShaderRemapEvent, ShaderRemapState, SkyPortalState};
+
+/// `CS_FOGVARS`.
+pub const CS_FOGVARS: u16 = 18;
+/// `CS_SKYBOXORG`.
+pub const CS_SKYBOXORG: u16 = 19;
+/// `CS_GLOBALFOGVARS`.
+pub const CS_GLOBALFOGVARS: u16 = 33;
+
+/// Last applied server values, to apply only changes.
+#[derive(Default)]
+pub struct AppliedServerRenderState {
+    connected: bool,
+    fogvars: Option<String>,
+    skyboxorg: Option<String>,
+    globalfogvars: Option<String>,
+    remaps: BTreeMap<String, CGameShaderRemap>,
+}
+
+/// Remap messages turning the `applied` table into `current` (removed entries revert to
+/// themselves, which the renderer treats as "no remap").
+#[must_use]
+pub fn remap_diff(
+    applied: &BTreeMap<String, CGameShaderRemap>,
+    current: &BTreeMap<String, CGameShaderRemap>,
+) -> Vec<ShaderRemapEvent> {
+    let mut out: Vec<ShaderRemapEvent> = current
+        .iter()
+        .filter(|(key, remap)| applied.get(*key) != Some(*remap))
+        .map(|(_, remap)| ShaderRemapEvent::from(remap))
+        .collect();
+    out.extend(
+        applied
+            .iter()
+            .filter(|(key, _)| !current.contains_key(*key))
+            .map(|(_, r)| ShaderRemapEvent::new(r.old_shader.clone(), r.old_shader.clone())),
+    );
+    out
+}
+
+/// `Update`: mirrors the server's fog / sky-portal configstrings and shader remaps into the
+/// renderer, and resets them when the connection ends.
+pub fn sync_server_render_state_system(
+    session: Res<ClientGameSession>,
+    mut applied: Local<AppliedServerRenderState>,
+    mut sky: ResMut<SkyPortalState>,
+    mut fog: ResMut<GlobalFogState>,
+    mut remap_state: ResMut<ShaderRemapState>,
+    mut remaps: MessageWriter<ShaderRemapEvent>,
+) {
+    let gamestate = session
+        .net
+        .as_ref()
+        .filter(|n| n.state() >= ConnectionState::Primed)
+        .and_then(|n| n.gamestate());
+    let Some(gs) = gamestate else {
+        if applied.connected {
+            sky.clear_server();
+            fog.clear_server();
+            remap_state.clear();
+            *applied = AppliedServerRenderState::default();
+        }
+        return;
+    };
+    applied.connected = true;
+
+    let cs = |index: u16| gs.configstrings.get(&index).cloned().unwrap_or_default();
+    let fogvars = cs(CS_FOGVARS);
+    if applied.fogvars.as_ref() != Some(&fogvars) {
+        fog.apply_cs_fogvars(&fogvars);
+        applied.fogvars = Some(fogvars);
+    }
+    let globalfog = cs(CS_GLOBALFOGVARS);
+    if applied.globalfogvars.as_ref() != Some(&globalfog) {
+        fog.apply_cs_globalfogvars(&globalfog);
+        applied.globalfogvars = Some(globalfog);
+    }
+    let skybox = cs(CS_SKYBOXORG);
+    if applied.skyboxorg.as_ref() != Some(&skybox) {
+        sky.set_from_configstring(&skybox);
+        applied.skyboxorg = Some(skybox);
+    }
+
+    let current = &session.cgame.state.shader_remaps;
+    if *current != applied.remaps {
+        for ev in remap_diff(&applied.remaps, current) {
+            remaps.write(ev);
+        }
+        applied.remaps.clone_from(current);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remap(old: &str, new: &str) -> (String, CGameShaderRemap) {
+        (
+            old.to_owned(),
+            CGameShaderRemap {
+                old_shader: old.to_owned(),
+                new_shader: new.to_owned(),
+                time_offset: 0.0,
+            },
+        )
+    }
+
+    #[test]
+    fn remap_diff_sends_new_changed_and_reverted_entries() {
+        let applied: BTreeMap<_, _> = [remap("a", "b"), remap("c", "d")].into();
+        let current: BTreeMap<_, _> = [remap("a", "b"), remap("e", "f")].into();
+        let diff = remap_diff(&applied, &current);
+        assert_eq!(
+            diff,
+            vec![ShaderRemapEvent::new("e", "f"), ShaderRemapEvent::new("c", "c")]
+        );
+    }
+}

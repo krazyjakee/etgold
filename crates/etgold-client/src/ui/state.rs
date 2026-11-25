@@ -4,8 +4,8 @@ use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
 
 use bevy::prelude::*;
-use etgold_cvar::{CvarFlags, CvarRegistry, strip_colors};
-use etgold_net::ServerStatus;
+use etgold_cvar::{CvarFlags, CvarRegistry, InfoString, strip_colors};
+use etgold_net::{ServerStatus, StatusPlayer};
 use etgold_vfs::{DownloadProgress, VfsConfig};
 
 /// Top-level client screen state machine.
@@ -18,6 +18,8 @@ pub enum UiScreen {
     MainMenu,
     /// Master server browser and Direct Connect screen.
     ServerBrowser,
+    /// Connecting / loading screen (challenge, connect, gamestate, map load) with Esc to abort.
+    Connecting,
     /// Active `.pk3` autodownload modal while joining a server.
     Downloading,
     /// Active match / spectator viewport with native HUD and tactical overlays.
@@ -114,10 +116,19 @@ impl Default for CvarStore {
         let _ = reg.register_bool("r_lockpvs", false, CvarFlags::CHEAT);
         let _ = reg.register_bool("r_lightmap", false, CvarFlags::CHEAT);
         let _ = reg.register_bool("cg_lagometer", false, CvarFlags::ARCHIVE);
+        // Client prediction (`CG_PredictPlayerState`) and weapon auto-reload.
+        let _ = reg.register_i32("cg_optimizePrediction", 1, CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("cg_nopredict", 0, CvarFlags::CHEAT);
+        let _ = reg.register_i32("cg_showmiss", 0, CvarFlags::empty());
+        let _ = reg.register_i32("cg_autoReload", 1, CvarFlags::ARCHIVE);
 
         // Network (`cl_timeout`, `cl_timeNudge`, `cl_packetdup`, `rconPassword`, `net_qport`, ...)
         let _ = etgold_net::register_net_cvars(&mut reg);
         let _ = reg.register_i32("cl_maxpackets", 125, CvarFlags::ARCHIVE);
+        // Server browser (`sv_master1..5`, `com_masterServer`, `cl_maxPing`, `net_enabled`).
+        let _ = etgold_net::register_browser_cvars(&mut reg);
+        // `cl_allowDownload` (ET:Legacy default 1): fetch missing server `.pk3`s.
+        let _ = reg.register_i32("cl_allowDownload", 1, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("rate", 25000, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
         let _ = reg.register_i32("snaps", 20, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
 
@@ -750,6 +761,40 @@ impl ServerEntry {
         }
     }
 
+    /// Builds a [`ServerEntry`] from a browser `infoResponse` (`hostname`, `mapname`, `clients`,
+    /// `humans`, `sv_maxclients`, `game`/`gamename`, `needpass`, `pure`).
+    #[must_use]
+    pub fn from_info(address: SocketAddr, info: &InfoString, ping_ms: u32) -> Self {
+        let num = |key: &str| info.get(key).and_then(|v| v.trim().parse::<u32>().ok());
+        let flag = |key: &str| info.get(key).is_some_and(|v| v.trim() != "0" && !v.trim().is_empty());
+        let fs_game = info
+            .get("game")
+            .or_else(|| info.get("fs_game"))
+            .filter(|g| !g.trim().is_empty())
+            .unwrap_or("etmain")
+            .to_owned();
+        let clients = num("clients").unwrap_or(0);
+        let humans = num("humans").unwrap_or(clients).min(clients);
+        let compatibility = ModCompatibility::classify(&fs_game);
+        Self {
+            address,
+            hostname: info
+                .get("hostname")
+                .or_else(|| info.get("sv_hostname"))
+                .unwrap_or("Unnamed ET Server")
+                .to_owned(),
+            map_name: info.get("mapname").unwrap_or("unknown").to_owned(),
+            fs_game,
+            human_players: humans,
+            bot_players: clients - humans,
+            max_players: num("sv_maxclients").unwrap_or(0),
+            ping_ms,
+            pure: flag("pure"),
+            needs_password: flag("needpass") || flag("g_needpass"),
+            compatibility,
+        }
+    }
+
     /// Total occupied slots (humans + bots).
     #[must_use]
     pub const fn total_players(&self) -> u32 {
@@ -784,6 +829,12 @@ pub struct ServerBrowserState {
     pub favorites: HashSet<SocketAddr>,
     /// Direct Connect `host:port` input string.
     pub direct_connect_addr: String,
+    /// Optional Direct Connect password (sent as `et://host:port/password`).
+    pub direct_connect_password: String,
+    /// `getstatus` player list (`name`, `score`, `ping`) of the selected server, if received.
+    pub selected_players: Vec<StatusPlayer>,
+    /// Whether the LAN tab is active (Refresh runs LAN discovery instead of the masters).
+    pub lan_mode: bool,
     /// Optional status banner (e.g. `"Querying master.etlegacy.com..."`).
     pub status_message: String,
 }
@@ -803,6 +854,9 @@ impl Default for ServerBrowserState {
             selected: None,
             favorites: HashSet::new(),
             direct_connect_addr: "127.0.0.1:27960".to_owned(),
+            direct_connect_password: String::new(),
+            selected_players: Vec::new(),
+            lan_mode: false,
             status_message: "Click Refresh to query Protocol 84 / ET:Legacy master servers."
                 .to_owned(),
         }
@@ -1168,6 +1222,10 @@ pub enum LimboActionEvent {
 pub enum ServerBrowserActionEvent {
     /// Request a fresh master server query (`getservers 84`).
     RefreshMasterList,
+    /// LAN discovery (`localservers`: broadcast `getinfo` to ports 27960-27963).
+    RefreshLan,
+    /// Request the `getstatus` player list of a server row.
+    RequestStatus(SocketAddr),
     /// Connect to the specified `host:port` server address.
     ConnectTo(String),
     /// Cancel an active `.pk3` autodownload.

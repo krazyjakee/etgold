@@ -3,6 +3,7 @@
 //! `etconfig.cfg` Importer, and First-Launch Data Wizard (Issues #18, #31, #32, #33, #34).
 
 pub mod browser;
+pub mod connection;
 pub mod console;
 pub mod hud;
 pub mod limbo;
@@ -42,6 +43,7 @@ impl Plugin for EtUiPlugin {
         if !app.is_plugin_added::<EguiPlugin>() {
             app.add_plugins(EguiPlugin::default());
         }
+        app.add_plugins(connection::ConnectionUiPlugin);
 
         app.init_state::<UiScreen>()
             .init_resource::<UiOverlays>()

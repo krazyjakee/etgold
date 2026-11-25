@@ -1,0 +1,404 @@
+//! Connection lifecycle glue (#52): drives [`ConnectionUiState`] and the [`UiScreen`] from the
+//! live connection, handles the connection dialogs' actions, and parses `et://` launch
+//! arguments (`Sys_BuildCommandLine` + `CL_Connect_f` in ET:Legacy).
+
+use bevy::prelude::*;
+use etgold_net::{ConnectionState, ServerTarget};
+use etgold_vfs::Vfs;
+
+use super::net_loop::{self, LinkPhase};
+use super::{ClientGameSession, quote_arg};
+use crate::input::ConsoleCommandEvent;
+use crate::ui::connection::{
+    ConnectStage, ConnectionUiAction, ConnectionUiState, LevelshotImage, connect_target,
+};
+use crate::ui::{ServerBrowserState, UiScreen};
+
+/// Console commands for `et://` launch arguments (`etl et://host:27960/pass`).
+///
+/// As in `Sys_BuildCommandLine`, an `et://` argument not already preceded by `+connect` becomes
+/// `connect "<url>"`; a trailing `?session` query is dropped. Invalid URLs are ignored. `main.rs`
+/// feeds the result to the command buffer at startup.
+#[must_use]
+pub fn launch_connect_commands<S: AsRef<str>>(args: &[S]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        let arg = arg.as_ref().trim();
+        if !arg.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("et://")) {
+            continue;
+        }
+        let after_connect = i > 0
+            && args[i - 1]
+                .as_ref()
+                .trim()
+                .eq_ignore_ascii_case("+connect");
+        if after_connect {
+            continue;
+        }
+        let url = arg.split_once('?').map_or(arg, |(u, _)| u);
+        let url = url.trim_end_matches('/');
+        if ServerTarget::parse(url).is_ok() {
+            out.push(format!("connect {}", quote_arg(url)));
+        }
+    }
+    out
+}
+
+/// `cls.servername` for a `connect` target (strips `et://` and the password).
+#[must_use]
+pub fn display_server(target: &str) -> String {
+    ServerTarget::parse(target).map_or_else(|_| target.to_owned(), |t| t.server_name)
+}
+
+/// The connecting-screen stage for the net state and link phase (`None` when not connecting).
+#[must_use]
+pub fn connect_stage(
+    state: ConnectionState,
+    awaiting_info: bool,
+    phase: &LinkPhase,
+    downloading: bool,
+) -> Option<ConnectStage> {
+    if downloading {
+        return Some(ConnectStage::Downloading);
+    }
+    match phase {
+        LinkPhase::Idle | LinkPhase::Active => None,
+        LinkPhase::Downloading => Some(ConnectStage::Downloading),
+        LinkPhase::Loading { .. } => Some(ConnectStage::Loading),
+        LinkPhase::Handshake => Some(match state {
+            ConnectionState::Disconnected | ConnectionState::Challenging => {
+                ConnectStage::Challenging
+            }
+            ConnectionState::Connecting if awaiting_info => ConnectStage::ServerInfo,
+            ConnectionState::Connecting => ConnectStage::Connecting,
+            _ => ConnectStage::Gamestate,
+        }),
+    }
+}
+
+/// Screen to switch to, if any, for the current stage / phase.
+#[must_use]
+pub fn desired_screen(
+    current: UiScreen,
+    stage: Option<ConnectStage>,
+    phase: &LinkPhase,
+) -> Option<UiScreen> {
+    let connecting_screen = matches!(current, UiScreen::Connecting | UiScreen::Downloading);
+    let want = match stage {
+        Some(ConnectStage::Downloading) => UiScreen::Downloading,
+        Some(_) => UiScreen::Connecting,
+        None if !connecting_screen => return None,
+        None if *phase == LinkPhase::Active => UiScreen::InGame,
+        None => UiScreen::ServerBrowser,
+    };
+    (want != current).then_some(want)
+}
+
+/// `COM_Parse`-style tokens of an `.arena` file: quoted strings, `{`, `}`, bare words.
+fn arena_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '/' {
+            chars.next();
+            if chars.peek() == Some(&'/') {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+            } else {
+                out.push("/".to_owned());
+            }
+        } else if c == '"' {
+            chars.next();
+            out.push(chars.by_ref().take_while(|&c| c != '"').collect());
+        } else if c == '{' || c == '}' {
+            chars.next();
+            out.push(c.to_string());
+        } else {
+            let mut word = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() || matches!(c, '"' | '{' | '}') {
+                    break;
+                }
+                word.push(c);
+                chars.next();
+            }
+            out.push(word);
+        }
+    }
+    out
+}
+
+/// `.arena` `longname` and `briefing` (`*` = line break) for `map`.
+#[must_use]
+pub fn parse_arena(text: &str, map: &str) -> Option<(String, String)> {
+    let tokens = arena_tokens(text);
+    let mut iter = tokens.iter();
+    while let Some(tok) = iter.next() {
+        if tok != "{" {
+            continue;
+        }
+        let mut block: Vec<(String, String)> = Vec::new();
+        while let Some(key) = iter.next() {
+            if key == "}" {
+                break;
+            }
+            if let Some(value) = iter.next() {
+                block.push((key.to_ascii_lowercase(), value.clone()));
+            }
+        }
+        let is_map = block
+            .iter()
+            .any(|(k, v)| k == "map" && v.eq_ignore_ascii_case(map));
+        if is_map {
+            let get = |key: &str| {
+                block
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.replace('*', "\n"))
+                    .unwrap_or_default()
+            };
+            return Some((get("longname"), get("briefing")));
+        }
+    }
+    None
+}
+
+fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
+    if let Ok(text) = vfs.read_string(&format!("scripts/{map}.arena"))
+        && let Some(found) = parse_arena(&text, map)
+    {
+        return Some(found);
+    }
+    vfs.list_files("scripts", Some("arena"))
+        .ok()?
+        .iter()
+        .filter_map(|path| vfs.read_string(path).ok())
+        .find_map(|text| parse_arena(&text, map))
+}
+
+fn load_levelshot(vfs: &Vfs, map: &str) -> Option<LevelshotImage> {
+    for (ext, format) in [
+        ("jpg", image::ImageFormat::Jpeg),
+        ("tga", image::ImageFormat::Tga),
+        ("png", image::ImageFormat::Png),
+    ] {
+        let Ok(bytes) = vfs.read_bytes(&format!("levelshots/{map}.{ext}")) else {
+            continue;
+        };
+        if let Ok(img) = image::load_from_memory_with_format(&bytes, format) {
+            let rgba = img.to_rgba8();
+            return Some(LevelshotImage {
+                map: map.to_owned(),
+                size: [rgba.width() as usize, rgba.height() as usize],
+                rgba: rgba.into_raw(),
+            });
+        }
+    }
+    None
+}
+
+/// `Update`: refreshes the connecting-screen view-model and switches screens as the link moves
+/// between handshake, download, loading and in-game.
+pub fn sync_connection_ui_system(
+    time: Res<Time<Real>>,
+    session: Res<ClientGameSession>,
+    browser: Res<ServerBrowserState>,
+    screen: Res<State<UiScreen>>,
+    mut next_screen: ResMut<NextState<UiScreen>>,
+    mut ui: ResMut<ConnectionUiState>,
+) {
+    let (state, awaiting_info) = session.net.as_ref().map_or(
+        (ConnectionState::Disconnected, false),
+        |n| (n.state(), n.awaiting_server_info()),
+    );
+    let stage = connect_stage(
+        state,
+        awaiting_info,
+        &session.link.phase,
+        session.download.is_active(),
+    );
+    if ui.stage != stage {
+        ui.stage = stage;
+    }
+    if let Some(next) = desired_screen(*screen.get(), stage, &session.link.phase) {
+        next_screen.set(next);
+    }
+    if stage.is_none() {
+        return;
+    }
+
+    if let Some(target) = &session.target_server {
+        let server = display_server(target);
+        if ui.server != server {
+            ui.server = server;
+        }
+    }
+    ui.elapsed_secs = (time.elapsed_secs_f64() - session.link.phase_started_secs).max(0.0);
+
+    let hostname = if session.cgame.state.match_info.hostname.is_empty() {
+        session
+            .net
+            .as_ref()
+            .and_then(|n| n.server_addr())
+            .and_then(|addr| browser.servers.iter().find(|s| s.address == addr))
+            .map(|s| s.hostname.clone())
+            .unwrap_or_default()
+    } else {
+        session.cgame.state.match_info.hostname.clone()
+    };
+    if ui.hostname != hostname {
+        ui.hostname = hostname;
+    }
+
+    let map = match &session.link.phase {
+        LinkPhase::Loading { map } => map.clone(),
+        _ => String::new(),
+    };
+    if ui.map != map {
+        ui.map = map.clone();
+        ui.map_title = session.cgame.state.match_info.map_message.clone();
+        ui.briefing.clear();
+        ui.levelshot = None;
+        if let (false, Some(vfs)) = (map.is_empty(), session.vfs.as_deref()) {
+            if let Some((title, briefing)) = load_arena(vfs, &map) {
+                if !title.is_empty() {
+                    ui.map_title = title;
+                }
+                ui.briefing = briefing;
+            }
+            ui.levelshot = load_levelshot(vfs, &map);
+        }
+    }
+}
+
+/// `Update`: Abort / Connect from the connecting screen and dialogs.
+pub fn handle_connection_ui_actions_system(
+    mut reader: MessageReader<ConnectionUiAction>,
+    mut session: ResMut<ClientGameSession>,
+    mut next_screen: ResMut<NextState<UiScreen>>,
+    mut commands: MessageWriter<ConsoleCommandEvent>,
+) {
+    for action in reader.read() {
+        match action {
+            ConnectionUiAction::Abort => {
+                net_loop::disconnect(&mut session);
+                next_screen.set(UiScreen::ServerBrowser);
+            }
+            ConnectionUiAction::Connect { server, password } => {
+                let target = connect_target(server, password.as_deref());
+                commands.write(ConsoleCommandEvent(format!("connect {}", quote_arg(&target))));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn et_urls_on_the_command_line_become_connect_commands() {
+        assert_eq!(
+            launch_connect_commands(&["etgold", "et://1.2.3.4:27961/secret?session=1"]),
+            vec!["connect \"et://1.2.3.4:27961/secret\"".to_owned()]
+        );
+        assert_eq!(
+            launch_connect_commands(&["ET://[::1]/"]),
+            vec!["connect \"ET://[::1]\"".to_owned()]
+        );
+        // Already preceded by `+connect`, or not an et:// URL.
+        assert!(launch_connect_commands(&["+connect", "et://1.2.3.4", "+set", "x"]).is_empty());
+        assert!(launch_connect_commands(&["et://"]).is_empty());
+    }
+
+    #[test]
+    fn display_server_hides_the_password() {
+        assert_eq!(display_server("et://1.2.3.4:27960/pw"), "1.2.3.4:27960");
+        assert_eq!(display_server("host"), "host");
+    }
+
+    #[test]
+    fn stages_follow_the_handshake_and_link_phase() {
+        use ConnectionState as S;
+        let hs = LinkPhase::Handshake;
+        assert_eq!(
+            connect_stage(S::Challenging, false, &hs, false),
+            Some(ConnectStage::Challenging)
+        );
+        assert_eq!(
+            connect_stage(S::Connecting, true, &hs, false),
+            Some(ConnectStage::ServerInfo)
+        );
+        assert_eq!(
+            connect_stage(S::Connecting, false, &hs, false),
+            Some(ConnectStage::Connecting)
+        );
+        assert_eq!(
+            connect_stage(S::Connected, false, &hs, false),
+            Some(ConnectStage::Gamestate)
+        );
+        let loading = LinkPhase::Loading {
+            map: "oasis".to_owned(),
+        };
+        assert_eq!(
+            connect_stage(S::Primed, false, &loading, false),
+            Some(ConnectStage::Loading)
+        );
+        assert_eq!(
+            connect_stage(S::Disconnected, false, &LinkPhase::Idle, true),
+            Some(ConnectStage::Downloading)
+        );
+        assert_eq!(connect_stage(S::Active, false, &LinkPhase::Active, false), None);
+    }
+
+    #[test]
+    fn screens_follow_the_connection() {
+        let hs = LinkPhase::Handshake;
+        assert_eq!(
+            desired_screen(UiScreen::ServerBrowser, Some(ConnectStage::Challenging), &hs),
+            Some(UiScreen::Connecting)
+        );
+        assert_eq!(
+            desired_screen(UiScreen::Connecting, Some(ConnectStage::Downloading), &hs),
+            Some(UiScreen::Downloading)
+        );
+        assert_eq!(
+            desired_screen(UiScreen::Connecting, None, &LinkPhase::Active),
+            Some(UiScreen::InGame)
+        );
+        assert_eq!(
+            desired_screen(UiScreen::Downloading, None, &LinkPhase::Idle),
+            Some(UiScreen::ServerBrowser)
+        );
+        // Local map exploration (`map oasis`) is left alone.
+        assert_eq!(desired_screen(UiScreen::InGame, None, &LinkPhase::Idle), None);
+        assert_eq!(
+            desired_screen(UiScreen::Connecting, Some(ConnectStage::Loading), &hs),
+            None
+        );
+    }
+
+    #[test]
+    fn arena_files_provide_title_and_briefing() {
+        let text = r#"{
+            map "battery"
+            longname "Battery"
+            briefing "Allied forces must*destroy the guns."
+        }
+        {
+            map "oasis"
+            longname "Siwa Oasis"
+            briefing "Axis*defend."
+        }"#;
+        assert_eq!(
+            parse_arena(text, "oasis"),
+            Some(("Siwa Oasis".to_owned(), "Axis\ndefend.".to_owned()))
+        );
+        assert_eq!(parse_arena(text, "fueldump"), None);
+    }
+}

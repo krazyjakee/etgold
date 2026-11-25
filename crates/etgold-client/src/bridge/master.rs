@@ -1,247 +1,251 @@
-//! Server browser master refresh: `getservers 84` to the master servers, then an OOB
-//! `getstatus` to every listed server, on a worker thread so the frame never blocks.
+//! Server browser backend glue (#61): the Refresh / LAN buttons drive
+//! [`etgold_net::BrowserService`] (multi-master `getservers` / `getserversExt`, dual-stack
+//! sockets, batched `getinfo` pings, LAN broadcast and on-demand `getstatus`), polled once per
+//! frame, and every reply is streamed into [`ServerBrowserState`] rows.
 
-use std::collections::HashMap;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::SocketAddr;
 use std::sync::Mutex;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use bevy::prelude::*;
-use etgold_net::{
-    MAX_MSGLEN, ServerStatus, UdpTransport, build_getservers_84, build_getstatus,
-    parse_getservers_response, parse_status_response,
-};
+use etgold_net::{BrowserConfig, BrowserEvent, BrowserServer, BrowserService, ServerSource};
 use tracing::warn;
 
-use crate::ui::{ServerBrowserState, ServerEntry};
+use crate::ui::{CvarStore, ServerBrowserState, ServerEntry};
 
-/// Master servers queried by Refresh (`sv_master1`/`sv_master2` defaults, `PORT_MASTER`).
-pub const MASTER_SERVERS: &[&str] = &["master.etlegacy.com:27950", "etmaster.net:27950"];
-/// How long to collect `getserversResponse` packets.
-const MASTER_WAIT: Duration = Duration::from_millis(1500);
-/// How long to wait for `statusResponse` packets after the last `getstatus`.
-const STATUS_WAIT: Duration = Duration::from_millis(1500);
-/// Gap between `getstatus` sends to avoid a packet burst.
-const STATUS_SEND_GAP: Duration = Duration::from_millis(2);
+/// Ping shown for servers that did not answer within `cl_maxPing`.
+pub const UNREACHABLE_PING_MS: u32 = 999;
 
-/// Progress message from the refresh worker.
-#[derive(Debug)]
-pub enum RefreshUpdate {
-    /// Master servers listed this many game servers.
-    Listed(usize),
-    /// A game server answered `getstatus`.
-    Status(ServerStatus),
-    /// Refresh finished.
-    Done {
-        /// Servers queried.
-        queried: usize,
-        /// Servers that answered.
-        answered: usize,
-    },
-    /// Refresh failed.
-    Failed(String),
-}
-
-/// Running master refresh, if any.
+/// Lazily created browser service (`Mutex` because the resolver channel is not `Sync`).
 #[derive(Resource, Default)]
 pub struct MasterRefresh {
-    rx: Option<Mutex<Receiver<RefreshUpdate>>>,
+    service: Option<Mutex<BrowserService>>,
 }
 
 impl MasterRefresh {
-    /// Starts a refresh on a worker thread (restarting any running one).
-    pub fn start(&mut self) {
-        let (tx, rx) = channel();
-        let spawned = std::thread::Builder::new()
-            .name("etgold-master-refresh".to_owned())
-            .spawn(move || run_refresh(&tx));
-        match spawned {
-            Ok(_) => self.rx = Some(Mutex::new(rx)),
-            Err(err) => {
-                warn!(%err, "failed to start master refresh thread");
-                self.rx = None;
+    fn service(&mut self, cvars: &CvarStore) -> Option<&mut BrowserService> {
+        if self.service.is_none() {
+            match BrowserService::new(BrowserConfig::from_cvars(&cvars.0)) {
+                Ok(svc) => self.service = Some(Mutex::new(svc)),
+                Err(err) => {
+                    warn!(%err, "server browser sockets unavailable");
+                    return None;
+                }
             }
+        }
+        self.service.as_mut().and_then(|m| m.get_mut().ok())
+    }
+
+    /// `globalservers`: query every configured master.
+    pub fn start(&mut self, cvars: &CvarStore) -> Result<(), String> {
+        let svc = self
+            .service(cvars)
+            .ok_or_else(|| "network sockets unavailable".to_owned())?;
+        svc.refresh_global();
+        Ok(())
+    }
+
+    /// `localservers`: broadcast to the LAN ports.
+    pub fn start_lan(&mut self, cvars: &CvarStore) -> Result<(), String> {
+        let svc = self
+            .service(cvars)
+            .ok_or_else(|| "network sockets unavailable".to_owned())?;
+        svc.refresh_lan(Instant::now());
+        Ok(())
+    }
+
+    /// `getstatus` for the selected row (player list).
+    pub fn request_status(&mut self, cvars: &CvarStore, addr: SocketAddr) {
+        if let Some(svc) = self.service(cvars) {
+            svc.request_status(addr, Instant::now());
         }
     }
 
     /// Whether a refresh is in progress.
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.rx.is_some()
-    }
-
-    /// Takes all pending updates; the refresh ends once the worker hangs up.
-    pub fn drain(&mut self) -> Vec<RefreshUpdate> {
-        let mut updates = Vec::new();
-        let mut finished = false;
-        if let Some(rx) = self.rx.as_mut().and_then(|m| m.get_mut().ok()) {
-            loop {
-                match rx.try_recv() {
-                    Ok(update) => updates.push(update),
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        finished = true;
-                        break;
-                    }
-                }
-            }
-        }
-        if finished {
-            self.rx = None;
-        }
-        updates
+        self.service
+            .as_ref()
+            .and_then(|m| m.lock().ok().map(|s| s.is_refreshing()))
+            .unwrap_or(false)
     }
 }
 
-fn run_refresh(tx: &Sender<RefreshUpdate>) {
-    let transport = match UdpTransport::bind_ephemeral_v4() {
-        Ok(t) => t,
-        Err(err) => {
-            let _ = tx.send(RefreshUpdate::Failed(err.to_string()));
-            return;
-        }
-    };
+/// Builds a row from a browser server that has answered `getinfo`.
+#[must_use]
+pub fn entry_for(server: &BrowserServer) -> Option<ServerEntry> {
+    if server.blocked {
+        return None;
+    }
+    let info = server.info.as_ref()?;
+    let ping = server.ping_ms().unwrap_or(UNREACHABLE_PING_MS);
+    Some(ServerEntry::from_info(server.address, info, ping))
+}
 
-    let query = build_getservers_84();
-    let mut asked = 0;
-    for master in MASTER_SERVERS {
-        let Some(addr) = master
-            .to_socket_addrs()
-            .ok()
-            .and_then(|mut addrs| addrs.find(SocketAddr::is_ipv4))
-        else {
-            continue;
-        };
-        if transport.send_to(&query, addr).is_ok() {
-            asked += 1;
-        }
-    }
-    if asked == 0 {
-        let _ = tx.send(RefreshUpdate::Failed(
-            "could not reach any master server".to_owned(),
-        ));
-        return;
-    }
-
-    let mut buf = vec![0u8; MAX_MSGLEN];
-    let mut servers: Vec<SocketAddr> = Vec::new();
-    let deadline = Instant::now() + MASTER_WAIT;
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        let Ok(Some((len, _))) = transport.recv_with_timeout(&mut buf, remaining) else {
-            break;
-        };
-        if let Ok(batch) = parse_getservers_response(&buf[..len]) {
-            for addr in batch {
-                if !servers.contains(&addr) {
-                    servers.push(addr);
-                }
-            }
-        }
-    }
-    if tx.send(RefreshUpdate::Listed(servers.len())).is_err() {
-        return;
-    }
-
-    let status = build_getstatus(None);
-    let mut pending: HashMap<SocketAddr, Instant> = HashMap::new();
-    for addr in &servers {
-        if transport.send_to(&status, *addr).is_ok() {
-            pending.insert(*addr, Instant::now());
-        }
-        std::thread::sleep(STATUS_SEND_GAP);
-    }
-    let queried = pending.len();
-    let mut answered = 0;
-    let deadline = Instant::now() + STATUS_WAIT;
-    while !pending.is_empty()
-        && let Some(remaining) = deadline.checked_duration_since(Instant::now())
+fn upsert(browser: &mut ServerBrowserState, entry: ServerEntry) {
+    match browser
+        .servers
+        .iter_mut()
+        .find(|s| s.address == entry.address)
     {
-        let Ok(Some((len, from))) = transport.recv_with_timeout(&mut buf, remaining) else {
-            break;
-        };
-        let Some(sent_at) = pending.remove(&from) else {
-            continue;
-        };
-        let ping_ms = u32::try_from(sent_at.elapsed().as_millis()).unwrap_or(u32::MAX);
-        if let Ok(st) = parse_status_response(&buf[..len], from, ping_ms) {
-            answered += 1;
-            if tx.send(RefreshUpdate::Status(st)).is_err() {
-                return;
-            }
-        }
-    }
-    let _ = tx.send(RefreshUpdate::Done { queried, answered });
-}
-
-/// Applies refresh progress to the browser list.
-pub fn apply_refresh_update(browser: &mut ServerBrowserState, update: RefreshUpdate) {
-    match update {
-        RefreshUpdate::Listed(count) => {
-            browser.status_message =
-                format!("Master servers listed {count} servers; querying status...");
-        }
-        RefreshUpdate::Status(status) => {
-            let entry = ServerEntry::from_server_status(&status);
-            match browser
-                .servers
-                .iter_mut()
-                .find(|s| s.address == entry.address)
-            {
-                Some(slot) => *slot = entry,
-                None => browser.servers.push(entry),
-            }
-        }
-        RefreshUpdate::Done { queried, answered } => {
-            browser.status_message = format!("{answered} of {queried} servers responded.");
-        }
-        RefreshUpdate::Failed(reason) => {
-            browser.status_message = format!("Master server query failed: {reason}");
-        }
+        Some(slot) => *slot = entry,
+        None => browser.servers.push(entry),
     }
 }
 
-/// `Update`: drains refresh progress into [`ServerBrowserState`].
+/// Applies one [`BrowserEvent`] to the browser rows.
+pub fn apply_browser_event(
+    browser: &mut ServerBrowserState,
+    service_rows: &[BrowserServer],
+    event: BrowserEvent,
+) {
+    let row = |addr: SocketAddr| service_rows.iter().find(|s| s.address == addr);
+    match event {
+        BrowserEvent::ServerInfo { address, .. } => {
+            if let Some(entry) = row(address).and_then(entry_for) {
+                upsert(browser, entry);
+            }
+        }
+        BrowserEvent::PingTimedOut(address) => {
+            if let Some(slot) = browser.servers.iter_mut().find(|s| s.address == address) {
+                slot.ping_ms = UNREACHABLE_PING_MS;
+            }
+        }
+        BrowserEvent::ServerBlocked(address) => {
+            browser.servers.retain(|s| s.address != address);
+        }
+        BrowserEvent::Status(status) => {
+            if browser.selected == Some(status.address) {
+                browser.selected_players.clone_from(&status.players);
+            }
+            // Keep the row's measured `getinfo` ping and counts; refresh the player list only.
+            if !browser.servers.iter().any(|s| s.address == status.address) {
+                upsert(browser, ServerEntry::from_server_status(&status));
+            }
+        }
+        BrowserEvent::MasterFinished {
+            master, servers, ..
+        } => {
+            browser.status_message = format!("{master} listed {servers} servers; pinging...");
+        }
+        BrowserEvent::RefreshComplete => {
+            let answered = service_rows.iter().filter(|s| s.ping_ms().is_some()).count();
+            browser.status_message = format!(
+                "{answered} of {} servers responded.",
+                service_rows.len()
+            );
+        }
+        BrowserEvent::ServerAdded(_) | BrowserEvent::StatusTimedOut(_) => {}
+    }
+}
+
+/// `Update`: polls the browser sockets and streams rows into [`ServerBrowserState`].
 pub fn poll_master_refresh_system(
     mut refresh: ResMut<MasterRefresh>,
     mut browser: ResMut<ServerBrowserState>,
 ) {
-    if !refresh.is_running() {
+    let Some(svc) = refresh.service.as_mut().and_then(|m| m.get_mut().ok()) else {
+        return;
+    };
+    let events = svc.poll(Instant::now());
+    if events.is_empty() {
         return;
     }
-    for update in refresh.drain() {
-        apply_refresh_update(&mut browser, update);
+    let rows = svc.browser().servers();
+    for event in events {
+        apply_browser_event(&mut browser, rows, event);
     }
+}
+
+/// Drops rows that a new refresh of `source` will re-discover.
+pub fn clear_rows_for(browser: &mut ServerBrowserState, refresh: &MasterRefresh, lan: bool) {
+    let source = if lan {
+        ServerSource::Lan
+    } else {
+        ServerSource::Global
+    };
+    let Some(svc) = refresh.service.as_ref().and_then(|m| m.lock().ok()) else {
+        browser.servers.clear();
+        return;
+    };
+    let rows = svc.browser().servers();
+    browser.servers.retain(|entry| {
+        rows.iter()
+            .find(|s| s.address == entry.address)
+            .is_some_and(|s| s.source != source)
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use etgold_cvar::InfoString;
+    use etgold_net::{PingState, ServerStatus, StatusPlayer};
 
     use super::*;
 
+    fn server(ping: PingState) -> BrowserServer {
+        BrowserServer {
+            address: "127.0.0.1:27960".parse().unwrap(),
+            source: ServerSource::Lan,
+            info: Some(InfoString::parse(
+                r"\hostname\^1Local\mapname\oasis\game\legacy\clients\5\humans\3\sv_maxclients\20\needpass\1\pure\1",
+            )),
+            ping,
+            blocked: false,
+            status: None,
+        }
+    }
+
     #[test]
-    fn status_replies_upsert_browser_rows() {
+    fn info_replies_stream_rows_with_ping_and_password_flag() {
         let mut browser = ServerBrowserState::default();
-        let address: SocketAddr = "127.0.0.1:27960".parse().unwrap();
-        let status = |ping_ms| ServerStatus {
-            address,
-            info: InfoString::parse(r"\sv_hostname\Local\mapname\oasis\fs_game\legacy"),
-            players: Vec::new(),
-            ping_ms,
-        };
-        apply_refresh_update(&mut browser, RefreshUpdate::Status(status(40)));
-        apply_refresh_update(&mut browser, RefreshUpdate::Status(status(20)));
-        assert_eq!(browser.servers.len(), 1);
-        assert_eq!(browser.servers[0].ping_ms, 20);
-        assert_eq!(browser.servers[0].map_name, "oasis");
-        apply_refresh_update(
+        let rows = vec![server(PingState::Replied(42))];
+        let address = rows[0].address;
+        apply_browser_event(
             &mut browser,
-            RefreshUpdate::Done {
-                queried: 3,
-                answered: 1,
+            &rows,
+            BrowserEvent::ServerInfo {
+                address,
+                ping_ms: 42,
             },
         );
-        assert_eq!(browser.status_message, "1 of 3 servers responded.");
+        let row = &browser.servers[0];
+        assert_eq!(
+            (row.ping_ms, row.human_players, row.bot_players, row.max_players),
+            (42, 3, 2, 20)
+        );
+        assert!(row.needs_password && row.pure);
+        assert_eq!((row.map_name.as_str(), row.fs_game.as_str()), ("oasis", "legacy"));
+
+        apply_browser_event(&mut browser, &rows, BrowserEvent::PingTimedOut(address));
+        assert_eq!(browser.servers[0].ping_ms, UNREACHABLE_PING_MS);
+        apply_browser_event(&mut browser, &rows, BrowserEvent::ServerBlocked(address));
+        assert!(browser.servers.is_empty());
+    }
+
+    #[test]
+    fn status_reply_fills_the_selected_player_list() {
+        let mut browser = ServerBrowserState::default();
+        let rows = vec![server(PingState::Replied(10))];
+        let address = rows[0].address;
+        browser.selected = Some(address);
+        let players = vec![StatusPlayer {
+            score: 12,
+            ping: 40,
+            name: "^2Bob".to_owned(),
+        }];
+        apply_browser_event(
+            &mut browser,
+            &rows,
+            BrowserEvent::Status(ServerStatus {
+                address,
+                info: InfoString::parse(r"\sv_hostname\Local\mapname\oasis"),
+                players: players.clone(),
+                ping_ms: 10,
+            }),
+        );
+        assert_eq!(browser.selected_players, players);
+        apply_browser_event(&mut browser, &rows, BrowserEvent::RefreshComplete);
+        assert_eq!(browser.status_message, "1 of 1 servers responded.");
     }
 }
