@@ -1,0 +1,544 @@
+//! `bg_pmove.c` parity tests (Issue #67): predictable event ring, footsteps / bob cycle,
+//! crash-land, water events, prone body-part traces, `PM_CorrectAllSolid`, and the `PM_Weapon`
+//! state machine (fire, reload, switch, overheat, grenade cooking, mounted MG42).
+
+use etgold_bsp::{
+    BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspFace, BspHeader, BspLeaf, BspMap, BspModel,
+    BspNode, BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
+};
+use etgold_physics::{
+    Buttons, CONTENTS_SOLID, CONTENTS_WATER, ClipMap, ENTITYNUM_NONE, EV_CHANGE_WEAPON,
+    EV_FALL_DMG_25, EV_FALL_SHORT, EV_FILL_CLIP, EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT,
+    EV_FIRE_WEAPON_MG42, EV_FOOTSTEP, EV_NOAMMO, EV_WATER_CLEAR, EV_WATER_TOUCH, EV_WATER_UNDER,
+    EV_WEAP_OVERHEAT, EntityFlags, FOOTSTEP_METAL, FOOTSTEP_NORMAL, PmFlags, PmoveConfig,
+    PmoveInput, PmovePlayerState, STAT_AIRLEFT, STAT_HEALTH, SURF_METAL, WButtons, WP_DUMMY_MG42,
+    WeaponState, bg_add_predictable_event, pm_correct_all_solid, pmove,
+};
+use glam::Vec3;
+
+const BASE_TIME: i32 = 10_000;
+const STANDING_Z: f32 = 24.125;
+
+struct MapBuilder {
+    shaders: Vec<BspShader>,
+    planes: Vec<BspPlane>,
+    brushes: Vec<BspBrush>,
+    brush_sides: Vec<BspBrushSide>,
+}
+
+impl MapBuilder {
+    fn new() -> Self {
+        Self {
+            shaders: Vec::new(),
+            // Plane 0 is the root node split plane.
+            planes: vec![BspPlane {
+                normal: Vec3::X,
+                dist: 0.0,
+            }],
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+        }
+    }
+
+    fn shader(&mut self, surface_flags: u32, content_flags: u32) -> i32 {
+        let idx = self.shaders.len() as i32;
+        self.shaders.push(BspShader {
+            name: format!("textures/test/{idx}"),
+            surface_flags: surface_flags as i32,
+            content_flags: content_flags as i32,
+        });
+        idx
+    }
+
+    fn add_box(&mut self, mins: Vec3, maxs: Vec3, shader_num: i32) {
+        let first_side = self.brush_sides.len() as i32;
+        for (normal, dist) in [
+            (Vec3::X, maxs.x),
+            (-Vec3::X, -mins.x),
+            (Vec3::Y, maxs.y),
+            (-Vec3::Y, -mins.y),
+            (Vec3::Z, maxs.z),
+            (-Vec3::Z, -mins.z),
+        ] {
+            let plane_num = self.planes.len() as i32;
+            self.planes.push(BspPlane { normal, dist });
+            self.brush_sides.push(BspBrushSide {
+                plane_num,
+                shader_num,
+            });
+        }
+        self.brushes.push(BspBrush {
+            first_side,
+            num_sides: 6,
+            shader_num,
+        });
+    }
+
+    fn build(self) -> ClipMap {
+        let num_brushes = self.brushes.len() as i32;
+        let leaf = |cluster, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: num_brushes,
+        };
+        let bsp = BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: self.shaders,
+            planes: self.planes,
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-4096; 3],
+                maxs: [4096; 3],
+            }],
+            leaves: vec![
+                leaf(0, [0, -4096, -4096], [4096, 4096, 4096]),
+                leaf(1, [-4096, -4096, -4096], [0, 4096, 4096]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: (0..num_brushes).collect(),
+            models: vec![BspModel {
+                mins: Vec3::splat(-4096.0),
+                maxs: Vec3::splat(4096.0),
+                first_face: 0,
+                num_faces: 0,
+                first_brush: 0,
+                num_brushes,
+            }],
+            brushes: self.brushes,
+            brush_sides: self.brush_sides,
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::<BspFace>::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid::empty(),
+            vis_data: BspVisData::default(),
+        };
+        ClipMap::from_bsp(&bsp)
+    }
+}
+
+fn floor_map(surface_flags: u32) -> ClipMap {
+    let mut b = MapBuilder::new();
+    let floor = b.shader(surface_flags, CONTENTS_SOLID);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -64.0),
+        Vec3::new(2048.0, 2048.0, 0.0),
+        floor,
+    );
+    b.build()
+}
+
+fn fixed_config() -> PmoveConfig {
+    PmoveConfig {
+        pmove_fixed: true,
+        pmove_msec: 8,
+        ..PmoveConfig::default()
+    }
+}
+
+fn player(origin: Vec3) -> PmovePlayerState {
+    let mut ps = PmovePlayerState {
+        origin,
+        command_time: BASE_TIME,
+        ..PmovePlayerState::default()
+    };
+    ps.stats[STAT_HEALTH] = 100;
+    ps
+}
+
+/// Run 8ms commands for `ticks` ticks and collect every predictable event `(event, parm)`.
+fn run(
+    ps: &mut PmovePlayerState,
+    cm: &ClipMap,
+    cfg: &PmoveConfig,
+    ticks: std::ops::RangeInclusive<i32>,
+    mut make: impl FnMut(i32) -> PmoveInput,
+) -> Vec<(i32, i32)> {
+    let mut events = Vec::new();
+    for tick in ticks {
+        let mut input = make(tick);
+        input.server_time = BASE_TIME + tick * 8;
+        let before = ps.event_sequence;
+        pmove(ps, &input, cm, cfg);
+        for seq in before..ps.event_sequence {
+            let slot = (seq & 3) as usize;
+            events.push((ps.events[slot], ps.event_parms[slot]));
+        }
+    }
+    events
+}
+
+fn count(events: &[(i32, i32)], event: i32) -> usize {
+    events.iter().filter(|(e, _)| *e == event).count()
+}
+
+#[test]
+fn predictable_event_ring_wraps_like_bg_add_predictable_event() {
+    let mut ps = PmovePlayerState::default();
+    for parm in 0..6 {
+        bg_add_predictable_event(&mut ps, EV_FOOTSTEP, parm);
+    }
+    assert_eq!(ps.event_sequence, 6);
+    assert_eq!(ps.event_parms[1], 5, "sequence 5 lives in slot 5 & 3");
+    assert_eq!(ps.event_parms[0], 4, "sequence 4 overwrote sequence 0");
+    assert_eq!(ps.event_parms[3], 3);
+}
+
+#[test]
+fn running_raises_surface_footsteps_and_advances_bob_cycle() {
+    let cm = floor_map(SURF_METAL);
+    let cfg = fixed_config();
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+
+    let events = run(&mut ps, &cm, &cfg, 1..=125, |_| PmoveInput {
+        forward_move: 127,
+        ..PmoveInput::default()
+    });
+    let steps: Vec<_> = events.iter().filter(|(e, _)| *e == EV_FOOTSTEP).collect();
+    assert!(steps.len() >= 2, "expected footsteps, got {events:?}");
+    assert!(steps.iter().all(|(_, parm)| *parm == FOOTSTEP_METAL));
+    assert!((0..=255).contains(&ps.bob_cycle));
+    assert_eq!(ps.movement_dir, 0, "running straight keeps legs aligned");
+
+    // Walking slowly bobs but never plays footsteps.
+    let mut walker = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    let events = run(&mut walker, &cm, &cfg, 1..=125, |_| PmoveInput {
+        forward_move: 60,
+        buttons: Buttons::WALKING,
+        ..PmoveInput::default()
+    });
+    assert_eq!(count(&events, EV_FOOTSTEP), 0, "{events:?}");
+    assert!(walker.ext.bob_cycle > 0.0 || walker.bob_cycle > 0);
+
+    // Strafing right turns the legs by the clamped -75 degrees.
+    let mut strafer = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    run(&mut strafer, &cm, &cfg, 1..=40, |_| PmoveInput {
+        right_move: 127,
+        ..PmoveInput::default()
+    });
+    assert_eq!(strafer.movement_dir, -75);
+}
+
+#[test]
+fn crash_land_raises_fall_event_and_landing_timer() {
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z + 100.0));
+    ps.ground_entity_num = ENTITYNUM_NONE;
+
+    let mut landed_tick = None;
+    let mut events = Vec::new();
+    for tick in 1..=125 {
+        events.extend(run(&mut ps, &cm, &cfg, tick..=tick, |_| PmoveInput::default()));
+        if landed_tick.is_none() && ps.ground_entity_num != ENTITYNUM_NONE {
+            landed_tick = Some(tick);
+            assert!(ps.pm_flags.contains(PmFlags::TIME_LAND), "landing timer");
+            assert!(ps.pm_time > 0 && ps.pm_time <= 250);
+        }
+    }
+    assert!(landed_tick.is_some());
+    assert_eq!(events, vec![(EV_FALL_SHORT, FOOTSTEP_NORMAL)]);
+    assert!(!ps.pm_flags.contains(PmFlags::TIME_LAND), "timer expired");
+    assert_eq!(ps.bob_cycle, 0);
+
+    // A 400 unit drop hurts: knockback timer and a damage event.
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z + 400.0));
+    ps.ground_entity_num = ENTITYNUM_NONE;
+    let mut events = Vec::new();
+    let mut knocked = false;
+    for tick in 1..=200 {
+        events.extend(run(&mut ps, &cm, &cfg, tick..=tick, |_| PmoveInput::default()));
+        knocked |= ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK);
+    }
+    assert_eq!(count(&events, EV_FALL_DMG_25), 1, "{events:?}");
+    assert!(knocked);
+}
+
+#[test]
+fn water_transitions_raise_touch_under_and_clear() {
+    let mut b = MapBuilder::new();
+    let floor = b.shader(0, CONTENTS_SOLID);
+    let water = b.shader(0, CONTENTS_WATER);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -64.0),
+        Vec3::new(2048.0, 2048.0, 0.0),
+        floor,
+    );
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, 0.0),
+        Vec3::new(2048.0, 2048.0, 200.0),
+        water,
+    );
+    let cm = b.build();
+    let cfg = fixed_config();
+
+    let mut ps = player(Vec3::new(0.0, 0.0, 300.0));
+    ps.ground_entity_num = ENTITYNUM_NONE;
+    ps.stats[STAT_AIRLEFT] = 12_000;
+
+    // Fall in and sink.
+    let sink = run(&mut ps, &cm, &cfg, 1..=250, |_| PmoveInput::default());
+    let touch = sink.iter().position(|(e, _)| *e == EV_WATER_TOUCH);
+    let under = sink.iter().position(|(e, _)| *e == EV_WATER_UNDER);
+    assert!(touch.is_some() && under.is_some(), "{sink:?}");
+    assert!(touch < under);
+
+    // Swim up until the head clears the surface.
+    let swim = run(&mut ps, &cm, &cfg, 251..=750, |_| PmoveInput {
+        up_move: 127,
+        ..PmoveInput::default()
+    });
+    let clear = swim.iter().find(|(e, _)| *e == EV_WATER_CLEAR);
+    assert_eq!(clear, Some(&(EV_WATER_CLEAR, 0)), "{swim:?}");
+    assert_eq!(ps.stats[STAT_AIRLEFT], 12_000);
+}
+
+/// Floor plus a back wall whose face is at `x = back` and an optional front wall face.
+fn corridor(back: f32, front: Option<f32>) -> ClipMap {
+    let mut b = MapBuilder::new();
+    let solid = b.shader(0, CONTENTS_SOLID);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -64.0),
+        Vec3::new(2048.0, 2048.0, 0.0),
+        solid,
+    );
+    b.add_box(
+        Vec3::new(back - 64.0, -512.0, 0.0),
+        Vec3::new(back, 512.0, 256.0),
+        solid,
+    );
+    if let Some(front) = front {
+        b.add_box(
+            Vec3::new(front, -512.0, 0.0),
+            Vec3::new(front + 64.0, 512.0, 256.0),
+            solid,
+        );
+    }
+    b.build()
+}
+
+fn go_prone(ps: &mut PmovePlayerState, cm: &ClipMap, cfg: &PmoveConfig) {
+    run(ps, cm, cfg, 1..=1, |_| PmoveInput {
+        wbuttons: WButtons::PRONE,
+        ..PmoveInput::default()
+    });
+}
+
+#[test]
+fn prone_legs_against_a_wall_push_forward_or_are_refused() {
+    let cfg = fixed_config();
+
+    // Wall 40 units behind: the legs box (32 back, 13.5 wide) would clip, so the player is
+    // pushed forward just clear of the wall and goes prone.
+    let cm = corridor(-40.0, None);
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    go_prone(&mut ps, &cm, &cfg);
+    assert!(ps.is_prone());
+    assert!(ps.origin.x > 5.0, "pushed off the wall, got {:?}", ps.origin);
+    assert!(ps.origin.x - 32.0 - 13.5 > -40.0, "legs clear of the wall");
+
+    // Front wall too: the pushed head box (24 ahead, 6 wide) no longer fits -> refused.
+    let cm = corridor(-40.0, Some(28.0));
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    go_prone(&mut ps, &cm, &cfg);
+    assert!(!ps.is_prone(), "prone must be blocked in a too-short corridor");
+    assert_eq!(ps.origin.x, 0.0, "origin restored");
+
+    // Crawling backwards stops when the legs, not the body, touch the wall.
+    let cm = corridor(-150.0, None);
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    go_prone(&mut ps, &cm, &cfg);
+    assert!(ps.is_prone());
+    let mut prone_moving = false;
+    for tick in 2..=500 {
+        run(&mut ps, &cm, &cfg, tick..=tick, |_| PmoveInput {
+            forward_move: -127,
+            ..PmoveInput::default()
+        });
+        prone_moving |= ps.eflags.contains(EntityFlags::PRONE_MOVING);
+    }
+    assert!(prone_moving);
+    assert!(ps.is_prone());
+    assert!(
+        ps.origin.x - 32.0 - 13.5 >= -150.0 - 0.01,
+        "legs must stop at the wall, got {:?}",
+        ps.origin
+    );
+    assert!(ps.origin.x < -90.0, "player crawled back, got {:?}", ps.origin);
+}
+
+#[test]
+fn correct_all_solid_gives_up_when_buried() {
+    let mut b = MapBuilder::new();
+    let solid = b.shader(0, CONTENTS_SOLID);
+    b.add_box(Vec3::splat(-512.0), Vec3::splat(512.0), solid);
+    let cm = b.build();
+    let mut ps = player(Vec3::ZERO);
+    ps.ground_entity_num = 0;
+    assert!(pm_correct_all_solid(&mut ps, &cm).is_none());
+    assert_eq!(ps.ground_entity_num, ENTITYNUM_NONE);
+}
+
+fn armed(weapon: i32, clip: i32, reserve: i32) -> PmovePlayerState {
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.weapon = weapon;
+    ps.weapons[0] = (1 << weapon) | (1 << 2);
+    ps.ammoclip[weapon as usize] = clip;
+    ps.ammo[weapon as usize] = reserve;
+    ps.ammoclip[2] = 8;
+    ps.ammo[2] = 24;
+    ps
+}
+
+#[test]
+fn mp40_fires_reloads_and_switches_like_pm_weapon() {
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let mut ps = armed(3, 30, 60);
+    let attack = |_: i32| PmoveInput {
+        buttons: Buttons::ATTACK,
+        weapon: 3,
+        ..PmoveInput::default()
+    };
+
+    // The first shot widens the aim spread.
+    let mut fire = run(&mut ps, &cm, &cfg, 1..=1, attack);
+    assert!(ps.aim_spread_scale > 0);
+    assert!(ps.eflags.contains(EntityFlags::FIRING));
+
+    // Hold fire for 1s: one shot every 150ms.
+    fire.extend(run(&mut ps, &cm, &cfg, 2..=125, attack));
+    let shots = count(&fire, EV_FIRE_WEAPON);
+    assert!((6..=8).contains(&shots), "{shots} shots");
+    assert_eq!(ps.ammoclip[3], 30 - shots as i32);
+    assert_eq!(ps.weaponstate, WeaponState::Firing as i32);
+
+    // Empty the clip; the last round uses the last-shot event, then auto-reload kicks in.
+    let empty = run(&mut ps, &cm, &cfg, 126..=600, attack);
+    assert_eq!(count(&empty, EV_FIRE_WEAPON_LASTSHOT), 1, "{empty:?}");
+    assert_eq!(count(&empty, EV_FILL_CLIP), 1);
+    let idle = run(&mut ps, &cm, &cfg, 601..=1000, |_| PmoveInput {
+        weapon: 3,
+        ..PmoveInput::default()
+    });
+    assert_eq!(count(&idle, EV_FIRE_WEAPON), 0);
+    assert_eq!(ps.ammoclip[3], 30);
+    assert_eq!(ps.ammo[3], 30);
+    assert_eq!(ps.weaponstate, WeaponState::Ready as i32);
+
+    // Switch to the Luger: drop (250ms) then raise (250ms).
+    let switch = run(&mut ps, &cm, &cfg, 1001..=1002, |_| PmoveInput {
+        weapon: 2,
+        ..PmoveInput::default()
+    });
+    assert_eq!(count(&switch, EV_CHANGE_WEAPON), 1);
+    assert_eq!(ps.weaponstate, WeaponState::Dropping as i32);
+    run(&mut ps, &cm, &cfg, 1003..=1040, |_| PmoveInput {
+        weapon: 2,
+        ..PmoveInput::default()
+    });
+    assert_eq!(ps.weapon, 2);
+    assert_eq!(ps.weaponstate, WeaponState::Raising as i32);
+    run(&mut ps, &cm, &cfg, 1041..=1080, |_| PmoveInput {
+        weapon: 2,
+        ..PmoveInput::default()
+    });
+    assert_eq!(ps.weaponstate, WeaponState::Ready as i32);
+
+    // One pistol shot, then a manual reload.
+    run(&mut ps, &cm, &cfg, 1081..=1081, |_| PmoveInput {
+        buttons: Buttons::ATTACK,
+        weapon: 2,
+        ..PmoveInput::default()
+    });
+    assert_eq!(ps.ammoclip[2], 7);
+    let reload = run(&mut ps, &cm, &cfg, 1082..=1200, |_| PmoveInput {
+        wbuttons: WButtons::RELOAD,
+        weapon: 2,
+        ..PmoveInput::default()
+    });
+    assert_eq!(count(&reload, EV_FILL_CLIP), 1);
+    run(&mut ps, &cm, &cfg, 1201..=1400, |_| PmoveInput {
+        weapon: 2,
+        ..PmoveInput::default()
+    });
+    assert_eq!(ps.ammoclip[2], 8);
+    assert_eq!(ps.ammo[2], 23);
+}
+
+#[test]
+fn sten_overheats_and_cools() {
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let mut ps = armed(10, 32, 96);
+    let fire = run(&mut ps, &cm, &cfg, 1..=500, |_| PmoveInput {
+        buttons: Buttons::ATTACK,
+        weapon: 10,
+        ..PmoveInput::default()
+    });
+    assert_eq!(count(&fire, EV_WEAP_OVERHEAT), 1, "{fire:?}");
+    let hot = ps.cur_weap_heat;
+    run(&mut ps, &cm, &cfg, 501..=600, |_| PmoveInput {
+        weapon: 10,
+        ..PmoveInput::default()
+    });
+    assert!(ps.cur_weap_heat < hot, "cooling: {hot} -> {}", ps.cur_weap_heat);
+}
+
+#[test]
+fn grenade_cooks_while_held_and_throws_on_release() {
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let mut ps = armed(4, 1, 0);
+    run(&mut ps, &cm, &cfg, 1..=125, |_| PmoveInput {
+        buttons: Buttons::ATTACK,
+        weapon: 4,
+        ..PmoveInput::default()
+    });
+    assert!(
+        (2950..=3050).contains(&ps.grenade_time_left),
+        "fuse {}",
+        ps.grenade_time_left
+    );
+    let release = run(&mut ps, &cm, &cfg, 126..=200, |_| PmoveInput {
+        weapon: 4,
+        ..PmoveInput::default()
+    });
+    // The only grenade empties the clip, so it is thrown with the last-shot event.
+    assert_eq!(count(&release, EV_FIRE_WEAPON_LASTSHOT), 1, "{release:?}");
+    assert_eq!(count(&release, EV_NOAMMO), 1);
+    assert_eq!(ps.weapons[0] & (1 << 4), 0, "last grenade removes the weapon");
+}
+
+#[test]
+fn mounted_mg42_fire_is_predicted() {
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.eflags.insert(EntityFlags::MG42_ACTIVE);
+    let fire = run(&mut ps, &cm, &cfg, 1..=25, |_| PmoveInput {
+        buttons: Buttons::ATTACK,
+        ..PmoveInput::default()
+    });
+    assert!(count(&fire, EV_FIRE_WEAPON_MG42) >= 3, "{fire:?}");
+    assert!(ps.ext.weap_heat[WP_DUMMY_MG42 as usize] > 0.0);
+    assert_eq!(
+        ps.ammo[WP_DUMMY_MG42 as usize],
+        ps.ext.weap_heat[WP_DUMMY_MG42 as usize] as i32
+    );
+}

@@ -2,7 +2,7 @@
 //! thresholds (`0..11`), class charge bar computation, and class-specific HUD state for Issue #27.
 
 use etgold_net::PlayerState;
-use etgold_physics::PW_ADRENALINE;
+use etgold_physics::{EntityFlags, PW_ADRENALINE};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -595,7 +595,8 @@ impl ClassSpecificState {
             PlayerClass::Soldier => {
                 let active_weapon = WeaponId::from_i32(ctx.ps.weapon).unwrap_or(WeaponId::None);
                 let mg42_deployed =
-                    active_weapon == WeaponId::MobileMg42Set || (ctx.ps.e_flags & 0x0000_0080) != 0;
+                    active_weapon == WeaponId::MobileMg42Set
+                        || (ctx.ps.e_flags as u32 & EntityFlags::MG42_ACTIVE.bits()) != 0;
                 let mortar_deployed = active_weapon == WeaponId::MortarSet;
                 let mortar_pitch_deg = (-ctx.ps.viewangles.x).clamp(0.0, 90.0);
                 let mortar_yaw_deg = ctx.ps.viewangles.y.rem_euclid(360.0);

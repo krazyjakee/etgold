@@ -6,9 +6,11 @@ use bitflags::bitflags;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
+use crate::body::{pm_correct_all_solid, pm_trace_all_parts};
 use crate::clipmap::{ClipMap, TraceResult, angle_vectors};
 use crate::contents::{ENTITYNUM_NONE, MASK_PLAYERSOLID, SURF_SLICK};
 use crate::slide::{OVERCLIP, pm_clip_velocity, pm_step_slide_move};
+use crate::weapon::weapon_has_type;
 use crate::wet_move::{
     FLY_FRICTION, MAX_SPRINT_TIME, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
     STAT_SPRINTTIME, WATER_FRICTION, compute_flat_wish, effective_gravity, pm_check_duck,
@@ -22,6 +24,184 @@ pub const MAX_STATS: usize = 16;
 
 /// Number of powerup timer entries in `PmovePlayerState::powerups` (`MAX_POWERUPS` in W:ET).
 pub const MAX_POWERUPS: usize = 16;
+
+/// Number of persistant entries in `PmovePlayerState::persistant` (`MAX_PERSISTANT`).
+pub const MAX_PERSISTANT: usize = 16;
+
+/// Number of `ammo` / `ammoclip` slots (`MAX_WEAPONS`).
+pub const MAX_WEAPONS: usize = 64;
+
+/// Size of the predictable event ring in `playerState_t` (`MAX_EVENTS` / `MAX_PS_EVENTS`).
+pub const MAX_PS_EVENTS: usize = 4;
+
+/// `stats[STAT_HEALTH]`.
+pub const STAT_HEALTH: usize = 0;
+/// `stats[STAT_KEYS]` (inventory bits, `INV_BINOCS = 1`).
+pub const STAT_KEYS: usize = 1;
+/// Inventory bit index of binoculars inside `stats[STAT_KEYS]` (`INV_BINOCS`).
+pub const INV_BINOCS: i32 = 6;
+/// `stats[STAT_PLAYER_CLASS]`.
+pub const STAT_PLAYER_CLASS: usize = 4;
+/// `stats[STAT_AIRLEFT]` (milliseconds of breath left).
+pub const STAT_AIRLEFT: usize = 7;
+/// `persistant[PERS_TEAM]`.
+pub const PERS_TEAM: usize = 3;
+/// `persistant[PERS_HWEAPON_USE]` (non-zero while on a stationary heavy weapon).
+pub const PERS_HWEAPON_USE: usize = 12;
+/// `TEAM_SPECTATOR`.
+pub const TEAM_SPECTATOR: i32 = 3;
+/// `HOLDBREATHTIME` (ms of air when surfacing).
+pub const HOLDBREATHTIME: i32 = 12_000;
+/// `PM_JUMP_DELAY`: minimum milliseconds between two jumps.
+pub const PM_JUMP_DELAY: i32 = 850;
+/// `EXTENDEDPRONE_TIME`.
+pub const EXTENDEDPRONE_TIME: i32 = 400;
+/// `g_pronedelay` / `cgs.pronedelay` bit: prone toggle uses the long delay and resets spread.
+pub const PRONEDELAY_TOGGLE: i32 = 1;
+/// `g_pronedelay` / `cgs.pronedelay` bit: no prone shortly after a jump.
+pub const PRONEDELAY_JUMP: i32 = 2;
+/// `usercmd_t::doubleTap` forward (`DT_FORWARD`).
+pub const DT_FORWARD: i32 = 3;
+/// `usercmd_t::doubleTap` back (`DT_BACK`).
+pub const DT_BACK: i32 = 4;
+
+/// Serde helper for fixed `[T; 64]` arrays (serde only derives up to 32 elements).
+pub(crate) mod serde_arr64 {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::MAX_WEAPONS;
+
+    pub fn serialize<S: Serializer, T: Serialize>(
+        v: &[T; MAX_WEAPONS],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        v.as_slice().serialize(s)
+    }
+
+    pub fn deserialize<'de, D, T>(d: D) -> Result<[T; MAX_WEAPONS], D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de> + Default + Copy,
+    {
+        let v = Vec::<T>::deserialize(d)?;
+        let mut out = [T::default(); MAX_WEAPONS];
+        for (o, x) in out.iter_mut().zip(v) {
+            *o = x;
+        }
+        Ok(out)
+    }
+}
+
+fn zero_arr64<T: Default + Copy>() -> [T; MAX_WEAPONS] {
+    [T::default(); MAX_WEAPONS]
+}
+
+/// Non-networked movement extension state shared by game and cgame (`pmoveExt_t`).
+///
+/// The server keeps one per client; the client keeps the latest predicted copy plus one copy per
+/// buffered command (`oldpmext[]`, ET:Legacy bug #166) so replays start from identical state.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PmoveExt {
+    /// Time of the last jump (`jumpTime`), gates `PM_JUMP_DELAY`.
+    pub jump_time: i32,
+    /// Side-arm silencer / rifle-grenade attachment state bits (`silencedSideArm`).
+    pub silenced_side_arm: i32,
+    /// Go-prone (`> 0`) or stop-prone (`< 0`, negated) timestamp (`proneTime`).
+    pub prone_time: i32,
+    /// Extend prone transition through crouching (`extendProneTime`).
+    pub extend_prone_time: i32,
+    /// Prone legs bounding-box step offset (`proneLegsOffset`).
+    pub prone_legs_offset: f32,
+    /// Mortar / set-MG mounted angles (`mountedWeaponAngles`).
+    pub mounted_weapon_angles: Vec3,
+    /// Last recoil kickback time (`weapRecoilTime`).
+    pub weap_recoil_time: i32,
+    /// Recoil kickback duration (`weapRecoilDuration`).
+    pub weap_recoil_duration: i32,
+    /// Recoil yaw amplitude (`weapRecoilYaw`).
+    pub weap_recoil_yaw: f32,
+    /// Recoil pitch amplitude (`weapRecoilPitch`).
+    pub weap_recoil_pitch: f32,
+    /// Last applied recoil delta (`lastRecoilDeltaTime`).
+    pub last_recoil_delta_time: i32,
+    /// Attack has been released since the last semi-automatic shot (`releasedFire`).
+    pub released_fire: bool,
+    /// Per-weapon heat (`weapHeat[MAX_WEAPONS]`).
+    #[serde(default = "zero_arr64", with = "serde_arr64")]
+    pub weap_heat: [f32; MAX_WEAPONS],
+    /// Fractional bob cycle (`bobCycle`) fixing framerate dependency.
+    pub bob_cycle: f32,
+    /// Legs or head started in solid when dying (`deadInSolid`).
+    pub dead_in_solid: bool,
+    /// Time the player left the ground with a scoped weapon (`airTime`).
+    pub air_time: i32,
+    /// Time of the last alt-switch to a scope (`switchToScopeTime`).
+    pub switch_to_scope_time: i32,
+    /// Deterministic PRNG state replacing libc `rand()` for recoil/spread jitter.
+    pub rng_state: u32,
+}
+
+impl Default for PmoveExt {
+    fn default() -> Self {
+        Self {
+            jump_time: 0,
+            silenced_side_arm: 0,
+            prone_time: 0,
+            extend_prone_time: 0,
+            prone_legs_offset: 0.0,
+            mounted_weapon_angles: Vec3::ZERO,
+            weap_recoil_time: 0,
+            weap_recoil_duration: 0,
+            weap_recoil_yaw: 0.0,
+            weap_recoil_pitch: 0.0,
+            last_recoil_delta_time: 0,
+            released_fire: false,
+            weap_heat: [0.0; MAX_WEAPONS],
+            bob_cycle: 0.0,
+            dead_in_solid: false,
+            air_time: 0,
+            switch_to_scope_time: 0,
+            rng_state: 0x1234_5678,
+        }
+    }
+}
+
+impl PmoveExt {
+    /// Next value of the deterministic `rand()` replacement in `0..=0x7fff`.
+    pub fn rand(&mut self) -> i32 {
+        // Numerical Recipes LCG; only the high bits are used.
+        self.rng_state = self
+            .rng_state
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        ((self.rng_state >> 16) & 0x7fff) as i32
+    }
+
+    /// `random()`: uniform in `0.0..=1.0`.
+    pub fn random(&mut self) -> f32 {
+        self.rand() as f32 / 32767.0
+    }
+
+    /// `crandom()`: uniform in `-1.0..=1.0`.
+    pub fn crandom(&mut self) -> f32 {
+        2.0 * (self.random() - 0.5)
+    }
+}
+
+/// Per-`PmoveSingle` scratch state (`pml_t`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PmoveLocals {
+    /// Duration of this slice in milliseconds.
+    pub msec: i32,
+    /// Duration of this slice in seconds.
+    pub frametime: f32,
+    /// Origin at the start of the slice.
+    pub previous_origin: Vec3,
+    /// Velocity at the start of the slice.
+    pub previous_velocity: Vec3,
+    /// Water level at the start of the slice (after the first `PM_SetWaterLevel`).
+    pub previous_waterlevel: i32,
+}
 
 /// Player movement mode (`pmtype_t` in W:ET `q_shared.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -82,19 +262,33 @@ bitflags! {
             | Self::TIME_LOCKPLAYER.bits();
     }
 
-    /// Entity state flags (`EF_*` in W:ET `bg_public.h`).
+    /// Entity state flags (`EF_*` in ET:Legacy `src/game/bg_public.h`).
+    ///
+    /// This is the networked `playerState_t::eFlags` bitfield; every bit matches the reference.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
     pub struct EntityFlags: u32 {
-        /// Player is dead (`EF_DEAD`).
+        /// Player is dead (`EF_DEAD = 0x1`).
         const DEAD = 0x0000_0001;
-        /// Teleport bit flipped to disable interpolation (`EF_TELEPORT_BIT`).
+        /// Teleport bit flipped to disable interpolation (`EF_TELEPORT_BIT = 0x4`).
         const TELEPORT_BIT = 0x0000_0004;
-        /// Player is mounted on a fixed MG42 emplacement (`EF_MG42_ACTIVE`).
-        const MG42_ACTIVE = 0x0000_0080;
-        /// Player is lying prone (`EF_PRONE`).
-        const PRONE = 0x0004_0000;
-        /// Player is crawling while prone (`EF_PRONE_MOVING`).
-        const PRONE_MOVING = 0x0008_0000;
+        /// Player is crouching (`EF_CROUCHING = 0x10`).
+        const CROUCHING = 0x0000_0010;
+        /// Player is mounted on a fixed MG42 emplacement (`EF_MG42_ACTIVE = 0x20`).
+        const MG42_ACTIVE = 0x0000_0020;
+        /// Player is firing (`EF_FIRING = 0x80`).
+        const FIRING = 0x0000_0080;
+        /// Player is typing (`EF_TALK = 0x200`).
+        const TALK = 0x0000_0200;
+        /// Player is mounted on a tank MG (`EF_MOUNTEDTANK = EF_TAGCONNECT = 0x8000`).
+        const MOUNTEDTANK = 0x0000_8000;
+        /// Player is zoomed with binoculars (`EF_ZOOMING = 0x40000`).
+        const ZOOMING = 0x0004_0000;
+        /// Player is lying prone (`EF_PRONE = 0x80000`).
+        const PRONE = 0x0008_0000;
+        /// Player is crawling while prone (`EF_PRONE_MOVING = 0x100000`).
+        const PRONE_MOVING = 0x0010_0000;
+        /// Player is using an AA gun (`EF_AAGUN_ACTIVE = 0x400000`).
+        const AAGUN_ACTIVE = 0x0040_0000;
     }
 
     /// Primary `usercmd_t::buttons` bitflags (`BUTTON_*` in W:ET `q_shared.h`).
@@ -188,6 +382,78 @@ pub struct PmovePlayerState {
     pub old_buttons: Buttons,
     /// Previous tick's `wbuttons` for edge-triggered actions (such as prone toggle).
     pub old_wbuttons: WButtons,
+    /// View bob cycle sent to clients (`bobCycle`, `0..=255`).
+    #[serde(default)]
+    pub bob_cycle: i32,
+    /// Leg yaw offset relative to the view (`movementDir`, `-75..=75`).
+    #[serde(default)]
+    pub movement_dir: i32,
+    /// Predictable event ring sequence (`eventSequence`).
+    #[serde(default)]
+    pub event_sequence: i32,
+    /// Predictable event ring (`events[MAX_EVENTS]`).
+    #[serde(default)]
+    pub events: [i32; MAX_PS_EVENTS],
+    /// Predictable event parameters (`eventParms[MAX_EVENTS]`).
+    #[serde(default)]
+    pub event_parms: [i32; MAX_PS_EVENTS],
+    /// Held weapon (`weapon_t`).
+    #[serde(default)]
+    pub weapon: i32,
+    /// Weapon state machine (`weaponstate_t`, see [`crate::weapon::WeaponState`]).
+    #[serde(default)]
+    pub weaponstate: i32,
+    /// Weapon queued by a switch (`nextWeapon`).
+    #[serde(default)]
+    pub next_weapon: i32,
+    /// Weapon cooldown (`weaponTime`, ms).
+    #[serde(default)]
+    pub weapon_time: i32,
+    /// Weapon spin-up delay (`weaponDelay`, ms).
+    #[serde(default)]
+    pub weapon_delay: i32,
+    /// Cooked grenade fuse remaining (`grenadeTimeLeft`, ms).
+    #[serde(default)]
+    pub grenade_time_left: i32,
+    /// First-person weapon animation (`weapAnim`, toggles `ANIM_TOGGLEBIT`).
+    #[serde(default)]
+    pub weap_anim: i32,
+    /// Owned-weapon bitmask (`weapons[2]`).
+    #[serde(default)]
+    pub weapons: [i32; 2],
+    /// Reserve ammo per ammo index (`ammo[MAX_WEAPONS]`).
+    #[serde(default = "zero_arr64", with = "serde_arr64")]
+    pub ammo: [i32; MAX_WEAPONS],
+    /// Loaded clip per clip index (`ammoclip[MAX_WEAPONS]`).
+    #[serde(default = "zero_arr64", with = "serde_arr64")]
+    pub ammoclip: [i32; MAX_WEAPONS],
+    /// Networked aim spread (`aimSpreadScale`, `0..=255`).
+    #[serde(default)]
+    pub aim_spread_scale: i32,
+    /// Fractional aim spread (`aimSpreadScaleFloat`).
+    #[serde(default)]
+    pub aim_spread_scale_float: f32,
+    /// Networked current weapon heat (`curWeapHeat`, `0..=255`).
+    #[serde(default)]
+    pub cur_weap_heat: i32,
+    /// View lock state (`viewlocked`, `VIEWLOCK_*`).
+    #[serde(default)]
+    pub viewlocked: i32,
+    /// Class charge-bar timestamp (`classWeaponTime`).
+    #[serde(default)]
+    pub class_weapon_time: i32,
+    /// Last time a shot was fired (`lastFireTime`).
+    #[serde(default)]
+    pub last_fire_time: i32,
+    /// Persistant counters (`persistant[MAX_PERSISTANT]`, e.g. [`PERS_TEAM`]).
+    #[serde(default)]
+    pub persistant: [i32; MAX_PERSISTANT],
+    /// Previous command `(serverTime, angles)` (`pm->oldcmd`) used by aim-spread recovery.
+    #[serde(default)]
+    pub old_cmd: Option<(i32, Vec3)>,
+    /// Non-networked movement extension (`pmoveExt_t`).
+    #[serde(default)]
+    pub ext: PmoveExt,
 }
 
 impl Default for PmovePlayerState {
@@ -219,6 +485,30 @@ impl Default for PmovePlayerState {
             delta_angles: Vec3::ZERO,
             old_buttons: Buttons::empty(),
             old_wbuttons: WButtons::empty(),
+            bob_cycle: 0,
+            movement_dir: 0,
+            event_sequence: 0,
+            events: [0; MAX_PS_EVENTS],
+            event_parms: [0; MAX_PS_EVENTS],
+            weapon: 0,
+            weaponstate: 0,
+            next_weapon: 0,
+            weapon_time: 0,
+            weapon_delay: 0,
+            grenade_time_left: 0,
+            weap_anim: 0,
+            weapons: [0; 2],
+            ammo: [0; MAX_WEAPONS],
+            ammoclip: [0; MAX_WEAPONS],
+            aim_spread_scale: 0,
+            aim_spread_scale_float: 0.0,
+            cur_weap_heat: 0,
+            viewlocked: 0,
+            class_weapon_time: 0,
+            last_fire_time: 0,
+            persistant: [0; MAX_PERSISTANT],
+            old_cmd: None,
+            ext: PmoveExt::default(),
         }
     }
 }
@@ -251,6 +541,22 @@ impl PmovePlayerState {
     pub fn is_prone(&self) -> bool {
         self.eflags.contains(EntityFlags::PRONE)
     }
+
+    /// `stats[STAT_HEALTH]`.
+    #[inline]
+    #[must_use]
+    pub fn health(&self) -> i32 {
+        self.stats[STAT_HEALTH]
+    }
+
+    /// `BG_PlayerMounted`: on a fixed MG42, tank MG or AA gun.
+    #[inline]
+    #[must_use]
+    pub fn is_mounted(&self) -> bool {
+        self.eflags.intersects(
+            EntityFlags::MG42_ACTIVE | EntityFlags::MOUNTEDTANK | EntityFlags::AAGUN_ACTIVE,
+        )
+    }
 }
 
 /// Per-frame player command input matching W:ET `usercmd_t`.
@@ -270,6 +576,12 @@ pub struct PmoveInput {
     pub up_move: i8,
     /// Desired view angles `[pitch, yaw, roll]` in degrees.
     pub angles: Vec3,
+    /// Requested weapon (`usercmd_t::weapon`).
+    #[serde(default)]
+    pub weapon: i32,
+    /// Double-tap direction (`usercmd_t::doubleTap`, `DT_*`).
+    #[serde(default)]
+    pub double_tap: i32,
 }
 
 /// Physics tuning parameters matching W:ET `bg_pmove.c` constants and cvars.
@@ -295,6 +607,55 @@ pub struct PmoveConfig {
     pub step_size: f32,
     /// Minimum Z normal component for walkable ground (`0.7`).
     pub min_walk_normal: f32,
+    /// Prone delay flags (`g_pronedelay` / `cgs.pronedelay`, [`PRONEDELAY_TOGGLE`] ...).
+    #[serde(default)]
+    pub pronedelay: i32,
+    /// Server disabled footsteps (`pm->noFootsteps`).
+    #[serde(default)]
+    pub no_footsteps: bool,
+    /// Server disabled weapon clips (`pm->noWeapClips`).
+    #[serde(default)]
+    pub no_weap_clips: bool,
+    /// Predict automatic reloads (`pmext->bAutoReload`, `cg_autoReload`).
+    #[serde(default = "default_true")]
+    pub auto_reload: bool,
+    /// Class charge times (`pm->soldierChargeTime` ...); `-1` disables charge gating.
+    #[serde(default)]
+    pub charge_times: ChargeTimes,
+    /// Running as client-side prediction (`CGAMEDLL` code paths, e.g. grenade fuse reset).
+    #[serde(default)]
+    pub client_prediction: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Per-team class charge-bar durations in milliseconds (`pm->*ChargeTime`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChargeTimes {
+    /// `soldierChargeTime` (`SK_HEAVY_WEAPONS`).
+    pub soldier: i32,
+    /// `medicChargeTime` (`SK_FIRST_AID`).
+    pub medic: i32,
+    /// `engineerChargeTime` (`SK_EXPLOSIVES_AND_CONSTRUCTION`).
+    pub engineer: i32,
+    /// `ltChargeTime` (`SK_SIGNALS`).
+    pub fieldops: i32,
+    /// `covertopsChargeTime` (`SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS`).
+    pub covertops: i32,
+}
+
+impl Default for ChargeTimes {
+    fn default() -> Self {
+        Self {
+            soldier: -1,
+            medic: -1,
+            engineer: -1,
+            fieldops: -1,
+            covertops: -1,
+        }
+    }
 }
 
 impl Default for PmoveConfig {
@@ -310,6 +671,12 @@ impl Default for PmoveConfig {
             jump_velocity: 270.0,
             step_size: 18.0,
             min_walk_normal: 0.7,
+            pronedelay: 0,
+            no_footsteps: false,
+            no_weap_clips: false,
+            auto_reload: true,
+            charge_times: ChargeTimes::default(),
+            client_prediction: false,
         }
     }
 }
@@ -636,45 +1003,67 @@ pub fn pm_cmd_scale_2d(forward_move: i8, right_move: i8, speed: f32) -> f32 {
 }
 
 /// Trace `0.25` units downward to determine whether the player is standing on walkable ground,
-/// sliding on a steep slope, or airborne (`PM_GroundTrace`).
+/// sliding on a steep slope, or airborne (`PM_GroundTrace`), without crash-land side effects.
 pub fn pm_ground_trace<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     world: &W,
     config: &PmoveConfig,
 ) -> GroundState {
-    let point = Vec3::new(ps.origin.x, ps.origin.y, ps.origin.z - 0.25);
-    let mut trace = world.trace(ps.origin, point, ps.mins, ps.maxs, MASK_PLAYERSOLID);
+    pm_ground_trace_full(ps, None, world, config)
+}
 
-    if trace.all_solid {
-        // Attempt minor recovery nudge up by 1 unit if embedded.
-        let nudge = Vec3::new(ps.origin.x, ps.origin.y, ps.origin.z + 1.0);
-        let nudge_end = Vec3::new(nudge.x, nudge.y, nudge.z - 0.25);
-        let retry = world.trace(nudge, nudge_end, ps.mins, ps.maxs, MASK_PLAYERSOLID);
-        if retry.all_solid {
-            ps.ground_entity_num = ENTITYNUM_NONE;
-            return GroundState {
-                ground_plane: false,
-                walking: false,
-                trace,
-            };
+/// Full `PM_GroundTrace`: prone/dead body-part traces, `PM_CorrectAllSolid`,
+/// `PM_GroundTraceMissed`, and — when `land` carries the command and slice locals — `PM_CrashLand`
+/// with the `PMF_TIME_LAND` landing timer and fall/footstep events.
+pub fn pm_ground_trace_full<W: PmoveWorld + ?Sized>(
+    ps: &mut PmovePlayerState,
+    land: Option<(&PmoveInput, &PmoveLocals)>,
+    world: &W,
+    config: &PmoveConfig,
+) -> GroundState {
+    let down = if ps.eflags.intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE) {
+        1.0
+    } else {
+        0.25
+    };
+    let origin = ps.origin;
+    let point = Vec3::new(origin.x, origin.y, origin.z - down);
+    let mut legs_offset = 0.0;
+    let mut trace = pm_trace_all_parts(
+        ps,
+        world,
+        origin,
+        point,
+        MASK_PLAYERSOLID,
+        Some(&mut legs_offset),
+    );
+    ps.ext.prone_legs_offset = legs_offset;
+
+    // Do something corrective if the trace starts in a solid.
+    if trace.all_solid && !ps.eflags.contains(EntityFlags::MOUNTEDTANK) {
+        match pm_correct_all_solid(ps, world) {
+            Some(corrected) => trace = corrected,
+            None => {
+                return GroundState {
+                    ground_plane: false,
+                    walking: false,
+                    trace,
+                };
+            }
         }
-        ps.origin = nudge;
-        trace = retry;
     }
 
-    // Moving sharply upward off ground -> immediately airborne.
-    if ps.velocity.z > 0.0 && ps.velocity.dot(trace.plane_normal) > 10.0 {
-        ps.ground_entity_num = ENTITYNUM_NONE;
-        return GroundState {
-            ground_plane: false,
-            walking: false,
-            trace,
-        };
-    }
-
-    // Nothing directly beneath the player -> freefall.
+    // If the trace didn't hit anything, we are in free fall.
     if trace.fraction == 1.0 {
         ps.ground_entity_num = ENTITYNUM_NONE;
+        if let Some((input, _)) = land
+            && weapon_has_type(ps.weapon, crate::weapon::WEAPON_TYPE_SCOPED)
+            && ps.water_level == 0
+            && !ps.pm_flags.contains(PmFlags::LADDER)
+            && ps.ext.air_time == 0
+        {
+            ps.ext.air_time = input.server_time;
+        }
         return GroundState {
             ground_plane: false,
             walking: false,
@@ -682,7 +1071,27 @@ pub fn pm_ground_trace<W: PmoveWorld + ?Sized>(
         };
     }
 
-    // Slopes steeper than `min_walk_normal` (0.7) cannot be stood on, but still clip velocity.
+    // Check if getting thrown off the ground.
+    if ps.velocity.z > 0.0
+        && ps.velocity.dot(trace.plane_normal) > 10.0
+        && !ps.eflags.contains(EntityFlags::PRONE)
+    {
+        if let Some((input, _)) = land {
+            if input.forward_move >= 0 {
+                ps.pm_flags.remove(PmFlags::BACKWARDS_JUMP);
+            } else {
+                ps.pm_flags.insert(PmFlags::BACKWARDS_JUMP);
+            }
+        }
+        ps.ground_entity_num = ENTITYNUM_NONE;
+        return GroundState {
+            ground_plane: false,
+            walking: false,
+            trace,
+        };
+    }
+
+    // Slopes that are too steep will not be considered onground.
     if trace.plane_normal.z < config.min_walk_normal {
         ps.ground_entity_num = ENTITYNUM_NONE;
         return GroundState {
@@ -692,9 +1101,30 @@ pub fn pm_ground_trace<W: PmoveWorld + ?Sized>(
         };
     }
 
-    // Walkable ground contact!
+    if ps.pm_flags.contains(PmFlags::TIME_WATERJUMP) {
+        ps.pm_flags
+            .remove(PmFlags::TIME_WATERJUMP | PmFlags::TIME_LAND);
+        ps.pm_time = 0;
+    }
+
+    if ps.ground_entity_num == ENTITYNUM_NONE
+        && let Some((input, pml)) = land
+    {
+        // Just hit the ground.
+        crate::pm_events::pm_crash_land(ps, input, pml, &trace);
+
+        // Don't do landing time if we were just going down a slope.
+        if pml.previous_velocity.z < -200.0 {
+            // Don't allow another jump for a little while.
+            ps.pm_flags.insert(PmFlags::TIME_LAND);
+            if ps.pm_time < 250 {
+                ps.pm_time = 250;
+            }
+        }
+    }
+
     ps.ground_entity_num = trace.entity_num;
-    ps.pm_flags.remove(PmFlags::TIME_WATERJUMP);
+    ps.ext.air_time = 0;
 
     GroundState {
         ground_plane: true,
@@ -705,13 +1135,19 @@ pub fn pm_ground_trace<W: PmoveWorld + ?Sized>(
 
 /// Check jump input and apply `config.jump_velocity` upward impulse (`PM_CheckJump`).
 ///
-/// Returns `true` if the player jumped this tick.
+/// Honors `PM_JUMP_DELAY` via [`PmoveExt::jump_time`]. Returns `true` if the player jumped.
 pub fn pm_check_jump(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
     config: &PmoveConfig,
     ground: &mut GroundState,
 ) -> bool {
+    if ps.eflags.contains(EntityFlags::PRONE) {
+        return false;
+    }
+    if input.server_time - ps.ext.jump_time < PM_JUMP_DELAY {
+        return false;
+    }
     if ps.pm_flags.contains(PmFlags::RESPAWNED) {
         return false;
     }
@@ -721,17 +1157,24 @@ pub fn pm_check_jump(
     if ps.pm_flags.contains(PmFlags::JUMP_HELD) {
         return false;
     }
-    if ps.eflags.contains(EntityFlags::PRONE) {
-        return false;
-    }
 
     ground.ground_plane = false;
     ground.walking = false;
-    ps.ground_entity_num = ENTITYNUM_NONE;
     ps.pm_flags.insert(PmFlags::JUMP_HELD);
-
+    ps.ground_entity_num = ENTITYNUM_NONE;
     ps.velocity.z = config.jump_velocity;
+
+    // `PM_PlayJumpAnim` backwards-jump flag.
+    if input.right_move != 0 && input.forward_move == 0 {
+        ps.pm_flags.remove(PmFlags::BACKWARDS_JUMP);
+    } else if !input.buttons.contains(Buttons::WALKING) && input.forward_move > 0 {
+        ps.pm_flags.remove(PmFlags::BACKWARDS_JUMP);
+    } else {
+        ps.pm_flags.insert(PmFlags::BACKWARDS_JUMP);
+    }
+
     pm_consume_jump_stamina(ps);
+    ps.ext.jump_time = input.server_time;
     true
 }
 
@@ -745,20 +1188,20 @@ pub fn pm_walk_move<W: PmoveWorld + ?Sized>(
     ground: &mut GroundState,
     frametime: f32,
     sprinting: bool,
-) {
+) -> bool {
     let (forward, _, _) = angle_vectors(ps.view_angles);
     if ps.water_level > 2 && forward.dot(ground.trace.plane_normal) > 0.0 {
         pm_water_move(ps, input, world, config, frametime);
-        return;
+        return false;
     }
 
     if pm_check_jump(ps, input, config, ground) {
-        if ps.water_level > 1 {
+        return if ps.water_level > 1 {
             pm_water_move(ps, input, world, config, frametime);
+            false
         } else {
-            pm_air_move(ps, input, world, config, ground, frametime);
-        }
-        return;
+            pm_air_move(ps, input, world, config, ground, frametime)
+        };
     }
 
     let slick = (ground.trace.surface_flags & SURF_SLICK) != 0;
@@ -767,13 +1210,6 @@ pub fn pm_walk_move<W: PmoveWorld + ?Sized>(
     let speed_scale = pm_movement_speed_scale(ps, input, sprinting);
     let (wishdir, wishspeed) =
         compute_flat_wish(ps.view_angles, input, ps.speed as f32 * speed_scale);
-
-    // Update prone-moving flag.
-    if ps.eflags.contains(EntityFlags::PRONE) && wishspeed > 0.0 {
-        ps.eflags.insert(EntityFlags::PRONE_MOVING);
-    } else {
-        ps.eflags.remove(EntityFlags::PRONE_MOVING);
-    }
 
     let accel = if slick || ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK) {
         config.air_accelerate
@@ -800,7 +1236,7 @@ pub fn pm_walk_move<W: PmoveWorld + ?Sized>(
 
     // Don't slide down slopes when completely stationary.
     if ps.velocity.x == 0.0 && ps.velocity.y == 0.0 {
-        return;
+        return false;
     }
 
     pm_step_slide_move(
@@ -813,10 +1249,15 @@ pub fn pm_walk_move<W: PmoveWorld + ?Sized>(
         MASK_PLAYERSOLID,
         false,
     );
+
+    // The caller sets `movementDir` from the slice's start origin (`PM_SetMovementDir`).
+    true
 }
 
 /// Execute airborne movement (`PM_AirMove`): authentic Quake 3 / W:ET strafe-jump & circle-jump
 /// air acceleration plus ballistic gravity slide-move.
+///
+/// Returns `true` (ET:Legacy always follows an air move with `PM_SetMovementDir`).
 pub fn pm_air_move<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
@@ -824,7 +1265,7 @@ pub fn pm_air_move<W: PmoveWorld + ?Sized>(
     config: &PmoveConfig,
     ground: &GroundState,
     frametime: f32,
-) {
+) -> bool {
     pm_friction(ps, config, frametime, false, false);
 
     let (wishdir, wishspeed) = compute_flat_wish(ps.view_angles, input, ps.speed as f32);
@@ -852,9 +1293,13 @@ pub fn pm_air_move<W: PmoveWorld + ?Sized>(
         MASK_PLAYERSOLID,
         true,
     );
+
+    // The caller sets `movementDir` from the slice's start origin (`PM_SetMovementDir`).
+    true
 }
 
 /// Advance player movement by a single command slice (`PmoveSingle` in `bg_pmove.c`).
+#[allow(clippy::too_many_lines)]
 pub fn pmove_single<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
@@ -866,114 +1311,257 @@ pub fn pmove_single<W: PmoveWorld + ?Sized>(
         return;
     }
     let msec = msec.min(200);
+    let mut cmd = *input;
+
+    if ps.health() <= 0 {
+        ps.eflags.remove(EntityFlags::ZOOMING);
+    }
+    if cmd.forward_move.unsigned_abs() > 64 || cmd.right_move.unsigned_abs() > 64 {
+        cmd.buttons.remove(Buttons::WALKING);
+    }
+    ps.eflags
+        .set(EntityFlags::TALK, cmd.buttons.contains(Buttons::TALK));
+
+    // Zooming and firing flags for the third-person model.
+    ps.eflags.remove(EntityFlags::FIRING | EntityFlags::ZOOMING);
+    if cmd.wbuttons.contains(WButtons::ZOOM)
+        && ps.health() >= 0
+        && ps.weapon_delay == 0
+        && ps.weaponstate == crate::weapon::WeaponState::Ready as i32
+        && (ps.stats[STAT_KEYS] & (1 << INV_BINOCS)) != 0
+        && !weapon_has_type(
+            ps.weapon,
+            crate::weapon::WEAPON_TYPE_SCOPED | crate::weapon::WEAPON_TYPE_SET,
+        )
+        && !ps.is_mounted()
+        && !ps.eflags.contains(EntityFlags::PRONE_MOVING)
+        && ps.grenade_time_left == 0
+    {
+        ps.eflags.insert(EntityFlags::ZOOMING);
+    }
+    if !ps.pm_flags.contains(PmFlags::RESPAWNED)
+        && ps.pm_type != PmType::Intermission
+        && ps.pm_type != PmType::Noclip
+        && crate::weapon::pm_weapon_ammo_available(ps, config, ps.weapon) != 0
+        && !ps.eflags.contains(EntityFlags::ZOOMING)
+        && ps.leanf == 0.0
+        && (ps.weaponstate == crate::weapon::WeaponState::Ready as i32
+            || ps.weaponstate == crate::weapon::WeaponState::Firing as i32)
+        && cmd.buttons.contains(Buttons::ATTACK)
+        && !cmd.buttons.contains(Buttons::TALK)
+    {
+        ps.eflags.insert(EntityFlags::FIRING);
+    }
+
+    // Clear the respawned flag once attack and reload are up and the weapon is in sync.
+    if ps.pm_flags.contains(PmFlags::RESPAWNED) {
+        if ps.health() > 0
+            && !cmd.wbuttons.contains(WButtons::RELOAD)
+            && !cmd.buttons.contains(Buttons::ATTACK)
+            && ps.weapon == cmd.weapon
+        {
+            ps.pm_flags.remove(PmFlags::RESPAWNED);
+        }
+        ps.ext.extend_prone_time = EXTENDEDPRONE_TIME;
+    }
+
+    if cmd.buttons.contains(Buttons::TALK) {
+        cmd.buttons = Buttons::TALK;
+        cmd.wbuttons = WButtons::empty();
+        cmd.forward_move = 0;
+        cmd.right_move = 0;
+        cmd.up_move = 0;
+        cmd.double_tap = 0;
+    }
+    if ps.persistant[PERS_HWEAPON_USE] != 0 {
+        cmd.forward_move = 0;
+        cmd.right_move = 0;
+        cmd.up_move = 0;
+    }
+
     ps.command_time = input.server_time;
     let frametime = msec as f32 * 0.001;
+    let mut pml = PmoveLocals {
+        msec,
+        frametime,
+        previous_origin: ps.origin,
+        previous_velocity: ps.velocity,
+        previous_waterlevel: 0,
+    };
 
-    // Clear jump-held flag when jump button is released.
-    if input.up_move < 10 {
+    // Update view angles (including prone turn-rate and pitch clamping).
+    if ps.pm_type != PmType::Freeze && !ps.pm_flags.contains(PmFlags::LIMBO) {
+        pm_update_view_angles(ps, &cmd, frametime);
+    }
+
+    if cmd.up_move < 10 {
+        // Not holding jump.
         ps.pm_flags.remove(PmFlags::JUMP_HELD);
     }
 
-    // Clear respawned flag once buttons are released.
-    if input.buttons.is_empty() && input.up_move <= 0 {
-        ps.pm_flags.remove(PmFlags::RESPAWNED);
+    // Decide if backpedaling animations should be used.
+    if cmd.forward_move < 0 {
+        ps.pm_flags.insert(PmFlags::BACKWARDS_RUN);
+    } else if cmd.forward_move > 0 || cmd.right_move != 0 {
+        ps.pm_flags.remove(PmFlags::BACKWARDS_RUN);
     }
 
-    // Drop `pm_time` timers.
-    if ps.pm_time > 0 {
-        ps.pm_time -= msec;
-        if ps.pm_time <= 0 {
-            ps.pm_time = 0;
-            ps.pm_flags.remove(PmFlags::ALL_TIMES);
-        }
+    if matches!(
+        ps.pm_type,
+        PmType::Dead | PmType::Freeze | PmType::Intermission
+    ) || ps
+        .pm_flags
+        .intersects(PmFlags::LIMBO | PmFlags::TIME_LOCKPLAYER)
+    {
+        cmd.forward_move = 0;
+        cmd.right_move = 0;
+        cmd.up_move = 0;
     }
-
-    // Update view angles (including prone turn-rate and pitch clamping).
-    pm_update_view_angles(ps, input, frametime);
 
     // Handle non-standard movement modes first.
     match ps.pm_type {
         PmType::Noclip => {
-            pm_noclip_move(ps, input, config, frametime);
+            pm_noclip_move(ps, &cmd, config, frametime);
+            pm_drop_timers(ps, msec);
             snap_vector(&mut ps.velocity);
-            ps.old_buttons = input.buttons;
-            ps.old_wbuttons = input.wbuttons;
+            finish_single(ps, &cmd);
             return;
         }
         PmType::Spectator => {
-            pm_spectator_move(ps, input, world, config, frametime);
+            pm_spectator_move(ps, &cmd, world, config, frametime);
+            pm_drop_timers(ps, msec);
             snap_vector(&mut ps.velocity);
-            ps.old_buttons = input.buttons;
-            ps.old_wbuttons = input.wbuttons;
+            finish_single(ps, &cmd);
             return;
         }
         PmType::Freeze | PmType::Intermission => {
             pm_freeze_move(ps);
-            ps.old_buttons = input.buttons;
-            ps.old_wbuttons = input.wbuttons;
+            finish_single(ps, &cmd);
             return;
         }
         PmType::Dead => {
-            let ground = pm_ground_trace(ps, world, config);
-            pm_check_duck(ps, input, world, &ground);
             pm_set_water_level(ps, world);
+            pml.previous_waterlevel = ps.water_level;
+            pm_check_duck(ps, &cmd, world, msec);
+            let ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
+            pm_drop_timers(ps, msec);
             pm_dead_move(ps, world, config, &ground, frametime);
-            let _ = pm_ground_trace(ps, world, config);
+            let ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
+            pm_set_water_level(ps, world);
+            crate::pm_events::pm_footsteps(ps, &cmd, &pml, &ground, config);
+            crate::weapon::pm_weapon(ps, &cmd, config, &pml, &ground);
+            crate::pm_events::pm_water_events(ps, &pml);
             snap_vector(&mut ps.velocity);
-            ps.old_buttons = input.buttons;
-            ps.old_wbuttons = input.wbuttons;
+            sync_mounted_heat(ps);
+            finish_single(ps, &cmd);
             return;
         }
-        PmType::Normal => {}
+        PmType::Normal => {
+            if crate::weapon::weapon_has_all_types(
+                ps.weapon,
+                crate::weapon::WEAPON_TYPE_MORTAR | crate::weapon::WEAPON_TYPE_SET,
+            ) {
+                cmd.forward_move = 0;
+                cmd.right_move = 0;
+                cmd.up_move = 0;
+            }
+        }
     }
 
-    // Mounted MG42 locks player translation while leaving view angles active.
+    // Mounted MG42 locks player translation while leaving view angles and the gun active.
     if ps.eflags.contains(EntityFlags::MG42_ACTIVE) {
         pm_freeze_move(ps);
-        ps.old_buttons = input.buttons;
-        ps.old_wbuttons = input.wbuttons;
+        pm_drop_timers(ps, msec);
+        let ground = GroundState::default();
+        crate::weapon::pm_weapon(ps, &cmd, config, &pml, &ground);
+        sync_mounted_heat(ps);
+        finish_single(ps, &cmd);
         return;
     }
 
-    // Water level, ground contact, and stance / clearance checks.
+    // Water level, stance (prone first, then duck) and ground contact.
     pm_set_water_level(ps, world);
-    let mut ground = pm_ground_trace(ps, world, config);
-    pm_check_duck(ps, input, world, &ground);
-    pm_set_water_level(ps, world);
+    pml.previous_waterlevel = ps.water_level;
+    if !crate::body::pm_check_prone(ps, &cmd, world, config, &pml) {
+        pm_check_duck(ps, &cmd, world, msec);
+    }
+    let mut ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
 
-    // Ladder detection, sprint stamina, and lean interpolation.
+    // Weapons that force an alt-mode switch (set MG without prone, scoped in the air, ...).
+    crate::weapon::pm_forced_weapon_switches(ps, &cmd, config);
+
+    // Ladder detection, timers, sprint stamina, and lean interpolation.
     let ladder = pm_check_ladder(ps, world);
-    let sprinting = pm_update_sprint(ps, input, msec, ladder.on_ladder);
-    pm_update_lean(ps, input, frametime, ladder.on_ladder);
+    pm_drop_timers(ps, msec);
+    let sprinting = pm_update_sprint(ps, &cmd, msec, ladder.on_ladder);
+    if !ps.pm_flags.contains(PmFlags::LIMBO) {
+        pm_update_lean(ps, &cmd, frametime, ladder.on_ladder);
+    }
 
     // Dispatch core movement mode.
-    if ps.pm_flags.contains(PmFlags::TIME_WATERJUMP) {
-        pm_water_jump_move(ps, world, config, frametime);
-    } else if ladder.on_ladder {
-        let jumped_off = pm_ladder_move(ps, input, world, config, &ladder, frametime);
+    let mut set_movement_dir = false;
+    if ladder.on_ladder {
+        let jumped_off = pm_ladder_move(ps, &cmd, world, config, &ladder, frametime);
         if jumped_off {
             ground.ground_plane = false;
             ground.walking = false;
-            pm_air_move(ps, input, world, config, &ground, frametime);
+            set_movement_dir = pm_air_move(ps, &cmd, world, config, &ground, frametime);
         }
     } else {
         ps.pm_flags.remove(PmFlags::LADDER);
-        if ps.water_level >= 2 {
-            pm_water_move(ps, input, world, config, frametime);
+        if ps.pm_flags.contains(PmFlags::TIME_WATERJUMP) {
+            pm_water_jump_move(ps, world, config, frametime);
+        } else if ps.water_level > 1 {
+            pm_water_move(ps, &cmd, world, config, frametime);
+        } else if ps.eflags.contains(EntityFlags::MOUNTEDTANK) {
+            ps.velocity = Vec3::ZERO;
+            ps.view_height = STAND_VIEWHEIGHT;
         } else if ground.walking {
-            pm_walk_move(ps, input, world, config, &mut ground, frametime, sprinting);
+            set_movement_dir =
+                pm_walk_move(ps, &cmd, world, config, &mut ground, frametime, sprinting);
         } else {
-            pm_air_move(ps, input, world, config, &ground, frametime);
+            set_movement_dir = pm_air_move(ps, &cmd, world, config, &ground, frametime);
         }
     }
+    if set_movement_dir {
+        crate::pm_events::pm_set_movement_dir(ps, &cmd, pml.previous_origin, frametime);
+    }
 
-    // Refresh ground & water status after movement and snap velocity to integer units.
-    pm_ground_trace(ps, world, config);
+    // Refresh ground & water status after movement (landing events), then the per-frame
+    // footstep, weapon and water-transition logic.
+    let ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
     pm_set_water_level(ps, world);
+    crate::pm_events::pm_footsteps(ps, &cmd, &pml, &ground, config);
+    crate::weapon::pm_weapon(ps, &cmd, config, &pml, &ground);
+    crate::pm_events::pm_water_events(ps, &pml);
     snap_vector(&mut ps.velocity);
 
-    ps.old_buttons = input.buttons;
-    ps.old_wbuttons = input.wbuttons;
+    sync_mounted_heat(ps);
+    finish_single(ps, &cmd);
+}
+
+/// `ps->ammo[WP_DUMMY_MG42]` mirrors the mounted-MG heat after `PM_Weapon` ran.
+fn sync_mounted_heat(ps: &mut PmovePlayerState) {
+    let dummy = crate::weapon::WP_DUMMY_MG42 as usize;
+    ps.ammo[dummy] = ps.ext.weap_heat[dummy] as i32;
+}
+
+/// Bookkeeping shared by every `pmove_single` exit path.
+fn finish_single(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
+    ps.old_buttons = cmd.buttons;
+    ps.old_wbuttons = cmd.wbuttons;
+}
+
+/// Count down `pm_time`, clearing the `PMF_ALL_TIMES` flags on expiry (`PM_DropTimers`).
+pub fn pm_drop_timers(ps: &mut PmovePlayerState, msec: i32) {
+    if ps.pm_time != 0 {
+        if msec >= ps.pm_time {
+            ps.pm_flags.remove(PmFlags::ALL_TIMES);
+            ps.pm_time = 0;
+        } else {
+            ps.pm_time -= msec;
+        }
+    }
 }
 
 /// Top-level `Pmove` entry point implementing `pmove_fixed` fixed-timestep command slicing
@@ -981,7 +1569,8 @@ pub fn pmove_single<W: PmoveWorld + ?Sized>(
 ///
 /// When `config.pmove_fixed` is `true`, `input.server_time` is rounded up to a multiple of
 /// `config.pmove_msec.clamp(8, 33)` and stepped in identical fixed increments, producing
-/// deterministic physics regardless of client frame rate.
+/// deterministic physics regardless of client frame rate. Without it, slices are capped at 50ms.
+/// `PM_AdjustAimSpreadScale` runs before every slice against [`PmovePlayerState::old_cmd`].
 pub fn pmove<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
@@ -1010,18 +1599,25 @@ pub fn pmove<W: PmoveWorld + ?Sized>(
         ps.command_time = final_time - 1000;
     }
 
+    let mut step_input = *input;
     while ps.command_time != final_time {
         let mut msec = final_time - ps.command_time;
         if config.pmove_fixed {
             if msec > fixed_msec {
                 msec = fixed_msec;
             }
-        } else if msec > 66 {
-            msec = 66;
+        } else if msec > 50 {
+            msec = 50;
         }
 
-        let mut step_input = *input;
         step_input.server_time = ps.command_time + msec;
+        crate::weapon::pm_adjust_aim_spread_scale(ps, &step_input, config);
         pmove_single(ps, &step_input, world, config);
+
+        if ps.pm_flags.contains(PmFlags::JUMP_HELD) {
+            step_input.up_move = 20;
+        }
     }
+
+    ps.old_cmd = Some((input.server_time, input.angles));
 }

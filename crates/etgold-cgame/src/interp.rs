@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::TAU;
 
 use etgold_net::{EntityState, Snapshot, Trajectory, TrajectoryType};
-use etgold_physics::{CONTENTS_BODY, DynamicEntityCollider};
+use etgold_physics::{CONTENTS_BODY, DynamicEntityCollider, angle_vectors};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,72 @@ pub const EF_TELEPORT_BIT: i32 = 0x0000_0004;
 
 /// Maximum buffered snapshots retained by [`SnapshotInterpolator`].
 pub const MAX_BUFFERED_SNAPSHOTS: usize = 32;
+
+/// `entityType_t::ET_MOVER`.
+pub const ET_MOVER: i32 = 4;
+
+/// Entity flag linking trains together (`EF_PATH_LINK`).
+pub const EF_PATH_LINK: i32 = 0x0002_0000;
+
+/// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
+pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
+
+/// Carry a point riding `mover` from `from_time` to `to_time` (`CG_AdjustPositionForMover`).
+///
+/// Returns the adjusted point and the mover's angular delta (degrees). `pivot` is the point the
+/// reference rotates around (`cg.snap->ps.origin`); the mover's own reference origin is its
+/// trajectory evaluated at `to_time`. Path-linked trains (`EF_PATH_LINK`) are evaluated from
+/// their trajectories as well.
+#[must_use]
+pub fn adjust_position_for_mover(
+    input: Vec3,
+    mover: &EntityState,
+    from_time: i32,
+    to_time: i32,
+    pivot: Vec3,
+) -> (Vec3, Vec3) {
+    let old_origin = bg_evaluate_trajectory(&mover.pos, from_time);
+    let old_angles = bg_evaluate_trajectory(&mover.apos, from_time);
+    let origin = bg_evaluate_trajectory(&mover.pos, to_time);
+    let angles = bg_evaluate_trajectory(&mover.apos, to_time);
+
+    let mut delta_origin = origin - old_origin;
+    let delta_angles = angles - old_angles;
+
+    // `CreateRotationMatrix` + `TransposeMatrix` + `RotatePoint` around the pivot.
+    if delta_angles != Vec3::ZERO {
+        let (forward, right, up) = angle_vectors(delta_angles);
+        let left = -right;
+        let org = pivot - origin;
+        let rotated = forward * org.x + left * org.y + up * org.z;
+        delta_origin += rotated - org;
+    }
+
+    (input + delta_origin, delta_angles)
+}
+
+/// [`adjust_position_for_mover`] looking `mover_num` up in `entities`; non-movers and
+/// out-of-range numbers leave `input` unchanged (`CG_AdjustPositionForMover` guards).
+#[must_use]
+pub fn adjust_position_for_mover_num(
+    input: Vec3,
+    mover_num: i32,
+    entities: &[EntityState],
+    from_time: i32,
+    to_time: i32,
+    pivot: Vec3,
+) -> (Vec3, Vec3) {
+    if mover_num <= 0 || mover_num >= ENTITYNUM_MAX_NORMAL {
+        return (input, Vec3::ZERO);
+    }
+    match entities
+        .iter()
+        .find(|e| e.number == mover_num && e.e_type == ET_MOVER)
+    {
+        Some(mover) => adjust_position_for_mover(input, mover, from_time, to_time, pivot),
+        None => (input, Vec3::ZERO),
+    }
+}
 
 /// Wrap an angle in degrees into `[0.0, 360.0)`.
 #[inline]
@@ -516,8 +582,22 @@ impl SnapshotInterpolator {
                 let b = next.pos.tr_base;
                 (a.lerp(b, frac), (b - a) / snap_dt_sec)
             } else {
+                let mut origin =
+                    bg_evaluate_trajectory_with_gravity(&ent.pos, cg_time, self.gravity);
+                // Adjust for riding a mover if it wasn't rolled into the predicted player state.
+                if ent.number != snap.player_state.client_num {
+                    origin = adjust_position_for_mover_num(
+                        origin,
+                        ent.ground_entity_num,
+                        &snap.entities,
+                        snap.server_time,
+                        cg_time,
+                        snap.player_state.origin,
+                    )
+                    .0;
+                }
                 (
-                    bg_evaluate_trajectory_with_gravity(&ent.pos, cg_time, self.gravity),
+                    origin,
                     bg_evaluate_trajectory_delta_with_gravity(&ent.pos, cg_time, self.gravity),
                 )
             };
@@ -852,5 +932,96 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn adjust_position_for_mover_translates_and_rotates_riders() {
+        // Lift rising 100 u/s: a rider moves with it between the two times.
+        let lift = EntityState {
+            number: 50,
+            e_type: ET_MOVER,
+            pos: make_tr(
+                TrajectoryType::Linear,
+                1000,
+                0,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.0, 100.0),
+            ),
+            ..EntityState::default()
+        };
+        let (out, delta) =
+            adjust_position_for_mover(Vec3::new(5.0, 6.0, 40.0), &lift, 1000, 1100, Vec3::ZERO);
+        assert!((out - Vec3::new(5.0, 6.0, 50.0)).length() < 1e-4);
+        assert_eq!(delta, Vec3::ZERO);
+
+        // Turntable yawing 90 deg/s around the origin carries a rider at +X to +Y.
+        let turntable = EntityState {
+            number: 51,
+            e_type: ET_MOVER,
+            apos: make_tr(
+                TrajectoryType::Linear,
+                0,
+                0,
+                Vec3::ZERO,
+                Vec3::new(0.0, 90.0, 0.0),
+            ),
+            ..EntityState::default()
+        };
+        let rider = Vec3::new(100.0, 0.0, 0.0);
+        let (out, delta) = adjust_position_for_mover(rider, &turntable, 0, 1000, rider);
+        assert!((delta.y - 90.0).abs() < 1e-4);
+        assert!((out - Vec3::new(0.0, 100.0, 0.0)).length() < 1e-3, "{out:?}");
+
+        // Non-movers, the world and out-of-range numbers are left alone.
+        let ents = [lift.clone()];
+        let p = Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(adjust_position_for_mover_num(p, 0, &ents, 1000, 1100, p).0, p);
+        assert_eq!(adjust_position_for_mover_num(p, 7, &ents, 1000, 1100, p).0, p);
+        assert_eq!(
+            adjust_position_for_mover_num(p, ENTITYNUM_MAX_NORMAL, &ents, 1000, 1100, p).0,
+            p
+        );
+    }
+
+    #[test]
+    fn interpolated_entities_ride_movers_between_snapshot_and_cg_time() {
+        let mut interp = SnapshotInterpolator::new();
+        let lift = EntityState {
+            number: 50,
+            e_type: ET_MOVER,
+            solid: SOLID_BMODEL,
+            modelindex: 1,
+            pos: make_tr(
+                TrajectoryType::Linear,
+                1000,
+                0,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.0, 100.0),
+            ),
+            ..EntityState::default()
+        };
+        let rider = EntityState {
+            number: 5,
+            ground_entity_num: 50,
+            pos: make_tr(
+                TrajectoryType::Stationary,
+                1000,
+                0,
+                Vec3::new(0.0, 0.0, 40.0),
+                Vec3::ZERO,
+            ),
+            ..EntityState::default()
+        };
+        interp.push_snapshot(Snapshot {
+            server_time: 1000,
+            message_num: 1,
+            valid: true,
+            entities: vec![lift, rider],
+            ..Snapshot::default()
+        });
+        interp.advance_time(1100);
+        let ents = interp.interpolate_entities();
+        let rider = ents.iter().find(|e| e.number == 5).expect("rider");
+        assert!((rider.origin.z - 50.0).abs() < 1e-4, "{:?}", rider.origin);
     }
 }
