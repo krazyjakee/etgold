@@ -488,7 +488,7 @@ pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
     let normals: Vec<[f32; 3]> = eval
         .normals
         .iter()
-        .map(|&n| et_to_bevy_normal(n).normalize_or_zero().to_array())
+        .map(|&n| et_to_bevy_normal(n).to_array())
         .collect();
     let uvs: Vec<[f32; 2]> = eval.uvs.iter().map(|&uv| [uv.x, uv.y]).collect();
 
@@ -533,12 +533,52 @@ pub fn update_bevy_mesh_positions_normals_in_place(
         && buf.len() == count
     {
         for (dst, &src) in buf.iter_mut().zip(normals) {
-            *dst = et_to_bevy_normal(src).normalize_or_zero().to_array();
+            *dst = et_to_bevy_normal(src).to_array();
         }
         true
     } else {
         false
     }
+}
+
+/// Overwrite the leading `positions.len()` vertices of a CPU-skinned [`Mesh`] from Z-up skinned
+/// positions and **unit** normals (as returned by [`etgold_models::skin_surface_into`]).
+///
+/// The slices may be a continuous-LOD vertex prefix: vertices past it are not referenced by the
+/// collapsed index buffer and are left untouched. Normals are only swizzled into Y-up (the basis
+/// change is orthonormal, so no re-normalisation is needed). Returns `false` when an attribute
+/// is missing or shorter than the input.
+pub fn update_bevy_mesh_skinned_prefix_in_place(
+    mesh: &mut Mesh,
+    positions: &[glam::Vec3],
+    unit_normals: &[glam::Vec3],
+) -> bool {
+    let count = positions.len();
+    if unit_normals.len() != count {
+        return false;
+    }
+    let Some(VertexAttributeValues::Float32x3(buf)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    else {
+        return false;
+    };
+    if buf.len() < count {
+        return false;
+    }
+    for (dst, &src) in buf.iter_mut().zip(positions) {
+        *dst = et_to_bevy_pos(src).to_array();
+    }
+    let Some(VertexAttributeValues::Float32x3(buf)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    else {
+        return false;
+    };
+    if buf.len() < count {
+        return false;
+    }
+    for (dst, &n) in buf.iter_mut().zip(unit_normals) {
+        // `et_to_bevy_normal` without its normalisation.
+        *dst = [n.x, n.z, -n.y];
+    }
+    true
 }
 
 /// Update an existing Bevy [`Mesh`]'s `ATTRIBUTE_POSITION` and `ATTRIBUTE_NORMAL` vertex buffers
@@ -649,6 +689,44 @@ mod tests {
             _ => panic!("expected Float32x2 uv attribute"),
         };
         assert_eq!(first_uv, [0.1, 0.2]);
+    }
+
+    #[test]
+    fn skinned_prefix_update_writes_only_the_lod_prefix_and_swizzles_unit_normals() {
+        let initial = EvaluatedMesh {
+            positions: vec![glam::Vec3::ONE; 4],
+            normals: vec![glam::Vec3::Z; 4],
+            uvs: vec![glam::Vec2::ZERO; 4],
+            indices: vec![0, 1, 2, 1, 2, 3],
+        };
+        let mut mesh = evaluated_mesh_to_bevy_mesh(&initial);
+        let positions = [
+            glam::Vec3::new(1.0, 2.0, 3.0),
+            glam::Vec3::new(4.0, 5.0, 6.0),
+        ];
+        let normals = [glam::Vec3::X, glam::Vec3::Y];
+        assert!(update_bevy_mesh_skinned_prefix_in_place(&mut mesh, &positions, &normals));
+
+        let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("expected Float32x3 position attribute");
+        };
+        assert_eq!(pos.len(), 4);
+        assert_eq!(pos[1], et_to_bevy_pos(positions[1]).to_array());
+        // Vertices past the LOD prefix keep their previous contents.
+        assert_eq!(pos[3], et_to_bevy_pos(glam::Vec3::ONE).to_array());
+        let Some(VertexAttributeValues::Float32x3(nrm)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        else {
+            panic!("expected Float32x3 normal attribute");
+        };
+        assert_eq!(nrm[0], et_to_bevy_normal(glam::Vec3::X).to_array());
+        assert_eq!(nrm[1], et_to_bevy_normal(glam::Vec3::Y).to_array());
+        assert_eq!(nrm[2], et_to_bevy_normal(glam::Vec3::Z).to_array());
+
+        // Inputs longer than the mesh (or mismatched) are rejected.
+        let too_many = [glam::Vec3::ZERO; 5];
+        assert!(!update_bevy_mesh_skinned_prefix_in_place(&mut mesh, &too_many, &too_many));
+        assert!(!update_bevy_mesh_skinned_prefix_in_place(&mut mesh, &positions, &normals[..1]));
     }
 
     #[test]

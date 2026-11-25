@@ -2,16 +2,18 @@
 //! `.skin`, and animation configs, plus optional stock `pak0.pk3` integration tests.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use etgold_vfs::{Vfs, VfsConfig};
 use glam::{Mat3, Vec2, Vec3};
 
 use crate::anim::{AnimGroup, AnimationTable, CharacterDef};
+use crate::character::{LoadedCharacter, SkeletonCache};
 use crate::error::ModelError;
 use crate::md3::{MD3_MAGIC, MD3_VERSION, Md3Model};
 use crate::mdm::{
-    MDM_MAGIC, MDM_VERSION, MdmModel, MdmWeight, evaluate_tag, evaluate_tag_pose, skin_surface,
-    skin_surface_into, skin_surface_lod, top_four_weights,
+    MDM_MAGIC, MDM_VERSION, MdmModel, MdmWeight, evaluate_tag, evaluate_tag_pose,
+    lod_indices_into, skin_surface, skin_surface_into, skin_surface_lod, top_four_weights,
 };
 use crate::mds::{MDS_MAGIC, MDS_VERSION, MdsModel};
 use crate::mdx::{MDX_MAGIC, MDX_VERSION, MdxSkeleton};
@@ -645,6 +647,133 @@ fn mdx_and_mdm_independent_legs_torso_blending_skinning_and_lod() {
     // Truncation safety
     assert!(MdxSkeleton::from_bytes(&mdx_bytes[..mdx_bytes.len() - 1]).is_err());
     assert!(MdmModel::from_bytes(&mdm_bytes[..mdm_bytes.len() - 1]).is_err());
+}
+
+#[test]
+fn mdm_continuous_lod_matches_rb_calc_mdm_lod_and_collapse_pass() {
+    let mut mdm = MdmModel::from_bytes(&build_synthetic_mdm()).expect("synthetic mdm");
+    // Header lod_scale = 1, lod_bias = 0; r_lodscale 5, r_lodbias 0.
+    assert!((mdm.lod_fraction(0.1, 5.0, 0.0) - 0.5).abs() < 1e-6);
+    // Projected radius 0 (near plane / behind the view) is full detail.
+    assert_eq!(mdm.lod_fraction(0.0, 5.0, 0.0), 1.0);
+    assert_eq!(mdm.lod_fraction(1.0, 5.0, 0.0), 1.0);
+    // `flod -= 0.25 * r_lodbias + modelBias`, clamped to [0, 1].
+    assert!((mdm.lod_fraction(0.1, 5.0, 1.0) - 0.25).abs() < 1e-6);
+    assert_eq!(mdm.lod_fraction(0.01, 5.0, 4.0), 0.0);
+    assert_eq!(mdm.lod_fraction(f32::NAN, 5.0, 0.0), 1.0);
+    mdm.lod_scale = 0.5;
+    mdm.lod_bias = 0.1;
+    assert!((mdm.lod_fraction(0.2, 5.0, 0.0) - 0.4).abs() < 1e-6);
+
+    // `render_count = round(numVerts * lod)` clamped to [minLod (3), numVerts (4)].
+    let surface = &mdm.surfaces[0];
+    assert_eq!(surface.lod_vertex_count(1.0), 4);
+    assert_eq!(surface.lod_vertex_count(0.9), 4);
+    assert_eq!(surface.lod_vertex_count(0.75), 3);
+    assert_eq!(surface.lod_vertex_count(0.0), 3);
+    assert_eq!(surface.lod_vertex_count(f32::NAN), 4);
+    assert_eq!(mdm.lod_vertex_count(surface, 0.0), 3);
+
+    // The in-place collapse pass reuses the caller's buffer and matches `skin_surface_lod`.
+    let pose = MdxSkeleton::from_bytes(&build_synthetic_mdx())
+        .expect("synthetic mdx")
+        .evaluate_pose(0, 0, 0.0, 0, 0, 0.0, Vec3::ZERO)
+        .expect("pose");
+    let mut indices = Vec::with_capacity(16);
+    let ptr = indices.as_ptr();
+    lod_indices_into(surface, 3, &mut indices);
+    assert_eq!(indices, skin_surface_lod(surface, &pose, 3).unwrap().indices);
+    assert_eq!(indices, vec![0, 1, 2]);
+    assert_eq!(indices.as_ptr(), ptr);
+    lod_indices_into(surface, 4, &mut indices);
+    assert_eq!(indices, vec![0, 1, 2, 1, 2, 3]);
+    lod_indices_into(surface, 0, &mut indices);
+    assert!(indices.is_empty());
+}
+
+#[test]
+fn shared_skeleton_cache_reuses_one_mdx_arc_across_characters() {
+    let root = std::env::temp_dir().join(format!("etgold_mdx_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let etmain = root.join("etmain");
+    let write = |rel: &str, bytes: &[u8]| {
+        let path = etmain.join(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, bytes).expect("write");
+    };
+    write("animations/test/body.mdx", &build_synthetic_mdx());
+    write("models/players/test/body.mdm", &build_synthetic_mdm());
+    write(
+        "animations/test.anim",
+        concat!(
+            "animgroup\n{\n",
+            "animfile \"animations/test/body.mdx\"\n{\nidle 0 2 2 20 0 0 0\n}\n",
+            "animfile \"animations/test/missing.mdx\"\n{\ngone 0 1 1 20 0 0 0\n}\n",
+            "}\n",
+        )
+        .as_bytes(),
+    );
+    const CLASSES: usize = 10;
+    for class in 0..CLASSES {
+        write(
+            &format!("characters/test/class{class}.char"),
+            concat!(
+                "characterDef\n{\n",
+                "mesh \"models/players/test/body.mdm\"\n",
+                "animationgroup \"animations/test.anim\"\n",
+                "}\n",
+            )
+            .as_bytes(),
+        );
+    }
+    let vfs = Vfs::mount(VfsConfig::new(&root, "", "etmain")).expect("mount temp VFS");
+
+    let mut cache = SkeletonCache::default();
+    let characters: Vec<LoadedCharacter> = (0..CLASSES)
+        .map(|class| {
+            LoadedCharacter::load_from_vfs_with_skeletons(
+                &vfs,
+                &format!("characters/test/class{class}.char"),
+                &mut cache,
+            )
+            .expect("load character")
+        })
+        .collect();
+    // One entry per distinct `.mdx` path (the missing one is cached as a failure).
+    assert_eq!(cache.len(), 2);
+    let shared = Arc::clone(characters[0].skeletons[0].as_ref().expect("skeleton"));
+    for ch in &characters {
+        assert_eq!(ch.skeletons.len(), 2);
+        assert!(Arc::ptr_eq(&shared, ch.skeletons[0].as_ref().expect("skeleton")));
+        assert!(ch.skeletons[1].is_none());
+        assert!(ch.reference_skeleton().is_some());
+    }
+    // Only the first character reports the failed `.mdx` load; later ones hit the cache.
+    let missing_warnings = |ch: &LoadedCharacter| {
+        ch.warnings
+            .iter()
+            .filter(|w| w.contains("missing.mdx"))
+            .count()
+    };
+    assert_eq!(missing_warnings(&characters[0]), 1);
+    assert_eq!(missing_warnings(&characters[1]), 0);
+    // Cache + one handle per character + `shared`: a single parsed copy in RAM.
+    assert_eq!(Arc::strong_count(&shared), CLASSES + 2);
+
+    // Standalone loads keep parsing a private copy.
+    let solo = LoadedCharacter::load_from_vfs(&vfs, "characters/test/class0.char").expect("solo");
+    assert!(!Arc::ptr_eq(&shared, solo.skeletons[0].as_ref().expect("skeleton")));
+    assert_eq!(solo.skeletons[0].as_deref(), Some(&*shared));
+
+    // `frame_bounds` reads the legs frame's bounding sphere from the shared skeleton.
+    let mut legs = crate::character::LerpFrame::default();
+    assert_eq!(characters[0].frame_bounds(&legs), Some((Vec3::ZERO, 16.0)));
+    legs.frame = 7;
+    assert_eq!(characters[0].frame_bounds(&legs), None);
+
+    cache.clear();
+    assert!(cache.is_empty());
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -131,6 +131,21 @@ impl MdmSurface {
     pub fn top_four_weights(&self, vert: &MdmVertex) -> [MdmWeight; 4] {
         top_four_weights(self.vertex_weights(vert))
     }
+
+    /// `R_MDM` surface `render_count`: vertices kept by continuous LOD at `lod_fraction`
+    /// (see [`MdmModel::lod_fraction`]), `round(num_verts * lod_fraction)` clamped to
+    /// `[min_lod, num_verts]`.
+    #[must_use]
+    pub fn lod_vertex_count(&self, lod_fraction: f32) -> usize {
+        let total = self.vertices.len();
+        let frac = if lod_fraction.is_nan() {
+            1.0
+        } else {
+            lod_fraction.clamp(0.0, 1.0)
+        };
+        let count = (total as f32 * frac).round() as usize;
+        count.clamp(self.min_lod.min(total), total)
+    }
 }
 
 /// Bone-attached tag defined in an `.mdm` model.
@@ -280,14 +295,30 @@ impl MdmModel {
         (!surface.shader.is_empty()).then_some(surface.shader.as_str())
     }
 
-    /// Compute the target vertex count for a given camera distance using `lod_scale` / `lod_bias`.
+    /// `RB_CalcMDMLod`: continuous-LOD fraction in `0.0..=1.0` (`1.0` = full detail) for a
+    /// projected bounding-sphere radius (`0.0` = intersects the near plane or lies behind the
+    /// view, i.e. full detail), `r_lodscale` and `r_lodbias`, applying this model's header
+    /// `lod_scale` / `lod_bias`.
+    #[must_use]
+    pub fn lod_fraction(&self, projected_radius: f32, r_lod_scale: f32, r_lod_bias: f32) -> f32 {
+        let flod = if projected_radius != 0.0 {
+            projected_radius * r_lod_scale * self.lod_scale
+        } else {
+            1.0
+        };
+        let flod = flod - (0.25 * r_lod_bias + self.lod_bias);
+        if flod.is_nan() {
+            1.0
+        } else {
+            flod.clamp(0.0, 1.0)
+        }
+    }
+
+    /// Vertex count kept by continuous LOD for `surface` at `lod_fraction`
+    /// (see [`MdmSurface::lod_vertex_count`]).
     #[must_use]
     pub fn lod_vertex_count(&self, surface: &MdmSurface, lod_fraction: f32) -> usize {
-        let frac = (lod_fraction * self.lod_scale + self.lod_bias).clamp(0.0, 1.0);
-        let max_v = surface.vertices.len();
-        let min_v = surface.min_lod.min(max_v);
-        let span = max_v.saturating_sub(min_v) as f32;
-        min_v + (span * (1.0 - frac)).round() as usize
+        surface.lod_vertex_count(lod_fraction)
     }
 
     /// Skin `surface_idx` at full detail against `pose`.
@@ -470,25 +501,8 @@ pub fn skin_surface_lod(
         .map(|vert| Vec2::new(vert.uv[0], vert.uv[1]))
         .collect();
 
-    let mut indices = Vec::with_capacity(surface.triangles.len() * 3);
-    if active_verts == total_verts {
-        for &[i0, i1, i2] in &surface.triangles {
-            indices.push(i0);
-            indices.push(i1);
-            indices.push(i2);
-        }
-    } else {
-        for &[mut i0, mut i1, mut i2] in &surface.triangles {
-            i0 = collapse_vertex(i0, active_verts, &surface.collapse_map);
-            i1 = collapse_vertex(i1, active_verts, &surface.collapse_map);
-            i2 = collapse_vertex(i2, active_verts, &surface.collapse_map);
-            if i0 != i1 && i1 != i2 && i0 != i2 {
-                indices.push(i0);
-                indices.push(i1);
-                indices.push(i2);
-            }
-        }
-    }
+    let mut indices = Vec::new();
+    lod_indices_into(surface, active_verts, &mut indices);
 
     Ok(EvaluatedMesh {
         positions,
@@ -496,6 +510,30 @@ pub fn skin_surface_lod(
         uvs,
         indices,
     })
+}
+
+/// Write the triangle indices of `surface` for the continuous-LOD vertex prefix `render_count`
+/// into `out` (reusing its allocation), the `R_MDM` collapse pass: every index at or past
+/// `render_count` follows `collapse_map` into the prefix and degenerate triangles are dropped.
+/// `render_count >= num_verts` yields the full triangle list; `0` yields no triangles.
+pub fn lod_indices_into(surface: &MdmSurface, render_count: usize, out: &mut Vec<u32>) {
+    out.clear();
+    if render_count == 0 {
+        return;
+    }
+    out.reserve(surface.triangles.len() * 3);
+    if render_count >= surface.vertices.len() {
+        out.extend_from_slice(surface.triangles.as_flattened());
+        return;
+    }
+    for &[i0, i1, i2] in &surface.triangles {
+        let i0 = collapse_vertex(i0, render_count, &surface.collapse_map);
+        let i1 = collapse_vertex(i1, render_count, &surface.collapse_map);
+        let i2 = collapse_vertex(i2, render_count, &surface.collapse_map);
+        if i0 != i1 && i1 != i2 && i0 != i2 {
+            out.extend_from_slice(&[i0, i1, i2]);
+        }
+    }
 }
 
 fn collapse_vertex(mut idx: u32, max_verts: usize, collapse_map: &[u32]) -> u32 {

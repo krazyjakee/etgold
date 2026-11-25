@@ -2,7 +2,9 @@
 //! every `.mdc` in `pak0.pk3`, `.md3` -> `.mdc` fallback, LOD chains, player animation scripts
 //! and runtime `.char` loading (#81, #82). Each test silently skips when the data is missing.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use etgold_vfs::{Vfs, VfsConfig};
 
@@ -11,7 +13,7 @@ use crate::animscript::{
     ANIM_TOGGLEBIT, AnimConditions, AnimScript, CharacterAnimations, PlayerAnimState, cond,
     movetype,
 };
-use crate::character::{LerpFrame, LerpPart, LoadedCharacter, character_file};
+use crate::character::{LerpFrame, LerpPart, LoadedCharacter, SkeletonCache, character_file};
 use crate::lod::Md3LodSet;
 use crate::md3::Md3Model;
 use crate::mdc::MdcModel;
@@ -192,4 +194,29 @@ fn stock_characters_load_and_animate() {
             assert!(ch.mesh.evaluate_tag("tag_head", &pose).is_ok());
         }
     }
+}
+
+#[test]
+fn stock_classes_share_one_parsed_copy_of_each_mdx() {
+    let Some(vfs) = legacy_vfs() else {
+        return;
+    };
+    let mut cache = SkeletonCache::default();
+    let mut distinct = HashSet::new();
+    let mut references = 0usize;
+    for axis in [false, true] {
+        for class in 0..5 {
+            let path = character_file(axis, class).unwrap();
+            let ch = LoadedCharacter::load_from_vfs_with_skeletons(&vfs, &path, &mut cache)
+                .unwrap_or_else(|e| panic!("{path}: {e}"));
+            for skeleton in ch.skeletons.iter().flatten() {
+                distinct.insert(Arc::as_ptr(skeleton));
+                references += 1;
+            }
+        }
+    }
+    assert!(!distinct.is_empty());
+    // Every class resolves its `.mdx` files through the shared cache: one parsed copy per path.
+    assert!(distinct.len() <= cache.len());
+    assert!(distinct.len() * 10 <= references, "{} of {references}", distinct.len());
 }
