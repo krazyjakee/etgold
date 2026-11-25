@@ -249,7 +249,8 @@ impl BspMap {
     pub fn submodel_info(&self, model_index: usize) -> Option<SubmodelInfo> {
         let model = self.models.get(model_index)?;
         let face_range = validated_range(model.first_face, model.num_faces, self.faces.len())?;
-        let brush_range = validated_range(model.first_brush, model.num_brushes, self.brushes.len())?;
+        let brush_range =
+            validated_range(model.first_brush, model.num_brushes, self.brushes.len())?;
         Some(SubmodelInfo {
             index: model_index,
             is_worldspawn: model_index == 0,
@@ -306,7 +307,10 @@ impl BspMap {
             });
         }
         let width = usize::try_from(face.patch_width).map_err(|_| BspError::InvalidPatch {
-            reason: format!("negative patch_width {} on face {face_index}", face.patch_width),
+            reason: format!(
+                "negative patch_width {} on face {face_index}",
+                face.patch_width
+            ),
         })?;
         let height = usize::try_from(face.patch_height).map_err(|_| BspError::InvalidPatch {
             reason: format!(
@@ -550,7 +554,9 @@ fn read_nul_string(buf: &[u8]) -> String {
 
 fn parse_shaders(bytes: &[u8]) -> Vec<BspShader> {
     bytes
-        .chunks_exact(strides::SHADER)
+        .as_chunks::<{ strides::SHADER }>()
+        .0
+        .iter()
         .map(|chunk| BspShader {
             name: read_nul_string(&chunk[..64]),
             surface_flags: read_i32_le(chunk, 64),
@@ -561,7 +567,9 @@ fn parse_shaders(bytes: &[u8]) -> Vec<BspShader> {
 
 fn parse_planes(bytes: &[u8]) -> Vec<BspPlane> {
     bytes
-        .chunks_exact(strides::PLANE)
+        .as_chunks::<{ strides::PLANE }>()
+        .0
+        .iter()
         .map(|chunk| BspPlane {
             normal: read_vec3_le(chunk, 0),
             dist: read_f32_le(chunk, 12),
@@ -571,7 +579,9 @@ fn parse_planes(bytes: &[u8]) -> Vec<BspPlane> {
 
 fn parse_nodes(bytes: &[u8]) -> Vec<BspNode> {
     bytes
-        .chunks_exact(strides::NODE)
+        .as_chunks::<{ strides::NODE }>()
+        .0
+        .iter()
         .map(|chunk| BspNode {
             plane: read_i32_le(chunk, 0),
             children: [read_i32_le(chunk, 4), read_i32_le(chunk, 8)],
@@ -583,7 +593,9 @@ fn parse_nodes(bytes: &[u8]) -> Vec<BspNode> {
 
 fn parse_leaves(bytes: &[u8]) -> Vec<BspLeaf> {
     bytes
-        .chunks_exact(strides::LEAF)
+        .as_chunks::<{ strides::LEAF }>()
+        .0
+        .iter()
         .map(|chunk| BspLeaf {
             cluster: read_i32_le(chunk, 0),
             area: read_i32_le(chunk, 4),
@@ -599,14 +611,18 @@ fn parse_leaves(bytes: &[u8]) -> Vec<BspLeaf> {
 
 fn parse_i32_vec(bytes: &[u8]) -> Vec<i32> {
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| read_i32_le(chunk, 0))
         .collect()
 }
 
 fn parse_models(bytes: &[u8]) -> Vec<BspModel> {
     bytes
-        .chunks_exact(strides::MODEL)
+        .as_chunks::<{ strides::MODEL }>()
+        .0
+        .iter()
         .map(|chunk| BspModel {
             mins: read_vec3_le(chunk, 0),
             maxs: read_vec3_le(chunk, 12),
@@ -620,7 +636,9 @@ fn parse_models(bytes: &[u8]) -> Vec<BspModel> {
 
 fn parse_brushes(bytes: &[u8]) -> Vec<BspBrush> {
     bytes
-        .chunks_exact(strides::BRUSH)
+        .as_chunks::<{ strides::BRUSH }>()
+        .0
+        .iter()
         .map(|chunk| BspBrush {
             first_side: read_i32_le(chunk, 0),
             num_sides: read_i32_le(chunk, 4),
@@ -631,7 +649,9 @@ fn parse_brushes(bytes: &[u8]) -> Vec<BspBrush> {
 
 fn parse_brush_sides(bytes: &[u8]) -> Vec<BspBrushSide> {
     bytes
-        .chunks_exact(strides::BRUSH_SIDE)
+        .as_chunks::<{ strides::BRUSH_SIDE }>()
+        .0
+        .iter()
         .map(|chunk| BspBrushSide {
             plane_num: read_i32_le(chunk, 0),
             shader_num: read_i32_le(chunk, 4),
@@ -641,7 +661,9 @@ fn parse_brush_sides(bytes: &[u8]) -> Vec<BspBrushSide> {
 
 fn parse_draw_verts(bytes: &[u8]) -> Vec<BspDrawVert> {
     bytes
-        .chunks_exact(strides::DRAW_VERT)
+        .as_chunks::<{ strides::DRAW_VERT }>()
+        .0
+        .iter()
         .map(|chunk| BspDrawVert {
             position: read_vec3_le(chunk, 0),
             uv0: read_vec2_le(chunk, 12),
@@ -654,7 +676,9 @@ fn parse_draw_verts(bytes: &[u8]) -> Vec<BspDrawVert> {
 
 fn parse_fogs(bytes: &[u8]) -> Vec<BspFog> {
     bytes
-        .chunks_exact(strides::FOG)
+        .as_chunks::<{ strides::FOG }>()
+        .0
+        .iter()
         .map(|chunk| BspFog {
             shader: read_nul_string(&chunk[..64]),
             brush_num: read_i32_le(chunk, 64),
@@ -665,7 +689,9 @@ fn parse_fogs(bytes: &[u8]) -> Vec<BspFog> {
 
 fn parse_faces(bytes: &[u8]) -> Result<Vec<BspFace>, BspError> {
     bytes
-        .chunks_exact(strides::FACE)
+        .as_chunks::<{ strides::FACE }>()
+        .0
+        .iter()
         .enumerate()
         .map(|(idx, chunk)| {
             let face_type = FaceType::from_raw(read_i32_le(chunk, 8), idx)?;
@@ -697,7 +723,9 @@ fn parse_faces(bytes: &[u8]) -> Result<Vec<BspFace>, BspError> {
 
 fn parse_lightmaps(bytes: &[u8]) -> Vec<BspLightmap> {
     bytes
-        .chunks_exact(strides::LIGHTMAP)
+        .as_chunks::<{ strides::LIGHTMAP }>()
+        .0
+        .iter()
         .map(|chunk| BspLightmap {
             data: chunk.to_vec(),
         })
@@ -706,7 +734,9 @@ fn parse_lightmaps(bytes: &[u8]) -> Vec<BspLightmap> {
 
 fn parse_light_grid_cells(bytes: &[u8]) -> Vec<LightGridCell> {
     bytes
-        .chunks_exact(strides::LIGHT_GRID)
+        .as_chunks::<{ strides::LIGHT_GRID }>()
+        .0
+        .iter()
         .map(|chunk| LightGridCell {
             ambient: [chunk[0], chunk[1], chunk[2]],
             directed: [chunk[3], chunk[4], chunk[5]],

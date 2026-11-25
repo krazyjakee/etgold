@@ -278,11 +278,7 @@ fn parse_status_player_line(line: &str) -> Option<StatusPlayer> {
     let ping: i32 = parts.next()?.parse().ok()?;
     let rest = parts.next().unwrap_or_default().trim();
     let name = if let Some(after_open) = rest.strip_prefix('"') {
-        after_open
-            .split('"')
-            .next()
-            .unwrap_or_default()
-            .to_owned()
+        after_open.split('"').next().unwrap_or_default().to_owned()
     } else {
         rest.to_owned()
     };
@@ -344,9 +340,9 @@ pub fn parse_challenge_response(packet: &[u8]) -> Result<ChallengeResponse, NetE
     let challenge_str = tokens
         .next()
         .ok_or_else(|| NetError::InvalidOob("challengeResponse missing challenge number".into()))?;
-    let challenge = challenge_str.parse::<i32>().map_err(|_| {
-        NetError::InvalidOob(format!("invalid challenge number '{challenge_str}'"))
-    })?;
+    let challenge = challenge_str
+        .parse::<i32>()
+        .map_err(|_| NetError::InvalidOob(format!("invalid challenge number '{challenge_str}'")))?;
     let only_visible_clients = tokens
         .next()
         .and_then(|s| s.parse::<i32>().ok())
@@ -460,10 +456,7 @@ pub fn parse_oob_packet(
         .next()
         .unwrap_or_default()
         .trim_matches(['\r', '\0']);
-    let cmd = first_line
-        .split_whitespace()
-        .next()
-        .unwrap_or_default();
+    let cmd = first_line.split_whitespace().next().unwrap_or_default();
 
     if cmd.eq_ignore_ascii_case("challengeResponse") {
         Ok(OobPacket::ChallengeResponse(parse_challenge_response(
@@ -563,7 +556,8 @@ mod tests {
     #[test]
     fn handshake_oob_builders_and_parsers_roundtrip() {
         assert_eq!(build_getchallenge(), b"\xff\xff\xff\xffgetchallenge");
-        let ch = parse_challenge_response(b"\xff\xff\xff\xffchallengeResponse -987654321 1").unwrap();
+        let ch =
+            parse_challenge_response(b"\xff\xff\xff\xffchallengeResponse -987654321 1").unwrap();
         assert_eq!(ch.challenge, -987654321);
         assert!(ch.only_visible_clients);
 

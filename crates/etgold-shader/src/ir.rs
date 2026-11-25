@@ -268,25 +268,12 @@ fn hash_to_signed_unit(n: i64) -> f32 {
 /// Procedural vertex deformation from `deformVertexes <kind> ...`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DeformVertexes {
-    Wave {
-        div: f32,
-        wave: WaveForm,
-    },
+    Wave { div: f32, wave: WaveForm },
     AutoSprite,
     AutoSprite2,
-    Bulge {
-        width: f32,
-        height: f32,
-        speed: f32,
-    },
-    Move {
-        offset: Vec3,
-        wave: WaveForm,
-    },
-    Normal {
-        amplitude: f32,
-        frequency: f32,
-    },
+    Bulge { width: f32, height: f32, speed: f32 },
+    Move { offset: Vec3, wave: WaveForm },
+    Normal { amplitude: f32, frequency: f32 },
     ProjectionShadow,
 }
 

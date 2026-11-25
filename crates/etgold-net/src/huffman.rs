@@ -498,8 +498,8 @@ impl HuffTree {
         if let Some(node) = self.loc[sym] {
             self.send_node(node, out, offset, max_bits)
         } else {
-            let nyt_node = self.loc[NYT]
-                .ok_or(NetError::Huffman("NYT missing from Huffman tree"))?;
+            let nyt_node =
+                self.loc[NYT].ok_or(NetError::Huffman("NYT missing from Huffman tree"))?;
             self.send_node(nyt_node, out, offset, max_bits)?;
             for shift in (0..8).rev() {
                 if *offset >= max_bits {
@@ -851,8 +851,9 @@ mod tests {
         let huff = msg_huffman();
         let mut buf = vec![0u8; 1024];
         let mut write_bit = 0usize;
+        let max_bits = buf.len() << 3;
         for b in 0u8..=255 {
-            huff.offset_transmit(b, &mut buf, &mut write_bit, buf.len() << 3)
+            huff.offset_transmit(b, &mut buf, &mut write_bit, max_bits)
                 .unwrap();
         }
         let mut read_bit = 0usize;

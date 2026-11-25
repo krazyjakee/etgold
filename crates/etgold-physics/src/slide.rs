@@ -173,7 +173,10 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
     }
 
     // Prevent tiny bounces from reversing velocity completely when stuck in an acute wedge.
-    if bump_count > 0 && primal_velocity.length_squared() > 0.0 && ps.velocity.length_squared() < 1e-6 {
+    if bump_count > 0
+        && primal_velocity.length_squared() > 0.0
+        && ps.velocity.length_squared() < 1e-6
+    {
         ps.velocity = Vec3::ZERO;
     }
 

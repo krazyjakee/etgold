@@ -389,13 +389,25 @@ pub fn render_settings_window_system(
                     render_audio_tab(ui, &mut draft, &mut cvars.0);
                 }
                 SettingsTab::Controls => {
-                    render_controls_tab(ui, &mut draft, &mut input_settings, &mut binds, &mut cvars.0);
+                    render_controls_tab(
+                        ui,
+                        &mut draft,
+                        &mut input_settings,
+                        &mut binds,
+                        &mut cvars.0,
+                    );
                 }
                 SettingsTab::Hud => {
                     render_hud_tab(ui, &mut hud, &mut cvars.0);
                 }
                 SettingsTab::ConfigImport => {
-                    render_import_tab(ui, &mut draft, &mut cvars.0, &mut binds, &mut input_settings);
+                    render_import_tab(
+                        ui,
+                        &mut draft,
+                        &mut cvars.0,
+                        &mut binds,
+                        &mut input_settings,
+                    );
                 }
             }
         });
@@ -421,13 +433,13 @@ fn render_graphics_tab(
             GraphicsPreset::CompetitiveClassic,
         ] {
             let selected = draft.preset == preset;
-            let btn = egui::Button::new(
-                egui::RichText::new(preset.label()).strong().color(if selected {
+            let btn = egui::Button::new(egui::RichText::new(preset.label()).strong().color(
+                if selected {
                     egui_colors::BG_DARK
                 } else {
                     egui_colors::TEXT_PARCHMENT
-                }),
-            )
+                },
+            ))
             .fill(if selected {
                 egui_colors::ACCENT_GOLD
             } else {
@@ -587,7 +599,9 @@ fn render_controls_tab(
             ui.end_row();
 
             ui.label("Raw Unfiltered Mouse Input");
-            mouse_changed |= ui.checkbox(&mut input.raw_input, "Enabled (Recommended)").changed();
+            mouse_changed |= ui
+                .checkbox(&mut input.raw_input, "Enabled (Recommended)")
+                .changed();
             ui.end_row();
 
             ui.label("Invert Vertical Pitch");
@@ -664,10 +678,13 @@ fn render_controls_tab(
                                 .monospace()
                                 .color(egui_colors::ACCENT_GOLD),
                         );
-                        let is_listening =
-                            draft.listening_for_command.as_deref() == Some(command);
+                        let is_listening = draft.listening_for_command.as_deref() == Some(command);
                         if ui
-                            .button(if is_listening { "Listening..." } else { "Rebind" })
+                            .button(if is_listening {
+                                "Listening..."
+                            } else {
+                                "Rebind"
+                            })
                             .clicked()
                         {
                             draft.listening_for_command = Some(command.to_owned());
@@ -778,7 +795,8 @@ fn render_import_tab(
                 Ok(contents) => {
                     let report = import_etconfig_cfg(&contents, cvars, binds);
                     input.sync_from_cvars(cvars);
-                    draft.import_status = "Successfully loaded and imported etconfig.cfg.".to_owned();
+                    draft.import_status =
+                        "Successfully loaded and imported etconfig.cfg.".to_owned();
                     draft.last_import_report = Some(report);
                 }
                 Err(err) => {

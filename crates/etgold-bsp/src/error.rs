@@ -46,9 +46,7 @@ pub enum BspError {
     },
 
     /// A fixed-stride lump's byte length is not divisible by its element struct size.
-    #[error(
-        "lump {lump:?} length {length} is not divisible by element stride {stride}"
-    )]
+    #[error("lump {lump:?} length {length} is not divisible by element stride {stride}")]
     InvalidLumpStride {
         /// Lump identifier.
         lump: LumpKind,

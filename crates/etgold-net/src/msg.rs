@@ -471,7 +471,9 @@ impl<'a> MsgReader<'a> {
 
             if rem_bits > 0 {
                 for i in (0..rem_bits).step_by(8) {
-                    let Some(sym) = self.huff.offset_receive(self.data, &mut self.bit, max_bits)?
+                    let Some(sym) = self
+                        .huff
+                        .offset_receive(self.data, &mut self.bit, max_bits)?
                     else {
                         self.readcount = self.data.len() + 1;
                         return Err(NetError::UnexpectedEof("Huffman symbol past EOF"));
@@ -546,7 +548,11 @@ impl<'a> MsgReader<'a> {
         self.read_bounded_string(MAX_STRING_CHARS, true)
     }
 
-    fn read_bounded_string(&mut self, limit: usize, stop_at_newline: bool) -> Result<String, NetError> {
+    fn read_bounded_string(
+        &mut self,
+        limit: usize,
+        stop_at_newline: bool,
+    ) -> Result<String, NetError> {
         let mut bytes = Vec::new();
         loop {
             let Ok(b) = self.read_byte() else {
@@ -570,12 +576,7 @@ impl<'a> MsgReader<'a> {
     }
 
     /// Read a keyed delta integer (`MSG_ReadDeltaKey`).
-    pub fn read_delta_key(
-        &mut self,
-        key: i32,
-        old_val: i32,
-        bits: i32,
-    ) -> Result<i32, NetError> {
+    pub fn read_delta_key(&mut self, key: i32, old_val: i32, bits: i32) -> Result<i32, NetError> {
         if self.read_bits(1)? != 0 {
             let raw = self.read_bits(bits)?;
             let width = bits.unsigned_abs();

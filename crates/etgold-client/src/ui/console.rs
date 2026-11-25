@@ -392,7 +392,12 @@ pub fn render_console_and_devtools_system(
     }
 
     if overlays.show_dev_tools {
-        render_dev_tools_window(ctx, &mut devtools, &mut cvars.0, &mut overlays.show_dev_tools);
+        render_dev_tools_window(
+            ctx,
+            &mut devtools,
+            &mut cvars.0,
+            &mut overlays.show_dev_tools,
+        );
     }
 }
 
@@ -541,12 +546,9 @@ fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: 
                 );
                 ui.separator();
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Max Err: {:.2}u",
-                        history.max_prediction_error()
-                    ))
-                    .monospace()
-                    .color(egui_colors::ACCENT_ALLIES),
+                    egui::RichText::new(format!("Max Err: {:.2}u", history.max_prediction_error()))
+                        .monospace()
+                        .color(egui_colors::ACCENT_ALLIES),
                 );
             });
 
@@ -615,9 +617,21 @@ fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: 
             }
 
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("■ Latency").size(11.0).color(egui_colors::ACCENT_GOLD));
-                ui.label(egui::RichText::new("■ Packet Loss").size(11.0).color(egui_colors::ACCENT_CRIMSON));
-                ui.label(egui::RichText::new("■ Prediction Err").size(11.0).color(egui_colors::ACCENT_ALLIES));
+                ui.label(
+                    egui::RichText::new("■ Latency")
+                        .size(11.0)
+                        .color(egui_colors::ACCENT_GOLD),
+                );
+                ui.label(
+                    egui::RichText::new("■ Packet Loss")
+                        .size(11.0)
+                        .color(egui_colors::ACCENT_CRIMSON),
+                );
+                ui.label(
+                    egui::RichText::new("■ Prediction Err")
+                        .size(11.0)
+                        .color(egui_colors::ACCENT_ALLIES),
+                );
             });
         });
 }
@@ -639,19 +653,31 @@ fn render_dev_tools_window(
                     .color(egui_colors::ACCENT_GOLD),
             );
             ui.horizontal_wrapped(|ui| {
-                if ui.checkbox(&mut devtools.wireframe, "r_wireframe").changed() {
-                    let _ = cvars.force_set("r_wireframe", if devtools.wireframe { "1" } else { "0" });
+                if ui
+                    .checkbox(&mut devtools.wireframe, "r_wireframe")
+                    .changed()
+                {
+                    let _ =
+                        cvars.force_set("r_wireframe", if devtools.wireframe { "1" } else { "0" });
                 }
                 if ui.checkbox(&mut devtools.show_tris, "r_showtris").changed() {
-                    let _ = cvars.force_set("r_showtris", if devtools.show_tris { "1" } else { "0" });
+                    let _ =
+                        cvars.force_set("r_showtris", if devtools.show_tris { "1" } else { "0" });
                 }
-                if ui.checkbox(&mut devtools.show_bboxes, "r_showbboxes").changed() {
-                    let _ = cvars.force_set("r_showbboxes", if devtools.show_bboxes { "1" } else { "0" });
+                if ui
+                    .checkbox(&mut devtools.show_bboxes, "r_showbboxes")
+                    .changed()
+                {
+                    let _ = cvars
+                        .force_set("r_showbboxes", if devtools.show_bboxes { "1" } else { "0" });
                 }
                 if ui.checkbox(&mut devtools.lock_pvs, "r_lockpvs").changed() {
                     let _ = cvars.force_set("r_lockpvs", if devtools.lock_pvs { "1" } else { "0" });
                 }
-                if ui.checkbox(&mut devtools.lightmaps_only, "r_lightmap").changed() {
+                if ui
+                    .checkbox(&mut devtools.lightmaps_only, "r_lightmap")
+                    .changed()
+                {
                     let _ = cvars.force_set(
                         "r_lightmap",
                         if devtools.lightmaps_only { "1" } else { "0" },
@@ -712,9 +738,12 @@ fn render_dev_tools_window(
             {
                 ui.separator();
                 ui.label(
-                    egui::RichText::new(format!("Entity #{} — {}", ent.entity_num, ent.entity_type))
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD),
+                    egui::RichText::new(format!(
+                        "Entity #{} — {}",
+                        ent.entity_num, ent.entity_type
+                    ))
+                    .strong()
+                    .color(egui_colors::ACCENT_GOLD),
                 );
                 ui.label(
                     egui::RichText::new(format!(
@@ -730,9 +759,12 @@ fn render_dev_tools_window(
                     .size(12.0),
                 );
                 ui.label(
-                    egui::RichText::new(format!("Model/Shader: {}  |  {}", ent.model_info, ent.detail))
-                        .size(12.0)
-                        .color(egui_colors::TEXT_MUTED),
+                    egui::RichText::new(format!(
+                        "Model/Shader: {}  |  {}",
+                        ent.model_info, ent.detail
+                    ))
+                    .size(12.0)
+                    .color(egui_colors::TEXT_MUTED),
                 );
             }
         });

@@ -23,8 +23,8 @@ pub use classes::{
 };
 pub use engine_api::{
     CGameAudioEvent, CGameDecalEvent, CGameError, CGameFrameInput, CGameHudAlert,
-    CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGameRenderEvent,
-    CGameVfxEvent, ClientEngineApi, DecalKind, HudAlertChannel, RecordingEngineApi, VfxKind,
+    CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGameRenderEvent, CGameVfxEvent,
+    ClientEngineApi, DecalKind, HudAlertChannel, RecordingEngineApi, VfxKind,
 };
 pub use events::{
     EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
@@ -53,4 +53,6 @@ pub use predict::{
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
 pub use state::{CGameRuntime, CGameState, LimboState, MAX_KILL_FEED_ENTRIES};
-pub use weapons::{ViewModelState, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, weapon_def};
+pub use weapons::{
+    ViewModelState, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, weapon_def,
+};

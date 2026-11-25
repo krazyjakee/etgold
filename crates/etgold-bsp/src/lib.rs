@@ -492,7 +492,10 @@ mod tests {
 
         // Malformed entity block
         let mut b = SyntheticBspBuilder::new();
-        b.set_lump(LumpKind::Entities, b"{ \"classname\" \"worldspawn\"".to_vec());
+        b.set_lump(
+            LumpKind::Entities,
+            b"{ \"classname\" \"worldspawn\"".to_vec(),
+        );
         let err = BspMap::parse(&b.build()).expect_err("unterminated entity must error");
         assert!(matches!(err, BspError::EntityParse { .. }));
     }
@@ -564,8 +567,8 @@ mod tests {
             return;
         }
 
-        let vfs = Vfs::mount(VfsConfig::new(base_dir, "", "etmain"))
-            .expect("mount local etlegacy VFS");
+        let vfs =
+            Vfs::mount(VfsConfig::new(base_dir, "", "etmain")).expect("mount local etlegacy VFS");
         let bsp = BspMap::load_from_vfs(&vfs, "oasis").expect("parse maps/oasis.bsp");
 
         assert_eq!(bsp.header.version, BSP_VERSION);

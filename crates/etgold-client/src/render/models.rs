@@ -7,7 +7,9 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use etgold_models::{EvaluatedMesh, MdmModel, MdxSkeleton, TagTransform, evaluate_tag, skin_surface};
+use etgold_models::{
+    EvaluatedMesh, MdmModel, MdxSkeleton, TagTransform, evaluate_tag, skin_surface,
+};
 
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 
@@ -110,17 +112,18 @@ pub fn update_skeletal_characters_system(
 
         if let Some(surface) = character.mesh_model.surfaces.get(character.surface_index)
             && let Ok(eval) = skin_surface(surface, &pose)
-            && let Some(bevy_mesh) = meshes.get_mut(&mesh_handle.0)
+            && let Some(mut bevy_mesh) = meshes.get_mut(&mesh_handle.0)
         {
             *bevy_mesh = evaluated_mesh_to_bevy_mesh(&eval);
         }
 
-        character.evaluated_tags.clear();
-        for tag in &character.mesh_model.tags {
-            if let Ok(tf) = evaluate_tag(tag, &pose) {
-                character.evaluated_tags.push(tf);
-            }
-        }
+        let evaluated_tags: Vec<TagTransform> = character
+            .mesh_model
+            .tags
+            .iter()
+            .filter_map(|tag| evaluate_tag(tag, &pose).ok())
+            .collect();
+        character.evaluated_tags = evaluated_tags;
     }
 
     for (attachment, mut transform) in &mut attachments {
@@ -142,8 +145,6 @@ mod tests {
     #[test]
     fn converts_evaluated_mesh_zup_to_bevy_yup() {
         let eval = EvaluatedMesh {
-            surface_name: "test".to_string(),
-            shader: "textures/test".to_string(),
             positions: vec![
                 glam::Vec3::new(10.0, 20.0, 30.0),
                 glam::Vec3::new(0.0, 1.0, 0.0),

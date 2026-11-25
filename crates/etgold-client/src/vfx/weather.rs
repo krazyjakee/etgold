@@ -142,7 +142,10 @@ impl SkyCeilingMap {
 
         // Rasterize non-sky solid faces from draw_verts/draw_indexes onto the ceiling grid.
         for face in &map.faces {
-            if !matches!(face.face_type, FaceType::Planar | FaceType::Mesh | FaceType::Patch) {
+            if !matches!(
+                face.face_type,
+                FaceType::Planar | FaceType::Mesh | FaceType::Patch
+            ) {
                 continue;
             }
             let shader = map.shaders.get(face.shader_num as usize);
@@ -163,19 +166,23 @@ impl SkyCeilingMap {
             let Ok(num_verts) = usize::try_from(face.num_verts) else {
                 continue;
             };
-            let Some(verts) = map.draw_verts.get(first_vert..first_vert.saturating_add(num_verts))
+            let Some(verts) = map
+                .draw_verts
+                .get(first_vert..first_vert.saturating_add(num_verts))
             else {
                 continue;
             };
 
             if face.num_indexes >= 3
-                && let (Ok(first_idx), Ok(num_idx)) =
-                    (usize::try_from(face.first_index), usize::try_from(face.num_indexes))
+                && let (Ok(first_idx), Ok(num_idx)) = (
+                    usize::try_from(face.first_index),
+                    usize::try_from(face.num_indexes),
+                )
                 && let Some(indices) = map
                     .draw_indexes
                     .get(first_idx..first_idx.saturating_add(num_idx))
             {
-                for tri in indices.chunks_exact(3) {
+                for tri in indices.as_chunks::<3>().0 {
                     let (Ok(i0), Ok(i1), Ok(i2)) = (
                         usize::try_from(tri[0]),
                         usize::try_from(tri[1]),
@@ -391,15 +398,17 @@ pub fn build_map_fog_settings_with_shaders(
     // 3. Fallback: map contains a Lump 12 fog entry without resolved shader script.
     if let Some(bsp_fog) = map.fogs.first() {
         let lower = bsp_fog.shader.to_ascii_lowercase();
-        let (color, depth) = if lower.contains("siwa") || lower.contains("oasis") || lower.contains("sand") {
-            (glam::Vec3::new(0.76, 0.70, 0.56), 3600.0)
-        } else if lower.contains("snow") || lower.contains("railgun") || lower.contains("fuel") {
-            (glam::Vec3::new(0.78, 0.82, 0.88), 3000.0)
-        } else if lower.contains("night") || lower.contains("dark") {
-            (glam::Vec3::new(0.14, 0.17, 0.24), 2400.0)
-        } else {
-            (glam::Vec3::new(0.64, 0.68, 0.72), 3200.0)
-        };
+        let (color, depth) =
+            if lower.contains("siwa") || lower.contains("oasis") || lower.contains("sand") {
+                (glam::Vec3::new(0.76, 0.70, 0.56), 3600.0)
+            } else if lower.contains("snow") || lower.contains("railgun") || lower.contains("fuel")
+            {
+                (glam::Vec3::new(0.78, 0.82, 0.88), 3000.0)
+            } else if lower.contains("night") || lower.contains("dark") {
+                (glam::Vec3::new(0.14, 0.17, 0.24), 2400.0)
+            } else {
+                (glam::Vec3::new(0.64, 0.68, 0.72), 3200.0)
+            };
         return Some(fog_from_parms(color, depth));
     }
 

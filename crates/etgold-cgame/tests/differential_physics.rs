@@ -20,12 +20,10 @@ use etgold_cgame::{
     EF_TELEPORT_BIT, PredictionState, apply_pmove_to_player_state, player_state_to_pmove,
     pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
-use etgold_net::{
-    ClientEvent, ConnectionState, NetClient, NetClientConfig, PlayerState, UserCmd,
-};
+use etgold_net::{ClientEvent, ConnectionState, NetClient, NetClientConfig, PlayerState, UserCmd};
 use etgold_physics::{
-    CONTENTS_SOLID, ClipMap, ENTITYNUM_NONE, MAX_SPRINT_TIME, PmoveConfig, PmoveInput,
-    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME, SURF_LADDER, WButtons, pmove,
+    CONTENTS_SOLID, ClipMap, ENTITYNUM_NONE, MAX_SPRINT_TIME, PmoveConfig, PmoveInput, STAND_MAXS,
+    STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME, SURF_LADDER, WButtons, pmove,
 };
 use glam::Vec3;
 
@@ -240,7 +238,8 @@ fn run_differential_trajectory(
 
         // 2. Client records cmd and runs prediction reconciliation.
         predictor.record_usercmd(cmd);
-        let predicted = predictor.predict_player_state(&latest_acked, cmd.server_time, clipmap, &[]);
+        let predicted =
+            predictor.predict_player_state(&latest_acked, cmd.server_time, clipmap, &[]);
 
         let origin_err = (predicted.origin - server_ps.origin).length();
         let vel_err = (predicted.velocity - server_ps.velocity).length();
@@ -267,7 +266,11 @@ fn run_differential_trajectory(
 fn differential_strafe_jump_trajectory_matches_within_0_01_units() {
     let mut b = TestMapBuilder::new();
     let solid = b.add_shader("textures/common/stone", 0, CONTENTS_SOLID);
-    b.add_box(Vec3::new(-4096.0, -4096.0, -64.0), Vec3::new(4096.0, 4096.0, 0.0), solid);
+    b.add_box(
+        Vec3::new(-4096.0, -4096.0, -64.0),
+        Vec3::new(4096.0, 4096.0, 0.0),
+        solid,
+    );
     let cm = b.build();
 
     let mut cmds = Vec::new();
@@ -294,7 +297,10 @@ fn differential_strafe_jump_trajectory_matches_within_0_01_units() {
         &cmds,
         6, // 48ms simulated snapshot latency
     );
-    assert!(final_srv.origin.length() > 150.0, "expected meaningful strafe-jump travel");
+    assert!(
+        final_srv.origin.length() > 150.0,
+        "expected meaningful strafe-jump travel"
+    );
 }
 
 #[test]
@@ -302,11 +308,27 @@ fn differential_stairs_and_ramps_match_within_0_01_units() {
     let mut b = TestMapBuilder::new();
     let solid = b.add_shader("textures/common/stone", 0, CONTENTS_SOLID);
     // Floor z in [-64, 0]
-    b.add_box(Vec3::new(-256.0, -256.0, -64.0), Vec3::new(1024.0, 256.0, 0.0), solid);
+    b.add_box(
+        Vec3::new(-256.0, -256.0, -64.0),
+        Vec3::new(1024.0, 256.0, 0.0),
+        solid,
+    );
     // Three 16-unit climbable stairs (z=16, z=32, z=48)
-    b.add_box(Vec3::new(40.0, -128.0, 0.0), Vec3::new(96.0, 128.0, 16.0), solid);
-    b.add_box(Vec3::new(96.0, -128.0, 0.0), Vec3::new(152.0, 128.0, 32.0), solid);
-    b.add_box(Vec3::new(152.0, -128.0, 0.0), Vec3::new(240.0, 128.0, 48.0), solid);
+    b.add_box(
+        Vec3::new(40.0, -128.0, 0.0),
+        Vec3::new(96.0, 128.0, 16.0),
+        solid,
+    );
+    b.add_box(
+        Vec3::new(96.0, -128.0, 0.0),
+        Vec3::new(152.0, 128.0, 32.0),
+        solid,
+    );
+    b.add_box(
+        Vec3::new(152.0, -128.0, 0.0),
+        Vec3::new(240.0, 128.0, 48.0),
+        solid,
+    );
     // Walkable 30° ramp rising from x=240 (z=48) to x=640
     let angle = 30.0_f32.to_radians();
     let ramp_normal = Vec3::new(-angle.sin(), 0.0, angle.cos());
@@ -357,9 +379,17 @@ fn differential_crouch_and_prone_clearance_match_within_0_01_units() {
     let solid = b.add_shader("textures/common/stone", 0, CONTENTS_SOLID);
 
     // Base floor
-    b.add_box(Vec3::new(-256.0, -256.0, -64.0), Vec3::new(512.0, 256.0, 0.0), solid);
+    b.add_box(
+        Vec3::new(-256.0, -256.0, -64.0),
+        Vec3::new(512.0, 256.0, 0.0),
+        solid,
+    );
     // Low prone-only tunnel ceiling z in [44, 96] over x in [32, 96]
-    b.add_box(Vec3::new(32.0, -128.0, 44.0), Vec3::new(96.0, 128.0, 96.0), solid);
+    b.add_box(
+        Vec3::new(32.0, -128.0, 44.0),
+        Vec3::new(96.0, 128.0, 96.0),
+        solid,
+    );
     let cm = b.build();
 
     let mut cmds = Vec::new();
@@ -400,9 +430,17 @@ fn differential_ladder_climb_matches_within_0_01_units() {
     let ladder = b.add_shader("textures/common/ladder", SURF_LADDER, CONTENTS_SOLID);
 
     // Base floor
-    b.add_box(Vec3::new(-256.0, -256.0, -64.0), Vec3::new(512.0, 256.0, 0.0), solid);
+    b.add_box(
+        Vec3::new(-256.0, -256.0, -64.0),
+        Vec3::new(512.0, 256.0, 0.0),
+        solid,
+    );
     // Vertical SURF_LADDER face at x = 40, z in [0, 256]
-    b.add_box(Vec3::new(40.0, -64.0, 0.0), Vec3::new(72.0, 64.0, 256.0), ladder);
+    b.add_box(
+        Vec3::new(40.0, -64.0, 0.0),
+        Vec3::new(72.0, 64.0, 256.0),
+        ladder,
+    );
     let cm = b.build();
 
     let cmds: Vec<UserCmd> = (1..=140)
@@ -487,8 +525,8 @@ fn optional_live_etlded_prediction_smoke() {
         .parse()
         .expect("ETGOLD_TEST_SERVER must be a valid host:port SocketAddr");
 
-    let mut client = NetClient::bind_ephemeral(NetClientConfig::default())
-        .expect("bind ephemeral UDP socket");
+    let mut client =
+        NetClient::bind_ephemeral(NetClientConfig::default()).expect("bind ephemeral UDP socket");
     client.connect(server_addr).expect("initiate handshake");
 
     let mut predictor = PredictionState::new(PmoveConfig {

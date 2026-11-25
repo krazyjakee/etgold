@@ -315,7 +315,11 @@ fn parse_entity_light_color(ent: &BspEntity, warm_default: bool) -> [f32; 3] {
                 (c.z / max_c).clamp(0.0, 1.0),
             ];
         }
-        return [c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0)];
+        return [
+            c.x.clamp(0.0, 1.0),
+            c.y.clamp(0.0, 1.0),
+            c.z.clamp(0.0, 1.0),
+        ];
     }
 
     if warm_default {

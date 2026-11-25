@@ -30,29 +30,14 @@ pub fn render_main_menu_and_browser_system(
             render_main_menu(ctx, &mut next_screen, &mut overlays, &mut app_exit);
         }
         UiScreen::ServerBrowser => {
-            render_server_browser(
-                ctx,
-                &mut next_screen,
-                &mut browser,
-                &mut browser_actions,
-            );
+            render_server_browser(ctx, &mut next_screen, &mut browser, &mut browser_actions);
         }
         UiScreen::Downloading => {
-            render_download_modal(
-                ctx,
-                &mut next_screen,
-                &mut download,
-                &mut browser_actions,
-            );
+            render_download_modal(ctx, &mut next_screen, &mut download, &mut browser_actions);
         }
         UiScreen::FirstLaunchWizard | UiScreen::InGame => {
             if download.active {
-                render_download_modal(
-                    ctx,
-                    &mut next_screen,
-                    &mut download,
-                    &mut browser_actions,
-                );
+                render_download_modal(ctx, &mut next_screen, &mut download, &mut browser_actions);
             }
         }
     }
@@ -230,9 +215,11 @@ fn render_server_browser(
 
             // Sort header buttons
             ui.horizontal(|ui| {
-                let sort_arrow = |col: ServerSortColumn| -> &'static str {
-                    if browser.sort_by == col {
-                        if browser.sort_ascending { " ▲" } else { " ▼" }
+                let sort_by = browser.sort_by;
+                let sort_ascending = browser.sort_ascending;
+                let sort_arrow = move |col: ServerSortColumn| -> &'static str {
+                    if sort_by == col {
+                        if sort_ascending { " ▲" } else { " ▼" }
                     } else {
                         ""
                     }
@@ -476,10 +463,7 @@ fn render_download_modal(
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(
-                        egui::Button::new("Cancel Download")
-                            .fill(egui_colors::ACCENT_CRIMSON),
-                    )
+                    .add(egui::Button::new("Cancel Download").fill(egui_colors::ACCENT_CRIMSON))
                     .clicked()
                 {
                     download.cancel_requested = true;

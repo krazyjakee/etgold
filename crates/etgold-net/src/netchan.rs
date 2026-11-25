@@ -172,7 +172,11 @@ impl Netchan {
             fragment_len = self.unsent_length - self.unsent_fragment_start;
         }
 
-        let header_len = if self.sock == NetSource::Client { 10 } else { 8 };
+        let header_len = if self.sock == NetSource::Client {
+            10
+        } else {
+            8
+        };
         let mut out = Vec::with_capacity(header_len + fragment_len);
         let seq_with_flag = (self.outgoing_sequence as u32) | FRGMNT_BIT;
         out.extend_from_slice(&seq_with_flag.to_le_bytes());
@@ -182,7 +186,8 @@ impl Netchan {
         out.extend_from_slice(&(self.unsent_fragment_start as u16).to_le_bytes());
         out.extend_from_slice(&(fragment_len as u16).to_le_bytes());
         out.extend_from_slice(
-            &self.unsent_buffer[self.unsent_fragment_start..self.unsent_fragment_start + fragment_len],
+            &self.unsent_buffer
+                [self.unsent_fragment_start..self.unsent_fragment_start + fragment_len],
         );
 
         self.unsent_fragment_start += fragment_len;

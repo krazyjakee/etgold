@@ -384,9 +384,7 @@ pub fn render_first_launch_wizard_system(
         let _ = cvars.0.set("fs_basepath", &base_path.display().to_string());
         let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
         confirmed_writer.write(EtDataPathConfirmedEvent(VfsConfig::new(
-            base_path,
-            home_path,
-            "etmain",
+            base_path, home_path, "etmain",
         )));
         next_screen.set(UiScreen::MainMenu);
     }
@@ -426,7 +424,8 @@ mod tests {
         let nonexistent = root.join("does_not_exist");
 
         // `detect_et_data_dirs` skips nonexistent paths and sorts valid installs first.
-        let detected = detect_et_data_dirs(&[partial_install.clone(), nonexistent, valid_install.clone()]);
+        let detected =
+            detect_et_data_dirs(&[partial_install.clone(), nonexistent, valid_install.clone()]);
         assert_eq!(detected.len(), 2);
         assert!(detected[0].is_valid());
         assert_eq!(detected[0].base_path, valid_install);

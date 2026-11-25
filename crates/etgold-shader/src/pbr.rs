@@ -48,7 +48,8 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     let name_lower = shader.name.to_ascii_lowercase();
     let is_sky = parms.contains(SurfaceParms::SKY) || shader.sky_parms.is_some();
 
-    let is_lava = parms.contains(SurfaceParms::LAVA) || contains_any(&name_lower, &["lava", "magma"]);
+    let is_lava =
+        parms.contains(SurfaceParms::LAVA) || contains_any(&name_lower, &["lava", "magma"]);
     let is_slime =
         parms.contains(SurfaceParms::SLIME) || contains_any(&name_lower, &["slime", "acid"]);
 
@@ -57,13 +58,15 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
             && !is_slime
             && contains_any(
                 &name_lower,
-                &["water", "liquids/", "ocean", "river", "lake", "pond", "puddle"],
+                &[
+                    "water", "liquids/", "ocean", "river", "lake", "pond", "puddle",
+                ],
             ));
 
-    let has_translucent_stage = shader
-        .stages
-        .iter()
-        .any(|s| s.blend_func.is_some_and(|b| b.is_translucent() && !b.is_filter()));
+    let has_translucent_stage = shader.stages.iter().any(|s| {
+        s.blend_func
+            .is_some_and(|b| b.is_translucent() && !b.is_filter())
+    });
 
     let is_glass = parms.contains(SurfaceParms::GLASS)
         || contains_any(&name_lower, &["glass", "windshield"])
@@ -121,24 +124,34 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     {
         (0.74, 0.0, 0.35)
     } else if parms.contains(SurfaceParms::GRASSSTEPS)
-        || contains_any(&name_lower, &["grass", "foliage", "leaf", "leaves", "tree", "bush"])
+        || contains_any(
+            &name_lower,
+            &["grass", "foliage", "leaf", "leaves", "tree", "bush"],
+        )
     {
         (0.88, 0.0, 0.25)
     } else if parms.intersects(SurfaceParms::GRAVELSTEPS | SurfaceParms::RUBBLESTEPS)
         || contains_any(
             &name_lower,
-            &["gravel", "rubble", "dirt", "sand", "mud", "terrain", "ground", "earth"],
+            &[
+                "gravel", "rubble", "dirt", "sand", "mud", "terrain", "ground", "earth",
+            ],
         )
     {
         (0.90, 0.0, 0.25)
     } else if parms.contains(SurfaceParms::CARPETSTEPS)
-        || contains_any(&name_lower, &["carpet", "cloth", "fabric", "flag", "banner", "rug"])
+        || contains_any(
+            &name_lower,
+            &["carpet", "cloth", "fabric", "flag", "banner", "rug"],
+        )
     {
         (0.92, 0.0, 0.20)
     } else if parms.contains(SurfaceParms::ROOFSTEPS)
         || contains_any(
             &name_lower,
-            &["roof", "tile", "stone", "brick", "concrete", "rock", "bunker", "castle", "wall"],
+            &[
+                "roof", "tile", "stone", "brick", "concrete", "rock", "bunker", "castle", "wall",
+            ],
         )
     {
         (0.78, 0.0, 0.35)

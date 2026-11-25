@@ -73,15 +73,11 @@ pub fn bg_evaluate_trajectory(tr: &Trajectory, at_time_ms: i32) -> Vec3 {
 /// `TR_LINEAR_STOP_BACK`, `TR_SINE`, `TR_GRAVITY`, `TR_GRAVITY_LOW`, `TR_GRAVITY_FLOAT`,
 /// `TR_GRAVITY_PAUSED`, `TR_ACCELERATE`, `TR_DECCELERATE`, `TR_SPLINE`, and `TR_LINEAR_PATH`.
 #[must_use]
-pub fn bg_evaluate_trajectory_with_gravity(
-    tr: &Trajectory,
-    at_time_ms: i32,
-    gravity: f32,
-) -> Vec3 {
+pub fn bg_evaluate_trajectory_with_gravity(tr: &Trajectory, at_time_ms: i32, gravity: f32) -> Vec3 {
     match tr.tr_type {
-        TrajectoryType::Stationary | TrajectoryType::Interpolate | TrajectoryType::GravityPaused => {
-            tr.tr_base
-        }
+        TrajectoryType::Stationary
+        | TrajectoryType::Interpolate
+        | TrajectoryType::GravityPaused => tr.tr_base,
         TrajectoryType::Linear => {
             let delta_time = (at_time_ms - tr.tr_time) as f32 * 0.001;
             tr.tr_base + tr.tr_delta * delta_time
@@ -158,8 +154,7 @@ pub fn bg_evaluate_trajectory_with_gravity(
                 delta_time = delta_time.min(duration_s);
                 // Smoothly decelerate from initial velocity `tr_delta` to 0 over `tr_duration`:
                 // v(t) = v0 * (1 - t / T), p(t) = p0 + v0 * t - 0.5 * (v0 / T) * t^2.
-                tr.tr_base
-                    + tr.tr_delta * (delta_time - 0.5 * delta_time * delta_time / duration_s)
+                tr.tr_base + tr.tr_delta * (delta_time - 0.5 * delta_time * delta_time / duration_s)
             } else {
                 tr.tr_base + tr.tr_delta * delta_time
             }
@@ -189,9 +184,9 @@ pub fn bg_evaluate_trajectory_delta_with_gravity(
     gravity: f32,
 ) -> Vec3 {
     match tr.tr_type {
-        TrajectoryType::Stationary | TrajectoryType::Interpolate | TrajectoryType::GravityPaused => {
-            Vec3::ZERO
-        }
+        TrajectoryType::Stationary
+        | TrajectoryType::Interpolate
+        | TrajectoryType::GravityPaused => Vec3::ZERO,
         TrajectoryType::Linear => tr.tr_delta,
         TrajectoryType::LinearStop => {
             if at_time_ms < tr.tr_time
@@ -510,14 +505,12 @@ impl SnapshotInterpolator {
 
         for ent in &snap.entities {
             let next_ent = next_map.get(&ent.number).copied();
-            let teleported = next_ent
-                .is_some_and(|n| ((ent.e_flags ^ n.e_flags) & EF_TELEPORT_BIT) != 0);
+            let teleported =
+                next_ent.is_some_and(|n| ((ent.e_flags ^ n.e_flags) & EF_TELEPORT_BIT) != 0);
 
             let can_lerp = !teleported && next_ent.is_some();
 
-            let (origin, velocity) = if can_lerp
-                && ent.pos.tr_type == TrajectoryType::Interpolate
-            {
+            let (origin, velocity) = if can_lerp && ent.pos.tr_type == TrajectoryType::Interpolate {
                 let next = next_ent.expect("checked is_some above");
                 let a = ent.pos.tr_base;
                 let b = next.pos.tr_base;
@@ -636,7 +629,10 @@ mod tests {
             Vec3::new(10.0, 20.0, 30.0),
             Vec3::new(100.0, 0.0, 0.0),
         );
-        assert_eq!(bg_evaluate_trajectory(&st, 2500), Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(
+            bg_evaluate_trajectory(&st, 2500),
+            Vec3::new(10.0, 20.0, 30.0)
+        );
         assert_eq!(bg_evaluate_trajectory_delta(&st, 2500), Vec3::ZERO);
 
         let interp = make_tr(
@@ -646,7 +642,10 @@ mod tests {
             Vec3::new(5.0, 6.0, 7.0),
             Vec3::X,
         );
-        assert_eq!(bg_evaluate_trajectory(&interp, 2500), Vec3::new(5.0, 6.0, 7.0));
+        assert_eq!(
+            bg_evaluate_trajectory(&interp, 2500),
+            Vec3::new(5.0, 6.0, 7.0)
+        );
         assert_eq!(bg_evaluate_trajectory_delta(&interp, 2500), Vec3::ZERO);
 
         // TR_LINEAR
@@ -657,8 +656,13 @@ mod tests {
             Vec3::new(0.0, 0.0, 0.0),
             Vec3::new(200.0, -100.0, 50.0),
         );
-        assert!((bg_evaluate_trajectory(&lin, 1500) - Vec3::new(100.0, -50.0, 25.0)).length() < 1e-4);
-        assert_eq!(bg_evaluate_trajectory_delta(&lin, 1500), Vec3::new(200.0, -100.0, 50.0));
+        assert!(
+            (bg_evaluate_trajectory(&lin, 1500) - Vec3::new(100.0, -50.0, 25.0)).length() < 1e-4
+        );
+        assert_eq!(
+            bg_evaluate_trajectory_delta(&lin, 1500),
+            Vec3::new(200.0, -100.0, 50.0)
+        );
 
         // TR_LINEAR_STOP (clamps at tr_time + tr_duration)
         let stop = make_tr(
@@ -671,7 +675,10 @@ mod tests {
         assert!((bg_evaluate_trajectory(&stop, 1250).x - 25.0).abs() < 1e-4);
         assert!((bg_evaluate_trajectory(&stop, 3000).x - 50.0).abs() < 1e-4);
         assert_eq!(bg_evaluate_trajectory_delta(&stop, 3000), Vec3::ZERO);
-        assert_eq!(bg_evaluate_trajectory_delta(&stop, 1250), Vec3::new(100.0, 0.0, 0.0));
+        assert_eq!(
+            bg_evaluate_trajectory_delta(&stop, 1250),
+            Vec3::new(100.0, 0.0, 0.0)
+        );
 
         // TR_SINE (quarter period -> sin(pi/2) = 1.0, cos(pi/2) = 0.0)
         let sine = make_tr(
@@ -718,7 +725,10 @@ mod tests {
             Vec3::new(1.0, 2.0, 3.0),
             Vec3::new(50.0, 0.0, 100.0),
         );
-        assert_eq!(bg_evaluate_trajectory(&paused, 3000), Vec3::new(1.0, 2.0, 3.0));
+        assert_eq!(
+            bg_evaluate_trajectory(&paused, 3000),
+            Vec3::new(1.0, 2.0, 3.0)
+        );
         assert_eq!(bg_evaluate_trajectory_delta(&paused, 3000), Vec3::ZERO);
 
         // TR_ACCELERATE (duration 2.0s, target vel 200 -> a = 100 -> at t = 1s, p = 50, v = 100)
@@ -753,11 +763,26 @@ mod tests {
         // Entity 1: player with TR_INTERPOLATE crossing yaw 350 -> 10 (shortest arc through 0).
         let mut e1_a = EntityState {
             number: 1,
-            solid: encode_packed_solid_bounds(Vec3::new(-18.0, -18.0, -24.0), Vec3::new(18.0, 18.0, 48.0)),
+            solid: encode_packed_solid_bounds(
+                Vec3::new(-18.0, -18.0, -24.0),
+                Vec3::new(18.0, 18.0, 48.0),
+            ),
             ..EntityState::default()
         };
-        e1_a.pos = make_tr(TrajectoryType::Interpolate, 1000, 0, Vec3::new(0.0, 0.0, 0.0), Vec3::ZERO);
-        e1_a.apos = make_tr(TrajectoryType::Interpolate, 1000, 0, Vec3::new(0.0, 350.0, 0.0), Vec3::ZERO);
+        e1_a.pos = make_tr(
+            TrajectoryType::Interpolate,
+            1000,
+            0,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::ZERO,
+        );
+        e1_a.apos = make_tr(
+            TrajectoryType::Interpolate,
+            1000,
+            0,
+            Vec3::new(0.0, 350.0, 0.0),
+            Vec3::ZERO,
+        );
 
         let mut e1_b = e1_a.clone();
         e1_b.pos.tr_base = Vec3::new(100.0, 0.0, 0.0);
@@ -815,7 +840,10 @@ mod tests {
         // Dynamic colliders include TempBox for player 1 and InlineModel for door 20.
         let colliders = interp.build_dynamic_colliders(&ents, 0);
         assert_eq!(colliders.len(), 2);
-        assert!(matches!(colliders[0], DynamicEntityCollider::TempBox { entity_num: 1, .. }));
+        assert!(matches!(
+            colliders[0],
+            DynamicEntityCollider::TempBox { entity_num: 1, .. }
+        ));
         assert!(matches!(
             colliders[1],
             DynamicEntityCollider::InlineModel {

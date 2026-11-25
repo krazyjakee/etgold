@@ -876,8 +876,12 @@ mod tests {
     #[test]
     fn userinfo_serverinfo_and_tab_completion() {
         let mut reg = CvarRegistry::new();
-        reg.register("name", "^1Soldier", CvarFlags::USERINFO | CvarFlags::ARCHIVE)
-            .unwrap();
+        reg.register(
+            "name",
+            "^1Soldier",
+            CvarFlags::USERINFO | CvarFlags::ARCHIVE,
+        )
+        .unwrap();
         reg.register_i32("rate", 25000, CvarFlags::USERINFO)
             .unwrap();
         reg.register("sv_hostname", "ETGold Test", CvarFlags::SERVERINFO)
@@ -947,7 +951,12 @@ exec autoexec.cfg
         let cmds = reg.apply_cfg(cfg);
         assert_eq!(reg.get_str("name"), Some("^1ETGold^7Player"));
         assert_eq!(reg.get_i32("cg_fov"), Some(105));
-        assert!(reg.get("cg_fov").unwrap().flags().contains(CvarFlags::ARCHIVE));
+        assert!(
+            reg.get("cg_fov")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::ARCHIVE)
+        );
         assert_eq!(reg.get_str("version"), Some("ET 2.60b"));
         assert_eq!(reg.serverinfo_string().get("g_gametype"), Some("2"));
         assert_eq!(reg.userinfo_string().get("rate"), Some("25000"));

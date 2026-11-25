@@ -9,9 +9,7 @@
 use glam::Vec3;
 
 use crate::clipmap::angle_vectors;
-use crate::contents::{
-    ENTITYNUM_NONE, MASK_PLAYERSOLID, MASK_SOLID, MASK_WATER, SURF_LADDER,
-};
+use crate::contents::{ENTITYNUM_NONE, MASK_PLAYERSOLID, MASK_SOLID, MASK_WATER, SURF_LADDER};
 use crate::pmove::{
     Buttons, EntityFlags, GroundState, PmFlags, PmType, PmoveConfig, PmoveInput, PmovePlayerState,
     PmoveWorld, WButtons, pm_accelerate, pm_cmd_scale, pm_cmd_scale_2d, pm_friction,
@@ -178,8 +176,8 @@ pub fn pm_check_duck<W: PmoveWorld + ?Sized>(
     }
 
     // Handle prone toggle / hold requests via `WButtons::PRONE`.
-    let prone_pressed = input.wbuttons.contains(WButtons::PRONE)
-        && !ps.old_wbuttons.contains(WButtons::PRONE);
+    let prone_pressed =
+        input.wbuttons.contains(WButtons::PRONE) && !ps.old_wbuttons.contains(WButtons::PRONE);
     let wants_crouch = input.up_move < 0;
     let wants_jump = input.up_move > 0;
 
@@ -344,11 +342,7 @@ pub fn pm_consume_jump_stamina(ps: &mut PmovePlayerState) {
 /// Compute the W:ET directional movement speed multiplier accounting for stance, wading,
 /// forward vs. strafe/backpedal, and active sprint.
 #[must_use]
-pub fn pm_movement_speed_scale(
-    ps: &PmovePlayerState,
-    input: &PmoveInput,
-    sprinting: bool,
-) -> f32 {
+pub fn pm_movement_speed_scale(ps: &PmovePlayerState, input: &PmoveInput, sprinting: bool) -> f32 {
     if ps.eflags.contains(EntityFlags::PRONE) {
         return PRONE_MOVE_SCALE;
     }
@@ -389,10 +383,10 @@ pub fn pm_update_lean(
     frametime: f32,
     on_ladder: bool,
 ) {
-    let lean_left = input.buttons.contains(Buttons::LEANLEFT)
-        || input.wbuttons.contains(WButtons::LEANLEFT);
-    let lean_right = input.buttons.contains(Buttons::LEANRIGHT)
-        || input.wbuttons.contains(WButtons::LEANRIGHT);
+    let lean_left =
+        input.buttons.contains(Buttons::LEANLEFT) || input.wbuttons.contains(WButtons::LEANLEFT);
+    let lean_right =
+        input.buttons.contains(Buttons::LEANRIGHT) || input.wbuttons.contains(WButtons::LEANRIGHT);
 
     let can_lean = ps.pm_type == PmType::Normal
         && !ps.eflags.contains(EntityFlags::PRONE)
@@ -450,10 +444,7 @@ pub fn calc_lean_view_origin<W: PmoveWorld + ?Sized>(
 /// Detect whether the player is facing/touching a climbable `SURF_LADDER` surface via a short
 /// forward box trace (`PM_CheckLadderMove`).
 #[must_use]
-pub fn pm_check_ladder<W: PmoveWorld + ?Sized>(
-    ps: &PmovePlayerState,
-    world: &W,
-) -> LadderState {
+pub fn pm_check_ladder<W: PmoveWorld + ?Sized>(ps: &PmovePlayerState, world: &W) -> LadderState {
     if ps.pm_type != PmType::Normal
         || ps.eflags.contains(EntityFlags::PRONE)
         || ps.eflags.contains(EntityFlags::MG42_ACTIVE)
@@ -538,7 +529,13 @@ pub fn pm_ladder_move<W: PmoveWorld + ?Sized>(
     }
 
     if wishspeed > 0.0 {
-        pm_accelerate(&mut ps.velocity, wishdir, wishspeed, LADDER_ACCELERATE, frametime);
+        pm_accelerate(
+            &mut ps.velocity,
+            wishdir,
+            wishspeed,
+            LADDER_ACCELERATE,
+            frametime,
+        );
     } else {
         ps.velocity = Vec3::ZERO;
     }
@@ -578,10 +575,7 @@ pub fn pm_set_water_level<W: PmoveWorld + ?Sized>(ps: &mut PmovePlayerState, wor
 
 /// Check if a waist-deep player pushing forward against a wall can boost out of the water
 /// (`PM_CheckWaterJump`).
-pub fn pm_check_water_jump<W: PmoveWorld + ?Sized>(
-    ps: &mut PmovePlayerState,
-    world: &W,
-) -> bool {
+pub fn pm_check_water_jump<W: PmoveWorld + ?Sized>(ps: &mut PmovePlayerState, world: &W) -> bool {
     if ps.pm_time > 0 || ps.water_level != 2 {
         return false;
     }
@@ -648,11 +642,26 @@ pub fn pm_water_move<W: PmoveWorld + ?Sized>(
     let wishdir = wishvel.normalize_or_zero();
 
     if wishspeed > 0.0 {
-        pm_accelerate(&mut ps.velocity, wishdir, wishspeed, WATER_ACCELERATE, frametime);
+        pm_accelerate(
+            &mut ps.velocity,
+            wishdir,
+            wishspeed,
+            WATER_ACCELERATE,
+            frametime,
+        );
     }
 
     // Buoyancy counteracts freefall gravity while swimming (`apply_gravity = false`).
-    pm_step_slide_move(ps, world, config, 0.0, frametime, None, MASK_PLAYERSOLID, false);
+    pm_step_slide_move(
+        ps,
+        world,
+        config,
+        0.0,
+        frametime,
+        None,
+        MASK_PLAYERSOLID,
+        false,
+    );
 }
 
 /// Execute ballistic water-jump arc (`PM_WaterJumpMove`).
@@ -712,7 +721,13 @@ pub fn pm_noclip_move(
     let wishspeed = wishvel.length() * scale;
 
     if wishspeed > 0.0 {
-        pm_accelerate(&mut ps.velocity, wishdir, wishspeed, FLY_ACCELERATE, frametime);
+        pm_accelerate(
+            &mut ps.velocity,
+            wishdir,
+            wishspeed,
+            FLY_ACCELERATE,
+            frametime,
+        );
     }
 
     ps.origin += ps.velocity * frametime;
@@ -743,7 +758,13 @@ pub fn pm_spectator_move<W: PmoveWorld + ?Sized>(
     let wishspeed = wishvel.length() * scale;
 
     if wishspeed > 0.0 {
-        pm_accelerate(&mut ps.velocity, wishdir, wishspeed, FLY_ACCELERATE, frametime);
+        pm_accelerate(
+            &mut ps.velocity,
+            wishdir,
+            wishspeed,
+            FLY_ACCELERATE,
+            frametime,
+        );
     }
 
     pm_slide_move(ps, world, 0.0, frametime, None, MASK_PLAYERSOLID, false);
@@ -850,11 +871,7 @@ pub fn effective_gravity(ps: &PmovePlayerState, config: &PmoveConfig) -> f32 {
 /// Helper computing the 2D scaled wish velocity & speed for ground/air movement.
 #[inline]
 #[must_use]
-pub fn compute_flat_wish(
-    view_angles: Vec3,
-    input: &PmoveInput,
-    base_speed: f32,
-) -> (Vec3, f32) {
+pub fn compute_flat_wish(view_angles: Vec3, input: &PmoveInput, base_speed: f32) -> (Vec3, f32) {
     let (forward, right, _) = angle_vectors(view_angles);
     let flat_forward = Vec3::new(forward.x, forward.y, 0.0).normalize_or_zero();
     let flat_right = Vec3::new(right.x, right.y, 0.0).normalize_or_zero();

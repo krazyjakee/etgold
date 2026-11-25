@@ -119,8 +119,7 @@ fn render_scoreboard_window(ctx: &egui::Context, sb: &ScoreboardViewModel) {
                             );
                             label_quake_colored(ui, &award.winner);
                             ui.label(
-                                egui::RichText::new(&award.detail)
-                                    .color(egui_colors::TEXT_MUTED),
+                                egui::RichText::new(&award.detail).color(egui_colors::TEXT_MUTED),
                             );
                             ui.end_row();
                         }
@@ -156,11 +155,36 @@ fn render_team_column(
                 .striped(true)
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new("PLAYER").strong().size(11.5).color(egui_colors::TEXT_MUTED));
-                    ui.label(egui::RichText::new("CLS").strong().size(11.5).color(egui_colors::TEXT_MUTED));
-                    ui.label(egui::RichText::new("XP").strong().size(11.5).color(egui_colors::TEXT_MUTED));
-                    ui.label(egui::RichText::new("PING").strong().size(11.5).color(egui_colors::TEXT_MUTED));
-                    ui.label(egui::RichText::new("RDY").strong().size(11.5).color(egui_colors::TEXT_MUTED));
+                    ui.label(
+                        egui::RichText::new("PLAYER")
+                            .strong()
+                            .size(11.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new("CLS")
+                            .strong()
+                            .size(11.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new("XP")
+                            .strong()
+                            .size(11.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new("PING")
+                            .strong()
+                            .size(11.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.label(
+                        egui::RichText::new("RDY")
+                            .strong()
+                            .size(11.5)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
                     ui.end_row();
 
                     for p in players {
@@ -183,16 +207,18 @@ fn render_team_column(
                             };
                             (format!("{}ms", p.ping_ms), c)
                         };
-                        ui.label(egui::RichText::new(ping_label).monospace().color(ping_color));
                         ui.label(
-                            egui::RichText::new(if p.ready { "✓" } else { "·" }).color(
-                                if p.ready {
-                                    egui_colors::ACCENT_COMPATIBLE
-                                } else {
-                                    egui_colors::TEXT_MUTED
-                                },
-                            ),
+                            egui::RichText::new(ping_label)
+                                .monospace()
+                                .color(ping_color),
                         );
+                        ui.label(egui::RichText::new(if p.ready { "✓" } else { "·" }).color(
+                            if p.ready {
+                                egui_colors::ACCENT_COMPATIBLE
+                            } else {
+                                egui_colors::TEXT_MUTED
+                            },
+                        ));
                         ui.end_row();
                     }
                 });
@@ -222,8 +248,8 @@ fn render_fireteam_overlay(ctx: &egui::Context, ft: &FireteamViewModel) {
                     ui.separator();
 
                     for member in &ft.members {
-                        let hp_frac =
-                            (member.health as f32 / member.max_health.max(1) as f32).clamp(0.0, 1.0);
+                        let hp_frac = (member.health as f32 / member.max_health.max(1) as f32)
+                            .clamp(0.0, 1.0);
                         let hp_color = if member.health <= 0 {
                             egui_colors::ACCENT_CRIMSON
                         } else if hp_frac < 0.4 {

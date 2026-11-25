@@ -46,6 +46,14 @@ fn main() {
             EtUiPlugin,
             EtBridgePlugin,
         ))
-        .add_systems(Startup, spawn_freecam_camera)
+        .add_systems(Startup, setup_initial_camera)
         .run();
+}
+
+fn setup_initial_camera(mut commands: Commands, settings: Res<crate::render::RenderSettings>) {
+    spawn_freecam_camera(
+        &mut commands,
+        Transform::from_xyz(0.0, 64.0, 128.0).looking_at(Vec3::ZERO, Vec3::Y),
+        &settings,
+    );
 }

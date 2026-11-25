@@ -22,8 +22,7 @@ pub const Q3_ENHANCED_SHADER_HANDLE: Handle<Shader> =
 
 /// Embedded shader source loaded as WESL so Bevy 0.20 resolves `bevy_pbr::*` imports regardless
 /// of working directory.
-pub const Q3_ENHANCED_SHADER_SOURCE: &str =
-    include_str!("../../assets/shaders/q3_enhanced.wgsl");
+pub const Q3_ENHANCED_SHADER_SOURCE: &str = include_str!("../../assets/shaders/q3_enhanced.wgsl");
 
 /// Uniform flag: surface is reflective animated water (`surfaceparm water`).
 pub const Q3_FLAG_IS_WATER: u32 = 1 << 0;
@@ -322,7 +321,10 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     let (perceptual_roughness, metallic) = if inputs.roughness_texture.is_some() {
         (1.0, if hint.metallic > 0.01 { 1.0 } else { 0.0 })
     } else {
-        (hint.roughness.clamp(0.089, 1.0), hint.metallic.clamp(0.0, 1.0))
+        (
+            hint.roughness.clamp(0.089, 1.0),
+            hint.metallic.clamp(0.0, 1.0),
+        )
     };
 
     let base = StandardMaterial {
@@ -366,10 +368,9 @@ pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
     // Precompute perceptual luminance buffer once.
     let mut luma = vec![0.0_f32; w * h];
     for (idx, px) in diffuse.pixels().enumerate() {
-        luma[idx] = (0.2126 * f32::from(px[0])
-            + 0.7152 * f32::from(px[1])
-            + 0.0722 * f32::from(px[2]))
-            / 255.0;
+        luma[idx] =
+            (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
+                / 255.0;
     }
 
     let sample = |x: isize, y: isize| -> f32 {
@@ -405,9 +406,15 @@ pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
             let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
 
             let base = (y * w + x) * 4;
-            out[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-            out[base + 1] = ((ny * inv_len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-            out[base + 2] = ((nz * inv_len * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
+            out[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[base + 1] = ((ny * inv_len * 0.5 + 0.5) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            out[base + 2] = ((nz * inv_len * 0.5 + 0.5) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
             out[base + 3] = 255;
         }
     }
@@ -443,10 +450,9 @@ pub fn generate_procedural_roughness_map(
     let metal_byte = (metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
 
     for (idx, px) in diffuse.pixels().enumerate() {
-        let luma = (0.2126 * f32::from(px[0])
-            + 0.7152 * f32::from(px[1])
-            + 0.0722 * f32::from(px[2]))
-            / 255.0;
+        let luma =
+            (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
+                / 255.0;
         // Darker crevices become slightly rougher; brighter worn areas slightly smoother.
         let delta = (0.5 - luma) * 0.22;
         let rough = (base_roughness + delta).clamp(0.089, 1.0);
@@ -545,11 +551,14 @@ mod tests {
         let normal_img = generate_procedural_normal_map(&flat);
         assert_eq!(normal_img.texture_descriptor.size.width, 8);
         assert_eq!(normal_img.texture_descriptor.size.height, 8);
-        assert_eq!(normal_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(
+            normal_img.texture_descriptor.format,
+            TextureFormat::Rgba8Unorm
+        );
 
         let data = normal_img.data.as_ref().expect("normal map pixel buffer");
         assert_eq!(data.len(), 8 * 8 * 4);
-        for chunk in data.chunks_exact(4) {
+        for chunk in data.as_chunks::<4>().0 {
             assert!((i16::from(chunk[0]) - 128).abs() <= 1);
             assert!((i16::from(chunk[1]) - 128).abs() <= 1);
             assert_eq!(chunk[2], 255);

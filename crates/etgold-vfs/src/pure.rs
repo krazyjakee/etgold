@@ -151,18 +151,40 @@ impl PureState {
             .join(" ")
     }
 
-    /// Build the W:ET client `cp` pure-checksum verification command for the given `server_id`.
+    /// Build the W:ET client `cp` pure-checksum verification command for the given `server_id`,
+    /// matching id Tech 3 / ET:Legacy `FS_ReferencedPakPureChecksums` + `SV_VerifyPaks_f`.
     ///
-    /// Formats `"cp <server_id> <pure_checksums>"` when one or more paks have been referenced,
-    /// or `"cp <server_id>"` if no paks have been referenced yet.
+    /// Canonical id Tech 3 order: `"cp <server_id> <cgame_pure> <ui_pure> @ [<ref_pure>...] <digest>"`
+    /// where `digest = checksum_feed ^ xor(ref_pures) ^ num_ref_pures`.
+    #[must_use]
+    pub fn build_cp_command_with_modules(
+        &self,
+        server_id: i32,
+        cgame_pure_checksum: Option<i32>,
+        ui_pure_checksum: Option<i32>,
+    ) -> String {
+        let mut digest = self.checksum_feed as i32;
+        let mut tokens = Vec::with_capacity(self.referenced_pure_checksums.len() + 4);
+        if let Some(cgame_pure) = cgame_pure_checksum {
+            tokens.push(cgame_pure.to_string());
+        }
+        if let Some(ui_pure) = ui_pure_checksum {
+            tokens.push(ui_pure.to_string());
+        }
+        tokens.push("@".to_owned());
+        for &pure in &self.referenced_pure_checksums {
+            digest ^= pure;
+            tokens.push(pure.to_string());
+        }
+        digest ^= self.referenced_pure_checksums.len() as i32;
+        tokens.push(digest.to_string());
+        format!("cp {server_id} {}", tokens.join(" "))
+    }
+
+    /// Build the W:ET client `cp` pure-checksum verification command for the given `server_id`.
     #[must_use]
     pub fn build_cp_command(&self, server_id: i32) -> String {
-        let checksums = self.referenced_pak_pure_checksums();
-        if checksums.is_empty() {
-            format!("cp {server_id}")
-        } else {
-            format!("cp {server_id} {checksums}")
-        }
+        self.build_cp_command_with_modules(server_id, None, None)
     }
 
     /// Identify required server paks (`sv_paks` / `sv_pak_names`) not currently present among

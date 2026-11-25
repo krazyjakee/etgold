@@ -176,7 +176,12 @@ impl DecalAssets {
 /// Computes a surface-offset, normal-aligned [`Transform`] for a unit `+Y` decal quad so it
 /// sits cleanly above the BSP face and never z-fights.
 #[must_use]
-pub fn compute_decal_transform(pos: Vec3, normal: Vec3, radius: f32, slot_index: usize) -> Transform {
+pub fn compute_decal_transform(
+    pos: Vec3,
+    normal: Vec3,
+    radius: f32,
+    slot_index: usize,
+) -> Transform {
     let n = normal.normalize_or(Vec3::Y);
     let offset = DECAL_SURFACE_OFFSET + ((slot_index % 16) as f32) * DECAL_SLOT_STAGGER;
     let base_rot = Quat::from_rotation_arc(Vec3::Y, n);
@@ -257,7 +262,13 @@ pub fn handle_spawn_decal_events(
             ))
             .id();
 
-        let (_, evicted) = pool.push(event.pos, event.normal, event.radius, event.kind, Some(entity));
+        let (_, evicted) = pool.push(
+            event.pos,
+            event.normal,
+            event.radius,
+            event.kind,
+            Some(entity),
+        );
         if let Some(old) = evicted
             && let Some(old_entity) = old.entity
         {
@@ -305,7 +316,10 @@ mod tests {
         assert_eq!(pool.len(), 4);
         assert_eq!(pool.write_cursor(), 1);
         assert_eq!(pool.get(0).expect("slot 0 occupied").generation, 5);
-        assert_eq!(pool.get(0).expect("slot 0 occupied").kind, DecalKind::ScorchMark);
+        assert_eq!(
+            pool.get(0).expect("slot 0 occupied").kind,
+            DecalKind::ScorchMark
+        );
     }
 
     #[test]

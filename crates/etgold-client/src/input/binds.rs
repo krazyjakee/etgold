@@ -418,11 +418,8 @@ impl KeyBindTable {
     /// Returns all bindings sorted deterministically by canonical Quake key name.
     #[must_use]
     pub fn sorted_entries(&self) -> Vec<(InputKey, &str)> {
-        let mut entries: Vec<(InputKey, &str)> = self
-            .binds
-            .iter()
-            .map(|(&k, v)| (k, v.as_str()))
-            .collect();
+        let mut entries: Vec<(InputKey, &str)> =
+            self.binds.iter().map(|(&k, v)| (k, v.as_str())).collect();
         entries.sort_by_key(|(k, _)| k.to_quake_name());
         entries
     }

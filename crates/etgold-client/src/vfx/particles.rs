@@ -585,7 +585,14 @@ pub fn handle_spawn_vfx_events(
                     Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
                     EphemeralVfx { remaining_sec: 1.5 },
                 ));
-                if *quality != VfxQuality::Classic || matches!(kind, ExplosionKind::Dynamite | ExplosionKind::Artillery | ExplosionKind::Airstrike) {
+                if *quality != VfxQuality::Classic
+                    || matches!(
+                        kind,
+                        ExplosionKind::Dynamite
+                            | ExplosionKind::Artillery
+                            | ExplosionKind::Airstrike
+                    )
+                {
                     commands.spawn((
                         ParticleEffect::new(presets.explosion_embers.clone()),
                         Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
@@ -611,7 +618,9 @@ pub fn handle_spawn_vfx_events(
                 commands.spawn((
                     ParticleEffect::new(presets.muzzle_flash.clone()),
                     Transform::from_translation(*pos).with_rotation(rot),
-                    EphemeralVfx { remaining_sec: 0.12 },
+                    EphemeralVfx {
+                        remaining_sec: 0.12,
+                    },
                 ));
                 light_writer.write(SpawnCombatLightEvent {
                     pos: *pos + forward * 8.0,

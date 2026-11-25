@@ -6,8 +6,8 @@ use glam::{Vec2, Vec3};
 use crate::error::ModelError;
 use crate::skin::SkinMapping;
 use crate::types::{
-    BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagTransform, checked_offset,
-    checked_span, checked_vert_index, decode_md3_normal, non_negative_count,
+    BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagTransform, checked_offset, checked_span,
+    checked_vert_index, decode_md3_normal, non_negative_count,
 };
 
 /// `.md3` magic identifier (`"IDP3"`).
@@ -179,14 +179,25 @@ impl Md3Model {
         let ofs_frames_raw = reader.read_i32("md3.ofs_frames")?;
         let ofs_tags_raw = reader.read_i32("md3.ofs_tags")?;
         let ofs_surfaces_raw = reader.read_i32("md3.ofs_surfaces")?;
-        let ofs_end = checked_offset(0, reader.read_i32("md3.ofs_end")?, bytes.len(), "md3.ofs_end")?;
+        let ofs_end = checked_offset(
+            0,
+            reader.read_i32("md3.ofs_end")?,
+            bytes.len(),
+            "md3.ofs_end",
+        )?;
 
         let ofs_frames = checked_offset(0, ofs_frames_raw, ofs_end, "md3.ofs_frames")?;
         let ofs_tags = checked_offset(0, ofs_tags_raw, ofs_end, "md3.ofs_tags")?;
         let ofs_surfaces = checked_offset(0, ofs_surfaces_raw, ofs_end, "md3.ofs_surfaces")?;
 
         // Parse frames
-        checked_span(ofs_frames, num_frames, MD3_FRAME_SIZE, ofs_end, "md3.frames")?;
+        checked_span(
+            ofs_frames,
+            num_frames,
+            MD3_FRAME_SIZE,
+            ofs_end,
+            "md3.frames",
+        )?;
         let mut frame_reader = BinReader::at(bytes, ofs_frames, "md3.frames")?;
         let mut frames = Vec::with_capacity(num_frames);
         for _ in 0..num_frames {
@@ -374,8 +385,12 @@ impl Md3Model {
 
         let old_base = old_frame.checked_mul(self.num_tags)?;
         let new_base = frame.checked_mul(self.num_tags)?;
-        let old_slice = self.tags.get(old_base..old_base.checked_add(self.num_tags)?)?;
-        let new_slice = self.tags.get(new_base..new_base.checked_add(self.num_tags)?)?;
+        let old_slice = self
+            .tags
+            .get(old_base..old_base.checked_add(self.num_tags)?)?;
+        let new_slice = self
+            .tags
+            .get(new_base..new_base.checked_add(self.num_tags)?)?;
 
         let tag_idx = old_slice
             .iter()
@@ -414,14 +429,18 @@ fn parse_md3_surface(
 
     let name = reader.read_cstr(MAX_QPATH, "md3.surface.name")?;
     let flags = reader.read_i32("md3.surface.flags")?;
-    let num_frames =
-        non_negative_count(reader.read_i32("md3.surface.num_frames")?, "md3.surface.num_frames")?;
+    let num_frames = non_negative_count(
+        reader.read_i32("md3.surface.num_frames")?,
+        "md3.surface.num_frames",
+    )?;
     let num_shaders = non_negative_count(
         reader.read_i32("md3.surface.num_shaders")?,
         "md3.surface.num_shaders",
     )?;
-    let num_verts =
-        non_negative_count(reader.read_i32("md3.surface.num_verts")?, "md3.surface.num_verts")?;
+    let num_verts = non_negative_count(
+        reader.read_i32("md3.surface.num_verts")?,
+        "md3.surface.num_verts",
+    )?;
     let num_triangles = non_negative_count(
         reader.read_i32("md3.surface.num_triangles")?,
         "md3.surface.num_triangles",
@@ -443,8 +462,19 @@ fn parse_md3_surface(
     let surf_end = checked_offset(surf_start, ofs_end_rel, file_end, "md3.surface.ofs_end")?;
 
     // Shaders
-    let ofs_shaders = checked_offset(surf_start, ofs_shaders_rel, surf_end, "md3.surface.ofs_shaders")?;
-    checked_span(ofs_shaders, num_shaders, MD3_SHADER_SIZE, surf_end, "md3.surface.shaders")?;
+    let ofs_shaders = checked_offset(
+        surf_start,
+        ofs_shaders_rel,
+        surf_end,
+        "md3.surface.ofs_shaders",
+    )?;
+    checked_span(
+        ofs_shaders,
+        num_shaders,
+        MD3_SHADER_SIZE,
+        surf_end,
+        "md3.surface.shaders",
+    )?;
     let mut shader_reader = BinReader::at(bytes, ofs_shaders, "md3.surface.shaders")?;
     let mut shaders = Vec::with_capacity(num_shaders);
     for _ in 0..num_shaders {
@@ -457,8 +487,12 @@ fn parse_md3_surface(
     }
 
     // Triangles
-    let ofs_triangles =
-        checked_offset(surf_start, ofs_triangles_rel, surf_end, "md3.surface.ofs_triangles")?;
+    let ofs_triangles = checked_offset(
+        surf_start,
+        ofs_triangles_rel,
+        surf_end,
+        "md3.surface.ofs_triangles",
+    )?;
     checked_span(
         ofs_triangles,
         num_triangles,
@@ -494,9 +528,19 @@ fn parse_md3_surface(
             offset: num_frames as i64,
             size: surf_end,
         })?;
-    let ofs_xyz =
-        checked_offset(surf_start, ofs_xyznormal_rel, surf_end, "md3.surface.ofs_xyznormal")?;
-    checked_span(ofs_xyz, total_verts, MD3_VERTEX_SIZE, surf_end, "md3.surface.vertices")?;
+    let ofs_xyz = checked_offset(
+        surf_start,
+        ofs_xyznormal_rel,
+        surf_end,
+        "md3.surface.ofs_xyznormal",
+    )?;
+    checked_span(
+        ofs_xyz,
+        total_verts,
+        MD3_VERTEX_SIZE,
+        surf_end,
+        "md3.surface.vertices",
+    )?;
     let mut vert_reader = BinReader::at(bytes, ofs_xyz, "md3.surface.vertices")?;
     let mut vertices = Vec::with_capacity(total_verts);
     for _ in 0..total_verts {

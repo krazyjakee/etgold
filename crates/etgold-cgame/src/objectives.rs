@@ -663,9 +663,9 @@ impl ConfigstringDecoder {
             CS_LEVEL_START_TIME => {
                 DecodedConfigstring::LevelStartTime(value.trim().parse().unwrap_or(0))
             }
-            CS_INTERMISSION => DecodedConfigstring::Intermission(
-                value.trim().parse::<i32>().is_ok_and(|v| v != 0),
-            ),
+            CS_INTERMISSION => {
+                DecodedConfigstring::Intermission(value.trim().parse::<i32>().is_ok_and(|v| v != 0))
+            }
             CS_MULTI_INFO => {
                 let info = InfoString::parse(value);
                 // W:ET CS_MULTI_INFO encodes `d` as 0 = Axis, 1 = Allies.

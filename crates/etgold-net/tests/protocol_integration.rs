@@ -36,26 +36,29 @@ fn golden_huffman_and_bitstream_vectors() {
     let sample = b"\x00\x00\x00\x01\x02hello Protocol 84!\xff\xfe\x00";
     let mut enc = vec![0u8; 128];
     let mut wbit = 0usize;
+    let max_bits = enc.len() << 3;
     for &b in sample {
-        huff.offset_transmit(b, &mut enc, &mut wbit, enc.len() << 3)
+        huff.offset_transmit(b, &mut enc, &mut wbit, max_bits)
             .unwrap();
     }
     let mut rbit = 0usize;
     let mut dec = Vec::new();
     for _ in 0..sample.len() {
-        let sym = huff
-            .offset_receive(&enc, &mut rbit, wbit)
-            .unwrap()
-            .unwrap();
+        let sym = huff.offset_receive(&enc, &mut rbit, wbit).unwrap().unwrap();
         dec.push(sym);
     }
     assert_eq!(dec, sample);
     assert_eq!(rbit, wbit);
 
-    // Dynamic adaptive Huffman (OOB connect) compresses repetitive userinfo cleanly.
-    let raw = br#""\protocol\84\qport\27961\challenge\99999\name\ETGold\rate\25000\snaps\20""#;
+    // Dynamic adaptive Huffman (OOB connect) compresses realistic userinfo strings cleanly.
+    let raw = br#""\protocol\84\qport\27961\challenge\99999\name\ETGoldPlayer\rate\25000\snaps\20\cl_anonymous\0\cl_punkbuster\0\cg_predictItems\1\cg_uinfo\13 0 30\cl_wwwDownload\1\cl_guid\00000000000000000000000000000000\etVersion\ET 2.60b linux-i386\protocol\84""#;
     let compressed = compress_slice(raw).unwrap();
-    assert!(compressed.len() < raw.len());
+    assert!(
+        compressed.len() < raw.len(),
+        "expected adaptive Huffman compression: {} >= {}",
+        compressed.len(),
+        raw.len()
+    );
     assert_eq!(decompress_slice(&compressed, 4096).unwrap(), raw);
 
     // Mixed bitstream packing (raw non-aligned + Huffman aligned + negative sign-extended + float).
@@ -87,7 +90,10 @@ fn golden_protocol_field_counts_and_oob_packets() {
     assert!(ProtocolProfile::Et260b.strip_high_ascii());
     assert!(!ProtocolProfile::EtLegacy.strip_high_ascii());
 
-    assert_eq!(build_getservers_84(), b"\xff\xff\xff\xffgetservers 84 full empty");
+    assert_eq!(
+        build_getservers_84(),
+        b"\xff\xff\xff\xffgetservers 84 full empty"
+    );
     assert_eq!(build_getchallenge(), b"\xff\xff\xff\xffgetchallenge");
 
     // Master server response with 2 IPv4 servers + EOT.
@@ -112,12 +118,8 @@ fn golden_protocol_field_counts_and_oob_packets() {
     );
 
     let status_raw = b"\xff\xff\xff\xffstatusResponse\n\\sv_hostname\\^2ETGold\\mapname\\oasis\\sv_pure\\1\n250 18 \"^1PlayerOne\"\n";
-    let status = parse_status_response(
-        status_raw,
-        SocketAddr::from(([127, 0, 0, 1], 27969)),
-        12,
-    )
-    .unwrap();
+    let status =
+        parse_status_response(status_raw, SocketAddr::from(([127, 0, 0, 1], 27969)), 12).unwrap();
     assert_eq!(status.info.get("mapname"), Some("oasis"));
     assert_eq!(status.players.len(), 1);
     assert_eq!(status.players[0].score, 250);
@@ -222,16 +224,15 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     let checksum_feed = 0x55AA_3311_i32;
     let mut configstrings = BTreeMap::new();
     configstrings.insert(0, r"\mapname\oasis\sv_hostname\MockET".to_owned());
-    configstrings.insert(
-        1,
-        format!(r"\sv_serverid\{server_id}\sv_fps\20\sv_pure\0"),
-    );
+    configstrings.insert(1, format!(r"\sv_serverid\{server_id}\sv_fps\20\sv_pure\0"));
     // Populate many configstrings so the serialized gamestate exceeds 16 KiB and exercises
     // multi-fragment Netchan transmission and reassembly.
     for idx in 10u16..280u16 {
         configstrings.insert(
             idx,
-            format!("models/mapobjects/prop_{idx:03}/mesh_variant_long_asset_path_0123456789abcdef.md3"),
+            format!(
+                "models/mapobjects/prop_{idx:03}/mesh_variant_long_asset_path_0123456789abcdef.md3"
+            ),
         );
     }
 
@@ -313,7 +314,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     let client_cmd_seq = cr.read_long().unwrap();
     let client_cmd_str = cr.read_string().unwrap();
     assert_eq!(client_cmd_seq, 1);
-    assert_eq!(client_cmd_str, "cp 777");
+    assert_eq!(client_cmd_str, format!("cp {server_id} @ {checksum_feed}"));
     assert_eq!(cr.read_byte().unwrap(), ClcOp::Eof as u8);
 
     // 7. Server sends svc_serverCommand + initial uncompressed svc_snapshot (seq 2) acknowledging
@@ -365,12 +366,25 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     s1_writer.write_byte(SvcOp::ServerCommand as u8).unwrap();
     s1_writer.write_long(2).unwrap();
     s1_writer.write_string(server_cmd_2).unwrap();
-    write_snapshot(&mut s1_writer, &snap1, None, &baselines, ProtocolProfile::EtLegacy).unwrap();
+    write_snapshot(
+        &mut s1_writer,
+        &snap1,
+        None,
+        &baselines,
+        ProtocolProfile::EtLegacy,
+    )
+    .unwrap();
     s1_writer.write_byte(SvcOp::Eof as u8).unwrap();
     let mut s1_payload = s1_writer.into_bytes();
     assert!(s1_payload.len() > CL_DECODE_START);
     // Server XORs using client_commands[1] = "cp 777"!
-    netchan_decode(&mut s1_payload, challenge, snap1_seq, &client_cmd_str, false);
+    netchan_decode(
+        &mut s1_payload,
+        challenge,
+        snap1_seq,
+        &client_cmd_str,
+        false,
+    );
     for dgram in sv_netchan.transmit_all(&s1_payload).unwrap() {
         server_sock.send_to(&dgram, client_addr).unwrap();
     }
@@ -436,7 +450,13 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     .unwrap();
     s2_writer.write_byte(SvcOp::Eof as u8).unwrap();
     let mut s2_payload = s2_writer.into_bytes();
-    netchan_decode(&mut s2_payload, challenge, snap2_seq, &client_cmd_str, false);
+    netchan_decode(
+        &mut s2_payload,
+        challenge,
+        snap2_seq,
+        &client_cmd_str,
+        false,
+    );
     for dgram in sv_netchan.transmit_all(&s2_payload).unwrap() {
         server_sock.send_to(&dgram, client_addr).unwrap();
     }
@@ -497,7 +517,13 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         .expect("server should receive clc_move packet");
     let mut mv_pkt = sv_netchan.process(&sbuf[..n]).unwrap().unwrap();
     // Client XORs with server_commands[2] = server_cmd_2!
-    netchan_encode(&mut mv_pkt.payload, challenge, server_id, snap2_seq, server_cmd_2);
+    netchan_encode(
+        &mut mv_pkt.payload,
+        challenge,
+        server_id,
+        snap2_seq,
+        server_cmd_2,
+    );
 
     let mut mr = MsgReader::new(&mv_pkt.payload);
     assert_eq!(mr.read_long().unwrap(), server_id);
@@ -513,10 +539,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     assert_eq!(mr.read_byte().unwrap(), ClcOp::Eof as u8);
 
     // 10. Server sends svc_download blocks -> fed into etgold_vfs::UdpDownloadSession.
-    let tmp_home = std::env::temp_dir().join(format!(
-        "etgold-net-dl-test-{}",
-        std::process::id()
-    ));
+    let tmp_home = std::env::temp_dir().join(format!("etgold-net-dl-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_home);
     let mut dl_session =
         UdpDownloadSession::start(&tmp_home, "etmain/test_dl.pk3", 1024 * 1024).unwrap();
@@ -637,7 +660,7 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
             PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("etlegacy")
         });
     let mut vfs = if et_dir.join("etmain").is_dir() {
-        Vfs::new(VfsConfig::new(&et_dir, &et_dir, "etmain")).ok()
+        Vfs::mount(VfsConfig::new(&et_dir, &et_dir, "etmain")).ok()
     } else {
         None
     };
@@ -649,13 +672,34 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
                 ClientEvent::Gamestate(gs) => {
                     got_gamestate = true;
                     if let Some(vfs_ref) = &mut vfs {
+                        let fs_game = gs
+                            .system_info()
+                            .get("fs_game")
+                            .unwrap_or("etmain")
+                            .to_owned();
+                        if fs_game != "etmain"
+                            && let Ok(mod_vfs) =
+                                Vfs::mount(VfsConfig::new(&et_dir, &et_dir, &fs_game))
+                        {
+                            *vfs_ref = mod_vfs;
+                        }
                         gs.apply_to_vfs(vfs_ref);
+                        // Reference maps/oasis.bsp from pak0.pk3 so etlded verifies our real MD4/CRC32 pure checksum!
+                        let _ = vfs_ref.read_bytes("maps/oasis.bsp");
                         client.send_cp_from_vfs(vfs_ref).unwrap();
                     } else {
                         client
-                            .queue_reliable_command(format!("cp {}", gs.server_id()))
+                            .queue_reliable_command(format!(
+                                "cp {} @ {}",
+                                gs.server_id(),
+                                gs.checksum_feed
+                            ))
                             .unwrap();
                     }
+                    client.push_usercmd(UserCmd {
+                        server_time: 100,
+                        ..UserCmd::default()
+                    });
                     client.send_packet(true).unwrap();
                 }
                 ClientEvent::Snapshot(snap) if snap.valid => {
@@ -666,6 +710,9 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
                     };
                     client.push_usercmd(cmd);
                     client.send_packet(false).unwrap();
+                }
+                ClientEvent::Disconnected(reason) => {
+                    panic!("live etlded unexpectedly disconnected: {reason:?}");
                 }
                 _ => {}
             }

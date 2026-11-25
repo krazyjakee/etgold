@@ -387,8 +387,9 @@ say hello world
     fn parse_cfg_malformed_short_commands_fallback_to_generic() {
         let cmds = parse_cfg("set\nseta\nbind\nunbind\nvstr\nexec\n");
         assert_eq!(cmds.len(), 6);
-        assert!(cmds
-            .iter()
-            .all(|c| matches!(c, ConfigCommand::Generic { .. })));
+        assert!(
+            cmds.iter()
+                .all(|c| matches!(c, ConfigCommand::Generic { .. }))
+        );
     }
 }

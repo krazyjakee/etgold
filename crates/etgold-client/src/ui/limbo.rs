@@ -259,11 +259,7 @@ fn render_command_map_column(
         let pos = map_norm_to_screen(rect, marker.norm_pos);
         let (color, glyph, radius) = match marker.kind {
             MapMarkerKind::Objective => (egui_colors::ACCENT_GOLD, "OBJ", 8.0),
-            MapMarkerKind::Teammate => (
-                team_egui_color(marker.team),
-                "•",
-                5.0,
-            ),
+            MapMarkerKind::Teammate => (team_egui_color(marker.team), "•", 5.0),
             MapMarkerKind::LocalPlayer => (egui_colors::ACCENT_COMPATIBLE, "YOU", 6.5),
             MapMarkerKind::Hazard => (egui_colors::ACCENT_CRIMSON, "!", 7.5),
         };
@@ -278,7 +274,10 @@ fn render_command_map_column(
     }
 
     // Draw clickable spawnpoint pins
-    let click_pos = response.clicked().then(|| response.interact_pointer_pos()).flatten();
+    let click_pos = response
+        .clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten();
     let mut clicked_spawn: Option<u32> = None;
 
     for pin in &limbo.spawn_points {

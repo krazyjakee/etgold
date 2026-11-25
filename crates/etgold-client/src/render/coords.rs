@@ -86,16 +86,8 @@ pub fn et_angles_to_bevy_quat(angles_deg: glam::Vec3) -> Quat {
 
     // Exact id Tech 3 AngleVectors basis in Z-up space.
     let forward_et = glam::Vec3::new(cp * cy, cp * sy, -sp);
-    let right_et = glam::Vec3::new(
-        -sr * sp * cy + cr * sy,
-        -sr * sp * sy - cr * cy,
-        -sr * cp,
-    );
-    let up_et = glam::Vec3::new(
-        cr * sp * cy + sr * sy,
-        cr * sp * sy - sr * cy,
-        cr * cp,
-    );
+    let right_et = glam::Vec3::new(-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp);
+    let up_et = glam::Vec3::new(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp);
 
     // Map into Bevy right-handed local axes: +X = right, +Y = up, +Z = back (-forward).
     let bevy_right = et_to_bevy_pos(right_et);
@@ -195,13 +187,21 @@ mod tests {
         // Pitch = -45° looks upward 45° while facing North.
         let q_up = et_angles_to_bevy_quat(glam::Vec3::new(-45.0, 90.0, 0.0));
         let fwd_up = q_up * BevyVec3::NEG_Z;
-        let expected = BevyVec3::new(0.0, std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
+        let expected = BevyVec3::new(
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+            -std::f32::consts::FRAC_1_SQRT_2,
+        );
         assert!((fwd_up - expected).length() < EPS);
 
         // Pitch = +45° looks downward 45° while facing East.
         let q_down = et_angles_to_bevy_quat(glam::Vec3::new(45.0, 0.0, 0.0));
         let fwd_down = q_down * BevyVec3::NEG_Z;
-        let expected_down = BevyVec3::new(std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2, 0.0);
+        let expected_down = BevyVec3::new(
+            std::f32::consts::FRAC_1_SQRT_2,
+            -std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+        );
         assert!((fwd_down - expected_down).length() < EPS);
     }
 }

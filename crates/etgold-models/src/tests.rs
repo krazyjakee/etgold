@@ -534,7 +534,10 @@ fn md3_truncation_and_corrupt_bounds_never_panic() {
     let valid = build_synthetic_md3();
     for cut in [0, 3, 8, 64, 107, 108, 150, valid.len() - 1] {
         let res = Md3Model::from_bytes(&valid[..cut]);
-        assert!(res.is_err(), "truncated md3 at {cut} bytes should fail cleanly");
+        assert!(
+            res.is_err(),
+            "truncated md3 at {cut} bytes should fail cleanly"
+        );
     }
 
     let mut bad_magic = valid.clone();
@@ -740,8 +743,8 @@ fn stock_pak0_models_load_and_evaluate_when_present() {
     assert_eq!(skin.get("head"), Some("models/players/hud/allied_cvops"));
 
     // 3. Stock .mdx + .mdm + CPU skinning + tag evaluation
-    let skel = MdxSkeleton::load_from_vfs(&vfs, "animations/human/base/body.mdx")
-        .expect("load body.mdx");
+    let skel =
+        MdxSkeleton::load_from_vfs(&vfs, "animations/human/base/body.mdx").expect("load body.mdx");
     assert_eq!(skel.bones.len(), 53);
     let pose = skel
         .evaluate_pose(0, 1, 0.5, 10, 11, 0.25, Vec3::new(5.0, 10.0, 0.0))
@@ -765,8 +768,8 @@ fn stock_pak0_models_load_and_evaluate_when_present() {
         ch.mesh.as_deref(),
         Some("models/players/temperate/allied/soldier/body.mdm")
     );
-    let group = AnimGroup::load_from_vfs(&vfs, "animations/human_base.anim")
-        .expect("load human_base.anim");
+    let group =
+        AnimGroup::load_from_vfs(&vfs, "animations/human_base.anim").expect("load human_base.anim");
     assert!(!group.files.is_empty());
     assert!(group.find_animation("alert_run_2h").is_some());
 }
