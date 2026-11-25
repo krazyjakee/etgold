@@ -1,0 +1,609 @@
+//! Cgame console command layer (#55, ET:Legacy `cgame/cg_consolecmds.c`).
+//!
+//! - Cgame-local commands (`kill`, `forcetapout`, `class`, `classmenu`, `teammenu`,
+//!   `setspawnpt`, `setclosestspawnpt`, `listspawnpt`) are registered in the shared
+//!   [`CommandRegistry`]; their handlers dispatch a [`LocalCommandEvent`] that
+//!   [`handle_cgame_commands_system`] resolves against the live cgame state into the reliable
+//!   command text the C cgame sends (`trap_SendClientCommand`).
+//! - Server-side game command names (`gameCommand[]`: `callvote`, `ref`, `follownext`, `ignore`,
+//!   ...) are registered for Tab completion and forwarded verbatim, as `trap_AddCommand` with a
+//!   NULL function does in `Cmd_ExecuteString`.
+//!
+//! Like the C cgame, these commands only exist while connected: offline they print
+//! `Unknown command`.
+
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
+use bevy::prelude::*;
+use etgold_cgame::{
+    PlayerClass, SkillCategory, SpawnPointInfo, Team, primary_weapons_for, sidearm_for, weapon_def,
+};
+use etgold_cvar::CmdArgs;
+use glam::Vec3;
+
+use super::ClientGameSession;
+use crate::cmd::{
+    CmdContext, CommandRegistry, CompletionContext, ForwardToServerCommand, LocalCommandEvent,
+};
+use crate::ui::UiOverlays;
+use crate::ui::console::ConsolePrintEvent;
+
+/// Cgame-local commands resolved by [`handle_cgame_commands_system`].
+pub const CGAME_COMMANDS: &[(&str, &str)] = &[
+    ("kill", "Kills yourself (respawn after the next reinforcement wave)."),
+    ("forcetapout", "Taps out to limbo immediately."),
+    (
+        "class",
+        "Changes class for your current team: class <s|m|e|f|c> [weapon1] [weapon2]",
+    ),
+    ("classmenu", "Opens the class selection (limbo) menu."),
+    ("teammenu", "Opens the team selection (limbo) menu."),
+    ("setspawnpt", "Selects your spawn point: setspawnpt <id> (0 = auto)"),
+    ("setclosestspawnpt", "Selects the spawn point closest to you."),
+    ("listspawnpt", "Lists the map's spawn points and their ids."),
+];
+
+/// Server-side game commands registered for completion (`gameCommand[]`); executing one
+/// forwards it to the server unchanged.
+pub const SERVER_COMMANDS: &[&str] = &[
+    "say",
+    "say_team",
+    "say_buddy",
+    "say_teamnl",
+    "vsay",
+    "vsay_team",
+    "vsay_buddy",
+    "?",
+    "commands",
+    "help",
+    "autorecord",
+    "autoscreenshot",
+    "bottomshots",
+    "callvote",
+    "currenttime",
+    "dropobj",
+    "fireteam",
+    "follow",
+    "follownext",
+    "followprev",
+    "give",
+    "god",
+    "ignore",
+    "immaplist",
+    "immaphistory",
+    "impkd",
+    "impt",
+    "imready",
+    "imvotetally",
+    "imwa",
+    "imws",
+    "lock",
+    "mapvote",
+    "noclip",
+    "nofatigue",
+    "nostamina",
+    "notarget",
+    "notready",
+    "obj",
+    "pause",
+    "players",
+    "rconAuth",
+    "ready",
+    "readyteam",
+    "ref",
+    "rs",
+    "sclogin",
+    "sclogout",
+    "scores",
+    "setviewpos",
+    "sgstats",
+    "showstats",
+    "specinvite",
+    "specuninvite",
+    "speclock",
+    "specunlock",
+    "statsall",
+    "statsdump",
+    "stoprecord",
+    "stshots",
+    "team",
+    "timein",
+    "timeout",
+    "topshots",
+    "unignore",
+    "unlock",
+    "unpause",
+    "unready",
+    "vote",
+    "weaponstats",
+    "where",
+    "ws",
+    "wstats",
+];
+
+/// Standard `callvote` types (`g_vote.c`), offered by completion.
+pub const CALLVOTE_TYPES: &[&str] = &[
+    "antilag",
+    "balancedteams",
+    "comp",
+    "cointoss",
+    "friendlyfire",
+    "gametype",
+    "kick",
+    "map",
+    "maprestart",
+    "matchreset",
+    "mutespecs",
+    "muting",
+    "nextmap",
+    "poll",
+    "pub",
+    "referee",
+    "restartcampaign",
+    "shuffleteams",
+    "shuffleteamsxp",
+    "shuffleteamsxp_norestart",
+    "startmatch",
+    "surrender",
+    "swapteams",
+    "timelimit",
+    "unreferee",
+    "warmupdamage",
+];
+
+/// `(id, name)` of the current map's spawn points for completion hooks, which only see cvars.
+static SPAWN_POINTS: RwLock<Vec<(u8, String)>> = RwLock::new(Vec::new());
+
+/// Registers [`CGAME_COMMANDS`] and [`SERVER_COMMANDS`] (skipping names already defined).
+pub fn register_cgame_commands(reg: &mut CommandRegistry) {
+    for (name, desc) in CGAME_COMMANDS {
+        if reg.contains(name) {
+            continue;
+        }
+        let completion: Option<crate::cmd::CompletionHook> = match *name {
+            "class" => Some(complete_class),
+            "setspawnpt" => Some(complete_spawn_point),
+            _ => None,
+        };
+        reg.add_with_completion(name, desc, cmd_cgame_local, completion);
+    }
+    for name in SERVER_COMMANDS {
+        if reg.contains(name) {
+            continue;
+        }
+        let completion: Option<crate::cmd::CompletionHook> = match *name {
+            "team" => Some(complete_team),
+            "callvote" => Some(complete_callvote),
+            _ => None,
+        };
+        reg.add_with_completion(name, "Server game command.", cmd_server_game, completion);
+    }
+}
+
+/// `Startup`: adds the cgame commands to the shared registry.
+pub fn register_cgame_commands_system(registry: Option<ResMut<CommandRegistry>>) {
+    if let Some(mut registry) = registry {
+        register_cgame_commands(&mut registry);
+    }
+}
+
+fn unknown(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.print(format!("Unknown command \"{}\"", args.argv(0)));
+}
+
+fn cmd_cgame_local(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if ctx.connected {
+        ctx.dispatched.push(args.clone());
+    } else {
+        unknown(ctx, args);
+    }
+}
+
+fn cmd_server_game(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if !ctx.connected {
+        unknown(ctx, args);
+        return;
+    }
+    let text = if args.argc() > 1 {
+        args.raw().trim().to_owned()
+    } else {
+        args.argv(0).to_owned()
+    };
+    ctx.forwarded.push(text);
+}
+
+fn prefixed(candidates: impl IntoIterator<Item = String>, partial: &str) -> Vec<String> {
+    let lower = partial.to_ascii_lowercase();
+    candidates
+        .into_iter()
+        .filter(|c| c.to_ascii_lowercase().starts_with(&lower))
+        .collect()
+}
+
+fn complete_class(_: &CompletionContext<'_>, arg: usize, partial: &str) -> Vec<String> {
+    if arg != 1 {
+        return Vec::new();
+    }
+    prefixed(["s", "m", "e", "f", "c"].map(str::to_owned), partial)
+}
+
+fn complete_team(_: &CompletionContext<'_>, arg: usize, partial: &str) -> Vec<String> {
+    if arg != 1 {
+        return Vec::new();
+    }
+    prefixed(["r", "b", "s"].map(str::to_owned), partial)
+}
+
+fn complete_callvote(_: &CompletionContext<'_>, arg: usize, partial: &str) -> Vec<String> {
+    if arg != 1 {
+        return Vec::new();
+    }
+    prefixed(CALLVOTE_TYPES.iter().map(|s| (*s).to_owned()), partial)
+}
+
+fn complete_spawn_point(_: &CompletionContext<'_>, arg: usize, partial: &str) -> Vec<String> {
+    if arg != 1 {
+        return Vec::new();
+    }
+    spawn_point_completions(&SPAWN_POINTS.read().map(|g| g.clone()).unwrap_or_default(), partial)
+}
+
+/// `setspawnpt` argument candidates: `0` (auto) plus every spawn id.
+#[must_use]
+pub fn spawn_point_completions(spawns: &[(u8, String)], partial: &str) -> Vec<String> {
+    prefixed(
+        std::iter::once("0".to_owned()).chain(spawns.iter().map(|(id, _)| id.to_string())),
+        partial,
+    )
+}
+
+/// Publishes the spawn list for [`complete_spawn_point`].
+fn publish_spawn_points(spawns: &BTreeMap<u8, SpawnPointInfo>) {
+    let list: Vec<(u8, String)> = spawns
+        .values()
+        .map(|s| (s.index, s.name.clone()))
+        .collect();
+    if let Ok(mut guard) = SPAWN_POINTS.write()
+        && *guard != list
+    {
+        *guard = list;
+    }
+}
+
+/// `CG_Class_f` class argument (`s|m|e|f|c` or `0..4`).
+#[must_use]
+pub fn parse_class(arg: &str) -> Option<PlayerClass> {
+    Some(match arg.to_ascii_lowercase().as_str() {
+        "s" | "0" => PlayerClass::Soldier,
+        "m" | "1" => PlayerClass::Medic,
+        "e" | "2" => PlayerClass::Engineer,
+        "f" | "3" => PlayerClass::FieldOps,
+        "c" | "4" => PlayerClass::CovertOps,
+        _ => return None,
+    })
+}
+
+/// `CG_Class_f`: builds `team <r|b> <class> <weapon1> <weapon2>` for the player's current team.
+///
+/// `weapon1` is a 1-based index into the class's primary weapons (default the first);
+/// the sidearm is the class default (akimbo at Light Weapons level 4).
+pub fn class_command(args: &CmdArgs, team: Team, light_weapons: u8) -> Result<String, String> {
+    if args.argc() < 2 {
+        return Err("Usage: class <s|m|e|f|c> <weapon1> <weapon2>".to_owned());
+    }
+    let team_letter = match team {
+        Team::Axis => "r",
+        Team::Allies => "b",
+        Team::Spectator | Team::Free => return Err("class: must be in a team.".to_owned()),
+    };
+    let class = parse_class(args.argv(1)).ok_or_else(|| "Invalid class format.".to_owned())?;
+    let primaries = primary_weapons_for(team, class);
+    let index = args.argv(2).trim().parse::<i64>().unwrap_or(0);
+    let weapon1 = if args.argc() > 2 && index > 0 {
+        *usize::try_from(index - 1)
+            .ok()
+            .and_then(|i| primaries.get(i))
+            .ok_or_else(|| "Invalid command format for weapon.".to_owned())?
+    } else {
+        *primaries
+            .first()
+            .ok_or_else(|| "class: class is not available.".to_owned())?
+    };
+    let weapon2 = sidearm_for(team, class, light_weapons >= 4);
+    Ok(format!(
+        "team {team_letter} {} {} {}",
+        class as u8,
+        weapon1.as_i32(),
+        weapon2.as_i32()
+    ))
+}
+
+/// `You will spawn as an Axis Medic with a MP40.` (`CG_Class_f` centerprint).
+#[must_use]
+pub fn class_spawn_message(team: Team, class: PlayerClass, weapon1: i32) -> String {
+    let weapon = primary_weapons_for(team, class)
+        .iter()
+        .find(|w| w.as_i32() == weapon1)
+        .map_or("", |w| weapon_def(*w).name);
+    format!(
+        "You will spawn as an {} {} with a {weapon}.",
+        team.display_name(),
+        class.display_name()
+    )
+}
+
+/// `CG_SetSpawnPoint_f`: `setspawnpt <args>`.
+pub fn setspawnpt_command(args: &CmdArgs) -> Result<String, String> {
+    if args.argc() < 2 {
+        return Err("^1setspawnpt needs at least 1 argument".to_owned());
+    }
+    Ok(format!("setspawnpt {}", args.args()))
+}
+
+/// `CG_ListSpawnPoints_f` output.
+#[must_use]
+pub fn list_spawn_points(spawns: &BTreeMap<u8, SpawnPointInfo>) -> String {
+    let mut out = String::from("^2Spawn Points\n");
+    out.push_str(&format!("^7[^2{:2}^7]   ^o{:<26}\n", 0, "Auto Pick"));
+    for s in spawns.values() {
+        let side = match s.team {
+            Team::Axis => "X",
+            Team::Allies => "A",
+            Team::Spectator | Team::Free => continue,
+        };
+        if s.active {
+            let color = if s.team == Team::Axis { "^1" } else { "^$" };
+            out.push_str(&format!(
+                "^7[^2{:2}^7] {color}{side} ^o{:<26}\n",
+                s.index, s.name
+            ));
+        } else {
+            out.push_str(&format!("^9[{:2}] {side} {:<26}\n", s.index, s.name));
+        }
+    }
+    out
+}
+
+/// `CG_SetClosestSpawn_f` (major spawns only): the nearest active spawn usable by `team`.
+#[must_use]
+pub fn closest_spawn_point(
+    spawns: &BTreeMap<u8, SpawnPointInfo>,
+    team: Team,
+    origin: Vec3,
+) -> Option<u8> {
+    spawns
+        .values()
+        .filter(|s| s.active && (s.team == team || s.team == Team::Free))
+        .filter_map(|s| Some((s.index, s.origin?.distance_squared(origin))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(id, _)| id)
+}
+
+/// `Update` (after the command buffer): resolves cgame-local commands into server commands.
+pub fn handle_cgame_commands_system(
+    mut reader: MessageReader<LocalCommandEvent>,
+    session: Res<ClientGameSession>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+    mut console: MessageWriter<ConsolePrintEvent>,
+    mut overlays: ResMut<UiOverlays>,
+) {
+    if session.is_changed() {
+        publish_spawn_points(&session.cgame.state.spawn_points);
+    }
+    let state = &session.cgame.state;
+    let local = state.local_player();
+    let team = local.map_or(Team::Spectator, |p| p.team);
+    let snap = session.cgame.interpolator.snap();
+    let mut send = |text: String| {
+        forward.write(ForwardToServerCommand(text));
+    };
+    let mut print = |text: String| {
+        console.write(ConsolePrintEvent(text.trim_end().to_owned()));
+    };
+
+    for ev in reader.read() {
+        let args = &ev.0;
+        match ev.name().as_str() {
+            "kill" => {
+                // `PMF_FOLLOW`: spectators following someone cannot /kill.
+                let following = snap.is_some_and(|s| s.player_state.pm_flags & 4096 != 0);
+                if !following {
+                    send("kill".to_owned());
+                }
+            }
+            "forcetapout" => send("forcetapout".to_owned()),
+            "class" => {
+                let light = local.map_or(0, |p| {
+                    p.skill_levels
+                        .get(SkillCategory::LightWeapons as usize)
+                        .copied()
+                        .unwrap_or(0)
+                });
+                match class_command(args, team, light) {
+                    Ok(cmd) => {
+                        let parts = CmdArgs::tokenize(&cmd);
+                        if let (Some(class), Ok(w1)) = (
+                            parse_class(parts.argv(2)),
+                            parts.argv(3).parse::<i32>(),
+                        ) {
+                            print(class_spawn_message(team, class, w1));
+                        }
+                        send(cmd);
+                    }
+                    Err(err) => print(err),
+                }
+            }
+            "classmenu" => {
+                if team != Team::Spectator {
+                    overlays.show_limbo = true;
+                }
+            }
+            "teammenu" => overlays.show_limbo = true,
+            "setspawnpt" => match setspawnpt_command(args) {
+                Ok(cmd) => send(cmd),
+                Err(err) => print(err),
+            },
+            "setclosestspawnpt" => {
+                if !matches!(team, Team::Axis | Team::Allies) {
+                    print("You are not on a team.".to_owned());
+                    continue;
+                }
+                let origin = snap.map(|s| s.player_state.origin);
+                match origin.and_then(|o| closest_spawn_point(&state.spawn_points, team, o)) {
+                    Some(id) => {
+                        let name = state
+                            .spawn_points
+                            .values()
+                            .find(|s| s.index == id)
+                            .map_or("", |s| s.name.as_str());
+                        print(format!("^7Spawning at ^3{name} ({id})"));
+                        send(format!("setspawnpt {id}"));
+                    }
+                    None => print("No spawn point nearby.".to_owned()),
+                }
+            }
+            "listspawnpt" => print(list_spawn_points(&state.spawn_points)),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_cvar::CvarRegistry;
+
+    use super::*;
+    use crate::cmd::{CommandBuffer, execute_string};
+    use crate::input::{KButtons, KeyBindTable};
+    use crate::ui::ConsoleState;
+
+    fn spawn(index: u8, name: &str, team: Team, active: bool, origin: Vec3) -> SpawnPointInfo {
+        SpawnPointInfo {
+            index,
+            name: name.to_owned(),
+            team,
+            active,
+            origin: Some(origin),
+        }
+    }
+
+    fn spawns() -> BTreeMap<u8, SpawnPointInfo> {
+        [
+            spawn(1, "Axis Depot", Team::Axis, true, Vec3::new(0.0, 0.0, 0.0)),
+            spawn(2, "Allied Camp", Team::Allies, true, Vec3::new(100.0, 0.0, 0.0)),
+            spawn(3, "Forward Bunker", Team::Axis, false, Vec3::new(90.0, 0.0, 0.0)),
+            spawn(4, "Old City", Team::Axis, true, Vec3::new(500.0, 0.0, 0.0)),
+        ]
+        .into_iter()
+        .map(|s| (s.index - 1, s))
+        .collect()
+    }
+
+    /// Runs `lines` through the real command buffer resolution with the cgame commands added.
+    fn run(lines: &[&str], connected: bool) -> (Vec<String>, Vec<String>, ConsoleState) {
+        let mut registry = CommandRegistry::with_builtins();
+        register_cgame_commands(&mut registry);
+        let mut buffer = CommandBuffer::new();
+        let mut cvars = CvarRegistry::new();
+        let mut binds = KeyBindTable::empty();
+        let mut buttons = KButtons::default();
+        let mut console = ConsoleState::default();
+        console.scrollback.clear();
+        let mut ctx = CmdContext {
+            buffer: &mut buffer,
+            registry: &registry,
+            cvars: &mut cvars,
+            binds: &mut binds,
+            buttons: &mut buttons,
+            console: &mut console,
+            vfs: None,
+            connected,
+            dispatched: Vec::new(),
+            forwarded: Vec::new(),
+        };
+        for line in lines {
+            execute_string(&mut ctx, line);
+        }
+        let dispatched = ctx
+            .dispatched
+            .iter()
+            .map(|a| a.raw().trim().to_owned())
+            .collect();
+        let forwarded = ctx.forwarded.clone();
+        (dispatched, forwarded, console)
+    }
+
+    #[test]
+    fn console_game_commands_reach_the_server_when_connected() {
+        let (dispatched, forwarded, _) = run(
+            &["kill", "team r 1 23", "callvote map oasis", "follownext"],
+            true,
+        );
+        assert_eq!(dispatched, vec!["kill".to_owned()]);
+        assert_eq!(
+            forwarded,
+            vec![
+                "team r 1 23".to_owned(),
+                "callvote map oasis".to_owned(),
+                "follownext".to_owned()
+            ]
+        );
+        let (dispatched, forwarded, console) = run(&["kill", "follownext"], false);
+        assert!(dispatched.is_empty() && forwarded.is_empty());
+        assert!(
+            console
+                .scrollback
+                .iter()
+                .any(|l| l.contains("Unknown command"))
+        );
+    }
+
+    #[test]
+    fn class_builds_the_team_command_for_the_current_team() {
+        let args = CmdArgs::tokenize("class m");
+        // Axis Medic: MP40 (3) + Luger (2).
+        assert_eq!(class_command(&args, Team::Axis, 0).unwrap(), "team r 1 3 2");
+        assert_eq!(class_command(&args, Team::Allies, 4).unwrap(), "team b 1 8 37");
+        let eng = CmdArgs::tokenize("class e 2");
+        assert_eq!(class_command(&eng, Team::Axis, 0).unwrap(), "team r 2 23 2");
+        assert!(class_command(&CmdArgs::tokenize("class e 9"), Team::Axis, 0).is_err());
+        assert!(class_command(&CmdArgs::tokenize("class x"), Team::Axis, 0).is_err());
+        assert_eq!(
+            class_command(&args, Team::Spectator, 0).unwrap_err(),
+            "class: must be in a team."
+        );
+        assert!(class_command(&CmdArgs::tokenize("class"), Team::Axis, 0).is_err());
+    }
+
+    #[test]
+    fn spawn_point_listing_completion_and_closest() {
+        let s = spawns();
+        let text = list_spawn_points(&s);
+        assert!(text.contains("Auto Pick"));
+        assert!(text.contains("Axis Depot") && text.contains("Allied Camp"));
+        assert!(text.contains("^9[ 3] X Forward Bunker"));
+
+        let list: Vec<(u8, String)> = s.values().map(|p| (p.index, p.name.clone())).collect();
+        assert_eq!(
+            spawn_point_completions(&list, ""),
+            vec!["0", "1", "2", "3", "4"]
+        );
+        assert_eq!(spawn_point_completions(&list, "3"), vec!["3"]);
+
+        // The inactive bunker and the Allied camp are skipped for Axis.
+        assert_eq!(
+            closest_spawn_point(&s, Team::Axis, Vec3::new(95.0, 0.0, 0.0)),
+            Some(1)
+        );
+        assert_eq!(
+            closest_spawn_point(&s, Team::Allies, Vec3::new(400.0, 0.0, 0.0)),
+            Some(2)
+        );
+        assert_eq!(
+            setspawnpt_command(&CmdArgs::tokenize("setspawnpt 2")).unwrap(),
+            "setspawnpt 2"
+        );
+        assert!(setspawnpt_command(&CmdArgs::tokenize("setspawnpt")).is_err());
+    }
+}

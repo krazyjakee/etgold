@@ -1,8 +1,12 @@
 //! Integration bridge wiring `etgold-vfs`, `etgold-net`, `etgold-cgame`, `render`, `vfx`,
 //! `audio`, `input`, and `ui` into a cohesive Bevy 0.20 client runtime.
 
+pub mod cgame_cmds;
+pub mod download;
+pub mod lifecycle;
 pub mod master;
 pub mod net_loop;
+pub mod render_sync;
 pub mod viewmodels;
 pub mod world;
 
@@ -12,7 +16,7 @@ use bevy::prelude::*;
 use etgold_cgame::CGameRuntime;
 use etgold_net::{ConnectionState, NetClient};
 use etgold_shader::ShaderLibrary;
-use etgold_vfs::Vfs;
+use etgold_vfs::{Vfs, VfsConfig};
 use tracing::{debug, info, warn};
 
 use crate::audio::{AudioBusVolumes, AudioVfs, PlaySoundEvent};
@@ -21,7 +25,8 @@ use crate::input::{ConsoleCommandEvent, InputSettings};
 use crate::render::{LoadMapRequest, MapVfsResource, RenderSettings, VisualPreset};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
-    ChatChannel, ChatSubmitEvent, CvarStore, EtDataPathConfirmedEvent, GraphicsPreset,
+    ChatChannel, ChatSubmitEvent, CvarStore, DownloadOverlayState, EtDataPathConfirmedEvent,
+    GraphicsPreset,
     GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel, PlayerClass,
     ServerBrowserActionEvent, ServerBrowserState, SettingsDraft, Team, UiScreen, VoteActionEvent,
     VsayEvent,
@@ -45,6 +50,8 @@ pub struct ClientGameSession {
     pub net: Option<NetClient>,
     /// Client loop phase, collision map, and pending cgame output.
     pub link: LinkState,
+    /// Missing `.pk3` autodownload batch.
+    pub download: download::DownloadDriver,
 }
 
 impl ClientGameSession {
@@ -67,6 +74,7 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<LiveFrame>()
             .init_resource::<LiveWorld>()
             .init_resource::<MasterRefresh>()
+            .add_systems(Startup, cgame_cmds::register_cgame_commands_system)
             .add_systems(PreUpdate, net_loop::net_receive_system)
             .add_systems(
                 Update,
@@ -78,14 +86,21 @@ impl Plugin for EtBridgePlugin {
                     handle_browser_and_match_actions_system.before(CmdSystems::Execute),
                     net_loop::finish_loading_system,
                     master::poll_master_refresh_system,
+                    download_frame_system,
+                    render_sync::sync_server_render_state_system,
+                    lifecycle::sync_connection_ui_system,
+                    lifecycle::handle_connection_ui_actions_system
+                        .before(CmdSystems::Execute),
                 ),
             )
             .add_systems(
                 Update,
                 (
                     handle_bridge_local_commands_system,
+                    cgame_cmds::handle_cgame_commands_system,
                     forward_commands_to_server_system,
                 )
+                    .chain()
                     .after(CmdSystems::Execute),
             )
             .add_systems(
@@ -103,31 +118,97 @@ impl Plugin for EtBridgePlugin {
     }
 }
 
+/// Mounts `config` and shares the VFS with the session, renderer and audio.
+fn install_vfs(
+    commands: &mut Commands,
+    session: &mut ClientGameSession,
+    config: VfsConfig,
+) -> Result<(), String> {
+    let vfs = Vfs::mount(config.clone()).map_err(|e| e.to_string())?;
+    info!(
+        base = %config.base_path.display(),
+        game = %config.fs_game,
+        "Mounted ETGold VFS"
+    );
+    let shaders = Arc::new(ShaderLibrary::load_from_vfs(&vfs));
+    let shared = Arc::new(vfs);
+    session.vfs = Some(Arc::clone(&shared));
+    commands.insert_resource(MapVfsResource {
+        vfs: Arc::clone(&shared),
+        shaders,
+    });
+    commands.insert_resource(AudioVfs(shared));
+    Ok(())
+}
+
 fn handle_vfs_path_confirmed_system(
     mut commands: Commands,
     mut reader: MessageReader<EtDataPathConfirmedEvent>,
     mut session: ResMut<ClientGameSession>,
 ) {
     for ev in reader.read() {
-        match Vfs::mount(ev.0.clone()) {
-            Ok(vfs) => {
-                info!(
-                    base = %ev.0.base_path.display(),
-                    game = %ev.0.fs_game,
-                    "Mounted ETGold VFS from confirmed data directory"
-                );
-                let shaders = Arc::new(ShaderLibrary::load_from_vfs(&vfs));
-                let shared = Arc::new(vfs);
-                session.vfs = Some(Arc::clone(&shared));
-                commands.insert_resource(MapVfsResource {
-                    vfs: Arc::clone(&shared),
-                    shaders,
-                });
-                commands.insert_resource(AudioVfs(shared));
-            }
-            Err(err) => {
-                warn!("Failed to mount ETGold VFS: {err}");
-            }
+        if let Err(err) = install_vfs(&mut commands, &mut session, ev.0.clone()) {
+            warn!("Failed to mount ETGold VFS: {err}");
+        }
+    }
+}
+
+/// `Update`: HTTP download progress, the download modal, and `Com_DownloadsComplete`
+/// (remount the VFS so the new paks are visible, then `donedl` or `reconnect`).
+fn download_frame_system(
+    time: Res<Time<Real>>,
+    mut commands: Commands,
+    mut session: ResMut<ClientGameSession>,
+    mut overlay: ResMut<DownloadOverlayState>,
+    mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
+) {
+    let session = &mut *session;
+    if !session.download.is_active() {
+        if overlay.active {
+            overlay.active = false;
+        }
+        return;
+    }
+
+    let step = session.download.poll_http();
+    if let Some(net) = session.net.as_mut() {
+        for cmd in step.commands {
+            let _ = net.queue_reliable_command(cmd);
+        }
+    }
+    if let Some(err) = step.error {
+        session.download.reset();
+        if let Some(net) = session.net.as_mut() {
+            let _ = net.disconnect();
+        }
+        session.link.drop_reason = Some(err);
+        return;
+    }
+
+    if let Some((progress, rate)) = session.download.progress(time.elapsed_secs_f64()) {
+        overlay.update_from_progress(&progress, rate);
+        overlay.transport_label = format!(
+            "{} {}/{}",
+            session.download.transport_label(),
+            session.download.file_number(),
+            session.download.total_files
+        );
+        overlay.cancel_requested = false;
+    }
+
+    if session.download.complete {
+        session.download.complete = false;
+        overlay.active = false;
+        if let Some(config) = session.vfs.as_ref().map(|v| v.config().clone())
+            && let Err(err) = install_vfs(&mut commands, session, config)
+        {
+            warn!("Failed to remount the VFS after downloading: {err}");
+        }
+        if std::mem::take(&mut session.download.reconnect_after) {
+            cmd_writer.write(ConsoleCommandEvent("reconnect".to_owned()));
+        } else if let Some(net) = session.net.as_mut() {
+            info!("downloads complete; requesting the gamestate");
+            let _ = net.queue_reliable_command("donedl");
         }
     }
 }
@@ -221,11 +302,11 @@ fn handle_bridge_local_commands_system(
             "connect" => net_loop::connect(&mut session, &cvars.0, args, now).map(|addr| {
                 info!(server = %addr, "Connecting");
                 console.write(ConsolePrintEvent(format!("Connecting to {addr}...")));
-                next_screen.set(UiScreen::InGame);
+                next_screen.set(UiScreen::Connecting);
             }),
             "reconnect" => net_loop::reconnect(&mut session, &cvars.0, now).map(|addr| {
                 console.write(ConsolePrintEvent(format!("Reconnecting to {addr}...")));
-                next_screen.set(UiScreen::InGame);
+                next_screen.set(UiScreen::Connecting);
             }),
             "disconnect" => {
                 net_loop::disconnect(&mut session);
@@ -283,10 +364,11 @@ fn handle_browser_and_match_actions_system(
     mut sound_writer: MessageWriter<PlaySoundEvent>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     mut next_screen: ResMut<NextState<UiScreen>>,
-    session: Res<ClientGameSession>,
+    mut session: ResMut<ClientGameSession>,
     limbo: Res<LimboViewModel>,
     mut refresh: ResMut<MasterRefresh>,
     mut browser: ResMut<ServerBrowserState>,
+    cvars: Res<CvarStore>,
 ) {
     let mut queue = |text: String| {
         cmd_writer.write(ConsoleCommandEvent(text));
@@ -300,36 +382,45 @@ fn handle_browser_and_match_actions_system(
             }
             ServerBrowserActionEvent::RefreshMasterList => {
                 info!("Master server refresh requested");
-                browser.servers.clear();
-                browser.status_message = "Querying master servers...".to_owned();
-                refresh.start();
+                master::clear_rows_for(&mut browser, &refresh, false);
+                browser.status_message = match refresh.start(&cvars) {
+                    Ok(()) => "Querying master servers...".to_owned(),
+                    Err(err) => format!("Master server query failed: {err}"),
+                };
+            }
+            ServerBrowserActionEvent::RefreshLan => {
+                master::clear_rows_for(&mut browser, &refresh, true);
+                browser.status_message = match refresh.start_lan(&cvars) {
+                    Ok(()) => "Searching the local network...".to_owned(),
+                    Err(err) => format!("LAN query failed: {err}"),
+                };
+            }
+            ServerBrowserActionEvent::RequestStatus(addr) => {
+                refresh.request_status(&cvars, *addr);
             }
             ServerBrowserActionEvent::CancelDownload => {
+                // ET:Legacy's download cancel disconnects (`stopdl` + `disconnect`).
+                let downloading = session.download.is_active();
+                if downloading && let Some(net) = session.net.as_mut() {
+                    let _ = net.queue_reliable_command("stopdl");
+                }
+                net_loop::disconnect(&mut session);
+                browser.status_message = "Download cancelled.".to_owned();
                 next_screen.set(UiScreen::ServerBrowser);
             }
         }
     }
 
+    // Limbo selections stay local until Commit (`CG_LimboPanel_SendSetupMsg`), which sends the
+    // `team <t> <class> <weapon>` and `setspawnpt` commands.
     for ev in limbo_reader.read() {
         match ev {
-            LimboActionEvent::JoinTeam(team) => queue(format!("team {}", team_letter(*team))),
-            LimboActionEvent::SelectClass(class) => {
-                queue(format!("class {}", class_letter(*class)));
-            }
-            LimboActionEvent::SelectWeapon(name) => {
-                if let Some(weapon) = weapon_number(name) {
-                    queue(format!(
-                        "class {} {weapon}",
-                        class_letter(limbo.selected_class)
-                    ));
-                }
-            }
-            LimboActionEvent::SelectSpawn(id) => queue(format!("setspawnpt {id}")),
             LimboActionEvent::ConfirmAndClose => {
                 for command in limbo_commit_commands(&limbo) {
                     queue(command);
                 }
             }
+            other => debug!(action = ?other, "limbo selection"),
         }
     }
 
@@ -406,7 +497,7 @@ const fn class_number(class: PlayerClass) -> u8 {
 
 /// Wraps `arg` in quotes for the command tokenizer (which has no escaping, so embedded
 /// quotes and line breaks are dropped).
-fn quote_arg(arg: &str) -> String {
+pub(crate) fn quote_arg(arg: &str) -> String {
     let clean: String = arg
         .chars()
         .filter(|c| !matches!(c, '"' | '\n' | '\r'))
@@ -423,17 +514,6 @@ fn team_letter(team: Team) -> &'static str {
     }
 }
 
-/// `class` command letter.
-fn class_letter(class: PlayerClass) -> &'static str {
-    match class {
-        PlayerClass::Soldier => "s",
-        PlayerClass::Medic => "m",
-        PlayerClass::Engineer => "e",
-        PlayerClass::FieldOps => "f",
-        PlayerClass::CovertOps => "c",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -444,7 +524,6 @@ mod tests {
         let say = CmdArgs::tokenize(&format!("say {}", quote_arg("hi; \"there\"\n")));
         assert_eq!(say.tokens(), ["say", "hi; there"]);
         assert_eq!(team_letter(Team::Allies), "b");
-        assert_eq!(class_letter(PlayerClass::CovertOps), "c");
     }
 
     #[test]

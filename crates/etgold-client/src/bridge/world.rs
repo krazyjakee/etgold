@@ -9,7 +9,6 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use etgold_cgame::{CGameRenderEvent, Team as CgTeam};
 use etgold_models::Md3Model;
 use etgold_vfs::Vfs;
@@ -18,10 +17,9 @@ use tracing::debug;
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::ClearLoopingSoundsEvent;
-use crate::input::InputState;
 use crate::render::{
-    FreeCamController, InlineBrushModel, MapVfsResource, TextureCache, et_angles_to_bevy_quat,
-    et_to_bevy_pos, evaluated_mesh_to_bevy_mesh,
+    FreeCamController, InlineBrushModel, MapVfsResource, SkyPortalCamera, TextureCache,
+    et_angles_to_bevy_quat, et_to_bevy_pos, evaluated_mesh_to_bevy_mesh,
 };
 
 /// `entityType_t::ET_GENERAL`.
@@ -356,21 +354,19 @@ pub fn sync_live_entities_system(
     }
 }
 
-/// `PostUpdate`: drives the 3D camera from `CGameRenderEvent::CameraUpdate` while live, holds
-/// the free-cam, and locks the cursor while gameplay input is captured.
+/// `PostUpdate`: drives the main 3D camera from `CGameRenderEvent::CameraUpdate` while live and
+/// holds the free-cam (cursor grab is owned by `input/cursor.rs`).
 #[allow(clippy::type_complexity)]
 pub fn sync_live_camera_system(
     frame: Res<LiveFrame>,
-    input: Res<InputState>,
     mut cameras: Query<
         (
             &mut Transform,
             &mut Projection,
             Option<&mut FreeCamController>,
         ),
-        (With<Camera3d>, Without<LiveEntity>),
+        (With<Camera3d>, Without<LiveEntity>, Without<SkyPortalCamera>),
     >,
-    mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
     mut live_camera: Local<bool>,
 ) {
     if !frame.active {
@@ -380,28 +376,11 @@ pub fn sync_live_camera_system(
                     controller.enabled = true;
                 }
             }
-            if let Ok(mut options) = cursor.single_mut() {
-                options.grab_mode = CursorGrabMode::None;
-                options.visible = true;
-            }
             *live_camera = false;
         }
         return;
     }
     *live_camera = true;
-
-    if let Ok(mut options) = cursor.single_mut() {
-        let capture = input.capture_gameplay_input;
-        let mode = if capture {
-            CursorGrabMode::Locked
-        } else {
-            CursorGrabMode::None
-        };
-        if options.grab_mode != mode {
-            options.grab_mode = mode;
-            options.visible = !capture;
-        }
-    }
 
     let camera = frame.output.render.iter().rev().find_map(|ev| match ev {
         CGameRenderEvent::CameraUpdate {

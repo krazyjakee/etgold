@@ -31,7 +31,9 @@ use glam::Vec2;
 use tracing::{debug, info, warn};
 
 use super::ClientGameSession;
+use super::download::{missing_downloads, missing_pak_names, referenced_paks};
 use super::viewmodels;
+use crate::ui::connection::{ConnectionUiState, classify_drop};
 use crate::audio::{AudioBus, PlaySoundEvent, et_pos_to_bevy};
 use crate::input::InputState;
 use crate::render::{LoadMapRequest, LoadedMapAssets};
@@ -63,6 +65,8 @@ pub enum LinkPhase {
     Idle,
     /// `getchallenge` / `getinfo` / `connect` handshake until `svc_gamestate`.
     Handshake,
+    /// Gamestate received; fetching missing `.pk3`s before loading (`Com_InitDownloads`).
+    Downloading,
     /// Gamestate received; waiting for the renderer to load `map` before sending `cp`.
     Loading {
         /// Map name from `CS_SERVERINFO` `mapname`.
@@ -89,6 +93,8 @@ pub struct LinkState {
     pub last_view_angles: [f32; 2],
     /// Connection error raised during the frame, handled by the next [`net_receive_system`].
     pub drop_reason: Option<String>,
+    /// Referenced paks that are not mounted (`com_missingFiles`), appended to drop reasons.
+    pub missing_paks: Vec<String>,
 }
 
 impl LinkState {
@@ -301,6 +307,7 @@ pub fn reconnect(
     now_secs: f64,
 ) -> Result<SocketAddr, String> {
     reset_game(session);
+    session.download.reset();
     let addr = ensure_client(session, cvars)?
         .reconnect()
         .map_err(|e| e.to_string())?;
@@ -311,6 +318,7 @@ pub fn reconnect(
 /// `disconnect`: sends the reliable `disconnect` and tears the level down. The idle client is
 /// kept for OOB queries.
 pub fn disconnect(session: &mut ClientGameSession) {
+    session.download.reset();
     if let Some(net) = session.net.as_mut() {
         let _ = net.disconnect();
     }
@@ -403,11 +411,11 @@ pub fn net_receive_system(
     mut load_map: MessageWriter<LoadMapRequest>,
     mut sounds: MessageWriter<PlaySoundEvent>,
     mut next_screen: ResMut<NextState<UiScreen>>,
+    mut connection_ui: ResMut<ConnectionUiState>,
 ) {
     let now_secs = time.elapsed_secs_f64();
     let session = &mut *session;
     let mut dropped = session.link.drop_reason.take();
-    let mut redirect = None;
 
     if let Some(net) = session.net.as_mut() {
         // 1. Runtime cvars and userinfo changes.
@@ -456,9 +464,45 @@ pub fn net_receive_system(
                         let _ = net.disconnect();
                         break;
                     }
+
+                    // `Com_InitDownloads`: fetch referenced paks we do not have.
+                    if let Some(vfs) = session.vfs.as_deref() {
+                        let referenced = referenced_paks(&gs.system_info());
+                        let have: std::collections::HashSet<i32> =
+                            vfs.paks().iter().map(|p| p.checksum).collect();
+                        session.link.missing_paks = missing_pak_names(&referenced, &have);
+                        let allow = cvars.0.get_i32("cl_allowDownload").unwrap_or(1) != 0;
+                        let home = vfs.config().home_path.clone();
+                        if allow && !session.link.missing_paks.is_empty() {
+                            match missing_downloads(
+                                &referenced,
+                                &have,
+                                |rel| home.join(rel).exists(),
+                                session.download.downloaded(),
+                            ) {
+                                Ok(files) if !files.is_empty() => {
+                                    info!(count = files.len(), "downloading missing paks");
+                                    session.link.phase = LinkPhase::Downloading;
+                                    session.link.phase_started_secs = now_secs;
+                                    for cmd in session.download.start(files, home) {
+                                        let _ = net.queue_reliable_command(cmd);
+                                    }
+                                    continue;
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    dropped = Some(err);
+                                    let _ = net.disconnect();
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     info!(map = %map, "gamestate received; loading server map");
+                    let missing = std::mem::take(&mut session.link.missing_paks);
                     session.link =
                         LinkState::enter(LinkPhase::Loading { map: map.clone() }, now_secs);
+                    session.link.missing_paks = missing;
                     load_map.write(LoadMapRequest { map_name: map });
                 }
                 ClientEvent::ServerCommand { command, .. } => {
@@ -491,7 +535,22 @@ pub fn net_receive_system(
                     }
                 }
                 ClientEvent::Print { message, .. } => print_console(&mut console, &message),
-                ClientEvent::Redirect(url) => redirect = Some(url),
+                // The following `Disconnected(et://...)` opens the redirect confirmation.
+                ClientEvent::Redirect(url) => {
+                    console.write(ConsolePrintEvent(format!("Server is full, redirect to: {url}")));
+                }
+                ClientEvent::Download(msg) => {
+                    let step = session.download.on_message(msg);
+                    for cmd in step.commands {
+                        let _ = net.queue_reliable_command(cmd);
+                    }
+                    if let Some(err) = step.error {
+                        dropped = Some(err);
+                        session.download.reset();
+                        let _ = net.disconnect();
+                        break;
+                    }
+                }
                 ClientEvent::Oob(OobPacket::InfoResponse(info)) => {
                     console.write(ConsolePrintEvent(format!(
                         "{}: {}ms",
@@ -504,9 +563,7 @@ pub fn net_receive_system(
                 ClientEvent::Disconnected(reason) => {
                     dropped = Some(reason.unwrap_or_else(|| "Disconnected from server".to_owned()));
                 }
-                ClientEvent::ChallengeReceived(_)
-                | ClientEvent::Download(_)
-                | ClientEvent::Oob(_) => {}
+                ClientEvent::ChallengeReceived(_) | ClientEvent::Oob(_) => {}
             }
         }
 
@@ -538,29 +595,30 @@ pub fn net_receive_system(
     if let Some(reason) = dropped {
         warn!(%reason, "connection closed");
         let was_live = session.link.phase != LinkPhase::Idle;
+        // `DL_FLAG_DISCON`: the server drops us while the HTTP download continues; the
+        // download system reconnects when it finishes.
+        let www_disconnect = session.download.reconnect_after && session.download.is_active();
+        let missing = std::mem::take(&mut session.link.missing_paks);
         reset_game(session);
-        session.target_server = None;
         print_console(&mut console, &reason);
-        browser.status_message = reason;
-        if was_live && redirect.is_none() {
-            next_screen.set(UiScreen::ServerBrowser);
+        if www_disconnect {
+            return;
         }
-    }
-
-    if let Some(url) = redirect {
-        console.write(ConsolePrintEvent(format!("Redirected to {url}")));
-        reset_game(session);
-        match session
-            .net
-            .as_mut()
-            .map(|n| n.connect_to(&url, AddressFamily::Any))
-        {
-            Some(Ok(_)) => {
-                session.link = LinkState::enter(LinkPhase::Handshake, now_secs);
-                session.target_server = Some(url);
-            }
-            Some(Err(err)) => console.write(ConsolePrintEvent(format!("Redirect failed: {err}"))),
-            None => {}
+        let server = session
+            .target_server
+            .take()
+            .map(|t| super::lifecycle::display_server(&t))
+            .unwrap_or_default();
+        session.download.reset();
+        let mut message = reason.clone();
+        if !missing.is_empty() && reason.to_ascii_lowercase().contains("pk3") {
+            message.push_str("\n\nThe following packs are missing:\n");
+            message.push_str(&missing.join("\n"));
+        }
+        browser.status_message = reason;
+        connection_ui.dialog = Some(classify_drop(&message, &server));
+        if was_live {
+            next_screen.set(UiScreen::ServerBrowser);
         }
     }
 }
@@ -627,6 +685,8 @@ pub fn net_frame_system(
         return;
     }
     let cgame_running = session.link.phase == LinkPhase::Active;
+    // `CL_ReadyToSendPacket` skips the one-packet-a-second limit while downloading.
+    let downloading = session.download.is_active();
 
     // CL_SetCGameTime.
     let realtime_ms = time.elapsed().as_millis() as i32;
@@ -665,7 +725,13 @@ pub fn net_frame_system(
         .0
         .get_i32("cl_maxpackets")
         .unwrap_or(DEFAULT_MAX_PACKETS);
-    if ready_to_send_packet(state, cgame_running, since_last_send_ms, max_packets, lan)
+    if ready_to_send_packet(
+        state,
+        cgame_running || downloading,
+        since_last_send_ms,
+        max_packets,
+        lan,
+    )
         && let Err(err) = net.send_packet(false)
     {
         debug!(%err, "failed to send client packet");
