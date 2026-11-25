@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::CGameRuntime;
+use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_net::{ConnectionState, NetClient};
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::{Vfs, VfsConfig};
@@ -76,7 +77,14 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<LiveWorld>()
             .init_resource::<MasterRefresh>()
             .init_resource::<auto_actions::AutoActionState>()
-            .add_systems(Startup, cgame_cmds::register_cgame_commands_system)
+            .init_resource::<world::ZoomOverlayState>()
+            .add_systems(
+                Startup,
+                (
+                    cgame_cmds::register_cgame_commands_system,
+                    register_cgame_cvars_system,
+                ),
+            )
             .add_systems(PreUpdate, net_loop::net_receive_system)
             .add_systems(
                 Update,
@@ -116,6 +124,7 @@ impl Plugin for EtBridgePlugin {
                     world::sync_live_camera_system,
                 )
                     .chain()
+                    .before(crate::render::animate_characters_system)
                     .before(TransformSystems::Propagate),
             );
     }
@@ -220,6 +229,7 @@ fn sync_graphics_preset_system(
     mut reader: MessageReader<GraphicsPresetChangedEvent>,
     mut render_settings: ResMut<RenderSettings>,
     mut vfx_quality: ResMut<VfxQuality>,
+    mut cvars: ResMut<CvarStore>,
 ) {
     for ev in reader.read() {
         let (vp, vq) = match ev.0 {
@@ -229,6 +239,37 @@ fn sync_graphics_preset_system(
         };
         render_settings.set_preset(vp);
         *vfx_quality = vq;
+        crate::vfx::gore::apply_gore_preset(
+            &mut cvars.0,
+            ev.0 == GraphicsPreset::CompetitiveClassic,
+        );
+    }
+}
+
+/// `Startup`: registers the cgame's view / weapon cvars ([`etgold_cgame::CGAME_CVARS`]).
+fn register_cgame_cvars_system(cvars: Option<ResMut<CvarStore>>) {
+    if let Some(mut cvars) = cvars {
+        register_cgame_cvars(&mut cvars.0);
+    }
+}
+
+/// Registers every [`etgold_cgame::CGAME_CVARS`] entry that is not defined yet with its
+/// ET:Legacy default; `cg_uinfo` is always (re)registered so it carries `USERINFO | ROM`.
+pub fn register_cgame_cvars(reg: &mut CvarRegistry) {
+    for def in etgold_cgame::CGAME_CVARS {
+        let mut flags = CvarFlags::empty();
+        if def.archive {
+            flags |= CvarFlags::ARCHIVE;
+        }
+        if def.userinfo {
+            flags |= CvarFlags::USERINFO | CvarFlags::ROM;
+        }
+        if def.cheat {
+            flags |= CvarFlags::CHEAT;
+        }
+        if def.userinfo || reg.get(def.name).is_none() {
+            let _ = reg.register(def.name, def.default, flags);
+        }
     }
 }
 
@@ -325,6 +366,15 @@ fn handle_bridge_local_commands_system(
             }
             "configstrings" => {
                 net_loop::print_console(&mut console, &net_loop::configstrings_text(&session));
+                Ok(())
+            }
+            // `CG_ConsoleCommand` weapon / zoom subset; queued output (reload, `-zoom`, sounds)
+            // is delivered with the next cgame frame.
+            "weaponbank" | "weapon" | "weapnext" | "weapprev" | "weapnextinbank"
+            | "weapprevinbank" | "weaplastused" | "weapalt" | "zoomin" | "zoomout" => {
+                if let Some(out) = session.cgame.weapon_command(args) {
+                    session.link.pending_output.extend(out);
+                }
                 Ok(())
             }
             _ => Ok(()),
@@ -521,6 +571,20 @@ fn team_letter(team: Team) -> &'static str {
 mod tests {
     use super::*;
     use etgold_cvar::CmdArgs;
+
+    #[test]
+    fn cgame_cvars_register_without_clobbering_and_uinfo_is_userinfo() {
+        let mut reg = CvarRegistry::new();
+        let _ = reg.register("cg_fov", "100", CvarFlags::ARCHIVE);
+        register_cgame_cvars(&mut reg);
+        assert_eq!(reg.get_str("cg_fov"), Some("100"));
+        assert_eq!(reg.get_str("cg_zoomDefaultSniper"), Some("20"));
+        assert!(reg.get("cg_thirdPerson").unwrap().flags().contains(CvarFlags::CHEAT));
+        let uinfo = reg.get("cg_uinfo").unwrap();
+        assert!(uinfo.flags().contains(CvarFlags::USERINFO));
+        assert!(reg.force_set("cg_uinfo", "0 0 125").is_ok());
+        assert_eq!(reg.get_str("cg_uinfo"), Some("0 0 125"));
+    }
 
     #[test]
     fn menu_commands_tokenize_back_to_their_arguments() {

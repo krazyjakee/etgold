@@ -7,6 +7,7 @@
 //! [`et_dir_to_bevy`].
 
 pub mod decals;
+pub mod gore;
 pub mod lights;
 pub mod particles;
 pub mod smoke;
@@ -19,6 +20,7 @@ pub use decals::{
     DECAL_SURFACE_OFFSET, DEFAULT_DECAL_CAP, DecalAssets, DecalKind, DecalPool, DecalSlot,
     SpawnDecalEvent, compute_decal_transform,
 };
+pub use gore::{GORE_CVARS, GoreSettings};
 pub use lights::{
     ActiveCombatLight, AllocationOutcome, BURNING_TANK_DECAY_SEC, CombatLightKind, CombatLightPool,
     CombatLightRequest, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
@@ -73,6 +75,7 @@ impl Plugin for EtVfxPlugin {
         app.init_resource::<VfxQuality>()
             .init_resource::<CombatLightPool>()
             .init_resource::<DecalPool>()
+            .init_resource::<GoreSettings>()
             .init_resource::<WeatherConfig>()
             .init_resource::<SkyCeilingMap>()
             .init_resource::<MapFogSettings>()
@@ -85,19 +88,25 @@ impl Plugin for EtVfxPlugin {
                     particles::init_vfx_presets,
                     decals::init_decal_assets,
                     weather::init_weather_assets,
+                    gore::register_gore_cvars_system,
                 ),
             )
             .add_systems(
                 Update,
                 (
                     lights::sync_light_budget_from_quality,
+                    gore::sync_gore_settings_system.before(particles::handle_spawn_vfx_events),
                     particles::handle_spawn_vfx_events,
+                    particles::tick_tracers,
                     particles::tick_ephemeral_vfx,
                     particles::tick_shell_casings,
                     smoke::tick_smoke_plumes,
                     lights::handle_combat_light_events,
                     lights::tick_combat_light_pool,
-                    decals::handle_spawn_decal_events,
+                    decals::handle_spawn_decal_events
+                        .after(gore::sync_gore_settings_system)
+                        .after(particles::handle_spawn_vfx_events),
+                    decals::expire_decals,
                     weather::tick_weather_particles,
                     weather::sync_map_fog_to_cameras,
                 ),

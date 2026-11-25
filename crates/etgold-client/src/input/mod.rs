@@ -426,6 +426,8 @@ pub struct InputState {
     pub joystick_axes: [f32; movement::JOY_AXES],
     /// Most recently assembled `usercmd_t` frame.
     pub last_user_cmd: UserCmd,
+    /// `cl.cgameSensitivity` from `trap_SetUserCmdValue` (zoom sensitivity; `1.0` unzoomed).
+    pub cgame_sensitivity: f32,
     /// Integer real-time msec at the previous frame, for [`Self::frame_msec`].
     last_frame_ms: Option<u64>,
 }
@@ -445,6 +447,7 @@ impl Default for InputState {
             double_tap: DoubleTapState::default(),
             joystick_axes: [0.0; movement::JOY_AXES],
             last_user_cmd: UserCmd::default(),
+            cgame_sensitivity: 1.0,
             last_frame_ms: None,
         }
     }
@@ -488,6 +491,22 @@ impl InputState {
             mlook,
             strafe,
         }
+    }
+
+    /// `CL_MouseMove`: `mx *= cl.cgameSensitivity` after acceleration, i.e. both the base
+    /// sensitivity and the acceleration term scale by the cgame zoom sensitivity.
+    fn scale_mouse_params(
+        mut params: movement::MouseMoveParams,
+        cgame_sensitivity: f32,
+    ) -> movement::MouseMoveParams {
+        let scale = if cgame_sensitivity.is_finite() {
+            cgame_sensitivity.max(0.0)
+        } else {
+            1.0
+        };
+        params.sensitivity *= scale;
+        params.accel *= scale;
+        params
     }
 
     fn clamp_angles(&mut self) {
@@ -564,7 +583,10 @@ impl InputState {
             &mut cmd,
             mouse,
             frame_msec,
-            &Self::mouse_params(settings, strafe, mlook),
+            &Self::scale_mouse_params(
+                Self::mouse_params(settings, strafe, mlook),
+                self.cgame_sensitivity,
+            ),
         );
 
         if settings.joy.enabled && settings.joy.use_analog {
@@ -902,6 +924,36 @@ mod tests {
 
         state.apply_mouse_delta(Vec2::new(0.0, -200_000.0), 0.016, &settings);
         assert!((state.view_angles_deg[0] + 89.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cgame_zoom_sensitivity_scales_mouse_turning() {
+        let settings = InputSettings {
+            sensitivity: 2.0,
+            cl_mouse_accel: 0.5,
+            ..InputSettings::default()
+        };
+        let turn = |scale: f32| {
+            let mut state = InputState {
+                cgame_sensitivity: scale,
+                ..InputState::default()
+            };
+            state.pending_mouse = Vec2::new(-100.0, 0.0);
+            let _ = state.create_cmd(&settings, 8);
+            state.view_angles_deg[1]
+        };
+        let full = turn(1.0);
+        assert!(full > 0.0);
+        assert!((turn(0.25) - full * 0.25).abs() < 1e-3);
+        assert_eq!(turn(0.0), 0.0);
+        assert!((turn(f32::NAN) - full).abs() < 1e-4);
+
+        let p = InputState::scale_mouse_params(
+            InputState::mouse_params(&settings, false, true),
+            0.5,
+        );
+        assert!((p.sensitivity - 1.0).abs() < 1e-6);
+        assert!((p.accel - 0.25).abs() < 1e-6);
     }
 
     #[test]

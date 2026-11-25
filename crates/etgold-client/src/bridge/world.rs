@@ -1,16 +1,17 @@
 //! Live world presentation from cgame render events: interpolated entity sync (players,
-//! projectiles, `.md3` game models), inline brush movers, and the first-person camera.
+//! projectiles, `.md3` / `.mdc` game models), inline brush movers, and the first-person camera.
 //!
-//! Players are drawn as team-colored capsules until skeletal `.char` / `.mdm` characters are
-//! driven by the animation scripts.
+//! Players are animated skeletal `.char` characters; a team-colored capsule stands in when the
+//! character cannot be loaded.
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::{CGameRenderEvent, Team as CgTeam};
-use etgold_models::Md3Model;
+use etgold_cgame::{CGameModule, CGameRenderEvent, InterpolatedEntity, Team as CgTeam};
+use etgold_models::{Md3Model, character_file};
+use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
 use tracing::debug;
 
@@ -18,8 +19,9 @@ use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::ClearLoopingSoundsEvent;
 use crate::render::{
-    FreeCamController, InlineBrushModel, MapVfsResource, SkyPortalCamera, TextureCache,
-    et_angles_to_bevy_quat, et_to_bevy_pos, evaluated_mesh_to_bevy_mesh,
+    CharacterAnimState, CharacterCache, FreeCamController, InlineBrushModel, MapVfsResource,
+    ModelAssetCtx, SkyPortalCamera, TextureCache, et_angles_to_bevy_quat, et_to_bevy_pos,
+    evaluated_mesh_to_bevy_mesh, spawn_player_character,
 };
 
 /// `entityType_t::ET_GENERAL`.
@@ -40,6 +42,23 @@ const PLAYER_CAPSULE_LENGTH: f32 = 72.0 - 2.0 * PLAYER_RADIUS;
 /// Capsule center above the entity origin (`(48 + -24) / 2`).
 const PLAYER_CENTER_HEIGHT: f32 = 12.0;
 
+/// Zoom / view flags from the latest `CameraUpdate`, for HUD overlays (scope, binoculars).
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Default)]
+pub struct ZoomOverlayState {
+    /// Sniper scope overlay active (`cg.zoomed`).
+    pub scoped: bool,
+    /// Binocular overlay active (`cg.zoomedBinoc`).
+    pub binoculars: bool,
+    /// Third-person or death camera (`cg.renderingThirdPerson`).
+    pub third_person: bool,
+    /// Mouse sensitivity multiplier (`cg.zoomSensitivity`).
+    pub zoom_sensitivity: f32,
+}
+
+/// Marks first-person viewmodel (weapon / hands) entities, hidden in third person.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct FirstPersonViewModel;
+
 /// Marks a spawned live world entity.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveEntity {
@@ -50,6 +69,8 @@ pub struct LiveEntity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LiveVisual {
     Player(CgTeam),
+    /// Skeletal character (`.char` path); falls back to the team capsule.
+    Character(String),
     Missile,
     Model(String),
 }
@@ -79,6 +100,7 @@ struct AssetCtx<'a> {
     images: &'a mut Assets<Image>,
     textures: &'a mut TextureCache,
     vfs: Option<&'a Vfs>,
+    shaders: Option<&'a ShaderLibrary>,
 }
 
 /// Bevy rotation for a model whose local ET forward (`+X`) should face `angles_deg`.
@@ -129,10 +151,29 @@ fn load_md3_parts(path: &str, ctx: &mut AssetCtx<'_>) -> Option<ModelParts> {
     (!parts.is_empty()).then(|| Arc::new(parts))
 }
 
+/// Whether a server model path is a vertex model the bridge can load (`.md3`, or `.mdc`
+/// which `Md3Model::load_from_vfs` falls back to).
+#[must_use]
+pub fn is_vertex_model_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".md3") || lower.ends_with(".mdc")
+}
+
+/// Team capsule used when a character file cannot be loaded.
+fn character_fallback_team(char_path: &str) -> CgTeam {
+    if char_path.contains("/axis/") {
+        CgTeam::Axis
+    } else {
+        CgTeam::Allies
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_visual(
     commands: &mut Commands,
     assets: &mut LiveAssets,
     ctx: &mut AssetCtx<'_>,
+    cache: &mut CharacterCache,
     visual: &LiveVisual,
     entity_num: i32,
     transform: Transform,
@@ -145,7 +186,25 @@ fn spawn_visual(
             Visibility::Inherited,
         ))
         .id();
+    let mut visual = visual;
+    let fallback;
+    if let LiveVisual::Character(path) = visual {
+        let mut m = ModelAssetCtx {
+            meshes: &mut *ctx.meshes,
+            materials: &mut *ctx.materials,
+            images: &mut *ctx.images,
+            textures: &mut *ctx.textures,
+            vfs: ctx.vfs,
+            shaders: ctx.shaders,
+        };
+        if spawn_player_character(commands, &mut m, cache, root, path, entity_num) {
+            return root;
+        }
+        fallback = LiveVisual::Player(character_fallback_team(path));
+        visual = &fallback;
+    }
     let children: Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)> = match visual {
+        LiveVisual::Character(_) => Vec::new(),
         LiveVisual::Player(team) => {
             let mesh = assets
                 .player_mesh
@@ -228,6 +287,8 @@ pub fn sync_live_entities_system(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut textures: ResMut<TextureCache>,
+    mut characters: ResMut<CharacterCache>,
+    mut anim_states: Query<&mut CharacterAnimState>,
     mut transforms: Query<&mut Transform, With<LiveEntity>>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility), Without<LiveEntity>>,
     mut clear_loops: MessageWriter<ClearLoopingSoundsEvent>,
@@ -254,7 +315,14 @@ pub fn sync_live_entities_system(
         images: &mut *images,
         textures: &mut *textures,
         vfs: vfs.as_ref().map(|r| &*r.vfs),
+        shaders: vfs.as_ref().map(|r| &*r.shaders),
     };
+    let interpolated: HashMap<i32, &InterpolatedEntity> = session
+        .cgame
+        .interpolated_entities()
+        .iter()
+        .map(|e| (e.number, e))
+        .collect();
     let mut seen = HashSet::new();
     let mut brush_poses: HashMap<usize, Transform> = HashMap::new();
 
@@ -285,21 +353,23 @@ pub fn sync_live_entities_system(
         }
         let (visual, rotation) = match *e_type {
             ET_PLAYER => {
-                let team = session
-                    .cgame
-                    .state
-                    .players
-                    .get(entity_num)
-                    .map_or(CgTeam::Free, |p| p.team);
+                let player = session.cgame.state.players.get(entity_num);
+                let team = player.map_or(CgTeam::Free, |p| p.team);
                 if team == CgTeam::Spectator {
                     continue;
                 }
-                let yaw_only = glam::Vec3::new(0.0, angles_deg.y, 0.0);
-                (LiveVisual::Player(team), model_rotation(yaw_only))
+                let class = player.map_or(0, |p| p.class as usize);
+                match character_file(team == CgTeam::Axis, class) {
+                    Some(path) => (LiveVisual::Character(path), Quat::IDENTITY),
+                    None => {
+                        let yaw_only = glam::Vec3::new(0.0, angles_deg.y, 0.0);
+                        (LiveVisual::Player(team), model_rotation(yaw_only))
+                    }
+                }
             }
             ET_MISSILE => (LiveVisual::Missile, model_rotation(*angles_deg)),
             ET_GENERAL | ET_MOVER | ET_GAMEMODEL => match model_path {
-                Some(path) if path.to_ascii_lowercase().ends_with(".md3") => {
+                Some(path) if is_vertex_model_path(path) => {
                     (LiveVisual::Model(path.clone()), model_rotation(*angles_deg))
                 }
                 _ => continue,
@@ -327,11 +397,28 @@ pub fn sync_live_entities_system(
                 &mut commands,
                 &mut world.assets,
                 &mut ctx,
+                &mut characters,
                 &visual,
                 *entity_num,
                 transform,
             );
             world.spawned.insert(*entity_num, (entity, visual));
+        }
+        // Networked animation state for the character rig (inserted on spawn, so it is
+        // available from the next frame).
+        if let (Some((entity, LiveVisual::Character(_))), Some(ent)) =
+            (world.spawned.get(entity_num), interpolated.get(entity_num))
+            && let Ok(mut anim) = anim_states.get_mut(*entity)
+        {
+            anim.set_entity_state(
+                ent.state.legs_anim,
+                ent.state.torso_anim,
+                *angles_deg,
+                ent.state.angles2.y,
+                ent.e_flags,
+                ent.weapon,
+                ent.velocity,
+            );
         }
     }
 
@@ -365,11 +452,21 @@ pub fn sync_live_camera_system(
             &mut Projection,
             Option<&mut FreeCamController>,
         ),
-        (With<Camera3d>, Without<LiveEntity>, Without<SkyPortalCamera>),
+        (
+            With<Camera3d>,
+            Without<LiveEntity>,
+            Without<SkyPortalCamera>,
+            Without<FirstPersonViewModel>,
+        ),
     >,
+    mut viewmodels: Query<&mut Visibility, With<FirstPersonViewModel>>,
+    mut zoom: ResMut<ZoomOverlayState>,
     mut live_camera: Local<bool>,
 ) {
     if !frame.active {
+        if *zoom != ZoomOverlayState::default() {
+            *zoom = ZoomOverlayState::default();
+        }
         if *live_camera {
             for (_, _, controller) in &mut cameras {
                 if let Some(mut controller) = controller {
@@ -387,22 +484,64 @@ pub fn sync_live_camera_system(
             origin,
             angles_deg,
             fov_x_deg,
+            fov_y_deg,
+            scoped,
+            binoculars,
+            zoom_sensitivity,
+            third_person,
             ..
-        } => Some((*origin, *angles_deg, *fov_x_deg)),
+        } => Some((
+            *origin,
+            *angles_deg,
+            *fov_x_deg,
+            *fov_y_deg,
+            ZoomOverlayState {
+                scoped: *scoped,
+                binoculars: *binoculars,
+                third_person: *third_person,
+                zoom_sensitivity: *zoom_sensitivity,
+            },
+        )),
         _ => None,
     });
+    if let Some((.., state)) = camera {
+        if *zoom != state {
+            *zoom = state;
+        }
+        let wanted = if state.third_person {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        for mut vis in &mut viewmodels {
+            if *vis != wanted {
+                *vis = wanted;
+            }
+        }
+    }
     for (mut transform, mut projection, controller) in &mut cameras {
         if let Some(mut controller) = controller {
             controller.enabled = false;
         }
-        let Some((origin, angles, fov_x)) = camera else {
+        let Some((origin, angles, fov_x, fov_y, _)) = camera else {
             continue;
         };
         transform.translation = et_to_bevy_pos(origin);
         transform.rotation = et_angles_to_bevy_quat(angles);
         if let Projection::Perspective(perspective) = &mut *projection {
-            perspective.fov = vertical_fov_rad(fov_x, perspective.aspect_ratio);
+            perspective.fov = projection_fov_y_rad(fov_x, fov_y, perspective.aspect_ratio);
         }
+    }
+}
+
+/// Vertical projection FOV (radians): the cgame's `refdef.fov_y`, or the conversion of
+/// `fov_x` at `aspect` when `fov_y` is unusable.
+#[must_use]
+pub fn projection_fov_y_rad(fov_x_deg: f32, fov_y_deg: f32, aspect: f32) -> f32 {
+    if fov_y_deg.is_finite() && fov_y_deg > 0.0 && fov_y_deg < 180.0 {
+        fov_y_deg.to_radians()
+    } else {
+        vertical_fov_rad(fov_x_deg, aspect)
     }
 }
 
@@ -417,6 +556,24 @@ mod tests {
         let model_forward = q * Vec3::X;
         let expected = et_to_bevy_pos(forward_et);
         assert!((model_forward - expected).length() < 1e-5);
+    }
+
+    #[test]
+    fn server_models_accept_md3_and_mdc() {
+        assert!(is_vertex_model_path("models/mapobjects/tree.MD3"));
+        assert!(is_vertex_model_path("models/mapobjects/flag.mdc"));
+        assert!(!is_vertex_model_path("models/players/body.mds"));
+        assert_eq!(
+            character_fallback_team("characters/temperate/axis/medic.char"),
+            CgTeam::Axis
+        );
+    }
+
+    #[test]
+    fn projection_prefers_cgame_fov_y() {
+        assert!((projection_fov_y_rad(90.0, 73.74, 16.0 / 9.0).to_degrees() - 73.74).abs() < 1e-4);
+        let fallback = projection_fov_y_rad(90.0, 0.0, 4.0 / 3.0).to_degrees();
+        assert!((fallback - 73.74).abs() < 0.01);
     }
 
     #[test]

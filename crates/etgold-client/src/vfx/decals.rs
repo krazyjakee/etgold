@@ -3,6 +3,8 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::vfx::gore::GoreSettings;
+
 /// Default ring-buffer capacity for persistent world decals.
 pub const DEFAULT_DECAL_CAP: usize = 256;
 
@@ -39,6 +41,8 @@ pub struct DecalSlot {
     pub radius: f32,
     pub kind: DecalKind,
     pub generation: u64,
+    /// Elapsed time (seconds) at which the decal is removed (`cg_markTime` / `cg_bloodTime`).
+    pub expires_at_secs: Option<f64>,
 }
 
 /// Ring-buffered pool capping persistent BSP decals (default: 256).
@@ -111,6 +115,19 @@ impl DecalPool {
         kind: DecalKind,
         entity: Option<Entity>,
     ) -> (usize, Option<DecalSlot>) {
+        self.push_with_expiry(pos, normal, radius, kind, entity, None)
+    }
+
+    /// [`Self::push`] with an expiry time (seconds on the clock passed to [`Self::expire`]).
+    pub fn push_with_expiry(
+        &mut self,
+        pos: Vec3,
+        normal: Vec3,
+        radius: f32,
+        kind: DecalKind,
+        entity: Option<Entity>,
+        expires_at_secs: Option<f64>,
+    ) -> (usize, Option<DecalSlot>) {
         let idx = self.write_cursor;
         self.generation += 1;
         let new_slot = DecalSlot {
@@ -120,6 +137,7 @@ impl DecalPool {
             radius: radius.max(0.5),
             kind,
             generation: self.generation,
+            expires_at_secs,
         };
 
         let evicted = self.slots[idx].replace(new_slot);
@@ -134,6 +152,23 @@ impl DecalPool {
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&DecalSlot> {
         self.slots.get(index).and_then(Option::as_ref)
+    }
+
+    /// Removes and returns every decal whose expiry is at or before `now_secs`.
+    pub fn expire(&mut self, now_secs: f64) -> Vec<DecalSlot> {
+        let mut removed = Vec::new();
+        for slot in &mut self.slots {
+            if slot
+                .as_ref()
+                .and_then(|s| s.expires_at_secs)
+                .is_some_and(|t| t <= now_secs)
+                && let Some(entry) = slot.take()
+            {
+                removed.push(entry);
+            }
+        }
+        self.active_count -= removed.len();
+        removed
     }
 
     /// Removes all tracked decal slots and returns them for entity cleanup (e.g. map change).
@@ -242,16 +277,23 @@ pub fn init_decal_assets(
 /// Spawns oriented, surface-offset decal quads and evicts oldest decals when [`DecalPool`] wraps.
 pub fn handle_spawn_decal_events(
     mut commands: Commands,
+    time: Res<Time>,
     mut events: MessageReader<SpawnDecalEvent>,
     mut pool: ResMut<DecalPool>,
     assets: Option<Res<DecalAssets>>,
+    gore: Option<Res<GoreSettings>>,
 ) {
     let Some(assets) = assets else {
         events.clear();
         return;
     };
+    let gore = gore.map(|g| *g).unwrap_or_default();
+    let now = time.elapsed_secs_f64();
 
     for event in events.read() {
+        let Some(lifetime) = gore.decal_lifetime_secs(event.kind) else {
+            continue;
+        };
         let slot_index = pool.write_cursor();
         let transform = compute_decal_transform(event.pos, event.normal, event.radius, slot_index);
         let entity = commands
@@ -262,12 +304,13 @@ pub fn handle_spawn_decal_events(
             ))
             .id();
 
-        let (_, evicted) = pool.push(
+        let (_, evicted) = pool.push_with_expiry(
             event.pos,
             event.normal,
             event.radius,
             event.kind,
             Some(entity),
+            Some(now + f64::from(lifetime)),
         );
         if let Some(old) = evicted
             && let Some(old_entity) = old.entity
@@ -277,9 +320,39 @@ pub fn handle_spawn_decal_events(
     }
 }
 
+/// Despawns decals past their `cg_markTime` / `cg_bloodTime` lifetime.
+pub fn expire_decals(mut commands: Commands, time: Res<Time>, mut pool: ResMut<DecalPool>) {
+    for slot in pool.expire(time.elapsed_secs_f64()) {
+        if let Some(entity) = slot.entity {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decals_expire_after_their_lifetime() {
+        let mut pool = DecalPool::new(4);
+        let gore = GoreSettings {
+            mark_time_ms: 5000,
+            ..GoreSettings::default()
+        };
+        let life = f64::from(gore.decal_lifetime_secs(DecalKind::BulletHole).unwrap());
+        pool.push_with_expiry(Vec3::ZERO, Vec3::Y, 3.0, DecalKind::BulletHole, None, Some(life));
+        pool.push(Vec3::ONE, Vec3::Y, 3.0, DecalKind::Footprint, None);
+        assert!(pool.expire(4.99).is_empty());
+        let removed = pool.expire(5.0);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].kind, DecalKind::BulletHole);
+        assert_eq!(pool.len(), 1);
+        // Expired slots no longer count as live decals.
+        pool.push(Vec3::ONE, Vec3::Y, 3.0, DecalKind::Blood, None);
+        pool.push(Vec3::ONE, Vec3::Y, 3.0, DecalKind::Blood, None);
+        assert_eq!(pool.len(), 3);
+    }
 
     #[test]
     fn decal_pool_ring_buffer_wraps_and_evicts_oldest() {
