@@ -29,9 +29,9 @@ use crate::contents::{
 use crate::pm_debug::print as dbg;
 use crate::pm_events::{pm_crash_land, pm_footsteps, pm_set_movement_dir, pm_water_events};
 use crate::pmove::{
-    Buttons, EXTENDEDPRONE_TIME, EntityFlags, GroundState, INV_BINOCS, PERS_HWEAPON_USE,
+    Buttons, EXTENDEDPRONE_TIME, EntityFlags, GroundState, INV_BINOCS, PERS_HWEAPON_USE, PERS_TEAM,
     PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState,
-    PmoveWorld, STAT_HEALTH, STAT_KEYS, WButtons, pm_drop_timers, snap_vector,
+    PmoveWorld, STAT_HEALTH, STAT_KEYS, TEAM_SPECTATOR, WButtons, pm_drop_timers, snap_vector,
 };
 use crate::slide::{OVERCLIP, pm_clip_velocity, pm_slide_move, pm_step_slide_move};
 use crate::weapon::{
@@ -40,7 +40,7 @@ use crate::weapon::{
     pm_forced_weapon_switches, pm_weapon, pm_weapon_ammo_available, weapon_entry,
     weapon_has_all_types, weapon_has_type,
 };
-use crate::wet_move::{PW_ADRENALINE, STAT_SPRINTTIME};
+use crate::wet_move::{PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAT_SPRINTTIME};
 
 const PM_WATER_SWIM_SCALE: f32 = 0.5;
 const PM_SLAG_SWIM_SCALE: f32 = 0.30;
@@ -256,6 +256,8 @@ impl Pml {
             previous_origin: self.previous_origin,
             previous_velocity: self.previous_velocity,
             previous_waterlevel: self.previous_waterlevel,
+            forward: self.forward,
+            right: self.right,
         }
     }
 
@@ -396,6 +398,11 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         }
         if accelspeed > addspeed {
             accelspeed = addspeed;
+        }
+        // `ps->friction == 0` with `wishspeed == 0` is `0 * (1 / 0)`: never write that NaN into
+        // the velocity (the reference would).
+        if accelspeed.is_nan() {
+            return;
         }
         let v = &mut self.ps.velocity;
         v.x += accelspeed * wishdir.x;
@@ -853,7 +860,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
 
         if trace.all_solid && !self.ps.eflags.contains(EntityFlags::MOUNTEDTANK) {
             dbg(1, || "allsolid".to_owned());
-            match pm_correct_all_solid(self.ps, self.world) {
+            match pm_correct_all_solid(self.ps, self.world, self.tracemask) {
                 Some(t) => {
                     trace = t;
                     self.pml.ground_trace = t;
@@ -949,8 +956,13 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
 
     /// `PM_CheckDuck`.
     fn check_duck(&mut self) {
-        // `pm->mins` / `pm->maxs` live in `ps.mins` / `ps.maxs` here.
-        self.ps.mins.z = -24.0;
+        // `pm->mins` / `pm->maxs` live in `ps.mins` / `ps.maxs` here; the reference re-reads the
+        // game's player box (`playerMins` / `playerMaxs`) every slice.
+        self.ps.mins.x = STAND_MINS.x;
+        self.ps.mins.y = STAND_MINS.y;
+        self.ps.maxs.x = STAND_MAXS.x;
+        self.ps.maxs.y = STAND_MAXS.y;
+        self.ps.mins.z = STAND_MINS.z;
         if self.ps.pm_type == PmType::Dead {
             // The game sets the death bounding box in `ps->maxs`.
             self.ps.maxs.z = self.ps.stand_maxs_z;
@@ -1589,7 +1601,18 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
     world: &W,
     config: &PmoveConfig,
 ) -> PmoveInput {
-    let mut tracemask = if ps.pm_type == PmType::Dead {
+    // `BG_AnimUpdatePlayerStateConditions`, first thing in `PmoveSingle`.
+    if ps.view_height as f32 == ps.crouch_view_height {
+        ps.eflags.insert(EntityFlags::CROUCHING);
+    } else {
+        ps.eflags.remove(EntityFlags::CROUCHING);
+    }
+
+    // `cg_pmove.tracemask` (`CG_PredictPlayerState`): corpses and spectators fly through bodies.
+    let mut tracemask = if matches!(ps.pm_type, PmType::Dead | PmType::Spectator)
+        || ps.persistant[PERS_TEAM] == TEAM_SPECTATOR
+        || ps.pm_flags.contains(PmFlags::LIMBO)
+    {
         MASK_PLAYERSOLID & !CONTENTS_BODY
     } else {
         MASK_PLAYERSOLID
@@ -1779,7 +1802,7 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
     pm.pml.previous_waterlevel = pm.ps.water_level;
 
     let locals = pm.pml.locals();
-    if !pm_check_prone(pm.ps, &pm.cmd, pm.world, pm.config, &locals) {
+    if !pm_check_prone(pm.ps, &pm.cmd, pm.world, pm.config, &locals, pm.tracemask) {
         pm.check_duck();
     } else {
         // `PM_CheckProne` set the prone box in `ps.mins` / `ps.maxs`.
@@ -1792,7 +1815,8 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
     if pm.ps.pm_type == PmType::Dead {
         pm.dead_move();
     } else {
-        pm_forced_weapon_switches(pm.ps, &pm.cmd, pm.config);
+        let locals = pm.pml.locals();
+        pm_forced_weapon_switches(pm.ps, &pm.cmd, pm.config, &locals);
     }
 
     pm.check_ladder_move();

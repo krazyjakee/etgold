@@ -66,8 +66,8 @@ pub use pmove::{
     PmType, PmoveConfig, PmoveExt, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld,
     STAT_AIRLEFT, STAT_HEALTH, STAT_KEYS, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons,
     pm_accelerate, pm_air_move, pm_check_jump, pm_cmd_scale, pm_cmd_scale_2d, pm_drop_timers,
-    pm_friction, pm_ground_trace, pm_ground_trace_full, pm_walk_move, pmove, pmove_single,
-    snap_vector,
+    pm_friction, pm_ground_trace, pm_ground_trace_full, pm_walk_move, pmove, pmove_final_time,
+    pmove_single, snap_vector,
 };
 pub use slide::{
     DEAD_SQUARE_MAXS, MAX_CLIP_PLANES, OVERCLIP, pm_clip_velocity, pm_slide_move,
@@ -447,7 +447,8 @@ mod tests {
         assert!(tr_all.start_solid);
         assert!(tr_all.all_solid);
         assert_eq!(tr_all.fraction, 0.0);
-        assert_eq!(tr_all.contents, CONTENTS_SOLID);
+        // `CM_TraceThroughBrush` leaves `contents` unset for sweeps starting inside a brush.
+        assert_eq!(tr_all.contents, 0);
 
         // Starts inside brush, ends outside -> start_solid true, all_solid false.
         let tr_exit = cm.box_trace(
@@ -460,6 +461,10 @@ mod tests {
         );
         assert!(tr_exit.start_solid);
         assert!(!tr_exit.all_solid);
+        // Leaving the brush is not a hit: no contents and no entity (`ENTITYNUM_NONE`).
+        assert_eq!(tr_exit.fraction, 1.0);
+        assert_eq!(tr_exit.contents, 0);
+        assert_eq!(tr_exit.entity_num, crate::contents::ENTITYNUM_NONE);
 
         // Zero-length position test inside solid -> start_solid and all_solid.
         let tr_pos = cm.box_trace(

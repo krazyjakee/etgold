@@ -8,7 +8,7 @@
 use glam::Vec3;
 
 use crate::clipmap::TraceResult;
-use crate::contents::{CONTENTS_BODY, CONTENTS_CORPSE, ENTITYNUM_NONE, MASK_PLAYERSOLID};
+use crate::contents::{CONTENTS_BODY, CONTENTS_CORPSE, ENTITYNUM_NONE};
 use crate::pmove::{
     DT_BACK, DT_FORWARD, EntityFlags, PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags,
     PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld,
@@ -251,9 +251,12 @@ pub fn pm_trace_all<W: PmoveWorld + ?Sized>(
 
 /// Probe the 26 unit-offset neighbours of an all-solid origin for free space and, when found,
 /// redo the ground trace (`PM_CorrectAllSolid`). Returns `None` (airborne) when still stuck.
+///
+/// `trace_mask` is `pm->tracemask` (corpses do not collide with `CONTENTS_BODY`).
 pub fn pm_correct_all_solid<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     world: &W,
+    trace_mask: u32,
 ) -> Option<TraceResult> {
     // Jitter around.
     for i in -1..=1_i8 {
@@ -263,11 +266,11 @@ pub fn pm_correct_all_solid<W: PmoveWorld + ?Sized>(
                     continue;
                 }
                 let point = ps.origin + Vec3::new(f32::from(i), f32::from(j), f32::from(k));
-                let trace = pm_trace_all(ps, world, point, point, MASK_PLAYERSOLID);
+                let trace = pm_trace_all(ps, world, point, point, trace_mask);
                 if !trace.all_solid {
                     let origin = ps.origin;
                     let down = origin - Vec3::new(0.0, 0.0, 0.25);
-                    return Some(pm_trace_all(ps, world, origin, down, MASK_PLAYERSOLID));
+                    return Some(pm_trace_all(ps, world, origin, down, trace_mask));
                 }
             }
         }
@@ -285,7 +288,8 @@ fn blocked(trace: &TraceResult) -> bool {
 ///
 /// Sets the prone box and view height and returns `true` while prone; otherwise returns `false`
 /// so the caller runs `PM_CheckDuck`. Going prone with the legs (or head) against a wall first
-/// tries to push the player clear; if that fails, prone is refused.
+/// tries to push the player clear; if that fails, prone is refused. Every trace uses
+/// `trace_mask` (`pm->tracemask`).
 #[allow(clippy::too_many_lines)]
 pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
@@ -293,6 +297,7 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
     world: &W,
     config: &PmoveConfig,
     pml: &PmoveLocals,
+    trace_mask: u32,
 ) -> bool {
     let pronedelay = if config.pronedelay & PRONEDELAY_TOGGLE != 0 {
         1750
@@ -327,7 +332,7 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
                 legs_end,
                 PLAYER_LEGS_PRONE_MINS,
                 PLAYER_LEGS_PRONE_MAXS,
-                MASK_PLAYERSOLID,
+                trace_mask,
             );
 
             if trace.fraction == 1.0 {
@@ -338,18 +343,19 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
                     head_end,
                     PLAYER_HEAD_PRONE_MINS,
                     PLAYER_HEAD_PRONE_MAXS,
-                    MASK_PLAYERSOLID,
+                    trace_mask,
                 );
                 if trace.fraction != 1.0 {
                     let push = trace.end_pos - head_end;
-                    match try_push_into_prone(ps, world, config, pml, push, None) {
+                    match try_push_into_prone(ps, world, config, pml, trace_mask, push, None) {
                         Some(t) => trace = t,
                         None => return false,
                     }
                 }
             } else {
                 let push = trace.end_pos - legs_end;
-                match try_push_into_prone(ps, world, config, pml, push, Some(trace.end_pos)) {
+                let first_end = Some(trace.end_pos);
+                match try_push_into_prone(ps, world, config, pml, trace_mask, push, first_end) {
                     Some(t) => trace = t,
                     None => return false,
                 }
@@ -383,7 +389,7 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
         ps.maxs = CROUCH_MAXS;
         ps.eflags.remove(EntityFlags::PRONE);
         let origin = ps.origin;
-        let trace = pm_trace_all(ps, world, origin, origin, MASK_PLAYERSOLID);
+        let trace = pm_trace_all(ps, world, origin, origin, trace_mask);
         ps.eflags.insert(EntityFlags::PRONE);
 
         if trace.fraction == 1.0 {
@@ -420,11 +426,15 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
 /// Shared "legs/head blocked" recovery of `PM_CheckProne`: slide as prone, then retry once from
 /// the origin pushed out of the obstacle. Returns the final clearance trace, or `None` (origin
 /// restored) when prone is impossible here.
+///
+/// Like the reference, the slides run with the live `ps.velocity` (which they may clip) and the
+/// retry places the origin at `old_origin + push` directly.
 fn try_push_into_prone<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     world: &W,
     config: &PmoveConfig,
     pml: &PmoveLocals,
+    trace_mask: u32,
     push: Vec3,
     first_end: Option<Vec3>,
 ) -> Option<TraceResult> {
@@ -438,12 +448,12 @@ fn try_push_into_prone<W: PmoveWorld + ?Sized>(
         0.0,
         pml.frametime,
         None,
-        MASK_PLAYERSOLID,
+        trace_mask,
         false,
     );
     let start = ps.origin;
     let end = first_end.unwrap_or(start);
-    let mut trace = pm_trace_all(ps, world, start, end, MASK_PLAYERSOLID);
+    let mut trace = pm_trace_all(ps, world, start, end, trace_mask);
 
     if blocked(&trace) {
         // Push back the origin and retry.
@@ -455,11 +465,11 @@ fn try_push_into_prone<W: PmoveWorld + ?Sized>(
             0.0,
             pml.frametime,
             None,
-            MASK_PLAYERSOLID,
+            trace_mask,
             false,
         );
         let origin = ps.origin;
-        trace = pm_trace_all(ps, world, origin, origin, MASK_PLAYERSOLID);
+        trace = pm_trace_all(ps, world, origin, origin, trace_mask);
 
         if blocked(&trace) {
             ps.eflags.remove(EntityFlags::PRONE);

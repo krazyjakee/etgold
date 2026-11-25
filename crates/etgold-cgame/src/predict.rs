@@ -27,14 +27,14 @@ use etgold_physics::{
     Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, MAX_PERSISTANT,
     MAX_STATS, MAX_WEAPONS, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState,
     STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, WButtons,
-    WP_NUM_WEAPONS, pmove, weapon_has_type,
+    WP_NUM_WEAPONS, pmove, pmove_final_time, weapon_has_type,
 };
 use glam::Vec3;
 use tracing::info;
 
 use crate::interp::{
-    EF_TELEPORT_BIT, ET_MOVER, SOLID_BMODEL, adjust_position_for_mover_num, entity_angles_at,
-    entity_origin_at, interpolate_player_state,
+    EF_TELEPORT_BIT, SOLID_BMODEL, adjust_position_for_mover_num, entity_angles_at,
+    entity_origin_at, interpolate_player_state, is_prediction_solid,
 };
 use crate::splines::SplinePaths;
 
@@ -138,7 +138,7 @@ pub struct PredictionFrame<'a> {
     pub physics_time: i32,
     /// `cg.time`.
     pub cg_time: i32,
-    /// Snapshot entities; `ET_MOVER`s are used for collision at `physics_time` and for
+    /// Snapshot entities; brush models are used for collision at `physics_time` and for
     /// `CG_AdjustPositionForMover`.
     pub entities: &'a [EntityState],
 }
@@ -1017,7 +1017,8 @@ impl PredictionState {
         }
         let mount = self.mounted_arcs(authoritative_ps, frame);
 
-        // Movers collide at the snapshot time (`CG_ClipMoveToEntities` uses `cg.physicsTime`).
+        // Brush models collide at the snapshot time (`CG_ClipMoveToEntities` evaluates them at
+        // `cg.physicsTime`); boxes such as players use their interpolated origin.
         // `cg_pmove.trace` is `CG_TraceCapsule` (world + entities, capsule), except spectators
         // use `CG_TraceCapsule_World` (world only); `CompositeWorld` sweeps capsules.
         let spectator = authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
@@ -1167,7 +1168,11 @@ impl PredictionState {
                 || cmd_num >= predict_cmd
                 || (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top;
             if run {
-                if pm_state.old_cmd.is_none() && cmd_num > 1 {
+                // `cg_pmove.oldcmd = trap_GetUserCmd(cmdNum - 1)`: always the previous usercmd,
+                // even when that one was skipped (`pmove_fixed` rounding) and never ran `Pmove`.
+                // The oldest replayed command's predecessor slot has been overwritten, so it
+                // keeps the seeded / saved `old_cmd`.
+                if cmd_num > 1 && (cmd_num > full_predict_from || pm_state.old_cmd.is_none()) {
                     let prev =
                         usercmd_to_pmove_input(&self.cmd_buffer[(idx + CMD_MASK) & CMD_MASK]);
                     pm_state.old_cmd = Some((prev.server_time, prev.angles));
@@ -1201,7 +1206,8 @@ impl PredictionState {
                     .map(|saved| saved.ps.command_time);
                 match saved_time {
                     Some(saved_time) => {
-                        if saved_time != input.server_time {
+                        // Saved states hold the `pmove_fixed`-rounded command time.
+                        if saved_time != pmove_final_time(&cfg, input.server_time) {
                             // This should only happen just after changing pmove_fixed.
                             self.miss(SHOWMISS_ERRORS, || "saved state miss".to_owned());
                         }
@@ -1365,9 +1371,12 @@ impl PredictionState {
     }
 }
 
-/// Replace / add colliders for `ET_MOVER` brush entities positioned at `time`, reusing scratch
-/// buffers. Returns `false` if `entities` contains no `ET_MOVER` brush entities (allowing the
-/// caller to borrow `base` directly with zero copies).
+/// Replace / add colliders for solid brush-model entities (`SOLID_BMODEL`, any `eType`)
+/// positioned at `time`: `CG_ClipMoveToEntities` evaluates their `currentState` trajectories at
+/// `cg.physicsTime`, while boxes keep their interpolated origin. Entities `CG_BuildSolidList`
+/// leaves out ([`is_prediction_solid`]) are never added. Reuses scratch buffers; returns
+/// `false` if `entities` contains no such brush model (allowing the caller to borrow `base`
+/// directly with zero copies).
 fn fill_colliders_with_movers_at(
     base: &[DynamicEntityCollider],
     entities: &[EntityState],
@@ -1379,10 +1388,10 @@ fn fill_colliders_with_movers_at(
 ) -> bool {
     mover_indices.clear();
     for (idx, e) in entities.iter().enumerate() {
-        if e.e_type == ET_MOVER
-            && e.solid == SOLID_BMODEL
+        if e.solid == SOLID_BMODEL
             && e.modelindex > 0
             && e.number != local_client
+            && is_prediction_solid(e)
         {
             mover_indices.push(idx);
         }
@@ -1431,7 +1440,7 @@ mod tests {
     use etgold_physics::{ENTITYNUM_NONE, MAX_SPRINT_TIME};
 
     use super::*;
-    use crate::interp::normalize_angle_360;
+    use crate::interp::{ET_MOVER, normalize_angle_360};
 
     fn standing_player_state(origin: Vec3, command_time: i32) -> PlayerState {
         let mut ps = PlayerState {
@@ -1898,5 +1907,59 @@ mod tests {
             panic!("expected an inline model collider, got {:?}", out[0]);
         };
         assert!((origin - Vec3::new(0.0, 128.0, 0.0)).length() < 1e-3);
+    }
+
+    #[test]
+    fn every_solid_brush_model_collides_at_physics_time() {
+        // `CG_ClipMoveToEntities` evaluates every `SOLID_BMODEL` (not just `ET_MOVER`) at
+        // `cg.physicsTime`, and never collides with what `CG_BuildSolidList` left out.
+        let none = SplinePaths::default();
+        let pos = Trajectory {
+            tr_type: TrajectoryType::Linear,
+            tr_type_raw: TrajectoryType::Linear.as_i32(),
+            tr_time: 1000,
+            tr_duration: 0,
+            tr_base: Vec3::ZERO,
+            tr_delta: Vec3::new(100.0, 0.0, 0.0),
+        };
+        let bmodel = |number: i32, e_type: i32, e_flags: i32| EntityState {
+            number,
+            e_type,
+            e_flags,
+            solid: SOLID_BMODEL,
+            modelindex: 2,
+            pos,
+            ..EntityState::default()
+        };
+        let entities = [
+            // An `ET_GENERAL` brush (func_static style), solid.
+            bmodel(70, 0, 0),
+            // An objective info trigger and a not-yet-built (`EF_NONSOLID_BMODEL`) constructible.
+            bmodel(71, ET_OID_TRIGGER, 0),
+            bmodel(72, ET_CONSTRUCTIBLE, 0x2),
+        ];
+        // The interpolated (`cg.time`) collider for entity 70.
+        let base = [DynamicEntityCollider::InlineModel {
+            entity_num: 70,
+            model_idx: 2,
+            origin: Vec3::new(55.0, 0.0, 0.0),
+            angles_deg: Vec3::ZERO,
+        }];
+        let (mut indices, mut out) = (Vec::new(), Vec::new());
+        assert!(fill_colliders_with_movers_at(
+            &base,
+            &entities,
+            1500,
+            0,
+            &none,
+            &mut indices,
+            &mut out,
+        ));
+        assert_eq!(out.len(), 1, "{out:?}");
+        let DynamicEntityCollider::InlineModel { entity_num, origin, .. } = out[0] else {
+            panic!("expected an inline model collider, got {:?}", out[0]);
+        };
+        assert_eq!(entity_num, 70);
+        assert!((origin - Vec3::new(50.0, 0.0, 0.0)).length() < 1e-3);
     }
 }

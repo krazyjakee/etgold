@@ -269,7 +269,9 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
     let trace = pm_trace_all(ps, world, start_o, down, trace_mask);
 
     // Never step up when you still have up velocity.
-    if ps.velocity.z > 0.0 && (trace.fraction == 1.0 || trace.plane_normal.z < 0.7) {
+    if ps.velocity.z > 0.0
+        && (trace.fraction == 1.0 || trace.plane_normal.z < config.min_walk_normal)
+    {
         dbg(1, || "up velocity can't step".to_owned());
         return;
     }
