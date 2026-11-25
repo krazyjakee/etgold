@@ -24,15 +24,22 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
+use bevy_egui::{EguiContexts, egui};
 use etgold_cvar::{EtColor, parse_color_spans};
 
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::render::{
+    FreeCamController, LoadedMapAssets, RenderSettings, VisualPreset, bevy_to_et_pos,
+};
 use crate::ui::fonts::{CustomFonts, EtVfsFonts, layout_et_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
+use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::state::{
-    ChatChannel, ChatSubmitEvent, CvarStore, HudViewModel, Team, UiOverlays, UiScreen,
-    VoteActionEvent, VsayEvent,
+    ChatChannel, ChatSubmitEvent, CvarStore, GraphicsPreset, GraphicsPresetChangedEvent,
+    HudViewModel, Team, UiOverlays, UiScreen, VsayEvent,
 };
-use crate::ui::theme;
+use crate::ui::theme::{self, egui_colors, et_button, et_ingame_frame, et_primary_button};
 use crate::ui::vfs_assets::{
     UiVfsImages, VfsFallback, VfsImageSlot, class_icon_path, crosshair_path, rank_icon_path,
     vfs_image_bundle, weapon_icon_path,
@@ -957,16 +964,40 @@ pub fn layout_hud_system(
     }
 }
 
-/// Shows the native HUD exclusively in `UiScreen::InGame` when Limbo isn't covering the viewport
-/// and `cg_draw2D` is on (the HUD editor always shows it).
+/// Returns `true` when the client is exploring a map offline (neither connected to a server
+/// nor replaying a live cgame/demo frame).
+///
+/// Returns `false` if neither [`ClientGameSession`] nor [`LiveFrame`] is installed (standalone
+/// UI-only test harnesses).
+#[must_use]
+pub fn is_offline_map_explorer(
+    session: Option<&ClientGameSession>,
+    frame: Option<&LiveFrame>,
+) -> bool {
+    if session.is_none() && frame.is_none() {
+        return false;
+    }
+    let connected = session.is_some_and(ClientGameSession::is_connected);
+    let live_replay = frame.is_some_and(|f| f.active);
+    !connected && !live_replay
+}
+
+/// Shows the native combat HUD exclusively in `UiScreen::InGame` during live matches/replays
+/// when Limbo isn't covering the viewport and `cg_draw2D` is on (hidden during offline Map
+/// Explorer sessions unless the HUD editor is active).
 pub fn update_hud_visibility_system(
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
     layout: Option<Res<HudLayout>>,
+    session: Option<Res<ClientGameSession>>,
+    frame: Option<Res<LiveFrame>>,
     mut root_q: Query<&mut Visibility, With<HudRoot>>,
 ) {
-    let in_game = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
+    let offline_explorer = is_offline_map_explorer(session.as_deref(), frame.as_deref());
     let (draw_2d, editing) = layout.map_or((true, false), |l| (l.draw_2d, l.editing));
+    let in_game = *screen.get() == UiScreen::InGame
+        && !overlays.show_limbo
+        && (!offline_explorer || editing);
     let visible = crate::ui::hud_layout::draw_2d_gate(in_game, draw_2d || editing, false).0;
     for mut vis in &mut root_q {
         vis.set_if_neq(if visible {
@@ -974,6 +1005,153 @@ pub fn update_hud_visibility_system(
         } else {
             Visibility::Hidden
         });
+    }
+}
+
+/// Renders a clean ET:Legacy-styled Map Explorer overlay (map name, visual preset switcher,
+/// ET Z-up coordinates, smoothed FPS, and flight controls hint) during offline map exploration.
+#[allow(clippy::too_many_arguments)]
+pub fn render_map_explorer_overlay_system(
+    mut contexts: EguiContexts,
+    time: Res<Time>,
+    screen: Res<State<UiScreen>>,
+    overlays: Res<UiOverlays>,
+    ingame_menu: Option<Res<IngameMenuState>>,
+    session: Option<Res<ClientGameSession>>,
+    frame: Option<Res<LiveFrame>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    mut render_settings: Option<ResMut<RenderSettings>>,
+    mut cvars: Option<ResMut<CvarStore>>,
+    mut preset_events: MessageWriter<GraphicsPresetChangedEvent>,
+    cameras: Query<&Transform, (With<Camera3d>, With<FreeCamController>)>,
+    mut smoothed_fps: Local<f32>,
+) {
+    let dt = time.delta_secs();
+    if dt > 0.0 {
+        let instant = 1.0 / dt;
+        if *smoothed_fps <= 0.0 {
+            *smoothed_fps = instant;
+        } else {
+            *smoothed_fps += (instant - *smoothed_fps) * (dt * 6.0).min(1.0);
+        }
+    }
+
+    if *screen.get() != UiScreen::InGame
+        || !is_offline_map_explorer(session.as_deref(), frame.as_deref())
+        || overlays.show_console
+        || overlays.show_settings
+        || ingame_menu.as_deref().is_some_and(|m| m.open)
+    {
+        return;
+    }
+
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+
+    let map_name = loaded_map
+        .as_deref()
+        .and_then(|m| m.map_name.as_deref())
+        .unwrap_or("No map loaded");
+    let cam_et = cameras
+        .iter()
+        .next()
+        .map(|tf| bevy_to_et_pos(tf.translation));
+    let active_preset = render_settings
+        .as_deref()
+        .map_or(VisualPreset::Enhanced, |s| s.preset);
+    let fps_display = smoothed_fps.round().max(0.0) as u32;
+
+    let mut chosen_preset: Option<(VisualPreset, GraphicsPreset)> = None;
+
+    egui::Area::new(egui::Id::new("etgold_map_explorer_hud"))
+        .anchor(egui::Align2::LEFT_TOP, egui::vec2(14.0, 14.0))
+        .interactable(true)
+        .show(ctx, |ui| {
+            et_ingame_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        egui::RichText::new("MAP EXPLORER")
+                            .size(11.5)
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                    ui.label(
+                        egui::RichText::new(map_name)
+                            .size(12.5)
+                            .strong()
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{fps_display} FPS"))
+                            .size(11.0)
+                            .monospace()
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                });
+                if let Some(pos) = cam_et {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Pos: ({:.0}, {:.0}, {:.0})",
+                            pos.x, pos.y, pos.z
+                        ))
+                        .size(11.0)
+                        .monospace()
+                        .color(egui_colors::TEXT_MUTED),
+                    );
+                }
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(
+                        egui::RichText::new("Preset:")
+                            .size(11.0)
+                            .color(egui_colors::ET_TEXT_BUTTON),
+                    );
+                    for (vp, gp) in [
+                        (VisualPreset::Classic, GraphicsPreset::CompetitiveClassic),
+                        (VisualPreset::Enhanced, GraphicsPreset::Enhanced),
+                        (VisualPreset::Ultra, GraphicsPreset::Ultra),
+                    ] {
+                        let size = egui::vec2(66.0, 18.0);
+                        let resp = if active_preset == vp {
+                            et_primary_button(ui, vp.label(), size)
+                        } else {
+                            et_button(ui, vp.label(), size)
+                        };
+                        if resp.clicked() && active_preset != vp {
+                            chosen_preset = Some((vp, gp));
+                        }
+                    }
+                });
+            });
+        });
+
+    egui::Area::new(egui::Id::new("etgold_map_explorer_controls"))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -12.0))
+        .interactable(false)
+        .show(ctx, |ui| {
+            et_ingame_frame().show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(concat!(
+                        "WASD Move  •  Space/E Up  •  Ctrl/C Down  •  ",
+                        "Shift Boost  •  Alt Slow  •  Mouse Look  •  Esc Menu / Switch Map"
+                    ))
+                    .size(11.0)
+                    .color(egui_colors::ET_TEXT_BUTTON),
+                );
+            });
+        });
+
+    if let Some((vp, gp)) = chosen_preset {
+        if let Some(settings) = render_settings.as_deref_mut() {
+            settings.set_preset(vp);
+        }
+        if let Some(cvars) = cvars.as_deref_mut() {
+            let _ = cvars.0.set("r_visualPreset", gp.cvar_value());
+        }
+        preset_events.write(GraphicsPresetChangedEvent(gp));
     }
 }
 
@@ -1634,7 +1812,10 @@ pub fn update_hud_bitmap_text_system(
     }
 }
 
-/// Handles interactive `vsay` quick-chat menu (`V` -> `1..6` -> `1..7`), chat typing, and `F1`/`F2` votes.
+/// Handles interactive `vsay` quick-chat menu (`V` -> `1..6` -> `1..7`) and chat typing.
+///
+/// Vote keys flow exclusively through the Quake keybind table (`bind F1 "vote yes"`,
+/// `bind F2 "vote no"`) and authoritative server `CS_VOTE_*` configstrings.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_hud_interactive_input_system(
     screen: Res<State<UiScreen>>,
@@ -1643,7 +1824,6 @@ pub fn handle_hud_interactive_input_system(
     mut overlays: ResMut<UiOverlays>,
     mut hud: ResMut<HudViewModel>,
     mut vsay_writer: MessageWriter<VsayEvent>,
-    mut vote_writer: MessageWriter<VoteActionEvent>,
     mut chat_writer: MessageWriter<ChatSubmitEvent>,
 ) {
     if *screen.get() != UiScreen::InGame || overlays.show_console || overlays.show_settings {
@@ -1716,22 +1896,6 @@ pub fn handle_hud_interactive_input_system(
             } else if VSAY_CATEGORIES.iter().any(|(id, _, _)| *id == digit) {
                 hud.vsay_category = Some(digit);
             }
-        }
-        return;
-    }
-
-    // Active callvote quick-keys (`F1` Yes / `F2` No)
-    if let Some(vote) = &mut hud.active_vote
-        && vote.local_voted.is_none()
-    {
-        if keys.just_pressed(KeyCode::F1) {
-            vote.local_voted = Some(true);
-            vote.yes_votes += 1;
-            vote_writer.write(VoteActionEvent::Yes);
-        } else if keys.just_pressed(KeyCode::F2) {
-            vote.local_voted = Some(false);
-            vote.no_votes += 1;
-            vote_writer.write(VoteActionEvent::No);
         }
     }
 }
@@ -1888,5 +2052,86 @@ mod tests {
         hud.crosshair.visible = false;
         assert_eq!(dynamic_icon_path(HudDynamicIcon::Class, &hud, 1), "");
         assert_eq!(dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1), "");
+    }
+
+    #[test]
+    fn hud_input_does_not_mutate_vote_on_raw_f1_f2() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<UiOverlays>()
+            .init_resource::<HudViewModel>()
+            .add_message::<KeyboardInput>()
+            .add_message::<VsayEvent>()
+            .add_message::<ChatSubmitEvent>()
+            .add_systems(Update, handle_hud_interactive_input_system);
+
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.world_mut().resource_mut::<HudViewModel>().active_vote =
+            Some(crate::ui::state::ActiveVote {
+                description: "Change map to oasis?".to_owned(),
+                yes_votes: 2,
+                no_votes: 1,
+                time_left_secs: 20.0,
+                local_voted: None,
+            });
+        app.update();
+
+        for key in [KeyCode::F1, KeyCode::F2] {
+            {
+                let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                keys.clear();
+                keys.press(key);
+            }
+            app.update();
+            let vote = app
+                .world()
+                .resource::<HudViewModel>()
+                .active_vote
+                .as_ref()
+                .unwrap();
+            assert_eq!(vote.yes_votes, 2, "raw {key:?} must not mutate yes_votes");
+            assert_eq!(vote.no_votes, 1, "raw {key:?} must not mutate no_votes");
+            assert_eq!(
+                vote.local_voted, None,
+                "raw {key:?} must not mutate local_voted"
+            );
+        }
+    }
+
+    #[test]
+    fn offline_map_explorer_hides_combat_hud_root() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<UiOverlays>()
+            .init_resource::<HudLayout>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<LiveFrame>()
+            .add_systems(Update, update_hud_visibility_system);
+
+        let root = app.world_mut().spawn((HudRoot, Visibility::Visible)).id();
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.update();
+        app.update();
+
+        // Offline map exploration (`!session.is_connected() && !frame.active`) hides combat HUD.
+        assert_eq!(
+            *app.world().get::<Visibility>(root).unwrap(),
+            Visibility::Hidden
+        );
+
+        // Active live match/replay frame shows the combat HUD again.
+        app.world_mut().resource_mut::<LiveFrame>().active = true;
+        app.update();
+        assert_eq!(
+            *app.world().get::<Visibility>(root).unwrap(),
+            Visibility::Visible
+        );
     }
 }

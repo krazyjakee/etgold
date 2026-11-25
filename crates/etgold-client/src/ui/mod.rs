@@ -46,6 +46,7 @@ use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::input::{InputSettings, InputState};
 
+pub use browser::MapExplorerState;
 pub use console::ConsoleState;
 pub use settings::{EtConfigImportReport, SettingsDraft, import_etconfig_cfg};
 pub use state::{
@@ -127,7 +128,8 @@ impl Plugin for EtUiPlugin {
                     dispatch_ui_console_commands_system.after(CmdSystems::Execute),
                     sync_gameplay_input_capture_system,
                     ingame_menu::release_gameplay_input_system
-                        .after(sync_gameplay_input_capture_system),
+                        .after(sync_gameplay_input_capture_system)
+                        .after(ingame_menu::ingame_menu_escape_system),
                     hud::update_hud_visibility_system,
                     hud::handle_hud_interactive_input_system,
                     settings::capture_keybind_remap_system,
@@ -155,6 +157,7 @@ impl Plugin for EtUiPlugin {
                     apply_et_theme_once_system,
                     wizard::render_first_launch_wizard_system,
                     browser::render_main_menu_and_browser_system,
+                    hud::render_map_explorer_overlay_system,
                     limbo::render_limbo_menu_system,
                     scoreboard::render_scoreboard_and_fireteam_system,
                     settings::render_settings_window_system,

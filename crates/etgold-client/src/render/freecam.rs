@@ -4,9 +4,12 @@ use std::f32::consts::FRAC_PI_2;
 
 use bevy::input::mouse::MouseMotion;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use super::presets::{RenderSettings, apply_preset_to_camera};
+use crate::bridge::ClientGameSession;
+use crate::input::{InputSettings, InputState};
+use crate::ui::ingame_menu::IngameMenuState;
+use crate::ui::{UiOverlays, UiScreen};
 
 /// Default camera vertical FOV (~73.74° vertical = classic W:ET 90° horizontal FOV at 4:3).
 pub const DEFAULT_VIEWER_FOV_DEG: f32 = 73.74;
@@ -98,55 +101,95 @@ pub fn spawn_freecam_camera(
     entity_commands.id()
 }
 
-/// System driving free-cam flight movement (`WASD`, `Space`/`Ctrl` vertical, `Shift` boost)
-/// and mouse look (click to lock cursor or hold right mouse button, `Escape` to unlock).
+/// Returns `true` when offline free-cam flight and mouselook may process input:
+/// strictly inside [`UiScreen::InGame`], disconnected from any server, with no modal/console/Esc
+/// menu capturing input, and gameplay input capture active (when [`InputState`] is present).
+#[must_use]
+pub fn freecam_input_active(
+    screen: Option<UiScreen>,
+    connected: bool,
+    overlays_captured: bool,
+    ingame_menu_open: bool,
+    capture_gameplay_input: Option<bool>,
+) -> bool {
+    if screen.is_some_and(|s| s != UiScreen::InGame) {
+        return false;
+    }
+    if connected || overlays_captured || ingame_menu_open {
+        return false;
+    }
+    capture_gameplay_input.unwrap_or(true)
+}
+
+/// System driving offline free-cam flight movement (`WASD`, `Space`/`E`/`Ctrl`/`C` vertical,
+/// `Shift` boost, `Alt` slow) and mouselook unified with [`InputState::capture_gameplay_input`]
+/// and [`crate::input::cursor::CursorGrabPlugin`].
+#[allow(clippy::too_many_arguments)]
 pub fn freecam_movement_system(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut mouse_motion: MessageReader<MouseMotion>,
-    mut cursor_query: Query<&mut CursorOptions, With<PrimaryWindow>>,
+    screen: Option<Res<State<UiScreen>>>,
+    session: Option<Res<ClientGameSession>>,
+    overlays: Option<Res<UiOverlays>>,
+    ingame_menu: Option<Res<IngameMenuState>>,
+    input_state: Option<Res<InputState>>,
+    input_settings: Option<Res<InputSettings>>,
     mut cam_query: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
 ) {
-    // Accumulate mouse delta once so multiple events in a single frame combine cleanly.
+    // Always drain mouse motion so deltas accumulated in menus/console never snap the camera
+    // on the frame focus returns to the 3D viewport.
     let mut look_delta = Vec2::ZERO;
     for ev in mouse_motion.read() {
         look_delta += ev.delta;
     }
 
-    let dt = time.delta_secs();
-    if dt <= 0.0 {
+    let active = freecam_input_active(
+        screen.as_deref().map(|s| *s.get()),
+        session.as_deref().is_some_and(ClientGameSession::is_connected),
+        overlays
+            .as_deref()
+            .is_some_and(UiOverlays::captures_cursor_or_keys),
+        ingame_menu.as_deref().is_some_and(|m| m.open),
+        input_state.as_deref().map(|s| s.capture_gameplay_input),
+    );
+    if !active {
+        for (_, mut controller) in &mut cam_query {
+            if controller.cursor_locked {
+                controller.cursor_locked = false;
+            }
+        }
         return;
     }
 
+    let dt = time.delta_secs();
+    let mouse_enabled = input_settings
+        .as_deref()
+        .is_none_or(InputSettings::mouse_enabled);
+    let invert_y = input_settings.as_deref().is_some_and(|s| s.invert_y);
     let max_pitch = FRAC_PI_2 - 0.02;
 
     for (mut transform, mut controller) in &mut cam_query {
         if !controller.enabled {
+            controller.cursor_locked = false;
             continue;
         }
 
-        // Toggle cursor grab with Left click (lock) / Escape (unlock).
-        if keys.just_pressed(KeyCode::Escape) && controller.cursor_locked {
-            controller.cursor_locked = false;
-            if let Ok(mut cursor) = cursor_query.single_mut() {
-                cursor.grab_mode = CursorGrabMode::None;
-                cursor.visible = true;
-            }
-        } else if mouse_buttons.just_pressed(MouseButton::Right) && !controller.cursor_locked {
-            controller.cursor_locked = true;
-            if let Ok(mut cursor) = cursor_query.single_mut() {
-                cursor.grab_mode = CursorGrabMode::Locked;
-                cursor.visible = false;
-            }
+        controller.cursor_locked = mouse_enabled;
+        if mouse_enabled && look_delta.length_squared() > 0.0 {
+            let dy = if invert_y {
+                -look_delta.y
+            } else {
+                look_delta.y
+            };
+            controller.yaw -= look_delta.x * controller.sensitivity;
+            controller.pitch =
+                (controller.pitch - dy * controller.sensitivity).clamp(-max_pitch, max_pitch);
+            transform.rotation = controller.rotation();
         }
 
-        let looking = controller.cursor_locked || mouse_buttons.pressed(MouseButton::Right);
-        if looking && look_delta.length_squared() > 0.0 {
-            controller.yaw -= look_delta.x * controller.sensitivity;
-            controller.pitch = (controller.pitch - look_delta.y * controller.sensitivity)
-                .clamp(-max_pitch, max_pitch);
-            transform.rotation = controller.rotation();
+        if dt <= 0.0 {
+            continue;
         }
 
         let mut move_dir = Vec3::ZERO;
@@ -184,5 +227,136 @@ pub fn freecam_movement_system(
             }
             transform.translation += move_dir.normalize() * speed * dt;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn freecam_test_app() -> (App, Entity) {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<Time>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<UiOverlays>()
+            .init_resource::<IngameMenuState>()
+            .init_resource::<InputState>()
+            .init_resource::<InputSettings>()
+            .add_message::<MouseMotion>()
+            .add_systems(Update, freecam_movement_system);
+
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                Transform::from_xyz(0.0, 64.0, 128.0),
+                FreeCamController::default(),
+            ))
+            .id();
+        (app, cam)
+    }
+
+    fn step_with_input(app: &mut App, key: KeyCode, motion: Vec2) {
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            keys.press(key);
+        }
+        app.world_mut().write_message(MouseMotion { delta: motion });
+        app.update();
+    }
+
+    #[test]
+    fn freecam_blocked_in_menus_console_and_esc_menu() {
+        let (mut app, cam) = freecam_test_app();
+        let initial_tf = *app.world().get::<Transform>(cam).unwrap();
+
+        // MainMenu: must never move or lock cursor even if gameplay capture were forced.
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        step_with_input(&mut app, KeyCode::KeyW, Vec2::new(50.0, 20.0));
+        assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
+        assert!(!app.world().get::<FreeCamController>(cam).unwrap().cursor_locked);
+
+        // Transition to InGame, then open console: still blocked.
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.world_mut().resource_mut::<UiOverlays>().show_console = true;
+        step_with_input(&mut app, KeyCode::Space, Vec2::new(30.0, -15.0));
+        assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
+        assert!(!app.world().get::<FreeCamController>(cam).unwrap().cursor_locked);
+
+        // Close console, open Esc menu: still blocked.
+        app.world_mut().resource_mut::<UiOverlays>().show_console = false;
+        app.world_mut().resource_mut::<IngameMenuState>().open = true;
+        step_with_input(&mut app, KeyCode::KeyE, Vec2::new(25.0, 10.0));
+        assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
+        assert!(!app.world().get::<FreeCamController>(cam).unwrap().cursor_locked);
+
+        // Close Esc menu, release capture_gameplay_input: still blocked.
+        app.world_mut().resource_mut::<IngameMenuState>().open = false;
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = false;
+        step_with_input(&mut app, KeyCode::KeyC, Vec2::new(25.0, 10.0));
+        assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
+    }
+
+    #[test]
+    fn freecam_works_offline_ingame_without_right_click() {
+        let (mut app, cam) = freecam_test_app();
+        let initial_tf = *app.world().get::<Transform>(cam).unwrap();
+
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        // Apply state transition first.
+        app.update();
+
+        step_with_input(&mut app, KeyCode::KeyW, Vec2::new(40.0, -20.0));
+        let tf = *app.world().get::<Transform>(cam).unwrap();
+        let ctrl = app.world().get::<FreeCamController>(cam).unwrap();
+
+        assert!(ctrl.cursor_locked);
+        assert!(
+            (tf.translation - initial_tf.translation).length() > 1.0,
+            "WASD must move camera offline in-game"
+        );
+        assert!(ctrl.yaw.abs() > 1e-4, "mouselook yaw must work without right-click");
+        assert!(
+            ctrl.pitch.abs() > 1e-4,
+            "mouselook pitch must work without right-click"
+        );
+    }
+
+    #[test]
+    fn freecam_input_active_rejects_connected_sessions() {
+        assert!(!freecam_input_active(
+            Some(UiScreen::InGame),
+            true,
+            false,
+            false,
+            Some(true),
+        ));
+        assert!(freecam_input_active(
+            Some(UiScreen::InGame),
+            false,
+            false,
+            false,
+            Some(true),
+        ));
     }
 }

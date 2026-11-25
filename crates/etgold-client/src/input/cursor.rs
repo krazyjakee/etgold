@@ -60,31 +60,26 @@ impl Plugin for CursorGrabPlugin {
     }
 }
 
-/// `PostUpdate`: locks and hides the cursor whenever gameplay input is captured, and
-/// releases it once when capture ends (menus, console) so menus get a pointer back.
+/// `PostUpdate`: locks and hides the cursor whenever gameplay or offline map-explorer input
+/// is captured, and releases it whenever capture ends (menus, Esc menu, console) so UI panels
+/// always get a visible unlocked pointer back.
 fn cursor_grab_system(
     state: Res<InputState>,
     settings: Res<InputSettings>,
     mut restart: ResMut<CursorRestart>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
-    mut was_captured: Local<bool>,
 ) {
     let Ok(mut options) = cursor.single_mut() else {
         return;
     };
-    let capture = state.capture_gameplay_input;
-    let policy = gameplay_cursor_policy(capture, &settings).or_else(|| {
-        // Leaving gameplay: free the cursor once, then leave it to the free-cam / UI.
-        (*was_captured || restart.0).then_some(CursorPolicy {
+    let policy = gameplay_cursor_policy(state.capture_gameplay_input, &settings).unwrap_or(
+        CursorPolicy {
             grab_mode: CursorGrabMode::None,
             visible: true,
-        })
-    });
-    *was_captured = capture;
+        },
+    );
     let force = std::mem::take(&mut restart.0);
-    if let Some(policy) = policy
-        && (force || options.grab_mode != policy.grab_mode || options.visible != policy.visible)
-    {
+    if force || options.grab_mode != policy.grab_mode || options.visible != policy.visible {
         options.grab_mode = policy.grab_mode;
         options.visible = policy.visible;
     }
@@ -180,5 +175,36 @@ mod tests {
             gameplay_cursor_policy(true, &accelerated).map(|p| p.grab_mode),
             Some(CursorGrabMode::Confined)
         );
+    }
+
+    #[test]
+    fn cursor_grab_locks_on_capture_and_releases_on_uncapture() {
+        let mut app = App::new();
+        app.init_resource::<InputState>()
+            .init_resource::<InputSettings>()
+            .init_resource::<CursorRestart>()
+            .add_systems(Update, cursor_grab_system);
+
+        let win = app
+            .world_mut()
+            .spawn((PrimaryWindow, CursorOptions::default()))
+            .id();
+
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        app.update();
+        let locked = app.world().get::<CursorOptions>(win).unwrap();
+        assert_eq!(locked.grab_mode, CursorGrabMode::Locked);
+        assert!(!locked.visible);
+
+        // Opening Esc menu or console clears capture and immediately frees the cursor.
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = false;
+        app.update();
+        let released = app.world().get::<CursorOptions>(win).unwrap();
+        assert_eq!(released.grab_mode, CursorGrabMode::None);
+        assert!(released.visible);
     }
 }
