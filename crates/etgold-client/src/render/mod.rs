@@ -24,6 +24,9 @@ pub mod overhead;
 pub mod presets;
 pub mod shader_remap;
 pub mod sky;
+pub mod splash;
+pub mod viewmodel;
+pub mod weapons;
 
 use bevy::prelude::*;
 
@@ -194,5 +197,40 @@ impl Plugin for EtRenderPlugin {
             PostUpdate,
             animate_characters_system.before(TransformSystems::Propagate),
         );
+        app.add_plugins(LiveWeaponsPlugin);
+    }
+}
+
+/// First-person viewmodel, third-person held weapons, muzzle anchors and water splashes
+/// (#109, #110).
+#[derive(Debug, Default)]
+struct LiveWeaponsPlugin;
+
+impl Plugin for LiveWeaponsPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<weapons::WeaponAssetCache>()
+            .init_resource::<weapons::MuzzleAnchors>()
+            .init_resource::<viewmodel::ViewModelRig>()
+            .init_resource::<splash::WaterSplashAssets>()
+            .add_message::<splash::WaterSplashEvent>()
+            .add_systems(
+                Update,
+                (
+                    splash::spawn_water_splashes_system,
+                    splash::animate_water_splashes_system,
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    weapons::update_held_weapons_system
+                        .after(crate::bridge::world::sync_live_entities_system)
+                        .before(animate_characters_system),
+                    viewmodel::sync_viewmodel_system
+                        .after(crate::bridge::world::sync_live_camera_system)
+                        .before(TransformSystems::Propagate),
+                    weapons::record_muzzle_anchors_system.after(TransformSystems::Propagate),
+                ),
+            );
     }
 }

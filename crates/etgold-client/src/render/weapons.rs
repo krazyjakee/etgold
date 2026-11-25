@@ -1,0 +1,628 @@
+//! Weapon render assets (`CG_RegisterWeapon`): `weapons/<name>.weap` + `weapon.cfg` per weapon,
+//! shared `.md3` / `.mdc` / `.skin` caches, third-person held weapons on `tag_weapon`
+//! (`CG_AddPlayerWeapon` with `ps == NULL`) and muzzle anchors on `tag_flash` (#109, #110).
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use etgold_cgame::weapons::WeaponId;
+use etgold_cgame::{CGameAudioEvent, CGameOutput, VfxKind};
+use etgold_models::{
+    Md3Model, SkinMapping, WeaponAnimation, WeaponFile, load_weapon_config,
+};
+use etgold_vfs::Vfs;
+use tracing::debug;
+
+use super::bsp_loader::MapVfsResource;
+use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
+use super::models::{ModelAssetCtx, md3_parts, tag_transform_to_bevy};
+use super::{TextureCache, et_to_bevy_normal, et_to_bevy_pos};
+use crate::bridge::net_loop::LiveFrame;
+
+/// Static meshes + materials of a model at frame 0.
+pub type ModelParts = Arc<Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>;
+
+/// `MUZZLE_FLASH_TIME` (ms).
+pub const MUZZLE_FLASH_TIME_MS: i32 = 30;
+
+/// `EF_MG42_ACTIVE`.
+pub const EF_MG42_ACTIVE: i32 = 0x0000_0020;
+/// `EF_NODRAW`.
+pub const EF_NODRAW: i32 = 0x0000_0040;
+/// `EF_MOUNTEDTANK` (`EF_TAGCONNECT`).
+pub const EF_MOUNTEDTANK: i32 = 0x0000_8000;
+/// `EF_ZOOMING` (binoculars up).
+pub const EF_ZOOMING: i32 = 0x0004_0000;
+/// `EF_PRONE_MOVING`.
+pub const EF_PRONE_MOVING: i32 = 0x0010_0000;
+/// `EF_AAGUN_ACTIVE`.
+pub const EF_AAGUN_ACTIVE: i32 = 0x0040_0000;
+
+/// `bg_weapontable[].weapFile`: the `weapons/<name>.weap` stem for a `weapon_t`.
+#[must_use]
+pub const fn weap_file_name(weapon: i32) -> Option<&'static str> {
+    Some(match weapon {
+        1 => "knife",
+        2 => "luger",
+        3 => "mp40",
+        4 => "grenade",
+        5 => "panzerfaust",
+        6 => "flamethrower",
+        7 => "colt",
+        8 => "thompson",
+        9 => "pineapple",
+        10 => "sten",
+        11 => "syringe",
+        12 => "ammopack",
+        13 => "arty",
+        14 => "silenced_luger",
+        15 => "dynamite",
+        16 => "smoketrail",
+        17 => "mapmortar",
+        19 => "medpack",
+        20 => "binocs",
+        21 => "pliers",
+        22 => "smokemarker",
+        23 => "kar98",
+        24 => "m1_garand",
+        25 | 40 => "m1_garand_s",
+        26 => "landmine",
+        27 => "satchel",
+        28 => "satchel_det",
+        29 => "smokegrenade",
+        30 | 47 => "mg42",
+        31 | 41 => "k43",
+        32 | 42 => "fg42",
+        34 => "mortar",
+        35 => "akimbo_colt",
+        36 => "akimbo_luger",
+        37 => "gpg40",
+        38 => "m7",
+        39 => "silenced_colt",
+        43 => "mortar_set",
+        44 => "adrenaline",
+        45 => "akimbo_silenced_colt",
+        46 => "akimbo_silenced_luger",
+        48 => "knife_kbar",
+        49 | 50 => "browning",
+        51 => "axis_mortar",
+        52 => "axis_mortar_set",
+        53 => "bazooka",
+        54 => "mp34",
+        55 => "airstrike",
+        _ => return None,
+    })
+}
+
+/// `.weap` path for a `weapon_t`.
+#[must_use]
+pub fn weap_file_path(weapon: i32) -> Option<String> {
+    weap_file_name(weapon).map(|n| format!("weapons/{n}.weap"))
+}
+
+/// Stock `missileModel` for weapons whose `.weap` is missing (pak0 / legacy data).
+#[must_use]
+pub const fn missile_model_fallback(weapon: i32) -> Option<&'static str> {
+    Some(match weapon {
+        4 | 17 => "models/ammo/grenade1.md3",
+        9 => "models/weapons2/grenade/pineapple.md3",
+        5 | 53 => "models/ammo/rocket/rocket.md3",
+        15 => "models/multiplayer/dynamite/dynamite.md3",
+        22 => "models/multiplayer/smokegrenade/smokegrenade.md3",
+        26 => "models/multiplayer/landmine/landmine.md3",
+        27 => "models/multiplayer/satchel/satchel_world.md3",
+        29 => "models/multiplayer/smokebomb/smokebomb.md3",
+        34 | 43 | 51 | 52 => "models/multiplayer/mortar/mortar_shell.md3",
+        37 => "models/multiplayer/kar98/v_kar98_scope.md3",
+        38 => "models/multiplayer/m1_garand/m1_garand_prj.md3",
+        _ => return None,
+    })
+}
+
+/// `.weap` contents synthesised from the cgame weapon table when the file is missing.
+#[must_use]
+pub fn fallback_weapon_file(weapon: i32) -> WeaponFile {
+    let mut file = WeaponFile::default();
+    if let Some(def) = WeaponId::from_i32(weapon).map(WeaponId::def) {
+        let non_empty = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        file.first_person.model = non_empty(def.viewmodel_path);
+        file.third_person.model = non_empty(def.worldmodel_path);
+        file.pickup_model = non_empty(def.worldmodel_path);
+    }
+    file.missile_model = missile_model_fallback(weapon).map(str::to_owned);
+    file
+}
+
+/// Parsed per-weapon render data.
+#[derive(Debug, Clone, Default)]
+pub struct WeaponAssets {
+    /// `.weap` contents (or [`fallback_weapon_file`]).
+    pub file: WeaponFile,
+    /// `weapon.cfg` animations (empty = rest pose).
+    pub anims: Vec<WeaponAnimation>,
+}
+
+impl WeaponAssets {
+    /// Third-person (held) model path.
+    #[must_use]
+    pub fn third_person_model(&self) -> Option<&str> {
+        self.file
+            .third_person
+            .model
+            .as_deref()
+            .or(self.file.pickup_model.as_deref())
+    }
+
+    /// Dropped-weapon model (`weaponModel[W_PU_MODEL]`, then the held model).
+    #[must_use]
+    pub fn pickup_model(&self) -> Option<&str> {
+        self.file
+            .pickup_model
+            .as_deref()
+            .or(self.file.third_person.model.as_deref())
+    }
+}
+
+/// Weapon definitions plus shared model / skin / static-mesh caches.
+#[derive(Resource, Default)]
+pub struct WeaponAssetCache {
+    vfs_id: usize,
+    weapons: HashMap<i32, Arc<WeaponAssets>>,
+    models: HashMap<String, Option<Arc<Md3Model>>>,
+    skins: HashMap<String, Option<Arc<SkinMapping>>>,
+    parts: HashMap<(String, String), Option<ModelParts>>,
+}
+
+impl WeaponAssetCache {
+    /// Drop everything when the mounted VFS changes.
+    pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
+        let id = Arc::as_ptr(vfs) as usize;
+        if id != self.vfs_id {
+            *self = Self {
+                vfs_id: id,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Weapon definition for `weapon` (loaded once).
+    pub fn weapon(&mut self, vfs: &Vfs, weapon: i32) -> Arc<WeaponAssets> {
+        if let Some(w) = self.weapons.get(&weapon) {
+            return Arc::clone(w);
+        }
+        let fallback = fallback_weapon_file(weapon);
+        let mut file = match weap_file_path(weapon).map(|p| (WeaponFile::load_from_vfs(vfs, &p), p))
+        {
+            Some((Ok(file), _)) => file,
+            Some((Err(err), path)) => {
+                debug!(path, %err, "weapon file unavailable, using weapon table models");
+                fallback.clone()
+            }
+            None => fallback.clone(),
+        };
+        if file.missile_model.is_none() {
+            file.missile_model = fallback.missile_model;
+        }
+        if file.third_person.model.is_none() {
+            file.third_person.model = fallback.third_person.model;
+        }
+        if file.hands_model.is_none() && file.first_person.model.is_none() {
+            file.first_person.model = fallback.first_person.model;
+        }
+        let anims = file
+            .weapon_config
+            .as_deref()
+            .and_then(|cfg| {
+                load_weapon_config(vfs, cfg)
+                    .map_err(|err| debug!(cfg, %err, "weapon.cfg unavailable"))
+                    .ok()
+            })
+            .unwrap_or_default();
+        let assets = Arc::new(WeaponAssets { file, anims });
+        self.weapons.insert(weapon, Arc::clone(&assets));
+        assets
+    }
+
+    /// Vertex model (`.md3`, falling back to `.mdc`), loaded once.
+    pub fn model(&mut self, vfs: &Vfs, path: &str) -> Option<Arc<Md3Model>> {
+        self.models
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                Md3Model::load_from_vfs(vfs, path)
+                    .map_err(|err| debug!(path, %err, "failed to load weapon model"))
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
+    }
+
+    /// `.skin` file, loaded once.
+    pub fn skin(&mut self, vfs: &Vfs, path: &str) -> Option<Arc<SkinMapping>> {
+        self.skins
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| SkinMapping::load_from_vfs(vfs, path).ok().map(Arc::new))
+            .clone()
+    }
+
+    /// Frame-0 meshes + materials of `path` with an optional `.skin`, built once.
+    pub fn static_parts(
+        &mut self,
+        path: &str,
+        skin: Option<&str>,
+        ctx: &mut ModelAssetCtx<'_>,
+    ) -> Option<ModelParts> {
+        let key = (
+            path.to_ascii_lowercase(),
+            skin.unwrap_or_default().to_ascii_lowercase(),
+        );
+        if let Some(cached) = self.parts.get(&key) {
+            return cached.clone();
+        }
+        let vfs = ctx.vfs?;
+        let model = self.model(vfs, path);
+        let skin = skin.and_then(|s| self.skin(vfs, s));
+        let parts = model.and_then(|m| {
+            let parts = md3_parts(&m, 0, skin.as_deref(), ctx);
+            (!parts.is_empty()).then(|| Arc::new(parts))
+        });
+        self.parts.insert(key, parts.clone());
+        parts
+    }
+}
+
+/// Entity that fired a weapon whose `MuzzleFlash` / `FlameStream` VFX is at `origin`: the
+/// `EV_FIRE_WEAPON` sound is emitted with the same origin and its `entity_num`.
+#[must_use]
+pub fn muzzle_flash_shooter(out: &CGameOutput, origin: glam::Vec3) -> Option<i32> {
+    out.audio.iter().find_map(|a| match a {
+        CGameAudioEvent::Spatial {
+            origin: o,
+            entity_num: Some(n),
+            ..
+        } if *o == origin => Some(*n),
+        _ => None,
+    })
+}
+
+/// Every entity that fired this frame.
+#[must_use]
+pub fn frame_shooters(out: &CGameOutput) -> HashSet<i32> {
+    out.vfx
+        .iter()
+        .filter(|v| matches!(v.kind, VfxKind::MuzzleFlash | VfxKind::FlameStream))
+        .filter_map(|v| muzzle_flash_shooter(out, v.origin))
+        .collect()
+}
+
+/// World-space (Bevy) muzzle positions / directions from `tag_flash`, for muzzle flash VFX.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct MuzzleAnchors {
+    /// Third-person weapons by entity number (refreshed after transform propagation).
+    pub entities: HashMap<i32, (Vec3, Vec3)>,
+    /// First-person viewmodel muzzle of the local client (`(client, pos, dir)`).
+    pub first_person: Option<(i32, Vec3, Vec3)>,
+}
+
+impl MuzzleAnchors {
+    /// Muzzle of `entity_num`, preferring the first-person viewmodel.
+    #[must_use]
+    pub fn anchor(&self, entity_num: i32) -> Option<(Vec3, Vec3)> {
+        match self.first_person {
+            Some((client, pos, dir)) if client == entity_num => Some((pos, dir)),
+            _ => self.entities.get(&entity_num).copied(),
+        }
+    }
+}
+
+/// Marks a third-person `tag_flash` node of entity `entity_num`.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct MuzzleAnchor {
+    /// Server entity number.
+    pub entity_num: i32,
+}
+
+/// Third-person held weapon state on a character root.
+#[derive(Component, Debug, Clone, Default)]
+pub struct HeldWeapon {
+    weapon: i32,
+    holders: Vec<Entity>,
+    flashes: Vec<Entity>,
+    fired_ms: Option<i32>,
+}
+
+/// Whether a third-person weapon is hidden (`CG_AddPlayerWeapon` early returns): binoculars
+/// up, manning a mounted gun, dead, or crawling with anything but a heavy MG.
+#[must_use]
+pub const fn held_weapon_hidden(weapon: i32, e_flags: i32) -> bool {
+    if weapon <= 0 {
+        return true;
+    }
+    if e_flags & (EF_ZOOMING | EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK | EF_DEAD) != 0 {
+        return true;
+    }
+    e_flags & EF_PRONE_MOVING != 0 && !matches!(weapon, 30 | 47 | 49 | 50)
+}
+
+/// Third-person sockets for `weapon`: `(tag_weapon, tag_weapon2)` usage (mortars ride on
+/// `tag_weapon2`, akimbo pistols on both hands).
+#[must_use]
+pub const fn held_weapon_sockets(weapon: i32) -> (bool, bool) {
+    match weapon {
+        34 | 43 | 51 | 52 => (false, true),
+        35 | 36 | 45 | 46 => (true, true),
+        _ => (true, false),
+    }
+}
+
+/// Spawn a static model (and its `tag_flash` flash model) under `parent`; returns
+/// `(holder, flash node)`.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_weapon_model(
+    commands: &mut Commands,
+    cache: &mut WeaponAssetCache,
+    ctx: &mut ModelAssetCtx<'_>,
+    parent: Entity,
+    model_path: &str,
+    skin: Option<&str>,
+    flash_path: Option<&str>,
+    anchor: Option<i32>,
+) -> Option<(Entity, Option<Entity>)> {
+    let vfs = ctx.vfs?;
+    let parts = cache.static_parts(model_path, skin, ctx)?;
+    let holder = commands
+        .spawn((
+            Name::new("HeldWeapon"),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            ChildOf(parent),
+        ))
+        .id();
+    for (mesh, material) in parts.iter() {
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::IDENTITY,
+            ChildOf(holder),
+        ));
+    }
+    let model = cache.model(vfs, model_path);
+    let tag = model.and_then(|m| m.interpolate_tag("tag_flash", 0, 0, 0.0));
+    let flash = tag.map(|tag| {
+        let node = commands
+            .spawn((
+                Name::new("MuzzleFlash"),
+                tag_transform_to_bevy(&tag),
+                Visibility::Hidden,
+                ChildOf(holder),
+            ))
+            .id();
+        if let Some(entity_num) = anchor {
+            commands.entity(node).insert(MuzzleAnchor { entity_num });
+        }
+        if let Some(parts) = flash_path.and_then(|p| cache.static_parts(p, None, ctx)) {
+            for (mesh, material) in parts.iter() {
+                commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    NotShadowCaster,
+                    ChildOf(node),
+                ));
+            }
+        }
+        node
+    });
+    Some((holder, flash))
+}
+
+/// `PostUpdate`: (re)spawns the held third-person weapon on every character's `tag_weapon`
+/// when `CharacterAnimState::weapon` changes, hides it per [`held_weapon_hidden`], and shows the
+/// third-person flash model for [`MUZZLE_FLASH_TIME_MS`] after the entity fires.
+#[allow(clippy::too_many_arguments)]
+pub fn update_held_weapons_system(
+    mut commands: Commands,
+    frame: Option<Res<LiveFrame>>,
+    vfs: Option<Res<MapVfsResource>>,
+    mut cache: ResMut<WeaponAssetCache>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut textures: ResMut<TextureCache>,
+    mut rigs: Query<(Entity, &CharacterAnimState, &CharacterRig, Option<&mut HeldWeapon>)>,
+    mut visibility: Query<&mut Visibility>,
+) {
+    let Some(vfs) = vfs else {
+        return;
+    };
+    cache.sync_vfs(&vfs.vfs);
+    let mut ctx = ModelAssetCtx {
+        meshes: &mut meshes,
+        materials: &mut materials,
+        images: &mut images,
+        textures: &mut textures,
+        vfs: Some(&*vfs.vfs),
+        shaders: Some(&*vfs.shaders),
+    };
+    let (now_ms, shooters) = frame
+        .as_ref()
+        .filter(|f| f.active)
+        .map_or((0, HashSet::new()), |f| (f.cg_time_ms, frame_shooters(&f.output)));
+
+    for (root, state, rig, held) in &mut rigs {
+        let mut fresh = HeldWeapon {
+            weapon: -1,
+            ..HeldWeapon::default()
+        };
+        let is_new = held.is_none();
+        let mut held = held;
+        let held: &mut HeldWeapon = match held.as_deref_mut() {
+            Some(h) => h,
+            None => &mut fresh,
+        };
+        if held.weapon != state.weapon {
+            for entity in held.holders.drain(..) {
+                commands.entity(entity).despawn();
+            }
+            held.flashes.clear();
+            held.fired_ms = None;
+            held.weapon = state.weapon;
+            if state.weapon > 0 {
+                let assets = cache.weapon(&vfs.vfs, state.weapon);
+                let flash_path = assets.file.third_person.flash_model.clone();
+                let skin = assets.file.third_person.skin.clone();
+                if let Some(model) = assets.third_person_model().map(str::to_owned) {
+                    let (right, left) = held_weapon_sockets(state.weapon);
+                    let sockets = [(right, rig.weapon_slot), (left, rig.weapon_slot2)];
+                    for (_, slot) in sockets.into_iter().filter(|(used, _)| *used) {
+                        if let Some((holder, flash)) = spawn_weapon_model(
+                            &mut commands,
+                            &mut cache,
+                            &mut ctx,
+                            slot,
+                            &model,
+                            skin.as_deref(),
+                            flash_path.as_deref(),
+                            Some(state.client_num),
+                        ) {
+                            held.holders.push(holder);
+                            held.flashes.extend(flash);
+                        }
+                    }
+                }
+            }
+        }
+        if shooters.contains(&state.client_num) {
+            held.fired_ms = Some(now_ms);
+        }
+        let hidden = held_weapon_hidden(state.weapon, state.e_flags);
+        for &holder in &held.holders {
+            if let Ok(mut vis) = visibility.get_mut(holder) {
+                let want = if hidden {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                };
+                vis.set_if_neq(want);
+            }
+        }
+        let flash_on = !hidden
+            && held
+                .fired_ms
+                .is_some_and(|t| now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now_ms);
+        for &flash in &held.flashes {
+            if let Ok(mut vis) = visibility.get_mut(flash) {
+                vis.set_if_neq(if flash_on {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
+        }
+        if is_new {
+            commands.entity(root).insert(fresh);
+        }
+    }
+}
+
+/// `PostUpdate` (after transform propagation): records every third-person `tag_flash` position
+/// into [`MuzzleAnchors`].
+pub fn record_muzzle_anchors_system(
+    mut anchors: ResMut<MuzzleAnchors>,
+    nodes: Query<(&MuzzleAnchor, &GlobalTransform)>,
+) {
+    anchors.entities.clear();
+    for (anchor, transform) in &nodes {
+        let (_, rotation, translation) = transform.to_scale_rotation_translation();
+        // The node's local +X is the tag's forward axis (ET +X).
+        anchors
+            .entities
+            .insert(anchor.entity_num, (translation, rotation * Vec3::X));
+    }
+}
+
+/// ET-space point / direction pair converted to Bevy space.
+#[must_use]
+pub fn et_anchor_to_bevy(origin: glam::Vec3, dir: glam::Vec3) -> (Vec3, Vec3) {
+    (et_to_bevy_pos(origin), et_to_bevy_normal(dir))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_cgame::CGameVfxEvent;
+
+    #[test]
+    fn weap_table_matches_reference() {
+        assert_eq!(weap_file_path(3).as_deref(), Some("weapons/mp40.weap"));
+        assert_eq!(weap_file_name(24), Some("m1_garand"));
+        assert_eq!(weap_file_name(25), Some("m1_garand_s"));
+        assert_eq!(weap_file_name(40), Some("m1_garand_s"));
+        assert_eq!(weap_file_name(47), weap_file_name(30));
+        assert_eq!(weap_file_name(53), Some("bazooka"));
+        assert_eq!(weap_file_name(0), None);
+        assert_eq!(weap_file_name(18), None);
+        assert_eq!(weap_file_name(33), None);
+        assert_eq!(weap_file_name(99), None);
+    }
+
+    #[test]
+    fn fallback_uses_weapon_table_models() {
+        let mp40 = fallback_weapon_file(3);
+        assert_eq!(mp40.first_person.model.as_deref(), Some("models/weapons2/mp40/v_mp40.md3"));
+        assert_eq!(mp40.third_person.model.as_deref(), Some("models/weapons2/mp40/mp40.md3"));
+        assert_eq!(fallback_weapon_file(4).missile_model.as_deref(), Some("models/ammo/grenade1.md3"));
+        assert_eq!(missile_model_fallback(43), Some("models/multiplayer/mortar/mortar_shell.md3"));
+        assert_eq!(missile_model_fallback(3), None);
+        let assets = WeaponAssets {
+            file: mp40,
+            anims: Vec::new(),
+        };
+        assert_eq!(assets.pickup_model(), Some("models/weapons2/mp40/mp40.md3"));
+    }
+
+    #[test]
+    fn held_weapon_rules() {
+        assert!(held_weapon_hidden(0, 0));
+        assert!(!held_weapon_hidden(3, 0));
+        assert!(held_weapon_hidden(3, EF_ZOOMING));
+        assert!(held_weapon_hidden(3, EF_MG42_ACTIVE));
+        assert!(held_weapon_hidden(3, EF_DEAD));
+        assert!(held_weapon_hidden(3, EF_PRONE_MOVING));
+        assert!(!held_weapon_hidden(30, EF_PRONE_MOVING));
+        assert_eq!(held_weapon_sockets(3), (true, false));
+        assert_eq!(held_weapon_sockets(34), (false, true));
+        assert_eq!(held_weapon_sockets(35), (true, true));
+    }
+
+    #[test]
+    fn shooter_pairs_vfx_with_fire_sound() {
+        let mut out = CGameOutput::new();
+        let origin = glam::Vec3::new(1.0, 2.0, 3.0);
+        out.audio.push(CGameAudioEvent::Spatial {
+            sound_path: "sound/weapons/mp40/mp40_fire.wav".into(),
+            origin,
+            entity_num: Some(7),
+            volume: 1.0,
+            max_distance: 2048.0,
+        });
+        out.vfx.push(CGameVfxEvent {
+            kind: VfxKind::MuzzleFlash,
+            origin,
+            direction_or_end: glam::Vec3::X,
+            scale: 1.0,
+            color: [1.0; 4],
+            duration_ms: 60,
+        });
+        assert_eq!(muzzle_flash_shooter(&out, origin), Some(7));
+        assert_eq!(muzzle_flash_shooter(&out, glam::Vec3::ZERO), None);
+        assert!(frame_shooters(&out).contains(&7));
+        let mut anchors = MuzzleAnchors::default();
+        anchors.entities.insert(7, (Vec3::ONE, Vec3::X));
+        anchors.first_person = Some((2, Vec3::Y, Vec3::Z));
+        assert_eq!(anchors.anchor(7), Some((Vec3::ONE, Vec3::X)));
+        assert_eq!(anchors.anchor(2), Some((Vec3::Y, Vec3::Z)));
+        assert_eq!(anchors.anchor(3), None);
+    }
+}

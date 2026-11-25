@@ -1,0 +1,729 @@
+//! `weapons/<name>.weap` weapon definitions (`CG_RegisterWeaponFromWeaponFile`) and
+//! `weapon.cfg` first-person animation tables (`CG_ParseWeaponConfig`).
+//!
+//! Only the render-relevant `client { ... }` keys are kept (models, skins, flash colour, the
+//! `weaponLink` parts); sounds and icons are skipped.
+
+use etgold_vfs::Vfs;
+
+use crate::error::ModelError;
+
+/// `W_MAX_PARTS`: number of `weaponLink` part slots.
+pub const W_MAX_PARTS: usize = 7;
+/// `MAX_WP_ANIMATIONS` (`weapAnimNumber_t`).
+pub const MAX_WP_ANIMATIONS: usize = 13;
+
+/// `weapAnimNumber_t`.
+pub mod weap_anim {
+    /// `WEAP_IDLE1`.
+    pub const IDLE1: usize = 0;
+    /// `WEAP_IDLE2`.
+    pub const IDLE2: usize = 1;
+    /// `WEAP_ATTACK1`.
+    pub const ATTACK1: usize = 2;
+    /// `WEAP_ATTACK2`.
+    pub const ATTACK2: usize = 3;
+    /// `WEAP_ATTACK_LASTSHOT`.
+    pub const ATTACK_LASTSHOT: usize = 4;
+    /// `WEAP_DROP`.
+    pub const DROP: usize = 5;
+    /// `WEAP_RAISE`.
+    pub const RAISE: usize = 6;
+    /// `WEAP_RELOAD1`.
+    pub const RELOAD1: usize = 7;
+    /// `WEAP_RELOAD2`.
+    pub const RELOAD2: usize = 8;
+    /// `WEAP_RELOAD3`.
+    pub const RELOAD3: usize = 9;
+    /// `WEAP_ALTSWITCHFROM`.
+    pub const ALTSWITCHFROM: usize = 10;
+    /// `WEAP_ALTSWITCHTO`.
+    pub const ALTSWITCHTO: usize = 11;
+    /// `WEAP_DROP2`.
+    pub const DROP2: usize = 12;
+}
+
+/// One `weaponLink { part N { tag ... model ... } }` entry.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WeaponPart {
+    /// Part slot (`0..W_MAX_PARTS`).
+    pub index: usize,
+    /// Parent tag on the hands model (`tag_barrel`, `tag_barrel2`, ...).
+    pub tag: String,
+    /// Part model path.
+    pub model: String,
+    /// Default `.skin`.
+    pub skin: Option<String>,
+    /// Axis team `.skin`.
+    pub axis_skin: Option<String>,
+    /// Allied team `.skin`.
+    pub allied_skin: Option<String>,
+}
+
+/// `firstPerson { ... }` / `thirdPerson { ... }` block.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeaponViewModel {
+    /// Gun model (`weaponModel[type].model`).
+    pub model: Option<String>,
+    /// Default `.skin`.
+    pub skin: Option<String>,
+    /// Axis team `.skin`.
+    pub axis_skin: Option<String>,
+    /// Allied team `.skin`.
+    pub allied_skin: Option<String>,
+    /// Muzzle flash model, attached on `tag_flash`.
+    pub flash_model: Option<String>,
+    /// `flashScale`.
+    pub flash_scale: Option<f32>,
+    /// `weaponLink` parts (first person only in stock data).
+    pub parts: Vec<WeaponPart>,
+}
+
+/// Render-relevant contents of a `.weap` file.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeaponFile {
+    /// `standModel` (dropped weapons are placed on its `tag_stand`).
+    pub stand_model: Option<String>,
+    /// `pickupModel` (`weaponModel[W_PU_MODEL]`).
+    pub pickup_model: Option<String>,
+    /// `weaponConfig` (`weapon.cfg` animation table).
+    pub weapon_config: Option<String>,
+    /// `handsModel` (animated first-person hands carrying `tag_weapon` and the part tags).
+    pub hands_model: Option<String>,
+    /// `missileModel` for projectiles fired / thrown by this weapon.
+    pub missile_model: Option<String>,
+    /// `flashDlightColor`.
+    pub flash_dlight_color: Option<[f32; 3]>,
+    /// `droppedAnglesHack` (roll dropped weapons onto their side).
+    pub dropped_angles_hack: bool,
+    /// `firstPerson { ... }`.
+    pub first_person: WeaponViewModel,
+    /// `thirdPerson { ... }`.
+    pub third_person: WeaponViewModel,
+}
+
+/// One `weapon.cfg` animation (`animation_t` with the `newfmt` bits).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WeaponAnimation {
+    /// First hands-model frame.
+    pub first_frame: usize,
+    /// Number of frames.
+    pub num_frames: usize,
+    /// Milliseconds per frame (`1000 / fps`).
+    pub frame_lerp_ms: i32,
+    /// Looping frames at the end of the sequence (`0` = hold the last frame).
+    pub loop_frames: usize,
+    /// Parts animated during this sequence (bit `i` = part `i`).
+    pub part_anim_bits: u32,
+    /// Whether the gun model itself animates.
+    pub animated_weapon: bool,
+    /// Parts hidden during this sequence (bit `i` = part `i`).
+    pub hide_bits: u32,
+}
+
+impl WeaponAnimation {
+    /// Whether part `index` is hidden for this sequence (`CG_GetPartFramesFromWeap` draw bits).
+    #[must_use]
+    pub const fn hides_part(&self, index: usize) -> bool {
+        index < 32 && self.hide_bits & (1 << index) != 0
+    }
+
+    /// Whether part `index` follows the hands animation for this sequence.
+    #[must_use]
+    pub const fn animates_part(&self, index: usize) -> bool {
+        index < 32 && self.part_anim_bits & (1 << index) != 0
+    }
+}
+
+/// Part frame for a hands frame (`CG_GetPartFramesFromWeap`): animated parts store their
+/// sequences back to back, so the offset is the length of every earlier sequence animating
+/// this part. Returns `0` (rest pose) when the part is static in sequence `anim`.
+#[must_use]
+pub fn part_frame(anims: &[WeaponAnimation], anim: usize, part: usize, hands_frame: usize) -> usize {
+    let Some(current) = anims.get(anim) else {
+        return 0;
+    };
+    if !current.animates_part(part) {
+        return 0;
+    }
+    let offset: usize = anims
+        .iter()
+        .take(anim)
+        .filter(|a| a.animates_part(part))
+        .map(|a| a.num_frames)
+        .sum();
+    offset + hands_frame.saturating_sub(current.first_frame)
+}
+
+/// `COM_Parse`-style tokens (whitespace separated, `//` and `/* */` comments, quoted strings).
+fn tokenize(text: &str) -> Vec<(String, usize)> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut line = 1;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'\n' {
+            line += 1;
+            i += 1;
+        } else if c <= b' ' {
+            i += 1;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                if b[i] == b'\n' {
+                    line += 1;
+                }
+                i += 1;
+            }
+            i = (i + 2).min(b.len());
+        } else if c == b'"' {
+            let start = i + 1;
+            i += 1;
+            while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
+                i += 1;
+            }
+            out.push((String::from_utf8_lossy(&b[start..i]).into_owned(), line));
+            if i < b.len() && b[i] == b'"' {
+                i += 1;
+            }
+        } else {
+            let start = i;
+            while i < b.len() && b[i] > b' ' {
+                i += 1;
+            }
+            out.push((String::from_utf8_lossy(&b[start..i]).into_owned(), line));
+        }
+    }
+    out
+}
+
+struct Tokens {
+    toks: Vec<(String, usize)>,
+    pos: usize,
+}
+
+impl Tokens {
+    fn next(&mut self) -> Option<&str> {
+        let tok = self.toks.get(self.pos)?;
+        self.pos += 1;
+        Some(tok.0.as_str())
+    }
+
+    fn line(&self) -> usize {
+        self.toks
+            .get(self.pos.saturating_sub(1))
+            .map_or(0, |t| t.1)
+    }
+
+    fn err(&self, message: impl Into<String>) -> ModelError {
+        ModelError::ParseText {
+            format: "weap",
+            line: self.line(),
+            message: message.into(),
+        }
+    }
+
+    fn string(&mut self, key: &str) -> Result<String, ModelError> {
+        let tok = self.next().map(str::to_owned);
+        match tok {
+            Some(s) if s != "{" && s != "}" => Ok(s),
+            _ => Err(self.err(format!("expected value after '{key}'"))),
+        }
+    }
+
+    fn float(&mut self, key: &str) -> Result<f32, ModelError> {
+        let s = self.string(key)?;
+        s.parse()
+            .map_err(|_| self.err(format!("expected number after '{key}', found '{s}'")))
+    }
+
+    fn expect_open(&mut self) -> Result<(), ModelError> {
+        if self.next() == Some("{") {
+            Ok(())
+        } else {
+            Err(self.err("expected '{'"))
+        }
+    }
+
+    /// Skip the value(s) of an unknown key: a whole `{ ... }` block, or one token followed by
+    /// any further numeric tokens (vector / scale keys such as `ejectBrassOffset`).
+    fn skip_value(&mut self) {
+        let Some(first) = self.toks.get(self.pos).map(|t| t.0.clone()) else {
+            return;
+        };
+        if first == "}" {
+            return;
+        }
+        if first != "{" {
+            self.pos += 1;
+            while self
+                .toks
+                .get(self.pos)
+                .is_some_and(|t| t.0.parse::<f32>().is_ok())
+            {
+                self.pos += 1;
+            }
+            return;
+        }
+        let mut depth = 0;
+        while let Some(tok) = self.next() {
+            match tok {
+                "{" => depth += 1,
+                "}" => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn opt_model(s: String) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_owned())
+}
+
+fn parse_part(t: &mut Tokens) -> Result<WeaponPart, ModelError> {
+    let index_tok = t.string("part")?;
+    let index: usize = index_tok
+        .parse()
+        .map_err(|_| t.err(format!("bad part number '{index_tok}'")))?;
+    if index >= W_MAX_PARTS {
+        return Err(t.err(format!("part number {index} out of range")));
+    }
+    t.expect_open()?;
+    let mut part = WeaponPart {
+        index,
+        ..WeaponPart::default()
+    };
+    loop {
+        let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+            return Err(t.err("unexpected end of part block"));
+        };
+        match key.as_str() {
+            "}" => break,
+            "tag" => part.tag = t.string("tag")?,
+            "model" => part.model = t.string("model")?,
+            "skin" => part.skin = opt_model(t.string("skin")?),
+            "axisskin" => part.axis_skin = opt_model(t.string("axisSkin")?),
+            "alliedskin" => part.allied_skin = opt_model(t.string("alliedSkin")?),
+            _ => t.skip_value(),
+        }
+    }
+    Ok(part)
+}
+
+fn parse_view(t: &mut Tokens) -> Result<WeaponViewModel, ModelError> {
+    t.expect_open()?;
+    let mut view = WeaponViewModel::default();
+    loop {
+        let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+            return Err(t.err("unexpected end of view block"));
+        };
+        match key.as_str() {
+            "}" => break,
+            "model" => view.model = opt_model(t.string("model")?),
+            "skin" => view.skin = opt_model(t.string("skin")?),
+            "axisskin" => view.axis_skin = opt_model(t.string("axisSkin")?),
+            "alliedskin" => view.allied_skin = opt_model(t.string("alliedSkin")?),
+            "flashmodel" => view.flash_model = opt_model(t.string("flashModel")?),
+            "flashscale" => view.flash_scale = Some(t.float("flashScale")?),
+            "ejectbrassoffset" => {
+                for _ in 0..3 {
+                    t.float("ejectBrassOffset")?;
+                }
+            }
+            "dynfov90" | "dynfov120" => {
+                for _ in 0..3 {
+                    t.float(&key)?;
+                }
+            }
+            "weaponlink" => {
+                t.expect_open()?;
+                loop {
+                    match t.next().map(str::to_ascii_lowercase).as_deref() {
+                        Some("}") => break,
+                        Some("part") => {
+                            let part = parse_part(t)?;
+                            view.parts.retain(|p| p.index != part.index);
+                            view.parts.push(part);
+                        }
+                        Some(other) => {
+                            return Err(t.err(format!("unexpected '{other}' in weaponLink")));
+                        }
+                        None => return Err(t.err("unexpected end of weaponLink")),
+                    }
+                }
+                view.parts.sort_by_key(|p| p.index);
+            }
+            _ => t.skip_value(),
+        }
+    }
+    Ok(view)
+}
+
+fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError> {
+    t.expect_open()?;
+    loop {
+        let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+            return Err(t.err("unexpected end of client block"));
+        };
+        match key.as_str() {
+            "}" => return Ok(()),
+            "standmodel" => weap.stand_model = opt_model(t.string("standModel")?),
+            "pickupmodel" => weap.pickup_model = opt_model(t.string("pickupModel")?),
+            "weaponconfig" => weap.weapon_config = opt_model(t.string("weaponConfig")?),
+            "handsmodel" => weap.hands_model = opt_model(t.string("handsModel")?),
+            "missilemodel" => weap.missile_model = opt_model(t.string("missileModel")?),
+            "droppedangleshack" => weap.dropped_angles_hack = true,
+            "flashdlightcolor" => {
+                let r = t.float("flashDlightColor")?;
+                let g = t.float("flashDlightColor")?;
+                let b = t.float("flashDlightColor")?;
+                weap.flash_dlight_color = Some([r, g, b]);
+            }
+            "modmodel" => {
+                // `modModel <n> "<path>"`.
+                t.string("modModel")?;
+                t.string("modModel")?;
+            }
+            "firstperson" => weap.first_person = parse_view(t)?,
+            "thirdperson" => weap.third_person = parse_view(t)?,
+            _ => t.skip_value(),
+        }
+    }
+}
+
+impl WeaponFile {
+    /// Parse `.weap` text (`weaponDef { client { ... } }`).
+    pub fn parse(text: &str) -> Result<Self, ModelError> {
+        let mut t = Tokens {
+            toks: tokenize(text),
+            pos: 0,
+        };
+        if !t.next().is_some_and(|s| s.eq_ignore_ascii_case("weaponDef")) {
+            return Err(t.err("expected 'weaponDef'"));
+        }
+        t.expect_open()?;
+        let mut weap = Self::default();
+        loop {
+            let Some(key) = t.next().map(str::to_ascii_lowercase) else {
+                return Err(t.err("unexpected end of weaponDef"));
+            };
+            match key.as_str() {
+                "}" => return Ok(weap),
+                "client" => parse_client(&mut t, &mut weap)?,
+                _ => t.skip_value(),
+            }
+        }
+    }
+
+    /// Read and parse a `.weap` file from the VFS.
+    pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
+        let bytes = vfs.read_bytes(path)?;
+        Self::parse(&String::from_utf8_lossy(&bytes))
+    }
+}
+
+/// Parse `weapon.cfg` (`CG_ParseWeaponConfig`). Lenient: returns every animation line found
+/// (stock files often stop before `WEAP_DROP2`).
+pub fn parse_weapon_config(text: &str) -> Result<Vec<WeaponAnimation>, ModelError> {
+    let toks = tokenize(text);
+    let mut idx = 0;
+    let mut newfmt = false;
+    while let Some((tok, line)) = toks.get(idx) {
+        if tok.eq_ignore_ascii_case("newfmt") {
+            newfmt = true;
+            idx += 1;
+        } else if tok.as_bytes().first().is_some_and(u8::is_ascii_digit) {
+            break;
+        } else {
+            return Err(ModelError::ParseText {
+                format: "weapon.cfg",
+                line: *line,
+                message: format!("unknown token '{tok}'"),
+            });
+        }
+    }
+    let fields = if newfmt { 7 } else { 4 };
+    let num = |s: &str, line: usize| -> Result<f32, ModelError> {
+        s.parse::<f32>().map_err(|_| ModelError::ParseText {
+            format: "weapon.cfg",
+            line,
+            message: format!("expected number, found '{s}'"),
+        })
+    };
+    let mut anims = Vec::new();
+    while anims.len() < MAX_WP_ANIMATIONS && idx + fields <= toks.len() {
+        let mut v = [0.0_f32; 7];
+        for (slot, (tok, line)) in v.iter_mut().zip(&toks[idx..idx + fields]) {
+            *slot = num(tok, *line)?;
+        }
+        idx += fields;
+        let num_frames = v[1].max(0.0) as usize;
+        let fps = if v[2] == 0.0 { 1.0 } else { v[2] };
+        let loop_frames = (v[3].max(0.0) as usize).min(num_frames);
+        anims.push(WeaponAnimation {
+            first_frame: v[0].max(0.0) as usize,
+            num_frames,
+            frame_lerp_ms: (1000.0 / fps) as i32,
+            loop_frames,
+            part_anim_bits: if newfmt { v[4] as u32 } else { 0 },
+            animated_weapon: newfmt && v[5] != 0.0,
+            hide_bits: if newfmt { v[6] as u32 } else { 0 },
+        });
+    }
+    Ok(anims)
+}
+
+/// Load a `weapon.cfg` animation table from the VFS.
+pub fn load_weapon_config(vfs: &Vfs, path: &str) -> Result<Vec<WeaponAnimation>, ModelError> {
+    let bytes = vfs.read_bytes(path)?;
+    parse_weapon_config(&String::from_utf8_lossy(&bytes))
+}
+
+/// First-person weapon animation lerp state (`lerpFrame_t` driven by `CG_RunWeapLerpFrame`).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WeapLerpFrame {
+    /// Active animation index (without the toggle bit).
+    pub animation: Option<usize>,
+    /// `animationNumber` including `ANIM_TOGGLEBIT`.
+    pub animation_number: i32,
+    /// Previous frame.
+    pub old_frame: usize,
+    /// Current frame.
+    pub frame: usize,
+    /// `oldFrameTime` (ms).
+    pub old_frame_time: i32,
+    /// `frameTime` (ms).
+    pub frame_time: i32,
+    /// `animationTime` (ms).
+    pub animation_time: i32,
+    /// `backlerp` (`1.0` = fully `old_frame`).
+    pub backlerp: f32,
+}
+
+/// `ANIM_TOGGLEBIT` for weapon animations.
+const WEAP_TOGGLEBIT: i32 = crate::animscript::ANIM_TOGGLEBIT;
+
+impl WeapLerpFrame {
+    fn set_animation(&mut self, anims: &[WeaponAnimation], number: i32) {
+        self.animation_number = number;
+        let idx = (number & !WEAP_TOGGLEBIT).max(0) as usize;
+        let idx = if idx < anims.len() { idx } else { 0 };
+        self.animation = Some(idx);
+        self.animation_time = self.frame_time + anims.get(idx).map_or(0, |a| a.frame_lerp_ms);
+    }
+
+    fn clear(&mut self, anims: &[WeaponAnimation], number: i32, now_ms: i32) {
+        self.frame_time = now_ms;
+        self.old_frame_time = now_ms;
+        self.set_animation(anims, number);
+        let first = self
+            .animation
+            .and_then(|a| anims.get(a))
+            .map_or(0, |a| a.first_frame);
+        self.old_frame = first;
+        self.frame = first;
+    }
+
+    /// Advance to `now_ms` playing `new_animation` (`ps->weapAnim`).
+    pub fn run(&mut self, anims: &[WeaponAnimation], new_animation: i32, now_ms: i32) {
+        if anims.is_empty() {
+            *self = Self::default();
+            return;
+        }
+        if self.animation.is_none() {
+            self.clear(anims, new_animation, now_ms);
+        } else if new_animation != self.animation_number {
+            if (new_animation & !WEAP_TOGGLEBIT) as usize == weap_anim::RAISE {
+                self.clear(anims, new_animation, now_ms);
+            } else {
+                self.set_animation(anims, new_animation);
+            }
+        }
+        let Some(anim) = self.animation.and_then(|a| anims.get(a)).copied() else {
+            return;
+        };
+        if now_ms >= self.frame_time {
+            self.old_frame = self.frame;
+            self.old_frame_time = self.frame_time;
+            if anim.frame_lerp_ms <= 0 {
+                return;
+            }
+            if now_ms < self.animation_time {
+                self.frame_time = self.animation_time;
+            } else {
+                self.frame_time = self.old_frame_time + anim.frame_lerp_ms;
+            }
+            let mut f = ((self.frame_time - self.animation_time) / anim.frame_lerp_ms).max(0) as usize;
+            if f >= anim.num_frames {
+                f -= anim.num_frames;
+                if anim.loop_frames > 0 {
+                    f %= anim.loop_frames;
+                    f += anim.num_frames - anim.loop_frames;
+                } else {
+                    f = anim.num_frames.saturating_sub(1);
+                    self.frame_time = now_ms;
+                }
+            }
+            self.frame = anim.first_frame + f;
+            if now_ms > self.frame_time {
+                self.frame_time = now_ms;
+            }
+        }
+        if self.frame_time > now_ms + 200 {
+            self.frame_time = now_ms;
+        }
+        if self.old_frame_time > now_ms {
+            self.old_frame_time = now_ms;
+        }
+        self.backlerp = if self.frame_time == self.old_frame_time {
+            0.0
+        } else {
+            1.0 - (now_ms - self.old_frame_time) as f32
+                / (self.frame_time - self.old_frame_time) as f32
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MP40: &str = r#"weaponDef
+{
+	// This basically fills out weaponInfo_t
+	client {
+		standModel			"models/weapons2/mp40/mp40_stand.mdc"	// stand
+		pickupModel			"models/weapons2/mp40/mp40.md3"
+		weaponConfig		"models/weapons2/mp40/weapon.cfg"
+		handsModel			"models/weapons2/mp40/v_mp40_hand.mdc"
+		flashDlightColor	1.0 0.6 0.23
+		flashSound			"sound/weapons/mp40/mp40_fire.wav"
+		weaponSelectedIcon	"icons/iconw_mp40_1_select"
+		//missileModel		""
+		ejectBrassFunc		"MachineGunEjectBrass"
+		firstPerson {
+			model			"models/weapons2/mp40/v_mp40.md3"
+			flashModel		"models/weapons2/mp40/v_mp40_flash.mdc"
+			weaponLink
+			{
+				part 0
+				{
+					tag		"tag_barrel"
+					model	"models/weapons2/mp40/v_mp40_barrel.mdc"
+				}
+				part 2
+				{
+					tag		"tag_barrel3"
+					model	"models/weapons2/mp40/v_mp40_barrel3.mdc"
+					axisskin	"models/weapons2/mp40/mp40_axis.skin"
+					alliedskin	"models/weapons2/mp40/mp40_allied.skin"
+				}
+			}
+		}
+		thirdPerson {
+			model			"models/weapons2/mp40/ss_mp40.md3"
+			flashmodel		"models/weapons2/mp40/mp40_flash.mdc"
+		}
+	}
+}"#;
+
+    #[test]
+    fn parses_stock_style_weap() {
+        let w = WeaponFile::parse(MP40).unwrap();
+        assert_eq!(w.hands_model.as_deref(), Some("models/weapons2/mp40/v_mp40_hand.mdc"));
+        assert_eq!(w.pickup_model.as_deref(), Some("models/weapons2/mp40/mp40.md3"));
+        assert_eq!(w.stand_model.as_deref(), Some("models/weapons2/mp40/mp40_stand.mdc"));
+        assert_eq!(w.weapon_config.as_deref(), Some("models/weapons2/mp40/weapon.cfg"));
+        assert_eq!(w.missile_model, None);
+        assert_eq!(w.flash_dlight_color, Some([1.0, 0.6, 0.23]));
+        assert_eq!(w.first_person.model.as_deref(), Some("models/weapons2/mp40/v_mp40.md3"));
+        assert_eq!(
+            w.first_person.flash_model.as_deref(),
+            Some("models/weapons2/mp40/v_mp40_flash.mdc")
+        );
+        assert_eq!(w.first_person.parts.len(), 2);
+        assert_eq!(w.first_person.parts[1].index, 2);
+        assert_eq!(w.first_person.parts[1].tag, "tag_barrel3");
+        assert_eq!(
+            w.first_person.parts[1].axis_skin.as_deref(),
+            Some("models/weapons2/mp40/mp40_axis.skin")
+        );
+        assert_eq!(w.third_person.model.as_deref(), Some("models/weapons2/mp40/ss_mp40.md3"));
+        assert_eq!(
+            w.third_person.flash_model.as_deref(),
+            Some("models/weapons2/mp40/mp40_flash.mdc")
+        );
+    }
+
+    #[test]
+    fn parses_missile_and_rejects_garbage() {
+        let w = WeaponFile::parse(
+            "weaponDef { client { missileModel \"models/ammo/grenade1.md3\" droppedAnglesHack } }",
+        )
+        .unwrap();
+        assert_eq!(w.missile_model.as_deref(), Some("models/ammo/grenade1.md3"));
+        assert!(w.dropped_angles_hack);
+        assert!(WeaponFile::parse("client { }").is_err());
+        assert!(WeaponFile::parse("weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }").is_err());
+    }
+
+    const CFG: &str = "newfmt\n// header\n0 1 20 1 0 0 0 // IDLE1\n0 1 20 1 0 0 0\n1 3 20 2 1 0 0\n1 3 20 2 0 0 0\n1 3 20 2 0 0 0\n7 5 20 0 0 0 0\n12 4 16 0 0 0 0\n17 48 20 1 3 0 4\n";
+
+    #[test]
+    fn parses_weapon_config_bits() {
+        let anims = parse_weapon_config(CFG).unwrap();
+        assert_eq!(anims.len(), 8);
+        assert_eq!(anims[weap_anim::RAISE].first_frame, 12);
+        assert_eq!(anims[weap_anim::RAISE].frame_lerp_ms, 62);
+        assert_eq!(anims[weap_anim::ATTACK1].loop_frames, 2);
+        assert!(anims[weap_anim::RELOAD1].animates_part(0));
+        assert!(anims[weap_anim::RELOAD1].animates_part(1));
+        assert!(anims[weap_anim::RELOAD1].hides_part(2));
+        assert!(!anims[weap_anim::RELOAD1].hides_part(0));
+        assert!(parse_weapon_config("bogus 1 2").is_err());
+    }
+
+    #[test]
+    fn part_frames_offset_by_earlier_animated_sequences() {
+        let anims = parse_weapon_config(CFG).unwrap();
+        // Part 0 animates in ATTACK1 (3 frames) and RELOAD1.
+        assert_eq!(part_frame(&anims, weap_anim::ATTACK1, 0, 2), 1);
+        assert_eq!(part_frame(&anims, weap_anim::RELOAD1, 0, 20), 3 + 3);
+        assert_eq!(part_frame(&anims, weap_anim::RELOAD1, 1, 20), 3);
+        assert_eq!(part_frame(&anims, weap_anim::IDLE1, 0, 0), 0);
+    }
+
+    #[test]
+    fn lerp_frame_plays_and_holds_last_frame() {
+        let anims = parse_weapon_config(CFG).unwrap();
+        let mut lf = WeapLerpFrame::default();
+        lf.run(&anims, weap_anim::RAISE as i32, 1000);
+        assert_eq!(lf.frame, 12);
+        for t in (1000..2000).step_by(16) {
+            lf.run(&anims, weap_anim::RAISE as i32, t);
+            assert!((12..16).contains(&lf.frame));
+            assert!((0.0..=1.0).contains(&lf.backlerp));
+        }
+        assert_eq!(lf.frame, 15);
+        // Switching animation (toggle bit) starts the new sequence.
+        let reload = weap_anim::RELOAD1 as i32 | WEAP_TOGGLEBIT;
+        for t in (2000..2400).step_by(16) {
+            lf.run(&anims, reload, t);
+        }
+        assert!((17..17 + 48).contains(&lf.frame));
+        // No animations: rest pose.
+        lf.run(&[], 0, 3000);
+        assert_eq!(lf.frame, 0);
+    }
+}

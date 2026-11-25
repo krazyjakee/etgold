@@ -8,6 +8,7 @@ pub mod classes;
 pub mod engine_api;
 pub mod events;
 pub mod interp;
+pub mod items;
 pub mod locations;
 pub mod objectives;
 pub mod predict;
@@ -33,6 +34,9 @@ pub use engine_api::{
 pub use events::{
     EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
     decode_byte_dir,
+};
+pub use items::{
+    BG_ITEMLIST, ITEM_MAX_ITEMS, ItemDef, ItemType, item_by_classname, item_by_index,
 };
 pub use interp::{
     DEFAULT_GRAVITY, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS, SOLID_BMODEL,
