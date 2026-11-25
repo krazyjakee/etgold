@@ -184,6 +184,12 @@ impl WizardState {
     }
 }
 
+/// Data directory supplied on the command line (`--et-dir`) or via
+/// `ETGOLD_ET_DIR`. When present, the startup wizard scan neither auto-detects
+/// nor re-confirms a data path, because the launcher mounts it directly.
+#[derive(Resource, Debug, Clone)]
+pub struct LaunchDataDirOverride(pub PathBuf);
+
 /// Runs at startup to scan standard OS paths and enter [`UiScreen::FirstLaunchWizard`] if no valid
 /// W:ET installation is configured yet.
 pub fn init_wizard_scan_system(
@@ -191,7 +197,18 @@ pub fn init_wizard_scan_system(
     mut cvars: ResMut<CvarStore>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut confirmed_writer: MessageWriter<EtDataPathConfirmedEvent>,
+    launch_override: Option<Res<LaunchDataDirOverride>>,
 ) {
+    if let Some(dir) = launch_override {
+        // The launcher already mounts this directory; only record it.
+        let _ = cvars.0.set("fs_basepath", &dir.0.display().to_string());
+        let _ = cvars
+            .0
+            .set("fs_homepath", &default_etgold_home_path().display().to_string());
+        next_screen.set(UiScreen::MainMenu);
+        return;
+    }
+
     wizard.rescan();
 
     if let Some(valid) = wizard.detected.iter().find(|v| v.is_valid()).cloned() {
@@ -210,7 +227,8 @@ pub fn init_wizard_scan_system(
     }
 }
 
-fn default_etgold_home_path() -> PathBuf {
+/// Default writable `fs_homepath` for ETGold (`~/.etgold`).
+pub fn default_etgold_home_path() -> PathBuf {
     current_home_dir()
         .map(|h| h.join(".etgold"))
         .unwrap_or_else(|| PathBuf::from(".etgold"))
