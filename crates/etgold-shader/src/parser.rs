@@ -1,5 +1,6 @@
 //! Resilient `winnow`-based parser for Quake 3 / Wolfenstein: Enemy Territory `.shader` scripts.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use glam::Vec3;
@@ -16,6 +17,24 @@ use crate::ir::{
 };
 use crate::pbr::{PbrSurfaceHint, derive_pbr_hint};
 
+/// Lowercases an ASCII keyword onto a stack buffer (no heap allocation for `<= 32` bytes).
+#[inline]
+fn lower_keyword<'a>(s: &'a str, buf: &'a mut [u8; 32]) -> Cow<'a, str> {
+    if !s.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Cow::Borrowed(s);
+    }
+    let bytes = s.as_bytes();
+    if bytes.len() <= buf.len() {
+        for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
+            *dst = b.to_ascii_lowercase();
+        }
+        if let Ok(lowered) = std::str::from_utf8(&buf[..bytes.len()]) {
+            return Cow::Borrowed(lowered);
+        }
+    }
+    Cow::Owned(s.to_ascii_lowercase())
+}
+
 /// Parse all shader definitions from a `.shader` script source string.
 ///
 /// This parser is designed to be resilient against messy community scripts:
@@ -30,14 +49,31 @@ pub fn parse_shader_script(source: &str) -> Vec<ShaderDef> {
     parse_shader_script_with_warnings(source, &mut warned)
 }
 
-/// Internal entry point allowing a shared warning-deduplication set across multiple script files
-/// (e.g. during [`crate::ShaderLibrary::load_from_vfs`]).
+/// Internal entry point allowing a shared warning-deduplication set across multiple script files.
 pub(crate) fn parse_shader_script_with_warnings(
     source: &str,
     warned: &mut HashSet<String>,
 ) -> Vec<ShaderDef> {
+    parse_shader_script_inner(source, warned, true)
+}
+
+/// Internal entry point used by [`crate::ShaderLibrary`] when `resolve_base_shaders` will run
+/// immediately afterwards, skipping redundant initial PBR hint derivation on derived shaders.
+pub(crate) fn parse_shader_script_for_library(
+    source: &str,
+    warned: &mut HashSet<String>,
+) -> Vec<ShaderDef> {
+    parse_shader_script_inner(source, warned, false)
+}
+
+fn parse_shader_script_inner(
+    source: &str,
+    warned: &mut HashSet<String>,
+    derive_pbr_for_derived: bool,
+) -> Vec<ShaderDef> {
     let mut input = source;
     let mut shaders = Vec::new();
+    let mut tokens: Vec<&str> = Vec::with_capacity(16);
 
     loop {
         skip_ws_and_comments(&mut input);
@@ -72,7 +108,13 @@ pub(crate) fn parse_shader_script_with_warnings(
 
         // Consume opening '{' of shader block.
         consume_any(&mut input);
-        let shader = parse_shader_body(normalize_texture_path(raw_name), &mut input, warned);
+        let shader = parse_shader_body(
+            normalize_texture_path(raw_name),
+            &mut input,
+            warned,
+            &mut tokens,
+            derive_pbr_for_derived,
+        );
         shaders.push(shader);
     }
 
@@ -218,9 +260,10 @@ fn scan_unquoted<'i>(input: &mut &'i str, split_parens: bool) -> &'i str {
     tok
 }
 
-/// Collect all tokens belonging to one directive line, stopping at newline, `{`, `}`, or EOF.
-fn parse_directive_line<'i>(input: &mut &'i str) -> Vec<&'i str> {
-    let mut tokens = Vec::new();
+/// Collect all tokens belonging to one directive line into `tokens`, stopping at newline,
+/// `{`, `}`, or EOF.
+fn parse_directive_line<'i>(input: &mut &'i str, tokens: &mut Vec<&'i str>) {
+    tokens.clear();
     loop {
         let hit_eol = skip_hspace_and_inline_comments(input);
         if hit_eol || input.is_empty() {
@@ -238,7 +281,6 @@ fn parse_directive_line<'i>(input: &mut &'i str) -> Vec<&'i str> {
             None => break,
         }
     }
-    tokens
 }
 
 /// Skip a balanced `{ ... }` block starting at `{` (respecting comments and quoted strings).
@@ -316,7 +358,7 @@ impl ShaderBuilder {
         }
     }
 
-    fn finish(self) -> ShaderDef {
+    fn finish(self, derive_pbr_for_derived: bool) -> ShaderDef {
         let sort = self.explicit_sort.unwrap_or_else(|| self.infer_sort());
         let mut shader = ShaderDef {
             name: self.name,
@@ -341,7 +383,9 @@ impl ShaderBuilder {
             stages: self.stages,
             pbr_hint: PbrSurfaceHint::default(),
         };
-        shader.pbr_hint = derive_pbr_hint(&shader);
+        if derive_pbr_for_derived || shader.base_shader.is_none() {
+            shader.pbr_hint = derive_pbr_hint(&shader);
+        }
         shader
     }
 
@@ -374,7 +418,13 @@ impl ShaderBuilder {
     }
 }
 
-fn parse_shader_body(name: String, input: &mut &str, warned: &mut HashSet<String>) -> ShaderDef {
+fn parse_shader_body<'i>(
+    name: String,
+    input: &mut &'i str,
+    warned: &mut HashSet<String>,
+    tokens: &mut Vec<&'i str>,
+    derive_pbr_for_derived: bool,
+) -> ShaderDef {
     let mut builder = ShaderBuilder::new(name);
 
     loop {
@@ -388,21 +438,21 @@ fn parse_shader_body(name: String, input: &mut &str, warned: &mut HashSet<String
         }
         if input.starts_with('{') {
             consume_any(input);
-            let stage = parse_stage_body(&builder.name, input, warned);
+            let stage = parse_stage_body(&builder.name, input, warned, tokens);
             builder.stages.push(stage);
             continue;
         }
 
-        let tokens = parse_directive_line(input);
+        parse_directive_line(input, tokens);
         if tokens.is_empty() {
             consume_any(input);
             continue;
         }
 
-        apply_surface_directive(&mut builder, &tokens, warned);
+        apply_surface_directive(&mut builder, tokens, warned);
     }
 
-    builder.finish()
+    builder.finish(derive_pbr_for_derived)
 }
 
 struct StageBuilder {
@@ -463,10 +513,11 @@ impl StageBuilder {
     }
 }
 
-fn parse_stage_body(
+fn parse_stage_body<'i>(
     shader_name: &str,
-    input: &mut &str,
+    input: &mut &'i str,
     warned: &mut HashSet<String>,
+    tokens: &mut Vec<&'i str>,
 ) -> ShaderStage {
     let mut stage = StageBuilder::new();
 
@@ -484,13 +535,13 @@ fn parse_stage_body(
             continue;
         }
 
-        let tokens = parse_directive_line(input);
+        parse_directive_line(input, tokens);
         if tokens.is_empty() {
             consume_any(input);
             continue;
         }
 
-        apply_stage_directive(&mut stage, shader_name, &tokens, warned);
+        apply_stage_directive(&mut stage, shader_name, tokens, warned);
     }
 
     stage.finish()
@@ -504,10 +555,11 @@ fn apply_surface_directive(
     let Some(&head) = tokens.first() else {
         return;
     };
-    let kw = head.to_ascii_lowercase();
+    let mut kw_buf = [0u8; 32];
+    let kw = lower_keyword(head, &mut kw_buf);
     let args = &tokens[1..];
 
-    match kw.as_str() {
+    match kw.as_ref() {
         "surfaceparm" => {
             if let Some(&flag_name) = args.first() {
                 // Stock quirk (`etl_base_materials.shader`): `surfaceparm nopicmip` meant the
@@ -666,8 +718,11 @@ fn apply_surface_directive(
             }
         }
         "distancecull" => {
-            let vals: Vec<f32> = args.iter().take(3).filter_map(|s| parse_f32(s)).collect();
-            if let [inner, outer, threshold] = vals[..] {
+            if let (Some(inner), Some(outer), Some(threshold)) = (
+                args.first().and_then(|s| parse_f32(s)),
+                args.get(1).and_then(|s| parse_f32(s)),
+                args.get(2).and_then(|s| parse_f32(s)),
+            ) {
                 builder.distance_cull = DistanceCull::new(inner, outer, threshold);
             }
         }
@@ -711,8 +766,9 @@ fn apply_surface_directive(
 }
 
 fn apply_surfaceparm(parms: &mut SurfaceParms, flag_name: &str, warned: &mut HashSet<String>) {
-    let lower = flag_name.to_ascii_lowercase();
-    let flag = match lower.as_str() {
+    let mut lower_buf = [0u8; 32];
+    let lower = lower_keyword(flag_name, &mut lower_buf);
+    let flag = match lower.as_ref() {
         "solid" => Some(SurfaceParms::SOLID),
         "lava" => Some(SurfaceParms::LAVA),
         "slime" => Some(SurfaceParms::SLIME),
@@ -789,10 +845,11 @@ fn apply_stage_directive(
     let Some(&head) = tokens.first() else {
         return;
     };
-    let kw = head.to_ascii_lowercase();
+    let mut kw_buf = [0u8; 32];
+    let kw = lower_keyword(head, &mut kw_buf);
     let args = &tokens[1..];
 
-    match kw.as_str() {
+    match kw.as_ref() {
         "map" => {
             if let Some(&arg) = args.first() {
                 stage.map = Some(parse_map_source(arg, false));
@@ -967,10 +1024,11 @@ fn parse_map_source(arg: &str, clamp: bool) -> MapSource {
 
 /// Returns `true` if `token` is a texture path with an image extension (`.tga`, `.jpg`, ...).
 fn looks_like_image_path(token: &str) -> bool {
-    let lower = token.to_ascii_lowercase();
-    [".tga", ".jpg", ".jpeg", ".png", ".dds"]
-        .iter()
-        .any(|ext| lower.len() > ext.len() && lower.ends_with(ext))
+    let bytes = token.as_bytes();
+    [".tga", ".jpg", ".jpeg", ".png", ".dds"].iter().any(|ext| {
+        bytes.len() > ext.len()
+            && bytes[bytes.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+    })
 }
 
 fn resolve_implicit_texture(arg: Option<&str>, shader_name: &str) -> String {
@@ -1013,7 +1071,8 @@ fn parse_blend_func(args: &[&str], warned: &mut HashSet<String>) -> Option<Blend
 }
 
 fn parse_blend_factor(tok: &str) -> Option<BlendFactor> {
-    match tok.to_ascii_lowercase().as_str() {
+    let mut buf = [0u8; 32];
+    match lower_keyword(tok, &mut buf).as_ref() {
         "gl_one" => Some(BlendFactor::One),
         "gl_zero" => Some(BlendFactor::Zero),
         "gl_src_color" => Some(BlendFactor::SrcColor),
@@ -1030,9 +1089,10 @@ fn parse_blend_factor(tok: &str) -> Option<BlendFactor> {
 }
 
 fn parse_rgb_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<RgbGen> {
-    let kind = args.first()?.to_ascii_lowercase();
+    let mut buf = [0u8; 32];
+    let kind = lower_keyword(args.first()?, &mut buf);
     let rest = &args[1..];
-    match kind.as_str() {
+    match kind.as_ref() {
         "identity" => Some(RgbGen::Identity),
         "identitylighting" => Some(RgbGen::IdentityLighting),
         "wave" => parse_waveform(rest).map(RgbGen::Wave),
@@ -1053,9 +1113,10 @@ fn parse_rgb_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<RgbGen> 
 }
 
 fn parse_alpha_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<AlphaGen> {
-    let kind = args.first()?.to_ascii_lowercase();
+    let mut buf = [0u8; 32];
+    let kind = lower_keyword(args.first()?, &mut buf);
     let rest = &args[1..];
-    match kind.as_str() {
+    match kind.as_ref() {
         "identity" => Some(AlphaGen::Identity),
         "wave" => parse_waveform(rest).map(AlphaGen::Wave),
         "entity" => Some(AlphaGen::Entity),
@@ -1087,9 +1148,10 @@ fn parse_alpha_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<AlphaG
 }
 
 fn parse_tc_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<TcGen> {
-    let kind = args.first()?.to_ascii_lowercase();
+    let mut buf = [0u8; 32];
+    let kind = lower_keyword(args.first()?, &mut buf);
     let rest = &args[1..];
-    match kind.as_str() {
+    match kind.as_ref() {
         "base" | "texture" => Some(TcGen::Base),
         "lightmap" => Some(TcGen::Lightmap),
         "environment" => Some(TcGen::Environment),
@@ -1106,9 +1168,10 @@ fn parse_tc_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<TcGen> {
 }
 
 fn parse_tc_mod(args: &[&str], warned: &mut HashSet<String>) -> Option<TcMod> {
-    let kind = args.first()?.to_ascii_lowercase();
+    let mut buf = [0u8; 32];
+    let kind = lower_keyword(args.first()?, &mut buf);
     let rest = &args[1..];
-    match kind.as_str() {
+    match kind.as_ref() {
         "scroll" => {
             let s = rest.first().and_then(|v| parse_f32(v))?;
             let t = rest.get(1).and_then(|v| parse_f32(v))?;
@@ -1172,9 +1235,10 @@ fn parse_tc_mod(args: &[&str], warned: &mut HashSet<String>) -> Option<TcMod> {
 }
 
 fn parse_deform_vertexes(args: &[&str], warned: &mut HashSet<String>) -> Option<DeformVertexes> {
-    let kind = args.first()?.to_ascii_lowercase();
+    let mut buf = [0u8; 32];
+    let kind = lower_keyword(args.first()?, &mut buf);
     let rest = &args[1..];
-    match kind.as_str() {
+    match kind.as_ref() {
         "wave" => {
             let div = rest.first().and_then(|v| parse_f32(v))?;
             let wave = parse_waveform(&rest[1..])?;
@@ -1223,7 +1287,8 @@ fn parse_deform_vertexes(args: &[&str], warned: &mut HashSet<String>) -> Option<
 }
 
 fn parse_wave_func(tok: &str) -> Option<WaveFunc> {
-    match tok.to_ascii_lowercase().as_str() {
+    let mut buf = [0u8; 32];
+    match lower_keyword(tok, &mut buf).as_ref() {
         "sin" => Some(WaveFunc::Sin),
         "triangle" => Some(WaveFunc::Triangle),
         "square" => Some(WaveFunc::Square),
@@ -1287,14 +1352,16 @@ fn parse_u32(tok: &str) -> Option<u32> {
 }
 
 fn normalize_texture_path(raw: &str) -> String {
-    raw.trim()
-        .replace('\\', "/")
-        .trim_start_matches('/')
-        .to_owned()
+    let trimmed = raw.trim().trim_start_matches(['/', '\\']);
+    if !trimmed.contains('\\') {
+        return trimmed.to_owned();
+    }
+    trimmed.replace('\\', "/")
 }
 
 fn warn_once(warned: &mut HashSet<String>, key: &str, message: &str) {
-    if warned.insert(key.to_owned()) {
+    if !warned.contains(key) {
+        warned.insert(key.to_owned());
         tracing::warn!(directive = %key, "{message}");
     }
 }

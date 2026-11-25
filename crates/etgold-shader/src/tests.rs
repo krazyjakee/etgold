@@ -667,6 +667,14 @@ fn library_case_insensitive_lookup_and_default_fallback() {
     assert!(fallback.pbr_hint.metallic >= 0.75);
 
     assert_eq!(lib.get_or_default("textures/metal/grate_01.tga"), fallback);
+    assert!(matches!(
+        lib.get_or_default_cow("textures/castle/stone_wall"),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        lib.get_or_default_cow("textures/metal/grate_01.tga"),
+        std::borrow::Cow::Owned(_)
+    ));
 }
 
 #[test]

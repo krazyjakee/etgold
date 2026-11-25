@@ -271,12 +271,12 @@ pub fn spawn_point_completions(spawns: &[(u8, String)], partial: &str) -> Vec<St
 }
 
 /// Publishes the spawn list for [`complete_spawn_point`].
-fn publish_spawn_points(spawns: &BTreeMap<u8, SpawnPointInfo>) {
-    let list: Vec<(u8, String)> = spawns.values().map(|s| (s.index, s.name.clone())).collect();
+fn publish_spawn_points(list: &[(u8, String)]) {
     if let Ok(mut guard) = SPAWN_POINTS.write()
-        && *guard != list
+        && guard.as_slice() != list
     {
-        *guard = list;
+        guard.clear();
+        guard.extend_from_slice(list);
     }
 }
 
@@ -396,9 +396,20 @@ pub fn handle_cgame_commands_system(
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsolePrintEvent>,
     mut overlays: ResMut<UiOverlays>,
+    mut cached_spawns: Local<Vec<(u8, String)>>,
 ) {
     if session.is_changed() {
-        publish_spawn_points(&session.cgame.state.spawn_points);
+        let spawns = &session.cgame.state.spawn_points;
+        let changed = spawns.len() != cached_spawns.len()
+            || spawns
+                .values()
+                .zip(cached_spawns.iter())
+                .any(|(s, (id, name))| s.index != *id || s.name != *name);
+        if changed {
+            cached_spawns.clear();
+            cached_spawns.extend(spawns.values().map(|s| (s.index, s.name.clone())));
+            publish_spawn_points(&cached_spawns);
+        }
     }
     let state = &session.cgame.state;
     let local = state.local_player();

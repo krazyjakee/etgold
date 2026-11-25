@@ -12,14 +12,15 @@
 use std::collections::VecDeque;
 
 use bevy::prelude::*;
-use etgold_cvar::{CmdArgs, CvarFlags};
+use etgold_cvar::{CmdArgs, CvarFlags, EtColor, parse_color_spans};
 
 use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
 use crate::input::ConsoleCommandEvent;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud::{HudAnchor, HudRoot, spawn_quake_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
-use crate::ui::state::{CvarStore, HudViewModel, NetGraphHistory, Team};
+use crate::ui::state::{CvarStore, HudViewModel, NetGraphHistory, NetGraphSample, Team, UiScreen};
+use crate::ui::theme;
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
 /// `SPEED_US_TO_KPH`.
@@ -456,10 +457,74 @@ fn spawn_timer_readouts_system(mut commands: Commands, root: Query<Entity, With<
     });
 }
 
+fn try_update_quake_lines_in_place(
+    root: Entity,
+    text: &str,
+    children_q: &Query<&Children>,
+    spans_q: &mut Query<(&mut TextSpan, &mut TextColor)>,
+) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let Ok(line_children) = children_q.get(root) else {
+        return false;
+    };
+    let line_entities: &[Entity] = line_children;
+    let mut line_count = 0usize;
+    for (idx, line) in text.split('\n').enumerate() {
+        line_count = idx + 1;
+        let Some(&line_ent) = line_entities.get(idx) else {
+            return false;
+        };
+        let Ok(span_children) = children_q.get(line_ent) else {
+            return false;
+        };
+        let span_entities: &[Entity] = span_children;
+        let parsed = parse_color_spans(line);
+        if span_entities.len() != parsed.len() {
+            return false;
+        }
+        for &span_ent in span_entities {
+            if !spans_q.contains(span_ent) {
+                return false;
+            }
+        }
+    }
+    if line_count != line_entities.len() {
+        return false;
+    }
+
+    // Structure matches exactly — mutate existing TextSpan/TextColor components in place.
+    for (idx, line) in text.split('\n').enumerate() {
+        let line_ent = line_entities[idx];
+        let Ok(span_children) = children_q.get(line_ent) else {
+            return false;
+        };
+        let span_entities: &[Entity] = span_children;
+        for (&span_ent, span) in span_entities.iter().zip(parse_color_spans(line)) {
+            if let Ok((mut text_span, mut text_color)) = spans_q.get_mut(span_ent) {
+                if text_span.0 != span.text {
+                    text_span.0 = span.text;
+                }
+                let color = if span.color == EtColor::WHITE {
+                    theme::TEXT_PARCHMENT
+                } else {
+                    theme::et_color_to_bevy(span.color)
+                };
+                if text_color.0 != color {
+                    text_color.0 = color;
+                }
+            }
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_timer_readouts_system(
     mut commands: Commands,
     time: Res<Time>,
+    screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     mut speed: ResMut<SpeedMeter>,
@@ -467,7 +532,12 @@ fn update_timer_readouts_system(
     layout: Option<Res<HudLayout>>,
     mut frame_times: Local<VecDeque<f32>>,
     mut readouts: Query<(Entity, &Readout, &mut ReadoutText, &mut Node)>,
+    children_q: Query<&Children>,
+    mut spans_q: Query<(&mut TextSpan, &mut TextColor)>,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let reg = &cvars.0;
     let fb = &hud.feedback;
     let now_ms = time.elapsed_secs_f64() * 1000.0;
@@ -480,7 +550,9 @@ fn update_timer_readouts_system(
     }
     let avg = frame_times.iter().sum::<f32>() / frame_times.len().max(1) as f32;
     // `CG_DrawSpeed` samples every 100 ms.
-    if now_ms > speed.last_sample_ms + 100.0 {
+    if now_ms > speed.last_sample_ms + 100.0
+        && (speed.speed != fb.speed_ups || fb.speed_ups > speed.max)
+    {
         speed.speed = fb.speed_ups;
         speed.max = speed.max.max(fb.speed_ups);
         speed.last_sample_ms = now_ms;
@@ -563,29 +635,40 @@ fn update_timer_readouts_system(
         }
         let text = text.unwrap_or_default();
         if cache.0 != text {
-            commands.entity(entity).despawn_related::<Children>();
-            let px = et_textscale_to_virtual_px(readout.textscale());
-            commands.entity(entity).with_children(|p| {
-                for line in text.split('\n') {
-                    spawn_quake_text(p, line, px, 1.0);
+            if text.is_empty() {
+                if children_q.get(entity).is_ok() {
+                    commands.entity(entity).despawn_related::<Children>();
                 }
-            });
+            } else if !try_update_quake_lines_in_place(entity, &text, &children_q, &mut spans_q) {
+                commands.entity(entity).despawn_related::<Children>();
+                let px = et_textscale_to_virtual_px(readout.textscale());
+                commands.entity(entity).with_children(|p| {
+                    for line in text.split('\n') {
+                        spawn_quake_text(p, line, px, 1.0);
+                    }
+                });
+            }
             cache.0 = text;
         }
     }
 }
 
 /// `CG_DrawLagometer`: frame interpolation (top) and snapshot ping / drops (bottom).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_lagometer_system(
+    screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     netgraph: Res<NetGraphHistory>,
     layout: Option<Res<HudLayout>>,
     mut frames: Local<VecDeque<i32>>,
+    mut snaps_buf: Local<Vec<NetGraphSample>>,
     mut root: Query<&mut Node, (With<LagometerRoot>, Without<LagBar>)>,
     mut bars: Query<(&LagBar, &mut Node, &mut BackgroundColor), Without<LagometerRoot>>,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let visible = cvars.0.get_i32("cg_lagometer").unwrap_or(0) != 0
         && hud.feedback.lag_frame_offset_ms.is_some()
         && layout.as_ref().is_none_or(|l| l.draws("lagometer"));
@@ -608,12 +691,13 @@ fn update_lagometer_system(
     if !visible {
         return;
     }
-    let snaps: Vec<_> = netgraph.iter().collect();
-    let snaps = &snaps[snaps.len().saturating_sub(LAG_COLUMNS)..];
+    snaps_buf.clear();
+    let skip = netgraph.len().saturating_sub(LAG_COLUMNS);
+    snaps_buf.extend(netgraph.iter().skip(skip).copied());
     for (bar, mut node, mut bg) in &mut bars {
         let (top, height, color) = if bar.snapshot {
-            let idx = (bar.column + snaps.len()).checked_sub(LAG_COLUMNS);
-            match idx.and_then(|i| snaps.get(i)) {
+            let idx = (bar.column + snaps_buf.len()).checked_sub(LAG_COLUMNS);
+            match idx.and_then(|i| snaps_buf.get(i)) {
                 None => (100.0, 0.0, Color::NONE),
                 Some(s) => match lagometer_column(0, s.snapshot_latency_ms, s.packet_loss_pct).1 {
                     None => (50.0, 50.0, Color::srgb(1.0, 0.0, 0.0)),
@@ -634,8 +718,12 @@ fn update_lagometer_system(
                 }
             }
         };
-        node.top = Val::Percent(top);
-        node.height = Val::Percent(height);
+        let top_val = Val::Percent(top);
+        let height_val = Val::Percent(height);
+        if node.top != top_val || node.height != height_val {
+            node.top = top_val;
+            node.height = height_val;
+        }
         if bg.0 != color {
             bg.0 = color;
         }

@@ -15,7 +15,7 @@ use tracing::debug;
 
 use super::bsp_loader::MapVfsResource;
 use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
-use super::models::{ModelAssetCtx, md3_parts, tag_transform_to_bevy};
+use super::models::{ModelAssetCtx, md3_parts, tag_pose_to_bevy};
 use super::{TextureCache, et_to_bevy_normal, et_to_bevy_pos};
 use crate::bridge::net_loop::LiveFrame;
 
@@ -270,6 +270,15 @@ impl WeaponAssetCache {
     }
 }
 
+#[inline]
+fn vec3_exact_key(v: glam::Vec3) -> [u32; 3] {
+    [
+        if v.x == 0.0 { 0 } else { v.x.to_bits() },
+        if v.y == 0.0 { 0 } else { v.y.to_bits() },
+        if v.z == 0.0 { 0 } else { v.z.to_bits() },
+    ]
+}
+
 /// Entity that fired a weapon whose `MuzzleFlash` / `FlameStream` VFX is at `origin`: the
 /// `EV_FIRE_WEAPON` sound is emitted with the same origin and its `entity_num`.
 #[must_use]
@@ -284,14 +293,57 @@ pub fn muzzle_flash_shooter(out: &CGameOutput, origin: glam::Vec3) -> Option<i32
     })
 }
 
-/// Every entity that fired this frame.
+/// Returns `true` if `entity_num` fired a weapon this frame without allocating a `HashSet`.
 #[must_use]
-pub fn frame_shooters(out: &CGameOutput) -> HashSet<i32> {
+pub fn entity_fired_this_frame(out: &CGameOutput, entity_num: i32) -> bool {
     out.vfx
         .iter()
         .filter(|v| matches!(v.kind, VfxKind::MuzzleFlash | VfxKind::FlameStream))
-        .filter_map(|v| muzzle_flash_shooter(out, v.origin))
-        .collect()
+        .any(|v| muzzle_flash_shooter(out, v.origin) == Some(entity_num))
+}
+
+/// Populates `shooters` with every entity that fired this frame in $O(V + A)$ time using reusable
+/// scratch collections.
+pub fn collect_frame_shooters_into(
+    out: &CGameOutput,
+    shooters: &mut HashSet<i32>,
+    spatial_origins: &mut HashMap<[u32; 3], i32>,
+) {
+    shooters.clear();
+    let has_fire_vfx = out
+        .vfx
+        .iter()
+        .any(|v| matches!(v.kind, VfxKind::MuzzleFlash | VfxKind::FlameStream));
+    if !has_fire_vfx {
+        return;
+    }
+    spatial_origins.clear();
+    for a in &out.audio {
+        if let CGameAudioEvent::Spatial {
+            origin,
+            entity_num: Some(n),
+            ..
+        } = a
+        {
+            spatial_origins.entry(vec3_exact_key(*origin)).or_insert(*n);
+        }
+    }
+    for v in &out.vfx {
+        if matches!(v.kind, VfxKind::MuzzleFlash | VfxKind::FlameStream)
+            && let Some(&n) = spatial_origins.get(&vec3_exact_key(v.origin))
+        {
+            shooters.insert(n);
+        }
+    }
+}
+
+/// Every entity that fired this frame.
+#[must_use]
+pub fn frame_shooters(out: &CGameOutput) -> HashSet<i32> {
+    let mut shooters = HashSet::new();
+    let mut spatial_origins = HashMap::new();
+    collect_frame_shooters_into(out, &mut shooters, &mut spatial_origins);
+    shooters
 }
 
 /// World-space (Bevy) muzzle positions / directions from `tag_flash`, for muzzle flash VFX.
@@ -386,12 +438,12 @@ pub fn spawn_weapon_model(
         ));
     }
     let model = cache.model(vfs, model_path);
-    let tag = model.and_then(|m| m.interpolate_tag("tag_flash", 0, 0, 0.0));
+    let tag = model.and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
     let flash = tag.map(|tag| {
         let node = commands
             .spawn((
                 Name::new("MuzzleFlash"),
-                tag_transform_to_bevy(&tag),
+                tag_pose_to_bevy(&tag),
                 Visibility::Hidden,
                 ChildOf(holder),
             ))
@@ -415,6 +467,13 @@ pub fn spawn_weapon_model(
     Some((holder, flash))
 }
 
+/// Reusable scratch collections for [`update_held_weapons_system`].
+#[derive(Default)]
+pub struct HeldWeaponScratch {
+    shooters: HashSet<i32>,
+    spatial_origins: HashMap<[u32; 3], i32>,
+}
+
 /// `PostUpdate`: (re)spawns the held third-person weapon on every character's `tag_weapon`
 /// when `CharacterAnimState::weapon` changes, hides it per [`held_weapon_hidden`], and shows the
 /// third-person flash model for [`MUZZLE_FLASH_TIME_MS`] after the entity fires.
@@ -435,6 +494,7 @@ pub fn update_held_weapons_system(
         Option<&mut HeldWeapon>,
     )>,
     mut visibility: Query<&mut Visibility>,
+    mut scratch: Local<HeldWeaponScratch>,
 ) {
     let Some(vfs) = vfs else {
         return;
@@ -448,12 +508,19 @@ pub fn update_held_weapons_system(
         vfs: Some(&*vfs.vfs),
         shaders: Some(&*vfs.shaders),
     };
-    let (now_ms, shooters) = frame
-        .as_ref()
-        .filter(|f| f.active)
-        .map_or((0, HashSet::new()), |f| {
-            (f.cg_time_ms, frame_shooters(&f.output))
-        });
+    let scratch = &mut *scratch;
+    let now_ms = if let Some(f) = frame.as_ref().filter(|f| f.active) {
+        collect_frame_shooters_into(
+            &f.output,
+            &mut scratch.shooters,
+            &mut scratch.spatial_origins,
+        );
+        f.cg_time_ms
+    } else {
+        scratch.shooters.clear();
+        0
+    };
+    let shooters = &scratch.shooters;
 
     for (root, state, rig, held) in &mut rigs {
         let mut fresh = HeldWeapon {

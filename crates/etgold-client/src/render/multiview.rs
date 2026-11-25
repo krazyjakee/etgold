@@ -281,6 +281,7 @@ fn process_client_list_system(
     cvars: Res<CvarStore>,
     time: Res<Time<Real>>,
     mut views: ResMut<MultiviewViews>,
+    mut cached_auto: Local<(Option<u64>, usize)>,
 ) {
     let snap = session.cgame.interpolator.snap();
     let Some(snap) = snap.filter(|_| frame.active && session.is_connected()) else {
@@ -289,11 +290,18 @@ fn process_client_list_system(
         }
         return;
     };
-    let now = now_ms(&time);
-    let auto = cvars.0.get_i32("cg_mvAutoWindows").unwrap_or(4).max(0) as usize;
     let list = mv_client_list(&snap.player_state);
+    if list == 0 && !views.state.is_active() && views.state.client_list == 0 {
+        return;
+    }
+    let cvar_gen = cvars.0.generation();
+    if cached_auto.0 != Some(cvar_gen) {
+        cached_auto.1 = cvars.0.get_i32("cg_mvAutoWindows").unwrap_or(4).max(0) as usize;
+        cached_auto.0 = Some(cvar_gen);
+    }
+    let now = now_ms(&time);
     let state = &mut views.state;
-    state.process_client_list(list, now, auto);
+    state.process_client_list(list, now, cached_auto.1);
     state.tick(now);
 }
 
@@ -363,6 +371,9 @@ fn sync_multiview_cameras_system(
     mut viewmodels: Query<&mut Visibility, With<FirstPersonViewModel>>,
 ) {
     let views = &mut *views;
+    if !views.state.is_active() && views.targets.is_empty() {
+        return;
+    }
     let snap = session.cgame.interpolator.snap();
     let cg_fov = cvars
         .0
@@ -383,8 +394,13 @@ fn sync_multiview_cameras_system(
         for (mut transform, mut projection) in &mut main_cameras {
             transform.translation = et_to_bevy_pos(pose.origin);
             transform.rotation = et_angles_to_bevy_quat(pose.angles);
-            if let Projection::Perspective(p) = &mut *projection {
-                p.fov = mv_fov_y(pose.fov_x, p.aspect_ratio.max(0.1), 1.0).to_radians();
+            if let Projection::Perspective(p) = &*projection {
+                let target_fov = mv_fov_y(pose.fov_x, p.aspect_ratio.max(0.1), 1.0).to_radians();
+                if (p.fov - target_fov).abs() > 1e-5
+                    && let Projection::Perspective(p_mut) = &mut *projection
+                {
+                    p_mut.fov = target_fov;
+                }
             }
         }
         // Hide the local first-person viewmodel while watching another player's multiview feed.
@@ -429,11 +445,28 @@ fn sync_multiview_cameras_system(
         }
         if let Some(t) = views.targets.get(&pid) {
             if let Ok((mut transform, mut projection, mut camera)) = pip_cameras.get_mut(t.camera) {
-                camera.is_active = pose.is_some();
+                let want_active = pose.is_some();
+                if camera.is_active != want_active {
+                    camera.is_active = want_active;
+                }
                 if let Some(pose) = pose {
-                    transform.translation = et_to_bevy_pos(pose.origin);
-                    transform.rotation = et_angles_to_bevy_quat(pose.angles);
-                    *projection = perspective(pose.fov_x, aspect);
+                    let next_pos = et_to_bevy_pos(pose.origin);
+                    let next_rot = et_angles_to_bevy_quat(pose.angles);
+                    if transform.translation != next_pos || transform.rotation != next_rot {
+                        transform.translation = next_pos;
+                        transform.rotation = next_rot;
+                    }
+                    let target_fov = mv_fov_y(pose.fov_x, aspect.max(0.1), 1.0).to_radians();
+                    let proj_needs_update = match &*projection {
+                        Projection::Perspective(p) => {
+                            (p.fov - target_fov).abs() > 1e-5
+                                || (p.aspect_ratio - aspect).abs() > 1e-5
+                        }
+                        _ => true,
+                    };
+                    if proj_needs_update {
+                        *projection = perspective(pose.fov_x, aspect);
+                    }
                 }
             }
             continue;

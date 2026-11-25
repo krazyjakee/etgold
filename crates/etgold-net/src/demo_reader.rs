@@ -143,6 +143,44 @@ impl Cursor {
         out
     }
 
+    /// Update cursor state from `events` without allocating a `Vec<ClientEvent>` (used during
+    /// initial demo scan and `democlip`).
+    fn advance_state(&mut self, events: Vec<ServerEvent>) {
+        for ev in events {
+            match ev {
+                ServerEvent::Gamestate(gs) => {
+                    self.filter.reset(gs.server_command_sequence);
+                    self.snap_time = None;
+                    self.snap_message_num = 0;
+                    self.gamestate = Some(gs);
+                }
+                ServerEvent::ServerCommand { sequence, command } => {
+                    match self.filter.process(sequence, &command) {
+                        ServerCommandAction::Ignore
+                        | ServerCommandAction::Forward { .. }
+                        | ServerCommandAction::MapRestart { .. } => {}
+                        ServerCommandAction::Configstring { index, value, .. } => {
+                            if let Some(gs) = &mut self.gamestate {
+                                gs.configstrings.insert(index, value);
+                            }
+                        }
+                        ServerCommandAction::Disconnect(_) | ServerCommandAction::Drop(_) => {
+                            self.finished = true;
+                            break;
+                        }
+                    }
+                }
+                ServerEvent::Download(_) => {}
+                ServerEvent::Snapshot(snap) => {
+                    if snap.valid {
+                        self.snap_time = Some(snap.server_time);
+                        self.snap_message_num = snap.message_num;
+                    }
+                }
+            }
+        }
+    }
+
     /// Events that rebuild the client from this keyframe: the gamestate with the current
     /// configstrings and the newest snapshot (`cl.snap`).
     fn restore_events(&self) -> Vec<ClientEvent> {
@@ -303,7 +341,7 @@ impl DemoReader {
                     _ => {}
                 }
             }
-            cursor.dispatch(msg.events);
+            cursor.advance_state(msg.events);
         }
 
         let Some(first) = first else {
@@ -447,12 +485,12 @@ impl DemoReader {
             match first_seq {
                 None => {
                     if snap_time.is_none_or(|t| t < start) {
-                        cursor.dispatch(msg.events);
+                        cursor.advance_state(msg.events);
                         continue;
                     }
                     let encoded = encode_uncompressed(&msg, cursor.history.baselines(), profile)?;
                     let ack = msg.reliable_acknowledge;
-                    cursor.dispatch(msg.events);
+                    cursor.advance_state(msg.events);
                     let mut gs = cursor
                         .gamestate
                         .clone()
@@ -473,7 +511,7 @@ impl DemoReader {
                     } else {
                         writer.write_message(*seq, data)?;
                     }
-                    cursor.dispatch(msg.events);
+                    cursor.advance_state(msg.events);
                 }
             }
             if snap_time.is_some_and(|t| t >= end) {

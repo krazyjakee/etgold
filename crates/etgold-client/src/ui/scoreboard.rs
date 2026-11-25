@@ -7,7 +7,7 @@
 //! [`ScoreboardViewModel`] is shown. At intermission the `CS_ENDGAME_STATS` awards from the
 //! [`crate::ui::debriefing`] are listed. The fireteam overlay lives in [`crate::ui::fireteam`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
@@ -115,12 +115,56 @@ pub fn build_score_rows(
 /// egui textures (with natural dimensions) for stock VFS art used by the scoreboard.
 #[derive(Default)]
 struct SbIcons {
-    images: HashMap<String, (egui::TextureId, egui::Vec2)>,
+    axis_flag: Option<(egui::TextureId, egui::Vec2)>,
+    allies_flag: Option<(egui::TextureId, egui::Vec2)>,
+    classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
+    ranks: [Option<(egui::TextureId, egui::Vec2)>; 10],
 }
 
 impl SbIcons {
-    fn get(&self, path: &str) -> Option<(egui::TextureId, egui::Vec2)> {
-        self.images.get(path).copied()
+    fn register(contexts: &mut EguiContexts, ui_images: &UiVfsImages) -> Self {
+        let mut out = Self::default();
+        if ui_images.is_empty() {
+            return out;
+        }
+        out.axis_flag =
+            team_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.allies_flag =
+            team_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
+            *slot = egui_texture(contexts, ui_images, class_icon_path(class));
+        }
+        for (idx, slot) in out.ranks.iter_mut().enumerate() {
+            let rank = (idx + 1) as u8;
+            *slot = rank_icon_path(rank).and_then(|p| egui_texture(contexts, ui_images, &p));
+        }
+        out
+    }
+
+    fn flag(&self, team: Team) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            Team::Axis => self.axis_flag,
+            Team::Allies => self.allies_flag,
+            Team::Spectator => None,
+        }
+    }
+
+    fn class(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
+        let idx = match class {
+            PlayerClass::Soldier => 0,
+            PlayerClass::Medic => 1,
+            PlayerClass::Engineer => 2,
+            PlayerClass::FieldOps => 3,
+            PlayerClass::CovertOps => 4,
+        };
+        self.classes[idx]
+    }
+
+    fn rank(&self, rank: u8) -> Option<(egui::TextureId, egui::Vec2)> {
+        (1..=10)
+            .contains(&rank)
+            .then(|| self.ranks[(rank - 1) as usize])
+            .flatten()
     }
 }
 
@@ -167,25 +211,7 @@ pub fn render_scoreboard_and_fireteam_system(
         offline_rows(&scoreboard)
     };
 
-    let mut icons = SbIcons::default();
-    if !ui_images.is_empty() {
-        let mut paths: Vec<String> = PlayerClass::ALL
-            .iter()
-            .map(|&c| class_icon_path(c).to_owned())
-            .collect();
-        paths.extend(
-            [Team::Axis, Team::Allies]
-                .into_iter()
-                .filter_map(team_flag_path)
-                .map(str::to_owned),
-        );
-        paths.extend((1..=10).filter_map(rank_icon_path));
-        for path in paths {
-            if let Some((tex, size)) = egui_texture(&mut contexts, &ui_images, &path) {
-                icons.images.insert(path, (tex, size));
-            }
-        }
-    }
+    let icons = SbIcons::register(&mut contexts, &ui_images);
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -269,6 +295,22 @@ fn render_scoreboard_window(
     awards: &[(String, String, String)],
     icons: &SbIcons,
 ) {
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x - 32.0).clamp(520.0, 980.0);
+    let win_h = (viewport.y - 64.0).clamp(340.0, 560.0);
+    let mut header_parts: Vec<String> = Vec::new();
+    let map_upper = sb.map_name.trim().to_ascii_uppercase();
+    if !map_upper.is_empty() {
+        header_parts.push(map_upper);
+    }
+    if !sb.campaign_name.trim().is_empty() {
+        header_parts.push(sb.campaign_name.trim().to_owned());
+    }
+    if !sb.gametype.trim().is_empty() {
+        header_parts.push(sb.gametype.trim().to_owned());
+    }
+    let header_meta = header_parts.join("  •  ");
+
     egui::Window::new("SCOREBOARD")
         .id(egui::Id::new("etgold_scoreboard"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -276,28 +318,28 @@ fn render_scoreboard_window(
         .resizable(false)
         .title_bar(false)
         .frame(et_ingame_frame())
-        .default_size([900.0, 520.0])
+        .default_size([win_w, win_h])
+        .max_size([win_w, win_h])
         .show(ctx, |ui| {
             et_titlebar(ui, "SCOREBOARD", |ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{}  •  {}  •  {}",
-                        sb.map_name.to_ascii_uppercase(),
-                        sb.campaign_name,
-                        sb.gametype
-                    ))
-                    .size(12.0)
-                    .color(egui_colors::ACCENT_GOLD)
-                    .strong(),
-                );
+                if !header_meta.is_empty() {
+                    ui.label(
+                        egui::RichText::new(&header_meta)
+                            .size(12.0)
+                            .color(egui_colors::ACCENT_GOLD)
+                            .strong(),
+                    );
+                }
             });
-            ui.add_space(4.0);
-            et_subwindow_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    label_quake_colored(ui, &sb.server_name);
+            if !sb.server_name.trim().is_empty() {
+                ui.add_space(4.0);
+                et_subwindow_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        label_quake_colored(ui, &sb.server_name);
+                    });
                 });
-            });
+            }
             ui.add_space(6.0);
 
             ui.columns(2, |cols| {
@@ -342,9 +384,11 @@ fn render_scoreboard_window(
                 ui.add_space(6.0);
                 et_subwindow(ui, "SPECTATORS", |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        for spec in spectators {
+                        for (idx, spec) in spectators.iter().enumerate() {
+                            if idx > 0 {
+                                ui.label(egui::RichText::new("•").color(egui_colors::TEXT_MUTED));
+                            }
                             label_quake_colored(ui, &spec.name);
-                            ui.label(egui::RichText::new("•").color(egui_colors::TEXT_MUTED));
                         }
                     });
                 });
@@ -395,7 +439,7 @@ fn render_team_column(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let ui_team = crate::bridge::viewmodels::ui_team(team);
-                if let Some(flag) = team_flag_path(ui_team).and_then(|p| icons.get(p)) {
+                if let Some(flag) = icons.flag(ui_team) {
                     let _ = icon(ui, flag, egui::vec2(48.0, 24.0));
                 }
                 ui.label(egui::RichText::new(name).strong().size(18.0).color(accent));
@@ -425,6 +469,7 @@ fn render_team_column(
         );
     };
     et_subwindow_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
         egui::ScrollArea::vertical()
             .id_salt(grid_id)
             .max_height(320.0)
@@ -432,7 +477,8 @@ fn render_team_column(
                 egui::Grid::new(grid_id)
                     .num_columns(9)
                     .striped(true)
-                    .spacing([8.0, 4.0])
+                    .min_col_width(14.0)
+                    .spacing([6.0, 4.0])
                     .show(ui, |ui| {
                         for h in [
                             "FT", "PLAYER", "CLS", "RNK", "XP", "TIME", "LIV", "PING", "RDY",
@@ -455,7 +501,7 @@ fn render_team_column(
                                 r.name.clone()
                             };
                             label_quake_colored(ui, &name);
-                            if let Some(tex) = icons.get(class_icon_path(r.class)) {
+                            if let Some(tex) = icons.class(r.class) {
                                 let _ = icon(ui, tex, egui::vec2(16.0, 16.0));
                             } else {
                                 ui.label(
@@ -464,8 +510,7 @@ fn render_team_column(
                                         .color(egui_colors::ACCENT_GOLD),
                                 );
                             }
-                            let rank_tex = rank_icon_path(r.rank).and_then(|p| icons.get(&p));
-                            if let Some(tex) = rank_tex {
+                            if let Some(tex) = icons.rank(r.rank) {
                                 icon(ui, tex, egui::vec2(16.0, 16.0))
                                     .on_hover_text(rank_title(r.team, r.rank));
                             } else {
@@ -491,7 +536,7 @@ fn render_team_column(
                                 egui_colors::ACCENT_CRIMSON
                             };
                             ui.label(egui::RichText::new(&r.ping).monospace().color(ping_color));
-                            ui.label(egui::RichText::new(if r.ready { "✓" } else { "·" }).color(
+                            ui.label(egui::RichText::new(if r.ready { "✔" } else { "·" }).color(
                                 if r.ready {
                                     egui_colors::ACCENT_COMPATIBLE
                                 } else {

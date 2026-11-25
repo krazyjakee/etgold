@@ -16,7 +16,7 @@ use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use crate::ui::hud::{HudAnchor, HudDynamicIcon, HudRoot, HudSized, spawn_quake_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
-use crate::ui::state::{CvarStore, HudViewModel, PlayerClass, Team};
+use crate::ui::state::{CvarStore, HudViewModel, PlayerClass, Team, UiScreen};
 use crate::ui::vfs_assets::{class_icon_path, rank_icon_path, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
@@ -364,52 +364,117 @@ pub fn crosshair_drawn(hud: &HudViewModel, draw_crosshair: i32) -> bool {
         && (spectator || (hud.health > 0 && !hud.weapon_name.is_empty()))
 }
 
+/// Cached stock-crosshair cvar values invalidated only when `CvarRegistry::generation()` bumps.
+struct StockCrosshairCvars {
+    generation: u64,
+    initialized: bool,
+    draw: i32,
+    custom: Option<CustomCrosshair>,
+    size: f32,
+    scale: Vec2,
+    offset: Vec2,
+    pulse: bool,
+    health_tint: bool,
+    color_main: [f32; 4],
+    alpha_main: f32,
+    color_alt: [f32; 4],
+    alpha_alt: f32,
+}
+
+impl Default for StockCrosshairCvars {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            initialized: false,
+            draw: 1,
+            custom: None,
+            size: 48.0,
+            scale: Vec2::ONE,
+            offset: Vec2::ZERO,
+            pulse: true,
+            health_tint: false,
+            color_main: [1.0; 4],
+            alpha_main: 1.0,
+            color_alt: [1.0; 4],
+            alpha_alt: 1.0,
+        }
+    }
+}
+
 /// Tints, sizes and offsets the stock crosshair shader + `_alt` layer.
+#[allow(clippy::too_many_arguments)]
 fn update_stock_crosshair_system(
+    screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     layout: Option<Res<HudLayout>>,
+    mut cached: Local<StockCrosshairCvars>,
     mut icons: Query<(&HudDynamicIcon, &mut HudAnchor, &mut ImageNode)>,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let reg = &cvars.0;
-    let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(1);
-    let custom = CustomCrosshair::from_cvar(reg.get_i32("cg_customCrosshair").unwrap_or(0));
-    let shown = crosshair_drawn(&hud, draw)
-        && custom.is_none()
+    let cvar_gen = reg.generation();
+    if !cached.initialized || cached.generation != cvar_gen {
+        cached.generation = cvar_gen;
+        cached.initialized = true;
+        cached.draw = reg.get_i32("cg_drawCrosshair").unwrap_or(1);
+        cached.custom = CustomCrosshair::from_cvar(reg.get_i32("cg_customCrosshair").unwrap_or(0));
+        cached.size = reg.get_f32("cg_crosshairSize").unwrap_or(48.0).max(1.0);
+        cached.scale = Vec2::new(
+            reg.get_f32("cg_crosshairScaleX").unwrap_or(1.0),
+            reg.get_f32("cg_crosshairScaleY").unwrap_or(1.0),
+        );
+        cached.offset = Vec2::new(
+            reg.get_f32("cg_crosshairX").unwrap_or(0.0),
+            reg.get_f32("cg_crosshairY").unwrap_or(0.0),
+        );
+        cached.pulse = reg.get_bool("cg_crosshairPulse").unwrap_or(true);
+        cached.health_tint = reg.get_i32("cg_crosshairHealth").unwrap_or(0) != 0;
+        cached.color_main = reg
+            .get_str("cg_crosshairColor")
+            .and_then(parse_et_color)
+            .unwrap_or([1.0; 4]);
+        cached.alpha_main = reg
+            .get_f32("cg_crosshairAlpha")
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+        cached.color_alt = reg
+            .get_str("cg_crosshairColorAlt")
+            .and_then(parse_et_color)
+            .unwrap_or([1.0; 4]);
+        cached.alpha_alt = reg
+            .get_f32("cg_crosshairAlphaAlt")
+            .unwrap_or(1.0)
+            .clamp(0.0, 1.0);
+    }
+
+    let shown = crosshair_drawn(&hud, cached.draw)
+        && cached.custom.is_none()
         && layout
             .as_ref()
             .is_none_or(|l| l.placement("crosshair").is_none_or(|p| p.component.visible));
-    let size = reg.get_f32("cg_crosshairSize").unwrap_or(48.0).max(1.0);
-    let scale = Vec2::new(
-        reg.get_f32("cg_crosshairScaleX").unwrap_or(1.0),
-        reg.get_f32("cg_crosshairScaleY").unwrap_or(1.0),
-    );
-    let offset = Vec2::new(
-        reg.get_f32("cg_crosshairX").unwrap_or(0.0),
-        reg.get_f32("cg_crosshairY").unwrap_or(0.0),
-    );
-    let pulse = reg.get_bool("cg_crosshairPulse").unwrap_or(true) && hud.crosshair.dynamic_spread;
+    let pulse = cached.pulse && hud.crosshair.dynamic_spread;
     let spread = if pulse { hud.feedback.aim_spread } else { 0.0 };
-    let rect = crosshair_rect(Vec2::splat(size) * scale, spread, offset);
+    let rect = crosshair_rect(
+        Vec2::splat(cached.size) * cached.scale,
+        spread,
+        cached.offset,
+    );
     // HUD editor / profile placement of the `crosshair` component.
     let target = layout
         .as_ref()
         .and_then(|l| l.map("crosshair", rect))
         .unwrap_or_else(|| HudAnchor::auto(rect));
-    let health_tint = reg.get_i32("cg_crosshairHealth").unwrap_or(0) != 0;
 
     for (icon, mut anchor, mut image) in &mut icons {
-        let (color_cvar, alpha_cvar) = match icon {
-            HudDynamicIcon::Crosshair => ("cg_crosshairColor", "cg_crosshairAlpha"),
-            HudDynamicIcon::CrosshairAlt => ("cg_crosshairColorAlt", "cg_crosshairAlphaAlt"),
+        let (mut c, alpha) = match icon {
+            HudDynamicIcon::Crosshair => (cached.color_main, cached.alpha_main),
+            HudDynamicIcon::CrosshairAlt => (cached.color_alt, cached.alpha_alt),
             _ => continue,
         };
-        let mut c = reg
-            .get_str(color_cvar)
-            .and_then(parse_et_color)
-            .unwrap_or([1.0; 4]);
-        let alpha = reg.get_f32(alpha_cvar).unwrap_or(1.0).clamp(0.0, 1.0);
-        if health_tint {
+        if cached.health_tint {
             c = color_for_health(hud.health, c);
         }
         c[3] = if shown { alpha } else { 0.0 };
@@ -540,14 +605,45 @@ struct TargetMemory {
     drawn: Option<(String, u8)>,
 }
 
+fn apply_text_alpha_recursive(
+    entity: Entity,
+    alpha: f32,
+    children_q: &Query<&Children>,
+    fade_text_q: &mut Query<(Option<&mut TextColor>, Option<&mut TextShadow>)>,
+) {
+    if let Ok((text_color, shadow)) = fade_text_q.get_mut(entity) {
+        if let Some(mut tc) = text_color {
+            let next = tc.0.with_alpha(alpha);
+            if tc.0 != next {
+                tc.0 = next;
+            }
+        }
+        if let Some(mut sh) = shadow {
+            let next = sh.color.with_alpha(0.8 * alpha);
+            if sh.color != next {
+                sh.color = next;
+            }
+        }
+    }
+    if let Ok(children) = children_q.get(entity) {
+        let list: &[Entity] = children;
+        for &child in list {
+            apply_text_alpha_recursive(child, alpha, children_q, fade_text_q);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_crosshair_info_system(
     mut commands: Commands,
     time: Res<Time>,
+    screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     mut memory: Local<TargetMemory>,
     name_root: Query<Entity, With<CrosshairNameText>>,
+    children_q: Query<&Children>,
+    mut fade_text_q: Query<(Option<&mut TextColor>, Option<&mut TextShadow>)>,
     mut bar_root: Query<&mut Visibility, (With<CrosshairBarRoot>, Without<StabilityBarRoot>)>,
     mut bar_fill: Query<
         (&mut Node, &mut BackgroundColor),
@@ -564,6 +660,9 @@ fn update_crosshair_info_system(
         (With<StabilityBarFill>, Without<CrosshairBarFill>),
     >,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let reg = &cvars.0;
     let now = time.elapsed_secs_f64() * 1000.0;
     if let Some(t) = &hud.feedback.crosshair_target {
@@ -595,18 +694,31 @@ fn update_crosshair_info_system(
     if wanted != memory.drawn
         && let Ok(entity) = name_root.single()
     {
-        commands.entity(entity).despawn_related::<Children>();
-        if let Some((name, q)) = &wanted {
-            let px = et_textscale_to_virtual_px(0.25);
-            commands.entity(entity).with_children(|p| {
-                spawn_quake_text(p, &format!("^7{name}"), px, f32::from(*q) / 16.0);
-            });
+        let same_name = match (&memory.drawn, &wanted) {
+            (Some((old, _)), Some((new, _))) => old == new,
+            _ => false,
+        };
+        if same_name
+            && let Some((_, q)) = &wanted
+            && children_q.get(entity).is_ok()
+        {
+            apply_text_alpha_recursive(entity, f32::from(*q) / 16.0, &children_q, &mut fade_text_q);
+        } else {
+            if children_q.get(entity).is_ok() {
+                commands.entity(entity).despawn_related::<Children>();
+            }
+            if let Some((name, q)) = &wanted {
+                let px = et_textscale_to_virtual_px(0.25);
+                commands.entity(entity).with_children(|p| {
+                    spawn_quake_text(p, &format!("^7{name}"), px, f32::from(*q) / 16.0);
+                });
+            }
         }
         memory.drawn = wanted;
     }
 
     // Health bar (`CG_DrawCrosshairHealthBar`).
-    let bar = alpha.filter(|_| info & 1 != 0).zip(memory.target.clone());
+    let bar = alpha.filter(|_| info & 1 != 0).zip(memory.target.as_ref());
     for mut vis in &mut bar_root {
         vis.set_if_neq(if bar.is_some() {
             Visibility::Inherited
@@ -614,14 +726,21 @@ fn update_crosshair_info_system(
             Visibility::Hidden
         });
     }
-    if let Some((a, (_, _, health, max_health, class, rank))) = bar {
+    if let Some((a, &(_, _, health, max_health, class, rank))) = bar {
         let frac = (health as f32 / max_health.max(1) as f32).clamp(0.0, 1.0);
         let mut c = color_for_health(health, [1.0, 1.0, 1.0, 0.75]);
         c[3] = 0.75 * a;
+        let width_val = Val::Percent(frac * 100.0);
+        let fill_color = to_color(c);
         for (mut node, mut bg) in &mut bar_fill {
-            node.width = Val::Percent(frac * 100.0);
-            bg.0 = to_color(c);
+            if node.width != width_val {
+                node.width = width_val;
+            }
+            if bg.0 != fill_color {
+                bg.0 = fill_color;
+            }
         }
+        let icon_color = Color::srgba(1.0, 1.0, 1.0, a);
         for (icon, mut slot, mut image) in &mut bar_icons {
             let path = match icon {
                 CrosshairBarIcon::Class if info & 2 != 0 => class_icon_path(class).to_owned(),
@@ -631,7 +750,9 @@ fn update_crosshair_info_system(
             if slot.path != path {
                 slot.path = path;
             }
-            image.color = Color::srgba(1.0, 1.0, 1.0, a);
+            if image.color != icon_color {
+                image.color = icon_color;
+            }
         }
     }
 
@@ -652,10 +773,17 @@ fn update_crosshair_info_system(
         } else {
             hud.feedback.aim_spread.clamp(0.0, 1.0)
         };
+        let height_val = Val::Percent(spread * 100.0);
+        let top_val = Val::Percent((1.0 - spread) * 50.0);
+        let stab_color = Color::srgba(spread, 1.0 - spread, 0.0, 0.5);
         for (mut node, mut bg) in &mut stab_fill {
-            node.height = Val::Percent(spread * 100.0);
-            node.top = Val::Percent((1.0 - spread) * 50.0);
-            bg.0 = Color::srgba(spread, 1.0 - spread, 0.0, 0.5);
+            if node.height != height_val || node.top != top_val {
+                node.height = height_val;
+                node.top = top_val;
+            }
+            if bg.0 != stab_color {
+                bg.0 = stab_color;
+            }
         }
     }
 }

@@ -17,8 +17,6 @@ pub mod keyboard;
 pub mod movement;
 pub mod pacing;
 
-use std::collections::HashMap;
-
 use bevy::input::InputSystems;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
@@ -131,73 +129,187 @@ impl KButton {
     }
 }
 
-/// Per-action [`KButton`] table keyed by lowercase action name without the `+` prefix.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Fixed index into [`KButtons`] corresponding to [`KBUTTON_NAMES`].
+#[repr(usize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KButtonId {
+    Forward = 0,
+    Back = 1,
+    MoveLeft = 2,
+    MoveRight = 3,
+    MoveUp = 4,
+    MoveDown = 5,
+    Speed = 6,
+    Sprint = 7,
+    Attack = 8,
+    Attack2 = 9,
+    Zoom = 10,
+    Reload = 11,
+    LeanLeft = 12,
+    LeanRight = 13,
+    Prone = 14,
+    Activate = 15,
+    Salute = 16,
+    Strafe = 17,
+    Mlook = 18,
+    Left = 19,
+    Right = 20,
+    Lookup = 21,
+    Lookdown = 22,
+}
+
+impl KButtonId {
+    const COUNT: usize = 23;
+
+    /// Zero-allocation lookup of a `+action` / `-action` / `action` name.
+    #[must_use]
+    pub fn from_action(action: &str) -> Option<Self> {
+        let name = action.trim_start_matches(['+', '-']);
+        if name.eq_ignore_ascii_case("forward") {
+            Some(Self::Forward)
+        } else if name.eq_ignore_ascii_case("back") {
+            Some(Self::Back)
+        } else if name.eq_ignore_ascii_case("moveleft") {
+            Some(Self::MoveLeft)
+        } else if name.eq_ignore_ascii_case("moveright") {
+            Some(Self::MoveRight)
+        } else if name.eq_ignore_ascii_case("moveup") {
+            Some(Self::MoveUp)
+        } else if name.eq_ignore_ascii_case("movedown") {
+            Some(Self::MoveDown)
+        } else if name.eq_ignore_ascii_case("speed") {
+            Some(Self::Speed)
+        } else if name.eq_ignore_ascii_case("sprint") {
+            Some(Self::Sprint)
+        } else if name.eq_ignore_ascii_case("attack") {
+            Some(Self::Attack)
+        } else if name.eq_ignore_ascii_case("attack2") {
+            Some(Self::Attack2)
+        } else if name.eq_ignore_ascii_case("zoom") {
+            Some(Self::Zoom)
+        } else if name.eq_ignore_ascii_case("reload") {
+            Some(Self::Reload)
+        } else if name.eq_ignore_ascii_case("leanleft") {
+            Some(Self::LeanLeft)
+        } else if name.eq_ignore_ascii_case("leanright") {
+            Some(Self::LeanRight)
+        } else if name.eq_ignore_ascii_case("prone") {
+            Some(Self::Prone)
+        } else if name.eq_ignore_ascii_case("activate") {
+            Some(Self::Activate)
+        } else if name.eq_ignore_ascii_case("salute") {
+            Some(Self::Salute)
+        } else if name.eq_ignore_ascii_case("strafe") {
+            Some(Self::Strafe)
+        } else if name.eq_ignore_ascii_case("mlook") {
+            Some(Self::Mlook)
+        } else if name.eq_ignore_ascii_case("left") {
+            Some(Self::Left)
+        } else if name.eq_ignore_ascii_case("right") {
+            Some(Self::Right)
+        } else if name.eq_ignore_ascii_case("lookup") {
+            Some(Self::Lookup)
+        } else if name.eq_ignore_ascii_case("lookdown") {
+            Some(Self::Lookdown)
+        } else {
+            None
+        }
+    }
+}
+
+/// Per-action [`KButton`] table stored in a fixed-size array indexed by [`KButtonId`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KButtons {
-    buttons: HashMap<String, KButton>,
+    buttons: [KButton; KButtonId::COUNT],
+}
+
+impl Default for KButtons {
+    fn default() -> Self {
+        Self {
+            buttons: std::array::from_fn(|_| KButton::default()),
+        }
+    }
 }
 
 impl KButtons {
-    fn key(action: &str) -> String {
-        action.trim_start_matches(['+', '-']).to_ascii_lowercase()
-    }
-
     /// Handles `+action [key]`.
     pub fn key_down(&mut self, action: &str, key: Option<&str>) {
-        self.buttons
-            .entry(Self::key(action))
-            .or_default()
-            .key_down(key);
+        if let Some(id) = KButtonId::from_action(action) {
+            self.buttons[id as usize].key_down(key);
+        }
     }
 
     /// Handles `-action [key]`.
     pub fn key_up(&mut self, action: &str, key: Option<&str>) {
-        if let Some(b) = self.buttons.get_mut(&Self::key(action)) {
-            b.key_up(key);
+        if let Some(id) = KButtonId::from_action(action) {
+            self.buttons[id as usize].key_up(key);
+        }
+    }
+
+    /// Direct array lookup: whether `id` is currently held.
+    #[inline]
+    #[must_use]
+    pub fn is_active_id(&self, id: KButtonId) -> bool {
+        self.buttons[id as usize].is_active()
+    }
+
+    /// Direct array lookup: whether `id` is held or was pressed since the last usercmd.
+    #[inline]
+    #[must_use]
+    pub fn is_down_this_frame_id(&self, id: KButtonId) -> bool {
+        let b = &self.buttons[id as usize];
+        b.active || b.was_pressed
+    }
+
+    /// Direct array lookup for `CL_KeyState`: `1.0` while held, `0.5` for a tap, else `0.0`.
+    #[inline]
+    #[must_use]
+    pub fn key_state_id(&self, id: KButtonId) -> f32 {
+        let b = &self.buttons[id as usize];
+        if b.active {
+            1.0
+        } else if b.was_pressed {
+            0.5
+        } else {
+            0.0
         }
     }
 
     /// Whether `action` (`"+forward"` or `"forward"`) is currently held.
     #[must_use]
     pub fn is_active(&self, action: &str) -> bool {
-        self.buttons
-            .get(&Self::key(action))
-            .is_some_and(KButton::is_active)
+        KButtonId::from_action(action).is_some_and(|id| self.is_active_id(id))
     }
 
     /// Whether `action` is held or was pressed since the last usercmd.
     #[must_use]
     pub fn is_down_this_frame(&self, action: &str) -> bool {
-        self.buttons
-            .get(&Self::key(action))
-            .is_some_and(|b| b.active || b.was_pressed)
+        KButtonId::from_action(action).is_some_and(|id| self.is_down_this_frame_id(id))
     }
 
     /// `CL_KeyState` without timestamps: `1.0` while held, `0.5` for a tap that was
     /// pressed and released since the last usercmd, else `0.0`.
     #[must_use]
     pub fn key_state(&self, action: &str) -> f32 {
-        match self.buttons.get(&Self::key(action)) {
-            Some(b) if b.active => 1.0,
-            Some(b) if b.was_pressed => 0.5,
-            _ => 0.0,
-        }
+        KButtonId::from_action(action).map_or(0.0, |id| self.key_state_id(id))
     }
 
     /// Whether any button is held or was tapped since the last usercmd.
     #[must_use]
     pub fn any_down_this_frame(&self) -> bool {
-        self.buttons.values().any(|b| b.active || b.was_pressed)
+        self.buttons.iter().any(|b| b.active || b.was_pressed)
     }
 
     /// Releases every button (menus / console opened).
     pub fn clear(&mut self) {
-        self.buttons.clear();
+        for b in &mut self.buttons {
+            *b = KButton::default();
+        }
     }
 
     /// Clears tap latches once a usercmd has sampled them.
     pub fn clear_was_pressed(&mut self) {
-        for b in self.buttons.values_mut() {
+        for b in &mut self.buttons {
             b.was_pressed = false;
         }
     }
@@ -597,9 +709,9 @@ impl InputState {
     pub fn create_cmd(&mut self, settings: &InputSettings, frame_msec: i32) -> UserCmd {
         // `CL_CreateNewCommands` caps the frame at 200 msec.
         let frame_msec = frame_msec.clamp(1, 200);
-        let speed = self.buttons.is_active("speed");
-        let strafe = self.buttons.is_active("strafe");
-        let mlook = self.buttons.is_active("mlook") || settings.cl_freelook;
+        let speed = self.buttons.is_active_id(KButtonId::Speed);
+        let strafe = self.buttons.is_active_id(KButtonId::Strafe);
+        let mlook = self.buttons.is_active_id(KButtonId::Mlook) || settings.cl_freelook;
         let old_pitch = self.view_angles_deg[0];
 
         movement::adjust_angles(
@@ -607,10 +719,10 @@ impl InputState {
             movement::TurnKeys {
                 speed,
                 strafe,
-                left: self.buttons.key_state("left"),
-                right: self.buttons.key_state("right"),
-                lookup: self.buttons.key_state("lookup"),
-                lookdown: self.buttons.key_state("lookdown"),
+                left: self.buttons.key_state_id(KButtonId::Left),
+                right: self.buttons.key_state_id(KButtonId::Right),
+                lookup: self.buttons.key_state_id(KButtonId::Lookup),
+                lookdown: self.buttons.key_state_id(KButtonId::Lookdown),
             },
             frame_msec,
             settings.cl_yawspeed,
@@ -654,7 +766,7 @@ impl InputState {
                 frame_msec,
                 speed,
                 strafe,
-                self.buttons.is_active("mlook"),
+                self.buttons.is_active_id(KButtonId::Mlook),
                 settings.cl_anglespeedkey,
                 self.cgame_sensitivity,
                 &settings.joy,
@@ -695,64 +807,64 @@ impl InputState {
             self.view_angles_deg[2],
         );
 
-        let held = |action: &str| self.buttons.is_down_this_frame(action);
+        let held = |id: KButtonId| self.buttons.is_down_this_frame_id(id);
 
         // CL_CmdButtons.
-        if held("+attack") {
+        if held(KButtonId::Attack) {
             cmd.buttons |= buttons::BUTTON_ATTACK;
         }
         if self.talking {
             cmd.buttons |= buttons::BUTTON_TALK;
         }
-        if held("+salute") {
+        if held(KButtonId::Salute) {
             cmd.buttons |= buttons::BUTTON_GESTURE;
         }
-        if held("+sprint") {
+        if held(KButtonId::Sprint) {
             cmd.buttons |= buttons::BUTTON_SPRINT;
         }
-        if held("+activate") {
+        if held(KButtonId::Activate) {
             cmd.buttons |= buttons::BUTTON_ACTIVATE;
         }
         if self.buttons.any_down_this_frame() {
             cmd.buttons |= buttons::BUTTON_ANY;
         }
-        if held("+attack2") {
+        if held(KButtonId::Attack2) {
             cmd.wbuttons |= buttons::WBUTTON_ATTACK2;
         }
-        if held("+zoom") {
+        if held(KButtonId::Zoom) {
             cmd.wbuttons |= buttons::WBUTTON_ZOOM;
         }
-        if held("+reload") {
+        if held(KButtonId::Reload) {
             cmd.wbuttons |= buttons::WBUTTON_RELOAD;
         }
-        if held("+leanleft") {
+        if held(KButtonId::LeanLeft) {
             cmd.wbuttons |= buttons::WBUTTON_LEANLEFT;
         }
-        if held("+leanright") {
+        if held(KButtonId::LeanRight) {
             cmd.wbuttons |= buttons::WBUTTON_LEANRIGHT;
         }
-        if held("+prone") {
+        if held(KButtonId::Prone) {
             cmd.wbuttons |= buttons::WBUTTON_PRONE;
         }
 
         // CL_KeyMove: `+speed` toggles between running and walking relative to `cl_run`.
-        let running = self.buttons.is_active("speed") ^ settings.cl_run;
+        let running = self.buttons.is_active_id(KButtonId::Speed) ^ settings.cl_run;
         let movespeed = if running { 127.0 } else { 64.0 };
         if !running {
             cmd.buttons |= buttons::BUTTON_WALKING;
         }
-        let ks = |action: &str| self.buttons.key_state(action);
+        let ks = |id: KButtonId| self.buttons.key_state_id(id);
         // C accumulates into an `int`, truncating after each term.
         let step =
-            |acc: i32, sign: f32, action: &str| (acc as f32 + sign * movespeed * ks(action)) as i32;
+            |acc: i32, sign: f32, id: KButtonId| (acc as f32 + sign * movespeed * ks(id)) as i32;
 
         let mut side = 0;
-        if self.buttons.is_active("strafe") {
-            side = step(side, 1.0, "right");
-            side = step(side, -1.0, "left");
+        if self.buttons.is_active_id(KButtonId::Strafe) {
+            side = step(side, 1.0, KButtonId::Right);
+            side = step(side, -1.0, KButtonId::Left);
         }
-        side = step(side, 1.0, "moveright");
-        side = step(side, -1.0, "moveleft");
+        side = step(side, 1.0, KButtonId::MoveRight);
+        side = step(side, -1.0, KButtonId::MoveLeft);
         // `+activate` turns strafing into leaning.
         if cmd.buttons & buttons::BUTTON_ACTIVATE != 0 {
             if side > 0 {
@@ -763,10 +875,10 @@ impl InputState {
             side = 0;
         }
 
-        let mut up = step(0, 1.0, "moveup");
-        up = step(up, -1.0, "movedown");
-        let mut forward = step(0, 1.0, "forward");
-        forward = step(forward, -1.0, "back");
+        let mut up = step(0, 1.0, KButtonId::MoveUp);
+        up = step(up, -1.0, KButtonId::MoveDown);
+        let mut forward = step(0, 1.0, KButtonId::Forward);
+        forward = step(forward, -1.0, KButtonId::Back);
 
         cmd.forward_move = movement::clamp_char(forward);
         cmd.right_move = movement::clamp_char(side);

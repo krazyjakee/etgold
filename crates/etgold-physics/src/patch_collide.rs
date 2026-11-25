@@ -61,8 +61,43 @@ const EN_RIGHT: usize = 1;
 const EN_BOTTOM: usize = 2;
 const EN_LEFT: usize = 3;
 
+const _: () = assert!(MAX_PATCH_PLANES <= u16::MAX as usize);
+const _: () = assert!(MAX_FACET_BORDERS <= 32 && MAX_FACET_BORDERS <= u8::MAX as usize);
+
+/// Stack-backed winding capacity matching id Tech 3 `MAX_POINTS_ON_WINDING` (64) + 4 guard slots.
+const MAX_WINDING_POINTS: usize = 68;
+
 type V3 = [f32; 3];
-type Winding = Vec<V3>;
+
+/// Stack-backed polygon winding avoiding heap allocations during patch facet generation.
+#[derive(Clone, Copy)]
+struct WindingBuf {
+    pts: [V3; MAX_WINDING_POINTS],
+    len: usize,
+}
+
+impl WindingBuf {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            pts: [[0.0; 3]; MAX_WINDING_POINTS],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, p: V3) {
+        if self.len < MAX_WINDING_POINTS {
+            self.pts[self.len] = p;
+            self.len += 1;
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[V3] {
+        &self.pts[..self.len]
+    }
+}
 
 /// `patchPlane_t`: plane `[nx, ny, nz, dist]` plus precomputed signbits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -91,19 +126,38 @@ impl PatchPlane {
 /// [`PatchCollide::planes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatchFacet {
+    /// Bitmask of border planes facing into the facet (bit `j` = `borderInward[j]`,
+    /// used negated when tracing).
+    pub border_inward_mask: u32,
     /// Index of the facet's surface plane.
-    pub surface_plane: i32,
-    /// Number of valid entries in the border arrays.
-    pub num_borders: usize,
+    pub surface_plane: u16,
     /// Border plane indices (edges, axial bevels, edge bevels, and finally the back side).
-    pub border_planes: [i32; MAX_FACET_BORDERS],
-    /// `true` if the stored border plane faces into the facet (used negated when tracing).
-    pub border_inward: [bool; MAX_FACET_BORDERS],
-    /// `borderNoAdjust` (kept for completeness; unused by collision).
-    pub border_no_adjust: [bool; MAX_FACET_BORDERS],
+    pub border_planes: [u16; MAX_FACET_BORDERS],
+    /// Number of valid entries in `border_planes` / `border_inward_mask`.
+    pub num_borders: u8,
 }
 
 impl PatchFacet {
+    /// Returns `true` if the stored border plane at `index` faces into the facet.
+    #[inline]
+    #[must_use]
+    pub const fn border_inward(&self, index: usize) -> bool {
+        ((self.border_inward_mask >> index) & 1) != 0
+    }
+}
+
+/// Build-time facet holding signed `-1` sentinels and `border_no_adjust` prior to validation and
+/// compaction into [`PatchFacet`].
+struct BuildFacet {
+    surface_plane: i32,
+    num_borders: usize,
+    border_planes: [i32; MAX_FACET_BORDERS],
+    border_inward: [bool; MAX_FACET_BORDERS],
+    #[allow(dead_code)]
+    border_no_adjust: [bool; MAX_FACET_BORDERS],
+}
+
+impl BuildFacet {
     /// `Com_Memset(facet, 0, sizeof(*facet))`.
     const fn zeroed() -> Self {
         Self {
@@ -112,6 +166,23 @@ impl PatchFacet {
             border_planes: [0; MAX_FACET_BORDERS],
             border_inward: [false; MAX_FACET_BORDERS],
             border_no_adjust: [false; MAX_FACET_BORDERS],
+        }
+    }
+
+    fn into_patch_facet(self) -> PatchFacet {
+        let mut border_planes = [0_u16; MAX_FACET_BORDERS];
+        let mut border_inward_mask = 0_u32;
+        for i in 0..self.num_borders {
+            border_planes[i] = self.border_planes[i] as u16;
+            if self.border_inward[i] {
+                border_inward_mask |= 1_u32 << i;
+            }
+        }
+        PatchFacet {
+            border_inward_mask,
+            surface_plane: self.surface_plane as u16,
+            border_planes,
+            num_borders: self.num_borders as u8,
         }
     }
 }
@@ -281,17 +352,21 @@ impl PatchCollide {
         if tw.is_point {
             return false;
         }
+        if !aabb_overlaps(tw.bounds_mins, tw.bounds_maxs, self.mins, self.maxs) {
+            return false;
+        }
 
         'facets: for facet in &self.facets {
-            let sp = &self.planes[facet.surface_plane as usize];
+            let sp = &self.planes[usize::from(facet.surface_plane)];
             let (dist, startp, _) = tw.plane_clip(sp.normal(), sp.plane[3], sp.signbits);
             if plane_side(sp.normal(), dist, startp) > 0.0 {
                 continue;
             }
 
-            for j in 0..facet.num_borders {
-                let bp = &self.planes[facet.border_planes[j] as usize];
-                let (normal, plane_dist) = border_plane(bp, facet.border_inward[j]);
+            let num_borders = usize::from(facet.num_borders);
+            for j in 0..num_borders {
+                let bp = &self.planes[usize::from(facet.border_planes[j])];
+                let (normal, plane_dist) = border_plane(bp, facet.border_inward(j));
                 let (dist, startp, _) = border_clip(tw, normal, plane_dist, bp.signbits);
                 if plane_side(normal, dist, startp) > 0.0 {
                     continue 'facets;
@@ -314,7 +389,7 @@ impl PatchCollide {
             let mut best_normal = Vec3::ZERO;
             let mut best_dist = 0.0_f32;
 
-            let sp = &self.planes[facet.surface_plane as usize];
+            let sp = &self.planes[usize::from(facet.surface_plane)];
             let normal = sp.normal();
             let (dist, startp, endp) = tw.plane_clip(normal, sp.plane[3], sp.signbits);
 
@@ -334,9 +409,10 @@ impl PatchCollide {
                 best_dist = dist;
             }
 
-            for j in 0..facet.num_borders {
-                let bp = &self.planes[facet.border_planes[j] as usize];
-                let (normal, plane_dist) = border_plane(bp, facet.border_inward[j]);
+            let num_borders = usize::from(facet.num_borders);
+            for j in 0..num_borders {
+                let bp = &self.planes[usize::from(facet.border_planes[j])];
+                let (normal, plane_dist) = border_plane(bp, facet.border_inward(j));
                 let (dist, startp, endp) = border_clip(tw, normal, plane_dist, bp.signbits);
 
                 if !check_facet_plane(
@@ -358,7 +434,7 @@ impl PatchCollide {
             }
 
             // never clip against the back side
-            if hitnum == facet.num_borders as i32 - 1 {
+            if hitnum == num_borders as i32 - 1 {
                 continue;
             }
 
@@ -397,7 +473,7 @@ impl PatchCollide {
         };
 
         for facet in &self.facets {
-            let sp_idx = facet.surface_plane as usize;
+            let sp_idx = usize::from(facet.surface_plane);
             let (front, intersect) = relation(sp_idx);
             if !front {
                 continue;
@@ -409,11 +485,12 @@ impl PatchCollide {
                 continue; // already hit something closer
             }
 
+            let num_borders = usize::from(facet.num_borders);
             let mut j = 0;
-            while j < facet.num_borders {
-                let k = facet.border_planes[j] as usize;
+            while j < num_borders {
+                let k = usize::from(facet.border_planes[j]);
                 let (front_k, inter_k) = relation(k);
-                if front_k ^ facet.border_inward[j] {
+                if front_k ^ facet.border_inward(j) {
                     if inter_k > intersect {
                         break;
                     }
@@ -423,7 +500,7 @@ impl PatchCollide {
                 j += 1;
             }
 
-            if j == facet.num_borders {
+            if j == num_borders {
                 // we hit this facet; calculate intersection with a slight pushoff
                 let p = &self.planes[sp_idx].plane;
                 let d1 = dot_v(start, p) - p[3];
@@ -843,7 +920,7 @@ impl Builder {
     /// `CM_SetBorderInward`.
     fn set_border_inward(
         &self,
-        facet: &mut PatchFacet,
+        facet: &mut BuildFacet,
         grid: &Grid,
         i: usize,
         j: usize,
@@ -883,9 +960,11 @@ impl Builder {
     }
 
     /// `CM_ValidateFacet`: if the facet isn't bounded by its borders, we screwed up.
-    fn validate_facet(&self, facet: &PatchFacet) -> bool {
+    /// Returns the clipped facet winding on success so [`Self::add_facet_bevels`] can reuse it
+    /// directly without rebuilding it from scratch.
+    fn validate_facet(&self, facet: &BuildFacet) -> Option<WindingBuf> {
         if facet.surface_plane == -1 {
-            return false;
+            return None;
         }
 
         let plane = self.planes[facet.surface_plane as usize].plane;
@@ -893,7 +972,7 @@ impl Builder {
         let mut j = 0;
         while j < facet.num_borders && w.is_some() {
             if facet.border_planes[j] == -1 {
-                return false;
+                return None;
             }
             let mut plane = self.planes[facet.border_planes[j] as usize].plane;
             if !facet.border_inward[j] {
@@ -903,48 +982,29 @@ impl Builder {
             j += 1;
         }
 
-        let Some(w) = w else {
-            return false; // winding was completely chopped away
-        };
+        let w = w?; // winding was completely chopped away
 
         // see if the facet is unreasonably large
         let (bmins, bmaxs) = winding_bounds(&w);
         for j in 0..3 {
             if bmaxs[j] - bmins[j] > MAX_MAP_BOUNDS {
-                return false; // we must be missing a plane
+                return None; // we must be missing a plane
             }
             if bmins[j] >= MAX_MAP_BOUNDS {
-                return false;
+                return None;
             }
             if bmaxs[j] <= -MAX_MAP_BOUNDS {
-                return false;
+                return None;
             }
         }
-        true // winding is fine
+        Some(w) // winding is fine
     }
 
     /// `CM_AddFacetBevels`.
-    fn add_facet_bevels(&mut self, facet: &mut PatchFacet) -> Result<(), Overflow> {
+    fn add_facet_bevels(&mut self, facet: &mut BuildFacet, w: &WindingBuf) -> Result<(), Overflow> {
         let surface = facet.surface_plane as usize;
-        let plane = self.planes[surface].plane;
 
-        let mut w = base_winding_for_plane(&plane, plane[3]);
-        let mut j = 0;
-        while j < facet.num_borders && w.is_some() {
-            if facet.border_planes[j] != facet.surface_plane {
-                let mut plane = self.planes[facet.border_planes[j] as usize].plane;
-                if !facet.border_inward[j] {
-                    plane = origin_minus(plane);
-                }
-                chop_winding_in_place(&mut w, &plane, plane[3], CHOP_EPSILON);
-            }
-            j += 1;
-        }
-        let Some(w) = w else {
-            return Ok(());
-        };
-
-        let (mins, maxs) = winding_bounds(&w);
+        let (mins, maxs) = winding_bounds(w);
 
         // add the axial planes
         for axis in 0..3 {
@@ -995,14 +1055,15 @@ impl Builder {
         }
 
         // add the edge bevels; test the non-axial plane edges
-        let num_points = w.len();
+        let pts = w.as_slice();
+        let num_points = pts.len();
         for j in 0..num_points {
             let k = (j + 1) % num_points;
             // VectorSubtractDP on double copies of the winding points, stored as float
             let mut vec: V3 = [
-                (f64::from(w[j][0]) - f64::from(w[k][0])) as f32,
-                (f64::from(w[j][1]) - f64::from(w[k][1])) as f32,
-                (f64::from(w[j][2]) - f64::from(w[k][2])) as f32,
+                (f64::from(pts[j][0]) - f64::from(pts[k][0])) as f32,
+                (f64::from(pts[j][1]) - f64::from(pts[k][1])) as f32,
+                (f64::from(pts[j][2]) - f64::from(pts[k][2])) as f32,
             ];
             // if it's a degenerate edge
             if normalize_dp(&mut vec) < 0.5 {
@@ -1024,13 +1085,13 @@ impl Builder {
                     if normalize_dp(&mut plane) < 0.5 {
                         continue;
                     }
-                    plane[3] = dot_dp(&w[j], &plane) as f32;
+                    plane[3] = dot_dp(&pts[j], &plane) as f32;
 
                     // if all the points of the facet winding are
                     // behind this plane, it is a proper edge bevel
                     let mut min_back = 0.0_f32;
                     let mut point_in_front = false;
-                    for p in &w {
+                    for p in pts {
                         let d = dot_dp(p, &plane) - f64::from(plane[3]);
                         if d > f64::from(0.1_f32) {
                             point_in_front = true;
@@ -1076,7 +1137,7 @@ impl Builder {
                     if !flipped {
                         newplane = negate4(newplane);
                     }
-                    let mut w2 = Some(w.clone());
+                    let mut w2 = Some(*w);
                     chop_winding_in_place(&mut w2, &newplane, newplane[3], CHOP_EPSILON);
                     if w2.is_none() {
                         // invalid bevel (the plane stays in the plane list, like the engine)
@@ -1179,7 +1240,7 @@ impl Builder {
                     if gp[i][j][0] == -1 {
                         continue; // degenerate
                     }
-                    let mut facet = PatchFacet::zeroed();
+                    let mut facet = BuildFacet::zeroed();
                     facet.surface_plane = gp[i][j][0];
                     facet.num_borders = 4;
                     facet.border_planes[0] = borders[EN_TOP];
@@ -1191,15 +1252,15 @@ impl Builder {
                     facet.border_planes[3] = borders[EN_LEFT];
                     facet.border_no_adjust[3] = no_adjust[EN_LEFT];
                     self.set_border_inward(&mut facet, grid, i, j, -1);
-                    if self.validate_facet(&facet) {
+                    if let Some(w) = self.validate_facet(&facet) {
                         if add_bevels {
-                            self.add_facet_bevels(&mut facet)?;
+                            self.add_facet_bevels(&mut facet, &w)?;
                         }
-                        self.facets.push(facet);
+                        self.facets.push(facet.into_patch_facet());
                     }
                 } else {
                     // two separate triangles
-                    let mut facet = PatchFacet::zeroed();
+                    let mut facet = BuildFacet::zeroed();
                     facet.surface_plane = gp[i][j][0];
                     facet.num_borders = 3;
                     facet.border_planes[0] = borders[EN_TOP];
@@ -1214,17 +1275,17 @@ impl Builder {
                         }
                     }
                     self.set_border_inward(&mut facet, grid, i, j, 0);
-                    if self.validate_facet(&facet) {
+                    if let Some(w) = self.validate_facet(&facet) {
                         if add_bevels {
-                            self.add_facet_bevels(&mut facet)?;
+                            self.add_facet_bevels(&mut facet, &w)?;
                         }
-                        self.facets.push(facet);
+                        self.facets.push(facet.into_patch_facet());
                     }
 
                     if self.facets.len() == MAX_FACETS {
                         return Err(Overflow);
                     }
-                    let mut facet = PatchFacet::zeroed();
+                    let mut facet = BuildFacet::zeroed();
                     facet.surface_plane = gp[i][j][1];
                     facet.num_borders = 3;
                     facet.border_planes[0] = borders[EN_BOTTOM];
@@ -1239,11 +1300,11 @@ impl Builder {
                         }
                     }
                     self.set_border_inward(&mut facet, grid, i, j, 1);
-                    if self.validate_facet(&facet) {
+                    if let Some(w) = self.validate_facet(&facet) {
                         if add_bevels {
-                            self.add_facet_bevels(&mut facet)?;
+                            self.add_facet_bevels(&mut facet, &w)?;
                         }
-                        self.facets.push(facet);
+                        self.facets.push(facet.into_patch_facet());
                     }
                 }
             }
@@ -1401,7 +1462,7 @@ fn vec3_length(v: &V3) -> f32 {
 // ---------------------------------------------------------------------------
 
 /// `BaseWindingForPlane`.
-fn base_winding_for_plane(normal: &[f32], dist: f32) -> Option<Winding> {
+fn base_winding_for_plane(normal: &[f32], dist: f32) -> Option<WindingBuf> {
     // find the major axis
     let mut x: i32 = -1;
     let mut max = -MAX_MAP_BOUNDS;
@@ -1445,7 +1506,13 @@ fn base_winding_for_plane(normal: &[f32], dist: f32) -> Option<Winding> {
     let p2 = sub3(&add3(&org, &vright), &vup);
     let p3 = sub3(&sub3(&org, &vright), &vup);
 
-    Some(vec![p0, p1, p2, p3])
+    let mut w = WindingBuf::new();
+    w.pts[0] = p0;
+    w.pts[1] = p1;
+    w.pts[2] = p2;
+    w.pts[3] = p3;
+    w.len = 4;
+    Some(w)
 }
 
 #[inline]
@@ -1459,10 +1526,10 @@ fn sub3(a: &V3, b: &V3) -> V3 {
 }
 
 /// `WindingBounds`.
-fn winding_bounds(w: &Winding) -> (V3, V3) {
+fn winding_bounds(w: &WindingBuf) -> (V3, V3) {
     let mut mins = [MAX_MAP_BOUNDS; 3];
     let mut maxs = [-MAX_MAP_BOUNDS; 3];
-    for p in w {
+    for p in w.as_slice() {
         for j in 0..3 {
             let v = p[j];
             if v < mins[j] {
@@ -1478,19 +1545,21 @@ fn winding_bounds(w: &Winding) -> (V3, V3) {
 
 /// `ChopWindingInPlace`: keeps the part of the winding in front of the plane; sets `*w` to
 /// `None` when nothing remains.
-fn chop_winding_in_place(w: &mut Option<Winding>, normal: &[f32], dist: f32, epsilon: f32) {
+fn chop_winding_in_place(w: &mut Option<WindingBuf>, normal: &[f32], dist: f32, epsilon: f32) {
     let Some(input) = w.as_ref() else {
         return;
     };
-    let n = input.len();
+    let n = input.len;
+    debug_assert!(n < MAX_WINDING_POINTS);
+    let n = n.min(MAX_WINDING_POINTS - 1);
 
-    let mut dists = vec![0.0_f32; n + 1];
-    let mut sides = vec![SIDE_FRONT; n + 1];
+    let mut dists = [0.0_f32; MAX_WINDING_POINTS];
+    let mut sides = [SIDE_FRONT; MAX_WINDING_POINTS];
     let mut counts = [0_usize; 3];
 
     // determine sides for each point
     for i in 0..n {
-        let dot = dot_dp(&input[i], normal) - f64::from(dist);
+        let dot = dot_dp(&input.pts[i], normal) - f64::from(dist);
         dists[i] = dot as f32;
         sides[i] = if dot > f64::from(epsilon) {
             SIDE_FRONT
@@ -1512,10 +1581,10 @@ fn chop_winding_in_place(w: &mut Option<Winding>, normal: &[f32], dist: f32, eps
         return; // inout stays the same
     }
 
-    let mut f: Winding = Vec::with_capacity(n + 4);
+    let mut f = WindingBuf::new();
 
     for i in 0..n {
-        let p1 = input[i];
+        let p1 = input.pts[i];
 
         if sides[i] == SIDE_ON {
             f.push(p1);
@@ -1531,7 +1600,7 @@ fn chop_winding_in_place(w: &mut Option<Winding>, normal: &[f32], dist: f32, eps
         }
 
         // generate a split point
-        let p2 = input[(i + 1) % n];
+        let p2 = input.pts[(i + 1) % n];
 
         let d1 = f64::from(dists[i]);
         let d2 = f64::from(dists[i + 1]);
@@ -1573,12 +1642,10 @@ mod tests {
         let pc = PatchCollide::from_control_points(&pts, 3, 3, 1, 0).expect("patch");
         assert_eq!(pc.facets.len(), 1);
         let facet = &pc.facets[0];
+        let last_border = usize::from(facet.num_borders) - 1;
         // last border is the opposite side of the surface plane
-        assert_eq!(
-            facet.border_planes[facet.num_borders - 1],
-            facet.surface_plane
-        );
-        assert!(facet.border_inward[facet.num_borders - 1]);
+        assert_eq!(facet.border_planes[last_border], facet.surface_plane);
+        assert!(facet.border_inward(last_border));
         assert_eq!(pc.mins, Vec3::new(-1.0, -1.0, -1.0));
         assert_eq!(pc.maxs, Vec3::new(65.0, 65.0, 1.0));
     }

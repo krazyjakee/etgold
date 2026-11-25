@@ -1,6 +1,7 @@
 //! Audio mixing buses (`Master`, `Effects`, `Music`, `Voice`, `Ui`), linear/dB gain math,
 //! and Firewheel `bevy_seedling` bus/pool routing.
 
+use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -393,6 +394,34 @@ impl AudioBusEnergy {
         self.sum_squares += local_sq;
         self.rms = (self.sum_squares / self.samples as f64).sqrt() as f32;
     }
+
+    fn accumulate_cached(&mut self, stats: CachedWavStats, gain: f32) {
+        self.events += 1;
+        if stats.samples == 0 {
+            return;
+        }
+        let g = if gain.is_finite() && gain > 0.0 {
+            gain
+        } else {
+            0.0
+        };
+        let scaled_peak = stats.peak * g;
+        if scaled_peak > self.peak {
+            self.peak = scaled_peak;
+        }
+        let g64 = f64::from(g);
+        self.samples += stats.samples;
+        self.sum_squares += stats.sum_squares * g64 * g64;
+        self.rms = (self.sum_squares / self.samples as f64).sqrt() as f32;
+    }
+}
+
+/// Cached unit-gain PCM statistics for a decoded WAV path + output rate.
+#[derive(Debug, Clone, Copy)]
+struct CachedWavStats {
+    peak: f32,
+    sum_squares: f64,
+    samples: u64,
 }
 
 /// Diagnostic energy tap verifying non-silent PCM frames reach `Music`, `Effects`, `Voice`, `Ui`,
@@ -404,6 +433,7 @@ pub struct AudioBusEnergyTracker {
     pub music: AudioBusEnergy,
     pub voice: AudioBusEnergy,
     pub ui: AudioBusEnergy,
+    wav_stats_cache: HashMap<(String, u32), Option<CachedWavStats>>,
 }
 
 impl AudioBusEnergyTracker {
@@ -519,6 +549,85 @@ impl AudioBusEnergyTracker {
             }
         }
         Some(self.tap_pcm_samples(bus, &interleaved, source_gain, volumes, gains))
+    }
+
+    /// Cached variant of [`Self::tap_wav_bytes`] keyed by `(path, out_rate)` so repeated taps
+    /// of the same VFS sound never re-decompress or re-resample the `.wav` file.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn tap_cached_or_decode_wav<F>(
+        &mut self,
+        path: &str,
+        bus: AudioBus,
+        out_rate: NonZeroU32,
+        source_gain: f32,
+        volumes: &AudioBusVolumes,
+        gains: &AudioMixGains,
+        read_bytes: F,
+    ) -> Option<AudioBusEnergy>
+    where
+        F: FnOnce() -> Option<Arc<[u8]>>,
+    {
+        let key = (path.to_owned(), out_rate.get());
+        let stats = if let Some(&cached) = self.wav_stats_cache.get(&key) {
+            cached?
+        } else {
+            let computed = read_bytes().and_then(|wav_bytes| {
+                let res = StreamedWav::new(wav_bytes, out_rate)?;
+                let frames = (res.len_frames() as usize).min(MAX_TAP_FRAMES);
+                if frames == 0 {
+                    return None;
+                }
+                let channels = res.num_channels().get().clamp(1, 2);
+                let mut ch0 = vec![0.0f32; frames];
+                let mut ch1 = vec![0.0f32; frames];
+                let filled = if channels == 1 {
+                    res.fill_buffers(&mut [&mut ch0[..]], 0..frames, 0)
+                } else {
+                    res.fill_buffers(&mut [&mut ch0[..], &mut ch1[..]], 0..frames, 0)
+                };
+                if filled == 0 {
+                    return None;
+                }
+                let mut peak = 0.0f32;
+                let mut sum_squares = 0.0f64;
+                for i in 0..filled {
+                    let s0 = if ch0[i].is_finite() { ch0[i] } else { 0.0 };
+                    peak = peak.max(s0.abs());
+                    sum_squares += f64::from(s0) * f64::from(s0);
+                    if channels == 2 {
+                        let s1 = if ch1[i].is_finite() { ch1[i] } else { 0.0 };
+                        peak = peak.max(s1.abs());
+                        sum_squares += f64::from(s1) * f64::from(s1);
+                    }
+                }
+                Some(CachedWavStats {
+                    peak,
+                    sum_squares,
+                    samples: (filled * channels) as u64,
+                })
+            });
+            self.wav_stats_cache.insert(key, computed);
+            computed?
+        };
+        let src = if source_gain.is_finite() {
+            source_gain.clamp(0.0, 4.0)
+        } else {
+            0.0
+        };
+        let total_gain = src * Self::effective_bus_gain(bus, volumes, gains);
+        let slot = match bus {
+            AudioBus::Master => &mut self.master,
+            AudioBus::Effects => &mut self.effects,
+            AudioBus::Music => &mut self.music,
+            AudioBus::Voice => &mut self.voice,
+            AudioBus::Ui => &mut self.ui,
+        };
+        slot.accumulate_cached(stats, total_gain);
+        let measured = *slot;
+        if bus != AudioBus::Master {
+            self.master.accumulate_cached(stats, total_gain);
+        }
+        Some(measured)
     }
 }
 

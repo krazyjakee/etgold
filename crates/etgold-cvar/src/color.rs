@@ -157,42 +157,54 @@ impl ColorSpan {
 /// - Empty spans are never emitted.
 #[must_use]
 pub fn parse_color_spans(input: &str) -> Vec<ColorSpan> {
+    if input.is_empty() {
+        return Vec::new();
+    }
+    if !input.contains('^') {
+        return vec![ColorSpan {
+            color: EtColor::WHITE,
+            text: input.to_owned(),
+        }];
+    }
+
     let mut spans = Vec::new();
     let mut current_color = EtColor::WHITE;
     let mut current_text = String::new();
-    let mut chars = input.chars().peekable();
+    let mut rest = input;
 
-    while let Some(ch) = chars.next() {
-        if ch == '^' {
-            match chars.peek().copied() {
-                Some('^') => {
-                    chars.next();
-                    current_text.push('^');
-                }
-                Some(code) => {
-                    if let Some(new_color) = EtColor::from_code(code) {
-                        chars.next();
-                        if new_color != current_color {
-                            if !current_text.is_empty() {
-                                spans.push(ColorSpan {
-                                    color: current_color,
-                                    text: std::mem::take(&mut current_text),
-                                });
-                            }
-                            current_color = new_color;
+    while let Some(pos) = rest.find('^') {
+        current_text.push_str(&rest[..pos]);
+        let after_caret = &rest[pos + 1..];
+        let mut chars = after_caret.chars();
+        match chars.next() {
+            Some('^') => {
+                current_text.push('^');
+                rest = chars.as_str();
+            }
+            Some(code) => {
+                if let Some(new_color) = EtColor::from_code(code) {
+                    rest = chars.as_str();
+                    if new_color != current_color {
+                        if !current_text.is_empty() {
+                            spans.push(ColorSpan {
+                                color: current_color,
+                                text: std::mem::take(&mut current_text),
+                            });
                         }
-                    } else {
-                        current_text.push('^');
+                        current_color = new_color;
                     }
-                }
-                None => {
+                } else {
                     current_text.push('^');
+                    rest = after_caret;
                 }
             }
-        } else {
-            current_text.push(ch);
+            None => {
+                current_text.push('^');
+                rest = after_caret;
+            }
         }
     }
+    current_text.push_str(rest);
 
     if !current_text.is_empty() {
         spans.push(ColorSpan {
@@ -207,27 +219,32 @@ pub fn parse_color_spans(input: &str) -> Vec<ColorSpan> {
 /// Removes all Quake / W:ET color escape sequences from `input`, unescaping `^^` to `^`.
 #[must_use]
 pub fn strip_colors(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
+    if !input.contains('^') {
+        return input.to_owned();
+    }
 
-    while let Some(ch) = chars.next() {
-        if ch == '^' {
-            match chars.peek().copied() {
-                Some('^') => {
-                    chars.next();
-                    out.push('^');
-                }
-                Some(code) if EtColor::from_code(code).is_some() => {
-                    chars.next();
-                }
-                _ => {
-                    out.push('^');
-                }
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+
+    while let Some(pos) = rest.find('^') {
+        out.push_str(&rest[..pos]);
+        let after_caret = &rest[pos + 1..];
+        let mut chars = after_caret.chars();
+        match chars.next() {
+            Some('^') => {
+                out.push('^');
+                rest = chars.as_str();
             }
-        } else {
-            out.push(ch);
+            Some(code) if EtColor::from_code(code).is_some() => {
+                rest = chars.as_str();
+            }
+            _ => {
+                out.push('^');
+                rest = after_caret;
+            }
         }
     }
+    out.push_str(rest);
 
     out
 }

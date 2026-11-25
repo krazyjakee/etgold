@@ -76,6 +76,8 @@ pub const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1 << 15;
 /// Uniform flag: surface receives baked light (lightmap or vertex light); lets preset changes
 /// toggle [`Q3_FLAG_ET_GAMMA_LIGHT`] live.
 pub const Q3_FLAG_BAKED_LIGHT: u32 = 1 << 16;
+/// Uniform flag: base stage or at least one active extra layer uses `tcGen environment`.
+pub const Q3_FLAG_NEEDS_ENV_UV: u32 = 1 << 17;
 
 /// Maximum number of extra (non-base, non-lightmap) stages composited per material.
 pub const Q3_MAX_STAGE_LAYERS: usize = 3;
@@ -175,7 +177,7 @@ impl Default for Q3EnhancedUniform {
             tc_mod_b: Vec4::new(0.0, 0.0, 1.0, 1.0),
             wave_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
             water_tint: Vec4::new(0.42, 0.66, 0.78, 0.90),
-            runtime: Vec4::new(0.0, 1.1, 0.55, 1.0),
+            runtime: Vec4::new(-1.0, 1.1, 0.55, 1.0),
             flags: 0,
             sort_key: 3.0,
             _pad0: 0.0,
@@ -694,7 +696,7 @@ pub fn extract_q3_uniform(
     settings: &RenderSettings,
 ) -> Q3EnhancedUniform {
     let mut u = Q3EnhancedUniform {
-        runtime: Vec4::new(0.0, 1.0, settings.water_quality(), 1.0),
+        runtime: Vec4::new(-1.0, 1.0, settings.water_quality(), 1.0),
         sort_key: shader.sort.as_f32(),
         ..Default::default()
     };
@@ -786,6 +788,13 @@ pub fn extract_q3_uniform(
         *slot = build_stage_layer(stage, 0.0);
     }
     u.light_params.y = plan.layers.len() as f32;
+    if (u.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0
+        || u.layers
+            .iter()
+            .any(|l| (l.modes.z & Q3_LAYER_ACTIVE) != 0 && l.modes.w == Q3_TCGEN_ENVIRONMENT)
+    {
+        u.flags |= Q3_FLAG_NEEDS_ENV_UV;
+    }
 
     if let Some(blend) = world_blend_func(shader) {
         if is_inverse_filter(blend) {
@@ -1146,6 +1155,18 @@ impl Q3StageAnimation {
             || self.video_map.is_some()
     }
 
+    /// Returns `true` if this stage has a CPU-evaluated wave `rgbGen` or `alphaGen`.
+    #[must_use]
+    pub fn has_wave(&self) -> bool {
+        matches!(self.rgb_gen, RgbGen::Wave(_)) || matches!(self.alpha_gen, AlphaGen::Wave(_))
+    }
+
+    /// Returns `true` if this stage cycles multiple `animMap` frames.
+    #[must_use]
+    pub fn has_anim_map(&self) -> bool {
+        self.anim_frames.len() > 1
+    }
+
     /// Returns `true` if this stage streams from a `videoMap` RoQ asset.
     #[must_use]
     pub fn has_video_map(&self) -> bool {
@@ -1250,10 +1271,11 @@ pub fn apply_lightmap_debug_mode(
 
         let ids: Vec<AssetId<Q3EnhancedMaterial>> = materials
             .iter()
-            .filter(|(_, mat)| {
-                (mat.extension.params.flags
-                    & (Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_BAKED_LIGHT))
-                    != 0
+            .filter(|(id, mat)| {
+                !state.saved.contains_key(id)
+                    && (mat.extension.params.flags
+                        & (Q3_FLAG_HAS_LIGHTMAP | Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_BAKED_LIGHT))
+                        != 0
             })
             .map(|(id, _)| id)
             .collect();
@@ -1262,10 +1284,9 @@ pub fn apply_lightmap_debug_mode(
             let Some(mut mat) = materials.get_mut(id) else {
                 continue;
             };
-            state
-                .saved
-                .entry(id)
-                .or_insert_with(|| SavedLightmapAlbedo {
+            state.saved.insert(
+                id,
+                SavedLightmapAlbedo {
                     base_color: mat.base.base_color,
                     base_color_texture: mat.base.base_color_texture.clone(),
                     layer_modes_z: [
@@ -1273,7 +1294,8 @@ pub fn apply_lightmap_debug_mode(
                         mat.extension.params.layers[1].modes.z,
                         mat.extension.params.layers[2].modes.z,
                     ],
-                });
+                },
+            );
             if mat.base.base_color_texture.is_some() {
                 mat.base.base_color_texture = None;
             }
@@ -1312,27 +1334,127 @@ pub fn sync_lightmap_debug_system(
     devtools: Option<Res<crate::ui::DevToolsState>>,
     mut state: ResMut<LightmapDebugState>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut just_applied: Local<bool>,
+    mut last_len: Local<usize>,
 ) {
     let enabled = cvars
         .as_ref()
         .and_then(|c| c.0.get_bool("r_lightmap"))
         .or_else(|| devtools.as_ref().map(|d| d.lightmaps_only))
         .unwrap_or(false);
-    if enabled || state.active {
+    let mat_len = materials.len();
+    let need_apply = if enabled != state.active {
+        true
+    } else if enabled {
+        mat_len != *last_len || (materials.is_changed() && !*just_applied)
+    } else {
+        false
+    };
+    *just_applied = false;
+    *last_len = mat_len;
+    if need_apply {
         apply_lightmap_debug_mode(enabled, &mut state, &mut materials);
+        *just_applied = true;
+        *last_len = materials.len();
     }
 }
 
-/// Applies one frame of CPU-evaluated stage animation to `material`.
-fn apply_material_animation(
-    material: &mut Q3EnhancedMaterial,
-    anim: &mut Q3MaterialAnimation,
-    time_sec: f32,
+/// Per-frame system updating CPU-evaluated `Q3EnhancedMaterial` animations (wave `rgbGen` /
+/// `alphaGen` and `animMap` frame switches) and synchronizing preset exposure/water-quality
+/// changes live. Pure-GPU animated materials (`tcMod`, water) read `globals.time` directly in
+/// `q3_enhanced.wgsl` and require zero CPU mutations per frame.
+pub fn update_q3_materials_system(
+    time: Res<Time>,
+    settings: Res<RenderSettings>,
+    mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut animations: ResMut<Q3MaterialAnimations>,
+    mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
 ) {
-    if anim.base.is_animated() {
-        material.extension.params.base_color_mod = anim.base.color_mod(time_sec);
-        let frame = anim.base.frame_at(time_sec);
-        if frame != anim.base.current_frame
+    let elapsed = time.elapsed_secs();
+    if settings.is_changed() {
+        let lightmap_exposure = settings.lightmap_exposure();
+        let water_quality = settings.water_quality();
+        let preset = settings.preset;
+
+        scratch_ids.clear();
+        for (id, material) in materials.iter() {
+            let p = &material.extension.params;
+            let want_flags = with_et_gamma_light(p.flags, preset);
+            if p.runtime.y != 1.0
+                || p.runtime.z != water_quality
+                || p.light_params.x != lightmap_exposure
+                || p.flags != want_flags
+                || material.base.lightmap_exposure != lightmap_exposure
+            {
+                scratch_ids.push(id);
+            }
+        }
+        for id in scratch_ids.drain(..) {
+            if let Some(mut material) = materials.get_mut(id) {
+                material.extension.params.runtime.y = 1.0;
+                material.extension.params.runtime.z = water_quality;
+                material.extension.params.light_params.x = lightmap_exposure;
+                material.extension.params.flags =
+                    with_et_gamma_light(material.extension.params.flags, preset);
+                material.base.lightmap_exposure = lightmap_exposure;
+            }
+        }
+    }
+
+    if animations.entries.is_empty() {
+        return;
+    }
+
+    scratch_ids.clear();
+    for (&id, anim) in &mut animations.entries {
+        let Some(mat_ref) = materials.get(id) else {
+            scratch_ids.push(id);
+            continue;
+        };
+
+        let base_color = anim.base.has_wave().then(|| anim.base.color_mod(elapsed));
+        let base_color_changed =
+            base_color.is_some_and(|c| c != mat_ref.extension.params.base_color_mod);
+        let base_next_frame = anim
+            .base
+            .has_anim_map()
+            .then(|| anim.base.frame_at(elapsed))
+            .filter(|&f| f != anim.base.current_frame && f < anim.base.anim_frames.len());
+
+        let mut layer_colors: [Option<Vec4>; Q3_MAX_STAGE_LAYERS] = [None; Q3_MAX_STAGE_LAYERS];
+        let mut layer_frames: [Option<usize>; Q3_MAX_STAGE_LAYERS] = [None; Q3_MAX_STAGE_LAYERS];
+        let mut any_layer_changed = false;
+
+        for (index, layer) in anim.layers.iter().enumerate().take(Q3_MAX_STAGE_LAYERS) {
+            if layer.has_wave() {
+                let c = layer.color_mod(elapsed);
+                if c != mat_ref.extension.params.layers[index].color {
+                    layer_colors[index] = Some(c);
+                    any_layer_changed = true;
+                }
+            }
+            if layer.has_anim_map() {
+                let f = layer.frame_at(elapsed);
+                if f != layer.current_frame && f < layer.anim_frames.len() {
+                    layer_frames[index] = Some(f);
+                    any_layer_changed = true;
+                }
+            }
+        }
+
+        if !base_color_changed && base_next_frame.is_none() && !any_layer_changed {
+            continue;
+        }
+
+        let Some(mut material) = materials.get_mut(id) else {
+            continue;
+        };
+        if let Some(c) = base_color
+            && base_color_changed
+        {
+            material.extension.params.base_color_mod = c;
+        }
+        if let Some(frame) = base_next_frame
             && let Some(handle) = anim.base.anim_frames.get(frame)
         {
             anim.base.current_frame = frame;
@@ -1341,67 +1463,22 @@ fn apply_material_animation(
                 material.base.emissive_texture = Some(handle.clone());
             }
         }
-    }
-
-    for (index, layer) in anim.layers.iter_mut().enumerate() {
-        if !layer.is_animated() {
-            continue;
-        }
-        if let Some(slot) = material.extension.params.layers.get_mut(index) {
-            slot.color = layer.color_mod(time_sec);
-        }
-        let frame = layer.frame_at(time_sec);
-        if frame != layer.current_frame
-            && let Some(handle) = layer.anim_frames.get(frame)
-            && let Some(texture) = material.extension.layer_texture_mut(index)
-        {
-            layer.current_frame = frame;
-            *texture = Some(handle.clone());
+        for (index, layer) in anim.layers.iter_mut().enumerate().take(Q3_MAX_STAGE_LAYERS) {
+            if let Some(c) = layer_colors[index] {
+                material.extension.params.layers[index].color = c;
+            }
+            if let Some(frame) = layer_frames[index]
+                && let Some(handle) = layer.anim_frames.get(frame)
+                && let Some(texture) = material.extension.layer_texture_mut(index)
+            {
+                layer.current_frame = frame;
+                *texture = Some(handle.clone());
+            }
         }
     }
-}
 
-/// Per-frame system updating elapsed time for animated `Q3EnhancedMaterial` shaders (`tcMod`,
-/// waves, `animMap`, reflective water) and synchronizing preset exposure/water-quality changes
-/// live. Only materials that actually change are touched, so static materials are not
-/// re-uploaded every frame.
-pub fn update_q3_materials_system(
-    time: Res<Time>,
-    settings: Res<RenderSettings>,
-    mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
-    mut animations: ResMut<Q3MaterialAnimations>,
-) {
-    let elapsed = time.elapsed_secs();
-    let settings_changed = settings.is_changed();
-    let lightmap_exposure = settings.lightmap_exposure();
-    let water_quality = settings.water_quality();
-
-    let ids: Vec<AssetId<Q3EnhancedMaterial>> = materials
-        .iter()
-        .filter(|(id, material)| {
-            settings_changed
-                || material.extension.params.is_animated()
-                || animations.entries.contains_key(id)
-        })
-        .map(|(id, _)| id)
-        .collect();
-
-    for id in ids {
-        let Some(mut material) = materials.get_mut(id) else {
-            continue;
-        };
-        material.extension.params.runtime.x = elapsed;
-        if let Some(anim) = animations.entries.get_mut(&id) {
-            apply_material_animation(&mut material, anim, elapsed);
-        }
-        if settings_changed {
-            material.extension.params.runtime.y = 1.0;
-            material.extension.params.runtime.z = water_quality;
-            material.extension.params.light_params.x = lightmap_exposure;
-            material.extension.params.flags =
-                with_et_gamma_light(material.extension.params.flags, settings.preset);
-            material.base.lightmap_exposure = lightmap_exposure;
-        }
+    for dead_id in scratch_ids.drain(..) {
+        animations.entries.remove(&dead_id);
     }
 }
 

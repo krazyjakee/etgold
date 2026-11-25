@@ -13,12 +13,13 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::window::{PresentMode, PrimaryWindow, WindowOccluded};
 
-use crate::ui::{ConsoleState, CvarStore};
+use crate::demo_play::VideoCapture;
+use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 /// `com_maxfpsMinimized -1`: 10 fps while minimized.
 const DEFAULT_MINIMIZED_MSEC: u32 = 100;
 /// Sleep until this close to the target, then spin for sub-millisecond accuracy.
-const SPIN_MARGIN: Duration = Duration::from_micros(1500);
+const SPIN_MARGIN: Duration = Duration::from_micros(250);
 
 /// Minimum frame msec for the current window state (`Com_Frame`); `0` is uncapped.
 ///
@@ -136,13 +137,18 @@ impl Plugin for FramePacingPlugin {
 fn apply_swap_interval_system(
     cvars: Option<Res<CvarStore>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut synced: Local<bool>,
 ) {
     let Some(cvars) = cvars else {
         return;
     };
+    if *synced && !cvars.is_changed() {
+        return;
+    }
     let Ok(mut window) = windows.single_mut() else {
         return;
     };
+    *synced = true;
     let mode = present_mode_for_swap_interval(cvars.0.get_i32("r_swapInterval").unwrap_or(0));
     if window.present_mode != mode {
         window.present_mode = mode;
@@ -155,21 +161,27 @@ fn cvar_i32(cvars: Option<&CvarStore>, name: &str, default: i32) -> i32 {
 
 /// `Last`: sleeps / spins until the next whole-msec frame boundary and pins the next
 /// frame's [`Time<Real>`] to the release instant.
+#[allow(clippy::too_many_arguments)]
 fn frame_limiter_system(
     real_time: Res<Time<Real>>,
     cvars: Option<Res<CvarStore>>,
+    screen: Option<Res<State<UiScreen>>>,
+    video: Option<Res<VideoCapture>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut occluded: MessageReader<WindowOccluded>,
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut pacer: ResMut<FramePacer>,
     console: Option<ResMut<ConsoleState>>,
 ) {
-    let Some(origin) = real_time.first_update() else {
-        return;
-    };
     for ev in occluded.read() {
         pacer.minimized = ev.occluded;
     }
+    if video.as_deref().is_some_and(VideoCapture::recording) {
+        return;
+    }
+    let Some(origin) = real_time.first_update() else {
+        return;
+    };
     let cvars = cvars.as_deref();
     let (focused, zero_size) = windows.single().map_or((true, false), |w| {
         (
@@ -184,6 +196,14 @@ fn frame_limiter_system(
         focused,
         pacer.minimized || zero_size,
     );
+    let in_game = screen
+        .as_deref()
+        .is_none_or(|s| *s.get() == UiScreen::InGame);
+    let spin_margin = if focused && !pacer.minimized && !zero_size && in_game {
+        SPIN_MARGIN
+    } else {
+        Duration::ZERO
+    };
 
     let ms_since = |instant: Instant| instant.saturating_duration_since(origin).as_millis() as u64;
     let frame_start = origin + real_time.elapsed();
@@ -199,8 +219,8 @@ fn frame_limiter_system(
                 break;
             }
             let remaining = target.saturating_duration_since(now);
-            if remaining > SPIN_MARGIN {
-                std::thread::sleep(remaining - SPIN_MARGIN);
+            if remaining > spin_margin {
+                std::thread::sleep(remaining - spin_margin);
             } else {
                 std::hint::spin_loop();
                 std::thread::yield_now();

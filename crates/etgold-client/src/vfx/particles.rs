@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
@@ -919,6 +920,113 @@ fn build_flamethrower_jet_effect_with_soft(soft: bool) -> EffectAsset {
     }
 }
 
+/// Marker component for pooled one-shot `bevy_hanabi` burst emitter entities reused across
+/// combat events via [`EffectSpawner::reset`] to avoid GPU slab reallocation churn.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PooledBurstEffect;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum BurstArchetype {
+    ExplosionFireball,
+    ExplosionEmbers,
+    MuzzleFlash,
+    ImpactSparks,
+    BloodPuff,
+    GibBurst,
+    FlamethrowerJet,
+}
+
+impl BurstArchetype {
+    const fn ring_capacity(self) -> usize {
+        match self {
+            Self::ExplosionFireball | Self::ExplosionEmbers | Self::MuzzleFlash => 8,
+            Self::ImpactSparks => 16,
+            Self::BloodPuff | Self::FlamethrowerJet => 12,
+            Self::GibBurst => 6,
+        }
+    }
+}
+
+struct BurstRing {
+    entities: Vec<Entity>,
+    cursor: usize,
+    capacity: usize,
+}
+
+impl BurstRing {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entities: Vec::with_capacity(capacity),
+            cursor: 0,
+            capacity: capacity.max(1),
+        }
+    }
+}
+
+/// Fixed-cap per-archetype ring pool of reusable `bevy_hanabi` [`ParticleEffect`] entities.
+#[derive(Default)]
+pub struct BurstEffectPool {
+    rings: HashMap<BurstArchetype, BurstRing>,
+}
+
+fn emit_pooled_burst(
+    commands: &mut Commands,
+    pool: &mut BurstEffectPool,
+    pooled: &mut Query<
+        (&mut ParticleEffect, &mut EffectSpawner, &mut Transform),
+        With<PooledBurstEffect>,
+    >,
+    archetype: BurstArchetype,
+    handle: Handle<EffectAsset>,
+    count: f32,
+    transform: Transform,
+) {
+    let settings = SpawnerSettings::once(count.into());
+    let ring = pool
+        .rings
+        .entry(archetype)
+        .or_insert_with(|| BurstRing::new(archetype.ring_capacity()));
+
+    if ring.entities.len() < ring.capacity {
+        let entity = commands
+            .spawn((
+                ParticleEffect::new(handle),
+                EffectSpawner::new(&settings),
+                transform,
+                PooledBurstEffect,
+            ))
+            .id();
+        ring.entities.push(entity);
+        return;
+    }
+
+    let slot = ring.cursor;
+    ring.cursor = (ring.cursor + 1) % ring.capacity;
+    let entity = ring.entities[slot];
+    if let Ok((mut pe, mut spawner, mut tf)) = pooled.get_mut(entity) {
+        if pe.handle != handle {
+            pe.handle = handle;
+        }
+        if spawner.settings != settings {
+            spawner.settings = settings;
+        }
+        spawner.active = true;
+        spawner.reset();
+        *tf = transform;
+    } else {
+        commands.entity(entity).try_despawn();
+        let fresh = commands
+            .spawn((
+                ParticleEffect::new(handle),
+                EffectSpawner::new(&settings),
+                transform,
+                PooledBurstEffect,
+            ))
+            .id();
+        ring.entities[slot] = fresh;
+    }
+}
+
 /// Consumes [`SpawnVfxEvent`] messages and spawns Hanabi effects, tracers, shell casings,
 /// smoke plumes, and companion combat lights.
 #[allow(clippy::too_many_arguments)]
@@ -930,6 +1038,11 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     gore: Option<Res<GoreSettings>>,
+    mut pooled: Query<
+        (&mut ParticleEffect, &mut EffectSpawner, &mut Transform),
+        With<PooledBurstEffect>,
+    >,
+    mut burst_pool: Local<BurstEffectPool>,
 ) {
     let gore = gore.map(|g| *g).unwrap_or_default();
     let Some(presets) = presets.as_deref_mut() else {
@@ -943,12 +1056,15 @@ pub fn handle_spawn_vfx_events(
             SpawnVfxEvent::Explosion { pos, radius, kind } => {
                 let scale = (*radius / 128.0).clamp(0.45, 3.0) * kind.scale_factor();
                 let fireball_count = scaled_burst_count(72.0, *quality, 256);
-                commands.spawn((
-                    ParticleEffect::new(presets.fireball_for(*quality)),
-                    EffectSpawner::new(&SpawnerSettings::once(fireball_count.into())),
+                emit_pooled_burst(
+                    &mut commands,
+                    &mut burst_pool,
+                    &mut pooled,
+                    BurstArchetype::ExplosionFireball,
+                    presets.fireball_for(*quality),
+                    fireball_count,
                     Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
-                    EphemeralVfx { remaining_sec: 1.5 },
-                ));
+                );
                 if *quality != VfxQuality::Classic
                     || matches!(
                         kind,
@@ -958,12 +1074,15 @@ pub fn handle_spawn_vfx_events(
                     )
                 {
                     let ember_count = scaled_burst_count(96.0, *quality, 256);
-                    commands.spawn((
-                        ParticleEffect::new(presets.explosion_embers.clone()),
-                        EffectSpawner::new(&SpawnerSettings::once(ember_count.into())),
+                    emit_pooled_burst(
+                        &mut commands,
+                        &mut burst_pool,
+                        &mut pooled,
+                        BurstArchetype::ExplosionEmbers,
+                        presets.explosion_embers.clone(),
+                        ember_count,
                         Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
-                        EphemeralVfx { remaining_sec: 1.8 },
-                    ));
+                    );
                 }
                 light_writer.write(SpawnCombatLightEvent {
                     pos: *pos + Vec3::new(0.0, 12.0, 0.0),
@@ -982,14 +1101,15 @@ pub fn handle_spawn_vfx_events(
                 let forward = dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
                 let flash_count = scaled_burst_count(18.0, *quality, 64);
-                commands.spawn((
-                    ParticleEffect::new(presets.muzzle_flash_for(*quality)),
-                    EffectSpawner::new(&SpawnerSettings::once(flash_count.into())),
+                emit_pooled_burst(
+                    &mut commands,
+                    &mut burst_pool,
+                    &mut pooled,
+                    BurstArchetype::MuzzleFlash,
+                    presets.muzzle_flash_for(*quality),
+                    flash_count,
                     Transform::from_translation(*pos).with_rotation(rot),
-                    EphemeralVfx {
-                        remaining_sec: 0.12,
-                    },
-                ));
+                );
                 light_writer.write(SpawnCombatLightEvent {
                     pos: *pos + forward * 8.0,
                     color: Color::srgb(1.0, 0.78, 0.36),
@@ -1011,12 +1131,15 @@ pub fn handle_spawn_vfx_events(
                         continue;
                     }
                     let count = scaled_burst_count(20.0, *quality, 96);
-                    commands.spawn((
-                        ParticleEffect::new(presets.blood_puff_for(*quality)),
-                        EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                    emit_pooled_burst(
+                        &mut commands,
+                        &mut burst_pool,
+                        &mut pooled,
+                        BurstArchetype::BloodPuff,
+                        presets.blood_puff_for(*quality),
+                        count,
                         Transform::from_translation(*pos).with_rotation(rot),
-                        EphemeralVfx { remaining_sec: 0.6 },
-                    ));
+                    );
                     continue;
                 }
                 let base_sparks = match surface {
@@ -1025,12 +1148,15 @@ pub fn handle_spawn_vfx_events(
                     ImpactSurface::Flesh => unreachable!(),
                 };
                 let count = scaled_burst_count(base_sparks, *quality, 96);
-                commands.spawn((
-                    ParticleEffect::new(presets.impact_sparks.clone()),
-                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                emit_pooled_burst(
+                    &mut commands,
+                    &mut burst_pool,
+                    &mut pooled,
+                    BurstArchetype::ImpactSparks,
+                    presets.impact_sparks.clone(),
+                    count,
                     Transform::from_translation(*pos).with_rotation(rot),
-                    EphemeralVfx { remaining_sec: 0.6 },
-                ));
+                );
             }
             SpawnVfxEvent::BloodPuff { pos, normal, scale } => {
                 if !gore.blood_puff_enabled() {
@@ -1040,14 +1166,17 @@ pub fn handle_spawn_vfx_events(
                 let rot = Quat::from_rotation_arc(Vec3::Y, up);
                 let count = scaled_burst_count(20.0, *quality, 96);
                 let s = scale.clamp(0.4, 2.5);
-                commands.spawn((
-                    ParticleEffect::new(presets.blood_puff_for(*quality)),
-                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                emit_pooled_burst(
+                    &mut commands,
+                    &mut burst_pool,
+                    &mut pooled,
+                    BurstArchetype::BloodPuff,
+                    presets.blood_puff_for(*quality),
+                    count,
                     Transform::from_translation(*pos)
                         .with_rotation(rot)
                         .with_scale(Vec3::splat(s)),
-                    EphemeralVfx { remaining_sec: 0.6 },
-                ));
+                );
             }
             SpawnVfxEvent::GibBurst { pos, normal, scale } => {
                 if !gore.gibs_enabled() {
@@ -1057,14 +1186,17 @@ pub fn handle_spawn_vfx_events(
                 let rot = Quat::from_rotation_arc(Vec3::Y, up);
                 let count = scaled_burst_count(48.0, *quality, 192);
                 let s = scale.clamp(0.5, 2.5);
-                commands.spawn((
-                    ParticleEffect::new(presets.gib_burst_for(*quality)),
-                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                emit_pooled_burst(
+                    &mut commands,
+                    &mut burst_pool,
+                    &mut pooled,
+                    BurstArchetype::GibBurst,
+                    presets.gib_burst_for(*quality),
+                    count,
                     Transform::from_translation(*pos)
                         .with_rotation(rot)
                         .with_scale(Vec3::splat(s)),
-                    EphemeralVfx { remaining_sec: 1.0 },
-                ));
+                );
 
                 // Spawn lightweight ballistic gib chunks scaled by quality density.
                 let chunk_count = (4.0 * quality.particle_density_scale())
@@ -1083,6 +1215,7 @@ pub fn handle_spawn_vfx_events(
                         MeshMaterial3d(presets.gib_chunk_material.clone()),
                         Transform::from_translation(*pos + Vec3::new(0.0, 12.0, 0.0))
                             .with_scale(Vec3::splat(s)),
+                        NotShadowCaster,
                         ShellCasingPhysics {
                             velocity: vel,
                             angular_velocity: Vec3::new(9.0, 7.0 + i as f32, 11.0),
@@ -1095,12 +1228,15 @@ pub fn handle_spawn_vfx_events(
                 let forward = dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
                 let count = scaled_burst_count(22.0, *quality, 128);
-                commands.spawn((
-                    ParticleEffect::new(presets.flamethrower_for(*quality)),
-                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                emit_pooled_burst(
+                    &mut commands,
+                    &mut burst_pool,
+                    &mut pooled,
+                    BurstArchetype::FlamethrowerJet,
+                    presets.flamethrower_for(*quality),
+                    count,
                     Transform::from_translation(*pos).with_rotation(rot),
-                    EphemeralVfx { remaining_sec: 0.8 },
-                ));
+                );
                 light_writer.write(SpawnCombatLightEvent {
                     pos: *pos + forward * 32.0,
                     color: Color::srgb(1.0, 0.52, 0.14),
@@ -1121,6 +1257,7 @@ pub fn handle_spawn_vfx_events(
                     Mesh3d(presets.shell_casing_mesh.clone()),
                     MeshMaterial3d(presets.shell_casing_material.clone()),
                     Transform::from_translation(*pos),
+                    NotShadowCaster,
                     ShellCasingPhysics {
                         velocity: *vel,
                         angular_velocity: Vec3::new(14.0, 9.0, 18.0),
@@ -1171,6 +1308,8 @@ pub fn handle_spawn_vfx_events(
                     Transform::from_translation(midpoint)
                         .with_rotation(rot)
                         .with_scale(Vec3::new(width, width, streak)),
+                    NotShadowCaster,
+                    NotShadowReceiver,
                     TracerBeam,
                     TracerFlight { velocity },
                     EphemeralVfx {

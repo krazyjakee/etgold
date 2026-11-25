@@ -180,14 +180,93 @@ pub struct BrowserRenderAssets<'w> {
 
 /// Registered egui texture handles for the current Server Browser frame.
 #[derive(Default)]
-struct BrowserTextures {
+pub struct BrowserTextures {
     icons: HashMap<&'static str, egui::TextureId>,
     preview_levelshot: Option<(egui::TextureId, egui::Vec2)>,
+    preview_map: Option<String>,
+    explorer_levelshot: Option<(egui::TextureId, egui::Vec2)>,
+    explorer_map: Option<String>,
 }
 
 impl BrowserTextures {
     fn get(&self, path: &str) -> Option<egui::TextureId> {
         self.icons.get(path).copied()
+    }
+}
+
+/// Cached filtered & sorted server rows so we don't re-filter, re-sort, and clone every
+/// `ServerEntry` on every frame when neither the server list nor filters changed.
+#[derive(Default)]
+pub struct BrowserRowCache {
+    rows: Vec<ServerEntry>,
+    valid: bool,
+}
+
+#[derive(PartialEq, Eq)]
+struct BrowserUiMutationKey {
+    filter_compatible_only: bool,
+    filter_non_empty: bool,
+    filter_not_full: bool,
+    filter_favorites_only: bool,
+    max_ping_ms: u32,
+    search_text: String,
+    sort_by: ServerSortColumn,
+    sort_ascending: bool,
+    selected: Option<SocketAddr>,
+    favorites_len: usize,
+    direct_connect_addr: String,
+    direct_connect_password: String,
+    lan_mode: bool,
+    status_message: String,
+}
+
+impl BrowserUiMutationKey {
+    fn from_state(b: &ServerBrowserState) -> Self {
+        Self {
+            filter_compatible_only: b.filter_compatible_only,
+            filter_non_empty: b.filter_non_empty,
+            filter_not_full: b.filter_not_full,
+            filter_favorites_only: b.filter_favorites_only,
+            max_ping_ms: b.max_ping_ms,
+            search_text: b.search_text.clone(),
+            sort_by: b.sort_by,
+            sort_ascending: b.sort_ascending,
+            selected: b.selected,
+            favorites_len: b.favorites.len(),
+            direct_connect_addr: b.direct_connect_addr.clone(),
+            direct_connect_password: b.direct_connect_password.clone(),
+            lan_mode: b.lan_mode,
+            status_message: b.status_message.clone(),
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ExtrasUiMutationKey {
+    source: BrowserSource,
+    filters: BrowserFilters,
+    show_filters: bool,
+    recent_len: usize,
+    favourite_names_len: usize,
+    add_favourite_input: String,
+    add_favourite_status: String,
+    show_connect_to_ip: bool,
+    show_server_info: bool,
+}
+
+impl ExtrasUiMutationKey {
+    fn from_state(e: &BrowserExtras) -> Self {
+        Self {
+            source: e.source,
+            filters: e.filters.clone(),
+            show_filters: e.show_filters,
+            recent_len: e.recent.len(),
+            favourite_names_len: e.favourite_names.len(),
+            add_favourite_input: e.add_favourite_input.clone(),
+            add_favourite_status: e.add_favourite_status.clone(),
+            show_connect_to_ip: e.show_connect_to_ip,
+            show_server_info: e.show_server_info,
+        }
     }
 }
 
@@ -226,46 +305,57 @@ pub fn render_main_menu_and_browser_system(
     mut cvars: ResMut<CvarStore>,
     mut credits: Option<ResMut<CreditsUiState>>,
     mut assets: BrowserRenderAssets,
+    mut local_caches: Local<(BrowserTextures, BrowserRowCache)>,
 ) {
+    let (ref mut textures, ref mut row_cache) = *local_caches;
     let current_screen = *screen.get();
 
     // Register egui textures (and lazily load selected map levelshot) before borrowing `ctx_mut()`.
-    let mut textures = BrowserTextures::default();
     let mut explorer_levelshot: Option<(egui::TextureId, egui::Vec2)> = None;
     if current_screen == UiScreen::MainMenu && assets.map_explorer.open {
         let vfs = assets.session.as_deref().and_then(|s| s.vfs.as_ref());
         assets.map_explorer.scan_if_needed(vfs);
-        if let Some(map_name) = assets.map_explorer.selected_map.as_deref()
-            && let Some(vfs) = vfs
-            && let Some(images) = assets.images.as_deref_mut()
-            && let Some(ui_images) = assets.ui_images.as_deref_mut()
-            && let Some(key) = ensure_levelshot_loaded(vfs, map_name, images, ui_images)
-        {
-            explorer_levelshot = egui_texture(&mut contexts, ui_images, &key);
-        }
-    } else if current_screen == UiScreen::ServerBrowser
-        && let Some(ui_images) = assets.ui_images.as_deref_mut()
-    {
-        let levelshot_key = browser
-            .selected
-            .and_then(|sel| browser.servers.iter().find(|s| s.address == sel))
-            .map(|srv| srv.map_name.as_str())
-            .filter(|name| !name.is_empty() && *name != "?")
-            .and_then(|map_name| {
-                let vfs = assets.session.as_deref()?.vfs.as_deref()?;
+        let selected_map = assets.map_explorer.selected_map.as_deref();
+        let ui_images_changed = assets.ui_images.as_ref().is_some_and(|u| u.is_changed());
+        if textures.explorer_map.as_deref() != selected_map || ui_images_changed {
+            textures.explorer_map = selected_map.map(str::to_owned);
+            textures.explorer_levelshot = selected_map.and_then(|map_name| {
+                let vfs = vfs?;
                 let images = assets.images.as_deref_mut()?;
-                ensure_levelshot_loaded(vfs, map_name, images, ui_images)
+                let ui_images = assets.ui_images.as_deref_mut()?;
+                let key = ensure_levelshot_loaded(vfs, map_name, images, ui_images)?;
+                egui_texture(&mut contexts, ui_images, &key)
             });
-
-        if !ui_images.is_empty() {
+        }
+        explorer_levelshot = textures.explorer_levelshot;
+    } else if current_screen == UiScreen::ServerBrowser
+        && let Some(ui_images_res) = assets.ui_images.as_mut()
+    {
+        let ui_images_changed = ui_images_res.is_changed();
+        if (textures.icons.is_empty() || ui_images_changed) && !ui_images_res.is_empty() {
+            textures.icons.clear();
+            let ui_images_ref = ui_images_res.as_ref();
             for &path in BROWSER_ICON_PATHS {
-                if let Some((tex, _)) = egui_texture(&mut contexts, ui_images, path) {
+                if let Some((tex, _)) = egui_texture(&mut contexts, ui_images_ref, path) {
                     textures.icons.insert(path, tex);
                 }
             }
-            if let Some(key) = levelshot_key {
-                textures.preview_levelshot = egui_texture(&mut contexts, ui_images, &key);
-            }
+        }
+
+        let selected_map = browser
+            .selected
+            .and_then(|sel| browser.servers.iter().find(|s| s.address == sel))
+            .map(|srv| srv.map_name.as_str())
+            .filter(|name| !name.is_empty() && *name != "?");
+        if textures.preview_map.as_deref() != selected_map || ui_images_changed {
+            textures.preview_map = selected_map.map(str::to_owned);
+            textures.preview_levelshot = selected_map.and_then(|map_name| {
+                let vfs = assets.session.as_deref()?.vfs.as_deref()?;
+                let images = assets.images.as_deref_mut()?;
+                let ui_images = ui_images_res.as_mut();
+                let key = ensure_levelshot_loaded(vfs, map_name, images, ui_images)?;
+                egui_texture(&mut contexts, ui_images, &key)
+            });
         }
     }
 
@@ -300,17 +390,36 @@ pub fn render_main_menu_and_browser_system(
         }
         UiScreen::ServerBrowser => {
             let motd_text = assets.motd.as_deref().and_then(|m| m.text.as_deref());
+            if !row_cache.valid || browser.is_changed() || extras.is_changed() {
+                row_cache.rows = visible_rows(&browser, &extras);
+                row_cache.valid = true;
+            }
+            let browser_before = BrowserUiMutationKey::from_state(&browser);
+            let extras_before = ExtrasUiMutationKey::from_state(&extras);
+            let browser_mut = browser.bypass_change_detection();
+            let extras_mut = extras.bypass_change_detection();
             render_server_browser(
                 ctx,
-                &textures,
+                textures,
+                &row_cache.rows,
                 motd_text,
                 &mut next_screen,
-                &mut browser,
-                &mut extras,
+                browser_mut,
+                extras_mut,
                 &mut browser_actions,
                 &mut pings,
                 &mut connection,
             );
+            let browser_changed = BrowserUiMutationKey::from_state(browser_mut) != browser_before;
+            let extras_changed = ExtrasUiMutationKey::from_state(extras_mut) != extras_before;
+            if browser_changed {
+                browser.set_changed();
+                row_cache.valid = false;
+            }
+            if extras_changed {
+                extras.set_changed();
+                row_cache.valid = false;
+            }
         }
         UiScreen::Downloading => {
             render_download_modal(ctx, &mut next_screen, &mut download, &mut browser_actions);
@@ -444,7 +553,9 @@ fn render_map_explorer_modal(
     next_screen: &mut NextState<UiScreen>,
 ) {
     let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    let mut trigger_load = false;
+    let mut trigger_load = map_explorer.selected_map.is_some()
+        && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+        && !ctx.egui_wants_keyboard_input();
     let mut chosen_preset: Option<(VisualPreset, GraphicsPreset)> = None;
 
     let active_preset = render_settings
@@ -799,7 +910,7 @@ pub const fn check_icon_path(filter: TriFilter) -> &'static str {
 pub const fn tri_filter_fallback_glyph(filter: TriFilter) -> &'static str {
     match filter {
         TriFilter::Any => "[ ]",
-        TriFilter::With => "[✓]",
+        TriFilter::With => "[✔]",
         TriFilter::Without => "[✖]",
     }
 }
@@ -1538,7 +1649,7 @@ fn bool_check_toggle(
     } else if ui
         .selectable_label(
             *checked,
-            egui::RichText::new(format!("{} {label}", if *checked { "[✓]" } else { "[ ]" }))
+            egui::RichText::new(format!("{} {label}", if *checked { "[✔]" } else { "[ ]" }))
                 .size(11.5),
         )
         .clicked()
@@ -1688,7 +1799,8 @@ fn render_connect_to_ip_modal(
     extras: &mut BrowserExtras,
     connect_to: &mut Option<String>,
 ) {
-    let mut close = false;
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let modal_w = (ctx.content_rect().width() - 24.0).clamp(300.0, 360.0);
     egui::Window::new("etgold_connect_to_ip")
         .id(egui::Id::new("etgold_connect_to_ip"))
         .order(egui::Order::Foreground)
@@ -1697,9 +1809,9 @@ fn render_connect_to_ip_modal(
         .resizable(false)
         .title_bar(false)
         .frame(et_ingame_frame())
-        .default_width(360.0)
-        .min_width(360.0)
-        .max_width(360.0)
+        .default_width(modal_w)
+        .min_width(modal_w)
+        .max_width(modal_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("CONNECT TO IP"), |ui| {
                 if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -1766,7 +1878,8 @@ fn render_server_info_modal(
     refresh_one: &mut Option<SocketAddr>,
     toggle_fav: &mut Option<SocketAddr>,
 ) {
-    let mut close = false;
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let modal_w = (ctx.content_rect().width() - 24.0).clamp(360.0, 600.0);
     egui::Window::new("etgold_server_info_modal")
         .id(egui::Id::new("etgold_server_info_modal"))
         .order(egui::Order::Foreground)
@@ -1775,9 +1888,9 @@ fn render_server_info_modal(
         .resizable(false)
         .title_bar(false)
         .frame(et_ingame_frame())
-        .default_width(600.0)
-        .min_width(600.0)
-        .max_width(600.0)
+        .default_width(modal_w)
+        .min_width(modal_w)
+        .max_width(modal_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("SERVER INFO"), |ui| {
                 if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -1884,7 +1997,9 @@ fn column_header_tab(
     .corner_radius(egui::CornerRadius::ZERO)
     .min_size(egui::vec2(width, 20.0));
     if sortable {
-        ui.add(btn)
+        let resp = ui.add(btn);
+        crate::ui::theme::wire_ui_button_audio(ui, &resp, crate::audio::UiAudioCue::Select);
+        resp
     } else {
         ui.add(btn.sense(egui::Sense::hover()))
     }
@@ -1894,6 +2009,7 @@ fn column_header_tab(
 fn render_server_browser(
     ctx: &egui::Context,
     textures: &BrowserTextures,
+    rows: &[ServerEntry],
     motd_text: Option<&str>,
     next_screen: &mut NextState<UiScreen>,
     browser: &mut ServerBrowserState,
@@ -1910,8 +2026,15 @@ fn render_server_browser(
     let mut join_entry: Option<ServerEntry> = None;
     let mut do_refresh_list = false;
 
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        && !extras.show_connect_to_ip
+        && !extras.show_server_info
+        && connection.dialog.is_none()
+    {
+        next_screen.set(UiScreen::MainMenu);
+    }
+
     let win_size = browser_window_size(ctx.content_rect().size());
-    let rows = visible_rows(browser, extras);
     let selected_entry = browser.selected.map(|sel| {
         browser
             .servers
@@ -1974,21 +2097,24 @@ fn render_server_browser(
                             ui,
                             &tr("FILTERS"),
                             |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(tr("RESET"))
-                                                .size(10.5)
-                                                .strong()
-                                                .color(egui_colors::ET_TEXT_BUTTON),
-                                        )
-                                        .fill(egui_colors::ET_BUTTON_BG)
-                                        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-                                        .corner_radius(egui::CornerRadius::ZERO)
-                                        .min_size(egui::vec2(48.0, 15.0)),
+                                let reset_resp = ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new(tr("RESET"))
+                                            .size(10.5)
+                                            .strong()
+                                            .color(egui_colors::ET_TEXT_BUTTON),
                                     )
-                                    .clicked()
-                                {
+                                    .fill(egui_colors::ET_BUTTON_BG)
+                                    .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
+                                    .corner_radius(egui::CornerRadius::ZERO)
+                                    .min_size(egui::vec2(48.0, 15.0)),
+                                );
+                                crate::ui::theme::wire_ui_button_audio(
+                                    ui,
+                                    &reset_resp,
+                                    crate::audio::UiAudioCue::Cancel,
+                                );
+                                if reset_resp.clicked() {
                                     reset_filters = true;
                                 }
                             },
@@ -2017,8 +2143,13 @@ fn render_server_browser(
                                         }
                                     }
                                 });
-                                browser.lan_mode = extras.source == BrowserSource::Lan;
-                                browser.filter_favorites_only = false;
+                                let want_lan = extras.source == BrowserSource::Lan;
+                                if browser.lan_mode != want_lan {
+                                    browser.lan_mode = want_lan;
+                                }
+                                if browser.filter_favorites_only {
+                                    browser.filter_favorites_only = false;
+                                }
 
                                 ui.add_space(4.0);
 
@@ -2295,21 +2426,24 @@ fn render_server_browser(
                 &tr("SERVER BROWSER"),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new(tr("REFRESH"))
-                                    .size(10.5)
-                                    .strong()
-                                    .color(egui_colors::ET_TEXT_BUTTON),
-                            )
-                            .fill(egui_colors::ET_BUTTON_BG)
-                            .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-                            .corner_radius(egui::CornerRadius::ZERO)
-                            .min_size(egui::vec2(58.0, 15.0)),
+                    let refresh_resp = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(tr("REFRESH"))
+                                .size(10.5)
+                                .strong()
+                                .color(egui_colors::ET_TEXT_BUTTON),
                         )
-                        .clicked()
-                    {
+                        .fill(egui_colors::ET_BUTTON_BG)
+                        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .min_size(egui::vec2(58.0, 15.0)),
+                    );
+                    crate::ui::theme::wire_ui_button_audio(
+                        ui,
+                        &refresh_resp,
+                        crate::audio::UiAudioCue::Select,
+                    );
+                    if refresh_resp.clicked() {
                         do_refresh_list = true;
                     }
                     ui.label(
@@ -2390,29 +2524,30 @@ fn render_server_browser(
 
                     ui.add_space(2.0);
 
-                    egui::ScrollArea::vertical()
+                    let scroll = egui::ScrollArea::vertical()
                         .id_salt("server_browser_rows")
                         .min_scrolled_height(browser_list_h)
                         .max_height(browser_list_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if rows.is_empty() {
-                                ui.add_space(16.0);
-                                let hint = match extras.source {
-                                    BrowserSource::Favourites => {
-                                        "No favourites yet. Star a server or add one by IP."
-                                    }
-                                    BrowserSource::Recent => "No recently joined servers.",
-                                    _ => {
-                                        "No servers match the active filters. Try resetting filters or clicking Refresh."
-                                    }
-                                };
-                                ui.label(egui::RichText::new(hint).color(egui_colors::TEXT_MUTED));
-                                return;
-                            }
-
-                            let row_h = 21.0;
-                            for (idx, srv) in rows.iter().enumerate() {
+                        .auto_shrink([false, false]);
+                    if rows.is_empty() {
+                        scroll.show(ui, |ui| {
+                            ui.add_space(16.0);
+                            let hint = match extras.source {
+                                BrowserSource::Favourites => {
+                                    "No favourites yet. Star a server or add one by IP."
+                                }
+                                BrowserSource::Recent => "No recently joined servers.",
+                                _ => {
+                                    "No servers match the active filters. Try resetting filters or clicking Refresh."
+                                }
+                            };
+                            ui.label(egui::RichText::new(hint).color(egui_colors::TEXT_MUTED));
+                        });
+                    } else {
+                        let row_h = 21.0;
+                        scroll.show_rows(ui, row_h, rows.len(), |ui, row_range| {
+                            for idx in row_range {
+                                let srv = &rows[idx];
                                 let (row_rect, _) = ui.allocate_exact_size(
                                     egui::vec2(table_w, row_h),
                                     egui::Sense::hover(),
@@ -2422,16 +2557,21 @@ fn render_server_browser(
                                     row_rect.min,
                                     egui::pos2(row_rect.max.x - w_fav, row_rect.max.y),
                                 );
+                                let hover_tip = match &srv.compatibility {
+                                    ModCompatibility::Compatible => {
+                                        format!("{}  (double-click to join)", srv.address)
+                                    }
+                                    ModCompatibility::Unsupported { reason, .. } => {
+                                        format!("{}  — {reason}", srv.address)
+                                    }
+                                };
                                 let row_resp = ui
                                     .interact(
                                         data_rect,
                                         ui.id().with(("srv_row", srv.address)),
                                         egui::Sense::click(),
                                     )
-                                    .on_hover_text(format!(
-                                        "{}  (double-click to join)",
-                                        srv.address
-                                    ));
+                                    .on_hover_text(hover_tip);
 
                                 if selected {
                                     ui.painter().rect_filled(
@@ -2728,6 +2868,7 @@ fn render_server_browser(
                                 }
                             }
                         });
+                    }
                 },
             );
 
@@ -2859,6 +3000,8 @@ fn render_download_modal(
     download: &mut DownloadOverlayState,
     actions: &mut MessageWriter<ServerBrowserActionEvent>,
 ) {
+    let mut cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let modal_w = (ctx.content_rect().width() - 24.0).clamp(320.0, 480.0);
     egui::Window::new("etgold_download_modal")
         .id(egui::Id::new("etgold_download_modal"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -2866,9 +3009,9 @@ fn render_download_modal(
         .resizable(false)
         .title_bar(false)
         .frame(et_ingame_frame())
-        .default_width(480.0)
-        .min_width(480.0)
-        .max_width(480.0)
+        .default_width(modal_w)
+        .min_width(modal_w)
+        .max_width(modal_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("DOWNLOADING SERVER ASSETS"), |_| {});
             ui.add_space(8.0);
@@ -2935,13 +3078,16 @@ fn render_download_modal(
             ui.add_space(10.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if et_button(ui, &tr("CANCEL DOWNLOAD"), egui::vec2(148.0, 24.0)).clicked() {
-                    download.cancel_requested = true;
-                    download.active = false;
-                    actions.write(ServerBrowserActionEvent::CancelDownload);
-                    next_screen.set(UiScreen::ServerBrowser);
+                    cancel = true;
                 }
             });
         });
+    if cancel {
+        download.cancel_requested = true;
+        download.active = false;
+        actions.write(ServerBrowserActionEvent::CancelDownload);
+        next_screen.set(UiScreen::ServerBrowser);
+    }
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -3138,7 +3284,7 @@ mod tests {
         assert_eq!(check_icon_path(TriFilter::With), "ui/assets/check");
         assert_eq!(check_icon_path(TriFilter::Without), "ui/assets/check_not");
         assert_eq!(tri_filter_fallback_glyph(TriFilter::Any), "[ ]");
-        assert_eq!(tri_filter_fallback_glyph(TriFilter::With), "[✓]");
+        assert_eq!(tri_filter_fallback_glyph(TriFilter::With), "[✔]");
         assert_eq!(tri_filter_fallback_glyph(TriFilter::Without), "[✖]");
     }
 

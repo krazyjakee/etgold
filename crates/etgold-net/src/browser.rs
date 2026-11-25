@@ -25,9 +25,9 @@ use tracing::{debug, trace};
 use crate::address::{PORT_SERVER, ServerTarget};
 use crate::error::NetError;
 use crate::oob::{
-    ServerListKind, ServerStatus, build_get_blocked_servers, build_getinfo,
-    build_getservers_ext_query, build_getservers_query, build_getstatus, is_oob_packet,
-    parse_info_response, parse_server_list, parse_status_response,
+    ServerListKind, ServerStatus, build_get_blocked_servers, build_getservers_ext_query,
+    build_getservers_query, build_getstatus, is_oob_packet, parse_info_response, parse_server_list,
+    parse_status_response,
 };
 use crate::protocol::PROTOCOL_VERSION;
 use crate::transport::{UdpTransport, UdpTransportConfig};
@@ -53,6 +53,8 @@ pub const NET_MULTICAST_IP6: Ipv6Addr =
     Ipv6Addr::new(0xff04, 0, 0, 0, 0x696f, 0x7175, 0x616b, 0x6533);
 /// Challenge echoed by servers in browser `getinfo` / `getstatus` replies.
 pub const BROWSER_CHALLENGE: &str = "xxx";
+/// Prebuilt static OOB `getinfo xxx` query payload reused across pings and LAN discovery.
+const GETINFO_QUERY: &[u8] = b"\xff\xff\xff\xffgetinfo xxx";
 
 /// `net_enabled` bit: IPv4 enabled.
 pub const NET_ENABLEV4: i32 = 0x01;
@@ -473,20 +475,19 @@ impl ServerBrowser {
     /// `getinfo xxx` twice to every LAN port by IPv4 broadcast and IPv6 multicast.
     pub fn refresh_lan(&mut self, now: Instant) {
         self.retain_rows(|s| s.source != ServerSource::Lan);
-        let payload = build_getinfo(Some(BROWSER_CHALLENGE));
         let cfg = &self.config;
         for _ in 0..2 {
             for port in (0..cfg.lan_port_count).map(|j| cfg.lan_base_port.wrapping_add(j)) {
                 if cfg.ipv4 {
                     self.outgoing.push(Datagram {
                         to: SocketAddr::from(([255, 255, 255, 255], port)),
-                        payload: payload.clone(),
+                        payload: GETINFO_QUERY.to_vec(),
                     });
                 }
                 if cfg.ipv6 && cfg.multicast6 {
                     self.outgoing.push(Datagram {
                         to: SocketAddr::V6(SocketAddrV6::new(NET_MULTICAST_IP6, port, 0, 0)),
-                        payload: payload.clone(),
+                        payload: GETINFO_QUERY.to_vec(),
                     });
                 }
             }
@@ -553,13 +554,18 @@ impl ServerBrowser {
     pub fn poll(&mut self, now: Instant) {
         // Ping timeouts (`CL_GetPing`: `cl_maxPing`, clamped to >= 100 ms).
         let max_ping = self.config.max_ping.max(Duration::from_millis(100));
-        for s in &mut self.servers {
-            if let PingState::InFlight(sent) = s.ping
-                && now.saturating_duration_since(sent) >= max_ping
-            {
-                s.ping = PingState::TimedOut;
-                self.in_flight -= 1;
-                self.events.push(BrowserEvent::PingTimedOut(s.address));
+        if self.in_flight > 0 {
+            for s in &mut self.servers {
+                if let PingState::InFlight(sent) = s.ping
+                    && now.saturating_duration_since(sent) >= max_ping
+                {
+                    s.ping = PingState::TimedOut;
+                    self.in_flight -= 1;
+                    self.events.push(BrowserEvent::PingTimedOut(s.address));
+                    if self.in_flight == 0 {
+                        break;
+                    }
+                }
             }
         }
 
@@ -586,17 +592,19 @@ impl ServerBrowser {
         }
 
         // Status timeouts.
-        let status_timeout = self.config.status_timeout;
-        let mut expired = Vec::new();
-        self.status_pending.retain(|&addr, &mut sent| {
-            let keep = now.saturating_duration_since(sent) < status_timeout;
-            if !keep {
-                expired.push(addr);
-            }
-            keep
-        });
-        self.events
-            .extend(expired.into_iter().map(BrowserEvent::StatusTimedOut));
+        if !self.status_pending.is_empty() {
+            let status_timeout = self.config.status_timeout;
+            let mut expired = Vec::new();
+            self.status_pending.retain(|&addr, &mut sent| {
+                let keep = now.saturating_duration_since(sent) < status_timeout;
+                if !keep {
+                    expired.push(addr);
+                }
+                keep
+            });
+            self.events
+                .extend(expired.into_iter().map(BrowserEvent::StatusTimedOut));
+        }
 
         // Fill free ping slots.
         let mut budget = self.config.max_pings_per_poll;
@@ -620,7 +628,7 @@ impl ServerBrowser {
             budget -= 1;
             self.outgoing.push(Datagram {
                 to: addr,
-                payload: build_getinfo(Some(BROWSER_CHALLENGE)),
+                payload: GETINFO_QUERY.to_vec(),
             });
         }
 

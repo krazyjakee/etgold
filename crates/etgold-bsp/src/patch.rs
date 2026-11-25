@@ -133,12 +133,13 @@ pub fn tessellate_patch(
             for sy in step_y_start..=subdivisions {
                 let v = (sy as f32) * inv_sub;
                 let gy = py * subdivisions + sy;
+                let row_ctrl = blend_v_row(&ctrl, v);
 
                 for sx in step_x_start..=subdivisions {
                     let u = (sx as f32) * inv_sub;
                     let gx = px * subdivisions + sx;
 
-                    vertices[gy * grid_width + gx] = evaluate_biquadratic(&ctrl, u, v);
+                    vertices[gy * grid_width + gx] = evaluate_u(&row_ctrl, u);
                 }
             }
         }
@@ -187,45 +188,81 @@ fn bernstein_quad_deriv(t: f32) -> [f32; 3] {
     [-2.0 * (1.0 - t), 2.0 * (1.0 - 2.0 * t), 2.0 * t]
 }
 
-/// Evaluate position, derivatives, smooth normal, UV-aligned tangent, UVs, and color on a 3×3 patch.
-fn evaluate_biquadratic(ctrl: &[[BspDrawVert; 3]; 3], u: f32, v: f32) -> TessellatedVertex {
-    let bu = bernstein_quad(u);
+/// One column of a 3×3 control grid blended along V for a fixed `v` parameter.
+#[derive(Clone, Copy)]
+struct BlendedColumn {
+    position: Vec3,
+    dp_dv: Vec3,
+    uv0: Vec2,
+    duv0_dv: Vec2,
+    uv1: Vec2,
+    normal: Vec3,
+    color: [f32; 4],
+}
+
+/// Blend the 3 rows of `ctrl` along V once per `sy`, producing 3 column control points for U.
+#[inline]
+fn blend_v_row(ctrl: &[[BspDrawVert; 3]; 3], v: f32) -> [BlendedColumn; 3] {
     let bv = bernstein_quad(v);
-    let dbu = bernstein_quad_deriv(u);
     let dbv = bernstein_quad_deriv(v);
 
-    let mut position = Vec3::ZERO;
-    let mut dp_du = Vec3::ZERO;
-    let mut dp_dv = Vec3::ZERO;
-    let mut uv0 = Vec2::ZERO;
-    let mut duv0_du = Vec2::ZERO;
-    let mut duv0_dv = Vec2::ZERO;
-    let mut uv1 = Vec2::ZERO;
-    let mut n_ctrl = Vec3::ZERO;
-    let mut color_f = [0.0_f32; 4];
+    std::array::from_fn(|c| {
+        let v0 = &ctrl[0][c];
+        let v1 = &ctrl[1][c];
+        let v2 = &ctrl[2][c];
 
-    for ((row_verts, &b_v), &db_v) in ctrl.iter().zip(&bv).zip(&dbv) {
-        for ((vert, &b_u), &db_u) in row_verts.iter().zip(&bu).zip(&dbu) {
-            let w = b_u * b_v;
-            let w_du = db_u * b_v;
-            let w_dv = b_u * db_v;
+        let position = v0.position * bv[0] + v1.position * bv[1] + v2.position * bv[2];
+        let dp_dv = v0.position * dbv[0] + v1.position * dbv[1] + v2.position * dbv[2];
+        let uv0 = v0.uv0 * bv[0] + v1.uv0 * bv[1] + v2.uv0 * bv[2];
+        let duv0_dv = v0.uv0 * dbv[0] + v1.uv0 * dbv[1] + v2.uv0 * dbv[2];
+        let uv1 = v0.uv1 * bv[0] + v1.uv1 * bv[1] + v2.uv1 * bv[2];
+        let normal = v0.normal * bv[0] + v1.normal * bv[1] + v2.normal * bv[2];
+        let color = std::array::from_fn(|ch| {
+            f32::from(v0.color[ch]) * bv[0]
+                + f32::from(v1.color[ch]) * bv[1]
+                + f32::from(v2.color[ch]) * bv[2]
+        });
 
-            position += vert.position * w;
-            dp_du += vert.position * w_du;
-            dp_dv += vert.position * w_dv;
-
-            uv0 += vert.uv0 * w;
-            duv0_du += vert.uv0 * w_du;
-            duv0_dv += vert.uv0 * w_dv;
-
-            uv1 += vert.uv1 * w;
-            n_ctrl += vert.normal * w;
-
-            for (ch, &raw_c) in color_f.iter_mut().zip(vert.color.iter()) {
-                *ch += f32::from(raw_c) * w;
-            }
+        BlendedColumn {
+            position,
+            dp_dv,
+            uv0,
+            duv0_dv,
+            uv1,
+            normal,
+            color,
         }
-    }
+    })
+}
+
+/// Evaluate position, derivatives, smooth normal, UV-aligned tangent, UVs, and color from
+/// V-blended column control points at parameter `u`.
+#[inline]
+fn evaluate_u(row_ctrl: &[BlendedColumn; 3], u: f32) -> TessellatedVertex {
+    let bu = bernstein_quad(u);
+    let dbu = bernstein_quad_deriv(u);
+
+    let c0 = &row_ctrl[0];
+    let c1 = &row_ctrl[1];
+    let c2 = &row_ctrl[2];
+
+    let position = c0.position * bu[0] + c1.position * bu[1] + c2.position * bu[2];
+    let dp_du = c0.position * dbu[0] + c1.position * dbu[1] + c2.position * dbu[2];
+    let dp_dv = c0.dp_dv * bu[0] + c1.dp_dv * bu[1] + c2.dp_dv * bu[2];
+
+    let uv0 = c0.uv0 * bu[0] + c1.uv0 * bu[1] + c2.uv0 * bu[2];
+    let duv0_du = c0.uv0 * dbu[0] + c1.uv0 * dbu[1] + c2.uv0 * dbu[2];
+    let duv0_dv = c0.duv0_dv * bu[0] + c1.duv0_dv * bu[1] + c2.duv0_dv * bu[2];
+
+    let uv1 = c0.uv1 * bu[0] + c1.uv1 * bu[1] + c2.uv1 * bu[2];
+    let n_ctrl = c0.normal * bu[0] + c1.normal * bu[1] + c2.normal * bu[2];
+
+    let color_f = [
+        c0.color[0] * bu[0] + c1.color[0] * bu[1] + c2.color[0] * bu[2],
+        c0.color[1] * bu[0] + c1.color[1] * bu[1] + c2.color[1] * bu[2],
+        c0.color[2] * bu[0] + c1.color[2] * bu[1] + c2.color[2] * bu[2],
+        c0.color[3] * bu[0] + c1.color[3] * bu[1] + c2.color[3] * bu[2],
+    ];
 
     // Prefer analytical geometric normal dP/du × dP/dv; fall back to interpolated control normal
     // at degenerate poles (e.g. collapsed dome apexes) so normals remain unit-length and smooth.

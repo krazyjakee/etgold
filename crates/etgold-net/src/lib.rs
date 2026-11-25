@@ -65,8 +65,9 @@ pub use etkey::{
     register_cl_guid, userinfo_from_cvars,
 };
 pub use huffman::{
-    HMAX, HuffTree, INTERNAL_NODE, MAX_HUFF_NODES, MSG_HDATA, NYT, compress_at_offset,
-    compress_slice, decompress_at_offset, decompress_slice, get_bit, msg_huffman, put_bit,
+    HMAX, HuffTree, INTERNAL_NODE, MAX_HUFF_NODES, MSG_HDATA, NYT, StaticHuffCodec,
+    compress_at_offset, compress_slice, decompress_at_offset, decompress_slice, get_bit,
+    msg_huffman, msg_huffman_codec, put_bit,
 };
 pub use msg::{
     BIG_INFO_STRING, BitReader, BitWriter, MAX_MSGLEN, MAX_STRING_CHARS, MsgReader, MsgWriter,

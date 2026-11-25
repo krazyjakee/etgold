@@ -8,6 +8,8 @@
 //! - [`AnimScript::script_animation`] / [`AnimScript::script_event`] with [`PlayerAnimState`]
 //!   port `BG_AnimScriptAnimation` / `BG_AnimScriptEvent` / `BG_PlayAnim` for local prediction.
 
+use std::collections::HashMap;
+
 use crate::anim::AnimGroup;
 use crate::error::ModelError;
 
@@ -618,15 +620,15 @@ pub struct AnimScript {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Clone)]
-struct Tok {
-    text: String,
+#[derive(Debug, Clone, Copy)]
+struct Tok<'a> {
+    text: &'a str,
     newline_before: bool,
     line: usize,
 }
 
 /// `COM_ParseExt` tokenizer: whitespace separated, `//` / `/* */` comments, quoted strings.
-fn tokenize(text: &str) -> Vec<Tok> {
+fn tokenize(text: &str) -> Vec<Tok<'_>> {
     let b = text.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -674,7 +676,7 @@ fn tokenize(text: &str) -> Vec<Tok> {
                 end = i;
             }
             out.push(Tok {
-                text: String::from_utf8_lossy(&b[start..end]).into_owned(),
+                text: &text[start..end],
                 newline_before: newline,
                 line,
             });
@@ -686,25 +688,24 @@ fn tokenize(text: &str) -> Vec<Tok> {
 
 /// Token cursor with `COM_ParseExt(allowLineBreaks)`, `COM_RestoreParseSession` and
 /// `text_p -= strlen(token)` (unget) semantics.
-struct Cursor<'a> {
-    toks: &'a [Tok],
+struct Cursor<'a, 't> {
+    toks: &'t [Tok<'a>],
     pos: usize,
     nl_consumed: bool,
     saved: (usize, bool),
 }
 
-impl<'a> Cursor<'a> {
+impl<'a> Cursor<'a, '_> {
     fn next(&mut self, allow_line_breaks: bool) -> Option<&'a str> {
         self.saved = (self.pos, self.nl_consumed);
-        let toks: &'a [Tok] = self.toks;
-        let tok = toks.get(self.pos)?;
+        let tok = self.toks.get(self.pos)?;
         if !allow_line_breaks && tok.newline_before && !self.nl_consumed {
             self.nl_consumed = true;
             return None;
         }
         self.pos += 1;
         self.nl_consumed = false;
-        Some(tok.text.as_str())
+        Some(tok.text)
     }
 
     fn restore(&mut self) {
@@ -779,12 +780,21 @@ impl AnimScript {
         };
         let mut script = Self::empty();
         let mut mode = Mode::Defines;
+        let mut weapon_defines_dirty = false;
         let mut indexes: [i32; 3] = [-1; 3];
         let mut indent = 0usize;
         let mut current: Option<Slot> = None;
         let mut current_item: Option<(Slot, usize)> = None;
         let mut parse_movetype = movetype::UNUSED;
         let mut parse_event: Option<usize> = None;
+
+        let num_anims = animations.animations.len();
+        let mut anim_index_map: HashMap<&str, usize> = HashMap::with_capacity(num_anims);
+        for (idx, anim) in animations.animations.iter().enumerate() {
+            anim_index_map.entry(anim.name.as_str()).or_insert(idx);
+        }
+        let mut movetype_updates = vec![0u32; num_anims];
+        let mut firing_updates = vec![false; num_anims];
 
         loop {
             let Some(token) = p.next(true) else {
@@ -797,13 +807,18 @@ impl AnimScript {
                 if indent != 0 {
                     return Err(err(p.line(), format!("unexpected '{token}'")));
                 }
-                mode = [
+                let next_mode = [
                     Mode::Defines,
                     Mode::Animation,
                     Mode::Canned,
                     Mode::StateChanges,
                     Mode::Events,
                 ][m];
+                if mode == Mode::Defines && next_mode != Mode::Defines && weapon_defines_dirty {
+                    script.defines[cond::ENEMY_WEAPON] = script.defines[cond::WEAPON].clone();
+                    weapon_defines_dirty = false;
+                }
+                mode = next_mode;
                 parse_movetype = movetype::UNUSED;
                 parse_event = None;
                 continue;
@@ -831,9 +846,15 @@ impl AnimScript {
                         }
                         None => return Err(err(line, "expected '=', found end of line")),
                     }
+                    if ty == cond::ENEMY_WEAPON && weapon_defines_dirty {
+                        script.defines[cond::ENEMY_WEAPON] = script.defines[cond::WEAPON].clone();
+                        weapon_defines_dirty = false;
+                    }
                     let bits = script.parse_condition_bits(&mut p, ty)?;
                     script.defines[ty].push((name, bits));
-                    script.defines[cond::ENEMY_WEAPON] = script.defines[cond::WEAPON].clone();
+                    if ty == cond::WEAPON {
+                        weapon_defines_dirty = true;
+                    }
                 }
                 Mode::Animation | Mode::Canned | Mode::Events => {
                     let events = mode == Mode::Events;
@@ -907,6 +928,9 @@ impl AnimScript {
                             &mut p,
                             &mut item,
                             animations,
+                            &anim_index_map,
+                            &mut movetype_updates,
+                            &mut firing_updates,
                             parse_movetype,
                             parse_event,
                         );
@@ -918,11 +942,22 @@ impl AnimScript {
                 }
             }
         }
+        if weapon_defines_dirty {
+            script.defines[cond::ENEMY_WEAPON] = script.defines[cond::WEAPON].clone();
+        }
+        drop(anim_index_map);
+        for (idx, anim) in animations.animations.iter_mut().enumerate() {
+            anim.movetype |= movetype_updates[idx];
+            if firing_updates[idx] {
+                anim.flags |= ANIMFL_FIRINGANIM;
+                anim.initial_lerp = 40;
+            }
+        }
         Ok(script)
     }
 
     /// `BG_ParseConditions`.
-    fn parse_conditions(&mut self, p: &mut Cursor<'_>) -> Result<ScriptItem, ModelError> {
+    fn parse_conditions(&mut self, p: &mut Cursor<'_, '_>) -> Result<ScriptItem, ModelError> {
         let mut item = ScriptItem::default();
         let line = p.line();
         while let Some(mut token) = p.next(false) {
@@ -967,7 +1002,7 @@ impl AnimScript {
     /// `BG_ParseConditionBits`: `a AND b MINUS c` up to a `,` or end of line.
     fn parse_condition_bits(
         &mut self,
-        p: &mut Cursor<'_>,
+        p: &mut Cursor<'_, '_>,
         cond_index: usize,
     ) -> Result<u64, ModelError> {
         let mut result = 0u64;
@@ -976,14 +1011,14 @@ impl AnimScript {
         let mut end = false;
         while !end {
             let mut token = match p.next(false) {
-                Some(t) => t.to_owned(),
+                Some(t) => t,
                 None => {
                     p.restore();
                     end = true;
                     if current.is_empty() {
                         break;
                     }
-                    String::new()
+                    ""
                 }
             };
             if token == "," {
@@ -999,18 +1034,18 @@ impl AnimScript {
                 continue;
             }
             if token.eq_ignore_ascii_case("NOT") {
-                token = "MINUS".to_owned();
+                token = "MINUS";
             }
             let is_op = token.eq_ignore_ascii_case("AND") || token.eq_ignore_ascii_case("MINUS");
             if !end && !is_op {
-                if token.ends_with(',') {
+                if let Some(stripped) = token.strip_suffix(',') {
                     end = true;
-                    token.pop();
+                    token = stripped;
                 }
                 if !current.is_empty() {
                     current.push(' ');
                 }
-                current.push_str(&token);
+                current.push_str(token);
             }
             if is_op || end {
                 if current.is_empty() {
@@ -1119,11 +1154,37 @@ impl AnimScript {
     }
 }
 
+fn lookup_anim_index(
+    map: &HashMap<&str, usize>,
+    animations: &CharacterAnimations,
+    name: &str,
+) -> Option<usize> {
+    if let Some(&idx) = map.get(name) {
+        return Some(idx);
+    }
+    if name.len() <= 128 {
+        let mut buf = [0u8; 128];
+        for (dst, &src) in buf.iter_mut().zip(name.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        if let Ok(lower) = std::str::from_utf8(&buf[..name.len()])
+            && let Some(&idx) = map.get(lower)
+        {
+            return Some(idx);
+        }
+    }
+    animations.index_of(name)
+}
+
 /// `BG_ParseCommands`.
+#[allow(clippy::too_many_arguments)]
 fn parse_commands(
-    p: &mut Cursor<'_>,
+    p: &mut Cursor<'_, '_>,
     item: &mut ScriptItem,
-    animations: &mut CharacterAnimations,
+    animations: &CharacterAnimations,
+    anim_index_map: &HashMap<&str, usize>,
+    movetype_updates: &mut [u32],
+    firing_updates: &mut [bool],
     parse_movetype: usize,
     parse_event: Option<usize>,
 ) -> Result<(), ModelError> {
@@ -1159,21 +1220,18 @@ fn parse_commands(
             let anim_name = p
                 .next(false)
                 .ok_or_else(|| err(line, "expected animation"))?;
-            let anim_index = animations
-                .index_of(anim_name)
+            let anim_index = lookup_anim_index(anim_index_map, animations, anim_name)
                 .ok_or_else(|| err(line, format!("unknown animation '{anim_name}'")))?;
-            let anim = &mut animations.animations[anim_index];
             if parse_movetype != movetype::UNUSED && body != BodyPart::Torso {
-                anim.movetype |= 1 << parse_movetype;
+                movetype_updates[anim_index] |= 1 << parse_movetype;
             }
             if matches!(
                 parse_event,
                 Some(event::FIREWEAPON | event::FIREWEAPONPRONE)
             ) {
-                anim.flags |= ANIMFL_FIRINGANIM;
-                anim.initial_lerp = 40;
+                firing_updates[anim_index] = true;
             }
-            let mut duration = anim.duration;
+            let mut duration = animations.animations[anim_index].duration;
             match p.next(false) {
                 Some(t) if t.eq_ignore_ascii_case("duration") => {
                     let v = p
@@ -1341,14 +1399,11 @@ impl PlayerAnimState {
         {
             return -1;
         }
-        let Some(command) = script
-            .script_animation(conds, ai_state, movetype, client_num)
-            .cloned()
-        else {
+        let Some(command) = script.script_animation(conds, ai_state, movetype, client_num) else {
             return -1;
         };
         conds.set(cond::MOVETYPE, movetype as i32);
-        i32::from(self.execute_command(anims, &command, false, is_continue) != -1)
+        i32::from(self.execute_command(anims, command, false, is_continue) != -1)
     }
 
     /// `BG_AnimScriptEvent`: duration in ms, or `-1` when no event animation applies.
@@ -1364,10 +1419,10 @@ impl PlayerAnimState {
         if event_type != event::DEATH && self.dead {
             return -1;
         }
-        let Some(command) = script.script_event(conds, event_type, pick).cloned() else {
+        let Some(command) = script.script_event(conds, event_type, pick) else {
             return -1;
         };
-        self.execute_command(anims, &command, true, is_continue)
+        self.execute_command(anims, command, true, is_continue)
     }
 }
 
@@ -1472,7 +1527,7 @@ fireweapon
     #[test]
     fn tokenizer_tracks_newlines_comments_and_quotes() {
         let toks = tokenize("a b // c d\n  \"e f\" /* x\n y */ g\n");
-        let texts: Vec<_> = toks.iter().map(|t| t.text.as_str()).collect();
+        let texts: Vec<_> = toks.iter().map(|t| t.text).collect();
         assert_eq!(texts, ["a", "b", "e f", "g"]);
         assert!(toks[0].newline_before && !toks[1].newline_before && toks[2].newline_before);
         assert!(!toks[3].newline_before);

@@ -841,7 +841,7 @@ fn jump_and_land_events_fire_once_under_100ms_latency() {
         predictor.predicted_player_state(),
         &EventContext {
             sound_table: &sounds,
-            player_names: &names,
+            players: &names,
             server_time_ms: T0,
         },
         &mut CGameOutput::new(),
@@ -868,7 +868,8 @@ fn jump_and_land_events_fire_once_under_100ms_latency() {
             .predict_player_state(&acked, cmd.server_time, &cm, &[])
             .clone();
         let window = PlayerEventWindow::of(&predicted);
-        for (seq, event, _) in check_playerstate_events(&window, &ops) {
+        let (ps_events, ps_events_len) = check_playerstate_events(&window, &ops);
+        for &(seq, event, _) in &ps_events[..ps_events_len] {
             issued.push((seq, event));
             if event == EV_FOOTSTEP && first_footstep_tick.is_none() {
                 first_footstep_tick = Some(tick);
@@ -879,7 +880,7 @@ fn jump_and_land_events_fire_once_under_100ms_latency() {
             &predicted,
             &EventContext {
                 sound_table: &sounds,
-                player_names: &names,
+                players: &names,
                 server_time_ms: cmd.server_time,
             },
             &mut CGameOutput::new(),
@@ -954,7 +955,7 @@ fn riding_a_moving_lift_has_zero_prediction_error() {
     );
     let cm = b.build();
     let lift = lift_entity(model);
-    let entities = vec![lift.clone()];
+    let entities = vec![lift];
     let config = fixed_config();
     let latency_ticks = 12; // 96ms
 

@@ -7,9 +7,10 @@
 //! interpolated `.mdx` frames.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use etgold_vfs::Vfs;
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use crate::anim::{AnimGroup, CharacterDef};
 use crate::animscript::{
@@ -21,7 +22,7 @@ use crate::md3::Md3Model;
 use crate::mdm::MdmModel;
 use crate::mdx::MdxSkeleton;
 use crate::skin::SkinMapping;
-use crate::types::SkeletonPose;
+use crate::types::{SkeletonPose, TagPose};
 
 /// Class file stems in `PC_*` order (`bg_classes.c`).
 pub const CLASS_CHARACTER_NAMES: [&str; 5] = ["soldier", "medic", "engineer", "fieldops", "cvops"];
@@ -134,7 +135,7 @@ pub struct LoadedCharacter {
     /// Flattened `.anim` group (networked indices).
     pub animations: CharacterAnimations,
     /// Skeleton per `animations.mdx_paths` entry (`None` if it failed to load).
-    pub skeletons: Vec<Option<MdxSkeleton>>,
+    pub skeletons: Vec<Option<Arc<MdxSkeleton>>>,
     /// Parsed `.script` (`None` if missing).
     pub script: Option<AnimScript>,
     /// Non-fatal load diagnostics.
@@ -203,8 +204,8 @@ impl LoadedCharacter {
             })?;
         let group = AnimGroup::load_from_vfs(vfs, &group_path)?;
         let mut animations = CharacterAnimations::from_group(&group);
-        let mut cache: HashMap<String, Option<MdxSkeleton>> = HashMap::new();
-        let skeletons: Vec<Option<MdxSkeleton>> = animations
+        let mut cache: HashMap<String, Option<Arc<MdxSkeleton>>> = HashMap::new();
+        let skeletons: Vec<Option<Arc<MdxSkeleton>>> = animations
             .mdx_paths
             .iter()
             .map(|path| {
@@ -212,6 +213,7 @@ impl LoadedCharacter {
                     .entry(path.to_ascii_lowercase())
                     .or_insert_with(|| {
                         MdxSkeleton::load_from_vfs(vfs, path)
+                            .map(Arc::new)
                             .map_err(|e| warnings.push(format!("{path}: {e}")))
                             .ok()
                     })
@@ -261,33 +263,54 @@ impl LoadedCharacter {
     /// `CG_CalcMoveSpeeds`: derive `moveSpeed` for animations declared with `-1` from the
     /// contact foot's travel (`tag_footleft` / `tag_footright`).
     pub fn calc_move_speeds(&mut self) {
+        let (Some(foot_l_idx), Some(foot_r_idx)) = (
+            self.mesh.find_tag_index("tag_footleft"),
+            self.mesh.find_tag_index("tag_footright"),
+        ) else {
+            return;
+        };
+        let foot_l_bone = self.mesh.tags[foot_l_idx].bone_index as usize;
+        let foot_l_offset = self.mesh.tags[foot_l_idx].offset;
+        let foot_r_bone = self.mesh.tags[foot_r_idx].bone_index as usize;
+        let foot_r_offset = self.mesh.tags[foot_r_idx].offset;
+
+        let mut bone_matrices = Vec::new();
+        let mut cached_mdx: Option<usize> = None;
+        let mut subset = Vec::new();
+
         for i in 0..self.animations.animations.len() {
             let anim = &self.animations.animations[i];
             if anim.move_speed >= 0 || anim.num_frames <= 0 {
                 continue;
             }
-            let Some(skel) = self.skeletons.get(anim.mdx_index).and_then(Option::as_ref) else {
+            let mdx_index = anim.mdx_index;
+            let Some(skel) = self.skeletons.get(mdx_index).and_then(Option::as_deref) else {
                 continue;
             };
+            if foot_l_bone >= skel.bones.len() || foot_r_bone >= skel.bones.len() {
+                continue;
+            }
+            if cached_mdx != Some(mdx_index) {
+                subset = skel.ancestor_bone_order(&[foot_l_bone, foot_r_bone]);
+                cached_mdx = Some(mdx_index);
+            }
             let ladder = anim.flags & ANIMFL_LADDERANIM != 0;
             let mut old = [Vec3::ZERO; 2];
             let mut total = 0.0f32;
             let mut ok = true;
             for j in 0..anim.num_frames {
                 let f = (anim.first_frame + j).max(0) as usize;
-                let Ok(pose) = skel.evaluate_pose(f, f, 0.0, f, f, 0.0, Vec3::ZERO) else {
+                if skel
+                    .evaluate_bone_subset_into(f, &subset, &mut bone_matrices)
+                    .is_err()
+                {
                     ok = false;
                     break;
-                };
-                let feet = [
-                    self.mesh.evaluate_tag("tag_footleft", &pose),
-                    self.mesh.evaluate_tag("tag_footright", &pose),
+                }
+                let o = [
+                    bone_matrices[foot_l_bone].transform_point3(foot_l_offset),
+                    bone_matrices[foot_r_bone].transform_point3(foot_r_offset),
                 ];
-                let (Ok(l), Ok(r)) = (&feet[0], &feet[1]) else {
-                    ok = false;
-                    break;
-                };
-                let o = [l.origin, r.origin];
                 if ladder {
                     let low = usize::from(o[0].x <= o[1].x);
                     total += (old[low].z - o[low].z).abs();
@@ -309,7 +332,48 @@ impl LoadedCharacter {
     /// First loaded skeleton (bone hierarchy shared by every `.mdx` of a human `.anim`).
     #[must_use]
     pub fn reference_skeleton(&self) -> Option<&MdxSkeleton> {
-        self.skeletons.iter().flatten().next()
+        self.skeletons.iter().flatten().next().map(Arc::as_ref)
+    }
+
+    /// Evaluate the body pose for the current legs/torso lerp frames directly into a
+    /// caller-provided matrix buffer (`frameModel` / `torsoFrameModel` may differ).
+    /// `torso_offset` is `(pitch, yaw, roll)` relative to legs.
+    pub fn evaluate_pose_into(
+        &self,
+        legs: &LerpFrame,
+        torso: &LerpFrame,
+        torso_offset: Vec3,
+        out_matrices: &mut Vec<Mat4>,
+    ) -> Result<(), ModelError> {
+        let reference = self.reference_skeleton().ok_or(ModelError::InvalidCount {
+            context: "character.skeletons",
+            count: 0,
+        })?;
+        let frame = |model: usize, frame: i32| {
+            let skel = self
+                .skeletons
+                .get(model)
+                .and_then(Option::as_deref)
+                .unwrap_or(reference);
+            let num_frames = skel.frames.len();
+            usize::try_from(frame)
+                .ok()
+                .and_then(|f| skel.frame_slice(f))
+                .ok_or(ModelError::InvalidFrameIndex {
+                    frame: frame.max(0) as usize,
+                    num_frames,
+                })
+        };
+        reference.evaluate_pose_frames_into(
+            frame(legs.old_frame_model, legs.old_frame)?,
+            frame(legs.frame_model, legs.frame)?,
+            legs.backlerp,
+            frame(torso.old_frame_model, torso.old_frame)?,
+            frame(torso.frame_model, torso.frame)?,
+            torso.backlerp,
+            torso_offset,
+            out_matrices,
+        )
     }
 
     /// Evaluate the body pose for the current legs/torso lerp frames (`frameModel` /
@@ -320,34 +384,30 @@ impl LoadedCharacter {
         torso: &LerpFrame,
         torso_offset: Vec3,
     ) -> Result<SkeletonPose, ModelError> {
-        let reference = self.reference_skeleton().ok_or(ModelError::InvalidCount {
-            context: "character.skeletons",
-            count: 0,
-        })?;
-        let frame = |model: usize, frame: i32| {
-            let skel = self
-                .skeletons
-                .get(model)
-                .and_then(Option::as_ref)
-                .unwrap_or(reference);
-            let num_frames = skel.frames.len();
-            usize::try_from(frame)
-                .ok()
-                .and_then(|f| skel.frames.get(f))
-                .ok_or(ModelError::InvalidFrameIndex {
-                    frame: frame.max(0) as usize,
-                    num_frames,
-                })
-        };
-        reference.evaluate_pose_frames(
-            frame(legs.old_frame_model, legs.old_frame)?,
-            frame(legs.frame_model, legs.frame)?,
-            legs.backlerp,
-            frame(torso.old_frame_model, torso.old_frame)?,
-            frame(torso.frame_model, torso.frame)?,
-            torso.backlerp,
-            torso_offset,
-        )
+        let mut bone_matrices = Vec::new();
+        self.evaluate_pose_into(legs, torso, torso_offset, &mut bone_matrices)?;
+        Ok(SkeletonPose { bone_matrices })
+    }
+
+    /// Find a body mesh tag index by name (case-insensitive).
+    #[inline]
+    #[must_use]
+    pub fn find_tag_index(&self, name: &str) -> Option<usize> {
+        self.mesh.find_tag_index(name)
+    }
+
+    /// Evaluate a named body mesh tag into an allocation-free [`TagPose`].
+    #[inline]
+    #[must_use]
+    pub fn evaluate_tag_pose(&self, name: &str, pose: &SkeletonPose) -> Option<TagPose> {
+        self.mesh.evaluate_tag_pose(name, pose)
+    }
+
+    /// Evaluate a body mesh tag by index into an allocation-free [`TagPose`].
+    #[inline]
+    #[must_use]
+    pub fn evaluate_tag_pose_by_index(&self, idx: usize, pose: &SkeletonPose) -> Option<TagPose> {
+        self.mesh.evaluate_tag_pose_by_index(idx, pose)
     }
 }
 

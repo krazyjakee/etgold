@@ -255,7 +255,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     };
 
     let mut baselines = BTreeMap::new();
-    baselines.insert(5u16, baseline_ent.clone());
+    baselines.insert(5u16, baseline_ent);
 
     let gs = Gamestate {
         server_command_sequence: 1,
@@ -335,7 +335,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         ..PlayerState::default()
     };
 
-    let mut ent5_snap1 = baseline_ent.clone();
+    let mut ent5_snap1 = baseline_ent;
     ent5_snap1.pos.tr_base = Vec3::new(110.0, 200.0, 300.0);
 
     let ent12_snap1 = EntityState {
@@ -357,7 +357,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         snap_flags: 0,
         area_mask: vec![0xFF, 0x0F],
         player_state: ps1.clone(),
-        entities: vec![ent5_snap1.clone(), ent12_snap1.clone()],
+        entities: vec![ent5_snap1, ent12_snap1],
         server_command_num: 2,
         valid: true,
     };
@@ -405,7 +405,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     assert!(got_snap1.valid);
     assert_eq!(got_snap1.server_time, 1050);
     assert_eq!(got_snap1.player_state, ps1);
-    assert_eq!(got_snap1.entities, vec![ent5_snap1.clone(), ent12_snap1]);
+    assert_eq!(got_snap1.entities, vec![ent5_snap1, ent12_snap1]);
 
     // 8. Server sends delta snapshot (seq 3) updating ent 5, removing ent 12, adding ent 20!
     let mut ps2 = ps1.clone();
@@ -435,7 +435,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         snap_flags: 0,
         area_mask: vec![0xFF, 0x0F],
         player_state: ps2.clone(),
-        entities: vec![ent5_snap1.clone(), ent20.clone()],
+        entities: vec![ent5_snap1, ent20],
         server_command_num: 2,
         valid: true,
     };

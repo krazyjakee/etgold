@@ -921,6 +921,7 @@ struct HintMemory {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_hud_overlays_system(
     time: Res<Time>,
+    screen: Option<Res<State<UiScreen>>>,
     cvars: Res<CvarStore>,
     layout: Res<HudLayout>,
     ui_images: Res<UiVfsImages>,
@@ -970,6 +971,9 @@ fn update_hud_overlays_system(
         (Without<CursorHintIcon>, Without<PowerupIcon>),
     >,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let now = time.elapsed_secs_f64() * 1000.0;
     let reg = &cvars.0;
     let ps = session.as_deref().and_then(ps_view);
@@ -999,53 +1003,61 @@ fn update_hud_overlays_system(
         memory.icon = None;
     }
     let hint_live = cursor_hint_visible(now, memory.last_seen_ms, fade.max(1.0));
-    let style = layout
-        .placement("cursorhints")
-        .map_or(1, |p| p.component.style);
-    let (extra, pulse_alpha) = cursor_hint_pulse(style, now);
-    for (mut image, mut vis, mut transform, anchor) in &mut icon_q {
-        let path = memory.icon.filter(|p| ui_images.contains(p) && hint_live);
-        vis.set_if_neq(show(path.is_some()));
-        if let Some(path) = path
-            && let Some(img) = ui_images.get(path)
-            && image.image != img.handle
-        {
-            image.image = img.handle.clone();
-        }
+    let active_hint_path = if hint_live {
+        memory.icon.filter(|p| ui_images.contains(p))
+    } else {
+        None
+    };
+    if let Some(path) = active_hint_path {
+        let style = layout
+            .placement("cursorhints")
+            .map_or(1, |p| p.component.style);
+        let (extra, pulse_alpha) = cursor_hint_pulse(style, now);
         let color = Color::srgba(1.0, 1.0, 1.0, hint_alpha * pulse_alpha);
-        if image.color != color {
-            image.color = color;
+        let loaded = ui_images.get(path);
+        for (mut image, mut vis, mut transform, anchor) in &mut icon_q {
+            vis.set_if_neq(Visibility::Inherited);
+            if let Some(img) = loaded
+                && image.image != img.handle
+            {
+                image.image = img.handle.clone();
+            }
+            if image.color != color {
+                image.color = color;
+            }
+            let w = anchor.rect.w.max(1.0);
+            let h = anchor.rect.h.max(1.0);
+            let scale = Vec2::new((w + extra) / w, (h + extra) / h);
+            if transform.scale != scale {
+                transform.scale = scale;
+            }
         }
-        let w = anchor.rect.w.max(1.0);
-        let scale = Vec2::new(
-            (w + extra) / w,
-            (anchor.rect.h.max(1.0) + extra) / anchor.rect.h.max(1.0),
-        );
-        if transform.scale != scale {
-            transform.scale = scale;
+    } else {
+        for (_, mut vis, _, _) in &mut icon_q {
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
-    let bar_comp = layout
-        .placement("cursorhintsbar")
-        .map(|p| p.component.clone());
     let bar_on = hint_live && progress.is_some();
     for mut vis in &mut bar_q {
         vis.set_if_neq(show(bar_on));
     }
-    if let Some(frac) = progress {
-        let (main, secondary) = bar_comp
-            .as_ref()
-            .map_or(([0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]), |c| {
-                (c.main_color, c.secondary_color)
+    if let Some(frac) = progress.filter(|_| hint_live) {
+        let (main, secondary) = layout
+            .placement("cursorhintsbar")
+            .map_or(([0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]), |p| {
+                (p.component.main_color, p.component.secondary_color)
             });
         let mut c = lerp_rgba(secondary, main, frac);
         c[3] *= hint_alpha;
+        let fill_color = rgba(c);
+        let width = Val::Percent(frac * 100.0);
         for (mut node, mut bg) in &mut bar_fill_q {
-            let width = Val::Percent(frac * 100.0);
             if node.width != width {
                 node.width = width;
             }
-            bg.0 = rgba(c);
+            if bg.0 != fill_color {
+                bg.0 = fill_color;
+            }
         }
     }
 
@@ -1083,12 +1095,15 @@ fn update_hud_overlays_system(
             .map_or(([0.0, 0.1, 1.0, 0.5], [1.0, 0.1, 0.0, 0.5]), |c| {
                 (c.component.main_color, c.component.secondary_color)
             });
+        let height = Val::Percent(frac * 100.0);
+        let color = rgba(lerp_rgba(secondary, main, frac));
         for (mut node, mut bg) in &mut breath_fill_q {
-            let height = Val::Percent(frac * 100.0);
             if node.height != height {
                 node.height = height;
             }
-            bg.0 = rgba(lerp_rgba(secondary, main, frac));
+            if bg.0 != color {
+                bg.0 = color;
+            }
         }
     }
 
@@ -1104,8 +1119,21 @@ fn update_hud_overlays_system(
     }
 }
 
+fn same_reticle_topology(a: &[ReticleQuad], b: &[ReticleQuad]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b.iter())
+            .all(|(x, y)| match (&x.kind, &y.kind) {
+                (QuadKind::Fill, QuadKind::Fill)
+                | (QuadKind::Ring, QuadKind::Ring)
+                | (QuadKind::Text(..), QuadKind::Text(..)) => true,
+                (QuadKind::Image(p1), QuadKind::Image(p2)) => p1 == p2,
+                _ => false,
+            })
+}
+
 /// Rebuilds the reticle layer when the reticle (or the window) changes.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_reticle_system(
     mut commands: Commands,
     screen: Res<State<UiScreen>>,
@@ -1117,16 +1145,32 @@ fn update_reticle_system(
     session: Option<Res<ClientGameSession>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut root: Query<(Entity, &mut Visibility), With<ReticleRoot>>,
+    children_q: Query<&Children>,
+    mut quad_nodes: Query<
+        (
+            &mut Node,
+            Option<&mut BackgroundColor>,
+            Option<&mut ImageNode>,
+            Option<&mut Text>,
+            Option<&mut TextFont>,
+            Option<&mut TextColor>,
+        ),
+        Without<ReticleRoot>,
+    >,
     mut last: Local<Vec<ReticleQuad>>,
 ) {
     let Ok((root, mut vis)) = root.single_mut() else {
         return;
     };
+    let in_game = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
+    if !in_game && last.is_empty() {
+        vis.set_if_neq(Visibility::Hidden);
+        return;
+    }
     let Ok(window) = windows.single() else {
         return;
     };
     let reg = &cvars.0;
-    let in_game = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
     let ps = session.as_deref().and_then(ps_view);
     let kind = match (ps, zoom.as_deref()) {
         (Some(p), Some(z)) if in_game => reticle_for(&ReticleInputs {
@@ -1180,56 +1224,131 @@ fn update_reticle_system(
         return;
     }
     let inv = 1.0 / ui_scale.0.max(0.01);
-    commands.entity(root).despawn_related::<Children>();
-    commands.entity(root).with_children(|layer| {
-        for q in &quads {
-            let node = Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(q.rect.x * inv),
-                top: Val::Px(q.rect.y * inv),
-                width: Val::Px(q.rect.w * inv),
-                height: Val::Px(q.rect.h * inv),
-                ..default()
-            };
-            match &q.kind {
-                QuadKind::Fill => {
-                    layer.spawn((node, BackgroundColor(rgba(q.color))));
+
+    // Update existing children in-place when the reticle layout topology matches (e.g. Mortar).
+    if !quads.is_empty()
+        && !ui_images.is_changed()
+        && same_reticle_topology(&last, &quads)
+        && let Ok(children) = children_q.get(root)
+    {
+        let child_list: &[Entity] = children;
+        if child_list.len() == quads.len() {
+            for (&child, q) in child_list.iter().zip(quads.iter()) {
+                if let Ok((mut node, bg, img, text, font, text_color)) = quad_nodes.get_mut(child) {
+                    let (l, t, nw, nh) = (
+                        Val::Px(q.rect.x * inv),
+                        Val::Px(q.rect.y * inv),
+                        Val::Px(q.rect.w * inv),
+                        Val::Px(q.rect.h * inv),
+                    );
+                    if node.left != l || node.top != t || node.width != nw || node.height != nh {
+                        node.left = l;
+                        node.top = t;
+                        node.width = nw;
+                        node.height = nh;
+                    }
+                    let c = rgba(q.color);
+                    match &q.kind {
+                        QuadKind::Fill => {
+                            if let Some(mut bg) = bg
+                                && bg.0 != c
+                            {
+                                bg.0 = c;
+                            }
+                        }
+                        QuadKind::Image(_) => {
+                            if let Some(mut img) = img
+                                && img.color != c
+                            {
+                                img.color = c;
+                            }
+                        }
+                        QuadKind::Ring => {
+                            let b = UiRect::all(Val::Px(q.rect.w * 0.02 * inv));
+                            if node.border != b {
+                                node.border = b;
+                            }
+                        }
+                        QuadKind::Text(s, px) => {
+                            if let Some(mut text) = text
+                                && text.0 != *s
+                            {
+                                text.0.clone_from(s);
+                            }
+                            let desired_px = FontSize::Px((px * inv).max(1.0));
+                            if let Some(mut font) = font
+                                && font.font_size != desired_px
+                            {
+                                font.font_size = desired_px;
+                            }
+                            if let Some(mut tc) = text_color
+                                && tc.0 != c
+                            {
+                                tc.0 = c;
+                            }
+                        }
+                    }
                 }
-                QuadKind::Image(path) => {
-                    if let Some(img) = ui_images.get(path) {
+            }
+            *last = quads;
+            return;
+        }
+    }
+
+    if children_q.get(root).is_ok() {
+        commands.entity(root).despawn_related::<Children>();
+    }
+    if !quads.is_empty() {
+        commands.entity(root).with_children(|layer| {
+            for q in &quads {
+                let node = Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(q.rect.x * inv),
+                    top: Val::Px(q.rect.y * inv),
+                    width: Val::Px(q.rect.w * inv),
+                    height: Val::Px(q.rect.h * inv),
+                    ..default()
+                };
+                match &q.kind {
+                    QuadKind::Fill => {
+                        layer.spawn((node, BackgroundColor(rgba(q.color))));
+                    }
+                    QuadKind::Image(path) => {
+                        if let Some(img) = ui_images.get(path) {
+                            layer.spawn((
+                                node,
+                                ImageNode {
+                                    image: img.handle.clone(),
+                                    color: rgba(q.color),
+                                    image_mode: NodeImageMode::Stretch,
+                                    ..default()
+                                },
+                            ));
+                        }
+                    }
+                    QuadKind::Ring => {
+                        layer.spawn((
+                            Node {
+                                border: UiRect::all(Val::Px(q.rect.w * 0.02 * inv)),
+                                border_radius: BorderRadius::MAX,
+                                ..node
+                            },
+                            BorderColor::all(Color::BLACK),
+                        ));
+                    }
+                    QuadKind::Text(text, px) => {
                         layer.spawn((
                             node,
-                            ImageNode {
-                                image: img.handle.clone(),
-                                color: rgba(q.color),
-                                image_mode: NodeImageMode::Stretch,
-                                ..default()
-                            },
+                            Text::new(text.clone()),
+                            TextFont::from_font_size(FontSize::Px((px * inv).max(1.0))),
+                            TextColor(rgba(q.color)),
+                            TextLayout::justify(Justify::Center),
                         ));
                     }
                 }
-                QuadKind::Ring => {
-                    layer.spawn((
-                        Node {
-                            border: UiRect::all(Val::Px(q.rect.w * 0.02 * inv)),
-                            border_radius: BorderRadius::MAX,
-                            ..node
-                        },
-                        BorderColor::all(Color::BLACK),
-                    ));
-                }
-                QuadKind::Text(text, px) => {
-                    layer.spawn((
-                        node,
-                        Text::new(text.clone()),
-                        TextFont::from_font_size(FontSize::Px((px * inv).max(1.0))),
-                        TextColor(rgba(q.color)),
-                        TextLayout::justify(Justify::Center),
-                    ));
-                }
             }
-        }
-    });
+        });
+    }
     *last = quads;
 }
 

@@ -347,8 +347,11 @@ pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
 /// One decoded VFS image uploaded as a Bevy [`Image`] asset.
 #[derive(Debug, Clone)]
 pub struct UiVfsImage {
-    /// Strong asset handle.
+    /// Strong asset handle (straight alpha, for `bevy_ui` `ImageNode`).
     pub handle: Handle<Image>,
+    /// Premultiplied-alpha handle for `bevy_egui` (equals [`Self::handle`] when already opaque
+    /// or free of non-black transparent pixels).
+    pub egui_handle: Handle<Image>,
     /// Source pixel size.
     pub size: UVec2,
 }
@@ -369,6 +372,9 @@ impl UiVfsImages {
     pub fn get(&self, path: &str) -> Option<&UiVfsImage> {
         if path.is_empty() {
             return None;
+        }
+        if let Some(image) = self.images.get(path) {
+            return Some(image);
         }
         self.images.get(&image_key(path))
     }
@@ -409,6 +415,9 @@ impl UiVfsImages {
     /// `true` if an earlier on-demand lookup confirmed `path` is missing in the current VFS.
     #[must_use]
     pub fn is_known_missing(&self, path: &str) -> bool {
+        if self.missing.contains(path) {
+            return true;
+        }
         self.missing.contains(&image_key(path))
     }
 }
@@ -514,9 +523,57 @@ pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
         .map(|img| img.to_rgba8())
 }
 
-/// Uploads decoded RGBA pixels as a linear-filtered sRGB UI image.
-fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage) -> UiVfsImage {
-    let size = UVec2::new(rgba.width(), rgba.height());
+/// Premultiplies sRGB RGB channels by alpha in linear space for `bevy_egui`'s
+/// `PREMULTIPLIED_ALPHA_BLENDING` pipeline. Returns `None` when every pixel is already opaque
+/// or has zero RGB wherever `a < 255` (allowing the straight-alpha handle to be reused).
+#[must_use]
+pub fn premultiply_srgb_for_egui(rgba: &RgbaImage) -> Option<Vec<u8>> {
+    let raw = rgba.as_raw();
+    let needs_premul = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[3] < 255 && (p[0] | p[1] | p[2]) != 0);
+    if !needs_premul {
+        return None;
+    }
+
+    let srgb_to_linear = |c: u8| -> f32 {
+        let s = f32::from(c) / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let linear_to_srgb = |l: f32| -> u8 {
+        let s = if l <= 0.003_130_8 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        };
+        (s.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+
+    let mut out = Vec::with_capacity(raw.len());
+    for p in raw.as_chunks::<4>().0 {
+        let a = p[3];
+        if a == 255 {
+            out.extend_from_slice(p);
+        } else if a == 0 {
+            out.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let af = f32::from(a) / 255.0;
+            out.push(linear_to_srgb(srgb_to_linear(p[0]) * af));
+            out.push(linear_to_srgb(srgb_to_linear(p[1]) * af));
+            out.push(linear_to_srgb(srgb_to_linear(p[2]) * af));
+            out.push(a);
+        }
+    }
+    Some(out)
+}
+
+fn build_ui_image(size: UVec2, pixels: Vec<u8>) -> Image {
     let mut image = Image::new(
         Extent3d {
             width: size.x.max(1),
@@ -524,13 +581,27 @@ fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage) -> UiVfsImage {
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        rgba.into_raw(),
+        pixels,
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
     image.sampler = ImageSampler::linear();
+    image
+}
+
+/// Uploads decoded RGBA pixels as a linear-filtered sRGB UI image (plus a premultiplied copy for
+/// `bevy_egui` whenever straight-alpha transparent pixels contain non-black RGB).
+fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage) -> UiVfsImage {
+    let size = UVec2::new(rgba.width(), rgba.height());
+    let premul = premultiply_srgb_for_egui(&rgba);
+    let handle = images.add(build_ui_image(size, rgba.into_raw()));
+    let egui_handle = match premul {
+        Some(pixels) => images.add(build_ui_image(size, pixels)),
+        None => handle.clone(),
+    };
     UiVfsImage {
-        handle: images.add(image),
+        handle,
+        egui_handle,
         size,
     }
 }
@@ -678,6 +749,16 @@ pub fn apply_vfs_image_slots_system(
     }
 }
 
+/// Returns the cached `egui::TextureId` for `handle` via a read-only lookup, registering a weak
+/// handle only on the first miss so `EguiUserTextures` is not marked changed every frame and
+/// strong handles are never leaked in `bevy_egui`.
+#[inline]
+pub fn register_egui_image(contexts: &mut EguiContexts, handle: &Handle<Image>) -> egui::TextureId {
+    contexts
+        .image_id(handle.id())
+        .unwrap_or_else(|| contexts.add_image(EguiTextureHandle::Weak(handle.id())))
+}
+
 /// Registers (once) and returns the egui texture id for a VFS image, if loaded.
 pub fn egui_texture(
     contexts: &mut EguiContexts,
@@ -685,7 +766,7 @@ pub fn egui_texture(
     path: &str,
 ) -> Option<(egui::TextureId, egui::Vec2)> {
     let image = ui_images.get(path)?;
-    let id = contexts.add_image(EguiTextureHandle::Strong(image.handle.clone()));
+    let id = register_egui_image(contexts, &image.egui_handle);
     Some((id, egui::vec2(image.size.x as f32, image.size.y as f32)))
 }
 
@@ -817,6 +898,7 @@ mod tests {
             "gfx/2d/Compass.tga",
             UiVfsImage {
                 handle: Handle::default(),
+                egui_handle: Handle::default(),
                 size: UVec2::new(256, 256),
             },
         );
@@ -824,6 +906,19 @@ mod tests {
         assert!(images.contains("GFX/2D/COMPASS.TGA"));
         assert!(!images.contains("gfx/2d/compass2"));
         assert!(!images.contains(""));
+    }
+
+    #[test]
+    fn premultiply_clears_white_transparent_tga_pixels_for_egui() {
+        let mut img = RgbaImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgba([255, 255, 255, 0]));
+        img.put_pixel(1, 0, image::Rgba([255, 255, 255, 255]));
+        let premul = premultiply_srgb_for_egui(&img).expect("needs premultiplication");
+        assert_eq!(&premul[0..4], &[0, 0, 0, 0]);
+        assert_eq!(&premul[4..8], &[255, 255, 255, 255]);
+
+        let opaque = RgbaImage::from_pixel(2, 2, image::Rgba([200, 100, 50, 255]));
+        assert!(premultiply_srgb_for_egui(&opaque).is_none());
     }
 
     #[test]
@@ -835,6 +930,7 @@ mod tests {
 
         let dummy = || UiVfsImage {
             handle: Handle::default(),
+            egui_handle: Handle::default(),
             size: UVec2::new(128, 128),
         };
         images.insert("ui/assets/etl_logo_huge", dummy());

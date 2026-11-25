@@ -3,7 +3,7 @@
 //!
 //! All coordinates and angles remain in native id Tech 3 **Z-up `f32`** Quake units and degrees.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
 use etgold_net::{
@@ -137,10 +137,13 @@ pub fn adjust_position_for_mover_num(
     if mover_num <= 0 || mover_num >= ENTITYNUM_MAX_NORMAL {
         return (input, Vec3::ZERO);
     }
-    match entities
-        .iter()
-        .find(|e| e.number == mover_num && e.e_type == ET_MOVER)
-    {
+    let found = match entities.binary_search_by_key(&mover_num, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        // Network snapshots are always sorted by ascending `number`; fall back to a linear
+        // lookup only if a synthetic caller passed an unsorted slice.
+        Err(_) => entities.iter().find(|e| e.number == mover_num),
+    };
+    match found.filter(|e| e.e_type == ET_MOVER) {
         Some(mover) => adjust_position_for_mover(input, mover, from_time, to_time, pivot),
         None => (input, Vec3::ZERO),
     }
@@ -655,15 +658,23 @@ impl SnapshotInterpolator {
     /// inline brush movers `*1`, `*2` such as doors, elevators, tanks, and bridges).
     #[must_use]
     pub fn interpolate_entities(&self) -> Vec<InterpolatedEntity> {
+        let mut out = Vec::new();
+        self.interpolate_entities_into(&mut out);
+        out
+    }
+
+    /// Interpolate all entities from `(snap, next_snap)` into `out`, clearing and reusing its
+    /// existing allocation across frames.
+    pub fn interpolate_entities_into(&self, out: &mut Vec<InterpolatedEntity>) {
+        out.clear();
         let Some(snap) = &self.snap else {
-            return Vec::new();
+            return;
         };
 
-        let next_map: BTreeMap<i32, &EntityState> = self
+        let next_entities = self
             .next_snap
             .as_ref()
-            .map(|ns| ns.entities.iter().map(|e| (e.number, e)).collect())
-            .unwrap_or_default();
+            .map_or(&[][..], |ns| ns.entities.as_slice());
 
         let snap_dt_sec = self
             .next_snap
@@ -682,15 +693,37 @@ impl SnapshotInterpolator {
             .next_snap
             .as_ref()
             .is_some_and(|ns| server_count_changed(snap, ns));
-        let mut out = Vec::with_capacity(snap.entities.len());
+
+        // Network snapshots are always sorted by ascending `number`, enabling an O(N)
+        // zero-allocation two-pointer merge; fall back to linear lookup only if a synthetic
+        // caller supplied unsorted entities.
+        let use_two_pointer = !restarted
+            && !next_entities.is_empty()
+            && snap.entities.windows(2).all(|w| w[0].number < w[1].number)
+            && next_entities.windows(2).all(|w| w[0].number < w[1].number);
+        let mut next_idx = 0usize;
+
+        out.reserve(snap.entities.len());
 
         for ent in &snap.entities {
             // Only entities present in both `snap` and `next_snap` interpolate
             // (`CG_SetNextSnap` `cent->currentValid`).
-            let next_ent = if restarted {
+            let next_ent = if restarted || next_entities.is_empty() {
                 None
+            } else if use_two_pointer {
+                while next_idx < next_entities.len() && next_entities[next_idx].number < ent.number
+                {
+                    next_idx += 1;
+                }
+                if next_idx < next_entities.len() && next_entities[next_idx].number == ent.number {
+                    let matched = &next_entities[next_idx];
+                    next_idx += 1;
+                    Some(matched)
+                } else {
+                    None
+                }
             } else {
-                next_map.get(&ent.number).copied()
+                next_entities.iter().find(|n| n.number == ent.number)
             };
             let teleported =
                 next_ent.is_some_and(|n| ((ent.e_flags ^ n.e_flags) & EF_TELEPORT_BIT) != 0);
@@ -765,11 +798,9 @@ impl SnapshotInterpolator {
                 client_num: ent.client_num,
                 team_num: ent.team_num,
                 teleported,
-                state: ent.clone(),
+                state: *ent,
             });
         }
-
-        out
     }
 
     /// Build [`DynamicEntityCollider`] descriptors from the current interpolated entities for use
@@ -786,12 +817,25 @@ impl SnapshotInterpolator {
         local_client_num: i32,
     ) -> Vec<DynamicEntityCollider> {
         let mut colliders = Vec::new();
+        self.build_dynamic_colliders_into(interpolated, local_client_num, &mut colliders);
+        colliders
+    }
+
+    /// Populate `out` with [`DynamicEntityCollider`] descriptors, reusing its allocation across
+    /// frames.
+    pub fn build_dynamic_colliders_into(
+        &self,
+        interpolated: &[InterpolatedEntity],
+        local_client_num: i32,
+        out: &mut Vec<DynamicEntityCollider>,
+    ) {
+        out.clear();
         for ent in interpolated {
             if ent.number == local_client_num {
                 continue;
             }
             if let Some(model_idx) = ent.inline_model_index {
-                colliders.push(DynamicEntityCollider::InlineModel {
+                out.push(DynamicEntityCollider::InlineModel {
                     entity_num: ent.number,
                     model_idx,
                     origin: ent.origin,
@@ -802,7 +846,7 @@ impl SnapshotInterpolator {
                     mins = ent.state.origin2;
                     maxs = ent.state.angles2;
                 }
-                colliders.push(DynamicEntityCollider::TempBox {
+                out.push(DynamicEntityCollider::TempBox {
                     entity_num: ent.number,
                     origin: ent.origin,
                     mins,
@@ -811,7 +855,6 @@ impl SnapshotInterpolator {
                 });
             }
         }
-        colliders
     }
 }
 
@@ -1003,7 +1046,7 @@ mod tests {
             Vec3::ZERO,
         );
 
-        let mut e1_b = e1_a.clone();
+        let mut e1_b = e1_a;
         e1_b.pos.tr_base = Vec3::new(100.0, 0.0, 0.0);
         e1_b.apos.tr_base = Vec3::new(0.0, 10.0, 0.0);
 
@@ -1021,7 +1064,7 @@ mod tests {
             Vec3::new(100.0, 50.0, 0.0),
             Vec3::new(0.0, 0.0, 64.0),
         );
-        let door_b = door_a.clone();
+        let door_b = door_a;
 
         interp.push_snapshot(Snapshot {
             server_time: 1000,
@@ -1115,7 +1158,7 @@ mod tests {
         );
 
         // Non-movers, the world and out-of-range numbers are left alone.
-        let ents = [lift.clone()];
+        let ents = [lift];
         let p = Vec3::new(1.0, 2.0, 3.0);
         assert_eq!(
             adjust_position_for_mover_num(p, 0, &ents, 1000, 1100, p).0,

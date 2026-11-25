@@ -173,6 +173,7 @@ pub enum AllocationOutcome {
 pub struct CombatLightPool {
     max_lights: usize,
     active: Vec<ActiveCombatLight>,
+    free_entities: Vec<Entity>,
     next_id: u64,
 }
 
@@ -189,8 +190,34 @@ impl CombatLightPool {
         Self {
             max_lights,
             active: Vec::with_capacity(max_lights),
+            free_entities: Vec::with_capacity(max_lights),
             next_id: 1,
         }
+    }
+
+    /// Pops an idle hidden pooled [`PointLight`] entity for reuse, if one is available.
+    pub fn pop_free_entity(&mut self) -> Option<Entity> {
+        self.free_entities.pop()
+    }
+
+    /// Returns an expired [`PointLight`] entity to the idle pool if total pooled entities stay
+    /// within [`Self::max_lights`]; returns `false` if the caller should despawn it.
+    pub fn recycle_entity(&mut self, entity: Entity) -> bool {
+        if self.active.len() + self.free_entities.len() < self.max_lights {
+            self.free_entities.push(entity);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Drains any idle pooled entities that exceed the current [`Self::max_lights`] cap.
+    pub fn drain_excess_free_entities(&mut self) -> Vec<Entity> {
+        let allowed_free = self.max_lights.saturating_sub(self.active.len());
+        if self.free_entities.len() <= allowed_free {
+            return Vec::new();
+        }
+        self.free_entities.split_off(allowed_free)
     }
 
     /// Configured maximum number of active dynamic combat lights.
@@ -334,12 +361,33 @@ pub fn sync_light_budget_from_quality(
         .map_or(Vec3::ZERO, GlobalTransform::translation);
     for evicted in pool.set_budget(quality.max_combat_lights(), viewer_pos) {
         if let Some(entity) = evicted.entity {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
+    }
+    for extra in pool.drain_excess_free_entities() {
+        commands.entity(extra).try_despawn();
     }
 }
 
-/// Allocates pooled dynamic [`PointLight`]s in response to [`SpawnCombatLightEvent`]s.
+fn spawn_combat_light_entity(commands: &mut Commands, req: CombatLightRequest) -> Entity {
+    commands
+        .spawn((
+            PointLight {
+                color: req.color,
+                intensity: req.intensity,
+                range: req.range.max(1.0),
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(req.pos),
+            Visibility::Inherited,
+        ))
+        .id()
+}
+
+/// Allocates pooled dynamic [`PointLight`]s in response to [`SpawnCombatLightEvent`]s, reusing
+/// evicted or hidden pooled entities in place to avoid per-shot entity spawn/despawn churn.
+#[allow(clippy::type_complexity)]
 pub fn handle_combat_light_events(
     mut commands: Commands,
     mut events: MessageReader<SpawnCombatLightEvent>,
@@ -352,6 +400,10 @@ pub fn handle_combat_light_events(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
+    mut light_entities: Query<
+        (&mut PointLight, &mut Transform, &mut Visibility),
+        Without<Camera3d>,
+    >,
 ) {
     let viewer_pos = cameras
         .iter()
@@ -362,24 +414,26 @@ pub fn handle_combat_light_events(
         let req = CombatLightRequest::from(event);
         match pool.try_allocate(req, viewer_pos) {
             AllocationOutcome::Allocated { id, evicted } => {
-                if let Some(evicted_light) = evicted
-                    && let Some(entity) = evicted_light.entity
-                {
-                    commands.entity(entity).despawn();
-                }
+                let candidate = evicted
+                    .and_then(|evicted_light| evicted_light.entity)
+                    .or_else(|| pool.pop_free_entity());
 
-                let entity = commands
-                    .spawn((
-                        PointLight {
-                            color: req.color,
-                            intensity: req.intensity,
-                            range: req.range.max(1.0),
-                            shadow_maps_enabled: false,
-                            ..default()
-                        },
-                        Transform::from_translation(req.pos),
-                    ))
-                    .id();
+                let entity = if let Some(reused) = candidate
+                    && let Ok((mut point_light, mut tf, mut vis)) = light_entities.get_mut(reused)
+                {
+                    point_light.color = req.color;
+                    point_light.intensity = req.intensity;
+                    point_light.range = req.range.max(1.0);
+                    point_light.shadow_maps_enabled = false;
+                    tf.translation = req.pos;
+                    vis.set_if_neq(Visibility::Inherited);
+                    reused
+                } else {
+                    if let Some(stale) = candidate {
+                        commands.entity(stale).try_despawn();
+                    }
+                    spawn_combat_light_entity(&mut commands, req)
+                };
                 pool.attach_entity(id, entity);
             }
             AllocationOutcome::Rejected => {}
@@ -387,24 +441,33 @@ pub fn handle_combat_light_events(
     }
 }
 
-/// Updates active [`PointLight`] intensities with smooth exponential decay and despawns
-/// expired lights.
+/// Updates active [`PointLight`] intensities with smooth exponential decay and hides/recycles
+/// expired lights back into [`CombatLightPool`].
 pub fn tick_combat_light_pool(
     mut commands: Commands,
     time: Res<Time>,
     mut pool: ResMut<CombatLightPool>,
-    mut lights: Query<&mut PointLight>,
+    mut lights: Query<(&mut PointLight, &mut Visibility)>,
 ) {
     let expired = pool.tick(time.delta_secs());
     for light in expired {
         if let Some(entity) = light.entity {
-            commands.entity(entity).despawn();
+            if pool.recycle_entity(entity) {
+                if let Ok((mut point_light, mut vis)) = lights.get_mut(entity) {
+                    point_light.intensity = 0.0;
+                    vis.set_if_neq(Visibility::Hidden);
+                } else {
+                    commands.entity(entity).try_despawn();
+                }
+            } else {
+                commands.entity(entity).try_despawn();
+            }
         }
     }
 
     for slot in pool.active_lights() {
         if let Some(entity) = slot.entity
-            && let Ok(mut point_light) = lights.get_mut(entity)
+            && let Ok((mut point_light, _)) = lights.get_mut(entity)
         {
             point_light.intensity = slot.current_intensity;
         }

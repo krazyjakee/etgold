@@ -9,13 +9,16 @@ use glam::{Mat3, Vec2, Vec3};
 use crate::anim::{AnimGroup, AnimationTable, CharacterDef};
 use crate::error::ModelError;
 use crate::md3::{MD3_MAGIC, MD3_VERSION, Md3Model};
-use crate::mdm::{MDM_MAGIC, MDM_VERSION, MdmModel, evaluate_tag, skin_surface, skin_surface_lod};
+use crate::mdm::{
+    MDM_MAGIC, MDM_VERSION, MdmModel, MdmWeight, evaluate_tag, evaluate_tag_pose, skin_surface,
+    skin_surface_into, skin_surface_lod, top_four_weights,
+};
 use crate::mds::{MDS_MAGIC, MDS_VERSION, MdsModel};
 use crate::mdx::{MDX_MAGIC, MDX_VERSION, MdxSkeleton};
 use crate::skin::SkinMapping;
 use crate::tag::{TAG_MAGIC, TAG_MAGIC_WET, TAG_VERSION, TagFile};
 use crate::types::{
-    SHORT_TO_ANGLE_DEG, TagTransform, angles_to_axis, decode_md3_normal, encode_md3_normal,
+    SHORT_TO_ANGLE_DEG, TagPose, TagTransform, angles_to_axis, decode_md3_normal, encode_md3_normal,
 };
 
 fn push_fixed_str(buf: &mut Vec<u8>, s: &str, len: usize) {
@@ -714,6 +717,149 @@ alert_run_2h      1880   13  13   22  -1   0   0\n\
         axis: Mat3::IDENTITY,
     };
     assert_eq!(tag_a.compose(&tag_b).origin, Vec3::new(1.0, 2.0, 0.0));
+}
+
+#[test]
+fn zero_alloc_apis_and_luts_match_reference_paths() {
+    // TagPose compose/lerp parity with TagTransform
+    let p0 = TagPose {
+        origin: Vec3::new(1.0, 2.0, 3.0),
+        axis: Mat3::IDENTITY,
+    };
+    let p1 = TagPose {
+        origin: Vec3::new(5.0, 6.0, 7.0),
+        axis: angles_to_axis(Vec3::new(0.0, 90.0, 0.0)),
+    };
+    let t0 = p0.with_name("a");
+    let t1 = p1.with_name("b");
+    assert_eq!(p0.compose(&p1), t0.compose(&t1).pose());
+    assert_eq!(p0.lerp(&p1, 0.0), p0);
+    assert_eq!(p0.lerp(&p1, 1.0), p1);
+    assert_eq!(p0.lerp(&p1, 0.5), t0.lerp(&t1, 0.5).pose());
+
+    // Stack-allocated top_four_weights selection and renormalization
+    let weights = [
+        MdmWeight {
+            bone_index: 0,
+            weight: 0.05,
+            offset: Vec3::ZERO,
+        },
+        MdmWeight {
+            bone_index: 1,
+            weight: 0.40,
+            offset: Vec3::X,
+        },
+        MdmWeight {
+            bone_index: 2,
+            weight: 0.25,
+            offset: Vec3::Y,
+        },
+        MdmWeight {
+            bone_index: 3,
+            weight: 0.15,
+            offset: Vec3::Z,
+        },
+        MdmWeight {
+            bone_index: 4,
+            weight: 0.20,
+            offset: Vec3::ONE,
+        },
+    ];
+    let top = top_four_weights(&weights);
+    assert_eq!(
+        [
+            top[0].bone_index,
+            top[1].bone_index,
+            top[2].bone_index,
+            top[3].bone_index
+        ],
+        [1, 2, 4, 3]
+    );
+    let sum: f32 = top.iter().map(|w| w.weight).sum();
+    assert!((sum - 1.0).abs() < 1e-6);
+
+    // MD3 evaluate_surface_into + deduplicated tag_names/tag_poses
+    let md3 = Md3Model::from_bytes(&build_synthetic_md3()).unwrap();
+    assert_eq!(md3.tag_names, vec!["tag_weapon"]);
+    assert_eq!(md3.tag_poses.len(), 2);
+    assert_eq!(md3.find_tag_index("TAG_WEAPON"), Some(0));
+    let mut pos = Vec::new();
+    let mut norm = Vec::new();
+    for (old_f, new_f, backlerp) in [(0, 0, 0.0), (0, 1, 0.0), (0, 1, 1.0), (0, 1, 0.5)] {
+        let expected = md3.evaluate_surface(0, old_f, new_f, backlerp).unwrap();
+        md3.evaluate_surface_into(0, old_f, new_f, backlerp, &mut pos, &mut norm)
+            .unwrap();
+        assert_eq!(pos, expected.positions);
+        assert_eq!(norm, expected.normals);
+        let tag_t = md3
+            .interpolate_tag("tag_weapon", old_f, new_f, backlerp)
+            .unwrap();
+        let tag_p = md3
+            .interpolate_tag_pose_by_index(0, old_f, new_f, backlerp)
+            .unwrap();
+        assert_eq!(tag_p, tag_t.pose());
+    }
+    assert_eq!(
+        md3.tag("tag_weapon", 1).unwrap().origin,
+        Vec3::new(10.0, 0.0, 0.0)
+    );
+
+    // MDX evaluate_pose_into + ancestor_bone_order + evaluate_bone_subset_into
+    let skel = MdxSkeleton::from_bytes(&build_synthetic_mdx()).unwrap();
+    let pose = skel
+        .evaluate_pose(0, 1, 0.25, 1, 0, 0.5, Vec3::new(0.0, 45.0, 0.0))
+        .unwrap();
+    let mut mats = Vec::new();
+    skel.evaluate_pose_into(0, 1, 0.25, 1, 0, 0.5, Vec3::new(0.0, 45.0, 0.0), &mut mats)
+        .unwrap();
+    assert_eq!(mats, pose.bone_matrices);
+
+    let full_f1 = skel
+        .evaluate_pose(1, 1, 0.0, 1, 1, 0.0, Vec3::ZERO)
+        .unwrap();
+    let subset = skel.ancestor_bone_order(&[1]);
+    assert_eq!(subset, vec![0, 1]);
+    let mut sub_mats = Vec::new();
+    skel.evaluate_bone_subset_into(1, &subset, &mut sub_mats)
+        .unwrap();
+    assert_eq!(sub_mats, full_f1.bone_matrices);
+
+    // MDM skin_surface_into + evaluate_tag_pose_by_index
+    let mdm = MdmModel::from_bytes(&build_synthetic_mdm()).unwrap();
+    let expected_mesh = mdm.skin_surface(0, &pose).unwrap();
+    skin_surface_into(&mdm.surfaces[0], &pose, None, &mut pos, &mut norm).unwrap();
+    assert_eq!(pos, expected_mesh.positions);
+    assert_eq!(norm, expected_mesh.normals);
+    assert_eq!(mdm.find_tag_index("TAG_WEAPON"), Some(0));
+    assert_eq!(
+        mdm.evaluate_tag_pose_by_index(0, &pose).unwrap(),
+        evaluate_tag(&mdm.tags[0], &pose).unwrap().pose()
+    );
+    assert_eq!(
+        evaluate_tag_pose(&mdm.tags[0], &pose).unwrap(),
+        mdm.evaluate_tag_pose("tag_weapon", &pose).unwrap()
+    );
+
+    // MDS evaluate_pose_into + skin_surface_into + evaluate_tag_pose
+    let mds = MdsModel::from_bytes(&build_synthetic_mds()).unwrap();
+    let mds_pose = mds.evaluate_pose(0, 0, 0.0, 0, 0, 0.0, Vec3::ZERO).unwrap();
+    mds.evaluate_pose_into(0, 0, 0.0, 0, 0, 0.0, Vec3::ZERO, &mut mats)
+        .unwrap();
+    assert_eq!(mats, mds_pose.bone_matrices);
+    let mds_mesh = mds.skin_surface(0, &mds_pose).unwrap();
+    mds.skin_surface_into(0, &mds_pose, &mut pos, &mut norm)
+        .unwrap();
+    assert_eq!(pos, mds_mesh.positions);
+    assert_eq!(norm, mds_mesh.normals);
+    assert_eq!(mds.find_tag_index("TAG_HEAD"), Some(0));
+    assert_eq!(
+        mds.evaluate_tag_pose_by_index(0, &mds_pose).unwrap(),
+        mds.evaluate_tag("tag_head", &mds_pose).unwrap().pose()
+    );
+
+    // SkinMapping duplicate override (last entry wins, zero-alloc scan)
+    let dup_skin = SkinMapping::parse("u_body, first.tga\nU_BODY, second.tga\n").unwrap();
+    assert_eq!(dup_skin.get("u_body"), Some("second.tga"));
 }
 
 #[test]

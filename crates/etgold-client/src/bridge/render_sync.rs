@@ -74,21 +74,21 @@ pub fn sync_server_render_state_system(
     };
     applied.connected = true;
 
-    let cs = |index: u16| gs.configstrings.get(&index).cloned().unwrap_or_default();
+    let cs = |index: u16| gs.configstrings.get(&index).map_or("", String::as_str);
     let fogvars = cs(CS_FOGVARS);
-    if applied.fogvars.as_ref() != Some(&fogvars) {
-        fog.apply_cs_fogvars(&fogvars);
-        applied.fogvars = Some(fogvars);
+    if applied.fogvars.as_deref() != Some(fogvars) {
+        fog.apply_cs_fogvars(fogvars);
+        applied.fogvars = Some(fogvars.to_owned());
     }
     let globalfog = cs(CS_GLOBALFOGVARS);
-    if applied.globalfogvars.as_ref() != Some(&globalfog) {
-        fog.apply_cs_globalfogvars(&globalfog);
-        applied.globalfogvars = Some(globalfog);
+    if applied.globalfogvars.as_deref() != Some(globalfog) {
+        fog.apply_cs_globalfogvars(globalfog);
+        applied.globalfogvars = Some(globalfog.to_owned());
     }
     let skybox = cs(CS_SKYBOXORG);
-    if applied.skyboxorg.as_ref() != Some(&skybox) {
-        sky.set_from_configstring(&skybox);
-        applied.skyboxorg = Some(skybox);
+    if applied.skyboxorg.as_deref() != Some(skybox) {
+        sky.set_from_configstring(skybox);
+        applied.skyboxorg = Some(skybox.to_owned());
     }
 
     let current = &session.cgame.state.shader_remaps;

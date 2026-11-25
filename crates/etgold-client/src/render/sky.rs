@@ -30,7 +30,7 @@ use bevy::shader::ShaderRef;
 use bevy::window::PrimaryWindow;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_shader::sky::{SKYBOX_SUFFIXES, skybox_atlas_cell, skybox_face_paths};
-use etgold_shader::{MapSource, ShaderDef, ShaderLibrary, ShaderStage};
+use etgold_shader::{AlphaGen, MapSource, RgbGen, ShaderDef, ShaderLibrary, ShaderStage};
 use etgold_vfs::Vfs;
 use image::RgbaImage;
 
@@ -92,7 +92,7 @@ pub struct SkyUniform {
 impl Default for SkyUniform {
     fn default() -> Self {
         Self {
-            params: Vec4::new(0.0, 128.0, 0.0, 0.0),
+            params: Vec4::new(-1.0, 128.0, 0.0, 0.0),
             fog: Vec4::ZERO,
             flags: 0,
             _pad0: 0,
@@ -504,13 +504,19 @@ pub fn spawn_map_sky_system(
             .map
             .as_ref()
             .and_then(MapSource::primary_texture)
-            .map(|path| {
-                texture_cache.load_diffuse_with(&vfs_res.vfs, &mut images, path, clamped, flags)
+            .and_then(|path| {
+                texture_cache.load_diffuse_if_present(
+                    &vfs_res.vfs,
+                    &mut images,
+                    path,
+                    clamped,
+                    flags,
+                )
             });
         match loaded {
-            Some((handle, Some(_))) => *slot = Some(handle),
+            Some(handle) => *slot = Some(handle),
             // Missing cloud image: drop the stage instead of drawing the checkerboard.
-            _ => params.layers[i].modes.z &= !Q3_LAYER_ACTIVE,
+            None => params.layers[i].modes.z &= !Q3_LAYER_ACTIVE,
         }
     }
     let [layer0, layer1, layer2] = layers;
@@ -655,8 +661,12 @@ pub fn update_sky_portal_camera_system(
     if let Some(entity) = state.portal_camera
         && let Ok((mut cam_transform, mut projection)) = portal_cameras.get_mut(entity)
     {
-        *cam_transform = transform;
-        *projection = main_projection.clone();
+        if *cam_transform != transform {
+            *cam_transform = transform;
+        }
+        if !projections_equal(&projection, main_projection) {
+            *projection = main_projection.clone();
+        }
         // Keep the portal's own fog (`FOG_PORTALVIEW`), re-applying it after the map fog sync
         // (which targets every camera) changed.
         let map_fog_changed = map_fog.as_ref().is_some_and(|f| f.is_changed());
@@ -726,6 +736,9 @@ pub fn update_sky_system(
     let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
 
     for (surface, mut transform, material) in &mut skies {
+        if surface.portal_view && !portal_active {
+            continue;
+        }
         let follow = if surface.portal_view {
             portal_pos
         } else {
@@ -737,28 +750,72 @@ pub fn update_sky_system(
             transform.translation = pos;
         }
 
-        let Some(mut mat) = materials.get_mut(&material.0) else {
+        let Some(mat_ref) = materials.get(&material.0) else {
             continue;
         };
-        let p = &mut mat.params;
-        p.params.x = elapsed;
-        for (slot, stage) in p.layers.iter_mut().zip(surface.stages.iter()) {
-            slot.color = stage_color_mod(stage, elapsed);
-        }
-        set_flag(&mut p.flags, SKY_FLAG_FAST, cvars.fast_sky);
+        let p_ref = &mat_ref.params;
+        let mut new_flags = p_ref.flags;
+        set_flag(&mut new_flags, SKY_FLAG_FAST, cvars.fast_sky);
         let portal_mode = !surface.portal_view && portal_active && !cvars.fast_sky;
-        set_flag(&mut p.flags, SKY_FLAG_PORTAL, portal_mode);
-        if (p.flags & SKY_FLAG_FOG) == 0 && cvars.fast_sky {
-            p.fog = Vec4::ZERO;
-        }
+        set_flag(&mut new_flags, SKY_FLAG_PORTAL, portal_mode);
+        let new_fog = if (new_flags & SKY_FLAG_FOG) == 0 && cvars.fast_sky {
+            Vec4::ZERO
+        } else {
+            p_ref.fog
+        };
         let portal_tex = if portal_mode {
-            state.portal_target.clone()
+            state.portal_target.as_ref()
         } else {
             None
         };
-        if mat.portal != portal_tex {
-            mat.portal = portal_tex;
+        let portal_changed = mat_ref.portal.as_ref() != portal_tex;
+
+        let mut new_colors: [Option<Vec4>; SKY_MAX_LAYERS] = [None; SKY_MAX_LAYERS];
+        let mut color_changed = false;
+        for (i, stage) in surface.stages.iter().enumerate().take(SKY_MAX_LAYERS) {
+            if matches!(stage.rgb_gen, RgbGen::Wave(_))
+                || matches!(stage.alpha_gen, AlphaGen::Wave(_))
+            {
+                let c = stage_color_mod(stage, elapsed);
+                if c != p_ref.layers[i].color {
+                    new_colors[i] = Some(c);
+                    color_changed = true;
+                }
+            }
         }
+
+        if new_flags == p_ref.flags && new_fog == p_ref.fog && !portal_changed && !color_changed {
+            continue;
+        }
+
+        let Some(mut mat) = materials.get_mut(&material.0) else {
+            continue;
+        };
+        mat.params.flags = new_flags;
+        mat.params.fog = new_fog;
+        for (slot, c) in mat.params.layers.iter_mut().zip(new_colors) {
+            if let Some(c) = c {
+                slot.color = c;
+            }
+        }
+        if portal_changed {
+            mat.portal = portal_tex.cloned();
+        }
+    }
+}
+
+fn projections_equal(a: &Projection, b: &Projection) -> bool {
+    match (a, b) {
+        (Projection::Perspective(pa), Projection::Perspective(pb)) => {
+            pa.fov == pb.fov
+                && pa.aspect_ratio == pb.aspect_ratio
+                && pa.near == pb.near
+                && pa.far == pb.far
+        }
+        (Projection::Orthographic(oa), Projection::Orthographic(ob)) => {
+            oa.near == ob.near && oa.far == ob.far && oa.scale == ob.scale && oa.area == ob.area
+        }
+        _ => false,
     }
 }
 

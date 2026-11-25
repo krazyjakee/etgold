@@ -3,6 +3,7 @@
 //! All spatial coordinates remain in native id Tech 3 **Z-up `f32`** (`glam::Vec3`).
 
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use glam::{Vec2, Vec3};
 
@@ -397,6 +398,19 @@ pub struct LightGridCell {
     pub lat_long: [u8; 2],
 }
 
+/// Precomputed 256-entry `(sin, cos)` table for `(i as f32) * (TAU / 256.0)`.
+#[inline]
+fn light_direction_sin_cos_lut() -> &'static [(f32, f32); 256] {
+    static LUT: OnceLock<[(f32, f32); 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        const SCALE: f32 = std::f32::consts::TAU / 256.0;
+        std::array::from_fn(|i| {
+            let angle = (i as f32) * SCALE;
+            (angle.sin(), angle.cos())
+        })
+    })
+}
+
 impl LightGridCell {
     /// Returns `true` if both ambient and directed RGB channels are all zero.
     #[must_use]
@@ -412,11 +426,10 @@ impl LightGridCell {
     /// Decode `lat_long` into a unit direction vector in native Z-up coordinates.
     #[must_use]
     pub fn light_direction(self) -> Vec3 {
-        let scale = std::f32::consts::TAU / 256.0;
-        let lat = f32::from(self.lat_long[0]) * scale;
-        let lng = f32::from(self.lat_long[1]) * scale;
-        let sin_lat = lat.sin();
-        Vec3::new(sin_lat * lng.cos(), sin_lat * lng.sin(), lat.cos())
+        let lut = light_direction_sin_cos_lut();
+        let (sin_lat, cos_lat) = lut[usize::from(self.lat_long[0])];
+        let (sin_lng, cos_lng) = lut[usize::from(self.lat_long[1])];
+        Vec3::new(sin_lat * cos_lng, sin_lat * sin_lng, cos_lat)
     }
 }
 
@@ -552,6 +565,10 @@ impl LightGrid {
         if self.is_empty() {
             return LightGridSample::default();
         }
+        let dim_x = self.bounds[0];
+        let Some(xy) = dim_x.checked_mul(self.bounds[1]) else {
+            return LightGridSample::default();
+        };
 
         let rel = (pos - self.origin) / self.cell_size;
 
@@ -567,7 +584,7 @@ impl LightGrid {
             (i0, i1, frac)
         };
 
-        let (x0, x1, fx) = clamp_axis(rel.x, self.bounds[0]);
+        let (x0, x1, fx) = clamp_axis(rel.x, dim_x);
         let (y0, y1, fy) = clamp_axis(rel.y, self.bounds[1]);
         let (z0, z1, fz) = clamp_axis(rel.z, self.bounds[2]);
 
@@ -581,13 +598,20 @@ impl LightGrid {
         let mut dir_sum = Vec3::ZERO;
 
         for (z, wz) in zs {
+            let Some(z_off) = z.checked_mul(xy) else {
+                continue;
+            };
             for (y, wy) in ys {
+                let Some(yz_off) = z_off.checked_add(y * dim_x) else {
+                    continue;
+                };
                 for (x, wx) in xs {
                     let weight = wx * wy * wz;
                     if weight <= 0.0 {
                         continue;
                     }
-                    let Some(cell) = self.get(x, y, z) else {
+                    let Some(&cell) = yz_off.checked_add(x).and_then(|idx| self.cells.get(idx))
+                    else {
                         continue;
                     };
                     if cell.is_unlit() {

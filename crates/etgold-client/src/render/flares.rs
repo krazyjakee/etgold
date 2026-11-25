@@ -12,7 +12,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspEntity, BspMap, FaceType};
 use etgold_physics::MASK_SOLID;
 
-use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache, decode_rgba_from_vfs};
+use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
 use super::coords::{bevy_to_et_pos, et_to_bevy_pos};
 use super::fog::MapCollision;
 use super::image_quality::{RenderCvarState, TextureLoadFlags};
@@ -216,21 +216,20 @@ pub fn spawn_map_flares_system(
     if sources.is_empty() {
         return;
     }
-    let texture = match vfs_res.as_ref() {
-        Some(res) if decode_rgba_from_vfs(&res.vfs, FLARE_TEXTURE).is_some() => {
-            let flags = TextureLoadFlags {
-                allow_picmip: false,
-                mipmaps: true,
-            };
-            texture_cache
-                .load_diffuse_with(&res.vfs, &mut images, FLARE_TEXTURE, true, flags)
-                .0
-        }
-        _ => images.add(procedural_flare_image()),
+    let flags = TextureLoadFlags {
+        allow_picmip: false,
+        mipmaps: true,
     };
+    let texture = vfs_res
+        .as_ref()
+        .and_then(|res| {
+            texture_cache.load_diffuse_if_present(&res.vfs, &mut images, FLARE_TEXTURE, true, flags)
+        })
+        .unwrap_or_else(|| images.add(procedural_flare_image()));
     let quad = meshes.add(Rectangle::new(2.0, 2.0));
 
     for source in &sources {
+        let cluster = bsp.point_cluster(source.origin);
         let material = materials.add(StandardMaterial {
             base_color: Color::LinearRgba(LinearRgba::new(
                 source.color.x,
@@ -249,6 +248,7 @@ pub fn spawn_map_flares_system(
         commands.spawn((
             Name::new("Flare"),
             MapEntity,
+            PvsCluster::single(cluster),
             FlareBillboard {
                 source: *source,
                 fade: FlareFade::default(),
@@ -267,11 +267,12 @@ pub fn spawn_map_flares_system(
 }
 
 /// Per-frame occlusion test, fade and billboard placement of flares.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_flares_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     collision: Res<MapCollision>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
     cameras: Query<
         (&GlobalTransform, &Projection),
         (
@@ -281,8 +282,14 @@ pub fn update_flares_system(
         ),
     >,
     smoke_plumes: Query<&ActiveSmokePlume>,
-    mut flares: Query<(&mut FlareBillboard, &mut Transform, &mut Visibility)>,
+    mut flares: Query<(
+        &mut FlareBillboard,
+        &mut Transform,
+        &mut Visibility,
+        Option<&PvsCluster>,
+    )>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut plumes: Local<Vec<ActiveSmokePlume>>,
 ) {
     if flares.is_empty() {
         return;
@@ -299,9 +306,12 @@ pub fn update_flares_system(
     let eye = bevy_to_et_pos(eye_bevy);
     let forward = bevy_to_et_pos(eye_bevy + *cam.forward()) - eye;
     let dt = time.delta_secs();
-    let plumes: Vec<ActiveSmokePlume> = smoke_plumes.iter().copied().collect();
+    let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
+    let cam_cluster = bsp.map_or(-1, |b| b.point_cluster(eye));
+    plumes.clear();
+    plumes.extend(smoke_plumes.iter().copied());
 
-    for (mut flare, mut transform, mut visibility) in &mut flares {
+    for (mut flare, mut transform, mut visibility, pvs) in &mut flares {
         let source = flare.source;
         let enabled = match source.kind {
             FlareKind::Corona => cvars.coronas > 0,
@@ -312,8 +322,12 @@ pub fn update_flares_system(
         let trace_all = cvars.coronas == 2 && source.kind == FlareKind::Corona;
         let in_cone = flare_in_view_cone(to_flare, forward, fov_x);
         let too_far = matches!(source.kind, FlareKind::Corona) && dist > cvars.corona_far_dist;
+        let pvs_visible = match (bsp, pvs) {
+            (Some(b), Some(c)) => c.is_visible_from(b, cam_cluster),
+            _ => true,
+        };
 
-        if !enabled || (!trace_all && (!in_cone || too_far)) {
+        if !enabled || (!trace_all && (!in_cone || too_far || !pvs_visible)) {
             flare.fade.reset();
         } else {
             let world_visible = collision.clip.as_ref().is_none_or(|clip| {
@@ -337,9 +351,7 @@ pub fn update_flares_system(
         } else {
             Visibility::Hidden
         };
-        if *visibility != target_vis {
-            *visibility = target_vis;
-        }
+        visibility.set_if_neq(target_vis);
         if (intensity - flare.applied).abs() > 1e-3 {
             flare.applied = intensity;
             if let Some(mut mat) = materials.get_mut(&flare.material) {

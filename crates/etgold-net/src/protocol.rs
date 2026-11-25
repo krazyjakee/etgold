@@ -898,7 +898,7 @@ pub struct Trajectory {
 }
 
 /// Networked entity state (`entityState_t`) matching Wolfenstein: ET 2.60b / ET:Legacy wire layout.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct EntityState {
     /// Entity slot index (`0..MAX_GENTITIES`; `MAX_GENTITIES - 1` signals removal).
     pub number: i32,
@@ -1715,9 +1715,10 @@ pub fn write_delta_entity(
     }
 
     let mut lc = 0usize;
-    for i in 0..fields.len() {
+    for i in (0..fields.len()).rev() {
         if from.get_field_raw(i) != to.get_field_raw(i) {
             lc = i + 1;
+            break;
         }
     }
 
@@ -1772,13 +1773,13 @@ pub fn write_delta_entity(
 /// Read a delta-compressed `entityState_t` (`MSG_ReadDeltaEntity`) after `number` has already been
 /// read from `reader`.
 ///
-/// If the entity was delta-removed, returns an `EntityState` with `number == ENTITYNUM_NONE`.
-pub fn read_delta_entity(
+/// Returns `Ok(None)` without initializing an `EntityState` when the wire remove bit is set.
+pub(crate) fn read_delta_entity_opt(
     reader: &mut MsgReader<'_>,
     from: &EntityState,
     number: i32,
     profile: ProtocolProfile,
-) -> Result<EntityState, NetError> {
+) -> Result<Option<EntityState>, NetError> {
     if number < 0 || number >= MAX_GENTITIES as i32 {
         return Err(NetError::Protocol(format!(
             "read_delta_entity: bad entity number {number}"
@@ -1787,17 +1788,14 @@ pub fn read_delta_entity(
 
     // Check remove bit.
     if reader.read_bits(1)? == 1 {
-        return Ok(EntityState {
-            number: ENTITYNUM_NONE,
-            ..EntityState::default()
-        });
+        return Ok(None);
     }
 
     // Check delta bit.
     if reader.read_bits(1)? == 0 {
-        let mut unchanged = from.clone();
+        let mut unchanged = *from;
         unchanged.number = number;
-        return Ok(unchanged);
+        return Ok(Some(unchanged));
     }
 
     let fields = profile.entity_state_fields();
@@ -1809,7 +1807,7 @@ pub fn read_delta_entity(
         )));
     }
 
-    let mut to = from.clone();
+    let mut to = *from;
     to.number = number;
 
     for (i, field) in fields[..lc].iter().enumerate() {
@@ -1834,7 +1832,25 @@ pub fn read_delta_entity(
         }
     }
 
-    Ok(to)
+    Ok(Some(to))
+}
+
+/// Read a delta-compressed `entityState_t` (`MSG_ReadDeltaEntity`) after `number` has already been
+/// read from `reader`.
+///
+/// If the entity was delta-removed, returns an `EntityState` with `number == ENTITYNUM_NONE`.
+pub fn read_delta_entity(
+    reader: &mut MsgReader<'_>,
+    from: &EntityState,
+    number: i32,
+    profile: ProtocolProfile,
+) -> Result<EntityState, NetError> {
+    Ok(
+        read_delta_entity_opt(reader, from, number, profile)?.unwrap_or(EntityState {
+            number: ENTITYNUM_NONE,
+            ..EntityState::default()
+        }),
+    )
 }
 
 /// Write a delta-compressed `playerState_t` (`MSG_WriteDeltaPlayerstate`).
@@ -1849,9 +1865,10 @@ pub fn write_delta_playerstate(
     let fields = profile.player_state_fields();
 
     let mut lc = 0usize;
-    for i in 0..fields.len() {
+    for i in (0..fields.len()).rev() {
         if from.get_field_raw(i) != to.get_field_raw(i) {
             lc = i + 1;
+            break;
         }
     }
 
@@ -1893,10 +1910,11 @@ pub fn write_delta_playerstate(
         if power_bits != 0 {
             writer.write_bits(1, 1)?;
             writer.write_short(power_bits as i16)?;
-            for (i, &val) in to.powerups.iter().enumerate() {
-                if (power_bits & (1u16 << i)) != 0 {
-                    writer.write_long(val)?;
-                }
+            let mut bits = power_bits;
+            while bits != 0 {
+                let i = bits.trailing_zeros() as usize;
+                writer.write_long(to.powerups[i])?;
+                bits &= bits - 1;
             }
         } else {
             writer.write_bits(0, 1)?;
@@ -1975,11 +1993,11 @@ pub fn read_delta_playerstate(
         read_delta_array_i16(reader, &mut to.persistant)?;
         read_delta_array_i16(reader, &mut to.holdable)?;
         if reader.read_bits(1)? != 0 {
-            let mask = reader.read_short()? as u16;
-            for (i, slot) in to.powerups.iter_mut().enumerate() {
-                if (mask & (1u16 << i)) != 0 {
-                    *slot = reader.read_long()?;
-                }
+            let mut bits = reader.read_short()? as u16;
+            while bits != 0 {
+                let i = bits.trailing_zeros() as usize;
+                to.powerups[i] = reader.read_long()?;
+                bits &= bits - 1;
             }
         }
     }
@@ -2048,10 +2066,11 @@ fn write_delta_array_i16(
     if mask != 0 {
         writer.write_bits(1, 1)?;
         writer.write_short(mask as i16)?;
-        for (i, &v) in values.iter().enumerate() {
-            if (mask & (1u16 << i)) != 0 {
-                writer.write_short(v)?;
-            }
+        let mut bits = mask;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            writer.write_short(values[i])?;
+            bits &= bits - 1;
         }
     } else {
         writer.write_bits(0, 1)?;
@@ -2061,11 +2080,11 @@ fn write_delta_array_i16(
 
 fn read_delta_array_i16(reader: &mut MsgReader<'_>, values: &mut [i16]) -> Result<(), NetError> {
     if reader.read_bits(1)? != 0 {
-        let mask = reader.read_short()? as u16;
-        for (i, slot) in values.iter_mut().enumerate() {
-            if (mask & (1u16 << i)) != 0 {
-                *slot = reader.read_short()?;
-            }
+        let mut bits = reader.read_short()? as u16;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            values[i] = reader.read_short()?;
+            bits &= bits - 1;
         }
     }
     Ok(())

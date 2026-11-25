@@ -14,8 +14,26 @@ pub const MAX_INFO_STRING: usize = 1024;
 /// Lookups and removals are ASCII case-insensitive, while insertion order and
 /// original key casing are preserved.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "InfoStringSerde")]
 pub struct InfoString {
     entries: Vec<(String, String)>,
+    #[serde(skip_serializing)]
+    wire_len: usize,
+}
+
+#[derive(Deserialize)]
+struct InfoStringSerde {
+    entries: Vec<(String, String)>,
+}
+
+impl From<InfoStringSerde> for InfoString {
+    fn from(raw: InfoStringSerde) -> Self {
+        let wire_len = raw.entries.iter().map(|(k, v)| 2 + k.len() + v.len()).sum();
+        Self {
+            entries: raw.entries,
+            wire_len,
+        }
+    }
 }
 
 impl InfoString {
@@ -24,6 +42,7 @@ impl InfoString {
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
+            wire_len: 0,
         }
     }
 
@@ -93,8 +112,10 @@ impl InfoString {
                 .iter_mut()
                 .find(|(k, _)| k.eq_ignore_ascii_case(key))
             {
-                existing.1 = val.to_string();
+                info.wire_len = info.wire_len - existing.1.len() + val.len();
+                val.clone_into(&mut existing.1);
             } else {
+                info.wire_len += 2 + key.len() + val.len();
                 info.entries.push((key.to_string(), val.to_string()));
             }
         }
@@ -123,24 +144,22 @@ impl InfoString {
             });
         }
 
-        let current_wire_len = self.wire_len();
         if let Some(idx) = self
             .entries
             .iter()
             .position(|(k, _)| k.eq_ignore_ascii_case(key))
         {
-            let old_entry_len = 2 + self.entries[idx].0.len() + self.entries[idx].1.len();
-            let new_entry_len = 2 + self.entries[idx].0.len() + val.len();
-            let new_wire_len = current_wire_len - old_entry_len + new_entry_len;
+            let new_wire_len = self.wire_len - self.entries[idx].1.len() + val.len();
             if new_wire_len > MAX_INFO_STRING {
                 return Err(CvarError::InfoStringTooLong {
                     actual: new_wire_len,
                     max: MAX_INFO_STRING,
                 });
             }
-            self.entries[idx].1 = val.to_string();
+            val.clone_into(&mut self.entries[idx].1);
+            self.wire_len = new_wire_len;
         } else {
-            let new_wire_len = current_wire_len + 2 + key.len() + val.len();
+            let new_wire_len = self.wire_len + 2 + key.len() + val.len();
             if new_wire_len > MAX_INFO_STRING {
                 return Err(CvarError::InfoStringTooLong {
                     actual: new_wire_len,
@@ -148,6 +167,7 @@ impl InfoString {
                 });
             }
             self.entries.push((key.to_string(), val.to_string()));
+            self.wire_len = new_wire_len;
         }
 
         Ok(())
@@ -159,13 +179,15 @@ impl InfoString {
             .entries
             .iter()
             .position(|(k, _)| k.eq_ignore_ascii_case(key))?;
-        Some(self.entries.remove(idx).1)
+        let (k, v) = self.entries.remove(idx);
+        self.wire_len -= 2 + k.len() + v.len();
+        Some(v)
     }
 
     /// Serializes this `InfoString` to `\key\val\key2\val2` wire format.
     #[must_use]
     pub fn to_wire_string(&self) -> String {
-        let mut out = String::with_capacity(self.wire_len());
+        let mut out = String::with_capacity(self.wire_len);
         for (k, v) in &self.entries {
             out.push('\\');
             out.push_str(k);
@@ -178,10 +200,7 @@ impl InfoString {
     /// Returns the serialized byte length of this `InfoString`.
     #[must_use]
     pub fn wire_len(&self) -> usize {
-        self.entries
-            .iter()
-            .map(|(k, v)| 2 + k.len() + v.len())
-            .sum()
+        self.wire_len
     }
 
     /// Returns the number of key-value entries.
@@ -210,12 +229,19 @@ impl InfoString {
     /// Removes all entries.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.wire_len = 0;
     }
 }
 
 impl fmt::Display for InfoString {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.to_wire_string())
+        for (k, v) in &self.entries {
+            f.write_str("\\")?;
+            f.write_str(k)?;
+            f.write_str("\\")?;
+            f.write_str(v)?;
+        }
+        Ok(())
     }
 }
 
@@ -278,6 +304,12 @@ mod tests {
         assert_eq!(info.remove("Rate"), Some("25000".to_string()));
         assert_eq!(info.remove("rate"), None);
         assert_eq!(info.to_wire_string(), r"\name\Medic");
+        assert_eq!(info.wire_len(), info.to_wire_string().len());
+        assert_eq!(info.to_string(), r"\name\Medic");
+
+        info.clear();
+        assert_eq!(info.wire_len(), 0);
+        assert_eq!(info.to_string(), "");
     }
 
     #[test]

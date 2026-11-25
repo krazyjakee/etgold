@@ -7,8 +7,8 @@ use crate::error::ModelError;
 use crate::mdc::{MDC_MAGIC, MdcModel};
 use crate::skin::SkinMapping;
 use crate::types::{
-    BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagTransform, checked_offset, checked_span,
-    checked_vert_index, decode_md3_normal, non_negative_count,
+    BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagPose, TagTransform, checked_offset,
+    checked_span, checked_vert_index, decode_md3_normal, non_negative_count,
 };
 
 /// `.md3` magic identifier (`"IDP3"`).
@@ -133,8 +133,10 @@ pub struct Md3Model {
     pub num_tags: usize,
     /// Per-frame bounding volumes and metadata.
     pub frames: Vec<Md3Frame>,
-    /// Flattened frame-major tags (`frame * num_tags + tag_idx`).
-    pub tags: Vec<TagTransform>,
+    /// Deduplicated tag names (length = `num_tags`, from frame 0).
+    pub tag_names: Vec<String>,
+    /// Flattened frame-major tag poses (`frame * num_tags + tag_idx`).
+    pub tag_poses: Vec<TagPose>,
     /// Mesh surfaces.
     pub surfaces: Vec<Md3Surface>,
 }
@@ -216,7 +218,7 @@ impl Md3Model {
             });
         }
 
-        // Parse tags (num_frames * num_tags)
+        // Parse tags (num_frames * num_tags), deduplicating names from frame 0
         let total_tags = num_frames
             .checked_mul(num_tags)
             .ok_or(ModelError::InvalidOffset {
@@ -226,16 +228,17 @@ impl Md3Model {
             })?;
         checked_span(ofs_tags, total_tags, MD3_TAG_SIZE, ofs_end, "md3.tags")?;
         let mut tag_reader = BinReader::at(bytes, ofs_tags, "md3.tags")?;
-        let mut tags = Vec::with_capacity(total_tags);
-        for _ in 0..total_tags {
-            let tag_name = tag_reader.read_cstr(MAX_QPATH, "md3.tag.name")?;
+        let mut tag_names = Vec::with_capacity(if num_frames > 0 { num_tags } else { 0 });
+        let mut tag_poses = Vec::with_capacity(total_tags);
+        for i in 0..total_tags {
+            if i < num_tags {
+                tag_names.push(tag_reader.read_cstr(MAX_QPATH, "md3.tag.name")?);
+            } else {
+                let _ = tag_reader.read_bytes(MAX_QPATH, "md3.tag.name")?;
+            }
             let origin = tag_reader.read_vec3("md3.tag.origin")?;
             let axis = tag_reader.read_axis("md3.tag.axis")?;
-            tags.push(TagTransform {
-                name: tag_name,
-                origin,
-                axis,
-            });
+            tag_poses.push(TagPose { origin, axis });
         }
 
         // Parse surfaces chained by ofs_end
@@ -252,7 +255,8 @@ impl Md3Model {
             flags,
             num_tags,
             frames,
-            tags,
+            tag_names,
+            tag_poses,
             surfaces,
         })
     }
@@ -305,18 +309,21 @@ impl Md3Model {
         surface.default_shader()
     }
 
-    /// Evaluate and interpolate a surface mesh between `old_frame` and `frame`.
+    /// Evaluate and interpolate a surface's positions and normals between `old_frame` and `frame`
+    /// directly into caller-provided buffers (reusing capacity, without copying static UVs/indices).
     ///
     /// Follows id Tech 3 `backlerp` convention:
     /// - `backlerp = 0.0` produces 100% `frame`
     /// - `backlerp = 1.0` produces 100% `old_frame`
-    pub fn evaluate_surface(
+    pub fn evaluate_surface_into(
         &self,
         surface_idx: usize,
         old_frame: usize,
         frame: usize,
         backlerp: f32,
-    ) -> Result<EvaluatedMesh, ModelError> {
+        positions: &mut Vec<Vec3>,
+        normals: &mut Vec<Vec3>,
+    ) -> Result<(), ModelError> {
         let surface = self
             .surfaces
             .get(surface_idx)
@@ -339,6 +346,27 @@ impl Md3Model {
         }
 
         let backlerp = backlerp.clamp(0.0, 1.0);
+        positions.clear();
+        normals.clear();
+        positions.reserve(surface.num_verts);
+        normals.reserve(surface.num_verts);
+
+        if old_frame == frame || backlerp == 0.0 || backlerp == 1.0 {
+            let target_frame = if backlerp == 1.0 { old_frame } else { frame };
+            let verts =
+                surface
+                    .frame_vertices(target_frame)
+                    .ok_or(ModelError::InvalidFrameIndex {
+                        frame: target_frame,
+                        num_frames: surface.num_frames,
+                    })?;
+            for v in verts {
+                positions.push(v.position());
+                normals.push(v.normal());
+            }
+            return Ok(());
+        }
+
         let frontlerp = 1.0 - backlerp;
 
         let old_verts = surface
@@ -354,9 +382,6 @@ impl Md3Model {
                 num_frames: surface.num_frames,
             })?;
 
-        let mut positions = Vec::with_capacity(surface.num_verts);
-        let mut normals = Vec::with_capacity(surface.num_verts);
-
         for (old_v, new_v) in old_verts.iter().zip(new_verts.iter()) {
             let pos = old_v.position() * backlerp + new_v.position() * frontlerp;
             let new_n = new_v.normal();
@@ -368,6 +393,40 @@ impl Md3Model {
             positions.push(pos);
             normals.push(normal);
         }
+
+        Ok(())
+    }
+
+    /// Evaluate and interpolate a surface mesh between `old_frame` and `frame`.
+    ///
+    /// Follows id Tech 3 `backlerp` convention:
+    /// - `backlerp = 0.0` produces 100% `frame`
+    /// - `backlerp = 1.0` produces 100% `old_frame`
+    pub fn evaluate_surface(
+        &self,
+        surface_idx: usize,
+        old_frame: usize,
+        frame: usize,
+        backlerp: f32,
+    ) -> Result<EvaluatedMesh, ModelError> {
+        let surface = self
+            .surfaces
+            .get(surface_idx)
+            .ok_or(ModelError::InvalidSurfaceIndex {
+                surface: surface_idx,
+                num_surfaces: self.surfaces.len(),
+            })?;
+
+        let mut positions = Vec::with_capacity(surface.num_verts);
+        let mut normals = Vec::with_capacity(surface.num_verts);
+        self.evaluate_surface_into(
+            surface_idx,
+            old_frame,
+            frame,
+            backlerp,
+            &mut positions,
+            &mut normals,
+        )?;
 
         let uvs = surface.uvs.iter().map(|&[u, v]| Vec2::new(u, v)).collect();
         let mut indices = Vec::with_capacity(surface.triangles.len() * 3);
@@ -385,6 +444,74 @@ impl Md3Model {
         })
     }
 
+    /// Find a tag index by name (case-insensitive).
+    #[must_use]
+    pub fn find_tag_index(&self, name: &str) -> Option<usize> {
+        self.tag_names
+            .iter()
+            .position(|tag_name| tag_name.eq_ignore_ascii_case(name))
+    }
+
+    /// Interpolate a tag pose by index between `old_frame` and `frame` without allocating.
+    ///
+    /// Uses `backlerp = 0.0` for 100% `frame` and `backlerp = 1.0` for 100% `old_frame`.
+    #[must_use]
+    pub fn interpolate_tag_pose_by_index(
+        &self,
+        tag_idx: usize,
+        old_frame: usize,
+        frame: usize,
+        backlerp: f32,
+    ) -> Option<TagPose> {
+        if self.num_tags == 0
+            || tag_idx >= self.num_tags
+            || old_frame >= self.frames.len()
+            || frame >= self.frames.len()
+        {
+            return None;
+        }
+
+        let back = backlerp.clamp(0.0, 1.0);
+        if old_frame == frame || back == 0.0 {
+            let idx = frame.checked_mul(self.num_tags)?.checked_add(tag_idx)?;
+            return self.tag_poses.get(idx).copied();
+        }
+        if back == 1.0 {
+            let idx = old_frame.checked_mul(self.num_tags)?.checked_add(tag_idx)?;
+            return self.tag_poses.get(idx).copied();
+        }
+
+        let old_idx = old_frame.checked_mul(self.num_tags)?.checked_add(tag_idx)?;
+        let new_idx = frame.checked_mul(self.num_tags)?.checked_add(tag_idx)?;
+        let old_pose = self.tag_poses.get(old_idx)?;
+        let new_pose = self.tag_poses.get(new_idx)?;
+        Some(old_pose.lerp(new_pose, 1.0 - back))
+    }
+
+    /// Interpolate a named tag pose between `old_frame` and `frame` without allocating.
+    ///
+    /// Uses `backlerp = 0.0` for 100% `frame` and `backlerp = 1.0` for 100% `old_frame`.
+    /// Tag lookup is case-insensitive.
+    #[must_use]
+    pub fn interpolate_tag_pose(
+        &self,
+        name: &str,
+        old_frame: usize,
+        frame: usize,
+        backlerp: f32,
+    ) -> Option<TagPose> {
+        let tag_idx = self.find_tag_index(name)?;
+        self.interpolate_tag_pose_by_index(tag_idx, old_frame, frame, backlerp)
+    }
+
+    /// Retrieve a named tag transform at `frame` (case-insensitive).
+    #[must_use]
+    pub fn tag(&self, name: &str, frame: usize) -> Option<TagTransform> {
+        let tag_idx = self.find_tag_index(name)?;
+        let pose = self.interpolate_tag_pose_by_index(tag_idx, frame, frame, 0.0)?;
+        Some(pose.with_name(self.tag_names[tag_idx].clone()))
+    }
+
     /// Interpolate a named tag transform between `old_frame` and `frame`.
     ///
     /// Uses `backlerp = 0.0` for 100% `frame` and `backlerp = 1.0` for 100% `old_frame`.
@@ -398,25 +525,9 @@ impl Md3Model {
         frame: usize,
         backlerp: f32,
     ) -> Option<TagTransform> {
-        if self.num_tags == 0 || old_frame >= self.frames.len() || frame >= self.frames.len() {
-            return None;
-        }
-
-        let old_base = old_frame.checked_mul(self.num_tags)?;
-        let new_base = frame.checked_mul(self.num_tags)?;
-        let old_slice = self
-            .tags
-            .get(old_base..old_base.checked_add(self.num_tags)?)?;
-        let new_slice = self
-            .tags
-            .get(new_base..new_base.checked_add(self.num_tags)?)?;
-
-        let tag_idx = old_slice
-            .iter()
-            .position(|tag| tag.name.eq_ignore_ascii_case(name))?;
-
-        let frontlerp = 1.0 - backlerp.clamp(0.0, 1.0);
-        Some(old_slice[tag_idx].lerp(&new_slice[tag_idx], frontlerp))
+        let tag_idx = self.find_tag_index(name)?;
+        let pose = self.interpolate_tag_pose_by_index(tag_idx, old_frame, frame, backlerp)?;
+        Some(pose.with_name(self.tag_names[tag_idx].clone()))
     }
 }
 

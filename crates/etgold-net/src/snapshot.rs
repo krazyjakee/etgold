@@ -12,7 +12,8 @@ use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter};
 use crate::protocol::{
     ENTITYNUM_NONE, EntityState, GENTITYNUM_BITS, MAX_CONFIGSTRINGS, MAX_GENTITIES,
     MAX_MAP_AREA_BYTES, PACKET_BACKUP, PACKET_MASK, PlayerState, ProtocolProfile, SvcOp,
-    read_delta_entity, read_delta_playerstate, write_delta_entity, write_delta_playerstate,
+    read_delta_entity, read_delta_entity_opt, read_delta_playerstate, write_delta_entity,
+    write_delta_playerstate,
 };
 
 /// Sentinel block index indicating a WWW HTTP download redirect (`DLTYPE_WWW = -1`).
@@ -105,12 +106,30 @@ impl Gamestate {
 
     /// Apply this gamestate's `sv_pure` manifest and `checksum_feed` directly to a [`Vfs`].
     pub fn apply_to_vfs(&self, vfs: &mut Vfs) {
-        let (paks, names) = self.pure_paks();
-        if self.is_pure() && !paks.is_empty() {
-            vfs.set_pure_server(self.checksum_feed as u32, &paks, &names);
-        } else {
-            vfs.clear_pure_server();
+        let sys = self.system_info();
+        let is_pure = sys
+            .get("sv_pure")
+            .and_then(|s| s.parse::<i32>().ok())
+            .is_some_and(|v| v != 0);
+        if is_pure {
+            let paks: Vec<i32> = sys
+                .get("sv_paks")
+                .map(|s| {
+                    s.split_whitespace()
+                        .filter_map(|tok| tok.parse::<i32>().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !paks.is_empty() {
+                let names: Vec<String> = sys
+                    .get("sv_pakNames")
+                    .map(|s| s.split_whitespace().map(ToOwned::to_owned).collect())
+                    .unwrap_or_default();
+                vfs.set_pure_server(self.checksum_feed as u32, &paks, &names);
+                return;
+            }
         }
+        vfs.clear_pure_server();
     }
 }
 
@@ -284,32 +303,36 @@ impl SnapshotHistory {
         };
         let snap_flags = reader.read_byte()?;
 
-        let (old_snap, valid) = if delta_num <= 0 {
-            (None, true)
-        } else {
-            match self.get(delta_num) {
-                Some(prev) => (Some(prev.clone()), true),
-                None => (None, false),
+        let (valid, area_mask, player_state, entities) = {
+            let (old_snap, valid) = if delta_num <= 0 {
+                (None, true)
+            } else {
+                match self.get(delta_num) {
+                    Some(prev) => (Some(prev), true),
+                    None => (None, false),
+                }
+            };
+
+            let area_len = usize::from(reader.read_byte()?);
+            if area_len > MAX_MAP_AREA_BYTES {
+                return Err(NetError::Protocol(format!(
+                    "invalid snapshot area_mask length {area_len} (max {MAX_MAP_AREA_BYTES})"
+                )));
             }
+            let area_mask = reader.read_data(area_len)?;
+
+            let player_state =
+                read_delta_playerstate(reader, old_snap.map(|s| &s.player_state), profile)?;
+
+            let entities = parse_packet_entities(
+                reader,
+                old_snap.map(|s| s.entities.as_slice()),
+                &self.baselines,
+                profile,
+            )?;
+
+            (valid, area_mask, player_state, entities)
         };
-
-        let area_len = usize::from(reader.read_byte()?);
-        if area_len > MAX_MAP_AREA_BYTES {
-            return Err(NetError::Protocol(format!(
-                "invalid snapshot area_mask length {area_len} (max {MAX_MAP_AREA_BYTES})"
-            )));
-        }
-        let area_mask = reader.read_data(area_len)?;
-
-        let player_state =
-            read_delta_playerstate(reader, old_snap.as_ref().map(|s| &s.player_state), profile)?;
-
-        let entities = parse_packet_entities(
-            reader,
-            old_snap.as_ref().map(|s| s.entities.as_slice()),
-            &self.baselines,
-            profile,
-        )?;
 
         let snap = Snapshot {
             server_time,
@@ -564,14 +587,15 @@ pub fn parse_packet_entities(
         }
 
         while old_num < new_num {
-            out.push(old_slice[old_index].clone());
+            out.push(old_slice[old_index]);
             old_index += 1;
             old_num = next_old_num(old_index);
         }
 
         if old_num == new_num {
-            let state = read_delta_entity(reader, &old_slice[old_index], new_num, profile)?;
-            if state.number != ENTITYNUM_NONE {
+            if let Some(state) =
+                read_delta_entity_opt(reader, &old_slice[old_index], new_num, profile)?
+            {
                 out.push(state);
             }
             old_index += 1;
@@ -580,15 +604,14 @@ pub fn parse_packet_entities(
             let base = baselines
                 .get(&(new_num as u16))
                 .unwrap_or(&default_baseline);
-            let state = read_delta_entity(reader, base, new_num, profile)?;
-            if state.number != ENTITYNUM_NONE {
+            if let Some(state) = read_delta_entity_opt(reader, base, new_num, profile)? {
                 out.push(state);
             }
         }
     }
 
     while old_index < old_slice.len() {
-        out.push(old_slice[old_index].clone());
+        out.push(old_slice[old_index]);
         old_index += 1;
     }
 
@@ -613,7 +636,7 @@ pub fn write_gamestate(
 
     for (&num, ent) in &gs.baselines {
         writer.write_byte(SvcOp::Baseline as u8)?;
-        let mut with_num = ent.clone();
+        let mut with_num = *ent;
         with_num.number = i32::from(num);
         write_delta_entity(writer, &null_state, Some(&with_num), true, profile)?;
     }

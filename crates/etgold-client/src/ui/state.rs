@@ -1096,27 +1096,39 @@ impl ServerBrowserState {
             })
             .collect();
 
-        list.sort_by(|a, b| {
-            let ord = match self.sort_by {
-                ServerSortColumn::Ping => a.ping_ms.cmp(&b.ping_ms),
-                ServerSortColumn::Players => a
+        match self.sort_by {
+            ServerSortColumn::Ping => list.sort_by(|a, b| {
+                let ord = a.ping_ms.cmp(&b.ping_ms);
+                if self.sort_ascending {
+                    ord
+                } else {
+                    ord.reverse()
+                }
+            }),
+            ServerSortColumn::Players => list.sort_by(|a, b| {
+                let ord = a
                     .human_players
                     .cmp(&b.human_players)
-                    .then_with(|| a.total_players().cmp(&b.total_players())),
-                ServerSortColumn::Name => strip_colors(&a.hostname)
-                    .to_ascii_lowercase()
-                    .cmp(&strip_colors(&b.hostname).to_ascii_lowercase()),
-                ServerSortColumn::Map => a
-                    .map_name
-                    .to_ascii_lowercase()
-                    .cmp(&b.map_name.to_ascii_lowercase()),
-            };
-            if self.sort_ascending {
-                ord
-            } else {
-                ord.reverse()
+                    .then_with(|| a.total_players().cmp(&b.total_players()));
+                if self.sort_ascending {
+                    ord
+                } else {
+                    ord.reverse()
+                }
+            }),
+            ServerSortColumn::Name => {
+                list.sort_by_cached_key(|s| strip_colors(&s.hostname).to_ascii_lowercase());
+                if !self.sort_ascending {
+                    list.reverse();
+                }
             }
-        });
+            ServerSortColumn::Map => {
+                list.sort_by_cached_key(|s| s.map_name.to_ascii_lowercase());
+                if !self.sort_ascending {
+                    list.reverse();
+                }
+            }
+        }
         list
     }
 }

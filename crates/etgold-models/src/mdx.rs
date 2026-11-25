@@ -44,8 +44,11 @@ pub struct MdxCompressedBone {
     pub ofs_angles: [i16; 2],
 }
 
-/// Single animation frame in an `.mdx` / `.mds` skeleton.
-#[derive(Debug, Clone, PartialEq)]
+/// Single animation frame metadata in an `.mdx` / `.mds` skeleton.
+///
+/// Per-bone compressed transforms are stored contiguously in [`MdxSkeleton::frame_bones`]
+/// (or [`crate::mds::MdsModel::frame_bones`]), indexed by `frame * num_bones + bone_idx`.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MdxFrame {
     /// Bounding box minimum corner (raw from file).
     pub mins: Vec3,
@@ -57,8 +60,15 @@ pub struct MdxFrame {
     pub radius: f32,
     /// Root bone translation offset for this frame.
     pub parent_offset: Vec3,
-    /// Compressed bone transforms for every bone in the skeleton.
-    pub bones: Vec<MdxCompressedBone>,
+}
+
+/// Borrowed view of a single animation frame's metadata and contiguous compressed bone slice.
+#[derive(Debug, Clone, Copy)]
+pub struct MdxFrameSlice<'a> {
+    /// Frame metadata (bounds and root `parent_offset`).
+    pub frame: &'a MdxFrame,
+    /// Compressed bone transforms for this frame (`len() == num_bones`).
+    pub bones: &'a [MdxCompressedBone],
 }
 
 /// Parsed Wolfenstein: Enemy Territory `.mdx` skeletal animation archive.
@@ -70,8 +80,10 @@ pub struct MdxSkeleton {
     pub torso_parent: i32,
     /// Bone hierarchy table.
     pub bones: Vec<MdxBoneInfo>,
-    /// Skeletal animation frames.
+    /// Skeletal animation frame metadata.
     pub frames: Vec<MdxFrame>,
+    /// Flattened frame-major compressed bones (`frame * bones.len() + bone_idx`).
+    pub frame_bones: Vec<MdxCompressedBone>,
     /// Precomputed topological bone evaluation order (parent always before child).
     bone_order: Vec<usize>,
 }
@@ -132,13 +144,15 @@ impl MdxSkeleton {
 
         let bones = parse_mdx_bones(bytes, ofs_bones, num_bones, ofs_end)?;
         let bone_order = compute_bone_order(&bones)?;
-        let frames = parse_mdx_frames(bytes, ofs_frames, num_frames, num_bones, ofs_end)?;
+        let (frames, frame_bones) =
+            parse_mdx_frames(bytes, ofs_frames, num_frames, num_bones, ofs_end)?;
 
         Ok(Self {
             name,
             torso_parent,
             bones,
             frames,
+            frame_bones,
             bone_order,
         })
     }
@@ -155,6 +169,127 @@ impl MdxSkeleton {
         self.bones
             .iter()
             .position(|b| b.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Slice of compressed bone poses belonging to `frame`.
+    #[inline]
+    #[must_use]
+    pub fn frame_bones(&self, frame: usize) -> Option<&[MdxCompressedBone]> {
+        let num_bones = self.bones.len();
+        if frame >= self.frames.len() {
+            return None;
+        }
+        let start = frame.checked_mul(num_bones)?;
+        let end = start.checked_add(num_bones)?;
+        self.frame_bones.get(start..end)
+    }
+
+    /// Borrowed frame metadata + compressed bone slice for `frame`.
+    #[inline]
+    #[must_use]
+    pub fn frame_slice(&self, frame: usize) -> Option<MdxFrameSlice<'_>> {
+        let meta = self.frames.get(frame)?;
+        let bones = self.frame_bones(frame)?;
+        Some(MdxFrameSlice { frame: meta, bones })
+    }
+
+    /// Compute a topologically ordered subset of bone indices containing `target_bones` and all
+    /// of their ancestors (parent always before child).
+    #[must_use]
+    pub fn ancestor_bone_order(&self, target_bones: &[usize]) -> Vec<usize> {
+        let n = self.bones.len();
+        let mut needed = vec![false; n];
+        for &target in target_bones {
+            let mut curr = target;
+            while curr < n && !needed[curr] {
+                needed[curr] = true;
+                let parent = self.bones[curr].parent;
+                if parent < 0 {
+                    break;
+                }
+                curr = parent as usize;
+            }
+        }
+        self.bone_order
+            .iter()
+            .copied()
+            .filter(|&idx| needed[idx])
+            .collect()
+    }
+
+    /// Evaluate only the specified topologically ordered `bone_subset` (parents before children)
+    /// for a single unblended `frame` into a caller-provided buffer.
+    ///
+    /// Entries outside `bone_subset` are left untouched.
+    pub fn evaluate_bone_subset_into(
+        &self,
+        frame: usize,
+        bone_subset: &[usize],
+        out_matrices: &mut Vec<Mat4>,
+    ) -> Result<(), ModelError> {
+        let num_frames = self.frames.len();
+        if frame >= num_frames {
+            return Err(ModelError::InvalidFrameIndex { frame, num_frames });
+        }
+        let num_bones = self.bones.len();
+        let f_meta = &self.frames[frame];
+        let f_bones = &self.frame_bones[frame * num_bones..(frame + 1) * num_bones];
+        out_matrices.resize(num_bones, Mat4::IDENTITY);
+
+        let root_translation = f_meta.parent_offset;
+        for &bone_idx in bone_subset {
+            let Some(info) = self.bones.get(bone_idx) else {
+                continue;
+            };
+            let b = &f_bones[bone_idx];
+            let rot = angles_to_axis(decode_compressed_angles3(b.angles));
+            let translation = if info.parent < 0 {
+                root_translation
+            } else {
+                let (o0, o1) = decode_compressed_angles2(b.ofs_angles);
+                let dir = angle_forward(o0, o1);
+                let parent_origin = out_matrices[info.parent as usize].w_axis.truncate();
+                parent_origin + dir * info.parent_dist
+            };
+            out_matrices[bone_idx] = Mat4::from_cols(
+                rot.x_axis.extend(0.0),
+                rot.y_axis.extend(0.0),
+                rot.z_axis.extend(0.0),
+                translation.extend(1.0),
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Evaluate a full skeletal pose directly into a caller-provided matrix buffer (reusing
+    /// capacity across frames).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_pose_into(
+        &self,
+        legs_old: usize,
+        legs_frame: usize,
+        legs_backlerp: f32,
+        torso_old: usize,
+        torso_frame: usize,
+        torso_backlerp: f32,
+        torso_angles_offset: Vec3,
+        out_matrices: &mut Vec<Mat4>,
+    ) -> Result<(), ModelError> {
+        evaluate_skeleton_pose_into(
+            &self.bones,
+            &self.frames,
+            &self.frame_bones,
+            &self.bone_order,
+            legs_old,
+            legs_frame,
+            legs_backlerp,
+            torso_old,
+            torso_frame,
+            torso_backlerp,
+            torso_angles_offset,
+            out_matrices,
+        )
     }
 
     /// Evaluate a full skeletal pose with independent lower-body (legs) and upper-body (torso)
@@ -174,10 +309,8 @@ impl MdxSkeleton {
         torso_backlerp: f32,
         torso_angles_offset: Vec3,
     ) -> Result<SkeletonPose, ModelError> {
-        evaluate_skeleton_pose(
-            &self.bones,
-            &self.frames,
-            &self.bone_order,
+        let mut bone_matrices = Vec::with_capacity(self.bones.len());
+        self.evaluate_pose_into(
             legs_old,
             legs_frame,
             legs_backlerp,
@@ -185,7 +318,45 @@ impl MdxSkeleton {
             torso_frame,
             torso_backlerp,
             torso_angles_offset,
-        )
+            &mut bone_matrices,
+        )?;
+        Ok(SkeletonPose { bone_matrices })
+    }
+
+    /// Evaluate a pose from explicit frame slices (which may belong to different `.mdx` files
+    /// sharing this skeleton's bone hierarchy) directly into a caller-provided matrix buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_pose_frames_into(
+        &self,
+        legs_old: MdxFrameSlice<'_>,
+        legs_frame: MdxFrameSlice<'_>,
+        legs_backlerp: f32,
+        torso_old: MdxFrameSlice<'_>,
+        torso_frame: MdxFrameSlice<'_>,
+        torso_backlerp: f32,
+        torso_angles_offset: Vec3,
+        out_matrices: &mut Vec<Mat4>,
+    ) -> Result<(), ModelError> {
+        let num_bones = self.bones.len();
+        for slice in [legs_old, legs_frame, torso_old, torso_frame] {
+            if slice.bones.len() != num_bones {
+                return Err(ModelError::InvalidBoneIndex {
+                    context: "mdx.evaluate_pose_frames",
+                    index: slice.bones.len() as i32,
+                    num_bones,
+                });
+            }
+        }
+        evaluate_skeleton_frames_into(
+            &self.bones,
+            &self.bone_order,
+            [legs_old, legs_frame, torso_old, torso_frame],
+            legs_backlerp,
+            torso_backlerp,
+            torso_angles_offset,
+            out_matrices,
+        );
+        Ok(())
     }
 
     /// Evaluate a pose from explicit frames that may belong to *different* `.mdx` files sharing
@@ -194,32 +365,26 @@ impl MdxSkeleton {
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_pose_frames(
         &self,
-        legs_old: &MdxFrame,
-        legs_frame: &MdxFrame,
+        legs_old: MdxFrameSlice<'_>,
+        legs_frame: MdxFrameSlice<'_>,
         legs_backlerp: f32,
-        torso_old: &MdxFrame,
-        torso_frame: &MdxFrame,
+        torso_old: MdxFrameSlice<'_>,
+        torso_frame: MdxFrameSlice<'_>,
         torso_backlerp: f32,
         torso_angles_offset: Vec3,
     ) -> Result<SkeletonPose, ModelError> {
-        let num_bones = self.bones.len();
-        for frame in [legs_old, legs_frame, torso_old, torso_frame] {
-            if frame.bones.len() != num_bones {
-                return Err(ModelError::InvalidBoneIndex {
-                    context: "mdx.evaluate_pose_frames",
-                    index: frame.bones.len() as i32,
-                    num_bones,
-                });
-            }
-        }
-        Ok(evaluate_skeleton_frames(
-            &self.bones,
-            &self.bone_order,
-            [legs_old, legs_frame, torso_old, torso_frame],
+        let mut bone_matrices = Vec::with_capacity(self.bones.len());
+        self.evaluate_pose_frames_into(
+            legs_old,
+            legs_frame,
             legs_backlerp,
+            torso_old,
+            torso_frame,
             torso_backlerp,
             torso_angles_offset,
-        ))
+            &mut bone_matrices,
+        )?;
+        Ok(SkeletonPose { bone_matrices })
     }
 }
 
@@ -311,13 +476,16 @@ pub(crate) fn compute_bone_order(bones: &[MdxBoneInfo]) -> Result<Vec<usize>, Mo
 }
 
 /// Shared skeletal frame array parser used by both `.mdx` and `.mds`.
+///
+/// Returns `(frames, frame_bones)` where `frame_bones` is flattened frame-major
+/// (`frame * num_bones + bone_idx`).
 pub(crate) fn parse_mdx_frames(
     bytes: &[u8],
     ofs_frames: usize,
     num_frames: usize,
     num_bones: usize,
     file_end: usize,
-) -> Result<Vec<MdxFrame>, ModelError> {
+) -> Result<(Vec<MdxFrame>, Vec<MdxCompressedBone>), ModelError> {
     let bones_bytes =
         num_bones
             .checked_mul(MDX_COMPRESSED_BONE_SIZE)
@@ -342,8 +510,16 @@ pub(crate) fn parse_mdx_frames(
         file_end,
         "skeleton.frames",
     )?;
+    let total_bones = num_frames
+        .checked_mul(num_bones)
+        .ok_or(ModelError::InvalidOffset {
+            context: "skeleton.frame_bones",
+            offset: num_frames as i64,
+            size: file_end,
+        })?;
     let mut reader = BinReader::at(bytes, ofs_frames, "skeleton.frames")?;
     let mut frames = Vec::with_capacity(num_frames);
+    let mut frame_bones = Vec::with_capacity(total_bones);
 
     for _ in 0..num_frames {
         let mins = reader.read_vec3("skeleton.frame.mins")?;
@@ -352,7 +528,6 @@ pub(crate) fn parse_mdx_frames(
         let radius = reader.read_f32("skeleton.frame.radius")?;
         let parent_offset = reader.read_vec3("skeleton.frame.parent_offset")?;
 
-        let mut frame_bones = Vec::with_capacity(num_bones);
         for _ in 0..num_bones {
             let a0 = reader.read_i16("skeleton.bone.angle0")?;
             let a1 = reader.read_i16("skeleton.bone.angle1")?;
@@ -372,18 +547,18 @@ pub(crate) fn parse_mdx_frames(
             local_origin,
             radius,
             parent_offset,
-            bones: frame_bones,
         });
     }
 
-    Ok(frames)
+    Ok((frames, frame_bones))
 }
 
-/// Shared skeletal pose evaluator for both `.mdx` and `.mds`.
+/// Shared skeletal pose evaluator for both `.mdx` and `.mds`, writing into a caller buffer.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate_skeleton_pose(
+pub(crate) fn evaluate_skeleton_pose_into(
     bones: &[MdxBoneInfo],
     frames: &[MdxFrame],
+    frame_bones: &[MdxCompressedBone],
     bone_order: &[usize],
     legs_old: usize,
     legs_frame: usize,
@@ -392,7 +567,8 @@ pub(crate) fn evaluate_skeleton_pose(
     torso_frame: usize,
     torso_backlerp: f32,
     torso_angles_offset: Vec3,
-) -> Result<SkeletonPose, ModelError> {
+    out_matrices: &mut Vec<Mat4>,
+) -> Result<(), ModelError> {
     let num_frames = frames.len();
     for f in [legs_old, legs_frame, torso_old, torso_frame] {
         if f >= num_frames {
@@ -403,40 +579,91 @@ pub(crate) fn evaluate_skeleton_pose(
         }
     }
 
-    Ok(evaluate_skeleton_frames(
+    let num_bones = bones.len();
+    let slice_of = |f: usize| MdxFrameSlice {
+        frame: &frames[f],
+        bones: &frame_bones[f * num_bones..(f + 1) * num_bones],
+    };
+
+    evaluate_skeleton_frames_into(
         bones,
         bone_order,
         [
-            &frames[legs_old],
-            &frames[legs_frame],
-            &frames[torso_old],
-            &frames[torso_frame],
+            slice_of(legs_old),
+            slice_of(legs_frame),
+            slice_of(torso_old),
+            slice_of(torso_frame),
         ],
         legs_backlerp,
         torso_backlerp,
         torso_angles_offset,
-    ))
+        out_matrices,
+    );
+    Ok(())
 }
 
-/// Pose evaluation over explicit `[legs_old, legs_new, torso_old, torso_new]` frames whose bone
-/// arrays have already been validated to match `bones`.
-fn evaluate_skeleton_frames(
+#[derive(Clone, Copy)]
+enum FrameLerpMode {
+    UseNew,
+    UseOld,
+    Blend(f32),
+}
+
+impl FrameLerpMode {
+    #[inline]
+    fn new(same_frame: bool, backlerp: f32) -> Self {
+        let back = backlerp.clamp(0.0, 1.0);
+        if same_frame || back == 0.0 {
+            Self::UseNew
+        } else if back == 1.0 {
+            Self::UseOld
+        } else {
+            Self::Blend(1.0 - back)
+        }
+    }
+
+    #[inline]
+    fn eval3(self, old: [i16; 3], new: [i16; 3]) -> Vec3 {
+        match self {
+            Self::UseNew => decode_compressed_angles3(new),
+            Self::UseOld => decode_compressed_angles3(old),
+            Self::Blend(front) => lerp_compressed_angles3(old, new, front),
+        }
+    }
+
+    #[inline]
+    fn eval2(self, old: [i16; 2], new: [i16; 2]) -> (f32, f32) {
+        match self {
+            Self::UseNew => decode_compressed_angles2(new),
+            Self::UseOld => decode_compressed_angles2(old),
+            Self::Blend(front) => lerp_compressed_angles2(old, new, front),
+        }
+    }
+}
+
+/// Pose evaluation over explicit `[legs_old, legs_new, torso_old, torso_new]` frame slices whose
+/// bone arrays have already been validated to match `bones`.
+fn evaluate_skeleton_frames_into(
     bones: &[MdxBoneInfo],
     bone_order: &[usize],
-    [f_legs_old, f_legs_new, f_torso_old, f_torso_new]: [&MdxFrame; 4],
+    [f_legs_old, f_legs_new, f_torso_old, f_torso_new]: [MdxFrameSlice<'_>; 4],
     legs_backlerp: f32,
     torso_backlerp: f32,
     torso_angles_offset: Vec3,
-) -> SkeletonPose {
+    out_matrices: &mut Vec<Mat4>,
+) {
     let num_bones = bones.len();
+    out_matrices.resize(num_bones, Mat4::IDENTITY);
     if num_bones == 0 {
-        return SkeletonPose {
-            bone_matrices: Vec::new(),
-        };
+        return;
     }
 
-    let legs_front = 1.0 - legs_backlerp.clamp(0.0, 1.0);
-    let torso_front = 1.0 - torso_backlerp.clamp(0.0, 1.0);
+    let legs_same = std::ptr::eq(f_legs_old.bones.as_ptr(), f_legs_new.bones.as_ptr())
+        && std::ptr::eq(f_legs_old.frame, f_legs_new.frame);
+    let torso_same = std::ptr::eq(f_torso_old.bones.as_ptr(), f_torso_new.bones.as_ptr())
+        && std::ptr::eq(f_torso_old.frame, f_torso_new.frame);
+    let legs_mode = FrameLerpMode::new(legs_same, legs_backlerp);
+    let torso_mode = FrameLerpMode::new(torso_same, torso_backlerp);
 
     let has_torso_offset = torso_angles_offset.length_squared() > 1e-8;
     let full_torso_rot = if has_torso_offset {
@@ -445,54 +672,68 @@ fn evaluate_skeleton_frames(
         None
     };
 
-    let root_translation = f_legs_old
-        .parent_offset
-        .lerp(f_legs_new.parent_offset, legs_front);
-
-    let mut bone_origins = vec![Vec3::ZERO; num_bones];
-    let mut bone_matrices = vec![Mat4::IDENTITY; num_bones];
+    let root_translation = match legs_mode {
+        FrameLerpMode::UseNew => f_legs_new.frame.parent_offset,
+        FrameLerpMode::UseOld => f_legs_old.frame.parent_offset,
+        FrameLerpMode::Blend(front) => f_legs_old
+            .frame
+            .parent_offset
+            .lerp(f_legs_new.frame.parent_offset, front),
+    };
 
     for &bone_idx in bone_order {
         let info = &bones[bone_idx];
-        let legs_old_b = &f_legs_old.bones[bone_idx];
-        let legs_new_b = &f_legs_new.bones[bone_idx];
-
-        let mut angles = lerp_compressed_angles3(legs_old_b.angles, legs_new_b.angles, legs_front);
-        let mut ofs_angles =
-            lerp_compressed_angles2(legs_old_b.ofs_angles, legs_new_b.ofs_angles, legs_front);
-
         let w = info.torso_weight.clamp(0.0, 1.0);
-        if w > 0.0 {
+        let is_root = info.parent < 0;
+
+        let (angles, ofs_angles) = if w >= 1.0 {
             let torso_old_b = &f_torso_old.bones[bone_idx];
             let torso_new_b = &f_torso_new.bones[bone_idx];
-            let torso_angles =
-                lerp_compressed_angles3(torso_old_b.angles, torso_new_b.angles, torso_front);
-            let torso_ofs = lerp_compressed_angles2(
-                torso_old_b.ofs_angles,
-                torso_new_b.ofs_angles,
-                torso_front,
-            );
-
-            if w >= 1.0 {
-                angles = torso_angles;
-                ofs_angles = torso_ofs;
+            let angles = torso_mode.eval3(torso_old_b.angles, torso_new_b.angles);
+            let ofs_angles = if is_root {
+                (0.0, 0.0)
             } else {
-                angles = Vec3::new(
-                    lerp_angle_deg(angles.x, torso_angles.x, w),
-                    lerp_angle_deg(angles.y, torso_angles.y, w),
-                    lerp_angle_deg(angles.z, torso_angles.z, w),
-                );
-                ofs_angles = (
-                    lerp_angle_deg(ofs_angles.0, torso_ofs.0, w),
-                    lerp_angle_deg(ofs_angles.1, torso_ofs.1, w),
-                );
-            }
-        }
+                torso_mode.eval2(torso_old_b.ofs_angles, torso_new_b.ofs_angles)
+            };
+            (angles, ofs_angles)
+        } else if w <= 0.0 {
+            let legs_old_b = &f_legs_old.bones[bone_idx];
+            let legs_new_b = &f_legs_new.bones[bone_idx];
+            let angles = legs_mode.eval3(legs_old_b.angles, legs_new_b.angles);
+            let ofs_angles = if is_root {
+                (0.0, 0.0)
+            } else {
+                legs_mode.eval2(legs_old_b.ofs_angles, legs_new_b.ofs_angles)
+            };
+            (angles, ofs_angles)
+        } else {
+            let legs_old_b = &f_legs_old.bones[bone_idx];
+            let legs_new_b = &f_legs_new.bones[bone_idx];
+            let torso_old_b = &f_torso_old.bones[bone_idx];
+            let torso_new_b = &f_torso_new.bones[bone_idx];
+            let legs_angles = legs_mode.eval3(legs_old_b.angles, legs_new_b.angles);
+            let torso_angles = torso_mode.eval3(torso_old_b.angles, torso_new_b.angles);
+            let angles = Vec3::new(
+                lerp_angle_deg(legs_angles.x, torso_angles.x, w),
+                lerp_angle_deg(legs_angles.y, torso_angles.y, w),
+                lerp_angle_deg(legs_angles.z, torso_angles.z, w),
+            );
+            let ofs_angles = if is_root {
+                (0.0, 0.0)
+            } else {
+                let legs_ofs = legs_mode.eval2(legs_old_b.ofs_angles, legs_new_b.ofs_angles);
+                let torso_ofs = torso_mode.eval2(torso_old_b.ofs_angles, torso_new_b.ofs_angles);
+                (
+                    lerp_angle_deg(legs_ofs.0, torso_ofs.0, w),
+                    lerp_angle_deg(legs_ofs.1, torso_ofs.1, w),
+                )
+            };
+            (angles, ofs_angles)
+        };
 
         let mut rot = angles_to_axis(angles);
-        let mut dir = angle_forward(ofs_angles.0, ofs_angles.1);
 
-        if w > 0.0
+        let weighted_torso_rot = if w > 0.0
             && let Some(full_rot) = full_torso_rot
         {
             let weighted_rot = if (w - 1.0).abs() < 1e-5 {
@@ -501,26 +742,43 @@ fn evaluate_skeleton_frames(
                 angles_to_axis(torso_angles_offset * w)
             };
             rot = weighted_rot * rot;
-            dir = weighted_rot * dir;
-        }
+            Some(weighted_rot)
+        } else {
+            None
+        };
 
-        let translation = if info.parent < 0 {
+        let translation = if is_root {
             root_translation
         } else {
-            let parent_origin = bone_origins[info.parent as usize];
+            let mut dir = angle_forward(ofs_angles.0, ofs_angles.1);
+            if let Some(weighted_rot) = weighted_torso_rot {
+                dir = weighted_rot * dir;
+            }
+            let parent_origin = out_matrices[info.parent as usize].w_axis.truncate();
             parent_origin + dir * info.parent_dist
         };
 
-        bone_origins[bone_idx] = translation;
-        bone_matrices[bone_idx] = Mat4::from_cols(
+        out_matrices[bone_idx] = Mat4::from_cols(
             rot.x_axis.extend(0.0),
             rot.y_axis.extend(0.0),
             rot.z_axis.extend(0.0),
             translation.extend(1.0),
         );
     }
+}
 
-    SkeletonPose { bone_matrices }
+#[inline]
+fn decode_compressed_angles3(b: [i16; 3]) -> Vec3 {
+    Vec3::new(
+        short_to_angle_deg(b[0]),
+        short_to_angle_deg(b[1]),
+        short_to_angle_deg(b[2]),
+    )
+}
+
+#[inline]
+fn decode_compressed_angles2(b: [i16; 2]) -> (f32, f32) {
+    (short_to_angle_deg(b[0]), short_to_angle_deg(b[1]))
 }
 
 #[inline]

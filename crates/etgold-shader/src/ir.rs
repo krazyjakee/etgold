@@ -334,7 +334,7 @@ impl WaveForm {
 }
 
 /// Deterministic smooth 1D value noise in `[-1.0, 1.0]` for `WaveFunc::Noise`.
-fn smooth_value_noise_1d(x: f32) -> f32 {
+pub(crate) fn smooth_value_noise_1d(x: f32) -> f32 {
     let i0 = x.floor();
     let f = x - i0;
     let u = f * f * (3.0 - 2.0 * f);

@@ -146,25 +146,30 @@ pub fn sync_particle_quality_system(
     mut budget: ResMut<ParticleQualityBudget>,
     mut pool: ResMut<CombatLightPool>,
     mut last_mc: Local<Option<u64>>,
+    mut last_gen: Local<Option<u64>>,
 ) {
-    if let Some(cvars) = cvars
-        && let Some(cvar) = cvars.0.get("r_particleQuality")
-    {
-        let mc = cvar.modification_count();
-        let should_apply = match *last_mc {
-            None => mc > 0 || cvar.value() != cvar.reset_value(),
-            Some(prev) => prev != mc,
-        };
-        *last_mc = Some(mc);
-        if should_apply {
-            let level = cvar.as_i32().clamp(0, 3);
-            let next_budget = ParticleQualityBudget::from_level(level);
-            if *budget != next_budget {
-                *budget = next_budget;
-            }
-            let target_quality = next_budget.vfx_quality();
-            if *quality != target_quality {
-                *quality = target_quality;
+    if let Some(cvars) = cvars {
+        let cvar_gen = cvars.0.generation();
+        if *last_gen != Some(cvar_gen) {
+            *last_gen = Some(cvar_gen);
+            if let Some(cvar) = cvars.0.get("r_particleQuality") {
+                let mc = cvar.modification_count();
+                let should_apply = match *last_mc {
+                    None => mc > 0 || cvar.value() != cvar.reset_value(),
+                    Some(prev) => prev != mc,
+                };
+                *last_mc = Some(mc);
+                if should_apply {
+                    let level = cvar.as_i32().clamp(0, 3);
+                    let next_budget = ParticleQualityBudget::from_level(level);
+                    if *budget != next_budget {
+                        *budget = next_budget;
+                    }
+                    let target_quality = next_budget.vfx_quality();
+                    if *quality != target_quality {
+                        *quality = target_quality;
+                    }
+                }
             }
         }
     }
@@ -174,8 +179,11 @@ pub fn sync_particle_quality_system(
         if pool.max_lights() != cap {
             for evicted in pool.set_budget(cap, Vec3::ZERO) {
                 if let Some(entity) = evicted.entity {
-                    commands.entity(entity).despawn();
+                    commands.entity(entity).try_despawn();
                 }
+            }
+            for extra in pool.drain_excess_free_entities() {
+                commands.entity(extra).try_despawn();
             }
         }
     }
