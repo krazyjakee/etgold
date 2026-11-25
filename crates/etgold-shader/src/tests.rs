@@ -878,6 +878,51 @@ fn parses_stock_directives_and_script_quirks_without_warnings() {
 }
 
 #[test]
+fn legacy_renderer2_light_directives_parse_without_warnings() {
+    // Verbatim from the ET:Legacy mod pak `scripts/legacy_r2_light.shader`.
+    let script = r"
+        lights/defaultDynamicLight
+        {
+            {
+                stage attenuationMapZ
+                map lights/squarelight1a
+                edgeClamp
+            }
+            {
+                stage attenuationMapXY
+                forceHighQuality
+                map lights/round
+                colored
+                zeroClamp
+            }
+        }
+        lights/defaultPointLight
+        {
+            lightFalloffImage	lights/squarelight1a
+            {
+                stage attenuationMapXY
+                forceHighQuality
+                map lights/squarelight1
+                colored
+                zeroClamp
+            }
+        }
+    ";
+    let mut warned = HashSet::new();
+    let defs = parse_shader_script_with_warnings(script, &mut warned);
+    assert!(warned.is_empty(), "unexpected warnings: {warned:?}");
+    assert_eq!(defs.len(), 2);
+    assert_eq!(defs[0].stages.len(), 2);
+    assert_eq!(
+        defs[0].stages[1].map,
+        Some(MapSource::Map("lights/round".to_owned()))
+    );
+    assert_eq!(defs[0].stages[1].rgb_gen, RgbGen::Entity);
+    assert_eq!(defs[0].stages[1].alpha_gen, AlphaGen::Entity);
+    assert_eq!(defs[1].stages.len(), 1);
+}
+
+#[test]
 fn unknown_tokens_still_warn_once() {
     let mut warned = HashSet::new();
     let _ = parse_shader_script_with_warnings(

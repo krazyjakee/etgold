@@ -11,6 +11,12 @@ use super::image_quality::{BrightnessSettings, RenderCvarState};
 use super::lighting::{MapPointLight, MapSunLight};
 use super::sky::SkyPortalCamera;
 
+/// Material `lightmap_exposure` that cancels the camera's default [`bevy::camera::Exposure`]
+/// (`EV100` 9.7: `2^-9.7 / 1.2`), so baked light decoded by
+/// [`super::lighting::lightmap_texel_to_linear_hdr`] modulates textures exactly like ET's
+/// gamma-space `texture * lightmap` (Classic uses exactly one unit).
+pub const ET_UNIT_LIGHT_EXPOSURE: f32 = 998.1;
+
 /// Selectable visual quality presets for ETGold's hybrid renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualPreset {
@@ -62,7 +68,7 @@ impl VisualPreset {
                 directional_shadows: true,
                 shadow_map_size: 4096,
                 sun_illuminance_scale: 1.15,
-                lightmap_exposure: 2900.0,
+                lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 1900.0,
                 water_quality: 1.0,
                 max_point_lights: 32,
@@ -78,7 +84,7 @@ impl VisualPreset {
                 directional_shadows: true,
                 shadow_map_size: 2048,
                 sun_illuminance_scale: 1.0,
-                lightmap_exposure: 2800.0,
+                lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 1800.0,
                 water_quality: 0.55,
                 max_point_lights: 16,
@@ -94,7 +100,7 @@ impl VisualPreset {
                 directional_shadows: false,
                 shadow_map_size: 1024,
                 sun_illuminance_scale: 0.35,
-                lightmap_exposure: 3200.0,
+                lightmap_exposure: ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 2200.0,
                 water_quality: 0.0,
                 max_point_lights: 0,
@@ -125,7 +131,8 @@ pub struct PresetProfile {
     pub shadow_map_size: usize,
     /// Multiplier applied to the map sun's calibrated base illuminance.
     pub sun_illuminance_scale: f32,
-    /// Multiplier applied to baked BSP lightmaps in `Q3EnhancedMaterial`.
+    /// Multiplier applied to baked BSP lightmaps and vertex light in `Q3EnhancedMaterial`
+    /// ([`ET_UNIT_LIGHT_EXPOSURE`] = stock ET brightness).
     pub lightmap_exposure: f32,
     /// Global ambient brightness (cd/m^2) for non-lightmapped dynamic entities.
     pub ambient_brightness: f32,
@@ -153,7 +160,7 @@ impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             preset: VisualPreset::Enhanced,
-            lightmap_overbright: 1.8,
+            lightmap_overbright: super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT,
             pvs_culling_enabled: true,
         }
     }
@@ -408,6 +415,9 @@ mod tests {
         assert!(!classic.directional_shadows);
         assert_eq!(classic.water_quality, 0.0);
         assert_eq!(classic.max_point_lights, 0);
+        // Classic baked light is exactly one ET unit against Bevy's default camera exposure.
+        let unit = classic.lightmap_exposure * bevy::camera::Exposure::default().exposure();
+        assert!((unit - 1.0).abs() < 1e-3, "classic ET unit light = {unit}");
         assert!(!classic.procedural_normals);
     }
 

@@ -25,11 +25,11 @@ use etgold_shader::eval::{
     anim_map_frame, blend_factor_code, evaluate_alpha_gen, evaluate_rgb_gen, has_autosprite,
 };
 use etgold_shader::{
-    AlphaFunc, AlphaGen, BlendFunc, CullMode, MapSource, RgbGen, ShaderDef, ShaderStage,
-    SurfaceParms, TcGen, TcMod,
+    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, MapSource, RgbGen, ShaderDef,
+    ShaderStage, SurfaceParms, TcGen, TcMod,
 };
 
-use super::presets::RenderSettings;
+use super::presets::{RenderSettings, VisualPreset};
 
 /// Stable UUID handle for the embedded `q3_enhanced.wgsl` WESL/WGSL material extension shader.
 pub const Q3_ENHANCED_SHADER_HANDLE: Handle<Shader> =
@@ -65,6 +65,17 @@ pub const Q3_FLAG_FULLBRIGHT: u32 = 1 << 10;
 pub const Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX: u32 = 1 << 11;
 /// Uniform flag: `distanceCull` foliage fade (`fade_params`, radix in `UV_1.x`).
 pub const Q3_FLAG_DISTANCE_CULL: u32 = 1 << 12;
+/// Uniform flag: first-stage `blendFunc GL_ZERO GL_ONE_MINUS_SRC_COLOR` (inverse filter, e.g.
+/// fueldump `snow_track03` tyre tracks): the multiply blend receives `1 - src` (gamma space).
+pub const Q3_FLAG_BASE_INVERT_FILTER: u32 = 1 << 13;
+/// Uniform flag: multiplicative first-stage blend; texture alpha is ignored (forced to `1`).
+pub const Q3_FLAG_BASE_OPAQUE_ALPHA: u32 = 1 << 14;
+/// Uniform flag (Classic preset): baked light is applied as ET's exact gamma-space
+/// `texture * light` and output directly (no Bevy PBR lighting).
+pub const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1 << 15;
+/// Uniform flag: surface receives baked light (lightmap or vertex light); lets preset changes
+/// toggle [`Q3_FLAG_ET_GAMMA_LIGHT`] live.
+pub const Q3_FLAG_BAKED_LIGHT: u32 = 1 << 16;
 
 /// Maximum number of extra (non-base, non-lightmap) stages composited per material.
 pub const Q3_MAX_STAGE_LAYERS: usize = 3;
@@ -248,6 +259,32 @@ pub const fn map_cull_mode(cull: CullMode) -> (Option<Face>, bool) {
     }
 }
 
+/// Returns `true` for `blendFunc GL_ZERO GL_ONE_MINUS_SRC_COLOR` (`dst * (1 - src)`).
+#[must_use]
+pub fn is_inverse_filter(blend: BlendFunc) -> bool {
+    matches!(
+        (blend.src, blend.dst),
+        (BlendFactor::Zero, BlendFactor::OneMinusSrcColor)
+    )
+}
+
+/// `blendFunc` of the first visible stage when it blends against the world (i.e. it is the
+/// shader's first stage; after a `$lightmap` stage it blends against the lightmap instead).
+#[must_use]
+pub fn world_blend_func(shader: &ShaderDef) -> Option<BlendFunc> {
+    let first = shader.stages.first()?;
+    if matches!(first.map, Some(MapSource::Lightmap)) {
+        return None;
+    }
+    first.blend_func
+}
+
+/// Returns `true` if the surface multiplies the framebuffer (`filter` / inverse filter).
+#[must_use]
+pub fn is_multiplicative_surface(shader: &ShaderDef) -> bool {
+    world_blend_func(shader).is_some_and(|b| b.is_filter() || is_inverse_filter(b))
+}
+
 /// Derive a Bevy [`AlphaMode`] from a compiled Quake 3 / W:ET [`ShaderDef`].
 #[must_use]
 pub fn map_alpha_mode(shader: &ShaderDef) -> AlphaMode {
@@ -280,8 +317,10 @@ pub fn map_alpha_mode(shader: &ShaderDef) -> AlphaMode {
             if blend.is_additive() {
                 return AlphaMode::Add;
             }
-            if blend.is_filter() {
-                // `blendFunc filter` decals multiply the framebuffer.
+            if blend.is_filter() || is_inverse_filter(blend) {
+                // `blendFunc filter` decals multiply the framebuffer; inverse filters
+                // (`GL_ZERO GL_ONE_MINUS_SRC_COLOR` tyre tracks) multiply by `1 - src`, which
+                // the shader outputs under `Q3_FLAG_BASE_INVERT_FILTER`.
                 return AlphaMode::Multiply;
             }
             if blend.is_translucent() {
@@ -457,11 +496,12 @@ impl VertexColorEncoding {
                 [rgba[0], rgba[1], rgba[2]],
                 self.overbright,
             ),
-            VertexRgbUse::Tint => [
-                (f32::from(rgba[0]) / 255.0).powf(2.2),
-                (f32::from(rgba[1]) / 255.0).powf(2.2),
-                (f32::from(rgba[2]) / 255.0).powf(2.2),
-            ],
+            // ET colour-shifts every world vertex colour (`R_ColorShiftLightingBytes`), so
+            // `rgbGen vertex` tints use the same normalised overbright curve (never above 1).
+            VertexRgbUse::Tint => super::lighting::lightmap_texel_to_linear_hdr(
+                [rgba[0], rgba[1], rgba[2]],
+                self.overbright,
+            ),
         };
         let a = if self.alpha {
             f32::from(rgba[3]) / 255.0
@@ -712,10 +752,12 @@ pub fn extract_q3_uniform(
 
     let model = lighting_model(shader, has_lightmap);
     match model {
-        Q3LightingModel::VertexLight => u.flags |= Q3_FLAG_VERTEX_LIGHT,
+        Q3LightingModel::VertexLight => u.flags |= Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_BAKED_LIGHT,
         Q3LightingModel::Fullbright => u.flags |= Q3_FLAG_FULLBRIGHT,
-        Q3LightingModel::Lightmap | Q3LightingModel::Realtime => {}
+        Q3LightingModel::Lightmap => u.flags |= Q3_FLAG_BAKED_LIGHT,
+        Q3LightingModel::Realtime => {}
     }
+    u.flags = with_et_gamma_light(u.flags, settings.preset);
     u.light_params.x = settings.lightmap_exposure();
     if let Some(cull) = shader.distance_cull {
         u.flags |= Q3_FLAG_DISTANCE_CULL;
@@ -744,6 +786,14 @@ pub fn extract_q3_uniform(
     }
     u.light_params.y = plan.layers.len() as f32;
 
+    if let Some(blend) = world_blend_func(shader) {
+        if is_inverse_filter(blend) {
+            u.flags |= Q3_FLAG_BASE_INVERT_FILTER | Q3_FLAG_BASE_OPAQUE_ALPHA;
+        } else if blend.is_filter() {
+            u.flags |= Q3_FLAG_BASE_OPAQUE_ALPHA;
+        }
+    }
+
     // Give water a gentle default scroll/turbulence if the stock shader did not specify tcMod.
     if shader.pbr_hint.is_water
         && (u.flags & Q3_FLAG_HAS_TC_TURB) == 0
@@ -755,6 +805,16 @@ pub fn extract_q3_uniform(
     }
 
     u
+}
+
+/// Sets [`Q3_FLAG_ET_GAMMA_LIGHT`] for baked-lit surfaces in the Classic preset only.
+#[must_use]
+pub const fn with_et_gamma_light(flags: u32, preset: VisualPreset) -> u32 {
+    if (flags & Q3_FLAG_BAKED_LIGHT) != 0 && matches!(preset, VisualPreset::Classic) {
+        flags | Q3_FLAG_ET_GAMMA_LIGHT
+    } else {
+        flags & !Q3_FLAG_ET_GAMMA_LIGHT
+    }
 }
 
 /// Parameters bundled for constructing a [`Q3EnhancedMaterial`].
@@ -780,7 +840,13 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     } else {
         map_cull_mode(inputs.shader.cull)
     };
-    let unlit = lighting_model(inputs.shader, inputs.has_lightmap) == Q3LightingModel::Fullbright;
+    // ET draws vertex-lit surfaces as `texture * vertex light` only: no dynamic sun / ambient
+    // (which washed foliage out to white), so they are composited unlit in the shader just
+    // like fullbright stages. Framebuffer multipliers (filters) are never lit either.
+    let unlit = matches!(
+        lighting_model(inputs.shader, inputs.has_lightmap),
+        Q3LightingModel::Fullbright | Q3LightingModel::VertexLight
+    ) || is_multiplicative_surface(inputs.shader);
     let alpha_mode = map_alpha_mode(inputs.shader);
     let depth_bias = depth_bias_from_shader(inputs.shader);
 
@@ -792,19 +858,22 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         Color::WHITE
     };
 
-    let (emissive, emissive_texture) = if hint.is_emissive {
-        let strength = inputs
-            .shader
-            .surface_light
-            .map(|v| (v / 250.0).clamp(0.8, 4.5))
-            .unwrap_or(1.6);
-        (
-            LinearRgba::rgb(strength, strength * 0.92, strength * 0.80),
-            Some(inputs.diffuse_texture.clone()),
-        )
-    } else {
-        (LinearRgba::BLACK, None)
-    };
+    // `q3map_surfacelight` only feeds the light compiler in ET; Classic shows no extra glow
+    // (stage-level glow is still composited from the shader's own additive stages).
+    let (emissive, emissive_texture) =
+        if hint.is_emissive && inputs.settings.preset != VisualPreset::Classic {
+            let strength = inputs
+                .shader
+                .surface_light
+                .map(|v| (v / 250.0).clamp(0.8, 4.5))
+                .unwrap_or(1.6);
+            (
+                LinearRgba::rgb(strength, strength * 0.92, strength * 0.80),
+                Some(inputs.diffuse_texture.clone()),
+            )
+        } else {
+            (LinearRgba::BLACK, None)
+        };
 
     // When a roughness/metallic texture is attached, Bevy multiplies scalar * texel.
     // Set scalar roughness/metallic to 1.0 when the procedural map already bakes them,
@@ -818,6 +887,25 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         )
     };
 
+    // Classic reproduces ET's `texture * light` exactly: PBR hints would darken lightmapped
+    // "metal" surfaces (Bevy scales lightmap diffuse by `1 - metallic`) and add sun specular.
+    // Enhanced / Ultra keep a hint of metalness on baked-lit surfaces only: with no environment
+    // map, a 0.8-metallic lightmapped prop (fueldump fuel tanks) would otherwise render black.
+    let classic = inputs.settings.preset == VisualPreset::Classic;
+    let baked = matches!(
+        lighting_model(inputs.shader, inputs.has_lightmap),
+        Q3LightingModel::Lightmap | Q3LightingModel::VertexLight
+    );
+    let (metallic, reflectance, metallic_roughness_texture) = if classic {
+        (0.0, 0.0, None)
+    } else {
+        (
+            if baked { metallic * 0.3 } else { metallic },
+            hint.reflectance.clamp(0.0, 1.0),
+            inputs.roughness_texture,
+        )
+    };
+
     let base = StandardMaterial {
         base_color,
         base_color_texture: Some(inputs.diffuse_texture),
@@ -825,15 +913,16 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         emissive_texture,
         perceptual_roughness,
         metallic,
-        metallic_roughness_texture: inputs.roughness_texture,
-        reflectance: hint.reflectance.clamp(0.0, 1.0),
+        metallic_roughness_texture,
+        reflectance,
         normal_map_texture: inputs.normal_texture,
         cull_mode,
         double_sided,
         alpha_mode,
         depth_bias,
         lightmap_exposure: inputs.settings.lightmap_exposure(),
-        fog_enabled: !inputs.shader.no_fog,
+        // Fog colour mixed into a multiply blend would tint the framebuffer.
+        fog_enabled: !inputs.shader.no_fog && alpha_mode != AlphaMode::Multiply,
         unlit,
         ..default()
     };
@@ -1180,6 +1269,8 @@ pub fn update_q3_materials_system(
             material.extension.params.runtime.y = 1.0;
             material.extension.params.runtime.z = water_quality;
             material.extension.params.light_params.x = lightmap_exposure;
+            material.extension.params.flags =
+                with_et_gamma_light(material.extension.params.flags, settings.preset);
             material.base.lightmap_exposure = lightmap_exposure;
         }
     }
@@ -1188,7 +1279,7 @@ pub fn update_q3_materials_system(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use etgold_shader::{BlendFactor, DeformVertexes, ShaderLibrary, WaveForm, WaveFunc};
+    use etgold_shader::{DeformVertexes, ShaderLibrary, WaveForm, WaveFunc};
     use image::{Rgba, RgbaImage};
 
     fn library(script: &str) -> ShaderLibrary {
@@ -1364,6 +1455,16 @@ mod tests {
         assert_eq!(lighting_model(wires, false), Q3LightingModel::VertexLight);
         let u = extract_q3_uniform(wires, false, &RenderSettings::default());
         assert_ne!(u.flags & Q3_FLAG_VERTEX_LIGHT, 0);
+        assert_ne!(u.flags & Q3_FLAG_BAKED_LIGHT, 0);
+        // ET gamma-space light only in Classic, toggled live by preset changes.
+        assert_eq!(u.flags & Q3_FLAG_ET_GAMMA_LIGHT, 0);
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+        let uc = extract_q3_uniform(wires, false, &classic);
+        assert_ne!(uc.flags & Q3_FLAG_ET_GAMMA_LIGHT, 0);
+        assert_eq!(
+            with_et_gamma_light(uc.flags, VisualPreset::Enhanced) & Q3_FLAG_ET_GAMMA_LIGHT,
+            0
+        );
         assert_eq!(u.flags & Q3_FLAG_VERTEX_TINT, 0);
         // ET: rgbGen vertex implies alphaGen vertex.
         assert_ne!(u.flags & Q3_FLAG_BASE_ALPHA_VERTEX, 0);
@@ -1381,6 +1482,11 @@ mod tests {
             .expect("bush");
         assert!(shader_uses_lightmap(bush));
         assert_eq!(lighting_model(bush, false), Q3LightingModel::VertexLight);
+        // Vertex light follows ET's gamma-space x4 shift: 16 -> 64/255, never above 1.
+        let enc = VertexColorEncoding::for_shader(bush, false, 4.0);
+        let dark = enc.encode([16, 16, 16, 255]);
+        assert!((dark[0] - (64.0_f32 / 255.0).powf(2.2)).abs() < 1e-5);
+        assert!(enc.encode([255, 200, 100, 255])[0] <= 1.0);
         assert_eq!(lighting_model(bush, true), Q3LightingModel::Lightmap);
         assert_eq!(
             VertexColorEncoding::for_shader(bush, true, 1.8).encode([16, 16, 18, 255]),
@@ -1397,6 +1503,34 @@ mod tests {
 
         let decal = lib.get("textures/test/filter_decal").expect("decal");
         assert_eq!(map_alpha_mode(decal), AlphaMode::Multiply);
+        let u = extract_q3_uniform(decal, false, &RenderSettings::default());
+        assert_ne!(u.flags & Q3_FLAG_BASE_OPAQUE_ALPHA, 0);
+        assert_eq!(u.flags & Q3_FLAG_BASE_INVERT_FILTER, 0);
+
+        // fueldump `snow_track03`: inverse filter tyre tracks multiply by `1 - src` instead of
+        // being drawn as (black) alpha-blended texture.
+        let tracks = library(
+            r"
+            textures/snow_sd/snow_track03
+            {
+                surfaceparm trans
+                polygonOffset
+                sort decal
+                {
+                    map textures/snow_sd/snow_track03.tga
+                    blendFunc GL_ZERO GL_ONE_MINUS_SRC_COLOR
+                    rgbGen identity
+                }
+            }
+            ",
+        );
+        let track = tracks.get("textures/snow_sd/snow_track03").expect("track");
+        assert_eq!(map_alpha_mode(track), AlphaMode::Multiply);
+        assert!(is_multiplicative_surface(track));
+        assert_eq!(lighting_model(track, false), Q3LightingModel::Fullbright);
+        let u = extract_q3_uniform(track, false, &RenderSettings::default());
+        assert_ne!(u.flags & Q3_FLAG_BASE_INVERT_FILTER, 0);
+        assert_ne!(u.flags & Q3_FLAG_BASE_OPAQUE_ALPHA, 0);
 
         // Lightmap-first shaders stay opaque even though the texture stage uses a filter blend.
         let lm_first = library(
