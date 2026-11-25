@@ -1,7 +1,10 @@
 //! Server browser backend glue (#61): the Refresh / LAN buttons drive
 //! [`etgold_net::BrowserService`] (multi-master `getservers` / `getserversExt`, dual-stack
 //! sockets, batched `getinfo` pings, LAN broadcast and on-demand `getstatus`), polled once per
-//! frame, and every reply is streamed into [`ServerBrowserState`] rows.
+//! frame, and every reply is streamed into [`ServerBrowserState`] rows. Raw `getinfo` /
+//! `getstatus` info strings, row sources and the refresh time go to
+//! [`crate::ui::browser::BrowserExtras`] for the ET:Legacy filters and details pane (#87);
+//! [`BrowserPingRequest`] re-pings favourites, recents or a single row.
 
 use std::net::SocketAddr;
 use std::sync::Mutex;
@@ -11,7 +14,18 @@ use bevy::prelude::*;
 use etgold_net::{BrowserConfig, BrowserEvent, BrowserServer, BrowserService, ServerSource};
 use tracing::warn;
 
+use crate::ui::browser::BrowserExtras;
 use crate::ui::{CvarStore, ServerBrowserState, ServerEntry};
+
+/// Ping (`getinfo`) explicit servers, e.g. favourites, recents or the selected row, optionally
+/// also requesting their `getstatus` player list.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct BrowserPingRequest {
+    /// Servers to (re-)ping.
+    pub addresses: Vec<SocketAddr>,
+    /// Also send `getstatus` (player list + full serverinfo).
+    pub with_status: bool,
+}
 
 /// Ping shown for servers that did not answer within `cl_maxPing`.
 pub const UNREACHABLE_PING_MS: u32 = 999;
@@ -58,6 +72,20 @@ impl MasterRefresh {
     pub fn request_status(&mut self, cvars: &CvarStore, addr: SocketAddr) {
         if let Some(svc) = self.service(cvars) {
             svc.request_status(addr, Instant::now());
+        }
+    }
+
+    /// Re-pings `addrs` (adding them as manual rows when unknown) and optionally requests
+    /// their `getstatus`.
+    pub fn ping_servers(&mut self, cvars: &CvarStore, addrs: &[SocketAddr], with_status: bool) {
+        let Some(svc) = self.service(cvars) else {
+            return;
+        };
+        for &addr in addrs {
+            svc.browser_mut().ping_server(addr);
+            if with_status {
+                svc.request_status(addr, Instant::now());
+            }
         }
     }
 
@@ -139,10 +167,53 @@ pub fn apply_browser_event(
     }
 }
 
+/// Records the raw info strings, row source and refresh time of one [`BrowserEvent`].
+pub fn record_browser_extras(
+    extras: &mut BrowserExtras,
+    service_rows: &[BrowserServer],
+    event: &BrowserEvent,
+) {
+    match event {
+        BrowserEvent::ServerInfo { address, .. } => {
+            if let Some(row) = service_rows.iter().find(|s| s.address == *address) {
+                extras.row_sources.insert(row.address, row.source);
+                if let Some(info) = &row.info {
+                    extras.infos.insert(row.address, info.clone());
+                }
+            }
+        }
+        BrowserEvent::Status(status) => {
+            extras.status_infos.insert(status.address, status.info.clone());
+        }
+        BrowserEvent::ServerBlocked(address) => {
+            extras.infos.remove(address);
+            extras.status_infos.remove(address);
+        }
+        BrowserEvent::RefreshComplete => extras.last_refresh = Some(Instant::now()),
+        _ => {}
+    }
+}
+
+/// `Update`: forwards [`BrowserPingRequest`]s to the browser service.
+pub fn handle_browser_ping_requests_system(
+    mut requests: MessageReader<BrowserPingRequest>,
+    refresh: Option<ResMut<MasterRefresh>>,
+    cvars: Res<CvarStore>,
+) {
+    let Some(mut refresh) = refresh else {
+        requests.clear();
+        return;
+    };
+    for req in requests.read() {
+        refresh.ping_servers(&cvars, &req.addresses, req.with_status);
+    }
+}
+
 /// `Update`: polls the browser sockets and streams rows into [`ServerBrowserState`].
 pub fn poll_master_refresh_system(
     mut refresh: ResMut<MasterRefresh>,
     mut browser: ResMut<ServerBrowserState>,
+    mut extras: Option<ResMut<BrowserExtras>>,
 ) {
     let Some(svc) = refresh.service.as_mut().and_then(|m| m.get_mut().ok()) else {
         return;
@@ -153,6 +224,9 @@ pub fn poll_master_refresh_system(
     }
     let rows = svc.browser().servers();
     for event in events {
+        if let Some(extras) = extras.as_deref_mut() {
+            record_browser_extras(extras, rows, &event);
+        }
         apply_browser_event(&mut browser, rows, event);
     }
 }
@@ -247,5 +321,36 @@ mod tests {
         assert_eq!(browser.selected_players, players);
         apply_browser_event(&mut browser, &rows, BrowserEvent::RefreshComplete);
         assert_eq!(browser.status_message, "1 of 1 servers responded.");
+    }
+
+    #[test]
+    fn extras_record_info_source_status_and_refresh_time() {
+        let mut extras = BrowserExtras::default();
+        let rows = vec![server(PingState::Replied(42))];
+        let address = rows[0].address;
+        record_browser_extras(
+            &mut extras,
+            &rows,
+            &BrowserEvent::ServerInfo {
+                address,
+                ping_ms: 42,
+            },
+        );
+        assert_eq!(extras.row_sources.get(&address), Some(&ServerSource::Lan));
+        assert_eq!(extras.infos[&address].get("humans"), Some("3"));
+        record_browser_extras(
+            &mut extras,
+            &rows,
+            &BrowserEvent::Status(ServerStatus {
+                address,
+                info: InfoString::parse(r"\g_antilag\1"),
+                players: Vec::new(),
+                ping_ms: 10,
+            }),
+        );
+        assert_eq!(extras.status_infos[&address].get("g_antilag"), Some("1"));
+        assert!(extras.last_refresh.is_none());
+        record_browser_extras(&mut extras, &rows, &BrowserEvent::RefreshComplete);
+        assert!(extras.last_refresh.is_some());
     }
 }

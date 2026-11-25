@@ -1,5 +1,8 @@
 //! Settings UI (Graphics Presets, 5 Audio Buses, Controls/Keybind Remapper, HUD) and
-//! `etconfig.cfg` Importer (Issue #34).
+//! `etconfig.cfg` Importer (Issue #34), plus the Display (`r_mode`, window mode, monitor,
+//! `r_scale`, vsync / FPS cap, gamma calibration, keep-settings confirm, `vid_restart`),
+//! Network, Game, Downloads, Screenshots and Console tabs and the categorised primary /
+//! secondary keybind editor (#89).
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
@@ -9,11 +12,16 @@ use crate::input::{BindKeyInput, InputKey, InputSettings, KeyBindTable, PadKeyIn
 use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays,
 };
-use crate::ui::theme::egui_colors;
+use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::video::{
+    self, VideoSettings, VideoState, mode_label, parse_window_location, snapshot_video_cvars,
+};
 
 /// Active tab inside the Settings modal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
+    /// Resolution, window mode, monitor, render scale, vsync / FPS cap, gamma.
+    Display,
     /// Graphics presets, shadows, SSAO, bloom, AA, water, particles, FOV.
     #[default]
     Graphics,
@@ -23,6 +31,16 @@ pub enum SettingsTab {
     Controls,
     /// HUD scale and crosshair customization.
     Hud,
+    /// `rate` / `snaps` / `cl_maxpackets` / `cl_timeNudge` presets.
+    Network,
+    /// Player name, `cl_run`, weapon autoswitch / autoreload, `cg_autoAction`.
+    Game,
+    /// `cl_allowDownload` / `cl_wwwDownload`.
+    Downloads,
+    /// `r_screenshotFormat`, JPEG quality, automatic screenshots.
+    Screenshots,
+    /// Console look and notify lines.
+    Console,
     /// Legacy `etconfig.cfg` importer & report viewer.
     ConfigImport,
 }
@@ -111,6 +129,10 @@ pub struct SettingsDraft {
 
     /// Action currently awaiting a key press in the interactive keybind remapper.
     pub listening_for_command: Option<String>,
+    /// Which key of that action is being rebound (`0` = primary, `1` = secondary).
+    pub listening_slot: usize,
+    /// Display tab edits, applied with "Apply" (loaded from the cvars when the tab opens).
+    pub display: Option<DisplayDraft>,
     /// File path or pasted text buffer for `etconfig.cfg` import.
     pub import_path: String,
     /// Raw pasted `etconfig.cfg` contents for direct import.
@@ -139,6 +161,8 @@ impl Default for SettingsDraft {
             voice_volume: 1.0,
             ui_volume: 0.75,
             listening_for_command: None,
+            listening_slot: 0,
+            display: None,
             import_path: String::new(),
             import_text: String::new(),
             last_import_report: None,
@@ -266,8 +290,6 @@ fn is_safe_import_cvar(name: &str) -> bool {
         "r_ext_",
         "r_nv_",
         "r_ati_",
-        "r_custom",
-        "r_mode",
         "vid_",
         "in_dgamouse",
         "in_mouse",
@@ -303,6 +325,19 @@ fn is_safe_import_cvar(name: &str) -> bool {
         "r_antialiasing",
         "r_waterquality",
         "r_particlequality",
+        // Display (#89): r_mode / r_customwidth / r_customheight & window mode.
+        "r_mode",
+        "r_customwidth",
+        "r_customheight",
+        "r_fullscreen",
+        "r_noborder",
+        "r_centerwindow",
+        "r_windowlocation",
+        "r_scale",
+        "r_swapinterval",
+        "r_gamma",
+        "r_intensity",
+        "com_maxfps",
     ];
     ALLOWED_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
@@ -340,7 +375,7 @@ pub fn capture_keybind_remap_system(
         .or_else(|| pad_keys.0.get_just_pressed().next().map(|&pad| InputKey::Pad(pad)));
 
     if let Some(key) = captured {
-        binds.bind(key, target_cmd);
+        rebind_slot(&mut binds, &target_cmd, draft.listening_slot, key);
         draft.listening_for_command = None;
     }
 }
@@ -356,6 +391,9 @@ pub fn render_settings_window_system(
     mut binds: ResMut<KeyBindTable>,
     mut hud: ResMut<HudViewModel>,
     mut preset_writer: MessageWriter<GraphicsPresetChangedEvent>,
+    mut video: Option<ResMut<VideoState>>,
+    time: Res<Time>,
+    monitors: Query<(Entity, &bevy::window::Monitor, Has<bevy::window::PrimaryMonitor>)>,
 ) {
     if !overlays.show_settings {
         return;
@@ -370,15 +408,21 @@ pub fn render_settings_window_system(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(true)
-        .default_size([720.0, 520.0])
+        .default_size([760.0, 560.0])
         .show(ctx, |ui| {
             // Tab strip
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (tab, label) in [
+                    (SettingsTab::Display, "Display"),
                     (SettingsTab::Graphics, "Graphics"),
                     (SettingsTab::Audio, "Audio (5 Buses)"),
                     (SettingsTab::Controls, "Mouse & Keybinds"),
                     (SettingsTab::Hud, "HUD & Crosshair"),
+                    (SettingsTab::Game, "Game"),
+                    (SettingsTab::Network, "Network"),
+                    (SettingsTab::Downloads, "Downloads"),
+                    (SettingsTab::Screenshots, "Screenshots"),
+                    (SettingsTab::Console, "Console"),
                     (SettingsTab::ConfigImport, "Import etconfig.cfg"),
                 ] {
                     if ui
@@ -386,12 +430,31 @@ pub fn render_settings_window_system(
                         .clicked()
                     {
                         draft.active_tab = tab;
+                        if tab == SettingsTab::Display {
+                            draft.display = None;
+                        }
                     }
                 }
             });
             ui.separator();
 
             match draft.active_tab {
+                SettingsTab::Display => {
+                    let monitor_names = monitor_names(&monitors);
+                    render_display_tab(
+                        ui,
+                        &mut draft,
+                        &mut cvars.0,
+                        video.as_deref_mut(),
+                        time.elapsed_secs_f64(),
+                        &monitor_names,
+                    );
+                }
+                SettingsTab::Network => render_network_tab(ui, &mut cvars.0),
+                SettingsTab::Game => render_game_tab(ui, &mut cvars.0),
+                SettingsTab::Downloads => render_downloads_tab(ui, &mut cvars.0),
+                SettingsTab::Screenshots => render_screenshots_tab(ui, &mut cvars.0),
+                SettingsTab::Console => render_console_tab(ui, &mut cvars.0),
                 SettingsTab::Graphics => {
                     render_graphics_tab(ui, &mut draft, &mut cvars.0, &mut preset_writer);
                 }
@@ -641,67 +704,72 @@ fn render_controls_tab(
     if let Some(cmd) = &draft.listening_for_command {
         ui.label(
             egui::RichText::new(format!(
-                "Press any key or mouse button to bind '{cmd}' (Esc to cancel)..."
+                "Press any key or mouse button to bind '{cmd}' ({}) — Esc to cancel...",
+                if draft.listening_slot == 0 { "primary" } else { "secondary" }
             ))
             .strong()
             .color(egui_colors::ACCENT_GOLD),
         );
     }
 
-    const CORE_ACTIONS: &[(&str, &str)] = &[
-        ("Move Forward", "+forward"),
-        ("Move Backward", "+back"),
-        ("Strafe Left", "+moveleft"),
-        ("Strafe Right", "+moveright"),
-        ("Jump", "+moveup"),
-        ("Crouch", "+movedown"),
-        ("Prone", "+prone"),
-        ("Sprint", "+sprint"),
-        ("Lean Left", "+leanleft"),
-        ("Lean Right", "+leanright"),
-        ("Primary Fire", "+attack"),
-        ("Alt Fire / WeapAlt", "weapalt"),
-        ("Reload", "+reload"),
-        ("Activate / Use", "+activate"),
-        ("Limbo Menu", "OpenLimboMenu"),
-        ("Scoreboard", "+scores"),
-        ("Quick Voice (vsay)", "mp_quickmessage"),
-        ("Vote Yes", "vote yes"),
-        ("Vote No", "vote no"),
-    ];
-
     egui::ScrollArea::vertical()
-        .max_height(220.0)
+        .id_salt("keybind_categories")
+        .max_height(260.0)
         .show(ui, |ui| {
-            egui::Grid::new("keybind_remapper_grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([16.0, 4.0])
-                .show(ui, |ui| {
-                    for &(label, command) in CORE_ACTIONS {
-                        ui.label(label);
-                        let key_label = binds
-                            .key_for_command(command)
-                            .map_or("---", InputKey::to_quake_name);
-                        ui.label(
-                            egui::RichText::new(key_label)
-                                .monospace()
-                                .color(egui_colors::ACCENT_GOLD),
-                        );
-                        let is_listening = draft.listening_for_command.as_deref() == Some(command);
-                        if ui
-                            .button(if is_listening {
-                                "Listening..."
-                            } else {
-                                "Rebind"
-                            })
-                            .clicked()
-                        {
-                            draft.listening_for_command = Some(command.to_owned());
-                        }
-                        ui.end_row();
-                    }
-                });
+            for (category, actions) in KEYBIND_CATEGORIES {
+                egui::CollapsingHeader::new(*category)
+                    .default_open(*category == "Move")
+                    .show(ui, |ui| {
+                        egui::Grid::new(format!("keybind_grid_{category}"))
+                            .num_columns(4)
+                            .striped(true)
+                            .spacing([16.0, 4.0])
+                            .show(ui, |ui| {
+                                for &(label, command) in *actions {
+                                    ui.label(label);
+                                    let keys = keys_for_command(binds, command);
+                                    for slot in 0..2 {
+                                        let listening = draft.listening_for_command.as_deref()
+                                            == Some(command)
+                                            && draft.listening_slot == slot;
+                                        let text = if listening {
+                                            "...".to_owned()
+                                        } else {
+                                            keys.get(slot)
+                                                .map_or("---", |k| k.to_quake_name())
+                                                .to_owned()
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new(text)
+                                                        .monospace()
+                                                        .color(egui_colors::ACCENT_GOLD),
+                                                )
+                                                .min_size(egui::vec2(90.0, 0.0)),
+                                            )
+                                            .on_hover_text(if slot == 0 {
+                                                "Primary key: click, then press a key"
+                                            } else {
+                                                "Secondary key: click, then press a key"
+                                            })
+                                            .clicked()
+                                        {
+                                            draft.listening_for_command = Some(command.to_owned());
+                                            draft.listening_slot = slot;
+                                        }
+                                    }
+                                    if ui
+                                        .add_enabled(!keys.is_empty(), egui::Button::new("Clear"))
+                                        .clicked()
+                                    {
+                                        clear_command(binds, command);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            }
         });
 }
 
@@ -868,6 +936,636 @@ fn render_import_tab(
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// #89: categorised keybinds, Display / Network / Game / Downloads / Screenshots / Console tabs.
+// ---------------------------------------------------------------------------------------------
+
+/// Categorised bindable actions (`etmain/ui/options_controls_*.menu`); covers every command
+/// bound by [`KeyBindTable::default_et`].
+pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Move",
+        &[
+            ("Forward", "+forward"),
+            ("Back", "+back"),
+            ("Move Left", "+moveleft"),
+            ("Move Right", "+moveright"),
+            ("Lean Left", "+leanleft"),
+            ("Lean Right", "+leanright"),
+            ("Jump", "+moveup"),
+            ("Crouch", "+movedown"),
+            ("Prone", "+prone"),
+            ("Walk", "+speed"),
+            ("Sprint", "+sprint"),
+        ],
+    ),
+    (
+        "Weapons",
+        &[
+            ("Attack", "+attack"),
+            ("Zoom", "+weapzoom"),
+            ("Switch to Alternate", "weapalt"),
+            ("Reload Weapon", "+reload"),
+            ("Binoculars Zoom", "+zoom"),
+            ("Use (Activate)", "+activate"),
+            ("Drop Objective", "dropobj"),
+            ("Selfkill", "kill"),
+            ("Next Weapon", "weapnext"),
+            ("Previous Weapon", "weapprev"),
+            ("Slot 1 - Melee", "weaponbank 1"),
+            ("Slot 2 - One Handed", "weaponbank 2"),
+            ("Slot 3 - Two Handed", "weaponbank 3"),
+            ("Slot 4 - Grenade", "weaponbank 4"),
+            ("Slot 5 - Special 1", "weaponbank 5"),
+            ("Slot 6 - Special 2", "weaponbank 6"),
+            ("Slot 7 - Special 3", "weaponbank 7"),
+            ("Slot 8 - Binoculars", "weaponbank 8"),
+        ],
+    ),
+    (
+        "Chat",
+        &[
+            ("Chat", "messagemode"),
+            ("Team Chat", "messagemode2"),
+            ("Fireteam Chat", "messagemode3"),
+            ("Quick Chat", "mp_quickmessage"),
+            ("Fireteam Quick Chat", "mp_fireteammsg"),
+        ],
+    ),
+    (
+        "Fireteam",
+        &[
+            ("Fire-Team Admin", "mp_fireteamadmin"),
+            ("Select All Members", "selectbuddy -2"),
+            ("Deselect All Members", "selectbuddy -1"),
+            ("Select Member #1", "selectbuddy 0"),
+            ("Select Member #2", "selectbuddy 1"),
+            ("Select Member #3", "selectbuddy 2"),
+            ("Select Member #4", "selectbuddy 3"),
+            ("Select Member #5", "selectbuddy 4"),
+            ("Select Member #6", "selectbuddy 5"),
+        ],
+    ),
+    (
+        "Popups & Menus",
+        &[
+            ("Show Scores", "+scores"),
+            ("Show Limbo Menu", "OpenLimboMenu"),
+            ("Show Command Map", "+mapexpand"),
+            ("Compass Map Zoom In", "MapZoomIn"),
+            ("Compass Map Zoom Out", "MapZoomOut"),
+            ("Player Stats", "+stats"),
+            ("Top Shots", "+topshots"),
+            ("Objectives", "+objectives"),
+            ("Team Selection", "teammenu"),
+            ("Class Selection", "classmenu"),
+            ("Spawn Selection", "spawnmenu"),
+            ("Call Vote Menu", "callvotemenu"),
+        ],
+    ),
+    (
+        "Miscellaneous",
+        &[
+            ("Vote Yes", "vote yes"),
+            ("Vote No", "vote no"),
+            ("Ready", "ready"),
+            ("Not Ready", "notready"),
+            ("Take Screenshot", "autoScreenshot"),
+            ("Record Replay", "toggleRecord"),
+            ("Enemy Spawntimer Reset", "timerReset"),
+            ("Console", "toggleconsole"),
+        ],
+    ),
+];
+
+/// Keys bound to `command` (ASCII case-insensitive), ordered by key name.
+#[must_use]
+pub fn keys_for_command(binds: &KeyBindTable, command: &str) -> Vec<InputKey> {
+    binds
+        .sorted_entries()
+        .into_iter()
+        .filter(|(_, cmd)| cmd.trim().eq_ignore_ascii_case(command))
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// Binds `key` as the `slot`-th key of `command`, replacing the key currently in that slot.
+pub fn rebind_slot(binds: &mut KeyBindTable, command: &str, slot: usize, key: InputKey) {
+    let keys = keys_for_command(binds, command);
+    if keys.contains(&key.canonical()) {
+        return;
+    }
+    if let Some(&old) = keys.get(slot) {
+        binds.unbind(old);
+    }
+    binds.bind(key, command);
+}
+
+/// Unbinds every key bound to `command`.
+pub fn clear_command(binds: &mut KeyBindTable, command: &str) {
+    for key in keys_for_command(binds, command) {
+        binds.unbind(key);
+    }
+}
+
+/// Registers settings cvars not owned by another module.
+pub fn register_settings_cvars(reg: &mut CvarRegistry) {
+    for (name, default, flags) in [
+        ("cl_wwwDownload", "1", CvarFlags::ARCHIVE),
+        ("cg_autoswitch", "1", CvarFlags::ARCHIVE),
+        ("cg_autoFolders", "1", CvarFlags::ARCHIVE),
+    ] {
+        let _ = reg.register(name, default, flags);
+    }
+}
+
+/// Window mode choice of the Display tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayWindowMode {
+    /// `r_fullscreen 0; r_noborder 0`.
+    Windowed,
+    /// `r_fullscreen 0; r_noborder 1`.
+    Borderless,
+    /// `r_fullscreen 1`.
+    Fullscreen,
+}
+
+/// Unapplied Display tab values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DisplayDraft {
+    /// `r_mode`.
+    pub mode: i32,
+    /// `r_customwidth`.
+    pub custom_width: u32,
+    /// `r_customheight`.
+    pub custom_height: u32,
+    /// Window mode.
+    pub window_mode: DisplayWindowMode,
+    /// Monitor index (`r_windowLocation`).
+    pub monitor: usize,
+    /// `r_centerWindow`.
+    pub center: bool,
+    /// `r_scale`.
+    pub scale: f32,
+}
+
+impl DisplayDraft {
+    /// Reads the current display cvars.
+    #[must_use]
+    pub fn from_cvars(reg: &CvarRegistry) -> Self {
+        let v = VideoSettings::from_cvars(reg);
+        Self {
+            mode: v.mode,
+            custom_width: v.custom.0,
+            custom_height: v.custom.1,
+            window_mode: if v.fullscreen {
+                DisplayWindowMode::Fullscreen
+            } else if v.noborder {
+                DisplayWindowMode::Borderless
+            } else {
+                DisplayWindowMode::Windowed
+            },
+            monitor: v.monitor,
+            center: v.center,
+            scale: reg.get_f32("r_scale").unwrap_or(1.0),
+        }
+    }
+
+    /// Writes the draft to the display cvars.
+    pub fn write_cvars(&self, reg: &mut CvarRegistry) {
+        let _ = reg.set_i32("r_mode", self.mode);
+        let _ = reg.set("r_customwidth", &self.custom_width.to_string());
+        let _ = reg.set("r_customheight", &self.custom_height.to_string());
+        let (fullscreen, noborder) = match self.window_mode {
+            DisplayWindowMode::Windowed => (0, 0),
+            DisplayWindowMode::Borderless => (0, 1),
+            DisplayWindowMode::Fullscreen => (1, 0),
+        };
+        let _ = reg.set_i32("r_fullscreen", fullscreen);
+        let _ = reg.set_i32("r_noborder", noborder);
+        let _ = reg.set_i32("r_centerWindow", i32::from(self.center));
+        let (monitor, x, y) = parse_window_location(reg.get_str("r_windowLocation").unwrap_or(""));
+        let location = if monitor == self.monitor {
+            format!("{monitor},{x},{y}")
+        } else {
+            format!("{},-1,-1", self.monitor)
+        };
+        let _ = reg.set("r_windowLocation", &location);
+        let _ = reg.set("r_scale", &format!("{:.2}", self.scale.clamp(0.2, 4.0)));
+    }
+}
+
+fn monitor_names(
+    monitors: &Query<(Entity, &bevy::window::Monitor, Has<bevy::window::PrimaryMonitor>)>,
+) -> Vec<String> {
+    let ordered = video::order_monitors(
+        monitors
+            .iter()
+            .map(|(e, m, primary)| (e, m.physical_position, primary))
+            .collect(),
+    );
+    ordered
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let (_, m, primary) = monitors.get(e).ok()?;
+            Some(format!(
+                "{i}: {} ({}x{}){}",
+                m.name.as_deref().unwrap_or("Display"),
+                m.physical_width,
+                m.physical_height,
+                if primary { " — primary" } else { "" }
+            ))
+        })
+        .collect()
+}
+
+/// Connection presets: `(label, rate, snaps, cl_maxpackets)`.
+pub const NETWORK_PRESETS: &[(&str, i32, i32, i32)] = &[
+    ("Modem", 5000, 20, 30),
+    ("ISDN", 10000, 20, 40),
+    ("DSL / Cable", 25000, 20, 60),
+    ("Fibre / LAN", 90000, 40, 125),
+];
+
+/// Applies a [`NETWORK_PRESETS`] entry.
+pub fn apply_network_preset(reg: &mut CvarRegistry, index: usize) {
+    if let Some(&(_, rate, snaps, maxpackets)) = NETWORK_PRESETS.get(index) {
+        let _ = reg.set_i32("rate", rate);
+        let _ = reg.set_i32("snaps", snaps);
+        let _ = reg.set_i32("cl_maxpackets", maxpackets);
+    }
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .strong()
+            .color(egui_colors::ACCENT_GOLD),
+    );
+}
+
+fn cvar_checkbox(ui: &mut egui::Ui, reg: &mut CvarRegistry, name: &str, label: &str) {
+    let mut on = reg.get_i32(name).unwrap_or(0) != 0;
+    if ui.checkbox(&mut on, label).changed() {
+        let _ = reg.set_i32(name, i32::from(on));
+    }
+}
+
+fn cvar_slider_i32(
+    ui: &mut egui::Ui,
+    reg: &mut CvarRegistry,
+    name: &str,
+    range: std::ops::RangeInclusive<i32>,
+) {
+    let mut v = reg.get_i32(name).unwrap_or(*range.start());
+    if ui.add(egui::Slider::new(&mut v, range)).changed() {
+        let _ = reg.set_i32(name, v);
+    }
+}
+
+fn cvar_slider_f32(
+    ui: &mut egui::Ui,
+    reg: &mut CvarRegistry,
+    name: &str,
+    range: std::ops::RangeInclusive<f32>,
+) {
+    let mut v = reg.get_f32(name).unwrap_or(*range.start());
+    if ui.add(egui::Slider::new(&mut v, range)).changed() {
+        let _ = reg.set(name, &format!("{v:.2}"));
+    }
+}
+
+fn cvar_choice(ui: &mut egui::Ui, reg: &mut CvarRegistry, name: &str, choices: &[(&str, i32)]) {
+    let current = reg.get_i32(name).unwrap_or(0);
+    let label = choices
+        .iter()
+        .find(|(_, v)| *v == current)
+        .map_or_else(|| current.to_string(), |(l, _)| (*l).to_owned());
+    egui::ComboBox::from_id_salt(format!("settings_choice_{name}"))
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for &(l, v) in choices {
+                if ui.selectable_label(current == v, l).clicked() {
+                    let _ = reg.set_i32(name, v);
+                }
+            }
+        });
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_display_tab(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    cvars: &mut CvarRegistry,
+    video: Option<&mut VideoState>,
+    now: f64,
+    monitors: &[String],
+) {
+    let display = draft
+        .display
+        .get_or_insert_with(|| DisplayDraft::from_cvars(cvars));
+    section(ui, "RESOLUTION & WINDOW");
+    egui::Grid::new("settings_display_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Resolution (r_mode)");
+            egui::ComboBox::from_id_salt("settings_r_mode")
+                .selected_text(mode_label(display.mode))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for mode in -2..=20 {
+                        ui.selectable_value(&mut display.mode, mode, mode_label(mode));
+                    }
+                });
+            ui.end_row();
+
+            if display.mode == -1 {
+                ui.label("Custom size");
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut display.custom_width).range(320..=7680));
+                    ui.label("x");
+                    ui.add(egui::DragValue::new(&mut display.custom_height).range(240..=4320));
+                });
+                ui.end_row();
+            }
+
+            ui.label("Window mode");
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut display.window_mode, DisplayWindowMode::Windowed, "Windowed");
+                ui.radio_value(&mut display.window_mode, DisplayWindowMode::Borderless, "Borderless");
+                ui.radio_value(&mut display.window_mode, DisplayWindowMode::Fullscreen, "Fullscreen");
+            });
+            ui.end_row();
+
+            ui.label("Monitor");
+            let current = monitors
+                .get(display.monitor)
+                .cloned()
+                .unwrap_or_else(|| format!("{}", display.monitor));
+            egui::ComboBox::from_id_salt("settings_monitor")
+                .selected_text(current)
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for (i, name) in monitors.iter().enumerate() {
+                        ui.selectable_value(&mut display.monitor, i, name);
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Center window (r_centerWindow)");
+            ui.checkbox(&mut display.center, "");
+            ui.end_row();
+
+            ui.label("Render scale (r_scale)");
+            ui.add(egui::Slider::new(&mut display.scale, 0.2..=4.0))
+                .on_hover_text("Scales the 3D render resolution (HiDPI / supersampling).");
+            ui.end_row();
+        });
+
+    ui.horizontal(|ui| {
+        let changed = *display != DisplayDraft::from_cvars(cvars);
+        if ui
+            .add_enabled(
+                changed,
+                egui::Button::new(egui::RichText::new("Apply").strong().color(egui_colors::BG_DARK))
+                    .fill(egui_colors::ACCENT_GOLD),
+            )
+            .clicked()
+        {
+            let previous = snapshot_video_cvars(cvars);
+            display.write_cvars(cvars);
+            if let Some(video) = video {
+                video.begin_change(cvars, previous, now);
+            }
+        } else if ui.button("vid_restart").clicked()
+            && let Some(video) = video
+        {
+            video.restart_requested = true;
+        }
+        if ui.button("Reset").clicked() {
+            *display = DisplayDraft::from_cvars(cvars);
+        }
+    });
+    ui.label(
+        egui::RichText::new(format!(
+            "Changes revert after {} s unless you keep them.",
+            video::CONFIRM_SECONDS
+        ))
+        .size(11.5)
+        .color(egui_colors::TEXT_MUTED),
+    );
+
+    ui.separator();
+    section(ui, "FRAME PACING");
+    egui::Grid::new("settings_pacing_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Vertical sync (r_swapInterval)");
+            cvar_checkbox(ui, cvars, "r_swapInterval", "Enabled");
+            ui.end_row();
+            ui.label("FPS cap (com_maxfps)");
+            ui.horizontal(|ui| {
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "com_maxfps",
+                    &[("43", 43), ("76", 76), ("125", 125), ("250", 250), ("333", 333), ("Unlimited", 0)],
+                );
+                cvar_slider_i32(ui, cvars, "com_maxfps", 0..=1000);
+            });
+            ui.end_row();
+        });
+
+    ui.separator();
+    section(ui, "GAMMA CALIBRATION");
+    egui::Grid::new("settings_gamma_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Gamma (r_gamma)");
+            cvar_slider_f32(ui, cvars, "r_gamma", 0.5..=3.0);
+            ui.end_row();
+            ui.label("Intensity (r_intensity)");
+            cvar_slider_f32(ui, cvars, "r_intensity", 1.0..=1.5);
+            ui.end_row();
+        });
+    let gamma = cvars.get_f32("r_gamma").unwrap_or(1.0).clamp(0.5, 3.0);
+    ui.label(
+        egui::RichText::new("Raise gamma until the left square is barely visible and the right one is not washed out.")
+            .size(11.5)
+            .color(egui_colors::TEXT_MUTED),
+    );
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(300.0, 60.0), egui::Sense::hover());
+    let shade = |v: f32| {
+        let g = (v.powf(1.0 / gamma) * 255.0).round().clamp(0.0, 255.0) as u8;
+        egui::Color32::from_gray(g)
+    };
+    ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+    let w = rect.width() / 2.0;
+    for (i, (outer, inner)) in [(0.0, 0.02), (1.0, 0.92)].into_iter().enumerate() {
+        let r = egui::Rect::from_min_size(
+            rect.min + egui::vec2(w * i as f32, 0.0),
+            egui::vec2(w, rect.height()),
+        );
+        ui.painter().rect_filled(r, 0.0, shade(outer));
+        ui.painter().rect_filled(r.shrink(18.0), 0.0, shade(inner));
+    }
+}
+
+fn render_network_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+    section(ui, "CONNECTION PRESETS");
+    ui.horizontal(|ui| {
+        for (i, (label, ..)) in NETWORK_PRESETS.iter().enumerate() {
+            if ui.button(*label).clicked() {
+                apply_network_preset(cvars, i);
+            }
+        }
+    });
+    ui.add_space(6.0);
+    egui::Grid::new("settings_net_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Rate (bytes/s)");
+            cvar_slider_i32(ui, cvars, "rate", 4000..=90000);
+            ui.end_row();
+            ui.label("Snapshots (snaps)");
+            cvar_slider_i32(ui, cvars, "snaps", 10..=40);
+            ui.end_row();
+            ui.label("Max packets (cl_maxpackets)");
+            cvar_slider_i32(ui, cvars, "cl_maxpackets", 15..=125);
+            ui.end_row();
+            ui.label("Time nudge (cl_timeNudge)");
+            cvar_slider_i32(ui, cvars, "cl_timeNudge", -50..=50);
+            ui.end_row();
+            ui.label("Packet duplication (cl_packetdup)");
+            cvar_choice(ui, cvars, "cl_packetdup", &[("No", 0), ("x1", 1), ("x2", 2)]);
+            ui.end_row();
+        });
+}
+
+fn render_game_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+    section(ui, "PLAYER");
+    ui.horizontal(|ui| {
+        ui.label("Name");
+        let mut name = cvars.get_str("name").unwrap_or_default().to_owned();
+        if ui
+            .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
+            .changed()
+        {
+            let _ = cvars.set("name", &name);
+        }
+        ui.label("Preview:");
+        label_quake_colored(ui, &name);
+    });
+    ui.add_space(6.0);
+    egui::Grid::new("settings_game_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Always run (cl_run)");
+            cvar_checkbox(ui, cvars, "cl_run", "Enabled");
+            ui.end_row();
+            ui.label("Weapon autoswitch (cg_autoswitch)");
+            cvar_choice(
+                ui,
+                cvars,
+                "cg_autoswitch",
+                &[("Off", 0), ("Always", 1), ("If new", 2), ("If better", 3), ("New or better", 4)],
+            );
+            ui.end_row();
+            ui.label("Auto reload (cg_autoReload)");
+            cvar_checkbox(ui, cvars, "cg_autoReload", "Enabled");
+            ui.end_row();
+            ui.label("End of round (cg_autoAction)");
+            ui.horizontal(|ui| {
+                let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
+                let mut changed = false;
+                for (bit, label) in [(1, "Record demo"), (2, "Screenshot"), (4, "Save stats")] {
+                    let mut on = flags & bit != 0;
+                    if ui.checkbox(&mut on, label).changed() {
+                        flags = if on { flags | bit } else { flags & !bit };
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let _ = cvars.set_i32("cg_autoAction", flags);
+                }
+            });
+            ui.end_row();
+        });
+}
+
+fn render_downloads_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+    section(ui, "DOWNLOADS");
+    cvar_checkbox(ui, cvars, "cl_allowDownload", "Download missing server files (cl_allowDownload)");
+    cvar_checkbox(ui, cvars, "cl_wwwDownload", "Use HTTP downloads when offered (cl_wwwDownload)");
+}
+
+fn render_screenshots_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+    section(ui, "SCREENSHOTS");
+    egui::Grid::new("settings_shot_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Format (r_screenshotFormat)");
+            cvar_choice(
+                ui,
+                cvars,
+                "r_screenshotFormat",
+                &[("TGA (lossless)", 0), ("JPEG (lossy)", 1), ("PNG (lossless)", 2)],
+            );
+            ui.end_row();
+            ui.label("JPEG quality");
+            cvar_slider_i32(ui, cvars, "r_screenshotJpegQuality", 1..=100);
+            ui.end_row();
+            ui.label("Automatic screenshot at round end");
+            let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
+            let mut on = flags & 2 != 0;
+            if ui.checkbox(&mut on, "cg_autoAction & 2").changed() {
+                flags = if on { flags | 2 } else { flags & !2 };
+                let _ = cvars.set_i32("cg_autoAction", flags);
+            }
+            ui.end_row();
+            ui.label("Per-map folders (cg_autoFolders)");
+            cvar_checkbox(ui, cvars, "cg_autoFolders", "Enabled");
+            ui.end_row();
+        });
+}
+
+fn render_console_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
+    section(ui, "CONSOLE");
+    egui::Grid::new("settings_console_grid")
+        .num_columns(2)
+        .spacing([20.0, 8.0])
+        .show(ui, |ui| {
+            ui.label("Text scale (con_scale)");
+            cvar_slider_f32(ui, cvars, "con_scale", 0.5..=3.0);
+            ui.end_row();
+            ui.label("Height (con_defaultHeight)");
+            cvar_slider_f32(ui, cvars, "con_defaultHeight", 0.1..=1.0);
+            ui.end_row();
+            ui.label("Open speed (con_openspeed)");
+            cvar_slider_f32(ui, cvars, "con_openspeed", 1.0..=10.0);
+            ui.end_row();
+            ui.label("Notify time (con_notifytime)");
+            cvar_slider_f32(ui, cvars, "con_notifytime", 0.0..=15.0);
+            ui.end_row();
+            ui.label("Notify lines (con_numNotifies)");
+            cvar_slider_i32(ui, cvars, "con_numNotifies", 0..=10);
+            ui.end_row();
+            ui.label("Clear input on close (con_autoclear)");
+            cvar_checkbox(ui, cvars, "con_autoclear", "Enabled");
+            ui.end_row();
+            ui.label("Unknown commands chat (con_autochat)");
+            cvar_checkbox(ui, cvars, "con_autochat", "Enabled");
+            ui.end_row();
+        });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -911,5 +1609,64 @@ seta com_hunkmegs "56"
         assert_eq!(binds.get_by_name("k"), Some("kill"));
         // Previous default binds were cleared by `unbindall`.
         assert_eq!(binds.get_by_name("l"), None);
+    }
+
+    #[test]
+    fn keybind_categories_cover_every_default_bind() {
+        let table = KeyBindTable::default_et();
+        for (_, command) in table.sorted_entries() {
+            assert!(
+                KEYBIND_CATEGORIES
+                    .iter()
+                    .flat_map(|(_, actions)| actions.iter())
+                    .any(|(_, c)| c.eq_ignore_ascii_case(command)),
+                "default bind {command:?} has no remap row"
+            );
+        }
+    }
+
+    #[test]
+    fn primary_secondary_rebind_and_clear() {
+        let mut binds = KeyBindTable::empty();
+        let a = InputKey::from_quake_name("a").unwrap();
+        let b = InputKey::from_quake_name("b").unwrap();
+        let c = InputKey::from_quake_name("c").unwrap();
+        rebind_slot(&mut binds, "+zoom", 0, a);
+        rebind_slot(&mut binds, "+zoom", 1, b);
+        assert_eq!(keys_for_command(&binds, "+zoom"), vec![a, b]);
+        rebind_slot(&mut binds, "+zoom", 0, c);
+        assert_eq!(keys_for_command(&binds, "+zoom"), vec![b, c]);
+        assert_eq!(binds.get(a), None, "old primary unbound");
+        clear_command(&mut binds, "+zoom");
+        assert!(keys_for_command(&binds, "+zoom").is_empty());
+    }
+
+    #[test]
+    fn import_keeps_display_cvars_and_presets_apply() {
+        let mut cvars = CvarStore::default().0;
+        let mut binds = KeyBindTable::default_et();
+        let report = import_etconfig_cfg(
+            "seta r_mode \"-2\"\nseta r_noborder \"1\"\nseta r_customwidth \"1600\"\n",
+            &mut cvars,
+            &mut binds,
+        );
+        assert_eq!(report.imported_cvars, 3);
+        assert_eq!(cvars.get_i32("r_mode"), Some(-2));
+        assert_eq!(cvars.get_i32("r_noborder"), Some(1));
+
+        apply_network_preset(&mut cvars, 3);
+        assert_eq!(
+            (cvars.get_i32("rate"), cvars.get_i32("snaps"), cvars.get_i32("cl_maxpackets")),
+            (Some(90000), Some(40), Some(125))
+        );
+
+        video::register_video_cvars(&mut cvars);
+        let draft = DisplayDraft {
+            window_mode: DisplayWindowMode::Borderless,
+            ..DisplayDraft::from_cvars(&cvars)
+        };
+        draft.write_cvars(&mut cvars);
+        assert_eq!(DisplayDraft::from_cvars(&cvars), draft);
+        assert_eq!((cvars.get_i32("r_fullscreen"), cvars.get_i32("r_noborder")), (Some(0), Some(1)));
     }
 }
