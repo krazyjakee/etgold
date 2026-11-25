@@ -2,17 +2,23 @@
 # Package, Developer-ID sign, notarize (`notarytool`), staple, and verify a
 # macOS ETGold.app bundle + styled DMG, adapted from daccord's fail-closed macOS release flow.
 #
+# With the optional <output_zip>, ETGold.app is also notarized and stapled on its own and
+# shipped as `etgold-macos-<arch>.zip` (ditto, no links / resource forks / extended attributes),
+# the archive the in-app updater (`crates/etgold-update`) swaps in place of the installed
+# bundle after `codesign --verify --deep --strict`.
+#
 # Usage:
-#   dist/sign-macos.sh <binary_path> <app_version> <output_dmg>
+#   dist/sign-macos.sh <binary_path> <app_version> <output_dmg> [output_zip]
 #
 # Required env vars:
 #   APPLE_TEAM_ID, ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8_BASE64
 #   (and Developer ID Application certificate already imported into the keychain)
 set -euo pipefail
 
-BINARY="${1:?usage: sign-macos.sh <binary_path> <app_version> <output_dmg>}"
+BINARY="${1:?usage: sign-macos.sh <binary_path> <app_version> <output_dmg> [output_zip]}"
 APP_VERSION="${2:?missing app_version}"
 DMG_OUTPUT="${3:?missing output_dmg}"
+ZIP_OUTPUT="${4:-}"
 BUNDLE_ID="${APP_BUNDLE_ID:-com.cattrall.etgold}"
 ENTITLEMENTS="${MACOS_ENTITLEMENTS:-dist/macos/Release.entitlements}"
 ICON_ICNS="dist/icons/ETGold.icns"
@@ -121,6 +127,51 @@ codesign --force --deep --options runtime --timestamp \
   "$APP_DIR"
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
+P8_PATH="$WORK/AuthKey_${ASC_KEY_ID}.p8"
+(
+  umask 077
+  printf '%s' "$ASC_KEY_P8_BASE64" | base64 --decode > "$P8_PATH"
+)
+notarize() {
+  xcrun notarytool submit "$1" \
+    --key "$P8_PATH" \
+    --key-id "$ASC_KEY_ID" \
+    --issuer "$ASC_ISSUER_ID" \
+    --wait
+}
+
+if [[ -n "$ZIP_OUTPUT" ]]; then
+  echo "==> Notarizing ETGold.app for the in-place update archive"
+  NOTARIZE_ZIP="$WORK/ETGold-notarize.zip"
+  /usr/bin/ditto -c -k --keepParent "$APP_DIR" "$NOTARIZE_ZIP"
+  notarize "$NOTARIZE_ZIP"
+  xcrun stapler staple "$APP_DIR"
+  xcrun stapler validate "$APP_DIR"
+  codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+  spctl -a -t exec -vv "$APP_DIR"
+
+  echo "==> Creating update archive: $ZIP_OUTPUT"
+  rm -f "$ZIP_OUTPUT"
+  /usr/bin/ditto -c -k --norsrc --noextattr --noacl --keepParent "$APP_DIR" "$ZIP_OUTPUT"
+
+  # Verify exactly what the updater unpacks: a signed, stapled ETGold.app with no links.
+  ZIP_CHECK="$WORK/zip-check"
+  mkdir -p "$ZIP_CHECK"
+  /usr/bin/ditto -x -k "$ZIP_OUTPUT" "$ZIP_CHECK"
+  test -d "$ZIP_CHECK/ETGold.app"
+  test -z "$(find "$ZIP_CHECK" -mindepth 1 -maxdepth 1 ! -name ETGold.app -print -quit)"
+  if [[ -n "$(find "$ZIP_CHECK/ETGold.app" -type l -print -quit)" ]]; then
+    echo "::error::ETGold.app contains symbolic links, which the in-app updater refuses." >&2
+    exit 1
+  fi
+  codesign --verify --deep --strict --verbose=2 "$ZIP_CHECK/ETGold.app"
+  xcrun stapler validate "$ZIP_CHECK/ETGold.app"
+  spctl -a -t exec -vv "$ZIP_CHECK/ETGold.app"
+  ZIP_TEAM=$(codesign -dv --verbose=4 "$ZIP_CHECK/ETGold.app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  test "$ZIP_TEAM" = "$APPLE_TEAM_ID"
+  echo "==> Update archive verified: $ZIP_OUTPUT (TeamIdentifier=$ZIP_TEAM)"
+fi
+
 echo "==> Creating styled DMG: $DMG_OUTPUT"
 VOLNAME="ETGold ${APP_VERSION}"
 STAGING="$WORK/dmg"
@@ -180,14 +231,7 @@ echo "==> Signing DMG"
 codesign --force --timestamp --sign "$IDENTITY" "$DMG_OUTPUT"
 
 echo "==> Notarizing DMG via notarytool"
-P8_PATH="$WORK/AuthKey_${ASC_KEY_ID}.p8"
-umask 077
-printf '%s' "$ASC_KEY_P8_BASE64" | base64 --decode > "$P8_PATH"
-xcrun notarytool submit "$DMG_OUTPUT" \
-  --key "$P8_PATH" \
-  --key-id "$ASC_KEY_ID" \
-  --issuer "$ASC_ISSUER_ID" \
-  --wait
+notarize "$DMG_OUTPUT"
 
 echo "==> Stapling notarization ticket"
 xcrun stapler staple "$DMG_OUTPUT"

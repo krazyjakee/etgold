@@ -1,50 +1,37 @@
-//! Diagnostics commands and the opt-in update check (#101), after ET:Legacy
+//! Diagnostics commands and the in-app updater (#101, #171), after ET:Legacy
 //! `src/qcommon/common.c` (`Com_VersionInfo_f`, `com_updateavailable`), `qcommon/update.c` and
 //! `src/client/cl_main.c` (`CL_OpenHomePath_f`).
 //!
 //! - `versionInfo` prints the client version, the protocol it masks as, the build profile and
 //!   the GPU adapter.
 //! - `open_homepath` opens `fs_homepath` in the system file manager.
-//! - Update check: **off by default**. With `com_updatecheck 1` (or the `update` command) the
-//!   release feed at `com_updatefeed` is fetched once on a background thread. The feed is a
-//!   small text file of `key value` lines published next to the signed release artifacts
-//!   (`docs/release-signing.md`):
-//!
-//!   ```text
-//!   version 0.2.0
-//!   url https://example.org/etgold/releases/v0.2.0
-//!   ```
-//!
-//!   A newer `version` sets `com_updateavailable` and shows a main-menu banner. Nothing is
-//!   downloaded: the banner only offers to open the release page, where the signed packages and
-//!   `SHA256SUMS.txt` / `checksums.asc` can be verified.
-
-use std::cmp::Ordering;
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Duration;
+//! - Updates (`etgold-update`): **off by default**. With `com_updatecheck 1` (once, after the
+//!   configs ran) or the `update` command, the GitHub Releases repository named by
+//!   `com_updatefeed` (default [`DEFAULT_REPOSITORY_URL`]) is asked for its newest release on a
+//!   background thread via the rate-limit-free `releases/latest` redirect. A newer release sets
+//!   `com_updateavailable` and shows the main-menu update button (`ui/update.rs`), whose dialog
+//!   downloads it, verifies it against the release's `SHA256SUMS.txt` and installs it (in place,
+//!   or through the Windows installer), or links to the release page for manual installs.
+//! - Session safety: nothing is downloaded, applied or prompted while connecting to or playing on
+//!   a server; a running download is cancelled when a match starts. `fs_homepath` (configs,
+//!   profiles, `.pk3` assets) is never touched by an update.
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
+use etgold_update::{Install, Phase, Releases, Updater};
 use tracing::{info, warn};
 
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::config::ConfigState;
-use crate::i18n::{tr, tr_fmt};
-use crate::ui::theme::egui_colors;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
+
+pub use etgold_update::DEFAULT_REPOSITORY_URL;
 
 /// This build's version (`Cargo.toml`).
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Default release update feed URL published alongside signed tagged releases (#136).
-/// Never contacted unless the user explicitly enables `com_updatecheck 1` or runs `update`.
-pub const DEFAULT_UPDATE_FEED_URL: &str =
-    "http://gitea.example.invalid:3030/krazyjakee/etgold/releases/download/latest/etgold-update.txt";
-/// Largest accepted feed body.
-pub const MAX_FEED_BYTES: u64 = 64 * 1024;
-/// Feed request timeout.
-pub const FEED_TIMEOUT: Duration = Duration::from_secs(10);
+/// Set (to anything but `0`) to disable the automatic check and startup cleanup, e.g. in
+/// automated headless runs and CI.
+pub const NO_UPDATE_ENV: &str = "ETGOLD_NO_UPDATE";
 
 // ---------------------------------------------------------------------------------------------
 // versionInfo / open_homepath
@@ -136,7 +123,7 @@ pub fn register_diagnostics_commands(reg: &mut CommandRegistry) {
     );
     reg.add(
         "update",
-        "Checks the release feed (com_updatefeed) for a newer version.",
+        "Checks the release repository (com_updatefeed) for a newer ETGold version.",
         cmd_dispatch_local,
     );
 }
@@ -144,360 +131,349 @@ pub fn register_diagnostics_commands(reg: &mut CommandRegistry) {
 /// Registers `com_updatecheck`, `com_updatefeed` and `com_updateavailable`.
 pub fn register_update_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register("com_updatecheck", "0", CvarFlags::ARCHIVE);
-    let _ = reg.register(
-        "com_updatefeed",
-        DEFAULT_UPDATE_FEED_URL,
-        CvarFlags::ARCHIVE,
-    );
+    let _ = reg.register("com_updatefeed", DEFAULT_REPOSITORY_URL, CvarFlags::ARCHIVE);
     let _ = reg.register("com_updateavailable", "", CvarFlags::ROM);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Versions and the feed
-// ---------------------------------------------------------------------------------------------
-
-/// A `major.minor.patch[-pre]` version (a leading `v` and `+build` metadata are ignored).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Version {
-    /// Numeric components, missing ones are `0`.
-    pub numbers: [u64; 3],
-    /// Pre-release tag (`rc1`), sorts before the release.
-    pub pre: Option<String>,
-}
-
-impl Version {
-    /// Parses `0.2`, `v1.2.3`, `1.2.3-rc.1+abc`.
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        let raw = raw.trim();
-        let raw = raw.strip_prefix(['v', 'V']).unwrap_or(raw);
-        let raw = raw.split('+').next().unwrap_or(raw);
-        let (core, pre) = match raw.split_once('-') {
-            Some((core, pre)) if !pre.is_empty() => (core, Some(pre.to_owned())),
-            _ => (raw, None),
-        };
-        let mut numbers = [0u64; 3];
-        let parts: Vec<&str> = core.split('.').collect();
-        if parts.is_empty() || parts.len() > 3 {
-            return None;
-        }
-        for (slot, part) in numbers.iter_mut().zip(&parts) {
-            *slot = part.parse().ok()?;
-        }
-        Some(Self { numbers, pre })
+/// The release repository `com_updatefeed` names: a repository URL
+/// (`https://github.com/owner/repo`, a Gitea rehearsal host or a local test server). Empty
+/// values and the retired `etgold-update.txt` feed URLs (#136) mean the canonical repository;
+/// `.../releases/...` URLs are trimmed to their repository.
+pub fn releases_from_feed(value: &str) -> Result<Releases, String> {
+    let value = value.trim().trim_end_matches('/');
+    if value.is_empty() || value.ends_with(".txt") {
+        return Ok(Releases::github(CLIENT_VERSION));
     }
+    let base = value.split_once("/releases/").map_or(value, |(base, _)| base);
+    let base = base.strip_suffix("/releases").unwrap_or(base);
+    Releases::from_url(base, CLIENT_VERSION)
+        .map_err(|err| format!("com_updatefeed: {err}"))
 }
 
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.numbers
-            .cmp(&other.numbers)
-            .then_with(|| match (&self.pre, &other.pre) {
-                (None, None) => Ordering::Equal,
-                (None, Some(_)) => Ordering::Greater,
-                (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
-            })
-    }
-}
-
-/// Whether `candidate` is a strictly newer version than `current`.
+/// Whether the automatic check and startup cleanup may run: never in unit tests, and never when
+/// [`NO_UPDATE_ENV`] is set (headless automation, CI).
 #[must_use]
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    match (Version::parse(candidate), Version::parse(current)) {
-        (Some(c), Some(cur)) => c > cur,
-        _ => false,
-    }
+pub fn automatic_updates_allowed() -> bool {
+    !cfg!(test) && std::env::var_os(NO_UPDATE_ENV).is_none_or(|v| v.is_empty() || v == "0")
 }
 
-/// A parsed release feed.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReleaseFeed {
-    /// Latest release version.
-    pub version: String,
-    /// Release page (where the signed downloads live).
-    pub url: Option<String>,
-}
-
-/// Parses `key value` / `key=value` / `key: value` lines (`#` comments).
+/// Screens on which a server session is active: no update is downloaded or applied there.
 #[must_use]
-pub fn parse_feed(text: &str) -> Option<ReleaseFeed> {
-    let mut feed = ReleaseFeed::default();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line
-            .split_once(['=', ':', ' ', '\t'])
-            .map(|(k, v)| (k.trim(), v.trim_start_matches(['=', ':', ' ', '\t']).trim()))
-        else {
-            continue;
-        };
-        match key.to_ascii_lowercase().as_str() {
-            "version" => feed.version = value.to_owned(),
-            "url" if value.starts_with("https://") || value.starts_with("http://") => {
-                feed.url = Some(value.to_owned());
-            }
-            _ => {}
-        }
-    }
-    Version::parse(&feed.version).map(|_| feed)
-}
-
-/// Fetches the feed body (background thread only).
-fn fetch_feed(url: &str) -> Result<String, String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("com_updatefeed must be an http(s) URL".to_owned());
-    }
-    let user_agent = format!("ETGold/{CLIENT_VERSION}");
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(FEED_TIMEOUT))
-        .user_agent(user_agent.as_str())
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
-    let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
-    response
-        .body_mut()
-        .with_config()
-        .limit(MAX_FEED_BYTES)
-        .read_to_string()
-        .map_err(|e| e.to_string())
-}
-
-/// Outcome of one check.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UpdateResult {
-    /// A newer release exists.
-    Available(ReleaseFeed),
-    /// The feed's version is not newer.
-    UpToDate(String),
-    /// The fetch or parse failed.
-    Failed(String),
-}
-
-/// Classifies a fetched feed against `current`.
-#[must_use]
-pub fn evaluate_feed(body: Result<String, String>, current: &str) -> UpdateResult {
-    match body {
-        Err(err) => UpdateResult::Failed(err),
-        Ok(text) => match parse_feed(&text) {
-            None => UpdateResult::Failed("the release feed has no valid version".to_owned()),
-            Some(feed) if is_newer(&feed.version, current) => UpdateResult::Available(feed),
-            Some(feed) => UpdateResult::UpToDate(feed.version),
-        },
-    }
+pub fn session_active(screen: UiScreen) -> bool {
+    matches!(
+        screen,
+        UiScreen::Connecting | UiScreen::Downloading | UiScreen::InGame
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
 // Bevy
 // ---------------------------------------------------------------------------------------------
 
-/// Update-check state.
-#[derive(Resource, Default)]
-pub struct UpdateCheckState {
+/// The update session: the `etgold-update` worker plus the menu's dialog flags.
+#[derive(Resource)]
+pub struct UpdateState {
+    updater: Updater,
+    /// The `com_updatefeed` value the updater was configured from.
+    feed: Option<String>,
     /// The automatic check ran (or was skipped) this session.
     pub auto_done: bool,
-    pending: Option<Mutex<Receiver<UpdateResult>>>,
-    /// Newer release found by the last check.
-    pub available: Option<ReleaseFeed>,
-    /// The banner was dismissed.
+    /// The last phase reported to the console / `com_updateavailable`.
+    last: Phase,
+    /// The update dialog is open (main menu only).
+    pub dialog_open: bool,
+    /// The main-menu update button was dismissed.
     pub dismissed: bool,
 }
 
-impl UpdateCheckState {
-    /// Whether a check is running.
+impl Default for UpdateState {
+    fn default() -> Self {
+        Self::with_updater(Updater::new(
+            Releases::github(CLIENT_VERSION),
+            CLIENT_VERSION,
+        ))
+    }
+}
+
+impl UpdateState {
+    /// A session around `updater` (tests point it at a local server).
     #[must_use]
-    pub fn is_checking(&self) -> bool {
-        self.pending.is_some()
+    pub fn with_updater(updater: Updater) -> Self {
+        Self {
+            updater,
+            feed: None,
+            auto_done: false,
+            last: Phase::Idle,
+            dialog_open: false,
+            dismissed: false,
+        }
     }
 
-    fn start(&mut self, url: String) {
-        let (tx, rx) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("etgold-update-check".to_owned())
-            .spawn(move || {
-                let _ = tx.send(evaluate_feed(fetch_feed(&url), CLIENT_VERSION));
-            });
-        match spawned {
-            Ok(_) => self.pending = Some(Mutex::new(rx)),
-            Err(err) => warn!("update check: couldn't start: {err}"),
+    /// A copy of the current phase.
+    #[must_use]
+    pub fn phase(&self) -> Phase {
+        self.updater.phase()
+    }
+
+    /// The release page for manual installs.
+    #[must_use]
+    pub fn release_page(&self) -> String {
+        self.updater.release_page()
+    }
+
+    /// The release repository being checked.
+    #[must_use]
+    pub fn repository_url(&self) -> String {
+        self.updater.releases().repository_url()
+    }
+
+    /// Point the updater at `com_updatefeed` when it changed.
+    fn sync_feed(&mut self, cvars: &CvarRegistry) -> Result<(), String> {
+        let value = cvars
+            .get_str("com_updatefeed")
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if self.feed.as_deref() == Some(value.as_str()) {
+            return Ok(());
+        }
+        let releases = releases_from_feed(&value)?;
+        let platform = self.updater.releases().platform();
+        self.updater.set_releases(releases.with_platform(platform));
+        self.feed = Some(value);
+        Ok(())
+    }
+
+    /// Look for a newer release in the background. `Ok(false)` while a check or download runs
+    /// or an applied update waits for its restart.
+    pub fn request_check(&mut self, cvars: &CvarRegistry) -> Result<bool, String> {
+        if self.phase().is_busy() {
+            return Ok(false);
+        }
+        self.sync_feed(cvars)?;
+        self.dismissed = false;
+        Ok(self.updater.check())
+    }
+
+    /// Download, verify and apply the offered release. Only from the main menu.
+    pub fn start_download(&mut self, screen: UiScreen) -> bool {
+        screen == UiScreen::MainMenu && self.updater.download()
+    }
+
+    /// Stop a running download.
+    pub fn cancel_download(&self) -> bool {
+        self.updater.cancel()
+    }
+
+    /// Start the updated copy or the verified installer; on `Ok` the caller quits at once.
+    /// Only from the main menu.
+    pub fn finish(&self, screen: UiScreen) -> Result<(), String> {
+        if screen != UiScreen::MainMenu {
+            return Err("Updates are applied from the main menu only.".to_owned());
+        }
+        self.updater.finish()
+    }
+}
+
+/// Console lines announcing that the update session reached `phase`.
+#[must_use]
+pub fn phase_console_lines(phase: &Phase, repository: &str, page: &str) -> Vec<String> {
+    match phase {
+        Phase::Idle | Phase::Checking => Vec::new(),
+        Phase::UpToDate(Some(latest)) => vec![format!(
+            "update: ETGold {CLIENT_VERSION} is up to date (latest release {latest})"
+        )],
+        Phase::UpToDate(None) => vec![format!(
+            "update: no published ETGold release was found at {repository}"
+        )],
+        Phase::Unavailable(err) => vec![format!("^3update: check failed: {err}")],
+        Phase::Available { version, install } => vec![
+            format!(
+                "^2A new version is available: ETGold {version} (you are running \
+                 {CLIENT_VERSION})"
+            ),
+            match install {
+                Install::Manual(reason) => format!("update: {reason} Release page: {page}"),
+                Install::InPlace(_) | Install::Installer { .. } => {
+                    "update: open the update dialog from the main menu to install it".to_owned()
+                }
+            },
+        ],
+        Phase::Downloading { version, .. } => {
+            vec![format!("update: downloading and verifying ETGold {version}...")]
+        }
+        Phase::ReadyToRestart { version, .. } => vec![format!(
+            "^2update: ETGold {version} is installed; restart ETGold to finish"
+        )],
+        Phase::InstallerReady { version, .. } => vec![format!(
+            "^2update: the verified ETGold {version} installer is ready"
+        )],
+        Phase::Failed {
+            version, message, ..
+        } => vec![format!(
+            "^1update: ETGold {version} could not be installed: {message}"
+        )],
+    }
+}
+
+/// Starts a check and reports it on the console (console `update`, Options, startup).
+pub fn start_update_check(
+    state: &mut UpdateState,
+    cvars: &CvarRegistry,
+    console: &mut ConsoleState,
+) -> bool {
+    match state.request_check(cvars) {
+        Ok(true) => {
+            console.push_line(format!(
+                "update: checking {} for a newer release",
+                state.repository_url()
+            ));
+            true
+        }
+        Ok(false) => {
+            console.push_line("update: an update check or install is already in progress");
+            false
+        }
+        Err(err) => {
+            console.push_line(format!("^3update: {err}"));
+            false
         }
     }
 }
 
-/// `versionInfo`, `open_homepath`, `update` and the update banner.
+/// `versionInfo`, `open_homepath`, `update`, the update session and its menus.
 pub struct EtDiagnosticsPlugin;
 
 impl Plugin for EtDiagnosticsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<UpdateCheckState>()
-            .add_systems(Startup, register_diagnostics_system)
+        app.add_plugins((EtUpdatePlugin, crate::ui::update::EtUpdateUiPlugin))
+            .add_systems(Startup, register_diagnostics_system);
+    }
+}
+
+/// The UI-free update session: cvars, the `update` command, startup cleanup, the automatic
+/// check, session safety and console / `com_updateavailable` reporting.
+pub struct EtUpdatePlugin;
+
+impl Plugin for EtUpdatePlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<UpdateState>()
+            .add_systems(
+                Startup,
+                (register_update_cvars_system, clean_previous_update_system),
+            )
             .add_systems(
                 Update,
                 (
                     update_command_system.after(CmdSystems::Execute),
                     auto_update_check_system,
-                    poll_update_check_system,
-                ),
-            )
-            .add_systems(EguiPrimaryContextPass, render_update_banner_system);
+                    update_session_guard_system,
+                    poll_update_system,
+                )
+                    .chain(),
+            );
     }
 }
 
-fn register_diagnostics_system(
-    registry: Option<ResMut<CommandRegistry>>,
-    mut cvars: ResMut<CvarStore>,
-) {
+fn register_diagnostics_system(registry: Option<ResMut<CommandRegistry>>) {
     if let Some(mut registry) = registry {
         register_diagnostics_commands(&mut registry);
     }
+}
+
+fn register_update_cvars_system(mut cvars: ResMut<CvarStore>) {
     register_update_cvars(&mut cvars.0);
 }
 
-fn feed_url(cvars: &CvarRegistry) -> Option<String> {
-    cvars
-        .get_str("com_updatefeed")
-        .map(str::trim)
-        .filter(|u| !u.is_empty())
-        .map(str::to_owned)
+/// Removes the `.old` binary, staged files, bundles and installers an earlier update left.
+fn clean_previous_update_system() {
+    if !automatic_updates_allowed() {
+        return;
+    }
+    let Ok(exe) = etgold_update::current_exe() else {
+        return;
+    };
+    if etgold_update::developer_build(&exe) {
+        return;
+    }
+    let removed = etgold_update::clean_previous(&exe);
+    if removed > 0 {
+        info!(removed, "removed files left by a previous update");
+    }
 }
 
 fn update_command_system(
     mut local: MessageReader<LocalCommandEvent>,
     cvars: Res<CvarStore>,
-    mut state: ResMut<UpdateCheckState>,
+    mut state: ResMut<UpdateState>,
     mut console: ResMut<ConsoleState>,
 ) {
     for ev in local.read() {
-        if ev.name() != "update" {
-            continue;
-        }
-        if state.is_checking() {
-            console.push_line("update: a check is already running");
-        } else if let Some(url) = feed_url(&cvars.0) {
-            console.push_line(format!("update: checking {url}"));
-            state.dismissed = false;
-            state.start(url);
-        } else {
-            console.push_line("^3update: set com_updatefeed to the release feed URL first");
+        if ev.name() == "update" {
+            start_update_check(&mut state, &cvars.0, &mut console);
         }
     }
 }
 
 /// Runs the automatic check once after the configs ran, only with `com_updatecheck 1`.
 fn auto_update_check_system(
-    config: Res<ConfigState>,
+    config: Option<Res<ConfigState>>,
     cvars: Res<CvarStore>,
-    mut state: ResMut<UpdateCheckState>,
+    mut state: ResMut<UpdateState>,
+    mut console: ResMut<ConsoleState>,
 ) {
-    if state.auto_done || !config.is_loaded() {
+    if state.auto_done || !config.is_some_and(|config| config.is_loaded()) {
         return;
     }
     state.auto_done = true;
-    if !cvars.0.get_bool("com_updatecheck").unwrap_or(false) || state.is_checking() {
+    if !automatic_updates_allowed() || !cvars.0.get_bool("com_updatecheck").unwrap_or(false) {
         return;
     }
-    match feed_url(&cvars.0) {
-        Some(url) => state.start(url),
-        None => warn!("com_updatecheck is set but com_updatefeed is empty"),
+    start_update_check(&mut state, &cvars.0, &mut console);
+}
+
+/// Never download or keep a dialog up while a server session is active.
+fn update_session_guard_system(screen: Res<State<UiScreen>>, mut state: ResMut<UpdateState>) {
+    let screen = *screen.get();
+    if screen != UiScreen::MainMenu && state.dialog_open {
+        state.dialog_open = false;
+    }
+    if session_active(screen) && state.cancel_download() {
+        warn!("update download cancelled: a server session started");
     }
 }
 
-fn poll_update_check_system(
-    mut state: ResMut<UpdateCheckState>,
+/// Reports phase changes on the console and in `com_updateavailable`.
+fn poll_update_system(
+    mut state: ResMut<UpdateState>,
     mut cvars: ResMut<CvarStore>,
     mut console: ResMut<ConsoleState>,
 ) {
-    let result = match state
-        .pending
-        .as_ref()
-        .map(|rx| rx.lock().map(|rx| rx.try_recv()))
-    {
-        Some(Ok(Ok(result))) => result,
-        Some(Ok(Err(TryRecvError::Empty))) => return,
-        Some(_) => UpdateResult::Failed("the update check thread stopped".to_owned()),
-        None => return,
-    };
-    state.pending = None;
-    match result {
-        UpdateResult::Available(feed) => {
-            info!(version = %feed.version, "update available");
-            console.push_line(format!(
-                "^2A new version is available: ETGold {} (you are running {CLIENT_VERSION})",
-                feed.version
-            ));
-            let _ = cvars.0.force_set("com_updateavailable", &feed.version);
-            state.available = Some(feed);
+    let phase = state.phase();
+    if std::mem::discriminant(&phase) == std::mem::discriminant(&state.last) {
+        return;
+    }
+    let lines = phase_console_lines(&phase, &state.repository_url(), &state.release_page());
+    for line in lines {
+        console.push_line(line);
+    }
+    if let Some(version) = phase.version() {
+        if matches!(phase, Phase::Available { .. }) {
+            info!(%version, "update available");
         }
-        UpdateResult::UpToDate(version) => {
-            console.push_line(format!(
-                "update: ETGold {CLIENT_VERSION} is up to date ({version})"
-            ));
-            let _ = cvars.0.force_set("com_updateavailable", "");
-            state.available = None;
-        }
-        UpdateResult::Failed(err) => console.push_line(format!("^3update: check failed: {err}")),
+        let _ = cvars.0.force_set("com_updateavailable", &version.to_string());
+    } else if matches!(phase, Phase::UpToDate(_)) {
+        let _ = cvars.0.force_set("com_updateavailable", "");
     }
-}
-
-/// Main-menu notice for a newer release.
-fn render_update_banner_system(
-    mut contexts: EguiContexts,
-    screen: Res<State<UiScreen>>,
-    mut state: ResMut<UpdateCheckState>,
-) {
-    if *screen.get() != UiScreen::MainMenu || state.dismissed {
-        return;
-    }
-    let Some(feed) = state.available.clone() else {
-        return;
-    };
-    let Ok(ctx) = contexts.ctx_mut() else {
-        return;
-    };
-    let mut dismiss = false;
-    egui::Area::new(egui::Id::new("etgold_update_banner"))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            egui::Frame::window(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(tr("UPDATE AVAILABLE"))
-                            .strong()
-                            .color(egui_colors::ACCENT_GOLD),
-                    );
-                    ui.label(tr_fmt(
-                        "ETGold %s is available (you are running %s).",
-                        &[feed.version.as_str(), CLIENT_VERSION],
-                    ));
-                    if let Some(url) = &feed.url
-                        && ui.button(tr("Open release page")).clicked()
-                        && let Err(err) = open_external(url)
-                    {
-                        warn!("couldn't open {url}: {err}");
-                    }
-                    if ui.button(tr("Dismiss")).clicked() {
-                        dismiss = true;
-                    }
-                });
-            });
-        });
-    if dismiss {
-        state.dismissed = true;
-    }
+    state.last = phase;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn version_info_text() {
@@ -513,58 +489,221 @@ mod tests {
     }
 
     #[test]
-    fn version_comparison() {
-        assert!(is_newer("0.2.0", "0.1.0"));
-        assert!(is_newer("v1.0", "0.9.9"));
-        assert!(is_newer("0.1.10", "0.1.9"), "numeric, not lexical");
-        assert!(
-            is_newer("1.0.0", "1.0.0-rc2"),
-            "release beats its pre-release"
-        );
-        assert!(is_newer("1.0.0-rc2", "1.0.0-rc1"));
-        assert!(!is_newer("0.1.0", "0.1.0"));
-        assert!(!is_newer("0.1.0+build5", "0.1.0"));
-        assert!(!is_newer("0.0.9", "0.1.0"));
-        assert!(!is_newer("garbage", "0.1.0"));
-        assert!(!is_newer("1.2.3.4", "0.1.0"));
-        assert_eq!(Version::parse("2").map(|v| v.numbers), Some([2, 0, 0]));
+    fn update_cvars_default_to_off_and_the_canonical_repository() {
+        let mut reg = CvarRegistry::new();
+        register_update_cvars(&mut reg);
+        assert_eq!(reg.get_bool("com_updatecheck"), Some(false));
+        assert_eq!(reg.get_str("com_updatefeed"), Some(DEFAULT_REPOSITORY_URL));
+        assert_eq!(DEFAULT_REPOSITORY_URL, "https://github.com/krazyjakee/etgold");
+        assert!(reg.get("com_updateavailable").unwrap().flags().contains(CvarFlags::ROM));
+        assert!(!automatic_updates_allowed(), "never in unit tests");
     }
 
     #[test]
-    fn feed_parsing_and_evaluation() {
-        let text = "# ETGold releases\nversion 0.2.0\nurl = https://example.org/r/0.2.0\n\
-                    sha256: abc\n";
-        let feed = parse_feed(text).unwrap();
-        assert_eq!(feed.version, "0.2.0");
-        assert_eq!(feed.url.as_deref(), Some("https://example.org/r/0.2.0"));
+    fn feed_values_name_a_release_repository() {
+        let github = Releases::github(CLIENT_VERSION);
+        assert_eq!(releases_from_feed("").unwrap(), github);
+        assert_eq!(releases_from_feed(DEFAULT_REPOSITORY_URL).unwrap(), github);
+        // Retired `etgold-update.txt` feeds (archived in old etconfig.cfg files) migrate.
+        let retired = "http://10.0.0.2:3030/o/r/releases/download/latest/etgold-update.txt";
+        assert_eq!(releases_from_feed(retired).unwrap(), github);
         assert_eq!(
-            parse_feed("url: javascript:alert(1)\nversion: 1.0")
+            releases_from_feed("http://10.0.0.2:3030/o/r/releases/latest")
                 .unwrap()
-                .url,
-            None
+                .repository_url(),
+            "http://10.0.0.2:3030/o/r"
         );
+        assert_eq!(
+            releases_from_feed("https://github.com/o/r/releases")
+                .unwrap()
+                .repository_url(),
+            "https://github.com/o/r"
+        );
+        assert!(releases_from_feed("file:///etc/passwd").is_err());
+        assert!(releases_from_feed("https://github.com/o").is_err());
+    }
+
+    #[test]
+    fn console_lines_cover_every_phase() {
+        let v = etgold_update::Version::parse("9.9.9").unwrap();
+        let manual = Phase::Available {
+            version: v,
+            install: Install::Manual("Dev build.".to_owned()),
+        };
+        let lines = phase_console_lines(&manual, "repo", "page");
+        assert!(lines[0].contains("ETGold 9.9.9"));
+        assert!(lines[1].contains("Dev build.") && lines[1].contains("page"));
+        assert!(phase_console_lines(&Phase::Checking, "repo", "page").is_empty());
+        assert!(phase_console_lines(&Phase::UpToDate(None), "repo", "page")[0].contains("repo"));
         assert!(
-            parse_feed("url https://x\n").is_none(),
-            "a version is required"
+            phase_console_lines(&Phase::Unavailable("offline".to_owned()), "r", "p")[0]
+                .contains("offline")
+        );
+        assert!(session_active(UiScreen::InGame));
+        assert!(session_active(UiScreen::Connecting));
+        assert!(!session_active(UiScreen::MainMenu));
+        assert!(!session_active(UiScreen::ServerBrowser));
+    }
+
+    /// Answers `releases/latest` with a redirect to `tag`, everything else with 404.
+    fn serve_latest(tag: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    continue;
+                };
+                let Ok(clone) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(clone);
+                let mut request = String::new();
+                let _ = reader.read_line(&mut request);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    line.clear();
+                }
+                let response = if request.contains("/o/r/releases/latest ") {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: https://github.com/o/r/releases/tag/\
+                         {tag}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_owned()
+                };
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        origin
+    }
+
+    fn update_app(feed: &str) -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<CvarStore>()
+            .init_resource::<ConsoleState>()
+            .init_resource::<ConfigState>()
+            .add_message::<LocalCommandEvent>()
+            .add_plugins(EtUpdatePlugin);
+        app.update();
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("com_updatefeed", feed)
+            .unwrap();
+        app
+    }
+
+    fn run_until(app: &mut App, done: impl Fn(&App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(app) {
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+            app.update();
+        }
+    }
+
+    fn console_has(app: &App, needle: &str) -> bool {
+        app.world()
+            .resource::<ConsoleState>()
+            .scrollback
+            .iter()
+            .any(|line| line.contains(needle))
+    }
+
+    #[test]
+    fn headless_update_command_finds_a_release_on_a_local_server() {
+        let origin = serve_latest("v9.9.9");
+        let mut app = update_app(&format!("{origin}/o/r"));
+        // Startup registered the cvars; the automatic check never runs in tests.
+        app.world_mut().resource_mut::<ConfigState>().phase = crate::config::ConfigPhase::Loaded;
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("com_updatecheck", "1")
+            .unwrap();
+        app.update();
+        assert!(app.world().resource::<UpdateState>().auto_done);
+        assert_eq!(app.world().resource::<UpdateState>().phase(), Phase::Idle);
+
+        app.world_mut()
+            .write_message(LocalCommandEvent(CmdArgs::tokenize("update")));
+        app.update();
+        assert!(console_has(&app, &format!("checking {origin}/o/r")));
+        run_until(&mut app, |app| {
+            app.world()
+                .resource::<CvarStore>()
+                .0
+                .get_str("com_updateavailable")
+                == Some("9.9.9")
+        });
+        assert!(console_has(&app, "A new version is available: ETGold 9.9.9"));
+        let phase = app.world().resource::<UpdateState>().phase();
+        // The test binary lives in Cargo's target folder: a developer build updates by hand.
+        assert!(
+            matches!(&phase, Phase::Available { install: Install::Manual(_), .. }),
+            "{phase:?}"
+        );
+        assert_eq!(
+            app.world().resource::<UpdateState>().release_page(),
+            format!("{origin}/o/r/releases/tag/v9.9.9")
         );
 
+        // Nothing downloads, applies or stays open once a match starts.
+        app.world_mut().resource_mut::<UpdateState>().dialog_open = true;
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.update();
+        app.update();
+        let state = app.world().resource::<UpdateState>();
+        assert!(!state.dialog_open);
+        assert!(state.finish(UiScreen::InGame).is_err());
+        let mut state = app.world_mut().resource_mut::<UpdateState>();
+        assert!(!state.start_download(UiScreen::InGame));
+    }
+
+    #[test]
+    fn headless_update_command_reports_up_to_date_and_unreachable_repositories() {
+        let origin = serve_latest("v0.0.1");
+        let mut app = update_app(&format!("{origin}/o/r"));
+        app.world_mut()
+            .write_message(LocalCommandEvent(CmdArgs::tokenize("update")));
+        run_until(&mut app, |app| console_has(app, "is up to date"));
         assert_eq!(
-            evaluate_feed(Ok(text.to_owned()), "0.1.0"),
-            UpdateResult::Available(feed)
+            app.world()
+                .resource::<CvarStore>()
+                .0
+                .get_str("com_updateavailable"),
+            Some("")
         );
-        assert_eq!(
-            evaluate_feed(Ok("version 0.1.0".to_owned()), "0.1.0"),
-            UpdateResult::UpToDate("0.1.0".to_owned())
-        );
-        assert!(matches!(
-            evaluate_feed(Err("timeout".to_owned()), "0.1.0"),
-            UpdateResult::Failed(e) if e == "timeout"
-        ));
-        assert!(matches!(
-            evaluate_feed(Ok("<html>".to_owned()), "0.1.0"),
-            UpdateResult::Failed(_)
-        ));
-        // Non-http URLs never reach the network.
-        assert!(fetch_feed("file:///etc/passwd").is_err());
+
+        // An unreachable repository is a reported failure, never a crash.
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("com_updatefeed", &format!("{closed}/o/r"))
+            .unwrap();
+        app.world_mut()
+            .write_message(LocalCommandEvent(CmdArgs::tokenize("update")));
+        run_until(&mut app, |app| console_has(app, "check failed"));
+
+        // A malformed feed never reaches the network.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("com_updatefeed", "not a url")
+            .unwrap();
+        app.world_mut()
+            .write_message(LocalCommandEvent(CmdArgs::tokenize("update")));
+        app.update();
+        assert!(console_has(&app, "com_updatefeed:"));
     }
 }

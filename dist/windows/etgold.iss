@@ -1,5 +1,6 @@
 ; ETGold Windows Installer (Inno Setup 6) — Issue #139
-; Built by .gitea/workflows/release.yml and Authenticode-signed post-build.
+; Built by .github/workflows/release.yml (and the .gitea rehearsal pipeline) and
+; Authenticode-signed post-build.
 ;
 ; Compile with:
 ;   iscc /DAppVersion=1.0.0 /DStageDir=dist\etgold-windows-x86_64 dist\windows\etgold.iss
@@ -10,6 +11,10 @@
 #ifndef StageDir
   #define StageDir "..\etgold-windows-x86_64"
 #endif
+; Canonical project URL (crates/etgold-update DEFAULT_REPOSITORY_URL).
+#ifndef AppURL
+  #define AppURL "https://github.com/krazyjakee/etgold"
+#endif
 
 [Setup]
 AppId={{8E9A3F21-4B7C-4D9E-A512-ETGOLD000001}
@@ -17,8 +22,9 @@ AppName=ETGold
 AppVersion={#AppVersion}
 AppVerName=ETGold {#AppVersion}
 AppPublisher=ETGold Contributors
-AppPublisherURL=http://gitea.example.invalid:3030/krazyjakee/etgold
-AppSupportURL=http://gitea.example.invalid:3030/krazyjakee/etgold/issues
+AppPublisherURL={#AppURL}
+AppSupportURL={#AppURL}/issues
+AppUpdatesURL={#AppURL}/releases
 DefaultDirName={autopf}\ETGold
 DefaultGroupName=ETGold
 AllowNoIcons=yes
@@ -31,10 +37,15 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=commandline dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 ChangesAssociations=yes
+; The in-app updater (crates/etgold-update) runs this installer with
+; /SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS and /CURRENTUSER or /ALLUSERS
+; after ETGold quits; the same AppId upgrades the existing install in place.
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -72,3 +83,5 @@ Root: HKA; Subkey: "Software\Classes\et\shell\open\command"; ValueType: string; 
 
 [Run]
 Filename: "{app}\etgold.exe"; Description: "{cm:LaunchProgram,ETGold}"; Flags: nowait postinstall skipifsilent
+; Relaunch ETGold after a silent in-app update.
+Filename: "{app}\etgold.exe"; Flags: nowait postinstall runasoriginaluser skipifnotsilent
