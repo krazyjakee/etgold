@@ -1,6 +1,7 @@
 //! Integration bridge wiring `etgold-vfs`, `etgold-net`, `etgold-cgame`, `render`, `vfx`,
 //! `audio`, `input`, and `ui` into a cohesive Bevy 0.20 client runtime.
 
+pub mod auto_actions;
 pub mod cgame_cmds;
 pub mod download;
 pub mod lifecycle;
@@ -74,6 +75,7 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<LiveFrame>()
             .init_resource::<LiveWorld>()
             .init_resource::<MasterRefresh>()
+            .init_resource::<auto_actions::AutoActionState>()
             .add_systems(Startup, cgame_cmds::register_cgame_commands_system)
             .add_systems(PreUpdate, net_loop::net_receive_system)
             .add_systems(
@@ -89,6 +91,7 @@ impl Plugin for EtBridgePlugin {
                     download_frame_system,
                     render_sync::sync_server_render_state_system,
                     lifecycle::sync_connection_ui_system,
+                    auto_actions::intermission_autoscreenshot_system,
                     lifecycle::handle_connection_ui_actions_system
                         .before(CmdSystems::Execute),
                 ),
