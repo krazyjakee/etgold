@@ -1,8 +1,17 @@
 //! `Q3EnhancedMaterial` (`ExtendedMaterial<StandardMaterial, Q3EnhancedExtension>`),
 //! automatic `PbrSurfaceHint` mapping, CPU procedural Sobel normal/roughness generation,
-//! and per-frame animated shader uniform updates.
+//! N-stage Q3/W:ET stage compositing (per-stage `blendFunc`, `rgbGen`/`alphaGen`, `tcGen
+//! environment`, `animMap`), vertex-colour lighting selection, and per-frame animated shader
+//! uniform updates.
+//!
+//! Stage model: the first visible (non-lightmap) stage is the *base* layer sampled by
+//! `StandardMaterial`; up to [`Q3_MAX_STAGE_LAYERS`] following visible stages are composited in
+//! `q3_enhanced.wgsl` with their own `blendFunc` (albedo layers), or added after lighting
+//! (additive glow layers). `$lightmap` stages are realised by the Bevy [`bevy::pbr::Lightmap`]
+//! or, on vertex-lit faces, by baked vertex lighting. The CPU reference of this composition is
+//! [`etgold_shader::eval::composite_stages`].
 
-use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::asset::{AssetId, RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
 use bevy::prelude::*;
@@ -10,8 +19,14 @@ use bevy::render::render_resource::{
     AsBindGroup, Extent3d, Face, ShaderType, TextureDimension, TextureFormat,
 };
 use bevy::shader::ShaderRef;
+use std::collections::HashMap;
+
+use etgold_shader::eval::{
+    anim_map_frame, blend_factor_code, evaluate_alpha_gen, evaluate_rgb_gen, has_autosprite,
+};
 use etgold_shader::{
-    AlphaFunc, CullMode, MapSource, RgbGen, ShaderDef, ShaderStage, SurfaceParms, TcMod,
+    AlphaFunc, AlphaGen, BlendFunc, CullMode, MapSource, RgbGen, ShaderDef, ShaderStage,
+    SurfaceParms, TcGen, TcMod,
 };
 
 use super::presets::RenderSettings;
@@ -36,6 +51,69 @@ pub const Q3_FLAG_HAS_WAVE_RGB: u32 = 1 << 3;
 pub const Q3_FLAG_HAS_TC_TURB: u32 = 1 << 4;
 /// Uniform flag: surface mesh carries a baked BSP lightmap on `UV_1`.
 pub const Q3_FLAG_HAS_LIGHTMAP: u32 = 1 << 5;
+/// Uniform flag: vertex RGB carries baked lighting (ET `LIGHTMAP_BY_VERTEX` / `rgbGen vertex`).
+pub const Q3_FLAG_VERTEX_LIGHT: u32 = 1 << 6;
+/// Uniform flag: base albedo is tinted by vertex RGB (`rgbGen vertex` on a lightmapped surface).
+pub const Q3_FLAG_VERTEX_TINT: u32 = 1 << 7;
+/// Uniform flag: base alpha is modulated by vertex alpha (`alphaGen vertex`).
+pub const Q3_FLAG_BASE_ALPHA_VERTEX: u32 = 1 << 8;
+/// Uniform flag: base stage uses `tcGen environment`.
+pub const Q3_FLAG_BASE_TCGEN_ENV: u32 = 1 << 9;
+/// Uniform flag: surface is fullbright (rendered unlit, like an ET stage without lightmap).
+pub const Q3_FLAG_FULLBRIGHT: u32 = 1 << 10;
+/// Uniform flag: base alpha is modulated by `1 - vertex alpha` (`alphaGen oneMinusVertex`).
+pub const Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX: u32 = 1 << 11;
+
+/// Maximum number of extra (non-base, non-lightmap) stages composited per material.
+pub const Q3_MAX_STAGE_LAYERS: usize = 3;
+
+/// Layer flag: the layer slot is in use.
+pub const Q3_LAYER_ACTIVE: u32 = 1 << 0;
+/// Layer flag: layer colour is modulated by vertex RGB (`rgbGen vertex` / `exactVertex`).
+pub const Q3_LAYER_RGB_VERTEX: u32 = 1 << 1;
+/// Layer flag: layer alpha is modulated by vertex alpha (`alphaGen vertex`).
+pub const Q3_LAYER_ALPHA_VERTEX: u32 = 1 << 2;
+/// Layer flag: layer alpha is modulated by `1 - vertex alpha` (`alphaGen oneMinusVertex`).
+pub const Q3_LAYER_ALPHA_ONE_MINUS_VERTEX: u32 = 1 << 3;
+/// Layer flag: additive layer composited after lighting (unlit glow / shine).
+pub const Q3_LAYER_POST_LIGHT: u32 = 1 << 4;
+
+/// Layer texture-coordinate source: `tcGen base` (`UV_0`).
+pub const Q3_TCGEN_BASE: u32 = 0;
+/// Layer texture-coordinate source: `tcGen lightmap` (`UV_1`).
+pub const Q3_TCGEN_LIGHTMAP: u32 = 1;
+/// Layer texture-coordinate source: `tcGen environment` (view reflection).
+pub const Q3_TCGEN_ENVIRONMENT: u32 = 2;
+
+/// GPU parameters of one composited Q3 stage layer (mirrors `Q3StageLayer` in
+/// `q3_enhanced.wgsl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
+pub struct Q3StageLayerUniform {
+    /// `x`: src blend factor code, `y`: dst blend factor code, `z`: `Q3_LAYER_*` flags,
+    /// `w`: `Q3_TCGEN_*` source.
+    pub modes: UVec4,
+    /// CPU-evaluated `rgbGen` (`rgb`) / `alphaGen` (`a`) multiplier (const / wave), refreshed
+    /// per frame for animated generators.
+    pub color: Vec4,
+    /// Static affine `tcMod` (`scale` / `transform` / `swap`): `u' = x*u + y*v`, `v' = z*u + w*v`.
+    pub tc_matrix: Vec4,
+    /// `xy`: static affine translation, `zw`: `tcMod scroll` speed.
+    pub tc_offset: Vec4,
+    /// `x`: `tcMod rotate` rad/s, `y`: turb amplitude, `z`: turb frequency, `w`: turb phase.
+    pub tc_anim: Vec4,
+}
+
+impl Q3StageLayerUniform {
+    /// Returns `true` if this layer needs per-frame time updates.
+    #[must_use]
+    pub fn is_time_animated(&self) -> bool {
+        (self.modes.z & Q3_LAYER_ACTIVE) != 0
+            && (self.tc_offset.z.abs() > 1e-6
+                || self.tc_offset.w.abs() > 1e-6
+                || self.tc_anim.x.abs() > 1e-6
+                || self.tc_anim.y.abs() > 1e-6)
+    }
+}
 
 /// Type alias for ETGold's enhanced Quake 3 / W:ET PBR material.
 pub type Q3EnhancedMaterial = ExtendedMaterial<StandardMaterial, Q3EnhancedExtension>;
@@ -65,6 +143,13 @@ pub struct Q3EnhancedUniform {
     pub _pad0: f32,
     /// 16-byte alignment padding.
     pub _pad1: f32,
+    /// CPU-evaluated base stage `rgbGen` (`rgb`) / `alphaGen` (`a`) multiplier.
+    pub base_color_mod: Vec4,
+    /// `x`: "ET unit light" scale (preset lightmap exposure) for baked vertex lighting and
+    /// additive post-light layers, `y`: active layer count, `zw`: reserved.
+    pub light_params: Vec4,
+    /// Extra composited stage layers.
+    pub layers: [Q3StageLayerUniform; Q3_MAX_STAGE_LAYERS],
 }
 
 impl Default for Q3EnhancedUniform {
@@ -79,6 +164,9 @@ impl Default for Q3EnhancedUniform {
             sort_key: 3.0,
             _pad0: 0.0,
             _pad1: 0.0,
+            base_color_mod: Vec4::ONE,
+            light_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
+            layers: [Q3StageLayerUniform::default(); Q3_MAX_STAGE_LAYERS],
         }
     }
 }
@@ -91,6 +179,7 @@ impl Q3EnhancedUniform {
             || self.tc_mod_a.x.abs() > 1e-6
             || self.tc_mod_a.y.abs() > 1e-6
             || self.tc_mod_a.z.abs() > 1e-6
+            || self.layers.iter().any(Q3StageLayerUniform::is_time_animated)
     }
 }
 
@@ -100,6 +189,30 @@ pub struct Q3EnhancedExtension {
     /// Uniform parameters controlling `tcMod`, waves, lightmap balance, and reflective water.
     #[uniform(100)]
     pub params: Q3EnhancedUniform,
+    /// Texture of composited stage layer 0 (white fallback when unused).
+    #[texture(101)]
+    #[sampler(102)]
+    pub layer0_texture: Option<Handle<Image>>,
+    /// Texture of composited stage layer 1 (white fallback when unused).
+    #[texture(103)]
+    #[sampler(104)]
+    pub layer1_texture: Option<Handle<Image>>,
+    /// Texture of composited stage layer 2 (white fallback when unused).
+    #[texture(105)]
+    #[sampler(106)]
+    pub layer2_texture: Option<Handle<Image>>,
+}
+
+impl Q3EnhancedExtension {
+    /// Mutable access to the texture slot of composited layer `index`.
+    pub fn layer_texture_mut(&mut self, index: usize) -> Option<&mut Option<Handle<Image>>> {
+        match index {
+            0 => Some(&mut self.layer0_texture),
+            1 => Some(&mut self.layer1_texture),
+            2 => Some(&mut self.layer2_texture),
+            _ => None,
+        }
+    }
 }
 
 impl MaterialExtension for Q3EnhancedExtension {
@@ -147,11 +260,22 @@ pub fn map_alpha_mode(shader: &ShaderDef) -> AlphaMode {
             return AlphaMode::Mask(0.5);
         }
 
-        if let Some(blend) = stage.blend_func {
+        // A stage's blendFunc only blends against the world when nothing is drawn beneath it,
+        // i.e. when it is the first stage. After a `$lightmap` stage it blends against the
+        // lightmap and the surface stays opaque.
+        let is_first_stage = shader
+            .stages
+            .first()
+            .is_some_and(|first| std::ptr::eq(first, stage));
+        if is_first_stage && let Some(blend) = stage.blend_func {
             if blend.is_additive() {
                 return AlphaMode::Add;
             }
-            if blend.is_translucent() && !blend.is_filter() {
+            if blend.is_filter() {
+                // `blendFunc filter` decals multiply the framebuffer.
+                return AlphaMode::Multiply;
+            }
+            if blend.is_translucent() {
                 return AlphaMode::Blend;
             }
         }
@@ -193,6 +317,321 @@ pub fn primary_diffuse_stage(shader: &ShaderDef) -> Option<&ShaderStage> {
         .stages
         .iter()
         .find(|s| !matches!(s.map, Some(MapSource::Lightmap)))
+}
+
+/// Returns `true` if a BSP lightmap should be attached to faces using `shader`.
+///
+/// ET:Legacy only modulates by a lightmap when the shader has a `$lightmap` / `implicit*`
+/// stage; shaders without stages fall back to the default diffuse + lightmap shader.
+/// Attaching a lightmap to any other shader (`rgbGen vertex` props, fullbright signs, water)
+/// paints whatever the compiler left in that lightmap region (often black) over it.
+#[must_use]
+pub fn shader_uses_lightmap(shader: &ShaderDef) -> bool {
+    shader.stages.is_empty() || shader.expects_lightmap()
+}
+
+/// How a surface receives its baked (static) lighting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Q3LightingModel {
+    /// Baked BSP lightmap (`$lightmap` stage on a lightmapped face).
+    Lightmap,
+    /// Baked lighting stored in BSP vertex colours: `$lightmap` / `implicit*` shaders on
+    /// `LIGHTMAP_BY_VERTEX` faces (ET `rgbGen exactVertex` substitution) and `rgbGen vertex`
+    /// / `exactVertex` stages.
+    VertexLight,
+    /// Real-time lighting only (`rgbGen lightingDiffuse`, water, glass).
+    Realtime,
+    /// Unlit: a stage without lightmap modulation is drawn at texture brightness in ET.
+    Fullbright,
+}
+
+/// Selects the [`Q3LightingModel`] for `shader` on a face batch with/without a lightmap.
+#[must_use]
+pub fn lighting_model(shader: &ShaderDef, has_lightmap: bool) -> Q3LightingModel {
+    let base_rgb = primary_diffuse_stage(shader).map_or(RgbGen::Identity, |s| s.rgb_gen);
+    let vertex_rgb = matches!(base_rgb, RgbGen::Vertex | RgbGen::ExactVertex);
+
+    if shader_uses_lightmap(shader) {
+        return if has_lightmap {
+            Q3LightingModel::Lightmap
+        } else {
+            Q3LightingModel::VertexLight
+        };
+    }
+    if vertex_rgb {
+        return Q3LightingModel::VertexLight;
+    }
+    if shader.pbr_hint.is_water
+        || shader.pbr_hint.is_glass
+        || shader.is_sky()
+        || matches!(
+            base_rgb,
+            RgbGen::LightingDiffuse | RgbGen::Entity | RgbGen::OneMinusEntity
+        )
+    {
+        return Q3LightingModel::Realtime;
+    }
+    Q3LightingModel::Fullbright
+}
+
+/// How the BSP vertex RGB channel is encoded into `Mesh::ATTRIBUTE_COLOR`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VertexRgbUse {
+    /// Neutral white (vertex RGB unused).
+    Neutral,
+    /// Calibrated linear HDR baked light (same curve as lightmaps).
+    Light,
+    /// Linearised albedo tint in `[0, 1]`.
+    Tint,
+}
+
+/// Vertex colour encoding for a face batch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VertexColorEncoding {
+    /// RGB channel usage.
+    pub rgb: VertexRgbUse,
+    /// Whether vertex alpha is preserved (any stage uses `alphaGen vertex` / `oneMinusVertex`).
+    pub alpha: bool,
+    /// Lightmap overbright calibration used for [`VertexRgbUse::Light`].
+    pub overbright: f32,
+}
+
+impl Default for VertexColorEncoding {
+    fn default() -> Self {
+        Self::NEUTRAL
+    }
+}
+
+impl VertexColorEncoding {
+    /// Neutral white encoding (vertex colours ignored).
+    pub const NEUTRAL: Self = Self {
+        rgb: VertexRgbUse::Neutral,
+        alpha: false,
+        overbright: 1.0,
+    };
+
+    /// Chooses the encoding for `shader` on a batch with/without a lightmap (issue #39):
+    /// neutral white for `rgbGen identity`-style surfaces, calibrated vertex light for
+    /// vertex-lit surfaces, an albedo tint for `rgbGen vertex` on lightmapped surfaces, and
+    /// raw vertex alpha whenever a stage uses `alphaGen vertex`.
+    #[must_use]
+    pub fn for_shader(shader: &ShaderDef, has_lightmap: bool, overbright: f32) -> Self {
+        let model = lighting_model(shader, has_lightmap);
+        let stage_rgb_vertex = |s: &ShaderStage| {
+            matches!(
+                s.rgb_gen,
+                RgbGen::Vertex | RgbGen::ExactVertex | RgbGen::OneMinusVertex
+            )
+        };
+        let rgb = match model {
+            Q3LightingModel::VertexLight => VertexRgbUse::Light,
+            _ if shader.stages.iter().any(stage_rgb_vertex) => VertexRgbUse::Tint,
+            _ => VertexRgbUse::Neutral,
+        };
+        let alpha = shader
+            .stages
+            .iter()
+            .any(|s| matches!(s.alpha_gen, AlphaGen::Vertex | AlphaGen::OneMinusVertex));
+        Self {
+            rgb,
+            alpha,
+            overbright,
+        }
+    }
+
+    /// Encodes one BSP RGBA8 vertex colour.
+    #[must_use]
+    pub fn encode(&self, rgba: [u8; 4]) -> [f32; 4] {
+        let [r, g, b] = match self.rgb {
+            VertexRgbUse::Neutral => [1.0; 3],
+            VertexRgbUse::Light => super::lighting::lightmap_texel_to_linear_hdr(
+                [rgba[0], rgba[1], rgba[2]],
+                self.overbright,
+            ),
+            VertexRgbUse::Tint => [
+                (f32::from(rgba[0]) / 255.0).powf(2.2),
+                (f32::from(rgba[1]) / 255.0).powf(2.2),
+                (f32::from(rgba[2]) / 255.0).powf(2.2),
+            ],
+        };
+        let a = if self.alpha {
+            f32::from(rgba[3]) / 255.0
+        } else {
+            1.0
+        };
+        [r, g, b, a]
+    }
+}
+
+/// Visible stages composited by [`Q3EnhancedMaterial`]: the base stage plus up to
+/// [`Q3_MAX_STAGE_LAYERS`] following non-lightmap stages that reference an image.
+#[derive(Debug, Clone, Default)]
+pub struct Q3StagePlan<'a> {
+    /// Base stage sampled through `StandardMaterial::base_color_texture`.
+    pub base: Option<&'a ShaderStage>,
+    /// Extra layers in draw order.
+    pub layers: Vec<&'a ShaderStage>,
+    /// Number of visible stages dropped because they exceed [`Q3_MAX_STAGE_LAYERS`].
+    pub dropped: usize,
+}
+
+/// Builds the [`Q3StagePlan`] for `shader`.
+#[must_use]
+pub fn plan_stage_layers(shader: &ShaderDef) -> Q3StagePlan<'_> {
+    let Some(base_idx) = shader
+        .stages
+        .iter()
+        .position(|s| !matches!(s.map, Some(MapSource::Lightmap)))
+    else {
+        return Q3StagePlan::default();
+    };
+
+    let mut plan = Q3StagePlan {
+        base: shader.stages.get(base_idx),
+        ..Q3StagePlan::default()
+    };
+    for stage in &shader.stages[base_idx + 1..] {
+        let visible = matches!(
+            stage.map,
+            Some(
+                MapSource::Map(_)
+                    | MapSource::ClampMap(_)
+                    | MapSource::AnimMap { .. }
+                    | MapSource::WhiteImage
+                    | MapSource::ImplicitMap(_)
+                    | MapSource::ImplicitMask(_)
+                    | MapSource::ImplicitBlend(_)
+            )
+        );
+        if !visible {
+            continue;
+        }
+        if plan.layers.len() < Q3_MAX_STAGE_LAYERS {
+            plan.layers.push(stage);
+        } else {
+            plan.dropped += 1;
+        }
+    }
+    plan
+}
+
+/// Texture paths (all `animMap` frames, or the single image) referenced by a stage.
+#[must_use]
+pub fn stage_texture_frames(stage: &ShaderStage) -> Vec<&str> {
+    match &stage.map {
+        Some(MapSource::AnimMap { frames, .. }) => frames.iter().map(String::as_str).collect(),
+        Some(other) => other.primary_texture().into_iter().collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Folds a stage's static `tcMod`s (`scale`, `transform`, `swap`) into an affine
+/// `(tc_matrix, tc_offset.xy)` and collects time-based mods (`scroll`, `rotate`, `turb`).
+///
+/// Time-based mods are applied after the static affine in the shader, so ordering between
+/// static and animated mods is approximated (exact for the common `scale` then `scroll`).
+#[must_use]
+pub fn stage_tc_params(stage: &ShaderStage) -> (Vec4, Vec4, Vec4) {
+    // u' = a*u + b*v + c ; v' = d*u + e*v + f
+    let (mut a, mut b, mut c) = (1.0_f32, 0.0_f32, 0.0_f32);
+    let (mut d, mut e, mut f) = (0.0_f32, 1.0_f32, 0.0_f32);
+    let mut scroll = Vec2::ZERO;
+    let mut anim = Vec4::ZERO;
+    for tc_mod in &stage.tc_mods {
+        match *tc_mod {
+            TcMod::Scale { s, t } => {
+                a *= s;
+                b *= s;
+                c *= s;
+                d *= t;
+                e *= t;
+                f *= t;
+            }
+            TcMod::Transform {
+                m00,
+                m01,
+                m10,
+                m11,
+                t0,
+                t1,
+            } => {
+                // ET RB_CalcTransformTexCoords: s' = s*m00 + t*m10 + t0, t' = s*m01 + t*m11 + t1.
+                let (na, nb, nc) = (a * m00 + d * m10, b * m00 + e * m10, c * m00 + f * m10 + t0);
+                let (nd, ne, nf) = (a * m01 + d * m11, b * m01 + e * m11, c * m01 + f * m11 + t1);
+                (a, b, c, d, e, f) = (na, nb, nc, nd, ne, nf);
+            }
+            TcMod::Swap => {
+                (a, b, c, d, e, f) = (d, e, f, a, b, c);
+            }
+            TcMod::Scroll { s, t } => scroll += Vec2::new(s, t),
+            TcMod::Rotate(deg_per_sec) => anim.x += deg_per_sec.to_radians(),
+            TcMod::Turb {
+                amplitude,
+                freq,
+                phase,
+                ..
+            } => {
+                anim.y = amplitude;
+                anim.z = freq;
+                anim.w = phase;
+            }
+            TcMod::Stretch(_) | TcMod::EntityTranslate => {}
+        }
+    }
+    (
+        Vec4::new(a, b, d, e),
+        Vec4::new(c, f, scroll.x, scroll.y),
+        anim,
+    )
+}
+
+/// Builds the GPU parameters of one composited layer at `time_sec`.
+#[must_use]
+pub fn build_stage_layer(stage: &ShaderStage, time_sec: f32) -> Q3StageLayerUniform {
+    let blend = stage.blend_func;
+    let (src, dst) = blend.map_or((1, 0), |b| (blend_factor_code(b.src), blend_factor_code(b.dst)));
+
+    let mut flags = Q3_LAYER_ACTIVE;
+    if matches!(stage.rgb_gen, RgbGen::Vertex | RgbGen::ExactVertex) {
+        flags |= Q3_LAYER_RGB_VERTEX;
+    }
+    match stage.alpha_gen {
+        AlphaGen::Vertex => flags |= Q3_LAYER_ALPHA_VERTEX,
+        AlphaGen::OneMinusVertex => flags |= Q3_LAYER_ALPHA_ONE_MINUS_VERTEX,
+        _ => {}
+    }
+    if blend.is_some_and(BlendFunc::is_additive) {
+        flags |= Q3_LAYER_POST_LIGHT;
+    }
+    let tcgen = match stage.tc_gen {
+        TcGen::Lightmap => Q3_TCGEN_LIGHTMAP,
+        TcGen::Environment => Q3_TCGEN_ENVIRONMENT,
+        TcGen::Base | TcGen::Vector { .. } => Q3_TCGEN_BASE,
+    };
+
+    let (tc_matrix, tc_offset, tc_anim) = stage_tc_params(stage);
+    Q3StageLayerUniform {
+        modes: UVec4::new(src, dst, flags, tcgen),
+        color: stage_color_mod(stage, time_sec),
+        tc_matrix,
+        tc_offset,
+        tc_anim,
+    }
+}
+
+/// CPU evaluation of a stage's non-vertex `rgbGen` / `alphaGen` (vertex terms are applied on
+/// the GPU).
+#[must_use]
+pub fn stage_color_mod(stage: &ShaderStage, time_sec: f32) -> Vec4 {
+    let rgb = match stage.rgb_gen {
+        RgbGen::Vertex | RgbGen::ExactVertex | RgbGen::OneMinusVertex => glam::Vec3::ONE,
+        other => evaluate_rgb_gen(&other, glam::Vec3::ONE, time_sec),
+    };
+    let a = match stage.alpha_gen {
+        AlphaGen::Vertex | AlphaGen::OneMinusVertex => 1.0,
+        other => evaluate_alpha_gen(&other, 1.0, time_sec),
+    };
+    Vec4::new(rgb.x, rgb.y, rgb.z, a)
 }
 
 /// Build the [`Q3EnhancedUniform`] from a [`ShaderDef`] and active [`RenderSettings`].
@@ -251,10 +690,44 @@ pub fn extract_q3_uniform(
         }
 
         if let RgbGen::Wave(wave) = stage.rgb_gen {
+            // Informational: the shader consumes the CPU-evaluated `base_color_mod`.
             u.wave_params = Vec4::new(wave.base, wave.amplitude, wave.phase, wave.freq);
             u.flags |= Q3_FLAG_HAS_WAVE_RGB;
         }
+        if matches!(stage.alpha_gen, AlphaGen::Wave(_)) {
+            u.flags |= Q3_FLAG_HAS_WAVE_RGB;
+        }
     }
+
+    let model = lighting_model(shader, has_lightmap);
+    match model {
+        Q3LightingModel::VertexLight => u.flags |= Q3_FLAG_VERTEX_LIGHT,
+        Q3LightingModel::Fullbright => u.flags |= Q3_FLAG_FULLBRIGHT,
+        Q3LightingModel::Lightmap | Q3LightingModel::Realtime => {}
+    }
+    u.light_params.x = settings.lightmap_exposure();
+
+    let plan = plan_stage_layers(shader);
+    if let Some(base) = plan.base {
+        u.base_color_mod = stage_color_mod(base, 0.0);
+        if model != Q3LightingModel::VertexLight
+            && matches!(base.rgb_gen, RgbGen::Vertex | RgbGen::ExactVertex)
+        {
+            u.flags |= Q3_FLAG_VERTEX_TINT;
+        }
+        match base.alpha_gen {
+            AlphaGen::Vertex => u.flags |= Q3_FLAG_BASE_ALPHA_VERTEX,
+            AlphaGen::OneMinusVertex => u.flags |= Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX,
+            _ => {}
+        }
+        if base.tc_gen == TcGen::Environment {
+            u.flags |= Q3_FLAG_BASE_TCGEN_ENV;
+        }
+    }
+    for (slot, stage) in u.layers.iter_mut().zip(plan.layers.iter()) {
+        *slot = build_stage_layer(stage, 0.0);
+    }
+    u.light_params.y = plan.layers.len() as f32;
 
     // Give water a gentle default scroll/turbulence if the stock shader did not specify tcMod.
     if shader.pbr_hint.is_water
@@ -277,6 +750,8 @@ pub struct Q3MaterialBuildInputs<'a> {
     pub roughness_texture: Option<Handle<Image>>,
     pub has_lightmap: bool,
     pub settings: &'a RenderSettings,
+    /// Initial textures of the composited stage layers (see [`plan_stage_layers`]).
+    pub layer_textures: [Option<Handle<Image>>; Q3_MAX_STAGE_LAYERS],
 }
 
 /// Assemble a complete [`Q3EnhancedMaterial`] combining Bevy [`StandardMaterial`] PBR properties
@@ -284,7 +759,13 @@ pub struct Q3MaterialBuildInputs<'a> {
 #[must_use]
 pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3EnhancedMaterial {
     let hint = inputs.shader.pbr_hint;
-    let (cull_mode, double_sided) = map_cull_mode(inputs.shader.cull);
+    // Camera-facing autosprite quads may present either winding to the camera.
+    let (cull_mode, double_sided) = if has_autosprite(&inputs.shader.deform_vertexes) {
+        map_cull_mode(CullMode::None)
+    } else {
+        map_cull_mode(inputs.shader.cull)
+    };
+    let unlit = lighting_model(inputs.shader, inputs.has_lightmap) == Q3LightingModel::Fullbright;
     let alpha_mode = map_alpha_mode(inputs.shader);
     let depth_bias = depth_bias_from_shader(inputs.shader);
 
@@ -338,11 +819,16 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
         depth_bias,
         lightmap_exposure: inputs.settings.lightmap_exposure(),
         fog_enabled: !inputs.shader.no_fog,
+        unlit,
         ..default()
     };
 
+    let [layer0_texture, layer1_texture, layer2_texture] = inputs.layer_textures;
     let extension = Q3EnhancedExtension {
         params: extract_q3_uniform(inputs.shader, inputs.has_lightmap, inputs.settings),
+        layer0_texture,
+        layer1_texture,
+        layer2_texture,
     };
 
     ExtendedMaterial { base, extension }
@@ -506,29 +992,179 @@ pub fn clamped_linear_sampler(label: &str) -> ImageSampler {
     })
 }
 
+/// CPU-side animation state of one stage (`rgbGen`/`alphaGen` waves and `animMap` frames).
+#[derive(Debug, Clone, Default)]
+pub struct Q3StageAnimation {
+    /// Stage colour generator (re-evaluated per frame when it is a wave).
+    pub rgb_gen: RgbGen,
+    /// Stage alpha generator (re-evaluated per frame when it is a wave).
+    pub alpha_gen: AlphaGen,
+    /// `animMap` frequency in frames per second.
+    pub anim_frequency: f32,
+    /// `animMap` frame textures (empty or a single entry for static stages).
+    pub anim_frames: Vec<Handle<Image>>,
+    /// Currently bound `animMap` frame.
+    pub current_frame: usize,
+}
+
+impl Q3StageAnimation {
+    /// Builds the animation state of `stage` with its loaded `animMap` frame textures.
+    #[must_use]
+    pub fn new(stage: &ShaderStage, anim_frames: Vec<Handle<Image>>) -> Self {
+        let anim_frequency = match &stage.map {
+            Some(MapSource::AnimMap { frequency, .. }) => *frequency,
+            _ => 0.0,
+        };
+        Self {
+            rgb_gen: stage.rgb_gen,
+            alpha_gen: stage.alpha_gen,
+            anim_frequency,
+            anim_frames,
+            current_frame: 0,
+        }
+    }
+
+    /// Returns `true` if this stage changes over time.
+    #[must_use]
+    pub fn is_animated(&self) -> bool {
+        matches!(self.rgb_gen, RgbGen::Wave(_))
+            || matches!(self.alpha_gen, AlphaGen::Wave(_))
+            || self.anim_frames.len() > 1
+    }
+
+    /// Frame index that should be bound at `time_sec`.
+    #[must_use]
+    pub fn frame_at(&self, time_sec: f32) -> usize {
+        anim_map_frame(time_sec, self.anim_frequency, self.anim_frames.len())
+    }
+
+    fn color_mod(&self, time_sec: f32) -> Vec4 {
+        let stage = ShaderStage {
+            rgb_gen: self.rgb_gen,
+            alpha_gen: self.alpha_gen,
+            ..ShaderStage::default()
+        };
+        stage_color_mod(&stage, time_sec)
+    }
+}
+
+/// CPU-side animation state of one [`Q3EnhancedMaterial`].
+#[derive(Debug, Clone, Default)]
+pub struct Q3MaterialAnimation {
+    /// Base stage (bound to `StandardMaterial::base_color_texture`).
+    pub base: Q3StageAnimation,
+    /// Composited layers, aligned with [`Q3EnhancedUniform::layers`].
+    pub layers: Vec<Q3StageAnimation>,
+}
+
+impl Q3MaterialAnimation {
+    /// Returns `true` if any stage changes over time.
+    #[must_use]
+    pub fn is_animated(&self) -> bool {
+        self.base.is_animated() || self.layers.iter().any(Q3StageAnimation::is_animated)
+    }
+}
+
+/// Registry of animated materials (waves / `animMap`) updated by [`update_q3_materials_system`].
+#[derive(Resource, Debug, Default)]
+pub struct Q3MaterialAnimations {
+    /// Animation state keyed by material asset.
+    pub entries: HashMap<AssetId<Q3EnhancedMaterial>, Q3MaterialAnimation>,
+}
+
+impl Q3MaterialAnimations {
+    /// Registers `animation` for `material` if it actually animates.
+    pub fn register(
+        &mut self,
+        material: &Handle<Q3EnhancedMaterial>,
+        animation: Q3MaterialAnimation,
+    ) {
+        if animation.is_animated() {
+            self.entries.insert(material.id(), animation);
+        }
+    }
+
+    /// Drops all registered animations (map change).
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+/// Applies one frame of CPU-evaluated stage animation to `material`.
+fn apply_material_animation(
+    material: &mut Q3EnhancedMaterial,
+    anim: &mut Q3MaterialAnimation,
+    time_sec: f32,
+) {
+    if anim.base.is_animated() {
+        material.extension.params.base_color_mod = anim.base.color_mod(time_sec);
+        let frame = anim.base.frame_at(time_sec);
+        if frame != anim.base.current_frame
+            && let Some(handle) = anim.base.anim_frames.get(frame)
+        {
+            anim.base.current_frame = frame;
+            material.base.base_color_texture = Some(handle.clone());
+            if material.base.emissive_texture.is_some() {
+                material.base.emissive_texture = Some(handle.clone());
+            }
+        }
+    }
+
+    for (index, layer) in anim.layers.iter_mut().enumerate() {
+        if !layer.is_animated() {
+            continue;
+        }
+        if let Some(slot) = material.extension.params.layers.get_mut(index) {
+            slot.color = layer.color_mod(time_sec);
+        }
+        let frame = layer.frame_at(time_sec);
+        if frame != layer.current_frame
+            && let Some(handle) = layer.anim_frames.get(frame)
+            && let Some(texture) = material.extension.layer_texture_mut(index)
+        {
+            layer.current_frame = frame;
+            *texture = Some(handle.clone());
+        }
+    }
+}
+
 /// Per-frame system updating elapsed time for animated `Q3EnhancedMaterial` shaders (`tcMod`,
-/// waves, reflective water) and synchronizing preset exposure/water-quality changes live.
+/// waves, `animMap`, reflective water) and synchronizing preset exposure/water-quality changes
+/// live. Only materials that actually change are touched, so static materials are not
+/// re-uploaded every frame.
 pub fn update_q3_materials_system(
     time: Res<Time>,
     settings: Res<RenderSettings>,
     mut materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut animations: ResMut<Q3MaterialAnimations>,
 ) {
     let elapsed = time.elapsed_secs();
     let settings_changed = settings.is_changed();
     let lightmap_exposure = settings.lightmap_exposure();
     let water_quality = settings.water_quality();
 
-    for (_, material) in materials.iter_mut() {
-        let animated = material.extension.params.is_animated();
-        if !animated && !settings_changed {
+    let ids: Vec<AssetId<Q3EnhancedMaterial>> = materials
+        .iter()
+        .filter(|(id, material)| {
+            settings_changed
+                || material.extension.params.is_animated()
+                || animations.entries.contains_key(id)
+        })
+        .map(|(id, _)| id)
+        .collect();
+
+    for id in ids {
+        let Some(mut material) = materials.get_mut(id) else {
             continue;
-        }
-        if animated {
-            material.extension.params.runtime.x = elapsed;
+        };
+        material.extension.params.runtime.x = elapsed;
+        if let Some(anim) = animations.entries.get_mut(&id) {
+            apply_material_animation(&mut material, anim, elapsed);
         }
         if settings_changed {
             material.extension.params.runtime.y = 1.0;
             material.extension.params.runtime.z = water_quality;
+            material.extension.params.light_params.x = lightmap_exposure;
             material.base.lightmap_exposure = lightmap_exposure;
         }
     }
@@ -537,8 +1173,259 @@ pub fn update_q3_materials_system(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use etgold_shader::{ShaderLibrary, WaveForm, WaveFunc};
+    use etgold_shader::{BlendFactor, DeformVertexes, ShaderLibrary, WaveForm, WaveFunc};
     use image::{Rgba, RgbaImage};
+
+    fn library(script: &str) -> ShaderLibrary {
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(script);
+        lib
+    }
+
+    const TERRAIN_SCRIPT: &str = r"
+        textures/mp_siwa/lmterrain_0to1
+        {
+            q3map_baseshader textures/mp_siwa/lmterrain_base
+            surfaceparm gravelsteps
+            {
+                map textures/desert_sd/sand_wave_desert.tga
+                rgbgen identity
+            }
+            {
+                map textures/desert_sd/grass_sand_flat.tga
+                rgbgen identity
+                alphaGen vertex
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+            }
+            {
+                map $lightmap
+                blendFunc GL_DST_COLOR GL_ZERO
+            }
+            {
+                map textures/detail_sd/sanddetail.tga
+                blendFunc GL_DST_COLOR GL_SRC_COLOR
+                detail
+                tcMod scale 6 6
+            }
+        }
+        textures/sfx/wilsflame1
+        {
+            cull none
+            {
+                animMap 10 textures/sfx/flame1.tga textures/sfx/flame2.tga textures/sfx/flame3.tga
+                blendFunc GL_ONE GL_ONE
+                rgbGen wave inverseSawtooth 0 1 0 10
+            }
+            {
+                map textures/sfx/flameball.tga
+                blendFunc GL_ONE GL_ONE
+                rgbGen wave sin .6 .2 0 .6
+            }
+        }
+        textures/props_sd/wires
+        {
+            cull disable
+            {
+                map textures/props_sd/wires.tga
+                alphaFunc GE128
+                depthWrite
+                rgbGen vertex
+            }
+        }
+        models/mapobjects/plants_sd/bush_desert1
+        {
+            cull disable
+            implicitMask -
+        }
+        textures/test/fullbright_sign
+        {
+            {
+                map textures/test/sign.tga
+            }
+        }
+        textures/test/filter_decal
+        {
+            polygonOffset
+            {
+                map textures/test/shadow.tga
+                blendFunc filter
+            }
+        }
+        textures/test/flag
+        {
+            deformVertexes autosprite
+            {
+                map textures/test/flag.tga
+                tcGen environment
+                blendFunc add
+            }
+        }
+    ";
+
+    #[test]
+    fn terrain_stage_plan_composites_vertex_alpha_layer_and_detail() {
+        let lib = library(TERRAIN_SCRIPT);
+        let terrain = lib.get("textures/mp_siwa/lmterrain_0to1").expect("terrain");
+        let plan = plan_stage_layers(terrain);
+        assert_eq!(
+            plan.base.and_then(|s| s.map.clone()),
+            Some(MapSource::Map("textures/desert_sd/sand_wave_desert.tga".to_owned()))
+        );
+        // Lightmap stage is realised by the Bevy lightmap, not a layer.
+        assert_eq!(plan.layers.len(), 2);
+        assert_eq!(plan.dropped, 0);
+
+        let blend_layer = build_stage_layer(plan.layers[0], 0.0);
+        assert_eq!(blend_layer.modes.x, blend_factor_code(BlendFactor::SrcAlpha));
+        assert_eq!(blend_layer.modes.y, blend_factor_code(BlendFactor::OneMinusSrcAlpha));
+        assert_ne!(blend_layer.modes.z & Q3_LAYER_ACTIVE, 0);
+        assert_ne!(blend_layer.modes.z & Q3_LAYER_ALPHA_VERTEX, 0);
+        assert_eq!(blend_layer.modes.z & Q3_LAYER_POST_LIGHT, 0);
+        assert_eq!(blend_layer.color, Vec4::ONE);
+
+        let detail = build_stage_layer(plan.layers[1], 0.0);
+        assert_eq!(detail.modes.x, blend_factor_code(BlendFactor::DstColor));
+        assert_eq!(detail.modes.y, blend_factor_code(BlendFactor::SrcColor));
+        assert_eq!(detail.tc_matrix, Vec4::new(6.0, 0.0, 0.0, 6.0));
+
+        let settings = RenderSettings::default();
+        let u = extract_q3_uniform(terrain, true, &settings);
+        assert_eq!(u.light_params.y, 2.0);
+        assert_ne!(u.layers[0].modes.z & Q3_LAYER_ACTIVE, 0);
+        assert_ne!(u.layers[1].modes.z & Q3_LAYER_ACTIVE, 0);
+        assert_eq!(u.layers[2].modes.z & Q3_LAYER_ACTIVE, 0);
+        assert_eq!(lighting_model(terrain, true), Q3LightingModel::Lightmap);
+
+        // Terrain batches keep raw vertex alpha but neutral RGB.
+        let enc = VertexColorEncoding::for_shader(terrain, true, 1.8);
+        assert_eq!(enc.rgb, VertexRgbUse::Neutral);
+        assert!(enc.alpha);
+        assert_eq!(enc.encode([16, 16, 18, 128]), [1.0, 1.0, 1.0, 128.0 / 255.0]);
+    }
+
+    #[test]
+    fn additive_layers_go_post_light_and_waves_animate() {
+        let lib = library(TERRAIN_SCRIPT);
+        let flame = lib.get("textures/sfx/wilsflame1").expect("flame");
+        assert_eq!(map_alpha_mode(flame), AlphaMode::Add);
+        assert_eq!(lighting_model(flame, false), Q3LightingModel::Fullbright);
+
+        let plan = plan_stage_layers(flame);
+        assert_eq!(plan.layers.len(), 1);
+        let glow = build_stage_layer(plan.layers[0], 0.0);
+        assert_ne!(glow.modes.z & Q3_LAYER_POST_LIGHT, 0);
+        // rgbGen wave sin .6 .2 0 .6 at t=0 -> 0.6.
+        assert!((glow.color.x - 0.6).abs() < 1e-5);
+
+        let base = plan.base.expect("base stage");
+        assert_eq!(stage_texture_frames(base).len(), 3);
+        let anim = Q3StageAnimation::new(base, vec![Handle::default(); 3]);
+        assert!(anim.is_animated());
+        // animMap 10: frame advances every 0.1 s and wraps after 3 frames.
+        assert_eq!(anim.frame_at(0.05), 0);
+        assert_eq!(anim.frame_at(0.15), 1);
+        assert_eq!(anim.frame_at(0.25), 2);
+        assert_eq!(anim.frame_at(0.35), 0);
+        // inverseSawtooth 0 1 0 10 evaluated on the CPU, clamped to [0, 1].
+        let at_quarter = anim.color_mod(0.025);
+        assert!((at_quarter.x - 0.75).abs() < 1e-4, "{at_quarter:?}");
+    }
+
+    #[test]
+    fn vertex_lit_props_and_foliage_use_calibrated_vertex_light() {
+        let lib = library(TERRAIN_SCRIPT);
+        let wires = lib.get("textures/props_sd/wires").expect("wires");
+        assert_eq!(lighting_model(wires, false), Q3LightingModel::VertexLight);
+        let u = extract_q3_uniform(wires, false, &RenderSettings::default());
+        assert_ne!(u.flags & Q3_FLAG_VERTEX_LIGHT, 0);
+        assert_eq!(u.flags & Q3_FLAG_VERTEX_TINT, 0);
+        // ET: rgbGen vertex implies alphaGen vertex.
+        assert_ne!(u.flags & Q3_FLAG_BASE_ALPHA_VERTEX, 0);
+
+        let enc = VertexColorEncoding::for_shader(wires, false, 1.8);
+        assert_eq!(enc.rgb, VertexRgbUse::Light);
+        let warm = enc.encode([200, 160, 110, 255]);
+        let expected = super::super::lighting::lightmap_texel_to_linear_hdr([200, 160, 110], 1.8);
+        assert_eq!([warm[0], warm[1], warm[2]], expected);
+        assert!(warm[0] > warm[1] && warm[1] > warm[2], "warm hue preserved");
+
+        // implicitMask foliage on a LIGHTMAP_BY_VERTEX face (ET exactVertex substitution).
+        let bush = lib
+            .get("models/mapobjects/plants_sd/bush_desert1")
+            .expect("bush");
+        assert!(shader_uses_lightmap(bush));
+        assert_eq!(lighting_model(bush, false), Q3LightingModel::VertexLight);
+        assert_eq!(lighting_model(bush, true), Q3LightingModel::Lightmap);
+        assert_eq!(
+            VertexColorEncoding::for_shader(bush, true, 1.8).encode([16, 16, 18, 255]),
+            [1.0, 1.0, 1.0, 1.0]
+        );
+    }
+
+    #[test]
+    fn lightmap_attachment_and_fullbright_follow_et_stage_semantics() {
+        let lib = library(TERRAIN_SCRIPT);
+        let sign = lib.get("textures/test/fullbright_sign").expect("sign");
+        assert!(!shader_uses_lightmap(sign));
+        assert_eq!(lighting_model(sign, false), Q3LightingModel::Fullbright);
+
+        let decal = lib.get("textures/test/filter_decal").expect("decal");
+        assert_eq!(map_alpha_mode(decal), AlphaMode::Multiply);
+
+        // Lightmap-first shaders stay opaque even though the texture stage uses a filter blend.
+        let lm_first = library(
+            r"
+            textures/mp_siwa/sand_dirt
+            {
+                { map $lightmap
+                  rgbGen identity }
+                { map textures/desert_sd/sand_dirt_medium.tga
+                  blendFunc filter }
+            }
+            ",
+        );
+        let sand = lm_first.get("textures/mp_siwa/sand_dirt").expect("sand");
+        assert_eq!(map_alpha_mode(sand), AlphaMode::Opaque);
+        assert!(shader_uses_lightmap(sand));
+
+        // Script-less textures use the default diffuse + lightmap shader.
+        let fallback = ShaderLibrary::default_for_texture("textures/test/plain");
+        assert!(shader_uses_lightmap(&fallback));
+        assert_eq!(lighting_model(&fallback, false), Q3LightingModel::VertexLight);
+    }
+
+    #[test]
+    fn autosprite_environment_stage_flags() {
+        let lib = library(TERRAIN_SCRIPT);
+        let flag = lib.get("textures/test/flag").expect("flag");
+        assert_eq!(flag.deform_vertexes, vec![DeformVertexes::AutoSprite]);
+        let u = extract_q3_uniform(flag, false, &RenderSettings::default());
+        assert_ne!(u.flags & Q3_FLAG_BASE_TCGEN_ENV, 0);
+    }
+
+    #[test]
+    fn static_tcmods_fold_into_affine() {
+        let lib = library(
+            r"
+            textures/test/tc
+            {
+                {
+                    map textures/test/a.tga
+                    tcMod scale 0.5 2
+                    tcMod transform 0 1.5 1 1.5 2 1
+                    tcMod scroll .005 -.001
+                    tcMod rotate 90
+                }
+            }
+            ",
+        );
+        let stage = &lib.get("textures/test/tc").expect("tc").stages[0];
+        let (m, o, anim) = stage_tc_params(stage);
+        // scale: u'=0.5u, v'=2v; transform: u''=u'*0+v'*1+2, v''=u'*1.5+v'*1.5+1
+        assert_eq!(m, Vec4::new(0.0, 2.0, 0.75, 3.0));
+        assert_eq!(o, Vec4::new(2.0, 1.0, 0.005, -0.001));
+        assert!((anim.x - 90f32.to_radians()).abs() < 1e-6);
+    }
 
     #[test]
     fn procedural_normal_map_of_flat_image_is_unit_z_up() {

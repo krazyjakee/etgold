@@ -4,9 +4,12 @@
 //! - Resilient `winnow`-based `.shader` parsing ([`parse_shader_script`])
 //! - Surface- and stage-level semantic IR ([`ShaderDef`], [`ShaderStage`], [`SurfaceParms`], etc.)
 //! - Automatic PBR material hint derivation ([`PbrSurfaceHint`]) for `Q3EnhancedMaterial`
-//! - VFS-backed shader registry with case-insensitive lookup and default texture fallbacks
-//!   ([`ShaderLibrary`]).
+//! - VFS-backed shader registry with case-insensitive lookup, default texture fallbacks, and
+//!   `q3map_baseshader` inheritance ([`ShaderLibrary`]).
+//! - CPU reference evaluation of stage blending, `rgbGen`/`alphaGen`, `animMap`, `tcGen
+//!   environment` and `deformVertexes` ([`eval`]).
 
+pub mod eval;
 pub mod ir;
 pub mod library;
 pub mod parser;
@@ -17,8 +20,8 @@ mod tests;
 
 pub use ir::{
     AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, FogParms,
-    MapSource, RgbGen, ShaderDef, ShaderStage, SkyParms, SortKey, SunLightDef, SurfaceParms, TcGen,
-    TcMod, WaveForm, WaveFunc,
+    MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey, SunLightDef,
+    SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 pub use library::{ShaderLibrary, normalize_shader_name};
 pub use parser::parse_shader_script;

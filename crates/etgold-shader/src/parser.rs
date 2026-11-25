@@ -11,8 +11,8 @@ use winnow::token::{any, rest, take_until, take_while};
 
 use crate::ir::{
     AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, FogParms,
-    MapSource, RgbGen, ShaderDef, ShaderStage, SkyParms, SortKey, SunLightDef, SurfaceParms, TcGen,
-    TcMod, WaveForm, WaveFunc,
+    MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey, SunLightDef,
+    SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 use crate::pbr::{PbrSurfaceHint, derive_pbr_hint};
 
@@ -275,6 +275,8 @@ struct ShaderBuilder {
     sky_parms: Option<SkyParms>,
     sun_light: Option<SunLightDef>,
     fog_parms: Option<FogParms>,
+    sky_fog: Option<SkyFogParms>,
+    base_shader: Option<String>,
     deform_vertexes: Vec<DeformVertexes>,
     polygon_offset: bool,
     no_mipmaps: bool,
@@ -295,6 +297,8 @@ impl ShaderBuilder {
             sky_parms: None,
             sun_light: None,
             fog_parms: None,
+            sky_fog: None,
+            base_shader: None,
             deform_vertexes: Vec::new(),
             polygon_offset: false,
             no_mipmaps: false,
@@ -316,6 +320,8 @@ impl ShaderBuilder {
             sky_parms: self.sky_parms,
             sun_light: self.sun_light,
             fog_parms: self.fog_parms,
+            sky_fog: self.sky_fog,
+            base_shader: self.base_shader,
             deform_vertexes: self.deform_vertexes,
             polygon_offset: self.polygon_offset,
             no_mipmaps: self.no_mipmaps,
@@ -495,7 +501,13 @@ fn apply_surface_directive(
     match kw.as_str() {
         "surfaceparm" => {
             if let Some(&flag_name) = args.first() {
-                apply_surfaceparm(&mut builder.surface_parms, flag_name, warned);
+                // Stock quirk (`etl_base_materials.shader`): `surfaceparm nopicmip` meant the
+                // `nopicmip` surface directive.
+                if flag_name.eq_ignore_ascii_case("nopicmip") {
+                    builder.no_picmip = true;
+                } else {
+                    apply_surfaceparm(&mut builder.surface_parms, flag_name, warned);
+                }
             }
         }
         "cull" => {
@@ -623,7 +635,20 @@ fn apply_surface_directive(
         }
         "polygonoffset" => builder.polygon_offset = true,
         "nomipmaps" | "nomipmap" => builder.no_mipmaps = true,
-        "nopicmip" => builder.no_picmip = true,
+        // `nopicmips` is a stock typo (stalingrad, mlb_daybreak, UJE terrain) for `nopicmip`.
+        "nopicmip" | "nopicmips" => builder.no_picmip = true,
+        "skyfogvars" => {
+            if let Some((color, rest)) = parse_vec3_prefix(args)
+                && let Some(density) = rest.first().and_then(|s| parse_f32(s))
+            {
+                builder.sky_fog = Some(SkyFogParms { color, density });
+            }
+        }
+        "q3map_baseshader" => {
+            if let Some(&base) = args.first() {
+                builder.base_shader = Some(normalize_texture_path(base));
+            }
+        }
         "nofog" => builder.no_fog = true,
         "portal" => {
             if builder.explicit_sort.is_none() {
@@ -680,14 +705,25 @@ fn apply_surfaceparm(parms: &mut SurfaceParms, flag_name: &str, warned: &mut Has
         "nolightmap" => Some(SurfaceParms::NOLIGHTMAP),
         "nodlight" => Some(SurfaceParms::NODLIGHT),
         "nosteps" => Some(SurfaceParms::NOSTEPS),
-        "metalsteps" => Some(SurfaceParms::METALSTEPS),
-        "woodsteps" => Some(SurfaceParms::WOODSTEPS),
-        "grasssteps" => Some(SurfaceParms::GRASSSTEPS),
+        // ET:Legacy `infoParms[]` maps both `metal` and `metalsteps` to `SURF_METAL`.
+        "metalsteps" | "metal" => Some(SurfaceParms::METALSTEPS),
+        // `wood` is a stock shorthand for `woodsteps` (breakout2, saberpeak).
+        "woodsteps" | "wood" => Some(SurfaceParms::WOODSTEPS),
+        // `grassteps` is a stock typo (lighthouse.shader).
+        "grasssteps" | "grassteps" => Some(SurfaceParms::GRASSSTEPS),
         "gravelsteps" => Some(SurfaceParms::GRAVELSTEPS),
         "carpetsteps" => Some(SurfaceParms::CARPETSTEPS),
         "snowsteps" => Some(SurfaceParms::SNOWSTEPS),
         "roofsteps" => Some(SurfaceParms::ROOFSTEPS),
-        "rubblesteps" => Some(SurfaceParms::RUBBLESTEPS),
+        // ET:Legacy spells the rubble footstep parm `rubble`.
+        "rubblesteps" | "rubble" => Some(SurfaceParms::RUBBLESTEPS),
+        // Not ET engine flags; stock typos/variants (`stoneteps` in quotidian.shader,
+        // `rocksteps` in UJE_xmas_warehouse.shader) kept as a stone material hint.
+        "stonesteps" | "stoneteps" | "rocksteps" => Some(SurfaceParms::STONESTEPS),
+        // ET uses `slag` for the slime contents flag.
+        "slag" => Some(SurfaceParms::SLIME),
+        // `noclip` (breakout2.shader) is not an ET parm; its intent is a non-colliding surface.
+        "noclip" => Some(SurfaceParms::NONSOLID),
         "glass" => Some(SurfaceParms::GLASS),
         "alphashadow" => Some(SurfaceParms::ALPHASHADOW),
         "noimpact" => Some(SurfaceParms::NOIMPACT),
@@ -698,7 +734,7 @@ fn apply_surfaceparm(parms: &mut SurfaceParms, flag_name: &str, warned: &mut Has
         | "monsterslickeast" | "monsterslickwest" | "clipmissile" | "clipshot" | "splash"
         | "lightfilter" | "ai_nosight" | "ai_nopass" | "ai_nopasslarge" | "antiportal"
         | "clusterportal" | "hint" | "lightgrid" | "skip" | "donotenter" | "botclip" | "dust"
-        | "flesh" | "forcefield" | "nonopaque" => None,
+        | "flesh" | "forcefield" | "nonopaque" | "donotenterlarge" => None,
         _ => {
             warn_once(
                 warned,
@@ -767,7 +803,9 @@ fn apply_stage_directive(
                 stage.blend_func = Some(BlendFunc::BLEND);
             }
         }
-        "blendfunc" => {
+        // `blenfunc` is a stock typo (models_multiplayer.shader flagpole disc). ET:Legacy aborts the
+        // whole shader on it; ETGold honours the author's evident intent instead.
+        "blendfunc" | "blenfunc" => {
             if let Some(bf) = parse_blend_func(args, warned) {
                 stage.blend_func = Some(bf);
             }
@@ -817,6 +855,11 @@ fn apply_stage_directive(
         }
         "rgbgen" => {
             if let Some(rgb) = parse_rgb_gen(args, warned) {
+                // ET:Legacy `ParseStage`: `rgbGen vertex` implies `alphaGen vertex` unless an
+                // alphaGen other than identity was already declared.
+                if rgb == RgbGen::Vertex && stage.alpha_gen == AlphaGen::Identity {
+                    stage.alpha_gen = AlphaGen::Vertex;
+                }
                 stage.rgb_gen = rgb;
             }
         }
@@ -848,6 +891,11 @@ fn apply_stage_directive(
             }
         }
         "alphamap" | "videomap" => {}
+        // Stock quirk: a bare image path on its own stage line (lighthouse `models_seamine1`,
+        // fueldump_christmas `quotidian.shader`) is treated as `map <path>`.
+        _ if stage.map.is_none() && looks_like_image_path(head) => {
+            stage.map = Some(parse_map_source(head, false));
+        }
         _ => {
             warn_once(
                 warned,
@@ -868,6 +916,14 @@ fn parse_map_source(arg: &str, clamp: bool) -> MapSource {
     } else {
         MapSource::Map(normalize_texture_path(arg))
     }
+}
+
+/// Returns `true` if `token` is a texture path with an image extension (`.tga`, `.jpg`, ...).
+fn looks_like_image_path(token: &str) -> bool {
+    let lower = token.to_ascii_lowercase();
+    [".tga", ".jpg", ".jpeg", ".png", ".dds"]
+        .iter()
+        .any(|ext| lower.len() > ext.len() && lower.ends_with(ext))
 }
 
 fn resolve_implicit_texture(arg: Option<&str>, shader_name: &str) -> String {
@@ -939,6 +995,8 @@ fn parse_rgb_gen(args: &[&str], warned: &mut HashSet<String>) -> Option<RgbGen> 
         "exactvertex" => Some(RgbGen::ExactVertex),
         "oneminusvertex" => Some(RgbGen::OneMinusVertex),
         "lightingdiffuse" => Some(RgbGen::LightingDiffuse),
+        // Stock typo (`models_mapobjects.shader` flagpole); ET evaluates it as the stage default.
+        "environment" => Some(RgbGen::Environment),
         "const" => parse_vec3_prefix(rest).map(|(c, _)| RgbGen::Const(c)),
         _ => {
             warn_once(warned, &format!("rgbgen:{kind}"), "unknown rgbGen mode");

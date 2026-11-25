@@ -146,7 +146,7 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         )
     {
         (0.92, 0.0, 0.20)
-    } else if parms.contains(SurfaceParms::ROOFSTEPS)
+    } else if parms.intersects(SurfaceParms::ROOFSTEPS | SurfaceParms::STONESTEPS)
         || contains_any(
             &name_lower,
             &[
