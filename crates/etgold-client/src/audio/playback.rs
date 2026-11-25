@@ -259,13 +259,13 @@ pub fn resolve_vsay_sound_path(voice_id: &str) -> String {
 /// camera).
 pub fn attach_spatial_listener_to_camera(
     mut commands: Commands,
-    existing_listeners: Query<Entity, (With<SpatialListener3D>, Without<SkyPortalCamera>)>,
+    existing_listeners: Query<Entity, (With<SpatialListener3D>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     cameras: Query<
         Entity,
         (
             With<Camera3d>,
             Without<SpatialListener3D>,
-            Without<SkyPortalCamera>,
+            Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
 ) {

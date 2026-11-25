@@ -549,7 +549,7 @@ pub fn update_overhead_sprites_system(
     mut meshes: ResMut<Assets<Mesh>>,
     mut images: ResMut<Assets<Image>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    cameras: Query<(&Camera, &Transform), (With<Camera3d>, Without<SkyPortalCamera>, Without<OverheadSpriteBillboard>)>,
+    cameras: Query<(&Camera, &Transform), (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>, Without<OverheadSpriteBillboard>)>,
     mut billboards: Query<(&mut Transform, &mut MeshMaterial3d<StandardMaterial>), With<OverheadSpriteBillboard>>,
 ) {
     let state = &mut *state;

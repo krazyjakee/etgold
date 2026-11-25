@@ -591,7 +591,7 @@ pub fn render_fireteam_system(
     table: Res<FireteamTable>,
     mut ui_state: ResMut<FireteamUiState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
-    cameras: Query<(&Camera, &GlobalTransform), (With<Camera3d>, Without<crate::render::SkyPortalCamera>)>,
+    cameras: Query<(&Camera, &GlobalTransform), (With<Camera3d>, Without<crate::render::SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
 ) {
     if *screen.get() != UiScreen::InGame {
         return;

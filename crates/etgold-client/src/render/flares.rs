@@ -267,7 +267,7 @@ pub fn update_flares_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     collision: Res<MapCollision>,
-    cameras: Query<(&GlobalTransform, &Projection), (With<Camera3d>, Without<SkyPortalCamera>)>,
+    cameras: Query<(&GlobalTransform, &Projection), (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     mut flares: Query<(&mut FlareBillboard, &mut Transform, &mut Visibility)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {

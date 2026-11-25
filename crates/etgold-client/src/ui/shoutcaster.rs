@@ -209,7 +209,7 @@ fn render_shoutcaster_overlay_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
-        (With<Camera3d>, Without<SkyPortalCamera>, Without<MultiviewCamera>),
+        (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>, Without<MultiviewCamera>),
     >,
 ) {
     let caster = frame.active && is_local_shoutcaster(&session);

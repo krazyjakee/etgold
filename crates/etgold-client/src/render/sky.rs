@@ -555,7 +555,7 @@ pub fn spawn_map_sky_system(
 /// Gives main cameras the [`SKY_MAIN_LAYER`] (in addition to the default layer 0).
 pub fn ensure_camera_sky_layers_system(
     mut commands: Commands,
-    cameras: Query<Entity, (With<Camera3d>, Without<RenderLayers>, Without<SkyPortalCamera>)>,
+    cameras: Query<Entity, (With<Camera3d>, Without<RenderLayers>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
 ) {
     for entity in &cameras {
         commands
@@ -574,7 +574,7 @@ pub fn update_sky_portal_camera_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     main_cameras: Query<
         (&GlobalTransform, &Projection),
-        (With<Camera3d>, Without<SkyPortalCamera>),
+        (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>),
     >,
     mut portal_cameras: Query<(&mut Transform, &mut Projection), With<SkyPortalCamera>>,
     mut images: ResMut<Assets<Image>>,
@@ -685,7 +685,7 @@ pub fn update_sky_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
-    main_cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>)>,
+    main_cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     portal_cameras: Query<&GlobalTransform, With<SkyPortalCamera>>,
     mut skies: Query<(&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>)>,
     mut materials: ResMut<Assets<SkyMaterial>>,
