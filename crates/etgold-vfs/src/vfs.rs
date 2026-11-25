@@ -10,10 +10,21 @@ use std::sync::{Mutex, RwLock};
 
 use zip::ZipArchive;
 
-use crate::checksum::{com_block_checksum_key, compute_pak_checksums_from_bytes};
+use crate::checksum::{
+    com_block_checksum, com_block_checksum_key, compute_pak_checksums_from_bytes,
+};
 use crate::error::VfsError;
 use crate::path::{normalize_vfs_dir, normalize_vfs_path, validate_game_dir};
 use crate::pure::{PakInfo, PureState};
+
+/// Maximum decompressed size of a single `.pk3` entry (256 MiB).
+///
+/// Archives may come from untrusted autodownloads, so both the declared central-directory size
+/// and the actual decompressed stream are bounded to defuse forged sizes and ZIP bombs.
+pub const MAX_PK3_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Initial buffer reservation cap for a `.pk3` entry read; larger entries grow on demand.
+const PK3_ENTRY_INITIAL_CAPACITY: u64 = 1024 * 1024;
 
 /// Configuration for mounting a Wolfenstein: Enemy Territory virtual filesystem.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,7 +103,7 @@ struct Pk3Layer {
     tier: LayerTier,
     sort_name: String,
     info: PakInfo,
-    /// Contiguous little-endian CRC32 bytes of all non-directory entries in archive order.
+    /// Contiguous little-endian CRC32 bytes of all non-empty file entries in archive order.
     crc_bytes: Vec<u8>,
     /// Case-insensitive normalized VFS path -> archive entry index.
     entries: HashMap<String, Pk3EntryMeta>,
@@ -370,38 +381,32 @@ impl Vfs {
     /// a `cgame` module (`cgame.mp.*` / `cgame_mp_*`), used before `@` in `cp` pure responses.
     #[must_use]
     pub fn cgame_pak_pure_checksum(&self) -> Option<i32> {
-        let pure = self.pure.read().ok()?;
-        if !pure.is_pure() {
+        if !self.pure.read().ok()?.is_pure() {
             return None;
         }
-        self.pk3_layers
-            .iter()
-            .find(|pk3| {
-                pure.is_pak_allowed(pk3.info.checksum)
-                    && pk3.entries.keys().any(|k| {
-                        let base = k.rsplit('/').next().unwrap_or(k);
-                        base.starts_with("cgame.mp.") || base.starts_with("cgame_mp_")
-                    })
-            })
-            .map(|pk3| pk3.info.pure_checksum)
+        self.pure_module_pak_checksum(&["cgame.mp.", "cgame_mp_"])
     }
 
     /// Return the keyed `pure_checksum` of the highest-precedence pure-authorized pak that ships
     /// a `ui` module (`ui.mp.*` / `ui_mp_*`), used as the second token before `@` in `cp`.
     #[must_use]
     pub fn ui_pak_pure_checksum(&self) -> Option<i32> {
-        let pure = self.pure.read().ok()?;
-        if !pure.is_pure() {
+        if !self.pure.read().ok()?.is_pure() {
             return None;
         }
-        self.pk3_layers
+        self.pure_module_pak_checksum(&["ui.mp.", "ui_mp_"])
+    }
+
+    /// `pure_checksum` of the first pak in `sv_paks` precedence order that ships an archive-root
+    /// module whose name starts with one of `prefixes` (entries in subdirectories do not count).
+    fn pure_module_pak_checksum(&self, prefixes: &[&str]) -> Option<i32> {
+        self.pure_pk3_indices
             .iter()
+            .map(|&idx| &self.pk3_layers[idx])
             .find(|pk3| {
-                pure.is_pak_allowed(pk3.info.checksum)
-                    && pk3.entries.keys().any(|k| {
-                        let base = k.rsplit('/').next().unwrap_or(k);
-                        base.starts_with("ui.mp.") || base.starts_with("ui_mp_")
-                    })
+                pk3.entries
+                    .keys()
+                    .any(|k| !k.contains('/') && prefixes.iter().any(|p| k.starts_with(p)))
             })
             .map(|pk3| pk3.info.pure_checksum)
     }
@@ -704,7 +709,10 @@ fn index_pk3(
             continue;
         }
 
-        crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+        // `FS_LoadZipFile`: only entries with data contribute to `fs_headerLongs`.
+        if counts_toward_checksum(entry.is_dir(), entry.size()) {
+            crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+        }
         entry_count += 1;
 
         let raw_name = match entry.name() {
@@ -777,10 +785,63 @@ fn read_pk3_entry(pk3: &Pk3Layer, zip_index: usize) -> Result<Vec<u8>, VfsError>
             path: pk3.info.path.clone(),
             source,
         })?;
-    let capacity = usize::try_from(file.size()).unwrap_or(0);
+    let declared = file.size();
+    read_bounded(&mut file, declared, MAX_PK3_ENTRY_BYTES, || {
+        format!("{}#{zip_index}", pk3.info.path.display())
+    })
+}
+
+/// Reads an archive entry stream of `declared` bytes, refusing more than `limit` bytes.
+///
+/// The declared (central-directory) size is never trusted for the allocation, and decompression
+/// stops one byte past the limit, which defuses forged sizes and deflate bombs alike.
+fn read_bounded<R: Read>(
+    reader: R,
+    declared: u64,
+    limit: u64,
+    describe: impl Fn() -> String,
+) -> Result<Vec<u8>, VfsError> {
+    let too_large = |size: u64| VfsError::EntryTooLarge {
+        path: describe(),
+        size,
+        limit,
+    };
+    if declared > limit {
+        return Err(too_large(declared));
+    }
+    let capacity = usize::try_from(declared.min(PK3_ENTRY_INITIAL_CAPACITY)).unwrap_or(0);
     let mut buf = Vec::with_capacity(capacity);
-    file.read_to_end(&mut buf)?;
+    reader.take(limit.saturating_add(1)).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(too_large(buf.len() as u64));
+    }
     Ok(buf)
+}
+
+/// `FS_LoadZipFile` adds an entry's CRC32 to `fs_headerLongs` only when it has data
+/// (`uncompressed_size > 0`); directories and 0-byte files are excluded.
+#[inline]
+fn counts_toward_checksum(is_dir: bool, uncompressed_size: u64) -> bool {
+    !is_dir && uncompressed_size > 0
+}
+
+/// Validates that `path` is a readable `.pk3` (ZIP) archive and returns its unkeyed id Tech 3
+/// pak checksum (the value servers publish in `sv_referencedPaks` / `sv_paks`).
+pub fn pk3_file_checksum(path: &Path) -> Result<i32, VfsError> {
+    let zip_err = |source| VfsError::Zip {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = File::open(path)?;
+    let archive = ZipArchive::new(BufReader::new(file)).map_err(zip_err)?;
+    let mut crc_bytes = Vec::with_capacity(archive.len() * 4);
+    for i in 0..archive.len() {
+        let entry = archive.by_index_data(i).map_err(zip_err)?;
+        if counts_toward_checksum(entry.is_dir(), entry.size()) {
+            crc_bytes.extend_from_slice(&entry.crc32().to_le_bytes());
+        }
+    }
+    Ok(com_block_checksum(&crc_bytes) as i32)
 }
 
 fn canonical_or_owned(path: &Path) -> PathBuf {
@@ -990,4 +1051,55 @@ fn walk_loose_dir(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Write};
+
+    use flate2::Compression;
+    use flate2::read::DeflateDecoder;
+    use flate2::write::DeflateEncoder;
+
+    use super::*;
+
+    #[test]
+    fn bounded_read_rejects_forged_declared_size_without_allocating() {
+        let err = read_bounded(Cursor::new(b"tiny".to_vec()), u64::MAX, 1024, || "x".into())
+            .unwrap_err();
+        assert!(matches!(err, VfsError::EntryTooLarge { size: u64::MAX, .. }));
+    }
+
+    #[test]
+    fn bounded_read_stops_a_deflate_bomb_at_the_limit() {
+        // 4 MiB of zeros compresses to a few KiB; the entry claims only 16 bytes.
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
+        encoder.write_all(&vec![0u8; 4 * 1024 * 1024]).unwrap();
+        let bomb = encoder.finish().unwrap();
+        assert!(bomb.len() < 64 * 1024);
+        let limit = 64 * 1024;
+        let err = read_bounded(DeflateDecoder::new(Cursor::new(bomb)), 16, limit, || {
+            "bomb".into()
+        })
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            VfsError::EntryTooLarge { size, limit: l, .. } if size == limit + 1 && l == limit
+        ));
+    }
+
+    #[test]
+    fn bounded_read_accepts_entries_within_the_limit() {
+        let data = b"textures/common/caulk".to_vec();
+        let len = data.len() as u64;
+        let out = read_bounded(Cursor::new(data.clone()), len, len, || "ok".into()).unwrap();
+        assert_eq!(out, data);
+    }
+
+    #[test]
+    fn zero_byte_files_do_not_count_toward_the_pak_checksum() {
+        assert!(counts_toward_checksum(false, 1));
+        assert!(!counts_toward_checksum(false, 0));
+        assert!(!counts_toward_checksum(true, 0));
+    }
 }

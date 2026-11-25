@@ -17,9 +17,9 @@ pub use checksum::{
 };
 pub use download::{
     DEFAULT_MAX_DOWNLOAD_BYTES, DownloadProgress, HttpDownloadConfig, HttpDownloader,
-    UdpBlockStatus, UdpDownloadSession,
+    Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, is_public_ip, validate_http_url,
 };
 pub use error::VfsError;
 pub use path::{normalize_vfs_dir, normalize_vfs_path, sanitize_download_path};
 pub use pure::{PakInfo, PureState};
-pub use vfs::{Vfs, VfsConfig};
+pub use vfs::{MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, pk3_file_checksum};

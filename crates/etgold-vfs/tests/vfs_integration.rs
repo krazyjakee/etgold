@@ -10,9 +10,10 @@ use std::thread;
 use std::time::Duration;
 
 use etgold_vfs::{
-    DownloadProgress, HttpDownloadConfig, HttpDownloader, PureState, UdpBlockStatus,
-    UdpDownloadSession, Vfs, VfsConfig, VfsError, com_block_checksum, com_block_checksum_key,
-    crc32_bytes, encode_crc32_table, normalize_vfs_dir, normalize_vfs_path, sanitize_download_path,
+    DownloadProgress, HttpDownloadConfig, HttpDownloader, MAX_PK3_ENTRY_BYTES, Pk3DownloadTarget,
+    PureState, UdpBlockStatus, UdpDownloadSession, Vfs, VfsConfig, VfsError, com_block_checksum,
+    com_block_checksum_key, crc32_bytes, encode_crc32_table, is_public_ip, normalize_vfs_dir,
+    normalize_vfs_path, pk3_file_checksum, sanitize_download_path, validate_http_url,
 };
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
@@ -748,9 +749,11 @@ fn http_downloader_streams_atomic_pk3_reports_progress_and_enforces_guards() {
     let base_url = format!("http://{addr}/files");
 
     // 1. Successful download with progress reporting + hot-mount verification.
+    // The test server is on loopback, i.e. a LAN game.
     let downloader = HttpDownloader::new(HttpDownloadConfig {
         max_bytes: 1024 * 1024,
         referer: Some("ET://127.0.0.1:27960".to_owned()),
+        allow_private_hosts: true,
         ..HttpDownloadConfig::default()
     });
     let cancel = AtomicBool::new(false);
@@ -783,6 +786,7 @@ fn http_downloader_streams_atomic_pk3_reports_progress_and_enforces_guards() {
     // 2. Max size guard rejects oversized file before writing final target.
     let tiny_downloader = HttpDownloader::new(HttpDownloadConfig {
         max_bytes: 16,
+        allow_private_hosts: true,
         ..HttpDownloadConfig::default()
     });
     let err = tiny_downloader
@@ -905,6 +909,387 @@ fn udp_download_session_reassembles_blocks_handles_dups_ooo_and_cleanup() {
     };
     assert!(!tmp_path.exists());
     assert!(!home.join("legacy/partial.pk3").exists());
+}
+
+/// One canned HTTP/1.1 response per accepted connection; returns the captured request heads.
+fn serve_http(responses: Vec<Vec<u8>>) -> (String, thread::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind localhost");
+    let addr = listener.local_addr().unwrap();
+    let handle = thread::spawn(move || {
+        let mut requests = Vec::new();
+        for response in responses {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let mut req_buf = [0u8; 2048];
+            let n = stream.read(&mut req_buf).unwrap_or(0);
+            requests.push(String::from_utf8_lossy(&req_buf[..n]).into_owned());
+            let _ = stream.write_all(&response);
+            let _ = stream.flush();
+        }
+        requests
+    });
+    (format!("127.0.0.1:{}", addr.port()), handle)
+}
+
+fn http_ok(body: &[u8], content_length: usize) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+fn http_redirect(location: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
+}
+
+fn lan_downloader() -> HttpDownloader {
+    HttpDownloader::new(HttpDownloadConfig {
+        allow_private_hosts: true,
+        connect_timeout: Duration::from_secs(5),
+        read_timeout: Duration::from_secs(5),
+        ..HttpDownloadConfig::default()
+    })
+}
+
+#[test]
+fn http_downloader_blocks_ssrf_destinations_and_malformed_base_urls() {
+    let tmp = TestDir::new("ssrf");
+    let home = tmp.path().join("home");
+    let cancel = AtomicBool::new(false);
+    let public_only = HttpDownloader::default();
+    for base in [
+        "http://127.0.0.1:8080/files",
+        "http://localhost/files",
+        "http://[::1]/files",
+        "http://[::ffff:127.0.0.1]/files",
+        "http://169.254.169.254/latest",
+        "http://10.1.2.3/files",
+        "http://172.16.0.1/files",
+        "http://192.168.1.1/files",
+        "http://0.0.0.0/files",
+        "http://[fd00::1]/files",
+        "http://[fe80::1]/files",
+    ] {
+        let err = public_only
+            .download_pk3(base, "etmain/a.pk3", &home, &cancel, |_| {})
+            .unwrap_err();
+        assert!(
+            matches!(err, VfsError::InvalidUrl { .. }),
+            "{base} must be refused, got {err}"
+        );
+    }
+    for base in [
+        "http://127.0.0.1:8080/internal?x=",
+        "http://dl.example.com/#",
+        "http://user:pw@dl.example.com/et",
+        "http://dl.example.com@127.0.0.1/et",
+        "http://dl example.com/et",
+        "http://dl.example.com:99999/et",
+        "file:///etc",
+        "http://",
+    ] {
+        assert!(validate_http_url(base).is_err(), "{base} must be rejected");
+    }
+    assert!(validate_http_url("https://dl.example.com:8443/et/").is_ok());
+    assert!(validate_http_url("http://[2001:4860::8888]/et").is_ok());
+    assert!(!home.exists(), "nothing may be written for refused URLs");
+
+    for public in ["1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"] {
+        assert!(is_public_ip(public.parse().unwrap()), "{public}");
+    }
+    for private in [
+        "127.0.0.1",
+        "10.0.0.1",
+        "100.64.0.1",
+        "169.254.169.254",
+        "192.168.0.1",
+        "224.0.0.1",
+        "255.255.255.255",
+        "::1",
+        "::",
+        "fc00::1",
+        "fe80::1",
+        "::ffff:10.0.0.1",
+        "64:ff9b::7f00:1",
+    ] {
+        assert!(!is_public_ip(private.parse().unwrap()), "{private}");
+    }
+}
+
+#[test]
+fn http_downloader_revalidates_redirect_hops() {
+    let tmp = TestDir::new("http_redirect");
+    let home = tmp.path().join("home");
+    let cancel = AtomicBool::new(false);
+    let payload = build_pk3_bytes(&[("maps/redirected.bsp", b"via-redirect")]);
+    let checksum = {
+        let probe = tmp.path().join("probe.pk3");
+        fs::write(&probe, &payload).unwrap();
+        pk3_file_checksum(&probe).unwrap()
+    };
+
+    // 1. Relative redirect on the same host is followed; the referer is sent on every hop and
+    //    the remote / local names may differ.
+    let (host, server) = serve_http(vec![
+        http_redirect("/mirror/etmain/map.pk3"),
+        http_ok(&payload, payload.len()),
+    ]);
+    let downloader = HttpDownloader::new(HttpDownloadConfig {
+        allow_private_hosts: true,
+        referer: Some("ET://203.0.113.7:27960".to_owned()),
+        ..HttpDownloadConfig::default()
+    });
+    let target = Pk3DownloadTarget {
+        remote: "etmain/map.pk3",
+        local: "etmain/map.0badf00d.pk3",
+        expected_size: Some(payload.len() as u64),
+        expected_checksum: Some(checksum),
+    };
+    let base = format!("http://{host}/base");
+    let path = downloader
+        .download_pk3_to(&base, &target, &home, &cancel, |_| {})
+        .expect("redirected download");
+    assert_eq!(path, home.join("etmain/map.0badf00d.pk3"));
+    assert!(!home.join("etmain/map.pk3").exists());
+    let requests = server.join().unwrap();
+    assert!(requests[0].starts_with("GET /base/etmain/map.pk3 "));
+    assert!(requests[1].starts_with("GET /mirror/etmain/map.pk3 "));
+    for request in &requests {
+        assert!(request.contains("ET://203.0.113.7:27960"), "{request}");
+    }
+
+    // 2. Redirect hops with userinfo or non-HTTP schemes are refused.
+    for location in [
+        format!("http://user@{host}/etmain/x.pk3"),
+        "ftp://example.com/etmain/x.pk3".to_owned(),
+    ] {
+        let (host, server) = serve_http(vec![http_redirect(&location)]);
+        let base = format!("http://{host}");
+        let err = lan_downloader()
+            .download_pk3(&base, "etmain/x.pk3", &home, &cancel, |_| {})
+            .unwrap_err();
+        assert!(
+            matches!(err, VfsError::InvalidUrl { .. }),
+            "{location}: {err}"
+        );
+        server.join().unwrap();
+    }
+
+    // 3. Endless redirects stop at `max_redirects`.
+    let (host, server) = serve_http(vec![
+        http_redirect("/a/etmain/x.pk3"),
+        http_redirect("/b/etmain/x.pk3"),
+    ]);
+    let limited = HttpDownloader::new(HttpDownloadConfig {
+        allow_private_hosts: true,
+        max_redirects: 1,
+        ..HttpDownloadConfig::default()
+    });
+    let base = format!("http://{host}");
+    let err = limited
+        .download_pk3(&base, "etmain/x.pk3", &home, &cancel, |_| {})
+        .unwrap_err();
+    assert!(matches!(err, VfsError::DownloadProtocol(_)), "{err}");
+    server.join().unwrap();
+    assert!(!home.join("etmain/x.pk3").exists());
+}
+
+#[test]
+fn http_downloader_verifies_size_zip_and_checksum_before_installing() {
+    let tmp = TestDir::new("http_verify");
+    let home = tmp.path().join("home");
+    let cancel = AtomicBool::new(false);
+    let payload = build_pk3_bytes(&[("maps/verify.bsp", b"verify-me")]);
+    let html = b"<html><body>404 Not Found</body></html>".to_vec();
+
+    // HTML error page served with 200 OK, empty body, truncated body, wrong checksum.
+    let (host, server) = serve_http(vec![
+        http_ok(&html, html.len()),
+        http_ok(&[], 0),
+        http_ok(&payload[..payload.len() / 2], payload.len()),
+        http_ok(&payload, payload.len()),
+    ]);
+    let base = format!("http://{host}");
+    let downloader = lan_downloader();
+    let checksums = [None, None, None, Some(0x0bad_cafe)];
+    for (i, expected_checksum) in checksums.into_iter().enumerate() {
+        let local = format!("etmain/bad{i}.pk3");
+        let target = Pk3DownloadTarget {
+            remote: "etmain/verify.pk3",
+            local: &local,
+            expected_size: None,
+            expected_checksum,
+        };
+        let result = downloader.download_pk3_to(&base, &target, &home, &cancel, |_| {});
+        assert!(result.is_err(), "case {i} must fail");
+        if i == 3 {
+            assert!(matches!(result, Err(VfsError::ChecksumMismatch { .. })));
+        }
+        assert!(!home.join(&local).exists(), "case {i} installed a bad pak");
+        assert!(!home.join(format!("{local}.tmp")).exists());
+    }
+    server.join().unwrap();
+}
+
+#[test]
+fn udp_download_session_verifies_size_and_checksum() {
+    let tmp = TestDir::new("udp_verify");
+    let home = tmp.path().join("home");
+    let payload = build_pk3_bytes(&[("scripts/udp.shader", b"verified")]);
+
+    // Announced size larger than what arrived.
+    let mut short = UdpDownloadSession::start(&home, "etmain/short.pk3", 1024 * 1024).unwrap();
+    short
+        .set_expected_size(Some(payload.len() as u64 + 1))
+        .unwrap();
+    short.receive_block(0, &payload).unwrap();
+    assert!(matches!(
+        short.receive_block(1, &[]),
+        Err(VfsError::IncompleteDownload { .. })
+    ));
+    assert!(!home.join("etmain/short.pk3").exists());
+    assert!(!short.tmp_path().exists());
+
+    // Wrong checksum.
+    let mut wrong = UdpDownloadSession::start(&home, "etmain/wrong.pk3", 1024 * 1024).unwrap();
+    wrong.set_expected_checksum(Some(0x1234));
+    wrong.receive_block(0, &payload).unwrap();
+    assert!(matches!(
+        wrong.receive_block(1, &[]),
+        Err(VfsError::ChecksumMismatch { .. })
+    ));
+    assert!(!home.join("etmain/wrong.pk3").exists());
+
+    // Announced size above the limit fails up front.
+    let mut huge = UdpDownloadSession::start(&home, "etmain/huge.pk3", 1024).unwrap();
+    assert!(matches!(
+        huge.set_expected_size(Some(4096)),
+        Err(VfsError::DownloadTooLarge { .. })
+    ));
+    assert!(!huge.tmp_path().exists());
+
+    // Matching size and checksum installs the pak.
+    let checksum = {
+        let probe = tmp.path().join("probe.pk3");
+        fs::write(&probe, &payload).unwrap();
+        pk3_file_checksum(&probe).unwrap()
+    };
+    let mut good = UdpDownloadSession::start(&home, "etmain/good.pk3", 1024 * 1024).unwrap();
+    good.set_expected_size(Some(payload.len() as u64)).unwrap();
+    good.set_expected_checksum(Some(checksum));
+    good.receive_block(0, &payload).unwrap();
+    assert!(matches!(
+        good.receive_block(1, &[]),
+        Ok(UdpBlockStatus::Completed { .. })
+    ));
+    assert_eq!(fs::read(home.join("etmain/good.pk3")).unwrap(), payload);
+}
+
+#[test]
+fn pk3_checksum_skips_zero_byte_files_like_fs_load_zip_file() {
+    let tmp = TestDir::new("zero_byte_checksum");
+    let pk3_path = tmp.path().join("etmain/zero.pk3");
+    let a = b"alpha";
+    write_synthetic_pk3(
+        &pk3_path,
+        &["scripts/"],
+        &[
+            ("scripts/a.shader", a, CompressionMethod::Deflated),
+            ("scripts/empty_stored.shader", b"", CompressionMethod::Stored),
+            ("scripts/empty_deflated.shader", b"", CompressionMethod::Deflated),
+        ],
+    );
+    let expected = com_block_checksum(&encode_crc32_table(&[crc32_bytes(a)])) as i32;
+    let vfs = Vfs::mount(VfsConfig::new(tmp.path(), tmp.path(), "etmain")).unwrap();
+    let paks = vfs.paks();
+    assert_eq!(paks[0].checksum, expected);
+    assert_eq!(paks[0].entry_count, 3);
+    assert_eq!(pk3_file_checksum(&pk3_path).unwrap(), expected);
+    // 0-byte files remain readable.
+    assert!(vfs.read_bytes("scripts/empty_stored.shader").unwrap().is_empty());
+}
+
+#[test]
+fn cp_module_checksums_follow_sv_paks_order_and_root_level_modules() {
+    let tmp = TestDir::new("cp_modules");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+    let dll = CompressionMethod::Stored;
+    // Locally `zzz_mod` outranks `aaa_bin`, but the server lists `aaa_bin` first.
+    write_synthetic_pk3(
+        &base.join("etmain/aaa_bin.pk3"),
+        &[],
+        &[
+            ("cgame_mp_x86.dll", b"cgame-a", dll),
+            ("ui_mp_x86.dll", b"ui-a", dll),
+        ],
+    );
+    write_synthetic_pk3(
+        &base.join("etmain/zzz_mod.pk3"),
+        &[],
+        &[
+            ("cgame_mp_x86.dll", b"cgame-z", dll),
+            ("ui_mp_x86.dll", b"ui-z", dll),
+        ],
+    );
+    // Only nested copies: never a module pak.
+    write_synthetic_pk3(
+        &base.join("etmain/nested.pk3"),
+        &[],
+        &[
+            ("bin/cgame_mp_x86.dll", b"nested-cgame", dll),
+            ("bin/ui_mp_x86.dll", b"nested-ui", dll),
+        ],
+    );
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
+    let pak = |name: &str| vfs.paks().into_iter().find(|p| p.name == name).unwrap();
+    let (aaa, zzz, nested) = (pak("aaa_bin"), pak("zzz_mod"), pak("nested"));
+
+    vfs.set_pure_server(7, &[aaa.checksum, zzz.checksum], &[]);
+    let aaa_pure = vfs.paks().into_iter().find(|p| p.name == "aaa_bin").unwrap();
+    assert_eq!(vfs.cgame_pak_pure_checksum(), Some(aaa_pure.pure_checksum));
+    assert_eq!(vfs.ui_pak_pure_checksum(), Some(aaa_pure.pure_checksum));
+
+    vfs.set_pure_server(7, &[nested.checksum], &[]);
+    assert_eq!(vfs.cgame_pak_pure_checksum(), None);
+    assert_eq!(vfs.ui_pak_pure_checksum(), None);
+}
+
+#[test]
+fn forged_entry_size_is_refused_instead_of_allocated() {
+    let tmp = TestDir::new("zip_bomb");
+    let pk3_path = tmp.path().join("etmain/evil.pk3");
+    write_synthetic_pk3(
+        &pk3_path,
+        &[],
+        &[(
+            "scripts/evil.shader",
+            b"textures/evil { }",
+            CompressionMethod::Deflated,
+        )],
+    );
+    // Claim ~3.75 GiB uncompressed in both the local and the central header.
+    let mut bytes = fs::read(&pk3_path).unwrap();
+    let forged = 0xF000_0000u32.to_le_bytes();
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    bytes[22..26].copy_from_slice(&forged);
+    let central = bytes
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02")
+        .expect("central directory header");
+    bytes[central + 24..central + 28].copy_from_slice(&forged);
+    fs::write(&pk3_path, &bytes).unwrap();
+    assert!(u64::from(0xF000_0000u32) > MAX_PK3_ENTRY_BYTES);
+
+    let vfs = Vfs::mount(VfsConfig::new(tmp.path(), tmp.path(), "etmain")).unwrap();
+    assert!(matches!(
+        vfs.read_bytes("scripts/evil.shader"),
+        Err(VfsError::EntryTooLarge { .. })
+    ));
 }
 
 // ============================================================================

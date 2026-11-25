@@ -26,6 +26,7 @@ use crate::audio::{
 };
 use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputSettings};
+use crate::net_features::SystemInfoState;
 use crate::render::{LoadMapRequest, MapVfsResource, RenderSettings, VisualPreset};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
@@ -156,10 +157,15 @@ fn handle_vfs_path_confirmed_system(
     mut commands: Commands,
     mut reader: MessageReader<EtDataPathConfirmedEvent>,
     mut session: ResMut<ClientGameSession>,
+    mut sysinfo: Option<ResMut<SystemInfoState>>,
 ) {
     for ev in reader.read() {
         if let Err(err) = install_vfs(&mut commands, &mut session, ev.0.clone()) {
             warn!("Failed to mount ETGold VFS: {err}");
+        }
+        // The fresh mount is unpure: make the next gamestate / systeminfo pass reapply it.
+        if let Some(sysinfo) = sysinfo.as_deref_mut() {
+            sysinfo.invalidate_vfs_mount();
         }
     }
 }
@@ -172,6 +178,7 @@ fn download_frame_system(
     mut session: ResMut<ClientGameSession>,
     mut overlay: ResMut<DownloadOverlayState>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
+    mut sysinfo: Option<ResMut<SystemInfoState>>,
 ) {
     let session = &mut *session;
     if !session.download.is_active() {
@@ -215,7 +222,14 @@ fn download_frame_system(
         {
             warn!("Failed to remount the VFS after downloading: {err}");
         }
+        // `install_vfs` mounts an unpure VFS; forget the manifest it was set up for so the
+        // current / resent gamestate reapplies `sv_pure 1` and the checksum feed before `cp`.
+        if let Some(sysinfo) = sysinfo.as_deref_mut() {
+            sysinfo.invalidate_vfs_mount();
+        }
         if std::mem::take(&mut session.download.reconnect_after) {
+            // Same server: keep the download history so a bad mirror cannot loop forever.
+            session.download.prepare_reconnect();
             cmd_writer.write(ConsoleCommandEvent("reconnect".to_owned()));
         } else if let Some(net) = session.net.as_mut() {
             info!("downloads complete; requesting the gamestate");

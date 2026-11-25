@@ -483,10 +483,12 @@ pub fn net_receive_system(
                         session.link.missing_paks = missing_pak_names(&referenced, &have);
                         let allow = cvars.0.get_i32("cl_allowDownload").unwrap_or(1) != 0;
                         let home = vfs.config().home_path.clone();
+                        let fs_game = vfs.config().fs_game.clone();
                         if allow && !session.link.missing_paks.is_empty() {
                             match missing_downloads(
                                 &referenced,
                                 &have,
+                                &fs_game,
                                 |rel| home.join(rel).exists(),
                                 session.download.downloaded(),
                             ) {
@@ -494,7 +496,8 @@ pub fn net_receive_system(
                                     info!(count = files.len(), "downloading missing paks");
                                     session.link.phase = LinkPhase::Downloading;
                                     session.link.phase_started_secs = now_secs;
-                                    for cmd in session.download.start(files, home) {
+                                    let server = net.server_addr();
+                                    for cmd in session.download.start(files, home, server) {
                                         let _ = net.queue_reliable_command(cmd);
                                     }
                                     continue;

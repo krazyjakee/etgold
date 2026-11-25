@@ -36,6 +36,18 @@ pub struct SystemInfoState {
     pub sv_cvars: SvCvarEnforcer,
 }
 
+impl SystemInfoState {
+    /// Forgets which systeminfo / pure manifest the mounted VFS was set up for.
+    ///
+    /// Call after mounting a fresh (unpure) VFS outside this module, e.g. once autodownloads
+    /// finish: the next systeminfo pass or (re)sent gamestate then remounts with `sv_pure 1`
+    /// and the current checksum feed instead of assuming the old mount is still in place.
+    pub fn invalidate_vfs_mount(&mut self) {
+        self.last_systeminfo = None;
+        self.pure_manifest = None;
+    }
+}
+
 /// The game folder the VFS must mount for a server `fs_game` (`""` = base game).
 #[must_use]
 pub fn target_game_dir(server_fs_game: &str) -> &str {
@@ -109,10 +121,13 @@ pub(crate) fn mount_for_gamestate(
         .is_some_and(|v| !v.config().fs_game.eq_ignore_ascii_case(game));
     if game_changed || manifest != state.pure_manifest {
         match remount_vfs_slot(commands, vfs_slot, game, gamestate) {
-            Ok(()) => info!(fs_game = game, pure, "mounted VFS for server gamestate"),
+            Ok(()) => {
+                info!(fs_game = game, pure, "mounted VFS for server gamestate");
+                state.pure_manifest = manifest;
+            }
+            // Keep the old manifest so the next gamestate retries the mount.
             Err(err) => warn!(%err, fs_game = game, "VFS mount for server gamestate failed"),
         }
-        state.pure_manifest = manifest;
     }
 }
 
@@ -130,7 +145,12 @@ pub fn systeminfo_system(
         .is_some_and(|n| n.state() >= ConnectionState::Connected && n.gamestate().is_some());
 
     if !connected {
-        if state.last_systeminfo.is_some() || !state.sv_cvars.backups().is_empty() {
+        // `pure_manifest` alone is enough: a drop right after the gamestate mounted a pure VFS
+        // (before systeminfo was applied) must still unlock the filesystem.
+        if state.last_systeminfo.is_some()
+            || state.pure_manifest.is_some()
+            || !state.sv_cvars.backups().is_empty()
+        {
             let restored = state.sv_cvars.restore(&mut cvars.0);
             if !restored.is_empty() {
                 console.push_line("^2Restoring CVARS forced by server");
@@ -195,16 +215,18 @@ pub fn systeminfo_system(
                 (checksum_feed, paks)
             });
             let pure_changed = manifest != state.pure_manifest;
-            state.pure_manifest = manifest;
             if game_changed || pure_changed {
                 let gs = session.net.as_ref().and_then(|n| n.gamestate()).cloned();
                 let gs = gs.unwrap_or_default();
                 match remount_vfs(&mut commands, &mut session, game, &gs) {
-                    Ok(()) => info!(
-                        fs_game = game,
-                        pure = change.pure,
-                        "remounted VFS for server"
-                    ),
+                    Ok(()) => {
+                        info!(
+                            fs_game = game,
+                            pure = change.pure,
+                            "remounted VFS for server"
+                        );
+                        state.pure_manifest = manifest;
+                    }
                     Err(err) => warn!(%err, fs_game = game, "VFS remount for server failed"),
                 }
             }
@@ -230,6 +252,18 @@ pub fn systeminfo_system(
 mod tests {
     use super::*;
     use etgold_cvar::{CvarFlags, CvarRegistry};
+
+    #[test]
+    fn invalidating_the_mount_forces_pure_reapply() {
+        let mut state = SystemInfoState {
+            last_systeminfo: Some(r"\sv_pure\1\sv_paks\123".to_owned()),
+            pure_manifest: Some((42, "123".to_owned())),
+            ..SystemInfoState::default()
+        };
+        state.invalidate_vfs_mount();
+        assert!(state.last_systeminfo.is_none());
+        assert!(state.pure_manifest.is_none());
+    }
 
     #[test]
     fn server_fs_game_selects_mount_folder() {

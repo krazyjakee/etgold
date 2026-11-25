@@ -180,6 +180,23 @@ fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
         .find_map(|text| parse_arena(&text, map))
 }
 
+/// Largest levelshot edge accepted from a (possibly autodownloaded, untrusted) `.pk3`.
+const LEVELSHOT_MAX_DIMENSION: u32 = 4096;
+/// Decoder allocation budget for one levelshot (covers a 4096x4096 RGBA8 image).
+const LEVELSHOT_MAX_ALLOC: u64 = 64 * 1024 * 1024;
+
+/// Decodes a levelshot with dimension and allocation limits, so a tiny crafted image header
+/// cannot make the decoder allocate gigabytes.
+fn decode_levelshot(bytes: &[u8], format: image::ImageFormat) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(LEVELSHOT_MAX_DIMENSION);
+    limits.max_image_height = Some(LEVELSHOT_MAX_DIMENSION);
+    limits.max_alloc = Some(LEVELSHOT_MAX_ALLOC);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 fn load_levelshot(vfs: &Vfs, map: &str) -> Option<LevelshotImage> {
     for (ext, format) in [
         ("jpg", image::ImageFormat::Jpeg),
@@ -189,7 +206,7 @@ fn load_levelshot(vfs: &Vfs, map: &str) -> Option<LevelshotImage> {
         let Ok(bytes) = vfs.read_bytes(&format!("levelshots/{map}.{ext}")) else {
             continue;
         };
-        if let Ok(img) = image::load_from_memory_with_format(&bytes, format) {
+        if let Some(img) = decode_levelshot(&bytes, format) {
             let rgba = img.to_rgba8();
             return Some(LevelshotImage {
                 map: map.to_owned(),
@@ -304,6 +321,24 @@ pub fn handle_connection_ui_actions_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(width, height)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn levelshot_decoding_rejects_oversized_dimensions() {
+        let ok = decode_levelshot(&png(16, 8), image::ImageFormat::Png).unwrap();
+        assert_eq!((ok.width(), ok.height()), (16, 8));
+        let wide = png(LEVELSHOT_MAX_DIMENSION + 1, 1);
+        assert!(decode_levelshot(&wide, image::ImageFormat::Png).is_none());
+        let tall = png(1, LEVELSHOT_MAX_DIMENSION + 1);
+        assert!(decode_levelshot(&tall, image::ImageFormat::Png).is_none());
+    }
 
     #[test]
     fn et_urls_on_the_command_line_become_connect_commands() {
