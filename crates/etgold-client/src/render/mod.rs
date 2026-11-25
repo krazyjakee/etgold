@@ -30,9 +30,9 @@ pub use freecam::{
 };
 pub use lighting::{
     DEFAULT_LIGHTMAP_OVERBRIGHT, MAX_STATIC_POINT_LIGHTS, MapEntity, MapPointLight, MapSunLight,
-    decode_all_bsp_lightmaps, decode_bsp_lightmap, find_map_sun_light,
-    lightmap_texel_to_linear_hdr, sample_lightgrid_bevy, sample_lightgrid_color,
-    spawn_map_lighting, sun_transform_from_zup_dir,
+    decode_all_bsp_lightmaps, decode_all_map_lightmaps, decode_bsp_lightmap, decode_rgba_lightmap,
+    find_map_sun_light, lightmap_texel_to_linear_hdr, sample_lightgrid_bevy,
+    sample_lightgrid_color, spawn_map_lighting, sun_transform_from_zup_dir,
 };
 pub use material::{
     Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,

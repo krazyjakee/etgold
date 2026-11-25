@@ -15,13 +15,13 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_shader::{MapSource, ShaderDef, ShaderLibrary, normalize_shader_name};
 use etgold_vfs::{Vfs, VfsConfig, VfsError};
-use image::RgbaImage;
+use image::{ImageFormat, RgbaImage};
 
 use super::coords::{
     bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos, et_to_bevy_tangent,
 };
 use super::freecam::FreeCamController;
-use super::lighting::{MapEntity, decode_all_bsp_lightmaps, spawn_map_lighting};
+use super::lighting::{MapEntity, decode_all_map_lightmaps, spawn_map_lighting};
 use super::material::{
     Q3EnhancedMaterial, Q3MaterialBuildInputs, build_q3_enhanced_material, clamped_linear_sampler,
     generate_procedural_normal_map, generate_procedural_roughness_map, primary_diffuse_stage,
@@ -330,6 +330,20 @@ fn rgba_to_bevy_image(rgba: &RgbaImage, format: TextureFormat) -> Image {
     )
 }
 
+fn decode_image_bytes(bytes: &[u8], path: &str) -> Option<RgbaImage> {
+    // TGA has no magic header, so `image::load_from_memory` cannot auto-detect it; use the
+    // filename extension first and fall back to magic-byte sniffing.
+    if let Some(ext) = path.rsplit('.').next()
+        && let Some(fmt) = ImageFormat::from_extension(ext)
+        && let Ok(img) = image::load_from_memory_with_format(bytes, fmt)
+    {
+        return Some(img.to_rgba8());
+    }
+    image::load_from_memory(bytes)
+        .ok()
+        .map(|img| img.to_rgba8())
+}
+
 /// Attempt to read and decode an image (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`) from `Vfs`.
 fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
     let trimmed = path.trim().replace('\\', "/");
@@ -340,9 +354,9 @@ fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
     // Try exact path first if it already has an extension.
     if trimmed.contains('.')
         && let Ok(bytes) = vfs.read_bytes(&trimmed)
-        && let Ok(img) = image::load_from_memory(&bytes)
+        && let Some(rgba) = decode_image_bytes(&bytes, &trimmed)
     {
-        return Some(img.to_rgba8());
+        return Some(rgba);
     }
 
     // Try standard W:ET texture extensions in precedence order.
@@ -350,9 +364,9 @@ fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
     for ext in TEXTURE_EXTENSIONS {
         let candidate = format!("{stem}.{ext}");
         if let Ok(bytes) = vfs.read_bytes(&candidate)
-            && let Ok(img) = image::load_from_memory(&bytes)
+            && let Some(rgba) = decode_image_bytes(&bytes, &candidate)
         {
-            return Some(img.to_rgba8());
+            return Some(rgba);
         }
     }
 
@@ -411,7 +425,9 @@ impl MeshBatchBuilder {
             });
             self.uv0s.push(v.uv0.to_array());
             self.uv1s.push(v.uv1.to_array());
-            self.colors.push(rgba8_to_linear_f32(v.color));
+            // Keep albedo vertex color neutral white; baked BSP vertex colors represent Q3
+            // fallback `r_vertexLight` data and would crush PBR diffuse lighting if multiplied.
+            self.colors.push([1.0, 1.0, 1.0, 1.0]);
         }
 
         // Convert triangle indices and normalize winding to CCW matching outward vertex normals.
@@ -470,7 +486,7 @@ impl MeshBatchBuilder {
             });
             self.uv0s.push(v.uv0.to_array());
             self.uv1s.push(v.uv1.to_array());
-            self.colors.push(rgba8_to_linear_f32(v.color));
+            self.colors.push([1.0, 1.0, 1.0, 1.0]);
             if self.has_explicit_tangents {
                 self.tangents.push(et_to_bevy_tangent(v.tangent));
             }
@@ -508,15 +524,6 @@ impl MeshBatchBuilder {
 
         mesh
     }
-}
-
-fn rgba8_to_linear_f32(c: [u8; 4]) -> [f32; 4] {
-    [
-        (f32::from(c[0]) / 255.0).powf(2.2),
-        (f32::from(c[1]) / 255.0).powf(2.2),
-        (f32::from(c[2]) / 255.0).powf(2.2),
-        f32::from(c[3]) / 255.0,
-    ]
 }
 
 /// Map each face index in `0..bsp.faces.len()` to the set of PVS clusters whose leaves reference it.
@@ -589,6 +596,19 @@ pub fn find_map_spawn_transform(bsp: &BspMap) -> Transform {
             // Raise eye height slightly above player spawn feet (+48 Quake units).
             let eye_et = origin_et + glam::Vec3::new(0.0, 0.0, 48.0);
             let pos_bevy = et_to_bevy_pos(eye_et);
+
+            // Intermission cameras in W:ET usually aim at a `target` -> `targetname` entity.
+            if let Some(target_name) = ent.get("target")
+                && let Some(target_ent) = bsp.entities.iter().find(|e| {
+                    e.get("targetname")
+                        .is_some_and(|tn| tn.eq_ignore_ascii_case(target_name))
+                })
+                && let Some(target_et) = target_ent.origin()
+            {
+                let look_bevy = et_to_bevy_pos(target_et);
+                return Transform::from_translation(pos_bevy).looking_at(look_bevy, Vec3::Y);
+            }
+
             let rot_bevy = ent
                 .angles()
                 .map(et_angles_to_bevy_quat)
@@ -667,8 +687,10 @@ fn load_bsp_into_world(
     params: &mut MapLoaderParams,
 ) {
     let settings_snapshot = params.settings.clone();
-    let lightmaps = decode_all_bsp_lightmaps(
+    let lightmaps = decode_all_map_lightmaps(
         &bsp,
+        vfs,
+        map_name,
         &mut params.images,
         settings_snapshot.lightmap_overbright,
     );
