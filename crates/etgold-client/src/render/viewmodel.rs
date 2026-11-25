@@ -602,9 +602,7 @@ pub fn sync_viewmodel_system(
     let team = hide_input.team;
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
     let texture_epoch = asset_params.textures.epoch();
-    if rig.key != Some((weapon, team))
-        || rig.vfs_id != vfs_id
-        || rig.texture_epoch != texture_epoch
+    if rig.key != Some((weapon, team)) || rig.vfs_id != vfs_id || rig.texture_epoch != texture_epoch
     {
         let mut ctx = Q3ModelAssetCtx {
             meshes: &mut asset_params.meshes,

@@ -591,6 +591,8 @@ impl LiveVisualRef<'_> {
 #[derive(Default)]
 struct LiveAssets {
     vfs_id: usize,
+    /// Address of the loaded map's `BspMap` (0 = none); a change drops map-scoped models (#204).
+    map_id: usize,
     player_mesh: Option<Handle<Mesh>>,
     missile_mesh: Option<Handle<Mesh>>,
     missile_fallback_material: Option<Handle<StandardMaterial>>,
@@ -635,6 +637,20 @@ impl LiveAssets {
             self.static_models.clear();
             self.corona_texture = None;
             self.corona_materials.clear();
+            self.beam_materials.clear();
+            self.spotlight_materials.clear();
+            self.smoke_materials.clear();
+        }
+    }
+
+    /// Drops cached map-scoped models when the map changes or unloads, so their meshes and
+    /// materials can be freed with the old map (#204).
+    fn sync_map(&mut self, bsp: Option<&Arc<etgold_bsp::BspMap>>) {
+        let id = bsp.map_or(0, |b| Arc::as_ptr(b) as usize);
+        if id != self.map_id {
+            self.map_id = id;
+            self.static_models.clear();
+            self.mds_models.clear();
         }
     }
 
@@ -1099,7 +1115,9 @@ fn spawn_visual(
                     commands.entity(root).insert(LightgridLit::new());
                 }
                 if !surfaces.is_empty() {
-                    commands.entity(root).insert(MdsModelInstance::new(model, surfaces));
+                    commands
+                        .entity(root)
+                        .insert(MdsModelInstance::new(model, surfaces));
                 }
             }
         }
@@ -1445,10 +1463,7 @@ fn resolve_tag_attachment(
         else {
             return None;
         };
-        let parent_state = ctx
-            .interp_index
-            .get(&parent)
-            .map(|&i| &ctx.interp[i].state);
+        let parent_state = ctx.interp_index.get(&parent).map(|&i| &ctx.interp[i].state);
         let path = entity_model_path(
             ctx.session,
             *e_type,
@@ -1554,6 +1569,12 @@ pub fn sync_live_entities_system(
         weapons.sync_vfs(&vfs.vfs);
         world.assets.sync_vfs(&vfs.vfs);
     }
+    world.assets.sync_map(
+        model_assets
+            .loaded_map
+            .as_deref()
+            .and_then(|m| m.bsp.as_ref()),
+    );
     let mut ctx = Q3ModelAssetCtx {
         meshes: &mut model_assets.meshes,
         materials: &mut model_assets.materials,
@@ -1566,7 +1587,10 @@ pub fn sync_live_entities_system(
         settings: &model_assets.settings,
         material_cache: Some(&mut *model_assets.material_cache),
     };
-    let bsp = model_assets.loaded_map.as_ref().and_then(|m| m.bsp.as_deref());
+    let bsp = model_assets
+        .loaded_map
+        .as_ref()
+        .and_then(|m| m.bsp.as_deref());
     let scratch = &mut *scratch;
     let interp_slice = session.cgame.interpolated_entities();
     scratch.interpolated.clear();
@@ -1945,10 +1969,9 @@ pub fn sync_live_entities_system(
         // PVS box of the entity (#214): beams and spotlight cones reach far beyond it.
         let long_range = matches!(kind, EntityVisualKind::Beam | EntityVisualKind::Spotlight);
         let pvs_bounds = (!long_range).then(|| {
-            state.map_or(
-                (glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)),
-                |s| unpack_entity_bbox(s, bsp),
-            )
+            state.map_or((glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)), |s| {
+                unpack_entity_bbox(s, bsp)
+            })
         });
         let needs_spawn = match world.spawned.get(entity_num) {
             Some((entity, existing)) if existing.matches(&visual) => {
@@ -2048,7 +2071,9 @@ pub fn sync_live_entities_system(
         }
         keep
     });
-    world.pvs_anchors.retain(|num, _| world.spawned.contains_key(num));
+    world
+        .pvs_anchors
+        .retain(|num, _| world.spawned.contains_key(num));
 
     // Scripted `CS_DLIGHTS` light styles: one pooled point light per lit entity, despawned as
     // soon as the cgame stops emitting it (switched off, out of the snapshot, map change).
@@ -2116,7 +2141,11 @@ type ScriptedDlightQuery<'w, 's> = Query<
     'w,
     's,
     (&'static mut Transform, &'static mut PointLight),
-    (With<ScriptedDlight>, Without<LiveEntity>, Without<InlineBrushModel>),
+    (
+        With<ScriptedDlight>,
+        Without<LiveEntity>,
+        Without<InlineBrushModel>,
+    ),
 >;
 
 /// Pooled point lights for `CGameRenderEvent::ScriptedLight` (`CG_AddLightstyle` dlights).
@@ -2769,7 +2798,14 @@ mod tests {
             .collect();
         let mut session = ClientGameSession::default();
         let state = &mut session.cgame.state;
-        let connects = [(101, 100), (102, 101), (103, 900), (104, 3), (105, 106), (106, 105)];
+        let connects = [
+            (101, 100),
+            (102, 101),
+            (103, 900),
+            (104, 3),
+            (105, 106),
+            (106, 105),
+        ];
         for (child, parent) in connects {
             state.tag_parents.insert(child, parent);
             state.tag_names.insert(child, "tag_turret".to_owned());
@@ -2872,12 +2908,27 @@ mod tests {
         };
         queue.apply(&mut world);
 
-        let lods = world.get::<ModelLods>(root).expect("multi-LOD root").clone();
+        let lods = world
+            .get::<ModelLods>(root)
+            .expect("multi-LOD root")
+            .clone();
         assert_eq!(lods.levels.len(), 2);
-        assert!((lods.radius - 20.0).abs() < 1e-5, "radius scales with the entity");
-        assert_eq!(world.get::<Visibility>(lods.levels[0]), Some(&Visibility::Inherited));
-        assert_eq!(world.get::<Visibility>(lods.levels[1]), Some(&Visibility::Hidden));
-        assert!(world.get::<LightgridLit>(root).is_some(), "one lightgrid sample per root");
+        assert!(
+            (lods.radius - 20.0).abs() < 1e-5,
+            "radius scales with the entity"
+        );
+        assert_eq!(
+            world.get::<Visibility>(lods.levels[0]),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            world.get::<Visibility>(lods.levels[1]),
+            Some(&Visibility::Hidden)
+        );
+        assert!(
+            world.get::<LightgridLit>(root).is_some(),
+            "one lightgrid sample per root"
+        );
         assert!(world.get::<LightgridLit>(bare).is_none());
 
         let mut surfaces = world.query::<(&Mesh3d, Has<LightgridTemplate>, Has<NotShadowCaster>)>();
@@ -2981,7 +3032,10 @@ mod tests {
         };
 
         app.update();
-        assert!(overlay(&mut app).is_empty(), "nothing spawned without a fade");
+        assert!(
+            overlay(&mut app).is_empty(),
+            "nothing spawned without a fade"
+        );
 
         app.world_mut().resource_mut::<TestRender>().0 =
             vec![CGameRenderEvent::ScreenFade { alpha: 0.4 }];

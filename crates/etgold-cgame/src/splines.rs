@@ -195,7 +195,9 @@ impl SplinePaths {
     #[must_use]
     pub fn get(&self, number: i32) -> Option<(usize, bool)> {
         let backwards = number < 0;
-        let index = usize::try_from(number.unsigned_abs()).ok()?.checked_sub(1)?;
+        let index = usize::try_from(number.unsigned_abs())
+            .ok()?
+            .checked_sub(1)?;
         (index < self.paths.len()).then_some((index, backwards))
     }
 
@@ -339,8 +341,8 @@ impl SplinePaths {
                         Some(if nearer && in_unit { t0 } else { t1 })
                     };
                     if let Some(t) = found.filter(|t| (0.0..=1.0).contains(t)) {
-                        *delta = i as f32 / MAX_SPLINE_SEGMENTS as f32
-                            + t / MAX_SPLINE_SEGMENTS as f32;
+                        *delta =
+                            i as f32 / MAX_SPLINE_SEGMENTS as f32 + t / MAX_SPLINE_SEGMENTS as f32;
                         *result = seg.start + seg.v_norm * (t * seg.length);
                         return;
                     }
@@ -383,7 +385,10 @@ impl SplinePaths {
         is_angle: bool,
         spline_path: i32,
     ) -> Option<Vec3> {
-        if !matches!(tr.tr_type, TrajectoryType::Spline | TrajectoryType::LinearPath) {
+        if !matches!(
+            tr.tr_type,
+            TrajectoryType::Spline | TrajectoryType::LinearPath
+        ) {
             return None;
         }
         let (mut index, backwards) = self.get(spline_path)?;
@@ -569,10 +574,10 @@ mod tests {
         assert!(s.path(2).unwrap().is_end);
         // Quadratic Bezier (0,0)-(100,100)-(200,0) is longer than its 200-unit chord.
         assert!(a.length > 220.0 && a.length < 240.0, "{}", a.length);
-        // `BG_SplineLength` accumulates `i += 0.01f`, which overshoots 1.0 after 100 steps, so
-        // the last sample is at ~0.99 and a straight 200-unit node measures ~198.
+        // `BG_SplineLength` accumulates `i += 0.01f` in single precision: the 101st sample lands
+        // at 0.99999934 (still `<= 1.0`), so a straight 200-unit node measures just under 200.
         let straight = s.path(1).unwrap().length;
-        assert!((straight - 198.0).abs() < 0.05, "{straight}");
+        assert!((straight - 200.0).abs() < 0.05, "{straight}");
         // effect2Time: 1-based, negative = backwards, out of range = none.
         assert_eq!(s.get(1), Some((0, false)));
         assert_eq!(s.get(-2), Some((1, true)));

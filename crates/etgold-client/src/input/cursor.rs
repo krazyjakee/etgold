@@ -32,10 +32,13 @@ pub struct CursorPolicy {
 pub fn cursor_warp_supported() -> bool {
     static SUPPORTED: OnceLock<bool> = OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        let wayland = cfg!(all(unix, not(target_vendor = "apple"), not(target_os = "android")))
-            && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-                .iter()
-                .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()));
+        let wayland = cfg!(all(
+            unix,
+            not(target_vendor = "apple"),
+            not(target_os = "android")
+        )) && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|var| std::env::var_os(var).is_some_and(|v| !v.is_empty()));
         !wayland
     })
 }

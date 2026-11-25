@@ -463,7 +463,10 @@ fn correct_all_solid_gives_up_when_buried() {
 fn armed(weapon: i32, clip: i32, reserve: i32) -> PmovePlayerState {
     let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
     ps.weapon = weapon;
-    ps.weapons[0] = (1 << weapon) | (1 << 2);
+    // Weapon bits span two words (`COM_BitSet`): ids >= 32 live in `weapons[1]`.
+    ps.weapons = [0; 2];
+    ps.weapons[(weapon / 32) as usize] |= 1 << (weapon % 32);
+    ps.weapons[0] |= 1 << 2;
     ps.ammoclip[weapon as usize] = clip;
     ps.ammo[weapon as usize] = reserve;
     ps.ammoclip[2] = 8;
@@ -1285,7 +1288,11 @@ fn set_mortar_centres_on_the_ground_plane_not_the_view_pitch() {
         weapon: 43,
         ..PmoveInput::default()
     });
-    assert!((ps.view_angles.x - 30.0).abs() < 0.01, "{:?}", ps.view_angles);
+    assert!(
+        (ps.view_angles.x - 30.0).abs() < 0.01,
+        "{:?}",
+        ps.view_angles
+    );
     assert_eq!(ps.next_weapon, 43);
     let mounted = ps.ext.mounted_weapon_angles;
     assert!(

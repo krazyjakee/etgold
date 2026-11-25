@@ -767,8 +767,7 @@ mod tests {
                 number,
                 ..EntityState::default()
             };
-            write_delta_entity(&mut w, &base, Some(&to), true, ProtocolProfile::EtLegacy)
-                .unwrap();
+            write_delta_entity(&mut w, &base, Some(&to), true, ProtocolProfile::EtLegacy).unwrap();
         }
         w.write_bits(ENTITYNUM_NONE, GENTITYNUM_BITS).unwrap();
         w.write_long(0).unwrap(); // trailing data so the stream is not at EOF
@@ -873,7 +872,8 @@ mod tests {
         let err = bitstream(|w| {
             w.write_short(0).unwrap();
             w.write_long(-1).unwrap();
-            w.write_string("File \"x.pk3\" not found on server").unwrap();
+            w.write_string("File \"x.pk3\" not found on server")
+                .unwrap();
         });
         let expected = DownloadMessage::Error("File \"x.pk3\" not found on server".to_owned());
         assert_eq!(download(&err).unwrap(), expected);
@@ -1182,9 +1182,7 @@ mod tests {
             .iter()
             .filter_map(|ev| match ev {
                 ServerEvent::ServerCommand {
-                    sequence,
-                    command,
-                    ..
+                    sequence, command, ..
                 } => Some((*sequence, &**command)),
                 _ => None,
             })
@@ -1249,9 +1247,7 @@ mod tests {
         .unwrap();
         assert_eq!(msg.events.len(), 1, "{:?}", msg.events);
         let ServerEvent::ServerCommand {
-            command,
-            raw: got,
-            ..
+            command, raw: got, ..
         } = &msg.events[0]
         else {
             panic!("expected a server command, got {:?}", msg.events);

@@ -2411,9 +2411,9 @@ mod tests {
         };
         let kinds = |out: &CGameOutput| out.vfx.iter().map(|v| v.kind).collect::<Vec<_>>();
         let sound = |out: &CGameOutput, path: &str| {
-            out.audio.iter().any(|a| {
-                matches!(a, CGameAudioEvent::Spatial { sound_path, .. } if sound_path == path)
-            })
+            out.audio.iter().any(
+                |a| matches!(a, CGameAudioEvent::Spatial { sound_path, .. } if sound_path == path),
+            )
         };
 
         // Fire: the dynamite explosion and nothing else, even with other flags set.
@@ -2423,21 +2423,47 @@ mod tests {
 
         // Explode: forced black smoke, explosion, burn mark and the rocket explosion sound.
         let explode = effect(401, 2, 0, "");
-        assert_eq!(kinds(&explode), vec![VfxKind::SmokePlume, VfxKind::Explosion]);
+        assert_eq!(
+            kinds(&explode),
+            vec![VfxKind::SmokePlume, VfxKind::Explosion]
+        );
         assert!(explode.vfx.iter().all(|v| v.direction_or_end == Vec3::Z));
-        assert!(explode.decals.iter().any(|d| d.kind == DecalKind::BlastScorch));
+        assert!(
+            explode
+                .decals
+                .iter()
+                .any(|d| d.kind == DecalKind::BlastScorch)
+        );
         assert!(sound(&explode, "sound/weapons/rocket/rocket_expl.wav"));
 
         // Rubble: `CS_TARGETEFFECT` picks the debris material over the `type` key...
         let glass = effect(402, 8, 5, "glass/window_c");
-        assert_eq!(kinds(&glass), vec![VfxKind::MortarBlast, VfxKind::ImpactSparks]);
-        assert!(glass.vfx.iter().all(|v| v.color == DebrisMaterial::Glass.tint()));
+        assert_eq!(
+            kinds(&glass),
+            vec![VfxKind::MortarBlast, VfxKind::ImpactSparks]
+        );
+        assert!(
+            glass
+                .vfx
+                .iter()
+                .all(|v| v.color == DebrisMaterial::Glass.tint())
+        );
         assert!(sound(&glass, "sound/world/glassbreak1.wav"));
         // ... and the `type` key (`frame`) applies without one.
         let stone = effect(403, 8, 5, "");
-        assert!(stone.vfx.iter().all(|v| v.color == DebrisMaterial::Stone.tint()));
+        assert!(
+            stone
+                .vfx
+                .iter()
+                .all(|v| v.color == DebrisMaterial::Stone.tint())
+        );
         let unnamed = effect(404, 8, 2, "props/misc_a");
-        assert!(unnamed.vfx.iter().all(|v| v.color == DebrisMaterial::Metal.tint()));
+        assert!(
+            unnamed
+                .vfx
+                .iter()
+                .all(|v| v.color == DebrisMaterial::Metal.tint())
+        );
 
         // Gore and debris trails; no flags, no effect.
         assert_eq!(kinds(&effect(405, 16, 0, "")), vec![VfxKind::Gibs]);
@@ -2570,7 +2596,10 @@ mod tests {
             let shakes = dispatcher.take_shakes();
             if let Some(ViewHeightEvent::Step(_)) = ev.view_height_event() {
                 // `EV_STEP_*` is silent; it only smooths the predicted client's view.
-                assert!(out.is_empty(), "EntityEvent::{ev:?} must be silent: {out:?}");
+                assert!(
+                    out.is_empty(),
+                    "EntityEvent::{ev:?} must be silent: {out:?}"
+                );
                 continue;
             }
             assert!(
@@ -2592,7 +2621,11 @@ mod tests {
         ps.events[0] = EntityEvent::Step12.as_raw();
         ps.event_sequence = 1;
         dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
-        assert!(out.audio.is_empty(), "no phantom stone footsteps: {:?}", out.audio);
+        assert!(
+            out.audio.is_empty(),
+            "no phantom stone footsteps: {:?}",
+            out.audio
+        );
         let events = dispatcher.take_player_events();
         assert_eq!(events, vec![(EntityEvent::Step12, 0)]);
         assert_eq!(

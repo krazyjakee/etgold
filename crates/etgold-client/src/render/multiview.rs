@@ -416,7 +416,7 @@ impl MvPoseIndex {
 
 /// Reusable per-frame state of [`sync_multiview_cameras_system`].
 #[derive(Debug, Default)]
-struct MultiviewScratch {
+pub(crate) struct MultiviewScratch {
     poses: MvPoseIndex,
     wanted: Vec<i32>,
     stale: Vec<i32>,
@@ -507,14 +507,9 @@ pub(crate) fn sync_multiview_cameras_system(
     // PIP cameras (at most `MAX_PIP_CAMERAS`).
     scratch.wanted.clear();
     if frame.active {
-        scratch.wanted.extend(
-            views
-                .state
-                .pips
-                .iter()
-                .map(|w| w.pid)
-                .take(MAX_PIP_CAMERAS),
-        );
+        scratch
+            .wanted
+            .extend(views.state.pips.iter().map(|w| w.pid).take(MAX_PIP_CAMERAS));
     }
     scratch.stale.clear();
     scratch.stale.extend(
@@ -712,7 +707,10 @@ fn tag_secondary_view_layers_system(
 fn sync_secondary_view_sun_system(
     mut commands: Commands,
     secondary: Query<(), Or<(With<MultiviewCamera>, With<SkyPortalCamera>)>>,
-    suns: Query<(&DirectionalLight, &Transform), (With<MapSunLight>, Without<SecondaryViewSunLight>)>,
+    suns: Query<
+        (&DirectionalLight, &Transform),
+        (With<MapSunLight>, Without<SecondaryViewSunLight>),
+    >,
     mut mirrors: Query<
         (Entity, &mut DirectionalLight, &mut Transform),
         (With<SecondaryViewSunLight>, Without<MapSunLight>),
@@ -1023,7 +1021,11 @@ mod tests {
         let mut app = App::new();
         app.add_systems(
             Update,
-            (tag_secondary_view_layers_system, sync_secondary_view_sun_system).chain(),
+            (
+                tag_secondary_view_layers_system,
+                sync_secondary_view_sun_system,
+            )
+                .chain(),
         );
         let sun = app
             .world_mut()
@@ -1056,11 +1058,20 @@ mod tests {
             .id();
         app.update();
         app.update();
-        assert_eq!(app.world().get::<Tonemapping>(pip), Some(&Tonemapping::None));
-        assert_eq!(app.world().get::<DebandDither>(pip), Some(&DebandDither::Disabled));
+        assert_eq!(
+            app.world().get::<Tonemapping>(pip),
+            Some(&Tonemapping::None)
+        );
+        assert_eq!(
+            app.world().get::<DebandDither>(pip),
+            Some(&DebandDither::Disabled)
+        );
         let pip_layers = app.world().get::<RenderLayers>(pip).expect("pip layers");
         assert!(!pip_layers.intersects(&RenderLayers::layer(0)));
-        assert_eq!(app.world().get::<RenderLayers>(mesh), Some(&all_scene_layers()));
+        assert_eq!(
+            app.world().get::<RenderLayers>(mesh),
+            Some(&all_scene_layers())
+        );
         // The shadow-casting sun stays on layer 0 (main view only).
         assert!(app.world().get::<RenderLayers>(sun).is_none());
         let mut mirrors = app

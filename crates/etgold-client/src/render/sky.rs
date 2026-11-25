@@ -1204,11 +1204,23 @@ textures/skies/sd_goldrush
 
     #[test]
     fn sky_portal_target_is_half_resolution_and_capped() {
-        assert_eq!(portal_target_size(UVec2::new(1920, 1080)), UVec2::new(960, 540));
-        assert_eq!(portal_target_size(UVec2::new(2560, 1440)), UVec2::new(1280, 720));
+        assert_eq!(
+            portal_target_size(UVec2::new(1920, 1080)),
+            UVec2::new(960, 540)
+        );
+        assert_eq!(
+            portal_target_size(UVec2::new(2560, 1440)),
+            UVec2::new(1280, 720)
+        );
         // 4K and beyond cap at 1080p while keeping the aspect ratio.
-        assert_eq!(portal_target_size(UVec2::new(3840, 2160)), UVec2::new(1920, 1080));
-        assert_eq!(portal_target_size(UVec2::new(7680, 4320)), UVec2::new(1920, 1080));
+        assert_eq!(
+            portal_target_size(UVec2::new(3840, 2160)),
+            UVec2::new(1920, 1080)
+        );
+        assert_eq!(
+            portal_target_size(UVec2::new(7680, 4320)),
+            UVec2::new(1920, 1080)
+        );
         assert_eq!(portal_target_size(UVec2::new(1, 1)), UVec2::new(1, 1));
         assert_eq!(portal_target_size(UVec2::ZERO), UVec2::new(1, 1));
     }
@@ -1240,7 +1252,10 @@ textures/skies/waves
         let u = sky_uniform_for_shader(&def, false);
         assert_eq!(u.wave_funcs.x, crate::render::material::Q3_WAVE_SIN);
         assert_eq!(u.rgb_waves[0], Vec4::new(0.5, 0.25, 0.1, 2.0));
-        assert_eq!(u.wave_funcs.y, crate::render::material::Q3_WAVE_SAWTOOTH << 4);
+        assert_eq!(
+            u.wave_funcs.y,
+            crate::render::material::Q3_WAVE_SAWTOOTH << 4
+        );
         assert_eq!(u.alpha_waves[1], Vec4::new(0.0, 1.0, 0.0, 0.5));
         // `noise` has no GPU equivalent and keeps the CPU path.
         assert_eq!(u.wave_funcs.z, 0);
@@ -1320,7 +1335,10 @@ textures/skies/waves
 
     #[test]
     fn sky_draws_after_opaque_world_geometry() {
-        assert!(matches!(SkyMaterial::default().alpha_mode(), AlphaMode::Mask(_)));
+        assert!(matches!(
+            SkyMaterial::default().alpha_mode(),
+            AlphaMode::Mask(_)
+        ));
         assert!(!SkyMaterial::enable_prepass());
         assert!(!SkyMaterial::enable_shadows());
     }

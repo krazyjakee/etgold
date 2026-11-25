@@ -129,38 +129,34 @@ impl Cursor {
                     out.push(ClientEvent::Gamestate(gs));
                 }
                 ServerEvent::ServerCommand {
-                    sequence,
-                    command,
-                    ..
-                } => {
-                    match self.filter.process(sequence, &command) {
-                        ServerCommandAction::Ignore => {}
-                        ServerCommandAction::Forward { command }
-                        | ServerCommandAction::MapRestart { command } => {
-                            out.push(ClientEvent::ServerCommand { sequence, command });
-                        }
-                        ServerCommandAction::Configstring {
-                            index,
-                            value,
-                            command,
-                        } => {
-                            if let Some(gs) = &mut self.gamestate {
-                                gs.configstrings.insert(index, value);
-                            }
-                            out.push(ClientEvent::ServerCommand { sequence, command });
-                        }
-                        ServerCommandAction::Disconnect(reason) => {
-                            self.finished = true;
-                            out.push(ClientEvent::Disconnected(reason));
-                            break;
-                        }
-                        ServerCommandAction::Drop(reason) => {
-                            self.finished = true;
-                            out.push(ClientEvent::Disconnected(Some(reason)));
-                            break;
-                        }
+                    sequence, command, ..
+                } => match self.filter.process(sequence, &command) {
+                    ServerCommandAction::Ignore => {}
+                    ServerCommandAction::Forward { command }
+                    | ServerCommandAction::MapRestart { command } => {
+                        out.push(ClientEvent::ServerCommand { sequence, command });
                     }
-                }
+                    ServerCommandAction::Configstring {
+                        index,
+                        value,
+                        command,
+                    } => {
+                        if let Some(gs) = &mut self.gamestate {
+                            gs.configstrings.insert(index, value);
+                        }
+                        out.push(ClientEvent::ServerCommand { sequence, command });
+                    }
+                    ServerCommandAction::Disconnect(reason) => {
+                        self.finished = true;
+                        out.push(ClientEvent::Disconnected(reason));
+                        break;
+                    }
+                    ServerCommandAction::Drop(reason) => {
+                        self.finished = true;
+                        out.push(ClientEvent::Disconnected(Some(reason)));
+                        break;
+                    }
+                },
                 ServerEvent::Download(dl) => out.push(ClientEvent::Download(dl)),
                 ServerEvent::Snapshot(snap) => {
                     self.on_snapshot(&snap);
@@ -181,25 +177,21 @@ impl Cursor {
                     self.gamestate = Some(gs);
                 }
                 ServerEvent::ServerCommand {
-                    sequence,
-                    command,
-                    ..
-                } => {
-                    match self.filter.process(sequence, &command) {
-                        ServerCommandAction::Ignore
-                        | ServerCommandAction::Forward { .. }
-                        | ServerCommandAction::MapRestart { .. } => {}
-                        ServerCommandAction::Configstring { index, value, .. } => {
-                            if let Some(gs) = &mut self.gamestate {
-                                gs.configstrings.insert(index, value);
-                            }
-                        }
-                        ServerCommandAction::Disconnect(_) | ServerCommandAction::Drop(_) => {
-                            self.finished = true;
-                            break;
+                    sequence, command, ..
+                } => match self.filter.process(sequence, &command) {
+                    ServerCommandAction::Ignore
+                    | ServerCommandAction::Forward { .. }
+                    | ServerCommandAction::MapRestart { .. } => {}
+                    ServerCommandAction::Configstring { index, value, .. } => {
+                        if let Some(gs) = &mut self.gamestate {
+                            gs.configstrings.insert(index, value);
                         }
                     }
-                }
+                    ServerCommandAction::Disconnect(_) | ServerCommandAction::Drop(_) => {
+                        self.finished = true;
+                        break;
+                    }
+                },
                 ServerEvent::Download(_) => {}
                 ServerEvent::Snapshot(snap) => self.on_snapshot(&snap),
             }
@@ -489,9 +481,12 @@ impl DemoReader {
     /// `(first, last)` valid snapshot server times of `segment` (`first <= last`).
     #[must_use]
     pub fn segment_range(&self, segment: usize) -> Option<(i32, i32)> {
-        self.segments
-            .get(segment)
-            .map(|s| (s.first_server_time, s.last_server_time.max(s.first_server_time)))
+        self.segments.get(segment).map(|s| {
+            (
+                s.first_server_time,
+                s.last_server_time.max(s.first_server_time),
+            )
+        })
     }
 
     /// Server time range of the current segment, which [`Self::seek`] clamps to.
@@ -737,9 +732,7 @@ fn track_bcs(pending: &mut Vec<(i32, String)>, events: &[ServerEvent]) {
         match ev {
             ServerEvent::Gamestate(_) => pending.clear(),
             ServerEvent::ServerCommand {
-                sequence,
-                command,
-                ..
+                sequence, command, ..
             } => {
                 match CmdArgs::tokenize(command).argv(0) {
                     "bcs0" => {
@@ -779,9 +772,7 @@ fn encode_uncompressed(
     for ev in &msg.events {
         match ev {
             ServerEvent::ServerCommand {
-                sequence,
-                command,
-                ..
+                sequence, command, ..
             } => {
                 w.write_byte(SvcOp::ServerCommand as u8)?;
                 w.write_long(*sequence)?;

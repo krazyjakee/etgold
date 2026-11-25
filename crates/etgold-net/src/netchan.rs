@@ -699,7 +699,10 @@ mod tests {
         assert!(invalid(client.process(&fragment(1, 0, 100, b"abcd"))));
         // None of the rejected packets advanced the channel.
         assert_eq!(client.incoming_sequence, 0);
-        let pkt = client.process(&fragment(1, 0, 4, b"abcd")).unwrap().unwrap();
+        let pkt = client
+            .process(&fragment(1, 0, 4, b"abcd"))
+            .unwrap()
+            .unwrap();
         assert_eq!(pkt.sequence, 1);
         assert_eq!(pkt.payload, b"abcd");
     }
@@ -726,7 +729,9 @@ mod tests {
     fn three_fragments(sequence: i32) -> (Vec<u8>, Vec<Vec<u8>>) {
         let mut server = Netchan::new(NetSource::Server, 0);
         server.outgoing_sequence = sequence;
-        let payload: Vec<u8> = (0..3000u32).map(|i| (i * 7 + sequence as u32) as u8).collect();
+        let payload: Vec<u8> = (0..3000u32)
+            .map(|i| (i * 7 + sequence as u32) as u8)
+            .collect();
         let datagrams = server.transmit_all(&payload).unwrap();
         assert_eq!(datagrams.len(), 3); // 1300 + 1300 + 400
         assert_eq!(server.outgoing_sequence, sequence + 1);

@@ -70,7 +70,9 @@ pub fn is_valid_token(token: &str) -> bool {
 pub fn read_token(home_path: &Path) -> Option<String> {
     let file = std::fs::File::open(token_path(home_path)).ok()?;
     let mut bytes = Vec::new();
-    file.take(AUTH_TOKEN_FILE_MAX + 1).read_to_end(&mut bytes).ok()?;
+    file.take(AUTH_TOKEN_FILE_MAX + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
     if bytes.len() as u64 > AUTH_TOKEN_FILE_MAX {
         return None;
     }
@@ -85,7 +87,9 @@ pub fn write_token(home_path: &Path, token: &str) -> Result<(), NetError> {
         return Ok(());
     }
     if !is_valid_token(token) {
-        return Err(NetError::Command("auth: refusing to store an invalid token".to_owned()));
+        return Err(NetError::Command(
+            "auth: refusing to store an invalid token".to_owned(),
+        ));
     }
     crate::etkey::write_private_file(&token_path(home_path), token.as_bytes())?;
     Ok(())
@@ -816,13 +820,23 @@ mod tests {
         );
         // A string value that looks like a key/value pair is not a member.
         assert_eq!(
-            json_get_string(r#"{"note":"\"username\":\"evil\"","username":"ok"}"#, "username")
-                .as_deref(),
+            json_get_string(
+                r#"{"note":"\"username\":\"evil\"","username":"ok"}"#,
+                "username"
+            )
+            .as_deref(),
             Some("ok")
         );
         assert_eq!(json_get_string(r#"["username","x"]"#, "username"), None);
-        assert_eq!(json_get_string(r#"{"username":"unterminated"#, "username"), None);
-        let deep = format!("{{\"a\":{}1{},\"k\":\"v\"}}", "[".repeat(100), "]".repeat(100));
+        assert_eq!(
+            json_get_string(r#"{"username":"unterminated"#, "username"),
+            None
+        );
+        let deep = format!(
+            "{{\"a\":{}1{},\"k\":\"v\"}}",
+            "[".repeat(100),
+            "]".repeat(100)
+        );
         assert_eq!(json_get_string(&deep, "k"), None, "nesting is bounded");
     }
 
@@ -910,7 +924,10 @@ mod tests {
         let err = http.test_token("tok_tok_tok_tok_tok_tok").unwrap_err();
         assert!(err.to_string().contains("redirect refused"), "{err}");
         let request = server.join().unwrap().to_ascii_lowercase();
-        assert!(request.contains("x-etl-key"), "the real server gets the token");
+        assert!(
+            request.contains("x-etl-key"),
+            "the real server gets the token"
+        );
         assert!(
             attacker.accept().is_err(),
             "the redirect target must never be contacted"

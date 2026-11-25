@@ -880,7 +880,13 @@ pub fn sync_view_models_system(
     // drawn behind the `hud.is_changed()` guards differs (`hud_signature`), so those guards
     // hold between snapshots instead of firing every frame.
     let before = hud_signature(&hud);
-    let feeds = sync_hud(hud.bypass_change_detection(), &mut tracker, &frame, &session, &cvars);
+    let feeds = sync_hud(
+        hud.bypass_change_detection(),
+        &mut tracker,
+        &frame,
+        &session,
+        &cvars,
+    );
     if hud_signature(&hud) != before {
         hud.set_changed();
     }
@@ -1024,7 +1030,14 @@ fn sync_hud(
 fn hud_signature(hud: &HudViewModel) -> u64 {
     use std::mem::discriminant;
     let mut h = DefaultHasher::new();
-    (hud.health, hud.max_health, hud.ammo_clip, hud.ammo_reserve, hud.xp).hash(&mut h);
+    (
+        hud.health,
+        hud.max_health,
+        hud.ammo_clip,
+        hud.ammo_reserve,
+        hud.xp,
+    )
+        .hash(&mut h);
     for v in [
         hud.stamina,
         hud.weapon_heat,
@@ -1040,7 +1053,12 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
     hud.rank_name.hash(&mut h);
     discriminant(&hud.team).hash(&mut h);
     discriminant(&hud.player_class).hash(&mut h);
-    (hud.reinforce_secs, hud.round_time_secs, hud.round_limit_secs).hash(&mut h);
+    (
+        hud.reinforce_secs,
+        hud.round_time_secs,
+        hud.round_limit_secs,
+    )
+        .hash(&mut h);
     hud.objective_summary.hash(&mut h);
     hud.center_print.hash(&mut h);
     hud.chat_draft.hash(&mut h);
@@ -1061,7 +1079,12 @@ fn hud_signature(hud: &HudViewModel) -> u64 {
     let fb = &hud.feedback;
     (fb.free_spectating, fb.airborne, fb.playing, fb.warmup).hash(&mut h);
     (fb.warmup_countdown_secs, fb.time_limit_ms, fb.lives_left).hash(&mut h);
-    (fb.enemy_reinforce_secs, fb.enemy_limbo_secs, fb.own_limbo_secs).hash(&mut h);
+    (
+        fb.enemy_reinforce_secs,
+        fb.enemy_limbo_secs,
+        fb.own_limbo_secs,
+    )
+        .hash(&mut h);
     if let Some(t) = &fb.crosshair_target {
         (t.client_num, &t.name, t.health, t.max_health, t.rank).hash(&mut h);
         discriminant(&t.class).hash(&mut h);

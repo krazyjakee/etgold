@@ -668,15 +668,27 @@ fn script_config_and_levelshot_reads_do_not_reference_paks() {
         &[],
         &[
             ("maps/oasis.bsp", b"bsp", CompressionMethod::Deflated),
-            ("scripts/oasis.shader", b"shader", CompressionMethod::Deflated),
+            (
+                "scripts/oasis.shader",
+                b"shader",
+                CompressionMethod::Deflated,
+            ),
         ],
     );
     write_synthetic_pk3(
         &base.join("etmain/pak_models.pk3"),
         &[],
         &[
-            ("models/mapobjects/tree.md3", b"md3", CompressionMethod::Deflated),
-            ("levelshots/oasis_cc.tga", b"cc", CompressionMethod::Deflated),
+            (
+                "models/mapobjects/tree.md3",
+                b"md3",
+                CompressionMethod::Deflated,
+            ),
+            (
+                "levelshots/oasis_cc.tga",
+                b"cc",
+                CompressionMethod::Deflated,
+            ),
         ],
     );
 
@@ -712,7 +724,10 @@ fn script_config_and_levelshot_reads_do_not_reference_paks() {
     let digest = (feed as i32) ^ map.pure_checksum ^ models.pure_checksum ^ 2;
     assert_eq!(
         vfs.build_cp_command(7),
-        format!("cp 7 @ {} {} {digest}", map.pure_checksum, models.pure_checksum)
+        format!(
+            "cp 7 @ {} {} {digest}",
+            map.pure_checksum, models.pure_checksum
+        )
     );
 }
 
@@ -1031,10 +1046,9 @@ fn serve_http(responses: Vec<Vec<u8>>) -> (String, thread::JoinHandle<Vec<String
 }
 
 fn http_ok(body: &[u8], content_length: usize) -> Vec<u8> {
-    let mut out = format!(
-        "HTTP/1.1 200 OK\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n"
-    )
-    .into_bytes();
+    let mut out =
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {content_length}\r\nConnection: close\r\n\r\n")
+            .into_bytes();
     out.extend_from_slice(body);
     out
 }
@@ -1299,8 +1313,16 @@ fn pk3_checksum_skips_zero_byte_files_like_fs_load_zip_file() {
         &["scripts/"],
         &[
             ("scripts/a.shader", a, CompressionMethod::Deflated),
-            ("scripts/empty_stored.shader", b"", CompressionMethod::Stored),
-            ("scripts/empty_deflated.shader", b"", CompressionMethod::Deflated),
+            (
+                "scripts/empty_stored.shader",
+                b"",
+                CompressionMethod::Stored,
+            ),
+            (
+                "scripts/empty_deflated.shader",
+                b"",
+                CompressionMethod::Deflated,
+            ),
         ],
     );
     let expected = com_block_checksum(&encode_crc32_table(&[crc32_bytes(a)])) as i32;
@@ -1310,7 +1332,11 @@ fn pk3_checksum_skips_zero_byte_files_like_fs_load_zip_file() {
     assert_eq!(paks[0].entry_count, 3);
     assert_eq!(pk3_file_checksum(&pk3_path).unwrap(), expected);
     // 0-byte files remain readable.
-    assert!(vfs.read_bytes("scripts/empty_stored.shader").unwrap().is_empty());
+    assert!(
+        vfs.read_bytes("scripts/empty_stored.shader")
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -1350,7 +1376,11 @@ fn cp_module_checksums_follow_sv_paks_order_and_root_level_modules() {
     let (aaa, zzz, nested) = (pak("aaa_bin"), pak("zzz_mod"), pak("nested"));
 
     vfs.set_pure_server(7, &[aaa.checksum, zzz.checksum], &[]);
-    let aaa_pure = vfs.paks().into_iter().find(|p| p.name == "aaa_bin").unwrap();
+    let aaa_pure = vfs
+        .paks()
+        .into_iter()
+        .find(|p| p.name == "aaa_bin")
+        .unwrap();
     assert_eq!(vfs.cgame_pak_pure_checksum(), Some(aaa_pure.pure_checksum));
     assert_eq!(vfs.ui_pak_pure_checksum(), Some(aaa_pure.pure_checksum));
 

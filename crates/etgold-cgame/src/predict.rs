@@ -1873,10 +1873,14 @@ mod tests {
         let mut ps = mounted(EntityFlags::MG42_ACTIVE, Vec3::new(0.0, 200.0, 0.0));
         ps.viewlocked_ent_num = 80;
         let mut predictor = PredictionState::new(cfg);
+        // The mouse keeps turning right 5 degrees a command: a held `cmd.angles` does not keep
+        // turning the gun, since each clamp folds the rest into `delta_angles` (`bg_pmove.c`
+        // `PM_UpdateViewAngles`).
         for tick in 1..=20 {
-            predictor.record_usercmd(aim(1000 + tick * 8, 0.0, 250.0));
+            predictor.record_usercmd(aim(1000 + tick * 8, 0.0, 200.0 + tick as f32 * 5.0));
         }
-        // Turning at `MG42_YAWSPEED` until the 30-degree arc stops it at 230.
+        // Turning at `MG42_YAWSPEED` (2.4 degrees per 8 ms) until the 30-degree arc stops it
+        // at 230.
         let yaw = predictor.predict(&ps, &frame, &cm, &[]).viewangles.y;
         assert!((normalize_angle_360(yaw) - 230.0).abs() < 0.1, "{yaw}");
 
@@ -2010,7 +2014,10 @@ mod tests {
             &mut out,
         ));
         assert_eq!(out.len(), 1, "{out:?}");
-        let DynamicEntityCollider::InlineModel { entity_num, origin, .. } = out[0] else {
+        let DynamicEntityCollider::InlineModel {
+            entity_num, origin, ..
+        } = out[0]
+        else {
             panic!("expected an inline model collider, got {:?}", out[0]);
         };
         assert_eq!(entity_num, 70);
@@ -2055,7 +2062,10 @@ mod tests {
         ps.pm_flags = PmFlags::DUCKED.bits() as i32;
         let pm = player_state_to_pmove(&ps);
         assert_eq!((pm.speed, pm.gravity), (0, 0));
-        assert_eq!(pm.maxs.z, DEFAULT_CROUCH_MAX_Z, "the active box follows the stance");
+        assert_eq!(
+            pm.maxs.z, DEFAULT_CROUCH_MAX_Z,
+            "the active box follows the stance"
+        );
         let mut back = ps.clone();
         apply_pmove_to_player_state(&pm, &mut back);
         assert_eq!((back.speed, back.gravity), (0, 0));
@@ -2098,9 +2108,16 @@ mod tests {
         let ps = predictor
             .predict(&next, &frame(1050, 1016), &cm, &[])
             .clone();
-        assert_eq!(predictor.stats.last_mismatch, 0, "no code 9 on anim changes");
+        assert_eq!(
+            predictor.stats.last_mismatch, 0,
+            "no code 9 on anim changes"
+        );
         assert_eq!(predictor.stats.num_predicted, 1, "only the new command ran");
-        assert_eq!((ps.legs_anim, ps.torso_anim), (7, 9), "anims follow the snapshot");
+        assert_eq!(
+            (ps.legs_anim, ps.torso_anim),
+            (7, 9),
+            "anims follow the snapshot"
+        );
     }
 
     #[test]
@@ -2128,7 +2145,10 @@ mod tests {
         assert_eq!(predictor.raw_error(), Vec3::ZERO);
         assert_eq!(predictor.smoothed_origin(1016), ps.origin);
         assert!((ps.origin.x - 60.0).abs() < 1e-3);
-        assert_eq!(predictor.stats.num_predicted, 1, "saved states were flushed");
+        assert_eq!(
+            predictor.stats.num_predicted, 1,
+            "saved states were flushed"
+        );
         let teleport_reported = |p: &PredictionState| {
             p.stats
                 .messages
@@ -2207,6 +2227,10 @@ mod tests {
         // Every command is acknowledged (`!moved`): the rider is still carried to `cg.time`.
         let ps = predictor.predict(&snap, &frame, &cm, &[]).clone();
         assert_eq!(predictor.last_replayed_count(), 0);
-        assert!((ps.origin - Vec3::new(5.0, 0.0, 24.0)).length() < 1e-3, "{:?}", ps.origin);
+        assert!(
+            (ps.origin - Vec3::new(5.0, 0.0, 24.0)).length() < 1e-3,
+            "{:?}",
+            ps.origin
+        );
     }
 }

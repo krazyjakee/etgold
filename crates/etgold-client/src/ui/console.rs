@@ -1765,8 +1765,10 @@ mod tests {
 
     #[test]
     fn expired_notify_lines_are_popped() {
-        let mut console = ConsoleState::default();
-        console.now = 10.0;
+        let mut console = ConsoleState {
+            now: 10.0,
+            ..ConsoleState::default()
+        };
         console.push_line("first");
         console.now = 12.0;
         console.push_line("second");
@@ -1778,7 +1780,10 @@ mod tests {
         assert_eq!(console.notify.len(), 1);
         assert_ne!(console.generation(), generation);
         assert!(console.prune_notify(15.0, 3.0));
-        assert!(console.notify.is_empty(), "idle queue empties (overlay early-out)");
+        assert!(
+            console.notify.is_empty(),
+            "idle queue empties (overlay early-out)"
+        );
     }
 
     #[test]

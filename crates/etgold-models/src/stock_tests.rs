@@ -218,5 +218,9 @@ fn stock_classes_share_one_parsed_copy_of_each_mdx() {
     assert!(!distinct.is_empty());
     // Every class resolves its `.mdx` files through the shared cache: one parsed copy per path.
     assert!(distinct.len() <= cache.len());
-    assert!(distinct.len() * 10 <= references, "{} of {references}", distinct.len());
+    assert!(
+        distinct.len() * 10 <= references,
+        "{} of {references}",
+        distinct.len()
+    );
 }

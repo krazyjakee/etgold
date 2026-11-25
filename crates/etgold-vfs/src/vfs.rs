@@ -1106,9 +1106,12 @@ mod tests {
 
     #[test]
     fn bounded_read_rejects_forged_declared_size_without_allocating() {
-        let err = read_bounded(Cursor::new(b"tiny".to_vec()), u64::MAX, 1024, || "x".into())
-            .unwrap_err();
-        assert!(matches!(err, VfsError::EntryTooLarge { size: u64::MAX, .. }));
+        let err =
+            read_bounded(Cursor::new(b"tiny".to_vec()), u64::MAX, 1024, || "x".into()).unwrap_err();
+        assert!(matches!(
+            err,
+            VfsError::EntryTooLarge { size: u64::MAX, .. }
+        ));
     }
 
     #[test]
@@ -1164,7 +1167,10 @@ mod tests {
             "qagame.mp.x86_64.so",
             "qagame_mp_x86.dll",
         ] {
-            assert!(!read_references_pak(path), "{path} must not reference its pak");
+            assert!(
+                !read_references_pak(path),
+                "{path} must not reference its pak"
+            );
         }
     }
 

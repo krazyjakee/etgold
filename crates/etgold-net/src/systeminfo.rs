@@ -274,7 +274,9 @@ mod tests {
         assert_eq!(change.fs_game, "");
         assert!(change.rejected.iter().any(|k| k == "fs_game"));
         assert!(invalid_game_dir("a/b") && invalid_game_dir(".") && !invalid_game_dir("etpro"));
-        for bad in ["c:", "C:etmain", "a..b", "...", "et\0main", "et main", "tab\t", "\n"] {
+        for bad in [
+            "c:", "C:etmain", "a..b", "...", "et\0main", "et main", "tab\t", "\n",
+        ] {
             assert!(invalid_game_dir(bad), "{bad:?}");
         }
         for good in ["", "legacy", "n!tmod"] {
@@ -285,8 +287,14 @@ mod tests {
     #[test]
     fn non_positive_sv_fps_falls_back_to_default() {
         let mut cvars = client_cvars();
-        assert_eq!(apply_system_info(&mut cvars, r"\sv_fps\-20").sv_fps, DEFAULT_SV_FPS);
-        assert_eq!(apply_system_info(&mut cvars, r"\sv_fps\0").sv_fps, DEFAULT_SV_FPS);
+        assert_eq!(
+            apply_system_info(&mut cvars, r"\sv_fps\-20").sv_fps,
+            DEFAULT_SV_FPS
+        );
+        assert_eq!(
+            apply_system_info(&mut cvars, r"\sv_fps\0").sv_fps,
+            DEFAULT_SV_FPS
+        );
     }
 
     #[test]

@@ -101,14 +101,14 @@ pub fn adaptive_patch_levels(
 ) -> (Vec<usize>, Vec<usize>) {
     let mut u_levels = vec![1_usize; patches_x];
     let mut v_levels = vec![1_usize; patches_y];
-    for py in 0..patches_y {
-        for px in 0..patches_x {
+    for (py, v_level) in v_levels.iter_mut().enumerate() {
+        for (px, u_level) in u_levels.iter_mut().enumerate() {
             let ctrl = sub_patch_ctrl(verts, width, px, py);
             if !is_translational(&ctrl, true) {
-                u_levels[px] = subdivisions;
+                *u_level = subdivisions;
             }
             if !is_translational(&ctrl, false) {
-                v_levels[py] = subdivisions;
+                *v_level = subdivisions;
             }
         }
     }
@@ -479,8 +479,7 @@ mod tests {
         let flat = grid(0.0);
         let full = tessellate_patch(&flat, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
         assert_eq!(full.vertices.len(), 49);
-        let adaptive =
-            tessellate_patch_adaptive(&flat, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
+        let adaptive = tessellate_patch_adaptive(&flat, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
         assert_eq!((adaptive.grid_width, adaptive.grid_height), (2, 2));
         assert_eq!(adaptive.vertices.len(), 4);
         assert_eq!(adaptive.indices.len(), 6);
@@ -493,8 +492,7 @@ mod tests {
     fn adaptive_tessellation_keeps_curved_direction_and_matches_full_grid() {
         let arch = grid(8.0);
         let full = tessellate_patch(&arch, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
-        let adaptive =
-            tessellate_patch_adaptive(&arch, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
+        let adaptive = tessellate_patch_adaptive(&arch, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
         // Curved along U (7 columns), extruded along V (2 rows).
         assert_eq!((adaptive.grid_width, adaptive.grid_height), (7, 2));
         // Each adaptive row equals the first / last row of the full grid exactly.

@@ -589,7 +589,9 @@ mod tests {
     fn oversized_messages_are_refused() {
         let mut writer = DemoWriter::new(Vec::new());
         assert!(writer.write_message(1, &vec![0; MAX_MSGLEN]).is_ok());
-        let err = writer.write_message(2, &vec![0; MAX_MSGLEN + 1]).unwrap_err();
+        let err = writer
+            .write_message(2, &vec![0; MAX_MSGLEN + 1])
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         let bytes = writer.finish().unwrap();
         assert_eq!(read_demo_messages(&bytes).len(), 1);
@@ -597,7 +599,12 @@ mod tests {
         // `sequence - 1` of the header wraps instead of overflowing.
         let mut writer = DemoWriter::new(Vec::new());
         writer
-            .write_header(&Gamestate::default(), 0, i32::MIN, ProtocolProfile::EtLegacy)
+            .write_header(
+                &Gamestate::default(),
+                0,
+                i32::MIN,
+                ProtocolProfile::EtLegacy,
+            )
             .unwrap();
         let records = read_demo_messages(&writer.finish().unwrap());
         assert_eq!(records[0].0, i32::MAX);

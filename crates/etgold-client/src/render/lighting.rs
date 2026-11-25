@@ -11,7 +11,9 @@ use etgold_shader::{ShaderLibrary, SunLightDef};
 use etgold_vfs::Vfs;
 use image::{ImageFormat, RgbaImage};
 
-use super::bsp_loader::{ImageSink, LoadedMapAssets, PvsCluster, PvsCullByLayers, all_scene_layers};
+use super::bsp_loader::{
+    ImageSink, LoadedMapAssets, PvsCluster, PvsCullByLayers, all_scene_layers,
+};
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
@@ -654,10 +656,8 @@ impl LightgridMaterialAssets<'_> {
                     mat.0 = handle;
                 }
             }
-            (ModelMaterial::Enhanced(handle), _, Some(mut mat)) => {
-                if mat.0 != handle {
-                    mat.0 = handle;
-                }
+            (ModelMaterial::Enhanced(handle), _, Some(mut mat)) if mat.0 != handle => {
+                mat.0 = handle;
             }
             _ => {}
         }
@@ -1185,7 +1185,9 @@ mod tests {
         assert!((page_uv.y * 256.0 - (128.0 + 5.5)).abs() < 1e-3);
 
         // More than one page worth of slabs spills into a second page.
-        let many: Vec<Vec<u8>> = (0..LIGHTMAP_ATLAS_TILES_PER_PAGE + 1).map(|_| slab(1)).collect();
+        let many: Vec<Vec<u8>> = (0..LIGHTMAP_ATLAS_TILES_PER_PAGE + 1)
+            .map(|_| slab(1))
+            .collect();
         let (pages, tiles) = pack_lightmap_atlas(&many);
         assert_eq!(pages.len(), 2);
         assert_eq!((pages[0].0, pages[0].1), (2048, 2048));
@@ -1363,7 +1365,10 @@ mod tests {
         assert_eq!(handle(&app, a), handle(&app, b));
         assert_ne!(handle(&app, a), handle(&app, c));
         assert_ne!(handle(&app, a), template);
-        assert_eq!(app.world().resource::<ModelMaterialCache>().variant_count(), 2);
+        assert_eq!(
+            app.world().resource::<ModelMaterialCache>().variant_count(),
+            2
+        );
         let mats_before = app.world().resource::<Assets<StandardMaterial>>().len();
 
         // Moving into the dark bucket swaps the child's handle to the shared variant; no new

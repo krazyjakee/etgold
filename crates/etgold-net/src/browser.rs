@@ -680,8 +680,7 @@ impl ServerBrowser {
 
         // Master timeouts.
         for m in &mut self.masters {
-            if !m.done() && now.saturating_duration_since(m.sent_at) >= self.config.master_timeout
-            {
+            if !m.done() && now.saturating_duration_since(m.sent_at) >= self.config.master_timeout {
                 m.standard_pending = false;
                 m.extended_pending = false;
                 push_capped(
@@ -1332,11 +1331,7 @@ mod tests {
             e,
             BrowserEvent::MasterFinished { master, .. } if *master == m2
         )));
-        assert!(b.handle_packet(
-            m2,
-            &master_list("getserversResponse", &[], &[], true),
-            t0
-        ));
+        assert!(b.handle_packet(m2, &master_list("getserversResponse", &[], &[], true), t0));
         // Spoofed list from a non-master is ignored.
         b.handle_packet(
             v4([6, 6, 6, 6], 1),
@@ -1394,7 +1389,11 @@ mod tests {
 
         // Second times out at cl_maxPing (800 ms); third replies just in time.
         let t2 = t0 + Duration::from_millis(800);
-        b.handle_packet(addrs[2], &info(&ch, "three"), t1 + Duration::from_millis(700));
+        b.handle_packet(
+            addrs[2],
+            &info(&ch, "three"),
+            t1 + Duration::from_millis(700),
+        );
         b.poll(t2);
         assert_eq!(b.server(addrs[1]).unwrap().ping, PingState::TimedOut);
         assert_eq!(b.server(addrs[2]).unwrap().ping_ms(), Some(700));
@@ -1589,13 +1588,20 @@ mod tests {
         b.take_outgoing();
         b.handle_packet(m, &master_list("getserversResponse", &[], &[], true), t0);
         b.poll(t0);
-        assert!(b.is_refreshing(), "the ipv6 getserversExt stream is still open");
+        assert!(
+            b.is_refreshing(),
+            "the ipv6 getserversExt stream is still open"
+        );
         assert!(!b.take_events().iter().any(|e| matches!(
             e,
             BrowserEvent::MasterFinished { .. } | BrowserEvent::RefreshComplete
         )));
         let s6: SocketAddr = "[2001:db8::42]:27960".parse().unwrap();
-        b.handle_packet(m, &master_list("getserversExtResponse", &[], &[s6], true), t0);
+        b.handle_packet(
+            m,
+            &master_list("getserversExtResponse", &[], &[s6], true),
+            t0,
+        );
         assert!(b.server(s6).is_some());
         assert!(b.take_events().contains(&BrowserEvent::MasterFinished {
             master: m,
@@ -1681,7 +1687,10 @@ mod tests {
         assert!(!b.handle_packet(phantom, &info("wrong", "x"), t0));
         assert!(b.server(phantom).is_none(), "no phantom rows");
         assert!(!b.handle_packet(bad, &info(&ch, "blocked"), t0));
-        assert!(b.server(bad).is_none(), "blocked servers stay out of the LAN list");
+        assert!(
+            b.server(bad).is_none(),
+            "blocked servers stay out of the LAN list"
+        );
         assert_eq!(b.pending_pings(), 0);
     }
 
@@ -1718,7 +1727,11 @@ mod tests {
         let out = b.take_outgoing();
         assert!(out.iter().all(|d| d.to == m), "{out:?}");
         let s1 = v4([10, 0, 0, 1], 27960);
-        b.handle_packet(mapped, &master_list("getserversResponse", &[s1], &[], true), t0);
+        b.handle_packet(
+            mapped,
+            &master_list("getserversResponse", &[s1], &[], true),
+            t0,
+        );
         assert!(b.server(s1).is_some());
         assert_eq!(
             resolve_master("[::ffff:1.1.1.1]:27950", true, false).unwrap(),

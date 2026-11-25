@@ -45,7 +45,9 @@ pub enum Install {
     InPlace(Target),
     /// Installed by the Inno Setup installer: run the new verified installer unattended, then
     /// quit so it can replace the files. `all_users` when installed under Program Files.
-    Installer { all_users: bool },
+    Installer {
+        all_users: bool,
+    },
     /// Why the player must download the release themselves.
     Manual(String),
 }
@@ -205,7 +207,10 @@ pub fn plan_in(exe: &Path, env: &Environment) -> Install {
                      manages, so update it there or download the new release yourself."
                 ));
             }
-            let user_bin = env.home.as_ref().map(|home| home.join(".local").join("bin"));
+            let user_bin = env
+                .home
+                .as_ref()
+                .map(|home| home.join(".local").join("bin"));
             let target = match (user_bin, &env.data_home) {
                 (Some(bin), Some(data_home)) if folder == bin.as_path() => Target::UserLocal {
                     exe: exe.to_path_buf(),
@@ -365,10 +370,7 @@ fn install_binary(
     if client.data.is_empty() {
         return Err(mismatch());
     }
-    let others: Vec<_> = entries
-        .iter()
-        .filter(|(path, _)| *path != binary)
-        .collect();
+    let others: Vec<_> = entries.iter().filter(|(path, _)| *path != binary).collect();
     if others.iter().any(|(path, _)| protected(path)) {
         return Err(mismatch());
     }
@@ -593,7 +595,11 @@ pub fn installer_args(all_users: bool) -> Vec<&'static str> {
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/CLOSEAPPLICATIONS",
-        if all_users { "/ALLUSERS" } else { "/CURRENTUSER" },
+        if all_users {
+            "/ALLUSERS"
+        } else {
+            "/CURRENTUSER"
+        },
     ]
 }
 

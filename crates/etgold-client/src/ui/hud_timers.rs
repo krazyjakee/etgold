@@ -647,7 +647,9 @@ fn update_timer_readouts_system(
             Readout::LivesLeft => {
                 on("cg_drawLivesLeft", 1)
                     && in_game
-                    && fb.lives_left.is_some_and(|l| write!(text, "^3LIVES ^7{l}").is_ok())
+                    && fb
+                        .lives_left
+                        .is_some_and(|l| write!(text, "^3LIVES ^7{l}").is_ok())
             }
             Readout::Demo => demo
                 .as_ref()
@@ -801,7 +803,10 @@ mod tests {
         // Lower half of the section (`top 25 %, height 25 %` of the lagometer).
         let lower = lag_bar_transform(25.0, 25.0, 100.0);
         assert_eq!(lower.scale, Vec2::new(1.0, 0.5));
-        assert_eq!(lower.translation, Val2::new(Val::Px(0.0), Val::Percent(25.0)));
+        assert_eq!(
+            lower.translation,
+            Val2::new(Val::Px(0.0), Val::Percent(25.0))
+        );
         // Empty bar collapses.
         assert_eq!(lag_bar_transform(25.0, 0.0, 100.0).scale.y, 0.0);
         // Edges snap to whole pixels of a 10 px section: 0.33 -> 0.3.

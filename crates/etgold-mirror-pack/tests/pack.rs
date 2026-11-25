@@ -70,11 +70,19 @@ fn write(root: &Path, rel: &str, data: &[u8]) -> PathBuf {
 fn sample_inputs(root: &Path) -> Vec<u8> {
     let map_a = pk3_bytes(&[("maps/map_a.bsp", b"map-a")]);
     write(root, "etmain/map_a.pk3", &map_a);
-    write(root, "legacy/Mod_B.PK3", &pk3_bytes(&[("ui/mod_b.menu", b"b")]));
+    write(
+        root,
+        "legacy/Mod_B.PK3",
+        &pk3_bytes(&[("ui/mod_b.menu", b"b")]),
+    );
     write(root, "flat.pk3", &pk3_bytes(&[("maps/flat.bsp", b"flat")]));
     // Byte-identical copy under another mod: one object, two index entries.
     write(root, "legacy/map_a.pk3", &map_a);
-    write(root, "etmain/pak0.pk3", &pk3_bytes(&[("stock.txt", b"stock")]));
+    write(
+        root,
+        "etmain/pak0.pk3",
+        &pk3_bytes(&[("stock.txt", b"stock")]),
+    );
     write(root, "etmain/broken.pk3", b"<html>404</html>");
     write(root, "etmain/readme.txt", b"not a pak");
     map_a
@@ -140,7 +148,9 @@ fn packs_flat_content_addressed_mirror_and_round_trips_the_index() {
     let gz = fs::read(output.join("index.tsv.gz")).unwrap();
     assert_eq!(MirrorIndex::parse(&tsv).unwrap(), report.index);
     assert_eq!(MirrorIndex::parse(&gz).unwrap(), report.index);
-    let lookup = report.index.lookup(report.index.entries()[0].checksum, names[0]);
+    let lookup = report
+        .index
+        .lookup(report.index.entries()[0].checksum, names[0]);
     assert_eq!(lookup.len(), 1);
 }
 
@@ -168,7 +178,11 @@ fn output_is_deterministic_and_incremental() {
     assert!(!again.index_changed);
 
     // A new map adds exactly one object; removing one and pruning deletes its object.
-    write(&input, "etmain/new_map.pk3", &pk3_bytes(&[("maps/new.bsp", b"new")]));
+    write(
+        &input,
+        "etmain/new_map.pk3",
+        &pk3_bytes(&[("maps/new.bsp", b"new")]),
+    );
     let grown = pack(&PackOptions::new(vec![input.clone()], out_a.clone())).unwrap();
     assert_eq!(grown.added.len(), 1);
     assert_eq!(grown.reused, 3);
@@ -192,8 +206,16 @@ fn checksum_collisions_keep_every_file_and_name() {
     let input = tmp.path().join("in");
     // `Com_BlockChecksum` only covers the entry CRCs, so equal contents under different entry
     // names give different files (SHA-256) with the same 32-bit pak checksum.
-    write(&input, "etmain/col_a.pk3", &pk3_bytes(&[("maps/a.bsp", b"same")]));
-    write(&input, "etmain/col_b.pk3", &pk3_bytes(&[("maps/b.bsp", b"same")]));
+    write(
+        &input,
+        "etmain/col_a.pk3",
+        &pk3_bytes(&[("maps/a.bsp", b"same")]),
+    );
+    write(
+        &input,
+        "etmain/col_b.pk3",
+        &pk3_bytes(&[("maps/b.bsp", b"same")]),
+    );
     let output = tmp.path().join("out");
     let report = pack(&PackOptions::new(vec![input], output.clone())).unwrap();
     assert_eq!(report.index.len(), 2);
@@ -230,7 +252,11 @@ fn deny_list_and_flat_mod_are_honoured() {
         .iter()
         .map(|e| e.canonical_name.as_str())
         .collect();
-    assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("legacy/mod_b.pk3")));
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case("legacy/mod_b.pk3"))
+    );
     assert!(!names.iter().any(|n| n.ends_with("flat.pk3")));
     assert_eq!(
         report
@@ -272,7 +298,10 @@ fn link_modes_place_objects() {
         let report = pack(&options).unwrap();
         let object = output.join(report.index.entries()[0].object_name());
         assert_eq!(fs::read(&object).unwrap(), payload, "{mode:?}");
-        let is_link = fs::symlink_metadata(&object).unwrap().file_type().is_symlink();
+        let is_link = fs::symlink_metadata(&object)
+            .unwrap()
+            .file_type()
+            .is_symlink();
         assert_eq!(is_link, mode == LinkMode::Symlink, "{mode:?}");
     }
     assert_eq!("HardLink".parse::<LinkMode>(), Ok(LinkMode::Hardlink));
@@ -405,7 +434,11 @@ fn compressed_mirrors_round_trip_through_a_local_http_server() {
             }
         }
         let encoding_of = |name: &str| {
-            let entry = report.index.entries().iter().find(|e| e.canonical_name == name);
+            let entry = report
+                .index
+                .entries()
+                .iter()
+                .find(|e| e.canonical_name == name);
             entry.unwrap().encoding.clone()
         };
         let (want_squeeze, want_dense) = match mode {
@@ -417,13 +450,21 @@ fn compressed_mirrors_round_trip_through_a_local_http_server() {
         assert_eq!(encoding_of("etmain/squeeze.pk3"), want_squeeze, "{label}");
         assert_eq!(encoding_of("etmain/dense.pk3"), want_dense, "{label}");
         if mode == CompressMode::Auto {
-            assert_ne!(want_squeeze, MirrorEncoding::Identity, "auto compresses stored paks");
+            assert_ne!(
+                want_squeeze,
+                MirrorEncoding::Identity,
+                "auto compresses stored paks"
+            );
         }
 
         install_from_mirror(&output, &home);
         let installed_squeeze = fs::read(home.join("etmain/squeeze.pk3")).unwrap();
         assert_eq!(installed_squeeze, squeezable, "{label}");
-        assert_eq!(fs::read(home.join("etmain/dense.pk3")).unwrap(), dense, "{label}");
+        assert_eq!(
+            fs::read(home.join("etmain/dense.pk3")).unwrap(),
+            dense,
+            "{label}"
+        );
     }
 }
 
@@ -464,7 +505,11 @@ fn compression_is_deterministic_incremental_and_prunable() {
     // Switching to plain objects writes them; pruning removes the stale compressed variant.
     options.compress = CompressMode::None;
     let plain = pack(&options).unwrap();
-    assert_eq!(plain.added.len(), 1, "only the compressed pak needs a plain object");
+    assert_eq!(
+        plain.added.len(),
+        1,
+        "only the compressed pak needs a plain object"
+    );
     assert!(plain.index_changed);
     assert!(plain.pruned.is_empty());
     options.prune = true;
@@ -513,7 +558,11 @@ fn wrapped_inputs_are_imported_only_when_asked() {
     write(&input, "legacy/zstded.zst", &zst);
     let two = pk3_bytes(&[("a.pk3", &zipped[..]), ("b.pk3", &gzipped[..])]);
     write(&input, "etmain/two_paks.zip", &two);
-    write(&input, "etmain/old.xz", &[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0, 0]);
+    write(
+        &input,
+        "etmain/old.xz",
+        &[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0, 0],
+    );
     let stock = encode(&zipped[..], MirrorEncoding::Gzip, "x.pk3");
     write(&input, "etmain/pak0.pk3.gz", &stock);
 
@@ -561,5 +610,8 @@ fn wrapped_inputs_are_imported_only_when_asked() {
             other => panic!("unexpected skip {other}: {reason}"),
         }
     }
-    assert!(!output.join(".mirror-pack-import").exists(), "staging is cleaned up");
+    assert!(
+        !output.join(".mirror-pack-import").exists(),
+        "staging is cleaned up"
+    );
 }

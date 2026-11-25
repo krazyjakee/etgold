@@ -174,7 +174,11 @@ fn loopback_refresh_lists_blocks_pings_and_completes() {
     let standard = queries.iter().any(|q| q.starts_with("getservers 84"));
     assert!(standard, "{queries:?}");
     if dual_stack {
-        assert!(queries.iter().any(|q| q.starts_with("getserversExt et 84 ipv6")));
+        assert!(
+            queries
+                .iter()
+                .any(|q| q.starts_with("getserversExt et 84 ipv6"))
+        );
     }
 
     let ping_ms = events.iter().find_map(|e| match e {

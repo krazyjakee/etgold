@@ -1579,14 +1579,26 @@ mod tests {
         let legacy = |class: PlayerClass, team| class.primary_weapons_in(team, ServerGame::Legacy);
         assert_eq!(
             legacy(PlayerClass::Soldier, Team::Allies),
-            ["Thompson", "Mobile Browning", "Flamethrower", "Bazooka", "Mortar"]
+            [
+                "Thompson",
+                "Mobile Browning",
+                "Flamethrower",
+                "Bazooka",
+                "Mortar"
+            ]
         );
         assert_eq!(legacy(PlayerClass::Soldier, Team::Axis)[4], "Granatwerfer");
         assert_eq!(legacy(PlayerClass::CovertOps, Team::Axis)[0], "MP 34");
         assert_eq!(legacy(PlayerClass::CovertOps, Team::Allies)[0], "Sten");
         assert_eq!(
             PlayerClass::Soldier.primary_weapons(Team::Allies),
-            ["Thompson", "Mobile MG42", "Flamethrower", "Panzerfaust", "Mortar"]
+            [
+                "Thompson",
+                "Mobile MG42",
+                "Flamethrower",
+                "Panzerfaust",
+                "Mortar"
+            ]
         );
         for class in PlayerClass::ALL {
             for team in [Team::Axis, Team::Allies] {

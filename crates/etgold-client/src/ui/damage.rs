@@ -306,7 +306,12 @@ fn update_damage_feedback_system(
     mut last_viewport: Local<(f32, f32, f32)>,
     mut hitmarker: Query<(&mut BorderColor, &mut Visibility), With<HudHitmarker>>,
     mut sectors: Query<
-        (&DamageSector, &mut Node, &mut BackgroundColor, &mut Visibility),
+        (
+            &DamageSector,
+            &mut Node,
+            &mut BackgroundColor,
+            &mut Visibility,
+        ),
         (
             Without<DamageBlend>,
             Without<LowHealthVignette>,

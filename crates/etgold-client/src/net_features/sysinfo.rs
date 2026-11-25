@@ -302,7 +302,10 @@ mod tests {
         assert!(reset_unset_server_game(&mut cvars, &change));
         assert_eq!(cvars.get_str("fs_game"), Some(BASE_GAME));
         let change = apply_system_info(&mut cvars, r"\sv_serverid\3");
-        assert!(!reset_unset_server_game(&mut cvars, &change), "already the base game");
+        assert!(
+            !reset_unset_server_game(&mut cvars, &change),
+            "already the base game"
+        );
         assert_eq!(
             crate::cmd::home_game_dir(&cvars),
             Some(std::path::Path::new("/home/et").join(BASE_GAME))

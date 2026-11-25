@@ -17,7 +17,10 @@ pub enum Phase {
     /// The check could not happen or failed; says why.
     Unavailable(String),
     /// A newer release, and how this copy would install it.
-    Available { version: Version, install: Install },
+    Available {
+        version: Version,
+        install: Install,
+    },
     Downloading {
         version: Version,
         install: Install,
@@ -25,7 +28,10 @@ pub enum Phase {
         total: Option<u64>,
     },
     /// The new release replaced this copy; restart to run it.
-    ReadyToRestart { version: Version, exe: PathBuf },
+    ReadyToRestart {
+        version: Version,
+        exe: PathBuf,
+    },
     /// The verified installer waits to be run.
     InstallerReady {
         version: Version,

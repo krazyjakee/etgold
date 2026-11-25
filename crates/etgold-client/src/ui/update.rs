@@ -87,15 +87,18 @@ pub fn status_text(phase: &Phase) -> String {
             ),
             _ => tr_fmt("Downloading ETGold %s…", &[version.to_string().as_str()]),
         },
-        Phase::ReadyToRestart { version, .. } => {
-            tr_fmt("ETGold %s is installed. Restart to finish.", &[version.to_string().as_str()])
-        }
-        Phase::InstallerReady { version, .. } => {
-            tr_fmt("The ETGold %s installer is ready.", &[version.to_string().as_str()])
-        }
-        Phase::Failed { version, .. } => {
-            tr_fmt("ETGold %s could not be installed.", &[version.to_string().as_str()])
-        }
+        Phase::ReadyToRestart { version, .. } => tr_fmt(
+            "ETGold %s is installed. Restart to finish.",
+            &[version.to_string().as_str()],
+        ),
+        Phase::InstallerReady { version, .. } => tr_fmt(
+            "The ETGold %s installer is ready.",
+            &[version.to_string().as_str()],
+        ),
+        Phase::Failed { version, .. } => tr_fmt(
+            "ETGold %s could not be installed.",
+            &[version.to_string().as_str()],
+        ),
     }
 }
 
@@ -127,9 +130,10 @@ pub fn menu_button_label(phase: &Phase) -> Option<String> {
             Some(tr_fmt("UPDATE TO %s", &[version.to_string().as_str()]))
         }
         Phase::Downloading { done, total, .. } => Some(match total {
-            Some(total) if *total > 0 => {
-                tr_fmt("UPDATING… %s%", &[(done * 100 / total).to_string().as_str()])
-            }
+            Some(total) if *total > 0 => tr_fmt(
+                "UPDATING… %s%",
+                &[(done * 100 / total).to_string().as_str()],
+            ),
             _ => tr("UPDATING…"),
         }),
         Phase::ReadyToRestart { .. } => Some(tr("RESTART TO UPDATE")),
@@ -285,7 +289,10 @@ pub fn render_update_menu_system(
     };
     let mut actions: Vec<MenuAction> = Vec::new();
 
-    if let Some(label) = label.as_ref().filter(|_| !state.dialog_open && !state.dismissed) {
+    if let Some(label) = label
+        .as_ref()
+        .filter(|_| !state.dialog_open && !state.dismissed)
+    {
         egui::Area::new(egui::Id::new("etgold_update_button"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
             .order(egui::Order::Foreground)
@@ -390,12 +397,7 @@ fn error_label(ui: &mut egui::Ui, message: &str) {
 }
 
 /// The dialog's body for `phase`; buttons push [`MenuAction`]s.
-fn render_dialog_body(
-    ui: &mut egui::Ui,
-    phase: &Phase,
-    page: &str,
-    actions: &mut Vec<MenuAction>,
-) {
+fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mut Vec<MenuAction>) {
     ui.label(tr_fmt("You are running ETGold %s.", &[CLIENT_VERSION]));
     ui.label(
         egui::RichText::new(status_text(phase))
@@ -519,7 +521,10 @@ mod tests {
             version: v(),
             install: Install::Installer { all_users: false },
         };
-        assert_eq!(menu_button_label(&available).as_deref(), Some("UPDATE TO 9.9.9"));
+        assert_eq!(
+            menu_button_label(&available).as_deref(),
+            Some("UPDATE TO 9.9.9")
+        );
         assert_eq!(status_text(&available), "ETGold 9.9.9 is available.");
         let downloading = Phase::Downloading {
             version: v(),
@@ -527,13 +532,19 @@ mod tests {
             done: 50,
             total: Some(200),
         };
-        assert_eq!(menu_button_label(&downloading).as_deref(), Some("UPDATING… 25%"));
+        assert_eq!(
+            menu_button_label(&downloading).as_deref(),
+            Some("UPDATING… 25%")
+        );
         assert!(status_text(&downloading).contains("25%"));
         let ready = Phase::ReadyToRestart {
             version: v(),
             exe: PathBuf::from("etgold"),
         };
-        assert_eq!(menu_button_label(&ready).as_deref(), Some("RESTART TO UPDATE"));
+        assert_eq!(
+            menu_button_label(&ready).as_deref(),
+            Some("RESTART TO UPDATE")
+        );
         assert_eq!(
             install_text(&Install::Manual("Read-only.".to_owned())),
             "Read-only."

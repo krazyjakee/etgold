@@ -460,9 +460,8 @@ impl TextureCache {
     pub fn evict_unreferenced(&mut self) -> usize {
         let generation = self.generation;
         let before = self.len();
-        self.diffuse.retain(|_, c| {
-            c.generation == generation || (c.found && !only_cache_holds(&c.handle))
-        });
+        self.diffuse
+            .retain(|_, c| c.generation == generation || (c.found && !only_cache_holds(&c.handle)));
         let keep = |c: &CachedImage| c.generation == generation || !only_cache_holds(&c.handle);
         self.normals.retain(|_, c| keep(c));
         self.roughness.retain(|_, c| keep(c));
@@ -598,7 +597,10 @@ impl TextureCache {
                 continue;
             }
             // Inspect first: `get_mut` on a GPU-only image would queue a failing re-extraction.
-            if images.get(&handle).is_some_and(|image| image.data.is_none()) {
+            if images
+                .get(&handle)
+                .is_some_and(|image| image.data.is_none())
+            {
                 all_retuned = false;
                 continue;
             }
@@ -678,9 +680,11 @@ impl TextureCache {
     ) -> bool {
         let base_key = normalize_shader_name(texture_path);
         !self.normals.contains_key(&base_key)
-            || !self
-                .roughness
-                .contains_key(&roughness_key(base_key.clone(), base_roughness, metallic))
+            || !self.roughness.contains_key(&roughness_key(
+                base_key.clone(),
+                base_roughness,
+                metallic,
+            ))
             || (want_height && !self.heights.contains_key(&base_key))
     }
 
@@ -2616,8 +2620,14 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
         patch_subdivisions_tier: eff_vl.patch_subdivisions,
         textures: texture_cache.staging_copy(),
         images: StagedImages::new(&params.images),
-        characters: params.characters.as_deref().map(CharacterCache::staging_copy),
-        weapons: params.weapons.as_deref().map(WeaponAssetCache::staging_copy),
+        characters: params
+            .characters
+            .as_deref()
+            .map(CharacterCache::staging_copy),
+        weapons: params
+            .weapons
+            .as_deref()
+            .map(WeaponAssetCache::staging_copy),
     };
     params.map_load.map_name = Some(map_name.to_owned());
     if let Some(pool) = AsyncComputeTaskPool::try_get() {
@@ -3116,36 +3126,31 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
     let materials = &mut *params.materials;
     let animations = &mut *params.material_animations;
     let remaps = &mut *params.shader_remaps;
-    let mut get_or_build_material = |shader_idx: usize,
-                                     has_lightmap: bool|
-     -> Handle<Q3EnhancedMaterial> {
-        if let Some(handle) = material_cache.get(&(shader_idx, has_lightmap)) {
-            return handle.clone();
-        }
-        let bsp_name = bsp.shaders.get(shader_idx).map(|s| s.name.as_str());
-        let def = bsp_name.map_or_else(
-            || std::borrow::Cow::Owned(ShaderLibrary::default_for_texture("missing")),
-            |name| shaders.get_or_default_cow(name),
-        );
-        let handle = build_shader_material(
-            &def,
-            has_lightmap,
-            &vfs,
-            &settings,
-            texture_cache,
-            image_assets,
-            materials,
-            animations,
-        );
-        // Remaps (#63) are keyed by the BSP shader name, which is what `remapShader` names.
-        remaps.register_material(
-            &handle,
-            bsp_name.unwrap_or(def.name.as_str()),
-            has_lightmap,
-        );
-        material_cache.insert((shader_idx, has_lightmap), handle.clone());
-        handle
-    };
+    let mut get_or_build_material =
+        |shader_idx: usize, has_lightmap: bool| -> Handle<Q3EnhancedMaterial> {
+            if let Some(handle) = material_cache.get(&(shader_idx, has_lightmap)) {
+                return handle.clone();
+            }
+            let bsp_name = bsp.shaders.get(shader_idx).map(|s| s.name.as_str());
+            let def = bsp_name.map_or_else(
+                || std::borrow::Cow::Owned(ShaderLibrary::default_for_texture("missing")),
+                |name| shaders.get_or_default_cow(name),
+            );
+            let handle = build_shader_material(
+                &def,
+                has_lightmap,
+                &vfs,
+                &settings,
+                texture_cache,
+                image_assets,
+                materials,
+                animations,
+            );
+            // Remaps (#63) are keyed by the BSP shader name, which is what `remapShader` names.
+            remaps.register_material(&handle, bsp_name.unwrap_or(def.name.as_str()), has_lightmap);
+            material_cache.insert((shader_idx, has_lightmap), handle.clone());
+            handle
+        };
 
     let world_batch_count = world_batches.len();
     for batch in world_batches {
@@ -3442,14 +3447,19 @@ pub fn pvs_visibility_system(
     portal: Option<Res<SkyPortalState>>,
     portal_cameras: Query<&Camera, With<SkyPortalCamera>>,
     multiview_cameras: Query<&GlobalTransform, With<crate::render::multiview::MultiviewCamera>>,
-    mut batch_query: Query<PvsTargetData, Without<super::flares::FlareBillboard>>,
-    changed_pvs: Query<
-        Entity,
-        (
-            Or<(Changed<PvsCluster>, Added<RenderLayers>)>,
-            Without<super::flares::FlareBillboard>,
-        ),
-    >,
+    // `Added<RenderLayers>` reads `RenderLayers`, which `PvsTargetData` writes, so the two
+    // queries share a `ParamSet` (B0001).
+    mut pvs_queries: ParamSet<(
+        Query<PvsTargetData, Without<super::flares::FlareBillboard>>,
+        Query<
+            Entity,
+            (
+                Or<(Changed<PvsCluster>, Added<RenderLayers>)>,
+                Without<super::flares::FlareBillboard>,
+            ),
+        >,
+    )>,
+    mut changed_buf: Local<Vec<Entity>>,
     sky_state: Option<ResMut<SkyRenderState>>,
     mut scratch: Local<PvsScratch>,
 ) {
@@ -3466,7 +3476,7 @@ pub fn pvs_visibility_system(
 
     if !settings.pvs_culling_enabled {
         if scratch.enabled {
-            for (_, mut vis, layers, layers_only) in &mut batch_query {
+            for (_, mut vis, layers, layers_only) in &mut pvs_queries.p0() {
                 if let Some(mut layers) = layers {
                     layers.set_if_neq(all_scene_layers());
                 }
@@ -3548,13 +3558,16 @@ pub fn pvs_visibility_system(
     };
 
     if views_changed {
-        for item in &mut batch_query {
+        for item in &mut pvs_queries.p0() {
             apply_pvs_views(&views, item);
         }
     } else {
         // Same views: only re-check entities whose clusters changed (new batches, pooled
         // decals re-placed in place) or that just received scene layers.
-        for entity in &changed_pvs {
+        changed_buf.clear();
+        changed_buf.extend(pvs_queries.p1().iter());
+        let mut batch_query = pvs_queries.p0();
+        for &entity in changed_buf.iter() {
             if let Ok(item) = batch_query.get_mut(entity) {
                 apply_pvs_views(&views, item);
             }
@@ -4427,7 +4440,10 @@ mod tests {
             compact_indices(vec![0, 1, 65_535], 65_536),
             Indices::U16(v) if v == vec![0, 1, 65_535]
         ));
-        assert!(matches!(compact_indices(vec![0, 1, 65_536], 65_537), Indices::U32(_)));
+        assert!(matches!(
+            compact_indices(vec![0, 1, 65_536], 65_537),
+            Indices::U32(_)
+        ));
     }
 
     #[test]
@@ -4440,7 +4456,10 @@ mod tests {
             uv1_tile: Some(tile),
             ..MeshBatchBuilder::default()
         };
-        assert_eq!(builder.lightmap_uv(glam::Vec2::new(0.5, 1.0)), [0.5625, 0.5]);
+        assert_eq!(
+            builder.lightmap_uv(glam::Vec2::new(0.5, 1.0)),
+            [0.5625, 0.5]
+        );
         let lib = ShaderLibrary::default();
         let plain = lib.get_or_default("textures/test/brick");
         assert!(!shader_has_lightmap_tcgen_texture(&plain));
@@ -4473,7 +4492,9 @@ mod tests {
             builder.positions.push(et_to_bevy_pos(et).to_array());
             builder.capture_deform_vertex(et, glam::Vec3::Z, glam::Vec2::ZERO);
         }
-        let aabb = builder.deform_aabb(&deforms).expect("deformed batch has bounds");
+        let aabb = builder
+            .deform_aabb(&deforms)
+            .expect("deformed batch has bounds");
         let surface = Q3DeformedSurface::from_capture(
             deforms.clone(),
             builder.deform.clone().expect("capture"),
@@ -4484,7 +4505,10 @@ mod tests {
             let (min, max) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
             for p in positions {
                 let p = Vec3::from_array(p);
-                assert!(p.cmpge(min).all() && p.cmple(max).all(), "{p:?} outside {aabb:?}");
+                assert!(
+                    p.cmpge(min).all() && p.cmple(max).all(),
+                    "{p:?} outside {aabb:?}"
+                );
             }
         }
         // Static batches carry no deform bounds (Bevy computes their Aabb).
@@ -4676,9 +4700,18 @@ mod tests {
         ));
         app.update();
         assert_eq!(vis(&app, far), Visibility::Inherited);
-        assert_eq!(layers(&app, far), RenderLayers::layer(MULTIVIEW_SCENE_LAYER));
-        assert_eq!(layers(&app, near), RenderLayers::from_layers(&[0, MULTIVIEW_SCENE_LAYER]));
-        assert_eq!(layers(&app, far_light), RenderLayers::layer(MULTIVIEW_SCENE_LAYER));
+        assert_eq!(
+            layers(&app, far),
+            RenderLayers::layer(MULTIVIEW_SCENE_LAYER)
+        );
+        assert_eq!(
+            layers(&app, near),
+            RenderLayers::from_layers(&[0, MULTIVIEW_SCENE_LAYER])
+        );
+        assert_eq!(
+            layers(&app, far_light),
+            RenderLayers::layer(MULTIVIEW_SCENE_LAYER)
+        );
 
         // In-place cluster edits (pooled decals) are re-checked without a view change.
         app.world_mut()
@@ -4686,7 +4719,10 @@ mod tests {
             .expect("pvs")
             .clusters = vec![1];
         app.update();
-        assert_eq!(layers(&app, near), RenderLayers::layer(MULTIVIEW_SCENE_LAYER));
+        assert_eq!(
+            layers(&app, near),
+            RenderLayers::layer(MULTIVIEW_SCENE_LAYER)
+        );
     }
 
     #[test]
@@ -4699,8 +4735,14 @@ mod tests {
         let transform = Transform::from_translation(origin);
         let half = glam::Vec3::splat(8.0);
         let (lo, hi) = placed_bounds_et(-half, half, &transform);
-        assert!((lo - glam::Vec3::new(91.0, -9.0, -9.0)).length() < 1e-3, "{lo:?}");
-        assert!((hi - glam::Vec3::new(109.0, 9.0, 9.0)).length() < 1e-3, "{hi:?}");
+        assert!(
+            (lo - glam::Vec3::new(91.0, -9.0, -9.0)).length() < 1e-3,
+            "{lo:?}"
+        );
+        assert!(
+            (hi - glam::Vec3::new(109.0, 9.0, 9.0)).length() < 1e-3,
+            "{hi:?}"
+        );
     }
 
     #[test]
@@ -4716,10 +4758,8 @@ mod tests {
 
     /// Temp VFS whose `etmain/` holds `files` as loose files.
     fn temp_vfs(label: &str, files: &[(&str, Vec<u8>)]) -> Arc<Vfs> {
-        let root = std::env::temp_dir().join(format!(
-            "etgold_bsp_loader_{label}_{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("etgold_bsp_loader_{label}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("etmain")).expect("etmain dir");
         for (path, bytes) in files {
@@ -4736,7 +4776,8 @@ mod tests {
             image::Rgba([rgba[0].saturating_add(shade / 4), rgba[1], rgba[2], rgba[3]])
         });
         let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, ImageFormat::Png).expect("encode png");
+        img.write_to(&mut out, ImageFormat::Png)
+            .expect("encode png");
         out.into_inner()
     }
 
@@ -4756,13 +4797,16 @@ mod tests {
 
         // Map 1 uses a, b and c; c stays referenced elsewhere (e.g. a live model material).
         cache.begin_map_generation();
-        let (a, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/a", false);
-        let (b, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/b", false);
-        let (c, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/c", false);
+        let (a, _) = cache.load_diffuse(&vfs, &mut images, "textures/test/a", false);
+        let (b, _) = cache.load_diffuse(&vfs, &mut images, "textures/test/b", false);
+        let (c, _) = cache.load_diffuse(&vfs, &mut images, "textures/test/c", false);
 
         // Canonical, label-free samplers (#204) and GPU-only pixels.
         let (ia, ib) = (images.get(&a).expect("a"), images.get(&b).expect("b"));
-        assert_eq!(ia.sampler, ib.sampler, "identical textures share one sampler");
+        assert_eq!(
+            ia.sampler, ib.sampler,
+            "identical textures share one sampler"
+        );
         assert!(matches!(&ia.sampler, ImageSampler::Descriptor(d) if d.label.is_none()));
         assert_eq!(ia.asset_usage, RenderAssetUsages::RENDER_WORLD);
         drop((a, b));
@@ -4770,11 +4814,15 @@ mod tests {
         // Map 2 only uses b: a hit, never a second decode.
         cache.begin_map_generation();
         let image_count = images.len();
-        let (b2, fresh) = cache.load_diffuse(&*vfs, &mut images, "textures/test/b", false);
+        let (b2, fresh) = cache.load_diffuse(&vfs, &mut images, "textures/test/b", false);
         assert!(fresh.is_none(), "cache hit");
         assert_eq!(images.len(), image_count, "no duplicate image on a hit");
         assert_eq!(cache.len(), 3);
-        assert_eq!(cache.evict_unreferenced(), 1, "only map 1's unreferenced texture goes");
+        assert_eq!(
+            cache.evict_unreferenced(),
+            1,
+            "only map 1's unreferenced texture goes"
+        );
         assert!(
             cache
                 .cached_diffuse_dims("textures/test/a", false, flags)
@@ -4807,22 +4855,25 @@ mod tests {
 
     #[test]
     fn missing_textures_and_pbr_overrides_are_negatively_cached() {
-        let vfs = temp_vfs("negative", &[("textures/test/a.png", png_bytes([90, 90, 90, 255]))]);
+        let vfs = temp_vfs(
+            "negative",
+            &[("textures/test/a.png", png_bytes([90, 90, 90, 255]))],
+        );
         let mut images = Assets::<Image>::default();
         let mut cache = TextureCache::default();
-        let (missing, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/none", false);
+        let (missing, _) = cache.load_diffuse(&vfs, &mut images, "textures/test/none", false);
         assert_eq!(Some(&missing), cache.missing_fallback.as_ref());
         assert!(cache.missing_paths.contains("textures/test/none"));
-        let (_, rgba) = cache.load_diffuse(&*vfs, &mut images, "textures/test/a", false);
+        let (_, rgba) = cache.load_diffuse(&vfs, &mut images, "textures/test/a", false);
         let normal =
-            cache.load_or_generate_normal(&*vfs, &mut images, "textures/test/a", rgba.as_deref());
+            cache.load_or_generate_normal(&vfs, &mut images, "textures/test/a", rgba.as_deref());
         assert!(normal.is_some(), "procedural normal generated");
         assert!(cache.missing_paths.contains("textures/test/a_n"));
         // A diffuse cache hit decodes the PBR source once for every missing map.
         assert!(cache.pbr_maps_missing("textures/test/a", 0.7, 0.0, false));
-        let source = cache.decode_pbr_source(&*vfs, "textures/test/a");
+        let source = cache.decode_pbr_source(&vfs, "textures/test/a");
         let rough = cache.load_or_generate_roughness(
-            &*vfs,
+            &vfs,
             &mut images,
             "textures/test/a",
             source.as_ref(),
@@ -4836,7 +4887,10 @@ mod tests {
 
     #[test]
     fn procedural_pbr_maps_are_only_built_for_lit_surfaces() {
-        let vfs = temp_vfs("pbr", &[("textures/test/a.png", png_bytes([120, 80, 40, 255]))]);
+        let vfs = temp_vfs(
+            "pbr",
+            &[("textures/test/a.png", png_bytes([120, 80, 40, 255]))],
+        );
         let settings = RenderSettings::default();
         assert!(settings.profile().procedural_normals);
         let def = ShaderLibrary::default_for_texture("textures/test/a");
@@ -4856,7 +4910,11 @@ mod tests {
             &mut materials,
             &mut animations,
         );
-        assert_eq!(cache.pbr_map_count(), 0, "no normal / roughness maps for unlit");
+        assert_eq!(
+            cache.pbr_map_count(),
+            0,
+            "no normal / roughness maps for unlit"
+        );
         let mat = materials.get(&unlit).expect("unlit material");
         assert!(mat.base.unlit);
         assert!(mat.base.normal_map_texture.is_none());
@@ -4898,8 +4956,14 @@ mod tests {
         let vfs = temp_vfs(
             "async",
             &[
-                ("maps/one.bsp", synthetic_bsp_bytes("textures/test/one", true)),
-                ("maps/two.bsp", synthetic_bsp_bytes("textures/test/two", true)),
+                (
+                    "maps/one.bsp",
+                    synthetic_bsp_bytes("textures/test/one", true),
+                ),
+                (
+                    "maps/two.bsp",
+                    synthetic_bsp_bytes("textures/test/two", true),
+                ),
                 ("textures/test/one.png", png_bytes([200, 30, 30, 255])),
                 ("textures/test/two.png", png_bytes([30, 200, 30, 255])),
             ],
@@ -4936,7 +5000,13 @@ mod tests {
         let wait_for = |app: &mut App, map: &str| {
             for _ in 0..1000 {
                 app.update();
-                if app.world().resource::<LoadedMapAssets>().map_name.as_deref() == Some(map) {
+                if app
+                    .world()
+                    .resource::<LoadedMapAssets>()
+                    .map_name
+                    .as_deref()
+                    == Some(map)
+                {
                     return;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(2));
@@ -4994,7 +5064,10 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         assert_eq!(
-            app.world().resource::<LoadedMapAssets>().map_name.as_deref(),
+            app.world()
+                .resource::<LoadedMapAssets>()
+                .map_name
+                .as_deref(),
             Some("two")
         );
     }

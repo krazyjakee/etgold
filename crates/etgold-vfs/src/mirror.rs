@@ -849,7 +849,12 @@ mod tests {
 
     #[test]
     fn stock_paks_match_by_file_name_only() {
-        for stock in ["etmain/pak0", "etmain/PAK1.pk3", "legacy/mp_bin.PK3", "pak2.pk3"] {
+        for stock in [
+            "etmain/pak0",
+            "etmain/PAK1.pk3",
+            "legacy/mp_bin.PK3",
+            "pak2.pk3",
+        ] {
             assert!(is_stock_pak(stock), "{stock}");
         }
         for custom in ["etmain/pak3.pk3", "etmain/mp_bin2", "etmain/pak0x.pk3"] {
@@ -871,7 +876,10 @@ mod tests {
         let raw = " https://a.example/x/, http://b.example  ftp://c https://A.example/x";
         assert_eq!(
             parse_mirror_urls(raw),
-            vec!["https://a.example/x".to_owned(), "http://b.example".to_owned()]
+            vec![
+                "https://a.example/x".to_owned(),
+                "http://b.example".to_owned()
+            ]
         );
         assert!(parse_mirror_urls("").is_empty());
     }

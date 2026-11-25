@@ -144,10 +144,11 @@ pub fn releases_from_feed(value: &str) -> Result<Releases, String> {
     if value.is_empty() || value.ends_with(".txt") {
         return Ok(Releases::github(CLIENT_VERSION));
     }
-    let base = value.split_once("/releases/").map_or(value, |(base, _)| base);
+    let base = value
+        .split_once("/releases/")
+        .map_or(value, |(base, _)| base);
     let base = base.strip_suffix("/releases").unwrap_or(base);
-    Releases::from_url(base, CLIENT_VERSION)
-        .map_err(|err| format!("com_updatefeed: {err}"))
+    Releases::from_url(base, CLIENT_VERSION).map_err(|err| format!("com_updatefeed: {err}"))
 }
 
 /// Whether the automatic check and startup cleanup may run: never in unit tests, and never when
@@ -300,7 +301,9 @@ pub fn phase_console_lines(phase: &Phase, repository: &str, page: &str) -> Vec<S
             },
         ],
         Phase::Downloading { version, .. } => {
-            vec![format!("update: downloading and verifying ETGold {version}...")]
+            vec![format!(
+                "update: downloading and verifying ETGold {version}..."
+            )]
         }
         Phase::ReadyToRestart { version, .. } => vec![format!(
             "^2update: ETGold {version} is installed; restart ETGold to finish"
@@ -461,7 +464,9 @@ fn poll_update_system(
         if matches!(phase, Phase::Available { .. }) {
             info!(%version, "update available");
         }
-        let _ = cvars.0.force_set("com_updateavailable", &version.to_string());
+        let _ = cvars
+            .0
+            .force_set("com_updateavailable", &version.to_string());
     } else if matches!(phase, Phase::UpToDate(_)) {
         let _ = cvars.0.force_set("com_updateavailable", "");
     }
@@ -494,8 +499,16 @@ mod tests {
         register_update_cvars(&mut reg);
         assert_eq!(reg.get_bool("com_updatecheck"), Some(false));
         assert_eq!(reg.get_str("com_updatefeed"), Some(DEFAULT_REPOSITORY_URL));
-        assert_eq!(DEFAULT_REPOSITORY_URL, "https://github.com/krazyjakee/etgold");
-        assert!(reg.get("com_updateavailable").unwrap().flags().contains(CvarFlags::ROM));
+        assert_eq!(
+            DEFAULT_REPOSITORY_URL,
+            "https://github.com/krazyjakee/etgold"
+        );
+        assert!(
+            reg.get("com_updateavailable")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::ROM)
+        );
         assert!(!automatic_updates_allowed(), "never in unit tests");
     }
 
@@ -640,11 +653,20 @@ mod tests {
                 .get_str("com_updateavailable")
                 == Some("9.9.9")
         });
-        assert!(console_has(&app, "A new version is available: ETGold 9.9.9"));
+        assert!(console_has(
+            &app,
+            "A new version is available: ETGold 9.9.9"
+        ));
         let phase = app.world().resource::<UpdateState>().phase();
         // The test binary lives in Cargo's target folder: a developer build updates by hand.
         assert!(
-            matches!(&phase, Phase::Available { install: Install::Manual(_), .. }),
+            matches!(
+                &phase,
+                Phase::Available {
+                    install: Install::Manual(_),
+                    ..
+                }
+            ),
             "{phase:?}"
         );
         assert_eq!(

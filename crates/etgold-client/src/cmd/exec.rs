@@ -666,7 +666,10 @@ mod tests {
         // Releasing W must only release W's hold, not clear UPARROW's as well.
         h.queue_all(bind_release_commands(&binding, "W"));
         h.frame();
-        assert!(h.buttons.is_active("+forward"), "UPARROW still holds +forward");
+        assert!(
+            h.buttons.is_active("+forward"),
+            "UPARROW still holds +forward"
+        );
         h.queue_all(bind_release_commands("+forward", "UPARROW"));
         h.frame();
         assert!(!h.buttons.is_active("+forward"));

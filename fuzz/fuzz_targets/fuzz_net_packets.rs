@@ -18,18 +18,17 @@ use etgold_net::{
     parse_getservers_response, parse_info_response, parse_oob_packet, parse_server_list,
     parse_server_message, parse_status_response, read_delta_entity, read_delta_playerstate,
     read_delta_usercmd_key, read_demo_messages, write_delta_usercmd_key, AuthState, BrowserConfig,
-    DemoReader, EntityState, MsgReader, MsgWriter, NetClient, NetClientConfig, NetSource,
-    Netchan, ProtocolProfile, ServerBrowser, ServerCommandFilter, ServerPrint, ServerSource,
-    ServerTarget, SnapshotHistory, UdpTransport, UdpTransportConfig, UserAgent, UserCmd,
-    CONNECT_HUFFMAN_OFFSET, OOB_HEADER, PACKET_BACKUP,
+    DemoReader, EntityState, MsgReader, MsgWriter, NetClient, NetClientConfig, NetSource, Netchan,
+    ProtocolProfile, ServerBrowser, ServerCommandFilter, ServerPrint, ServerSource, ServerTarget,
+    SnapshotHistory, UdpTransport, UdpTransportConfig, UserAgent, UserCmd, CONNECT_HUFFMAN_OFFSET,
+    OOB_HEADER, PACKET_BACKUP,
 };
 use libfuzzer_sys::fuzz_target;
 
 const DUMMY_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 27960));
 const BLOCK_MASTER: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), 27950));
-const OTHER_ADDR: SocketAddr =
-    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 27961));
+const OTHER_ADDR: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 27961));
 const LAN_ADDR: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(192, 168, 1, 20), 27960));
 const MAX_DECOMPRESS_OUT: usize = 4096;
@@ -158,7 +157,10 @@ fn fuzz_netchan(payload: &[u8]) {
             let ack = seq.wrapping_add(1);
             netchan_encode(&mut enc_buf, challenge, seq, ack, "cs 0 \"\u{e9}\"", strip);
             netchan_encode(&mut enc_buf, challenge, seq, ack, "cs 0 \"\u{e9}\"", strip);
-            assert_eq!(enc_buf, body, "netchan_encode must be an exact XOR involution");
+            assert_eq!(
+                enc_buf, body,
+                "netchan_encode must be an exact XOR involution"
+            );
         }
 
         let mut hdr_dec = body.to_vec();
@@ -233,7 +235,11 @@ fn fuzz_huffman_and_msg_reader(payload: &[u8]) {
             let mut r = MsgReader::new(&bytes);
             r.set_strip_high_ascii(strip);
             let _ = r.read_big_string();
-            assert_eq!(r.read_long().ok(), Some(-7), "string must not desync the stream");
+            assert_eq!(
+                r.read_long().ok(),
+                Some(-7),
+                "string must not desync the stream"
+            );
         }
     }
 }
@@ -400,8 +406,14 @@ fn fuzz_browser(payload: &[u8]) {
         let from = sources[usize::from(sel & 3)];
         // Optionally authenticate the reply with the browser's real challenge.
         let datagram = match sel >> 2 {
-            0 => oob(format!("infoResponse\n\\challenge\\{challenge}").as_bytes(), rest),
-            1 => oob(format!("statusResponse\n\\challenge\\{challenge}").as_bytes(), rest),
+            0 => oob(
+                format!("infoResponse\n\\challenge\\{challenge}").as_bytes(),
+                rest,
+            ),
+            1 => oob(
+                format!("statusResponse\n\\challenge\\{challenge}").as_bytes(),
+                rest,
+            ),
             n => {
                 let command = OOB_COMMANDS[usize::from(n) % OOB_COMMANDS.len()];
                 oob(command, rest)

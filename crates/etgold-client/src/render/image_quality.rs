@@ -861,10 +861,7 @@ mod tests {
             anisotropy: 16,
             ..TextureQuality::default()
         };
-        assert_eq!(
-            nearest.sampler_descriptor(true, true).anisotropy_clamp,
-            1
-        );
+        assert_eq!(nearest.sampler_descriptor(true, true).anisotropy_clamp, 1);
         assert_eq!(
             TextureQuality {
                 anisotropy: 16,

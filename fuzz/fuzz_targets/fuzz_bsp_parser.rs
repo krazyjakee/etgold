@@ -1,6 +1,6 @@
 #![no_main]
 
-use etgold_bsp::{BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType, parse_entities, parse_vec3};
+use etgold_bsp::{parse_entities, parse_vec3, BspMap, FaceType, DEFAULT_PATCH_SUBDIVISIONS};
 use glam::Vec3;
 use libfuzzer_sys::fuzz_target;
 

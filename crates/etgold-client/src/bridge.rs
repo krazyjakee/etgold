@@ -28,7 +28,9 @@ use crate::audio::{
 use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputSettings};
 use crate::net_features::SystemInfoState;
-use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, RenderSettings, VisualPreset};
+use crate::render::{
+    LoadMapRequest, LoadedMapAssets, MapVfsResource, RenderSettings, VisualPreset,
+};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::state::ServerGame;
 use crate::ui::{
@@ -83,6 +85,9 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<auto_actions::AutoActionState>()
             .init_resource::<world::ZoomOverlayState>()
             .init_resource::<OfflinePlayer>()
+            // Live-entity models share templates through the render cache (#206); also present in
+            // headless apps that run the bridge without the full render plugin.
+            .init_resource::<crate::render::ModelMaterialCache>()
             .add_systems(
                 Startup,
                 (

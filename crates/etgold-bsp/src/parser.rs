@@ -383,14 +383,38 @@ impl BspMap {
             };
             // Box corners nearest / farthest along the plane normal.
             let far = Vec3::new(
-                if plane.normal.x >= 0.0 { maxs.x } else { mins.x },
-                if plane.normal.y >= 0.0 { maxs.y } else { mins.y },
-                if plane.normal.z >= 0.0 { maxs.z } else { mins.z },
+                if plane.normal.x >= 0.0 {
+                    maxs.x
+                } else {
+                    mins.x
+                },
+                if plane.normal.y >= 0.0 {
+                    maxs.y
+                } else {
+                    mins.y
+                },
+                if plane.normal.z >= 0.0 {
+                    maxs.z
+                } else {
+                    mins.z
+                },
             );
             let near = Vec3::new(
-                if plane.normal.x >= 0.0 { mins.x } else { maxs.x },
-                if plane.normal.y >= 0.0 { mins.y } else { maxs.y },
-                if plane.normal.z >= 0.0 { mins.z } else { maxs.z },
+                if plane.normal.x >= 0.0 {
+                    mins.x
+                } else {
+                    maxs.x
+                },
+                if plane.normal.y >= 0.0 {
+                    mins.y
+                } else {
+                    maxs.y
+                },
+                if plane.normal.z >= 0.0 {
+                    mins.z
+                } else {
+                    maxs.z
+                },
             );
             // Same side convention as `find_leaf` (`dist >= 0` -> front child).
             if plane.signed_distance(far) >= 0.0 {
@@ -943,7 +967,10 @@ mod tests {
     #[test]
     fn box_clusters_skips_solid_leaves_and_empty_trees() {
         let bsp = split_map(-1);
-        assert_eq!(bsp.box_clusters(Vec3::splat(-16.0), Vec3::splat(16.0)), vec![0]);
+        assert_eq!(
+            bsp.box_clusters(Vec3::splat(-16.0), Vec3::splat(16.0)),
+            vec![0]
+        );
         let solid_only = bsp.box_clusters(Vec3::new(-32.0, -8.0, -8.0), Vec3::new(-8.0, 8.0, 8.0));
         assert!(solid_only.is_empty());
         let mut empty = split_map(1);
