@@ -18,7 +18,9 @@ use crate::render::visual_lab::{
     VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics, reset_all_visual_lab_cvars,
     toggle_map_disabled_in_cvars,
 };
-use crate::render::{RenderAntiAliasing, RenderSettings, VisualPreset, write_preset_graphics_cvars};
+use crate::render::{
+    RenderAntiAliasing, RenderSettings, VisualPreset, write_preset_graphics_cvars,
+};
 use crate::ui::controller_ui::{self, ControllerUiState};
 use crate::ui::crosshair::parse_et_color;
 use crate::ui::state::{
@@ -1222,13 +1224,13 @@ fn render_visual_lab_tab(
             );
             ui.add_space(4.0);
 
+            let active_count = cfg.enabled_feature_count();
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .checkbox(
                         &mut cfg.enabled,
                         egui::RichText::new(format!(
-                            "Enable Visual Lab Master Switch (r_expEnabled) — {} active",
-                            cfg.enabled_feature_count()
+                            "Enable Visual Lab Master Switch (r_expEnabled) — {active_count} active",
                         ))
                         .strong(),
                     )
@@ -1413,7 +1415,10 @@ fn render_visual_lab_tab(
 
                 ui.label("Flame / Torch Flicker (r_expLightFlicker)");
                 if ui
-                    .checkbox(&mut cfg.light_flicker, "Organic flicker on fire & torch lights")
+                    .checkbox(
+                        &mut cfg.light_flicker,
+                        "Organic flicker on fire & torch lights",
+                    )
                     .changed()
                 {
                     let _ = cvars.set_bool("r_expLightFlicker", cfg.light_flicker);

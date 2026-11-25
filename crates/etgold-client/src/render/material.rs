@@ -79,6 +79,48 @@ pub const Q3_FLAG_BAKED_LIGHT: u32 = 1 << 16;
 /// Uniform flag: base stage or at least one active extra layer uses `tcGen environment`.
 pub const Q3_FLAG_NEEDS_ENV_UV: u32 = 1 << 17;
 
+/// Visual Lab (`#188`) experimental uniform flag: use map-derived sky reflection tint.
+pub const Q3_EXP_IBL: u32 = 1 << 0;
+/// Visual Lab (`#189`) experimental uniform flag: directional BSP lightgrid shading.
+pub const Q3_EXP_DIR_LIGHTGRID: u32 = 1 << 1;
+/// Visual Lab (`#192`) experimental uniform flag: close-up procedural micro-detail.
+pub const Q3_EXP_MICRO_DETAIL: u32 = 1 << 2;
+/// Visual Lab (`#193`) experimental uniform flag: lightweight Parallax Occlusion Mapping.
+pub const Q3_EXP_POM: u32 = 1 << 3;
+/// Visual Lab (`#194`) experimental uniform flag: `SkyCeilingMap`-masked rain wetness & ripples.
+pub const Q3_EXP_WEATHER_RAIN: u32 = 1 << 4;
+/// Visual Lab (`#194`) experimental uniform flag: `SkyCeilingMap`-masked snow frost glint.
+pub const Q3_EXP_WEATHER_SNOW: u32 = 1 << 5;
+/// Visual Lab (`#195`) experimental uniform flag: foliage backlight translucency.
+pub const Q3_EXP_FOLIAGE_BACKLIGHT: u32 = 1 << 7;
+/// Visual Lab (`#196`) experimental uniform flag: depth-aware water foam & absorption.
+pub const Q3_EXP_WATER_DEPTH: u32 = 1 << 8;
+/// Visual Lab (`#196`) experimental uniform flag: procedural underwater caustics.
+pub const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1 << 9;
+
+/// Eligibility metadata: material may receive close-up procedural micro-detail (`#192`).
+pub const Q3_META_ALLOW_MICRO_DETAIL: u32 = 1 << 0;
+/// Eligibility metadata: opaque static architectural wall eligible for POM (`#193`).
+pub const Q3_META_ALLOW_POM: u32 = 1 << 1;
+/// Eligibility metadata: explicitly non-solid / alpha-masked foliage or banner (`#195`).
+pub const Q3_META_ALLOW_FOLIAGE_SWAY: u32 = 1 << 2;
+/// Eligibility metadata: foliage/banner eligible for sun backlight wrap (`#195`).
+pub const Q3_META_ALLOW_FOLIAGE_BACKLIGHT: u32 = 1 << 3;
+/// Eligibility metadata: dynamic model (character/weapon/prop) receiving BSP lightgrid (`#189`).
+pub const Q3_META_IS_DYNAMIC_MODEL: u32 = 1 << 4;
+/// Eligibility metadata: baked-lit surface whose original PBR hint was metallic (`#188`).
+pub const Q3_META_BAKED_METAL: u32 = 1 << 5;
+
+/// Visual Lab surface category codes packed into `Q3EnhancedUniform::exp_info.y`.
+pub const Q3_SURF_NEUTRAL: u32 = 0;
+pub const Q3_SURF_STONE: u32 = 1;
+pub const Q3_SURF_METAL: u32 = 2;
+pub const Q3_SURF_WOOD: u32 = 3;
+pub const Q3_SURF_DIRT: u32 = 4;
+pub const Q3_SURF_CLOTH: u32 = 5;
+pub const Q3_SURF_FOLIAGE: u32 = 6;
+pub const Q3_SURF_SNOW: u32 = 7;
+
 /// Maximum number of extra (non-base, non-lightmap) stages composited per material.
 pub const Q3_MAX_STAGE_LAYERS: usize = 3;
 
@@ -168,6 +210,28 @@ pub struct Q3EnhancedUniform {
     pub fade_params: Vec4,
     /// Extra composited stage layers.
     pub layers: [Q3StageLayerUniform; Q3_MAX_STAGE_LAYERS],
+    /// Visual Lab (M7): `x` = active `Q3_EXP_*` flags, `y` = `Q3_SURF_*` category,
+    /// `z` = `Q3_META_*` eligibility bits, `w` = reserved.
+    pub exp_info: UVec4,
+    /// Visual Lab (M7): `x` = micro_detail_strength, `y` = pom_scale, `z` = weather_intensity,
+    /// `w` = ibl_strength.
+    pub exp_params: Vec4,
+    /// Visual Lab (M7): `rgb` = linear map sky reflection tint, `a` = camera underwater (`0`/`1`).
+    pub exp_sky_tint: Vec4,
+    /// Visual Lab (M7): `xyz` = Bevy normalized direction toward sun, `w` = has `q3map_sun` (`0`/`1`).
+    pub exp_sun_dir: Vec4,
+    /// Visual Lab (M7): `xyz` = wind vector, `w` = water depth absorption scale.
+    pub exp_wind: Vec4,
+    /// Visual Lab (M7): `rgb` = linear map water fog tint, `a` = water fog valid/density.
+    pub exp_water_fog: Vec4,
+    /// Visual Lab (M7): `rgb` = directional lightgrid ambient linear, `a` = valid (`0`/`1`).
+    pub exp_lg_ambient: Vec4,
+    /// Visual Lab (M7): `rgb` = directional lightgrid directed linear, `a` = original metallic hint.
+    pub exp_lg_directed: Vec4,
+    /// Visual Lab (M7): `xyz` = directional lightgrid incoming direction (Bevy space), `w` = pad.
+    pub exp_lg_dir: Vec4,
+    /// Visual Lab (M7): `SkyCeilingMap` bounds `(origin_x, origin_z, inv_width, inv_depth)`.
+    pub exp_ceiling_bounds: Vec4,
 }
 
 impl Default for Q3EnhancedUniform {
@@ -186,6 +250,16 @@ impl Default for Q3EnhancedUniform {
             light_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
             fade_params: Vec4::ZERO,
             layers: [Q3StageLayerUniform::default(); Q3_MAX_STAGE_LAYERS],
+            exp_info: UVec4::ZERO,
+            exp_params: Vec4::ZERO,
+            exp_sky_tint: Vec4::new(0.55, 0.72, 0.88, 0.0),
+            exp_sun_dir: Vec4::new(0.4, 0.85, 0.35, 0.0),
+            exp_wind: Vec4::new(18.0, 0.0, 8.0, 0.014),
+            exp_water_fog: Vec4::new(0.06, 0.14, 0.18, 0.0),
+            exp_lg_ambient: Vec4::ZERO,
+            exp_lg_directed: Vec4::ZERO,
+            exp_lg_dir: Vec4::new(0.0, 1.0, 0.0, 0.0),
+            exp_ceiling_bounds: Vec4::ZERO,
         }
     }
 }
@@ -223,6 +297,14 @@ pub struct Q3EnhancedExtension {
     #[texture(105)]
     #[sampler(106)]
     pub layer2_texture: Option<Handle<Image>>,
+    /// Visual Lab (`#194`): `SkyCeilingMap` `Rgba16Float` texture for rain wetness / snow glint.
+    #[texture(107)]
+    #[sampler(108)]
+    pub ceiling_texture: Option<Handle<Image>>,
+    /// Visual Lab (`#193` / `#202`): height map for optional Parallax Occlusion Mapping.
+    #[texture(109)]
+    #[sampler(110)]
+    pub height_texture: Option<Handle<Image>>,
 }
 
 impl Q3EnhancedExtension {
@@ -827,12 +909,169 @@ pub const fn with_et_gamma_light(flags: u32, preset: VisualPreset) -> u32 {
     }
 }
 
+/// Classifies `shader` into a [`Q3_SURF_*`] micro-detail category (`#192`).
+#[must_use]
+pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
+    let parms = shader.surface_parms;
+    let lower = shader.name.to_ascii_lowercase();
+    if parms.contains(SurfaceParms::METALSTEPS)
+        || lower.contains("metal")
+        || lower.contains("steel")
+        || lower.contains("iron")
+        || lower.contains("chrome")
+        || lower.contains("pipe")
+        || lower.contains("tank")
+        || lower.contains("weapon")
+    {
+        Q3_SURF_METAL
+    } else if parms.contains(SurfaceParms::WOODSTEPS)
+        || lower.contains("wood")
+        || lower.contains("plank")
+        || lower.contains("crate")
+        || lower.contains("timber")
+    {
+        Q3_SURF_WOOD
+    } else if parms.contains(SurfaceParms::GRASSSTEPS)
+        || lower.contains("foliage")
+        || lower.contains("leaf")
+        || lower.contains("leaves")
+        || lower.contains("bush")
+        || lower.contains("fern")
+    {
+        Q3_SURF_FOLIAGE
+    } else if parms.contains(SurfaceParms::CARPETSTEPS)
+        || lower.contains("cloth")
+        || lower.contains("fabric")
+        || lower.contains("flag")
+        || lower.contains("banner")
+        || lower.contains("curtain")
+    {
+        Q3_SURF_CLOTH
+    } else if parms.contains(SurfaceParms::SNOWSTEPS)
+        || parms.contains(SurfaceParms::SLICK)
+        || lower.contains("snow")
+        || lower.contains("ice")
+    {
+        Q3_SURF_SNOW
+    } else if parms.intersects(SurfaceParms::GRAVELSTEPS | SurfaceParms::RUBBLESTEPS)
+        || lower.contains("dirt")
+        || lower.contains("sand")
+        || lower.contains("mud")
+        || lower.contains("gravel")
+        || lower.contains("terrain")
+    {
+        Q3_SURF_DIRT
+    } else if parms.intersects(SurfaceParms::ROOFSTEPS | SurfaceParms::STONESTEPS)
+        || lower.contains("stone")
+        || lower.contains("brick")
+        || lower.contains("concrete")
+        || lower.contains("rock")
+        || lower.contains("cobble")
+        || lower.contains("bunker")
+        || lower.contains("castle")
+        || lower.contains("wall")
+        || lower.contains("sandbag")
+    {
+        Q3_SURF_STONE
+    } else {
+        Q3_SURF_NEUTRAL
+    }
+}
+
+/// Computes custom-map-safe eligibility bitflags (`Q3_META_*`) for Visual Lab features (`#192`, `#193`, `#195`).
+#[must_use]
+pub fn compute_exp_meta_flags(
+    shader: &ShaderDef,
+    has_lightmap: bool,
+    diffuse_dims: Option<(u32, u32)>,
+) -> u32 {
+    let mut meta = 0u32;
+    let hint = shader.pbr_hint;
+    let alpha_mode = map_alpha_mode(shader);
+    let model = lighting_model(shader, has_lightmap);
+    let cat = classify_surface_category(shader);
+    let lower = shader.name.to_ascii_lowercase();
+
+    let is_high_res = diffuse_dims.is_some_and(|(w, h)| w >= 1024 || h >= 1024);
+    let is_sign_or_decal = shader.polygon_offset
+        || matches!(alpha_mode, AlphaMode::Add | AlphaMode::Multiply)
+        || matches!(model, Q3LightingModel::Fullbright)
+        || lower.contains("sign")
+        || lower.contains("poster")
+        || lower.contains("decal")
+        || lower.contains("gfx/");
+
+    // #192 Micro-detail: exclude decals, fullbright signs, water, glass, and >=1024px HD textures.
+    if !hint.is_water && !hint.is_glass && !shader.is_sky() && !is_sign_or_decal && !is_high_res {
+        meta |= Q3_META_ALLOW_MICRO_DETAIL;
+    }
+
+    // #193 POM: strictly opaque, static, non-deformed, non-scrolling architectural surfaces.
+    let has_tc_anim = primary_diffuse_stage(shader).is_some_and(|st| {
+        st.tc_mods.iter().any(|m| {
+            matches!(
+                m,
+                TcMod::Scroll { .. } | TcMod::Rotate(_) | TcMod::Turb { .. } | TcMod::Stretch(_)
+            )
+        })
+    });
+    let is_arch_cat = matches!(cat, Q3_SURF_STONE | Q3_SURF_WOOD | Q3_SURF_DIRT);
+    if alpha_mode == AlphaMode::Opaque
+        && !hint.is_water
+        && !hint.is_glass
+        && !is_sign_or_decal
+        && shader.deform_vertexes.is_empty()
+        && !has_tc_anim
+        && is_arch_cat
+    {
+        meta |= Q3_META_ALLOW_POM;
+    }
+
+    // #195 Foliage sway: STRICTLY non-solid / alpha-masked / distanceCull / double-sided foliage
+    // or banners — NEVER opaque single-sided solid brushwork (even if named "grass" or "tree").
+    let is_banner = lower.contains("flag") || lower.contains("banner") || lower.contains("curtain");
+    let is_foliage_name = cat == Q3_SURF_FOLIAGE
+        || lower.contains("plant")
+        || lower.contains("shrub")
+        || lower.contains("vine")
+        || lower.contains("weed")
+        || lower.contains("branch")
+        || lower.contains("foliage");
+    let non_solid_or_cutout = shader.distance_cull.is_some()
+        || matches!(alpha_mode, AlphaMode::Mask(_) | AlphaMode::Blend)
+        || shader.surface_parms.contains(SurfaceParms::NONSOLID)
+        || shader.cull == CullMode::None;
+
+    if (shader.distance_cull.is_some() || ((is_foliage_name || is_banner) && non_solid_or_cutout))
+        && !hint.is_water
+        && !hint.is_glass
+        && !shader.polygon_offset
+    {
+        meta |= Q3_META_ALLOW_FOLIAGE_SWAY;
+    }
+    if is_foliage_name || is_banner || shader.distance_cull.is_some() {
+        meta |= Q3_META_ALLOW_FOLIAGE_BACKLIGHT;
+    }
+
+    let baked = matches!(
+        model,
+        Q3LightingModel::Lightmap | Q3LightingModel::VertexLight
+    );
+    if baked && hint.metallic > 0.25 {
+        meta |= Q3_META_BAKED_METAL;
+    }
+
+    meta
+}
+
 /// Parameters bundled for constructing a [`Q3EnhancedMaterial`].
 pub struct Q3MaterialBuildInputs<'a> {
     pub shader: &'a ShaderDef,
     pub diffuse_texture: Handle<Image>,
     pub normal_texture: Option<Handle<Image>>,
     pub roughness_texture: Option<Handle<Image>>,
+    pub height_texture: Option<Handle<Image>>,
+    pub diffuse_dims: Option<(u32, u32)>,
     pub has_lightmap: bool,
     pub settings: &'a RenderSettings,
     /// Initial textures of the composited stage layers (see [`plan_stage_layers`]).
@@ -938,14 +1177,182 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     };
 
     let [layer0_texture, layer1_texture, layer2_texture] = inputs.layer_textures;
+    let mut params = extract_q3_uniform(inputs.shader, inputs.has_lightmap, inputs.settings);
+    params.exp_info.y = classify_surface_category(inputs.shader);
+    params.exp_info.z =
+        compute_exp_meta_flags(inputs.shader, inputs.has_lightmap, inputs.diffuse_dims);
+    params.exp_lg_directed.w = hint.metallic.clamp(0.0, 1.0);
     let extension = Q3EnhancedExtension {
-        params: extract_q3_uniform(inputs.shader, inputs.has_lightmap, inputs.settings),
+        params,
         layer0_texture,
         layer1_texture,
         layer2_texture,
+        ceiling_texture: None,
+        height_texture: inputs.height_texture,
     };
 
     ExtendedMaterial { base, extension }
+}
+
+/// Generates a multi-scale Gaussian procedural tangent-space normal map AND normalized height map
+/// from `diffuse` (`#193`).
+///
+/// Automatically downscales inputs larger than `512px` before processing so high-res custom maps
+/// never blow past map-load time budgets.
+#[must_use]
+pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> (Image, Image) {
+    const MAX_DIM: u32 = 512;
+    let resized;
+    let src = if diffuse.width() > MAX_DIM || diffuse.height() > MAX_DIM {
+        let scale = (MAX_DIM as f32 / diffuse.width().max(diffuse.height()) as f32).min(1.0);
+        let nw = ((diffuse.width() as f32 * scale).round() as u32).max(1);
+        let nh = ((diffuse.height() as f32 * scale).round() as u32).max(1);
+        resized = image::imageops::resize(diffuse, nw, nh, image::imageops::FilterType::Triangle);
+        &resized
+    } else {
+        diffuse
+    };
+
+    let width = src.width().max(1);
+    let height = src.height().max(1);
+    let w = width as usize;
+    let h = height as usize;
+
+    let mut luma = vec![0.0_f32; w * h];
+    for (idx, px) in src.pixels().enumerate() {
+        luma[idx] =
+            (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
+                / 255.0;
+    }
+
+    // Separable wrapping 1D box/Gaussian blur helper for multi-scale height extraction.
+    let blur = |input: &[f32], radius: isize| -> Vec<f32> {
+        let mut tmp = vec![0.0_f32; w * h];
+        let mut out = vec![0.0_f32; w * h];
+        let kernel_len = (radius * 2 + 1) as f32;
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                let mut acc = 0.0_f32;
+                for d in -radius..=radius {
+                    let sx = (x as isize + d).rem_euclid(w as isize) as usize;
+                    acc += input[row + sx];
+                }
+                tmp[row + x] = acc / kernel_len;
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = 0.0_f32;
+                for d in -radius..=radius {
+                    let sy = (y as isize + d).rem_euclid(h as isize) as usize;
+                    acc += tmp[sy * w + x];
+                }
+                out[y * w + x] = acc / kernel_len;
+            }
+        }
+        out
+    };
+
+    let med = blur(&luma, 1);
+    let broad = blur(&med, 3);
+
+    // Combine fine + medium + broad height scales and normalize to [0, 1].
+    let mut height_buf = vec![0.0_f32; w * h];
+    let mut min_h = f32::INFINITY;
+    let mut max_h = f32::NEG_INFINITY;
+    for i in 0..w * h {
+        let v = luma[i] * 0.45 + med[i] * 0.35 + broad[i] * 0.20;
+        height_buf[i] = v;
+        min_h = min_h.min(v);
+        max_h = max_h.max(v);
+    }
+    let inv_span = if (max_h - min_h) > 1e-4 {
+        1.0 / (max_h - min_h)
+    } else {
+        0.0
+    };
+    let mut height_bytes = vec![0_u8; w * h * 4];
+    for (i, slot) in height_buf.iter_mut().enumerate() {
+        let norm = if inv_span > 0.0 {
+            ((*slot - min_h) * inv_span).clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        *slot = norm;
+        let b = (norm * 255.0).round().clamp(0.0, 255.0) as u8;
+        let base = i * 4;
+        height_bytes[base] = b;
+        height_bytes[base + 1] = b;
+        height_bytes[base + 2] = b;
+        height_bytes[base + 3] = 255;
+    }
+
+    let sample = |buf: &[f32], x: isize, y: isize| -> f32 {
+        let sx = x.rem_euclid(w as isize) as usize;
+        let sy = y.rem_euclid(h as isize) as usize;
+        buf[sy * w + sx]
+    };
+
+    let mut normal_bytes = vec![0_u8; w * h * 4];
+    for y in 0..h {
+        let yi = y as isize;
+        for x in 0..w {
+            let xi = x as isize;
+            // Blend fine, medium, and broad gradients for crisp mortar + smooth macro curvature.
+            let gx_f = sample(&luma, xi + 1, yi) - sample(&luma, xi - 1, yi);
+            let gy_f = sample(&luma, xi, yi + 1) - sample(&luma, xi, yi - 1);
+            let gx_m = sample(&med, xi + 1, yi) - sample(&med, xi - 1, yi);
+            let gy_m = sample(&med, xi, yi + 1) - sample(&med, xi, yi - 1);
+            let gx_b = sample(&broad, xi + 2, yi) - sample(&broad, xi - 2, yi);
+            let gy_b = sample(&broad, xi, yi + 2) - sample(&broad, xi, yi - 2);
+
+            let nx = -(gx_f * 0.55 + gx_m * 0.75 + gx_b * 0.95);
+            let ny = -(gy_f * 0.55 + gy_m * 0.75 + gy_b * 0.95);
+            let nz = 1.0_f32;
+            let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
+
+            let base = (y * w + x) * 4;
+            normal_bytes[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            normal_bytes[base + 1] = ((ny * inv_len * 0.5 + 0.5) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            normal_bytes[base + 2] = ((nz * inv_len * 0.5 + 0.5) * 255.0)
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            normal_bytes[base + 3] = 255;
+        }
+    }
+
+    let mut normal_img = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        normal_bytes,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    normal_img.sampler = repeating_linear_sampler("q3_multiscale_normal");
+
+    let mut height_img = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        height_bytes,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    height_img.sampler = repeating_linear_sampler("q3_multiscale_height");
+
+    (normal_img, height_img)
 }
 
 /// Generate a fast CPU procedural tangent-space normal map from a diffuse [`image::RgbaImage`]
@@ -1952,6 +2359,8 @@ mod tests {
             diffuse_texture: Handle::default(),
             normal_texture: None,
             roughness_texture: None,
+            height_texture: None,
+            diffuse_dims: None,
             has_lightmap: true,
             settings: &settings,
             layer_textures: Default::default(),
@@ -1961,6 +2370,8 @@ mod tests {
             diffuse_texture: Handle::default(),
             normal_texture: None,
             roughness_texture: None,
+            height_texture: None,
+            diffuse_dims: None,
             has_lightmap: false,
             settings: &settings,
             layer_textures: Default::default(),

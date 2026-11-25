@@ -1,9 +1,10 @@
 // ETGold W:ET sky material (Bevy 0.20 WESL fragment shader over the default mesh vertex shader).
 //
 // Draws the `skyParms` farbox, the curved cloud-dome stages (ET:Legacy `R_InitSkyTexCoords`
-// texture coordinates + per-stage `tcMod` / `blendFunc` / `rgbGen`), `skyfogvars` fog and
-// `r_fastsky` analytically from the view direction, so the geometry only has to surround the
-// camera. In sky-portal mode it instead shows the `CS_SKYBOXORG` portal camera's render.
+// texture coordinates + per-stage `tcMod` / `blendFunc` / `rgbGen`), `skyfogvars` fog,
+// `r_fastsky`, and opt-in Visual Lab (#201) sky-to-fog horizon blending + `q3map_sun` halo
+// analytically from the view direction, so the geometry only has to surround the camera.
+// In sky-portal mode it instead shows the `CS_SKYBOXORG` portal camera's render.
 // CPU reference: `etgold_shader::sky`.
 
 import bevy_pbr::render::{
@@ -35,12 +36,19 @@ struct SkyUniform {
     _pad1: u32,
     _pad2: u32,
     layers: array<SkyLayer, 3>,
+    // Visual Lab (#201): xyz = ET Z-up direction toward q3map_sun, w = halo strength (0 = hidden)
+    exp_sun: vec4<f32>,
+    // Visual Lab (#201): rgb = linear map horizon/fog colour, a = horizon blend strength (0..1)
+    exp_horizon: vec4<f32>,
+    // Visual Lab (#201): rgb = linear sun halo tint, a = pad
+    exp_sun_color: vec4<f32>,
 };
 
 const SKY_FLAG_FARBOX: u32 = 1u << 0u;
 const SKY_FLAG_PORTAL: u32 = 1u << 1u;
 const SKY_FLAG_FAST: u32 = 1u << 2u;
 const SKY_FLAG_FOG: u32 = 1u << 3u;
+const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1u << 4u;
 
 const Q3_LAYER_ACTIVE: u32 = 1u << 0u;
 
@@ -71,12 +79,10 @@ var sky_portal_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10)
 var sky_portal_sampler: sampler;
 
-// Bevy Y-up -> id Tech 3 Z-up (inverse of `et_to_bevy_pos`).
 fn sky_bevy_to_et(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(v.x, -v.z, v.y);
 }
 
-// `etgold_shader::sky::sky_side_and_st`: x = side (0..5), yz = (s, t) in [-1, 1].
 fn sky_side_st(d: vec3<f32>) -> vec3<f32> {
     let a = abs(d);
     if a.x >= a.y && a.x >= a.z {
@@ -97,7 +103,6 @@ fn sky_side_st(d: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(4.0, -d.y / a.z, -d.x / a.z);
 }
 
-// `etgold_shader::sky::skybox_uv` + `skybox_atlas_uv` (3x2 atlas, ET `sky_texorder`).
 fn sky_farbox_uv(side_st: vec3<f32>, inset: f32) -> vec2<f32> {
     let side = u32(side_st.x + 0.5);
     var image = side;
@@ -116,7 +121,6 @@ fn sky_farbox_uv(side_st: vec3<f32>, inset: f32) -> vec2<f32> {
     return vec2<f32>((col + uv.x) / 3.0, (row + uv.y) / 2.0);
 }
 
-// `etgold_shader::sky::cloud_tex_coord` (ET:Legacy `R_InitSkyTexCoords`).
 fn sky_cloud_tc(d: vec3<f32>, cloud_height: f32) -> vec2<f32> {
     let r = CLOUD_RADIUS;
     let h = max(cloud_height, 1.0);
@@ -127,7 +131,6 @@ fn sky_cloud_tc(d: vec3<f32>, cloud_height: f32) -> vec2<f32> {
     return vec2<f32>(acos(clamp(v.x, -1.0, 1.0)), acos(clamp(v.y, -1.0, 1.0)));
 }
 
-// Stage tcMods: static affine, rotate, scroll, turb (same order as `q3_layer_uv`).
 fn sky_layer_uv(layer: SkyLayer, base: vec2<f32>, time_sec: f32) -> vec2<f32> {
     var uv = vec2<f32>(dot(layer.tc_matrix.xy, base), dot(layer.tc_matrix.zw, base))
         + layer.tc_offset.xy;
@@ -148,7 +151,6 @@ fn sky_layer_uv(layer: SkyLayer, base: vec2<f32>, time_sec: f32) -> vec2<f32> {
     return uv;
 }
 
-// GL blend factor weight (codes from `etgold_shader::eval::blend_factor_code`).
 fn sky_blend_factor(code: u32, src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
     switch code {
         case 0u: { return vec4<f32>(0.0); }
@@ -205,8 +207,6 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
         if sky.params.w > 0.5 {
             let cloud = sky_cloud_tc(dir, sky.params.y);
-            // ET never draws clouds on the bottom side of the box. Keep textureSample in
-            // uniform control flow (`sky.layers[i].modes.z`) and gate only blending on `side`.
             let draw_clouds = u32(side_st.x + 0.5) != 5u;
             if (sky.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
                 let t0 = textureSample(
@@ -245,6 +245,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             let z = SKY_FOG_BOX / max(max(a.x, a.y), max(a.z, 1e-4));
             let f = clamp(1.0 - exp(-min(sky.fog.a, 1.0) * z), 0.0, 1.0);
             color = vec4<f32>(mix(color.rgb, sky.fog.rgb, f), 1.0);
+        }
+
+        // #201 Opt-in Visual Lab sky-to-fog horizon blending & q3map_sun halo.
+        if (sky.flags & SKY_FLAG_EXP_ATMOSPHERE) != 0u {
+            let horizon_band = pow(1.0 - clamp(abs(dir.z) / 0.34, 0.0, 1.0), 2.2) * sky.exp_horizon.a;
+            color = vec4<f32>(mix(color.rgb, sky.exp_horizon.rgb, clamp(horizon_band, 0.0, 0.85)), 1.0);
+
+            if sky.exp_sun.w > 0.001 {
+                let sun_dot = max(dot(dir, normalize(sky.exp_sun.xyz)), 0.0);
+                let mie_halo = pow(sun_dot, 22.0) * 0.24 + pow(sun_dot, 180.0) * 0.65;
+                let sun_disk = smoothstep(0.9985, 0.9996, sun_dot) * 1.4;
+                let halo = sky.exp_sun_color.rgb * (mie_halo + sun_disk) * sky.exp_sun.w;
+                color = vec4<f32>(color.rgb + halo, 1.0);
+            }
         }
     }
     color.a = 1.0;

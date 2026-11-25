@@ -27,6 +27,7 @@ pub mod shader_remap;
 pub mod sky;
 pub mod splash;
 pub mod viewmodel;
+pub mod visual_lab;
 pub mod weapons;
 
 use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
@@ -92,6 +93,15 @@ pub use shader_remap::{RemappedSurface, ShaderRemapEvent, ShaderRemapState, Shad
 pub use sky::{
     SkyMaterial, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, SkyRenderState,
 };
+pub use visual_lab::{
+    EffectiveVisualLab, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES, MAX_DYNAMIC_SHADOW_LIGHTS,
+    VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics, VisualLabFoliageSway,
+    VisualLabRuntimeAssets, adaptive_patch_subdivisions, apply_visual_lab_camera_system,
+    refresh_visual_lab_map_assets_system, register_visual_lab_cvars_system,
+    reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image, sync_visual_lab_cvars_system,
+    sync_visual_lab_materials_system, toggle_map_disabled_in_cvars, update_foliage_sway_system,
+    update_visual_lab_diagnostics_system, update_visual_lab_lights_system,
+};
 
 /// Main Bevy 0.20 plugin wiring ETGold's BSP renderer, hybrid lighting, `Q3EnhancedMaterial`,
 /// visual presets, PVS culling, live map loading, and free-cam Map Viewer.
@@ -149,14 +159,24 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<SkyRenderState>()
             .init_resource::<CharacterCache>()
             .init_resource::<ModelLodSettings>()
+            .init_resource::<VisualLabConfig>()
+            .init_resource::<VisualLabDiagnostics>()
+            .init_resource::<VisualLabRuntimeAssets>()
             .add_message::<LoadMapRequest>()
             .add_message::<ShaderRemapEvent>()
             .add_message::<crate::ui::video::VidRestartEvent>()
-            .add_systems(Startup, image_quality::register_render_cvars_system)
+            .add_systems(
+                Startup,
+                (
+                    image_quality::register_render_cvars_system,
+                    visual_lab::register_visual_lab_cvars_system,
+                ),
+            )
             .add_systems(
                 Update,
                 (
                     image_quality::sync_render_cvars_system,
+                    visual_lab::sync_visual_lab_cvars_system,
                     image_quality::apply_brightness_system
                         .after(image_quality::sync_render_cvars_system),
                     image_quality::apply_texture_filter_system
@@ -218,6 +238,23 @@ impl Plugin for EtRenderPlugin {
                 (
                     gamemodels::spawn_misc_gamemodels_system.after(handle_load_map_requests_system),
                     gamemodels::update_model_lods_system.after(freecam_movement_system),
+                    visual_lab::refresh_visual_lab_map_assets_system
+                        .after(handle_load_map_requests_system)
+                        .after(fog::refresh_map_fog_system)
+                        .after(sky::spawn_map_sky_system),
+                    visual_lab::apply_visual_lab_camera_system
+                        .after(apply_render_settings_system)
+                        .after(visual_lab::refresh_visual_lab_map_assets_system),
+                    visual_lab::sync_visual_lab_materials_system
+                        .after(update_q3_materials_system)
+                        .after(visual_lab::refresh_visual_lab_map_assets_system)
+                        .after(fog::update_underwater_system),
+                    visual_lab::update_visual_lab_lights_system
+                        .after(apply_render_settings_system)
+                        .after(freecam_movement_system),
+                    visual_lab::update_foliage_sway_system.after(pvs_visibility_system),
+                    visual_lab::update_visual_lab_diagnostics_system
+                        .after(visual_lab::apply_visual_lab_camera_system),
                 ),
             )
             .add_systems(
