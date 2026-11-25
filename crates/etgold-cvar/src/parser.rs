@@ -1,0 +1,394 @@
+//! Quake / idTech3 command buffer tokenizer and `.cfg` parser.
+
+use serde::{Deserialize, Serialize};
+
+/// Default maximum recursion depth for `vstr` command expansion.
+pub const MAX_VSTR_DEPTH: usize = 16;
+
+/// A single tokenized command from a Quake command buffer or `.cfg` file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandLine {
+    /// Tokens of this command, where `tokens[0]` is the command name.
+    pub tokens: Vec<String>,
+}
+
+impl CommandLine {
+    /// Creates a new `CommandLine` from a list of tokens.
+    #[must_use]
+    pub fn new(tokens: Vec<String>) -> Self {
+        Self { tokens }
+    }
+
+    /// Returns the command name (first token), if present.
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.tokens.first().map(String::as_str)
+    }
+
+    /// Returns the argument slice (all tokens after the command name).
+    #[must_use]
+    pub fn args(&self) -> &[String] {
+        if self.tokens.len() > 1 {
+            &self.tokens[1..]
+        } else {
+            &[]
+        }
+    }
+
+    /// Returns the `index`-th argument (0-based after the command name), if present.
+    #[must_use]
+    pub fn arg(&self, index: usize) -> Option<&str> {
+        self.args().get(index).map(String::as_str)
+    }
+
+    /// Joins arguments starting at `start_arg` (0-based in [`Self::args`]) with spaces.
+    #[must_use]
+    pub fn joined_args(&self, start_arg: usize) -> String {
+        let args = self.args();
+        if start_arg >= args.len() {
+            String::new()
+        } else {
+            args[start_arg..].join(" ")
+        }
+    }
+
+    /// Returns the total number of tokens (command name + arguments).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.tokens.len()
+    }
+
+    /// Returns `true` if this command line contains no tokens.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tokens.is_empty()
+    }
+}
+
+/// A parsed command from a Quake / W:ET `.cfg` file or console buffer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConfigCommand {
+    /// `set <name> <value>`
+    Set {
+        /// Cvar name.
+        name: String,
+        /// Cvar value.
+        value: String,
+    },
+    /// `seta <name> <value>` (sets `CvarFlags::ARCHIVE`).
+    SetA {
+        /// Cvar name.
+        name: String,
+        /// Cvar value.
+        value: String,
+    },
+    /// `sets <name> <value>` (sets `CvarFlags::SERVERINFO`).
+    SetS {
+        /// Cvar name.
+        name: String,
+        /// Cvar value.
+        value: String,
+    },
+    /// `setu <name> <value>` (sets `CvarFlags::USERINFO`).
+    SetU {
+        /// Cvar name.
+        name: String,
+        /// Cvar value.
+        value: String,
+    },
+    /// `bind <key> <command>`
+    Bind {
+        /// Key identifier (e.g. `w`, `SPACE`, `MOUSE1`).
+        key: String,
+        /// Bound command string.
+        command: String,
+    },
+    /// `unbind <key>`
+    Unbind {
+        /// Key identifier to unbind.
+        key: String,
+    },
+    /// `unbindall`
+    UnbindAll,
+    /// `vstr <name>`
+    Vstr {
+        /// Name of the cvar whose value should be executed as commands.
+        name: String,
+    },
+    /// `exec <filename>`
+    Exec {
+        /// Path/name of the `.cfg` script to execute.
+        filename: String,
+    },
+    /// Any other console/config command.
+    Generic {
+        /// Command name as written.
+        name: String,
+        /// Command arguments.
+        args: Vec<String>,
+    },
+}
+
+/// Alias representing a parsed command returned from [`crate::CvarRegistry::apply_cfg`].
+pub type ParsedCommand = ConfigCommand;
+
+impl ConfigCommand {
+    /// Converts a tokenized [`CommandLine`] into a structured [`ConfigCommand`].
+    ///
+    /// Returns `None` if `line` has no tokens.
+    #[must_use]
+    pub fn from_command_line(line: &CommandLine) -> Option<Self> {
+        let name = line.name()?;
+        match name.to_ascii_lowercase().as_str() {
+            "set" if line.tokens.len() >= 2 => Some(Self::Set {
+                name: line.tokens[1].clone(),
+                value: line.joined_args(1),
+            }),
+            "seta" if line.tokens.len() >= 2 => Some(Self::SetA {
+                name: line.tokens[1].clone(),
+                value: line.joined_args(1),
+            }),
+            "sets" if line.tokens.len() >= 2 => Some(Self::SetS {
+                name: line.tokens[1].clone(),
+                value: line.joined_args(1),
+            }),
+            "setu" if line.tokens.len() >= 2 => Some(Self::SetU {
+                name: line.tokens[1].clone(),
+                value: line.joined_args(1),
+            }),
+            "bind" if line.tokens.len() >= 2 => Some(Self::Bind {
+                key: line.tokens[1].clone(),
+                command: line.joined_args(1),
+            }),
+            "unbind" if line.tokens.len() >= 2 => Some(Self::Unbind {
+                key: line.tokens[1].clone(),
+            }),
+            "unbindall" => Some(Self::UnbindAll),
+            "vstr" if line.tokens.len() >= 2 => Some(Self::Vstr {
+                name: line.tokens[1].clone(),
+            }),
+            "exec" if line.tokens.len() >= 2 => Some(Self::Exec {
+                filename: line.tokens[1].clone(),
+            }),
+            _ => Some(Self::Generic {
+                name: name.to_string(),
+                args: line.args().to_vec(),
+            }),
+        }
+    }
+}
+
+/// Tokenizes a Quake / W:ET command buffer or `.cfg` text into individual [`CommandLine`]s.
+///
+/// Supports:
+/// - Newline (`\n`, `\r\n`) and `;` command chaining (outside quotes)
+/// - `//` line comments and `/* ... */` block comments (outside quotes)
+/// - Quoted strings preserving spaces, `;`, `//`, and empty strings `""`
+/// - Graceful handling of unclosed quotes or comments without panicking
+#[must_use]
+pub fn tokenize_commands(input: &str) -> Vec<CommandLine> {
+    let mut commands = Vec::new();
+    let mut current_tokens: Vec<String> = Vec::new();
+    let mut chars = input.chars().peekable();
+
+    while let Some(&ch) = chars.peek() {
+        match ch {
+            '\n' | '\r' | ';' => {
+                chars.next();
+                if !current_tokens.is_empty() {
+                    commands.push(CommandLine::new(std::mem::take(&mut current_tokens)));
+                }
+            }
+            c if c.is_whitespace() => {
+                chars.next();
+            }
+            '"' => {
+                chars.next();
+                let mut token = String::new();
+                while let Some(&qch) = chars.peek() {
+                    if qch == '"' {
+                        chars.next();
+                        break;
+                    }
+                    if qch == '\n' || qch == '\r' {
+                        break;
+                    }
+                    token.push(qch);
+                    chars.next();
+                }
+                current_tokens.push(token);
+            }
+            '/' => {
+                chars.next();
+                match chars.peek().copied() {
+                    Some('/') => {
+                        chars.next();
+                        while let Some(&cch) = chars.peek() {
+                            if cch == '\n' || cch == '\r' {
+                                break;
+                            }
+                            chars.next();
+                        }
+                    }
+                    Some('*') => {
+                        chars.next();
+                        while let Some(bch) = chars.next() {
+                            if bch == '*' && chars.peek() == Some(&'/') {
+                                chars.next();
+                                break;
+                            }
+                        }
+                    }
+                    _ => {
+                        let mut token = String::from("/");
+                        consume_unquoted_rest(&mut chars, &mut token);
+                        current_tokens.push(token);
+                    }
+                }
+            }
+            _ => {
+                let mut token = String::new();
+                consume_unquoted_rest(&mut chars, &mut token);
+                current_tokens.push(token);
+            }
+        }
+    }
+
+    if !current_tokens.is_empty() {
+        commands.push(CommandLine::new(current_tokens));
+    }
+
+    commands
+}
+
+fn consume_unquoted_rest(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, token: &mut String) {
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() || ch == ';' || ch == '"' {
+            break;
+        }
+        token.push(ch);
+        chars.next();
+    }
+}
+
+/// Parses `.cfg` text into a sequence of [`ConfigCommand`]s.
+///
+/// Never panics on malformed or real-world `etconfig.cfg` inputs.
+#[must_use]
+pub fn parse_cfg(cfg_text: &str) -> Vec<ConfigCommand> {
+    tokenize_commands(cfg_text)
+        .iter()
+        .filter_map(ConfigCommand::from_command_line)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenize_chaining_comments_and_quotes() {
+        let input = r#"
+// generated by ET, do not modify
+unbindall
+bind w "+forward"; bind s "+back" // inline comment
+seta cl_wwwDownloadURL "http://cdn.example.com/etmain"
+seta cl_punkbuster ""
+/* block
+   comment */
+bind x "say hello; echo world"
+/connect 127.0.0.1:27960
+"#;
+        let lines = tokenize_commands(input);
+        assert_eq!(lines.len(), 7);
+        assert_eq!(lines[0].tokens, vec!["unbindall"]);
+        assert_eq!(lines[1].tokens, vec!["bind", "w", "+forward"]);
+        assert_eq!(lines[2].tokens, vec!["bind", "s", "+back"]);
+        assert_eq!(
+            lines[3].tokens,
+            vec!["seta", "cl_wwwDownloadURL", "http://cdn.example.com/etmain"]
+        );
+        assert_eq!(lines[4].tokens, vec!["seta", "cl_punkbuster", ""]);
+        assert_eq!(lines[5].tokens, vec!["bind", "x", "say hello; echo world"]);
+        assert_eq!(lines[6].tokens, vec!["/connect", "127.0.0.1:27960"]);
+    }
+
+    #[test]
+    fn tokenize_handles_unclosed_quote_and_comment_safely() {
+        let input = "seta name \"unterminated\nseta cg_fov 105\n/* unclosed block";
+        let lines = tokenize_commands(input);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].tokens, vec!["seta", "name", "unterminated"]);
+        assert_eq!(lines[1].tokens, vec!["seta", "cg_fov", "105"]);
+    }
+
+    #[test]
+    fn parse_cfg_all_command_variants() {
+        let cfg = r#"
+set foo bar
+SETA cg_fov "105"
+sets sv_hostname "^1ETGold Server"
+setu name "^2Soldier"
+unbindall
+bind MOUSE1 "+attack"
+unbind MOUSE2
+vstr my_script
+exec autoexec.cfg
+vid_restart
+say hello world
+"#;
+        let cmds = parse_cfg(cfg);
+        assert_eq!(
+            cmds,
+            vec![
+                ConfigCommand::Set {
+                    name: "foo".into(),
+                    value: "bar".into(),
+                },
+                ConfigCommand::SetA {
+                    name: "cg_fov".into(),
+                    value: "105".into(),
+                },
+                ConfigCommand::SetS {
+                    name: "sv_hostname".into(),
+                    value: "^1ETGold Server".into(),
+                },
+                ConfigCommand::SetU {
+                    name: "name".into(),
+                    value: "^2Soldier".into(),
+                },
+                ConfigCommand::UnbindAll,
+                ConfigCommand::Bind {
+                    key: "MOUSE1".into(),
+                    command: "+attack".into(),
+                },
+                ConfigCommand::Unbind {
+                    key: "MOUSE2".into(),
+                },
+                ConfigCommand::Vstr {
+                    name: "my_script".into(),
+                },
+                ConfigCommand::Exec {
+                    filename: "autoexec.cfg".into(),
+                },
+                ConfigCommand::Generic {
+                    name: "vid_restart".into(),
+                    args: vec![],
+                },
+                ConfigCommand::Generic {
+                    name: "say".into(),
+                    args: vec!["hello".into(), "world".into()],
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_cfg_malformed_short_commands_fallback_to_generic() {
+        let cmds = parse_cfg("set\nseta\nbind\nunbind\nvstr\nexec\n");
+        assert_eq!(cmds.len(), 6);
+        assert!(cmds
+            .iter()
+            .all(|c| matches!(c, ConfigCommand::Generic { .. })));
+    }
+}
