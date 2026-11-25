@@ -63,6 +63,9 @@ pub const UNKNOWN_PING: i32 = 999;
 /// Outstanding `ping` / `serverstatus` requests are forgotten after this long.
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PENDING_QUERIES: usize = 32;
+/// Upper bound on datagrams drained per [`NetClient::poll`] so a UDP flood cannot starve the
+/// caller's frame (matches the `BrowserService::poll` budget).
+pub const MAX_DATAGRAMS_PER_POLL: usize = 1024;
 
 /// Client connection lifecycle state (`connstate_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -895,7 +898,10 @@ impl NetClient {
         writer.write_long(self.server_command_sequence)?;
 
         // Write all unacknowledged reliable client commands.
-        for seq in (self.reliable_acknowledge + 1)..=self.reliable_sequence {
+        // Widen to i64 so `reliable_acknowledge == i32::MAX` can neither overflow nor wrap.
+        let first_unacked = i64::from(self.reliable_acknowledge) + 1;
+        for seq in first_unacked..=i64::from(self.reliable_sequence) {
+            let seq = seq as i32;
             let cmd = &self.reliable_commands[(seq as usize) & (MAX_RELIABLE_COMMANDS - 1)];
             writer.write_byte(ClcOp::ClientCommand as u8)?;
             writer.write_long(seq)?;
@@ -910,7 +916,6 @@ impl NetClient {
             count = MAX_PACKET_USERCMDS as i32;
         }
 
-        let mut last_cmd_server_time = 0;
         if count >= 1 {
             let demo_waiting = self.demo.as_ref().is_some_and(|d| d.waiting);
             let need_no_delta = force_no_delta
@@ -931,7 +936,7 @@ impl NetClient {
                 [(self.server_command_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1)];
             let mut key = self.checksum_feed;
             key ^= self.server_message_sequence;
-            key ^= msg_hash_key(last_server_cmd, 32, false);
+            key ^= msg_hash_key(last_server_cmd, 32, self.config.profile.strip_high_ascii());
 
             let mut prev = UserCmd::default();
             for i in 0..count {
@@ -940,24 +945,28 @@ impl NetClient {
                 write_delta_usercmd_key(writer, key, &prev, &cmd)?;
                 prev = cmd;
             }
-            last_cmd_server_time = prev.server_time;
         }
 
         writer.write_byte(ClcOp::Eof as u8)?;
 
-        // Record outgoing packet metadata before Netchan increments outgoing_sequence.
+        // Record outgoing packet metadata before Netchan increments outgoing_sequence. The
+        // server time is always the latest usercmd's, even for reliable-only / keepalive packets
+        // that carry no usercmds, so they cannot match every snapshot with a fake ~0 ms ping.
         let out_idx = (outgoing_sequence as usize) & PACKET_MASK;
         self.out_packets[out_idx] = OutPacket {
             cmd_number: self.cmd_number,
-            server_time: last_cmd_server_time,
+            server_time: self.usercmds[(self.cmd_number as usize) & CMD_MASK].server_time,
             sent_at: Some(Instant::now()),
         };
 
         // Scramble payload in place starting at byte 12 (`CL_Netchan_Encode`).
         let server_cmds = &self.server_commands;
-        netchan_encode_from_header(writer.as_bytes_mut(), self.challenge, |rel_ack| {
-            server_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str()
-        })?;
+        netchan_encode_from_header(
+            writer.as_bytes_mut(),
+            self.challenge,
+            self.config.profile.strip_high_ascii(),
+            |rel_ack| server_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str(),
+        )?;
 
         Ok(())
     }
@@ -992,11 +1001,19 @@ impl NetClient {
     /// Poll the non-blocking UDP socket, drive handshake retransmits, `cl_timeout`, delayed
     /// simulated packets and state transitions, and return all decoded [`ClientEvent`]s.
     /// Call once per frame.
+    ///
+    /// Like `CL_PacketEvent`, a malformed or unexpected datagram (from any peer) is logged and
+    /// dropped without discarding events already decoded this frame, aborting the socket
+    /// drain, or skipping `cl_timeout`. Send failures are logged the same way
+    /// (`NET_SendPacket` only prints). At most [`MAX_DATAGRAMS_PER_POLL`] datagrams are read
+    /// per call.
     pub fn poll(&mut self) -> Result<Vec<ClientEvent>, NetError> {
         let mut events = Vec::new();
 
         let now = Instant::now();
-        self.flush_delayed_packets(now)?;
+        if let Err(err) = self.flush_delayed_packets(now) {
+            debug!(%err, "failed to send delayed packet");
+        }
         self.pending_queries
             .retain(|(_, sent)| now.saturating_duration_since(*sent) < QUERY_TIMEOUT);
 
@@ -1006,33 +1023,39 @@ impl NetClient {
             ConnectionState::Challenging | ConnectionState::Connecting
         ) && self.last_handshake_send.elapsed() >= self.config.retransmit_interval
         {
-            match self.state {
-                ConnectionState::Challenging => self.send_getchallenge()?,
-                ConnectionState::Connecting if self.awaiting_info => {
-                    self.send_handshake_getinfo()?
-                }
-                ConnectionState::Connecting => self.send_connect()?,
-                _ => {}
+            let resend = match self.state {
+                ConnectionState::Challenging => self.send_getchallenge(),
+                ConnectionState::Connecting if self.awaiting_info => self.send_handshake_getinfo(),
+                ConnectionState::Connecting => self.send_connect(),
+                _ => Ok(()),
+            };
+            if let Err(err) = resend {
+                debug!(%err, "handshake retransmit failed");
             }
         }
 
-        // Drain all queued UDP datagrams without blocking.
-        loop {
+        // Drain queued UDP datagrams without blocking, bounded per frame.
+        for _ in 0..MAX_DATAGRAMS_PER_POLL {
             let mut buf = std::mem::take(&mut self.recv_buf);
             let recv_result = self.transport.try_recv_from(&mut buf);
             match recv_result {
                 Ok(Some((len, from))) => {
                     let process_res = self.handle_datagram(from, &buf[..len], &mut events);
                     self.recv_buf = buf;
-                    process_res?;
+                    if let Err(err) = process_res {
+                        debug!(%err, %from, len, "dropping bad datagram");
+                    }
                 }
                 Ok(None) => {
                     self.recv_buf = buf;
                     break;
                 }
                 Err(err) => {
+                    // e.g. ICMP port-unreachable surfacing as `ConnectionReset`: keep the events
+                    // decoded so far and still run the timeout check.
                     self.recv_buf = buf;
-                    return Err(err);
+                    debug!(%err, "UDP receive error");
+                    break;
                 }
             }
         }
@@ -1160,8 +1183,6 @@ impl NetClient {
             return Ok(());
         }
 
-        self.last_packet_recv = Instant::now();
-
         let packet = {
             let Some(netchan) = self.netchan.as_mut() else {
                 return Ok(());
@@ -1183,6 +1204,10 @@ impl NetClient {
             |rel_ack| reliable_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str(),
         )?;
 
+        // Only an accepted, in-order, decodable packet proves the server is alive: runts,
+        // duplicates and incomplete fragments must not extend `cl_timeout` or the OOB
+        // `disconnect` anti-spoof window.
+        self.last_packet_recv = Instant::now();
         self.server_message_sequence = packet.sequence;
 
         let mut reader = MsgReader::new(&payload);
@@ -1194,26 +1219,41 @@ impl NetClient {
             self.config.profile,
         )?;
 
-        self.reliable_acknowledge = parsed.reliable_acknowledge;
-        if self.reliable_acknowledge < self.reliable_sequence - MAX_RELIABLE_COMMANDS as i32 {
+        // A server can never acknowledge more than we sent; clamping also keeps the
+        // retransmit range in `build_client_packet_in_scratch` bounded.
+        self.reliable_acknowledge = parsed.reliable_acknowledge.min(self.reliable_sequence);
+        let oldest_kept = self
+            .reliable_sequence
+            .saturating_sub(MAX_RELIABLE_COMMANDS as i32);
+        if self.reliable_acknowledge < oldest_kept {
             self.reliable_acknowledge = self.reliable_sequence;
         }
 
         // `CL_PacketEvent` → `CL_WriteDemoMessage` once the message has been parsed.
         self.record_demo_message(packet.sequence, &payload, &parsed.events);
 
+        // `parse_server_message` already advanced `self.server_command_sequence` past every
+        // gamestate / server command in this packet; event dispatch must not rewind it.
+        let mut send_cp = false;
         for ev in parsed.events {
             match ev {
                 ServerEvent::Gamestate(gs) => {
                     self.server_id = gs.server_id();
                     self.client_num = gs.client_num;
                     self.checksum_feed = gs.checksum_feed;
-                    self.server_command_sequence = gs.server_command_sequence;
                     self.server_command_filter.reset(gs.server_command_sequence);
                     self.latest_gamestate = Some(gs.clone());
-                    // `CL_ClearState`: a new gamestate restarts the client's view of time.
+                    // `CL_ClearState`: a new gamestate restarts the client's view of time and
+                    // forgets the previous map's usercmds and outgoing packet history.
                     self.clock.reset();
                     self.last_snapshot_message_num = None;
+                    for cmd in &mut self.usercmds {
+                        *cmd = UserCmd::default();
+                    }
+                    self.cmd_number = 0;
+                    for pkt in &mut self.out_packets {
+                        *pkt = OutPacket::default();
+                    }
 
                     debug!(
                         server_id = self.server_id,
@@ -1229,7 +1269,8 @@ impl NetClient {
                     if self.config.auto_send_cp {
                         let cp = format!("cp {} @ {}", self.server_id, self.checksum_feed);
                         let _ = self.queue_reliable_command(cp);
-                        let _ = self.send_packet(true);
+                        // Transmit once the whole packet has been processed.
+                        send_cp = true;
                     }
                 }
                 ServerEvent::ServerCommand { sequence, command } => {
@@ -1260,6 +1301,10 @@ impl NetClient {
             }
         }
 
+        if send_cp && let Err(err) = self.send_packet(true) {
+            debug!(%err, "failed to send pure checksum packet");
+        }
+
         Ok(())
     }
 
@@ -1280,10 +1325,12 @@ impl NetClient {
             for i in 0..PACKET_BACKUP {
                 let idx = ((netchan.outgoing_sequence - 1 - i as i32) as usize) & PACKET_MASK;
                 let pkt = self.out_packets[idx];
+                // Slots never sent (e.g. cleared by a new gamestate) carry no timing.
+                let Some(sent_at) = pkt.sent_at else {
+                    continue;
+                };
                 if snap.player_state.command_time >= pkt.server_time {
-                    if let Some(sent_at) = pkt.sent_at {
-                        ping_ms = i32::try_from(sent_at.elapsed().as_millis()).unwrap_or(i32::MAX);
-                    }
+                    ping_ms = i32::try_from(sent_at.elapsed().as_millis()).unwrap_or(i32::MAX);
                     break;
                 }
             }
@@ -1313,15 +1360,24 @@ impl NetClient {
         events: &mut Vec<ClientEvent>,
     ) -> Result<(), NetError> {
         let ping_ms = self.last_handshake_send.elapsed().as_millis() as u32;
-        let pkt = parse_oob_packet(datagram, from, ping_ms)?;
+        // Malformed OOB packets can come from anyone on the internet: drop them quietly.
+        let pkt = match parse_oob_packet(datagram, from, ping_ms) {
+            Ok(pkt) => pkt,
+            Err(err) => {
+                trace!(%err, %from, "ignoring malformed OOB packet");
+                return Ok(());
+            }
+        };
 
         match pkt {
             OobPacket::ChallengeResponse(ch) => {
-                if self.state == ConnectionState::Challenging {
+                if self.state == ConnectionState::Challenging && self.server_addr != Some(from) {
+                    // Never let an off-path sender redirect the handshake (and receive our
+                    // `connect` userinfo, password and GUID): proxy hand-off is not supported.
+                    debug!(%from, "ignoring challengeResponse from unexpected address");
+                } else if self.state == ConnectionState::Challenging {
                     self.challenge = ch.challenge;
                     self.only_visible_clients = ch.only_visible_clients;
-                    // Take this address as the new server address (proxy hand-off).
-                    self.server_addr = Some(from);
                     self.last_packet_recv = Instant::now();
                     events.push(ClientEvent::ChallengeReceived(ch));
                     self.transition(ConnectionState::Connecting, events);
@@ -1619,7 +1675,7 @@ impl NetClient {
         userinfo.set("qport", &self.config.qport.to_string())?;
         userinfo.set("challenge", &self.challenge.to_string())?;
 
-        let pkt = build_connect_packet(&userinfo);
+        let pkt = build_connect_packet(&userinfo)?;
         self.send_raw(&pkt, addr)?;
         self.last_handshake_send = Instant::now();
         Ok(())
@@ -1715,8 +1771,9 @@ pub fn build_move_message(
         })?;
         writer.write_byte(count as u8)?;
 
-        let key =
-            checksum_feed ^ message_acknowledge ^ msg_hash_key(last_server_command, 32, false);
+        let key = checksum_feed
+            ^ message_acknowledge
+            ^ msg_hash_key(last_server_command, 32, profile.strip_high_ascii());
         let mut prev = UserCmd::default();
         for &cmd in &usercmds[..count] {
             write_delta_usercmd_key(&mut writer, key, &prev, &cmd)?;
@@ -2449,5 +2506,219 @@ mod tests {
             events.last(),
             Some(ClientEvent::Download(DownloadMessage::WwwRedirect { .. }))
         ));
+    }
+
+    // ---- Issues #172 / #173 / #179: hostile peers and session state ---------------------
+
+    use crate::netchan::{NetSource, netchan_decode};
+    use crate::protocol::SvcOp;
+    use crate::snapshot::write_gamestate;
+
+    /// Frame a server -> client message whose body (starting with the `reliable_acknowledge`
+    /// long) is emitted by `write`, XOR-scrambled against an empty client command.
+    fn server_packet(
+        sv: &mut Netchan,
+        challenge: i32,
+        write: impl FnOnce(&mut MsgWriter),
+    ) -> Vec<u8> {
+        let mut w = MsgWriter::new(MAX_MSGLEN);
+        write(&mut w);
+        w.write_byte(SvcOp::Eof as u8).unwrap();
+        let mut payload = w.into_bytes();
+        netchan_decode(&mut payload, challenge, sv.outgoing_sequence, "", false);
+        sv.transmit(&payload).unwrap()
+    }
+
+    #[test]
+    fn challenge_response_from_unexpected_address_is_ignored() {
+        let server = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        client.connect(server.local_addr()).unwrap();
+        let attacker = SocketAddr::from(([10, 6, 6, 6], 27960));
+        let mut events = Vec::new();
+        client
+            .handle_oob(
+                attacker,
+                b"\xff\xff\xff\xffchallengeResponse 12345",
+                &mut events,
+            )
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(client.state(), ConnectionState::Challenging);
+        assert_eq!(client.server_addr(), Some(server.local_addr()));
+        assert_eq!(client.challenge(), 0);
+
+        client
+            .handle_oob(
+                server.local_addr(),
+                b"\xff\xff\xff\xffchallengeResponse 12345",
+                &mut events,
+            )
+            .unwrap();
+        assert_eq!(client.state(), ConnectionState::Connecting);
+        assert_eq!(client.challenge(), 12345);
+        assert_eq!(client.server_addr(), Some(server.local_addr()));
+    }
+
+    #[test]
+    fn malformed_datagram_from_stranger_does_not_drop_earlier_events() {
+        let server = loopback_server();
+        let stranger = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        client.connect(server.local_addr()).unwrap();
+        let client_addr = client.local_addr();
+        server
+            .send_to(&build_oob_print("challengeResponse 1234"), client_addr)
+            .unwrap();
+        stranger
+            .send_to(&build_oob_print("challengeResponse bad"), client_addr)
+            .unwrap();
+        // `poll_until` unwraps every `poll()`: an error here would fail the test.
+        let events = poll_until(&mut client, |evs| {
+            evs.iter()
+                .any(|e| matches!(e, ClientEvent::ChallengeReceived(_)))
+        });
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::ChallengeReceived(_)))
+        );
+        assert_eq!(client.state(), ConnectionState::Connecting);
+
+        let mut events = Vec::new();
+        client
+            .handle_oob(
+                stranger.local_addr(),
+                b"\xff\xff\xff\xffchallengeResponse bad",
+                &mut events,
+            )
+            .unwrap();
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn rejected_sequenced_packets_do_not_refresh_last_packet_recv() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        let mut chan = Netchan::new_client(1);
+        chan.incoming_sequence = 10;
+        client.netchan = Some(chan);
+        let stale = Instant::now() - Duration::from_secs(10);
+        client.last_packet_recv = stale;
+        let mut events = Vec::new();
+        // Runt packet.
+        assert!(client.handle_datagram(server, &[1, 2, 3], &mut events).is_err());
+        // Out-of-order / duplicate sequence.
+        let mut dup = 5u32.to_le_bytes().to_vec();
+        dup.extend_from_slice(&[0; 8]);
+        client.handle_datagram(server, &dup, &mut events).unwrap();
+        assert_eq!(client.last_packet_recv, stale);
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn gamestate_resets_map_state_and_keeps_later_server_commands() {
+        let server = loopback_server();
+        let mut client = connected_client(server.local_addr(), ConnectionState::Connected);
+        client.netchan = Some(Netchan::new_client(client.config.qport));
+        for _ in 0..3 {
+            client.push_usercmd(UserCmd {
+                server_time: 600_000,
+                ..UserCmd::default()
+            });
+        }
+        client.out_packets[7] = OutPacket {
+            cmd_number: 3,
+            server_time: 600_000,
+            sent_at: Some(Instant::now()),
+        };
+
+        let mut sv = Netchan::new(NetSource::Server, 0);
+        let gs = Gamestate {
+            server_command_sequence: 5,
+            ..Gamestate::default()
+        };
+        let dgram = server_packet(&mut sv, 0, |w| {
+            w.write_long(0).unwrap(); // reliable_acknowledge
+            write_gamestate(w, &gs, ProtocolProfile::EtLegacy).unwrap();
+            w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+            w.write_long(6).unwrap();
+            w.write_string("print \"hi\"").unwrap();
+        });
+        let mut events = Vec::new();
+        client
+            .handle_datagram(server.local_addr(), &dgram, &mut events)
+            .unwrap();
+
+        assert!(events.iter().any(|e| matches!(e, ClientEvent::Gamestate(_))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::ServerCommand { sequence: 6, .. }))
+        );
+        // Not rewound to the gamestate's sequence (5).
+        assert_eq!(client.server_command_sequence, 6);
+        // `CL_ClearState`: previous map's usercmds and packet history are gone.
+        assert_eq!(client.cmd_number, 0);
+        assert!(client.usercmds.iter().all(|c| *c == UserCmd::default()));
+        assert!(client.out_packets[7].sent_at.is_none());
+
+        // The automatic `cp` goes out only after the whole message, acknowledging command 6.
+        let (pkt, _) = recv(&server).expect("cp packet");
+        let mut sv_in = Netchan::new(NetSource::Server, 0);
+        let payload = sv_in.process(&pkt).unwrap().unwrap().payload;
+        let mut r = MsgReader::new(&payload);
+        r.read_long().unwrap(); // server_id
+        r.read_long().unwrap(); // message acknowledge
+        assert_eq!(r.read_long().unwrap(), 6);
+    }
+
+    #[test]
+    fn bogus_reliable_acknowledge_is_clamped() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        client.netchan = Some(Netchan::new_client(1));
+        let mut sv = Netchan::new(NetSource::Server, 0);
+        let dgram = server_packet(&mut sv, 0, |w| w.write_long(i32::MAX).unwrap());
+        client
+            .handle_datagram(server, &dgram, &mut Vec::new())
+            .unwrap();
+        // Nothing was ever sent: the acknowledge cannot exceed `reliable_sequence` (0).
+        assert_eq!(client.reliable_acknowledge, 0);
+        // Must neither panic nor loop over ~2^32 sequence numbers.
+        client.build_client_packet(false).unwrap();
+        assert_eq!(client.queue_reliable_command("say hi").unwrap(), 1);
+    }
+
+    #[test]
+    fn keepalive_packets_stamp_latest_usercmd_server_time() {
+        let mut client = test_client();
+        let mut chan = Netchan::new_client(1);
+        chan.outgoing_sequence = 5;
+        client.netchan = Some(chan);
+        client.push_usercmd(UserCmd {
+            server_time: 1000,
+            ..UserCmd::default()
+        });
+        // Every usercmd was already sent, so this packet carries none (`count == 0`).
+        let old_idx = (5 - 1 - client.config.packet_dup as i32) as usize & PACKET_MASK;
+        client.out_packets[old_idx].cmd_number = client.cmd_number;
+        client.build_client_packet(false).unwrap();
+        assert_eq!(client.out_packets[5].server_time, 1000);
+    }
+
+    #[test]
+    fn build_move_message_honours_strip_high_ascii() {
+        let cmd = UserCmd {
+            server_time: 1234,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        let build = |profile| {
+            build_move_message(1, 2, 3, 4, "say caf\u{e9}", &[], &[cmd], false, profile).unwrap()
+        };
+        let legacy = build(ProtocolProfile::EtLegacy);
+        let vanilla = build(ProtocolProfile::Et260b);
+        assert_ne!(legacy, vanilla, "the usercmd key must depend on high-ASCII stripping");
     }
 }

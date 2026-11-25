@@ -1008,9 +1008,31 @@ pub fn compress_slice(input: &[u8]) -> Result<Vec<u8>, NetError> {
         });
     }
 
+    // Adaptive Huffman can expand well past 2 bytes per input byte: an NYT escape costs the NYT
+    // path plus 8 raw bits, and skewed weights deepen the tree. Start from the typical-case
+    // buffer and re-encode into a larger one on overflow, up to the hard bound where every
+    // symbol takes a maximal-depth path (a tree of at most `2 * (HMAX + 1)` nodes) plus 8 bits.
+    let worst_case = size.saturating_mul(COMPRESS_WORST_BYTES_PER_SYMBOL) + 16;
+    let mut capacity = (size.saturating_mul(2) + 16).min(worst_case);
+    loop {
+        match compress_into(input, capacity) {
+            Err(NetError::BufferOverflow { .. }) if capacity < worst_case => {
+                capacity = capacity.saturating_mul(2).min(worst_case);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Upper bound on adaptive-Huffman output bytes per input symbol (max tree depth + 8 raw bits).
+const COMPRESS_WORST_BYTES_PER_SYMBOL: usize = (2 * (HMAX + 1) + 8).div_ceil(8);
+
+/// Encode `input` into a `capacity`-byte `Huff_Compress` buffer, failing with
+/// [`NetError::BufferOverflow`] if it does not fit.
+fn compress_into(input: &[u8], capacity: usize) -> Result<Vec<u8>, NetError> {
+    let size = input.len();
     let mut huff = HuffTree::new();
-    // Worst-case expansion is at most ~2 bytes per input byte plus 2-byte length header.
-    let mut seq = vec![0u8; size.saturating_mul(2) + 16];
+    let mut seq = vec![0u8; capacity];
     seq[0] = ((size >> 8) & 0xff) as u8;
     seq[1] = (size & 0xff) as u8;
 
@@ -1024,7 +1046,7 @@ pub fn compress_slice(input: &[u8]) -> Result<Vec<u8>, NetError> {
 
     // Matches `bloc += 8; cursize = (bloc >> 3)` in `qcommon/huffman.c`.
     bloc += 8;
-    seq.truncate(bloc >> 3);
+    seq.resize(bloc >> 3, 0);
     Ok(seq)
 }
 
@@ -1100,6 +1122,29 @@ pub fn decompress_at_offset(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compress_slice_handles_high_entropy_and_skewed_inputs() {
+        // Regression for #177: these used to overflow the fixed `2 * len + 16` buffer.
+        let mut inputs: Vec<Vec<u8>> = vec![(0u8..=255).collect(), (0u8..=255).rev().collect()];
+        let mut state = 0x1234_5678u32;
+        let random: Vec<u8> = (0..4096)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        inputs.push(random);
+        // Skewed: one dominant symbol, then every other symbol once.
+        let mut skewed = vec![b'a'; 2000];
+        skewed.extend(0u8..=255);
+        inputs.push(skewed);
+        for input in inputs {
+            let compressed = compress_slice(&input).unwrap();
+            let restored = decompress_slice(&compressed, input.len()).unwrap();
+            assert_eq!(restored, input);
+        }
+    }
 
     #[test]
     fn msg_huffman_tree_encodes_all_256_symbols_and_roundtrips() {

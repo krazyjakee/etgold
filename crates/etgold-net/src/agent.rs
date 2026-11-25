@@ -63,10 +63,11 @@ impl UserAgent {
         ua
     }
 
-    /// `Com_IsCompatible(ua, flag)`.
+    /// `Com_IsCompatible(ua, flag)`: every bit of `flag` must be set, so multi-bit masks such as
+    /// [`UA_COMPAT_AUTH`] (`0x3`) do not match agents that only have [`UA_COMPAT_BASIC`].
     #[must_use]
     pub fn is_compatible(&self, flag: u32) -> bool {
-        self.compatible & flag != 0
+        flag != 0 && (self.compatible & flag) == flag
     }
 
     /// Wire dialect implied by this agent: ET:Legacy agents speak the ET:Legacy dialect, everything
@@ -131,6 +132,11 @@ mod tests {
         let old = UserAgent::parse("ET Legacy v2.76-12-gdeadbee linux-i386");
         assert_eq!(old.compatible, UA_COMPAT_BASIC);
         assert_eq!(old.profile(), ProtocolProfile::EtLegacy);
+        // Regression for #179: pre-2.81.1 servers lack the auth bits.
+        assert!(old.is_compatible(UA_COMPAT_BASIC));
+        assert!(!old.is_compatible(UA_COMPAT_AUTH));
+        assert!(ua.is_compatible(UA_COMPAT_AUTH));
+        assert!(!UserAgent::parse("ET 2.60b").is_compatible(UA_COMPAT_BASIC));
 
         let dev = UserAgent::parse("ET Legacy v2.82.0-153-g1234abc linux-x86_64");
         assert_eq!(dev.version_int, etl_version(2, 82, 0, 153));

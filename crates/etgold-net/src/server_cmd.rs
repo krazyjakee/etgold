@@ -73,6 +73,8 @@ pub const ERR_CS_RANGE: &str = "configstring > MAX_CONFIGSTRINGS";
 #[derive(Debug, Clone, Default)]
 pub struct ServerCommandFilter {
     big_config_string: String,
+    /// A `bcs0` started a reassembly that `bcs1` / `bcs2` may extend.
+    in_bcs: bool,
     last_executed: i32,
 }
 
@@ -87,6 +89,7 @@ impl ServerCommandFilter {
     /// `Gamestate::server_command_sequence` on `svc_gamestate`, or `0` on disconnect).
     pub fn reset(&mut self, last_executed: i32) {
         self.big_config_string.clear();
+        self.in_bcs = false;
         self.last_executed = last_executed;
     }
 
@@ -105,7 +108,7 @@ impl ServerCommandFilter {
         }
         // C: `serverCommandNumber <= clc.serverCommandSequence - MAX_RELIABLE_COMMANDS` for the
         // next command the cgame needs (`last_executed + 1`).
-        if self.last_executed < sequence - MAX_RELIABLE_COMMANDS as i32 {
+        if self.last_executed < sequence.saturating_sub(MAX_RELIABLE_COMMANDS as i32) {
             self.last_executed = sequence;
             return ServerCommandAction::Drop(ERR_RELIABLE_CYCLED_OUT.to_owned());
         }
@@ -124,15 +127,17 @@ impl ServerCommandFilter {
             let args = CmdArgs::tokenize(if comment { &s[2..] } else { s.as_ref() });
             let cmd = args.argv(0);
 
+            if comment {
+                // `//auth-srv` etc. are engine-only and never reach the cgame; a commented-out
+                // `//disconnect` must not drop the connection.
+                return ServerCommandAction::Ignore;
+            }
             if cmd == "disconnect" {
+                // Keep unquoted multi-word reasons intact.
                 let reason = (args.argc() >= 2)
-                    .then(|| args.argv(1).to_owned())
+                    .then(|| args.args_from(1))
                     .filter(|r| !r.is_empty());
                 return ServerCommandAction::Disconnect(reason);
-            }
-            if comment {
-                // `//auth-srv` etc. are engine-only and never reach the cgame.
-                return ServerCommandAction::Ignore;
             }
 
             match cmd {
@@ -145,8 +150,12 @@ impl ServerCommandFilter {
                         args.argv(2)
                     );
                     truncate_bytes(&mut self.big_config_string, BIG_INFO_STRING - 1);
+                    self.in_bcs = true;
                     return ServerCommandAction::Ignore;
                 }
+                // Without a preceding `bcs0` the buffer holds no `cs <index> "` prefix, so a
+                // stray `bcs1` / `bcs2` would rescan arbitrary text as a top-level command.
+                "bcs1" | "bcs2" if !self.in_bcs => return ServerCommandAction::Ignore,
                 "bcs1" => {
                     let part = args.argv(2);
                     if self.big_config_string.len() + part.len() >= BIG_INFO_STRING {
@@ -162,6 +171,7 @@ impl ServerCommandFilter {
                     }
                     self.big_config_string.push_str(part);
                     self.big_config_string.push('"');
+                    self.in_bcs = false;
                     s = Cow::Owned(std::mem::take(&mut self.big_config_string));
                     // Rescan the synthetic `cs <index> "<joined>"` command.
                     continue;
@@ -230,5 +240,46 @@ mod tests {
         assert_eq!(atoi("  -7"), -7);
         assert_eq!(atoi("x"), 0);
         assert_eq!(atoi(""), 0);
+    }
+
+    #[test]
+    fn comment_disconnect_is_ignored() {
+        let mut f = ServerCommandFilter::new();
+        assert_eq!(f.execute("//disconnect"), ServerCommandAction::Ignore);
+        assert_eq!(f.execute("//disconnect bye"), ServerCommandAction::Ignore);
+        assert_eq!(f.execute("disconnect"), ServerCommandAction::Disconnect(None));
+    }
+
+    #[test]
+    fn disconnect_keeps_full_unquoted_reason() {
+        let mut f = ServerCommandFilter::new();
+        assert_eq!(
+            f.execute("disconnect Server is shutting down"),
+            ServerCommandAction::Disconnect(Some("Server is shutting down".to_owned()))
+        );
+        assert_eq!(
+            f.execute("disconnect \"Kicked by admin\""),
+            ServerCommandAction::Disconnect(Some("Kicked by admin".to_owned()))
+        );
+    }
+
+    #[test]
+    fn orphan_bcs_parts_are_ignored() {
+        let mut f = ServerCommandFilter::new();
+        // Would previously rescan `print "pwned"` as a top-level command.
+        assert_eq!(
+            f.execute("bcs2 0 \"print pwned\""),
+            ServerCommandAction::Ignore
+        );
+        assert_eq!(f.execute("bcs1 0 \"abc\""), ServerCommandAction::Ignore);
+
+        // A proper sequence still works, and a trailing orphan after it is ignored again.
+        assert_eq!(f.execute("bcs0 3 \"ab\""), ServerCommandAction::Ignore);
+        assert_eq!(f.execute("bcs1 3 \"cd\""), ServerCommandAction::Ignore);
+        assert!(matches!(
+            f.execute("bcs2 3 \"ef\""),
+            ServerCommandAction::Configstring { index: 3, ref value, .. } if value == "abcdef"
+        ));
+        assert_eq!(f.execute("bcs2 3 \"gh\""), ServerCommandAction::Ignore);
     }
 }

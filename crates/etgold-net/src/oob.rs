@@ -418,8 +418,9 @@ pub fn parse_challenge_response(packet: &[u8]) -> Result<ChallengeResponse, NetE
 /// Build a Protocol 84 `connect` OOB packet with adaptive Huffman compression starting at byte 12
 /// (immediately after `"\xff\xff\xff\xffconnect "`), matching `CL_CheckForResend` ->
 /// `NET_OutOfBandData` -> `Huff_Compress(&mbuf, 12)`.
-#[must_use]
-pub fn build_connect_packet(userinfo: &InfoString) -> Vec<u8> {
+///
+/// Fails (instead of panicking) if the payload exceeds the 16-bit `Huff_Compress` length.
+pub fn build_connect_packet(userinfo: &InfoString) -> Result<Vec<u8>, NetError> {
     let wire = userinfo.to_wire_string();
     let mut plain = Vec::with_capacity(CONNECT_HUFFMAN_OFFSET + wire.len() + 2);
     plain.extend_from_slice(&OOB_HEADER);
@@ -429,7 +430,6 @@ pub fn build_connect_packet(userinfo: &InfoString) -> Vec<u8> {
     plain.push(b'"');
 
     huffman::compress_at_offset(&plain, CONNECT_HUFFMAN_OFFSET)
-        .expect("InfoString connect payload always fits within u16 Huffman length")
 }
 
 /// Decompress and parse a Protocol 84 `connect` OOB packet back into its [`InfoString`]
@@ -758,7 +758,7 @@ mod tests {
         userinfo.set("challenge", "-987654321").unwrap();
         userinfo.set("name", "^3ETGold").unwrap();
 
-        let connect_pkt = build_connect_packet(&userinfo);
+        let connect_pkt = build_connect_packet(&userinfo).unwrap();
         assert_eq!(&connect_pkt[..12], b"\xff\xff\xff\xffconnect ");
         let parsed = parse_connect_packet(&connect_pkt).unwrap();
         assert_eq!(parsed, userinfo);

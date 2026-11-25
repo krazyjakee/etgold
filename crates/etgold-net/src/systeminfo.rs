@@ -75,10 +75,17 @@ fn info_i32(info: &InfoString, key: &str) -> i32 {
     (if neg { -v } else { v }) as i32
 }
 
-/// `FS_InvalidGameDir`: `.`/`..` or a path with separators.
+/// `FS_InvalidGameDir`: `.`/`..` or a path with separators, hardened against anything else
+/// that could escape or alias the homepath when the value is used as a directory name: drive /
+/// stream separators (`:`), embedded `..`, NUL and other control bytes, and whitespace.
+/// The empty string (base game) is valid.
 #[must_use]
 pub fn invalid_game_dir(dir: &str) -> bool {
-    dir == "." || dir == ".." || dir.contains(['/', '\\'])
+    dir == "."
+        || dir == ".."
+        || dir.contains("..")
+        || dir.contains(['/', '\\', ':'])
+        || dir.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 /// `CL_SystemInfoChanged`: applies `system_info` (`CS_SYSTEMINFO`) to `cvars`.
@@ -87,7 +94,8 @@ pub fn apply_system_info(cvars: &mut CvarRegistry, system_info: &str) -> SystemI
     let sv_fps = info_i32(&info, "sv_fps");
     let mut change = SystemInfoChange {
         server_id: info_i32(&info, "sv_serverid"),
-        sv_fps: if sv_fps == 0 { DEFAULT_SV_FPS } else { sv_fps },
+        // Zero or negative rates would break snapshot timing: fall back to the default.
+        sv_fps: if sv_fps <= 0 { DEFAULT_SV_FPS } else { sv_fps },
         cheats: info_i32(&info, "sv_cheats") != 0,
         pure: info_i32(&info, "sv_pure") != 0,
         ..SystemInfoChange::default()
@@ -266,6 +274,19 @@ mod tests {
         assert_eq!(change.fs_game, "");
         assert!(change.rejected.iter().any(|k| k == "fs_game"));
         assert!(invalid_game_dir("a/b") && invalid_game_dir(".") && !invalid_game_dir("etpro"));
+        for bad in ["c:", "C:etmain", "a..b", "...", "et\0main", "et main", "tab\t", "\n"] {
+            assert!(invalid_game_dir(bad), "{bad:?}");
+        }
+        for good in ["", "legacy", "n!tmod"] {
+            assert!(!invalid_game_dir(good), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn non_positive_sv_fps_falls_back_to_default() {
+        let mut cvars = client_cvars();
+        assert_eq!(apply_system_info(&mut cvars, r"\sv_fps\-20").sv_fps, DEFAULT_SV_FPS);
+        assert_eq!(apply_system_info(&mut cvars, r"\sv_fps\0").sv_fps, DEFAULT_SV_FPS);
     }
 
     #[test]
