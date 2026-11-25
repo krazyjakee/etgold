@@ -10,6 +10,7 @@ pub mod body;
 pub mod clipmap;
 pub mod contents;
 pub mod patch_collide;
+pub mod pm_debug;
 pub mod pm_events;
 pub mod pmove;
 pub mod slide;

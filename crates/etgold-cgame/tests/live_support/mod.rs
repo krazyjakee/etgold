@@ -39,6 +39,8 @@ use glam::Vec3;
 
 /// `CS_MODINFO`.
 const CS_MODINFO: u16 = 40;
+/// `ET_PLAYER`.
+const ET_PLAYER: i32 = 1;
 /// Differential prediction threshold from #111 (Quake units).
 pub const MAX_PREDICTION_ERROR: f32 = 0.01;
 /// Required fraction of frames with `cg_time` inside the received snapshot window (#50).
@@ -238,6 +240,12 @@ impl EtldedServer {
             "+set sv_allowDownload 0",
         ]
         .join(" ");
+        // Diagnostics hook, e.g. `ETGOLD_LIVE_SERVER_ARGS="+set g_debugMove 2"` makes etlded
+        // print `bg_pmove` per-slice traces (stepping, kickoff, land, plane nudges) to its log.
+        let extra = match std::env::var("ETGOLD_LIVE_SERVER_ARGS") {
+            Ok(more) if !more.trim().is_empty() => format!("{extra} {}", more.trim()),
+            _ => extra,
+        };
         let mut cmd = Command::new("bash");
         cmd.arg(&env.script)
             .env("ETGOLD_ET_DIR", &env.et_dir)
@@ -572,6 +580,8 @@ struct PredSample {
     ammoclip: Vec<i16>,
     event_sequence: i32,
     ground: i32,
+    /// The replay that produced this prediction clipped against a moving entity.
+    touched_moving: bool,
 }
 
 impl PredSample {
@@ -585,6 +595,7 @@ impl PredSample {
             ammoclip: ps.ammoclip.to_vec(),
             event_sequence: ps.event_sequence,
             ground: ps.ground_entity_num,
+            touched_moving: false,
         }
     }
 }
@@ -743,6 +754,11 @@ pub struct LiveSession {
     pub prints: Vec<String>,
     last_teleport_bit: Option<i32>,
     last_compared_time: Option<i32>,
+    /// The latest prediction pass touched a moving entity (see `touched_moving_entity`).
+    frame_touched_moving: bool,
+    /// A server-side level transition (`map_restart` / `map` / `devmap` via rcon) is pending:
+    /// the clock oracle is suspended until the transition reaches the client.
+    clock_suspended: bool,
     /// Deadline of the next client frame (fixed `FRAME` pacing independent of frame cost).
     next_frame: Option<Instant>,
     last_connected_send: Option<Instant>,
@@ -797,6 +813,8 @@ impl LiveSession {
             prints: Vec::new(),
             last_teleport_bit: None,
             last_compared_time: None,
+            frame_touched_moving: false,
+            clock_suspended: false,
             next_frame: None,
             last_connected_send: None,
         }
@@ -853,9 +871,11 @@ impl LiveSession {
                     dt_sec: frame_msec as f32 / 1000.0,
                     ..CGameFrameInput::default()
                 };
+                etgold_physics::pm_debug::record_touches(true);
                 if let Err(err) = self.runtime.frame(&mut self.engine, input) {
                     self.cgame_errors.push(format!("frame: {err}"));
                 }
+                self.frame_touched_moving = self.touched_moving_entity();
                 self.engine.submitted_outputs.clear();
                 self.engine.sent_commands.clear();
                 self.record_prediction();
@@ -935,6 +955,9 @@ impl LiveSession {
                     if command.starts_with("map_restart") {
                         self.map_restarts += 1;
                         self.settle(2 * SETTLE_MS);
+                        // Same 2 s clock warm-up as after a fresh gamestate (see `rcon`).
+                        self.clock_suspended = false;
+                        self.clock_warmup_until = Some(Instant::now() + Duration::from_secs(2));
                     }
                     if let Err(err) = self.runtime.on_server_command(&command) {
                         self.cgame_errors
@@ -1009,6 +1032,7 @@ impl LiveSession {
         self.first_snap_time = None;
         self.last_teleport_bit = None;
         self.last_compared_time = None;
+        self.clock_suspended = false;
         self.settle_until = i32::MAX;
         self.clock_warmup_until = None;
     }
@@ -1058,7 +1082,7 @@ impl LiveSession {
             return;
         };
         let on_mover = |g: i32| g != ENTITYNUM_NONE && g != ENTITYNUM_WORLD;
-        if on_mover(pred.ground) || on_mover(ps.ground_entity_num) {
+        if on_mover(pred.ground) || on_mover(ps.ground_entity_num) || pred.touched_moving {
             self.parity.skipped_mover += 1;
             return;
         }
@@ -1080,6 +1104,7 @@ impl LiveSession {
         entry.1 = entry.1.max(err);
         let t = ps.command_time;
         if err >= MAX_PREDICTION_ERROR {
+            self.log_nearby_entities(&scenario, ps);
             self.parity.mismatch(
                 "origin",
                 &scenario,
@@ -1152,18 +1177,128 @@ impl LiveSession {
         }
     }
 
+    /// Did the prediction pass just run clip against an entity whose pose is not fixed (a player,
+    /// or a mover with a non-stationary `pos` / `apos` trajectory, e.g. battery's rotating radar
+    /// `func_rotating`)? `CG_ClipMoveToEntities` places movers at `cg.physicsTime` (the
+    /// snapshot the replay starts from) and players at `lerpOrigin`, while the server processes
+    /// the same usercmd against the entity's pose at its latest `level.time` — later than the
+    /// snapshot the client's first prediction of that command was based on. ET's own client
+    /// therefore mispredicts these contacts, exactly like standing on a mover; skip them.
+    fn touched_moving_entity(&self) -> bool {
+        let touched = etgold_physics::pm_debug::take_touches();
+        etgold_physics::pm_debug::record_touches(false);
+        let Some(snap) = self.latest.as_ref() else {
+            return false;
+        };
+        touched
+            .iter()
+            .filter(|&&n| n != ENTITYNUM_NONE && n != ENTITYNUM_WORLD)
+            .any(|&n| {
+                snap.entities
+                    .iter()
+                    .find(|e| e.number == n)
+                    .is_none_or(|e| {
+                        e.e_type == ET_PLAYER || e.pos.tr_type_raw != 0 || e.apos.tr_type_raw != 0
+                    })
+            })
+    }
+
+    /// First origin mismatch of a scenario: list the snapshot entities near the player (the
+    /// client clips against their networked `solid` box at `lerpOrigin`, the server against
+    /// the real `r.mins`/`r.maxs` at `r.currentOrigin`).
+    fn log_nearby_entities(&mut self, scenario: &str, ps: &PlayerState) {
+        let prefix = format!("[{scenario}] ");
+        if self
+            .parity
+            .mismatch_samples
+            .iter()
+            .any(|m| m.starts_with(&prefix))
+        {
+            return;
+        }
+        let Some(snap) = self.latest.as_ref() else {
+            return;
+        };
+        let near: Vec<String> = snap
+            .entities
+            .iter()
+            .filter(|e| e.pos.tr_base.distance(ps.origin) < 256.0 || e.solid != 0)
+            .filter(|e| e.pos.tr_base.distance(ps.origin) < 512.0)
+            .map(|e| {
+                format!(
+                    "#{} eType={} solid={:#x} eFlags={:#x} model={} trBase={:?} trType={} \
+                     origin={:?} origin2={:?} angles2={:?}",
+                    e.number,
+                    e.e_type,
+                    e.solid,
+                    e.e_flags,
+                    e.modelindex,
+                    e.pos.tr_base,
+                    e.pos.tr_type_raw,
+                    e.origin,
+                    e.origin2,
+                    e.angles2
+                )
+            })
+            .collect();
+        eprintln!(
+            "[{}] {prefix}entities near {:?} at t={}: {near:#?}",
+            self.opts.name, ps.origin, ps.command_time
+        );
+    }
+
     fn record_prediction(&mut self) {
+        self.record_pm_debug();
+        let touched_moving = self.frame_touched_moving;
         let ps = self.runtime.prediction.predicted_player_state();
         self.predictions
             .entry(ps.command_time)
-            .or_insert_with(|| PredSample::of(ps));
+            .or_insert_with(|| PredSample {
+                touched_moving,
+                ..PredSample::of(ps)
+            });
         if self.comparing() {
             let e = self.runtime.prediction.last_prediction_error;
             self.parity.max_reported_error = self.parity.max_reported_error.max(e);
         }
     }
 
+    /// `ETGOLD_LIVE_PM_DEBUG=<file>`: enable `g_debugMove 2`-style client tracing and append
+    /// the slices of each newly predicted usercmd (`<scenario> <line>`), for a line-by-line diff
+    /// against an etlded run with `ETGOLD_LIVE_SERVER_ARGS="+set g_debugMove 2"`.
+    fn record_pm_debug(&mut self) {
+        let Ok(path) = std::env::var("ETGOLD_LIVE_PM_DEBUG") else {
+            return;
+        };
+        if etgold_physics::pm_debug::level() == 0 {
+            etgold_physics::pm_debug::set_level(2);
+            return;
+        }
+        let lines = etgold_physics::pm_debug::take();
+        let t = self
+            .runtime
+            .prediction
+            .predicted_player_state()
+            .command_time;
+        if lines.is_empty() || self.predictions.contains_key(&t) {
+            return;
+        }
+        use std::io::Write as _;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            for line in lines {
+                let _ = writeln!(f, "{} {line}", self.scenario);
+            }
+        }
+    }
+
     fn record_clock(&mut self, extrapolating: bool) {
+        if self.clock_suspended {
+            return;
+        }
         let warm = *self
             .clock_warmup_until
             .get_or_insert_with(|| Instant::now() + Duration::from_secs(2));
@@ -1246,6 +1381,16 @@ impl LiveSession {
 
     /// `rcon <cmd>` to the connected server (`rcon_address` = the real server when disconnected).
     pub fn rcon(&mut self, server: &EtldedServer, cmd: &str) {
+        // `map_restart` / `map` run synchronously on the server (game VM restart, three 100 ms
+        // frames, or a full level load) and send no snapshots meanwhile. A real ET client keeps
+        // advancing `cl.serverTime = cls.realtime + cl.serverTimeDelta` (`CL_SetCGameTime`) and
+        // only re-syncs through `CL_AdjustTimeDelta` (halve / reset) once snapshots resume, so it
+        // is equally outside [snap, next snap] there. Exclude the transition plus the usual
+        // 2 s warm-up (restarted on the `map_restart` command / the new gamestate).
+        let word = cmd.split_whitespace().next().unwrap_or_default();
+        if matches!(word, "map_restart" | "map" | "devmap") {
+            self.clock_suspended = true;
+        }
         self.client
             .send_rcon(&server.rcon, cmd, &server.addr.to_string())
             .unwrap_or_else(|e| panic!("rcon {cmd:?}: {e}"));

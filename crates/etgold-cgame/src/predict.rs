@@ -1018,6 +1018,10 @@ impl PredictionState {
                         usercmd_to_pmove_input(&self.cmd_buffer[(idx + CMD_MASK) & CMD_MASK]);
                     pm_state.old_cmd = Some((prev.server_time, prev.angles));
                 }
+                // `g_debugMove`-style tracing keeps only the newest command's slices.
+                if etgold_physics::pm_debug::level() > 0 {
+                    etgold_physics::pm_debug::clear();
+                }
                 pmove(&mut pm_state, &input, &world, &cfg);
                 pm_state.old_buttons = input.buttons;
                 pm_state.old_wbuttons = input.wbuttons;

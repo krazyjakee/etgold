@@ -26,6 +26,7 @@ use crate::contents::{
     CONTENTS_BODY, CONTENTS_SLIME, CONTENTS_SOLID, ENTITYNUM_NONE, MASK_PLAYERSOLID, MASK_WATER,
     SURF_LADDER, SURF_SLICK, SURF_SNOW,
 };
+use crate::pm_debug::print as dbg;
 use crate::pm_events::{pm_crash_land, pm_footsteps, pm_set_movement_dir, pm_water_events};
 use crate::pmove::{
     Buttons, EXTENDEDPRONE_TIME, EntityFlags, GroundState, INV_BINOCS, PERS_HWEAPON_USE,
@@ -809,6 +810,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
     /// `PM_GroundTraceMissed`.
     fn ground_trace_missed(&mut self) {
         if self.ps.ground_entity_num != ENTITYNUM_NONE {
+            dbg(1, || "lift".to_owned());
             let origin = self.ps.origin;
             let point = Vec3::new(origin.x, origin.y, origin.z - 64.0);
             let trace = self.trace_all(origin, point);
@@ -849,6 +851,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.pml.ground_trace = trace;
 
         if trace.all_solid && !self.ps.eflags.contains(EntityFlags::MOUNTEDTANK) {
+            dbg(1, || "allsolid".to_owned());
             match pm_correct_all_solid(self.ps, self.world) {
                 Some(t) => {
                     trace = t;
@@ -881,6 +884,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
             && dot(self.ps.velocity, trace.plane_normal) > 10.0
             && !self.ps.eflags.contains(EntityFlags::PRONE)
         {
+            dbg(1, || "kickoff".to_owned());
             let (dir, _) = normalize2(self.ps.velocity);
             let upwards = dir.z;
             if self.ps.water_level < 3
@@ -902,6 +906,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
 
         // Slopes that are too steep will not be considered onground.
         if trace.plane_normal.z < self.config.min_walk_normal {
+            dbg(1, || "steep".to_owned());
             self.ps.ground_entity_num = ENTITYNUM_NONE;
             self.pml.ground_plane = true;
             self.pml.walking = false;
@@ -920,6 +925,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
 
         if self.ps.ground_entity_num == ENTITYNUM_NONE {
             // Just hit the ground.
+            dbg(1, || "land".to_owned());
             let locals = self.pml.locals();
             pm_crash_land(self.ps, &self.cmd, &locals, &trace);
             if self.pml.previous_velocity.z < -200.0 {
@@ -932,6 +938,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
 
         self.ps.ground_entity_num = trace.entity_num;
         self.ps.ext.air_time = 0;
+        crate::pm_debug::touch(trace.entity_num);
     }
 
     /// `PM_SetWaterLevel`.
@@ -1675,6 +1682,21 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
 
     let mut pml = Pml::new();
     pml.msec = (cmd.server_time - ps.command_time).clamp(1, 200);
+    dbg(1, || {
+        format!(
+            "# slice t={} msec={} origin=({:.6} {:.6} {:.6}) vel=({:.6} {:.6} {:.6}) flags={:#x} ground={}",
+            cmd.server_time,
+            pml.msec,
+            ps.origin.x,
+            ps.origin.y,
+            ps.origin.z,
+            ps.velocity.x,
+            ps.velocity.y,
+            ps.velocity.z,
+            ps.pm_flags.bits(),
+            ps.ground_entity_num
+        )
+    });
     ps.command_time = cmd.server_time;
     pml.previous_origin = ps.origin;
     pml.previous_velocity = ps.velocity;
@@ -1807,6 +1829,20 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
     pm.finish_velocity();
 
     pm.store_sprint();
+    dbg(1, || {
+        let p = &pm.ps;
+        format!(
+            "# end origin=({:.6} {:.6} {:.6}) vel=({:.6} {:.6} {:.6}) flags={:#x} ground={}",
+            p.origin.x,
+            p.origin.y,
+            p.origin.z,
+            p.velocity.x,
+            p.velocity.y,
+            p.velocity.z,
+            p.pm_flags.bits(),
+            p.ground_entity_num
+        )
+    });
     let dummy = WP_DUMMY_MG42 as usize;
     pm.ps.ammo[dummy] = pm.ps.ext.weap_heat[dummy] as i32;
     finish(pm.ps, &pm.cmd);

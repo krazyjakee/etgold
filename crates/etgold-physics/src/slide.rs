@@ -7,6 +7,7 @@
 use glam::Vec3;
 
 use crate::body::{pm_trace_all, pm_trace_head, pm_trace_legs};
+use crate::pm_debug::print as dbg;
 use crate::pm_events::{EV_STEP_4, EV_STEP_8, EV_STEP_12, EV_STEP_16, bg_add_predictable_event};
 use crate::pmove::{EntityFlags, PmoveConfig, PmovePlayerState, PmoveWorld};
 
@@ -89,10 +90,26 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
 
         // See if we can make it there.
         let trace = pm_trace_all(ps, world, start, end, trace_mask);
+        dbg(2, || {
+            // Reference format plus the hit entity / plane (client-side extras).
+            format!(
+                "{} {} ({:.6} {:.6} {:.6}) ent={} n=({:.6} {:.6} {:.6})",
+                i32::from(trace.all_solid),
+                i32::from(trace.start_solid),
+                trace.end_pos.x,
+                trace.end_pos.y,
+                trace.end_pos.z,
+                trace.entity_num,
+                trace.plane_normal.x,
+                trace.plane_normal.y,
+                trace.plane_normal.z
+            )
+        });
 
         if trace.all_solid {
             // Entity is completely trapped in another solid; don't build up falling damage, but
             // allow sideways acceleration.
+            dbg(1, || "trappedinsolid".to_owned());
             ps.velocity.z = 0.0;
             return true;
         }
@@ -103,13 +120,20 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
         }
 
         if trace.fraction == 1.0 {
+            dbg(2, || {
+                format!("moved the entire distance at bump {bump_count}")
+            });
             break; // Moved the entire distance.
         }
+        crate::pm_debug::touch(trace.entity_num);
 
         time_left -= time_left * trace.fraction;
 
         if num_planes >= MAX_CLIP_PLANES {
             // This shouldn't really happen.
+            dbg(1, || {
+                "MAX_CLIP_PLANES reached (this shouldn't really happen)".to_owned()
+            });
             ps.velocity = Vec3::ZERO;
             return true;
         }
@@ -124,11 +148,13 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
                 ps.velocity += trace.plane_normal;
                 extra_bumps += 1;
                 num_bumps += 1;
+                dbg(1, || "planevelocitynudge".to_owned());
             } else {
                 // Push up slightly to try to get unstuck.
                 let here = ps.origin;
                 let nudge = pm_trace_all(ps, world, here, here + trace.plane_normal, trace_mask);
                 ps.origin = nudge.end_pos;
+                dbg(1, || "planeoriginnudge".to_owned());
             }
             bump_count += 1;
             continue;
@@ -179,6 +205,7 @@ pub fn pm_slide_move<W: PmoveWorld + ?Sized>(
                     .any(|(k, &plane_k)| k != i && k != j && clip_velocity.dot(plane_k) < 0.1);
                 if dead_corner {
                     // Stop dead at a triple plane interaction.
+                    dbg(1, || "third plane interaction".to_owned());
                     ps.velocity = Vec3::ZERO;
                     return true;
                 }
@@ -235,6 +262,7 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
         // We got exactly where we wanted to go first try.
         return;
     }
+    dbg(1, || "stepping".to_owned());
 
     let step = config.step_size;
     let down = Vec3::new(start_o.x, start_o.y, start_o.z - step);
@@ -242,6 +270,7 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
 
     // Never step up when you still have up velocity.
     if ps.velocity.z > 0.0 && (trace.fraction == 1.0 || trace.plane_normal.z < 0.7) {
+        dbg(1, || "up velocity can't step".to_owned());
         return;
     }
 
@@ -252,6 +281,7 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
     let up = Vec3::new(start_o.x, start_o.y, start_o.z + step);
     let trace = pm_trace_all(ps, world, up, up, trace_mask);
     if trace.all_solid {
+        dbg(1, || "bend can't step".to_owned());
         return; // Can't step up.
     }
 
@@ -278,12 +308,14 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
         let legs = pm_trace_legs(ps, world, here, down, None, view_angles, trace_mask, None);
         if legs.fraction < 1.0 {
             // Legs don't step, just fuzz.
+            dbg(1, || "legs unsteppable".to_owned());
             ps.origin = down_o;
             ps.velocity = down_v;
             return;
         }
         let head = pm_trace_head(ps, world, here, down, None, view_angles, trace_mask);
         if head.fraction < 1.0 {
+            dbg(1, || "head unsteppable".to_owned());
             ps.origin = down_o;
             ps.velocity = down_v;
             return;
@@ -296,6 +328,9 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
         ps.maxs
     };
     let trace = world.trace(ps.origin, down, ps.mins, maxs, trace_mask);
+    if trace.fraction < 1.0 {
+        crate::pm_debug::touch(trace.entity_num);
+    }
     if !trace.all_solid {
         ps.origin = trace.end_pos;
     }
@@ -317,4 +352,5 @@ pub fn pm_step_slide_move<W: PmoveWorld + ?Sized>(
         };
         bg_add_predictable_event(ps, event, 0);
     }
+    dbg(1, || "stepped".to_owned());
 }
