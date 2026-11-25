@@ -339,12 +339,13 @@ impl CombatLightPool {
 }
 
 /// Synchronizes [`CombatLightPool`] cap whenever [`VfxQuality`] changes.
+#[allow(clippy::type_complexity)]
 pub fn sync_light_budget_from_quality(
     mut commands: Commands,
     quality: Res<VfxQuality>,
     mut pool: ResMut<CombatLightPool>,
     cameras: Query<
-        &GlobalTransform,
+        (&Camera, &GlobalTransform),
         (
             With<Camera3d>,
             Without<SkyPortalCamera>,
@@ -355,10 +356,7 @@ pub fn sync_light_budget_from_quality(
     if !quality.is_changed() {
         return;
     }
-    let viewer_pos = cameras
-        .iter()
-        .next()
-        .map_or(Vec3::ZERO, GlobalTransform::translation);
+    let viewer_pos = active_viewer_pos(&cameras);
     for evicted in pool.set_budget(quality.max_combat_lights(), viewer_pos) {
         if let Some(entity) = evicted.entity {
             commands.entity(entity).try_despawn();
@@ -369,20 +367,41 @@ pub fn sync_light_budget_from_quality(
     }
 }
 
+/// World position of the first *active* main 3D camera (inactive cameras such as a parked
+/// menu/demo camera must not drive light priority), or the origin when none is active.
+#[allow(clippy::type_complexity)]
+fn active_viewer_pos(
+    cameras: &Query<
+        (&Camera, &GlobalTransform),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+) -> Vec3 {
+    cameras
+        .iter()
+        .find(|(camera, _)| camera.is_active)
+        .map_or(Vec3::ZERO, |(_, tf)| tf.translation())
+}
+
+fn combat_light_bundle(req: CombatLightRequest) -> (PointLight, Transform, Visibility) {
+    (
+        PointLight {
+            color: req.color,
+            intensity: req.intensity,
+            range: req.range.max(1.0),
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_translation(req.pos),
+        Visibility::Inherited,
+    )
+}
+
 fn spawn_combat_light_entity(commands: &mut Commands, req: CombatLightRequest) -> Entity {
-    commands
-        .spawn((
-            PointLight {
-                color: req.color,
-                intensity: req.intensity,
-                range: req.range.max(1.0),
-                shadow_maps_enabled: false,
-                ..default()
-            },
-            Transform::from_translation(req.pos),
-            Visibility::Inherited,
-        ))
-        .id()
+    commands.spawn(combat_light_bundle(req)).id()
 }
 
 /// Allocates pooled dynamic [`PointLight`]s in response to [`SpawnCombatLightEvent`]s, reusing
@@ -393,7 +412,7 @@ pub fn handle_combat_light_events(
     mut events: MessageReader<SpawnCombatLightEvent>,
     mut pool: ResMut<CombatLightPool>,
     cameras: Query<
-        &GlobalTransform,
+        (&Camera, &GlobalTransform),
         (
             With<Camera3d>,
             Without<SkyPortalCamera>,
@@ -405,11 +424,11 @@ pub fn handle_combat_light_events(
         Without<Camera3d>,
     >,
 ) {
-    let viewer_pos = cameras
-        .iter()
-        .next()
-        .map_or(Vec3::ZERO, GlobalTransform::translation);
+    let viewer_pos = active_viewer_pos(&cameras);
 
+    // Lights spawned during this run are not query-visible until commands apply; a same-frame
+    // eviction overwrites their components in place instead of despawning/respawning (#215).
+    let mut spawned_this_run: Vec<Entity> = Vec::new();
     for event in events.read() {
         let req = CombatLightRequest::from(event);
         match pool.try_allocate(req, viewer_pos) {
@@ -428,11 +447,18 @@ pub fn handle_combat_light_events(
                     tf.translation = req.pos;
                     vis.set_if_neq(Visibility::Inherited);
                     reused
+                } else if let Some(pending) = candidate
+                    && spawned_this_run.contains(&pending)
+                {
+                    commands.entity(pending).insert(combat_light_bundle(req));
+                    pending
                 } else {
                     if let Some(stale) = candidate {
                         commands.entity(stale).try_despawn();
                     }
-                    spawn_combat_light_entity(&mut commands, req)
+                    let fresh = spawn_combat_light_entity(&mut commands, req);
+                    spawned_this_run.push(fresh);
+                    fresh
                 };
                 pool.attach_entity(id, entity);
             }
@@ -610,5 +636,51 @@ mod tests {
         assert_eq!(expired_end.len(), 1);
         assert_eq!(expired_end[0].kind, CombatLightKind::Explosion);
         assert_eq!(pool.active_count(), 0);
+    }
+
+    #[test]
+    fn same_frame_light_eviction_reuses_pending_entity_and_ignores_inactive_cameras() {
+        let mut app = App::new();
+        app.insert_resource(CombatLightPool::new(1))
+            .add_message::<SpawnCombatLightEvent>()
+            .add_systems(Update, handle_combat_light_events);
+        // An inactive camera far away must not drive priority; the active one sits at origin.
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera {
+                is_active: false,
+                ..default()
+            },
+            GlobalTransform::from(Transform::from_xyz(90_000.0, 0.0, 0.0)),
+        ));
+        app.world_mut()
+            .spawn((Camera3d::default(), GlobalTransform::IDENTITY));
+        {
+            let mut msgs = app
+                .world_mut()
+                .resource_mut::<Messages<SpawnCombatLightEvent>>();
+            for intensity in [10_000.0, 90_000.0] {
+                msgs.write(SpawnCombatLightEvent {
+                    pos: Vec3::new(10.0, 0.0, 0.0),
+                    color: Color::WHITE,
+                    intensity,
+                    range: 200.0,
+                    duration_sec: EXPLOSION_DECAY_SEC,
+                    kind: CombatLightKind::Explosion,
+                });
+            }
+        }
+        app.update();
+
+        let mut lights = app.world_mut().query::<&PointLight>();
+        let intensities: Vec<f32> = lights.iter(app.world()).map(|l| l.intensity).collect();
+        assert_eq!(
+            intensities,
+            vec![90_000.0],
+            "evicted pending light is reused in place"
+        );
+        let pool = app.world().resource::<CombatLightPool>();
+        assert_eq!(pool.active_count(), 1);
+        assert!(pool.active_lights()[0].entity.is_some());
     }
 }

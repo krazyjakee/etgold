@@ -72,6 +72,17 @@ pub struct SpawnDecalEvent {
     pub kind: DecalKind,
 }
 
+/// Stable pooled-decal state carried by every decal entity for its whole lifetime.
+///
+/// Recycled decals keep [`PvsCluster`] permanently (updated in place) so pooling never migrates
+/// the entity's archetype or retriggers `Added<PvsCluster>` full-map PVS re-scans (#215).
+/// Idle decals are flagged `active == false` and kept [`Visibility::Hidden`] by
+/// [`hide_inactive_decals`] even when the PVS pass re-shows their cluster.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PooledDecal {
+    pub active: bool,
+}
+
 /// Metadata for a single slot inside [`DecalPool`].
 #[derive(Debug, Clone)]
 pub struct DecalSlot {
@@ -412,7 +423,8 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        // GPU-only: decal textures are never read back on the CPU after upload.
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::linear();
     image
@@ -445,7 +457,7 @@ fn load_vfs_decal_texture(
             TextureDimension::D2,
             rgba.into_raw(),
             TextureFormat::Rgba8UnormSrgb,
-            RenderAssetUsages::default(),
+            RenderAssetUsages::RENDER_WORLD,
         );
         image.sampler = ImageSampler::linear();
         return Some(images.add(image));
@@ -554,6 +566,11 @@ pub fn init_decal_assets(
 
 /// Spawns oriented, surface-offset decal quads and reuses pooled entities in place when
 /// [`DecalPool`] wraps or recycles expired slots.
+///
+/// Every decal is spawned with its full component set ([`PvsCluster`] included) and pooled
+/// reuse only overwrites those components in place, so the decal archetype never changes after
+/// spawn — including entities spawned earlier in the same frame whose spawn commands have not
+/// been applied yet (#215).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_spawn_decal_events(
     mut commands: Commands,
@@ -570,7 +587,8 @@ pub fn handle_spawn_decal_events(
         &mut Transform,
         &mut Visibility,
         &mut MeshMaterial3d<StandardMaterial>,
-        Option<&mut PvsCluster>,
+        &mut PvsCluster,
+        &mut PooledDecal,
     )>,
 ) {
     let Some(assets) = assets.as_deref_mut() else {
@@ -583,6 +601,9 @@ pub fn handle_spawn_decal_events(
     let gore = gore.map(|g| *g).unwrap_or_default();
     let now = time.elapsed_secs_f64();
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
+    // Decals spawned during this run: their spawn commands are still deferred, so the query
+    // cannot see them yet; same-frame reuse overwrites their (identical) components instead.
+    let mut spawned_this_run: Vec<Entity> = Vec::new();
 
     for event in events.read() {
         let Some(lifetime) = gore.decal_lifetime_secs(event.kind) else {
@@ -591,48 +612,54 @@ pub fn handle_spawn_decal_events(
         let slot_index = pool.write_cursor();
         let transform = compute_decal_transform(event.pos, event.normal, event.radius, slot_index);
         let mat = assets.material_for(event.kind);
-        let pvs = bsp.map(|map| {
-            PvsCluster::single(map.point_cluster(bevy_to_et_pos(transform.translation)))
+        // Cluster `-1` (no BSP loaded) is always PVS-visible, matching an unculled decal while
+        // keeping the component (and therefore the archetype) stable.
+        let cluster = bsp.map_or(-1, |map| {
+            map.point_cluster(bevy_to_et_pos(transform.translation))
         });
+        let pvs = PvsCluster::single(cluster);
 
         let reuse_candidate = pool
             .get(slot_index)
             .and_then(|s| s.entity)
             .or_else(|| pool.pop_free_entity());
 
-        let entity = if let Some(reused) = reuse_candidate
-            && let Ok((mut tf, mut vis, mut mat_handle, maybe_pvs)) = decals.get_mut(reused)
-        {
-            *tf = transform;
-            vis.set_if_neq(Visibility::Inherited);
-            if mat_handle.0 != mat {
-                mat_handle.0 = mat;
-            }
-            if let Some(cluster) = pvs {
-                if let Some(mut existing_pvs) = maybe_pvs {
-                    if *existing_pvs != cluster {
-                        *existing_pvs = cluster;
+        let entity = match reuse_candidate {
+            Some(reused) => {
+                if let Ok((mut tf, mut vis, mut mat_handle, mut existing_pvs, mut state)) =
+                    decals.get_mut(reused)
+                {
+                    *tf = transform;
+                    vis.set_if_neq(Visibility::Inherited);
+                    if mat_handle.0 != mat {
+                        mat_handle.0 = mat;
                     }
+                    // Always written so change detection flags the recycled decal for
+                    // `Changed<PvsCluster>`-driven PVS updates; never removed/re-inserted.
+                    *existing_pvs = pvs;
+                    state.set_if_neq(PooledDecal { active: true });
+                    reused
+                } else if spawned_this_run.contains(&reused) {
+                    commands.entity(reused).insert((
+                        MeshMaterial3d(mat),
+                        transform,
+                        Visibility::Inherited,
+                        pvs,
+                        PooledDecal { active: true },
+                    ));
+                    reused
                 } else {
-                    commands.entity(reused).insert(cluster);
+                    commands.entity(reused).try_despawn();
+                    let fresh = spawn_decal_entity(&mut commands, assets, mat, transform, pvs);
+                    spawned_this_run.push(fresh);
+                    fresh
                 }
             }
-            reused
-        } else {
-            if let Some(stale) = reuse_candidate {
-                commands.entity(stale).try_despawn();
+            None => {
+                let fresh = spawn_decal_entity(&mut commands, assets, mat, transform, pvs);
+                spawned_this_run.push(fresh);
+                fresh
             }
-            let mut ec = commands.spawn((
-                Mesh3d(assets.quad_mesh.clone()),
-                MeshMaterial3d(mat),
-                transform,
-                Visibility::Inherited,
-                NotShadowCaster,
-            ));
-            if let Some(cluster) = pvs {
-                ec.insert(cluster);
-            }
-            ec.id()
         };
 
         let (_, evicted) = pool.push_with_expiry(
@@ -647,15 +674,41 @@ pub fn handle_spawn_decal_events(
             && let Some(old_entity) = old.entity
             && old_entity != entity
         {
-            if let Ok((_, mut vis, _, _)) = decals.get_mut(old_entity) {
+            if let Ok((_, mut vis, _, _, mut state)) = decals.get_mut(old_entity) {
                 vis.set_if_neq(Visibility::Hidden);
-                commands.entity(old_entity).remove::<PvsCluster>();
+                state.set_if_neq(PooledDecal { active: false });
+                pool.push_free_entity(old_entity);
+            } else if spawned_this_run.contains(&old_entity) {
+                commands
+                    .entity(old_entity)
+                    .insert((Visibility::Hidden, PooledDecal { active: false }));
                 pool.push_free_entity(old_entity);
             } else {
                 commands.entity(old_entity).try_despawn();
             }
         }
     }
+}
+
+/// Spawns a decal quad with its complete, archetype-stable component set.
+fn spawn_decal_entity(
+    commands: &mut Commands,
+    assets: &DecalAssets,
+    mat: Handle<StandardMaterial>,
+    transform: Transform,
+    pvs: PvsCluster,
+) -> Entity {
+    commands
+        .spawn((
+            Mesh3d(assets.quad_mesh.clone()),
+            MeshMaterial3d(mat),
+            transform,
+            Visibility::Inherited,
+            NotShadowCaster,
+            pvs,
+            PooledDecal { active: true },
+        ))
+        .id()
 }
 
 /// Hides and recycles decals past their `cg_markTime` / `cg_bloodTime` lifetime and clears
@@ -669,7 +722,7 @@ pub fn expire_decals(
     mut map_req_cursor: Local<MessageCursor<LoadMapRequest>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut last_map_bsp: Local<Option<usize>>,
-    mut decal_vis: Query<&mut Visibility>,
+    mut decal_vis: Query<(&mut Visibility, &mut PooledDecal)>,
 ) {
     let mut map_changed = false;
     if let Some(requests) = map_requests.as_deref()
@@ -697,13 +750,25 @@ pub fn expire_decals(
 
     for slot in pool.expire(time.elapsed_secs_f64()) {
         if let Some(entity) = slot.entity {
-            if let Ok(mut vis) = decal_vis.get_mut(entity) {
+            if let Ok((mut vis, mut state)) = decal_vis.get_mut(entity) {
                 vis.set_if_neq(Visibility::Hidden);
-                commands.entity(entity).remove::<PvsCluster>();
+                state.set_if_neq(PooledDecal { active: false });
                 pool.push_free_entity(entity);
             } else {
                 commands.entity(entity).try_despawn();
             }
+        }
+    }
+}
+
+/// Keeps idle pooled decals hidden after `pvs_visibility_system` re-shows their (permanent)
+/// [`PvsCluster`]. Only entities whose [`Visibility`] changed since the last run are visited.
+pub fn hide_inactive_decals(
+    mut decals: Query<(&PooledDecal, &mut Visibility), Changed<Visibility>>,
+) {
+    for (state, mut vis) in &mut decals {
+        if !state.active {
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
 }
@@ -840,6 +905,152 @@ mod tests {
         prepare_decal_rgba(&mut jpg, DecalKind::ScorchMark);
         assert_eq!(jpg.get_pixel(0, 0)[3], 0);
         assert!(jpg.get_pixel(1, 0)[3] > 200);
+    }
+
+    #[derive(Resource, Default)]
+    struct PvsChurn {
+        added: usize,
+        removed: usize,
+    }
+
+    fn count_pvs_churn(
+        added: Query<(), Added<PvsCluster>>,
+        mut removed: RemovedComponents<PvsCluster>,
+        mut churn: ResMut<PvsChurn>,
+    ) {
+        churn.added += added.iter().count();
+        churn.removed += removed.read().count();
+    }
+
+    /// Stand-in for `pvs_visibility_system` re-showing every PVS-visible batch.
+    fn force_pvs_visible(mut q: Query<&mut Visibility, With<PvsCluster>>) {
+        for mut vis in &mut q {
+            vis.set_if_neq(Visibility::Inherited);
+        }
+    }
+
+    fn setup_decal_pool_app(capacity: usize) -> App {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(DecalPool::new(capacity))
+            .insert_resource(GoreSettings {
+                mark_time_ms: 1000,
+                ..GoreSettings::default()
+            })
+            .init_resource::<PvsChurn>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Image>>()
+            .add_message::<SpawnDecalEvent>()
+            .add_message::<LoadMapRequest>()
+            .add_systems(Startup, init_decal_assets)
+            .add_systems(
+                Update,
+                (
+                    count_pvs_churn,
+                    handle_spawn_decal_events,
+                    expire_decals,
+                    force_pvs_visible,
+                    hide_inactive_decals,
+                )
+                    .chain(),
+            );
+        app.update();
+        app
+    }
+
+    fn write_decals(app: &mut App, count: usize) {
+        let mut messages = app.world_mut().resource_mut::<Messages<SpawnDecalEvent>>();
+        for i in 0..count {
+            messages.write(SpawnDecalEvent {
+                pos: Vec3::new(i as f32 * 8.0, 0.0, 0.0),
+                normal: Vec3::Y,
+                radius: 3.0,
+                kind: DecalKind::BulletHole,
+            });
+        }
+    }
+
+    fn decal_entities(app: &mut App) -> Vec<(Entity, PooledDecal, Visibility, bool)> {
+        let mut q = app
+            .world_mut()
+            .query::<(Entity, &PooledDecal, &Visibility, Option<&PvsCluster>)>();
+        q.iter(app.world())
+            .map(|(e, state, vis, pvs)| (e, *state, *vis, pvs.is_some()))
+            .collect()
+    }
+
+    #[test]
+    fn pooled_decal_reuse_never_churns_pvs_cluster() {
+        let mut app = setup_decal_pool_app(4);
+        write_decals(&mut app, 4);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<PvsChurn>().added, 4);
+
+        // Ring wrap reuses the four pooled entities in place for many more gunshots.
+        for _ in 0..5 {
+            write_decals(&mut app, 3);
+            app.update();
+        }
+        app.update();
+        let churn = app.world().resource::<PvsChurn>();
+        assert_eq!(churn.added, 4, "pooled reuse must not re-add PvsCluster");
+        assert_eq!(churn.removed, 0, "pooled reuse must not remove PvsCluster");
+        let decals = decal_entities(&mut app);
+        assert_eq!(decals.len(), 4);
+        let all_active = decals.iter().all(|(_, s, _, pvs)| s.active && *pvs);
+        assert!(all_active);
+
+        // Expired decals stay hidden with PvsCluster attached even after a PVS re-show.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(2));
+        app.update();
+        app.update();
+        let decals = decal_entities(&mut app);
+        assert_eq!(decals.len(), 4);
+        assert!(app.world().resource::<DecalPool>().is_empty());
+        for (_, state, vis, has_pvs) in &decals {
+            assert!(!state.active);
+            assert_eq!(*vis, Visibility::Hidden);
+            assert!(*has_pvs);
+        }
+
+        // Re-activating idle pooled decals still avoids any PvsCluster churn.
+        write_decals(&mut app, 2);
+        app.update();
+        app.update();
+        let churn = app.world().resource::<PvsChurn>();
+        assert_eq!((churn.added, churn.removed), (4, 0));
+        let decals = decal_entities(&mut app);
+        assert_eq!(decals.len(), 4);
+        assert_eq!(decals.iter().filter(|(_, s, _, _)| s.active).count(), 2);
+        let idle_hidden = decals
+            .iter()
+            .all(|(_, s, vis, _)| s.active || *vis == Visibility::Hidden);
+        assert!(idle_hidden);
+    }
+
+    #[test]
+    fn same_frame_decal_wrap_reuses_pending_entities_without_respawn() {
+        let mut app = setup_decal_pool_app(2);
+        // Five decals in one frame wrap a two-slot ring before any spawn command is applied.
+        write_decals(&mut app, 5);
+        app.update();
+        app.update();
+        let decals = decal_entities(&mut app);
+        assert_eq!(
+            decals.len(),
+            2,
+            "same-frame wrap must not spawn extra decals"
+        );
+        let all_live = decals
+            .iter()
+            .all(|(_, s, vis, pvs)| s.active && *vis == Visibility::Inherited && *pvs);
+        assert!(all_live);
+        assert_eq!(app.world().resource::<PvsChurn>().added, 2);
+        assert_eq!(app.world().resource::<DecalPool>().len(), 2);
     }
 
     #[test]

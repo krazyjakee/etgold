@@ -13,14 +13,17 @@ pub mod particles;
 pub mod smoke;
 pub mod weather;
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use bevy_hanabi::HanabiPlugin;
 
+use crate::render::bsp_loader::LoadedMapAssets;
 use crate::ui::CvarStore;
 
 pub use decals::{
     DECAL_SURFACE_OFFSET, DEFAULT_DECAL_CAP, DecalAssets, DecalKind, DecalPool, DecalSlot,
-    SpawnDecalEvent, compute_decal_transform,
+    PooledDecal, SpawnDecalEvent, compute_decal_transform,
 };
 pub use gore::{GORE_CVARS, GoreSettings};
 pub use lights::{
@@ -29,13 +32,15 @@ pub use lights::{
     ROCKET_DECAY_SEC, SpawnCombatLightEvent,
 };
 pub use particles::{
-    EphemeralVfx, ExplosionKind, ImpactSurface, ShellCasingPhysics, SmokeKind, SpawnVfxEvent,
-    TracerBeam, VfxEffectPresets, VfxQuality,
+    EphemeralVfx, ExplosionKind, ImpactSurface, MAX_GIB_CHUNKS, MAX_SHELL_CASINGS, MAX_TRACERS,
+    ShellCasingPhysics, SmokeKind, SpawnVfxEvent, TracerBeam, VfxEffectPresets, VfxEntityRing,
+    VfxQuality,
 };
 pub use smoke::{
     ActiveSmokePlume, BURNING_TANK_CORE_OPACITY, BURNING_TANK_DEFAULT_RADIUS,
     COVERT_SMOKE_CORE_OPACITY, COVERT_SMOKE_DEFAULT_RADIUS, COVERT_SMOKE_FADE_IN_SEC,
-    COVERT_SMOKE_FADE_OUT_SEC, COVERT_SMOKE_RADIUS_RATIO, SmokeFairnessSpec, smoke_fairness_spec,
+    COVERT_SMOKE_FADE_OUT_SEC, COVERT_SMOKE_RADIUS_RATIO, MAX_ACTIVE_SMOKE_PLUMES,
+    SmokeFairnessSpec, smoke_fairness_spec,
 };
 pub use weather::{
     DEFAULT_SKY_CELL_SIZE, MapFogSettings, SkyCeilingMap, WeatherConfig, WeatherKind,
@@ -57,6 +62,29 @@ pub fn et_pos_to_bevy(v: glam::Vec3) -> Vec3 {
 #[must_use]
 pub fn et_dir_to_bevy(v: glam::Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
+}
+
+/// Detects level teardown for transient VFX pools: a BSP swap/unload (map change) or a
+/// connected -> disconnected session transition (#215).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct VfxResetWatch {
+    last_bsp: Option<usize>,
+    was_connected: bool,
+}
+
+impl VfxResetWatch {
+    /// Returns `true` once per map change (previous BSP replaced or unloaded) or disconnect.
+    /// The very first map load does not count as a reset.
+    pub fn poll(&mut self, loaded_map: Option<&LoadedMapAssets>, connected: bool) -> bool {
+        let bsp = loaded_map
+            .and_then(|m| m.bsp.as_ref())
+            .map(|b| Arc::as_ptr(b) as usize);
+        let map_changed = self.last_bsp.is_some() && bsp != self.last_bsp;
+        self.last_bsp = bsp;
+        let disconnected = self.was_connected && !connected;
+        self.was_connected = connected;
+        map_changed || disconnected
+    }
 }
 
 /// Granular particle quality budget driven by `r_particleQuality` (`0..=3`: Low, Medium, High,
@@ -244,6 +272,10 @@ impl Plugin for EtVfxPlugin {
                         .after(gore::sync_gore_settings_system)
                         .after(particles::handle_spawn_vfx_events),
                     decals::expire_decals,
+                    decals::hide_inactive_decals
+                        .after(decals::handle_spawn_decal_events)
+                        .after(decals::expire_decals)
+                        .after(crate::render::pvs_visibility_system),
                     weather::tick_weather_particles,
                     weather::sync_map_fog_to_cameras,
                 ),
