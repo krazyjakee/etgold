@@ -1,11 +1,13 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use glam::Vec3;
 
+use crate::parser::parse_shader_script_with_warnings;
 use crate::{
     AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, FogParms,
-    MapSource, PbrSurfaceHint, RgbGen, ShaderLibrary, SkyParms, SortKey, SunLightDef, SurfaceParms,
-    TcGen, TcMod, WaveForm, WaveFunc, normalize_shader_name, parse_shader_script,
+    MapSource, PbrSurfaceHint, RgbGen, ShaderLibrary, SkyFogParms, SkyParms, SortKey, SunLightDef,
+    SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc, normalize_shader_name, parse_shader_script,
 };
 
 fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
@@ -379,6 +381,7 @@ fn parses_implicit_directives_and_all_surfaceparms_and_sorts() {
             surfaceparm noimpact
             surfaceparm nomarks
             surfaceparm nonsolid
+            surfaceparm stonesteps
             implicitMask -
         }
 
@@ -704,4 +707,273 @@ fn parses_all_pak0_shaders_when_local_etlegacy_present() {
         .get("textures/common/caulk")
         .expect("textures/common/caulk missing");
     assert!(caulk.is_nodraw());
+
+    // q3map_baseshader is recorded and resolved for the oasis (mp_siwa) terrain shaders.
+    let terrain = library
+        .get("textures/mp_siwa/lmterrain_0to1")
+        .expect("textures/mp_siwa/lmterrain_0to1 missing");
+    assert_eq!(
+        terrain.base_shader.as_deref(),
+        Some("textures/mp_siwa/lmterrain_base")
+    );
+    assert_eq!(terrain.stages.len(), 4);
+    assert_eq!(terrain.stages[1].alpha_gen, AlphaGen::Vertex);
+    assert!(terrain.stages[3].is_detail);
+    assert!(terrain.surface_parms.contains(SurfaceParms::GRAVELSTEPS));
+
+    let siwa_sky = library
+        .get("textures/siwa_skyboxes_sd/sd_siwa")
+        .expect("textures/siwa_skyboxes_sd/sd_siwa missing");
+    assert!(siwa_sky.sky_fog.is_some());
+
+    // Every stock script parses without a single WARN (issue #40).
+    let mut warned = HashSet::new();
+    for path in vfs
+        .list_files("scripts", Some("shader"))
+        .expect("list scripts/*.shader")
+    {
+        let bytes = vfs.read_bytes(&path).expect("read shader script");
+        let source = String::from_utf8_lossy(&bytes);
+        let _ = parse_shader_script_with_warnings(&source, &mut warned);
+    }
+    let mut keys: Vec<_> = warned.into_iter().collect();
+    keys.sort();
+    assert!(keys.is_empty(), "stock shader scripts emitted warnings: {keys:?}");
+}
+
+#[test]
+fn parses_stock_directives_and_script_quirks_without_warnings() {
+    let script = r#"
+        textures/quirks/sky
+        {
+            nopicmips
+            skyfogvars ( 0.77 0.64 0.46 ) .01
+            skyparms - 200 -
+            surfaceparm sky
+        }
+        textures/quirks/terrain_0to1
+        {
+            q3map_baseshader textures/quirks/terrain_base
+            surfaceparm grassteps
+            surfaceparm stoneteps
+            surfaceparm stonesteps
+            surfaceparm rocksteps
+            surfaceparm metal
+            surfaceparm wood
+            surfaceparm noclip
+            surfaceparm nopicmip
+            surfaceparm rubble
+            surfaceparm slag
+            surfaceparm landmine
+            {
+                map textures/quirks/a.tga
+            }
+        }
+        models/multiplayer/flagpole/disc
+        {
+            {
+                clampmap models/multiplayer/flagpole/disc.tga
+                rgbGen lightingDiffuse
+                tcMod rotate 30
+                blenfunc blend
+            }
+        }
+        models/multiplayer/flagpole/flagpole
+        {
+            {
+                map models/mapobjects/blitz_sd/blitz_sd_s.tga
+                blendFunc GL_ONE GL_ONE_MINUS_SRC_ALPHA
+                rgbgen environment
+            }
+        }
+        quotidian/gfx/barricade
+        {
+            nomipmaps
+            nopicmip
+            {
+                quotidian/gfx/barricade.tga
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+                rgbGen vertex
+            }
+        }
+        models/lighthouse/seamine
+        {
+            {
+                map textures/effects/tinfx.tga
+                rgbGen vertex
+                alphaGen const 0.5
+                tcGen environment
+            }
+            {
+                //implicitMap models/lighthouse/minemetal.tga
+                models/lighthouse/minemetal.tga
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+                alphaGen const 0.25
+                rgbGen vertex
+            }
+        }
+    "#;
+
+    let mut warned = HashSet::new();
+    let shaders = parse_shader_script_with_warnings(script, &mut warned);
+    assert!(warned.is_empty(), "unexpected warnings: {warned:?}");
+    assert_eq!(shaders.len(), 6);
+
+    let sky = &shaders[0];
+    assert!(sky.no_picmip);
+    assert_eq!(
+        sky.sky_fog,
+        Some(SkyFogParms {
+            color: Vec3::new(0.77, 0.64, 0.46),
+            density: 0.01,
+        })
+    );
+    assert!(sky.is_sky());
+
+    let terrain = &shaders[1];
+    assert_eq!(
+        terrain.base_shader.as_deref(),
+        Some("textures/quirks/terrain_base")
+    );
+    let p = terrain.surface_parms;
+    assert!(p.contains(SurfaceParms::GRASSSTEPS));
+    assert!(p.contains(SurfaceParms::STONESTEPS));
+    assert!(p.contains(SurfaceParms::METALSTEPS));
+    assert!(p.contains(SurfaceParms::WOODSTEPS));
+    assert!(p.contains(SurfaceParms::NONSOLID));
+    assert!(p.contains(SurfaceParms::RUBBLESTEPS));
+    assert!(p.contains(SurfaceParms::SLIME));
+    assert!(terrain.no_picmip);
+
+    let disc = &shaders[2];
+    assert_eq!(disc.stages[0].blend_func, Some(BlendFunc::BLEND));
+    assert_eq!(disc.stages[0].rgb_gen, RgbGen::LightingDiffuse);
+
+    let flagpole = &shaders[3];
+    assert_eq!(flagpole.stages[0].rgb_gen, RgbGen::Environment);
+
+    let barricade = &shaders[4];
+    assert_eq!(
+        barricade.stages[0].map,
+        Some(MapSource::Map("quotidian/gfx/barricade.tga".to_owned()))
+    );
+    assert_eq!(barricade.stages[0].blend_func, Some(BlendFunc::BLEND));
+    // ET: `rgbGen vertex` implies `alphaGen vertex` when no alphaGen was declared before it.
+    assert_eq!(barricade.stages[0].rgb_gen, RgbGen::Vertex);
+    assert_eq!(barricade.stages[0].alpha_gen, AlphaGen::Vertex);
+
+    let seamine = &shaders[5];
+    assert_eq!(seamine.stages.len(), 2);
+    // Explicit alphaGen declared after rgbGen vertex wins.
+    assert_eq!(seamine.stages[0].alpha_gen, AlphaGen::Const(0.5));
+    // Explicit (non-identity) alphaGen declared before rgbGen vertex is preserved.
+    assert_eq!(seamine.stages[1].alpha_gen, AlphaGen::Const(0.25));
+    assert_eq!(
+        seamine.stages[1].map,
+        Some(MapSource::Map("models/lighthouse/minemetal.tga".to_owned()))
+    );
+}
+
+#[test]
+fn unknown_tokens_still_warn_once() {
+    let mut warned = HashSet::new();
+    let _ = parse_shader_script_with_warnings(
+        "textures/x/y\n{\n surfaceparm bogus\n {\n notAPath foo\n }\n}\n",
+        &mut warned,
+    );
+    assert!(warned.contains("surfaceparm:bogus"));
+    assert!(warned.contains("stage:notapath"));
+}
+
+#[test]
+fn q3map_baseshader_inheritance_fills_missing_properties() {
+    let mut lib = ShaderLibrary::new();
+    // Derived shaders may be loaded before their base (scripts are unordered).
+    lib.add_script(
+        r#"
+        textures/terrain/lm_0to1
+        {
+            q3map_baseshader textures/terrain/lm_base
+            surfaceparm gravelsteps
+            {
+                map textures/terrain/sand.tga
+            }
+            {
+                map textures/terrain/grass.tga
+                alphaGen vertex
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+            }
+        }
+        textures/terrain/lm_stageless
+        {
+            q3map_baseshader textures/terrain/lm_base
+        }
+        textures/terrain/lm_cycle_a
+        {
+            q3map_baseshader textures/terrain/lm_cycle_b
+        }
+        textures/terrain/lm_cycle_b
+        {
+            q3map_baseshader textures/terrain/lm_cycle_a
+        }
+        textures/terrain/lm_missing_base
+        {
+            q3map_baseshader textures/terrain/does_not_exist
+        }
+        "#,
+    );
+    lib.add_script(
+        r#"
+        textures/terrain/lm_root
+        {
+            qer_editorimage textures/terrain/root_ed.tga
+            surfaceparm landmine
+            surfaceparm nomarks
+            nopicmip
+        }
+        textures/terrain/lm_base
+        {
+            q3map_baseshader textures/terrain/lm_root
+            surfaceparm snowsteps
+            cull none
+            {
+                map textures/terrain/base.tga
+            }
+            {
+                map $lightmap
+                blendFunc filter
+            }
+        }
+        "#,
+    );
+
+    let derived = lib.get("textures/terrain/lm_0to1").expect("derived");
+    // Own stages preserved, flags unioned along the whole chain.
+    assert_eq!(derived.stages.len(), 2);
+    assert_eq!(derived.stages[1].alpha_gen, AlphaGen::Vertex);
+    assert!(derived.surface_parms.contains(SurfaceParms::GRAVELSTEPS));
+    assert!(derived.surface_parms.contains(SurfaceParms::SNOWSTEPS));
+    assert!(derived.surface_parms.contains(SurfaceParms::NOMARKS));
+    assert_eq!(derived.cull, CullMode::Front);
+    assert!(derived.no_picmip);
+    assert_eq!(
+        derived.editor_image.as_deref(),
+        Some("textures/terrain/root_ed.tga")
+    );
+
+    // A stageless derived shader inherits the base's stages (and cull) wholesale.
+    let stageless = lib.get("textures/terrain/lm_stageless").expect("stageless");
+    assert_eq!(stageless.stages.len(), 2);
+    assert_eq!(stageless.stages[1].map, Some(MapSource::Lightmap));
+    assert_eq!(stageless.cull, CullMode::None);
+    assert!(stageless.expects_lightmap());
+
+    // Cycles and missing bases degrade gracefully.
+    assert!(lib.get("textures/terrain/lm_cycle_a").expect("a").stages.is_empty());
+    assert!(lib.get("textures/terrain/lm_missing_base").is_some());
+
+    // Re-resolving is idempotent.
+    let before = lib.get("textures/terrain/lm_0to1").cloned();
+    lib.resolve_base_shaders();
+    assert_eq!(lib.get("textures/terrain/lm_0to1").cloned(), before);
 }

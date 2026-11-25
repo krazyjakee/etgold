@@ -6,12 +6,17 @@
 // - Animated dual-normal reflective Fresnel water (`is_water`)
 // - Subtle glass Fresnel grazing reflection (`is_glass`)
 // - Hybrid lightmap exposure control integrated with Bevy PBR lighting & CSM shadows
+// - N-stage Q3/W:ET compositing: up to 3 extra stage layers blended with their own
+//   `blendFunc` (CPU reference: `etgold_shader::eval::composite_stages`), per-stage
+//   `rgbGen`/`alphaGen` (vertex terms here, const/wave terms CPU-evaluated), `tcGen environment`
+// - Baked vertex lighting for vertex-lit (`LIGHTMAP_BY_VERTEX` / `rgbGen vertex`) surfaces
 
 import bevy_pbr::{
     render::{
         pbr_types,
         pbr_functions::alpha_discard,
         pbr_fragment::pbr_input_from_standard_material,
+        mesh_view_bindings::view,
     },
     decal::clustered::apply_decals,
 };
@@ -43,6 +48,24 @@ struct Q3EnhancedUniform {
     sort_key: f32,
     _pad0: f32,
     _pad1: f32,
+    // CPU-evaluated base stage rgbGen (rgb) / alphaGen (a) multiplier
+    base_color_mod: vec4<f32>,
+    // x = ET unit light scale (lightmap exposure), y = active layer count
+    light_params: vec4<f32>,
+    layers: array<Q3StageLayer, 3>,
+};
+
+struct Q3StageLayer {
+    // x = src blend factor, y = dst blend factor, z = Q3_LAYER_* flags, w = tcGen source
+    modes: vec4<u32>,
+    // CPU-evaluated rgbGen (rgb) / alphaGen (a) multiplier
+    color: vec4<f32>,
+    // static affine tcMod: u' = x*u + y*v, v' = z*u + w*v
+    tc_matrix: vec4<f32>,
+    // xy = static translation, zw = scroll speed
+    tc_offset: vec4<f32>,
+    // x = rotate rad/s, y = turb amplitude, z = turb frequency, w = turb phase
+    tc_anim: vec4<f32>,
 };
 
 const Q3_FLAG_IS_WATER: u32     = 1u << 0u;
@@ -51,11 +74,150 @@ const Q3_FLAG_IS_EMISSIVE: u32  = 1u << 2u;
 const Q3_FLAG_HAS_WAVE_RGB: u32 = 1u << 3u;
 const Q3_FLAG_HAS_TC_TURB: u32  = 1u << 4u;
 const Q3_FLAG_HAS_LIGHTMAP: u32 = 1u << 5u;
+const Q3_FLAG_VERTEX_LIGHT: u32 = 1u << 6u;
+const Q3_FLAG_VERTEX_TINT: u32 = 1u << 7u;
+const Q3_FLAG_BASE_ALPHA_VERTEX: u32 = 1u << 8u;
+const Q3_FLAG_BASE_TCGEN_ENV: u32 = 1u << 9u;
+const Q3_FLAG_FULLBRIGHT: u32 = 1u << 10u;
+const Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX: u32 = 1u << 11u;
+
+const Q3_LAYER_ACTIVE: u32 = 1u << 0u;
+const Q3_LAYER_RGB_VERTEX: u32 = 1u << 1u;
+const Q3_LAYER_ALPHA_VERTEX: u32 = 1u << 2u;
+const Q3_LAYER_ALPHA_ONE_MINUS_VERTEX: u32 = 1u << 3u;
+const Q3_LAYER_POST_LIGHT: u32 = 1u << 4u;
+
+const Q3_TCGEN_LIGHTMAP: u32 = 1u;
+const Q3_TCGEN_ENVIRONMENT: u32 = 2u;
 
 const TAU: f32 = 6.28318530718;
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100)
 var<uniform> q3: Q3EnhancedUniform;
+@group(constants::MATERIAL_BIND_GROUP) @binding(101)
+var q3_layer0_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(102)
+var q3_layer0_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(103)
+var q3_layer1_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(104)
+var q3_layer1_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(105)
+var q3_layer2_texture: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(106)
+var q3_layer2_sampler: sampler;
+
+// Bevy Y-up -> id Tech 3 Z-up (inverse of `et_to_bevy_pos`: (x, y, z) -> (x, z, -y)).
+fn q3_bevy_to_et(v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(v.x, -v.z, v.y);
+}
+
+// ET:Legacy `RB_CalcEnvironmentTexCoords` for world surfaces
+// (CPU reference: `etgold_shader::eval::environment_tex_coord`).
+fn q3_environment_uv(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec2<f32> {
+    let p = q3_bevy_to_et(world_position);
+    let n = normalize(q3_bevy_to_et(world_normal));
+    let eye = q3_bevy_to_et(view.world_position);
+    let viewer = normalize(eye - p);
+    let d2 = 2.0 * dot(n, viewer);
+    let reflected = n * d2 - viewer;
+    return vec2<f32>(0.5 + reflected.y * 0.5, 0.5 - reflected.z * 0.5);
+}
+
+// GL blend factor weight (codes from `etgold_shader::eval::blend_factor_code`).
+fn q3_blend_factor(code: u32, src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
+    switch code {
+        case 0u: { return vec4<f32>(0.0); }
+        case 1u: { return vec4<f32>(1.0); }
+        case 2u: { return src; }
+        case 3u: { return vec4<f32>(1.0) - src; }
+        case 4u: { return dst; }
+        case 5u: { return vec4<f32>(1.0) - dst; }
+        case 6u: { return vec4<f32>(src.a); }
+        case 7u: { return vec4<f32>(1.0 - src.a); }
+        case 8u: { return vec4<f32>(dst.a); }
+        case 9u: { return vec4<f32>(1.0 - dst.a); }
+        case 10u: {
+            let f = min(src.a, 1.0 - dst.a);
+            return vec4<f32>(f, f, f, 1.0);
+        }
+        default: { return vec4<f32>(1.0); }
+    }
+}
+
+// Texture coordinates of a composited layer: tcGen source, static affine tcMod, then
+// rotate / scroll / turb over time.
+fn q3_layer_uv(
+    layer: Q3StageLayer,
+    uv0: vec2<f32>,
+    uv_lm: vec2<f32>,
+    env_uv: vec2<f32>,
+    time_sec: f32,
+) -> vec2<f32> {
+    var uv = uv0;
+    if layer.modes.w == Q3_TCGEN_LIGHTMAP {
+        uv = uv_lm;
+    } else if layer.modes.w == Q3_TCGEN_ENVIRONMENT {
+        uv = env_uv;
+    }
+    uv = vec2<f32>(dot(layer.tc_matrix.xy, uv), dot(layer.tc_matrix.zw, uv)) + layer.tc_offset.xy;
+
+    let angle = layer.tc_anim.x * time_sec;
+    if abs(angle) > 1e-6 {
+        let c = cos(angle);
+        let s = sin(angle);
+        let centered = uv - vec2<f32>(0.5, 0.5);
+        uv = vec2<f32>(centered.x * c - centered.y * s, centered.x * s + centered.y * c)
+            + vec2<f32>(0.5, 0.5);
+    }
+
+    uv += layer.tc_offset.zw * time_sec;
+
+    if abs(layer.tc_anim.y) > 1e-6 {
+        let now = (layer.tc_anim.w + time_sec * layer.tc_anim.z) * TAU;
+        uv.x += sin((uv.y * 2.0) * TAU + now) * layer.tc_anim.y;
+        uv.y += sin((uv.x * 2.0) * TAU + now * 1.13) * layer.tc_anim.y;
+    }
+    return uv;
+}
+
+// Stage colour fed to the blend unit: texel * rgbGen/alphaGen (GL_MODULATE).
+fn q3_layer_src(layer: Q3StageLayer, texel: vec4<f32>, vcol: vec4<f32>) -> vec4<f32> {
+    var c = texel * layer.color;
+    let f = layer.modes.z;
+    if (f & Q3_LAYER_RGB_VERTEX) != 0u {
+        c = vec4<f32>(c.rgb * min(vcol.rgb, vec3<f32>(1.0)), c.a);
+    }
+    if (f & Q3_LAYER_ALPHA_VERTEX) != 0u {
+        c.a *= vcol.a;
+    }
+    if (f & Q3_LAYER_ALPHA_ONE_MINUS_VERTEX) != 0u {
+        c.a *= 1.0 - vcol.a;
+    }
+    return c;
+}
+
+// Blend one layer over the composited albedo `dst` with its own blendFunc
+// (CPU reference: `etgold_shader::eval::apply_blend`). Additive layers are accumulated into
+// `post_light` and added after lighting. Surface alpha stays that of the base stage.
+fn q3_apply_layer(
+    layer: Q3StageLayer,
+    src: vec4<f32>,
+    dst: vec4<f32>,
+    post_light: ptr<function, vec3<f32>>,
+) -> vec4<f32> {
+    if (layer.modes.z & Q3_LAYER_ACTIVE) == 0u {
+        return dst;
+    }
+    let fs = q3_blend_factor(layer.modes.x, src, dst);
+    if (layer.modes.z & Q3_LAYER_POST_LIGHT) != 0u {
+        *post_light += (src * fs).rgb;
+        return dst;
+    }
+    let fd = q3_blend_factor(layer.modes.y, src, dst);
+    let blended = clamp(src * fs + dst * fd, vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(blended.rgb, dst.a);
+}
 
 fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
     var uv = uv_in * q3.tc_mod_b.zw;
@@ -115,30 +277,76 @@ fn fragment(
     var in = vertex_output;
     let time_sec = q3.runtime.x;
 
+    // BSP vertex colours are consumed here according to the Q3 stage semantics instead of
+    // StandardMaterial's unconditional albedo multiply.
+    var vcol = vec4<f32>(1.0);
+@if(VERTEX_COLORS) {
+    vcol = in.color;
+    in.color = vec4<f32>(1.0);
+}
+
+    let env_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
+    var uv0 = vec2<f32>(0.0);
+    var uv_lm = vec2<f32>(0.0);
+@if(VERTEX_UVS_B) {
+    uv_lm = in.uv_b;
+}
 @if(VERTEX_UVS_A) {
+    uv0 = in.uv;
+    if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
+        in.uv = env_uv;
+    }
     in.uv = apply_q3_tcmod(in.uv, time_sec);
 }
+
+    // Sample every layer unconditionally (uniform control flow); unused slots bind Bevy's
+    // white fallback image.
+    let texel0 = textureSample(
+        q3_layer0_texture,
+        q3_layer0_sampler,
+        q3_layer_uv(q3.layers[0], uv0, uv_lm, env_uv, time_sec),
+    );
+    let texel1 = textureSample(
+        q3_layer1_texture,
+        q3_layer1_sampler,
+        q3_layer_uv(q3.layers[1], uv0, uv_lm, env_uv, time_sec),
+    );
+    let texel2 = textureSample(
+        q3_layer2_texture,
+        q3_layer2_sampler,
+        q3_layer_uv(q3.layers[2], uv0, uv_lm, env_uv, time_sec),
+    );
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
     // Scale baked lightmap contribution according to active visual preset.
     pbr_input.lightmap_light *= q3.runtime.y;
 
-    // Optional Q3 waveform color/emissive modulation (`rgbGen wave ...`).
-    if (q3.flags & Q3_FLAG_HAS_WAVE_RGB) != 0u {
-        let wave_t = (q3.wave_params.z + time_sec * q3.wave_params.w) * TAU;
-        let wave_val = clamp(q3.wave_params.x + q3.wave_params.y * sin(wave_t), 0.05, 4.0);
-        pbr_input.material.base_color = vec4<f32>(
-            pbr_input.material.base_color.rgb * wave_val,
-            pbr_input.material.base_color.a,
-        );
-        if (q3.flags & Q3_FLAG_IS_EMISSIVE) != 0u {
-            pbr_input.material.emissive = vec4<f32>(
-                pbr_input.material.emissive.rgb * wave_val * q3.runtime.w,
-                pbr_input.material.emissive.a,
-            );
-        }
+    // Base stage rgbGen / alphaGen (const & wave CPU-evaluated, vertex terms here).
+    var base = pbr_input.material.base_color * q3.base_color_mod;
+    if (q3.flags & Q3_FLAG_VERTEX_TINT) != 0u {
+        base = vec4<f32>(base.rgb * min(vcol.rgb, vec3<f32>(1.0)), base.a);
     }
+    if (q3.flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {
+        base.a *= vcol.a;
+    }
+    if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
+        base.a *= 1.0 - vcol.a;
+    }
+    if (q3.flags & Q3_FLAG_IS_EMISSIVE) != 0u {
+        pbr_input.material.emissive = vec4<f32>(
+            pbr_input.material.emissive.rgb * q3.base_color_mod.rgb * q3.runtime.w,
+            pbr_input.material.emissive.a,
+        );
+    }
+
+    // Composite the extra stage layers in draw order with their own blendFunc.
+    var post_light = vec3<f32>(0.0);
+    var composite = base;
+    composite = q3_apply_layer(q3.layers[0], q3_layer_src(q3.layers[0], texel0, vcol), composite, &post_light);
+    composite = q3_apply_layer(q3.layers[1], q3_layer_src(q3.layers[1], texel1, vcol), composite, &post_light);
+    composite = q3_apply_layer(q3.layers[2], q3_layer_src(q3.layers[2], texel2, vcol), composite, &post_light);
+    pbr_input.material.base_color = composite;
 
     // Animated dual-normal reflective Fresnel water (`surfaceparm water`).
     if (q3.flags & Q3_FLAG_IS_WATER) != 0u {
@@ -167,6 +375,26 @@ fn fragment(
         let fresnel = pow(1.0 - n_dot_v, 4.0);
         pbr_input.material.base_color.a = clamp(pbr_input.material.base_color.a + fresnel * 0.30, 0.0, 1.0);
         pbr_input.material.reflectance = vec3<f32>(clamp(0.70 + fresnel * 0.25, 0.0, 1.0));
+    }
+
+    // Baked lighting from vertex colours (lightmap-equivalent: diffuse * light * exposure, as in
+    // Bevy's own lightmap path) and additive post-light stage layers ("ET unit" brightness).
+    let et_unit_light = q3.light_params.x * view.exposure;
+    if (q3.flags & Q3_FLAG_FULLBRIGHT) != 0u {
+        pbr_input.material.base_color = vec4<f32>(
+            pbr_input.material.base_color.rgb + post_light,
+            pbr_input.material.base_color.a,
+        );
+    } else {
+        var extra = post_light * et_unit_light;
+        if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+            let diffuse = pbr_input.material.base_color.rgb * (1.0 - pbr_input.material.metallic);
+            extra += diffuse * vcol.rgb * et_unit_light;
+        }
+        pbr_input.material.emissive = vec4<f32>(
+            pbr_input.material.emissive.rgb + extra,
+            pbr_input.material.emissive.a,
+        );
     }
 
     // Alpha mask discard matching Bevy 0.20 `pbr.wesl`.

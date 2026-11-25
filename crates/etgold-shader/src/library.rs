@@ -79,6 +79,7 @@ impl ShaderLibrary {
             }
         }
 
+        library.resolve_base_shaders();
         library
     }
 
@@ -92,7 +93,61 @@ impl ShaderLibrary {
         for def in defs {
             self.insert(def);
         }
+        self.resolve_base_shaders();
         count
+    }
+
+    /// Resolves `q3map_baseshader` inheritance for every shader in the library.
+    ///
+    /// q3map2 terrain shaders (e.g. `textures/mp_siwa/lmterrain_0to1`) name a base shader
+    /// (`textures/mp_siwa/lmterrain_base`) carrying shared properties. Each derived shader keeps
+    /// everything it declares itself and only fills in what it lacks from its base chain:
+    /// - surfaceparm flags are unioned;
+    /// - render stages, deforms, sort and cull are taken from the base only when the derived
+    ///   shader declares no stages of its own;
+    /// - optional single-valued properties (`skyParms`, `q3map_sun`, `fogParms`, `skyfogvars`,
+    ///   editor image, surface light) are inherited when unset;
+    /// - boolean flags (`polygonOffset`, `nomipmaps`, `nopicmip`, `nofog`) are OR-ed.
+    ///
+    /// Missing bases and cyclic chains are ignored (graceful degradation). Resolution only fills
+    /// unset values, so calling it repeatedly is idempotent.
+    pub fn resolve_base_shaders(&mut self) {
+        const MAX_CHAIN_DEPTH: usize = 8;
+
+        let derived: Vec<String> = self
+            .shaders
+            .iter()
+            .filter(|(_, def)| def.base_shader.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+
+        for key in derived {
+            // Collect the base chain (nearest base first), guarding against cycles.
+            let mut chain: Vec<ShaderDef> = Vec::new();
+            let mut visited: HashSet<String> = HashSet::from([key.clone()]);
+            let mut next = self.shaders.get(&key).and_then(|d| d.base_shader.clone());
+            while let Some(base_name) = next.take() {
+                let base_key = normalize_shader_name(&base_name);
+                if chain.len() >= MAX_CHAIN_DEPTH || !visited.insert(base_key.clone()) {
+                    break;
+                }
+                let Some(base) = self.shaders.get(&base_key) else {
+                    break;
+                };
+                next = base.base_shader.clone();
+                chain.push(base.clone());
+            }
+
+            if chain.is_empty() {
+                continue;
+            }
+            if let Some(def) = self.shaders.get_mut(&key) {
+                for base in &chain {
+                    inherit_from_base(def, base);
+                }
+                def.pbr_hint = derive_pbr_hint(def);
+            }
+        }
     }
 
     /// Inserts (or replaces) a single [`ShaderDef`] keyed by its normalized name.
@@ -150,6 +205,8 @@ impl ShaderLibrary {
             sky_parms: None,
             sun_light: None,
             fog_parms: None,
+            sky_fog: None,
+            base_shader: None,
             deform_vertexes: Vec::new(),
             polygon_offset: false,
             no_mipmaps: false,
@@ -180,4 +237,43 @@ impl ShaderLibrary {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &ShaderDef)> {
         self.shaders.iter().map(|(k, v)| (k.as_str(), v))
     }
+}
+
+/// Fills properties `derived` does not declare itself from `base` (see
+/// [`ShaderLibrary::resolve_base_shaders`]).
+fn inherit_from_base(derived: &mut ShaderDef, base: &ShaderDef) {
+    derived.surface_parms |= base.surface_parms;
+
+    if derived.stages.is_empty() && !base.stages.is_empty() {
+        derived.stages.clone_from(&base.stages);
+        derived.sort = base.sort;
+        derived.cull = base.cull;
+        if derived.deform_vertexes.is_empty() {
+            derived.deform_vertexes.clone_from(&base.deform_vertexes);
+        }
+    }
+
+    if derived.sky_parms.is_none() {
+        derived.sky_parms.clone_from(&base.sky_parms);
+    }
+    if derived.sun_light.is_none() {
+        derived.sun_light = base.sun_light;
+    }
+    if derived.fog_parms.is_none() {
+        derived.fog_parms = base.fog_parms;
+    }
+    if derived.sky_fog.is_none() {
+        derived.sky_fog = base.sky_fog;
+    }
+    if derived.editor_image.is_none() {
+        derived.editor_image.clone_from(&base.editor_image);
+    }
+    if derived.surface_light.is_none() {
+        derived.surface_light = base.surface_light;
+    }
+
+    derived.polygon_offset |= base.polygon_offset;
+    derived.no_mipmaps |= base.no_mipmaps;
+    derived.no_picmip |= base.no_picmip;
+    derived.no_fog |= base.no_fog;
 }

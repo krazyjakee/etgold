@@ -46,6 +46,11 @@ bitflags! {
         const NOIMPACT     = 1 << 32;
         const NOMARKS      = 1 << 33;
         const NONSOLID     = 1 << 34;
+        /// ETGold extension: stone footsteps (`stonesteps`, stock typos `stoneteps` / `rocksteps`).
+        ///
+        /// Not an ET engine surface flag (the stock renderer ignores these tokens); kept as a
+        /// material hint so PBR derivation can treat the surface as stone.
+        const STONESTEPS   = 1 << 35;
     }
 }
 
@@ -183,6 +188,15 @@ pub struct FogParms {
     pub color: Vec3,
     /// Distance in world units at which fog reaches full opacity.
     pub depth_for_opaque: f32,
+}
+
+/// Fixed sky/cloud fog from `skyfogvars ( r g b ) <density>`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyFogParms {
+    /// Fog RGB color.
+    pub color: Vec3,
+    /// Exponential fog density (`0.0..=1.0` per ET:Legacy `R_SetFog(FOG_SKY, ...)`).
+    pub density: f32,
 }
 
 /// Waveform generator function used by `deformVertexes`, `rgbGen`, `alphaGen`, and `tcMod stretch`.
@@ -426,6 +440,11 @@ pub enum RgbGen {
     OneMinusVertex,
     LightingDiffuse,
     Const(Vec3),
+    /// Stock W:ET script typo `rgbGen environment` (`models_mapobjects.shader`).
+    ///
+    /// ET:Legacy rejects it as an unknown `rgbGen` parameter and keeps the stage default, so
+    /// consumers must evaluate it exactly like [`RgbGen::Identity`].
+    Environment,
 }
 
 /// Stage alpha generator from `alphaGen`.
@@ -544,6 +563,11 @@ pub struct ShaderDef {
     pub sun_light: Option<SunLightDef>,
     /// Optional volumetric fog parameters (`fogParms`).
     pub fog_parms: Option<FogParms>,
+    /// Optional fixed sky/cloud fog (`skyfogvars`).
+    pub sky_fog: Option<SkyFogParms>,
+    /// Optional q3map2 terrain base shader (`q3map_baseshader <name>`), resolved by
+    /// [`crate::ShaderLibrary::resolve_base_shaders`].
+    pub base_shader: Option<String>,
     /// Vertex deformation passes (`deformVertexes`).
     pub deform_vertexes: Vec<DeformVertexes>,
     /// Whether `polygonOffset` is enabled (typically decals).
@@ -575,6 +599,26 @@ impl ShaderDef {
     #[must_use]
     pub fn is_sky(&self) -> bool {
         self.surface_parms.contains(SurfaceParms::SKY) || self.sky_parms.is_some()
+    }
+
+    /// Returns `true` if the stock renderer would modulate this shader by a lightmap (an explicit
+    /// `$lightmap` stage or a W:ET `implicitMap` / `implicitMask` / `implicitBlend` stage).
+    ///
+    /// On faces without a lightmap (`LIGHTMAP_BY_VERTEX`) ET:Legacy replaces that modulation with
+    /// `rgbGen exactVertex`, i.e. the BSP vertex colours carry the baked lighting.
+    #[must_use]
+    pub fn expects_lightmap(&self) -> bool {
+        self.stages.iter().any(|s| {
+            matches!(
+                s.map,
+                Some(
+                    MapSource::Lightmap
+                        | MapSource::ImplicitMap(_)
+                        | MapSource::ImplicitMask(_)
+                        | MapSource::ImplicitBlend(_)
+                )
+            )
+        })
     }
 
     /// Returns the first non-lightmap texture path referenced by this shader, falling back to `editor_image`.

@@ -1,11 +1,14 @@
 //! IBSP v47 Bevy scene loader: VFS texture decoding with magenta/charcoal checkerboard fallback,
 //! worldspawn batching by `(cluster, shader, lightmap)`, Bezier patch tessellation (`r_subdivisions = 6`),
-//! inline brush submodel extraction (`*1`, `*2`, ...), PVS visibility culling, and live map loading.
+//! inline brush submodel extraction (`*1`, `*2`, ...), PVS visibility culling, live map loading,
+//! shader-driven vertex colour encoding (`rgbGen`/`alphaGen vertex`, vertex-lit faces), multi-stage
+//! layer texture loading (`animMap`), and CPU `deformVertexes` (`wave`/`move`/`bulge`/`autosprite`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
 use bevy::light::DirectionalLightShadowMap;
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -13,19 +16,28 @@ use bevy::pbr::Lightmap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
-use etgold_shader::{MapSource, ShaderDef, ShaderLibrary, normalize_shader_name};
+use etgold_shader::eval::{
+    AUTOSPRITE_QUAD_UVS, apply_vertex_deforms, autosprite_quad, autosprite2_quad, has_autosprite,
+    has_positional_deform,
+};
+use etgold_shader::{
+    DeformVertexes, MapSource, ShaderDef, ShaderLibrary, ShaderStage, normalize_shader_name,
+};
 use etgold_vfs::{Vfs, VfsConfig, VfsError};
 use image::{ImageFormat, RgbaImage};
 
 use super::coords::{
-    bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos, et_to_bevy_tangent,
+    bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
+    et_to_bevy_tangent,
 };
 use super::freecam::FreeCamController;
 use super::lighting::{MapEntity, decode_all_map_lightmaps, spawn_map_lighting};
 use super::material::{
-    Q3EnhancedMaterial, Q3MaterialBuildInputs, build_q3_enhanced_material, clamped_linear_sampler,
-    generate_procedural_normal_map, generate_procedural_roughness_map, primary_diffuse_stage,
-    repeating_linear_sampler,
+    Q3_MAX_STAGE_LAYERS, Q3EnhancedMaterial, Q3MaterialAnimation, Q3MaterialAnimations,
+    Q3MaterialBuildInputs, Q3StageAnimation, VertexColorEncoding, build_q3_enhanced_material,
+    clamped_linear_sampler, generate_procedural_normal_map, generate_procedural_roughness_map,
+    plan_stage_layers, primary_diffuse_stage, repeating_linear_sampler, shader_uses_lightmap,
+    stage_texture_frames,
 };
 use super::presets::RenderSettings;
 
@@ -373,6 +385,16 @@ fn decode_rgba_from_vfs(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
     None
 }
 
+/// Undeformed Z-up source geometry captured for CPU `deformVertexes` evaluation.
+#[derive(Debug, Clone, Default)]
+struct DeformCapture {
+    et_positions: Vec<glam::Vec3>,
+    et_normals: Vec<glam::Vec3>,
+    uvs: Vec<glam::Vec2>,
+    quads: Vec<u32>,
+    autosprite: bool,
+}
+
 /// Intermediate CPU vertex/index accumulator for a single `(cluster, shader, lightmap)` mesh batch.
 #[derive(Default)]
 struct MeshBatchBuilder {
@@ -385,9 +407,38 @@ struct MeshBatchBuilder {
     has_explicit_tangents: bool,
     indices: Vec<u32>,
     clusters: BTreeSet<i32>,
+    /// Shader-driven vertex colour encoding shared by every face in the batch.
+    color_encoding: VertexColorEncoding,
+    /// Source geometry for deformed shaders (`None` for static batches).
+    deform: Option<DeformCapture>,
 }
 
 impl MeshBatchBuilder {
+    /// Creates a batch for faces using `shader` with/without an attached lightmap.
+    fn for_shader(shader: &ShaderDef, has_lightmap: bool, overbright: f32) -> Self {
+        let autosprite = has_autosprite(&shader.deform_vertexes);
+        let deformed = autosprite || has_positional_deform(&shader.deform_vertexes);
+        Self {
+            color_encoding: VertexColorEncoding::for_shader(shader, has_lightmap, overbright),
+            deform: deformed.then(|| DeformCapture {
+                autosprite: shader
+                    .deform_vertexes
+                    .iter()
+                    .any(|d| matches!(d, DeformVertexes::AutoSprite)),
+                ..DeformCapture::default()
+            }),
+            ..Self::default()
+        }
+    }
+
+    fn capture_deform_vertex(&mut self, position: glam::Vec3, normal: glam::Vec3, uv: glam::Vec2) {
+        if let Some(capture) = self.deform.as_mut() {
+            capture.et_positions.push(position);
+            capture.et_normals.push(normal);
+            capture.uvs.push(uv);
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.indices.is_empty() || self.positions.is_empty()
     }
@@ -425,9 +476,33 @@ impl MeshBatchBuilder {
             });
             self.uv0s.push(v.uv0.to_array());
             self.uv1s.push(v.uv1.to_array());
-            // Keep albedo vertex color neutral white; baked BSP vertex colors represent Q3
-            // fallback `r_vertexLight` data and would crush PBR diffuse lighting if multiplied.
-            self.colors.push([1.0, 1.0, 1.0, 1.0]);
+            // Vertex colours are encoded per shader (issue #39): neutral white for
+            // `rgbGen identity` surfaces, calibrated baked light for vertex-lit surfaces, and raw
+            // vertex alpha for `alphaGen vertex` terrain blends. `q3_enhanced.wgsl` consumes
+            // them instead of StandardMaterial's unconditional albedo multiply.
+            self.colors.push(self.color_encoding.encode(v.color));
+            self.capture_deform_vertex(v.position, v.normal, v.uv0);
+        }
+
+        // Autosprite quads are rebuilt as camera-facing stamps (ET `RB_AddQuadStamp`):
+        // standard square UVs and a fixed CCW triangulation for the per-frame re-projection.
+        if let Some(capture) = self.deform.as_mut()
+            && verts.len() == 4
+            && face_indices.len() == 6
+        {
+            capture.quads.push(base_vertex);
+            if capture.autosprite {
+                let first_uv = base_vertex as usize;
+                for (offset, uv) in AUTOSPRITE_QUAD_UVS.iter().enumerate() {
+                    if let Some(slot) = self.uv0s.get_mut(first_uv + offset) {
+                        *slot = uv.to_array();
+                    }
+                }
+                for i in [0_u32, 3, 1, 1, 3, 2] {
+                    self.indices.push(base_vertex + i);
+                }
+                return;
+            }
         }
 
         // Convert triangle indices and normalize winding to CCW matching outward vertex normals.
@@ -486,7 +561,8 @@ impl MeshBatchBuilder {
             });
             self.uv0s.push(v.uv0.to_array());
             self.uv1s.push(v.uv1.to_array());
-            self.colors.push([1.0, 1.0, 1.0, 1.0]);
+            self.colors.push(self.color_encoding.encode(v.color));
+            self.capture_deform_vertex(v.position, v.normal, v.uv0);
             if self.has_explicit_tangents {
                 self.tangents.push(et_to_bevy_tangent(v.tangent));
             }
@@ -575,6 +651,151 @@ fn should_skip_face(bsp: &BspMap, face: &BspFace, shader_def: &ShaderDef) -> boo
     false
 }
 
+/// Loads every texture frame of `stage` (all `animMap` frames, or its single image).
+fn load_stage_frames(
+    texture_cache: &mut TextureCache,
+    vfs: &Vfs,
+    images: &mut Assets<Image>,
+    stage: &ShaderStage,
+) -> Vec<Handle<Image>> {
+    let clamped = matches!(stage.map, Some(MapSource::ClampMap(_)));
+    stage_texture_frames(stage)
+        .into_iter()
+        .map(|path| texture_cache.load_diffuse(vfs, images, path, clamped).0)
+        .collect()
+}
+
+/// CPU `deformVertexes` state attached to deformed world batches (#65): flags, curtains and
+/// foliage (`wave`/`move`/`bulge`) and camera-facing sprites (`autosprite`/`autosprite2`).
+#[derive(Component, Debug, Clone)]
+pub struct Q3DeformedSurface {
+    /// Shader deforms in declaration order.
+    pub deforms: Vec<DeformVertexes>,
+    /// Undeformed Z-up vertex positions.
+    pub et_positions: Vec<glam::Vec3>,
+    /// Undeformed Z-up vertex normals.
+    pub et_normals: Vec<glam::Vec3>,
+    /// Base texture coordinates (`bulge` uses `s`).
+    pub uvs: Vec<glam::Vec2>,
+    /// First vertex of each 4-vertex quad eligible for `autosprite` / `autosprite2`.
+    pub quads: Vec<u32>,
+}
+
+/// Camera axes in id Tech 3 Z-up space (`left` = ET `axis[1]`, `up` = `axis[2]`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EtViewAxes {
+    pub forward: glam::Vec3,
+    pub left: glam::Vec3,
+    pub up: glam::Vec3,
+}
+
+impl EtViewAxes {
+    /// Converts a Bevy camera transform into Z-up view axes.
+    #[must_use]
+    pub fn from_bevy(transform: &GlobalTransform) -> Self {
+        Self {
+            forward: bevy_to_et_normal(*transform.forward()),
+            left: bevy_to_et_normal(*transform.left()),
+            up: bevy_to_et_normal(*transform.up()),
+        }
+    }
+}
+
+impl Q3DeformedSurface {
+    fn from_capture(deforms: Vec<DeformVertexes>, capture: DeformCapture) -> Self {
+        Self {
+            deforms,
+            et_positions: capture.et_positions,
+            et_normals: capture.et_normals,
+            uvs: capture.uvs,
+            quads: capture.quads,
+        }
+    }
+
+    /// Evaluates all deforms at `time_sec`, returning Bevy Y-up positions and, when an
+    /// autosprite deform re-oriented quads, Bevy Y-up normals.
+    #[must_use]
+    pub fn evaluate(
+        &self,
+        time_sec: f32,
+        view: Option<EtViewAxes>,
+    ) -> (Vec<[f32; 3]>, Option<Vec<[f32; 3]>>) {
+        let mut positions = self.et_positions.clone();
+        apply_vertex_deforms(
+            &self.deforms,
+            &mut positions,
+            &self.et_normals,
+            &self.uvs,
+            time_sec,
+        );
+
+        let mut normals: Option<Vec<glam::Vec3>> = None;
+        if let Some(view) = view {
+            for deform in &self.deforms {
+                let sprite2 = match deform {
+                    DeformVertexes::AutoSprite => false,
+                    DeformVertexes::AutoSprite2 => true,
+                    _ => continue,
+                };
+                let out_normals = normals.get_or_insert_with(|| self.et_normals.clone());
+                for &first in &self.quads {
+                    let i = first as usize;
+                    let Some(corners) = positions.get(i..i + 4) else {
+                        continue;
+                    };
+                    let corners = [corners[0], corners[1], corners[2], corners[3]];
+                    let stamped = if sprite2 {
+                        autosprite2_quad(corners, view.forward)
+                    } else {
+                        autosprite_quad(corners, view.left, view.up)
+                    };
+                    positions[i..i + 4].copy_from_slice(&stamped);
+                    if !sprite2 && let Some(n) = out_normals.get_mut(i..i + 4) {
+                        n.fill(-view.forward);
+                    }
+                }
+            }
+        }
+
+        let to_bevy = |v: &glam::Vec3| et_to_bevy_pos(*v).to_array();
+        let positions: Vec<[f32; 3]> = positions.iter().map(to_bevy).collect();
+        let normals: Option<Vec<[f32; 3]>> = normals.map(|n| {
+            n.iter()
+                .map(|v| et_to_bevy_normal(*v).to_array())
+                .collect()
+        });
+        (positions, normals)
+    }
+}
+
+/// Per-frame system re-evaluating CPU `deformVertexes` on deformed world batches.
+pub fn update_q3_deforms_system(
+    time: Res<Time>,
+    camera_query: Query<&GlobalTransform, With<Camera3d>>,
+    surfaces: Query<(&Q3DeformedSurface, &Mesh3d)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+) {
+    if surfaces.is_empty() {
+        return;
+    }
+    let time_sec = time.elapsed_secs();
+    let view = camera_query.iter().next().map(EtViewAxes::from_bevy);
+
+    for (surface, mesh3d) in &surfaces {
+        let (positions, normals) = surface.evaluate(time_sec, view);
+        let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
+            continue;
+        };
+        if mesh.count_vertices() != positions.len() {
+            continue;
+        }
+        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        if let Some(normals) = normals {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+        }
+    }
+}
+
 /// Choose a sensible initial viewer camera [`Transform`] in Bevy Y-up space from map spawn entities.
 #[must_use]
 pub fn find_map_spawn_transform(bsp: &BspMap) -> Transform {
@@ -635,6 +856,7 @@ pub struct MapLoaderParams<'w, 's> {
     pub meshes: ResMut<'w, Assets<Mesh>>,
     pub images: ResMut<'w, Assets<Image>>,
     pub materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+    pub material_animations: ResMut<'w, Q3MaterialAnimations>,
     pub texture_cache: ResMut<'w, TextureCache>,
     pub loaded_map: ResMut<'w, LoadedMapAssets>,
     pub ambient: ResMut<'w, GlobalAmbientLight>,
@@ -703,12 +925,14 @@ fn load_bsp_into_world(
         .map(|s| shaders.get_or_default(&s.name))
         .collect();
 
+    params.material_animations.clear();
     let mut material_cache: HashMap<(usize, bool), Handle<Q3EnhancedMaterial>> = HashMap::new();
     let mut get_or_build_material = |shader_idx: usize,
                                      has_lightmap: bool,
                                      texture_cache: &mut TextureCache,
                                      images: &mut Assets<Image>,
-                                     materials: &mut Assets<Q3EnhancedMaterial>|
+                                     materials: &mut Assets<Q3EnhancedMaterial>,
+                                     animations: &mut Q3MaterialAnimations|
      -> Handle<Q3EnhancedMaterial> {
         if let Some(handle) = material_cache.get(&(shader_idx, has_lightmap)) {
             return handle.clone();
@@ -724,6 +948,28 @@ fn load_bsp_into_world(
 
         let (diffuse_handle, diffuse_rgba) =
             texture_cache.load_diffuse(vfs, images, diffuse_path, clamped);
+
+        // Multi-stage composition (#37/#65): load every animMap frame of the base stage and the
+        // textures of up to Q3_MAX_STAGE_LAYERS extra stages.
+        let plan = plan_stage_layers(&def);
+        let base_animation = plan.base.map_or_else(Q3StageAnimation::default, |stage| {
+            let frames = load_stage_frames(texture_cache, vfs, images, stage);
+            Q3StageAnimation::new(stage, frames)
+        });
+        let mut layer_textures: [Option<Handle<Image>>; Q3_MAX_STAGE_LAYERS] = Default::default();
+        let mut layer_animations = Vec::with_capacity(plan.layers.len());
+        for (slot, stage) in layer_textures.iter_mut().zip(plan.layers.iter()) {
+            let frames = load_stage_frames(texture_cache, vfs, images, stage);
+            *slot = frames.first().cloned();
+            layer_animations.push(Q3StageAnimation::new(stage, frames));
+        }
+        if plan.dropped > 0 {
+            tracing::debug!(
+                shader = %def.name,
+                dropped = plan.dropped,
+                "shader has more visible stages than Q3EnhancedMaterial composites"
+            );
+        }
 
         let (normal_handle, roughness_handle) =
             if profile.procedural_normals && !def.pbr_hint.is_water {
@@ -753,11 +999,33 @@ fn load_bsp_into_world(
             roughness_texture: roughness_handle,
             has_lightmap,
             settings: &settings_snapshot,
+            layer_textures,
         });
         let handle = materials.add(mat);
+        animations.register(
+            &handle,
+            Q3MaterialAnimation {
+                base: base_animation,
+                layers: layer_animations,
+            },
+        );
         material_cache.insert((shader_idx, has_lightmap), handle.clone());
         handle
     };
+
+    // Only shaders that ET modulates by a lightmap get one attached; other faces fall back to
+    // vertex lighting / fullbright / real-time lighting (see `lighting_model`).
+    let lightmap_key = |face: &BspFace, shader_def: &ShaderDef| -> i32 {
+        if face.lightmap_num >= 0
+            && (face.lightmap_num as usize) < lightmaps.len()
+            && shader_uses_lightmap(shader_def)
+        {
+            face.lightmap_num
+        } else {
+            -1
+        }
+    };
+    let overbright = settings_snapshot.lightmap_overbright;
 
     // 1. Batch worldspawn (*0) faces by `(primary_cluster, shader_idx, lightmap_num)`.
     let face_clusters = build_face_cluster_map(&bsp);
@@ -778,23 +1046,20 @@ fn load_bsp_into_world(
 
             let clusters_for_face = &face_clusters[face_idx];
             let primary_cluster = clusters_for_face.first().copied().unwrap_or(-1);
-            let lm_key = if face.lightmap_num >= 0 && (face.lightmap_num as usize) < lightmaps.len()
-            {
-                face.lightmap_num
-            } else {
-                -1
-            };
+            let lm_key = lightmap_key(face, shader_def);
 
             let batch = world_batches
                 .entry((primary_cluster, shader_idx, lm_key))
-                .or_default();
+                .or_insert_with(|| {
+                    MeshBatchBuilder::for_shader(shader_def, lm_key >= 0, overbright)
+                });
             batch.clusters.extend(clusters_for_face.iter().copied());
             batch.append_face(&bsp, face_idx, face);
         }
     }
 
     let mut world_batch_count = 0usize;
-    for ((primary_cluster, shader_idx, lm_key), builder) in world_batches {
+    for ((primary_cluster, shader_idx, lm_key), mut builder) in world_batches {
         if builder.is_empty() {
             continue;
         }
@@ -812,7 +1077,9 @@ fn load_bsp_into_world(
             &mut params.texture_cache,
             &mut params.images,
             &mut params.materials,
+            &mut params.material_animations,
         );
+        let deform = builder.deform.take();
         let mesh = params.meshes.add(builder.build_mesh());
 
         let mut ec = params.commands.spawn((
@@ -835,6 +1102,14 @@ fn load_bsp_into_world(
                 ..default()
             });
         }
+        if let Some(capture) = deform
+            && let Some(def) = shader_defs.get(shader_idx)
+        {
+            ec.insert((
+                Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture),
+                NoFrustumCulling,
+            ));
+        }
         world_batch_count += 1;
     }
 
@@ -853,20 +1128,17 @@ fn load_bsp_into_world(
             if should_skip_face(&bsp, face, shader_def) {
                 continue;
             }
-            let lm_key = if face.lightmap_num >= 0 && (face.lightmap_num as usize) < lightmaps.len()
-            {
-                face.lightmap_num
-            } else {
-                -1
-            };
+            let lm_key = lightmap_key(face, shader_def);
             sub_batches
                 .entry((shader_idx, lm_key))
-                .or_default()
+                .or_insert_with(|| {
+                    MeshBatchBuilder::for_shader(shader_def, lm_key >= 0, overbright)
+                })
                 .append_face(&bsp, face_idx, face);
         }
 
         let mut parts = Vec::new();
-        for ((shader_idx, lm_key), builder) in sub_batches {
+        for ((shader_idx, lm_key), mut builder) in sub_batches {
             if builder.is_empty() {
                 continue;
             }
@@ -879,7 +1151,11 @@ fn load_bsp_into_world(
                 &mut params.texture_cache,
                 &mut params.images,
                 &mut params.materials,
+                &mut params.material_animations,
             );
+            // Inline movers keep static geometry: their per-entity transforms would need
+            // entity-local deform evaluation (not yet supported).
+            builder.deform = None;
             let mesh = params.meshes.add(builder.build_mesh());
             parts.push(SubmodelMeshPart {
                 mesh,
@@ -1029,6 +1305,60 @@ mod tests {
         BSP_MAGIC, BSP_VERSION, LIGHTMAP_BYTES, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH, LUMP_COUNT,
         LumpKind,
     };
+
+    #[test]
+    fn deformed_surface_autosprite_faces_camera_and_wave_moves_vertices() {
+        let quad = [
+            glam::Vec3::new(0.0, -16.0, 16.0),
+            glam::Vec3::new(0.0, 16.0, 16.0),
+            glam::Vec3::new(0.0, 16.0, -16.0),
+            glam::Vec3::new(0.0, -16.0, -16.0),
+        ];
+        let surface = Q3DeformedSurface {
+            deforms: vec![DeformVertexes::AutoSprite],
+            et_positions: quad.to_vec(),
+            et_normals: vec![glam::Vec3::X; 4],
+            uvs: AUTOSPRITE_QUAD_UVS.to_vec(),
+            quads: vec![0],
+        };
+
+        // Camera at the origin looking down ET +Y (Bevy -Z), so the sprite must turn to face it.
+        let cam = GlobalTransform::from(Transform::IDENTITY);
+        let view = EtViewAxes::from_bevy(&cam);
+        assert!((view.forward - glam::Vec3::Y).length() < 1e-5);
+        let (positions, normals) = surface.evaluate(0.0, Some(view));
+        let p: Vec<Vec3> = positions.iter().map(|a| Vec3::from_array(*a)).collect();
+        let n = (p[1] - p[0]).cross(p[3] - p[0]).normalize();
+        // Bevy camera forward is -Z: the stamp must be perpendicular to it.
+        assert!(n.cross(Vec3::NEG_Z).length() < 1e-4, "sprite normal {n:?}");
+        let normals = normals.expect("autosprite rewrites normals");
+        for normal in normals {
+            assert!((Vec3::from_array(normal) - Vec3::Z).length() < 1e-5);
+        }
+        // Without a camera the geometry is left untouched.
+        let (still, none) = surface.evaluate(0.0, None);
+        assert!(none.is_none());
+        assert_eq!(still[0], et_to_bevy_pos(quad[0]).to_array());
+
+        let waving = Q3DeformedSurface {
+            deforms: vec![DeformVertexes::Move {
+                offset: glam::Vec3::new(0.0, 0.0, 8.0),
+                wave: etgold_shader::WaveForm {
+                    func: etgold_shader::WaveFunc::Square,
+                    base: 0.0,
+                    amplitude: 1.0,
+                    phase: 0.0,
+                    freq: 1.0,
+                },
+            }],
+            et_positions: vec![glam::Vec3::ZERO],
+            et_normals: vec![glam::Vec3::Z],
+            uvs: vec![glam::Vec2::ZERO],
+            quads: Vec::new(),
+        };
+        let (moved, _) = waving.evaluate(0.25, None);
+        assert_eq!(moved[0], [0.0, 8.0, 0.0]);
+    }
 
     #[test]
     fn missing_texture_checkerboard_has_expected_size_and_high_contrast() {

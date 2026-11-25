@@ -16,9 +16,10 @@ pub mod presets;
 use bevy::prelude::*;
 
 pub use bsp_loader::{
-    InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster,
-    SubmodelMeshPart, TextureCache, create_missing_texture_image, find_map_spawn_transform,
-    handle_load_map_requests_system, pvs_visibility_system,
+    EtViewAxes, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster,
+    Q3DeformedSurface, SubmodelMeshPart, TextureCache, create_missing_texture_image,
+    find_map_spawn_transform, handle_load_map_requests_system, pvs_visibility_system,
+    update_q3_deforms_system,
 };
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_basis_matrix, et_to_bevy_normal,
@@ -37,10 +38,11 @@ pub use lighting::{
 pub use material::{
     Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,
     Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS,
-    Q3_FLAG_IS_WATER, Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
-    Q3MaterialBuildInputs, build_q3_enhanced_material, extract_q3_uniform,
-    generate_procedural_normal_map, generate_procedural_roughness_map, map_alpha_mode,
-    map_cull_mode, update_q3_materials_system,
+    Q3_FLAG_IS_WATER, Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension, Q3EnhancedMaterial,
+    Q3EnhancedUniform, Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs,
+    Q3StageLayerUniform, VertexColorEncoding, build_q3_enhanced_material, extract_q3_uniform,
+    generate_procedural_normal_map, generate_procedural_roughness_map, lighting_model,
+    map_alpha_mode, map_cull_mode, plan_stage_layers, update_q3_materials_system,
 };
 pub use models::{
     SkeletalCharacter, TagAttachment, evaluated_mesh_to_bevy_mesh, tag_transform_to_bevy,
@@ -84,6 +86,7 @@ impl Plugin for EtRenderPlugin {
             .insert_resource(RenderSettings::with_preset(self.initial_preset))
             .init_resource::<LoadedMapAssets>()
             .init_resource::<TextureCache>()
+            .init_resource::<Q3MaterialAnimations>()
             .add_message::<LoadMapRequest>()
             .add_systems(
                 Update,
@@ -92,6 +95,7 @@ impl Plugin for EtRenderPlugin {
                     preset_hotkey_system,
                     apply_render_settings_system.after(preset_hotkey_system),
                     update_q3_materials_system.after(apply_render_settings_system),
+                    update_q3_deforms_system.after(handle_load_map_requests_system),
                     update_skeletal_characters_system,
                     freecam_movement_system,
                     pvs_visibility_system
