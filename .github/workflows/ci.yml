@@ -48,3 +48,20 @@ jobs:
               exit 1
             fi
           done
+
+  fuzz-build:
+    name: Fuzz targets build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal --no-self-update
+          cargo +nightly install cargo-fuzz --locked
+      - name: Build fuzz targets
+        working-directory: fuzz
+        run: cargo +nightly fuzz build
+      - name: Replay committed seed corpus
+        working-directory: fuzz
+        run: cargo +nightly fuzz run fuzz_net_packets corpus/fuzz_net_packets -- -runs=0
