@@ -515,11 +515,18 @@ fn sv_pure_enforces_pak_allowlist_and_tracks_referenced_paks() {
     write_synthetic_pk3(
         &base.join("etmain/pak1.pk3"),
         &[],
-        &[(
-            "scripts/common.shader",
-            b"pure-pak1-shader",
-            CompressionMethod::Deflated,
-        )],
+        &[
+            (
+                "scripts/common.shader",
+                b"pure-pak1-shader",
+                CompressionMethod::Deflated,
+            ),
+            (
+                "textures/pak1/wall.tga",
+                b"pure-pak1-texture",
+                CompressionMethod::Deflated,
+            ),
+        ],
     );
     // Unauthorized local pak and loose override
     write_synthetic_pk3(
@@ -585,6 +592,12 @@ fn sv_pure_enforces_pak_allowlist_and_tracks_referenced_paks() {
         vfs.read_string("scripts/common.shader").unwrap(),
         "pure-pak1-shader"
     );
+    // Shader scripts are loaded from every pak and do not count as a reference.
+    assert!(vfs.referenced_paks().is_empty());
+    assert_eq!(
+        vfs.read_string("textures/pak1/wall.tga").unwrap(),
+        "pure-pak1-texture"
+    );
     assert_eq!(vfs.read_string("maps/oasis.bsp").unwrap(), "pure-oasis");
 
     // Files only in loose dir or unauthorized pk3 return PureViolation and exists() == false.
@@ -626,6 +639,93 @@ fn sv_pure_enforces_pak_allowlist_and_tracks_referenced_paks() {
         vfs.build_cp_command(12345),
         format!("cp 12345 @ {expected_pure_str} {expected_digest}")
     );
+}
+
+#[test]
+fn script_config_and_levelshot_reads_do_not_reference_paks() {
+    let tmp = TestDir::new("pure_refs");
+    let base = tmp.path().join("base");
+    let home = tmp.path().join("home");
+
+    // Shader / text / config / arena / menu / levelshot-only paks, as servers list by the dozen.
+    let script_only: [(&str, &str); 6] = [
+        ("pak_shaders", "scripts/custom.shader"),
+        ("pak_text", "maps/oasis_tc.txt"),
+        ("pak_config", "ui/hud.cfg"),
+        ("pak_arena", "scripts/oasis.arena"),
+        ("pak_menu", "ui/ingame.menu"),
+        ("pak_levelshot", "levelshots/oasis.tga"),
+    ];
+    for (name, file) in script_only {
+        write_synthetic_pk3(
+            &base.join(format!("etmain/{name}.pk3")),
+            &[],
+            &[(file, name.as_bytes(), CompressionMethod::Deflated)],
+        );
+    }
+    write_synthetic_pk3(
+        &base.join("etmain/pak_map.pk3"),
+        &[],
+        &[
+            ("maps/oasis.bsp", b"bsp", CompressionMethod::Deflated),
+            ("scripts/oasis.shader", b"shader", CompressionMethod::Deflated),
+        ],
+    );
+    write_synthetic_pk3(
+        &base.join("etmain/pak_models.pk3"),
+        &[],
+        &[
+            ("models/mapobjects/tree.md3", b"md3", CompressionMethod::Deflated),
+            ("levelshots/oasis_cc.tga", b"cc", CompressionMethod::Deflated),
+        ],
+    );
+
+    let mut vfs = Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap();
+    let paks = vfs.paks();
+    let checksums: Vec<i32> = paks.iter().map(|p| p.checksum).collect();
+    let names: Vec<String> = paks.iter().map(|p| p.name.clone()).collect();
+    let feed = 0x0BAD_F00Du32;
+    vfs.set_pure_server(feed, &checksums, &names);
+
+    // The shader-library scan after a pure mount reads every script from every pak.
+    for (name, file) in script_only {
+        assert_eq!(vfs.read_bytes(file).unwrap(), name.as_bytes());
+    }
+    let _ = vfs.read_bytes("scripts/oasis.shader").unwrap();
+    let _ = vfs.read_bytes("levelshots/oasis_cc.tga").unwrap();
+    assert!(vfs.referenced_paks().is_empty());
+    let empty_digest = feed as i32;
+    assert_eq!(vfs.build_cp_command(7), format!("cp 7 @ {empty_digest}"));
+
+    // Real asset reads reference only the paks they come from.
+    let _ = vfs.read_bytes("maps/oasis.bsp").unwrap();
+    let _ = vfs.read_bytes("models/mapobjects/tree.md3").unwrap();
+    let pak = |name: &str| {
+        vfs.paks()
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("{name} mounted"))
+    };
+    let map = pak("pak_map");
+    let models = pak("pak_models");
+    assert_eq!(vfs.referenced_paks(), vec![map.checksum, models.checksum]);
+    let digest = (feed as i32) ^ map.pure_checksum ^ models.pure_checksum ^ 2;
+    assert_eq!(
+        vfs.build_cp_command(7),
+        format!("cp 7 @ {} {} {digest}", map.pure_checksum, models.pure_checksum)
+    );
+}
+
+#[test]
+fn cp_command_is_clamped_to_max_info_value() {
+    let mut pure = PureState::new();
+    pure.set_pure_server(1, &[1], &["pak0".into()]);
+    for i in 0..200 {
+        pure.record_referenced_pak(i, -1_000_000_000 - i);
+    }
+    let cp = pure.build_cp_command(123_456);
+    assert_eq!(cp.len(), etgold_vfs::MAX_CP_COMMAND_LEN);
+    assert!(cp.starts_with("cp 123456 @ -1000000000 "));
 }
 
 #[test]
@@ -1337,6 +1437,11 @@ fn optional_local_etlegacy_pak0_mount_and_checksum() {
     assert!(!shaders.is_empty());
     let first_shader = vfs.read_bytes(&shaders[0]).unwrap();
     assert!(!first_shader.is_empty());
+    // Shader scripts do not reference a pak (`FS_FOpenFileReadDir` blacklist); a map does.
+    assert!(vfs.referenced_paks().is_empty());
+    let maps = vfs.list_files("maps", Some(".bsp")).unwrap();
+    assert!(!maps.is_empty());
+    assert!(!vfs.read_bytes(&maps[0]).unwrap().is_empty());
     assert_eq!(vfs.referenced_paks(), vec![info.checksum]);
     let expected_digest = (feed as i32) ^ updated.pure_checksum ^ 1;
     assert_eq!(
