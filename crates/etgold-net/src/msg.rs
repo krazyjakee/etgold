@@ -571,6 +571,14 @@ impl<'a> MsgReader<'a> {
         self.read_bounded_string(MAX_STRING_CHARS, true)
     }
 
+    /// Read a NUL-terminated string up to `MAX_STRING_CHARS - 1` bytes as the exact (sanitized)
+    /// bytes `MSG_ReadString` stores, without UTF-8 conversion. Use it where the bytes are key
+    /// material shared with the server (`clc.serverCommands` feeds `MSG_HashKey` and
+    /// `CL_Netchan_Encode`): Latin-1 or truncated UTF-8 must not be rewritten to U+FFFD.
+    pub fn read_string_bytes(&mut self) -> Result<Vec<u8>, NetError> {
+        Ok(self.read_bounded_bytes(MAX_STRING_CHARS, false))
+    }
+
     fn read_bounded_string(
         &mut self,
         limit: usize,
@@ -602,6 +610,17 @@ impl<'a> MsgReader<'a> {
             });
         }
 
+        let bytes = self.read_bounded_bytes(limit, stop_at_newline);
+        Ok(match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        })
+    }
+
+    /// Bytes of a string terminated by NUL (or `\n`), sanitized like `MSG_ReadString` and capped
+    /// at `limit - 1` bytes; the rest of an over-long string is still consumed.
+    fn read_bounded_bytes(&mut self, limit: usize, stop_at_newline: bool) -> Vec<u8> {
+        let max_len = limit.saturating_sub(1);
         let mut bytes = Vec::new();
         loop {
             let Ok(b) = self.read_byte() else {
@@ -615,10 +634,7 @@ impl<'a> MsgReader<'a> {
             }
             bytes.push(sanitize_net_byte(b, self.strip_high_ascii));
         }
-        Ok(match String::from_utf8(bytes) {
-            Ok(s) => s,
-            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-        })
+        bytes
     }
 
     /// Read a 16-bit quantized angle in degrees (`MSG_ReadAngle16`).
@@ -681,10 +697,13 @@ pub(crate) fn sanitize_net_byte(b: u8, strip_high_ascii: bool) -> u8 {
 }
 
 /// Exact id Tech 3 `MSG_HashKey` used to derive `clc_move` `usercmd_t` delta keys.
+///
+/// `s` is the raw command bytes (`&str` and `&[u8]` both work): the server hashes its own raw
+/// copy, so text that is not valid UTF-8 must be passed as bytes, never re-encoded.
 #[must_use]
-pub fn msg_hash_key(s: &str, maxlen: usize, strip_high_ascii: bool) -> i32 {
+pub fn msg_hash_key(s: impl AsRef<[u8]>, maxlen: usize, strip_high_ascii: bool) -> i32 {
     let mut hash: i32 = 0;
-    for (i, &b) in s.as_bytes().iter().take(maxlen).enumerate() {
+    for (i, &b) in s.as_ref().iter().take(maxlen).enumerate() {
         if b == 0 {
             break;
         }
@@ -915,5 +934,31 @@ mod tests {
         // `maxlen` bounds the hash and '%' always hashes as '.'.
         assert_eq!(msg_hash_key("abc", 2, false), msg_hash_key("ab", 32, false));
         assert_eq!(msg_hash_key("a%", 32, false), msg_hash_key("a.", 32, false));
+    }
+
+    #[test]
+    fn read_string_bytes_keeps_invalid_utf8_verbatim() {
+        // Latin-1 `J\xf6rg` and a UTF-8 sequence cut mid-codepoint (#229).
+        let raw: &[u8] = b"n\\J\xf6rg\\x\xc3";
+        let mut w = MsgWriter::new(64);
+        w.write_data(raw).unwrap();
+        w.write_byte(0).unwrap();
+        w.write_data(b"100%\0").unwrap();
+        let bytes = w.into_bytes();
+
+        let mut r = MsgReader::new(&bytes);
+        assert_eq!(r.read_string_bytes().unwrap(), raw);
+        // '%' is still sanitized exactly like `MSG_ReadString`.
+        assert_eq!(r.read_string_bytes().unwrap(), b"100.");
+        // The text reader is lossy, so its bytes (and hash) differ from the server's.
+        let mut r = MsgReader::new(&bytes);
+        let text = r.read_string().unwrap();
+        assert_ne!(text.as_bytes(), raw);
+        assert_ne!(msg_hash_key(&text, 32, false), msg_hash_key(raw, 32, false));
+
+        // Reader-side stripping applies to the byte form too.
+        let mut r = MsgReader::new(&bytes);
+        r.set_strip_high_ascii(true);
+        assert_eq!(r.read_string_bytes().unwrap(), b"n\\J.rg\\x.");
     }
 }

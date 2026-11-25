@@ -50,6 +50,8 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(200);
 /// OOB `disconnect` packets are ignored if a sequenced packet arrived within this window
 /// (`CL_DisconnectPacket` anti-spoof guard).
 pub const DISCONNECT_SPOOF_WINDOW: Duration = Duration::from_secs(3);
+/// `CL_Disconnect` writes the packet carrying the reliable `disconnect` this many times.
+pub const DISCONNECT_PACKET_COUNT: usize = 3;
 /// Consecutive over-timeout frames before dropping (`cl.timeoutcount > 5`).
 pub const TIMEOUT_FRAME_COUNT: u32 = 5;
 /// Reason reported when `cl_timeout` expires.
@@ -248,6 +250,20 @@ pub enum ClientEvent {
     Disconnected(Option<String>),
 }
 
+/// `challengeResponse` from an address other than the dialled one, awaiting confirmation
+/// (#245).
+#[derive(Debug, Clone)]
+struct PendingHandoff {
+    /// Address that answered instead of the dialled server.
+    addr: SocketAddr,
+    /// Its challenge, adopted once the hand-off is confirmed.
+    response: ChallengeResponse,
+    /// Random `getinfo` argument the address must echo back (`SVC_Info` `challenge` key).
+    nonce: String,
+    /// When the `getinfo` probe was sent.
+    probed_at: Instant,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct OutPacket {
     cmd_number: i32,
@@ -281,6 +297,8 @@ pub struct NetClient {
 
     challenge: i32,
     only_visible_clients: bool,
+    /// Unconfirmed `challengeResponse` hand-off (see [`Self::probe_challenge_handoff`]).
+    pending_handoff: Option<PendingHandoff>,
     /// Last HTTP redirect URL declined with `wwwdl fail` while `cl_wwwDownload` is 0, so a
     /// repeated redirect for the same file is not declined twice.
     www_declined_url: Option<String>,
@@ -292,8 +310,9 @@ pub struct NetClient {
     server_message_sequence: i32,
     /// Sequence number of the last reliable server command received.
     server_command_sequence: i32,
-    /// Ring buffer of received server commands (`MAX_RELIABLE_COMMANDS = 256`).
-    server_commands: Vec<String>,
+    /// Ring buffer of received server commands (`MAX_RELIABLE_COMMANDS = 256`), as the raw
+    /// bytes the server keys `MSG_HashKey` / `SV_Netchan_Decode` on (#229).
+    server_commands: Vec<Vec<u8>>,
     /// Engine-side server command handling (`bcs` reassembly, lost command detection).
     server_command_filter: ServerCommandFilter,
 
@@ -348,13 +367,14 @@ impl NetClient {
             pending_queries: Vec::new(),
             challenge: 0,
             only_visible_clients: false,
+            pending_handoff: None,
             www_declined_url: None,
             server_id: 0,
             client_num: -1,
             checksum_feed: 0,
             server_message_sequence: 0,
             server_command_sequence: 0,
-            server_commands: vec![String::new(); MAX_RELIABLE_COMMANDS],
+            server_commands: vec![Vec::new(); MAX_RELIABLE_COMMANDS],
             server_command_filter: ServerCommandFilter::new(),
             reliable_sequence: 0,
             reliable_acknowledge: 0,
@@ -627,11 +647,18 @@ impl NetClient {
         self.connect_to(&name, AddressFamily::Any)
     }
 
-    /// Disconnect from the current server, sending a reliable `"disconnect"` command if connected.
+    /// Disconnect from the current server (`CL_Disconnect`), sending a reliable `"disconnect"`
+    /// command if connected. The session is reset right after, so the command is never
+    /// retransmitted: like ET, the packet goes out [`DISCONNECT_PACKET_COUNT`] times in case one
+    /// is dropped, or the server keeps a ghost in the slot until `sv_timeout` (#234).
     pub fn disconnect(&mut self) -> Result<(), NetError> {
         if self.state >= ConnectionState::Connected {
             let _ = self.queue_reliable_command("disconnect");
-            let _ = self.send_packet(false);
+            for _ in 0..DISCONNECT_PACKET_COUNT {
+                if let Err(err) = self.send_packet(false) {
+                    debug!(%err, "failed to send disconnect packet");
+                }
+            }
         }
         self.reset_session();
         Ok(())
@@ -794,6 +821,26 @@ impl NetClient {
     pub fn cmd_number(&self) -> i32 {
         self.cmd_number
     }
+
+    /// `cl.serverTime` for this frame's new usercmd (`CL_CreateNewCommands` /
+    /// `CL_FinishMove`), or `None` before the gamestate (`< CA_PRIMED`: no usercmds yet).
+    ///
+    /// Once the clock runs this is [`ServerClock::server_time`]. While primed and still
+    /// inactive it is the latest snapshot's time (vanilla sends `SNAPFLAG_NOT_ACTIVE`
+    /// snapshots), or `0` without one: ET:Legacy sends a primed client no snapshot at all and
+    /// only puts it into the world when its first usercmd arrives (`SV_UserMove`), so usercmds
+    /// must flow before the clock starts or the join hangs (#225).
+    #[must_use]
+    pub fn usercmd_server_time(&self) -> Option<i32> {
+        if self.state < ConnectionState::Primed {
+            return None;
+        }
+        if self.clock.is_active() {
+            return Some(self.clock.server_time());
+        }
+        Some(self.snapshot_history.latest().map_or(0, |snap| snap.server_time))
+    }
+
     /// `CL_CheckUserinfo`: replaces the userinfo and, when connected and it changed, queues a
     /// reliable `userinfo "<info>"` so the server (scoreboard, name) updates without a
     /// reconnect. Returns `true` when the userinfo changed.
@@ -974,7 +1021,7 @@ impl NetClient {
             writer.as_bytes_mut(),
             self.challenge,
             self.config.profile.strip_high_ascii(),
-            |rel_ack| server_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str(),
+            |rel_ack| server_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_slice(),
         )?;
 
         Ok(())
@@ -1282,9 +1329,13 @@ impl NetClient {
                         send_cp = true;
                     }
                 }
-                ServerEvent::ServerCommand { sequence, command } => {
+                ServerEvent::ServerCommand {
+                    sequence,
+                    command,
+                    raw,
+                } => {
                     let idx = (sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
-                    self.server_commands[idx] = command.clone();
+                    self.server_commands[idx] = raw;
 
                     if !self.execute_server_command(sequence, &command, events) {
                         // Connection dropped; ignore the rest of this message.
@@ -1323,6 +1374,10 @@ impl NetClient {
         {
             if self.www_declined_url.as_deref() != Some(url.as_str()) {
                 debug!("cl_wwwDownload is 0; declining HTTP redirect");
+                // `SV_WWWDownload_f` only accepts `fail` after an `ack` (`bWWWing`) and drops
+                // the client with "unexpected wwwdl fail" otherwise; `CL_ParseDownload` always
+                // acknowledges the redirect before failing it (#244).
+                let _ = self.queue_reliable_command("wwwdl ack");
                 let _ = self.queue_reliable_command("wwwdl fail");
                 self.www_declined_url = Some(url.clone());
             }
@@ -1384,24 +1439,12 @@ impl NetClient {
 
         match pkt {
             OobPacket::ChallengeResponse(ch) => {
-                if self.state == ConnectionState::Challenging && self.server_addr != Some(from) {
-                    // Never let an off-path sender redirect the handshake (and receive our
-                    // `connect` userinfo, password and GUID): proxy hand-off is not supported.
-                    debug!(%from, "ignoring challengeResponse from unexpected address");
-                } else if self.state == ConnectionState::Challenging {
-                    self.challenge = ch.challenge;
-                    self.only_visible_clients = ch.only_visible_clients;
-                    self.last_packet_recv = Instant::now();
-                    events.push(ClientEvent::ChallengeReceived(ch));
-                    self.transition(ConnectionState::Connecting, events);
-                    if self.config.detect_profile {
-                        self.awaiting_info = true;
-                        self.send_handshake_getinfo()?;
-                    } else {
-                        self.send_connect()?;
-                    }
-                } else {
+                if self.state != ConnectionState::Challenging {
                     events.push(ClientEvent::Oob(OobPacket::ChallengeResponse(ch)));
+                } else if self.server_addr == Some(from) {
+                    self.accept_challenge(from, ch, events)?;
+                } else {
+                    self.probe_challenge_handoff(from, ch);
                 }
             }
             OobPacket::ConnectResponse => {
@@ -1422,6 +1465,8 @@ impl NetClient {
                     && self.server_addr == Some(from)
                 {
                     self.handle_handshake_info(&info, events)?;
+                } else if let Some(ch) = self.confirmed_handoff(from, &info) {
+                    self.accept_challenge(from, ch, events)?;
                 } else {
                     if let Some(ms) = self.take_query_ping(from) {
                         info.ping_ms = ms;
@@ -1467,6 +1512,87 @@ impl NetClient {
             }
         }
         Ok(())
+    }
+
+    /// Takes the challenge (`CA_CONNECTING` -> `CA_CHALLENGING`) and starts the `getinfo` /
+    /// `connect` step. As in ET (`clc.serverAddress = *from`), the responder becomes the server
+    /// address: every later handshake step and the netchan are bound to it.
+    fn accept_challenge(
+        &mut self,
+        from: SocketAddr,
+        ch: ChallengeResponse,
+        events: &mut Vec<ClientEvent>,
+    ) -> Result<(), NetError> {
+        if self.pending_handoff.take().is_some() {
+            // Drop the "challenge from unexpected address" notice.
+            self.server_message = None;
+        }
+        self.server_addr = Some(from);
+        self.challenge = ch.challenge;
+        self.only_visible_clients = ch.only_visible_clients;
+        self.last_packet_recv = Instant::now();
+        events.push(ClientEvent::ChallengeReceived(ch));
+        self.transition(ConnectionState::Connecting, events);
+        if self.config.detect_profile {
+            self.awaiting_info = true;
+            self.send_handshake_getinfo()
+        } else {
+            self.send_connect()
+        }
+    }
+
+    /// `challengeResponse` from an address other than the one dialled while `Challenging`
+    /// (#245). ET adopts the responder's address ("allows a server proxy to hand off
+    /// connections"), which multi-homed servers bound to `0.0.0.0` rely on: they answer from
+    /// their primary IP even when a secondary IP or a DNS alias was dialled.
+    ///
+    /// Following any sender blindly would let an off-path host that guesses our port redirect
+    /// the handshake and collect our `connect` userinfo (password, GUID), so the hand-off is
+    /// bounded:
+    /// - only before `getinfo` / `connect` is sent, and a reply from the dialled address
+    ///   always wins;
+    /// - the new address must echo a random nonce: it is sent `getinfo <nonce>` and its
+    ///   `infoResponse` has to carry it as `challenge` (`SVC_Info` echoes its argument), which
+    ///   a spoofed or blind reply cannot do ([`Self::confirmed_handoff`]);
+    /// - at most one probe per retransmit interval, so a flood can neither replace the probe
+    ///   nor make us reflect a request per spoofed packet.
+    ///
+    /// While unconfirmed, [`Self::server_message`] reads "challenge from unexpected address
+    /// ..." instead of the handshake hanging silently.
+    fn probe_challenge_handoff(&mut self, from: SocketAddr, ch: ChallengeResponse) {
+        let now = Instant::now();
+        if self.pending_handoff.as_ref().is_some_and(|pending| {
+            now.saturating_duration_since(pending.probed_at) < self.config.retransmit_interval
+        }) {
+            debug!(%from, "hand-off already being verified; ignoring challengeResponse");
+            return;
+        }
+        warn!(%from, "challenge from unexpected address; verifying hand-off");
+        self.server_message = Some(format!("challenge from unexpected address {from}"));
+        let nonce = (crate::entropy::random_u32() & 0x7fff_ffff).to_string();
+        if let Err(err) = self.send_raw(&build_getinfo(Some(&nonce)), from) {
+            debug!(%err, %from, "failed to probe hand-off address");
+        }
+        self.pending_handoff = Some(PendingHandoff {
+            addr: from,
+            response: ch,
+            nonce,
+            probed_at: now,
+        });
+    }
+
+    /// The pending hand-off's challenge when `info` is its probe reply: from the same address
+    /// and echoing our nonce.
+    fn confirmed_handoff(&self, from: SocketAddr, info: &ServerInfo) -> Option<ChallengeResponse> {
+        if self.state != ConnectionState::Challenging {
+            return None;
+        }
+        let pending = self.pending_handoff.as_ref()?;
+        if pending.addr != from || info.info.get("challenge") != Some(pending.nonce.as_str()) {
+            return None;
+        }
+        debug!(%from, "server handed the connection off; following it");
+        Some(pending.response)
     }
 
     /// `CL_ServerInfoPacketCheck` during `CA_CHALLENGING_INFO`: verify the protocol, parse the
@@ -1718,6 +1844,7 @@ impl NetClient {
         self.timeout_count = 0;
         self.challenge = 0;
         self.only_visible_clients = false;
+        self.pending_handoff = None;
         self.www_declined_url = None;
         self.server_id = 0;
         self.client_num = -1;
@@ -1756,7 +1883,7 @@ pub fn build_move_message(
     message_acknowledge: i32,
     server_command_sequence: i32,
     checksum_feed: i32,
-    last_server_command: &str,
+    last_server_command: impl AsRef<[u8]>,
     reliable_commands: &[(i32, &str)],
     usercmds: &[UserCmd],
     no_delta: bool,
@@ -2509,8 +2636,10 @@ mod tests {
             )),
             "HTTP redirect must not be emitted when cl_wwwDownload is 0"
         );
-        let idx = (client.reliable_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
-        assert_eq!(client.reliable_commands[idx], "wwwdl fail");
+        // `wwwdl ack` first: the server drops a client sending `fail` before `ack` (#244).
+        assert_eq!(client.reliable_sequence, 2);
+        assert_eq!(client.reliable_commands[1], "wwwdl ack");
+        assert_eq!(client.reliable_commands[2], "wwwdl fail");
 
         // A repeated redirect for the same URL is not declined a second time.
         let seq_after_decline = client.reliable_sequence;
@@ -2562,34 +2691,91 @@ mod tests {
     }
 
     #[test]
-    fn challenge_response_from_unexpected_address_is_ignored() {
+    fn unconfirmed_challenge_response_from_unexpected_address_does_not_redirect() {
         let server = loopback_server();
         let mut client = loopback_client(NetClientConfig::default());
         client.connect(server.local_addr()).unwrap();
         let attacker = SocketAddr::from(([10, 6, 6, 6], 27960));
+        let forged = b"\xff\xff\xff\xffchallengeResponse 12345";
         let mut events = Vec::new();
-        client
-            .handle_oob(
-                attacker,
-                b"\xff\xff\xff\xffchallengeResponse 12345",
-                &mut events,
-            )
-            .unwrap();
+        client.handle_oob(attacker, forged, &mut events).unwrap();
         assert!(events.is_empty());
         assert_eq!(client.state(), ConnectionState::Challenging);
         assert_eq!(client.server_addr(), Some(server.local_addr()));
         assert_eq!(client.challenge(), 0);
+        // Not a silent hang (#245): the connecting screen can tell why.
+        assert_eq!(
+            client.server_message(),
+            Some("challenge from unexpected address 10.6.6.6:27960")
+        );
 
+        // Repeating the forged reply, or answering the probe without our nonce, confirms nothing.
+        client.handle_oob(attacker, forged, &mut events).unwrap();
+        let guessed = b"\xff\xff\xff\xffinfoResponse\n\\challenge\\12345\\protocol\\84";
+        client.handle_oob(attacker, guessed, &mut events).unwrap();
+        assert_eq!(client.state(), ConnectionState::Challenging);
+        assert_eq!(client.server_addr(), Some(server.local_addr()));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::ChallengeReceived(_)))
+        );
+
+        // The dialled server always wins and clears the notice.
+        let real = b"\xff\xff\xff\xffchallengeResponse 54321";
+        client.handle_oob(server.local_addr(), real, &mut events).unwrap();
+        assert_eq!(client.state(), ConnectionState::Connecting);
+        assert_eq!(client.challenge(), 54321);
+        assert_eq!(client.server_addr(), Some(server.local_addr()));
+        assert_eq!(client.server_message(), None);
+    }
+
+    #[test]
+    fn challenge_handoff_follows_an_address_that_echoes_the_nonce() {
+        // A multi-homed server dialled on one IP answers from another (#245).
+        let dialled = loopback_server();
+        let handoff = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        client.connect(dialled.local_addr()).unwrap();
+        assert_eq!(recv(&dialled).unwrap().0, b"\xff\xff\xff\xffgetchallenge");
+
+        let from = handoff.local_addr();
+        let mut events = Vec::new();
+        let response = b"\xff\xff\xff\xffchallengeResponse 777 1";
+        client.handle_oob(from, response, &mut events).unwrap();
+        assert!(events.is_empty());
+        assert_eq!(client.server_addr(), Some(dialled.local_addr()));
+
+        // The new address is probed with `getinfo <nonce>`...
+        let (probe, _) = recv(&handoff).expect("hand-off probe");
+        let nonce = probe
+            .strip_prefix(&b"\xff\xff\xff\xffgetinfo "[..])
+            .expect("getinfo probe");
+        let nonce = std::str::from_utf8(nonce).unwrap().to_owned();
+        assert!(nonce.parse::<u32>().is_ok(), "{nonce:?}");
+
+        // ...and only an `infoResponse` echoing it from that address adopts it.
+        let info = format!("infoResponse\n\\challenge\\{nonce}\\protocol\\84");
+        let stranger = SocketAddr::from(([127, 0, 0, 1], 9));
         client
-            .handle_oob(
-                server.local_addr(),
-                b"\xff\xff\xff\xffchallengeResponse 12345",
-                &mut events,
-            )
+            .handle_oob(stranger, &build_oob_print(&info), &mut events)
+            .unwrap();
+        assert_eq!(client.state(), ConnectionState::Challenging);
+        client
+            .handle_oob(from, &build_oob_print(&info), &mut events)
             .unwrap();
         assert_eq!(client.state(), ConnectionState::Connecting);
-        assert_eq!(client.challenge(), 12345);
-        assert_eq!(client.server_addr(), Some(server.local_addr()));
+        assert_eq!(client.server_addr(), Some(from));
+        assert_eq!(client.challenge(), 777);
+        assert!(client.only_visible_clients());
+        assert_eq!(client.server_message(), None);
+        assert!(events.contains(&ClientEvent::ChallengeReceived(ChallengeResponse {
+            challenge: 777,
+            only_visible_clients: true,
+        })));
+        // Every later handshake step goes to the new address.
+        assert_eq!(recv(&handoff).unwrap().0, b"\xff\xff\xff\xffgetinfo 777");
+        assert!(silent(&dialled));
     }
 
     #[test]
@@ -2752,6 +2938,118 @@ mod tests {
         let legacy = build(ProtocolProfile::EtLegacy);
         let vanilla = build(ProtocolProfile::Et260b);
         assert_ne!(legacy, vanilla, "the usercmd key must depend on high-ASCII stripping");
+    }
+
+    #[test]
+    fn invalid_utf8_server_command_keys_usercmds_and_scramble_with_raw_bytes() {
+        use crate::netchan::netchan_encode;
+
+        // A Latin-1 name relayed by an ET:Legacy server, which does not strip high-ASCII for a
+        // compatible client (#229).
+        let raw: &[u8] = b"print \"J\xf6rg entered the game\"";
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        client.netchan = Some(Netchan::new_client(1));
+        let mut sv = Netchan::new(NetSource::Server, 0);
+        let dgram = server_packet(&mut sv, 0, |w| {
+            w.write_long(0).unwrap();
+            w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+            w.write_long(1).unwrap();
+            w.write_data(raw).unwrap();
+            w.write_byte(0).unwrap();
+        });
+        client
+            .handle_datagram(server, &dgram, &mut Vec::new())
+            .unwrap();
+        assert_eq!(client.server_command_sequence, 1);
+        assert_eq!(client.server_commands[1], raw);
+
+        let cmd = UserCmd {
+            server_time: 5000,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        client.push_usercmd(cmd);
+        let packet = client.build_client_packet(false).unwrap();
+
+        // What the server decodes with its own raw copy (`SV_Netchan_Decode`, `SV_UserMove`).
+        let profile = client.config().profile;
+        let expected = |server_cmd: &[u8]| {
+            let mut msg =
+                build_move_message(0, 1, 1, 0, server_cmd, &[], &[cmd], true, profile).unwrap();
+            netchan_encode(&mut msg, 0, 0, 1, server_cmd, profile.strip_high_ascii());
+            msg
+        };
+        assert_eq!(packet, expected(raw));
+        let lossy = String::from_utf8_lossy(raw).into_owned();
+        assert_ne!(packet, expected(lossy.as_bytes()), "U+FFFD would desync the keys");
+    }
+
+    #[test]
+    fn disconnect_is_transmitted_three_times() {
+        let server = loopback_server();
+        let mut client = connected_client(server.local_addr(), ConnectionState::Active);
+        client.netchan = Some(Netchan::new_client(client.config.qport));
+        client.disconnect().unwrap();
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+
+        // `CL_Disconnect` writes the packet three times in case one is dropped (#234).
+        let mut sv_in = Netchan::new(NetSource::Server, 0);
+        for i in 0..DISCONNECT_PACKET_COUNT {
+            let (pkt, _) = recv(&server).unwrap_or_else(|| panic!("disconnect packet {i}"));
+            let mut payload = sv_in.process(&pkt).unwrap().expect("in order").payload;
+            netchan_encode_from_header(&mut payload, 0, false, |_| "").unwrap();
+            let mut r = MsgReader::new(&payload);
+            r.read_long().unwrap(); // server_id
+            r.read_long().unwrap(); // message acknowledge
+            r.read_long().unwrap(); // reliable acknowledge
+            assert_eq!(r.read_byte().unwrap(), ClcOp::ClientCommand as u8);
+            assert_eq!(r.read_long().unwrap(), 1);
+            assert_eq!(r.read_string().unwrap(), "disconnect");
+        }
+        assert!(silent(&server));
+    }
+
+    #[test]
+    fn primed_client_stamps_usercmds_before_the_clock_starts() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Connected);
+        assert_eq!(client.usercmd_server_time(), None, "no usercmds before the gamestate");
+
+        // ET:Legacy sends a primed client no snapshot until its first usercmd (#225).
+        client.state = ConnectionState::Primed;
+        assert!(!client.clock().is_active());
+        assert_eq!(client.usercmd_server_time(), Some(0));
+
+        // Vanilla's `SNAPFLAG_NOT_ACTIVE` snapshots keep the clock inactive but give a time.
+        client.snapshot_history.record(Snapshot {
+            message_num: 1,
+            server_time: 4200,
+            snap_flags: SNAPFLAG_NOT_ACTIVE,
+            valid: true,
+            ..Snapshot::default()
+        });
+        assert_eq!(client.usercmd_server_time(), Some(4200));
+
+        // Such a usercmd goes out as a move, behind the queued `cp`.
+        client.netchan = Some(Netchan::new_client(1));
+        client.queue_reliable_command("cp 0 @ 0").unwrap();
+        let server_time = client.usercmd_server_time().unwrap();
+        client.push_usercmd(UserCmd {
+            server_time,
+            ..UserCmd::default()
+        });
+        let mut payload = client.build_client_packet(false).unwrap();
+        netchan_encode_from_header(&mut payload, 0, false, |_| "").unwrap();
+        let mut r = MsgReader::new(&payload);
+        for _ in 0..3 {
+            r.read_long().unwrap();
+        }
+        assert_eq!(r.read_byte().unwrap(), ClcOp::ClientCommand as u8);
+        r.read_long().unwrap();
+        assert_eq!(r.read_string().unwrap(), "cp 0 @ 0");
+        assert_eq!(r.read_byte().unwrap(), ClcOp::MoveNoDelta as u8);
+        assert_eq!(r.read_byte().unwrap(), 1);
     }
 
     // ---- Issue #186: OOB and sequenced packets from strangers --------------------------------

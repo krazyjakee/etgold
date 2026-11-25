@@ -557,7 +557,9 @@ fn main() {
                 screenshot_capture_system.after(apply_screenshot_screen_system),
                 benchmark_frames_system,
             ),
-        );
+        )
+        // `CL_Shutdown`: quit and window close disconnect from the server (#234).
+        .add_systems(Last, crate::bridge::net_loop::disconnect_on_exit_system);
 
     let pipelines_idle = PipelinesIdle::default();
     app.insert_resource(pipelines_idle.clone());

@@ -27,7 +27,7 @@ use etgold_cgame::{
 use etgold_cvar::{CmdArgs, CvarRegistry};
 use etgold_net::{
     AddressFamily, ClientEvent, ConnectionState, NetClient, NetClientConfig, OobPacket,
-    SNAPFLAG_NOT_ACTIVE, UserCmd, userinfo_from_cvars,
+    SNAPFLAG_NOT_ACTIVE, ServerTarget, UserCmd, userinfo_from_cvars,
 };
 use etgold_physics::ClipMap;
 use glam::Vec2;
@@ -105,6 +105,10 @@ pub struct LinkState {
     pub map_requested_tick: Option<Tick>,
     /// Usercmd pacing (`CL_CreateNewCommands`) for frames sharing a `server_time` millisecond.
     pub cmd_pacing: UserCmdPacing,
+    /// Password of an `et://host/password` target, stored into the `password` cvar by the next
+    /// [`net_frame_system`] (`CL_Connect_f`: `Cvar_Set("password", ...)`), so the userinfo
+    /// rebuilt from cvars keeps carrying it (#233).
+    pub pending_password: Option<String>,
 }
 
 impl LinkState {
@@ -305,6 +309,8 @@ pub fn connect(
     let (family, Some(target)) = family_and_target(args) else {
         return Err("usage: connect [-4|-6] <server>".to_owned());
     };
+    // Frees our slot on the previous server: `disconnect` is sent `DISCONNECT_PACKET_COUNT`
+    // times before the client and its socket are dropped (#234).
     disconnect(session);
     // Fresh client so changed userinfo / qport / cvars are picked up.
     session.net = None;
@@ -312,6 +318,7 @@ pub fn connect(
         .connect_to(&target, family)
         .map_err(|e| e.to_string())?;
     session.link = LinkState::enter(LinkPhase::Handshake, now_secs);
+    session.link.pending_password = ServerTarget::parse(&target).ok().and_then(|t| t.password);
     session.target_server = Some(target);
     Ok(addr)
 }
@@ -358,6 +365,24 @@ pub fn disconnect(session: &mut ClientGameSession) {
     }
     reset_game(session);
     session.target_server = None;
+}
+
+/// `Last`: `CL_Shutdown` -> `CL_Disconnect` on quit, menu exit or window close (all end in
+/// [`AppExit`]), so the server frees our slot at once instead of keeping a ghost player until
+/// `sv_timeout` (#234).
+pub fn disconnect_on_exit_system(
+    mut exits: MessageReader<AppExit>,
+    session: Option<ResMut<ClientGameSession>>,
+) {
+    if exits.is_empty() {
+        return;
+    }
+    exits.clear();
+    if let Some(mut session) = session
+        && let Some(net) = session.net.as_mut()
+    {
+        let _ = net.disconnect();
+    }
 }
 
 /// `rcon <command...>`.
@@ -844,6 +869,12 @@ pub fn net_frame_system(
     }
 
     let session = &mut *session;
+    // `CL_Connect_f`: `Cvar_Set("password", ...)` for an `et://host/password` target.
+    if let Some(password) = session.link.pending_password.take()
+        && let Err(err) = cvars.0.set("password", &password)
+    {
+        warn!(%err, "failed to store the et:// password in the password cvar");
+    }
     let Some(net) = session.net.as_mut() else {
         *last_cvar_gen = None;
         return;
@@ -876,9 +907,13 @@ pub fn net_frame_system(
     }
     let cg_time = clock.as_ref().map(|c| c.server_time);
 
-    // CL_CreateNewCommands: one usercmd per frame once the cgame runs, but never two for the
-    // same `server_time` millisecond (see [`UserCmdPacing`]).
-    if cgame_running && let Some(server_time) = cg_time {
+    // CL_CreateNewCommands: one usercmd per frame once `cp` is queued, but never two for the
+    // same `server_time` millisecond (see [`UserCmdPacing`]). Before the first active snapshot
+    // the clock is stopped; usercmds still go out every frame (`cl.serverTime`: the latest
+    // snapshot's time or 0), because the server only puts a primed client into the world when
+    // its first usercmd arrives and sends ET:Legacy clients no snapshot until then (#225).
+    let cmd_server_time = cg_time.or_else(|| net.usercmd_server_time());
+    if cgame_running && let Some(server_time) = cmd_server_time {
         let mut cmd = input.last_user_cmd;
         cmd.server_time = server_time;
         // `CG_ScanForCrosshairEntity` -> `cg.identifyClientRequest` (previous frame's scan).
@@ -890,7 +925,11 @@ pub fn net_frame_system(
         let value = session.cgame.user_cmd_value();
         cmd.weapon = value.weapon;
         cmd.ident_client = value.ident_client;
-        if let Some(cmd) = session.link.cmd_pacing.next(cmd) {
+        if cg_time.is_none() {
+            // Clock stopped: the time repeats every frame, so pacing would keep a single
+            // usercmd (lost with its packet). The cgame does not predict before a snapshot.
+            net.push_usercmd(cmd);
+        } else if let Some(cmd) = session.link.cmd_pacing.next(cmd) {
             net.push_usercmd(cmd);
             session.cgame.push_usercmd(cmd);
         }
@@ -1331,7 +1370,160 @@ mod tests {
             assert_ne!(&buf[..4], b"\xff\xff\xff\xff", "unexpected OOB packet");
             netchan_packets += 1;
         }
-        assert!(netchan_packets > 0, "no disconnect packet before reconnecting");
+        assert_eq!(
+            netchan_packets,
+            etgold_net::client::DISCONNECT_PACKET_COUNT,
+            "the disconnect goes out three times before reconnecting (#234)"
+        );
+    }
+
+    /// Counts the netchan (non-OOB) datagrams `server` receives within a short window.
+    fn count_netchan_packets(server: &UdpSocket) -> usize {
+        server
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = vec![0u8; 16_384];
+        let mut count = 0;
+        while let Ok((n, _)) = server.recv_from(&mut buf) {
+            if n >= 4 && buf[..4] != *b"\xff\xff\xff\xff" {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn quitting_disconnects_from_the_server() {
+        let mut app = App::new();
+        app.init_resource::<ClientGameSession>()
+            .add_message::<AppExit>()
+            .add_systems(Last, disconnect_on_exit_system);
+        let (net, server) = connected_client(&CvarRegistry::new());
+        app.world_mut().resource_mut::<ClientGameSession>().net = Some(net);
+        drain(&server);
+
+        app.update();
+        assert_eq!(count_netchan_packets(&server), 0, "nothing sent without AppExit");
+
+        // Window close (`exit_on_all_closed`), the menu's `quit` and `/quit` all write AppExit.
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        let session = app.world().resource::<ClientGameSession>();
+        assert_eq!(
+            session.net.as_ref().map(NetClient::state),
+            Some(ConnectionState::Disconnected)
+        );
+        assert_eq!(
+            count_netchan_packets(&server),
+            etgold_net::client::DISCONNECT_PACKET_COUNT
+        );
+    }
+
+    /// An app running only [`net_frame_system`].
+    fn frame_app() -> App {
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<CvarStore>()
+            .init_resource::<InputState>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<LiveFrame>()
+            .init_resource::<HudViewModel>()
+            .add_message::<ConsolePrintEvent>()
+            .add_message::<ConsoleCommandEvent>()
+            .add_systems(PostUpdate, net_frame_system);
+        app
+    }
+
+    #[test]
+    fn et_url_password_is_stored_in_the_userinfo_password_cvar() {
+        let mut app = frame_app();
+        let cvars = app.world().resource::<CvarStore>().0.clone();
+        let flags = cvars.get("password").expect("registered").flags();
+        assert!(flags.contains(etgold_cvar::CvarFlags::USERINFO), "#233");
+        {
+            let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+            // Quoted like `handle_connection_ui_actions_system` does (`//` starts a comment).
+            let args = CmdArgs::tokenize("connect \"et://127.0.0.1:27960/scrim\"");
+            connect(&mut session, &cvars, &args, 0.0).unwrap();
+            let net = session.net.as_ref().unwrap();
+            assert_eq!(net.config().userinfo.get("password"), Some("scrim"));
+            assert_eq!(session.target_server.as_deref(), Some("et://127.0.0.1:27960/scrim"));
+        }
+        app.update();
+        let cvars = &app.world().resource::<CvarStore>().0;
+        assert_eq!(cvars.get_str("password"), Some("scrim"));
+        // The userinfo diff rebuilt from cvars keeps sending it.
+        let session = app.world().resource::<ClientGameSession>();
+        let net = session.net.as_ref().unwrap();
+        let info = userinfo_from_cvars(cvars, &net.config().userinfo);
+        assert_eq!(info.get("password"), Some("scrim"));
+    }
+
+    #[test]
+    fn primed_client_sends_usercmds_before_any_snapshot() {
+        use etgold_net::{
+            Gamestate, MAX_MSGLEN, MsgReader, MsgWriter, NetSource, Netchan, ProtocolProfile,
+            SvcOp, netchan_decode, netchan_encode_from_header, write_gamestate,
+        };
+
+        let mut app = frame_app();
+        let (mut net, server) = connected_client(&CvarRegistry::new());
+
+        // An ET:Legacy server sends the gamestate and then no snapshot at all while primed.
+        let mut sv = Netchan::new(NetSource::Server, 0);
+        let mut w = MsgWriter::new(MAX_MSGLEN);
+        w.write_long(0).unwrap(); // reliable acknowledge
+        write_gamestate(&mut w, &Gamestate::default(), ProtocolProfile::EtLegacy).unwrap();
+        w.write_byte(SvcOp::Eof as u8).unwrap();
+        let mut payload = w.into_bytes();
+        netchan_decode(&mut payload, 4242, sv.outgoing_sequence, "", false);
+        let dgram = sv.transmit(&payload).unwrap();
+        server.send_to(&dgram, net.local_addr()).unwrap();
+        poll_until(&mut net, |n| n.state() == ConnectionState::Primed);
+        drain(&server);
+
+        {
+            let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+            session.net = Some(net);
+            session.link = LinkState::enter(
+                LinkPhase::Loading {
+                    map: "oasis".to_owned(),
+                },
+                0.0,
+            );
+        }
+        // No usercmd before `cp` is queued (vanilla drops a move that precedes it).
+        app.update();
+        let cmd_number = |app: &App| {
+            let session = app.world().resource::<ClientGameSession>();
+            session.net.as_ref().map_or(0, NetClient::cmd_number)
+        };
+        assert_eq!(cmd_number(&app), 0);
+        drain(&server);
+
+        // `cp` queued (`finish_loading_system`): usercmds flow every frame although the clock
+        // has not started, so the server can put us into the world (#225).
+        app.world_mut().resource_mut::<ClientGameSession>().link.phase = LinkPhase::Active;
+        app.update();
+        app.update();
+        assert!(cmd_number(&app) >= 2, "one usercmd per frame while primed");
+        let session = app.world().resource::<ClientGameSession>();
+        assert_eq!(
+            session.net.as_ref().map(NetClient::state),
+            Some(ConnectionState::Primed)
+        );
+
+        let mut sv_in = Netchan::new(NetSource::Server, 0);
+        let mut buf = vec![0u8; 16_384];
+        let (n, _) = server.recv_from(&mut buf).unwrap();
+        let mut payload = sv_in.process(&buf[..n]).unwrap().expect("netchan packet").payload;
+        netchan_encode_from_header(&mut payload, 4242, false, |_| "").unwrap();
+        let mut r = MsgReader::new(&payload);
+        for _ in 0..3 {
+            r.read_long().unwrap();
+        }
+        assert_eq!(r.read_byte().unwrap(), etgold_net::ClcOp::MoveNoDelta as u8);
+        assert!(r.read_byte().unwrap() >= 1);
     }
 
     #[derive(Resource, Default)]

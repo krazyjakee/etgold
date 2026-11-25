@@ -953,7 +953,7 @@ impl LiveSession {
                     .last_idle_send
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(30))
                 {
-                    let t = self.latest.as_ref().map_or(100, |s| s.server_time);
+                    let t = self.client.usercmd_server_time().unwrap_or(0);
                     self.client.push_usercmd(UserCmd {
                         server_time: t,
                         ..UserCmd::default()
@@ -1156,6 +1156,7 @@ impl LiveSession {
                 pred.cg_time,
                 snap.server_time,
                 pred.origin,
+                &etgold_cgame::SplinePaths::default(),
             )
             .0
         } else {

@@ -590,6 +590,7 @@ fn svc_gamestate_and_svc_snapshot_match_server_messages() {
                 ServerEvent::ServerCommand {
                     sequence: 2,
                     command: WELCOME.to_owned(),
+                    raw: WELCOME.as_bytes().to_vec(),
                 },
                 ServerEvent::Snapshot(snap.clone()),
             ]
