@@ -1,6 +1,9 @@
 //! Integration & deterministic golden-vector tests for `etgold-net` (Issues #13, #14, #15, #16,
 //! #17 `svc_download`, and #22 `clc_move` / `usercmd_t`).
 
+#[allow(dead_code)]
+mod live_support;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -8,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use etgold_cvar::InfoString;
 use etgold_net::{
-    CL_DECODE_START, CL_ENCODE_START, ClcOp, ClientEvent, ConnectionState, DownloadBlock,
-    DownloadMessage, ENTITY_STATE_FIELDS, EntityState, FRAGMENT_SIZE, Gamestate, MAX_MSGLEN,
-    MSG_HDATA, MsgReader, MsgWriter, NetClient, NetClientConfig, NetSource, Netchan, OOB_HEADER,
-    PLAYER_STATE_FIELDS, PlayerState, ProtocolProfile, Snapshot, SvcOp, TrajectoryType,
+    CL_DECODE_START, CL_ENCODE_START, ChallengeResponse, ClcOp, ClientEvent, ConnectionState,
+    DownloadBlock, DownloadMessage, ENTITY_STATE_FIELDS, EntityState, FRAGMENT_SIZE, Gamestate,
+    MAX_MSGLEN, MSG_HDATA, MsgReader, MsgWriter, NetClient, NetClientConfig, NetSource, Netchan,
+    OOB_HEADER, PLAYER_STATE_FIELDS, PlayerState, ProtocolProfile, Snapshot, SvcOp, TrajectoryType,
     UdpTransport, UdpTransportConfig, UserCmd, angle2short, build_connect_packet,
     build_getchallenge, build_getservers_84, build_oob_print, buttons, compress_slice,
     decompress_slice, msg_hash_key, msg_huffman, netchan_decode, netchan_encode,
@@ -172,7 +175,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     let challenge = 0x1A2B_3C4D_i32;
     server_sock
         .send_to(
-            &build_oob_print(&format!("challengeResponse {challenge}")),
+            &build_oob_print(&format!("challengeResponse {challenge} 1")),
             client_addr,
         )
         .unwrap();
@@ -183,7 +186,13 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     });
     assert_eq!(client.state(), ConnectionState::Connecting);
     assert_eq!(client.challenge(), challenge);
-    assert!(!events.is_empty());
+    // ET:Legacy's optional `onlyVisibleClients` argument is decoded and kept.
+    let received = ChallengeResponse {
+        challenge,
+        only_visible_clients: true,
+    };
+    assert!(events.contains(&ClientEvent::ChallengeReceived(received)));
+    assert!(client.only_visible_clients());
 
     // 3. Server receives Huffman-compressed connect packet and replies connectResponse.
     let (n, _) = server_sock
@@ -298,6 +307,9 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         })
         .expect("gamestate event expected");
     assert_eq!(received_gs.baselines.get(&5), Some(&baseline_ent));
+    // Every one of the 272 configstrings survived the >16 KiB fragmented reassembly.
+    assert_eq!(received_gs.configstrings.len(), 272);
+    assert_eq!(*received_gs, gs);
 
     // 6. Server receives client's auto-sent `cp 777` reliable command packet and descrambles it!
     let (n, _) = server_sock
@@ -403,6 +415,12 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         })
         .unwrap();
     assert!(got_snap1.valid);
+    // The reliable `svc_serverCommand` in front of the snapshot is delivered too.
+    let welcome = ClientEvent::ServerCommand {
+        sequence: 2,
+        command: server_cmd_2.to_owned(),
+    };
+    assert!(s1_events.contains(&welcome), "{s1_events:?}");
     assert_eq!(got_snap1.server_time, 1050);
     assert_eq!(got_snap1.player_state, ps1);
     assert_eq!(got_snap1.entities, vec![ent5_snap1, ent12_snap1]);
@@ -606,62 +624,57 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     let _ = std::fs::remove_dir_all(&tmp_home);
 }
 
-/// Optional live integration test against a running local `etlded` server (`ETGOLD_TEST_SERVER`,
-/// e.g. `127.0.0.1:27969`). Cleanly skips when no live test server or `etlded.x86_64` is available.
+/// Live handshake against `etlded` (issue #186). `ETGOLD_TEST_SERVER=host:port` targets an
+/// already running server, which then must answer; otherwise `ETGOLD_LIVE=1` /
+/// `ETGOLD_REQUIRE_LIVE=1` start an `sv_pure 1` server through `live_support`, and by default
+/// the test prints a `SKIP` banner.
 #[test]
 fn live_etlded_handshake_and_snapshots_if_configured() {
-    let server_addr: SocketAddr = match std::env::var("ETGOLD_TEST_SERVER") {
-        Ok(val) if !val.trim().is_empty() => val
-            .trim()
+    let test = "live_etlded_handshake_and_snapshots_if_configured";
+    let _serial = live_support::serial();
+    let explicit = std::env::var("ETGOLD_TEST_SERVER")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let mut et_dir = std::env::var("ETGOLD_ET_DIR").map_or_else(
+        |_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("etlegacy"),
+        PathBuf::from,
+    );
+    let mut _server = None;
+    let server_addr: SocketAddr = if let Some(val) = explicit {
+        val.trim()
             .parse()
-            .expect("ETGOLD_TEST_SERVER must be a valid SocketAddr like 127.0.0.1:27969"),
-        _ => {
-            let et_dir = std::env::var("ETGOLD_ET_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|_| {
-                    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("etlegacy")
-                });
-            let etlded_path = et_dir.join("etlded.x86_64");
-            if !etlded_path.exists() {
-                eprintln!(
-                    "SKIP live_etlded_handshake_and_snapshots_if_configured: neither ETGOLD_TEST_SERVER nor {} present",
-                    etlded_path.display()
-                );
-                return;
-            }
-            // Only probe localhost:27969 if a server is already listening there.
-            SocketAddr::from(([127, 0, 0, 1], 27969))
-        }
+            .expect("ETGOLD_TEST_SERVER must be a valid SocketAddr like 127.0.0.1:27969")
+    } else {
+        let Some(env) = live_support::live_env(test) else {
+            return;
+        };
+        let options = live_support::ServerOptions {
+            sv_pure: 1,
+            ..live_support::ServerOptions::default()
+        };
+        let server = live_support::EtldedServer::start(&env, &options);
+        et_dir = env.et_dir;
+        let addr = server.addr;
+        _server = Some(server);
+        addr
     };
+
+    // The server was asked for explicitly or started here: silence is a failure, not a skip.
+    let status = live_support::query_status(server_addr, 5)
+        .unwrap_or_else(|| panic!("no getstatus reply from {server_addr}"));
+    assert_eq!(status.info.get("protocol"), Some("84"));
+    assert!(status.info.get("mapname").is_some(), "{:?}", status.info);
 
     let cfg = NetClientConfig {
         auto_send_cp: false,
         ..NetClientConfig::default()
     };
     let mut client = NetClient::bind_ephemeral(cfg).unwrap();
-
-    // Probe server with getstatus first; skip cleanly if no server is listening.
-    let status = client
-        .query_server_status(server_addr, Duration::from_millis(500))
-        .unwrap();
-    let Some(status) = status else {
-        eprintln!(
-            "SKIP live_etlded_handshake_and_snapshots_if_configured: no server responded at {server_addr}"
-        );
-        return;
-    };
-    assert_eq!(status.info.get("protocol").unwrap_or("84"), "84");
-
     client.connect(server_addr).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut got_gamestate = false;
     let mut snapshot_count = 0usize;
 
-    let et_dir = std::env::var("ETGOLD_ET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("etlegacy")
-        });
     let mut vfs = if et_dir.join("etmain").is_dir() {
         Vfs::mount(VfsConfig::new(&et_dir, &et_dir, "etmain")).ok()
     } else {
@@ -731,12 +744,10 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
     {
         assert_eq!(client.config().profile, ProtocolProfile::EtLegacy);
     }
-    let _ = client.disconnect();
     assert!(got_gamestate, "expected svc_gamestate from live etlded");
-    assert!(
-        snapshot_count >= 1,
-        "expected at least 1 valid snapshot from live etlded"
-    );
+    assert_eq!(snapshot_count, 3, "valid snapshots from live etlded");
+    assert_eq!(client.state(), ConnectionState::Active);
+    let _ = client.disconnect();
 }
 
 fn poll_until<F>(client: &mut NetClient, timeout: Duration, mut pred: F) -> Vec<ClientEvent>

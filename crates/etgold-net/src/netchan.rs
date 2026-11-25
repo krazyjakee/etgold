@@ -574,4 +574,242 @@ mod tests {
         let pkt = client.process(&datagrams[2]).unwrap().unwrap();
         assert_eq!(pkt.payload, exact);
     }
+
+    // ---- Issue #186: known answers, hostile framing, reordering and overflow -----------------
+
+    #[test]
+    fn xor_scramblers_match_hand_computed_cl_netchan_vectors() {
+        // CL_Netchan_Encode with challenge ^ serverId ^ messageAcknowledge == 0 and the
+        // acknowledged server command "A": key ^= 'A' << (i & 1) from byte 12 on, i.e.
+        // 0x41, 0x41 ^ 0x82, ^ 0x41, ^ 0x82.
+        let mut buf = [0u8; 16];
+        netchan_encode(&mut buf, 0x7700, 0x5500, 0x2200, "A", false);
+        assert_eq!(buf[..12], [0u8; 12]);
+        assert_eq!(buf[12..], [0x41u8, 0xC3, 0x82, 0x00]);
+
+        // CL_Netchan_Decode: only the low byte of challenge ^ sequence seeds the key and the
+        // first 4 payload bytes (the reliable acknowledge) stay clear.
+        let mut buf = [0u8; 8];
+        netchan_decode(&mut buf, 0x1234_5600, 0x101, "A", false);
+        assert_eq!(buf, [0, 0, 0, 0, 0x40, 0xC2, 0x83, 0x01]);
+
+        // An empty command leaves the key constant.
+        let mut buf = [0u8; 8];
+        netchan_decode(&mut buf, 0, 0x5A, "", false);
+        assert_eq!(buf, [0, 0, 0, 0, 0x5A, 0x5A, 0x5A, 0x5A]);
+
+        // Payloads that end at the start offset are untouched.
+        let mut short = [0xEEu8; CL_ENCODE_START];
+        netchan_encode(&mut short, 1, 2, 3, "A", false);
+        assert_eq!(short, [0xEE; CL_ENCODE_START]);
+        let mut short = [0xEEu8; CL_DECODE_START];
+        netchan_decode(&mut short, 1, 2, "A", false);
+        assert_eq!(short, [0xEE; CL_DECODE_START]);
+    }
+
+    #[test]
+    fn header_variants_read_huffman_acknowledges_and_reject_truncation() {
+        let mut msg = MsgWriter::new(64);
+        msg.write_long(9).unwrap(); // server_id
+        msg.write_long(10).unwrap(); // message_acknowledge
+        msg.write_long(11).unwrap(); // reliable_acknowledge
+        msg.write_string("payload").unwrap();
+        let plain = msg.into_bytes();
+
+        let mut seen = None;
+        let lookup = |rel_ack: i32| {
+            seen = Some(rel_ack);
+            "cmd"
+        };
+        let mut via_header = plain.clone();
+        netchan_encode_from_header(&mut via_header, 77, false, lookup).unwrap();
+        assert_eq!(seen, Some(11));
+        let mut direct = plain.clone();
+        netchan_encode(&mut direct, 77, 9, 10, "cmd", false);
+        assert_eq!(via_header, direct);
+
+        // Server -> client: the first long is the reliable acknowledge.
+        let mut seen = None;
+        let lookup = |rel_ack: i32| {
+            seen = Some(rel_ack);
+            "cmd"
+        };
+        let mut via_header = plain.clone();
+        let rel_ack = netchan_decode_from_header(&mut via_header, 77, 5, true, lookup).unwrap();
+        assert_eq!((rel_ack, seen), (9, Some(9)));
+        let mut direct = plain.clone();
+        netchan_decode(&mut direct, 77, 5, "cmd", true);
+        assert_eq!(via_header, direct);
+
+        // Short client payloads are not scrambled and never consult the command table.
+        let mut tiny = vec![1u8; CL_ENCODE_START];
+        netchan_encode_from_header(&mut tiny, 77, false, |_| panic!("no lookup")).unwrap();
+        assert_eq!(tiny, vec![1u8; CL_ENCODE_START]);
+        // A server payload too short for its reliable acknowledge is an error.
+        let res = netchan_decode_from_header(&mut [], 77, 5, false, |_| "x");
+        assert!(matches!(res, Err(NetError::UnexpectedEof(_))));
+    }
+
+    fn header(sequence: u32) -> Vec<u8> {
+        sequence.to_le_bytes().to_vec()
+    }
+
+    fn fragment(sequence: u32, start: i16, len: i16, data: &[u8]) -> Vec<u8> {
+        let mut pkt = header(sequence | FRGMNT_BIT);
+        pkt.extend_from_slice(&start.to_le_bytes());
+        pkt.extend_from_slice(&len.to_le_bytes());
+        pkt.extend_from_slice(data);
+        pkt
+    }
+
+    fn invalid(res: Result<Option<NetchanPacket>, NetError>) -> bool {
+        matches!(res, Err(NetError::InvalidNetchan(_)))
+    }
+
+    #[test]
+    fn runts_missing_qport_and_bad_fragment_headers_are_rejected() {
+        for side in [NetSource::Client, NetSource::Server] {
+            let mut chan = Netchan::new(side, 1);
+            assert!(invalid(chan.process(&[])), "{side:?}");
+            assert!(invalid(chan.process(&[1, 0, 0])), "{side:?}");
+        }
+
+        // Client -> server packets must carry the 2-byte qport.
+        let mut server = Netchan::new(NetSource::Server, 0);
+        assert!(invalid(server.process(&header(1))));
+        assert!(invalid(server.process(&[1, 0, 0, 0, 0x39])));
+        let mut with_qport = header(1);
+        with_qport.extend_from_slice(&27961u16.to_le_bytes());
+        with_qport.extend_from_slice(b"data");
+        let pkt = server.process(&with_qport).unwrap().unwrap();
+        assert_eq!(pkt.payload, b"data");
+
+        let mut client = Netchan::new_client(1);
+        // Fragment bit set but the 4-byte fragment header is cut short.
+        let mut cut = header(1 | FRGMNT_BIT);
+        cut.extend_from_slice(&[0, 0, 4]);
+        assert!(invalid(client.process(&cut)));
+        // Negative fragment start / length.
+        assert!(invalid(client.process(&fragment(1, -1, 4, b"abcd"))));
+        assert!(invalid(client.process(&fragment(1, 0, -4, b"abcd"))));
+        // Fragment length larger than the datagram.
+        assert!(invalid(client.process(&fragment(1, 0, 100, b"abcd"))));
+        // None of the rejected packets advanced the channel.
+        assert_eq!(client.incoming_sequence, 0);
+        let pkt = client.process(&fragment(1, 0, 4, b"abcd")).unwrap().unwrap();
+        assert_eq!(pkt.sequence, 1);
+        assert_eq!(pkt.payload, b"abcd");
+    }
+
+    #[test]
+    fn duplicate_and_out_of_order_sequences_are_dropped_and_gaps_counted() {
+        let mut chan = Netchan::new_client(1);
+        let pkt = |seq: u32| {
+            let mut p = header(seq);
+            p.push(seq as u8);
+            p
+        };
+        assert_eq!(chan.process(&pkt(5)).unwrap().unwrap().dropped, 4);
+        assert!(chan.process(&pkt(5)).unwrap().is_none(), "duplicate");
+        assert!(chan.process(&pkt(3)).unwrap().is_none(), "stale");
+        let next = chan.process(&pkt(6)).unwrap().unwrap();
+        assert_eq!((next.sequence, next.dropped), (6, 0));
+        assert_eq!(next.payload, vec![6]);
+        let gap = chan.process(&pkt(9)).unwrap().unwrap();
+        assert_eq!((gap.sequence, gap.dropped), (9, 2));
+        assert_eq!((chan.incoming_sequence, chan.dropped), (9, 2));
+    }
+
+    fn three_fragments(sequence: i32) -> (Vec<u8>, Vec<Vec<u8>>) {
+        let mut server = Netchan::new(NetSource::Server, 0);
+        server.outgoing_sequence = sequence;
+        let payload: Vec<u8> = (0..3000u32).map(|i| (i * 7 + sequence as u32) as u8).collect();
+        let datagrams = server.transmit_all(&payload).unwrap();
+        assert_eq!(datagrams.len(), 3); // 1300 + 1300 + 400
+        assert_eq!(server.outgoing_sequence, sequence + 1);
+        (payload, datagrams)
+    }
+
+    #[test]
+    fn reordered_or_missing_fragments_never_deliver_a_corrupt_message() {
+        let (_, first) = three_fragments(1);
+        let mut client = Netchan::new_client(1);
+        // Middle fragment first: its offset does not match what was collected (0), dropped.
+        assert!(client.process(&first[1]).unwrap().is_none());
+        assert!(client.process(&first[0]).unwrap().is_none());
+        // The last fragment now arrives with a hole before it: still incomplete.
+        assert!(client.process(&first[2]).unwrap().is_none());
+        assert_eq!(client.incoming_sequence, 0, "nothing delivered");
+
+        // The next message reassembles from scratch even after the broken one.
+        let (payload, second) = three_fragments(2);
+        assert!(client.process(&second[0]).unwrap().is_none());
+        assert!(client.process(&second[1]).unwrap().is_none());
+        let pkt = client.process(&second[2]).unwrap().unwrap();
+        assert_eq!((pkt.sequence, pkt.dropped), (2, 1));
+        assert_eq!(pkt.payload, payload);
+
+        // A late fragment of the abandoned message is now stale.
+        assert!(client.process(&first[1]).unwrap().is_none());
+        assert_eq!(client.incoming_sequence, 2);
+    }
+
+    #[test]
+    fn interleaved_fragments_never_splice_two_messages() {
+        let (_, old) = three_fragments(1);
+        let (_, new) = three_fragments(2);
+        let mut client = Netchan::new_client(1);
+        // `Netchan_Process` keeps one reassembly buffer and restarts it whenever the fragment
+        // sequence changes, so interleaving loses both messages instead of mixing them.
+        for dgram in [&old[0], &new[0], &old[1], &new[1], &old[2], &new[2]] {
+            assert!(client.process(dgram).unwrap().is_none());
+        }
+        assert_eq!(client.incoming_sequence, 0);
+
+        // The next complete message still gets through.
+        let (payload, resent) = three_fragments(3);
+        assert!(client.process(&resent[0]).unwrap().is_none());
+        assert!(client.process(&resent[1]).unwrap().is_none());
+        let pkt = client.process(&resent[2]).unwrap().unwrap();
+        assert_eq!(pkt.sequence, 3);
+        assert_eq!(pkt.payload, payload);
+    }
+
+    #[test]
+    fn server_side_reassembles_client_fragments_after_the_qport() {
+        let mut client = Netchan::new_client(0xBEEF);
+        let payload: Vec<u8> = (0..2700u32).map(|i| (i % 251) as u8).collect();
+        let datagrams = client.transmit_all(&payload).unwrap();
+        assert_eq!(datagrams.len(), 3);
+        assert!(datagrams.iter().all(|d| d[4..6] == 0xBEEFu16.to_le_bytes()));
+        let mut server = Netchan::new(NetSource::Server, 0);
+        assert!(server.process(&datagrams[0]).unwrap().is_none());
+        assert!(server.process(&datagrams[1]).unwrap().is_none());
+        let pkt = server.process(&datagrams[2]).unwrap().unwrap();
+        assert_eq!(pkt.payload, payload);
+    }
+
+    #[test]
+    fn oversized_messages_are_rejected_on_both_ends() {
+        let mut server = Netchan::new(NetSource::Server, 0);
+        let too_big = vec![0u8; MAX_MSGLEN + 1];
+        let res = server.transmit(&too_big);
+        assert!(matches!(res, Err(NetError::InvalidNetchan(_))));
+
+        // A hostile peer streaming full-size fragments past MAX_MSGLEN.
+        let mut client = Netchan::new_client(1);
+        let chunk = vec![0x5Au8; FRAGMENT_SIZE];
+        let mut start = 0usize;
+        let res = loop {
+            let pkt = fragment(1, start as i16, FRAGMENT_SIZE as i16, &chunk);
+            match client.process(&pkt) {
+                Ok(None) => start += FRAGMENT_SIZE,
+                other => break other,
+            }
+            assert!(start <= MAX_MSGLEN, "overflow must be detected");
+        };
+        assert!(invalid(res));
+        assert!(start + FRAGMENT_SIZE > MAX_MSGLEN);
+        assert_eq!(client.incoming_sequence, 0);
+    }
 }

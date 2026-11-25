@@ -61,6 +61,25 @@ ETGOLD_REQUIRE_LIVE=1 cargo test -p etgold-cgame --test live_etlded -- --nocaptu
 ETGOLD_REQUIRE_LIVE=1 cargo test -p etgold-cgame --test live_etlded live_matrix_legacy_pure1_fps40_fixed1 -- --nocapture
 ```
 
+## #186: protocol wire vectors and live download tests
+
+- `crates/etgold-net/tests/wire_vectors.rs` pins byte-exact protocol 84 vectors (Huffman code
+  table, compressed `connect`, client/server XOR scrambling, entity/playerstate/usercmd deltas,
+  gamestate, snapshot and download messages) for both 2.60b and ET:Legacy profiles. They are
+  derived from the ET:Legacy C source by `wire_vectors_derive.py` (a Python port; provenance is
+  noted per vector). Regenerate with `python3 -I crates/etgold-net/tests/wire_vectors_derive.py`
+  after a reference bump and diff the output against the pinned bytes.
+- `crates/etgold-net/tests/live_download.rs` starts a real `etlded`, serves a test-generated
+  `.pk3` over UDP and an HTTP redirect, and checks that `pak0` is refused. It uses the same gating
+  as above:
+
+```bash
+ETGOLD_LIVE=1 cargo test -p etgold-net --test live_download --test protocol_integration -- --test-threads=1
+```
+
+- Fuzzing (`fuzz/`, nightly): `cargo +nightly fuzz build fuzz_net_packets`, then a short run over
+  the seed corpus in `fuzz/corpus/fuzz_net_packets/` (see `fuzz/README.md`).
+
 ## #112: coverage oracles
 
 ### Strict `.dm_84` replay audit
