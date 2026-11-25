@@ -8,6 +8,7 @@ pub mod command_map;
 pub mod compass;
 pub mod connection;
 pub mod console;
+pub mod controller_ui;
 pub mod credits;
 pub mod crosshair;
 pub mod damage;

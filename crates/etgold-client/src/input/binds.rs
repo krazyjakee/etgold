@@ -481,7 +481,23 @@ impl KeyBindTable {
         table.bind(InputKey::Key(KeyCode::F3), "ready");
         table.bind(InputKey::Key(KeyCode::Backquote), "toggleconsole");
 
+        // Out-of-the-box Standard FPS controller bindings (`PAD0_*`).
+        super::controller::apply_controller_button_preset(
+            &mut table,
+            super::controller::ControllerButtonPreset::StandardFps,
+        );
+
         table
+    }
+
+    /// Removes all gamepad (`PAD0_*`) bindings while keeping keyboard & mouse bindings intact.
+    pub fn unbind_pad_keys(&mut self) {
+        self.binds.retain(|k, _| !matches!(k, InputKey::Pad(_)));
+    }
+
+    /// Removes all keyboard & mouse bindings while keeping gamepad (`PAD0_*`) bindings intact.
+    pub fn unbind_keyboard_mouse_keys(&mut self) {
+        self.binds.retain(|k, _| matches!(k, InputKey::Pad(_)));
     }
 
     /// Binds an [`InputKey`] to a Quake command string.
@@ -556,13 +572,22 @@ impl KeyBindTable {
         entries
     }
 
-    /// Finds the first key currently bound to `command` (ASCII case-insensitive).
+    /// Finds the first key currently bound to `command` (ASCII case-insensitive), preferring
+    /// keyboard/mouse bindings over gamepad bindings when both exist.
     #[must_use]
     pub fn key_for_command(&self, command: &str) -> Option<InputKey> {
-        self.sorted_entries()
-            .into_iter()
-            .find(|(_, cmd)| cmd.eq_ignore_ascii_case(command))
-            .map(|(key, _)| key)
+        let mut fallback = None;
+        for (key, cmd) in self.sorted_entries() {
+            if cmd.eq_ignore_ascii_case(command) {
+                if !matches!(key, InputKey::Pad(_)) {
+                    return Some(key);
+                }
+                if fallback.is_none() {
+                    fallback = Some(key);
+                }
+            }
+        }
+        fallback
     }
 
     /// Serializes all bindings as standard `bind <KEY> "<command>"` `.cfg` lines.

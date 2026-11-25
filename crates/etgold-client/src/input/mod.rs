@@ -9,6 +9,7 @@
 //! - [`cvars`]: cvar / command registration.
 
 pub mod binds;
+pub mod controller;
 pub mod cursor;
 pub mod cvars;
 pub mod gamepad;
@@ -30,6 +31,11 @@ use crate::cmd::CmdSystems;
 use crate::ui::CvarStore;
 
 pub use binds::{InputKey, KeyBindTable, PadKey};
+pub use controller::{
+    ConnectedGamepadInfo, ControllerButtonPreset, ControllerGlyphStyle, ControllerRumbleQueue,
+    GamepadTelemetry, RumblePulse, StickLayout, apply_controller_button_preset, apply_stick_layout,
+    friendly_action_label,
+};
 pub use gamepad::PadKeyInput;
 pub use keyboard::BindKeyInput;
 pub use movement::{DoubleTapState, JoystickSettings, MouseFilter};
@@ -366,6 +372,36 @@ impl InputSettings {
         if let Some(v) = finite("in_joystickThreshold") {
             joy.threshold = v.clamp(0.0, 0.99);
         }
+        if let Some(v) = finite("in_joyLeftDeadzone") {
+            joy.left_deadzone = v.clamp(0.0, 0.60);
+        }
+        if let Some(v) = finite("in_joyRightDeadzone") {
+            joy.right_deadzone = v.clamp(0.0, 0.60);
+        }
+        if let Some(v) = finite("in_joyTriggerThreshold") {
+            joy.trigger_threshold = v.clamp(0.02, 0.95);
+        }
+        if let Some(v) = finite("in_joyResponseCurve") {
+            joy.response_curve = v.clamp(1.0, 3.5);
+        }
+        if let Some(v) = finite("in_joyTurnAccel") {
+            joy.turn_accel = v.clamp(1.0, 3.0);
+        }
+        if let Some(v) = finite("in_joyZoomScale") {
+            joy.zoom_scale = v.clamp(0.1, 1.5);
+        }
+        if let Some(v) = cvars.get_bool("in_joyRumble") {
+            joy.rumble = v;
+        }
+        if let Some(v) = finite("in_joyRumbleStrength") {
+            joy.rumble_strength = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = cvars.get_i32("in_joyGlyphStyle") {
+            joy.glyph_style = v.clamp(0, 3);
+        }
+        if let Some(v) = cvars.get_i32("in_joyPreset") {
+            joy.preset = v.clamp(0, 4);
+        }
         if let Some(v) = cvars.get_bool("in_joystickUseAnalog") {
             joy.use_analog = v;
         }
@@ -611,7 +647,7 @@ impl InputState {
 
         if settings.joy.enabled && settings.joy.use_analog {
             let axes = self.joystick_axes;
-            movement::joystick_move(
+            movement::joystick_move_scaled(
                 &mut self.view_angles_deg,
                 &mut cmd,
                 &axes,
@@ -620,6 +656,7 @@ impl InputState {
                 strafe,
                 self.buttons.is_active("mlook"),
                 settings.cl_anglespeedkey,
+                self.cgame_sensitivity,
                 &settings.joy,
             );
         }
@@ -766,6 +803,8 @@ impl Plugin for EtInputPlugin {
             .init_resource::<InputState>()
             .init_resource::<BindKeyInput>()
             .init_resource::<PadKeyInput>()
+            .init_resource::<GamepadTelemetry>()
+            .init_resource::<ControllerRumbleQueue>()
             .add_message::<ConsoleCommandEvent>()
             .configure_sets(PreUpdate, InputSets::Translate.after(InputSystems))
             .add_systems(Startup, cvars::register_input_cvars_system)
@@ -785,7 +824,7 @@ impl Plugin for EtInputPlugin {
                     poll_input_system.before(CmdSystems::Execute),
                     build_usercmd_system.after(CmdSystems::Execute),
                     cursor::input_local_commands_system.after(CmdSystems::Execute),
-                    gamepad::capture_pad_remap_system,
+                    controller::gamepad_rumble_system.after(build_usercmd_system),
                 ),
             )
             .add_plugins((cursor::CursorGrabPlugin, pacing::FramePacingPlugin));
@@ -820,10 +859,18 @@ fn poll_input_system(
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut cursor_warped: Local<bool>,
     mut state: ResMut<InputState>,
+    mut telemetry: ResMut<GamepadTelemetry>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     shoutcaster: Option<Res<crate::ui::shoutcaster::ShoutcasterState>>,
 ) {
     state.advance_frame_time(real_time.elapsed().as_millis() as u64);
+
+    if bind_keys.keys.get_just_pressed().next().is_some()
+        || mouse_buttons.get_just_pressed().next().is_some()
+        || mouse_motion.delta.length_squared() > 4.0
+    {
+        telemetry.last_input_was_gamepad = false;
+    }
 
     // Console toggle (`toggleconsole`, typically `~` / Backquote) works regardless of UI focus.
     if keys.just_pressed(KeyCode::Backquote) {
