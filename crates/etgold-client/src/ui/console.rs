@@ -23,6 +23,7 @@ use etgold_cvar::{CvarRegistry, strip_colors};
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CommandRegistry, CompletionContext, complete_line};
 use crate::input::{ConsoleCommandEvent, InputKey};
+use crate::render::CrosshairShaderInfo;
 use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays, UiScreen};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_ingame_frame, et_subwindow, et_tab_button,
@@ -621,6 +622,7 @@ pub fn render_console_and_devtools_system(
     session: Res<ClientGameSession>,
     netgraph: Res<NetGraphHistory>,
     mut devtools: ResMut<DevToolsState>,
+    crosshair_shader: Option<Res<CrosshairShaderInfo>>,
     mut clipboard: Option<ResMut<EguiClipboard>>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
 ) {
@@ -729,8 +731,15 @@ pub fn render_console_and_devtools_system(
             ctx,
             &mut devtools,
             &mut cvars.0,
+            crosshair_shader.as_deref(),
             &mut overlays.show_dev_tools,
         );
+    }
+
+    if devtools.show_shader_names
+        && let Some(shader_info) = crosshair_shader.as_deref()
+    {
+        render_shader_overlay_hud(ctx, shader_info);
     }
 }
 
@@ -1172,10 +1181,49 @@ fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: 
     }
 }
 
+fn render_shader_overlay_hud(ctx: &egui::Context, info: &CrosshairShaderInfo) {
+    let viewport = ctx.viewport_rect();
+    egui::Area::new(egui::Id::new("etgold_shader_overlay_hud"))
+        .fixed_pos(egui::pos2((viewport.width() * 0.5 - 210.0).max(8.0), 36.0))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            et_ingame_frame().show(ui, |ui| {
+                ui.set_min_width(400.0);
+                let name = info.shader_name.as_deref().unwrap_or("(no BSP face hit)");
+                ui.label(
+                    egui::RichText::new(format!("SHADER: {name}"))
+                        .monospace()
+                        .strong()
+                        .size(12.5)
+                        .color(egui_colors::ACCENT_GOLD),
+                );
+                let lm_str = info
+                    .lightmap_num
+                    .map_or_else(|| "none".to_owned(), |n| n.to_string());
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Dist: {:.1}u  |  Face: {}  |  LM: {}  |  Cluster: {}  |  Surf: 0x{:x}  Cont: 0x{:x}",
+                        info.distance,
+                        info.face_type.unwrap_or("-"),
+                        lm_str,
+                        info.cluster,
+                        info.surface_flags,
+                        info.contents,
+                    ))
+                    .monospace()
+                    .size(11.0)
+                    .color(egui_colors::TEXT_MUTED),
+                );
+            });
+        });
+}
+
 fn render_dev_tools_window(
     ctx: &egui::Context,
     devtools: &mut DevToolsState,
     cvars: &mut CvarRegistry,
+    crosshair_shader: Option<&CrosshairShaderInfo>,
     open: &mut bool,
 ) {
     let mut close = false;
@@ -1185,7 +1233,7 @@ fn render_dev_tools_window(
         .frame(et_ingame_frame())
         .collapsible(false)
         .resizable(true)
-        .default_size([460.0, 440.0])
+        .default_size([480.0, 460.0])
         .show(ctx, |ui| {
             et_titlebar(ui, "DEV TOOLS — BSP / SHADER & ENTITY INSPECTOR", |ui| {
                 if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -1234,89 +1282,133 @@ fn render_dev_tools_window(
                     }
                     ui.checkbox(&mut devtools.show_shader_names, "Shader Overlay");
                 });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if et_button(ui, "RESET ALL", egui::vec2(86.0, 20.0)).clicked() {
+                        devtools.wireframe = false;
+                        devtools.show_tris = false;
+                        devtools.show_bboxes = false;
+                        devtools.lock_pvs = false;
+                        devtools.lightmaps_only = false;
+                        devtools.show_shader_names = false;
+                        for name in [
+                            "r_wireframe",
+                            "r_showtris",
+                            "r_showbboxes",
+                            "r_lockpvs",
+                            "r_lightmap",
+                        ] {
+                            let _ = cvars.force_set(name, "0");
+                        }
+                    }
+                    if devtools.show_shader_names
+                        && let Some(info) = crosshair_shader
+                    {
+                        let hit = info.shader_name.as_deref().unwrap_or("(none)");
+                        ui.label(
+                            egui::RichText::new(format!("Aim: {hit} ({:.0}u)", info.distance))
+                                .monospace()
+                                .size(11.5)
+                                .color(egui_colors::ACCENT_GOLD),
+                        );
+                    }
+                });
             });
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "ENTITY INSPECTOR ({})",
-                        devtools.inspected_entities.len()
-                    ))
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut devtools.entity_filter)
-                        .desired_width(150.0)
-                        .hint_text("filter id / type"),
-                );
-            });
-
-            let filter = devtools.entity_filter.trim().to_ascii_lowercase();
-            egui::ScrollArea::vertical()
-                .max_height(180.0)
-                .show(ui, |ui| {
-                    for ent in &devtools.inspected_entities {
-                        if !filter.is_empty()
-                            && !ent.entity_num.to_string().contains(&filter)
-                            && !ent.entity_type.to_ascii_lowercase().contains(&filter)
-                            && !ent.model_info.to_ascii_lowercase().contains(&filter)
-                        {
-                            continue;
-                        }
-                        let selected = devtools.selected_entity_num == Some(ent.entity_num);
-                        let label = format!(
-                            "#{:04}  {}  ({:.0}, {:.0}, {:.0})",
-                            ent.entity_num,
-                            ent.entity_type,
-                            ent.origin[0],
-                            ent.origin[1],
-                            ent.origin[2]
+            et_subwindow(
+                ui,
+                &format!("ENTITY INSPECTOR ({})", devtools.inspected_entities.len()),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut devtools.entity_filter)
+                                .desired_width(180.0)
+                                .hint_text("filter id / type / model"),
                         );
-                        if ui.selectable_label(selected, label).clicked() {
-                            devtools.selected_entity_num = Some(ent.entity_num);
+                        if et_button(ui, "CLEAR", egui::vec2(58.0, 20.0)).clicked() {
+                            devtools.entity_filter.clear();
+                            devtools.selected_entity_num = None;
                         }
-                    }
-                });
+                    });
+                    ui.add_space(4.0);
 
-            if let Some(sel) = devtools.selected_entity_num
-                && let Some(ent) = devtools
-                    .inspected_entities
-                    .iter()
-                    .find(|e| e.entity_num == sel)
-            {
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Entity #{} — {}",
-                        ent.entity_num, ent.entity_type
-                    ))
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-                );
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Origin: [{:.1}, {:.1}, {:.1}]   Angles: [{:.1}, {:.1}, {:.1}]",
-                        ent.origin[0],
-                        ent.origin[1],
-                        ent.origin[2],
-                        ent.angles[0],
-                        ent.angles[1],
-                        ent.angles[2]
-                    ))
-                    .monospace()
-                    .size(12.0),
-                );
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Model/Shader: {}  |  {}",
-                        ent.model_info, ent.detail
-                    ))
-                    .size(12.0)
-                    .color(egui_colors::TEXT_MUTED),
-                );
-            }
+                    let filter = devtools.entity_filter.trim().to_ascii_lowercase();
+                    egui::ScrollArea::vertical()
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            if devtools.inspected_entities.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "No live snapshot entities (join a match or replay a .dm_84 demo).",
+                                    )
+                                    .size(11.5)
+                                    .color(egui_colors::TEXT_MUTED),
+                                );
+                                return;
+                            }
+                            for ent in &devtools.inspected_entities {
+                                if !filter.is_empty()
+                                    && !ent.entity_num.to_string().contains(&filter)
+                                    && !ent.entity_type.to_ascii_lowercase().contains(&filter)
+                                    && !ent.model_info.to_ascii_lowercase().contains(&filter)
+                                {
+                                    continue;
+                                }
+                                let selected = devtools.selected_entity_num == Some(ent.entity_num);
+                                let label = format!(
+                                    "#{:04}  {}  ({:.0}, {:.0}, {:.0})",
+                                    ent.entity_num,
+                                    ent.entity_type,
+                                    ent.origin[0],
+                                    ent.origin[1],
+                                    ent.origin[2]
+                                );
+                                if ui.selectable_label(selected, label).clicked() {
+                                    devtools.selected_entity_num = Some(ent.entity_num);
+                                }
+                            }
+                        });
+
+                    if let Some(sel) = devtools.selected_entity_num
+                        && let Some(ent) = devtools
+                            .inspected_entities
+                            .iter()
+                            .find(|e| e.entity_num == sel)
+                    {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Entity #{} — {}",
+                                ent.entity_num, ent.entity_type
+                            ))
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Origin: [{:.1}, {:.1}, {:.1}]   Angles: [{:.1}, {:.1}, {:.1}]",
+                                ent.origin[0],
+                                ent.origin[1],
+                                ent.origin[2],
+                                ent.angles[0],
+                                ent.angles[1],
+                                ent.angles[2]
+                            ))
+                            .monospace()
+                            .size(12.0),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Model/Shader: {}  |  {}",
+                                ent.model_info, ent.detail
+                            ))
+                            .size(12.0)
+                            .color(egui_colors::TEXT_MUTED),
+                        );
+                    }
+                },
+            );
         });
     if close {
         *open = false;

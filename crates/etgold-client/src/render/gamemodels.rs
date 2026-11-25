@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_models::lod::DEFAULT_LOD_SCALE;
@@ -13,10 +12,13 @@ use tracing::debug;
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use super::coords::et_to_bevy_pos;
-use super::lighting::MapEntity;
+use super::lighting::{MapEntity, lightgrid_et_tint, quantize_lightgrid_color};
+use super::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
-    ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts, missing_model_placeholder,
+    ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts_q3,
+    missing_model_placeholder,
 };
+use super::presets::RenderSettings;
 use super::sky::SkyPortalCamera;
 
 /// A static `misc_gamemodel` parsed from the BSP entity lump.
@@ -107,12 +109,9 @@ pub struct MiscGameModel {
 }
 
 /// Shared per-path LOD parts (built once per map).
-pub type LodParts = Arc<(
-    Vec<Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>,
-    Arc<Md3LodSet>,
-)>;
+pub type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
 
-fn load_lod_parts(path: &str, ctx: &mut ModelAssetCtx<'_>) -> Option<LodParts> {
+fn load_lod_parts(path: &str, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
     let vfs = ctx.vfs?;
     let set = Md3LodSet::load_from_vfs(vfs, path)
         .map_err(|err| debug!(path, %err, "failed to load model"))
@@ -120,7 +119,7 @@ fn load_lod_parts(path: &str, ctx: &mut ModelAssetCtx<'_>) -> Option<LodParts> {
     let parts: Vec<_> = set
         .lods
         .iter()
-        .map(|m| md3_parts(m, 0, None, ctx))
+        .map(|m| md3_parts_q3(m, 0, None, ctx))
         .collect();
     parts
         .first()
@@ -130,18 +129,68 @@ fn load_lod_parts(path: &str, ctx: &mut ModelAssetCtx<'_>) -> Option<LodParts> {
 
 /// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; missing models get a
 /// magenta debug placeholder. `scale` is the ET-space model scale used for the LOD radius.
+/// When `lightgrid_tint` is provided, each lit surface material is tinted once at spawn time
+/// (cached by `(path, quantized_rgb)` in `tinted_cache`) so static props reflect indoor/outdoor
+/// BSP lightgrid shading without per-frame overhead.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_md3_lod_model(
     commands: &mut Commands,
-    ctx: &mut ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     cache: &mut HashMap<String, Option<LodParts>>,
+    tinted_cache: &mut HashMap<(String, [u8; 3]), LodParts>,
     path: &str,
     transform: Transform,
     scale: glam::Vec3,
+    lightgrid_tint: Option<Color>,
 ) -> Entity {
-    let parts = cache
-        .entry(path.to_ascii_lowercase())
+    let lower = path.to_ascii_lowercase();
+    let base_parts = cache
+        .entry(lower.clone())
         .or_insert_with(|| load_lod_parts(path, ctx))
         .clone();
+    let parts = match (base_parts, lightgrid_tint) {
+        (Some(base), Some(tint)) => {
+            let key = (lower, quantize_lightgrid_color(tint));
+            let tinted = tinted_cache
+                .entry(key)
+                .or_insert_with(|| {
+                    let (lod_parts, set) = &*base;
+                    let tinted_lods = lod_parts
+                        .iter()
+                        .map(|meshes| {
+                            meshes
+                                .iter()
+                                .map(|(mesh, mat)| {
+                                    if mat.receives_lightgrid(ctx.materials, ctx.q3_materials) {
+                                        let orig_color =
+                                            mat.base_color(ctx.materials, ctx.q3_materials);
+                                        let cloned = mat.clone_for_instance(
+                                            ctx.materials,
+                                            ctx.q3_materials,
+                                            ctx.material_animations,
+                                        );
+                                        cloned.apply_lightgrid_tint(
+                                            orig_color,
+                                            tint,
+                                            ctx.materials,
+                                            ctx.q3_materials,
+                                        );
+                                        (mesh.clone(), cloned)
+                                    } else {
+                                        (mesh.clone(), mat.clone())
+                                    }
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    Arc::new((tinted_lods, Arc::clone(set)))
+                })
+                .clone();
+            Some(tinted)
+        }
+        (parts, _) => parts,
+    };
+
     let root = commands
         .spawn((
             Name::new(format!("Model {path}")),
@@ -166,13 +215,14 @@ pub fn spawn_md3_lod_model(
                     ))
                     .id();
                 for (mesh, material) in meshes {
-                    commands.spawn((
-                        Mesh3d(mesh.clone()),
-                        MeshMaterial3d(material.clone()),
+                    material.spawn_child(
+                        commands,
+                        mesh.clone(),
                         Transform::IDENTITY,
-                        NotShadowCaster,
-                        ChildOf(level),
-                    ));
+                        level,
+                        false,
+                        None,
+                    );
                 }
                 levels.push(level);
             }
@@ -212,8 +262,11 @@ pub fn spawn_misc_gamemodels_system(
     mut commands: Commands,
     loaded_map: Res<LoadedMapAssets>,
     vfs_res: Option<Res<MapVfsResource>>,
+    settings: Res<RenderSettings>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut q3_materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut material_animations: ResMut<Q3MaterialAnimations>,
     mut images: ResMut<Assets<Image>>,
     mut textures: ResMut<TextureCache>,
     mut last_bsp: Local<Option<usize>>,
@@ -234,24 +287,31 @@ pub fn spawn_misc_gamemodels_system(
     if spawns.is_empty() {
         return;
     }
-    let mut ctx = ModelAssetCtx {
+    let mut ctx = Q3ModelAssetCtx {
         meshes: &mut meshes,
         materials: &mut materials,
+        q3_materials: &mut q3_materials,
+        material_animations: &mut material_animations,
         images: &mut images,
         textures: &mut textures,
         vfs: vfs_res.as_ref().map(|r| &*r.vfs),
         shaders: vfs_res.as_ref().map(|r| &*r.shaders),
+        settings: &settings,
     };
     let mut cache = HashMap::new();
+    let mut tinted_cache = HashMap::new();
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
+        let lightgrid_tint = Some(lightgrid_et_tint(bsp, spawn.origin));
         let root = spawn_md3_lod_model(
             &mut commands,
             &mut ctx,
             &mut cache,
+            &mut tinted_cache,
             &spawn.model,
             transform,
             spawn.scale,
+            lightgrid_tint,
         );
         commands.entity(root).insert((
             MapEntity,

@@ -9,25 +9,41 @@
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
 
+use bevy::ecs::system::SystemParam;
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use etgold_bsp::BspMap;
+use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{
     CGameModule, CGameRenderEvent, InterpolatedEntity, ItemType, Team as CgTeam, item_by_index,
 };
-use etgold_models::character_file;
+use etgold_models::{MdsModel, character_file};
+use etgold_net::EntityState;
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
 use tracing::debug;
 
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::ClearLoopingSoundsEvent;
-use crate::render::models::et_scale_to_bevy;
+use crate::render::bsp_loader::{LoadedMapAssets, decode_rgba_from_vfs};
+use crate::render::flares::FLARE_TEXTURE;
+use crate::render::lighting::LightgridLit;
+use crate::render::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
+use crate::render::models::{
+    ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, md3_parts_q3, mds_parts_q3,
+    update_bevy_mesh_in_place,
+};
+use crate::render::presets::RenderSettings;
 use crate::render::weapons::{EF_NODRAW, WeaponAssetCache};
 use crate::render::{
     CharacterAnimState, CharacterCache, DEFAULT_CAMERA_NEAR, FreeCamController, InlineBrushModel,
-    MapVfsResource, ModelAssetCtx, SkyPortalCamera, TextureCache, et_angles_to_bevy_quat,
-    et_to_bevy_pos, spawn_player_character, tag_transform_to_bevy,
+    MapVfsResource, SkyPortalCamera, TextureCache, et_angles_to_bevy_quat, et_to_bevy_pos,
+    spawn_player_character, tag_transform_to_bevy,
 };
+use crate::ui::state::{DevToolsState, InspectedEntity, UiOverlays};
+use crate::ui::CvarStore;
 
 /// `entityType_t::ET_GENERAL`.
 pub const ET_GENERAL: i32 = 0;
@@ -39,24 +55,38 @@ pub const ET_ITEM: i32 = 2;
 pub const ET_MISSILE: i32 = 3;
 /// `ET_MOVER`.
 pub const ET_MOVER: i32 = 4;
+/// `ET_BEAM`.
+pub const ET_BEAM: i32 = 5;
 /// `ET_EXPLOSIVE` (breakable brush / model).
 pub const ET_EXPLOSIVE: i32 = 14;
+/// `ET_EF_SPOTLIGHT`.
+pub const ET_EF_SPOTLIGHT: i32 = 15;
 /// `ET_ALARMBOX`.
 pub const ET_ALARMBOX: i32 = 16;
+/// `ET_CORONA` (dynamic/scripted corona entity).
+pub const ET_CORONA: i32 = 17;
 /// `ET_TRAP`.
 pub const ET_TRAP: i32 = 18;
 /// `ET_GAMEMODEL`.
 pub const ET_GAMEMODEL: i32 = 19;
 /// `ET_FLAMEBARREL`.
 pub const ET_FLAMEBARREL: i32 = 21;
+/// `ET_FIRE_COLUMN_SMOKE`.
+pub const ET_FIRE_COLUMN_SMOKE: i32 = 24;
+/// `ET_FLAMETHROWER_CHUNK`.
+pub const ET_FLAMETHROWER_CHUNK: i32 = 26;
 /// `ET_PROP`.
 pub const ET_PROP: i32 = 28;
 /// `ET_CONSTRUCTIBLE`.
 pub const ET_CONSTRUCTIBLE: i32 = 33;
 /// `ET_CONSTRUCTIBLE_MARKER`.
 pub const ET_CONSTRUCTIBLE_MARKER: i32 = 34;
+/// `ET_BEAM_2`.
+pub const ET_BEAM_2: i32 = 37;
 /// `ET_CORPSE` (dead / revivable player body).
 pub const ET_CORPSE: i32 = 41;
+/// `ET_SMOKER` (smoke plume / airstrike canister emitter).
+pub const ET_SMOKER: i32 = 42;
 /// `ET_MG42_BARREL`.
 pub const ET_MG42_BARREL: i32 = 44;
 /// `ET_AAGUN`.
@@ -65,6 +95,12 @@ pub const ET_AAGUN: i32 = 50;
 pub const ET_CABINET_H: i32 = 51;
 /// `ET_CABINET_A` (ammo supply stand).
 pub const ET_CABINET_A: i32 = 52;
+
+/// Minimum Battle Sense skill level (`SK_BATTLE_SENSE`) required for trap-awareness enemy
+/// landmine detection in W:ET (`CG_Missile`).
+pub const BATTLE_SENSE_MINE_REVEAL_LEVEL: u8 = 4;
+/// Proximity radius (Quake units) within which Battle Sense Level 4 reveals enemy landmines.
+pub const BATTLE_SENSE_MINE_REVEAL_DIST: f32 = 512.0;
 
 /// `PW_OPS_DISGUISED`.
 const PW_OPS_DISGUISED: i32 = 7;
@@ -91,7 +127,7 @@ const PLAYER_CENTER_HEIGHT: f32 = 12.0;
 /// How `CG_AddCEntity` draws an `entityType_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EntityVisualKind {
-    /// Not drawn (triggers, indicators, speakers, beams, flame chunks, ...).
+    /// Not drawn (triggers, indicators, speakers, ...).
     Hidden,
     /// `CG_Player` (`ET_PLAYER`, `ET_CORPSE`).
     Character,
@@ -106,6 +142,16 @@ pub enum EntityVisualKind {
     Constructible,
     /// `CG_Cabinet`: supply stand model (`true` = health).
     Cabinet(bool),
+    /// `CG_Beam` (`ET_BEAM`, `ET_BEAM_2`).
+    Beam,
+    /// `CG_AddFlameChunks` (`ET_FLAMETHROWER_CHUNK`).
+    FlamethrowerChunk,
+    /// `CG_Spotlight` (`ET_EF_SPOTLIGHT`).
+    Spotlight,
+    /// `CG_Smoker` (`ET_SMOKER`, `ET_FIRE_COLUMN_SMOKE`).
+    Smoke,
+    /// `CG_Corona` (`ET_CORONA` dynamic / scripted coronas).
+    Corona,
 }
 
 /// [`EntityVisualKind`] for an `entityType_t`.
@@ -128,7 +174,60 @@ pub const fn entity_visual_kind(e_type: i32) -> EntityVisualKind {
         ET_CONSTRUCTIBLE => EntityVisualKind::Constructible,
         ET_CABINET_H => EntityVisualKind::Cabinet(true),
         ET_CABINET_A => EntityVisualKind::Cabinet(false),
+        ET_BEAM | ET_BEAM_2 => EntityVisualKind::Beam,
+        ET_FLAMETHROWER_CHUNK => EntityVisualKind::FlamethrowerChunk,
+        ET_EF_SPOTLIGHT => EntityVisualKind::Spotlight,
+        ET_SMOKER | ET_FIRE_COLUMN_SMOKE => EntityVisualKind::Smoke,
+        ET_CORONA => EntityVisualKind::Corona,
         _ => EntityVisualKind::Hidden,
+    }
+}
+
+/// Human-readable W:ET `entityType_t` label for Dev Tools Entity Inspector.
+#[must_use]
+pub const fn entity_type_name(e_type: i32) -> &'static str {
+    match e_type {
+        ET_GENERAL => "ET_GENERAL",
+        ET_PLAYER => "ET_PLAYER",
+        ET_ITEM => "ET_ITEM",
+        ET_MISSILE => "ET_MISSILE",
+        ET_MOVER => "ET_MOVER",
+        ET_BEAM => "ET_BEAM",
+        6 => "ET_PORTAL",
+        7 => "ET_SPEAKER",
+        9 => "ET_TELEPORT_TRIGGER",
+        10 => "ET_INVISIBLE",
+        12 => "ET_OID_TRIGGER",
+        13 => "ET_EXPLOSIVE_INDICATOR",
+        ET_EXPLOSIVE => "ET_EXPLOSIVE",
+        ET_EF_SPOTLIGHT => "ET_EF_SPOTLIGHT",
+        ET_ALARMBOX => "ET_ALARMBOX",
+        ET_CORONA => "ET_CORONA",
+        ET_TRAP => "ET_TRAP",
+        ET_GAMEMODEL => "ET_GAMEMODEL",
+        ET_FLAMEBARREL => "ET_FLAMEBARREL",
+        ET_FIRE_COLUMN_SMOKE => "ET_FIRE_COLUMN_SMOKE",
+        25 => "ET_RAMJET",
+        ET_FLAMETHROWER_CHUNK => "ET_FLAMETHROWER_CHUNK",
+        ET_PROP => "ET_PROP",
+        30 => "ET_CAMERA",
+        32 => "ET_CONSTRUCTIBLE_INDICATOR",
+        ET_CONSTRUCTIBLE => "ET_CONSTRUCTIBLE",
+        ET_CONSTRUCTIBLE_MARKER => "ET_CONSTRUCTIBLE_MARKER",
+        ET_BEAM_2 => "ET_BEAM_2",
+        38 => "ET_TANK_INDICATOR",
+        39 => "ET_TANK_INDICATOR_DEAD",
+        ET_CORPSE => "ET_CORPSE",
+        ET_SMOKER => "ET_SMOKER",
+        43 => "ET_TEMPHEAD",
+        ET_MG42_BARREL => "ET_MG42_BARREL",
+        45 => "ET_TEMPLEGS",
+        46 => "ET_TRIGGER_MULTIPLE",
+        ET_AAGUN => "ET_AAGUN",
+        ET_CABINET_H => "ET_CABINET_H",
+        ET_CABINET_A => "ET_CABINET_A",
+        _ if e_type >= 62 => "ET_EVENT",
+        _ => "ET_UNKNOWN",
     }
 }
 
@@ -164,9 +263,47 @@ pub fn corpse_character(modelindex: i32, modelindex2: i32) -> Option<String> {
 /// `WP_LANDMINE`.
 const WP_LANDMINE: i32 = 26;
 
-/// `CG_Missile` landmine visibility: spectators see none; armed enemy mines (`effect1Time 1`)
-/// only once spotted (`modelindex2`) or when planted by the viewer. (The Battle Sense
-/// trap-awareness skill reveal is not modelled.)
+/// Visibility classification for a landmine entity (`CG_Missile`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LandmineVisibility {
+    /// Hidden from this viewer (spectator or unspotted armed enemy mine).
+    Hidden,
+    /// Rendered normally (friendly mine, unarmed mine, or viewer-planted mine).
+    Normal,
+    /// Spotted enemy mine (team-spotted via `modelindex2` or revealed by Battle Sense Level 4
+    /// trap-awareness): rendered with a clear warning highlight / outline.
+    SpottedEnemy,
+}
+
+/// `CG_Missile` landmine visibility including Battle Sense Level 4 trap-awareness reveal.
+#[must_use]
+pub fn landmine_visibility(
+    effect1_time: i32,
+    mine_team: i32,
+    viewer_team: i32,
+    spotted: bool,
+    owned_by_viewer: bool,
+    battle_sense_level: u8,
+    distance_to_viewer: f32,
+) -> LandmineVisibility {
+    if viewer_team == CgTeam::Spectator as i32 {
+        return LandmineVisibility::Hidden;
+    }
+    if effect1_time == 1 && mine_team != viewer_team {
+        let battle_sense_spotted = battle_sense_level >= BATTLE_SENSE_MINE_REVEAL_LEVEL
+            && distance_to_viewer <= BATTLE_SENSE_MINE_REVEAL_DIST;
+        if spotted || battle_sense_spotted {
+            return LandmineVisibility::SpottedEnemy;
+        }
+        if owned_by_viewer {
+            return LandmineVisibility::Normal;
+        }
+        return LandmineVisibility::Hidden;
+    }
+    LandmineVisibility::Normal
+}
+
+/// `CG_Missile` landmine visibility (legacy boolean helper without Battle Sense proximity).
 #[must_use]
 pub fn landmine_visible(
     effect1_time: i32,
@@ -175,13 +312,15 @@ pub fn landmine_visible(
     spotted: bool,
     owned_by_viewer: bool,
 ) -> bool {
-    if viewer_team == CgTeam::Spectator as i32 {
-        return false;
-    }
-    if effect1_time == 1 && mine_team != viewer_team {
-        return spotted || owned_by_viewer;
-    }
-    true
+    landmine_visibility(
+        effect1_time,
+        mine_team,
+        viewer_team,
+        spotted,
+        owned_by_viewer,
+        0,
+        f32::INFINITY,
+    ) != LandmineVisibility::Hidden
 }
 
 /// Zoom / view flags from the latest `CameraUpdate`, for HUD overlays (scope, binoculars).
@@ -208,28 +347,101 @@ pub struct LiveEntity {
     pub entity_num: i32,
 }
 
+/// Marks a spotted enemy landmine (Covert Ops spot or Battle Sense L4 trap-awareness) so gizmo
+/// outlines highlight it clearly in the world.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct SpottedLandmineHighlight;
+
+/// Runtime animation state for a spawned legacy `.mds` skeletal entity so frame updates skin
+/// vertex buffers in place without reallocating `Mesh` assets.
+#[derive(Component, Debug)]
+pub struct MdsModelInstance {
+    model: Arc<MdsModel>,
+    surfaces: Vec<(usize, Handle<Mesh>)>,
+    last_frame: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LiveVisual {
     Player(CgTeam),
-    /// Skeletal character (`.char` path); falls back to the team capsule.
-    Character(String),
+    /// Skeletal character (`.char` path + military rank); falls back to the team capsule.
+    Character {
+        path: String,
+        rank: u8,
+    },
     /// Projectile model (a small sphere when the model is missing).
     Missile(Option<String>),
-    /// Vertex model.
+    /// Spotted enemy landmine (model + glowing warning highlight).
+    SpottedLandmine(Option<String>),
+    /// Vertex model (`.md3` / `.mdc`).
     Model(String),
+    /// Legacy skeletal `.mds` model.
+    MdsModel(String),
     /// Dropped weapon positioned on its stand model's `tag_stand` (`CG_Item`).
     OnStand {
         model: String,
         stand: String,
     },
+    /// `ET_BEAM` / `ET_BEAM_2` energy/cable beam (`packed RGB8` color).
+    Beam {
+        color_rgb: [u8; 3],
+    },
+    /// `ET_FLAMETHROWER_CHUNK` glowing flame stream chunk.
+    FlamethrowerChunk,
+    /// `ET_EF_SPOTLIGHT` volumetric light cone + spotlight emitter.
+    Spotlight {
+        color_rgb: [u8; 3],
+        radius_q: u16,
+        length_q: u16,
+    },
+    /// `ET_SMOKER` / `ET_FIRE_COLUMN_SMOKE` layered smoke plume.
+    Smoke {
+        color_rgb: [u8; 3],
+    },
+    /// Dynamic / scripted `ET_CORONA` additive glow halo.
+    Corona {
+        color_rgb: [u8; 3],
+    },
 }
 
 #[derive(Default)]
 struct LiveAssets {
+    vfs_id: usize,
     player_mesh: Option<Handle<Mesh>>,
     missile_mesh: Option<Handle<Mesh>>,
-    missile_material: Option<Handle<StandardMaterial>>,
-    team_materials: HashMap<CgTeam, Handle<StandardMaterial>>,
+    beam_mesh: Option<Handle<Mesh>>,
+    flame_mesh: Option<Handle<Mesh>>,
+    flame_material: Option<Handle<StandardMaterial>>,
+    spotlight_cone_mesh: Option<Handle<Mesh>>,
+    smoke_mesh: Option<Handle<Mesh>>,
+    corona_quad_mesh: Option<Handle<Mesh>>,
+    corona_texture: Option<Handle<Image>>,
+    landmine_ring_mesh: Option<Handle<Mesh>>,
+    landmine_ring_material: Option<Handle<StandardMaterial>>,
+    mds_models: HashMap<String, Option<Arc<MdsModel>>>,
+}
+
+impl LiveAssets {
+    fn sync_vfs(&mut self, vfs: &Arc<etgold_vfs::Vfs>) {
+        let id = Arc::as_ptr(vfs) as usize;
+        if id != self.vfs_id {
+            self.vfs_id = id;
+            self.mds_models.clear();
+            self.corona_texture = None;
+        }
+    }
+
+    fn mds_model(&mut self, vfs: &etgold_vfs::Vfs, path: &str) -> Option<Arc<MdsModel>> {
+        self.mds_models
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                MdsModel::load_from_vfs(vfs, path)
+                    .map_err(|err| debug!(path, %err, "failed to load .mds model"))
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()
+    }
 }
 
 /// Spawned live entities and cached render assets.
@@ -270,6 +482,36 @@ pub fn is_vertex_model_path(path: &str) -> bool {
     lower.ends_with(".md3") || lower.ends_with(".mdc")
 }
 
+/// Whether a server model path is a legacy combined skeletal `.mds` model.
+#[must_use]
+pub fn is_mds_model_path(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(".mds")
+}
+
+/// Whether a server model path is a supported `.md3`, `.mdc`, or `.mds` model.
+#[must_use]
+pub fn is_renderable_model_path(path: &str) -> bool {
+    is_vertex_model_path(path) || is_mds_model_path(path)
+}
+
+/// Unpack a Q3 packed RGB integer (`dl_intensity` / `constant_light`) into `[r, g, b]`,
+/// falling back to `default` when zero.
+#[must_use]
+fn unpack_packed_rgb(packed: i32, default: [u8; 3]) -> [u8; 3] {
+    if packed == 0 {
+        return default;
+    }
+    let u = packed as u32;
+    let r = (u & 0xFF) as u8;
+    let g = ((u >> 8) & 0xFF) as u8;
+    let b = ((u >> 16) & 0xFF) as u8;
+    if r == 0 && g == 0 && b == 0 {
+        default
+    } else {
+        [r, g, b]
+    }
+}
+
 /// Team capsule used when a character file cannot be loaded.
 fn character_fallback_team(char_path: &str) -> CgTeam {
     if char_path.contains("/axis/") {
@@ -289,30 +531,93 @@ pub fn entity_model_scale(scale: glam::Vec3) -> Vec3 {
     }
 }
 
-/// Static meshes of `path` as `(mesh, material, local transform)` children (empty when the
-/// model is missing).
-fn model_children(
+/// Bundled asset resources for [`sync_live_entities_system`].
+#[derive(SystemParam)]
+pub struct WorldModelAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+    material_animations: ResMut<'w, Q3MaterialAnimations>,
+    images: ResMut<'w, Assets<Image>>,
+    textures: ResMut<'w, TextureCache>,
+    settings: Res<'w, RenderSettings>,
+}
+
+/// Static meshes of `path` routed through [`Q3EnhancedMaterial`] when scripted in `ShaderLibrary`,
+/// returning `(mesh, material, local transform)` children with unique material handles for
+/// per-entity BSP lightgrid tinting.
+fn model_children_q3(
     weapons: &mut WeaponAssetCache,
-    ctx: &mut ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     path: &str,
     local: Transform,
-) -> Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)> {
-    weapons
-        .static_parts(path, None, ctx)
-        .map(|parts| {
-            parts
-                .iter()
-                .map(|(m, mat)| (m.clone(), mat.clone(), local))
-                .collect()
+) -> Vec<(Handle<Mesh>, ModelMaterial, Transform)> {
+    let Some(vfs) = ctx.vfs else {
+        return Vec::new();
+    };
+    let Some(model) = weapons.model(vfs, path) else {
+        return Vec::new();
+    };
+    md3_parts_q3(&model, 0, None, ctx)
+        .into_iter()
+        .map(|(m, mat)| (m, mat, local))
+        .collect()
+}
+
+fn spawn_model_children(
+    commands: &mut Commands,
+    root: Entity,
+    ctx: &Q3ModelAssetCtx<'_>,
+    children: Vec<(Handle<Mesh>, ModelMaterial, Transform)>,
+    shadow_caster: bool,
+) {
+    for (mesh, material, local) in children {
+        let lit = material
+            .receives_lightgrid(ctx.materials, ctx.q3_materials)
+            .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
+        material.spawn_child(commands, mesh, local, root, shadow_caster, lit);
+    }
+}
+
+fn spawn_landmine_highlight_ring(
+    commands: &mut Commands,
+    assets: &mut LiveAssets,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    root: Entity,
+) {
+    let ring_mesh = assets
+        .landmine_ring_mesh
+        .get_or_insert_with(|| ctx.meshes.add(Torus::new(10.0, 11.5)))
+        .clone();
+    let ring_mat = assets
+        .landmine_ring_material
+        .get_or_insert_with(|| {
+            ctx.materials.add(StandardMaterial {
+                base_color: Color::srgba(1.0, 0.22, 0.08, 0.9),
+                emissive: LinearRgba::rgb(3.2, 0.55, 0.12),
+                alpha_mode: AlphaMode::Add,
+                unlit: true,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            })
         })
-        .unwrap_or_default()
+        .clone();
+    commands.entity(root).insert(SpottedLandmineHighlight);
+    commands.spawn((
+        Mesh3d(ring_mesh),
+        MeshMaterial3d(ring_mat),
+        Transform::from_xyz(0.0, 8.5, 0.0),
+        NotShadowCaster,
+        ChildOf(root),
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
 fn spawn_visual(
     commands: &mut Commands,
     assets: &mut LiveAssets,
-    ctx: &mut ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     cache: &mut CharacterCache,
     weapons: &mut WeaponAssetCache,
     visual: &LiveVisual,
@@ -327,17 +632,19 @@ fn spawn_visual(
             Visibility::Inherited,
         ))
         .id();
+
     let mut visual = visual;
     let fallback;
-    if let LiveVisual::Character(path) = visual {
-        if spawn_player_character(commands, ctx, cache, root, path, entity_num) {
+    if let LiveVisual::Character { path, rank } = visual {
+        if spawn_player_character(commands, ctx, cache, root, path, entity_num, *rank) {
             return root;
         }
         fallback = LiveVisual::Player(character_fallback_team(path));
         visual = &fallback;
     }
-    let children: Vec<(Handle<Mesh>, Handle<StandardMaterial>, Transform)> = match visual {
-        LiveVisual::Character(_) => Vec::new(),
+
+    match visual {
+        LiveVisual::Character { .. } => {}
         LiveVisual::Player(team) => {
             let mesh = assets
                 .player_mesh
@@ -346,49 +653,85 @@ fn spawn_visual(
                         .add(Capsule3d::new(PLAYER_RADIUS, PLAYER_CAPSULE_LENGTH))
                 })
                 .clone();
-            let material = assets
-                .team_materials
-                .entry(*team)
-                .or_insert_with(|| {
-                    ctx.materials.add(StandardMaterial {
-                        base_color: team_color(*team),
-                        perceptual_roughness: 0.8,
-                        ..default()
-                    })
-                })
-                .clone();
-            vec![(
-                mesh,
-                material,
+            let base_color = team_color(*team);
+            let material = ctx.materials.add(StandardMaterial {
+                base_color,
+                perceptual_roughness: 0.8,
+                ..default()
+            });
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
                 Transform::from_xyz(0.0, PLAYER_CENTER_HEIGHT, 0.0),
-            )]
+                LightgridLit::new(base_color),
+                ChildOf(root),
+            ));
         }
-        LiveVisual::Missile(path) => {
+        LiveVisual::Missile(path) | LiveVisual::SpottedLandmine(path) => {
+            let spotted = matches!(visual, LiveVisual::SpottedLandmine(_));
             let parts = path
                 .as_deref()
-                .map(|p| model_children(weapons, ctx, p, Transform::IDENTITY))
+                .map(|p| model_children_q3(weapons, ctx, p, Transform::IDENTITY))
                 .unwrap_or_default();
             if parts.is_empty() {
                 let mesh = assets
                     .missile_mesh
                     .get_or_insert_with(|| ctx.meshes.add(Sphere::new(2.0)))
                     .clone();
-                let material = assets
-                    .missile_material
-                    .get_or_insert_with(|| {
-                        ctx.materials.add(StandardMaterial {
-                            base_color: Color::srgb(0.2, 0.2, 0.2),
-                            emissive: LinearRgba::rgb(0.6, 0.35, 0.1),
-                            ..default()
-                        })
-                    })
-                    .clone();
-                vec![(mesh, material, Transform::IDENTITY)]
+                let material = ctx.materials.add(StandardMaterial {
+                    base_color: if spotted {
+                        Color::srgb(1.0, 0.2, 0.1)
+                    } else {
+                        Color::srgb(0.2, 0.2, 0.2)
+                    },
+                    emissive: if spotted {
+                        LinearRgba::rgb(2.0, 0.35, 0.1)
+                    } else {
+                        LinearRgba::rgb(0.6, 0.35, 0.1)
+                    },
+                    ..default()
+                });
+                commands.spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    ChildOf(root),
+                ));
             } else {
-                parts
+                spawn_model_children(commands, root, ctx, parts, true);
+            }
+            if spotted {
+                spawn_landmine_highlight_ring(commands, assets, ctx, root);
             }
         }
-        LiveVisual::Model(path) => model_children(weapons, ctx, path, Transform::IDENTITY),
+        LiveVisual::Model(path) => {
+            let parts = model_children_q3(weapons, ctx, path, Transform::IDENTITY);
+            spawn_model_children(commands, root, ctx, parts, true);
+        }
+        LiveVisual::MdsModel(path) => {
+            if let Some(vfs) = ctx.vfs
+                && let Some(model) = assets.mds_model(vfs, path)
+            {
+                let parts = mds_parts_q3(&model, 0, None, ctx);
+                let mut surfaces = Vec::with_capacity(parts.len());
+                for (surf_idx, mesh, material) in parts {
+                    let lit = material
+                        .receives_lightgrid(ctx.materials, ctx.q3_materials)
+                        .then(|| {
+                            LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials))
+                        });
+                    material.spawn_child(commands, mesh.clone(), Transform::IDENTITY, root, true, lit);
+                    surfaces.push((surf_idx, mesh));
+                }
+                if !surfaces.is_empty() {
+                    commands.entity(root).insert(MdsModelInstance {
+                        model,
+                        surfaces,
+                        last_frame: 0,
+                    });
+                }
+            }
+        }
         LiveVisual::OnStand { model, stand } => {
             // `CG_PositionEntityOnTag(&ent, &stand, "tag_stand")`.
             let local = ctx
@@ -396,14 +739,184 @@ fn spawn_visual(
                 .and_then(|vfs| weapons.model(vfs, stand))
                 .and_then(|m| m.interpolate_tag("tag_stand", 0, 0, 0.0))
                 .map_or(Transform::IDENTITY, |tag| tag_transform_to_bevy(&tag));
-            model_children(weapons, ctx, model, local)
+            let parts = model_children_q3(weapons, ctx, model, local);
+            spawn_model_children(commands, root, ctx, parts, true);
         }
-    };
-    commands.entity(root).with_children(|parent| {
-        for (mesh, material, local) in children {
-            parent.spawn((Mesh3d(mesh), MeshMaterial3d(material), local));
+        LiveVisual::Beam { color_rgb } => {
+            let mesh = assets
+                .beam_mesh
+                .get_or_insert_with(|| ctx.meshes.add(Cylinder::new(1.0, 1.0)))
+                .clone();
+            let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
+            let mat = ctx.materials.add(StandardMaterial {
+                base_color: Color::srgba(r, g, b, 0.85),
+                emissive: LinearRgba::rgb(r * 2.5, g * 2.5, b * 2.5),
+                alpha_mode: AlphaMode::Add,
+                unlit: true,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            });
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mat),
+                Transform::IDENTITY,
+                NotShadowCaster,
+                ChildOf(root),
+            ));
         }
-    });
+        LiveVisual::FlamethrowerChunk => {
+            let mesh = assets
+                .flame_mesh
+                .get_or_insert_with(|| ctx.meshes.add(Sphere::new(1.0)))
+                .clone();
+            let mat = assets
+                .flame_material
+                .get_or_insert_with(|| {
+                    ctx.materials.add(StandardMaterial {
+                        base_color: Color::srgba(1.0, 0.58, 0.12, 0.72),
+                        emissive: LinearRgba::rgb(3.6, 1.4, 0.18),
+                        alpha_mode: AlphaMode::Add,
+                        unlit: true,
+                        fog_enabled: false,
+                        ..default()
+                    })
+                })
+                .clone();
+            commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(mat),
+                Transform::IDENTITY,
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+        }
+        LiveVisual::Spotlight {
+            color_rgb,
+            radius_q,
+            length_q,
+        } => {
+            let cone_mesh = assets
+                .spotlight_cone_mesh
+                .get_or_insert_with(|| {
+                    ctx.meshes.add(Cone {
+                        radius: 1.0,
+                        height: 1.0,
+                    })
+                })
+                .clone();
+            let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
+            let radius = f32::from(*radius_q).max(16.0);
+            let length = f32::from(*length_q).max(64.0);
+            let mat = ctx.materials.add(StandardMaterial {
+                base_color: Color::srgba(r, g, b, 0.18),
+                emissive: LinearRgba::rgb(r * 0.65, g * 0.65, b * 0.65),
+                alpha_mode: AlphaMode::Add,
+                unlit: true,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            });
+            // `Cone` apex is at +Y/2 and base at -Y/2; rotate so apex sits at origin and cone
+            // opens along entity local +X (model forward).
+            let cone_tf = Transform::from_xyz(length * 0.5, 0.0, 0.0)
+                .with_rotation(Quat::from_rotation_z(FRAC_PI_2))
+                .with_scale(Vec3::new(radius, length, radius));
+            commands.spawn((
+                Mesh3d(cone_mesh),
+                MeshMaterial3d(mat),
+                cone_tf,
+                NotShadowCaster,
+                ChildOf(root),
+            ));
+            // Bevy `SpotLight` shines down local -Z; rotate so -Z aligns with local +X.
+            let half_angle = (radius / length).atan().clamp(0.12, 1.2);
+            commands.spawn((
+                SpotLight {
+                    color: Color::srgb(r, g, b),
+                    intensity: (length * length * 14.0).clamp(250_000.0, 6_000_000.0),
+                    range: length * 1.25,
+                    inner_angle: half_angle * 0.6,
+                    outer_angle: half_angle,
+                    shadow_maps_enabled: false,
+                    affects_lightmapped_mesh_diffuse: false,
+                    ..default()
+                },
+                Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
+                ChildOf(root),
+            ));
+        }
+        LiveVisual::Smoke { color_rgb } => {
+            let mesh = assets
+                .smoke_mesh
+                .get_or_insert_with(|| ctx.meshes.add(Sphere::new(1.0)))
+                .clone();
+            let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
+            let mat = ctx.materials.add(StandardMaterial {
+                base_color: Color::srgba(r, g, b, 0.36),
+                alpha_mode: AlphaMode::Blend,
+                perceptual_roughness: 1.0,
+                ..default()
+            });
+            for (offset, scale) in [
+                (Vec3::new(0.0, 14.0, 0.0), Vec3::splat(22.0)),
+                (Vec3::new(10.0, 34.0, -6.0), Vec3::splat(28.0)),
+                (Vec3::new(-8.0, 56.0, 8.0), Vec3::splat(34.0)),
+            ] {
+                commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_translation(offset).with_scale(scale),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+            }
+        }
+        LiveVisual::Corona { color_rgb } => {
+            let quad = assets
+                .corona_quad_mesh
+                .get_or_insert_with(|| ctx.meshes.add(Rectangle::new(24.0, 24.0)))
+                .clone();
+            let tex = assets.corona_texture.get_or_insert_with(|| {
+                if let Some(vfs) = ctx.vfs
+                    && decode_rgba_from_vfs(vfs, FLARE_TEXTURE).is_some()
+                {
+                    ctx.textures
+                        .load_diffuse(vfs, ctx.images, FLARE_TEXTURE, true)
+                        .0
+                } else {
+                    ctx.textures.missing_fallback(ctx.images)
+                }
+            });
+            let [r, g, b] = color_rgb.map(|c| f32::from(c) / 255.0);
+            let mat = ctx.materials.add(StandardMaterial {
+                base_color: Color::LinearRgba(LinearRgba::new(r, g, b, 0.85)),
+                base_color_texture: Some(tex.clone()),
+                emissive: LinearRgba::rgb(r * 1.4, g * 1.4, b * 1.4),
+                alpha_mode: AlphaMode::Add,
+                unlit: true,
+                fog_enabled: false,
+                cull_mode: None,
+                double_sided: true,
+                ..default()
+            });
+            // Three orthogonal additive flare planes give consistent omni-directional visibility
+            // across main and multiview cameras without modifying `render/flares.rs`.
+            for rot in [
+                Quat::IDENTITY,
+                Quat::from_rotation_y(FRAC_PI_2),
+                Quat::from_rotation_x(FRAC_PI_2),
+            ] {
+                commands.spawn((
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat.clone()),
+                    Transform::from_rotation(rot),
+                    NotShadowCaster,
+                    ChildOf(root),
+                ));
+            }
+        }
+    }
     root
 }
 
@@ -416,12 +929,12 @@ pub fn frame_third_person(render: &[CGameRenderEvent]) -> bool {
     }) == Some(true)
 }
 
-/// Vertex model path for a `CS_MODELS` index.
+/// Renderable model path (`.md3`, `.mdc`, or `.mds`) for a `CS_MODELS` index.
 fn cs_model(session: &ClientGameSession, index: i32) -> Option<String> {
     (index > 0)
         .then(|| session.cgame.state.models.get(&(index as usize)))
         .flatten()
-        .filter(|p| is_vertex_model_path(p))
+        .filter(|p| is_renderable_model_path(p))
         .cloned()
 }
 
@@ -434,13 +947,11 @@ pub fn sync_live_entities_system(
     session: Res<ClientGameSession>,
     vfs: Option<Res<MapVfsResource>>,
     mut world: ResMut<LiveWorld>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut textures: ResMut<TextureCache>,
+    mut model_assets: WorldModelAssets,
     mut characters: ResMut<CharacterCache>,
     mut weapons: ResMut<WeaponAssetCache>,
     mut anim_states: Query<&mut CharacterAnimState>,
+    mut mds_instances: Query<&mut MdsModelInstance>,
     mut transforms: Query<&mut Transform, With<LiveEntity>>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility), Without<LiveEntity>>,
     mut clear_loops: MessageWriter<ClearLoopingSoundsEvent>,
@@ -463,14 +974,18 @@ pub fn sync_live_entities_system(
 
     if let Some(vfs) = &vfs {
         weapons.sync_vfs(&vfs.vfs);
+        world.assets.sync_vfs(&vfs.vfs);
     }
-    let mut ctx = ModelAssetCtx {
-        meshes: &mut meshes,
-        materials: &mut materials,
-        images: &mut images,
-        textures: &mut textures,
+    let mut ctx = Q3ModelAssetCtx {
+        meshes: &mut model_assets.meshes,
+        materials: &mut model_assets.materials,
+        q3_materials: &mut model_assets.q3_materials,
+        material_animations: &mut model_assets.material_animations,
+        images: &mut model_assets.images,
+        textures: &mut model_assets.textures,
         vfs: vfs.as_ref().map(|r| &*r.vfs),
         shaders: vfs.as_ref().map(|r| &*r.shaders),
+        settings: &model_assets.settings,
     };
     let interpolated: HashMap<i32, &InterpolatedEntity> = session
         .cgame
@@ -479,6 +994,12 @@ pub fn sync_live_entities_system(
         .map(|e| (e.number, e))
         .collect();
     let ps = session.cgame.prediction.predicted_player_state();
+    let viewer_battle_sense = session
+        .cgame
+        .state
+        .players
+        .get(&ps.client_num)
+        .map_or(0, |p| p.skill_levels[SkillCategory::BattleSense as usize]);
     let third_person = frame_third_person(&frame.output.render);
     let mut seen = HashSet::new();
     let mut brush_poses: HashMap<usize, Transform> = HashMap::new();
@@ -532,14 +1053,14 @@ pub fn sync_live_entities_system(
         let (visual, rotation) = match kind {
             EntityVisualKind::Hidden | EntityVisualKind::Constructible => continue,
             EntityVisualKind::Character => {
-                let (path, team) = if *e_type == ET_CORPSE {
+                let (path, team, rank) = if *e_type == ET_CORPSE {
                     let s = state.map_or((0, 0), |s| (s.modelindex, s.modelindex2));
                     let team = if s.0 % 4 == CgTeam::Axis as i32 {
                         CgTeam::Axis
                     } else {
                         CgTeam::Allies
                     };
-                    (corpse_character(s.0, s.1), team)
+                    (corpse_character(s.0, s.1), team, 0)
                 } else if is_local {
                     let team = match ps.persistant[PERS_TEAM] {
                         1 => CgTeam::Axis,
@@ -547,7 +1068,13 @@ pub fn sync_live_entities_system(
                         _ => continue,
                     };
                     let class = ps.stats[STAT_PLAYER_CLASS].max(0) as usize;
-                    (player_character(team, class, 0), team)
+                    let rank = session
+                        .cgame
+                        .state
+                        .players
+                        .get(&ps.client_num)
+                        .map_or(0, |p| p.rank);
+                    (player_character(team, class, 0), team, rank)
                 } else {
                     let player = session.cgame.state.players.get(entity_num);
                     let team = player.map_or(CgTeam::Free, |p| p.team);
@@ -555,13 +1082,18 @@ pub fn sync_live_entities_system(
                         continue;
                     }
                     let class = player.map_or(0, |p| p.class as usize);
-                    (
-                        player_character(team, class, state.map_or(0, |s| s.powerups)),
-                        team,
-                    )
+                    let powerups = state.map_or(0, |s| s.powerups);
+                    let rank = player.map_or(0, |p| {
+                        if powerups & (1 << PW_OPS_DISGUISED) != 0 {
+                            p.disguised_rank
+                        } else {
+                            p.rank
+                        }
+                    });
+                    (player_character(team, class, powerups), team, rank)
                 };
                 match path {
-                    Some(path) => (LiveVisual::Character(path), Quat::IDENTITY),
+                    Some(path) => (LiveVisual::Character { path, rank }, Quat::IDENTITY),
                     None => {
                         let yaw_only = glam::Vec3::new(0.0, angles_deg.y, 0.0);
                         (LiveVisual::Player(team), model_rotation(yaw_only))
@@ -575,6 +1107,7 @@ pub fn sync_live_entities_system(
                 let model2 = state.and_then(|s| cs_model(&session, s.modelindex2));
                 let mut angles = *angles_deg;
                 let visual = match (model2, item.item_type, ctx.vfs) {
+                    (Some(path), ..) if is_mds_model_path(&path) => LiveVisual::MdsModel(path),
                     (Some(path), ..) => LiveVisual::Model(path),
                     (None, ItemType::Weapon, Some(vfs)) => {
                         let assets = weapons.weapon(vfs, item.weapon as i32);
@@ -604,18 +1137,24 @@ pub fn sync_live_entities_system(
             EntityVisualKind::Missile => {
                 let w = weapon.map_or_else(|| ent.map_or(0, |e| e.weapon), |w| w as i32);
                 let mut translation = translation;
+                let mut spotted_mine = false;
                 if w == WP_LANDMINE
                     && let Some(e) = ent
                 {
                     let viewer_team = i32::from(ps.persistant[PERS_TEAM]);
-                    if !landmine_visible(
+                    let dist = origin.distance(ps.origin);
+                    match landmine_visibility(
                         e.state.effect1_time,
                         e.team_num,
                         viewer_team,
                         e.state.modelindex2 != 0,
                         e.state.density - 1 == ps.client_num,
+                        viewer_battle_sense,
+                        dist,
                     ) {
-                        continue;
+                        LandmineVisibility::Hidden => continue,
+                        LandmineVisibility::SpottedEnemy => spotted_mine = true,
+                        LandmineVisibility::Normal => {}
                     }
                     // Armed / buried mines sit 8 units into the ground.
                     if matches!(e.state.effect1_time, 1 | 2) {
@@ -629,7 +1168,12 @@ pub fn sync_live_entities_system(
                         .and_then(|vfs| weapons.weapon(vfs, w).file.missile_model.clone())
                 };
                 pending_translation = Some(translation);
-                (LiveVisual::Missile(path), model_rotation(*angles_deg))
+                let visual = if spotted_mine {
+                    LiveVisual::SpottedLandmine(path)
+                } else {
+                    LiveVisual::Missile(path)
+                };
+                (visual, model_rotation(*angles_deg))
             }
             EntityVisualKind::Cabinet(health) => {
                 let path = if health {
@@ -660,7 +1204,7 @@ pub fn sync_live_entities_system(
                         (!bmodel)
                             .then(|| model_path.clone())
                             .flatten()
-                            .filter(|p| is_vertex_model_path(p))
+                            .filter(|p| is_renderable_model_path(p))
                     });
                 let Some(path) = path else {
                     continue;
@@ -679,7 +1223,108 @@ pub fn sync_live_entities_system(
                 } else {
                     *angles_deg
                 };
-                (LiveVisual::Model(path), model_rotation(angles))
+                let visual = if is_mds_model_path(&path) {
+                    LiveVisual::MdsModel(path)
+                } else {
+                    LiveVisual::Model(path)
+                };
+                (visual, model_rotation(angles))
+            }
+            EntityVisualKind::Beam => {
+                let end_et = state.map_or(*origin + glam::Vec3::X * 32.0, |s| s.origin2);
+                let start_bevy = translation;
+                let end_bevy = et_to_bevy_pos(end_et);
+                let delta = end_bevy - start_bevy;
+                let len = delta.length();
+                if len < 0.5 {
+                    continue;
+                }
+                let radius = state
+                    .map(|s| s.frame as f32)
+                    .filter(|&r| r > 0.1)
+                    .unwrap_or(2.0)
+                    .clamp(0.5, 32.0);
+                let color_rgb = unpack_packed_rgb(
+                    state.map_or(0, |s| s.constant_light),
+                    [180, 225, 255],
+                );
+                pending_translation = Some((start_bevy + end_bevy) * 0.5);
+                scale = Vec3::new(radius, len, radius);
+                let dir = delta / len;
+                let rot = Quat::from_rotation_arc(Vec3::Y, dir);
+                (LiveVisual::Beam { color_rgb }, rot)
+            }
+            EntityVisualKind::FlamethrowerChunk => {
+                let age_ms = state
+                    .map(|s| frame.cg_time_ms.saturating_sub(s.time).max(0) as f32)
+                    .unwrap_or(150.0);
+                let radius = (8.0 + (age_ms / 400.0).clamp(0.0, 1.0) * 18.0).clamp(8.0, 28.0);
+                scale = Vec3::splat(radius);
+                (LiveVisual::FlamethrowerChunk, Quat::IDENTITY)
+            }
+            EntityVisualKind::Spotlight => {
+                let color_rgb = unpack_packed_rgb(
+                    state.map_or(0, |s| s.dl_intensity | s.constant_light),
+                    [255, 245, 210],
+                );
+                let radius = state
+                    .map(|s| s.frame as f32)
+                    .filter(|&r| r >= 8.0)
+                    .unwrap_or(48.0)
+                    .clamp(16.0, 256.0);
+                let length = state
+                    .map(|s| s.density as f32)
+                    .filter(|&l| l >= 32.0)
+                    .unwrap_or(512.0)
+                    .clamp(64.0, 2048.0);
+                let rot = if let Some(s) = state
+                    && (s.origin2 - *origin).length_squared() > 1.0
+                {
+                    let dir = (et_to_bevy_pos(s.origin2) - translation).normalize_or_zero();
+                    if dir.length_squared() > 1e-4 {
+                        Quat::from_rotation_arc(Vec3::X, dir)
+                    } else {
+                        model_rotation(*angles_deg)
+                    }
+                } else {
+                    model_rotation(*angles_deg)
+                };
+                (
+                    LiveVisual::Spotlight {
+                        color_rgb,
+                        radius_q: radius.round() as u16,
+                        length_q: length.round() as u16,
+                    },
+                    rot,
+                )
+            }
+            EntityVisualKind::Smoke => {
+                let color_rgb = unpack_packed_rgb(
+                    state.map_or(0, |s| s.constant_light),
+                    [130, 130, 136],
+                );
+                let density_scale = state
+                    .map(|s| s.density as f32 / 100.0)
+                    .filter(|&d| d > 0.1)
+                    .unwrap_or(1.0)
+                    .clamp(0.4, 3.0);
+                let pulse = 1.0 + 0.08 * ((frame.cg_time_ms as f32 * 0.002) + *entity_num as f32).sin();
+                scale = Vec3::splat(density_scale * pulse);
+                (LiveVisual::Smoke { color_rgb }, Quat::IDENTITY)
+            }
+            EntityVisualKind::Corona => {
+                let raw_scale = state.map_or(255, |s| s.density);
+                let corona_scale = if raw_scale == 0 {
+                    1.0
+                } else {
+                    ((raw_scale & 0x3FF) as f32 / 255.0).clamp(0.15, 4.0)
+                };
+                let color_rgb = unpack_packed_rgb(
+                    state.map_or(0, |s| s.dl_intensity),
+                    [255, 240, 210],
+                );
+                scale = Vec3::splat(corona_scale);
+                (LiveVisual::Corona { color_rgb }, Quat::IDENTITY)
             }
         };
         let transform = Transform::from_translation(pending_translation.unwrap_or(translation))
@@ -717,7 +1362,7 @@ pub fn sync_live_entities_system(
         // Networked animation state for the character rig (inserted on spawn, so it is
         // available from the next frame). The local body comes from the predicted playerstate
         // (`BG_PlayerStateToEntityState`).
-        if let Some((entity, LiveVisual::Character(_))) = world.spawned.get(entity_num)
+        if let Some((entity, LiveVisual::Character { .. })) = world.spawned.get(entity_num)
             && let Ok(mut anim) = anim_states.get_mut(*entity)
         {
             if is_local && ent.is_none() {
@@ -740,6 +1385,34 @@ pub fn sync_live_entities_system(
                     ent.weapon,
                     ent.velocity,
                 );
+            }
+        }
+        // Update animated `.mds` skeletal entity frames in place when `state.frame` advances.
+        if let Some((entity, LiveVisual::MdsModel(_))) = world.spawned.get(entity_num)
+            && let Some(s) = state
+            && let Ok(mut inst) = mds_instances.get_mut(*entity)
+        {
+            let target_frame = (s.frame.max(0) as usize)
+                .min(inst.model.frames.len().saturating_sub(1));
+            if target_frame != inst.last_frame
+                && let Ok(pose) = inst.model.evaluate_pose(
+                    target_frame,
+                    target_frame,
+                    0.0,
+                    target_frame,
+                    target_frame,
+                    0.0,
+                    glam::Vec3::ZERO,
+                )
+            {
+                for (surf_idx, handle) in &inst.surfaces {
+                    if let Ok(eval) = inst.model.skin_surface(*surf_idx, &pose)
+                        && let Some(mut mesh) = ctx.meshes.get_mut(handle)
+                    {
+                        update_bevy_mesh_in_place(&mut mesh, &eval);
+                    }
+                }
+                inst.last_frame = target_frame;
             }
         }
     }
@@ -873,6 +1546,242 @@ pub fn projection_fov_y_rad(fov_x_deg: f32, fov_y_deg: f32, aspect: f32) -> f32 
     }
 }
 
+/// Unpack an entity's local ET Z-up bounding box `(mins, maxs)` from `entityState_t::solid`
+/// (`SOLID_BMODEL` looks up the inline BSP model bounds; positive `solid` unpacks the standard
+/// Quake 3 / W:ET 24-bit bbox encoding).
+#[must_use]
+pub fn unpack_entity_bbox(state: &EntityState, bsp: Option<&BspMap>) -> (glam::Vec3, glam::Vec3) {
+    if state.solid == SOLID_BMODEL
+        && let Some(bsp) = bsp
+        && let Ok(idx) = usize::try_from(state.modelindex)
+        && let Some(model) = bsp.models.get(idx)
+    {
+        return (model.mins, model.maxs);
+    }
+    if state.solid > 0 && state.solid != SOLID_BMODEL {
+        let s = state.solid as u32;
+        let x = (s & 255) as f32;
+        let zd = ((s >> 8) & 255) as f32;
+        let zu = ((s >> 16) & 255) as f32 - 32.0;
+        if x > 0.0 {
+            return (glam::Vec3::new(-x, -x, -zd), glam::Vec3::new(x, x, zu));
+        }
+    }
+    if state.e_type == ET_PLAYER || state.e_type == ET_CORPSE {
+        return (
+            glam::Vec3::new(-18.0, -18.0, -24.0),
+            glam::Vec3::new(18.0, 18.0, 48.0),
+        );
+    }
+    (glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0))
+}
+
+fn bbox_color_for_type(e_type: i32, selected: bool) -> Color {
+    if selected {
+        return Color::srgb(1.0, 0.15, 0.95);
+    }
+    match entity_visual_kind(e_type) {
+        EntityVisualKind::Character => Color::srgb(0.95, 0.78, 0.25),
+        EntityVisualKind::Missile => Color::srgb(0.95, 0.25, 0.20),
+        EntityVisualKind::Item => Color::srgb(0.25, 0.92, 0.35),
+        EntityVisualKind::Model | EntityVisualKind::Constructible => Color::srgb(0.25, 0.85, 0.95),
+        EntityVisualKind::Cabinet(_) => Color::srgb(0.45, 0.95, 0.65),
+        _ => Color::srgb(0.85, 0.85, 0.85),
+    }
+}
+
+/// Draws wireframe bounding boxes for live entities when `r_showbboxes 1` is active (#124) and
+/// draws clear warning highlight outlines around Battle Sense / spotted enemy landmines (#127).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_entity_bboxes_system(
+    mut gizmos: Gizmos,
+    cvars: Option<Res<CvarStore>>,
+    devtools: Option<Res<DevToolsState>>,
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<ClientGameSession>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    live_entities: Query<(&LiveEntity, &GlobalTransform)>,
+    spotted_mines: Query<&GlobalTransform, With<SpottedLandmineHighlight>>,
+) {
+    // Always draw crisp crimson-amber outlines around spotted / Battle Sense enemy landmines.
+    for tf in &spotted_mines {
+        let center = tf.translation() + Vec3::new(0.0, 8.0, 0.0);
+        gizmos.cube(
+            Transform::from_translation(center).with_scale(Vec3::new(22.0, 10.0, 22.0)),
+            Color::srgb(1.0, 0.24, 0.08),
+        );
+    }
+
+    let show_bboxes = cvars
+        .as_ref()
+        .and_then(|c| c.0.get_bool("r_showbboxes"))
+        .or_else(|| devtools.as_ref().map(|d| d.show_bboxes))
+        .unwrap_or(false);
+    if !show_bboxes {
+        return;
+    }
+
+    let selected = devtools.as_ref().and_then(|d| d.selected_entity_num);
+    let bsp = loaded_map.as_ref().and_then(|m| m.bsp.as_deref());
+
+    if let (Some(frame), Some(session)) = (frame, session)
+        && frame.active
+    {
+        let mut drawn = HashSet::new();
+        for ent in session.cgame.interpolated_entities() {
+            let (mins, maxs) = unpack_entity_bbox(&ent.state, bsp);
+            let center_et = ent.origin + (mins + maxs) * 0.5;
+            let size_et = (maxs - mins).abs().max(glam::Vec3::splat(2.0));
+            let center_bevy = et_to_bevy_pos(center_et);
+            let size_bevy = Vec3::new(size_et.x, size_et.z, size_et.y);
+            let color = bbox_color_for_type(ent.state.e_type, selected == Some(ent.number));
+            gizmos.cube(
+                Transform::from_translation(center_bevy).with_scale(size_bevy),
+                color,
+            );
+            drawn.insert(ent.number);
+        }
+        // Also cover any live entities present in EntitySync without an interpolated entry.
+        for (live, tf) in &live_entities {
+            if drawn.contains(&live.entity_num) {
+                continue;
+            }
+            let color = if selected == Some(live.entity_num) {
+                Color::srgb(1.0, 0.15, 0.95)
+            } else {
+                Color::srgb(0.85, 0.85, 0.85)
+            };
+            gizmos.cube(
+                Transform::from_translation(tf.translation()).with_scale(Vec3::splat(24.0)),
+                color,
+            );
+        }
+    } else {
+        for (live, tf) in &live_entities {
+            let color = if selected == Some(live.entity_num) {
+                Color::srgb(1.0, 0.15, 0.95)
+            } else {
+                Color::srgb(0.85, 0.85, 0.85)
+            };
+            gizmos.cube(
+                Transform::from_translation(tf.translation()).with_scale(Vec3::splat(24.0)),
+                color,
+            );
+        }
+    }
+}
+
+/// Build the sorted [`InspectedEntity`] list for Dev Tools' Entity Inspector from the current
+/// [`LiveFrame`] and [`ClientGameSession`] (#124).
+#[must_use]
+pub fn build_inspected_entities(
+    frame: &LiveFrame,
+    session: &ClientGameSession,
+) -> Vec<InspectedEntity> {
+    if !frame.active {
+        return Vec::new();
+    }
+    let interpolated: HashMap<i32, &InterpolatedEntity> = session
+        .cgame
+        .interpolated_entities()
+        .iter()
+        .map(|e| (e.number, e))
+        .collect();
+
+    let mut by_num: HashMap<i32, InspectedEntity> = HashMap::new();
+    for ev in &frame.output.render {
+        let CGameRenderEvent::EntitySync {
+            entity_num,
+            origin,
+            angles_deg,
+            inline_model,
+            model_path,
+            weapon,
+            e_type,
+        } = ev
+        else {
+            continue;
+        };
+
+        let ent = interpolated.get(entity_num).copied();
+        let model_info = if let Some(idx) = inline_model {
+            format!("*{idx}")
+        } else if let Some(path) = model_path.as_deref().filter(|s| !s.is_empty()) {
+            path.to_owned()
+        } else if let Some(e) = ent
+            && e.state.modelindex > 0
+        {
+            session
+                .cgame
+                .state
+                .models
+                .get(&(e.state.modelindex as usize))
+                .cloned()
+                .unwrap_or_else(|| format!("model#{}", e.state.modelindex))
+        } else {
+            "(none)".to_owned()
+        };
+
+        let detail = if let Some(player) = session.cgame.state.players.get(entity_num) {
+            format!(
+                "{} | {:?} {:?} r{} | wp={:?} ef=0x{:x}",
+                player.clean_name,
+                player.team,
+                player.class,
+                player.rank,
+                weapon.unwrap_or(player.weapon),
+                ent.map_or(0, |e| e.e_flags),
+            )
+        } else if let Some(e) = ent {
+            format!(
+                "ef=0x{:x} solid={} frame={} wp={}",
+                e.e_flags, e.state.solid, e.state.frame, e.weapon
+            )
+        } else {
+            format!("wp={:?}", weapon)
+        };
+
+        by_num.insert(
+            *entity_num,
+            InspectedEntity {
+                entity_num: *entity_num,
+                entity_type: entity_type_name(*e_type).to_owned(),
+                origin: [origin.x, origin.y, origin.z],
+                angles: [angles_deg.x, angles_deg.y, angles_deg.z],
+                model_info,
+                detail,
+            },
+        );
+    }
+
+    let mut out: Vec<InspectedEntity> = by_num.into_values().collect();
+    out.sort_by_key(|e| e.entity_num);
+    out
+}
+
+/// Populates [`DevToolsState::inspected_entities`] from [`LiveFrame`] while the Dev Tools window
+/// is open (#124).
+pub fn populate_devtools_inspector_system(
+    overlays: Option<Res<UiOverlays>>,
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<ClientGameSession>>,
+    devtools: Option<ResMut<DevToolsState>>,
+) {
+    let Some(mut devtools) = devtools else {
+        return;
+    };
+    let open = overlays.as_ref().is_some_and(|o| o.show_dev_tools);
+    if !open {
+        if !devtools.inspected_entities.is_empty() {
+            devtools.inspected_entities.clear();
+        }
+        return;
+    }
+    if let (Some(frame), Some(session)) = (frame, session) {
+        devtools.inspected_entities = build_inspected_entities(&frame, &session);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -887,10 +1796,13 @@ mod tests {
     }
 
     #[test]
-    fn server_models_accept_md3_and_mdc() {
+    fn server_models_accept_md3_mdc_and_mds() {
         assert!(is_vertex_model_path("models/mapobjects/tree.MD3"));
         assert!(is_vertex_model_path("models/mapobjects/flag.mdc"));
         assert!(!is_vertex_model_path("models/players/body.mds"));
+        assert!(is_mds_model_path("models/players/body.mds"));
+        assert!(is_renderable_model_path("models/players/body.mds"));
+        assert!(is_renderable_model_path("models/mapobjects/tree.MD3"));
         assert_eq!(
             character_fallback_team("characters/temperate/axis/medic.char"),
             CgTeam::Axis
@@ -912,8 +1824,15 @@ mod tests {
         assert_eq!(entity_visual_kind(ET_CONSTRUCTIBLE), K::Constructible);
         assert_eq!(entity_visual_kind(ET_CABINET_H), K::Cabinet(true));
         assert_eq!(entity_visual_kind(ET_CABINET_A), K::Cabinet(false));
-        // ET_BEAM, ET_SPEAKER, ET_FLAMETHROWER_CHUNK, triggers.
-        for hidden in [5, 7, 9, 10, 26, 46] {
+        assert_eq!(entity_visual_kind(ET_BEAM), K::Beam);
+        assert_eq!(entity_visual_kind(ET_BEAM_2), K::Beam);
+        assert_eq!(entity_visual_kind(ET_FLAMETHROWER_CHUNK), K::FlamethrowerChunk);
+        assert_eq!(entity_visual_kind(ET_EF_SPOTLIGHT), K::Spotlight);
+        assert_eq!(entity_visual_kind(ET_SMOKER), K::Smoke);
+        assert_eq!(entity_visual_kind(ET_FIRE_COLUMN_SMOKE), K::Smoke);
+        assert_eq!(entity_visual_kind(ET_CORONA), K::Corona);
+        // ET_SPEAKER, triggers, invisible remain Hidden.
+        for hidden in [7, 9, 10, 46] {
             assert_eq!(entity_visual_kind(hidden), K::Hidden, "e_type {hidden}");
         }
     }
@@ -942,13 +1861,87 @@ mod tests {
     }
 
     #[test]
-    fn enemy_landmines_hidden_until_spotted() {
+    fn enemy_landmines_reveal_when_spotted_or_with_battle_sense_level_4() {
         // Friendly armed mine, enemy unarmed (being planted), enemy spotted.
         assert!(landmine_visible(1, 1, 1, false, false));
         assert!(landmine_visible(0, 2, 1, false, false));
         assert!(landmine_visible(1, 2, 1, true, false));
         assert!(!landmine_visible(1, 2, 1, false, false));
         assert!(!landmine_visible(1, 1, 3, true, false));
+
+        // Battle Sense L4 reveals armed enemy landmines within proximity as SpottedEnemy.
+        assert_eq!(
+            landmine_visibility(1, 2, 1, false, false, 4, 300.0),
+            LandmineVisibility::SpottedEnemy
+        );
+        // Battle Sense L3 does not reveal unspotted enemy landmines.
+        assert_eq!(
+            landmine_visibility(1, 2, 1, false, false, 3, 100.0),
+            LandmineVisibility::Hidden
+        );
+        // Beyond Battle Sense trap-awareness radius remains hidden.
+        assert_eq!(
+            landmine_visibility(1, 2, 1, false, false, 4, 900.0),
+            LandmineVisibility::Hidden
+        );
+        // Team-spotted enemy landmine is highlighted at any distance.
+        assert_eq!(
+            landmine_visibility(1, 2, 1, true, false, 0, 2000.0),
+            LandmineVisibility::SpottedEnemy
+        );
+    }
+
+    #[test]
+    fn unpack_entity_bbox_decodes_packed_solid_and_player_defaults() {
+        let mut st = EntityState {
+            e_type: ET_MOVER,
+            solid: 16 | (24 << 8) | ((48 + 32) << 16),
+            ..Default::default()
+        };
+        let (mins, maxs) = unpack_entity_bbox(&st, None);
+        assert_eq!(mins, glam::Vec3::new(-16.0, -16.0, -24.0));
+        assert_eq!(maxs, glam::Vec3::new(16.0, 16.0, 48.0));
+
+        st.e_type = ET_PLAYER;
+        st.solid = 0;
+        let (pmins, pmaxs) = unpack_entity_bbox(&st, None);
+        assert_eq!(pmins, glam::Vec3::new(-18.0, -18.0, -24.0));
+        assert_eq!(pmaxs, glam::Vec3::new(18.0, 18.0, 48.0));
+    }
+
+    #[test]
+    fn build_inspected_entities_populates_live_entities_sorted_by_num() {
+        let mut frame = LiveFrame {
+            active: true,
+            ..Default::default()
+        };
+        frame.output.render.push(CGameRenderEvent::EntitySync {
+            entity_num: 42,
+            origin: glam::Vec3::new(100.0, 200.0, 30.0),
+            angles_deg: glam::Vec3::new(0.0, 90.0, 0.0),
+            inline_model: Some(3),
+            model_path: None,
+            weapon: None,
+            e_type: ET_MOVER,
+        });
+        frame.output.render.push(CGameRenderEvent::EntitySync {
+            entity_num: 2,
+            origin: glam::Vec3::new(10.0, 20.0, 30.0),
+            angles_deg: glam::Vec3::ZERO,
+            inline_model: None,
+            model_path: Some("models/weapons2/mp40/mp40.md3".to_owned()),
+            weapon: None,
+            e_type: ET_PLAYER,
+        });
+        let session = ClientGameSession::default();
+        let list = build_inspected_entities(&frame, &session);
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].entity_num, 2);
+        assert_eq!(list[0].entity_type, "ET_PLAYER");
+        assert_eq!(list[0].model_info, "models/weapons2/mp40/mp40.md3");
+        assert_eq!(list[1].entity_num, 42);
+        assert_eq!(list[1].entity_type, "ET_MOVER");
+        assert_eq!(list[1].model_info, "*3");
     }
 
     #[test]
