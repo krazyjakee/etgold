@@ -1296,10 +1296,25 @@ fn forged_entry_size_is_refused_instead_of_allocated() {
 // Optional Real-Asset Sanity Check (runs only if local ET:Legacy pak0.pk3 exists)
 // ============================================================================
 
+/// The user's install (`ETGOLD_ET_DIR`, default `~/etlegacy`), like the live harness.
+fn local_et_dir() -> PathBuf {
+    std::env::var_os("ETGOLD_ET_DIR").map_or_else(
+        || PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("etlegacy"),
+        PathBuf::from,
+    )
+}
+
 #[test]
 fn optional_local_etlegacy_pak0_mount_and_checksum() {
-    let pak0_path = Path::new("/home/krazy/etlegacy/etmain/pak0.pk3");
+    let pak0 = local_et_dir().join("etmain/pak0.pk3");
+    let pak0_path = pak0.as_path();
     if !pak0_path.is_file() {
+        let required = std::env::var("ETGOLD_REQUIRE_LIVE").is_ok_and(|v| v.trim() == "1");
+        assert!(!required, "ETGOLD_REQUIRE_LIVE=1 but no {}", pak0.display());
+        eprintln!(
+            "SKIP optional_local_etlegacy_pak0_mount_and_checksum: no {}",
+            pak0.display()
+        );
         return;
     }
 

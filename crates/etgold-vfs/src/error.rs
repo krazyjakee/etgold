@@ -141,6 +141,17 @@ pub enum VfsError {
     #[error("invalid mirror index: {0}")]
     MirrorIndex(String),
 
+    /// A mirror object or HTTP response uses an encoding this build cannot decode (`xz`, `br`,
+    /// an encoding from a later index revision, ...).
+    #[error("unsupported encoding: {0}")]
+    UnsupportedEncoding(String),
+
+    /// A compressed or ZIP-wrapped mirror object was rejected: corrupt compressed data, a
+    /// decompression ratio above the limit, nested compression, or a wrapper with path
+    /// traversal, symlink, encrypted, nested-archive or several `.pk3` entries.
+    #[error("rejected compressed mirror object: {0}")]
+    CompressedObject(String),
+
     /// A `.pk3` is structurally broken (truncated entries, sizes that do not match the
     /// central directory, ...).
     #[error("corrupt PK3 archive '{path}': {reason}")]

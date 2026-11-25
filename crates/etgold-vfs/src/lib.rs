@@ -3,9 +3,11 @@
 //! This crate is 100% pure Rust (Bevy-free) and implements Wolfenstein: Enemy Territory's
 //! layered search path precedence, id Tech 3 `Com_BlockChecksum` / `Com_BlockChecksumKey`
 //! pure-server verification, hardened `.pk3` autodownload, and the community mirror index /
-//! verified mirror fallback shared with `etgold-mirror-pack`.
+//! verified mirror fallback shared with `etgold-mirror-pack`, including compressed and
+//! ZIP-wrapped mirror objects.
 
 pub mod checksum;
+pub mod codec;
 pub mod download;
 pub mod error;
 pub mod mirror;
@@ -16,6 +18,11 @@ pub mod vfs;
 pub use checksum::{
     com_block_checksum, com_block_checksum_key, compute_pak_checksums_from_bytes, crc32_bytes,
     encode_crc32_table,
+};
+pub use codec::{
+    MAX_DECOMPRESSION_RATIO, MAX_WRAPPER_ENTRIES, MAX_WRAPPER_OVERHEAD_BYTES,
+    MIRROR_ACCEPT_ENCODING, MirrorEncoding, RATIO_GRACE_BYTES, UnwrappedPk3, encode_object,
+    parse_object_name, unwrap_pk3_archive,
 };
 pub use download::{
     DEFAULT_MAX_DOWNLOAD_BYTES, DownloadProgress, HttpDownloadConfig, HttpDownloader,
