@@ -10,6 +10,7 @@
 //!   lives left, a classic 2D lagometer (`cg_lagometer`) and the demo recording indicator.
 
 use std::collections::VecDeque;
+use std::fmt::Write as _;
 
 use bevy::prelude::*;
 use etgold_cvar::{CmdArgs, CvarFlags, EtColor, parse_color_spans};
@@ -440,15 +441,19 @@ fn spawn_timer_readouts_system(mut commands: Commands, root: Query<Entity, With<
             let w = 100.0 / LAG_COLUMNS as f32;
             for column in 0..LAG_COLUMNS {
                 for snapshot in [false, true] {
+                    // Fixed node spanning the bar's half of the graph; the drawn extent is a
+                    // `UiTransform` (see `lag_bar_transform`), so scrolling never relayouts.
                     lag.spawn((
                         LagBar { column, snapshot },
                         Node {
                             position_type: PositionType::Absolute,
                             left: Val::Percent(column as f32 * w),
+                            top: Val::Percent(if snapshot { 50.0 } else { 0.0 }),
                             width: Val::Percent(w),
-                            height: Val::Percent(0.0),
+                            height: Val::Percent(50.0),
                             ..default()
                         },
+                        lag_bar_transform(0.0, 0.0, 0.0),
                         BackgroundColor(Color::NONE),
                     ));
                 }
@@ -470,38 +475,23 @@ fn try_update_quake_lines_in_place(
         return false;
     };
     let line_entities: &[Entity] = line_children;
-    let mut line_count = 0usize;
-    for (idx, line) in text.split('\n').enumerate() {
-        line_count = idx + 1;
-        let Some(&line_ent) = line_entities.get(idx) else {
-            return false;
-        };
+    if text.split('\n').count() != line_entities.len() {
+        return false;
+    }
+    // Single pass: each line's colour spans are parsed once. On a structure mismatch the caller
+    // respawns every line, so spans already updated here are simply replaced.
+    for (line, &line_ent) in text.split('\n').zip(line_entities) {
         let Ok(span_children) = children_q.get(line_ent) else {
             return false;
         };
         let span_entities: &[Entity] = span_children;
         let parsed = parse_color_spans(line);
-        if span_entities.len() != parsed.len() {
+        if span_entities.len() != parsed.len()
+            || !span_entities.iter().all(|e| spans_q.contains(*e))
+        {
             return false;
         }
-        for &span_ent in span_entities {
-            if !spans_q.contains(span_ent) {
-                return false;
-            }
-        }
-    }
-    if line_count != line_entities.len() {
-        return false;
-    }
-
-    // Structure matches exactly — mutate existing TextSpan/TextColor components in place.
-    for (idx, line) in text.split('\n').enumerate() {
-        let line_ent = line_entities[idx];
-        let Ok(span_children) = children_q.get(line_ent) else {
-            return false;
-        };
-        let span_entities: &[Entity] = span_children;
-        for (&span_ent, span) in span_entities.iter().zip(parse_color_spans(line)) {
+        for (&span_ent, span) in span_entities.iter().zip(parsed) {
             if let Ok((mut text_span, mut text_color)) = spans_q.get_mut(span_ent) {
                 if text_span.0 != span.text {
                     text_span.0 = span.text;
@@ -520,6 +510,17 @@ fn try_update_quake_lines_in_place(
     true
 }
 
+/// `cg_drawFPS` readout refresh period (~5 Hz): the averaged value is re-shaped at most this
+/// often instead of every frame.
+const FPS_REFRESH_MS: f64 = 200.0;
+
+/// Throttled `cg_drawFPS` value.
+#[derive(Default)]
+struct FpsReadout {
+    last_ms: f64,
+    fps: Option<f32>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_timer_readouts_system(
     mut commands: Commands,
@@ -531,6 +532,8 @@ fn update_timer_readouts_system(
     demo: Option<Res<crate::net_features::DemoRecordingState>>,
     layout: Option<Res<HudLayout>>,
     mut frame_times: Local<VecDeque<f32>>,
+    mut fps_readout: Local<FpsReadout>,
+    mut scratch: Local<String>,
     mut readouts: Query<(Entity, &Readout, &mut ReadoutText, &mut Node)>,
     children_q: Query<&Children>,
     mut spans_q: Query<(&mut TextSpan, &mut TextColor)>,
@@ -549,6 +552,12 @@ fn update_timer_readouts_system(
         frame_times.pop_front();
     }
     let avg = frame_times.iter().sum::<f32>() / frame_times.len().max(1) as f32;
+    if avg <= 0.0 {
+        fps_readout.fps = None;
+    } else if fps_readout.fps.is_none() || now_ms - fps_readout.last_ms >= FPS_REFRESH_MS {
+        fps_readout.fps = Some(1.0 / avg);
+        fps_readout.last_ms = now_ms;
+    }
     // `CG_DrawSpeed` samples every 100 ms.
     if now_ms > speed.last_sample_ms + 100.0
         && (speed.speed != fb.speed_ups || fb.speed_ups > speed.max)
@@ -565,67 +574,91 @@ fn update_timer_readouts_system(
     let spawn_timer = current_spawn_timer(&hud, &cvars);
     let in_game = hud.team != Team::Spectator;
 
+    // Readouts are formatted into a reused scratch buffer; only a changed string touches the
+    // text entities (and re-shapes).
+    let text = &mut *scratch;
     for (entity, readout, mut cache, mut node) in &mut readouts {
-        let text = match readout {
-            Readout::SpawnTimer => spawn_timer.map(|s| format!("^1{s}")),
-            Readout::Reinforcement => (in_game && fb.playing && on("cg_drawReinforcementTime", 1))
-                .then(|| {
-                    format!(
+        text.clear();
+        let has_text = match readout {
+            Readout::SpawnTimer => spawn_timer.is_some_and(|s| write!(text, "^1{s}").is_ok()),
+            Readout::Reinforcement => {
+                in_game
+                    && fb.playing
+                    && on("cg_drawReinforcementTime", 1)
+                    && write!(
+                        text,
                         "^{}{}^7 / ^9{}",
                         reinforce_color_code(hud.reinforce_secs, warn, hud.team),
                         hud.reinforce_secs,
                         fb.enemy_reinforce_secs
                     )
-                }),
-            Readout::WarmupTitle => fb.warmup.then(|| "^3WARMUP".to_owned()),
-            Readout::WarmupText => match (fb.warmup, fb.warmup_countdown_secs) {
-                (true, Some(secs)) => Some(format!("^3Match begins in: ^1{secs}")),
-                (true, None) => Some("^7Waiting for players to ready up".to_owned()),
-                _ => None,
-            },
-            Readout::LocalTime => on("cg_drawTime", 0).then(|| {
-                let secs = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                format!("^7{}", format_clock_utc(secs))
-            }),
-            Readout::Fps => {
-                (on("cg_drawFPS", 0) && avg > 0.0).then(|| format!("^7{:.0} FPS", 1.0 / avg))
+                    .is_ok()
             }
-            Readout::Ping => on("cg_drawPing", 0).then(|| {
-                format!(
-                    "^7{} MS",
-                    fb.ping_ms.map_or("-".to_owned(), |p| p.to_string())
-                )
-            }),
-            Readout::Speed => on("cg_drawSpeed", 0).then(|| {
-                format!(
-                    "^7{}",
-                    format_speed(
-                        speed.speed,
-                        speed.max,
-                        reg.get_i32("cg_drawUnit").unwrap_or(0)
+            Readout::WarmupTitle => fb.warmup && write!(text, "^3WARMUP").is_ok(),
+            Readout::WarmupText => match (fb.warmup, fb.warmup_countdown_secs) {
+                (true, Some(secs)) => write!(text, "^3Match begins in: ^1{secs}").is_ok(),
+                (true, None) => write!(text, "^7Waiting for players to ready up").is_ok(),
+                _ => false,
+            },
+            Readout::LocalTime => {
+                on("cg_drawTime", 0) && {
+                    let secs = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    write!(text, "^7{}", format_clock_utc(secs)).is_ok()
+                }
+            }
+            Readout::Fps => {
+                on("cg_drawFPS", 0)
+                    && fps_readout
+                        .fps
+                        .is_some_and(|fps| write!(text, "^7{fps:.0} FPS").is_ok())
+            }
+            Readout::Ping => {
+                on("cg_drawPing", 0)
+                    && match fb.ping_ms {
+                        Some(p) => write!(text, "^7{p} MS").is_ok(),
+                        None => write!(text, "^7- MS").is_ok(),
+                    }
+            }
+            Readout::Speed => {
+                on("cg_drawSpeed", 0)
+                    && write!(
+                        text,
+                        "^7{}",
+                        format_speed(
+                            speed.speed,
+                            speed.max,
+                            reg.get_i32("cg_drawUnit").unwrap_or(0)
+                        )
                     )
-                )
-            }),
-            Readout::Snapshot => on("cg_drawSnapshot", 0).then(|| {
-                format!(
-                    "^7time:{}\nping:{}",
-                    fb.snapshot_time_ms,
-                    fb.ping_ms.unwrap_or(0)
-                )
-            }),
-            Readout::LivesLeft => (on("cg_drawLivesLeft", 1) && in_game)
-                .then_some(fb.lives_left)
-                .flatten()
-                .map(|l| format!("^3LIVES ^7{l}")),
+                    .is_ok()
+            }
+            Readout::Snapshot => {
+                on("cg_drawSnapshot", 0)
+                    && write!(
+                        text,
+                        "^7time:{}\nping:{}",
+                        fb.snapshot_time_ms,
+                        fb.ping_ms.unwrap_or(0)
+                    )
+                    .is_ok()
+            }
+            Readout::LivesLeft => {
+                on("cg_drawLivesLeft", 1)
+                    && in_game
+                    && fb.lives_left.is_some_and(|l| write!(text, "^3LIVES ^7{l}").is_ok())
+            }
             Readout::Demo => demo
                 .as_ref()
                 .and_then(|d| d.hud_text())
-                .map(|t| format!("^1{t}")),
+                .is_some_and(|t| write!(text, "^1{t}").is_ok()),
         };
+        if !has_text {
+            text.clear();
+        }
         let shown = layout.as_ref().is_none_or(|l| l.draws(readout.component()));
-        let display = if text.is_some() && shown {
+        let display = if has_text && shown {
             Display::Flex
         } else {
             Display::None
@@ -633,13 +666,12 @@ fn update_timer_readouts_system(
         if node.display != display {
             node.display = display;
         }
-        let text = text.unwrap_or_default();
-        if cache.0 != text {
+        if cache.0 != *text {
             if text.is_empty() {
                 if children_q.get(entity).is_ok() {
                     commands.entity(entity).despawn_related::<Children>();
                 }
-            } else if !try_update_quake_lines_in_place(entity, &text, &children_q, &mut spans_q) {
+            } else if !try_update_quake_lines_in_place(entity, text, &children_q, &mut spans_q) {
                 commands.entity(entity).despawn_related::<Children>();
                 let px = et_textscale_to_virtual_px(readout.textscale());
                 commands.entity(entity).with_children(|p| {
@@ -648,7 +680,7 @@ fn update_timer_readouts_system(
                     }
                 });
             }
-            cache.0 = text;
+            cache.0.clone_from(text);
         }
     }
 }
@@ -664,7 +696,15 @@ fn update_lagometer_system(
     mut frames: Local<VecDeque<i32>>,
     mut snaps_buf: Local<Vec<NetGraphSample>>,
     mut root: Query<&mut Node, (With<LagometerRoot>, Without<LagBar>)>,
-    mut bars: Query<(&LagBar, &mut Node, &mut BackgroundColor), Without<LagometerRoot>>,
+    mut bars: Query<
+        (
+            &LagBar,
+            &ComputedNode,
+            &mut UiTransform,
+            &mut BackgroundColor,
+        ),
+        Without<LagometerRoot>,
+    >,
 ) {
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
@@ -694,7 +734,7 @@ fn update_lagometer_system(
     snaps_buf.clear();
     let skip = netgraph.len().saturating_sub(LAG_COLUMNS);
     snaps_buf.extend(netgraph.iter().skip(skip).copied());
-    for (bar, mut node, mut bg) in &mut bars {
+    for (bar, computed, mut transform, mut bg) in &mut bars {
         let (top, height, color) = if bar.snapshot {
             let idx = (bar.column + snaps_buf.len()).checked_sub(LAG_COLUMNS);
             match idx.and_then(|i| snaps_buf.get(i)) {
@@ -718,11 +758,10 @@ fn update_lagometer_system(
                 }
             }
         };
-        let top_val = Val::Percent(top);
-        let height_val = Val::Percent(height);
-        if node.top != top_val || node.height != height_val {
-            node.top = top_val;
-            node.height = height_val;
+        let section = if bar.snapshot { 50.0 } else { 0.0 };
+        let target = lag_bar_transform(top - section, height, computed.size().y);
+        if *transform != target {
+            *transform = target;
         }
         if bg.0 != color {
             bg.0 = color;
@@ -730,9 +769,45 @@ fn update_lagometer_system(
     }
 }
 
+/// Places a lagometer bar extent (`top_pct` / `height_pct`, percent of the lagometer measured
+/// from the top of the bar's half) on its fixed half-height node through a [`UiTransform`]
+/// (scale + translation about the node centre) instead of mutating `Node::{top, height}`.
+/// Edges snap to the node's physical pixels like layout rounding (`section_px == 0` before the
+/// first layout).
+fn lag_bar_transform(top_pct: f32, height_pct: f32, section_px: f32) -> UiTransform {
+    let mut a = top_pct / 50.0;
+    let mut b = (top_pct + height_pct) / 50.0;
+    if section_px > 0.0 {
+        a = (a * section_px).round() / section_px;
+        b = (b * section_px).round() / section_px;
+    }
+    UiTransform {
+        translation: Val2::new(Val::Px(0.0), Val::Percent(((a + b) * 0.5 - 0.5) * 100.0)),
+        scale: Vec2::new(1.0, (b - a).max(0.0)),
+        ..UiTransform::IDENTITY
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lag_bar_transform_maps_extent_onto_the_fixed_half() {
+        // Full half: identity.
+        let full = lag_bar_transform(0.0, 50.0, 100.0);
+        assert_eq!(full.scale, Vec2::ONE);
+        assert_eq!(full.translation, Val2::new(Val::Px(0.0), Val::Percent(0.0)));
+        // Lower half of the section (`top 25 %, height 25 %` of the lagometer).
+        let lower = lag_bar_transform(25.0, 25.0, 100.0);
+        assert_eq!(lower.scale, Vec2::new(1.0, 0.5));
+        assert_eq!(lower.translation, Val2::new(Val::Px(0.0), Val::Percent(25.0)));
+        // Empty bar collapses.
+        assert_eq!(lag_bar_transform(25.0, 0.0, 100.0).scale.y, 0.0);
+        // Edges snap to whole pixels of a 10 px section: 0.33 -> 0.3.
+        let snapped = lag_bar_transform(0.0, 16.5, 10.0);
+        assert!((snapped.scale.y - 0.3).abs() < 1e-6);
+    }
 
     #[test]
     fn timer_set_30_wraps_every_30_seconds() {

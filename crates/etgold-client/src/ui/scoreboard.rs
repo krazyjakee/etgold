@@ -113,8 +113,8 @@ pub fn build_score_rows(
 }
 
 /// egui textures (with natural dimensions) for stock VFS art used by the scoreboard.
-#[derive(Default)]
-struct SbIcons {
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SbIcons {
     axis_flag: Option<(egui::TextureId, egui::Vec2)>,
     allies_flag: Option<(egui::TextureId, egui::Vec2)>,
     classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
@@ -200,7 +200,13 @@ pub fn render_scoreboard_and_fireteam_system(
     session: Res<ClientGameSession>,
     fireteams: Res<FireteamTable>,
     debriefing: Res<DebriefingState>,
+    mut icons_cache: Local<Option<SbIcons>>,
 ) {
+    // Re-register only when the VFS art changes (checked before the early-out so a remount
+    // while the scoreboard is closed is not missed).
+    if ui_images.is_changed() {
+        *icons_cache = None;
+    }
     if *screen.get() != UiScreen::InGame || !overlays.show_scoreboard {
         return;
     }
@@ -211,7 +217,14 @@ pub fn render_scoreboard_and_fireteam_system(
         offline_rows(&scoreboard)
     };
 
-    let icons = SbIcons::register(&mut contexts, &ui_images);
+    let icons = match *icons_cache {
+        Some(icons) => icons,
+        None => {
+            let icons = SbIcons::register(&mut contexts, &ui_images);
+            *icons_cache = Some(icons);
+            icons
+        }
+    };
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;

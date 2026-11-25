@@ -3,7 +3,8 @@
 //! the user's VFS art (Issues #46, #113, #119).
 //!
 //! Layers (back to front): warm parchment base (`.70 .63 .49`), live 5-stage animated
-//! `ui/assets/et_clouds` composite (dual scrolling `textures/skies_sd/wurzburg_clouds`, two
+//! `ui/assets/et_clouds` composite drawn on the GPU by [`EtCloudsMaterial`] from the shared
+//! [`UiVfsImages`] textures (dual scrolling `textures/skies_sd/wurzburg_clouds`, two
 //! flashing `textures/skies_sd/ydnar_lightning` storm-lightning stages with triangle/noise waves,
 //! and pulsing `ui/assets/background_mask` vignette via `tcMod stretch sin`), subtle top/bottom
 //! `ui/assets/blackgrad` bands, centred `ui/assets/etl_logo_huge` (fallback
@@ -12,22 +13,21 @@
 //! on the Main Menu), and the smooth `fadebox_black` fade-in matching `main_opener`. When none of
 //! these images are in the VFS the backdrop stays hidden and the procedural look is unchanged.
 
-use std::sync::Arc;
-
-use bevy::asset::RenderAssetUsages;
-use bevy::image::ImageSampler;
+use bevy::asset::uuid_handle;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
+use bevy::shader::ShaderRef;
+use bevy::ui_render::prelude::{MaterialNode, UiMaterial, UiMaterialPlugin};
 use bevy::window::PrimaryWindow;
 use etgold_shader::{WaveForm, WaveFunc};
-use etgold_vfs::Vfs;
-use image::RgbaImage;
 
 use crate::render::MapVfsResource;
+use crate::roq::CinematicPlayerState;
 use crate::ui::state::UiScreen;
 use crate::ui::vfs_assets::{
-    UiVfsImages, VfsImageSlot, decode_rgba, preferred_clouds_path, preferred_huge_logo,
-    resolve_image_path, vfs_image_bundle,
+    UiVfsImages, VfsImageSlot, load_vfs_image, preferred_clouds_path, preferred_huge_logo,
+    vfs_image_bundle,
 };
 use crate::ui::virtual_screen::{HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen};
 
@@ -54,8 +54,6 @@ pub const LOGO_ID: &str = "ui/assets/logo_id";
 
 /// ET:Legacy `background_1` base parchment tan (`backcolor .70 .63 .49 1`).
 pub const BACKDROP_TAN: Color = Color::srgb(0.70, 0.63, 0.49);
-/// Linear-ish parchment RGB channels used as the underlayer of `ui/assets/et_clouds`.
-const BACKDROP_TAN_RGB: [f32; 3] = [0.70, 0.63, 0.49];
 /// Subtle clouds tint over the parchment base (static fallback path).
 const CLOUDS_TINT: Color = Color::srgba(0.88, 0.84, 0.76, 0.85);
 /// Subtle top/bottom gradient alpha.
@@ -63,12 +61,6 @@ const BAND_TINT: Color = Color::srgba(1.0, 1.0, 1.0, 0.45);
 /// Darkened watermark alpha behind secondary front-end screens and center modals.
 const WATERMARK_ALPHA: f32 = 0.14;
 
-/// Dynamic CPU-composited `ui/assets/et_clouds` width in texels.
-pub const ANIMATED_BACKDROP_WIDTH: u32 = 512;
-/// Dynamic CPU-composited `ui/assets/et_clouds` height in texels.
-pub const ANIMATED_BACKDROP_HEIGHT: u32 = 256;
-/// Refresh interval for the animated backdrop texture (~30 Hz keeps frame times lean).
-const ANIMATED_BACKDROP_INTERVAL_SECS: f32 = 1.0 / 30.0;
 /// Duration of the `main_opener` `fadebox_black` fade-in transition in seconds.
 pub const MAIN_OPENER_FADE_SECS: f32 = 0.75;
 
@@ -102,7 +94,8 @@ pub struct MenuFadeBox;
 /// Backdrop layer placement rule.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackdropLayer {
-    /// Cover-fit centred storm clouds (aspect = image w/h), or animated 5-stage `et_clouds`.
+    /// Cover-fit centred storm clouds (aspect = image w/h); hidden while the GPU
+    /// [`EtCloudsMaterial`] draws the animated 5-stage `et_clouds`.
     Cover,
     /// Full-viewport vignette mask (`ui/assets/background_mask`).
     FullViewportMask,
@@ -204,206 +197,6 @@ pub fn backdrop_layer_rect(layer: BackdropLayer, vs: &VirtualScreen, aspect: f32
     }
 }
 
-/// CPU texture storage for fast bilinear sampling during `et_clouds` compositing.
-#[derive(Debug, Clone)]
-struct SampleTex {
-    width: usize,
-    height: usize,
-    w_mask: usize,
-    h_mask: usize,
-    w_f32: f32,
-    h_f32: f32,
-    pixels: Vec<[f32; 4]>,
-}
-
-impl SampleTex {
-    fn from_rgba(image: RgbaImage) -> Option<Self> {
-        let width = image.width() as usize;
-        let height = image.height() as usize;
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let raw = image.into_raw();
-        let inv_255 = 1.0 / 255.0;
-        let mut pixels = Vec::with_capacity(width * height);
-        for px in raw.as_chunks::<4>().0 {
-            pixels.push([
-                f32::from(px[0]) * inv_255,
-                f32::from(px[1]) * inv_255,
-                f32::from(px[2]) * inv_255,
-                f32::from(px[3]) * inv_255,
-            ]);
-        }
-        Some(Self {
-            width,
-            height,
-            w_mask: if width.is_power_of_two() {
-                width - 1
-            } else {
-                0
-            },
-            h_mask: if height.is_power_of_two() {
-                height - 1
-            } else {
-                0
-            },
-            w_f32: width as f32,
-            h_f32: height as f32,
-            pixels,
-        })
-    }
-
-    #[inline]
-    fn wrap_y(&self, yi: usize) -> usize {
-        if self.h_mask != 0 {
-            yi & self.h_mask
-        } else {
-            yi % self.height
-        }
-    }
-
-    /// Precomputes the two adjacent rows and vertical interpolation weights for a repeating `v`.
-    #[inline]
-    fn row_repeat(&self, v: f32) -> (&[[f32; 4]], &[[f32; 4]], f32, f32) {
-        let fy = v.rem_euclid(1.0) * self.h_f32;
-        let yi = fy as usize;
-        let y0 = self.wrap_y(yi);
-        let y1 = self.wrap_y(y0 + 1);
-        let ty = fy - yi as f32;
-        let row0 = &self.pixels[y0 * self.width..(y0 + 1) * self.width];
-        let row1 = &self.pixels[y1 * self.width..(y1 + 1) * self.width];
-        (row0, row1, 1.0 - ty, ty)
-    }
-
-    /// Precomputes the two adjacent rows and vertical interpolation weights for a clamped `v`.
-    #[inline]
-    fn row_clamp(&self, v: f32) -> (&[[f32; 4]], &[[f32; 4]], f32, f32) {
-        let max_y = self.height - 1;
-        let fy = v.clamp(0.0, 1.0) * max_y as f32;
-        let y0 = (fy as usize).min(max_y);
-        let y1 = (y0 + 1).min(max_y);
-        let ty = fy - y0 as f32;
-        let row0 = &self.pixels[y0 * self.width..(y0 + 1) * self.width];
-        let row1 = &self.pixels[y1 * self.width..(y1 + 1) * self.width];
-        (row0, row1, 1.0 - ty, ty)
-    }
-
-    #[inline]
-    fn sample_row_repeat_rgb(
-        &self,
-        row0: &[[f32; 4]],
-        row1: &[[f32; 4]],
-        ity: f32,
-        ty: f32,
-        fx: f32,
-    ) -> [f32; 3] {
-        let xi = fx as usize;
-        let tx = fx - xi as f32;
-        let (x0, x1) = if self.w_mask != 0 {
-            (xi & self.w_mask, (xi + 1) & self.w_mask)
-        } else {
-            let x0 = xi % self.width;
-            (x0, (x0 + 1) % self.width)
-        };
-        let itx = 1.0 - tx;
-        let w00 = itx * ity;
-        let w10 = tx * ity;
-        let w01 = itx * ty;
-        let w11 = tx * ty;
-        let c00 = row0[x0];
-        let c10 = row0[x1];
-        let c01 = row1[x0];
-        let c11 = row1[x1];
-        [
-            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
-            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
-            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
-        ]
-    }
-
-    #[inline]
-    fn sample_row_repeat_rgba(
-        &self,
-        row0: &[[f32; 4]],
-        row1: &[[f32; 4]],
-        ity: f32,
-        ty: f32,
-        fx: f32,
-    ) -> [f32; 4] {
-        let xi = fx as usize;
-        let tx = fx - xi as f32;
-        let (x0, x1) = if self.w_mask != 0 {
-            (xi & self.w_mask, (xi + 1) & self.w_mask)
-        } else {
-            let x0 = xi % self.width;
-            (x0, (x0 + 1) % self.width)
-        };
-        let itx = 1.0 - tx;
-        let w00 = itx * ity;
-        let w10 = tx * ity;
-        let w01 = itx * ty;
-        let w11 = tx * ty;
-        let c00 = row0[x0];
-        let c10 = row0[x1];
-        let c01 = row1[x0];
-        let c11 = row1[x1];
-        [
-            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
-            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
-            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
-            c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11,
-        ]
-    }
-
-    #[inline]
-    fn sample_row_clamp_rgba(
-        &self,
-        row0: &[[f32; 4]],
-        row1: &[[f32; 4]],
-        ity: f32,
-        ty: f32,
-        fx: f32,
-    ) -> [f32; 4] {
-        let max_x = self.width - 1;
-        let c = fx.clamp(0.0, max_x as f32);
-        let x0 = (c as usize).min(max_x);
-        let x1 = (x0 + 1).min(max_x);
-        let tx = c - x0 as f32;
-        let itx = 1.0 - tx;
-        let w00 = itx * ity;
-        let w10 = tx * ity;
-        let w01 = itx * ty;
-        let w11 = tx * ty;
-        let c00 = row0[x0];
-        let c10 = row0[x1];
-        let c01 = row1[x0];
-        let c11 = row1[x1];
-        [
-            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
-            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
-            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
-            c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11,
-        ]
-    }
-}
-
-#[inline]
-fn wrap_step(mut fx: f32, step: f32, limit: f32) -> f32 {
-    fx += step;
-    if fx >= limit {
-        fx -= limit;
-        if fx >= limit {
-            fx = fx.rem_euclid(limit);
-        }
-    } else if fx < 0.0 {
-        fx += limit;
-        if fx < 0.0 {
-            fx = fx.rem_euclid(limit);
-        }
-    }
-    fx
-}
-
 /// Waveforms matching `scripts/ui_assets.shader :: ui/assets/et_clouds`.
 const LIGHTNING_1_RGB_WAVE: WaveForm = WaveForm {
     func: WaveFunc::Triangle,
@@ -441,250 +234,208 @@ const MASK_STRETCH_WAVE: WaveForm = WaveForm {
     freq: 0.0125,
 };
 
-/// Pure-CPU 5-stage compositor faithfully executing `scripts/ui_assets.shader :: ui/assets/et_clouds`
-/// over the `background_1` parchment tan base (`.70 .63 .49`).
-///
-/// Stages:
-/// 1. `textures/skies_sd/wurzburg_clouds.tga` (`tcMod scale 0.65 0.75`, `tcMod scroll 0.0025 -0.002`)
-/// 2. `textures/skies_sd/wurzburg_clouds.tga` (`blendFunc GL_DST_COLOR GL_ONE`, `tcMod scale 1.35 0.96`, `tcMod scroll 0.055 -0.04`)
-/// 3. `textures/skies_sd/ydnar_lightning.tga` (`blendFunc GL_SRC_ALPHA GL_ONE`, `rgbGen wave triangle -8 9 0.63 0.137`, `alphaGen wave noise -3 4 0 2.37`, `tcMod scale 1.275 -1.2`, `tcMod scroll 0.0025 -0.002`)
-/// 4. `textures/skies_sd/ydnar_lightning.tga` (`blendFunc GL_SRC_ALPHA GL_ONE`, `rgbGen wave triangle -8 9 0.91 0.15`, `alphaGen wave noise -3 4 0 2.57`, `tcMod scale 1 0.85`, `tcMod scroll 0.0025 0.002`)
-/// 5. `clampmap ui/assets/background_mask.tga` (`blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA`, `tcMod stretch sin 1.1 0.1 0 0.0125`)
-#[derive(Debug, Clone)]
-pub struct EtCloudsCompositor {
-    width: u32,
-    height: u32,
-    clouds: Option<SampleTex>,
-    lightning: Option<SampleTex>,
-    mask: Option<SampleTex>,
+/// Stable handle of the embedded `et_clouds.wgsl` UI material shader.
+pub const ET_CLOUDS_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("e7601d00-93a1-4b22-8f64-000000002101");
+/// Embedded `ui/assets/et_clouds` fragment shader source (WGSL).
+pub const ET_CLOUDS_SHADER_SOURCE: &str = include_str!("../../assets/shaders/et_clouds.wgsl");
+
+/// `et_clouds` flag: storm-cloud stages 1 & 2 are bound.
+pub const ET_CLOUDS_FLAG_CLOUDS: u32 = 1 << 0;
+/// `et_clouds` flag: lightning stages 3 & 4 are bound.
+pub const ET_CLOUDS_FLAG_LIGHTNING: u32 = 1 << 1;
+/// `et_clouds` flag: the `background_mask` vignette stage is bound.
+pub const ET_CLOUDS_FLAG_MASK: u32 = 1 << 2;
+
+/// Returns the `(lightning1_weight, lightning2_weight, mask_inv_scale)` modulation factors of
+/// `ui/assets/et_clouds` at `time_sec` (`rgbGen wave` x `alphaGen wave`, `tcMod stretch`).
+#[must_use]
+pub fn et_clouds_stage_waves(time_sec: f32) -> (f32, f32, f32) {
+    let l1 = LIGHTNING_1_RGB_WAVE.evaluate(time_sec).clamp(0.0, 1.0)
+        * LIGHTNING_1_ALPHA_WAVE.evaluate(time_sec).clamp(0.0, 1.0);
+    let l2 = LIGHTNING_2_RGB_WAVE.evaluate(time_sec).clamp(0.0, 1.0)
+        * LIGHTNING_2_ALPHA_WAVE.evaluate(time_sec).clamp(0.0, 1.0);
+    let stretch = MASK_STRETCH_WAVE.evaluate(time_sec);
+    let inv_scale = if stretch.is_finite() && stretch.abs() > 1e-4 {
+        1.0 / stretch
+    } else {
+        1.0
+    };
+    (l1, l2, inv_scale)
 }
 
-impl EtCloudsCompositor {
-    /// Builds a compositor from already-decoded source images (used by runtime and unit tests).
+/// GPU parameters of [`EtCloudsMaterial`] (mirrors `EtCloudsParams` in `et_clouds.wgsl`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect, ShaderType)]
+pub struct EtCloudsUniform {
+    /// `xy` = stage 1 scroll, `zw` = stage 2 scroll (`tcMod scroll`, wrapped to `[0, 1)`).
+    pub clouds_scroll: Vec4,
+    /// `xy` = stage 3 scroll, `zw` = stage 4 scroll (`tcMod scroll`, wrapped to `[0, 1)`).
+    pub lightning_scroll: Vec4,
+    /// `x` / `y` = lightning stage weights, `z` = mask inverse stretch, `w` = time in seconds.
+    pub waves: Vec4,
+    /// `x` = `ET_CLOUDS_FLAG_*`.
+    pub flags: UVec4,
+}
+
+impl EtCloudsUniform {
+    /// Evaluates every time-dependent `et_clouds` term at `time_sec` (scrolls are wrapped on the
+    /// CPU so the shader keeps full `f32` precision however long the menu stays open).
     #[must_use]
-    pub fn from_images(
-        width: u32,
-        height: u32,
-        clouds: Option<RgbaImage>,
-        lightning: Option<RgbaImage>,
-        mask: Option<RgbaImage>,
-    ) -> Self {
+    pub fn at(time_sec: f32, flags: u32) -> Self {
+        let (l1, l2, mask_inv_scale) = et_clouds_stage_waves(time_sec);
+        let scroll = |speed: f32| (speed * time_sec).rem_euclid(1.0);
         Self {
-            width: width.max(1),
-            height: height.max(1),
-            clouds: clouds.and_then(SampleTex::from_rgba),
-            lightning: lightning.and_then(SampleTex::from_rgba),
-            mask: mask.and_then(SampleTex::from_rgba),
+            clouds_scroll: Vec4::new(scroll(0.0025), scroll(-0.002), scroll(0.055), scroll(-0.04)),
+            lightning_scroll: Vec4::new(
+                scroll(0.0025),
+                scroll(-0.002),
+                scroll(0.0025),
+                scroll(0.002),
+            ),
+            waves: Vec4::new(l1, l2, mask_inv_scale, time_sec),
+            flags: UVec4::new(flags, 0, 0, 0),
+        }
+    }
+}
+
+/// `bevy_ui` material drawing the live 5-stage `ui/assets/et_clouds` backdrop on the GPU from the
+/// already-uploaded [`UiVfsImages`] textures (no CPU compositing, no per-frame texture upload).
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct EtCloudsMaterial {
+    /// Time-dependent stage parameters.
+    #[uniform(0)]
+    pub params: EtCloudsUniform,
+    /// `textures/skies_sd/wurzburg_clouds` (or `ui/assets/clouds`).
+    #[texture(1)]
+    pub clouds: Option<Handle<Image>>,
+    /// `textures/skies_sd/ydnar_lightning`.
+    #[texture(2)]
+    pub lightning: Option<Handle<Image>>,
+    /// `ui/assets/background_mask`.
+    #[texture(3)]
+    pub mask: Option<Handle<Image>>,
+}
+
+impl UiMaterial for EtCloudsMaterial {
+    fn fragment_shader() -> ShaderRef {
+        ET_CLOUDS_SHADER_HANDLE.into()
+    }
+}
+
+/// Registers the GPU `et_clouds` backdrop material and its embedded shader.
+pub struct MenuBackdropPlugin;
+
+impl Plugin for MenuBackdropPlugin {
+    fn build(&self, app: &mut App) {
+        if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
+            let shader = Shader::from_wgsl(
+                ET_CLOUDS_SHADER_SOURCE,
+                "embedded://etgold_client/et_clouds.wgsl",
+            );
+            let _ = shaders.insert(&ET_CLOUDS_SHADER_HANDLE, shader);
+        }
+        // `UiMaterialPlugin` needs the asset server; headless apps without one keep the static
+        // cover-image fallback.
+        if app.world().contains_resource::<AssetServer>()
+            && !app.is_plugin_added::<UiMaterialPlugin<EtCloudsMaterial>>()
+        {
+            app.add_plugins(UiMaterialPlugin::<EtCloudsMaterial>::default());
+        }
+    }
+}
+
+/// Full-viewport [`EtCloudsMaterial`] node (shown instead of the static `Cover` image while
+/// the animated backdrop is available).
+#[derive(Component)]
+pub struct EtCloudsLayer;
+
+/// `et_clouds` source textures resolved from [`UiVfsImages`].
+#[derive(Debug, Clone, Default, PartialEq)]
+struct EtCloudsSources {
+    clouds: Option<Handle<Image>>,
+    lightning: Option<Handle<Image>>,
+    mask: Option<Handle<Image>>,
+}
+
+impl EtCloudsSources {
+    fn from_ui_images(ui_images: &UiVfsImages) -> Self {
+        let handle = |path: &str| ui_images.get(path).map(|i| i.handle.clone());
+        Self {
+            clouds: handle(preferred_clouds_path(ui_images)),
+            lightning: handle(YDNAR_LIGHTNING),
+            mask: handle(BACKGROUND_MASK),
         }
     }
 
-    /// Loads the `ui/assets/et_clouds` stage textures from a mounted [`Vfs`].
-    #[must_use]
-    pub fn load_from_vfs(vfs: &Vfs, width: u32, height: u32) -> Option<Self> {
-        let clouds = load_vfs_rgba(vfs, WURZBURG_CLOUDS).or_else(|| load_vfs_rgba(vfs, CLOUDS));
-        let lightning = load_vfs_rgba(vfs, YDNAR_LIGHTNING);
-        let mask = load_vfs_rgba(vfs, BACKGROUND_MASK);
-        if clouds.is_none() && lightning.is_none() && mask.is_none() {
-            return None;
+    const fn any(&self) -> bool {
+        self.clouds.is_some() || self.lightning.is_some() || self.mask.is_some()
+    }
+
+    const fn flags(&self) -> u32 {
+        let mut flags = 0;
+        if self.clouds.is_some() {
+            flags |= ET_CLOUDS_FLAG_CLOUDS;
         }
-        Some(Self::from_images(width, height, clouds, lightning, mask))
+        if self.lightning.is_some() {
+            flags |= ET_CLOUDS_FLAG_LIGHTNING;
+        }
+        if self.mask.is_some() {
+            flags |= ET_CLOUDS_FLAG_MASK;
+        }
+        flags
+    }
+}
+
+/// Test hook forcing the "cinematic playing" branch (a live RoQ cannot be faked headlessly).
+#[cfg(test)]
+#[derive(Resource, Default)]
+pub struct ForceCinematicPlaying;
+
+/// GPU material storage, lazy `ydnar_lightning` loading and the RoQ cinematic gate.
+#[derive(SystemParam)]
+pub struct EtCloudsGpu<'w> {
+    materials: Option<ResMut<'w, Assets<EtCloudsMaterial>>>,
+    images: ResMut<'w, Assets<Image>>,
+    vfs: Option<Res<'w, MapVfsResource>>,
+    cinematic: Option<Res<'w, CinematicPlayerState>>,
+    #[cfg(test)]
+    force_cinematic: Option<Res<'w, ForceCinematicPlaying>>,
+}
+
+impl EtCloudsGpu<'_> {
+    /// `true` while an opaque full-screen RoQ cinematic covers the menu.
+    fn cinematic_playing(&self) -> bool {
+        #[cfg(test)]
+        if self.force_cinematic.is_some() {
+            return true;
+        }
+        self.cinematic
+            .as_deref()
+            .is_some_and(CinematicPlayerState::is_playing)
     }
 
-    /// Output texture width in texels.
-    #[must_use]
-    pub const fn width(&self) -> u32 {
-        self.width
-    }
-
-    /// Output texture height in texels.
-    #[must_use]
-    pub const fn height(&self) -> u32 {
-        self.height
-    }
-
-    /// Returns `true` when `ui/assets/background_mask` is already baked into Stage 4.
-    #[must_use]
-    pub const fn has_mask(&self) -> bool {
-        self.mask.is_some()
-    }
-
-    /// Returns the `(lightning1_weight, lightning2_weight, mask_inv_scale)` modulation factors
-    /// evaluated at `time_sec`.
-    #[must_use]
-    pub fn stage_waves_at(time_sec: f32) -> (f32, f32, f32) {
-        let l1 = LIGHTNING_1_RGB_WAVE.evaluate(time_sec).clamp(0.0, 1.0)
-            * LIGHTNING_1_ALPHA_WAVE.evaluate(time_sec).clamp(0.0, 1.0);
-        let l2 = LIGHTNING_2_RGB_WAVE.evaluate(time_sec).clamp(0.0, 1.0)
-            * LIGHTNING_2_ALPHA_WAVE.evaluate(time_sec).clamp(0.0, 1.0);
-        let stretch = MASK_STRETCH_WAVE.evaluate(time_sec);
-        let inv_scale = if stretch.is_finite() && stretch.abs() > 1e-4 {
-            1.0 / stretch
-        } else {
-            1.0
-        };
-        (l1, l2, inv_scale)
-    }
-
-    /// Renders all 5 stages of `ui/assets/et_clouds` at `time_sec` into `out_rgba`
-    /// (`width * height * 4` RGBA8 bytes).
-    pub fn composite_at(&self, time_sec: f32, out_rgba: &mut [u8]) {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let expected = w * h * 4;
-        if out_rgba.len() < expected {
+    /// Loads `ydnar_lightning` (not part of the eager UI image list) once per VFS mount into
+    /// [`UiVfsImages`] so every consumer shares one decode / GPU texture.
+    fn ensure_lightning_loaded(&mut self, ui_images: &mut ResMut<UiVfsImages>) {
+        if ui_images.contains(YDNAR_LIGHTNING) || ui_images.is_known_missing(YDNAR_LIGHTNING) {
             return;
         }
-
-        let (l1_weight, l2_weight, mask_inv_scale) = Self::stage_waves_at(time_sec);
-        let inv_w = 1.0 / w as f32;
-        let inv_h = 1.0 / h as f32;
-
-        // Precompute per-frame scroll offsets for each stage.
-        let s0_u_off = 0.0025 * time_sec;
-        let s0_v_off = -0.002 * time_sec;
-        let s1_u_off = 0.055 * time_sec;
-        let s1_v_off = -0.04 * time_sec;
-        let l1_u_off = 0.0025 * time_sec;
-        let l1_v_off = -0.002 * time_sec;
-        let l2_u_off = 0.0025 * time_sec;
-        let l2_v_off = 0.002 * time_sec;
-
-        let active_l1 = l1_weight > 1e-3 && self.lightning.is_some();
-        let active_l2 = l2_weight > 1e-3 && self.lightning.is_some();
-
-        let u0 = 0.5 * inv_w;
-        let clouds_ref = self.clouds.as_ref();
-        let lightning_ref = self.lightning.as_ref();
-        let mask_ref = self.mask.as_ref();
-
-        let s0_dx = clouds_ref.map_or(0.0, |c| 0.65 * inv_w * c.w_f32);
-        let s1_dx = clouds_ref.map_or(0.0, |c| 1.35 * inv_w * c.w_f32);
-        let s0_fx0 = clouds_ref.map_or(0.0, |c| (u0 * 0.65 + s0_u_off).rem_euclid(1.0) * c.w_f32);
-        let s1_fx0 = clouds_ref.map_or(0.0, |c| (u0 * 1.35 + s1_u_off).rem_euclid(1.0) * c.w_f32);
-
-        let l1_dx = lightning_ref.map_or(0.0, |l| 1.275 * inv_w * l.w_f32);
-        let l2_dx = lightning_ref.map_or(0.0, |l| inv_w * l.w_f32);
-        let l1_fx0 =
-            lightning_ref.map_or(0.0, |l| (u0 * 1.275 + l1_u_off).rem_euclid(1.0) * l.w_f32);
-        let l2_fx0 = lightning_ref.map_or(0.0, |l| (u0 + l2_u_off).rem_euclid(1.0) * l.w_f32);
-
-        let mask_max_x = mask_ref.map_or(0.0, |m| (m.width - 1) as f32);
-        let mask_dx = mask_inv_scale * inv_w * mask_max_x;
-        let mask_fx0 = ((u0 - 0.5) * mask_inv_scale + 0.5) * mask_max_x;
-
-        const CLOUD_OPACITY: f32 = 0.85;
-        const TAN_BLEED: f32 = 1.0 - CLOUD_OPACITY;
-        const TAN_R_BLEED: f32 = BACKDROP_TAN_RGB[0] * TAN_BLEED;
-        const TAN_G_BLEED: f32 = BACKDROP_TAN_RGB[1] * TAN_BLEED;
-        const TAN_B_BLEED: f32 = BACKDROP_TAN_RGB[2] * TAN_BLEED;
-
-        for (y, row_out) in out_rgba[..expected].chunks_exact_mut(w * 4).enumerate() {
-            let v = (y as f32 + 0.5) * inv_h;
-            let v0 = v * 0.75 + s0_v_off;
-            let v1 = v * 0.96 + s1_v_off;
-            let v2 = v * -1.2 + l1_v_off;
-            let v3 = v * 0.85 + l2_v_off;
-            let vm = (v - 0.5) * mask_inv_scale + 0.5;
-
-            let c0_rows = clouds_ref.map(|c| c.row_repeat(v0));
-            let c1_rows = clouds_ref.map(|c| c.row_repeat(v1));
-            let l1_rows = if active_l1 {
-                lightning_ref.map(|l| l.row_repeat(v2))
-            } else {
-                None
-            };
-            let l2_rows = if active_l2 {
-                lightning_ref.map(|l| l.row_repeat(v3))
-            } else {
-                None
-            };
-            let mask_rows = mask_ref.map(|m| m.row_clamp(vm));
-
-            let mut fx0 = s0_fx0;
-            let mut fx1 = s1_fx0;
-            let mut fxl1 = l1_fx0;
-            let mut fxl2 = l2_fx0;
-            let mut fxm = mask_fx0;
-
-            for px in row_out.as_chunks_mut::<4>().0 {
-                // Base parchment tan (.70 .63 .49) with Stage 0 + Stage 1 dual scrolling clouds.
-                let mut r = BACKDROP_TAN_RGB[0];
-                let mut g = BACKDROP_TAN_RGB[1];
-                let mut b = BACKDROP_TAN_RGB[2];
-
-                if let (Some(clouds), Some((r0a, r0b, ity0, ty0)), Some((r1a, r1b, ity1, ty1))) =
-                    (clouds_ref, c0_rows, c1_rows)
-                {
-                    let c0 = clouds.sample_row_repeat_rgb(r0a, r0b, ity0, ty0, fx0);
-                    fx0 = wrap_step(fx0, s0_dx, clouds.w_f32);
-                    // Blend Stage 0 over warm parchment base (85% storm clouds / 15% tan warmth).
-                    r = c0[0] * CLOUD_OPACITY + TAN_R_BLEED;
-                    g = c0[1] * CLOUD_OPACITY + TAN_G_BLEED;
-                    b = c0[2] * CLOUD_OPACITY + TAN_B_BLEED;
-
-                    // Stage 1: blendFunc GL_DST_COLOR GL_ONE -> dst * c1 + dst.
-                    let c1 = clouds.sample_row_repeat_rgb(r1a, r1b, ity1, ty1, fx1);
-                    fx1 = wrap_step(fx1, s1_dx, clouds.w_f32);
-                    r = (r * (1.0 + c1[0])).min(1.0);
-                    g = (g * (1.0 + c1[1])).min(1.0);
-                    b = (b * (1.0 + c1[2])).min(1.0);
-                }
-
-                // Stage 2: flashing lightning layer 1 (blendFunc GL_SRC_ALPHA GL_ONE).
-                if let (Some(lightning), Some((la, lb, ityl, tyl))) = (lightning_ref, l1_rows) {
-                    let c2 = lightning.sample_row_repeat_rgba(la, lb, ityl, tyl, fxl1);
-                    fxl1 = wrap_step(fxl1, l1_dx, lightning.w_f32);
-                    let w2 = c2[3] * l1_weight;
-                    r = (r + c2[0] * w2).min(1.0);
-                    g = (g + c2[1] * w2).min(1.0);
-                    b = (b + c2[2] * w2).min(1.0);
-                }
-
-                // Stage 3: flashing lightning layer 2 (blendFunc GL_SRC_ALPHA GL_ONE).
-                if let (Some(lightning), Some((la, lb, ityl, tyl))) = (lightning_ref, l2_rows) {
-                    let c3 = lightning.sample_row_repeat_rgba(la, lb, ityl, tyl, fxl2);
-                    fxl2 = wrap_step(fxl2, l2_dx, lightning.w_f32);
-                    let w3 = c3[3] * l2_weight;
-                    r = (r + c3[0] * w3).min(1.0);
-                    g = (g + c3[1] * w3).min(1.0);
-                    b = (b + c3[2] * w3).min(1.0);
-                }
-
-                // Stage 4: pulsing vignette mask (clampmap, GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA).
-                if let (Some(mask), Some((ma, mb, itym, tym))) = (mask_ref, mask_rows) {
-                    let m = mask.sample_row_clamp_rgba(ma, mb, itym, tym, fxm);
-                    fxm += mask_dx;
-                    let a = m[3];
-                    let inv_a = 1.0 - a;
-                    r = m[0] * a + r * inv_a;
-                    g = m[1] * a + g * inv_a;
-                    b = m[2] * a + b * inv_a;
-                }
-
-                px[0] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                px[1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                px[2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                px[3] = 255;
-            }
+        let Some(vfs) = self.vfs.as_ref() else {
+            return;
+        };
+        match load_vfs_image(&vfs.vfs, YDNAR_LIGHTNING, &mut self.images) {
+            Some(image) => ui_images.insert(YDNAR_LIGHTNING, image),
+            None => ui_images.mark_missing(YDNAR_LIGHTNING),
         }
     }
 }
 
-fn load_vfs_rgba(vfs: &Vfs, path: &str) -> Option<RgbaImage> {
-    let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
-    let bytes = vfs.read_bytes(&resolved).ok()?;
-    decode_rgba(&bytes, &resolved)
-}
-
-/// System-local state for the live animated `et_clouds` texture and `fadebox_black` fade-in.
+/// System-local state for the live animated `et_clouds` material and `fadebox_black` fade-in.
 #[derive(Default)]
 pub struct AnimatedBackdropState {
-    vfs_ptr: Option<usize>,
-    compositor: Option<EtCloudsCompositor>,
-    image_handle: Option<Handle<Image>>,
-    scratch: Vec<u8>,
-    rendered_once: bool,
-    last_render_time: f32,
+    material: Option<Handle<EtCloudsMaterial>>,
+    sources: EtCloudsSources,
+    sources_ready: bool,
     was_visible: bool,
     fade_elapsed: Option<f32>,
 }
@@ -706,6 +457,20 @@ pub fn spawn_menu_backdrop_system(mut commands: Commands) {
             GlobalZIndex(-10),
         ))
         .with_children(|root| {
+            // Live GPU `ui/assets/et_clouds` (takes the `Cover` slot while animated).
+            root.spawn((
+                EtCloudsLayer,
+                MaterialNode::<EtCloudsMaterial>::default(),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                Visibility::Hidden,
+            ));
             let layers = [
                 (BackdropLayer::Cover, WURZBURG_CLOUDS, false, CLOUDS_TINT),
                 (
@@ -797,15 +562,15 @@ impl BackdropModalState<'_> {
 }
 
 /// Shows the backdrop on the main menu / server browser when VFS art exists, animates the
-/// 5-stage `ui/assets/et_clouds` composite texture, drives the `fadebox_black` fade-in, and
-/// lays out all backdrop layers.
+/// 5-stage `ui/assets/et_clouds` GPU material, drives the `fadebox_black` fade-in, and lays out
+/// all backdrop layers. Everything is suspended (and hidden) while an opaque full-screen RoQ
+/// cinematic plays.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_menu_backdrop_system(
     time: Res<Time>,
     screen: Res<State<UiScreen>>,
-    vfs: Option<Res<MapVfsResource>>,
-    mut images: ResMut<Assets<Image>>,
-    ui_images: Res<UiVfsImages>,
+    mut gpu: EtCloudsGpu<'_>,
+    mut ui_images: ResMut<UiVfsImages>,
     ui_scale: Res<UiScale>,
     fade_trigger: Option<ResMut<MenuFadeTrigger>>,
     modals: BackdropModalState<'_>,
@@ -829,6 +594,15 @@ pub fn update_menu_backdrop_system(
             Without<BackdropLayer>,
         ),
     >,
+    mut clouds_nodes: Query<
+        (&mut MaterialNode<EtCloudsMaterial>, &mut Visibility),
+        (
+            With<EtCloudsLayer>,
+            Without<BackdropLayer>,
+            Without<MenuBackdropRoot>,
+            Without<MenuFadeBox>,
+        ),
+    >,
     mut anim: Local<AnimatedBackdropState>,
 ) {
     let on_main = *screen.get() == UiScreen::MainMenu;
@@ -847,44 +621,33 @@ pub fn update_menu_backdrop_system(
         return;
     }
 
-    // Reload source images whenever the mounted VFS changes.
-    let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if vfs_ptr != anim.vfs_ptr {
-        anim.vfs_ptr = vfs_ptr;
-        anim.compositor = vfs.as_ref().and_then(|v| {
-            EtCloudsCompositor::load_from_vfs(
-                &v.vfs,
-                ANIMATED_BACKDROP_WIDTH,
-                ANIMATED_BACKDROP_HEIGHT,
-            )
-        });
-        anim.rendered_once = false;
-        anim.last_render_time = 0.0;
-        let anim = &mut *anim;
-        if let Some(comp) = &anim.compositor {
-            let w = comp.width();
-            let h = comp.height();
-            let byte_len = (w * h * 4) as usize;
-            anim.scratch.resize(byte_len, 255);
-            if anim.image_handle.is_none() {
-                let mut image = Image::new(
-                    Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                    TextureDimension::D2,
-                    vec![0; byte_len],
-                    TextureFormat::Rgba8UnormSrgb,
-                    RenderAssetUsages::default(),
-                );
-                image.sampler = ImageSampler::linear();
-                anim.image_handle = Some(images.add(image));
-            }
+    // An opaque full-screen RoQ cinematic (`etintro.roq`) covers the menu: skip all backdrop
+    // work and hide the tree so the GPU does not draw it either. The fade state is kept so the
+    // `MenuFadeTrigger` raised when the cinematic ends still runs the `main_opener` fade-in.
+    if gpu.cinematic_playing() {
+        for mut vis in &mut roots {
+            vis.set_if_neq(Visibility::Hidden);
         }
+        return;
     }
 
-    let has_art = anim.compositor.is_some()
+    let animatable = gpu.materials.is_some();
+    if animatable {
+        gpu.ensure_lightning_loaded(&mut ui_images);
+    }
+    // Re-resolve the shared VFS textures whenever the UI image set changes (remounts).
+    let sources_changed = if !anim.sources_ready || ui_images.is_changed() {
+        let sources = EtCloudsSources::from_ui_images(&ui_images);
+        anim.sources_ready = true;
+        let changed = sources != anim.sources;
+        anim.sources = sources;
+        changed
+    } else {
+        false
+    };
+    let animated_active = animatable && anim.sources.any();
+
+    let has_art = animated_active
         || ui_images.contains(WURZBURG_CLOUDS)
         || ui_images.contains(CLOUDS)
         || ui_images.contains(ETL_LOGO)
@@ -934,28 +697,44 @@ pub fn update_menu_backdrop_system(
         }
     }
 
-    // Advance the animated 5-stage `et_clouds` texture at ~30 Hz.
-    let now = time.elapsed_secs();
+    // Advance the animated 5-stage `et_clouds` material: only a small uniform changes per
+    // frame; the stage textures are the shared `UiVfsImages` GPU textures.
     let anim = &mut *anim;
-    if let (Some(comp), Some(handle)) = (&anim.compositor, &anim.image_handle)
-        && (!anim.rendered_once || now - anim.last_render_time >= ANIMATED_BACKDROP_INTERVAL_SECS)
-    {
-        let byte_len = (comp.width() * comp.height() * 4) as usize;
-        if anim.scratch.len() != byte_len {
-            anim.scratch.resize(byte_len, 255);
+    if animated_active && let Some(materials) = gpu.materials.as_deref_mut() {
+        let params = EtCloudsUniform::at(time.elapsed_secs(), anim.sources.flags());
+        let mut updated = false;
+        if let Some(handle) = &anim.material
+            && let Some(mut material) = materials.get_mut(handle)
+        {
+            material.params = params;
+            if sources_changed {
+                material.clouds.clone_from(&anim.sources.clouds);
+                material.lightning.clone_from(&anim.sources.lightning);
+                material.mask.clone_from(&anim.sources.mask);
+            }
+            updated = true;
         }
-        comp.composite_at(now, &mut anim.scratch);
-        if let Some(mut img) = images.get_mut(handle) {
-            if let Some(buf) = img.data.as_mut()
-                && buf.len() == anim.scratch.len()
-            {
-                buf.copy_from_slice(&anim.scratch);
-            } else {
-                img.data = Some(anim.scratch.clone());
+        if !updated {
+            anim.material = Some(materials.add(EtCloudsMaterial {
+                params,
+                clouds: anim.sources.clouds.clone(),
+                lightning: anim.sources.lightning.clone(),
+                mask: anim.sources.mask.clone(),
+            }));
+        }
+    }
+    for (mut node, mut vis) in &mut clouds_nodes {
+        match (&anim.material, animated_active) {
+            (Some(handle), true) => {
+                if node.0 != *handle {
+                    node.0 = handle.clone();
+                }
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            _ => {
+                vis.set_if_neq(Visibility::Hidden);
             }
         }
-        anim.rendered_once = true;
-        anim.last_render_time = now;
     }
 
     let Ok(window) = windows.single() else {
@@ -965,42 +744,30 @@ pub fn update_menu_backdrop_system(
     let inv = 1.0 / ui_scale.0.max(0.01);
     let clouds_path = preferred_clouds_path(&ui_images);
     let logo_path = preferred_huge_logo(&ui_images);
-    let animated_active = anim.compositor.is_some() && anim.image_handle.is_some();
-    let animated_has_mask = anim
-        .compositor
-        .as_ref()
-        .is_some_and(EtCloudsCompositor::has_mask);
+    let animated_has_mask = animated_active && anim.sources.mask.is_some();
 
     for (layer, mut slot, mut img_node, mut vis, mut node) in &mut layers {
-        if *layer == BackdropLayer::Cover
-            && animated_active
-            && let Some(handle) = &anim.image_handle
+        let desired_path = match *layer {
+            BackdropLayer::Cover => Some(clouds_path),
+            BackdropLayer::Logo => Some(logo_path),
+            _ => None,
+        };
+        if let Some(target) = desired_path
+            && slot.path != target
         {
-            if img_node.image != *handle {
-                img_node.image = handle.clone();
-            }
-            if img_node.color != Color::WHITE {
-                img_node.color = Color::WHITE;
-            }
-            vis.set_if_neq(Visibility::Inherited);
-        } else {
-            let desired_path = match *layer {
-                BackdropLayer::Cover => Some(clouds_path),
-                BackdropLayer::Logo => Some(logo_path),
-                _ => None,
-            };
-            if let Some(target) = desired_path
-                && slot.path != target
-            {
-                slot.path = target.to_owned();
-                if let Some(loaded) = ui_images.get(target) {
-                    img_node.image = loaded.handle.clone();
-                }
+            slot.path = target.to_owned();
+            if let Some(loaded) = ui_images.get(target) {
+                img_node.image = loaded.handle.clone();
             }
         }
 
-        // Stage 4 of `et_clouds` already bakes the pulsing vignette mask; hide the static duplicate.
-        if *layer == BackdropLayer::FullViewportMask && animated_active && animated_has_mask {
+        // The animated `et_clouds` material replaces the static cover image.
+        if *layer == BackdropLayer::Cover && animated_active {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+
+        // Stage 5 of `et_clouds` already draws the pulsing vignette mask; hide the static duplicate.
+        if *layer == BackdropLayer::FullViewportMask && animated_has_mask {
             vis.set_if_neq(Visibility::Hidden);
         }
 
@@ -1032,14 +799,9 @@ pub fn update_menu_backdrop_system(
             });
         }
 
-        let aspect = if *layer == BackdropLayer::Cover && animated_active {
-            // Fill the full viewport cleanly so the Stage 4 pulsing vignette aligns to viewport edges.
-            vs.width / vs.height.max(1.0)
-        } else {
-            ui_images
-                .get(&slot.path)
-                .map_or(1.0, |img| img.size.x as f32 / img.size.y.max(1) as f32)
-        };
+        let aspect = ui_images
+            .get(&slot.path)
+            .map_or(1.0, |img| img.size.x as f32 / img.size.y.max(1) as f32);
         let r = backdrop_layer_rect(*layer, &vs, aspect);
         let (left, top, width, height) = (
             Val::Px(r.x * inv),
@@ -1059,7 +821,7 @@ pub fn update_menu_backdrop_system(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::Rgba;
+    use crate::ui::vfs_assets::UiVfsImage;
 
     #[test]
     fn clouds_cover_widescreen_without_distortion() {
@@ -1145,54 +907,175 @@ mod tests {
     }
 
     #[test]
-    fn et_clouds_compositor_animates_distinct_pixels_between_t0_and_t2() {
-        // Synthetic patterned clouds, lightning, and radial vignette mask.
-        let clouds = RgbaImage::from_fn(32, 32, |x, y| {
-            let v = (((x * 13 + y * 29) & 0xFF) as u8).clamp(20, 200);
-            Rgba([v, v.saturating_sub(10), v.saturating_sub(20), 255])
-        });
-        let lightning = RgbaImage::from_pixel(16, 16, Rgba([240, 245, 255, 255]));
-        let mask = RgbaImage::from_fn(32, 32, |x, y| {
-            let dx = (x as f32 + 0.5) / 32.0 - 0.5;
-            let dy = (y as f32 + 0.5) / 32.0 - 0.5;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let alpha = ((dist * 2.0 - 0.3).clamp(0.0, 1.0) * 255.0) as u8;
-            Rgba([0, 0, 0, alpha])
-        });
+    fn et_clouds_uniform_animates_and_wraps_scrolls() {
+        let flags = ET_CLOUDS_FLAG_CLOUDS | ET_CLOUDS_FLAG_LIGHTNING | ET_CLOUDS_FLAG_MASK;
+        let t0 = EtCloudsUniform::at(0.0, flags);
+        let t2 = EtCloudsUniform::at(2.0, flags);
+        assert_eq!(t0.flags.x, flags);
+        assert_ne!(t0.clouds_scroll, t2.clouds_scroll);
+        assert_ne!(t0.lightning_scroll, t2.lightning_scroll);
+        // Stage 2 scrolls `0.055 -0.04` per second (wrapped to `[0, 1)`).
+        assert!((t2.clouds_scroll.z - 0.11).abs() < 1e-5);
+        assert!((t2.clouds_scroll.w - 0.92).abs() < 1e-5);
 
-        let comp =
-            EtCloudsCompositor::from_images(64, 32, Some(clouds), Some(lightning), Some(mask));
-        let mut buf_t0 = vec![0u8; 64 * 32 * 4];
-        let mut buf_t2 = vec![0u8; 64 * 32 * 4];
-        comp.composite_at(0.0, &mut buf_t0);
-        comp.composite_at(2.0, &mut buf_t2);
-
-        let diff_bytes = buf_t0
-            .iter()
-            .zip(buf_t2.iter())
-            .filter(|(a, b)| a != b)
-            .count();
-        assert!(
-            diff_bytes > 500,
-            "expected et_clouds pixels to change between t=0 and t=2s, got {diff_bytes}"
-        );
-
-        // Corners must be darkened by the Stage 4 vignette mask compared to the centre.
-        let corner_luma = u32::from(buf_t0[0]) + u32::from(buf_t0[1]) + u32::from(buf_t0[2]);
-        let mid = (16 * 64 + 32) * 4;
-        let center_luma =
-            u32::from(buf_t0[mid]) + u32::from(buf_t0[mid + 1]) + u32::from(buf_t0[mid + 2]);
-        assert!(
-            center_luma > corner_luma,
-            "vignette mask must darken corners ({corner_luma}) relative to center ({center_luma})"
-        );
+        // Scroll offsets stay wrapped even after hours on the menu.
+        let late = EtCloudsUniform::at(36_000.5, flags);
+        for v in late
+            .clouds_scroll
+            .to_array()
+            .into_iter()
+            .chain(late.lightning_scroll.to_array())
+        {
+            assert!((0.0..=1.0).contains(&v), "scroll {v} not wrapped");
+        }
 
         // Mask stretch wave breathes over time.
-        let (_, _, scale_0) = EtCloudsCompositor::stage_waves_at(0.0);
-        let (_, _, scale_20) = EtCloudsCompositor::stage_waves_at(20.0);
+        let (_, _, scale_0) = et_clouds_stage_waves(0.0);
+        let (_, _, scale_20) = et_clouds_stage_waves(20.0);
         assert!(
             (scale_0 - scale_20).abs() > 0.05,
             "background_mask tcMod stretch sin must modulate over time: {scale_0} vs {scale_20}"
         );
+        // Lightning weights stay within `[0, 1]`.
+        for i in 0..200 {
+            let (l1, l2, _) = et_clouds_stage_waves(i as f32 * 0.137);
+            assert!((0.0..=1.0).contains(&l1) && (0.0..=1.0).contains(&l2));
+        }
+    }
+
+    #[derive(Resource, Default)]
+    struct ImageMutations(u32);
+
+    fn count_image_mutations(images: Res<Assets<Image>>, mut hits: ResMut<ImageMutations>) {
+        if images.is_changed() {
+            hits.0 += 1;
+        }
+    }
+
+    fn backdrop_app(with_material: bool) -> (App, Handle<Image>, Handle<Image>) {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<Time>()
+            .init_resource::<UiScale>()
+            .init_resource::<UiVfsImages>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<ImageMutations>()
+            .add_systems(Startup, spawn_menu_backdrop_system)
+            .add_systems(
+                Update,
+                (update_menu_backdrop_system, count_image_mutations).chain(),
+            );
+        if with_material {
+            app.init_resource::<Assets<EtCloudsMaterial>>();
+        }
+        let (clouds, mask) = {
+            let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+            (images.add(Image::default()), images.add(Image::default()))
+        };
+        {
+            let mut ui = app.world_mut().resource_mut::<UiVfsImages>();
+            for (path, handle, size) in [
+                (WURZBURG_CLOUDS, &clouds, UVec2::new(256, 256)),
+                (BACKGROUND_MASK, &mask, UVec2::new(640, 480)),
+            ] {
+                ui.insert(
+                    path,
+                    UiVfsImage {
+                        handle: handle.clone(),
+                        egui_handle: handle.clone(),
+                        size,
+                    },
+                );
+            }
+        }
+        (app, clouds, mask)
+    }
+
+    fn root_visibility(app: &mut App) -> Visibility {
+        let world = app.world_mut();
+        let mut q = world.query_filtered::<&Visibility, With<MenuBackdropRoot>>();
+        *q.single(world).expect("one backdrop root")
+    }
+
+    fn clouds_node(app: &mut App) -> (Handle<EtCloudsMaterial>, Visibility) {
+        let world = app.world_mut();
+        // Only the `EtCloudsLayer` node carries an `EtCloudsMaterial`.
+        let mut q = world.query::<(&MaterialNode<EtCloudsMaterial>, &Visibility)>();
+        let (node, vis) = q.single(world).expect("one et_clouds node");
+        (node.0.clone(), *vis)
+    }
+
+    fn material_params(app: &App, handle: &Handle<EtCloudsMaterial>) -> EtCloudsUniform {
+        app.world()
+            .resource::<Assets<EtCloudsMaterial>>()
+            .get(handle)
+            .expect("et_clouds material")
+            .params
+    }
+
+    #[test]
+    fn et_clouds_runs_on_gpu_material_without_per_frame_image_uploads() {
+        let (mut app, clouds, mask) = backdrop_app(true);
+        app.update();
+
+        // One material sampling the shared `UiVfsImages` textures (no CPU decode / composite).
+        assert_eq!(app.world().resource::<Assets<EtCloudsMaterial>>().len(), 1);
+        let (handle, vis) = clouds_node(&mut app);
+        assert_eq!(vis, Visibility::Inherited);
+        assert_eq!(root_visibility(&mut app), Visibility::Visible);
+        {
+            let materials = app.world().resource::<Assets<EtCloudsMaterial>>();
+            let material = materials.get(&handle).expect("material bound to node");
+            assert_eq!(material.clouds.as_ref(), Some(&clouds));
+            assert_eq!(material.mask.as_ref(), Some(&mask));
+            assert!(material.lightning.is_none());
+            assert_eq!(
+                material.params.flags.x,
+                ET_CLOUDS_FLAG_CLOUDS | ET_CLOUDS_FLAG_MASK
+            );
+        }
+        let images_before = app.world().resource::<Assets<Image>>().len();
+        let first = material_params(&app, &handle);
+
+        // Animation advances every frame through the uniform only: `Assets<Image>` is untouched.
+        app.world_mut().resource_mut::<ImageMutations>().0 = 0;
+        for _ in 0..3 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(500));
+            app.update();
+        }
+        assert_eq!(app.world().resource::<ImageMutations>().0, 0);
+        let images_after = app.world().resource::<Assets<Image>>().len();
+        assert_eq!(images_after, images_before);
+        assert_eq!(app.world().resource::<Assets<EtCloudsMaterial>>().len(), 1);
+        let animated = material_params(&app, &handle);
+        assert_ne!(first.clouds_scroll, animated.clouds_scroll);
+
+        // An opaque RoQ cinematic pauses the backdrop and hides it from the GPU.
+        app.insert_resource(ForceCinematicPlaying);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(1));
+        app.update();
+        assert_eq!(root_visibility(&mut app), Visibility::Hidden);
+        assert_eq!(material_params(&app, &handle), animated);
+
+        // Resumes once the cinematic ends.
+        app.world_mut().remove_resource::<ForceCinematicPlaying>();
+        app.update();
+        assert_eq!(root_visibility(&mut app), Visibility::Visible);
+        assert_ne!(material_params(&app, &handle), animated);
+    }
+
+    #[test]
+    fn backdrop_falls_back_to_static_cover_without_material_plugin() {
+        let (mut app, _, _) = backdrop_app(false);
+        app.update();
+        app.update();
+        let (_, vis) = clouds_node(&mut app);
+        assert_eq!(vis, Visibility::Hidden);
+        assert_eq!(root_visibility(&mut app), Visibility::Visible);
     }
 }

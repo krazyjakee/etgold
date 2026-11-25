@@ -76,6 +76,7 @@ impl Plugin for EtUiPlugin {
             app.add_plugins(EguiPlugin::default());
         }
         app.add_plugins(connection::ConnectionUiPlugin);
+        app.add_plugins(menu_backdrop::MenuBackdropPlugin);
         app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
         app.add_plugins(quickmessage::QuickMessagePlugin);
         app.add_plugins((

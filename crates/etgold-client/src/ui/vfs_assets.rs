@@ -6,13 +6,13 @@
 //! and the procedural `bevy_ui` / egui fallback visible.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
+use bevy_egui::{EguiContexts, EguiTextureHandle, EguiUserTextures, egui};
 use etgold_vfs::Vfs;
 use image::{ImageFormat, RgbaImage};
 
@@ -86,7 +86,7 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "icons/iconw_luger_1_select",
     "icons/iconw_colt_1_select",
     "icons/iconw_silencer_1_select",
-    "icons/iconw_MP40_1_select",
+    "icons/iconw_mp40_1_select",
     "icons/iconw_thompson_1_select",
     "icons/iconw_sten_1_select",
     "icons/iconw_fg42_1_select",
@@ -154,6 +154,22 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "ui/assets/mod_etnam",
     "ui/assets/mod_unknown",
 ];
+
+/// `true` when `path` already equals [`image_key`]`(path)`, so lookups can skip the allocating
+/// normalization.
+fn is_canonical_key(path: &str) -> bool {
+    let plain = path
+        .bytes()
+        .all(|b| !b.is_ascii_uppercase() && b != b'\\' && !b.is_ascii_whitespace());
+    let has_ext = path.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && !ext.contains('/')
+            && IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(ext))
+    });
+    plain && !has_ext && !path.starts_with('/')
+}
 
 /// Normalizes a VFS image key: forward slashes, lowercase, no extension, no leading `/`.
 #[must_use]
@@ -285,7 +301,7 @@ pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
     } else if has("colt") {
         "icons/iconw_colt_1_select"
     } else if has("mp 40") || has("mp40") {
-        "icons/iconw_MP40_1_select"
+        "icons/iconw_mp40_1_select"
     } else if has("thompson") {
         "icons/iconw_thompson_1_select"
     } else if has("sten") {
@@ -344,16 +360,30 @@ pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
     Some(path)
 }
 
-/// One decoded VFS image uploaded as a Bevy [`Image`] asset.
+/// One decoded VFS image uploaded as a Bevy [`Image`] asset (GPU-only: the CPU pixels are
+/// dropped after upload, `RenderAssetUsages::RENDER_WORLD`).
 #[derive(Debug, Clone)]
 pub struct UiVfsImage {
     /// Strong asset handle (straight alpha, for `bevy_ui` `ImageNode`).
     pub handle: Handle<Image>,
     /// Premultiplied-alpha handle for `bevy_egui` (equals [`Self::handle`] when already opaque
-    /// or free of non-black transparent pixels).
+    /// or free of non-black transparent pixels). Otherwise a reserved handle whose texture is
+    /// built lazily the first time egui registers it (see [`load_ui_vfs_assets_system`]).
     pub egui_handle: Handle<Image>,
     /// Source pixel size.
     pub size: UVec2,
+}
+
+impl UiVfsImage {
+    /// An image whose egui handle is [`Self::handle`] (opaque / black-transparent art, tests).
+    #[must_use]
+    pub fn shared(handle: Handle<Image>, size: UVec2) -> Self {
+        Self {
+            egui_handle: handle.clone(),
+            handle,
+            size,
+        }
+    }
 }
 
 /// Stock UI images decoded from the currently mounted VFS (keyed by [`image_key`]).
@@ -364,6 +394,9 @@ pub struct UiVfsImages {
     missing: HashSet<String>,
     /// Address of the mounted `Arc<Vfs>` the images were loaded from (remount detection).
     source: Option<usize>,
+    /// Separate egui handles whose premultiplied texture is built on first egui use, with the
+    /// image key to re-decode from the VFS.
+    egui_queue: HashMap<AssetId<Image>, String>,
 }
 
 impl UiVfsImages {
@@ -375,6 +408,9 @@ impl UiVfsImages {
         }
         if let Some(image) = self.images.get(path) {
             return Some(image);
+        }
+        if is_canonical_key(path) {
+            return None;
         }
         self.images.get(&image_key(path))
     }
@@ -401,7 +437,16 @@ impl UiVfsImages {
     pub fn insert(&mut self, path: &str, image: UiVfsImage) {
         let key = image_key(path);
         self.missing.remove(&key);
+        if image.egui_handle != image.handle {
+            self.egui_queue.insert(image.egui_handle.id(), key.clone());
+        }
         self.images.insert(key, image);
+    }
+
+    /// `true` while `path`'s premultiplied egui texture still waits for its first egui use.
+    #[must_use]
+    pub fn egui_pending(&self, path: &str) -> bool {
+        self.get(path).is_some_and(|i| self.egui_queue.contains_key(&i.egui_handle.id()))
     }
 
     /// Records `path` as absent in the current VFS mount so on-demand lookups skip re-reading disk.
@@ -418,7 +463,7 @@ impl UiVfsImages {
         if self.missing.contains(path) {
             return true;
         }
-        self.missing.contains(&image_key(path))
+        !is_canonical_key(path) && self.missing.contains(&image_key(path))
     }
 }
 
@@ -523,29 +568,22 @@ pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
         .map(|img| img.to_rgba8())
 }
 
-/// Premultiplies sRGB RGB channels by alpha in linear space for `bevy_egui`'s
-/// `PREMULTIPLIED_ALPHA_BLENDING` pipeline. Returns `None` when every pixel is already opaque
-/// or has zero RGB wherever `a < 255` (allowing the straight-alpha handle to be reused).
-#[must_use]
-pub fn premultiply_srgb_for_egui(rgba: &RgbaImage) -> Option<Vec<u8>> {
-    let raw = rgba.as_raw();
-    let needs_premul = raw
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .any(|p| p[3] < 255 && (p[0] | p[1] | p[2]) != 0);
-    if !needs_premul {
-        return None;
-    }
-
-    let srgb_to_linear = |c: u8| -> f32 {
-        let s = f32::from(c) / 255.0;
+/// `sRGB -> linear` for every 8-bit channel value (the exact `powf(2.4)` curve, computed once).
+static SRGB_TO_LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|c| {
+        let s = c as f32 / 255.0;
         if s <= 0.04045 {
             s / 12.92
         } else {
             ((s + 0.055) / 1.055).powf(2.4)
         }
-    };
+    })
+});
+
+/// `PREMUL_SRGB[a * 256 + c]`: channel `c` premultiplied by alpha `a` in linear space and
+/// re-encoded to sRGB. Built once from [`SRGB_TO_LINEAR`] with the same formula the per-pixel
+/// path used, so the output is bit-identical without any per-pixel `powf`.
+static PREMUL_SRGB: LazyLock<Box<[u8]>> = LazyLock::new(|| {
     let linear_to_srgb = |l: f32| -> u8 {
         let s = if l <= 0.003_130_8 {
             l * 12.92
@@ -554,7 +592,36 @@ pub fn premultiply_srgb_for_egui(rgba: &RgbaImage) -> Option<Vec<u8>> {
         };
         (s.clamp(0.0, 1.0) * 255.0).round() as u8
     };
+    let mut table = vec![0_u8; 256 * 256].into_boxed_slice();
+    for (a, row) in table.chunks_exact_mut(256).enumerate() {
+        let af = a as f32 / 255.0;
+        for (dst, linear) in row.iter_mut().zip(SRGB_TO_LINEAR.iter()) {
+            *dst = linear_to_srgb(linear * af);
+        }
+    }
+    table
+});
 
+/// `true` when some translucent pixel has non-black RGB, i.e. egui (premultiplied blending)
+/// needs its own premultiplied copy.
+#[must_use]
+pub fn needs_egui_premultiply(raw: &[u8]) -> bool {
+    raw.as_chunks::<4>()
+        .0
+        .iter()
+        .any(|p| p[3] < 255 && (p[0] | p[1] | p[2]) != 0)
+}
+
+/// Premultiplies sRGB RGB channels by alpha in linear space for `bevy_egui`'s
+/// `PREMULTIPLIED_ALPHA_BLENDING` pipeline. Returns `None` when every pixel is already opaque
+/// or has zero RGB wherever `a < 255` (allowing the straight-alpha handle to be reused).
+#[must_use]
+pub fn premultiply_srgb_for_egui(rgba: &RgbaImage) -> Option<Vec<u8>> {
+    let raw = rgba.as_raw();
+    if !needs_egui_premultiply(raw) {
+        return None;
+    }
+    let lut = &*PREMUL_SRGB;
     let mut out = Vec::with_capacity(raw.len());
     for p in raw.as_chunks::<4>().0 {
         let a = p[3];
@@ -563,10 +630,10 @@ pub fn premultiply_srgb_for_egui(rgba: &RgbaImage) -> Option<Vec<u8>> {
         } else if a == 0 {
             out.extend_from_slice(&[0, 0, 0, 0]);
         } else {
-            let af = f32::from(a) / 255.0;
-            out.push(linear_to_srgb(srgb_to_linear(p[0]) * af));
-            out.push(linear_to_srgb(srgb_to_linear(p[1]) * af));
-            out.push(linear_to_srgb(srgb_to_linear(p[2]) * af));
+            let row = &lut[usize::from(a) * 256..][..256];
+            out.push(row[usize::from(p[0])]);
+            out.push(row[usize::from(p[1])]);
+            out.push(row[usize::from(p[2])]);
             out.push(a);
         }
     }
@@ -583,16 +650,30 @@ fn build_ui_image(size: UVec2, pixels: Vec<u8>) -> Image {
         TextureDimension::D2,
         pixels,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        // GPU-only: nothing reads UI art back on the CPU, so the pixels are freed after upload.
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::linear();
     image
 }
 
-/// Uploads decoded RGBA pixels as a linear-filtered sRGB UI image (plus a premultiplied copy for
-/// `bevy_egui` whenever straight-alpha transparent pixels contain non-black RGB).
-fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage) -> UiVfsImage {
+/// Uploads decoded RGBA pixels as a linear-filtered sRGB UI image. Whenever straight-alpha
+/// transparent pixels contain non-black RGB, egui needs a premultiplied copy: with `lazy` the
+/// handle is only reserved (built on first egui use once cached in [`UiVfsImages`]), otherwise
+/// the copy is built now.
+fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage, lazy: bool) -> UiVfsImage {
     let size = UVec2::new(rgba.width(), rgba.height());
+    if !needs_egui_premultiply(rgba.as_raw()) {
+        return UiVfsImage::shared(images.add(build_ui_image(size, rgba.into_raw())), size);
+    }
+    if lazy {
+        let handle = images.add(build_ui_image(size, rgba.into_raw()));
+        return UiVfsImage {
+            handle,
+            egui_handle: images.reserve_handle(),
+            size,
+        };
+    }
     let premul = premultiply_srgb_for_egui(&rgba);
     let handle = images.add(build_ui_image(size, rgba.into_raw()));
     let egui_handle = match premul {
@@ -606,12 +687,88 @@ fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage) -> UiVfsImage {
     }
 }
 
-/// Reads, decodes, and uploads one VFS image reference.
-pub fn load_vfs_image(vfs: &Vfs, path: &str, images: &mut Assets<Image>) -> Option<UiVfsImage> {
+fn load_vfs_image_with(
+    vfs: &Vfs,
+    path: &str,
+    images: &mut Assets<Image>,
+    lazy: bool,
+) -> Option<UiVfsImage> {
     let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
     let bytes = vfs.read_bytes(&resolved).ok()?;
     let rgba = decode_rgba(&bytes, &resolved)?;
-    Some(upload_rgba(images, rgba))
+    Some(upload_rgba(images, rgba, lazy))
+}
+
+/// Reads, decodes, and uploads one VFS image reference. A premultiplied egui copy, when
+/// needed, is created lazily on first egui use for images cached in [`UiVfsImages`] (images
+/// kept elsewhere are only meant for `bevy_ui` / 3D materials via [`UiVfsImage::handle`]).
+pub fn load_vfs_image(vfs: &Vfs, path: &str, images: &mut Assets<Image>) -> Option<UiVfsImage> {
+    load_vfs_image_with(vfs, path, images, true)
+}
+
+/// Returns the shared [`UiVfsImages`] entry for `path`, decoding and uploading it only on the
+/// first request for the current mount, so modules never load the same VFS image twice.
+pub fn ensure_ui_image(
+    vfs: &MapVfsResource,
+    path: &str,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+) -> Option<UiVfsImage> {
+    if ui_images.source != Some(Arc::as_ptr(&vfs.vfs) as usize) {
+        // The cache belongs to another mount and is about to be reset: load standalone, with
+        // an eager egui copy since this image cannot be materialized through the cache.
+        return load_vfs_image_with(&vfs.vfs, path, images, false);
+    }
+    if let Some(image) = ui_images.get(path) {
+        return Some(image.clone());
+    }
+    if ui_images.is_known_missing(path) {
+        return None;
+    }
+    match load_vfs_image(&vfs.vfs, path, images) {
+        Some(image) => {
+            ui_images.insert(path, image.clone());
+            Some(image)
+        }
+        None => {
+            ui_images.mark_missing(path);
+            None
+        }
+    }
+}
+
+/// Builds the premultiplied egui textures of cached images that egui has registered
+/// (`requested`), re-decoding their source from the VFS once. Returns how many were built.
+pub fn materialize_requested_egui_images(
+    vfs: &Vfs,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+    requested: impl Fn(AssetId<Image>) -> bool,
+) -> usize {
+    let mut built = 0;
+    ui_images.egui_queue.retain(|&id, key| {
+        if !requested(id) {
+            return true;
+        }
+        if images.get(id).is_some() {
+            return false;
+        }
+        let decoded = resolve_image_path(key, |p| vfs.exists(p)).and_then(|resolved| {
+            let bytes = vfs.read_bytes(&resolved).ok()?;
+            decode_rgba(&bytes, &resolved)
+        });
+        match decoded {
+            Some(rgba) => {
+                let size = UVec2::new(rgba.width(), rgba.height());
+                let pixels = premultiply_srgb_for_egui(&rgba).unwrap_or_else(|| rgba.into_raw());
+                let _ = images.insert(id, build_ui_image(size, pixels));
+                built += 1;
+            }
+            None => warn!("UI: could not re-decode {key} for its egui texture"),
+        }
+        false
+    });
+    built
 }
 
 /// Loads a Q3/W:ET `fonts/*.dat` glyph table and its `.tga` atlas pages from the VFS.
@@ -630,20 +787,39 @@ pub fn load_vfs_font(
     Some(LoadedEtFont { info, pages })
 }
 
-/// (Re)loads every stock UI image and the HUD glyph font whenever the mounted VFS changes.
+/// (Re)loads every stock UI image and the HUD glyph font whenever the mounted VFS changes, and
+/// builds the premultiplied egui copies of cached images the first time egui registers them.
 pub fn load_ui_vfs_assets_system(
     vfs: Option<Res<MapVfsResource>>,
     mut images: ResMut<Assets<Image>>,
     mut ui_images: ResMut<UiVfsImages>,
     mut fonts: ResMut<EtVfsFonts>,
+    user_textures: Option<Res<EguiUserTextures>>,
 ) {
     let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
     if source == ui_images.source {
+        // `EguiUserTextures` only changes when egui registers a new texture.
+        if let (Some(vfs), Some(user)) = (vfs.as_deref(), user_textures.as_ref())
+            && user.is_changed()
+        {
+            let requested = |id: AssetId<Image>| user.image_id(id).is_some();
+            let waiting = ui_images.egui_queue.keys().any(|&id| requested(id));
+            if waiting {
+                // Building egui copies does not affect `bevy_ui` slots: skip change detection.
+                materialize_requested_egui_images(
+                    &vfs.vfs,
+                    &mut images,
+                    ui_images.bypass_change_detection(),
+                    requested,
+                );
+            }
+        }
         return;
     }
 
     ui_images.images.clear();
     ui_images.missing.clear();
+    ui_images.egui_queue.clear();
     ui_images.source = source;
     fonts.hud = None;
 
@@ -847,7 +1023,7 @@ mod tests {
 
     #[test]
     fn weapon_names_map_to_stock_icons() {
-        assert_eq!(weapon_icon_path("MP 40"), Some("icons/iconw_MP40_1_select"));
+        assert_eq!(weapon_icon_path("MP 40"), Some("icons/iconw_mp40_1_select"));
         assert_eq!(
             weapon_icon_path("Silenced Luger"),
             Some("icons/iconw_silencer_1_select")
@@ -896,11 +1072,7 @@ mod tests {
         let mut images = UiVfsImages::default();
         images.insert(
             "gfx/2d/Compass.tga",
-            UiVfsImage {
-                handle: Handle::default(),
-                egui_handle: Handle::default(),
-                size: UVec2::new(256, 256),
-            },
+            UiVfsImage::shared(Handle::default(), UVec2::new(256, 256)),
         );
         assert!(images.contains("gfx/2d/compass"));
         assert!(images.contains("GFX/2D/COMPASS.TGA"));
@@ -928,11 +1100,7 @@ mod tests {
         assert_eq!(preferred_small_logo(&images), "ui/assets/et_logo");
         assert_eq!(preferred_clouds_path(&images), "ui/assets/clouds");
 
-        let dummy = || UiVfsImage {
-            handle: Handle::default(),
-            egui_handle: Handle::default(),
-            size: UVec2::new(128, 128),
-        };
+        let dummy = || UiVfsImage::shared(Handle::default(), UVec2::new(128, 128));
         images.insert("ui/assets/etl_logo_huge", dummy());
         images.insert("ui/assets/etl_logo", dummy());
         images.insert("textures/skies_sd/wurzburg_clouds", dummy());
@@ -958,5 +1126,145 @@ mod tests {
         ] {
             assert!(UI_VFS_IMAGE_PATHS.contains(&path), "{path} not preloaded");
         }
+    }
+
+    /// The pre-LUT per-pixel implementation, kept as the reference for bit-exactness.
+    fn reference_premultiply(c: u8, a: u8) -> u8 {
+        let s = f32::from(c) / 255.0;
+        let linear = if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        };
+        let l = linear * (f32::from(a) / 255.0);
+        let s = if l <= 0.003_130_8 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        };
+        (s.clamp(0.0, 1.0) * 255.0).round() as u8
+    }
+
+    #[test]
+    fn premultiply_lut_matches_per_pixel_formula_exactly() {
+        let mut img = RgbaImage::new(256, 254);
+        for a in 1..255_u8 {
+            for c in 0..=255_u8 {
+                img.put_pixel(u32::from(c), u32::from(a - 1), image::Rgba([c, 255 - c, c, a]));
+            }
+        }
+        let out = premultiply_srgb_for_egui(&img).expect("translucent colour needs premul");
+        for (px, src) in out.as_chunks::<4>().0.iter().zip(img.pixels()) {
+            let a = src.0[3];
+            assert_eq!(px[0], reference_premultiply(src.0[0], a));
+            assert_eq!(px[1], reference_premultiply(src.0[1], a));
+            assert_eq!(px[2], reference_premultiply(src.0[2], a));
+            assert_eq!(px[3], a);
+        }
+    }
+
+    #[test]
+    fn canonical_lookups_skip_normalization_but_still_miss() {
+        let mut images = UiVfsImages::default();
+        images.insert(
+            "icons/iconw_MP40_1_select.tga",
+            UiVfsImage::shared(Handle::default(), UVec2::ONE),
+        );
+        assert!(is_canonical_key("icons/iconw_mp40_1_select"));
+        assert!(!is_canonical_key("icons/iconw_MP40_1_select"));
+        assert!(!is_canonical_key("gfx/2d/compass.tga"));
+        assert!(!is_canonical_key("/gfx/2d/compass"));
+        assert!(images.contains("icons/iconw_mp40_1_select"));
+        assert!(images.contains(weapon_icon_path("MP 40").unwrap()));
+        assert!(!images.contains("icons/iconw_thompson_1_select"));
+        images.mark_missing("gfx/2d/Nothing.tga");
+        assert!(images.is_known_missing("gfx/2d/nothing"));
+        for path in UI_VFS_IMAGE_PATHS {
+            assert!(is_canonical_key(path), "{path} is not a canonical key");
+        }
+    }
+
+    /// Temporary `base/etmain` VFS with a translucent glow (needs an egui premultiplied copy)
+    /// and an opaque image.
+    fn temp_ui_vfs(label: &str) -> (std::path::PathBuf, MapVfsResource, RgbaImage) {
+        let root = std::env::temp_dir().join(format!(
+            "etgold-vfs-assets-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (base, home) = (root.join("base"), root.join("home"));
+        std::fs::create_dir_all(base.join("etmain/gfx")).unwrap();
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+        let mut glow = RgbaImage::new(2, 1);
+        glow.put_pixel(0, 0, image::Rgba([255, 255, 255, 0]));
+        glow.put_pixel(1, 0, image::Rgba([255, 128, 0, 128]));
+        glow.save(base.join("etmain/gfx/glow.png")).unwrap();
+        RgbaImage::from_pixel(2, 2, image::Rgba([10, 20, 30, 255]))
+            .save(base.join("etmain/gfx/solid.png"))
+            .unwrap();
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "etmain")).unwrap();
+        (root, MapVfsResource::new(vfs), glow)
+    }
+
+    #[test]
+    fn egui_copy_is_created_lazily_on_first_egui_use() {
+        let (root, res, glow) = temp_ui_vfs("lazy");
+        let mut assets = Assets::<Image>::default();
+        let mut ui = UiVfsImages {
+            source: Some(Arc::as_ptr(&res.vfs) as usize),
+            ..default()
+        };
+
+        let solid = ensure_ui_image(&res, "gfx/solid", &mut assets, &mut ui).unwrap();
+        assert_eq!(solid.handle, solid.egui_handle, "opaque art shares one texture");
+        assert!(!ui.egui_pending("gfx/solid"));
+
+        let img = ensure_ui_image(&res, "gfx/glow", &mut assets, &mut ui).unwrap();
+        assert_ne!(img.handle, img.egui_handle);
+        assert!(ui.egui_pending("gfx/glow"));
+        assert_eq!(assets.len(), 2, "no premultiplied duplicate until egui asks");
+        assert!(assets.get(&img.egui_handle).is_none());
+        let straight = assets.get(&img.handle).unwrap();
+        assert_eq!(straight.asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+        // Not requested by egui yet: nothing is built.
+        let built = materialize_requested_egui_images(&res.vfs, &mut assets, &mut ui, |_| false);
+        assert_eq!(built, 0);
+        assert!(ui.egui_pending("gfx/glow"));
+
+        let egui_id = img.egui_handle.id();
+        let built =
+            materialize_requested_egui_images(&res.vfs, &mut assets, &mut ui, |id| id == egui_id);
+        assert_eq!(built, 1);
+        assert!(!ui.egui_pending("gfx/glow"));
+        let expected = premultiply_srgb_for_egui(&glow).unwrap();
+        assert_eq!(
+            assets.get(&img.egui_handle).unwrap().data.as_deref(),
+            Some(&expected[..])
+        );
+        // Built once only.
+        let again =
+            materialize_requested_egui_images(&res.vfs, &mut assets, &mut ui, |id| id == egui_id);
+        assert_eq!(again, 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ensure_ui_image_dedupes_cross_module_loads() {
+        let (root, res, _) = temp_ui_vfs("dedupe");
+        let mut assets = Assets::<Image>::default();
+        let mut ui = UiVfsImages {
+            source: Some(Arc::as_ptr(&res.vfs) as usize),
+            ..default()
+        };
+        let first = ensure_ui_image(&res, "gfx/solid", &mut assets, &mut ui).unwrap();
+        let second = ensure_ui_image(&res, "GFX/Solid.png", &mut assets, &mut ui).unwrap();
+        assert_eq!(first.handle, second.handle);
+        assert_eq!(assets.len(), 1, "decoded and uploaded once");
+        assert!(ensure_ui_image(&res, "gfx/missing", &mut assets, &mut ui).is_none());
+        assert!(ui.is_known_missing("gfx/missing"));
+        assert!(ensure_ui_image(&res, "gfx/missing", &mut assets, &mut ui).is_none());
+        assert_eq!(assets.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

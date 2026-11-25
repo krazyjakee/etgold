@@ -24,7 +24,7 @@ use crate::ui::state::{
     BigPopupKind, BigPopupRequest, CvarStore, HudViewModel, ObituaryInfo, PopupKind, PopupRequest,
     UiScreen, XpGainRequest,
 };
-use crate::ui::vfs_assets::{UiVfsImages, load_vfs_image, vfs_image_bundle};
+use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
 /// `POPUP_FILTER_CONNECT`.
@@ -421,7 +421,7 @@ pub const fn obituary_icon(m: MeansOfDeath) -> &'static str {
         M::Colt | M::SilencedColt | M::AkimboColt | M::AkimboSilencedColt => {
             "icons/iconw_colt_1_select"
         }
-        M::Mp40 => "icons/iconw_MP40_1_select",
+        M::Mp40 => "icons/iconw_mp40_1_select",
         M::Thompson => "icons/iconw_thompson_1_select",
         M::Sten => "icons/iconw_sten_1_select",
         M::Garand | M::Carbine | M::GarandScope => "icons/iconw_m1_garand_1_select",
@@ -749,10 +749,9 @@ fn load_extra_hud_images_system(
     let Some(vfs) = vfs else {
         return;
     };
+    // Shared cache: art other modules already loaded (`sprites/objective`) is not decoded twice.
     for path in EXTRA_HUD_IMAGES {
-        if let Some(image) = load_vfs_image(&vfs.vfs, path, &mut images) {
-            ui_images.insert(path, image);
-        }
+        let _ = ensure_ui_image(&vfs, path, &mut images, &mut ui_images);
     }
 }
 
@@ -1274,7 +1273,7 @@ mod tests {
         );
         assert_eq!(
             obituary_icon(MeansOfDeath::Mp40),
-            "icons/iconw_MP40_1_select"
+            "icons/iconw_mp40_1_select"
         );
         assert_eq!(obituary_icon(MeansOfDeath::Lava), "gfx/hud/pm_lava");
         assert_eq!(obituary_icon(MeansOfDeath::Telefrag), "gfx/hud/pm_death");

@@ -1204,6 +1204,38 @@ pub struct HudMetricsCache {
     vote_key: Option<(u32, u32, u32, Option<bool>, String)>,
 }
 
+/// Decays the hitmarker, centre-print, kill-feed and chat timers by `dt`; returns whether a
+/// visible entry expired (centre print cleared, kill-feed / chat lines dropped).
+pub fn decay_hud_timers(hud: &mut HudViewModel, dt: f32) -> bool {
+    let mut expired = false;
+    if hud.crosshair.hitmarker_alpha > 0.0 {
+        hud.crosshair.hitmarker_alpha = (hud.crosshair.hitmarker_alpha - dt * 3.5).max(0.0);
+    }
+    if hud.center_print_ttl > 0.0 {
+        hud.center_print_ttl = (hud.center_print_ttl - dt).max(0.0);
+        if hud.center_print_ttl == 0.0 {
+            expired |= hud.center_print.take().is_some();
+        }
+    }
+    if !hud.kill_feed.is_empty() {
+        let before = hud.kill_feed.len();
+        for entry in &mut hud.kill_feed {
+            entry.ttl_secs -= dt;
+        }
+        hud.kill_feed.retain(|e| e.ttl_secs > 0.0);
+        expired |= hud.kill_feed.len() != before;
+    }
+    if !hud.chat_log.is_empty() {
+        let before = hud.chat_log.len();
+        for entry in &mut hud.chat_log {
+            entry.ttl_secs -= dt;
+        }
+        hud.chat_log.retain(|e| e.ttl_secs > 0.0);
+        expired |= hud.chat_log.len() != before;
+    }
+    expired
+}
+
 /// Decays transient HUD timers and updates HUD text labels, bars, rank pips, and panels.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_metrics_system(
@@ -1237,27 +1269,11 @@ pub fn update_hud_metrics_system(
         return;
     }
 
-    let dt = time.delta_secs();
-    if hud.crosshair.hitmarker_alpha > 0.0 {
-        hud.crosshair.hitmarker_alpha = (hud.crosshair.hitmarker_alpha - dt * 3.5).max(0.0);
-    }
-    if hud.center_print_ttl > 0.0 {
-        hud.center_print_ttl = (hud.center_print_ttl - dt).max(0.0);
-        if hud.center_print_ttl == 0.0 {
-            hud.center_print = None;
-        }
-    }
-    if !hud.kill_feed.is_empty() {
-        for entry in &mut hud.kill_feed {
-            entry.ttl_secs -= dt;
-        }
-        hud.kill_feed.retain(|e| e.ttl_secs > 0.0);
-    }
-    if !hud.chat_log.is_empty() {
-        for entry in &mut hud.chat_log {
-            entry.ttl_secs -= dt;
-        }
-        hud.chat_log.retain(|e| e.ttl_secs > 0.0);
+    // Timers decay every frame without flagging the view-model; only visible transitions
+    // (an entry expiring, the centre print clearing) mark it changed so the
+    // `hud.is_changed()` early-outs below and in the crosshair / feed systems stay effective.
+    if decay_hud_timers(hud.bypass_change_detection(), time.delta_secs()) {
+        hud.set_changed();
     }
 
     if cache.initialized && !hud.is_changed() && !overlays.is_changed() {
@@ -1568,6 +1584,7 @@ pub fn update_hud_crosshair_system(
     viewport: Res<HudViewport>,
     ui_scale: Res<UiScale>,
     mut initialized: Local<bool>,
+    mut custom_cvars: Local<Option<(u64, Option<crate::ui::crosshair::CustomCrosshairCvars>)>>,
     mut arms: Query<
         (
             &HudCrosshairArm,
@@ -1606,12 +1623,18 @@ pub fn update_hud_crosshair_system(
     let cfg = hud.crosshair;
     let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(0);
     let drawn = crate::ui::crosshair::crosshair_drawn(&hud, draw);
-    let custom = crate::ui::crosshair::CustomCrosshairStyle::from_cvars(
-        reg,
-        hud.health,
-        hud.feedback.aim_spread,
-        hud.feedback.airborne,
-    );
+    // `cg_customCrosshair*` cvars (colours included) are parsed once per cvar generation.
+    let generation = reg.generation();
+    let parsed = match *custom_cvars {
+        Some((cached, parsed)) if cached == generation && !cvars.is_added() => parsed,
+        _ => {
+            let parsed = crate::ui::crosshair::CustomCrosshairCvars::from_cvars(reg);
+            *custom_cvars = Some((generation, parsed));
+            parsed
+        }
+    };
+    let feedback = &hud.feedback;
+    let custom = parsed.map(|c| c.resolve(hud.health, feedback.aim_spread, feedback.airborne));
     let px = crosshair_px_scale(&viewport.0, ui_scale.0);
     let rgba = |c: [f32; 4]| Color::srgba(c[0], c[1], c[2], c[3]);
     let show = |on: bool| {
@@ -1819,7 +1842,17 @@ pub fn update_hud_feeds_system(
         .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_HEIGHT)
         .clamp(0, 32) as usize;
     let start = hud.chat_log.len().saturating_sub(height);
-    let rows: Vec<(ChatChannel, String)> = hud.chat_log[start..]
+    let visible = &hud.chat_log[start..];
+    // Compare against the drawn rows before formatting / cloning anything.
+    if last.len() == visible.len()
+        && last
+            .iter()
+            .zip(visible)
+            .all(|((channel, text), entry)| *channel == entry.channel && chat_row_is(text, entry))
+    {
+        return;
+    }
+    let rows: Vec<(ChatChannel, String)> = visible
         .iter()
         .map(|entry| {
             // Server chat lines arrive pre-formatted (`name^7: text`) with no sender.
@@ -1855,6 +1888,17 @@ pub fn update_hud_feeds_system(
         });
     }
     *last = rows;
+}
+
+/// Whether `text` is the drawn row for `entry` (`message`, or `sender^7: message`).
+fn chat_row_is(text: &str, entry: &crate::ui::state::ChatEntry) -> bool {
+    if entry.sender.is_empty() {
+        text == entry.message
+    } else {
+        text.strip_prefix(entry.sender.as_str())
+            .and_then(|rest| rest.strip_prefix("^7: "))
+            .is_some_and(|message| message == entry.message)
+    }
 }
 
 /// Spawns one shadowed Quake-coloured text line sized in virtual units, with `alpha` applied to
@@ -1895,8 +1939,15 @@ pub fn spawn_quake_text(
         });
 }
 
+/// Pooled glyph quad child of a [`HudBitmapLabel`]: the shadow pass slots followed by the
+/// character slots, repositioned in place when the label text changes (no despawn / respawn
+/// churn per shot). Slots beyond the current text are hidden and kept for reuse.
+#[derive(Component, Debug)]
+pub struct HudBitmapGlyph;
+
 /// Rebuilds [`HudBitmapLabel`] glyph quads from the VFS `ariblk_27` atlas and toggles the TTF
-/// twins (bundled font) when the glyph font is unavailable.
+/// twins (bundled font) when the glyph font is unavailable. Glyph children are pooled
+/// ([`HudBitmapGlyph`]) and updated in place.
 #[allow(clippy::type_complexity)]
 pub fn update_hud_bitmap_text_system(
     mut commands: Commands,
@@ -1904,8 +1955,26 @@ pub fn update_hud_bitmap_text_system(
     custom: Option<Res<CustomFonts>>,
     viewport: Res<HudViewport>,
     ui_scale: Res<UiScale>,
-    mut labels: Query<(Entity, Ref<HudBitmapLabel>, &mut Visibility), Without<HudBitmapTwin>>,
-    mut twins: Query<&mut Visibility, (With<HudBitmapTwin>, Without<HudBitmapLabel>)>,
+    mut labels: Query<
+        (Entity, Ref<HudBitmapLabel>, &mut Visibility, Option<&Children>),
+        (Without<HudBitmapTwin>, Without<HudBitmapGlyph>),
+    >,
+    mut twins: Query<
+        &mut Visibility,
+        (
+            With<HudBitmapTwin>,
+            Without<HudBitmapLabel>,
+            Without<HudBitmapGlyph>,
+        ),
+    >,
+    mut glyphs: Query<
+        (&mut Node, &mut ImageNode, &mut Visibility),
+        (
+            With<HudBitmapGlyph>,
+            Without<HudBitmapLabel>,
+            Without<HudBitmapTwin>,
+        ),
+    >,
 ) {
     // A `cg_customFont1` TrueType face replaces the stock glyph font (TTF twins shown).
     let custom_hud = custom.as_ref().is_some_and(|c| c.hud.is_some());
@@ -1924,23 +1993,22 @@ pub fn update_hud_bitmap_text_system(
         || ui_scale.is_changed()
         || custom.as_ref().is_some_and(|c| c.is_changed());
     let k = viewport.0.scale / ui_scale.0.max(0.01);
-    for (entity, label, mut vis) in &mut labels {
+    for (entity, label, mut vis, children) in &mut labels {
         vis.set_if_neq(label_vis);
         if !relayout_all && !label.is_changed() {
             continue;
         }
-        commands.entity(entity).despawn_related::<Children>();
-        let Some(font) = font else {
-            continue;
-        };
-        let layout = layout_et_text(&font.info, &label.text, label.textscale);
-        let off_x = match label.align {
-            Justify::Center => (label.box_size.x - layout.width) * 0.5,
-            Justify::Right | Justify::End => label.box_size.x - layout.width,
-            _ => 0.0,
-        };
-        let off_y = (label.box_size.y - layout.height) * 0.5;
-        commands.entity(entity).with_children(|parent| {
+        // Every child of a label is a pooled glyph slot, in draw order.
+        let pool: &[Entity] = children.map_or(&[][..], |c| &c[..]);
+        let mut used = 0_usize;
+        if let Some(font) = font {
+            let layout = layout_et_text(&font.info, &label.text, label.textscale);
+            let off_x = match label.align {
+                Justify::Center => (label.box_size.x - layout.width) * 0.5,
+                Justify::Right | Justify::End => label.box_size.x - layout.width,
+                _ => 0.0,
+            };
+            let off_y = (label.box_size.y - layout.height) * 0.5;
             // Shadow pass (ITEM_TEXTSTYLE_SHADOWED, 1 unit offset) then the glyphs.
             for (shadow_pass, offset) in [(true, 1.0_f32), (false, 0.0)] {
                 for quad in &layout.quads {
@@ -1955,31 +2023,70 @@ pub fn update_hud_bitmap_text_system(
                     } else {
                         theme::et_color_to_bevy(quad.color)
                     };
-                    parent.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px((off_x + quad.x + offset) * k),
-                            top: Val::Px((off_y + quad.y + offset) * k),
-                            width: Val::Px(quad.w * k),
-                            height: Val::Px(quad.h * k),
-                            ..default()
-                        },
-                        ImageNode {
-                            image: handle.clone(),
-                            rect: Some(Rect::new(
-                                quad.uv[0] * size.x,
-                                quad.uv[1] * size.y,
-                                quad.uv[2] * size.x,
-                                quad.uv[3] * size.y,
-                            )),
-                            color,
-                            image_mode: NodeImageMode::Stretch,
-                            ..default()
-                        },
+                    let (left, top, width, height) = (
+                        Val::Px((off_x + quad.x + offset) * k),
+                        Val::Px((off_y + quad.y + offset) * k),
+                        Val::Px(quad.w * k),
+                        Val::Px(quad.h * k),
+                    );
+                    let rect = Some(Rect::new(
+                        quad.uv[0] * size.x,
+                        quad.uv[1] * size.y,
+                        quad.uv[2] * size.x,
+                        quad.uv[3] * size.y,
                     ));
+                    if let Some(&slot) = pool.get(used)
+                        && let Ok((mut node, mut image, mut slot_vis)) = glyphs.get_mut(slot)
+                    {
+                        if node.left != left
+                            || node.top != top
+                            || node.width != width
+                            || node.height != height
+                        {
+                            node.left = left;
+                            node.top = top;
+                            node.width = width;
+                            node.height = height;
+                        }
+                        if image.image != *handle || image.rect != rect || image.color != color {
+                            image.image = handle.clone();
+                            image.rect = rect;
+                            image.color = color;
+                        }
+                        slot_vis.set_if_neq(Visibility::Inherited);
+                    } else {
+                        let child = commands
+                            .spawn((
+                                HudBitmapGlyph,
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left,
+                                    top,
+                                    width,
+                                    height,
+                                    ..default()
+                                },
+                                ImageNode {
+                                    image: handle.clone(),
+                                    rect,
+                                    color,
+                                    image_mode: NodeImageMode::Stretch,
+                                    ..default()
+                                },
+                            ))
+                            .id();
+                        commands.entity(entity).add_child(child);
+                    }
+                    used += 1;
                 }
             }
-        });
+        }
+        // Park the unused tail of the pool.
+        for &slot in pool.iter().skip(used) {
+            if let Ok((_, _, mut slot_vis)) = glyphs.get_mut(slot) {
+                slot_vis.set_if_neq(Visibility::Hidden);
+            }
+        }
     }
 }
 
@@ -2338,5 +2445,123 @@ mod tests {
             .unwrap();
         app.update();
         assert!((app.world().resource::<HudViewModel>().hud_scale - 2.0).abs() < 1e-4);
+    }
+
+    fn glyph_font() -> crate::ui::fonts::LoadedEtFont {
+        use crate::ui::fonts::{EtFontInfo, EtGlyph, LoadedEtFont};
+        let glyph = EtGlyph {
+            height: 8,
+            top: 8,
+            bottom: 0,
+            x_skip: 8,
+            image_width: 8,
+            image_height: 8,
+            uv: [0.0, 0.0, 0.5, 0.5],
+            page: "fonts/test_0_27".to_owned(),
+        };
+        LoadedEtFont {
+            info: EtFontInfo {
+                glyphs: vec![glyph; 256],
+                glyph_scale: 1.0,
+                name: "test".to_owned(),
+            },
+            pages: vec![(Handle::default(), UVec2::new(16, 16))],
+        }
+    }
+
+    #[test]
+    fn bitmap_label_glyphs_are_pooled_not_respawned() {
+        let mut app = App::new();
+        app.insert_resource(EtVfsFonts {
+            hud: Some(glyph_font()),
+        })
+        .init_resource::<HudViewport>()
+        .insert_resource(UiScale(1.0))
+        .add_systems(Update, update_hud_bitmap_text_system);
+        let label = app
+            .world_mut()
+            .spawn((
+                HudBitmapLabel {
+                    role: HudTextRole::Ammo,
+                    text: "30".to_owned(),
+                    textscale: 0.25,
+                    align: Justify::Left,
+                    box_size: Vec2::new(40.0, 12.0),
+                    color: Color::WHITE,
+                },
+                Node::default(),
+                Visibility::Hidden,
+            ))
+            .id();
+        let slots = |app: &App| -> Vec<Entity> {
+            app.world()
+                .get::<Children>(label)
+                .map(|c| c.to_vec())
+                .unwrap_or_default()
+        };
+        let shown = |app: &App| {
+            slots(app)
+                .iter()
+                .filter(|e| app.world().get::<Visibility>(**e) == Some(&Visibility::Inherited))
+                .count()
+        };
+        app.update();
+        let first = slots(&app);
+        assert_eq!(first.len(), 4, "shadow + glyph per character");
+
+        // A shorter readout reuses the same entities and parks the tail.
+        app.world_mut()
+            .get_mut::<HudBitmapLabel>(label)
+            .unwrap()
+            .text = "9".to_owned();
+        app.update();
+        assert_eq!(slots(&app), first);
+        assert_eq!(shown(&app), 2);
+
+        // A longer one keeps every pooled slot and only appends the missing ones.
+        app.world_mut()
+            .get_mut::<HudBitmapLabel>(label)
+            .unwrap()
+            .text = "120".to_owned();
+        app.update();
+        let grown = slots(&app);
+        assert_eq!(grown.len(), 6);
+        assert_eq!(&grown[..4], &first[..]);
+        assert_eq!(shown(&app), 6);
+
+        // Unchanged text: nothing respawned or re-laid out.
+        app.update();
+        assert_eq!(slots(&app), grown);
+    }
+
+    #[test]
+    fn timer_decay_only_reports_visible_expiry() {
+        let mut hud = HudViewModel::default();
+        hud.crosshair.hitmarker_alpha = 1.0;
+        hud.center_print = Some("hello".to_owned());
+        hud.center_print_ttl = 1.0;
+        assert!(!decay_hud_timers(&mut hud, 0.1), "plain decay is not a HUD change");
+        assert!(hud.crosshair.hitmarker_alpha < 1.0);
+        assert!(decay_hud_timers(&mut hud, 1.0), "centre print cleared");
+        assert!(hud.center_print.is_none());
+        assert!(!decay_hud_timers(&mut hud, 1.0));
+    }
+
+    #[test]
+    fn chat_rows_compare_without_formatting() {
+        let entry = crate::ui::state::ChatEntry {
+            channel: ChatChannel::Team,
+            sender: "^1Bob".to_owned(),
+            message: "hi".to_owned(),
+            ttl_secs: 1.0,
+        };
+        assert!(chat_row_is("^1Bob^7: hi", &entry));
+        assert!(!chat_row_is("^1Bob^7: ho", &entry));
+        let server = crate::ui::state::ChatEntry {
+            sender: String::new(),
+            message: "Bob^7: hi".to_owned(),
+            ..entry
+        };
+        assert!(chat_row_is("Bob^7: hi", &server));
     }
 }

@@ -101,12 +101,74 @@ impl CustomCrosshairStyle {
         aim_spread: f32,
         airborne: bool,
     ) -> Option<Self> {
+        CustomCrosshairCvars::from_cvars(reg).map(|c| c.resolve(health, aim_spread, airborne))
+    }
+}
+
+/// Parsed `cg_customCrosshair*` cvars, cached per cvar generation by the HUD crosshair
+/// system; [`Self::resolve`] applies the per-frame health tint and spread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CustomCrosshairCvars {
+    kind: CustomCrosshair,
+    dot_width: f32,
+    dot_color: [f32; 4],
+    dot_outline_width: f32,
+    dot_outline_color: [f32; 4],
+    dot_rounded: bool,
+    cross_width: f32,
+    cross_length: f32,
+    cross_gap: f32,
+    cross_color: [f32; 4],
+    cross_outline_width: f32,
+    cross_outline_color: [f32; 4],
+    cross_rounded: bool,
+    offset: Vec2,
+    health_tint: bool,
+    spread_distance: f32,
+    spread_otg_coef: f32,
+}
+
+impl CustomCrosshairCvars {
+    /// Reads the `cg_customCrosshair*` cvars (`None` when the stock crosshair is used).
+    #[must_use]
+    pub fn from_cvars(reg: &CvarRegistry) -> Option<Self> {
         let kind = CustomCrosshair::from_cvar(reg.get_i32("cg_customCrosshair").unwrap_or(0))?;
         let f = |name: &str, d: f32| reg.get_f32(name).unwrap_or(d);
         let c = |name: &str, d: [f32; 4]| reg.get_str(name).and_then(parse_et_color).unwrap_or(d);
-        let health_tint = reg.get_i32("cg_customCrosshairHealth").unwrap_or(0) != 0;
+        let green = [0.0, 1.0, 0.0, 0.9];
+        let black = [0.0, 0.0, 0.0, 0.9];
+        Some(Self {
+            kind,
+            dot_width: f("cg_customCrosshairDotWidth", 2.0),
+            dot_color: c("cg_customCrosshairDotColor", green),
+            dot_outline_width: f("cg_customCrosshairDotOutlineWidth", 1.0).max(0.0),
+            dot_outline_color: c("cg_customCrosshairDotOutlineColor", black),
+            dot_rounded: reg
+                .get_i32("cg_customCrosshairDotOutlineRounded")
+                .unwrap_or(1)
+                != 0,
+            cross_width: f("cg_customCrosshairCrossWidth", 2.0),
+            cross_length: f("cg_customCrosshairCrossLength", 8.0),
+            cross_gap: f("cg_customCrosshairCrossGap", 4.0),
+            cross_color: c("cg_customCrosshairCrossColor", green),
+            cross_outline_width: f("cg_customCrosshairCrossOutlineWidth", 1.0).max(0.0),
+            cross_outline_color: c("cg_customCrosshairCrossOutlineColor", black),
+            cross_rounded: reg
+                .get_i32("cg_customCrosshairCrossOutlineRounded")
+                .unwrap_or(1)
+                != 0,
+            offset: Vec2::new(f("cg_crosshairX", 0.0), f("cg_crosshairY", 0.0)),
+            health_tint: reg.get_i32("cg_customCrosshairHealth").unwrap_or(0) != 0,
+            spread_distance: f("cg_customCrosshairCrossSpreadDistance", 25.0),
+            spread_otg_coef: f("cg_customCrosshairCrossSpreadOTGCoef", 2.0),
+        })
+    }
+
+    /// Applies the `cg_customCrosshairHealth` tint and the spread for this frame.
+    #[must_use]
+    pub fn resolve(&self, health: i32, aim_spread: f32, airborne: bool) -> CustomCrosshairStyle {
         let tint = |col: [f32; 4]| {
-            if health_tint {
+            if self.health_tint {
                 let mut t = color_for_health(health, col);
                 t[3] = col[3];
                 t
@@ -115,45 +177,32 @@ impl CustomCrosshairStyle {
             }
         };
         let spread = custom_spread(
-            f("cg_customCrosshairCrossSpreadDistance", 25.0),
-            f("cg_customCrosshairCrossSpreadOTGCoef", 2.0),
+            self.spread_distance,
+            self.spread_otg_coef,
             aim_spread,
             airborne,
         );
-        let green = [0.0, 1.0, 0.0, 0.9];
-        let black = [0.0, 0.0, 0.0, 0.9];
-        let length = f("cg_customCrosshairCrossLength", 8.0);
-        let gap = f("cg_customCrosshairCrossGap", 4.0);
-        Some(Self {
-            kind,
-            dot_width: f("cg_customCrosshairDotWidth", 2.0),
-            dot_color: tint(c("cg_customCrosshairDotColor", green)),
-            dot_outline_width: f("cg_customCrosshairDotOutlineWidth", 1.0).max(0.0),
-            dot_outline_color: c("cg_customCrosshairDotOutlineColor", black),
-            dot_rounded: reg
-                .get_i32("cg_customCrosshairDotOutlineRounded")
-                .unwrap_or(1)
-                != 0,
-            cross_width: f("cg_customCrosshairCrossWidth", 2.0),
-            cross_length: if kind == CustomCrosshair::FullCross {
-                length + spread
+        let full = self.kind == CustomCrosshair::FullCross;
+        CustomCrosshairStyle {
+            kind: self.kind,
+            dot_width: self.dot_width,
+            dot_color: tint(self.dot_color),
+            dot_outline_width: self.dot_outline_width,
+            dot_outline_color: self.dot_outline_color,
+            dot_rounded: self.dot_rounded,
+            cross_width: self.cross_width,
+            cross_length: if full {
+                self.cross_length + spread
             } else {
-                length
+                self.cross_length
             },
-            cross_gap: if kind == CustomCrosshair::FullCross {
-                0.0
-            } else {
-                gap + spread
-            },
-            cross_color: tint(c("cg_customCrosshairCrossColor", green)),
-            cross_outline_width: f("cg_customCrosshairCrossOutlineWidth", 1.0).max(0.0),
-            cross_outline_color: c("cg_customCrosshairCrossOutlineColor", black),
-            cross_rounded: reg
-                .get_i32("cg_customCrosshairCrossOutlineRounded")
-                .unwrap_or(1)
-                != 0,
-            offset: Vec2::new(f("cg_crosshairX", 0.0), f("cg_crosshairY", 0.0)),
-        })
+            cross_gap: if full { 0.0 } else { self.cross_gap + spread },
+            cross_color: tint(self.cross_color),
+            cross_outline_width: self.cross_outline_width,
+            cross_outline_color: self.cross_outline_color,
+            cross_rounded: self.cross_rounded,
+            offset: self.offset,
+        }
     }
 }
 
@@ -286,9 +335,24 @@ pub fn fade_alpha(since_ms: f64, total_ms: f64) -> Option<f32> {
 pub fn stability_bar_visible(mode: i32, weapon_name: &str, spectator: bool) -> bool {
     !spectator
         && match mode {
-            1 => weapon_name.to_ascii_lowercase().contains("scope"),
+            1 => weapon_name
+                .as_bytes()
+                .windows(5)
+                .any(|w| w.eq_ignore_ascii_case(b"scope")),
             m => m >= 2,
         }
+}
+
+/// Whether `path` already equals [`rank_icon_path`]`(rank)` (empty for unranked), without
+/// formatting the path.
+fn rank_path_matches(path: &str, rank: u8) -> bool {
+    if (1..=10).contains(&rank) {
+        let expected = u16::from(rank) + 1;
+        path.strip_prefix("gfx/hud/ranks/rank")
+            .is_some_and(|n| !n.starts_with('0') && n.parse::<u16>() == Ok(expected))
+    } else {
+        path.is_empty()
+    }
 }
 
 fn to_color(c: [f32; 4]) -> Color {
@@ -665,15 +729,28 @@ fn update_crosshair_info_system(
     }
     let reg = &cvars.0;
     let now = time.elapsed_secs_f64() * 1000.0;
+    let memory = &mut *memory;
     if let Some(t) = &hud.feedback.crosshair_target {
-        memory.target = Some((
-            t.client_num,
-            t.name.clone(),
-            t.health,
-            t.max_health,
-            t.class,
-            t.rank,
-        ));
+        // Refresh in place; the name is only re-cloned when the target changes.
+        match &mut memory.target {
+            Some(m) if m.1 == t.name => {
+                m.0 = t.client_num;
+                m.2 = t.health;
+                m.3 = t.max_health;
+                m.4 = t.class;
+                m.5 = t.rank;
+            }
+            slot => {
+                *slot = Some((
+                    t.client_num,
+                    t.name.clone(),
+                    t.health,
+                    t.max_health,
+                    t.class,
+                    t.rank,
+                ));
+            }
+        }
         memory.seen_ms = now;
     }
     let fade_ms = f64::from(reg.get_i32("cg_drawCrosshairFade").unwrap_or(250).max(0));
@@ -690,31 +767,34 @@ fn update_crosshair_info_system(
     let wanted = alpha
         .filter(|_| names)
         .zip(memory.target.as_ref())
-        .map(|(a, t)| (t.1.clone(), (a * 0.75 * 16.0).round() as u8));
-    if wanted != memory.drawn
-        && let Ok(entity) = name_root.single()
-    {
-        let same_name = match (&memory.drawn, &wanted) {
+        .map(|(a, t)| (t.1.as_str(), (a * 0.75 * 16.0).round() as u8));
+    let unchanged = match (&memory.drawn, wanted) {
+        (Some((old, old_q)), Some((new, q))) => old == new && *old_q == q,
+        (None, None) => true,
+        _ => false,
+    };
+    if !unchanged && let Ok(entity) = name_root.single() {
+        let same_name = match (&memory.drawn, wanted) {
             (Some((old, _)), Some((new, _))) => old == new,
             _ => false,
         };
         if same_name
-            && let Some((_, q)) = &wanted
+            && let Some((_, q)) = wanted
             && children_q.get(entity).is_ok()
         {
-            apply_text_alpha_recursive(entity, f32::from(*q) / 16.0, &children_q, &mut fade_text_q);
+            apply_text_alpha_recursive(entity, f32::from(q) / 16.0, &children_q, &mut fade_text_q);
         } else {
             if children_q.get(entity).is_ok() {
                 commands.entity(entity).despawn_related::<Children>();
             }
-            if let Some((name, q)) = &wanted {
+            if let Some((name, q)) = wanted {
                 let px = et_textscale_to_virtual_px(0.25);
                 commands.entity(entity).with_children(|p| {
-                    spawn_quake_text(p, &format!("^7{name}"), px, f32::from(*q) / 16.0);
+                    spawn_quake_text(p, &format!("^7{name}"), px, f32::from(q) / 16.0);
                 });
             }
         }
-        memory.drawn = wanted;
+        memory.drawn = wanted.map(|(name, q)| (name.to_owned(), q));
     }
 
     // Health bar (`CG_DrawCrosshairHealthBar`).
@@ -742,13 +822,24 @@ fn update_crosshair_info_system(
         }
         let icon_color = Color::srgba(1.0, 1.0, 1.0, a);
         for (icon, mut slot, mut image) in &mut bar_icons {
-            let path = match icon {
-                CrosshairBarIcon::Class if info & 2 != 0 => class_icon_path(class).to_owned(),
-                CrosshairBarIcon::Rank if info & 4 != 0 => rank_icon_path(rank).unwrap_or_default(),
-                _ => String::new(),
-            };
-            if slot.path != path {
-                slot.path = path;
+            // Compare before allocating: the icon path rarely changes.
+            match icon {
+                CrosshairBarIcon::Class if info & 2 != 0 => {
+                    let path = class_icon_path(class);
+                    if slot.path != path {
+                        slot.path = path.to_owned();
+                    }
+                }
+                CrosshairBarIcon::Rank if info & 4 != 0 => {
+                    if !rank_path_matches(&slot.path, rank) {
+                        slot.path = rank_icon_path(rank).unwrap_or_default();
+                    }
+                }
+                _ => {
+                    if !slot.path.is_empty() {
+                        slot.path.clear();
+                    }
+                }
             }
             if image.color != icon_color {
                 image.color = icon_color;

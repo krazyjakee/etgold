@@ -23,7 +23,7 @@ use crate::render::overhead::{
     OverheadVoiceSprites, SpriteViewer, VOICE_AMMO_SHADER, VOICE_MEDIC_SHADER, sprite_image_path,
 };
 use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
-use crate::ui::vfs_assets::{UiVfsImage, load_vfs_image, register_egui_image};
+use crate::ui::vfs_assets::{UiVfsImage, UiVfsImages, ensure_ui_image, register_egui_image};
 use crate::ui::virtual_screen::VirtualScreen;
 
 /// `MAX_DISTANCE` of `CG_DrawEnvironmentalAwareness`.
@@ -458,6 +458,7 @@ pub fn render_env_awareness_system(
     vfs: Option<Res<MapVfsResource>>,
     mut icons: ResMut<EnvAwarenessIcons>,
     mut images: ResMut<Assets<Image>>,
+    mut ui_images: ResMut<UiVfsImages>,
     mut resolved_textures: Local<Vec<Option<egui::TextureId>>>,
 ) {
     if *screen.get() != UiScreen::InGame || !frame.active {
@@ -536,8 +537,11 @@ pub fn render_env_awareness_system(
                 .images
                 .entry(key)
                 .or_insert_with(|| {
+                    // Shared with the command map / popups (`sprites/landmine_*`,
+                    // `gfx/limbo/cm_dynamite`, `sprites/objective`): decoded once per mount.
                     let v = vfs.as_deref()?;
-                    load_vfs_image(&v.vfs, &sprite_image_path(Some(v), shader), &mut images)
+                    let path = sprite_image_path(Some(v), shader);
+                    ensure_ui_image(v, &path, &mut images, &mut ui_images)
                 })
                 .as_ref()
         };
