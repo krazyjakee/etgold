@@ -281,6 +281,9 @@ pub struct NetClient {
 
     challenge: i32,
     only_visible_clients: bool,
+    /// Last HTTP redirect URL declined with `wwwdl fail` while `cl_wwwDownload` is 0, so a
+    /// repeated redirect for the same file is not declined twice.
+    www_declined_url: Option<String>,
     server_id: i32,
     client_num: i32,
     checksum_feed: i32,
@@ -345,6 +348,7 @@ impl NetClient {
             pending_queries: Vec::new(),
             challenge: 0,
             only_visible_clients: false,
+            www_declined_url: None,
             server_id: 0,
             client_num: -1,
             checksum_feed: 0,
@@ -1314,10 +1318,14 @@ impl NetClient {
     }
 
     fn dispatch_download_event(&mut self, dl: DownloadMessage, events: &mut Vec<ClientEvent>) {
-        if !self.config.www_download_enabled() && matches!(dl, DownloadMessage::WwwRedirect { .. })
+        if !self.config.www_download_enabled()
+            && let DownloadMessage::WwwRedirect { url, .. } = &dl
         {
-            debug!("cl_wwwDownload is 0; declining HTTP redirect");
-            let _ = self.queue_reliable_command("wwwdl fail");
+            if self.www_declined_url.as_deref() != Some(url.as_str()) {
+                debug!("cl_wwwDownload is 0; declining HTTP redirect");
+                let _ = self.queue_reliable_command("wwwdl fail");
+                self.www_declined_url = Some(url.clone());
+            }
         } else {
             events.push(ClientEvent::Download(dl));
         }
@@ -1710,6 +1718,7 @@ impl NetClient {
         self.timeout_count = 0;
         self.challenge = 0;
         self.only_visible_clients = false;
+        self.www_declined_url = None;
         self.server_id = 0;
         self.client_num = -1;
         self.checksum_feed = 0;
@@ -2502,6 +2511,18 @@ mod tests {
         );
         let idx = (client.reliable_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
         assert_eq!(client.reliable_commands[idx], "wwwdl fail");
+
+        // A repeated redirect for the same URL is not declined a second time.
+        let seq_after_decline = client.reliable_sequence;
+        client.dispatch_download_event(
+            DownloadMessage::WwwRedirect {
+                url: "http://cdn.example.com/etmain/custom.pk3".to_owned(),
+                size: 1024,
+                flags: 0,
+            },
+            &mut events,
+        );
+        assert_eq!(client.reliable_sequence, seq_after_decline);
 
         // When cl_wwwDownload is 1, WWW redirect is forwarded normally.
         client.config_mut().set_www_download(true);

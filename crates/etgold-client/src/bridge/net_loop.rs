@@ -16,6 +16,8 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use bevy::ecs::change_detection::Tick;
+use bevy::ecs::system::SystemChangeTick;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{
@@ -25,7 +27,7 @@ use etgold_cgame::{
 use etgold_cvar::{CmdArgs, CvarRegistry};
 use etgold_net::{
     AddressFamily, ClientEvent, ConnectionState, NetClient, NetClientConfig, OobPacket,
-    SNAPFLAG_NOT_ACTIVE, userinfo_from_cvars,
+    SNAPFLAG_NOT_ACTIVE, UserCmd, userinfo_from_cvars,
 };
 use etgold_physics::ClipMap;
 use glam::Vec2;
@@ -97,6 +99,12 @@ pub struct LinkState {
     pub drop_reason: Option<String>,
     /// Referenced paks that are not mounted (`com_missingFiles`), appended to drop reasons.
     pub missing_paks: Vec<String>,
+    /// World change tick at which the `Loading` phase requested its map. Only a
+    /// [`LoadedMapAssets`] changed after it counts as loaded, so a same-name map left over from
+    /// an earlier load (unpure VFS, old checksum feed) cannot complete the loading state.
+    pub map_requested_tick: Option<Tick>,
+    /// Usercmd pacing (`CL_CreateNewCommands`) for frames sharing a `server_time` millisecond.
+    pub cmd_pacing: UserCmdPacing,
 }
 
 impl LinkState {
@@ -106,6 +114,44 @@ impl LinkState {
             phase_started_secs: now_secs,
             ..Self::default()
         }
+    }
+}
+
+/// Keeps sub-millisecond frames (`com_maxfps 0`, or `cl_timeNudge` holding the server clock)
+/// from queueing several usercmds with the same `server_time`.
+///
+/// ET:Legacy never runs frames shorter than a millisecond, and the server ignores a usercmd
+/// whose `serverTime` is not newer than the last one (`SV_UserMove`), so duplicates only fill
+/// `CMD_BACKUP` and `MAX_PACKET_USERCMDS`. Instead, the buttons pressed during the skipped
+/// frames are carried into the next usercmd so short taps are not lost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserCmdPacing {
+    last_server_time: Option<i32>,
+    held_buttons: u8,
+    held_wbuttons: u8,
+    held_double_tap: u8,
+}
+
+impl UserCmdPacing {
+    /// Returns the usercmd to push for this frame, or `None` when `cmd.server_time` repeats the
+    /// last pushed usercmd's (its buttons are then held for the next one).
+    pub fn next(&mut self, mut cmd: UserCmd) -> Option<UserCmd> {
+        if self.last_server_time == Some(cmd.server_time) {
+            self.held_buttons |= cmd.buttons;
+            self.held_wbuttons |= cmd.wbuttons;
+            if cmd.double_tap != 0 {
+                self.held_double_tap = cmd.double_tap;
+            }
+            return None;
+        }
+        cmd.buttons |= std::mem::take(&mut self.held_buttons);
+        cmd.wbuttons |= std::mem::take(&mut self.held_wbuttons);
+        let double_tap = std::mem::take(&mut self.held_double_tap);
+        if cmd.double_tap == 0 {
+            cmd.double_tap = double_tap;
+        }
+        self.last_server_time = Some(cmd.server_time);
+        Some(cmd)
     }
 }
 
@@ -270,18 +316,36 @@ pub fn connect(
     Ok(addr)
 }
 
-/// `reconnect`.
+/// `reconnect` (`CL_Reconnect_f`: `connect <cls.servername>`).
+///
+/// Like `connect`, a live connection is dropped with a reliable `disconnect` first so the server
+/// frees the slot (otherwise it lingers until it times out and can block a full server), and the
+/// server label of the connecting screen is restored from the last server name.
 pub fn reconnect(
     session: &mut ClientGameSession,
     cvars: &CvarRegistry,
     now_secs: f64,
 ) -> Result<SocketAddr, String> {
-    reset_game(session);
+    // `CL_Reconnect_f` checks `cls.servername` before touching the connection.
+    let has_server = session
+        .net
+        .as_ref()
+        .and_then(NetClient::server_name)
+        .is_some_and(|name| !name.is_empty() && name != "localhost");
+    if !has_server {
+        return Err("Can't reconnect to localhost".to_owned());
+    }
     session.download.reset();
-    let addr = ensure_client(session, cvars)?
-        .reconnect()
-        .map_err(|e| e.to_string())?;
+    if let Some(net) = session.net.as_mut() {
+        // Sends `disconnect` only when connected; the server name is kept for the reconnect.
+        let _ = net.disconnect();
+    }
+    reset_game(session);
+    let net = ensure_client(session, cvars)?;
+    let addr = net.reconnect().map_err(|e| e.to_string())?;
+    let server = net.server_name().map(str::to_owned);
     session.link = LinkState::enter(LinkPhase::Handshake, now_secs);
+    session.target_server = server;
     Ok(addr)
 }
 
@@ -405,6 +469,7 @@ pub fn net_receive_system(
     mut commands: Commands,
     mut sysinfo: ResMut<crate::net_features::sysinfo::SystemInfoState>,
     mut decal_pool: Option<ResMut<crate::vfx::DecalPool>>,
+    ticks: SystemChangeTick,
 ) {
     let now_secs = time.elapsed_secs_f64();
     let session = &mut *session;
@@ -412,16 +477,16 @@ pub fn net_receive_system(
 
     if let Some(net) = session.net.as_mut() {
         // 1. Runtime cvars and userinfo changes.
+        // `CL_CheckUserinfo`: the userinfo (incl. `cl_wwwDownload`) is only ever replaced here,
+        // so a change is always diffed against what the server last got and sent to it.
         if cvars.is_changed() {
             net.config_mut().apply_cvars(&cvars.0);
             net.sync_config();
             let info = userinfo_from_cvars(&cvars.0, &net.config().userinfo);
-            if info.to_wire_string() != net.config().userinfo.to_wire_string() {
-                if net.state() >= ConnectionState::Connected {
-                    let _ = net
-                        .queue_reliable_command(format!("userinfo \"{}\"", info.to_wire_string()));
-                }
-                net.config_mut().userinfo = info;
+            if info.to_wire_string() != net.config().userinfo.to_wire_string()
+                && let Err(err) = net.update_userinfo(info)
+            {
+                warn!(%err, "failed to queue userinfo update");
             }
         }
 
@@ -519,6 +584,7 @@ pub fn net_receive_system(
                     session.link =
                         LinkState::enter(LinkPhase::Loading { map: map.clone() }, now_secs);
                     session.link.missing_paks = missing;
+                    session.link.map_requested_tick = Some(ticks.this_run());
                     load_map.write(LoadMapRequest { map_name: map });
                 }
                 ClientEvent::ServerCommand { command, .. } => {
@@ -656,7 +722,24 @@ pub fn net_receive_system(
     }
 }
 
-/// `Update`: completes the loading state once the renderer holds the server's map, then sends `cp`.
+/// Whether `loaded` holds `map` from a load made after the `Loading` phase requested it
+/// (`requested`). A same-name map loaded earlier (local `map`, previous connection, or a
+/// restart with a new checksum feed) came from another VFS mount and must not complete loading.
+#[must_use]
+pub fn loaded_map_is_current(
+    loaded: &Res<LoadedMapAssets>,
+    map: &str,
+    requested: Option<Tick>,
+) -> bool {
+    loaded
+        .map_name
+        .as_deref()
+        .is_some_and(|name| normalize_map_name(name) == map)
+        && requested.is_none_or(|tick| loaded.is_changed_after(tick))
+}
+
+/// `Update` (after the renderer's map load): completes the loading state once the renderer holds
+/// the server's map, then sends `cp`.
 pub fn finish_loading_system(
     time: Res<Time<Real>>,
     loaded: Res<LoadedMapAssets>,
@@ -670,11 +753,7 @@ pub fn finish_loading_system(
     let Some(bsp) = loaded.bsp.as_ref() else {
         return;
     };
-    if loaded
-        .map_name
-        .as_deref()
-        .is_none_or(|name| normalize_map_name(name) != *map)
-    {
+    if !loaded_map_is_current(&loaded, map, session.link.map_requested_tick) {
         return;
     }
     let Some(net) = session.net.as_mut() else {
@@ -797,7 +876,8 @@ pub fn net_frame_system(
     }
     let cg_time = clock.as_ref().map(|c| c.server_time);
 
-    // CL_CreateNewCommands: one usercmd per frame once the cgame runs.
+    // CL_CreateNewCommands: one usercmd per frame once the cgame runs, but never two for the
+    // same `server_time` millisecond (see [`UserCmdPacing`]).
     if cgame_running && let Some(server_time) = cg_time {
         let mut cmd = input.last_user_cmd;
         cmd.server_time = server_time;
@@ -810,8 +890,10 @@ pub fn net_frame_system(
         let value = session.cgame.user_cmd_value();
         cmd.weapon = value.weapon;
         cmd.ident_client = value.ident_client;
-        net.push_usercmd(cmd);
-        session.cgame.push_usercmd(cmd);
+        if let Some(cmd) = session.link.cmd_pacing.next(cmd) {
+            net.push_usercmd(cmd);
+            session.cgame.push_usercmd(cmd);
+        }
     }
 
     // CL_ReadyToSendPacket + CL_WritePacket.
@@ -1153,9 +1235,261 @@ fn next_roll(state: &mut u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+    use std::time::{Duration, Instant};
+
+    use etgold_net::oob::build_oob_print;
 
     use super::*;
+    use crate::input::InputSettings;
+    use crate::net_features::sysinfo::SystemInfoState;
+
+    const GETCHALLENGE: &[u8] = b"\xff\xff\xff\xffgetchallenge";
+
+    fn poll_until(net: &mut NetClient, done: impl Fn(&NetClient) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !done(net) && Instant::now() < deadline {
+            let _ = net.poll();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(done(net), "handshake stalled in {:?}", net.state());
+    }
+
+    fn drain(server: &UdpSocket) {
+        let mut buf = vec![0u8; 16_384];
+        server.set_nonblocking(true).unwrap();
+        while server.recv_from(&mut buf).is_ok() {}
+        server.set_nonblocking(false).unwrap();
+    }
+
+    /// A [`NetClient`] handshaken to `Connected` by a scripted loopback server.
+    fn connected_client(cvars: &CvarRegistry) -> (NetClient, UdpSocket) {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let config = NetClientConfig {
+            auto_send_cp: false,
+            // The scripted server does not answer the `getinfo` profile probe.
+            detect_profile: false,
+            ..NetClientConfig::from_cvars(cvars)
+        };
+        let mut net = NetClient::new(SocketAddr::from(([127, 0, 0, 1], 0)), config).unwrap();
+        net.connect(server.local_addr().unwrap()).unwrap();
+        let mut buf = vec![0u8; 16_384];
+        let (n, client) = server.recv_from(&mut buf).unwrap();
+        assert_eq!(&buf[..n], GETCHALLENGE);
+        server
+            .send_to(&build_oob_print("challengeResponse 4242"), client)
+            .unwrap();
+        poll_until(&mut net, |n| n.state() == ConnectionState::Connecting);
+        server.recv_from(&mut buf).unwrap();
+        server
+            .send_to(&build_oob_print("connectResponse"), client)
+            .unwrap();
+        poll_until(&mut net, |n| n.state() >= ConnectionState::Connected);
+        (net, server)
+    }
+
+    #[test]
+    fn reconnect_drops_the_live_slot_and_restores_the_server_label() {
+        let cvars = CvarRegistry::new();
+        // Nothing to reconnect to yet.
+        let mut idle = ClientGameSession::default();
+        assert!(reconnect(&mut idle, &cvars, 0.0).is_err());
+        assert_eq!(idle.link.phase, LinkPhase::Idle);
+
+        let (net, server) = connected_client(&cvars);
+        let server_addr = server.local_addr().unwrap();
+        let mut session = ClientGameSession {
+            net: Some(net),
+            ..ClientGameSession::default()
+        };
+        session.link = LinkState::enter(LinkPhase::Active, 0.0);
+        drain(&server);
+
+        let addr = reconnect(&mut session, &cvars, 1.0).unwrap();
+        assert_eq!(addr, server_addr);
+        assert_eq!(session.link.phase, LinkPhase::Handshake);
+        assert_eq!(
+            session.target_server.as_deref(),
+            Some(server_addr.to_string().as_str()),
+            "the connecting screen shows the server again"
+        );
+
+        // The reliable `disconnect` goes out on the netchan before the new `getchallenge`.
+        let mut buf = vec![0u8; 16_384];
+        let mut netchan_packets = 0;
+        loop {
+            let (n, _) = server.recv_from(&mut buf).unwrap();
+            if buf[..n] == *GETCHALLENGE {
+                break;
+            }
+            assert_ne!(&buf[..4], b"\xff\xff\xff\xff", "unexpected OOB packet");
+            netchan_packets += 1;
+        }
+        assert!(netchan_packets > 0, "no disconnect packet before reconnecting");
+    }
+
+    #[derive(Resource, Default)]
+    struct PendingCvar(Option<(&'static str, &'static str)>);
+
+    /// A console `set` during `Update`, before the bridge's cvar sync runs.
+    fn apply_pending_cvar(mut pending: ResMut<PendingCvar>, mut cvars: ResMut<CvarStore>) {
+        if let Some((name, value)) = pending.0.take() {
+            cvars.0.set(name, value).unwrap();
+        }
+    }
+
+    /// Queues a no-op reliable command and returns its sequence number.
+    fn queue_probe(app: &mut App) -> i32 {
+        app.world_mut()
+            .resource_mut::<ClientGameSession>()
+            .net
+            .as_mut()
+            .unwrap()
+            .queue_reliable_command("noop")
+            .unwrap()
+    }
+
+    #[test]
+    fn www_download_change_is_sent_to_the_server_as_userinfo() {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<CvarStore>()
+            .init_resource::<InputSettings>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<HudViewModel>()
+            .init_resource::<NetGraphHistory>()
+            .init_resource::<ServerBrowserState>()
+            .init_resource::<ConnectionUiState>()
+            .init_resource::<SystemInfoState>()
+            .init_resource::<PendingCvar>()
+            .add_message::<ConsolePrintEvent>()
+            .add_message::<LoadMapRequest>()
+            .add_message::<crate::audio::MusicCommand>()
+            .add_message::<crate::audio::ClearLoopingSoundsEvent>()
+            .add_message::<crate::ui::stats::UiServerCommand>()
+            .add_systems(PreUpdate, net_receive_system)
+            .add_systems(
+                Update,
+                (
+                    apply_pending_cvar,
+                    crate::bridge::sync_cvars_to_input_system,
+                )
+                    .chain(),
+            );
+        crate::bridge::register_cgame_cvars(&mut app.world_mut().resource_mut::<CvarStore>().0);
+        let (net, _server) = connected_client(&app.world().resource::<CvarStore>().0);
+        app.world_mut().resource_mut::<ClientGameSession>().net = Some(net);
+        app.update();
+
+        let before = queue_probe(&mut app);
+        app.world_mut().resource_mut::<PendingCvar>().0 = Some(("cl_wwwDownload", "0"));
+        app.update();
+        app.update();
+        let after = queue_probe(&mut app);
+
+        let session = app.world().resource::<ClientGameSession>();
+        let net = session.net.as_ref().unwrap();
+        assert_eq!(net.config().userinfo.get("cl_wwwDownload"), Some("0"));
+        assert!(!net.config().www_download_enabled());
+        assert_eq!(after - before, 2, "exactly one `userinfo` command was queued");
+    }
+
+    #[test]
+    fn usercmds_are_not_duplicated_within_a_server_millisecond() {
+        let cmd = |server_time, buttons| UserCmd {
+            server_time,
+            buttons,
+            ..UserCmd::default()
+        };
+        let mut pacing = UserCmdPacing::default();
+        assert_eq!(pacing.next(cmd(100, 0)).map(|c| c.server_time), Some(100));
+        // Two more frames in the same millisecond: no new usercmd, but their taps are kept.
+        assert!(pacing.next(cmd(100, 1)).is_none());
+        assert!(
+            pacing
+                .next(UserCmd {
+                    server_time: 100,
+                    wbuttons: 4,
+                    double_tap: 2,
+                    ..UserCmd::default()
+                })
+                .is_none()
+        );
+        let next = pacing.next(cmd(101, 0)).unwrap();
+        assert_eq!(next.server_time, 101);
+        assert_eq!((next.buttons, next.wbuttons, next.double_tap), (1, 4, 2));
+        assert_eq!(pacing.next(cmd(102, 0)).unwrap().buttons, 0, "merged once");
+
+        // `com_maxfps 0`: 1000 frames inside 10 ms make 10 usercmds, well inside `CMD_BACKUP`.
+        let mut pacing = UserCmdPacing::default();
+        let pushed = (0..1000)
+            .filter(|i| pacing.next(cmd(5_000 + i / 100, 0)).is_some())
+            .count();
+        assert_eq!(pushed, 10);
+    }
+
+    #[derive(Resource, Default)]
+    struct LoadedIsCurrent(Option<bool>);
+
+    fn probe_loaded_map(
+        loaded: Res<LoadedMapAssets>,
+        session: Res<ClientGameSession>,
+        mut out: ResMut<LoadedIsCurrent>,
+    ) {
+        if let LinkPhase::Loading { map } = &session.link.phase {
+            out.0 = Some(loaded_map_is_current(&loaded, map, session.link.map_requested_tick));
+        }
+    }
+
+    #[test]
+    fn stale_same_name_map_does_not_finish_loading() {
+        let mut app = App::new();
+        app.init_resource::<LoadedMapAssets>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<LoadedIsCurrent>()
+            .add_systems(Update, probe_loaded_map);
+        // `oasis` is already resident (local `map oasis`, or the previous connection).
+        app.world_mut().resource_mut::<LoadedMapAssets>().map_name = Some("oasis".to_owned());
+        app.update();
+
+        // The server's gamestate asks for `oasis` again (pure VFS / new checksum feed).
+        let requested = app.world_mut().change_tick();
+        {
+            let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+            session.link = LinkState::enter(
+                LinkPhase::Loading {
+                    map: "oasis".to_owned(),
+                },
+                0.0,
+            );
+            session.link.map_requested_tick = Some(requested);
+        }
+        app.update();
+        assert_eq!(app.world().resource::<LoadedIsCurrent>().0, Some(false));
+
+        // The renderer reloads the map for this request.
+        {
+            let mut loaded = app.world_mut().resource_mut::<LoadedMapAssets>();
+            loaded.map_name = Some("maps/Oasis.bsp".to_owned());
+        }
+        app.update();
+        assert_eq!(app.world().resource::<LoadedIsCurrent>().0, Some(true));
+
+        // A different map never matches.
+        {
+            let mut session = app.world_mut().resource_mut::<ClientGameSession>();
+            session.link.phase = LinkPhase::Loading {
+                map: "goldrush".to_owned(),
+            };
+        }
+        app.update();
+        assert_eq!(app.world().resource::<LoadedIsCurrent>().0, Some(false));
+    }
 
     #[test]
     fn impact_surfaces_follow_surface_flags() {

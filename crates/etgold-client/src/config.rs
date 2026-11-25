@@ -10,7 +10,9 @@
 //!   changes (checked every [`WRITE_INTERVAL_SECS`]), after the wizard confirms a data path,
 //!   and on exit (`Com_WriteConfiguration`). The persisted `fs_basepath` is read back before
 //!   the app starts so the setup wizard is skipped ([`persisted_base_path`]).
-//! - Changing `fs_game` remounts the VFS and re-executes the configs (`FS_ConditionalRestart`).
+//! - Changing `fs_game` (a server's systeminfo) remounts the VFS unless the systeminfo path
+//!   already mounted the new game with its pure manifest, and executes the new game folder's
+//!   `etconfig.cfg` (`FS_ConditionalRestart` / `FS_Restart`).
 //! - Player profiles (#85, [`crate::profile`]): before the configs run, the active profile is
 //!   resolved and its `profile.pid` checked; `etconfig.cfg` and the console history live in
 //!   `profiles/<cl_profile>/`. After a crash the configs wait for the safe-mode prompt
@@ -28,6 +30,7 @@ use crate::audio::AudioVfs;
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdSystems, CommandBuffer, config_text, home_game_dir, write_file_in};
 use crate::input::KeyBindTable;
+use crate::net_features::SystemInfoState;
 use crate::profile::{self, PidCheck};
 use crate::render::MapVfsResource;
 use crate::ui::{ConsoleState, CvarStore, EtDataPathConfirmedEvent, UiScreen};
@@ -243,6 +246,7 @@ pub struct ConfigState {
     profile_ready: bool,
     awaiting_initial_profile: bool,
     suppress_startup_vars_once: bool,
+    game_restart: bool,
     crash_prompt: Option<String>,
     safe_mode: bool,
     frames_waiting: u32,
@@ -278,12 +282,17 @@ impl ConfigState {
         self.mounted = Some(config);
     }
 
-    /// Re-runs the startup configs (after an `fs_game` change).
+    /// `FS_Restart` after an `fs_game` change: re-resolves the profile in the new game folder
+    /// and executes only its `etconfig.cfg`. As in ET:Legacy, `default.cfg` / `autoexec.cfg`
+    /// do not run again (the current binds stay when the mod folder has no config) and the
+    /// `+set` variables are not re-applied (`+set fs_game` must not undo a server's game).
     fn restart_configs(&mut self) {
         self.phase = ConfigPhase::WaitingForData;
         self.frames_waiting = 0;
         self.last_written = None;
         self.profile_ready = false;
+        self.game_restart = true;
+        self.suppress_startup_vars_once = true;
     }
 
     /// The profile loaded by this session, once resolved.
@@ -599,7 +608,12 @@ impl ConfigState {
                         buffer.add_line("set com_crashed 1");
                     }
                     let name = self.profile.as_ref().map(|p| p.name.clone());
-                    for line in startup_execs(name.as_deref()) {
+                    let execs = if std::mem::take(&mut self.game_restart) {
+                        vec![format!("exec {}", config_rel_path(name.as_deref()))]
+                    } else {
+                        startup_execs(name.as_deref())
+                    };
+                    for line in execs {
                         buffer.add_line(&line);
                     }
                     if self.safe_mode {
@@ -738,6 +752,7 @@ fn config_startup_system(
     mut cvars: ResMut<CvarStore>,
     binds: Res<KeyBindTable>,
     mut console: ResMut<ConsoleState>,
+    mut sysinfo: Option<ResMut<SystemInfoState>>,
 ) {
     if state.phase == ConfigPhase::Loaded
         && !cvars.is_changed()
@@ -753,7 +768,7 @@ fn config_startup_system(
         state.write_now = true;
     }
 
-    // `fs_game` changed (command line or server systeminfo): remount and re-exec configs.
+    // `fs_game` changed (server systeminfo): remount and re-exec the game folder's config.
     let game = current_game(&cvars.0);
     if state
         .mounted
@@ -770,8 +785,24 @@ fn config_startup_system(
             }
         }
         info!(from = %mounted.fs_game, to = %game, "fs_game changed; restarting filesystem");
-        let config = VfsConfig::new(mounted.base_path, mounted.home_path, game);
-        mount_vfs(&mut commands, &mut session, &config);
+        // The gamestate / systeminfo path normally mounted the server's game already, together
+        // with its pure manifest: an unpure remount here would make `cp` fail the pure check.
+        let already_mounted = session
+            .vfs
+            .as_deref()
+            .map(|vfs| vfs.config().clone())
+            .filter(|current| current.fs_game.eq_ignore_ascii_case(&game));
+        let config = if let Some(current) = already_mounted {
+            current
+        } else {
+            let config = VfsConfig::new(mounted.base_path, mounted.home_path, game);
+            mount_vfs(&mut commands, &mut session, &config);
+            // The fresh mount is unpure: make the next systeminfo pass reapply `sv_pure`.
+            if let Some(sysinfo) = sysinfo.as_deref_mut() {
+                sysinfo.invalidate_vfs_mount();
+            }
+            config
+        };
         state.record_mount(config);
         state.restart_configs();
     }
@@ -980,6 +1011,50 @@ mod tests {
             .map(|a| (a.argv(0), a.argv(1)))
             .collect();
         assert_eq!(local, vec![("connect", "127.0.0.1:27960")]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn server_game_switch_execs_only_the_new_game_config() {
+        let home = temp_home("gameswitch");
+        let startup = StartupCommands {
+            lines: vec!["set fs_game etmain".into()],
+        };
+        let mut client = Client::launch(&home, &startup, "");
+        client.binds.bind_name("k", "+attack");
+        let legacy = home.join("legacy");
+        let profile_dir = legacy.join("profiles").join("default");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(legacy.join("default.cfg"), "unbindall\necho default\n").unwrap();
+        std::fs::write(legacy.join("autoexec.cfg"), "echo autoexec\n").unwrap();
+        std::fs::write(
+            profile_dir.join(CONFIG_NAME),
+            "seta cg_fov 110\necho legacy\n",
+        )
+        .unwrap();
+
+        // A server's systeminfo switched the game folder (`FS_ConditionalRestart`).
+        client.cvars.force_set("fs_game", "legacy").unwrap();
+        client.state.restart_configs();
+        client.console.scrollback.clear();
+        client.frames(&startup, 10);
+        assert!(client.state.is_loaded());
+
+        let printed: Vec<String> = client.console.scrollback.iter().cloned().collect();
+        assert_eq!(
+            printed,
+            vec!["execing profiles/default/etconfig.cfg", "legacy"],
+            "only the game folder's etconfig.cfg runs (FS_Restart)"
+        );
+        assert_eq!(client.cvars.get_i32("cg_fov"), Some(110));
+        assert_eq!(client.binds.get_by_name("k"), Some("+attack"));
+        assert_eq!(
+            client.cvars.get_str("fs_game"),
+            Some("legacy"),
+            "+set fs_game does not undo the server's game"
+        );
+        // The next (non-game) restart runs the full startup sequence again.
+        assert!(!client.state.game_restart);
         let _ = std::fs::remove_dir_all(&home);
     }
 

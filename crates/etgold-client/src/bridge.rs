@@ -95,7 +95,11 @@ impl Plugin for EtBridgePlugin {
                     sync_cvars_to_input_system,
                     sync_visual_preset_cvar_system.before(sync_graphics_preset_system),
                     handle_browser_and_match_actions_system.before(CmdSystems::Execute),
-                    net_loop::finish_loading_system,
+                    // Same frame as the renderer's map load and `MapCollision` refresh, so a
+                    // map resident from an earlier load is never taken for the requested one.
+                    net_loop::finish_loading_system
+                        .after(crate::render::handle_load_map_requests_system)
+                        .after(crate::render::fog::refresh_map_fog_system),
                     master::poll_master_refresh_system,
                     download_frame_system,
                     render_sync::sync_server_render_state_system,
@@ -294,19 +298,16 @@ pub fn register_cgame_cvars(reg: &mut CvarRegistry) {
     );
 }
 
-/// Keeps input settings and live network `cl_wwwDownload` userinfo synced with `CvarStore`.
-/// Audio bus volumes are synced solely from `CvarStore` via
-/// `crate::audio::settings::sync_volume_cvars`.
-fn sync_cvars_to_input_system(
-    cvars: Res<CvarStore>,
-    mut input_settings: ResMut<InputSettings>,
-    mut session: Option<ResMut<ClientGameSession>>,
-) {
+/// Keeps input settings synced with `CvarStore`. Audio bus volumes are synced solely from
+/// `CvarStore` via `crate::audio::settings::sync_volume_cvars`.
+///
+/// `cl_wwwDownload` (a `USERINFO` cvar, see [`register_cgame_cvars`]) reaches the live
+/// connection through the userinfo diff in [`net_loop::net_receive_system`]; writing it into
+/// the net config here first would hide the change from that diff, so the server would never
+/// get the `userinfo` update.
+fn sync_cvars_to_input_system(cvars: Res<CvarStore>, mut input_settings: ResMut<InputSettings>) {
     if cvars.is_changed() {
         input_settings.sync_from_cvars(&cvars.0);
-        if let Some(net) = session.as_deref_mut().and_then(|s| s.net.as_mut()) {
-            net.config_mut().sync_www_download_from_cvars(&cvars.0);
-        }
     }
 }
 

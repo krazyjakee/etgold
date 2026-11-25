@@ -17,7 +17,8 @@ use std::sync::RwLock;
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    PlayerClass, SkillCategory, SpawnPointInfo, Team, primary_weapons_for, sidearm_for, weapon_def,
+    PlayerClass, SkillCategory, SpawnPointInfo, Team, WeaponId, primary_weapons_for, sidearm_for,
+    weapon_def,
 };
 use etgold_cvar::CmdArgs;
 use glam::Vec3;
@@ -293,11 +294,51 @@ pub fn parse_class(arg: &str) -> Option<PlayerClass> {
     })
 }
 
+/// `MAX_WEAPS_PER_CLASS`: highest 1-based `class` weapon index.
+const MAX_WEAPS_PER_CLASS: i64 = 8;
+
+/// `classSecondaryWeapons` (`bg_classes.c`) for an Axis / Allies class, with the skill and level
+/// each needs: the pistol, akimbo pistols (Light Weapons 4) and, for soldiers, the team's SMG
+/// (`SK_SOLDIER_SMG`, Heavy Weapons 4).
+fn secondary_weapons_for(team: Team, class: PlayerClass) -> Vec<(WeaponId, SkillCategory, u8)> {
+    let mut out = vec![
+        (sidearm_for(team, class, false), SkillCategory::LightWeapons, 0),
+        (sidearm_for(team, class, true), SkillCategory::LightWeapons, 4),
+    ];
+    if class == PlayerClass::Soldier {
+        let smg = if team == Team::Axis {
+            WeaponId::Mp40
+        } else {
+            WeaponId::Thompson
+        };
+        out.push((smg, SkillCategory::HeavyWeapons, 4));
+    }
+    out
+}
+
+/// `BG_GetBestSecondaryWeapon`: the last secondary the skills allow that differs from the
+/// primary, else the first.
+fn best_secondary(
+    secondaries: &[(WeaponId, SkillCategory, u8)],
+    weapon1: WeaponId,
+    skills: &[u8],
+) -> WeaponId {
+    secondaries
+        .iter()
+        .rev()
+        .find(|(weapon, skill, level)| {
+            *weapon != weapon1 && skills.get(*skill as usize).copied().unwrap_or(0) >= *level
+        })
+        .or_else(|| secondaries.first())
+        .map_or(WeaponId::None, |(weapon, ..)| *weapon)
+}
+
 /// `CG_Class_f`: builds `team <r|b> <class> <weapon1> <weapon2>` for the player's current team.
 ///
 /// `weapon1` is a 1-based index into the class's primary weapons (default the first);
-/// the sidearm is the class default (akimbo at Light Weapons level 4).
-pub fn class_command(args: &CmdArgs, team: Team, light_weapons: u8) -> Result<String, String> {
+/// `weapon2` a 1-based index into its secondary weapons, falling back to the best one the
+/// player's `skills` (indexed by [`SkillCategory`]) allow when missing, invalid, or the primary.
+pub fn class_command(args: &CmdArgs, team: Team, skills: &[u8]) -> Result<String, String> {
     if args.argc() < 2 {
         return Err("Usage: class <s|m|e|f|c> <weapon1> <weapon2>".to_owned());
     }
@@ -319,7 +360,19 @@ pub fn class_command(args: &CmdArgs, team: Team, light_weapons: u8) -> Result<St
             .first()
             .ok_or_else(|| "class: class is not available.".to_owned())?
     };
-    let weapon2 = sidearm_for(team, class, light_weapons >= 4);
+    let secondaries = secondary_weapons_for(team, class);
+    // An absent `argv(3)` parses as 0, like `Q_atoi`.
+    let index2 = args.argv(3).trim().parse::<i64>().unwrap_or(0);
+    let chosen = if (1..=MAX_WEAPS_PER_CLASS).contains(&index2) {
+        usize::try_from(index2 - 1)
+            .ok()
+            .and_then(|i| secondaries.get(i))
+            .map(|(weapon, ..)| *weapon)
+            .filter(|weapon| *weapon != weapon1)
+    } else {
+        None
+    };
+    let weapon2 = chosen.unwrap_or_else(|| best_secondary(&secondaries, weapon1, skills));
     Ok(format!(
         "team {team_letter} {} {} {}",
         class as u8,
@@ -434,13 +487,8 @@ pub fn handle_cgame_commands_system(
             }
             "forcetapout" => send("forcetapout".to_owned()),
             "class" => {
-                let light = local.map_or(0, |p| {
-                    p.skill_levels
-                        .get(SkillCategory::LightWeapons as usize)
-                        .copied()
-                        .unwrap_or(0)
-                });
-                match class_command(args, team, light) {
+                let skills: &[u8] = local.map_or(&[], |p| p.skill_levels.as_slice());
+                match class_command(args, team, skills) {
                     Ok(cmd) => {
                         let parts = CmdArgs::tokenize(&cmd);
                         if let (Some(class), Ok(w1)) =
@@ -490,6 +538,7 @@ pub fn handle_cgame_commands_system(
 
 #[cfg(test)]
 mod tests {
+    use etgold_cgame::SK_NUM_SKILLS;
     use etgold_cvar::CvarRegistry;
 
     use super::*;
@@ -593,22 +642,53 @@ mod tests {
     #[test]
     fn class_builds_the_team_command_for_the_current_team() {
         let args = CmdArgs::tokenize("class m");
+        let none = [0; SK_NUM_SKILLS];
+        let mut light4 = none;
+        light4[SkillCategory::LightWeapons as usize] = 4;
         // Axis Medic: MP40 (3) + Luger (2); Allies Medic with light weapons 4: Thompson (8) +
         // akimbo Colts (WP_AKIMBO_COLT = 35).
-        assert_eq!(class_command(&args, Team::Axis, 0).unwrap(), "team r 1 3 2");
         assert_eq!(
-            class_command(&args, Team::Allies, 4).unwrap(),
+            class_command(&args, Team::Axis, &none).unwrap(),
+            "team r 1 3 2"
+        );
+        assert_eq!(
+            class_command(&args, Team::Allies, &light4).unwrap(),
             "team b 1 8 35"
         );
         let eng = CmdArgs::tokenize("class e 2");
-        assert_eq!(class_command(&eng, Team::Axis, 0).unwrap(), "team r 2 23 2");
-        assert!(class_command(&CmdArgs::tokenize("class e 9"), Team::Axis, 0).is_err());
-        assert!(class_command(&CmdArgs::tokenize("class x"), Team::Axis, 0).is_err());
         assert_eq!(
-            class_command(&args, Team::Spectator, 0).unwrap_err(),
+            class_command(&eng, Team::Axis, &none).unwrap(),
+            "team r 2 23 2"
+        );
+        assert!(class_command(&CmdArgs::tokenize("class e 9"), Team::Axis, &none).is_err());
+        assert!(class_command(&CmdArgs::tokenize("class x"), Team::Axis, &none).is_err());
+        assert_eq!(
+            class_command(&args, Team::Spectator, &none).unwrap_err(),
             "class: must be in a team."
         );
-        assert!(class_command(&CmdArgs::tokenize("class"), Team::Axis, 0).is_err());
+        assert!(class_command(&CmdArgs::tokenize("class"), Team::Axis, &none).is_err());
+    }
+
+    #[test]
+    fn class_honours_the_optional_secondary_weapon() {
+        let none = [0; SK_NUM_SKILLS];
+        let mut heavy4 = none;
+        heavy4[SkillCategory::HeavyWeapons as usize] = 4;
+        let class = |line: &str, skills: &[u8]| {
+            class_command(&CmdArgs::tokenize(line), Team::Axis, skills).unwrap()
+        };
+        let akimbo = WeaponId::AkimboLuger.as_i32();
+        // `weapon2` picks from `classSecondaryWeapons` (the server checks the skill).
+        assert_eq!(class("class m 1 2", &none), format!("team r 1 3 {akimbo}"));
+        assert_eq!(class("class m 1 1", &none), "team r 1 3 2");
+        // Out of range: the best secondary the skills allow.
+        assert_eq!(class("class m 1 9", &none), "team r 1 3 2");
+        // Heavy Weapons 4 soldiers carry an SMG secondary, never the primary twice.
+        let mg42 = WeaponId::MobileMg42.as_i32();
+        assert_eq!(class("class s 2", &heavy4), format!("team r 0 {mg42} 3"));
+        assert_eq!(class("class s 2 3", &none), format!("team r 0 {mg42} 3"));
+        assert_eq!(class("class s 1 3", &heavy4), "team r 0 3 2");
+        assert_eq!(class("class s 1", &heavy4), "team r 0 3 2");
     }
 
     #[test]
