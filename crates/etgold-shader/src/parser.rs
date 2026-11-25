@@ -920,7 +920,15 @@ fn apply_stage_directive(
                 }
             }
         }
-        "alphamap" | "videomap" => {}
+        "videomap" => {
+            if let Some(&path) = args.first() {
+                let normalized = normalize_texture_path(path);
+                if !normalized.is_empty() {
+                    stage.map = Some(MapSource::VideoMap(normalized));
+                }
+            }
+        }
+        "alphamap" => {}
         // ET:Legacy renderer2 stage directives (`legacy_r2_light.shader` attenuation stages).
         // `colored` is renderer2's `rgbGen entity` + `alphaGen entity`; the rest only select
         // texture upload / clamp behaviour and the light attenuation slot.

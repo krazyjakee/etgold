@@ -546,6 +546,7 @@ pub fn plan_stage_layers(shader: &ShaderDef) -> Q3StagePlan<'_> {
                 MapSource::Map(_)
                     | MapSource::ClampMap(_)
                     | MapSource::AnimMap { .. }
+                    | MapSource::VideoMap(_)
                     | MapSource::WhiteImage
                     | MapSource::ImplicitMap(_)
                     | MapSource::ImplicitMask(_)
@@ -1096,7 +1097,8 @@ pub fn clamped_linear_sampler(label: &str) -> ImageSampler {
     })
 }
 
-/// CPU-side animation state of one stage (`rgbGen`/`alphaGen` waves and `animMap` frames).
+/// CPU-side animation state of one stage (`rgbGen`/`alphaGen` waves, `animMap` frames, and
+/// `videoMap` RoQ streaming).
 #[derive(Debug, Clone, Default)]
 pub struct Q3StageAnimation {
     /// Stage colour generator (re-evaluated per frame when it is a wave).
@@ -1109,6 +1111,8 @@ pub struct Q3StageAnimation {
     pub anim_frames: Vec<Handle<Image>>,
     /// Currently bound `animMap` frame.
     pub current_frame: usize,
+    /// Streaming RoQ video path for `videoMap` stages, if any.
+    pub video_map: Option<String>,
 }
 
 impl Q3StageAnimation {
@@ -1119,12 +1123,17 @@ impl Q3StageAnimation {
             Some(MapSource::AnimMap { frequency, .. }) => *frequency,
             _ => 0.0,
         };
+        let video_map = match &stage.map {
+            Some(MapSource::VideoMap(path)) => Some(path.clone()),
+            _ => None,
+        };
         Self {
             rgb_gen: stage.rgb_gen,
             alpha_gen: stage.alpha_gen,
             anim_frequency,
             anim_frames,
             current_frame: 0,
+            video_map,
         }
     }
 
@@ -1134,6 +1143,13 @@ impl Q3StageAnimation {
         matches!(self.rgb_gen, RgbGen::Wave(_))
             || matches!(self.alpha_gen, AlphaGen::Wave(_))
             || self.anim_frames.len() > 1
+            || self.video_map.is_some()
+    }
+
+    /// Returns `true` if this stage streams from a `videoMap` RoQ asset.
+    #[must_use]
+    pub fn has_video_map(&self) -> bool {
+        self.video_map.is_some()
     }
 
     /// Frame index that should be bound at `time_sec`.
@@ -1706,5 +1722,30 @@ mod tests {
                 0.5
             )
         );
+    }
+
+    #[test]
+    fn videomap_stages_are_planned_and_marked_animated() {
+        let lib = library(
+            r#"
+            textures/test/tv_screen
+            {
+                {
+                    map textures/test/tv_frame.tga
+                }
+                {
+                    videoMap video/etintro.roq
+                    blendFunc add
+                }
+            }
+            "#,
+        );
+        let tv = lib.get("textures/test/tv_screen").expect("tv shader");
+        let plan = plan_stage_layers(tv);
+        assert_eq!(plan.layers.len(), 1);
+        let layer_anim = Q3StageAnimation::new(plan.layers[0], Vec::new());
+        assert!(layer_anim.is_animated());
+        assert!(layer_anim.has_video_map());
+        assert_eq!(layer_anim.video_map.as_deref(), Some("video/etintro.roq"));
     }
 }
