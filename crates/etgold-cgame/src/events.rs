@@ -13,8 +13,8 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::engine_api::{
-    CGameAudioEvent, CGameDecalEvent, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent,
-    CGameOutput, CGameVfxEvent, DecalKind, HudAlertChannel, VfxKind,
+    CGameAudioEvent, CGameDecalEvent, CGameKillFeedEntry, CGameLightEvent, CGameOutput,
+    CGameVfxEvent, DecalKind, VfxKind,
 };
 use crate::weapons::WeaponId;
 
@@ -1016,11 +1016,7 @@ impl EventDispatcher {
                         .unwrap_or_else(|| format!("Player {a}"))
                 });
 
-                let summary = match (&attacker_name, is_suicide) {
-                    (Some(a), false) => format!("{a} [{}] {victim_name}", means.display_name()),
-                    _ => format!("{victim_name} ({})", means.display_name()),
-                };
-
+                // The HUD renders obituary popups from the kill feed (no separate alert).
                 out.kill_feed.push(CGameKillFeedEntry {
                     timestamp_ms: ctx.server_time_ms,
                     attacker_client_num,
@@ -1029,12 +1025,9 @@ impl EventDispatcher {
                     victim_name,
                     means_of_death: means,
                     is_suicide,
-                });
-                out.alerts.push(CGameHudAlert {
-                    channel: HudAlertChannel::Popup,
-                    message: summary,
-                    team: None,
-                    duration_ms: 4000,
+                    // `deathType = ent->loopSound ? PM_DEATH_HEADSHOT : PM_DEATH`.
+                    headshot: ent.loop_sound != 0,
+                    weapon: WeaponId::from_i32(ent.weapon).unwrap_or_default(),
                 });
             }
             // Decodable, but not yet rendered by ETGold (later tickets wire these up).
@@ -1153,6 +1146,8 @@ mod tests {
         assert_eq!(out.kill_feed[0].attacker_name.as_deref(), Some("Hans"));
         assert_eq!(out.kill_feed[0].victim_name, "Ryan");
         assert_eq!(out.kill_feed[0].means_of_death, MeansOfDeath::Mp40);
+        assert!(!out.kill_feed[0].headshot);
+        assert_eq!(out.kill_feed[0].weapon, WeaponId::Mp40);
 
         // 2. Re-dispatching identical snapshot state emits zero duplicate events!
         let mut out_dup = CGameOutput::new();
@@ -1221,6 +1216,8 @@ mod tests {
                 other_entity_num: 3,
                 other_entity_num2: 9,
                 event_parm: 50, // MOD_K43
+                loop_sound: 1, // headshot
+                weapon: WeaponId::K43.as_i32(),
                 ..EntityState::default()
             };
             let mut out = CGameOutput::new();
@@ -1237,6 +1234,10 @@ mod tests {
             assert_eq!(kill.means_of_death.display_name(), "K43");
             assert!(!kill.is_suicide);
             assert_eq!(kill.timestamp_ms, 34_000);
+            assert!(kill.headshot);
+            assert_eq!(kill.weapon, WeaponId::K43);
+            // The obituary is only reported through the kill feed, not as a popup alert.
+            assert!(out.alerts.is_empty());
 
             // Temp events fire exactly once while the entity persists across snapshots.
             let mut dup = CGameOutput::new();

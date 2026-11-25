@@ -245,6 +245,8 @@ impl DemoPlayback {
             loading_since: now_secs,
             ..Self::default()
         };
+        // `cg.demoPlayback`: interpolated recorded playerstate / demo camera paths.
+        session.cgame.set_demo_playback(true);
         if cvars.get_i32("timedemo").unwrap_or(0) != 0 {
             self.timedemo = Some(TimedemoStats {
                 frames: 0,
@@ -284,6 +286,7 @@ impl DemoPlayback {
         if self.active() {
             session.cgame.shutdown();
         }
+        session.cgame.set_demo_playback(false);
         *self = Self::default();
     }
 

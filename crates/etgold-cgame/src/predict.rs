@@ -109,6 +109,9 @@ pub struct PredictionConfig {
     /// `cg_showmiss` bitmask ([`SHOWMISS_ERRORS`] ...); messages go to `tracing` and
     /// [`PredictionStats::messages`].
     pub show_miss: i32,
+    /// `cg.demoPlayback`: demo playback just copies the moves (interpolated snapshot
+    /// playerstates, like following).
+    pub demo_playback: bool,
 }
 
 /// Per-pass diagnostics (`numPredicted`, `numPlayedBack`, `cg_showmiss` output).
@@ -735,9 +738,9 @@ impl PredictionState {
 
         let pm_flags = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32);
 
-        // Following another player just shows the snapshot; `cg_nopredict` and intermission
-        // use the snapshot with the latest command's view angles.
-        let following = pm_flags.contains(PmFlags::FOLLOW);
+        // Following another player (or demo playback) just shows the snapshot; `cg_nopredict`
+        // and intermission use the snapshot with the latest command's view angles.
+        let following = pm_flags.contains(PmFlags::FOLLOW) || self.config.demo_playback;
         if following
             || self.config.no_predict
             || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Intermission)
@@ -1299,6 +1302,25 @@ mod tests {
         let ps = predictor.predict_player_state(&base, 1050, &cm, &[]).clone();
         assert_eq!(ps.origin, base.origin, "no movement is predicted");
         assert!((ps.viewangles.y - 90.0).abs() < 0.01);
+        assert_eq!(predictor.last_replayed_count(), 0);
+    }
+
+    #[test]
+    fn demo_playback_copies_snapshot_moves_without_command_angles() {
+        let cm = ClipMap::empty();
+        let mut predictor = PredictionState::new(PmoveConfig::default());
+        predictor.config.demo_playback = true;
+        let base = standing_player_state(Vec3::new(0.0, 0.0, 500.0), 1000);
+        let mut cmd = UserCmd {
+            server_time: 1050,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        cmd.set_view_angles(0.0, 90.0, 0.0);
+        predictor.record_usercmd(cmd);
+        let ps = predictor.predict_player_state(&base, 1050, &cm, &[]).clone();
+        assert_eq!(ps.origin, base.origin, "no movement is predicted");
+        assert_eq!(ps.viewangles, base.viewangles, "demo keeps the recorded view");
         assert_eq!(predictor.last_replayed_count(), 0);
     }
 

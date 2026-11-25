@@ -623,6 +623,21 @@ pub fn finish_loading_system(
     };
 
     session.link.clipmap = Some(Arc::new(ClipMap::from_bsp(bsp)));
+    // `SP_worldspawn` map coordinates and `CG_LoadLocations` named locations (falling back to
+    // `target_location` entities).
+    let locations = &mut session.cgame.state.map_locations;
+    locations.load_map_entities(bsp.entities.iter().map(|e| {
+        e.properties
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+    }));
+    if let Some(text) = session.vfs.as_ref().and_then(|vfs| {
+        ["_loc_local.dat", "_loc_override.dat", "_loc.dat"]
+            .iter()
+            .find_map(|suffix| vfs.read_string(&format!("maps/{map}{suffix}")).ok())
+    }) {
+        locations.set_location_file(&text);
+    }
     let queued = match &session.vfs {
         Some(vfs) => net.send_cp_from_vfs(vfs),
         None => {
@@ -649,6 +664,7 @@ pub fn net_frame_system(
     mut console: MessageWriter<ConsolePrintEvent>,
     mut cbuf: MessageWriter<ConsoleCommandEvent>,
     mut frame: ResMut<LiveFrame>,
+    hud: Res<HudViewModel>,
 ) {
     frame.active = false;
     frame.interrupted = false;
@@ -690,8 +706,15 @@ pub fn net_frame_system(
     if cgame_running && let Some(server_time) = cg_time {
         let mut cmd = input.last_user_cmd;
         cmd.server_time = server_time;
-        // `trap_SetUserCmdValue`: the cgame owns `usercmd_t.weapon` (`cg.weaponSelect`).
-        cmd.weapon = session.cgame.user_cmd_value().weapon;
+        // `CG_ScanForCrosshairEntity` -> `cg.identifyClientRequest` (previous frame's scan).
+        if let Some(target) = &hud.feedback.crosshair_target {
+            session.cgame.set_identify_client_request(target.client_num);
+        }
+        // `trap_SetUserCmdValue`: the cgame owns `usercmd_t.weapon` (`cg.weaponSelect`) and
+        // `identClient` (`cg.identifyClientRequest`).
+        let value = session.cgame.user_cmd_value();
+        cmd.weapon = value.weapon;
+        cmd.ident_client = value.ident_client;
         net.push_usercmd(cmd);
         session.cgame.push_usercmd(cmd);
     }

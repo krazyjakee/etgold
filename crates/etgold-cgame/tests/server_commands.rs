@@ -16,6 +16,8 @@ fn chat_tokenizes_text_and_client_number() {
             client_num: Some(3),
             text: "^7foo: hi".to_owned(),
             team_only: false,
+            origin: None,
+            location: None,
         }]
     );
     assert_eq!(out.alerts.len(), 1);

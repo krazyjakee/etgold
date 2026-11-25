@@ -492,14 +492,76 @@ pub struct FireteamInfo {
     pub private: bool,
 }
 
+/// `bg_fireteamNamesAllies`.
+pub const FIRETEAM_NAMES_ALLIES: [&str; 6] = ["Able", "Baker", "Charlie", "Dog", "Easy", "Fox"];
+/// `bg_fireteamNamesAxis`.
+pub const FIRETEAM_NAMES_AXIS: [&str; 6] = ["Anton", "Bruno", "Casar", "Dora", "Emil", "Fritz"];
+
 impl FireteamInfo {
-    /// Parse a `CS_FIRETEAMS` infostring (`\id\0\l\2\c\0004...` or `\n\Alpha\t\2\l\1\m\1,2,3`).
+    /// Parse a `CS_FIRETEAMS` infostring without player info (the team of an ET:Legacy
+    /// fireteam defaults to Allies); see [`Self::parse_configstring_for`].
     #[must_use]
     pub fn parse_configstring(slot_id: u8, raw: &str) -> Option<Self> {
+        Self::parse_configstring_for(slot_id, raw, |_| None)
+    }
+
+    /// Parse a `CS_FIRETEAMS` infostring. ET:Legacy (`G_UpdateFireteamConfigString`) sends
+    /// `\id\<ident-1>\l\<leader>\p\<private>\c\<%.8x%.8x member bitmask>` (`id -1` = unused);
+    /// as in `CG_ParseFireteams` the team is the leader's (`team_of`, Allies if unknown) and the
+    /// name `bg_fireteamNames*[ident]`. The legacy `\n\Alpha\t\2\l\1\m\1,2,3` layout (no `c`
+    /// key) is still accepted.
+    #[must_use]
+    pub fn parse_configstring_for(
+        slot_id: u8,
+        raw: &str,
+        team_of: impl Fn(i32) -> Option<Team>,
+    ) -> Option<Self> {
         if raw.trim().is_empty() {
             return None;
         }
         let info = InfoString::parse(raw);
+        if let Some(mask) = info.get("c") {
+            let ident = c_atoi(info.get("id").unwrap_or(""));
+            if ident < 0 {
+                return None;
+            }
+            let leader = c_atoi(info.get("l").unwrap_or(""));
+            // `Q_sscanf("0x%8s", "%x")`: first 8 hex digits are clients 32..63, next 8 are 0..31.
+            let word = |range: std::ops::Range<usize>| {
+                mask.get(range.start..range.end.min(mask.len()))
+                    .and_then(|h| u32::from_str_radix(h, 16).ok())
+                    .unwrap_or(0)
+            };
+            let (high, low) = (word(0..8), word(8..16));
+            let members = (0..i32::from(MAX_CLIENTS))
+                .filter(|&j| {
+                    if j < 32 {
+                        low & (1 << j) != 0
+                    } else {
+                        high & (1 << (j - 32)) != 0
+                    }
+                })
+                .collect();
+            let team = team_of(leader).unwrap_or(Team::Allies);
+            let names = if team == Team::Axis {
+                &FIRETEAM_NAMES_AXIS
+            } else {
+                &FIRETEAM_NAMES_ALLIES
+            };
+            let id = u8::try_from(ident).unwrap_or(u8::MAX);
+            return Some(Self {
+                id,
+                name: names
+                    .get(usize::from(id))
+                    .copied()
+                    .unwrap_or("Fireteam")
+                    .to_owned(),
+                team,
+                leader_client_num: leader,
+                members,
+                private: c_atoi(info.get("p").unwrap_or("")) != 0,
+            });
+        }
         let leader = info.get("l").and_then(|v| v.parse::<i32>().ok())?;
         let id = info
             .get("id")
@@ -1314,5 +1376,33 @@ mod tests {
         };
         assert_eq!(match_info.axis_respawn_remaining_ms(11_000), 20_000);
         assert_eq!(match_info.match_remaining_ms(61_000), Some(540_000));
+    }
+
+    #[test]
+    fn fireteam_configstring_parses_et_legacy_bitmask_layout() {
+        // `G_UpdateFireteamConfigString`: ident 3 (-1), leader 32, private, members 32 and 2.
+        let raw = r"\id\3\l\32\p\1\c\0000000100000004";
+        let axis = FireteamInfo::parse_configstring_for(5, raw, |c| {
+            (c == 32).then_some(Team::Axis)
+        })
+        .expect("in use");
+        assert_eq!(axis.id, 3);
+        assert_eq!(axis.name, "Dora");
+        assert_eq!(axis.team, Team::Axis);
+        assert_eq!(axis.leader_client_num, 32);
+        assert_eq!(axis.members, vec![2, 32]);
+        assert!(axis.private);
+
+        // Unknown leader team: Allies names.
+        let allies = FireteamInfo::parse_configstring(5, raw).unwrap();
+        assert_eq!((allies.team, allies.name.as_str()), (Team::Allies, "Dog"));
+
+        // `id -1` is an unused slot.
+        assert!(FireteamInfo::parse_configstring(0, r"\id\-1").is_none());
+        let empty = FireteamInfo::parse_configstring(0, r"\id\0\l\4\p\0\c\0000000000000000")
+            .unwrap();
+        assert!(empty.members.is_empty());
+        assert!(!empty.private);
+        assert_eq!(empty.name, "Able");
     }
 }

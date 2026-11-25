@@ -242,6 +242,10 @@ pub struct CGameKillFeedEntry {
     pub means_of_death: MeansOfDeath,
     /// Whether attacker and victim are the same client.
     pub is_suicide: bool,
+    /// Headshot kill (`ent->loopSound` set, `PM_DEATH_HEADSHOT` icon in `CG_Obituary`).
+    pub headshot: bool,
+    /// Attacker weapon (`ent->weapon`, [`WeaponId::None`] when unknown).
+    pub weapon: WeaponId,
 }
 
 /// HUD alert / centerprint / objective notification emitted by `cgame`.
@@ -255,10 +259,89 @@ pub struct CGameHudAlert {
     pub team: Option<Team>,
     /// Display duration in milliseconds.
     pub duration_ms: i32,
+    /// Popup icon (`cpm "text" <iconType>`), `None` for non-`cpm` alerts.
+    pub icon: Option<PopupIcon>,
+}
+
+/// `popupMessageType_t` (`bg_public.h`): the icon of a top-left popup (`cgs.media.pmImages`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum PopupIcon {
+    /// `PM_DYNAMITE`.
+    Dynamite = 0,
+    /// `PM_CONSTRUCTION`.
+    Construction,
+    /// `PM_MINES`.
+    Mines,
+    /// `PM_DEATH`.
+    Death,
+    /// `PM_MESSAGE` (default).
+    #[default]
+    Message,
+    /// `PM_OBJECTIVE`.
+    Objective,
+    /// `PM_DESTRUCTION`.
+    Destruction,
+    /// `PM_TEAM`.
+    Team,
+    /// `PM_AMMOPICKUP`.
+    AmmoPickup,
+    /// `PM_HEALTHPICKUP`.
+    HealthPickup,
+    /// `PM_WEAPONPICKUP`.
+    WeaponPickup,
+    /// `PM_CONNECT`.
+    Connect,
+    /// `PM_DEATH_HEADSHOT`.
+    DeathHeadshot,
+    /// `PM_ANNOUNCE`.
+    Announce,
+    /// `PM_DISCONNECT`.
+    Disconnect,
+}
+
+impl PopupIcon {
+    /// Every `popupMessageType_t` value in wire order (`PM_NUM_TYPES` entries).
+    pub const ALL: [Self; 15] = [
+        Self::Dynamite,
+        Self::Construction,
+        Self::Mines,
+        Self::Death,
+        Self::Message,
+        Self::Objective,
+        Self::Destruction,
+        Self::Team,
+        Self::AmmoPickup,
+        Self::HealthPickup,
+        Self::WeaponPickup,
+        Self::Connect,
+        Self::DeathHeadshot,
+        Self::Announce,
+        Self::Disconnect,
+    ];
+
+    /// `popupMessageType_t` from its number, `None` outside `0..PM_NUM_TYPES`.
+    #[must_use]
+    pub fn from_i32(v: i32) -> Option<Self> {
+        usize::try_from(v).ok().and_then(|i| Self::ALL.get(i).copied())
+    }
+
+    /// `cpm` icon selection (`CG_ServerCommand`): an empty / invalid `iconType` argument is
+    /// `PM_MESSAGE`, and any text containing `" disconnected"` is `PM_DISCONNECT`.
+    #[must_use]
+    pub fn for_cpm(text: &str, icon_arg: &str) -> Self {
+        if text.contains(" disconnected") {
+            return Self::Disconnect;
+        }
+        if icon_arg.is_empty() {
+            return Self::Message;
+        }
+        Self::from_i32(crate::objectives::c_atoi(icon_arg)).unwrap_or(Self::Message)
+    }
 }
 
 /// Chat line received via the `chat` / `tchat` server commands (`CG_AddToTeamChat`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CGameChatMessage {
     /// Sending client slot, or `None` for console / server messages (`-1` in C).
     pub client_num: Option<i32>,
@@ -266,6 +349,11 @@ pub struct CGameChatMessage {
     pub text: String,
     /// Whether this is a team chat line (`tchat`).
     pub team_only: bool,
+    /// `tchat` sender origin (`Cmd_Argv(3..=5)`), `None` for `chat`.
+    pub origin: Option<Vec3>,
+    /// `tchat` sender location (`CG_BuildLocationString(.., LOC_TCHAT)` without the leading
+    /// `^3`), `None` for `chat` and `[nol]` lines.
+    pub location: Option<String>,
 }
 
 /// Target HUD channel for [`CGameHudAlert`].
@@ -506,6 +594,7 @@ pub const CGAME_CVARS: &[CGameCvarDef] = &[
     cvar("cg_autoactivate", "1"),
     cvar("cg_predictItems", "1"),
     cvar("cg_activateLean", "0"),
+    cvar("cg_locations", "3"),
     CGameCvarDef {
         name: "cg_uinfo",
         default: "0",

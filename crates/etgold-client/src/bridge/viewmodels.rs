@@ -4,8 +4,8 @@
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameKillFeedEntry, CGameOutput, CGameState, GameStateKind, HudAlertChannel, MeansOfDeath,
-    PlayerClass as CgClass, Team as CgTeam, WeaponId, calculate_charge_fraction,
+    CGameOutput, CGameState, GameStateKind, HudAlertChannel, MeansOfDeath,
+    PlayerClass as CgClass, PopupIcon, Team as CgTeam, WeaponId, calculate_charge_fraction,
     class_recharge_time_ms, rank_for_xp, rank_title,
 };
 use etgold_net::{ENTITYNUM_NONE, PlayerState, Snapshot};
@@ -319,7 +319,6 @@ pub fn apply_limbo(limbo: &mut LimboViewModel, state: &CGameState) {
 /// [`apply_cgame_hud_feeds`].
 pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<String> {
     const SKIP_NOTIFY: &str = "[skipnotify]";
-    let obituary_summaries: Vec<String> = out.kill_feed.iter().map(obituary_summary).collect();
     let mut console = Vec::new();
     for alert in &out.alerts {
         let message = alert.message.trim_end().to_owned();
@@ -341,16 +340,11 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
             }
             HudAlertChannel::Popup | HudAlertChannel::Objective => {
                 console.push(format!("{SKIP_NOTIFY}{message}"));
-                // Obituaries arrive twice (alert + kill feed); the kill feed drives the popup.
-                if alert.channel == HudAlertChannel::Popup && obituary_summaries.contains(&message)
-                {
-                    continue;
-                }
                 hud.feedback.popups.push(PopupRequest::Message {
                     kind: if alert.channel == HudAlertChannel::Objective {
                         PopupKind::Mission
                     } else {
-                        PopupKind::Message
+                        alert.icon.map_or(PopupKind::Message, popup_kind)
                     },
                     text: message,
                 });
@@ -371,15 +365,22 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
     console
 }
 
-/// The `HudAlertChannel::Popup` summary the cgame emits next to each kill feed entry.
-fn obituary_summary(kill: &CGameKillFeedEntry) -> String {
-    match (&kill.attacker_name, kill.is_suicide) {
-        (Some(a), false) => format!(
-            "{a} [{}] {}",
-            kill.means_of_death.display_name(),
-            kill.victim_name
-        ),
-        _ => format!("{} ({})", kill.victim_name, kill.means_of_death.display_name()),
+/// `cpm` icon type (`popupMessageType_t`) → popup stack kind.
+fn popup_kind(icon: PopupIcon) -> PopupKind {
+    match icon {
+        PopupIcon::Connect | PopupIcon::Disconnect => PopupKind::Connect,
+        PopupIcon::Team => PopupKind::TeamJoin,
+        PopupIcon::Dynamite
+        | PopupIcon::Construction
+        | PopupIcon::Mines
+        | PopupIcon::Objective
+        | PopupIcon::Destruction => PopupKind::Mission,
+        PopupIcon::AmmoPickup | PopupIcon::HealthPickup | PopupIcon::WeaponPickup => {
+            PopupKind::Pickup
+        }
+        PopupIcon::Death | PopupIcon::DeathHeadshot => PopupKind::Death,
+        PopupIcon::Message => PopupKind::Message,
+        PopupIcon::Announce => PopupKind::Announce,
     }
 }
 
@@ -423,7 +424,9 @@ pub fn apply_cgame_hud_feeds(
 
     for chat in &out.chat {
         let sender = chat.client_num.and_then(|c| state.players.get(&c));
-        let location = chat.client_num.and_then(|c| {
+        // `tchat` carries the cgame's `CG_BuildLocationString`; fall back to the `tinfo` grid.
+        let location = chat.location.clone().or_else(|| {
+            let c = chat.client_num?;
             let grid = ctx.grid?;
             let info = state.team_info.get(&c)?;
             Some(grid.location(info.location.x, info.location.y))
@@ -494,7 +497,7 @@ pub fn apply_cgame_hud_feeds(
             victim,
             victim_team: ui_team(victim_team),
             attacker: attacker.map(|(a, n, t)| (a, n, ui_team(t))),
-            headshot: false,
+            headshot: kill.headshot,
             local_client: local,
             local_team: ui_team(local_team),
         }));
@@ -1000,18 +1003,22 @@ mod tests {
                     message: "test\n".to_owned(),
                     team: None,
                     duration_ms: 3000,
+                    icon: None,
                 },
                 CGameHudAlert {
                     channel: HudAlertChannel::Popup,
                     message: "popup test".to_owned(),
                     team: None,
                     duration_ms: 4000,
+                    icon: None,
                 },
             ],
             chat: vec![CGameChatMessage {
                 client_num: Some(2),
                 text: "EnemyTwo^7: ^2hi".to_owned(),
                 team_only: true,
+                origin: None,
+                location: None,
             }],
             kill_feed: vec![CGameKillFeedEntry {
                 timestamp_ms: 0,
@@ -1021,6 +1028,8 @@ mod tests {
                 victim_name: "PlayerOne".to_owned(),
                 means_of_death: MeansOfDeath::Mp40,
                 is_suicide: false,
+                headshot: false,
+                weapon: WeaponId::Mp40,
             }],
             ..CGameOutput::default()
         };
@@ -1095,6 +1104,29 @@ mod tests {
         let feeds = apply_cgame_hud_feeds(&mut hud, &out, &state, &ctx);
         assert!(feeds.mentioned);
         assert!(hud.chat_log[1].message.starts_with(crate::ui::chat::MENTION_PREFIX));
+    }
+
+    #[test]
+    fn cpm_icons_select_the_popup_kind() {
+        let mut hud = HudViewModel::default();
+        let out = CGameOutput {
+            alerts: vec![CGameHudAlert {
+                channel: HudAlertChannel::Popup,
+                message: "Bob disconnected".to_owned(),
+                team: None,
+                duration_ms: 4000,
+                icon: Some(PopupIcon::Disconnect),
+            }],
+            ..CGameOutput::default()
+        };
+        apply_cgame_feeds(&mut hud, &out);
+        assert_eq!(
+            hud.feedback.popups,
+            vec![PopupRequest::Message {
+                kind: PopupKind::Connect,
+                text: "Bob disconnected".to_owned()
+            }]
+        );
     }
 
     #[test]
