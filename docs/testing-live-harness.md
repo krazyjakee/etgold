@@ -135,11 +135,26 @@ mean-luma ratio, plus mirrored-axis and upside-down detection (MAE against a fli
 reference). The contact sheet rows are etgold, etl and a 4x diff heatmap. Set
 `ETGOLD_AB_MAX_MAE` to fail on a threshold.
 
-## Suggested CI changes (not applied)
+## Suggested CI changes & v1.0 Player-Journey Verification Gates
 
-- Keep the default `cargo test --workspace`. The live and audit tests skip, but the synthetic
-  audit self-tests and the wiring gate run.
-- Add a manual or nightly job on a self-hosted runner that has `~/etlegacy`:
-  `ETGOLD_REQUIRE_LIVE=1 cargo test -p etgold-cgame --test live_etlded -- --test-threads=1`.
-  When recorded demos are available, also run
-  `ETGOLD_REQUIRE_AUDIT=1 ETGOLD_AUDIT_DEMOS=... cargo test -p etgold-cgame --test dm84_audit`.
+- **Default CI (`.gitea/workflows/ci.yml`):** Runs `cargo test --workspace` (including all `crates/*/tests/` integration suites: `wiring_gate`, full-plugin headless Bevy App tests, `differential_physics`, `protocol_integration`, `server_browser`, `demo_playback`, `vfs_integration`, and synthetic `dm84_audit` self-tests). Live `etlded` and real-demo audits skip unless explicitly enabled.
+- **Self-Hosted / Release Verification Runner (with `~/etlegacy` and display/GPU):**
+  1. Live `etlded` matrix & mover-contact physics parity:
+     `ETGOLD_REQUIRE_LIVE=1 cargo test -p etgold-cgame --test live_etlded -- --test-threads=1`
+  2. Strict `.dm_84` replay audit (zero unknown opcodes/events/assets and zero dropped `EntityEvent` arms):
+     `ETGOLD_REQUIRE_AUDIT=1 ETGOLD_AUDIT_DEMOS=target/reference-demos cargo test -p etgold-cgame --test dm84_audit`
+  3. Automated UI & Visual Regression Screenshot Suite (all player screens at 1280×720, 1920×1080, 2560×1080 + stock map viewpoints + classic A/B diff):
+     `scripts/visual_ab/capture_ui_and_maps.sh`
+  4. E2E GUI client-to-`etlded` playtest, audio bus energy capture, and 32-player combat FPS benchmark (≥ 144 FPS Enhanced / ≥ 250 FPS Classic).
+- **Mandatory `fs_homepath` Isolation:** Every automated test, visual capture script, and E2E harness **must** pass an isolated temporary `+set fs_homepath <tmpdir>` (or `ETGOLD_HOMEPATH`) and never read or write `$HOME/.etgold`.
+
+### Player-Journey Coverage Map (v1.0 Definition of Done)
+
+| Journey | Automated Gate(s) |
+| :--- | :--- |
+| 1. Cold First Launch (`etintro.roq`, `ETPlayer`, `et_clouds`, `menu_server.wav`, logo aspect) | Headless Bevy App test, UI screenshot suite, audio capture test |
+| 2. Offline Map Exploration (VFS Map Picker, BSP/skybox/`.sps`, freecam/Esc) | Headless Bevy App test, Explore Map non-blank screenshot assertion, audio capture |
+| 3. Server Discovery & Join (auto-refresh, HTTP download, `sv_pure 1`) | `live_etlded`, E2E GUI playtest, UI screenshot suite |
+| 4. Full Match & 3-Map Campaign (combat, looping audio, VFX, decals, HUD, F1/F2 votes) | `live_etlded`, hardened `wiring_gate`, strict `dm84_audit`, E2E GUI playtest, `#36` sign-off |
+| 5. Options, Profiles & Config Persistence (ET:Legacy chrome, live cvars, `vid_restart`, multi-profile) | Headless Bevy App test, hardened `wiring_gate` (0-reader cvar check), UI screenshot suite |
+| 6. Demo Record/Playback & Visual Presets (`.dm_84`, presets, 32-player FPS benchmark) | Classic visual A/B diff, 32-player FPS benchmark, `dm84_audit` |

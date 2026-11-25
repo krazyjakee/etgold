@@ -105,3 +105,23 @@ ETGold reaches **v1.0 readiness** when:
 3. Experienced W:ET players confirm movement, strafe-jumping, leaning, and weapon responsiveness feel indistinguishable from a tuned ET:Legacy client.
 4. Frame rates stay smoothly locked (**≥ 144 FPS** on Enhanced default; **≥ 250 FPS** on Competitive/Classic preset on mid-range hardware) with zero noticeable hitches during heavy artillery barrages or map transitions.
 5. Setup takes under 2 minutes for anyone who already has W:ET or ET:Legacy installed.
+
+---
+
+## 8. v1.0 Definition of Done — Player-Journey Sign-Off Matrix
+
+Unit tests on isolated domain structs are necessary but **not sufficient** to declare v1.0 readiness. Every user-facing feature and milestone (M5.1–M5.4, gating `#36` and `#45`) must pass the **6-Journey Player Sign-Off Matrix** using a clean, isolated temporary `fs_homepath`:
+
+| # | Player Journey | End-to-End Acceptance Flow | Required Automated & Visual/Audio Evidence |
+| :--- | :--- | :--- | :--- |
+| **1** | **Cold First Launch** | Clean `fs_homepath` → `etintro.roq` cinematic (skippable, sets `com_introplayed 1`) → Data Wizard & initial Profile/Name onboarding (`ETPlayer`, never silent `"default"`) → Animated 5-stage `et_clouds` Main Menu + `menu_server.wav` at native pitch/tempo + un-squashed 2:1 / 1:1 logo. | Full-plugin headless Bevy App test (`etgold-client`), UI screenshot suite (1280×720, 1920×1080, 2560×1080) asserting aspect ratio & animated backdrop delta, audio energy capture on `Music` and `Ui` buses. |
+| **2** | **Offline Map Exploration** | Main Menu → **Explore Map** VFS picker (with levelshots & preset selector) → Load stock/custom map → Full BSP geometry, skybox, lightmaps/shadows, `.sps` ambient speakers, immediate mouselook/WASD freecam, clean Esc menu cursor release. | Full-plugin headless test, automated screenshot asserting non-blank / non-ClearColor frame, audio energy capture on ambient `.sps` speakers. |
+| **3** | **Server Discovery & Join** | Main Menu → **Play** (auto-refreshes master list) → Filter/Preview/Favourite → Direct Connect or Join → HTTP `.pk3` autodownload (`cl_wwwDownload`) → `sv_pure 1` checksum pass → Connecting screen with map levelshot. | Live `etlded` matrix (`sv_pure 1` & `0`), E2E GUI client-to-`etlded` smoke test, UI screenshot of Server Browser & Connecting screens. |
+| **4** | **Full Match & 3-Map Campaign** | Limbo deploy → All 5 classes, weapons, viewmodels, skeletal characters with BSP lightgrid & Q3 shaders, spatial + looping (`loopSound` / `EV_ALERT_SPEAKER`) audio, GPU VFX & weather, textured decals, scaled HUD, Command Map, Scoreboard, Voting (`F1`/`F2` without preset hijack), Fireteams, `vsay`, Debriefing → Seamless 3-map campaign (*Oasis* → *Seawall Battery* → *Gold Rush*). | Live `etlded` differential physics (< 0.01 units incl. mover contacts), strict `.dm_84` replay audit (zero dropped `EntityEvent` arms), hardened `wiring_gate` (0-producer / 0-reader checks), E2E GUI playtest, final public campaign sign-off (`#36`). |
+| **5** | **Options, Profiles & Config Persistence** | Every Options category (ET:Legacy chrome from Main Menu & Esc Menu) initializes from `CvarStore`, mutates live runtime behavior (`r_shadowQuality`, `r_ssao`, `r_bloomIntensity`, `r_antialiasing`, `r_waterQuality`, `r_particleQuality`, `r_scale`, `cg_autoswitch`, `cl_wwwDownload`, `vid_restart`, audio device/mute, invert-Y, HUD/crosshair), persists to `etconfig.cfg`, and survives restart; `etconfig.cfg` import; live multi-profile create/switch/rename/delete; crash recovery. | Full-plugin headless two-way sync & restart test, hardened `wiring_gate` cvar-reader check, UI screenshot suite. |
+| **6** | **Demo Record/Playback & Visual Presets** | Record `.dm_84`, replay via Demo Browser (seek/pause/timescale/freecam), switch `Ultra` / `Enhanced` / `Classic` presets live, sustain ≥ 144 FPS (Enhanced) and ≥ 250 FPS (Classic) under 12–32 player combat load. | Classic-preset visual A/B diff against `etl.x86_64`, 32-player combat performance benchmark (p50/p95/p99 FPS), strict `.dm_84` audit. |
+
+### Release Gating Policy
+
+- **Issue Sign-Off Checklist (`.gitea/ISSUE_TEMPLATE/`):** No user-facing issue may be closed until it satisfies (a) full-plugin runtime or integration test coverage, (b) isolated clean-`fs_homepath` automated or manual visual/audio verification, and (c) hardened `wiring_gate` pass.
+- **v1.0 Release Gate (`#36` & `#45`):** Final release packaging, signed Windows/macOS/Linux artifacts, and the 3-map public ET:Legacy campaign sign-off (`#36`) are explicitly gated on completion of M5.1–M5.4 (Journeys 1–6 verified end-to-end).
