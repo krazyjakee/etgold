@@ -7,8 +7,9 @@
 //! [`RenderCvarState`] resource consumed by the renderer. `r_picmip`, `r_textureMode`,
 //! anisotropy and `r_mapOverBrightBits` are latched (applied at the next map load, like ET's
 //! `CVAR_LATCH`), except that filter/anisotropy changes also retune already-loaded textures.
-//! `r_gamma` / `r_intensity` apply live through a camera [`ColorGrading`] post step, which
-//! works in windowed mode (ET:Legacy's shader-based gamma).
+//! `r_gamma` / `r_intensity` apply live through a camera [`ColorGrading`], which works in
+//! windowed mode (ET:Legacy's shader-based gamma): HDR presets grade in Bevy's tonemapping post
+//! pass, SDR presets (Classic) grade in-shader so they keep the no-post-pass fast path (#208).
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -686,8 +687,10 @@ pub fn sync_render_cvars_system(
 }
 
 /// Propagates `r_mapOverBrightBits` into [`super::RenderSettings::lightmap_overbright`]
-/// (latched: lightmaps are decoded with it at the next map load). Live gamma / intensity
-/// grading is applied to cameras by [`super::presets::apply_render_settings_system`].
+/// (latched: lightmaps are decoded with it at the next map load) and whether `r_gamma` /
+/// `r_intensity` are non-neutral into [`super::RenderSettings::brightness_graded`]. Live gamma /
+/// intensity grading is applied to cameras by [`super::presets::apply_render_settings_system`]
+/// (HDR presets) or in-shader for SDR presets (#208).
 pub fn apply_brightness_system(
     state: Res<RenderCvarState>,
     mut settings: ResMut<super::RenderSettings>,
@@ -699,6 +702,10 @@ pub fn apply_brightness_system(
     if (settings.lightmap_overbright - overbright).abs() > 1e-4 {
         // Latched: lightmaps are decoded with this scale on the next map load.
         settings.lightmap_overbright = overbright;
+    }
+    let graded = !state.brightness.is_neutral_grading();
+    if settings.brightness_graded != graded {
+        settings.brightness_graded = graded;
     }
 }
 
