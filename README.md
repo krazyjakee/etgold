@@ -2,7 +2,20 @@
 
 **ETGold** is a modern, clean-architecture [Wolfenstein: Enemy Territory](https://www.etlegacy.com/) game client built in **Rust** and **Bevy**, designed to connect to and play on real Enemy Territory (Protocol 84 / ET 2.60b & ET:Legacy) servers.
 
-> **Project Status:** Design & Architecture Phase
+> **Project Status:** Pre-v1.0 Player-Journey Verification & Polish (M5.1–M5.4)
+
+## v1.0 Readiness — Player-Journey Sign-Off Matrix
+
+v1.0 progress is measured by verified end-to-end player journeys (clean `fs_homepath`, full-plugin runtime tests, automated UI/map visual regression, audio capture, and live `etlded` playtests) rather than isolated unit tests. See [docs/product-spec.md](docs/product-spec.md#8-v10-definition-of-done--player-journey-sign-off-matrix) and [docs/testing-live-harness.md](docs/testing-live-harness.md) for the full 6-journey matrix and verification commands.
+
+| Journey | Scope | Verification Gate |
+| :--- | :--- | :--- |
+| **1. Cold First Launch** | Clean `fs_homepath` → `etintro.roq` → Data Wizard & Profile/Name (`ETPlayer`) → Animated `et_clouds` Main Menu + `menu_server.wav` + un-squashed logo | Full-plugin headless test, UI screenshot suite, audio capture |
+| **2. Offline Map Exploration** | Main Menu → Explore Map picker → Load stock/custom `.bsp` → Real BSP + skybox + `.sps` audio + freecam/Esc menu | Full-plugin headless test, non-blank screenshot assertion, audio capture |
+| **3. Server Discovery & Join** | Main Menu → Play (auto-refresh) → Filter/Preview/Favourite → Direct Connect / Join → HTTP `.pk3` autodownload → `sv_pure 1` pass | Live `etlded` harness + E2E client playtest |
+| **4. Full Match & 3-Map Campaign** | Limbo deploy → All 5 classes, weapons, viewmodels, characters, spatial/looping audio, GPU VFX, textured decals, HUD, Command Map, Scoreboard, Voting (`F1`/`F2`), Fireteams, `vsay`, Debriefing → *Oasis* → *Battery* → *Gold Rush* | Live `etlded` matrix, strict `.dm_84` audit, E2E client playtest, public campaign sign-off (#36) |
+| **5. Options, Profiles & Config** | Every Options tab (ET:Legacy chrome) changes live behavior & persists across restart; `etconfig.cfg` import; live multi-profile switching; crash recovery | Full-plugin headless test, hardened `wiring_gate`, UI screenshots |
+| **6. Demos & Visual Presets** | Record `.dm_84`, replay via Demo Browser, live `Ultra`/`Enhanced`/`Classic` switching, ≥ 144 FPS Enhanced / ≥ 250 FPS Classic | Classic A/B diff, 32-player benchmark, strict `.dm_84` audit |
 
 ## Documentation
 
