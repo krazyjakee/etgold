@@ -155,6 +155,12 @@ pub fn render_limbo_menu_system(
         }
     });
 
+    let offline_levelshot = if live_map.is_none() {
+        MapTextures::register(&mut contexts, &map).levelshot
+    } else {
+        None
+    };
+
     // Register VFS team flags, class icons, and weapon silhouettes before borrowing `ctx_mut()`.
     let icons = ui_images
         .as_deref()
@@ -167,12 +173,19 @@ pub fn render_limbo_menu_system(
     let mut spawn_cmd: Option<u32> = None;
     let mut close_limbo = false;
 
-    let map_title = if limbo.map_name.trim().is_empty() {
-        "UNKNOWN".to_owned()
+    let effective_map_name = if !limbo.map_name.trim().is_empty() {
+        limbo.map_name.as_str()
+    } else if !map.map_name.trim().is_empty() {
+        map.map_name.as_str()
     } else {
-        limbo.map_name.to_ascii_uppercase()
+        "UNKNOWN"
     };
+    let map_title = effective_map_name.to_ascii_uppercase();
     let spawn_label = active_spawn_label(live_map.as_ref(), &limbo);
+
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x * 0.92).clamp(520.0, 980.0);
+    let win_h = (viewport.y * 0.90).clamp(400.0, 610.0);
 
     egui::Window::new("LIMBO MENU")
         .id(egui::Id::new("etgold_limbo_menu"))
@@ -181,7 +194,7 @@ pub fn render_limbo_menu_system(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_size([920.0, 600.0])
+        .fixed_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
             // Top sharp-bordered ET titlebar with OPERATION: <MAP> and live team/spawn status.
             et_titlebar(ui, "LIMBO MENU", |ui| {
@@ -217,23 +230,28 @@ pub fn render_limbo_menu_system(
             ui.add_space(6.0);
 
             // Classic ET:Legacy split-pane order:
-            // LEFT PANE (~54%): COMMAND MAP + OBJECTIVES / BRIEFING
-            // RIGHT PANE (~46%): TEAM + CLASS + WEAPONS + DEPLOYMENT
-            let total_width = ui.available_width().max(880.0);
+            // LEFT PANE (~48%): COMMAND MAP + OBJECTIVES / BRIEFING
+            // RIGHT PANE (~52%): TEAM + CLASS + WEAPONS + DEPLOYMENT
             let spacing = ui.spacing().item_spacing.x;
-            let usable = (total_width - spacing).max(600.0);
-            let left_width = (usable * 0.54).floor();
-            let right_width = (usable - left_width).max(260.0);
+            let usable = (win_w - 16.0 - spacing).max(480.0);
+            let left_width = (usable * 0.48).floor();
+            let right_width = (usable - left_width).max(240.0);
 
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(left_width);
+                    ui.set_min_width(left_width);
+                    ui.set_max_width(left_width);
                     et_subwindow(ui, "COMMAND MAP", |ui| match &live_map {
                         Some(live) => {
                             spawn_cmd = render_live_command_map(ui, live, &limbo);
                         }
                         None => {
-                            render_offline_command_map(ui, &mut limbo, &mut actions);
+                            render_offline_command_map(
+                                ui,
+                                offline_levelshot,
+                                &mut limbo,
+                                &mut actions,
+                            );
                         }
                     });
                     ui.add_space(6.0);
@@ -243,7 +261,8 @@ pub fn render_limbo_menu_system(
                 });
 
                 ui.vertical(|ui| {
-                    ui.set_width(right_width);
+                    ui.set_min_width(right_width);
+                    ui.set_max_width(right_width);
                     et_subwindow(ui, "TEAM", |ui| {
                         render_team_selector(ui, &mut limbo, &icons, &mut actions);
                     });
@@ -335,14 +354,16 @@ fn render_live_command_map(
 /// Offline tactical Command Map with `A`–`H` / `1`–`8` grid coordinates and clickable spawn pins.
 fn render_offline_command_map(
     ui: &mut egui::Ui,
+    levelshot: Option<egui::TextureId>,
     limbo: &mut LimboViewModel,
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
-    let side = ui.available_width().clamp(220.0, 352.0);
+    let side = ui.available_width().clamp(220.0, 340.0);
     let mut clicked_spawn: Option<u32> = None;
 
     ui.vertical_centered(|ui| {
-        let (outer, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+        let (outer, response) =
+            ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
         let painter = ui.painter_at(outer);
 
         // Reserve 16px top/left strips for A-H and 1-8 tactical grid labels.
@@ -359,6 +380,14 @@ fn render_offline_command_map(
             egui::CornerRadius::ZERO,
             egui::Color32::from_rgb(0x16, 0x1d, 0x14),
         );
+        if let Some(tex) = levelshot {
+            painter.image(
+                tex,
+                map_rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
 
         let cols = GRID_COL_LABELS.len();
         let rows = GRID_ROW_LABELS.len();
@@ -370,7 +399,10 @@ fn render_offline_command_map(
             let x = map_rect.left() + col as f32 * col_w;
             if col > 0 {
                 painter.line_segment(
-                    [egui::pos2(x, map_rect.top()), egui::pos2(x, map_rect.bottom())],
+                    [
+                        egui::pos2(x, map_rect.top()),
+                        egui::pos2(x, map_rect.bottom()),
+                    ],
                     grid_stroke,
                 );
             }
@@ -389,7 +421,10 @@ fn render_offline_command_map(
             let y = map_rect.top() + row as f32 * row_h;
             if row > 0 {
                 painter.line_segment(
-                    [egui::pos2(map_rect.left(), y), egui::pos2(map_rect.right(), y)],
+                    [
+                        egui::pos2(map_rect.left(), y),
+                        egui::pos2(map_rect.right(), y),
+                    ],
                     grid_stroke,
                 );
             }
@@ -532,11 +567,16 @@ fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
         egui_colors::ET_TEXT_BUTTON
     };
     ui.add(
-        egui::Button::new(egui::RichText::new(label).size(11.0).strong().color(text_color))
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(egui::CornerRadius::ZERO)
-            .min_size(egui::vec2(0.0, 20.0)),
+        egui::Button::new(
+            egui::RichText::new(label)
+                .size(11.0)
+                .strong()
+                .color(text_color),
+        )
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::ZERO)
+        .min_size(egui::vec2(0.0, 20.0)),
     )
     .clicked()
 }
@@ -751,16 +791,13 @@ fn render_weapon_selector(
                             let sz = fit_image_size(nat, egui::vec2(44.0, 18.0));
                             ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
                         }
-                        ui.label(
-                            egui::RichText::new(weapon)
-                                .size(11.5)
-                                .strong()
-                                .color(if selected {
-                                    egui_colors::ACCENT_GOLD
-                                } else {
-                                    egui_colors::ET_TEXT_BUTTON
-                                }),
-                        );
+                        ui.label(egui::RichText::new(weapon).size(11.5).strong().color(
+                            if selected {
+                                egui_colors::ACCENT_GOLD
+                            } else {
+                                egui_colors::ET_TEXT_BUTTON
+                            },
+                        ));
                     });
                 })
                 .response
@@ -954,7 +991,7 @@ const fn team_egui_color(team: Team) -> egui::Color32 {
 }
 
 #[must_use]
-const fn selected_team_fill(team: Team) -> egui::Color32 {
+fn selected_team_fill(team: Team) -> egui::Color32 {
     match team {
         Team::Axis => egui::Color32::from_rgba_unmultiplied(120, 26, 22, 185),
         Team::Allies => egui::Color32::from_rgba_unmultiplied(34, 72, 118, 185),

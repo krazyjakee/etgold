@@ -383,14 +383,7 @@ pub fn render_ingame_menu_system(
         );
     } else {
         render_subpage_window(
-            ctx,
-            menu,
-            &session,
-            &live,
-            &mut cvars,
-            &mut send,
-            &mut local,
-            &mut close,
+            ctx, menu, &session, &live, &mut cvars, &mut send, &mut local, &mut close,
         );
     }
 
@@ -787,7 +780,10 @@ fn render_subpage_window(
                                 ui,
                                 "Vote Timelimit",
                                 value.is_some()
-                                    && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_TIMELIMIT),
+                                    && vote_menu::vote_allowed(
+                                        disabled,
+                                        vote_menu::CV_SVF_TIMELIMIT,
+                                    ),
                             ) && let Some(v) = value
                             {
                                 send.push(callvote_command(

@@ -293,6 +293,9 @@ fn dispatch_ui_console_commands_system(
             "open_settings" => {
                 overlays.show_settings = !overlays.show_settings;
             }
+            "playonline" => {
+                next_screen.set(UiScreen::ServerBrowser);
+            }
             "disconnect" => {
                 overlays.show_limbo = false;
                 overlays.show_scoreboard = false;

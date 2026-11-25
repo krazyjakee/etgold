@@ -481,7 +481,10 @@ pub fn ensure_levelshot_loaded(
     if clean.is_empty() || clean.contains(['/', '\\', '.']) {
         return None;
     }
-    for candidate in [format!("levelshots/{clean}"), format!("levelshots/{clean}_cc")] {
+    for candidate in [
+        format!("levelshots/{clean}"),
+        format!("levelshots/{clean}_cc"),
+    ] {
         if ui_images.contains(&candidate) {
             return Some(candidate);
         }

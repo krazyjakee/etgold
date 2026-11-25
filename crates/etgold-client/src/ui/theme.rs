@@ -57,40 +57,49 @@ pub mod egui_colors {
     /// `#9aa395`
     pub const TEXT_MUTED: Color32 = Color32::from_rgb(0x9a, 0xa3, 0x95);
 
+    const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+        Color32::from_rgba_premultiplied(
+            ((r as u16 * a as u16 + 127) / 255) as u8,
+            ((g as u16 * a as u16 + 127) / 255) as u8,
+            ((b as u16 * a as u16 + 127) / 255) as u8,
+            a,
+        )
+    }
+
     /// ET:Legacy `background_1` base fill (`.70 .63 .49 1`).
     pub const ET_BACKDROP_TAN: Color32 = Color32::from_rgb(0xb3, 0xa1, 0x7d);
     /// ET:Legacy front-end menu window fill (`WINDOW_FUI` translucent dark box).
-    pub const ET_WINDOW_BG: Color32 = Color32::from_rgba_unmultiplied(12, 14, 12, 185);
+    pub const ET_WINDOW_BG: Color32 = rgba(12, 14, 12, 185);
     /// ET:Legacy in-game menu/overlay window fill (`WINDOW_INGAME` `0 0 0 .88`).
-    pub const ET_WINDOW_INGAME_BG: Color32 = Color32::from_rgba_unmultiplied(8, 10, 8, 226);
+    pub const ET_WINDOW_INGAME_BG: Color32 = rgba(8, 10, 8, 226);
     /// ET:Legacy `SUBWINDOW` inset fill (`0 0 0 .25`).
-    pub const ET_SUBWINDOW_BG: Color32 = Color32::from_rgba_unmultiplied(0, 0, 0, 82);
+    pub const ET_SUBWINDOW_BG: Color32 = rgba(0, 0, 0, 82);
     /// ET:Legacy crisp 1px panel/button border (`.5 .5 .5 .5`).
-    pub const ET_BORDER: Color32 = Color32::from_rgba_unmultiplied(128, 128, 128, 140);
+    pub const ET_BORDER: Color32 = rgba(128, 128, 128, 140);
     /// ET:Legacy titlebar / subwindow header olive-slate fill (`.16 .20 .17 .85`).
-    pub const ET_HEADER_OLIVE: Color32 = Color32::from_rgba_unmultiplied(41, 51, 43, 218);
+    pub const ET_HEADER_OLIVE: Color32 = rgba(41, 51, 43, 218);
     /// ET:Legacy titlebar gradient right-edge fade.
-    pub const ET_HEADER_OLIVE_FADE: Color32 = Color32::from_rgba_unmultiplied(41, 51, 43, 28);
+    pub const ET_HEADER_OLIVE_FADE: Color32 = rgba(41, 51, 43, 28);
     /// ET:Legacy titlebar inner border (`.1 .1 .1 .2`).
-    pub const ET_TITLE_BORDER: Color32 = Color32::from_rgba_unmultiplied(26, 26, 26, 80);
+    pub const ET_TITLE_BORDER: Color32 = rgba(26, 26, 26, 80);
     /// ET:Legacy `BUTTON` resting fill (`.3 .3 .3 .45`).
-    pub const ET_BUTTON_BG: Color32 = Color32::from_rgba_unmultiplied(76, 76, 76, 124);
+    pub const ET_BUTTON_BG: Color32 = rgba(76, 76, 76, 124);
     /// ET:Legacy `BUTTON` hover fill.
-    pub const ET_BUTTON_HOVER: Color32 = Color32::from_rgba_unmultiplied(72, 88, 74, 195);
+    pub const ET_BUTTON_HOVER: Color32 = rgba(72, 88, 74, 195);
     /// ET:Legacy `BUTTON` active/pressed fill.
-    pub const ET_BUTTON_ACTIVE: Color32 = Color32::from_rgba_unmultiplied(150, 42, 34, 215);
+    pub const ET_BUTTON_ACTIVE: Color32 = rgba(150, 42, 34, 215);
     /// ET:Legacy primary CTA tint (subtle olive-gold).
-    pub const ET_BUTTON_PRIMARY: Color32 = Color32::from_rgba_unmultiplied(64, 80, 62, 200);
+    pub const ET_BUTTON_PRIMARY: Color32 = rgba(64, 80, 62, 200);
     /// ET:Legacy titlebar text (`.85 .85 .80`).
     pub const ET_TEXT_HEADER: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xcc);
     /// ET:Legacy button label text (`.80 .80 .77`).
     pub const ET_TEXT_BUTTON: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xc4);
     /// ET:Legacy server-browser alternating zebra row tint (`.2 .2 .2 .4`).
-    pub const ET_ROW_ALT: Color32 = Color32::from_rgba_unmultiplied(51, 51, 51, 102);
+    pub const ET_ROW_ALT: Color32 = rgba(51, 51, 51, 102);
     /// ET:Legacy column tab fill (`.1 .1 .1 .35`).
-    pub const ET_TAB_BG: Color32 = Color32::from_rgba_unmultiplied(26, 26, 26, 115);
+    pub const ET_TAB_BG: Color32 = rgba(26, 26, 26, 115);
     /// ET:Legacy active sort column / tab highlight (`.35 .35 .35 .28`).
-    pub const ET_COLUMN_ACTIVE: Color32 = Color32::from_rgba_unmultiplied(96, 106, 94, 82);
+    pub const ET_COLUMN_ACTIVE: Color32 = rgba(96, 106, 94, 82);
 }
 
 /// Converts a canonical Wolfenstein: Enemy Territory [`EtColor`] (`^0`–`^z`) to a Bevy [`Color`].
@@ -144,7 +153,6 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
 }
 
 /// Sharp-bordered translucent ET:Legacy front-end menu window frame (`WINDOW_FUI`).
-#[must_use]
 pub fn et_menu_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(egui_colors::ET_WINDOW_BG)
@@ -154,7 +162,6 @@ pub fn et_menu_frame() -> egui::Frame {
 }
 
 /// Sharp-bordered dark ET:Legacy in-game menu / overlay frame (`WINDOW_INGAME`).
-#[must_use]
 pub fn et_ingame_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(egui_colors::ET_WINDOW_INGAME_BG)
@@ -164,7 +171,6 @@ pub fn et_ingame_frame() -> egui::Frame {
 }
 
 /// Sharp-bordered ET:Legacy `SUBWINDOW` container frame.
-#[must_use]
 pub fn et_subwindow_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(egui_colors::ET_SUBWINDOW_BG)
@@ -179,7 +185,11 @@ pub fn paint_et_titlebar_bg(painter: &egui::Painter, rect: egui::Rect, solid_fra
     let frac = solid_fraction.clamp(0.05, 0.95);
     let split_x = rect.left() + rect.width() * frac;
     let solid_rect = egui::Rect::from_min_max(rect.min, egui::pos2(split_x, rect.bottom()));
-    painter.rect_filled(solid_rect, egui::CornerRadius::ZERO, egui_colors::ET_HEADER_OLIVE);
+    painter.rect_filled(
+        solid_rect,
+        egui::CornerRadius::ZERO,
+        egui_colors::ET_HEADER_OLIVE,
+    );
 
     let grad_rect = egui::Rect::from_min_max(egui::pos2(split_x, rect.top()), rect.max);
     let mut mesh = egui::Mesh::default();
@@ -234,7 +244,10 @@ pub fn et_titlebar(ui: &mut egui::Ui, title: &str, right_content: impl FnOnce(&m
             .strong()
             .color(egui_colors::ET_TEXT_HEADER),
     );
-    child_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right_content);
+    child_ui.with_layout(
+        egui::Layout::right_to_left(egui::Align::Center),
+        right_content,
+    );
 }
 
 /// Draws an ET:Legacy `SUBWINDOW` box with its compact olive-slate header strip (`18px`) and
@@ -260,7 +273,10 @@ pub fn et_subwindow_with_header(
                 .strong()
                 .color(egui_colors::ET_TEXT_HEADER),
         );
-        hdr.with_layout(egui::Layout::right_to_left(egui::Align::Center), header_right);
+        hdr.with_layout(
+            egui::Layout::right_to_left(egui::Align::Center),
+            header_right,
+        );
         ui.add_space(4.0);
         add_body(ui);
     });

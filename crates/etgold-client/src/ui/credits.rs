@@ -255,19 +255,21 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                     }
                 });
                 ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    for (version, entries) in CHANGELOG {
-                        ui.label(
-                            egui::RichText::new(format!("ETGold {version}"))
-                                .strong()
-                                .color(egui_colors::ACCENT_GOLD),
-                        );
-                        for entry in *entries {
-                            ui.label(format!("• {entry}"));
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (version, entries) in CHANGELOG {
+                            ui.label(
+                                egui::RichText::new(format!("ETGold {version}"))
+                                    .strong()
+                                    .color(egui_colors::ACCENT_GOLD),
+                            );
+                            for entry in *entries {
+                                ui.label(format!("• {entry}"));
+                            }
+                            ui.add_space(8.0);
                         }
-                        ui.add_space(8.0);
-                    }
-                });
+                    });
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| {
                     if et_button(ui, &tr("BACK"), egui::vec2(140.0, 24.0)).clicked() {

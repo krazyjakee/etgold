@@ -48,8 +48,8 @@ const WATERMARK_ALPHA: f32 = 0.25;
 
 /// Centred logo rectangle in 640x480 virtual units (`ui/global.menu` `W/2-100, 140, 200, 200`).
 pub const LOGO_RECT: VRect = VRect::new(220.0, 140.0, 200.0, 200.0);
-/// Bottom-left Splash Damage logo (`ui/main.menu`: `16, 410, 54, 54`).
-pub const LOGO_SD_RECT: VRect = VRect::new(16.0, 410.0, 54.0, 54.0);
+/// Bottom-left Splash Damage logo (`ui/main.menu`: sits cleanly above the bottom version string).
+pub const LOGO_SD_RECT: VRect = VRect::new(16.0, 398.0, 54.0, 54.0);
 /// Bottom-right Activision logo (`ui/main.menu`: left of `id_logo`).
 pub const LOGO_ATVI_RECT: VRect = VRect::new(464.0, 437.0, 108.0, 27.0);
 /// Bottom-right id Software logo (`ui/main.menu`: `W-64, 416, 48, 48`).
@@ -115,7 +115,7 @@ pub fn backdrop_layer_rect(layer: BackdropLayer, vs: &VirtualScreen, aspect: f32
                 h,
             }
         }
-        BackdropLayer::Logo => base.to_screen(LOGO_RECT, HAnchor::Center, VAnchor::Center),
+        BackdropLayer::Logo => base.to_screen(LOGO_RECT, HAnchor::Center, VAnchor::Middle),
         BackdropLayer::LogoSd => base.to_screen(LOGO_SD_RECT, HAnchor::Left, VAnchor::Bottom),
         BackdropLayer::LogoAtvi => base.to_screen(LOGO_ATVI_RECT, HAnchor::Right, VAnchor::Bottom),
         BackdropLayer::LogoId => base.to_screen(LOGO_ID_RECT, HAnchor::Right, VAnchor::Bottom),
@@ -195,13 +195,16 @@ pub fn update_menu_backdrop_system(
     ui_scale: Res<UiScale>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut roots: Query<&mut Visibility, With<MenuBackdropRoot>>,
-    mut layers: Query<(
-        &BackdropLayer,
-        &mut VfsImageSlot,
-        &mut ImageNode,
-        &mut Visibility,
-        &mut Node,
-    ), Without<MenuBackdropRoot>>,
+    mut layers: Query<
+        (
+            &BackdropLayer,
+            &mut VfsImageSlot,
+            &mut ImageNode,
+            &mut Visibility,
+            &mut Node,
+        ),
+        Without<MenuBackdropRoot>,
+    >,
 ) {
     let has_art = ui_images.contains(WURZBURG_CLOUDS)
         || ui_images.contains(CLOUDS)
