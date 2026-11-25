@@ -1,0 +1,757 @@
+//! Command execution (`Cmd_ExecuteString`) and the built-in command set.
+
+use std::path::Path;
+
+use etgold_cvar::{CmdArgs, CvarError, CvarFlags, CvarRegistry};
+use etgold_vfs::Vfs;
+
+use super::buffer::CommandBuffer;
+use super::registry::CommandRegistry;
+use crate::input::{InputKey, KBUTTON_NAMES, KButtons, KeyBindTable};
+use crate::ui::ConsoleState;
+
+/// Upper bound on commands run in one frame; the rest is deferred so runaway
+/// `vstr` loops cannot hang the client.
+pub const MAX_COMMANDS_PER_FRAME: usize = 10_000;
+
+/// Commands handled by client subsystems (UI, bridge, future cgame) rather than here.
+/// They are emitted as [`super::LocalCommandEvent`]s.
+pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
+    ("toggleconsole", "Opens or closes the console."),
+    ("openlimbomenu", "Opens the limbo menu."),
+    ("+scores", "Shows the scoreboard while held."),
+    ("-scores", "Hides the scoreboard."),
+    ("+mapexpand", "Expands the compass map while held."),
+    ("-mapexpand", "Restores the compass map."),
+    ("mp_quickmessage", "Opens the voice chat menu."),
+    ("messagemode", "Opens the global chat prompt."),
+    ("messagemode2", "Opens the team chat prompt."),
+    ("messagemode3", "Opens the fireteam chat prompt."),
+    ("netgraph", "Toggles the lagometer / netgraph window."),
+    ("toggle_netgraph", "Toggles the lagometer / netgraph window."),
+    ("devtools", "Toggles the developer tools window."),
+    ("toggle_devtools", "Toggles the developer tools window."),
+    ("open_settings", "Opens the settings window."),
+    ("connect", "Connects to a server: connect <host[:port]>"),
+    ("disconnect", "Disconnects from the current server."),
+    ("map", "Loads a map: map <name>"),
+    ("devmap", "Loads a map with cheats enabled: devmap <name>"),
+    ("quit", "Exits the game."),
+    ("weaponbank", "Selects a weapon bank."),
+    ("weapnext", "Selects the next weapon."),
+    ("weapprev", "Selects the previous weapon."),
+    ("weapalt", "Switches to the alternate weapon mode."),
+];
+
+/// Everything a command handler may touch while the buffer executes.
+pub struct CmdContext<'a> {
+    /// The buffer being executed (`exec`/`vstr` insert into it, `wait` delays it).
+    pub buffer: &'a mut CommandBuffer,
+    /// Registered commands.
+    pub registry: &'a CommandRegistry,
+    /// Console variables.
+    pub cvars: &'a mut CvarRegistry,
+    /// Key bindings.
+    pub binds: &'a mut KeyBindTable,
+    /// `+action` button state.
+    pub buttons: &'a mut KButtons,
+    /// Console output.
+    pub console: &'a mut ConsoleState,
+    /// Mounted VFS used by `exec` after `fs_homepath`.
+    pub vfs: Option<&'a Vfs>,
+    /// Whether unknown commands may be forwarded to a server.
+    pub connected: bool,
+    /// Commands for client subsystems, in execution order.
+    pub dispatched: Vec<CmdArgs>,
+    /// Reliable commands to send to the server, in execution order.
+    pub forwarded: Vec<String>,
+}
+
+impl CmdContext<'_> {
+    /// Prints a line to the console.
+    pub fn print(&mut self, line: impl Into<String>) {
+        self.console.push_line(line);
+    }
+}
+
+/// Runs buffered commands for one frame (`Cbuf_Execute`).
+pub fn execute_frame(ctx: &mut CmdContext<'_>) {
+    for _ in 0..MAX_COMMANDS_PER_FRAME {
+        let Some(line) = ctx.buffer.next_command() else {
+            return;
+        };
+        execute_string(ctx, &line);
+    }
+    if !ctx.buffer.is_empty() {
+        tracing::warn!(
+            limit = MAX_COMMANDS_PER_FRAME,
+            "command buffer limit reached; deferring the rest to the next frame"
+        );
+    }
+}
+
+/// Executes one command line (`Cmd_ExecuteString`).
+///
+/// Resolution order: registered command, then cvar get/set, then forward to the server.
+pub fn execute_string(ctx: &mut CmdContext<'_>, text: &str) {
+    let args = CmdArgs::tokenize(text);
+    if args.is_empty() {
+        return;
+    }
+    let registry = ctx.registry;
+    if let Some(def) = registry.get(args.argv(0)) {
+        (def.handler)(ctx, &args);
+        return;
+    }
+    if cvar_command(ctx, &args) {
+        return;
+    }
+    forward_to_server(ctx, &args);
+}
+
+/// `Cvar_Command`: prints or sets the cvar named by `argv(0)`.
+fn cvar_command(ctx: &mut CmdContext<'_>, args: &CmdArgs) -> bool {
+    let name = args.argv(0);
+    if ctx.cvars.get(name).is_none() {
+        return false;
+    }
+    if args.argc() == 1 {
+        print_cvar(ctx, name);
+    } else if let Some(err) = set_cvar(ctx.cvars, name, &args.args(), CvarFlags::empty()) {
+        ctx.print(format!("^1{err}"));
+    }
+    true
+}
+
+/// `CL_ForwardCommandToServer`.
+fn forward_to_server(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    let cmd = args.argv(0);
+    if cmd.starts_with('-') {
+        return; // ignore key up commands
+    }
+    if !ctx.connected || cmd.starts_with('+') {
+        ctx.print(format!("Unknown command \"{cmd}\""));
+        return;
+    }
+    let text = if args.argc() > 1 {
+        args.raw().trim().to_owned()
+    } else {
+        cmd.to_owned()
+    };
+    ctx.forwarded.push(text);
+}
+
+fn set_cvar(
+    cvars: &mut CvarRegistry,
+    name: &str,
+    value: &str,
+    flags: CvarFlags,
+) -> Option<CvarError> {
+    let result = if flags.is_empty() {
+        cvars.set(name, value).map(|_| ())
+    } else {
+        cvars.set_with_flags(name, value, flags).map(|_| ())
+    };
+    result.err()
+}
+
+fn print_cvar(ctx: &mut CmdContext<'_>, name: &str) {
+    let line = match ctx.cvars.get(name) {
+        Some(cvar) => {
+            let latched = cvar
+                .latched_value()
+                .map(|l| format!(" ^9latched:\"{l}^9\""))
+                .unwrap_or_default();
+            format!(
+                "^7\"{}\" is:\"{}^7\" ^9default:\"{}^9\"{latched}",
+                cvar.name(),
+                cvar.value(),
+                cvar.reset_value()
+            )
+        }
+        None => format!("Cvar {name} does not exist."),
+    };
+    ctx.print(line);
+}
+
+/// `Q_atoi`: leading optional sign and digits, `0` otherwise.
+fn atoi(s: &str) -> i64 {
+    let s = s.trim_start();
+    let (neg, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    let value = digits[..end].parse::<i64>().unwrap_or(0);
+    if neg { -value } else { value }
+}
+
+/// `COM_DefaultExtension`: appends `ext` when the file name has no extension.
+#[must_use]
+pub fn default_extension(name: &str, ext: &str) -> String {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if file.contains('.') {
+        name.to_owned()
+    } else {
+        format!("{name}{ext}")
+    }
+}
+
+fn home_game_dir(cvars: &CvarRegistry) -> Option<std::path::PathBuf> {
+    let home = cvars
+        .get_str("fs_homepath")
+        .map(str::trim)
+        .filter(|h| !h.is_empty())?;
+    let game = cvars
+        .get_str("fs_game")
+        .map(str::trim)
+        .filter(|g| !g.is_empty())
+        .unwrap_or("etmain");
+    etgold_vfs::normalize_vfs_path(game).ok()?;
+    Some(Path::new(home).join(game))
+}
+
+/// Reads a script for `exec`: `fs_homepath/<fs_game>/<filename>` first, then the VFS.
+#[must_use]
+pub fn read_script(cvars: &CvarRegistry, vfs: Option<&Vfs>, filename: &str) -> Option<String> {
+    // Reject traversal, absolute paths and drive prefixes.
+    etgold_vfs::normalize_vfs_path(filename).ok()?;
+    let rel = filename.replace('\\', "/");
+    if let Some(dir) = home_game_dir(cvars)
+        && let Ok(bytes) = std::fs::read(dir.join(&rel))
+    {
+        return Some(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    vfs.and_then(|v| v.read_string(&rel).ok())
+}
+
+/// Registers the built-in commands, `+`/`-` buttons and local subsystem commands.
+pub fn register_builtins(reg: &mut CommandRegistry) {
+    reg.add(
+        "wait",
+        "Delays the rest of the command buffer: wait [frames]",
+        cmd_wait,
+    );
+    reg.add_with_completion(
+        "exec",
+        "Executes a script file: exec <file[.cfg]>",
+        cmd_exec,
+        Some(complete_cfg_name),
+    );
+    reg.add_with_completion(
+        "execq",
+        "Executes a script file quietly: execq <file[.cfg]>",
+        cmd_exec,
+        Some(complete_cfg_name),
+    );
+    reg.add_with_completion(
+        "vstr",
+        "Inserts the value of a cvar as command text: vstr <cvar>",
+        cmd_vstr,
+        Some(complete_cvar_name),
+    );
+    reg.add("echo", "Prints text to the console.", cmd_echo);
+    for (name, desc) in [
+        ("set", "Sets a cvar: set <cvar> <value>"),
+        ("seta", "Sets an archived cvar: seta <cvar> <value>"),
+        ("sets", "Sets a serverinfo cvar: sets <cvar> <value>"),
+        ("setu", "Sets a userinfo cvar: setu <cvar> <value>"),
+    ] {
+        reg.add_with_completion(name, desc, cmd_set, Some(complete_cvar_name));
+    }
+    reg.add_with_completion(
+        "reset",
+        "Resets a cvar to its default: reset <cvar>",
+        cmd_reset,
+        Some(complete_cvar_name),
+    );
+    reg.add(
+        "bind",
+        "Binds a command to a key: bind <key> [command]",
+        cmd_bind,
+    );
+    reg.add("unbind", "Removes a key binding: unbind <key>", cmd_unbind);
+    reg.add("unbindall", "Removes all key bindings.", cmd_unbindall);
+    reg.add("cvarlist", "Lists cvars: cvarlist [filter]", cmd_cvarlist);
+    reg.add("cmdlist", "Lists commands: cmdlist [filter]", cmd_cmdlist);
+    reg.add("clear", "Clears the console.", cmd_clear);
+    reg.add("help", "Shows console help.", cmd_help);
+    reg.add(
+        "cmd",
+        "Sends a command to the server: cmd <command> [args]",
+        cmd_forward,
+    );
+    reg.add(
+        "vote",
+        "Votes on the active callvote: vote <yes|no>",
+        cmd_vote,
+    );
+
+    for name in KBUTTON_NAMES {
+        reg.add(&format!("+{name}"), "Button press.", cmd_button_down);
+        reg.add(&format!("-{name}"), "Button release.", cmd_button_up);
+    }
+    for (name, desc) in LOCAL_COMMANDS {
+        reg.add(name, desc, cmd_dispatch_local);
+    }
+}
+
+impl CommandRegistry {
+    /// Creates a registry holding [`register_builtins`].
+    #[must_use]
+    pub fn with_builtins() -> Self {
+        let mut reg = Self::new();
+        register_builtins(&mut reg);
+        reg
+    }
+}
+
+fn complete_cvar_name(cvars: &CvarRegistry, partial: &str) -> Vec<String> {
+    cvars
+        .complete_prefix(partial)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn complete_cfg_name(cvars: &CvarRegistry, partial: &str) -> Vec<String> {
+    let Some(dir) = home_game_dir(cvars) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let lower = partial.to_ascii_lowercase();
+    let mut out: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| {
+            let l = n.to_ascii_lowercase();
+            l.ends_with(".cfg") && l.starts_with(&lower)
+        })
+        .collect();
+    out.sort_by_key(|n| n.to_ascii_lowercase());
+    out
+}
+
+fn cmd_wait(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    let frames = if args.argc() == 2 {
+        u32::try_from(atoi(args.argv(1))).unwrap_or(1)
+    } else {
+        1
+    };
+    ctx.buffer.set_wait(frames);
+}
+
+fn cmd_exec(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    let quiet = args.argv(0).eq_ignore_ascii_case("execq");
+    if args.argc() != 2 {
+        let q = if quiet { "q" } else { "" };
+        ctx.print(format!("exec{q} <filename> : execute a script file"));
+        return;
+    }
+    let filename = default_extension(args.argv(1), ".cfg");
+    match read_script(ctx.cvars, ctx.vfs, &filename) {
+        Some(text) => {
+            if !quiet {
+                ctx.print(format!("execing {filename}"));
+            }
+            ctx.buffer.insert_text(&text);
+        }
+        None => ctx.print(format!("couldn't exec {filename}")),
+    }
+}
+
+fn cmd_vstr(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if args.argc() != 2 {
+        ctx.print("vstr <variablename> : execute a variable command");
+        return;
+    }
+    let text = ctx.cvars.get_str(args.argv(1)).unwrap_or("").to_owned();
+    ctx.buffer.insert_text(&text);
+}
+
+fn cmd_echo(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.print(args.args());
+}
+
+fn cmd_set(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    let cmd = args.argv(0).to_ascii_lowercase();
+    if args.argc() < 2 {
+        ctx.print(format!("usage: {cmd} <variable> <value>"));
+        return;
+    }
+    if args.argc() == 2 {
+        print_cvar(ctx, args.argv(1));
+        return;
+    }
+    let flags = match cmd.as_str() {
+        "seta" => CvarFlags::ARCHIVE,
+        "sets" => CvarFlags::SERVERINFO,
+        "setu" => CvarFlags::USERINFO,
+        _ => CvarFlags::empty(),
+    };
+    if let Some(err) = set_cvar(ctx.cvars, args.argv(1), &args.args_from(2), flags) {
+        ctx.print(format!("^1{err}"));
+    }
+}
+
+fn cmd_reset(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if args.argc() != 2 {
+        ctx.print("usage: reset <variable>");
+        return;
+    }
+    if let Err(err) = ctx.cvars.reset(args.argv(1)).map(|_| ()) {
+        ctx.print(format!("^1{err}"));
+    }
+}
+
+fn cmd_bind(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if args.argc() < 2 {
+        ctx.print("bind <key> [command] : attach a command to a key");
+        return;
+    }
+    let key = args.argv(1);
+    if args.argc() == 2 {
+        let line = match ctx.binds.get_by_name(key) {
+            Some(bound) => format!("^7\"{key}\" = ^3\"{bound}\""),
+            None => format!("^9\"{key}\" is not bound"),
+        };
+        ctx.print(line);
+        return;
+    }
+    if !ctx.binds.bind_name(key, args.args_from(2)) {
+        ctx.print(format!("^1\"{key}\" isn't a valid key"));
+    }
+}
+
+fn cmd_unbind(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if args.argc() != 2 {
+        ctx.print("unbind <key> : remove commands from a key");
+        return;
+    }
+    let key = args.argv(1);
+    if InputKey::from_quake_name(key).is_some() {
+        ctx.binds.unbind_name(key);
+    } else {
+        ctx.print(format!("^1\"{key}\" isn't a valid key"));
+    }
+}
+
+fn cmd_unbindall(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
+    ctx.binds.unbind_all();
+}
+
+fn cmd_cvarlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    let filter = (args.argc() > 1).then(|| args.argv(1).to_ascii_lowercase());
+    let lines: Vec<String> = ctx
+        .cvars
+        .iter()
+        .filter(|c| {
+            filter
+                .as_ref()
+                .is_none_or(|f| c.name().to_ascii_lowercase().contains(f))
+        })
+        .take(40)
+        .map(|c| format!("  ^7{} ^9= ^3\"{}\"", c.name(), c.value()))
+        .collect();
+    let count = lines.len();
+    for line in lines {
+        ctx.print(line);
+    }
+    if count == 40 {
+        ctx.print("^9... (narrow with `cvarlist <prefix>`)");
+    }
+    ctx.print(format!("^2Listed {count} cvars."));
+}
+
+fn cmd_cmdlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    let filter = (args.argc() > 1).then(|| args.argv(1).to_ascii_lowercase());
+    let registry = ctx.registry;
+    let mut count = 0usize;
+    for def in registry.iter() {
+        if filter
+            .as_ref()
+            .is_some_and(|f| !def.name.to_ascii_lowercase().starts_with(f))
+        {
+            continue;
+        }
+        ctx.print(format!("  ^7{} ^9{}", def.name, def.description));
+        count += 1;
+    }
+    ctx.print(format!("^2{count} commands"));
+}
+
+fn cmd_clear(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
+    ctx.console.scrollback.clear();
+}
+
+fn cmd_help(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
+    ctx.print(
+        "^3Commands: ^7cmdlist, cvarlist, set/seta, vstr, exec, wait, bind, unbind, echo, clear, \
+         netgraph, devtools, connect <ip:port>, map <name>, cmd <server command>",
+    );
+}
+
+/// `CL_ForwardToServer_f` (`cmd`).
+fn cmd_forward(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if !ctx.connected {
+        ctx.print("Not connected to a server.");
+        return;
+    }
+    if args.argc() > 1 {
+        ctx.forwarded.push(args.args());
+    }
+}
+
+/// `vote` updates the local callvote HUD and is sent to the server when connected.
+fn cmd_vote(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.dispatched.push(args.clone());
+    if ctx.connected {
+        ctx.forwarded.push(args.raw().trim().to_owned());
+    }
+}
+
+fn key_arg(args: &CmdArgs) -> Option<&str> {
+    let key = args.argv(1);
+    (!key.is_empty()).then_some(key)
+}
+
+fn cmd_button_down(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.buttons.key_down(args.argv(0), key_arg(args));
+}
+
+fn cmd_button_up(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.buttons.key_up(args.argv(0), key_arg(args));
+}
+
+fn cmd_dispatch_local(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.dispatched.push(args.clone());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{bind_press_commands, bind_release_commands};
+
+    struct Harness {
+        buffer: CommandBuffer,
+        registry: CommandRegistry,
+        cvars: CvarRegistry,
+        binds: KeyBindTable,
+        buttons: KButtons,
+        console: ConsoleState,
+        connected: bool,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let mut cv = CvarRegistry::new();
+            cv.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
+            cv.register("fs_homepath", "", CvarFlags::ARCHIVE).unwrap();
+            cv.register("fs_game", "etmain", CvarFlags::INIT).unwrap();
+            let mut console = ConsoleState::default();
+            console.scrollback.clear();
+            Self {
+                buffer: CommandBuffer::new(),
+                registry: CommandRegistry::with_builtins(),
+                cvars: cv,
+                binds: KeyBindTable::empty(),
+                buttons: KButtons::default(),
+                console,
+                connected: false,
+            }
+        }
+
+        /// Runs one frame, returning `(dispatched, forwarded)`.
+        fn frame(&mut self) -> (Vec<CmdArgs>, Vec<String>) {
+            let mut ctx = CmdContext {
+                buffer: &mut self.buffer,
+                registry: &self.registry,
+                cvars: &mut self.cvars,
+                binds: &mut self.binds,
+                buttons: &mut self.buttons,
+                console: &mut self.console,
+                vfs: None,
+                connected: self.connected,
+                dispatched: Vec::new(),
+                forwarded: Vec::new(),
+            };
+            execute_frame(&mut ctx);
+            (ctx.dispatched, ctx.forwarded)
+        }
+
+        fn run(&mut self, text: &str) -> (Vec<CmdArgs>, Vec<String>) {
+            self.buffer.add_line(text);
+            self.frame()
+        }
+
+        fn queue_all(&mut self, lines: Vec<String>) {
+            for line in lines {
+                self.buffer.add_line(&line);
+            }
+        }
+
+        fn printed(&self) -> Vec<String> {
+            self.console.scrollback.iter().cloned().collect()
+        }
+    }
+
+    #[test]
+    fn bound_cvar_and_echo_run_when_key_pressed() {
+        let mut h = Harness::new();
+        h.run("bind x \"cg_fov 100; echo hi\"");
+        let binding = h.binds.get_by_name("x").unwrap().to_owned();
+        assert_eq!(binding, "cg_fov 100; echo hi");
+
+        h.queue_all(bind_press_commands(&binding, "X"));
+        h.frame();
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(100));
+        assert_eq!(h.printed(), vec!["hi"]);
+
+        // Releasing a down-only bind queues nothing.
+        assert!(bind_release_commands(&binding, "X").is_empty());
+    }
+
+    #[test]
+    fn wait_delays_rest_of_buffer_by_n_frames() {
+        let mut h = Harness::new();
+        h.run("echo a; wait 5; echo b");
+        assert_eq!(h.printed(), vec!["a"]);
+        for frame in 2..=5 {
+            h.frame();
+            assert_eq!(h.printed(), vec!["a"], "frame {frame} must still wait");
+        }
+        h.frame();
+        assert_eq!(h.printed(), vec!["a", "b"]);
+
+        // Bare `wait` defers to the next frame.
+        h.run("echo c; wait; echo d");
+        assert_eq!(h.printed().last().map(String::as_str), Some("c"));
+        h.frame();
+        assert_eq!(h.printed().last().map(String::as_str), Some("d"));
+    }
+
+    #[test]
+    fn two_keys_on_one_button_and_compound_release() {
+        let mut h = Harness::new();
+        h.queue_all(bind_press_commands("+movedown", "C"));
+        h.queue_all(bind_press_commands("+movedown", "CTRL"));
+        h.frame();
+        h.queue_all(bind_release_commands("+movedown", "C"));
+        h.frame();
+        assert!(h.buttons.is_active("+movedown"), "CTRL keeps crouch held");
+        h.queue_all(bind_release_commands("+movedown", "CTRL"));
+        h.frame();
+        assert!(!h.buttons.is_active("+movedown"));
+
+        h.queue_all(bind_press_commands("+forward;+sprint", "W"));
+        h.frame();
+        assert!(h.buttons.is_active("+forward"));
+        assert!(h.buttons.is_active("+sprint"));
+        h.queue_all(bind_release_commands("+forward;+sprint", "W"));
+        h.frame();
+        assert!(!h.buttons.is_active("+forward"));
+        assert!(!h.buttons.is_active("+sprint"));
+        assert!(h.printed().is_empty(), "button commands print nothing");
+    }
+
+    #[test]
+    fn resolution_order_command_then_cvar_then_server() {
+        let mut h = Harness::new();
+        // A cvar named like a command never shadows the command.
+        h.cvars.set("echo", "shadowed").unwrap();
+        h.run("echo hello");
+        assert_eq!(h.printed(), vec!["hello"]);
+        assert_eq!(h.cvars.get_str("echo"), Some("shadowed"));
+
+        // Cvar set and print.
+        h.run("cg_fov 110");
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(110));
+        h.run("cg_fov");
+        assert!(h.printed().last().unwrap().contains("\"cg_fov\" is:\"110"));
+
+        // vstr inserts ahead of the rest of the line.
+        h.run("set a \"echo from_a\"; vstr a; echo after");
+        assert_eq!(h.printed()[h.printed().len() - 2..], ["from_a", "after"]);
+
+        // Unknown commands are not sent while disconnected.
+        let (_, fwd) = h.run("team s");
+        assert!(fwd.is_empty());
+        assert_eq!(h.printed().last().unwrap(), "Unknown command \"team\"");
+        h.run("cmd say hi");
+        assert_eq!(h.printed().last().unwrap(), "Not connected to a server.");
+
+        // Connected: unknown commands and `cmd` become reliable server commands,
+        // `-cmd` is ignored, `+cmd` is never sent, local commands are dispatched.
+        h.connected = true;
+        let script = "team s; -foo; +foo; cmd say \"hi there\"; vote yes; toggleconsole";
+        let (local, fwd) = h.run(script);
+        assert_eq!(fwd, vec!["team s", "say hi there", "vote yes"]);
+        let local: Vec<&str> = local.iter().map(|a| a.argv(0)).collect();
+        assert_eq!(local, vec!["vote", "toggleconsole"]);
+        assert_eq!(h.printed().last().unwrap(), "Unknown command \"+foo\"");
+    }
+
+    #[test]
+    fn exec_reads_homepath_cfg_in_file_order() {
+        let name = format!("etgold-cmd-exec-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(dir.join("etmain")).unwrap();
+        std::fs::write(
+            dir.join("etmain/autoexec.cfg"),
+            "seta cg_fov 100\nreset cg_fov\nbind k \"+attack\"\nunbind k\n\
+             bind j \"echo jump\"\nseta cg_fov 120\necho loaded\n",
+        )
+        .unwrap();
+
+        let mut h = Harness::new();
+        h.cvars.set("fs_homepath", dir.to_str().unwrap()).unwrap();
+        h.run("exec autoexec; echo after");
+        // Lines applied strictly in file order (the `seta` after `reset` wins), and the
+        // script runs before commands that were queued after `exec`.
+        assert_eq!(h.cvars.get_i32("cg_fov"), Some(120));
+        assert_eq!(h.binds.get_by_name("k"), None);
+        assert_eq!(h.binds.get_by_name("j"), Some("echo jump"));
+        assert_eq!(
+            h.printed(),
+            vec!["execing autoexec.cfg", "loaded", "after"]
+        );
+
+        h.run("execq autoexec.cfg");
+        assert_eq!(h.printed().last().unwrap(), "loaded");
+        h.run("exec missing");
+        assert_eq!(h.printed().last().unwrap(), "couldn't exec missing.cfg");
+        h.run("exec ../escape");
+        assert_eq!(h.printed().last().unwrap(), "couldn't exec ../escape.cfg");
+
+        assert_eq!(
+            complete_cfg_name(&h.cvars, "auto"),
+            vec!["autoexec.cfg".to_owned()]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn registry_lookup_completion_and_duplicates() {
+        let mut reg = CommandRegistry::with_builtins();
+        assert!(reg.contains("EXEC"));
+        assert!(!reg.add("exec", "dup", cmd_echo));
+        assert_eq!(reg.complete_prefix("unb"), vec!["unbind", "unbindall"]);
+        let mut cv = CvarRegistry::new();
+        cv.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
+        assert_eq!(
+            reg.complete_argument("seta", "cg_f", &cv),
+            vec!["cg_fov".to_owned()]
+        );
+        assert!(reg.complete_argument("echo", "x", &cv).is_empty());
+        assert_eq!(default_extension("a/b", ".cfg"), "a/b.cfg");
+        assert_eq!(default_extension("a.b/c.txt", ".cfg"), "a.b/c.txt");
+        assert_eq!(atoi(" 12abc"), 12);
+        assert_eq!(atoi("-3"), -3);
+        assert_eq!(atoi("x"), 0);
+    }
+}

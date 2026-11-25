@@ -15,7 +15,8 @@ pub mod wizard;
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 
-use crate::input::{ConsoleCommandEvent, InputSettings, InputState};
+use crate::cmd::{CmdSystems, LocalCommandEvent};
+use crate::input::{InputSettings, InputState};
 
 pub use console::ConsoleState;
 pub use settings::{EtConfigImportReport, SettingsDraft, import_etconfig_cfg};
@@ -70,7 +71,7 @@ impl Plugin for EtUiPlugin {
             .add_systems(
                 Update,
                 (
-                    dispatch_ui_console_commands_system,
+                    dispatch_ui_console_commands_system.after(CmdSystems::Execute),
                     sync_gameplay_input_capture_system,
                     hud::update_hud_visibility_system,
                     hud::update_hud_metrics_system,
@@ -106,24 +107,19 @@ fn apply_et_theme_once_system(mut contexts: EguiContexts, mut initialized: Local
     }
 }
 
-/// Translates [`ConsoleCommandEvent`] messages into UI overlay state transitions and view actions.
-#[allow(clippy::too_many_arguments)]
+/// Translates UI-owned [`LocalCommandEvent`]s into overlay state transitions and view actions.
 fn dispatch_ui_console_commands_system(
-    mut cmd_reader: MessageReader<ConsoleCommandEvent>,
+    mut cmd_reader: MessageReader<LocalCommandEvent>,
     screen: Res<State<UiScreen>>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut overlays: ResMut<UiOverlays>,
     mut console: ResMut<ConsoleState>,
     mut hud: ResMut<HudViewModel>,
-    mut vote_writer: MessageWriter<VoteActionEvent>,
-    mut browser_writer: MessageWriter<ServerBrowserActionEvent>,
     mut app_exit: MessageWriter<AppExit>,
 ) {
-    for ConsoleCommandEvent(raw) in cmd_reader.read() {
-        let trimmed = raw.trim();
-        let lower = trimmed.to_ascii_lowercase();
-
-        match lower.as_str() {
+    for ev in cmd_reader.read() {
+        let in_game = *screen.get() == UiScreen::InGame;
+        match ev.name().as_str() {
             "toggleconsole" => {
                 overlays.show_console = !overlays.show_console;
                 if overlays.show_console {
@@ -131,12 +127,12 @@ fn dispatch_ui_console_commands_system(
                 }
             }
             "openlimbomenu" => {
-                if *screen.get() == UiScreen::InGame {
+                if in_game {
                     overlays.show_limbo = !overlays.show_limbo;
                 }
             }
             "+scores" => {
-                if *screen.get() == UiScreen::InGame {
+                if in_game {
                     overlays.show_scoreboard = true;
                 }
             }
@@ -144,54 +140,53 @@ fn dispatch_ui_console_commands_system(
                 overlays.show_scoreboard = false;
             }
             "mp_quickmessage" => {
-                if *screen.get() == UiScreen::InGame {
+                if in_game {
                     overlays.show_vsay = !overlays.show_vsay;
                     hud.vsay_category = None;
                 }
             }
             "messagemode" => {
-                if *screen.get() == UiScreen::InGame {
+                if in_game {
                     overlays.chat_channel = ChatChannel::Global;
                     overlays.show_chat_input = true;
                     hud.chat_draft.clear();
                 }
             }
             "messagemode2" => {
-                if *screen.get() == UiScreen::InGame {
+                if in_game {
                     overlays.chat_channel = ChatChannel::Team;
                     overlays.show_chat_input = true;
                     hud.chat_draft.clear();
                 }
             }
             "messagemode3" => {
-                if *screen.get() == UiScreen::InGame {
+                if in_game {
                     overlays.chat_channel = ChatChannel::Fireteam;
                     overlays.show_chat_input = true;
                     hud.chat_draft.clear();
                 }
             }
-            "vote yes" => {
+            "vote" => {
+                // Local callvote tally; the command itself is forwarded to the server.
+                let choice = ev.0.argv(1).to_ascii_lowercase();
+                let yes = matches!(choice.as_str(), "yes" | "y" | "1");
+                let no = matches!(choice.as_str(), "no" | "n" | "0");
                 if let Some(vote) = &mut hud.active_vote
                     && vote.local_voted.is_none()
+                    && (yes || no)
                 {
-                    vote.local_voted = Some(true);
-                    vote.yes_votes += 1;
+                    vote.local_voted = Some(yes);
+                    if yes {
+                        vote.yes_votes += 1;
+                    } else {
+                        vote.no_votes += 1;
+                    }
                 }
-                vote_writer.write(VoteActionEvent::Yes);
             }
-            "vote no" => {
-                if let Some(vote) = &mut hud.active_vote
-                    && vote.local_voted.is_none()
-                {
-                    vote.local_voted = Some(false);
-                    vote.no_votes += 1;
-                }
-                vote_writer.write(VoteActionEvent::No);
-            }
-            "toggle_netgraph" => {
+            "netgraph" | "toggle_netgraph" => {
                 overlays.show_netgraph = !overlays.show_netgraph;
             }
-            "toggle_devtools" => {
+            "devtools" | "toggle_devtools" => {
                 overlays.show_dev_tools = !overlays.show_dev_tools;
             }
             "open_settings" => {
@@ -207,18 +202,7 @@ fn dispatch_ui_console_commands_system(
             "quit" => {
                 app_exit.write(AppExit::Success);
             }
-            _ => {
-                if let Some(addr) = trimmed
-                    .strip_prefix("connect ")
-                    .or_else(|| trimmed.strip_prefix("CONNECT "))
-                {
-                    let target = addr.trim();
-                    if !target.is_empty() {
-                        browser_writer
-                            .write(ServerBrowserActionEvent::ConnectTo(target.to_owned()));
-                    }
-                }
-            }
+            _ => {}
         }
     }
 }

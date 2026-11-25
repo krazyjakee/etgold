@@ -638,11 +638,27 @@ impl CvarRegistry {
     /// - `vstr` expands referenced cvar scripts dynamically with cycle and depth guards.
     /// - All remaining non-cvar commands (`Bind`, `Unbind`, `UnbindAll`, `Exec`, `Generic`,
     ///   including those expanded from `vstr`) are returned in execution order.
+    ///
+    /// Because the returned commands run only after every cvar line has been applied, use
+    /// [`Self::apply_cfg_with`] when non-cvar commands must observe file order.
     pub fn apply_cfg(&mut self, cfg_text: &str) -> Vec<ParsedCommand> {
         let mut remaining = Vec::new();
-        let mut active_vstrs = Vec::new();
-        self.apply_commands(parse_cfg(cfg_text), 0, &mut active_vstrs, &mut remaining);
+        self.apply_cfg_with(cfg_text, |_, cmd| remaining.push(cmd));
         remaining
+    }
+
+    /// Applies `.cfg` text in strict file order.
+    ///
+    /// Cvar commands (`set`/`seta`/`sets`/`setu`/`vstr`) are applied like [`Self::apply_cfg`];
+    /// every other command is handed to `on_command` at its position in the script, with the
+    /// registry reflecting exactly the lines that precede it.
+    pub fn apply_cfg_with(
+        &mut self,
+        cfg_text: &str,
+        mut on_command: impl FnMut(&mut Self, ParsedCommand),
+    ) {
+        let mut active_vstrs = Vec::new();
+        self.apply_commands(parse_cfg(cfg_text), 0, &mut active_vstrs, &mut on_command);
     }
 
     fn apply_commands(
@@ -650,7 +666,7 @@ impl CvarRegistry {
         commands: Vec<ConfigCommand>,
         depth: usize,
         active_vstrs: &mut Vec<String>,
-        remaining: &mut Vec<ParsedCommand>,
+        on_command: &mut dyn FnMut(&mut Self, ParsedCommand),
     ) {
         for cmd in commands {
             match cmd {
@@ -689,10 +705,10 @@ impl CvarRegistry {
                         continue;
                     };
                     active_vstrs.push(lower);
-                    self.apply_commands(parse_cfg(&script), depth + 1, active_vstrs, remaining);
+                    self.apply_commands(parse_cfg(&script), depth + 1, active_vstrs, on_command);
                     active_vstrs.pop();
                 }
-                other => remaining.push(other),
+                other => on_command(self, other),
             }
         }
     }
@@ -1002,6 +1018,31 @@ exec autoexec.cfg
             reg.expand_vstr("loop_a"),
             Err(CvarError::VstrRecursionLimit { .. })
         ));
+    }
+
+    #[test]
+    fn apply_cfg_with_interleaves_commands_in_file_order() {
+        let mut reg = CvarRegistry::new();
+        reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
+        reg.set("step", "seta cg_fov 105; echo stepped").unwrap();
+
+        let cfg = "seta cg_fov 100\necho one\nreset cg_fov\nvstr step\nseta cg_fov 120\n";
+        let mut seen = Vec::new();
+        reg.apply_cfg_with(cfg, |reg, cmd| {
+            let fov = reg.get_i32("cg_fov").unwrap();
+            if let ConfigCommand::Generic { name, args } = &cmd
+                && name == "reset"
+            {
+                reg.reset(&args[0]).unwrap();
+            }
+            seen.push((cmd, fov));
+        });
+
+        let fovs: Vec<i32> = seen.iter().map(|(_, fov)| *fov).collect();
+        // `echo one` sees 100, `reset` sees 100, the vstr's `echo` sees 105.
+        assert_eq!(fovs, vec![100, 100, 105]);
+        // The final `seta` ran after the reset instead of being clobbered by it.
+        assert_eq!(reg.get_i32("cg_fov"), Some(120));
     }
 
     #[test]
