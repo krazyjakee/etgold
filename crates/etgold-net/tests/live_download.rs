@@ -150,16 +150,26 @@ fn live_etlded_udp_www_and_refused_downloads() {
     assert_eq!(received, pk3, "UDP download must reproduce the pk3");
     client.disconnect().expect("disconnect");
 
-    // 3. Official paks are refused with `SV_BadDownload` + reason (block 0, size -1).
-    let mut client = connect_and_request(server.addr, false, "etmain/pak0.pk3");
-    let mut refusal = None;
-    pump_downloads(&mut client, Duration::from_secs(10), |_, dl| {
-        refusal = Some(dl);
-        true
-    });
+    // 3. Server-side request validation (CVE-2006-2082, `FS_VerifyPak`): a request that is
+    // not a referenced `.pk3` drops the client with "illegal download request". Note that
+    // ET:Legacy's `FS_idPak` compares against the extension-less `etmain/pak<N>`, so a request
+    // for `etmain/pak0.pk3` is actually served by etlded; protecting stock paks is therefore
+    // the client's job (see the `etgold_vfs` protected-pak rules and their unit tests).
+    let mut client = connect_and_request(server.addr, false, "etmain/pak0");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut dropped = None;
+    while dropped.is_none() && Instant::now() < deadline {
+        for ev in client.poll().expect("poll") {
+            if let ClientEvent::Disconnected(reason) = ev {
+                dropped = Some(reason);
+            }
+        }
+        let _ = client.send_packet(false);
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert!(
-        matches!(&refusal, Some(DownloadMessage::Error(r)) if r.contains("pak0.pk3")),
-        "{refusal:?}"
+        matches!(&dropped, Some(Some(r)) if r.contains("illegal download request")),
+        "{dropped:?}"
     );
     let _ = client.disconnect();
     drop(server);
