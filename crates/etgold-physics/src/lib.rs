@@ -36,8 +36,9 @@ pub use pm_events::{
 };
 pub use weapon::{
     AIMSPREAD_MAXSPREAD, WEAPON_TABLE, WP_DUMMY_MG42, WP_NUM_WEAPONS, WeaponState,
-    WeaponTableEntry, is_valid_weapon, owns_weapon, pm_adjust_aim_spread_scale, pm_cool_weapons,
-    pm_weapon, pm_weapon_ammo_available, weapon_entry, weapon_has_all_types, weapon_has_type,
+    WeaponTableEntry, bg_is_skill_available, is_valid_weapon, owns_weapon,
+    pm_adjust_aim_spread_scale, pm_cool_weapons, pm_weapon, pm_weapon_ammo_available,
+    weapon_entry, weapon_has_all_types, weapon_has_type,
 };
 
 pub use clipmap::{ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};

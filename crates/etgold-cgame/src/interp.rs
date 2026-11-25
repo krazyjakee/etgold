@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use etgold_net::{
     EntityState, PlayerState, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_SERVERCOUNT, Snapshot, Trajectory,
@@ -13,6 +14,8 @@ use etgold_net::{
 use etgold_physics::{CONTENTS_BODY, DynamicEntityCollider, angle_vectors};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
+
+use crate::splines::SplinePaths;
 
 /// Default id Tech 3 / W:ET ballistic gravity acceleration (`DEFAULT_GRAVITY`).
 pub const DEFAULT_GRAVITY: f32 = 800.0;
@@ -93,8 +96,9 @@ pub fn server_count_changed(a: &Snapshot, b: &Snapshot) -> bool {
 ///
 /// Returns the adjusted point and the mover's angular delta (degrees). `pivot` is the point the
 /// reference rotates around (`cg.snap->ps.origin`); the mover's own reference origin is its
-/// trajectory evaluated at `to_time`. Path-linked trains (`EF_PATH_LINK`) are evaluated from
-/// their trajectories as well.
+/// trajectory evaluated at `to_time`, following `splines` for `TR_SPLINE` / `TR_LINEAR_PATH`
+/// movers (`effect2Time`). Path-linked trains (`EF_PATH_LINK`) are evaluated from their
+/// trajectories as well.
 #[must_use]
 pub fn adjust_position_for_mover(
     input: Vec3,
@@ -102,11 +106,12 @@ pub fn adjust_position_for_mover(
     from_time: i32,
     to_time: i32,
     pivot: Vec3,
+    splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
-    let old_origin = bg_evaluate_trajectory(&mover.pos, from_time);
-    let old_angles = bg_evaluate_trajectory(&mover.apos, from_time);
-    let origin = bg_evaluate_trajectory(&mover.pos, to_time);
-    let angles = bg_evaluate_trajectory(&mover.apos, to_time);
+    let old_origin = entity_origin_at(mover, from_time, splines);
+    let old_angles = entity_angles_at(mover, from_time, splines);
+    let origin = entity_origin_at(mover, to_time, splines);
+    let angles = entity_angles_at(mover, to_time, splines);
 
     let mut delta_origin = origin - old_origin;
     let delta_angles = angles - old_angles;
@@ -133,6 +138,7 @@ pub fn adjust_position_for_mover_num(
     from_time: i32,
     to_time: i32,
     pivot: Vec3,
+    splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
     if mover_num <= 0 || mover_num >= ENTITYNUM_MAX_NORMAL {
         return (input, Vec3::ZERO);
@@ -144,7 +150,7 @@ pub fn adjust_position_for_mover_num(
         Err(_) => entities.iter().find(|e| e.number == mover_num),
     };
     match found.filter(|e| e.e_type == ET_MOVER) {
-        Some(mover) => adjust_position_for_mover(input, mover, from_time, to_time, pivot),
+        Some(mover) => adjust_position_for_mover(input, mover, from_time, to_time, pivot, splines),
         None => (input, Vec3::ZERO),
     }
 }
@@ -184,6 +190,50 @@ pub fn lerp_angles(from: Vec3, to: Vec3, frac: f32) -> Vec3 {
         lerp_angle(from.x, to.x, frac),
         lerp_angle(from.y, to.y, frac),
         lerp_angle(from.z, to.z, frac),
+    )
+}
+
+/// `BG_EvaluateTrajectory(tr, atTime, result, isAngle, splinePath)`: like
+/// [`bg_evaluate_trajectory_with_gravity`], but `TR_SPLINE` / `TR_LINEAR_PATH` follow the map's
+/// spline paths (`spline_path` = `entityState_t.effect2Time`, `is_angle` for `apos`). Unknown
+/// or unlinked splines fall back to the linear `trBase + trDelta * frac` approximation.
+#[must_use]
+pub fn bg_evaluate_trajectory_ex(
+    tr: &Trajectory,
+    at_time_ms: i32,
+    is_angle: bool,
+    spline_path: i32,
+    splines: &SplinePaths,
+    gravity: f32,
+) -> Vec3 {
+    splines
+        .evaluate(tr, at_time_ms, is_angle, spline_path)
+        .unwrap_or_else(|| bg_evaluate_trajectory_with_gravity(tr, at_time_ms, gravity))
+}
+
+/// `BG_EvaluateTrajectory(&es->pos, time, .., qfalse, es->effect2Time)`.
+#[must_use]
+pub fn entity_origin_at(ent: &EntityState, at_time_ms: i32, splines: &SplinePaths) -> Vec3 {
+    bg_evaluate_trajectory_ex(
+        &ent.pos,
+        at_time_ms,
+        false,
+        ent.effect2_time,
+        splines,
+        DEFAULT_GRAVITY,
+    )
+}
+
+/// `BG_EvaluateTrajectory(&es->apos, time, .., qtrue, es->effect2Time)`.
+#[must_use]
+pub fn entity_angles_at(ent: &EntityState, at_time_ms: i32, splines: &SplinePaths) -> Vec3 {
+    bg_evaluate_trajectory_ex(
+        &ent.apos,
+        at_time_ms,
+        true,
+        ent.effect2_time,
+        splines,
+        DEFAULT_GRAVITY,
     )
 }
 
@@ -467,6 +517,7 @@ pub struct SnapshotInterpolator {
     cg_time: i32,
     frame_interpolation: f32,
     gravity: f32,
+    splines: Arc<SplinePaths>,
 }
 
 impl Default for SnapshotInterpolator {
@@ -486,7 +537,20 @@ impl SnapshotInterpolator {
             cg_time: 0,
             frame_interpolation: 0.0,
             gravity: DEFAULT_GRAVITY,
+            splines: Arc::default(),
         }
+    }
+
+    /// Install the current map's spline paths (kept across [`Self::reset`]) used for
+    /// `TR_SPLINE` / `TR_LINEAR_PATH` entities.
+    pub fn set_splines(&mut self, splines: Arc<SplinePaths>) {
+        self.splines = splines;
+    }
+
+    /// The current map's spline paths.
+    #[must_use]
+    pub fn splines(&self) -> &Arc<SplinePaths> {
+        &self.splines
     }
 
     /// Clear all buffered snapshots and reset interpolation timers.
@@ -736,15 +800,18 @@ impl SnapshotInterpolator {
                     || (ent.pos.tr_type == TrajectoryType::LinearStop
                         && (0..MAX_CLIENT_ENTITIES).contains(&ent.number)));
 
+            let splines = &*self.splines;
+            let spline = ent.effect2_time;
+            let eval = |tr: &Trajectory, time: i32, is_angle: bool| {
+                bg_evaluate_trajectory_ex(tr, time, is_angle, spline, splines, self.gravity)
+            };
             let (origin, velocity) = if lerp_pos {
                 let next = next_ent.expect("checked is_some above");
-                let a =
-                    bg_evaluate_trajectory_with_gravity(&ent.pos, snap.server_time, self.gravity);
-                let b = bg_evaluate_trajectory_with_gravity(&next.pos, next_time, self.gravity);
+                let a = eval(&ent.pos, snap.server_time, false);
+                let b = eval(&next.pos, next_time, false);
                 (a.lerp(b, frac), (b - a) / snap_dt_sec)
             } else {
-                let mut origin =
-                    bg_evaluate_trajectory_with_gravity(&ent.pos, cg_time, self.gravity);
+                let mut origin = eval(&ent.pos, cg_time, false);
                 // Adjust for riding a mover if it wasn't rolled into the predicted player state.
                 if ent.number != snap.player_state.client_num {
                     origin = adjust_position_for_mover_num(
@@ -754,6 +821,7 @@ impl SnapshotInterpolator {
                         snap.server_time,
                         cg_time,
                         snap.player_state.origin,
+                        splines,
                     )
                     .0;
                 }
@@ -766,12 +834,12 @@ impl SnapshotInterpolator {
             let angles = if lerp_pos {
                 let next = next_ent.expect("checked is_some above");
                 lerp_angles(
-                    bg_evaluate_trajectory_with_gravity(&ent.apos, snap.server_time, self.gravity),
-                    bg_evaluate_trajectory_with_gravity(&next.apos, next_time, self.gravity),
+                    eval(&ent.apos, snap.server_time, true),
+                    eval(&next.apos, next_time, true),
                     frac,
                 )
             } else {
-                let raw = bg_evaluate_trajectory_with_gravity(&ent.apos, cg_time, self.gravity);
+                let raw = eval(&ent.apos, cg_time, true);
                 Vec3::new(
                     normalize_angle_360(raw.x),
                     normalize_angle_360(raw.y),
@@ -1131,8 +1199,15 @@ mod tests {
             ),
             ..EntityState::default()
         };
-        let (out, delta) =
-            adjust_position_for_mover(Vec3::new(5.0, 6.0, 40.0), &lift, 1000, 1100, Vec3::ZERO);
+        let none = SplinePaths::default();
+        let (out, delta) = adjust_position_for_mover(
+            Vec3::new(5.0, 6.0, 40.0),
+            &lift,
+            1000,
+            1100,
+            Vec3::ZERO,
+            &none,
+        );
         assert!((out - Vec3::new(5.0, 6.0, 50.0)).length() < 1e-4);
         assert_eq!(delta, Vec3::ZERO);
 
@@ -1150,7 +1225,7 @@ mod tests {
             ..EntityState::default()
         };
         let rider = Vec3::new(100.0, 0.0, 0.0);
-        let (out, delta) = adjust_position_for_mover(rider, &turntable, 0, 1000, rider);
+        let (out, delta) = adjust_position_for_mover(rider, &turntable, 0, 1000, rider, &none);
         assert!((delta.y - 90.0).abs() < 1e-4);
         assert!(
             (out - Vec3::new(0.0, 100.0, 0.0)).length() < 1e-3,
@@ -1161,17 +1236,93 @@ mod tests {
         let ents = [lift];
         let p = Vec3::new(1.0, 2.0, 3.0);
         assert_eq!(
-            adjust_position_for_mover_num(p, 0, &ents, 1000, 1100, p).0,
+            adjust_position_for_mover_num(p, 0, &ents, 1000, 1100, p, &none).0,
             p
         );
         assert_eq!(
-            adjust_position_for_mover_num(p, 7, &ents, 1000, 1100, p).0,
+            adjust_position_for_mover_num(p, 7, &ents, 1000, 1100, p, &none).0,
             p
         );
         assert_eq!(
-            adjust_position_for_mover_num(p, ENTITYNUM_MAX_NORMAL, &ents, 1000, 1100, p).0,
+            adjust_position_for_mover_num(p, ENTITYNUM_MAX_NORMAL, &ents, 1000, 1100, p, &none).0,
             p
         );
+    }
+
+    /// Straight spline node `a` (0,0,0) -> `b` (0,256,0) and its end node.
+    fn straight_splines() -> Arc<SplinePaths> {
+        let entities: [&[(&str, &str)]; 2] = [
+            &[
+                ("classname", "info_train_spline_main"),
+                ("targetname", "a"),
+                ("target", "b"),
+                ("origin", "0 0 0"),
+            ],
+            &[
+                ("classname", "info_train_spline_main"),
+                ("targetname", "b"),
+                ("origin", "0 256 0"),
+            ],
+        ];
+        let splines = SplinePaths::from_map_entities(entities.iter().map(|e| e.iter().copied()));
+        Arc::new(splines)
+    }
+
+    #[test]
+    fn spline_movers_follow_cs_splines_paths_for_render_and_rider_carry() {
+        let splines = straight_splines();
+        // `TR_SPLINE` along node 1 over 1s; the bogus linear trDelta must be ignored.
+        let truck = EntityState {
+            number: 60,
+            e_type: ET_MOVER,
+            effect2_time: 1,
+            pos: make_tr(
+                TrajectoryType::Spline,
+                1000,
+                1000,
+                Vec3::ZERO,
+                Vec3::new(999.0, 0.0, 0.0),
+            ),
+            apos: make_tr(TrajectoryType::Spline, 1000, 1000, Vec3::ZERO, Vec3::ZERO),
+            ..EntityState::default()
+        };
+        let origin = entity_origin_at(&truck, 1500, &splines);
+        assert!(
+            (origin - Vec3::new(0.0, 128.0, 0.0)).length() < 1e-3,
+            "{origin}"
+        );
+        let angles = entity_angles_at(&truck, 1500, &splines);
+        assert!((angles.y - 90.0).abs() < 1e-3, "{angles}");
+        // Without spline data the linear fallback is kept.
+        let none = SplinePaths::default();
+        let fallback = entity_origin_at(&truck, 1500, &none);
+        assert!((fallback.x - 499.5).abs() < 1e-3);
+
+        // Rider carry follows the spline (+Y), not the linear trDelta (+X).
+        let rider = Vec3::new(0.0, 64.0, 40.0);
+        let (carried, _) = adjust_position_for_mover(rider, &truck, 1250, 1500, rider, &splines);
+        assert!(
+            (carried - Vec3::new(0.0, 128.0, 40.0)).length() < 1e-3,
+            "{carried}"
+        );
+
+        // The interpolator renders the truck on the path.
+        let mut interp = SnapshotInterpolator::new();
+        interp.set_splines(Arc::clone(&splines));
+        for (message_num, server_time) in [(1, 1000), (2, 2000)] {
+            interp.push_snapshot(Snapshot {
+                server_time,
+                message_num,
+                valid: true,
+                entities: vec![truck],
+                ..Snapshot::default()
+            });
+        }
+        interp.advance_time(1750);
+        let ents = interp.interpolate_entities();
+        let on_path = ents[0].origin;
+        assert!((on_path - Vec3::new(0.0, 192.0, 0.0)).length() < 1e-3);
+        assert!((ents[0].angles.y - 90.0).abs() < 1e-3);
     }
 
     #[test]

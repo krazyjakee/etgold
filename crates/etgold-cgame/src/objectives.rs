@@ -1108,6 +1108,17 @@ pub enum DecodedConfigstring {
     ConfigName(String),
     /// `CS_VERSIONINFO` (server version string for demo compatibility).
     VersionInfo(String),
+    /// `CS_CHARGETIMES` (`CG_ChargeTimesChanged`): per-team class charge times, `[Axis, Allies]`
+    /// (`x0..x4` / `a0..a4`).
+    ChargeTimes([ClassChargeConfig; 2]),
+    /// `CS_TAGCONNECTS + offset` (`CG_ParseTagConnect`): `entity_num` is attached to
+    /// `tag_parent` (e.g. a player on a tank).
+    TagConnect {
+        /// Attached entity.
+        entity_num: i32,
+        /// Parent entity (`cg_entities[entNum].tagParent`).
+        tag_parent: i32,
+    },
     /// `CS_FIRETEAMS + offset`.
     Fireteam {
         /// Fireteam slot (`0..11`).
@@ -1123,6 +1134,43 @@ pub enum DecodedConfigstring {
         value: String,
     },
 }
+
+/// `CG_ChargeTimesChanged`: `[Axis, Allies]` charge times from the `x0..x4` / `a0..a4` keys
+/// (soldier, medic, engineer, field ops, covert ops; `Q_atoi("")` is `0`).
+#[must_use]
+pub fn parse_charge_times(value: &str) -> [ClassChargeConfig; 2] {
+    let info = InfoString::parse(value);
+    let ms = |key: String| {
+        info.get(&key)
+            .and_then(|v| v.trim().parse::<i32>().ok())
+            .unwrap_or(0)
+    };
+    ['x', 'a'].map(|team| ClassChargeConfig {
+        soldier_ms: ms(format!("{team}0")),
+        medic_ms: ms(format!("{team}1")),
+        engineer_ms: ms(format!("{team}2")),
+        fieldops_ms: ms(format!("{team}3")),
+        covertops_ms: ms(format!("{team}4")),
+    })
+}
+
+/// `CG_ParseTagConnect`: `"entNum tagParent tagName"` → `(entNum, tagParent)`; empty or
+/// out-of-range strings are ignored.
+#[must_use]
+pub fn parse_tag_connect(value: &str) -> Option<(i32, i32)> {
+    let mut tokens = value.split_whitespace();
+    let entity_num = tokens.next()?.parse::<i32>().ok()?;
+    let tag_parent = tokens.next()?.parse::<i32>().ok()?;
+    let valid = |n: i32| (0..MAX_GENTITIES).contains(&n);
+    if valid(entity_num) && valid(tag_parent) {
+        Some((entity_num, tag_parent))
+    } else {
+        None
+    }
+}
+
+/// `MAX_GENTITIES`.
+const MAX_GENTITIES: i32 = 1024;
 
 /// Stateless decoder translating raw Protocol 84 `(index, value)` configstrings into typed
 /// [`DecodedConfigstring`] updates.
@@ -1205,6 +1253,19 @@ impl ConfigstringDecoder {
             CS_UPGRADERANGE => DecodedConfigstring::UpgradeRange(parse_upgrade_range(value)),
             CS_CONFIGNAME => DecodedConfigstring::ConfigName(value.to_owned()),
             CS_VERSIONINFO => DecodedConfigstring::VersionInfo(value.to_owned()),
+            CS_CHARGETIMES => DecodedConfigstring::ChargeTimes(parse_charge_times(value)),
+            i if (CS_TAGCONNECTS..(CS_TAGCONNECTS + MAX_TAGCONNECTS)).contains(&i) => {
+                match parse_tag_connect(value) {
+                    Some((entity_num, tag_parent)) => DecodedConfigstring::TagConnect {
+                        entity_num,
+                        tag_parent,
+                    },
+                    None => DecodedConfigstring::Other {
+                        index: i,
+                        value: value.to_owned(),
+                    },
+                }
+            }
             i if (CS_SHADERS..(CS_SHADERS + MAX_CS_SHADERS)).contains(&i) => {
                 DecodedConfigstring::Shader {
                     index: usize::from(i - CS_SHADERS),

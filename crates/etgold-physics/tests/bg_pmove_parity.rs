@@ -6,15 +6,17 @@ use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspFace, BspHeader, BspLeaf, BspMap, BspModel,
     BspNode, BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
 };
+use etgold_physics::weapon::{ANIM_TOGGLEBIT, WEAP_RELOAD1, WEAP_RELOAD2};
 use etgold_physics::{
-    Buttons, CONTENTS_BODY, CONTENTS_SOLID, CONTENTS_WATER, ClipMap, CompositeWorld,
+    Buttons, CONTENTS_BODY, CONTENTS_SOLID, CONTENTS_WATER, ChargeTimes, ClipMap, CompositeWorld,
     DynamicEntityCollider, ENTITYNUM_NONE, EV_CHANGE_WEAPON, EV_FALL_DMG_25, EV_FALL_SHORT,
     EV_FILL_CLIP, EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPON_MG42, EV_FOOTSTEP,
     EV_NOAMMO, EV_WATER_CLEAR, EV_WATER_TOUCH, EV_WATER_UNDER, EV_WEAP_OVERHEAT, EntityFlags,
-    FOOTSTEP_METAL, FOOTSTEP_NORMAL, MASK_PLAYERSOLID, PmFlags, PmoveConfig, PmoveInput,
-    PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH, SURF_METAL, WButtons, WP_DUMMY_MG42,
-    WeaponState, bg_add_predictable_event, pm_correct_all_solid, pm_update_view_angles,
-    pm_update_view_angles_with_world, pmove,
+    FOOTSTEP_METAL, FOOTSTEP_NORMAL, MASK_PLAYERSOLID, MAX_SPRINT_TIME, PW_ADRENALINE, PmFlags,
+    PmType, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH,
+    STAT_PLAYER_CLASS, SURF_METAL, WButtons, WP_DUMMY_MG42, WeaponState, bg_add_predictable_event,
+    owns_weapon, pm_adjust_aim_spread_scale, pm_correct_all_solid, pm_update_view_angles,
+    pm_update_view_angles_with_world, pmove, weapon_entry,
 };
 use glam::Vec3;
 
@@ -895,4 +897,315 @@ fn mover_contact_physics_prediction_matches_server_push_and_preserves_start_soli
     assert!(tr.start_solid, "must preserve start_solid from entity 80");
     assert_eq!(tr.entity_num, 81, "closest fraction hit is entity 81");
     assert!(tr.fraction < 1.0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issue #145: `PW_ADRENALINE` is powerup slot 11.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn adrenaline_powerup_slot_11_keeps_sprint_stamina_full() {
+    // `bg_public.h`: `PW_ADRENALINE` follows `PW_OPS_CLASS_3` (10).
+    assert_eq!(PW_ADRENALINE, 11);
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let sprint = |_: i32| PmoveInput {
+        buttons: Buttons::SPRINT,
+        forward_move: 127,
+        ..PmoveInput::default()
+    };
+
+    // Medic adrenaline in slot 11: infinite stamina while sprinting.
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.set_sprint_time(MAX_SPRINT_TIME);
+    ps.powerups[11] = BASE_TIME + 10_000;
+    run(&mut ps, &cm, &cfg, 1..=250, sprint);
+    assert_eq!(ps.sprint_time, MAX_SPRINT_TIME);
+
+    // The old (wrong) slot 12 is not adrenaline: stamina drains.
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.set_sprint_time(MAX_SPRINT_TIME);
+    ps.powerups[12] = BASE_TIME + 10_000;
+    run(&mut ps, &cm, &cfg, 1..=250, sprint);
+    assert!(ps.sprint_time < MAX_SPRINT_TIME, "{}", ps.sprint_time);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issue #151: `PM_SwitchIfEmpty` with ammo left.
+// ---------------------------------------------------------------------------------------------
+
+/// Give `weapon` (any bank) to `ps`.
+fn give(ps: &mut PmovePlayerState, weapon: i32) {
+    ps.weapons[(weapon >> 5) as usize] |= 1 << (weapon & 31);
+}
+
+/// Hold fire with `weapon` selected until it fires (at most 2s), returning every event.
+fn fire_once(
+    ps: &mut PmovePlayerState,
+    cm: &ClipMap,
+    cfg: &PmoveConfig,
+    weapon: i32,
+) -> Vec<(i32, i32)> {
+    let mut events = Vec::new();
+    for tick in 1..=250 {
+        let step = run(ps, cm, cfg, tick..=tick, |_| PmoveInput {
+            buttons: Buttons::ATTACK,
+            weapon,
+            ..PmoveInput::default()
+        });
+        events.extend(step);
+        if shots(&events) > 0 {
+            break;
+        }
+    }
+    events
+}
+
+/// Fired rounds (`EV_FIRE_WEAPON` or the last-round `EV_FIRE_WEAPON_LASTSHOT`).
+fn shots(events: &[(i32, i32)]) -> usize {
+    count(events, EV_FIRE_WEAPON) + count(events, EV_FIRE_WEAPON_LASTSHOT)
+}
+
+#[test]
+fn grenades_with_rounds_left_are_kept_after_a_throw() {
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    // etmain layout: all four grenades in the clip (`ammoclip = 4, ammo = 0`).
+    let mut ps = armed(4, 4, 0);
+    run(&mut ps, &cm, &cfg, 1..=125, |_| PmoveInput {
+        buttons: Buttons::ATTACK,
+        weapon: 4,
+        ..PmoveInput::default()
+    });
+    let release = run(&mut ps, &cm, &cfg, 126..=200, |_| PmoveInput {
+        weapon: 4,
+        ..PmoveInput::default()
+    });
+    assert_eq!(count(&release, EV_FIRE_WEAPON), 1, "{release:?}");
+    assert_eq!(count(&release, EV_NOAMMO), 0, "{release:?}");
+    assert_eq!(ps.ammoclip[4], 3);
+    assert!(owns_weapon(ps.weapons, 4), "grenades must not be stripped");
+
+    // ET:Legacy layout: one grenade in the clip, the rest in reserve.
+    let mut ps = armed(9, 1, 3);
+    run(&mut ps, &cm, &cfg, 1..=125, |_| PmoveInput {
+        buttons: Buttons::ATTACK,
+        weapon: 9,
+        ..PmoveInput::default()
+    });
+    let release = run(&mut ps, &cm, &cfg, 126..=400, |_| PmoveInput {
+        weapon: 9,
+        ..PmoveInput::default()
+    });
+    assert_eq!(count(&release, EV_NOAMMO), 0, "{release:?}");
+    assert!(owns_weapon(ps.weapons, 9));
+    assert_eq!(ps.ammoclip[9] + ps.ammo[9], 3);
+}
+
+#[test]
+fn one_shot_weapons_switch_away_after_every_shot_like_the_reference() {
+    // `PM_SwitchIfEmpty` skips the ammo check for `WEAPON_FIRING_MODE_ONE_SHOT` ("pfaust fires
+    // once then switches"), so these keep their reserve but always raise `EV_NOAMMO`.
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+
+    // Rifle grenades (GPG40 -> Kar98, M7 -> Carbine) force the switch back to the rifle.
+    for (launcher, rifle) in [(37, 23), (38, 24)] {
+        let mut ps = armed(2, 8, 24);
+        give(&mut ps, launcher);
+        give(&mut ps, rifle);
+        ps.weapon = launcher;
+        ps.ammoclip[launcher as usize] = 1;
+        ps.ammo[launcher as usize] = 3;
+        let events = fire_once(&mut ps, &cm, &cfg, launcher);
+        assert_eq!(count(&events, EV_NOAMMO), 1, "{launcher}: {events:?}");
+        assert_eq!(ps.next_weapon, rifle);
+        assert_eq!(ps.weaponstate, WeaponState::Dropping as i32);
+        // The reserve rifle grenades are kept.
+        assert_eq!(ps.ammo[launcher as usize], 3);
+        assert!(owns_weapon(ps.weapons, launcher));
+    }
+
+    // Panzerfaust / bazooka: keep the weapon and the rockets, raise EV_NOAMMO.
+    for rocket in [5, 53] {
+        let mut ps = armed(2, 8, 24);
+        give(&mut ps, rocket);
+        ps.weapon = rocket;
+        ps.ammoclip[rocket as usize] = 1;
+        ps.ammo[rocket as usize] = 3;
+        let events = fire_once(&mut ps, &cm, &cfg, rocket);
+        assert_eq!(shots(&events), 1, "{rocket}: {events:?}");
+        assert_eq!(count(&events, EV_NOAMMO), 1, "{rocket}: {events:?}");
+        assert!(owns_weapon(ps.weapons, rocket));
+        assert_eq!(ps.ammo[rocket as usize], 3);
+    }
+
+    // Satchel: thrown once, then the detonator.
+    let mut ps = armed(2, 8, 24);
+    give(&mut ps, 27);
+    give(&mut ps, 28);
+    ps.weapon = 27;
+    ps.ammoclip[27] = 1;
+    let events = fire_once(&mut ps, &cm, &cfg, 27);
+    assert_eq!(count(&events, EV_NOAMMO), 1, "{events:?}");
+    assert_eq!((ps.ammoclip[27], ps.ammoclip[28]), (0, 1));
+    assert_eq!(ps.next_weapon, 28);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issue #150: skill modifiers in `PM_Weapon`.
+// ---------------------------------------------------------------------------------------------
+
+fn skilled(skill: usize, level: i32) -> PmoveConfig {
+    let mut cfg = fixed_config();
+    cfg.skills[skill] = level;
+    cfg
+}
+
+#[test]
+fn light_weapons_level_2_reloads_fast_reload_weapons_in_65_percent() {
+    let cm = floor_map(0);
+    let reload = |cfg: &PmoveConfig| {
+        let mut ps = armed(3, 10, 60);
+        run(&mut ps, &cm, cfg, 1..=1, |_| PmoveInput {
+            wbuttons: WButtons::RELOAD,
+            weapon: 3,
+            ..PmoveInput::default()
+        });
+        assert_eq!(ps.weaponstate, WeaponState::Reloading as i32);
+        (ps.weapon_time, ps.weap_anim & !ANIM_TOGGLEBIT)
+    };
+    let full = weapon_entry(3).reload_time;
+    assert_eq!(full, 2400);
+    assert_eq!(reload(&fixed_config()), (full, WEAP_RELOAD1));
+    // `SK_LIGHT_WEAPONS` (4) level 2: `reloadTime *= .65f` and the fast reload animation.
+    assert_eq!(reload(&skilled(4, 2)), (1560, WEAP_RELOAD2));
+}
+
+#[test]
+fn class_charge_skill_selects_the_reduced_charge_coefficient() {
+    let cm = floor_map(0);
+    let fire = |cfg: &PmoveConfig| {
+        let mut ps = armed(5, 1, 3);
+        // 15s of a 20s soldier charge bar.
+        ps.class_weapon_time = BASE_TIME + 8 - 15_000;
+        let events = fire_once(&mut ps, &cm, cfg, 5);
+        (shots(&events), ps.class_weapon_time)
+    };
+    let mut plain = fixed_config();
+    plain.charge_times = ChargeTimes {
+        soldier: 20_000,
+        ..ChargeTimes::default()
+    };
+    assert_eq!(fire(&plain).0, 0, "a full bar is needed without the skill");
+    // `SK_HEAVY_WEAPONS` (5) level 1 (`SK_SOLDIER_PROJECTILE_STAMINA`): coefficient 0.66.
+    let mut skill = plain;
+    skill.skills[5] = 1;
+    let (shots, charge) = fire(&skill);
+    assert_eq!(shots, 1);
+    assert_eq!(charge, BASE_TIME + 8 - 15_000 + 13_200);
+}
+
+#[test]
+fn soldier_heavy_weapons_level_2_cools_twice_as_fast() {
+    let cm = floor_map(0);
+    let cool = |cfg: &PmoveConfig, class: i32| {
+        let mut ps = armed(30, 50, 100);
+        ps.stats[STAT_PLAYER_CLASS] = class;
+        ps.ext.weap_heat[30] = 1000.0;
+        run(&mut ps, &cm, cfg, 1..=50, |_| PmoveInput {
+            weapon: 30,
+            ..PmoveInput::default()
+        });
+        1000.0 - ps.ext.weap_heat[30]
+    };
+    let plain = cool(&fixed_config(), 0);
+    assert!((plain - 330.0 * 0.4).abs() < 0.5, "{plain}");
+    let soldier = cool(&skilled(5, 2), 0);
+    assert!((soldier - 2.0 * plain).abs() < 0.5, "{soldier} vs {plain}");
+    // Only soldiers get the bonus.
+    let medic = cool(&skilled(5, 2), 1);
+    assert!((medic - plain).abs() < 1e-3);
+}
+
+#[test]
+fn breath_control_and_handling_skills_change_spread_and_recoil() {
+    // Scoped rifles recover aim spread twice as fast with `SK_COVERTOPS_BREATH_CONTROL`.
+    let recover = |cfg: &PmoveConfig| {
+        let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+        ps.weapon = 41;
+        ps.aim_spread_scale_float = 200.0;
+        ps.old_cmd = Some((BASE_TIME, Vec3::ZERO));
+        let cmd = PmoveInput {
+            server_time: BASE_TIME + 50,
+            weapon: 41,
+            ..PmoveInput::default()
+        };
+        pm_adjust_aim_spread_scale(&mut ps, &cmd, cfg);
+        200.0 - ps.aim_spread_scale_float
+    };
+    let plain = recover(&fixed_config());
+    assert!(plain > 0.0);
+    let skilled_recovery = recover(&skilled(6, 3));
+    assert!((skilled_recovery - 2.0 * plain).abs() < 1e-3);
+
+    // Pistols at `SK_LIGHT_WEAPONS_HANDLING` (light weapons level 3) recoil for 70ms.
+    let cm = floor_map(0);
+    let recoil = |cfg: &PmoveConfig| {
+        let mut ps = armed(2, 8, 24);
+        fire_once(&mut ps, &cm, cfg, 2);
+        ps.ext.weap_recoil_duration
+    };
+    let stock = weapon_entry(2).weap_recoil_duration;
+    assert_eq!(recoil(&fixed_config()), stock);
+    assert_eq!(recoil(&skilled(4, 3)), 70);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issue #148: mounted weapon view limits.
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn mounted_mg42_clamps_around_the_guns_arcs_not_the_origin() {
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.eflags.insert(EntityFlags::MG42_ACTIVE);
+    ps.view_angles = Vec3::new(0.0, 90.0, 0.0);
+    ps.ext.harc = 45.0;
+    ps.ext.varc = 40.0;
+    ps.ext.centerangles = Vec3::new(0.0, 90.0, 0.0);
+    let aim = |yaw: f32, pitch: f32| PmoveInput {
+        angles: Vec3::new(pitch, yaw, 0.0),
+        ..PmoveInput::default()
+    };
+
+    // Within the arc: free aim (given enough time for MG42_YAWSPEED).
+    let mut inside = ps.clone();
+    pm_update_view_angles(&mut inside, &aim(110.0, 10.0), 1.0);
+    let view = inside.view_angles;
+    assert!((view.y - 110.0).abs() < 0.05, "{view}");
+    assert!((view.x - 10.0).abs() < 0.05, "{view}");
+
+    // Outside: clamped to centre +- harc (yaw) and +varc/2 down, -varc up (pitch).
+    let mut outside = ps.clone();
+    pm_update_view_angles(&mut outside, &aim(170.0, 60.0), 1.0);
+    let view = outside.view_angles;
+    assert!((view.y - 135.0).abs() < 0.05, "{view}");
+    assert!((view.x - 20.0).abs() < 0.05, "{view}");
+
+    // A zero frametime cannot turn a mounted gun at all (the `cg_nopredict` bug).
+    let mut frozen_aim = ps.clone();
+    pm_update_view_angles(&mut frozen_aim, &aim(110.0, 0.0), 0.0);
+    assert!((frozen_aim.view_angles.y - 90.0).abs() < 0.05);
+
+    // Frozen and limbo players keep their view, like `PmoveSingle`.
+    for (pm_type, flags) in [
+        (PmType::Freeze, PmFlags::empty()),
+        (PmType::Normal, PmFlags::LIMBO),
+    ] {
+        let mut held = ps.clone();
+        held.pm_type = pm_type;
+        held.pm_flags.insert(flags);
+        pm_update_view_angles(&mut held, &aim(110.0, 10.0), 1.0);
+        assert_eq!(held.view_angles, ps.view_angles);
+    }
 }

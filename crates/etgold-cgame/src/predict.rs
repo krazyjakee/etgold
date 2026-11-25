@@ -8,12 +8,16 @@
 //!
 //! ET:Legacy parity features:
 //! - per-command `pmoveExt_t` history (`oldpmext[]`, bug #166) so replays start from the same
-//!   jump / prone / heat state the first prediction saw;
+//!   jump / prone / heat state the first prediction saw, carried forward across the replay;
+//! - mounted MG42 / AA gun / tank MG view limits (`pmext->harc`, `varc`, `centerangles`) read
+//!   from the mounted entity before every command;
 //! - `CG_AdjustPositionForMover` for the predicted player (lifts, tanks) — movers collide at the
 //!   snapshot time and the result is carried along to `cg.time`;
 //! - `cg_optimizePrediction` (`backupStates` + [`prediction_ok`]), `cg_nopredict`, and
 //!   `cg_showmiss` diagnostics, configured through [`PredictionConfig`];
 //! - `CG_TouchTriggerPrediction` via [`touch_trigger_prediction`].
+
+use std::sync::Arc;
 
 use etgold_net::{
     CMD_BACKUP, CMD_MASK, EntityState, MAX_PS_EVENTS, PlayerState, UserCmd, angle2short,
@@ -29,9 +33,10 @@ use glam::Vec3;
 use tracing::info;
 
 use crate::interp::{
-    EF_TELEPORT_BIT, ET_MOVER, SOLID_BMODEL, adjust_position_for_mover_num, bg_evaluate_trajectory,
-    interpolate_player_state,
+    EF_TELEPORT_BIT, ET_MOVER, SOLID_BMODEL, adjust_position_for_mover_num, entity_angles_at,
+    entity_origin_at, interpolate_player_state,
 };
+use crate::splines::SplinePaths;
 
 /// Default prediction error decay window in milliseconds (`cg_errordecay = 100`).
 pub const DEFAULT_ERROR_DECAY_MS: i32 = 100;
@@ -644,6 +649,58 @@ pub struct PredictionState {
     // Reusable scratch buffers for `fill_colliders_with_movers_at`.
     mover_colliders_scratch: Vec<DynamicEntityCollider>,
     mover_indices_scratch: Vec<usize>,
+    /// Map spline paths for `TR_SPLINE` / `TR_LINEAR_PATH` movers (collision, rider carry and
+    /// the mounted tank's angles); kept across [`Self::reset`].
+    pub splines: Arc<SplinePaths>,
+    /// `cg_entities[ps.clientNum].tagParent` (`CS_TAGCONNECTS`): the tank the local player's
+    /// entity is attached to, whose angles centre the tank MG (`EF_MOUNTEDTANK`).
+    pub local_tag_parent: Option<i32>,
+}
+
+/// Mounted-weapon view limits refreshed before every command (`CG_PredictPlayerState` sets
+/// them on `cg.pmext`; the server re-reads them in `ClientThink_real`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MountedArcs {
+    /// MG42 / AA gun (`ps.viewlocked_entNum`): `harc = origin2[0]`, `varc = origin2[1]`,
+    /// `centerangles = AngleNormalize180(angles2)`.
+    Gun {
+        harc: f32,
+        varc: f32,
+        centerangles: Vec3,
+    },
+    /// Tank MG: the tank's yaw and pitch (`tank->lerpAngles`).
+    Tank { yaw: f32, pitch: f32 },
+}
+
+impl MountedArcs {
+    fn apply(self, ext: &mut PmoveExt) {
+        match self {
+            Self::Gun {
+                harc,
+                varc,
+                centerangles,
+            } => {
+                ext.harc = harc;
+                ext.varc = varc;
+                ext.centerangles = centerangles;
+            }
+            Self::Tank { yaw, pitch } => {
+                ext.centerangles.y = yaw;
+                ext.centerangles.x = pitch;
+            }
+        }
+    }
+}
+
+/// `AngleNormalize360`.
+fn angle_normalize_360(angle: f32) -> f32 {
+    (360.0_f32 / 65536.0) * (((angle * (65536.0_f32 / 360.0)) as i32 & 65535) as f32)
+}
+
+/// `AngleNormalize180`.
+fn angle_normalize_180(angle: f32) -> f32 {
+    let a = angle_normalize_360(angle);
+    if a > 180.0 { a - 360.0 } else { a }
 }
 
 impl Default for PredictionState {
@@ -683,6 +740,8 @@ impl PredictionState {
             valid: false,
             mover_colliders_scratch: Vec::new(),
             mover_indices_scratch: Vec::new(),
+            splines: Arc::default(),
+            local_tag_parent: None,
         }
     }
 
@@ -691,9 +750,41 @@ impl PredictionState {
         let pmove_config = self.pmove_config;
         let config = self.config;
         let error_decay_ms = self.error_decay_ms;
+        let splines = std::mem::take(&mut self.splines);
+        let local_tag_parent = self.local_tag_parent;
         *self = Self::new(pmove_config);
         self.config = config;
         self.error_decay_ms = error_decay_ms;
+        self.splines = splines;
+        self.local_tag_parent = local_tag_parent;
+    }
+
+    /// The mounted weapon's view limits for `ps` (`BG_PlayerMounted`), if any.
+    fn mounted_arcs(&self, ps: &PlayerState, frame: &PredictionFrame<'_>) -> Option<MountedArcs> {
+        let flags = EntityFlags::from_bits_truncate(ps.e_flags as u32);
+        let find = |num: i32| frame.entities.iter().find(|e| e.number == num);
+        if flags.intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE) {
+            let gun = find(ps.viewlocked_ent_num)?;
+            let a = gun.angles2;
+            return Some(MountedArcs::Gun {
+                harc: gun.origin2.x,
+                varc: gun.origin2.y,
+                centerangles: Vec3::new(
+                    angle_normalize_180(a.x),
+                    angle_normalize_180(a.y),
+                    angle_normalize_180(a.z),
+                ),
+            });
+        }
+        if flags.contains(EntityFlags::MOUNTEDTANK) {
+            let tank = find(self.local_tag_parent?)?;
+            let angles = entity_angles_at(tank, frame.cg_time, &self.splines);
+            return Some(MountedArcs::Tank {
+                yaw: angles.y,
+                pitch: angles.x,
+            });
+        }
+        None
     }
 
     /// Apply the `CS_MODINFO` configstring (`CG_ParseModInfo`): `fp` (`g_fixedphysics`),
@@ -879,14 +970,22 @@ impl PredictionState {
                 let cmd = self.cmd_buffer[(self.cmd_number as usize) & CMD_MASK];
                 let input = usercmd_to_pmove_input(&cmd);
                 let mut pm = player_state_to_pmove(&ps);
+                pm.ext = self.latest_ext;
+                if let Some(mount) = self.mounted_arcs(authoritative_ps, frame) {
+                    mount.apply(&mut pm.ext);
+                }
+                // The latest command covers everything since the snapshot's last processed
+                // command; that span bounds the mounted MG42 / set mortar turn rate.
+                let frametime = (cmd.server_time - ps.command_time).clamp(0, 1000) as f32 * 0.001;
                 etgold_physics::wet_move::pm_update_view_angles_with_world(
                     &mut pm,
                     &input,
-                    0.0,
+                    frametime,
                     clipmap,
                     etgold_physics::MASK_PLAYERSOLID,
                 );
                 ps.viewangles = pm.view_angles;
+                self.latest_ext = pm.ext;
             }
             self.predicted_pmove = player_state_to_pmove(&ps);
             self.predicted_ps = ps;
@@ -901,11 +1000,22 @@ impl PredictionState {
         let current = self.cmd_number;
 
         // Fill in the current cmd with the latest prediction from `cg.pmext` (#166), once per
-        // command number.
+        // command number. `cg.pmext` is the state after the last predicted command, i.e. the
+        // one every command recorded since then starts from (several commands may have been
+        // recorded between two predictions); the replay below refines the later ones.
         if current > 0 && self.ext_captured_cmd != current {
-            self.ext_history[(current as usize) & CMD_MASK] = self.latest_ext;
+            let oldest = current - CMD_BACKUP as i32 + 1;
+            let first = if self.ext_captured_cmd != i32::MIN && self.ext_captured_cmd < current {
+                (self.ext_captured_cmd + 1).max(oldest)
+            } else {
+                current
+            };
+            for cmd_num in first..=current {
+                self.ext_history[(cmd_num as usize) & CMD_MASK] = self.latest_ext;
+            }
             self.ext_captured_cmd = current;
         }
+        let mount = self.mounted_arcs(authoritative_ps, frame);
 
         // Movers collide at the snapshot time (`CG_ClipMoveToEntities` uses `cg.physicsTime`).
         // `cg_pmove.trace` is `CG_TraceCapsule` (world + entities, capsule), except spectators
@@ -920,6 +1030,7 @@ impl PredictionState {
                 frame.entities,
                 frame.physics_time,
                 authoritative_ps.client_num,
+                &self.splines,
                 &mut mover_indices,
                 &mut mover_colliders,
             );
@@ -1008,6 +1119,7 @@ impl PredictionState {
             .optimize_prediction
             .then(|| authoritative_ps.clone());
         let oldest = full_predict_from.max(1);
+        let mut ext_seeded = false;
         for cmd_num in oldest..=current.max(0) {
             let idx = (cmd_num as usize) & CMD_MASK;
             let cmd = self.cmd_buffer[idx];
@@ -1022,7 +1134,6 @@ impl PredictionState {
 
             // Don't do anything if the time is before the snapshot player time.
             if cmd.server_time <= pm_state.command_time {
-                pm_state.ext = self.ext_history[idx];
                 if cmd.server_time == pm_state.command_time {
                     // Seed edge-triggered state from the acknowledged command.
                     let acked = usercmd_to_pmove_input(&cmd);
@@ -1037,7 +1148,19 @@ impl PredictionState {
                 continue;
             }
 
-            pm_state.ext = self.ext_history[idx];
+            // `oldpmext` (#166): start from the ext saved just before the first unacknowledged
+            // command ran, then carry what `Pmove` produces across the replay (recording it for
+            // later frames), so a corrected command's jump / prone / heat state reaches the
+            // commands after it instead of being replaced by stale history.
+            if ext_seeded {
+                self.ext_history[idx] = pm_state.ext;
+            } else {
+                pm_state.ext = self.ext_history[idx];
+                ext_seeded = true;
+            }
+            if let Some(mount) = mount {
+                mount.apply(&mut pm_state.ext);
+            }
             let input = usercmd_to_pmove_input(&cmd);
 
             let run = !self.config.optimize_prediction
@@ -1145,6 +1268,7 @@ impl PredictionState {
                 physics_time,
                 cg_time,
                 authoritative_ps.origin,
+                &self.splines,
             );
             pm_state.origin = origin;
             if delta_angles.y != 0.0 {
@@ -1209,6 +1333,7 @@ impl PredictionState {
             frame.physics_time,
             cg_old_time,
             authoritative_ps.origin,
+            &self.splines,
         );
         if old_origin != adjusted {
             self.miss(SHOWMISS_ERRORS, || "Prediction error.".to_owned());
@@ -1248,6 +1373,7 @@ fn fill_colliders_with_movers_at(
     entities: &[EntityState],
     time: i32,
     local_client: i32,
+    splines: &SplinePaths,
     mover_indices: &mut Vec<usize>,
     out: &mut Vec<DynamicEntityCollider>,
 ) -> bool {
@@ -1292,8 +1418,8 @@ fn fill_colliders_with_movers_at(
         out.push(DynamicEntityCollider::InlineModel {
             entity_num: m.number,
             model_idx: m.modelindex as usize,
-            origin: bg_evaluate_trajectory(&m.pos, time),
-            angles_deg: bg_evaluate_trajectory(&m.apos, time),
+            origin: entity_origin_at(m, time, splines),
+            angles_deg: entity_angles_at(m, time, splines),
         });
     }
     true
@@ -1301,9 +1427,11 @@ fn fill_colliders_with_movers_at(
 
 #[cfg(test)]
 mod tests {
+    use etgold_net::{Trajectory, TrajectoryType};
     use etgold_physics::{ENTITYNUM_NONE, MAX_SPRINT_TIME};
 
     use super::*;
+    use crate::interp::normalize_angle_360;
 
     fn standing_player_state(origin: Vec3, command_time: i32) -> PlayerState {
         let mut ps = PlayerState {
@@ -1565,5 +1693,210 @@ mod tests {
         assert_eq!(touch_trigger_prediction(&ps, &[near, far, built]), vec![70]);
         ps.stats[STAT_HEALTH] = 0;
         assert!(touch_trigger_prediction(&ps, &[near]).is_empty());
+    }
+
+    /// Hold fire with the mobile MG42 (`WP_MOBILE_MG42 = 30`) at `tick * 8` ms.
+    fn mg42_fire(tick: i32) -> UserCmd {
+        let input = PmoveInput {
+            server_time: tick * 8,
+            buttons: Buttons::ATTACK,
+            weapon: 30,
+            ..PmoveInput::default()
+        };
+        pmove_input_to_usercmd(&input, 30)
+    }
+
+    #[test]
+    fn replay_carries_pmove_ext_after_bursts_and_snapshot_corrections() {
+        let cm = ClipMap::empty();
+        let cfg = PmoveConfig {
+            pmove_fixed: true,
+            pmove_msec: 8,
+            ..PmoveConfig::default()
+        };
+        let mut initial = standing_player_state(Vec3::new(0.0, 0.0, 1000.0), 0);
+        initial.weapon = 30;
+        initial.weapons[0] = 1 << 30;
+        initial.ammoclip[30] = 150;
+        initial.ammo[30] = 300;
+        let cmds: Vec<UserCmd> = (1..=12).map(mg42_fire).collect();
+
+        // The server runs every command once; the MG42 heat lives only in `pmoveExt_t`.
+        let mut server = player_state_to_pmove(&initial);
+        let mut server_after = Vec::new();
+        for cmd in &cmds {
+            pmove(&mut server, &usercmd_to_pmove_input(cmd), &cm, &cfg);
+            server_after.push(server.clone());
+        }
+        let snapshot = |pm: &PmovePlayerState| {
+            let mut ps = initial.clone();
+            apply_pmove_to_player_state(pm, &mut ps);
+            ps
+        };
+        let heat = |p: &PredictionState| p.predicted_pmove_state().ext.weap_heat[30];
+
+        let mut predictor = PredictionState::new(cfg);
+        for cmd in &cmds[..4] {
+            predictor.record_usercmd(*cmd);
+        }
+        predictor.predict_player_state(&initial, 4 * 8, &cm, &[]);
+        let expected = server_after[3].ext.weap_heat[30];
+        assert!((heat(&predictor) - expected).abs() < 1e-3);
+
+        // A burst of eight commands before the next prediction, which acknowledges command 4:
+        // every new command starts from the ext the last prediction ended with.
+        for cmd in &cmds[4..] {
+            predictor.record_usercmd(*cmd);
+        }
+        predictor.predict_player_state(&snapshot(&server_after[3]), 12 * 8, &cm, &[]);
+        let expected = server_after[11].ext.weap_heat[30];
+        assert!(expected > 60.0, "two MG42 shots: {expected}");
+        let predicted = heat(&predictor);
+        assert!((predicted - expected).abs() < 1e-3, "{predicted}");
+
+        // The server corrects command 8 (the gun is ready 40ms earlier, so command 9 fires):
+        // commands 9..=12 replay from the corrected state and carry the new heat forward.
+        let mut corrected = server_after[7].clone();
+        corrected.weapon_time -= 40;
+        let mut resim = corrected.clone();
+        for cmd in &cmds[8..] {
+            pmove(&mut resim, &usercmd_to_pmove_input(cmd), &cm, &cfg);
+        }
+        predictor.predict_player_state(&snapshot(&corrected), 12 * 8, &cm, &[]);
+        let expected = resim.ext.weap_heat[30];
+        assert!(expected > server_after[11].ext.weap_heat[30] + 40.0);
+        let predicted = heat(&predictor);
+        assert!((predicted - expected).abs() < 1e-3, "{predicted}");
+    }
+
+    fn aim(server_time: i32, pitch: f32, yaw: f32) -> UserCmd {
+        let input = PmoveInput {
+            server_time,
+            angles: Vec3::new(pitch, yaw, 0.0),
+            ..PmoveInput::default()
+        };
+        pmove_input_to_usercmd(&input, 0)
+    }
+
+    fn mounted(flags: EntityFlags, view: Vec3) -> PlayerState {
+        let mut ps = standing_player_state(Vec3::new(0.0, 0.0, 1000.0), 1000);
+        ps.e_flags = flags.bits() as i32;
+        ps.viewangles = view;
+        ps
+    }
+
+    #[test]
+    fn mounted_mg42_and_tank_mg_view_limits_come_from_the_mounted_entity() {
+        let cm = ClipMap::empty();
+        let cfg = PmoveConfig {
+            pmove_fixed: true,
+            pmove_msec: 8,
+            ..PmoveConfig::default()
+        };
+
+        // Fixed MG42 (entity 80): `origin2 = (harc 30, varc 20)`, centred on yaw 200.
+        let gun = EntityState {
+            number: 80,
+            origin2: Vec3::new(30.0, 20.0, 0.0),
+            angles2: Vec3::new(0.0, 200.0, 0.0),
+            ..EntityState::default()
+        };
+        let entities = [gun];
+        let frame = PredictionFrame {
+            physics_time: 1000,
+            cg_time: 1160,
+            entities: &entities,
+        };
+        let mut ps = mounted(EntityFlags::MG42_ACTIVE, Vec3::new(0.0, 200.0, 0.0));
+        ps.viewlocked_ent_num = 80;
+        let mut predictor = PredictionState::new(cfg);
+        for tick in 1..=20 {
+            predictor.record_usercmd(aim(1000 + tick * 8, 0.0, 250.0));
+        }
+        // Turning at `MG42_YAWSPEED` until the 30-degree arc stops it at 230.
+        let yaw = predictor.predict(&ps, &frame, &cm, &[]).viewangles.y;
+        assert!((normalize_angle_360(yaw) - 230.0).abs() < 0.1, "{yaw}");
+
+        // `cg_nopredict`: the latest command turns the gun as far as the time it covers allows
+        // (50ms at 300 deg/s), inside the gun's arc.
+        let mut predictor = PredictionState::new(cfg);
+        predictor.config.no_predict = true;
+        predictor.record_usercmd(aim(1050, 0.0, 210.0));
+        let yaw = predictor.predict(&ps, &frame, &cm, &[]).viewangles.y;
+        assert!((normalize_angle_360(yaw) - 210.0).abs() < 0.1, "{yaw}");
+
+        // Tank MG on a tank pitched 10 degrees, aiming 60 degrees off its yaw: the pitch limit is
+        // `14 + cos(60) * 10 = 19` on every command (re-seeded, no decay toward 14).
+        let tank = EntityState {
+            number: 70,
+            apos: Trajectory {
+                tr_base: Vec3::new(10.0, 45.0, 0.0),
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        };
+        let entities = [tank];
+        let frame = PredictionFrame {
+            physics_time: 1000,
+            cg_time: 1080,
+            entities: &entities,
+        };
+        let ps = mounted(EntityFlags::MOUNTEDTANK, Vec3::new(0.0, 105.0, 0.0));
+        let mut predictor = PredictionState::new(cfg);
+        predictor.local_tag_parent = Some(70);
+        for tick in 1..=10 {
+            predictor.record_usercmd(aim(1000 + tick * 8, 40.0, 105.0));
+        }
+        let pitch = predictor.predict(&ps, &frame, &cm, &[]).viewangles.x;
+        assert!((pitch - 19.0).abs() < 0.1, "{pitch}");
+    }
+
+    #[test]
+    fn spline_movers_collide_where_their_path_puts_them() {
+        let lump: [&[(&str, &str)]; 2] = [
+            &[
+                ("classname", "info_train_spline_main"),
+                ("targetname", "a"),
+                ("target", "b"),
+                ("origin", "0 0 0"),
+            ],
+            &[
+                ("classname", "info_train_spline_main"),
+                ("targetname", "b"),
+                ("origin", "0 256 0"),
+            ],
+        ];
+        let splines = SplinePaths::from_map_entities(lump.iter().map(|e| e.iter().copied()));
+        let truck = EntityState {
+            number: 60,
+            e_type: ET_MOVER,
+            solid: SOLID_BMODEL,
+            modelindex: 3,
+            effect2_time: 1,
+            pos: Trajectory {
+                tr_type: TrajectoryType::Spline,
+                tr_type_raw: TrajectoryType::Spline.as_i32(),
+                tr_time: 1000,
+                tr_duration: 1000,
+                tr_base: Vec3::ZERO,
+                tr_delta: Vec3::new(999.0, 0.0, 0.0),
+            },
+            ..EntityState::default()
+        };
+        let (mut indices, mut out) = (Vec::new(), Vec::new());
+        let entities = [truck];
+        assert!(fill_colliders_with_movers_at(
+            &[],
+            &entities,
+            1500,
+            0,
+            &splines,
+            &mut indices,
+            &mut out,
+        ));
+        let DynamicEntityCollider::InlineModel { origin, .. } = out[0] else {
+            panic!("expected an inline model collider, got {:?}", out[0]);
+        };
+        assert!((origin - Vec3::new(0.0, 128.0, 0.0)).length() < 1e-3);
     }
 }
