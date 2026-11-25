@@ -4,13 +4,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use bevy_egui::{EguiContext, egui};
 use bevy_seedling::context::SampleRate;
 use bevy_seedling::prelude::{AudioSample, SamplePlayer};
 use etgold_cgame::{Team, VoiceChatMode};
 
 use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, AnnouncerState};
 use crate::audio::buses::{AudioBus, AudioMixGains};
-use crate::audio::cache::{AudioVfs, normalize_sound_path};
+use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path};
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags};
 use crate::audio::et_pos_to_bevy;
 use crate::audio::music::{MusicAction, MusicCommand, MusicState};
@@ -33,10 +34,140 @@ use crate::cmd::LocalCommandEvent;
 use crate::input::ConsoleCommandEvent;
 use crate::render::LoadMapRequest;
 use crate::ui::console::ConsolePrintEvent;
-use crate::ui::{ChatChannel, ChatEntry, CvarStore, HudViewModel};
+use crate::ui::{ChatChannel, ChatEntry, CvarStore, HudViewModel, UiScreen};
 
 /// Seconds a voice chat line stays in the HUD chat.
 const VOICE_CHAT_TTL_SECS: f32 = 10.0;
+
+/// Stock W:ET main menu / server browser background music track
+/// (`ui/global.menu`: `playlooped "sound/music/menu_server.wav"`).
+pub const MENU_MUSIC_TRACK: &str = "sound/music/menu_server.wav";
+
+/// Key in `egui::Context` temporary storage for UI sound cues queued by widget helpers.
+const EGUI_PENDING_UI_AUDIO_KEY: &str = "etgold_pending_ui_audio";
+
+/// Returns `true` when `screen` should play the main-menu background music loop.
+#[must_use]
+pub const fn is_menu_music_screen(screen: UiScreen) -> bool {
+    matches!(screen, UiScreen::MainMenu | UiScreen::ServerBrowser)
+}
+
+/// Stock W:ET UI menu sound cues played on [`AudioBus::Ui`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum UiAudioCue {
+    /// Hover / focus tick (`sound/menu/filter.wav`).
+    Hover,
+    /// Button click / selection (`sound/menu/select.wav`).
+    Select,
+    /// Cancel / back / close action (`sound/menu/cancel.wav`).
+    Cancel,
+}
+
+impl UiAudioCue {
+    /// Canonical stock W:ET VFS path for this UI sound cue.
+    #[must_use]
+    pub const fn sound_path(self) -> &'static str {
+        match self {
+            Self::Hover => "sound/menu/filter.wav",
+            Self::Select => "sound/menu/select.wav",
+            Self::Cancel => "sound/menu/cancel.wav",
+        }
+    }
+}
+
+/// Queue of pending UI audio cues flushed into [`PlaySoundEvent`] on [`AudioBus::Ui`] each frame.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct PendingUiAudio {
+    cues: Vec<UiAudioCue>,
+}
+
+impl PendingUiAudio {
+    /// Queues a UI sound cue to be played on the next audio flush.
+    pub fn push(&mut self, cue: UiAudioCue) {
+        self.cues.push(cue);
+    }
+
+    /// Drains all queued UI sound cues.
+    pub fn drain(&mut self) -> std::vec::Drain<'_, UiAudioCue> {
+        self.cues.drain(..)
+    }
+
+    /// Returns `true` if no UI sound cues are queued.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.cues.is_empty()
+    }
+
+    /// Number of queued UI sound cues.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.cues.len()
+    }
+}
+
+/// Queues a [`UiAudioCue`] inside an `egui::Context` so UI widgets in `ui/theme.rs` can play
+/// authentic W:ET menu sounds without every caller injecting `MessageWriter<PlaySoundEvent>`.
+pub fn queue_egui_ui_audio(ctx: &egui::Context, cue: UiAudioCue) {
+    let key = egui::Id::new(EGUI_PENDING_UI_AUDIO_KEY);
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<UiAudioCue>>(key)
+            .push(cue);
+    });
+}
+
+/// Drains all [`UiAudioCue`]s queued inside `ctx`.
+#[must_use]
+pub fn drain_egui_ui_audio(ctx: &egui::Context) -> Vec<UiAudioCue> {
+    let key = egui::Id::new(EGUI_PENDING_UI_AUDIO_KEY);
+    ctx.data_mut(|data| {
+        let queue = data.get_temp_mut_or_default::<Vec<UiAudioCue>>(key);
+        std::mem::take(queue)
+    })
+}
+
+/// Flushes UI audio cues from [`PendingUiAudio`] and active `egui` contexts into
+/// [`PlaySoundEvent`]s on [`AudioBus::Ui`], deduplicating identical cues within a single frame.
+pub fn flush_pending_ui_audio(
+    mut pending: ResMut<PendingUiAudio>,
+    mut egui_contexts: Query<&mut EguiContext>,
+    mut sounds: MessageWriter<PlaySoundEvent>,
+) {
+    for mut ctx in &mut egui_contexts {
+        for cue in drain_egui_ui_audio(ctx.get_mut()) {
+            pending.push(cue);
+        }
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let mut emitted = [false; 3];
+    for cue in pending.drain() {
+        let slot = match cue {
+            UiAudioCue::Hover => 0,
+            UiAudioCue::Select => 1,
+            UiAudioCue::Cancel => 2,
+        };
+        if emitted[slot] {
+            continue;
+        }
+        emitted[slot] = true;
+        sounds.write(PlaySoundEvent::Global {
+            path: cue.sound_path().to_owned(),
+            volume: 1.0,
+            bus: AudioBus::Ui,
+        });
+    }
+}
+
+/// Clears [`SoundCache`] whenever [`AudioVfs`] is mounted or remounted so sounds requested before
+/// VFS initialization or `.pk3` downloads are never permanently tombstoned.
+pub fn clear_sound_cache_on_vfs_change(vfs: Option<Res<AudioVfs>>, mut cache: ResMut<SoundCache>) {
+    if let Some(vfs) = vfs
+        && vfs.is_changed()
+    {
+        cache.clear();
+    }
+}
 
 /// Bare map name (`maps/Oasis.bsp` -> `oasis`).
 #[must_use]
@@ -73,12 +204,7 @@ pub fn load_map_audio_scripts(
         map = Some(bare_map_name(&req.map));
     }
     let Some(map) = map else { return };
-    for s in &mut speakers.speakers {
-        if let Some(e) = s.emitter.take() {
-            despawn_sound(&mut commands, e);
-        }
-    }
-    speakers.speakers.clear();
+    speakers.clear(&mut commands);
     let Some(vfs) = vfs else { return };
     scripts.load_for_map(&vfs.0, &map);
     let path = format!("sound/maps/{map}.sps");
@@ -255,7 +381,20 @@ pub struct MusicPlayer {
     pub state: MusicState,
     entity: Option<Entity>,
     seen_alive: bool,
-    cached: Option<(String, Handle<AudioSample>)>,
+    cached: Option<(String, NonZeroU32, Handle<AudioSample>)>,
+    pending_play: Option<String>,
+    menu_music_active: bool,
+}
+
+/// Wraps PCM WAV bytes in a [`StreamedWav`] resampled to `out_rate` and builds an [`AudioSample`]
+/// advertising that exact output sample rate so Firewheel plays at native pitch/tempo.
+#[must_use]
+pub(crate) fn build_streamed_music_sample(
+    bytes: Arc<[u8]>,
+    out_rate: NonZeroU32,
+) -> Option<AudioSample> {
+    let res = StreamedWav::new(bytes, out_rate)?;
+    Some(AudioSample::new(res, out_rate))
 }
 
 /// Loads a music track: PCM WAV is streamed ([`StreamedWav`]); other formats use the cache.
@@ -277,20 +416,21 @@ fn load_music_track(
         };
         if !wav.is_empty()
             && let Ok(bytes) = vfs.0.read_bytes(&wav)
-            && let Some(res) = StreamedWav::new(Arc::from(bytes), rate)
+            && let Some(sample) = build_streamed_music_sample(Arc::from(bytes), rate)
         {
-            let src_rate = NonZeroU32::new(res.info().sample_rate).unwrap_or(rate);
-            return Some(assets.add(AudioSample::new(res, src_rate)));
+            return Some(assets.add(sample));
         }
     }
     loader.load(&path)
 }
 
-/// Applies music commands, restarts loops / queued tracks, and drives the music fades.
+/// Applies music commands, manages main-menu background music, restarts loops / queued tracks,
+/// and drives music fades.
 #[allow(clippy::too_many_arguments)]
 pub fn drive_music(
     mut commands: Commands,
     time: Res<Time<Real>>,
+    screen: Option<Res<State<UiScreen>>>,
     mut music_cmds: MessageReader<MusicCommand>,
     mut local_cmds: MessageReader<LocalCommandEvent>,
     mut player: ResMut<MusicPlayer>,
@@ -322,6 +462,32 @@ pub fn drive_music(
         }
     }
     let p = &mut *player;
+    if vfs.as_ref().is_some_and(|v| v.is_changed()) {
+        p.cached = None;
+        if p.menu_music_active && p.state.current.is_none() {
+            p.menu_music_active = false;
+        }
+    }
+
+    if let Some(screen) = screen.as_deref() {
+        if is_menu_music_screen(*screen.get()) {
+            if !p.menu_music_active && vfs.is_some() && sample_rate.is_some() {
+                p.menu_music_active = true;
+                actions.extend(p.state.apply(
+                    &MusicCommand::Start {
+                        intro: MENU_MUSIC_TRACK.to_owned(),
+                        loop_track: MENU_MUSIC_TRACK.to_owned(),
+                        fade_in_ms: 0,
+                    },
+                    now,
+                ));
+            }
+        } else if p.menu_music_active {
+            p.menu_music_active = false;
+            actions.extend(p.state.apply(&MusicCommand::Stop { fade_out_ms: 0 }, now));
+        }
+    }
+
     for cmd in &cmds {
         actions.extend(p.state.apply(cmd, now));
     }
@@ -336,9 +502,14 @@ pub fn drive_music(
     }
     actions.extend(p.state.tick(now));
 
-    let rate = sample_rate.map_or(NonZeroU32::new(48_000).unwrap_or(NonZeroU32::MIN), |r| {
-        r.get()
-    });
+    let rate = sample_rate.as_deref().map(SampleRate::get);
+    if actions.is_empty()
+        && rate.is_some()
+        && let Some(path) = p.pending_play.take()
+    {
+        actions.push(MusicAction::Play { path });
+    }
+
     for action in actions {
         match action {
             MusicAction::Play { path } => {
@@ -346,8 +517,16 @@ pub fn drive_music(
                     despawn_sound(&mut commands, e);
                 }
                 p.seen_alive = false;
+                let Some(rate) = rate else {
+                    // Defer StreamedWav initialization until bevy_seedling inserts SampleRate.
+                    p.pending_play = Some(path);
+                    continue;
+                };
+                p.pending_play = None;
                 let handle = match &p.cached {
-                    Some((cached, h)) if *cached == path => Some(h.clone()),
+                    Some((cached, cached_rate, h)) if *cached == path && *cached_rate == rate => {
+                        Some(h.clone())
+                    }
                     _ => assets.as_deref_mut().and_then(|assets| {
                         load_music_track(&path, vfs.as_deref(), assets, rate, &mut loader)
                     }),
@@ -356,7 +535,7 @@ pub fn drive_music(
                     p.state.current = None;
                     continue;
                 };
-                p.cached = Some((path, handle.clone()));
+                p.cached = Some((path, rate, handle.clone()));
                 p.entity = Some(spawn_global_player(
                     &mut commands,
                     handle,
@@ -366,6 +545,7 @@ pub fn drive_music(
                 ));
             }
             MusicAction::Stop => {
+                p.pending_play = None;
                 if let Some(e) = p.entity.take() {
                     despawn_sound(&mut commands, e);
                 }
@@ -494,10 +674,266 @@ pub fn handle_say_player_class(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_seedling::firewheel::sample_resource::SampleResourceInfo;
+    use etgold_vfs::{Vfs, VfsConfig};
+
+    fn test_pcm_wav(channels: u16, rate: u32, samples: &[i16]) -> Vec<u8> {
+        let data_len = (samples.len() * 2) as u32;
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&(36 + data_len).to_le_bytes());
+        v.extend_from_slice(b"WAVEfmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&channels.to_le_bytes());
+        v.extend_from_slice(&rate.to_le_bytes());
+        v.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+        v.extend_from_slice(&(channels * 2).to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&data_len.to_le_bytes());
+        for s in samples {
+            v.extend_from_slice(&s.to_le_bytes());
+        }
+        v
+    }
+
+    fn temp_vfs_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold-audio-runtime-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn map_names_are_bare() {
         assert_eq!(bare_map_name("maps/Oasis.bsp"), "oasis");
         assert_eq!(bare_map_name("goldrush"), "goldrush");
+    }
+
+    #[test]
+    fn streamed_wav_audio_sample_matches_output_sample_rate() {
+        let wav_bytes = test_pcm_wav(1, 22_050, &[0i16; 441]);
+        for raw_rate in [44_100u32, 48_000u32] {
+            let out_rate = NonZeroU32::new(raw_rate).unwrap();
+            let sample = build_streamed_music_sample(Arc::from(wav_bytes.clone()), out_rate)
+                .expect("valid PCM WAV should construct streamed AudioSample");
+            let resource = sample.get();
+            assert_eq!(
+                resource.sample_rate(),
+                Some(out_rate),
+                "StreamedWav must report resampled output rate"
+            );
+            assert_eq!(
+                sample.original_sample_rate(),
+                out_rate,
+                "AudioSample must report StreamedWav output rate to avoid double resampling"
+            );
+            assert_eq!(resource.len_frames(), 441 * u64::from(raw_rate) / 22_050);
+        }
+    }
+
+    #[test]
+    fn sound_cache_clears_automatically_when_audio_vfs_changes() {
+        let root = temp_vfs_dir("cache-reset");
+        let base = root.join("base");
+        let home = root.join("home");
+        std::fs::create_dir_all(base.join("etmain")).unwrap();
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+
+        let mut app = App::new();
+        app.init_resource::<SoundCache>()
+            .add_systems(Update, clear_sound_cache_on_vfs_change);
+
+        // Sound requested before VFS mount is tombstoned.
+        assert!(
+            app.world_mut()
+                .resource_mut::<SoundCache>()
+                .load_or_get("sound/menu/select.wav", None, None, None)
+                .is_none()
+        );
+        assert!(
+            app.world()
+                .resource::<SoundCache>()
+                .is_missing("sound/menu/select.wav")
+        );
+        app.update();
+        assert_eq!(app.world().resource::<SoundCache>().missing_count(), 1);
+
+        // Mounting AudioVfs triggers is_changed() and clears tombstones.
+        let vfs1 = Arc::new(Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap());
+        app.insert_resource(AudioVfs::new(vfs1));
+        app.update();
+        assert_eq!(app.world().resource::<SoundCache>().missing_count(), 0);
+        assert!(
+            !app.world()
+                .resource::<SoundCache>()
+                .is_missing("sound/menu/select.wav")
+        );
+
+        // Unchanged AudioVfs preserves tombstones across frames.
+        assert!(
+            app.world_mut()
+                .resource_mut::<SoundCache>()
+                .load_or_get("sound/custom/downloaded.wav", None, None, None)
+                .is_none()
+        );
+        app.update();
+        assert_eq!(app.world().resource::<SoundCache>().missing_count(), 1);
+
+        // Remounting AudioVfs clears tombstones again.
+        let vfs2 = Arc::new(Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap());
+        app.insert_resource(AudioVfs::new(vfs2));
+        app.update();
+        assert_eq!(app.world().resource::<SoundCache>().missing_count(), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn drive_music_waits_for_sample_rate_and_tracks_menu_screen_lifecycle() {
+        let root = temp_vfs_dir("menu-music");
+        let base = root.join("base");
+        let home = root.join("home");
+        std::fs::create_dir_all(base.join("etmain/sound/music")).unwrap();
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+        std::fs::write(
+            base.join("etmain/sound/music/menu_server.wav"),
+            test_pcm_wav(2, 22_050, &[0i16; 2 * 220]),
+        )
+        .unwrap();
+        let vfs = Arc::new(Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap());
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<Assets<AudioSample>>()
+            .init_resource::<SoundCache>()
+            .init_resource::<AudioMixGains>()
+            .init_resource::<MusicPlayer>()
+            .insert_resource(AudioVfs::new(vfs))
+            .add_message::<MusicCommand>()
+            .add_message::<LocalCommandEvent>()
+            .add_message::<ClearLoopingSoundsEvent>()
+            .add_systems(Update, drive_music);
+
+        // Before SampleRate exists: menu music must wait rather than fall back to 48_000 Hz.
+        app.update();
+        assert!(app.world().resource::<MusicPlayer>().entity.is_none());
+        assert!(
+            app.world()
+                .resource::<MusicPlayer>()
+                .state
+                .current
+                .is_none()
+        );
+
+        // Explicit start command before SampleRate is deferred, not initialized at a guessed rate.
+        app.world_mut().write_message(MusicCommand::Start {
+            intro: MENU_MUSIC_TRACK.to_owned(),
+            loop_track: MENU_MUSIC_TRACK.to_owned(),
+            fade_in_ms: 0,
+        });
+        app.update();
+        assert!(app.world().resource::<MusicPlayer>().entity.is_none());
+        assert_eq!(
+            app.world().resource::<MusicPlayer>().pending_play.as_deref(),
+            Some(MENU_MUSIC_TRACK)
+        );
+
+        // Once the real SampleRate resource arrives, StreamedWav uses that exact rate.
+        let out_rate = NonZeroU32::new(44_100).unwrap();
+        app.insert_resource(SampleRate::new(out_rate));
+        app.update();
+        let menu_entity = app
+            .world()
+            .resource::<MusicPlayer>()
+            .entity
+            .expect("music should spawn once SampleRate is ready");
+        assert!(app.world().resource::<MusicPlayer>().pending_play.is_none());
+        let assets = app.world().resource::<Assets<AudioSample>>();
+        assert_eq!(assets.len(), 1);
+        let (_, sample) = assets.iter().next().unwrap();
+        assert_eq!(sample.original_sample_rate(), out_rate);
+        assert_eq!(sample.get().sample_rate(), Some(out_rate));
+
+        // Transitioning MainMenu -> ServerBrowser keeps the same music stream playing.
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::ServerBrowser);
+        app.update();
+        assert_eq!(
+            app.world().resource::<MusicPlayer>().entity,
+            Some(menu_entity)
+        );
+
+        // Entering Connecting stops menu music cleanly.
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::Connecting);
+        app.update();
+        assert!(app.world().resource::<MusicPlayer>().entity.is_none());
+        assert!(
+            app.world()
+                .resource::<MusicPlayer>()
+                .state
+                .current
+                .is_none()
+        );
+
+        // Returning to MainMenu (disconnect) restores looping menu music.
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::MainMenu);
+        app.update();
+        let player = app.world().resource::<MusicPlayer>();
+        assert!(player.entity.is_some());
+        assert_eq!(player.state.current.as_deref(), Some(MENU_MUSIC_TRACK));
+        assert_eq!(player.state.loop_track.as_deref(), Some(MENU_MUSIC_TRACK));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pending_ui_audio_emits_deduplicated_ui_bus_sounds() {
+        #[derive(Resource, Default)]
+        struct Collected(Vec<(String, AudioBus)>);
+
+        fn collect(mut reader: MessageReader<PlaySoundEvent>, mut out: ResMut<Collected>) {
+            for ev in reader.read() {
+                if let PlaySoundEvent::Global { path, bus, .. } = ev {
+                    out.0.push((path.clone(), *bus));
+                }
+            }
+        }
+
+        let mut app = App::new();
+        app.init_resource::<PendingUiAudio>()
+            .init_resource::<Collected>()
+            .add_message::<PlaySoundEvent>()
+            .add_systems(Update, (flush_pending_ui_audio, collect).chain());
+
+        {
+            let mut pending = app.world_mut().resource_mut::<PendingUiAudio>();
+            pending.push(UiAudioCue::Hover);
+            pending.push(UiAudioCue::Hover);
+            pending.push(UiAudioCue::Select);
+            pending.push(UiAudioCue::Cancel);
+        }
+        app.update();
+
+        let emitted = &app.world().resource::<Collected>().0;
+        assert_eq!(
+            emitted.as_slice(),
+            &[
+                ("sound/menu/filter.wav".to_owned(), AudioBus::Ui),
+                ("sound/menu/select.wav".to_owned(), AudioBus::Ui),
+                ("sound/menu/cancel.wav".to_owned(), AudioBus::Ui),
+            ]
+        );
     }
 }

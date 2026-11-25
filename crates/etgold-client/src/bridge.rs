@@ -21,7 +21,10 @@ use etgold_shader::ShaderLibrary;
 use etgold_vfs::{Vfs, VfsConfig};
 use tracing::{debug, info, warn};
 
-use crate::audio::{AudioBusVolumes, AudioVfs, PlaySoundEvent};
+use crate::audio::{
+    AudioVfs, ClearLoopingSoundsEvent, MusicCommand, PlaySoundEvent, ScriptSpeakers,
+    is_menu_music_screen,
+};
 use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputSettings};
 use crate::render::{LoadMapRequest, MapVfsResource, RenderSettings, VisualPreset};
@@ -29,13 +32,12 @@ use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
     ChatChannel, ChatSubmitEvent, CvarStore, DownloadOverlayState, EtDataPathConfirmedEvent,
     GraphicsPreset, GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel, PlayerClass,
-    ServerBrowserActionEvent, ServerBrowserState, SettingsDraft, Team, UiScreen, VoteActionEvent,
-    VsayEvent,
+    ServerBrowserActionEvent, ServerBrowserState, Team, UiScreen, VoteActionEvent, VsayEvent,
 };
 use crate::vfx::VfxQuality;
 
 use self::master::MasterRefresh;
-use self::net_loop::{LinkState, LiveFrame};
+use self::net_loop::{LinkPhase, LinkState, LiveFrame};
 use self::world::LiveWorld;
 
 /// Active client gameplay runtime hosting `etgold-cgame` state and the live network client.
@@ -90,7 +92,7 @@ impl Plugin for EtBridgePlugin {
                 (
                     handle_vfs_path_confirmed_system,
                     sync_graphics_preset_system,
-                    sync_settings_to_audio_and_input_system,
+                    sync_cvars_to_input_system,
                     sync_visual_preset_cvar_system,
                     handle_browser_and_match_actions_system.before(CmdSystems::Execute),
                     net_loop::finish_loading_system,
@@ -271,19 +273,9 @@ pub fn register_cgame_cvars(reg: &mut CvarRegistry) {
     }
 }
 
-fn sync_settings_to_audio_and_input_system(
-    cvars: Res<CvarStore>,
-    settings_draft: Res<SettingsDraft>,
-    mut audio_volumes: ResMut<AudioBusVolumes>,
-    mut input_settings: ResMut<InputSettings>,
-) {
-    if settings_draft.is_changed() {
-        audio_volumes.master = settings_draft.master_volume;
-        audio_volumes.effects = settings_draft.sfx_volume;
-        audio_volumes.music = settings_draft.music_volume;
-        audio_volumes.voice = settings_draft.voice_volume;
-        audio_volumes.ui = settings_draft.ui_volume;
-    }
+/// Keeps input settings synced with `CvarStore`. Audio bus volumes are synced solely from
+/// `CvarStore` via `crate::audio::settings::sync_volume_cvars`.
+fn sync_cvars_to_input_system(cvars: Res<CvarStore>, mut input_settings: ResMut<InputSettings>) {
     if cvars.is_changed() {
         input_settings.sync_from_cvars(&cvars.0);
     }
@@ -318,13 +310,19 @@ fn sync_visual_preset_cvar_system(
 }
 
 /// Handles map loading, connection, and network query commands resolved by the command buffer.
+#[allow(clippy::too_many_arguments)]
 fn handle_bridge_local_commands_system(
+    mut commands: Commands,
     time: Res<Time<Real>>,
     cvars: Res<CvarStore>,
+    screen: Res<State<UiScreen>>,
     mut reader: MessageReader<LocalCommandEvent>,
     mut load_map_writer: MessageWriter<LoadMapRequest>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut session: ResMut<ClientGameSession>,
+    mut speakers: Option<ResMut<ScriptSpeakers>>,
+    mut clear_sounds: MessageWriter<ClearLoopingSoundsEvent>,
+    mut music: MessageWriter<MusicCommand>,
     mut console: MessageWriter<ConsolePrintEvent>,
 ) {
     let now = time.elapsed_secs_f64();
@@ -335,6 +333,11 @@ fn handle_bridge_local_commands_system(
             "map" | "devmap" if !arg.is_empty() => {
                 info!(map = arg, "Loading map via console command");
                 net_loop::disconnect(&mut session);
+                if let Some(speakers) = speakers.as_deref_mut() {
+                    speakers.clear(&mut commands);
+                }
+                clear_sounds.write(ClearLoopingSoundsEvent);
+                music.write(MusicCommand::Stop { fade_out_ms: 0 });
                 load_map_writer.write(LoadMapRequest {
                     map_name: arg.to_owned(),
                 });
@@ -351,7 +354,17 @@ fn handle_bridge_local_commands_system(
                 next_screen.set(UiScreen::Connecting);
             }),
             "disconnect" => {
+                let stop_session_music = session.is_connected()
+                    || session.link.phase != LinkPhase::Idle
+                    || !is_menu_music_screen(*screen.get());
                 net_loop::disconnect(&mut session);
+                if let Some(speakers) = speakers.as_deref_mut() {
+                    speakers.clear(&mut commands);
+                }
+                clear_sounds.write(ClearLoopingSoundsEvent);
+                if stop_session_music {
+                    music.write(MusicCommand::Stop { fade_out_ms: 0 });
+                }
                 next_screen.set(UiScreen::MainMenu);
                 Ok(())
             }

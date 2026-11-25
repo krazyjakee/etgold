@@ -242,6 +242,17 @@ impl ScriptSpeakers {
             .collect();
     }
 
+    /// Stops and despawns all active speaker emitters and clears the speaker list
+    /// (e.g., on map change or disconnect).
+    pub fn clear(&mut self, commands: &mut Commands) {
+        for speaker in &mut self.speakers {
+            if let Some(entity) = speaker.emitter.take() {
+                crate::audio::playback::despawn_sound(commands, entity);
+            }
+        }
+        self.speakers.clear();
+    }
+
     /// Number of looping emitters active right after load.
     #[must_use]
     pub fn initial_ambient_count(&self) -> usize {
