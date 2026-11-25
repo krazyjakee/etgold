@@ -20,6 +20,7 @@ pub mod image_quality;
 pub mod lighting;
 pub mod material;
 pub mod models;
+pub mod overhead;
 pub mod presets;
 pub mod shader_remap;
 pub mod sky;
@@ -117,6 +118,7 @@ impl Plugin for EtRenderPlugin {
         app.add_plugins((
             MaterialPlugin::<Q3EnhancedMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
+            overhead::OverheadSpritesPlugin,
         ))
         .insert_resource(RenderSettings::with_preset(self.initial_preset))
         .init_resource::<LoadedMapAssets>()

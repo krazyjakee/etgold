@@ -1,0 +1,867 @@
+//! Overhead world icons (#83): camera-facing billboard sprites floated over players
+//! (ET:Legacy `cg_players.c` `CG_PlayerSprites` / `CG_PlayerFloatSprite`).
+//!
+//! * Voice-chat sprites (`sprites/voiceChat`, `sprites/voiceMedic`, `sprites/voiceAmmo`, ... from
+//!   the sender's `.voice` script) for `cg_voiceSpriteTime` (doubled for medic / ammo calls, the
+//!   medic call is cleared once the caller is healed back to max health).
+//! * Revive cross over wounded teammates for a living medic (`sprites/medic_revive`), spawn
+//!   shield, connection-trouble, talk balloon, objective carrier and disguised-teammate markers.
+//! * `cg_dynamicIcons*`: icons shrink when players crowd together (`CG_PlayerDistanceScaling`).
+//!
+//! Sprites come from the VFS (shader's first stage image, else the shader name as an image path)
+//! with a procedural fallback. Fireteam sprites are drawn by `ui/fireteam.rs`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use etgold_cgame::{CGameModule, PlayerClass, Team};
+use etgold_net::PlayerState;
+use etgold_cvar::{CvarFlags, CvarRegistry};
+use etgold_physics::MASK_SOLID;
+
+use super::coords::et_to_bevy_pos;
+use super::fog::MapCollision;
+use super::sky::SkyPortalCamera;
+use super::MapVfsResource;
+use crate::audio::settings::voice_cvars;
+use crate::audio::voice::resolve_voice_chat;
+use crate::audio::{VoiceChatEvent, VoiceChatLists};
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::ui::CvarStore;
+use crate::ui::vfs_assets::load_vfs_image;
+
+/// `ET_PLAYER`.
+const ET_PLAYER: i32 = 1;
+/// `EF_DEAD`.
+pub const EF_DEAD: i32 = 0x0000_0001;
+/// `EF_TALK`: draw a talk balloon.
+pub const EF_TALK: i32 = 0x0000_0200;
+/// `EF_CONNECTION`: connection trouble sprite.
+pub const EF_CONNECTION: i32 = 0x0000_0400;
+/// `PW_INVULNERABLE`.
+pub const PW_INVULNERABLE: i32 = 1;
+/// `PW_REDFLAG`.
+pub const PW_REDFLAG: i32 = 5;
+/// `PW_BLUEFLAG`.
+pub const PW_BLUEFLAG: i32 = 6;
+/// `PW_OPS_DISGUISED`.
+pub const PW_OPS_DISGUISED: i32 = 7;
+/// `STAT_HEALTH`.
+pub const STAT_HEALTH: usize = 0;
+/// `STAT_PLAYER_CLASS`.
+pub const STAT_PLAYER_CLASS: usize = 4;
+/// `PERS_TEAM`.
+pub const PERS_TEAM: usize = 3;
+
+/// `cgs.media.medicIcon`.
+pub const VOICE_MEDIC_SHADER: &str = "sprites/voiceMedic";
+/// `cgs.media.ammoIcon`.
+pub const VOICE_AMMO_SHADER: &str = "sprites/voiceAmmo";
+/// `RT_SPRITE` radius used by `CG_PlayerFloatSprite`.
+pub const FLOAT_SPRITE_RADIUS: f32 = 6.66;
+/// Sprite slot offsets along the view right axis (`hPos`).
+const H_POS: [f32; 9] = [0.0, -13.0, 13.0, 0.0, -13.0, 13.0, 0.0, -13.0, 13.0];
+/// Sprite slot offsets in height (`vPos`).
+const V_POS: [f32; 9] = [0.0, 0.0, 0.0, 13.0, 13.0, 13.0, 26.0, 26.0, 26.0];
+/// Default eye height used for the enemy flag-carrier head visibility trace.
+const HEAD_HEIGHT: f32 = 40.0;
+
+/// One icon floated over a player's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OverheadIcon {
+    /// Carrying an objective (`sprites/objective`).
+    Objective,
+    /// Spawn protection (`sprites/shield`).
+    Invulnerable,
+    /// Wounded teammate a medic can revive (`sprites/medic_revive`).
+    Revive,
+    /// Connection trouble (`gfx/2d/net`).
+    Disconnect,
+    /// Voice chat sprite (shader from the `.voice` script).
+    Voice(String),
+    /// Typing a chat message (`sprites/balloon3`).
+    Talk,
+    /// Disguised teammate, don't shoot (`gfx/2d/friendlycross`).
+    Disguised,
+}
+
+impl OverheadIcon {
+    /// Shader / image path of the icon.
+    #[must_use]
+    pub fn shader(&self) -> &str {
+        match self {
+            Self::Objective => "sprites/objective",
+            Self::Invulnerable => "sprites/shield",
+            Self::Revive => "sprites/medic_revive",
+            Self::Disconnect => "gfx/2d/net",
+            Self::Voice(s) => s.as_str(),
+            Self::Talk => "sprites/balloon3",
+            Self::Disguised => "gfx/2d/friendlycross",
+        }
+    }
+}
+
+/// The viewing (local / predicted) player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpriteViewer {
+    /// `ps.persistant[PERS_TEAM]`.
+    pub team: Team,
+    /// `ps.stats[STAT_PLAYER_CLASS]`.
+    pub class: Option<PlayerClass>,
+    /// `ps.stats[STAT_HEALTH]`.
+    pub health: i32,
+}
+
+impl SpriteViewer {
+    /// Builds the viewer from the predicted player state.
+    #[must_use]
+    pub fn from_player_state(ps: &PlayerState) -> Self {
+        let stat = |i: usize| ps.stats.get(i).copied().map_or(0, i32::from);
+        Self {
+            team: Team::from_i32(ps.persistant.get(PERS_TEAM).copied().map_or(3, i32::from)),
+            class: PlayerClass::from_i32(stat(STAT_PLAYER_CLASS)),
+            health: stat(STAT_HEALTH),
+        }
+    }
+}
+
+/// The player an icon floats over.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SpriteTarget {
+    /// `cgs.clientinfo[].team`.
+    pub team: Team,
+    /// `currentState.eFlags`.
+    pub e_flags: i32,
+    /// `currentState.powerups`.
+    pub powerups: i32,
+    /// Active voice chat sprite shader (`cent->voiceChatSpriteTime > cg.time`).
+    pub voice_sprite: Option<String>,
+    /// For enemy objective carriers: whether their head is visible (trace).
+    pub head_visible: bool,
+}
+
+/// Base height of an icon above the origin (`56`, `8` once dead; the objective icon is placed
+/// before the dead adjustment).
+#[must_use]
+pub const fn icon_height(icon_is_objective: bool, dead: bool) -> f32 {
+    if dead && !icon_is_objective { 8.0 } else { 56.0 }
+}
+
+/// `CG_PlayerSprites`: icons in slot order (max 9, `CG_PlayerFloatSprite` drops the rest).
+/// Fireteam sprites are drawn by `ui/fireteam.rs`; shoutcaster-only icons are omitted.
+#[must_use]
+pub fn player_sprites(viewer: &SpriteViewer, target: &SpriteTarget) -> Vec<OverheadIcon> {
+    let mut icons = Vec::new();
+    let same_team = viewer.team == target.team;
+    let has = |pw: i32| target.powerups & (1 << pw) != 0;
+    let dead = target.e_flags & EF_DEAD != 0;
+
+    if has(PW_REDFLAG) || has(PW_BLUEFLAG) {
+        // Enemy carriers only show while their head is in sight.
+        if same_team || viewer.team == Team::Spectator || target.head_visible {
+            icons.push(OverheadIcon::Objective);
+        }
+    }
+
+    if viewer.team == Team::Spectator {
+        if target.e_flags & EF_CONNECTION != 0 {
+            icons.push(OverheadIcon::Disconnect);
+            return icons;
+        }
+        if has(PW_INVULNERABLE) {
+            icons.push(OverheadIcon::Invulnerable);
+        }
+        return icons;
+    }
+
+    if has(PW_INVULNERABLE) {
+        icons.push(OverheadIcon::Invulnerable);
+    }
+    // A living medic sees a revive icon over dead teammates not yet in limbo.
+    if dead && viewer.class == Some(PlayerClass::Medic) && viewer.health > 0 && same_team {
+        icons.push(OverheadIcon::Revive);
+    }
+    if target.e_flags & EF_CONNECTION != 0 {
+        icons.push(OverheadIcon::Disconnect);
+    }
+    if same_team && let Some(shader) = &target.voice_sprite {
+        icons.push(OverheadIcon::Voice(shader.clone()));
+    }
+    if target.e_flags & EF_TALK != 0 && same_team {
+        icons.push(OverheadIcon::Talk);
+    }
+    if has(PW_OPS_DISGUISED) && same_team {
+        icons.push(OverheadIcon::Disguised);
+    }
+    icons.truncate(H_POS.len());
+    icons
+}
+
+/// `CG_PlayerFloatSprite` offset of slot `slot` (ET space): `(right, up)` from the origin.
+/// `crouched` is `currentState.animMovetype != 0` (others are lowered by 18 units).
+#[must_use]
+pub fn sprite_slot_offset(slot: usize, height: f32, crouched: bool) -> Option<(f32, f32)> {
+    let h = *H_POS.get(slot)?;
+    let mut z = height + V_POS[slot];
+    if crouched {
+        z -= 18.0;
+    }
+    Some((h, z))
+}
+
+/// `CG_GetPlayerMaxHealth`: `100 + 10` per teammate medic (max 125), `+15` with Battle Sense
+/// level 3, `x1.12` for medics.
+#[must_use]
+pub fn player_max_health(team_medics: usize, battle_sense_level: u8, is_medic: bool) -> i32 {
+    let mut max = 100;
+    for _ in 0..team_medics {
+        max += 10;
+        if max >= 125 {
+            max = 125;
+            break;
+        }
+    }
+    if battle_sense_level >= 3 {
+        max += 15;
+    }
+    if is_medic {
+        max = (max as f32 * 1.12) as i32;
+    }
+    max
+}
+
+/// Dynamic icon cvars (`cg_dynamicIcons*`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DynamicIconCvars {
+    /// `cg_dynamicIcons`.
+    pub enabled: bool,
+    /// `cg_dynamicIconsDistance`.
+    pub distance: i32,
+    /// `cg_dynamicIconsSize`.
+    pub size: i32,
+    /// `cg_dynamicIconsMinScale`.
+    pub min_scale: f32,
+    /// `cg_dynamicIconsMaxScale`.
+    pub max_scale: f32,
+}
+
+impl Default for DynamicIconCvars {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            distance: 400,
+            size: 20,
+            min_scale: 0.5,
+            max_scale: 1.0,
+        }
+    }
+}
+
+impl DynamicIconCvars {
+    /// Reads the cvars (ET:Legacy defaults when unset).
+    #[must_use]
+    pub fn from_registry(reg: &CvarRegistry) -> Self {
+        let d = Self::default();
+        Self {
+            enabled: reg.get_i32("cg_dynamicIcons").unwrap_or(0) != 0,
+            distance: reg.get_i32("cg_dynamicIconsDistance").unwrap_or(d.distance),
+            size: reg.get_i32("cg_dynamicIconsSize").unwrap_or(d.size),
+            min_scale: reg.get_f32("cg_dynamicIconsMinScale").unwrap_or(d.min_scale),
+            max_scale: reg.get_f32("cg_dynamicIconsMaxScale").unwrap_or(d.max_scale),
+        }
+    }
+
+    /// Icon scale for a player at `pos` among `others` (`1.0` when disabled).
+    #[must_use]
+    pub fn icon_scale(&self, pos: glam::Vec3, others: impl IntoIterator<Item = glam::Vec3>) -> f32 {
+        if !self.enabled {
+            return 1.0;
+        }
+        player_distance_scaling(pos, others, self.distance, self.min_scale, self.max_scale)
+            * (self.size as f32 / 20.0)
+    }
+}
+
+/// `CG_PlayerDistanceScaling`: the smallest `distance / cg_dynamicIconsDistance` (2D) to any
+/// other player, clamped to `min_scale..=max_scale`.
+#[must_use]
+pub fn player_distance_scaling(
+    pos: glam::Vec3,
+    others: impl IntoIterator<Item = glam::Vec3>,
+    distance: i32,
+    min_scale: f32,
+    max_scale: f32,
+) -> f32 {
+    let mut scale_out = max_scale;
+    if min_scale == max_scale || distance <= 0 {
+        return scale_out;
+    }
+    let a = glam::Vec2::new(pos.x, pos.y);
+    for other in others {
+        let scale = a.distance(glam::Vec2::new(other.x, other.y)) / distance as f32;
+        if scale_out > scale {
+            if scale < min_scale {
+                return min_scale;
+            }
+            scale_out = scale;
+        }
+    }
+    scale_out
+}
+
+/// One client's voice sprite (`cent->voiceChatSprite*`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceSprite {
+    /// Sprite shader.
+    pub shader: String,
+    /// Expiry (real seconds).
+    pub until_secs: f64,
+    /// `voiceChatSpriteUninterruptible`: a medic call made at full health.
+    pub uninterruptible: bool,
+}
+
+/// Voice sprites per client slot, with the sprite shader (`CG_PlayVoiceChat`).
+#[derive(Resource, Debug, Default, Clone)]
+pub struct OverheadVoiceSprites {
+    /// Client slot -> sprite.
+    pub sprites: HashMap<i32, VoiceSprite>,
+}
+
+impl OverheadVoiceSprites {
+    /// Starts a voice sprite for `duration_ms` (already doubled for medic / ammo calls).
+    pub fn start(&mut self, client: i32, shader: &str, duration_ms: i32, now: f64, at_max_health: bool) {
+        let medic = shader.eq_ignore_ascii_case(VOICE_MEDIC_SHADER);
+        self.sprites.insert(
+            client,
+            VoiceSprite {
+                shader: shader.to_owned(),
+                until_secs: now + f64::from(duration_ms.max(0)) / 1000.0,
+                uninterruptible: medic && at_max_health,
+            },
+        );
+    }
+
+    /// The active sprite shader of `client` at `now`.
+    #[must_use]
+    pub fn active(&self, client: i32, now: f64) -> Option<&str> {
+        self.sprites
+            .get(&client)
+            .filter(|s| s.until_secs > now)
+            .map(|s| s.shader.as_str())
+    }
+
+    /// `CG_PlayerSprites` special case: a medic call ends once the caller is back at max health
+    /// (unless it was made at max health; that latch clears once health dips).
+    pub fn update_medic_call(&mut self, client: i32, health: i32, max_health: i32, now: f64) {
+        let Some(s) = self.sprites.get_mut(&client) else {
+            return;
+        };
+        if s.until_secs <= now || !s.shader.eq_ignore_ascii_case(VOICE_MEDIC_SHADER) {
+            return;
+        }
+        if health == max_health {
+            if !s.uninterruptible {
+                s.until_secs = now;
+            }
+        } else {
+            s.uninterruptible = false;
+        }
+    }
+
+    /// Clears a sprite (`CG_GetCompassIcon` reset for dead callers).
+    pub fn clear(&mut self, client: i32, now: f64) {
+        if let Some(s) = self.sprites.get_mut(&client) {
+            s.until_secs = s.until_secs.min(now);
+        }
+    }
+}
+
+/// Teammate health (`tinfo`) and max health of `client`, when known.
+#[must_use]
+pub fn client_health(state: &etgold_cgame::CGameState, client: i32) -> Option<(i32, i32)> {
+    let health = state.team_info.get(&client)?.health;
+    let info = state.players.get(&client)?;
+    let medics = state
+        .players
+        .values()
+        .filter(|p| p.team == info.team && p.class == PlayerClass::Medic)
+        .count();
+    let max = player_max_health(medics, info.skill_levels[0], info.class == PlayerClass::Medic);
+    Some((health, max))
+}
+
+/// Records voice sprites from received voice chats (with the `.voice` sprite shader).
+pub fn record_voice_sprites_system(
+    time: Res<Time<Real>>,
+    mut events: MessageReader<VoiceChatEvent>,
+    lists: Res<VoiceChatLists>,
+    cvars: Option<Res<CvarStore>>,
+    session: Option<Res<ClientGameSession>>,
+    mut sprites: ResMut<OverheadVoiceSprites>,
+) {
+    let cv = cvars.map(|c| voice_cvars(&c.0)).unwrap_or_default();
+    let now = time.elapsed_secs_f64();
+    for ev in events.read() {
+        let chat = &ev.chat;
+        let Some(out) = resolve_voice_chat(ev, &lists, cv) else {
+            continue;
+        };
+        let (Some(ms), Some(variant)) = (
+            out.sprite_ms,
+            lists
+                .for_team(ev.sender_team)
+                .lookup(&chat.voice_id, chat.random, chat.vsay_num),
+        ) else {
+            continue;
+        };
+        let at_max = session
+            .as_ref()
+            .and_then(|s| client_health(&s.cgame.state, chat.client_num))
+            .is_some_and(|(h, max)| h == max);
+        sprites.start(chat.client_num, &variant.sprite, ms, now, at_max);
+    }
+}
+
+/// Marks a spawned overhead sprite billboard.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverheadSpriteBillboard {
+    /// Player entity number.
+    pub entity_num: i32,
+    /// Slot index.
+    pub slot: usize,
+}
+
+/// Cached sprite materials and spawned billboards.
+#[derive(Resource, Default)]
+pub struct OverheadSpriteState {
+    vfs: Option<usize>,
+    quad: Option<Handle<Mesh>>,
+    materials: HashMap<String, Handle<StandardMaterial>>,
+    spawned: HashMap<(i32, usize), (Entity, String)>,
+}
+
+/// Procedural sprite: a tinted disc with a white cross (medic / revive) or dot.
+fn procedural_sprite(shader: &str) -> Image {
+    const SIZE: u32 = 32;
+    let lower = shader.to_ascii_lowercase();
+    let (color, cross) = if lower.contains("medic") || lower.contains("revive") {
+        ([200u8, 30, 30], true)
+    } else if lower.contains("ammo") {
+        ([200, 170, 40], false)
+    } else if lower.contains("shield") || lower.contains("friendly") {
+        ([60, 160, 60], false)
+    } else if lower.contains("net") {
+        ([220, 120, 20], false)
+    } else {
+        ([60, 110, 210], false)
+    };
+    let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let dx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let dy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let r = (dx * dx + dy * dy).sqrt();
+            let glyph = if cross {
+                (dx.abs() < 0.18 && dy.abs() < 0.6) || (dy.abs() < 0.18 && dx.abs() < 0.6)
+            } else {
+                r < 0.3
+            };
+            let px = if r > 1.0 {
+                [0, 0, 0, 0]
+            } else if r > 0.85 || glyph {
+                [255, 255, 255, 255]
+            } else {
+                [color[0], color[1], color[2], 220]
+            };
+            data.extend_from_slice(&px);
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    )
+}
+
+/// Image path for a sprite shader: its first stage image, else the shader name.
+#[must_use]
+pub fn sprite_image_path(vfs: Option<&MapVfsResource>, shader: &str) -> String {
+    vfs.and_then(|v| v.shaders.get(shader))
+        .and_then(|def| {
+            def.stages
+                .iter()
+                .find_map(|st| st.map.as_ref()?.primary_texture().map(str::to_owned))
+        })
+        .unwrap_or_else(|| shader.to_owned())
+}
+
+fn sprite_material(
+    state: &mut OverheadSpriteState,
+    shader: &str,
+    vfs: Option<&MapVfsResource>,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<StandardMaterial>,
+) -> Handle<StandardMaterial> {
+    let key = shader.to_ascii_lowercase();
+    if let Some(h) = state.materials.get(&key) {
+        return h.clone();
+    }
+    let path = sprite_image_path(vfs, shader);
+    let texture = vfs
+        .and_then(|v| load_vfs_image(&v.vfs, &path, images))
+        .map(|img| img.handle)
+        .unwrap_or_else(|| images.add(procedural_sprite(shader)));
+    let handle = materials.add(StandardMaterial {
+        base_color_texture: Some(texture),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    });
+    state.materials.insert(key, handle.clone());
+    handle
+}
+
+/// Places / spawns / despawns the overhead sprite billboards for the live snapshot.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_overhead_sprites_system(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<ClientGameSession>>,
+    cvars: Option<Res<CvarStore>>,
+    vfs: Option<Res<MapVfsResource>>,
+    collision: Option<Res<MapCollision>>,
+    mut voice: ResMut<OverheadVoiceSprites>,
+    mut state: ResMut<OverheadSpriteState>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    cameras: Query<(&Camera, &Transform), (With<Camera3d>, Without<SkyPortalCamera>, Without<OverheadSpriteBillboard>)>,
+    mut billboards: Query<(&mut Transform, &mut MeshMaterial3d<StandardMaterial>), With<OverheadSpriteBillboard>>,
+) {
+    let state = &mut *state;
+    let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
+    if vfs_ptr != state.vfs {
+        state.vfs = vfs_ptr;
+        state.materials.clear();
+    }
+    let active = frame.as_ref().is_some_and(|f| f.active);
+    let camera = cameras
+        .iter()
+        .filter(|(c, _)| c.is_active)
+        .min_by_key(|(c, _)| c.order)
+        .map(|(_, t)| *t);
+    let (Some(session), Some(frame), Some(camera), true) = (session, frame, camera, active) else {
+        for (_, (entity, _)) in state.spawned.drain() {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+
+    let now = time.elapsed_secs_f64();
+    let cg = &session.cgame;
+    let viewer = SpriteViewer::from_player_state(cg.prediction.predicted_player_state());
+    let dynamic = cvars
+        .as_ref()
+        .map(|c| DynamicIconCvars::from_registry(&c.0))
+        .unwrap_or_default();
+    let eye = super::coords::bevy_to_et_pos(camera.translation);
+    let right = *camera.right();
+    let players: Vec<_> = cg
+        .interpolated_entities()
+        .iter()
+        .filter(|e| e.e_type == ET_PLAYER && e.number == e.client_num)
+        .collect();
+    let quad = state
+        .quad
+        .get_or_insert_with(|| meshes.add(Rectangle::new(1.0, 1.0)))
+        .clone();
+
+    let mut wanted: HashMap<(i32, usize), (Transform, String)> = HashMap::new();
+    for ent in &players {
+        if ent.client_num == frame.local_client_num {
+            continue;
+        }
+        let Some(info) = cg.state.players.get(&ent.client_num) else {
+            continue;
+        };
+        if info.team == Team::Spectator {
+            continue;
+        }
+        if let Some((health, max)) = client_health(&cg.state, ent.client_num) {
+            voice.update_medic_call(ent.client_num, health, max, now);
+        }
+        let head = ent.origin + glam::Vec3::new(0.0, 0.0, HEAD_HEIGHT);
+        let carrier = ent.state.powerups & ((1 << PW_REDFLAG) | (1 << PW_BLUEFLAG)) != 0;
+        let head_visible = carrier
+            && collision.as_ref().and_then(|c| c.clip.as_ref()).is_none_or(|clip| {
+                clip.box_trace(eye, head, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, MASK_SOLID)
+                    .fraction
+                    >= 1.0
+            });
+        let target = SpriteTarget {
+            team: info.team,
+            e_flags: ent.e_flags,
+            powerups: ent.state.powerups,
+            voice_sprite: voice.active(ent.client_num, now).map(str::to_owned),
+            head_visible,
+        };
+        let icons = player_sprites(&viewer, &target);
+        if icons.is_empty() {
+            continue;
+        }
+        let scale = dynamic.icon_scale(
+            ent.origin,
+            players.iter().filter(|o| o.number != ent.number).map(|o| o.origin),
+        );
+        let dead = ent.e_flags & EF_DEAD != 0;
+        for (slot, icon) in icons.iter().enumerate() {
+            let height = icon_height(*icon == OverheadIcon::Objective, dead);
+            let Some((h, z)) = sprite_slot_offset(slot, height, ent.state.anim_movetype != 0) else {
+                break;
+            };
+            let pos = et_to_bevy_pos(ent.origin + glam::Vec3::new(0.0, 0.0, z)) + right * h;
+            let transform = Transform::from_translation(pos)
+                .with_rotation(camera.rotation)
+                .with_scale(Vec3::splat(2.0 * FLOAT_SPRITE_RADIUS * scale));
+            wanted.insert((ent.number, slot), (transform, icon.shader().to_owned()));
+        }
+    }
+
+    state.spawned.retain(|key, (entity, _)| {
+        let keep = wanted.contains_key(key);
+        if !keep {
+            commands.entity(*entity).despawn();
+        }
+        keep
+    });
+    for (key, (transform, shader)) in wanted {
+        let material = sprite_material(state, &shader, vfs.as_deref(), &mut images, &mut materials);
+        match state.spawned.get_mut(&key) {
+            Some((entity, current)) => {
+                if let Ok((mut t, mut m)) = billboards.get_mut(*entity) {
+                    *t = transform;
+                    if *current != shader {
+                        m.0 = material;
+                        *current = shader;
+                    }
+                }
+            }
+            None => {
+                let entity = commands
+                    .spawn((
+                        Name::new(format!("OverheadSprite_{}_{}", key.0, key.1)),
+                        OverheadSpriteBillboard {
+                            entity_num: key.0,
+                            slot: key.1,
+                        },
+                        Mesh3d(quad.clone()),
+                        MeshMaterial3d(material),
+                        transform,
+                        Visibility::Inherited,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                    ))
+                    .id();
+                state.spawned.insert(key, (entity, shader));
+            }
+        }
+    }
+}
+
+/// Registers the `cg_dynamicIcons*` cvars (ET:Legacy names / defaults).
+pub fn register_overhead_cvars(reg: &mut CvarRegistry) {
+    let a = CvarFlags::ARCHIVE;
+    let _ = reg.register_i32("cg_dynamicIcons", 0, a);
+    let _ = reg.register_i32("cg_dynamicIconsDistance", 400, a);
+    let _ = reg.register_i32("cg_dynamicIconsSize", 20, a);
+    let _ = reg.register_f32("cg_dynamicIconsMaxScale", 1.0, a);
+    let _ = reg.register_f32("cg_dynamicIconsMinScale", 0.5, a);
+}
+
+fn register_overhead_cvars_system(cvars: Option<ResMut<CvarStore>>) {
+    if let Some(mut cvars) = cvars {
+        register_overhead_cvars(&mut cvars.0);
+    }
+}
+
+/// Overhead player sprites plugin.
+pub struct OverheadSpritesPlugin;
+
+impl Plugin for OverheadSpritesPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<VoiceChatEvent>()
+            .init_resource::<VoiceChatLists>()
+            .init_resource::<OverheadVoiceSprites>()
+            .init_resource::<OverheadSpriteState>()
+            .add_systems(Startup, register_overhead_cvars_system)
+            .add_systems(
+                PostUpdate,
+                (record_voice_sprites_system, update_overhead_sprites_system)
+                    .chain()
+                    .after(crate::bridge::world::sync_live_camera_system)
+                    .before(TransformSystems::Propagate),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn viewer(team: Team, class: PlayerClass, health: i32) -> SpriteViewer {
+        SpriteViewer {
+            team,
+            class: Some(class),
+            health,
+        }
+    }
+
+    #[test]
+    fn sprite_order_follows_cg_player_sprites() {
+        let medic = viewer(Team::Allies, PlayerClass::Medic, 100);
+        let target = SpriteTarget {
+            team: Team::Allies,
+            e_flags: EF_DEAD | EF_CONNECTION | EF_TALK,
+            powerups: (1 << PW_INVULNERABLE) | (1 << PW_OPS_DISGUISED),
+            voice_sprite: Some(VOICE_MEDIC_SHADER.to_owned()),
+            head_visible: false,
+        };
+        assert_eq!(
+            player_sprites(&medic, &target),
+            vec![
+                OverheadIcon::Invulnerable,
+                OverheadIcon::Revive,
+                OverheadIcon::Disconnect,
+                OverheadIcon::Voice(VOICE_MEDIC_SHADER.to_owned()),
+                OverheadIcon::Talk,
+                OverheadIcon::Disguised,
+            ]
+        );
+    }
+
+    #[test]
+    fn revive_needs_a_living_teammate_medic() {
+        let wounded = SpriteTarget {
+            team: Team::Allies,
+            e_flags: EF_DEAD,
+            ..default()
+        };
+        assert_eq!(
+            player_sprites(&viewer(Team::Allies, PlayerClass::Medic, 50), &wounded),
+            vec![OverheadIcon::Revive]
+        );
+        assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Medic, 0), &wounded).is_empty());
+        assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 50), &wounded).is_empty());
+        assert!(player_sprites(&viewer(Team::Axis, PlayerClass::Medic, 50), &wounded).is_empty());
+    }
+
+    #[test]
+    fn voice_and_disguise_only_for_teammates() {
+        let enemy = SpriteTarget {
+            team: Team::Axis,
+            e_flags: EF_TALK,
+            powerups: 1 << PW_OPS_DISGUISED,
+            voice_sprite: Some("sprites/voiceChat".to_owned()),
+            head_visible: false,
+        };
+        assert!(player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 100), &enemy).is_empty());
+        // Enemy flag carrier only shows when the head is visible.
+        let carrier = SpriteTarget {
+            powerups: 1 << PW_REDFLAG,
+            head_visible: true,
+            ..enemy
+        };
+        assert_eq!(
+            player_sprites(&viewer(Team::Allies, PlayerClass::Soldier, 100), &carrier),
+            vec![OverheadIcon::Objective]
+        );
+    }
+
+    #[test]
+    fn spectators_see_connection_then_stop() {
+        let spec = SpriteViewer {
+            team: Team::Spectator,
+            class: None,
+            health: 0,
+        };
+        let target = SpriteTarget {
+            team: Team::Axis,
+            e_flags: EF_CONNECTION | EF_TALK,
+            powerups: 1 << PW_INVULNERABLE,
+            ..default()
+        };
+        assert_eq!(player_sprites(&spec, &target), vec![OverheadIcon::Disconnect]);
+    }
+
+    #[test]
+    fn slots_stack_in_a_three_by_three_grid() {
+        assert_eq!(sprite_slot_offset(0, 56.0, false), Some((0.0, 56.0)));
+        assert_eq!(sprite_slot_offset(1, 56.0, false), Some((-13.0, 56.0)));
+        assert_eq!(sprite_slot_offset(4, 8.0, false), Some((-13.0, 21.0)));
+        assert_eq!(sprite_slot_offset(8, 56.0, true), Some((13.0, 64.0)));
+        assert_eq!(sprite_slot_offset(9, 56.0, false), None);
+        assert_eq!(icon_height(false, true), 8.0);
+        assert_eq!(icon_height(true, true), 56.0);
+    }
+
+    #[test]
+    fn max_health_matches_cg_get_player_max_health() {
+        assert_eq!(player_max_health(0, 0, false), 100);
+        assert_eq!(player_max_health(2, 0, false), 120);
+        assert_eq!(player_max_health(5, 0, false), 125);
+        assert_eq!(player_max_health(1, 3, false), 125);
+        assert_eq!(player_max_health(1, 0, true), 123);
+    }
+
+    #[test]
+    fn medic_call_lasts_until_healed() {
+        let mut s = OverheadVoiceSprites::default();
+        s.start(3, VOICE_MEDIC_SHADER, 12_000, 0.0, false);
+        assert_eq!(s.active(3, 11.0), Some(VOICE_MEDIC_SHADER));
+        assert_eq!(s.active(3, 12.5), None);
+        s.update_medic_call(3, 60, 100, 1.0);
+        assert!(s.active(3, 2.0).is_some());
+        s.update_medic_call(3, 100, 100, 2.0);
+        assert!(s.active(3, 2.0).is_none());
+
+        // Called at full health: kept until health dips and recovers.
+        s.start(4, VOICE_MEDIC_SHADER, 12_000, 0.0, true);
+        s.update_medic_call(4, 100, 100, 1.0);
+        assert!(s.active(4, 1.5).is_some());
+        s.update_medic_call(4, 80, 100, 2.0);
+        s.update_medic_call(4, 100, 100, 3.0);
+        assert!(s.active(4, 3.5).is_none());
+    }
+
+    #[test]
+    fn dynamic_icons_scale_with_player_spacing() {
+        let p = glam::Vec3::ZERO;
+        let near = glam::Vec3::new(100.0, 0.0, 500.0); // height ignored
+        let far = glam::Vec3::new(1000.0, 0.0, 0.0);
+        assert!((player_distance_scaling(p, [far], 400, 0.5, 1.0) - 1.0).abs() < 1e-6);
+        assert!((player_distance_scaling(p, [glam::Vec3::new(300.0, 0.0, 0.0)], 400, 0.5, 1.0) - 0.75).abs() < 1e-6);
+        assert!((player_distance_scaling(p, [far, near], 400, 0.5, 1.0) - 0.5).abs() < 1e-6);
+        assert!((player_distance_scaling(p, [near], 0, 0.5, 1.0) - 1.0).abs() < 1e-6);
+        let off = DynamicIconCvars::default();
+        assert!((off.icon_scale(p, [near]) - 1.0).abs() < 1e-6);
+        let on = DynamicIconCvars {
+            enabled: true,
+            ..default()
+        };
+        assert!((on.icon_scale(p, [near]) - 0.5).abs() < 1e-6);
+    }
+}
