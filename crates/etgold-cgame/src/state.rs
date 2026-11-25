@@ -1546,6 +1546,7 @@ impl CGameRuntime {
             sound_table: &self.state.sounds,
             players: &self.state.players,
             server_time_ms: time,
+            target_effect: &self.state.target_effect,
         };
         self.events
             .dispatch_player_events(predicted_ps, &ev_ctx, &mut out);

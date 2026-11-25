@@ -36,8 +36,8 @@ pub use engine_api::{
     ScriptSpeakerAction, VfxKind, VoiceChatMode,
 };
 pub use events::{
-    EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
-    decode_byte_dir,
+    DebrisMaterial, EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher,
+    MeansOfDeath, decode_byte_dir,
 };
 pub use interp::{
     DEFAULT_GRAVITY, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS,
