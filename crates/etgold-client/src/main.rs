@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod bridge;
+pub mod cmd;
 pub mod input;
 pub mod render;
 pub mod ui;
@@ -21,12 +22,13 @@ use tracing::{info, warn};
 
 use crate::audio::{AudioVfs, EtAudioPlugin};
 use crate::bridge::{ClientGameSession, EtBridgePlugin};
-use crate::input::EtInputPlugin;
+use crate::cmd::EtCmdPlugin;
+use crate::input::{ConsoleCommandEvent, EtInputPlugin};
 use crate::render::{
-    EtRenderPlugin, FreeCamController, LoadMapRequest, LoadedMapAssets, MapVfsResource,
-    RenderSettings, VisualPreset, spawn_freecam_camera,
+    EtRenderPlugin, FreeCamController, LoadedMapAssets, MapVfsResource, RenderSettings,
+    VisualPreset, spawn_freecam_camera,
 };
-use crate::ui::{EtUiPlugin, HudViewModel, PlayerClass, Team, UiScreen};
+use crate::ui::{EtUiPlugin, HudViewModel, PlayerClass, Team};
 use crate::vfx::{EtVfxPlugin, VfxQuality};
 
 /// Startup CLI options for launching directly into a map or capturing a rendered frame.
@@ -159,6 +161,7 @@ fn main() {
             EtVfxPlugin,
             EtAudioPlugin,
             EtInputPlugin,
+            EtCmdPlugin,
             EtUiPlugin,
             EtBridgePlugin,
         ))
@@ -182,13 +185,11 @@ fn setup_initial_camera(mut commands: Commands, settings: Res<RenderSettings>) {
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_launch_args_system(
     mut commands: Commands,
     launch: Res<LaunchArgs>,
     mut session: ResMut<ClientGameSession>,
-    mut load_map_writer: MessageWriter<LoadMapRequest>,
-    mut next_screen: ResMut<NextState<UiScreen>>,
+    mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     mut hud: ResMut<HudViewModel>,
 ) {
     if let Some(et_dir) = &launch.et_dir {
@@ -213,8 +214,8 @@ fn apply_launch_args_system(
 
     if let Some(map_name) = &launch.map {
         info!(map = %map_name, "Auto-loading map from --map");
-        load_map_writer.write(LoadMapRequest::new(map_name.clone()));
-        next_screen.set(UiScreen::InGame);
+        // Launch commands flow through the command buffer like console input.
+        cmd_writer.write(ConsoleCommandEvent(format!("map \"{map_name}\"")));
         hud.team = Team::Allies;
         hud.player_class = PlayerClass::Medic;
         hud.health = 112;

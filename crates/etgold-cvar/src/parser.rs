@@ -271,6 +271,66 @@ fn consume_unquoted_rest(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, t
     }
 }
 
+/// Locates the next command in buffered command text exactly like `Cbuf_Execute`.
+///
+/// Returns `(line_len, consumed_len)`: the command is `text[..line_len]` and the caller should
+/// drop `text[..consumed_len]` (which also covers the `;` / newline separator).
+///
+/// Splitting rules reproduced from ET:Legacy `src/qcommon/cmd.c` (`Cbuf_Execute`):
+/// - `;` separates commands, except inside `"quotes"` or `//` / `/* */` comments.
+/// - `\n` / `\r` always end a command (quotes never span lines), except inside `/* */`.
+/// - The end of a `/* ... */` comment also ends the command.
+#[must_use]
+pub fn next_command_span(text: &str) -> (usize, usize) {
+    let b = text.as_bytes();
+    let mut quotes = 0u32;
+    let mut in_star = false;
+    let mut in_slash = false;
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'"' {
+            quotes += 1;
+        }
+        if quotes & 1 == 0 {
+            if i + 1 < b.len() {
+                if !in_star && b[i] == b'/' && b[i + 1] == b'/' {
+                    in_slash = true;
+                } else if !in_slash && b[i] == b'/' && b[i + 1] == b'*' {
+                    in_star = true;
+                } else if in_star && b[i] == b'*' && b[i + 1] == b'/' {
+                    // Keep the closing `*/` with the command it terminates.
+                    return (i + 2, i + 2);
+                }
+            }
+            if !in_slash && !in_star && b[i] == b';' {
+                return (i, i + 1);
+            }
+        }
+        if !in_star && (b[i] == b'\n' || b[i] == b'\r') {
+            return (i, i + 1);
+        }
+        i += 1;
+    }
+    (b.len(), b.len())
+}
+
+/// Splits command buffer text into individual (untokenized) commands using
+/// [`next_command_span`]. Empty commands are skipped.
+#[must_use]
+pub fn split_command_text(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (line_len, consumed) = next_command_span(rest);
+        let line = rest[..line_len].trim();
+        if !line.is_empty() {
+            out.push(line);
+        }
+        rest = &rest[consumed..];
+    }
+    out
+}
+
 /// Parses `.cfg` text into a sequence of [`ConfigCommand`]s.
 ///
 /// Never panics on malformed or real-world `etconfig.cfg` inputs.
@@ -381,6 +441,31 @@ say hello world
                 },
             ]
         );
+    }
+
+    #[test]
+    fn split_command_text_matches_cbuf_execute() {
+        let text = "bind x \"cg_fov 90; echo hi\"; echo a\r\nset u \"http://x;y\"\n\
+                    echo b // trailing; not split\n/* a;\nb */echo c;;echo d";
+        assert_eq!(
+            split_command_text(text),
+            vec![
+                "bind x \"cg_fov 90; echo hi\"",
+                "echo a",
+                "set u \"http://x;y\"",
+                "echo b // trailing; not split",
+                "/* a;\nb */",
+                "echo c",
+                "echo d",
+            ]
+        );
+        // An unterminated quote ends at the newline, like `Cbuf_Execute`.
+        assert_eq!(
+            split_command_text("echo \"open\nnext"),
+            vec!["echo \"open", "next"]
+        );
+        assert_eq!(next_command_span("a;b"), (1, 2));
+        assert_eq!(next_command_span("abc"), (3, 3));
     }
 
     #[test]

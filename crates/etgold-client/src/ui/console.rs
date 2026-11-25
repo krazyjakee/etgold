@@ -4,36 +4,12 @@ use std::collections::VecDeque;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cvar::{ConfigCommand, CvarRegistry};
+use etgold_cvar::{CmdArgs, CvarRegistry};
 
-use crate::input::{ConsoleCommandEvent, KeyBindTable};
+use crate::cmd::CommandRegistry;
+use crate::input::ConsoleCommandEvent;
 use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays};
 use crate::ui::theme::{egui_colors, monospace_quake_colored};
-
-/// Built-in console command names included alongside `CvarRegistry` entries during Tab completion.
-const BUILTIN_COMMANDS: &[&str] = &[
-    "bind",
-    "clear",
-    "connect",
-    "cvarlist",
-    "disconnect",
-    "echo",
-    "exec",
-    "help",
-    "map",
-    "netgraph",
-    "quit",
-    "reset",
-    "set",
-    "seta",
-    "sets",
-    "setu",
-    "toggleconsole",
-    "devtools",
-    "unbind",
-    "unbindall",
-    "vstr",
-];
 
 /// State for the classic translucent drop-down Quake / W:ET console (`~`).
 #[derive(Resource, Debug, Clone)]
@@ -117,27 +93,41 @@ impl ConsoleState {
         }
     }
 
-    /// Performs interactive Tab completion against built-in commands and [`CvarRegistry::complete_prefix`].
-    pub fn complete_input(&mut self, cvars: &CvarRegistry) {
+    /// Performs interactive Tab completion: the first token completes against
+    /// [`CommandRegistry`] commands and cvars, later tokens use the command's completion hook.
+    pub fn complete_input(&mut self, cvars: &CvarRegistry, commands: &CommandRegistry) {
         let raw = self.input_line.trim_start();
-        let prefix = raw.strip_prefix('/').unwrap_or(raw);
-        // Only auto-complete the first token (command or cvar name).
-        if prefix.contains(char::is_whitespace) {
-            return;
-        }
+        let line = raw.strip_prefix(['/', '\\']).unwrap_or(raw).to_owned();
 
-        let lower = prefix.to_ascii_lowercase();
-        let mut matches: Vec<String> = BUILTIN_COMMANDS
-            .iter()
-            .filter(|cmd| cmd.starts_with(&lower))
-            .map(|s| (*s).to_owned())
-            .collect();
-
-        for name in cvars.complete_prefix(prefix) {
-            if !matches.iter().any(|m| m.eq_ignore_ascii_case(name)) {
-                matches.push(name.to_owned());
+        let (head, prefix, mut matches) = if line.contains(char::is_whitespace) {
+            // Argument completion for the last token of `<command> ... <partial>`.
+            let args = CmdArgs::tokenize(&line);
+            let partial = if line.ends_with(char::is_whitespace) {
+                ""
+            } else {
+                args.tokens().last().map(String::as_str).unwrap_or("")
+            };
+            if !line.ends_with(partial) {
+                // Trailing comment or unbalanced quote: nothing sensible to complete.
+                self.completion_candidates.clear();
+                return;
             }
-        }
+            let head = line[..line.len() - partial.len()].to_owned();
+            let matches = commands.complete_argument(args.argv(0), partial, cvars);
+            (head, partial.to_owned(), matches)
+        } else {
+            let mut matches: Vec<String> = commands
+                .complete_prefix(&line)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            for name in cvars.complete_prefix(&line) {
+                if !matches.iter().any(|m| m.eq_ignore_ascii_case(name)) {
+                    matches.push(name.to_owned());
+                }
+            }
+            (String::new(), line, matches)
+        };
         matches.sort_by_key(|m| m.to_ascii_lowercase());
 
         match matches.len() {
@@ -145,13 +135,13 @@ impl ConsoleState {
                 self.completion_candidates.clear();
             }
             1 => {
-                self.input_line = format!("{} ", matches[0]);
+                self.input_line = format!("{head}{} ", matches[0]);
                 self.completion_candidates.clear();
             }
             _ => {
                 let common = longest_common_prefix(&matches);
                 if common.len() > prefix.len() {
-                    self.input_line = common;
+                    self.input_line = format!("{head}{common}");
                 }
                 self.completion_candidates = matches.clone();
                 let preview = matches
@@ -170,17 +160,12 @@ impl ConsoleState {
         }
     }
 
-    /// Executes the submitted console line (supporting `;` chaining, `vstr` expansion, cvar queries,
-    /// `bind`/`unbind`, and built-ins), returning any external engine commands to broadcast.
-    pub fn execute_line(
-        &mut self,
-        raw_line: &str,
-        cvars: &mut CvarRegistry,
-        binds: &mut KeyBindTable,
-    ) -> Vec<String> {
+    /// Records a submitted console line (scrollback echo + history) and returns the text to
+    /// append to the command buffer, with the optional leading `/` or `\` stripped.
+    pub fn submit_line(&mut self, raw_line: &str) -> Option<String> {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
-            return Vec::new();
+            return None;
         }
 
         self.push_line(format!("^3] ^7{trimmed}"));
@@ -190,146 +175,8 @@ impl ConsoleState {
         self.history_index = None;
         self.completion_candidates.clear();
 
-        // Strip optional leading `/` (classic Quake console convention).
-        let normalized = trimmed.strip_prefix('/').unwrap_or(trimmed);
-
-        // Apply `set`/`seta`/`sets`/`setu` and expand `vstr` via `CvarRegistry::apply_cfg`.
-        let remaining = cvars.apply_cfg(normalized);
-        let mut forwarded_commands = Vec::new();
-
-        for cmd in remaining {
-            match cmd {
-                ConfigCommand::Bind { key, command } => {
-                    if command.is_empty() {
-                        match binds.get_by_name(&key) {
-                            Some(bound) => {
-                                self.push_line(format!("^7\"{key}\" = ^3\"{bound}\""));
-                            }
-                            None => {
-                                self.push_line(format!("^9\"{key}\" is not bound."));
-                            }
-                        }
-                    } else if binds.bind_name(&key, command.clone()) {
-                        self.push_line(format!("^2Bound ^7{key} ^2-> ^3\"{command}\""));
-                    } else {
-                        self.push_line(format!("^1Unknown key name: ^7{key}"));
-                    }
-                }
-                ConfigCommand::Unbind { key } => {
-                    if binds.unbind_name(&key).is_some() {
-                        self.push_line(format!("^3Unbound ^7{key}"));
-                    } else {
-                        self.push_line(format!("^9\"{key}\" was not bound."));
-                    }
-                }
-                ConfigCommand::UnbindAll => {
-                    binds.unbind_all();
-                    self.push_line("^3All keybindings cleared.");
-                }
-                ConfigCommand::Exec { filename } => {
-                    self.push_line(format!("^3Exec queued: ^7{filename}"));
-                    forwarded_commands.push(format!("exec {filename}"));
-                }
-                ConfigCommand::Generic { name, args } => {
-                    let lower = name.to_ascii_lowercase();
-                    match lower.as_str() {
-                        "clear" => {
-                            self.scrollback.clear();
-                        }
-                        "help" => {
-                            self.push_line(
-                                "^3Commands: ^7set/seta, vstr, bind, unbind, cvarlist, echo, clear, netgraph, devtools, connect <ip:port>, map <name>",
-                            );
-                        }
-                        "echo" => {
-                            self.push_line(args.join(" "));
-                        }
-                        "cvarlist" => {
-                            let filter = args.first().map(|s| s.to_ascii_lowercase());
-                            let mut count = 0usize;
-                            for cvar in cvars.iter() {
-                                if let Some(ref f) = filter
-                                    && !cvar.name().to_ascii_lowercase().contains(f)
-                                {
-                                    continue;
-                                }
-                                self.push_line(format!(
-                                    "  ^7{} ^9= ^3\"{}\"",
-                                    cvar.name(),
-                                    cvar.value()
-                                ));
-                                count += 1;
-                                if count >= 40 {
-                                    self.push_line("^9... (narrow with `cvarlist <prefix>`)");
-                                    break;
-                                }
-                            }
-                            self.push_line(format!("^2Listed {count} cvars."));
-                        }
-                        "reset" => {
-                            if let Some(target) = args.first() {
-                                match cvars.reset(target) {
-                                    Ok(c) => self.push_line(format!(
-                                        "^2Reset ^7{} ^2-> ^3\"{}\"",
-                                        c.name(),
-                                        c.value()
-                                    )),
-                                    Err(err) => self.push_line(format!("^1{err}")),
-                                }
-                            }
-                        }
-                        "netgraph" => {
-                            forwarded_commands.push("toggle_netgraph".to_owned());
-                        }
-                        "devtools" => {
-                            forwarded_commands.push("toggle_devtools".to_owned());
-                        }
-                        _ => {
-                            // Direct cvar inspection or mutation (`cg_fov` or `cg_fov 105`).
-                            if let Some(existing) = cvars.get(&name) {
-                                if args.is_empty() {
-                                    let latched = existing
-                                        .latched_value()
-                                        .map(|l| format!(" ^9(latched: \"{l}\")"))
-                                        .unwrap_or_default();
-                                    self.push_line(format!(
-                                        "^7\"{}\" is ^3\"{}\" ^9default:\"{}\"{latched}",
-                                        existing.name(),
-                                        existing.value(),
-                                        existing.reset_value()
-                                    ));
-                                } else {
-                                    let new_val = args.join(" ");
-                                    match cvars.set(&name, &new_val) {
-                                        Ok(updated) => self.push_line(format!(
-                                            "^7{} ^9-> ^3\"{}\"",
-                                            updated.name(),
-                                            updated.value()
-                                        )),
-                                        Err(err) => self.push_line(format!("^1{err}")),
-                                    }
-                                }
-                            } else {
-                                let full = if args.is_empty() {
-                                    name
-                                } else {
-                                    format!("{name} {}", args.join(" "))
-                                };
-                                forwarded_commands.push(full);
-                            }
-                        }
-                    }
-                }
-                // `Set`/`SetA`/`SetS`/`SetU`/`Vstr` are already applied inside `CvarRegistry::apply_cfg`.
-                ConfigCommand::Set { .. }
-                | ConfigCommand::SetA { .. }
-                | ConfigCommand::SetS { .. }
-                | ConfigCommand::SetU { .. }
-                | ConfigCommand::Vstr { .. } => {}
-            }
-        }
-
-        forwarded_commands
+        let normalized = trimmed.strip_prefix(['/', '\\']).unwrap_or(trimmed).trim();
+        (!normalized.is_empty()).then(|| normalized.to_owned())
     }
 }
 
@@ -358,7 +205,7 @@ pub fn render_console_and_devtools_system(
     mut overlays: ResMut<UiOverlays>,
     mut console: ResMut<ConsoleState>,
     mut cvars: ResMut<CvarStore>,
-    mut binds: ResMut<KeyBindTable>,
+    commands: Res<CommandRegistry>,
     netgraph: Res<NetGraphHistory>,
     mut devtools: ResMut<DevToolsState>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
@@ -381,8 +228,8 @@ pub fn render_console_and_devtools_system(
             ctx,
             &mut console,
             &mut overlays,
-            &mut cvars.0,
-            &mut binds,
+            &cvars.0,
+            &commands,
             &mut cmd_writer,
         );
     }
@@ -405,8 +252,8 @@ fn render_dropdown_console(
     ctx: &egui::Context,
     console: &mut ConsoleState,
     overlays: &mut UiOverlays,
-    cvars: &mut CvarRegistry,
-    binds: &mut KeyBindTable,
+    cvars: &CvarRegistry,
+    commands: &CommandRegistry,
     cmd_writer: &mut MessageWriter<ConsoleCommandEvent>,
 ) {
     let viewport = ctx.viewport_rect();
@@ -503,7 +350,7 @@ fn render_dropdown_console(
                                 console.history_next();
                             }
                             if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
-                                console.complete_input(cvars);
+                                console.complete_input(cvars, commands);
                             }
                         }
 
@@ -511,9 +358,8 @@ fn render_dropdown_console(
                             resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if submit_enter || ui.button("Run").clicked() {
                             let line = std::mem::take(&mut console.input_line);
-                            let forwarded = console.execute_line(&line, cvars, binds);
-                            for cmd in forwarded {
-                                cmd_writer.write(ConsoleCommandEvent(cmd));
+                            if let Some(text) = console.submit_line(&line) {
+                                cmd_writer.write(ConsoleCommandEvent(text));
                             }
                             console.focus_input_next_frame = true;
                         }
@@ -775,27 +621,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn console_tab_completion_and_vstr_execution() {
+    fn console_completion_and_submission() {
         let mut console = ConsoleState::default();
-        let mut cvars = CvarStore::default().0;
-        let mut binds = KeyBindTable::default_et();
+        let cvars = CvarStore::default().0;
+        let commands = CommandRegistry::with_builtins();
 
-        // Tab-complete unique cvar prefix
+        // Tab-complete unique cvar prefix and unique command prefix.
         console.input_line = "cg_hudS".to_owned();
-        console.complete_input(&cvars);
+        console.complete_input(&cvars, &commands);
         assert_eq!(console.input_line, "cg_hudScale ");
+        console.input_line = "/unbinda".to_owned();
+        console.complete_input(&cvars, &commands);
+        assert_eq!(console.input_line, "unbindall ");
 
-        // Execute chained `set` + `vstr`
-        let forwarded = console.execute_line(
-            "set my_alias \"seta cg_fov 110; bind k kill\"; vstr my_alias",
-            &mut cvars,
-            &mut binds,
+        // Argument completion through the command's hook.
+        console.input_line = "seta cg_hudS".to_owned();
+        console.complete_input(&cvars, &commands);
+        assert_eq!(console.input_line, "seta cg_hudScale ");
+
+        // Submission strips the leading slash and records history.
+        assert_eq!(
+            console.submit_line("  /vstr my_alias; echo \"a;b\" "),
+            Some("vstr my_alias; echo \"a;b\"".to_owned())
         );
-        assert!(forwarded.is_empty());
-        assert_eq!(cvars.get_i32("cg_fov"), Some(110));
-        assert_eq!(binds.get_by_name("k"), Some("kill"));
-
-        // History recall
+        assert_eq!(console.submit_line("   "), None);
         console.history_prev();
         assert!(console.input_line.contains("vstr my_alias"));
     }

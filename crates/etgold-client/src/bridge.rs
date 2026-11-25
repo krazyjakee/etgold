@@ -7,15 +7,16 @@ use bevy::prelude::*;
 use etgold_cgame::CGameRuntime;
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::audio::{AudioBusVolumes, AudioVfs, PlaySoundEvent};
+use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputSettings};
 use crate::render::{LoadMapRequest, MapVfsResource, RenderSettings, VisualPreset};
 use crate::ui::{
-    CvarStore, EtDataPathConfirmedEvent, GraphicsPreset, GraphicsPresetChangedEvent,
-    LimboActionEvent, ServerBrowserActionEvent, SettingsDraft, UiScreen, VoteActionEvent,
-    VsayEvent,
+    ChatChannel, ChatSubmitEvent, CvarStore, EtDataPathConfirmedEvent, GraphicsPreset,
+    GraphicsPresetChangedEvent, LimboActionEvent, PlayerClass, ServerBrowserActionEvent,
+    SettingsDraft, Team, UiScreen, VoteActionEvent, VsayEvent,
 };
 use crate::vfx::VfxQuality;
 
@@ -30,22 +31,41 @@ pub struct ClientGameSession {
     pub target_server: Option<String>,
 }
 
+impl ClientGameSession {
+    /// Whether unknown console commands should be forwarded to a server.
+    ///
+    /// Until the live `NetClient` loop lands (#41) this is "a `connect` target is set".
+    #[must_use]
+    pub fn is_connected(&self) -> bool {
+        self.target_server.is_some()
+    }
+}
+
 /// Plugin connecting all ETGold Bevy client subsystems together.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EtBridgePlugin;
 
 impl Plugin for EtBridgePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ClientGameSession>().add_systems(
-            Update,
-            (
-                handle_vfs_path_confirmed_system,
-                sync_graphics_preset_system,
-                sync_settings_to_audio_and_input_system,
-                handle_bridge_console_commands_system,
-                handle_browser_and_match_actions_system,
-            ),
-        );
+        app.init_resource::<ClientGameSession>()
+            .add_systems(
+                Update,
+                (
+                    handle_vfs_path_confirmed_system,
+                    sync_graphics_preset_system,
+                    sync_settings_to_audio_and_input_system,
+                    sync_visual_preset_cvar_system,
+                    handle_browser_and_match_actions_system.before(CmdSystems::Execute),
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    handle_bridge_local_commands_system,
+                    forward_commands_to_server_system,
+                )
+                    .after(CmdSystems::Execute),
+            );
     }
 }
 
@@ -112,68 +132,103 @@ fn sync_settings_to_audio_and_input_system(
     }
 }
 
-fn handle_bridge_console_commands_system(
-    mut reader: MessageReader<ConsoleCommandEvent>,
-    mut load_map_writer: MessageWriter<LoadMapRequest>,
+/// Applies `r_visualPreset` cvar changes (console, cfg, settings) to the renderer and VFX.
+fn sync_visual_preset_cvar_system(
+    cvars: Res<CvarStore>,
+    mut last_modification: Local<Option<u64>>,
     mut preset_writer: MessageWriter<GraphicsPresetChangedEvent>,
+) {
+    if !cvars.is_changed() {
+        return;
+    }
+    let Some(cvar) = cvars.0.get("r_visualPreset") else {
+        return;
+    };
+    let count = cvar.modification_count();
+    if last_modification
+        .replace(count)
+        .is_none_or(|previous| previous == count)
+    {
+        return;
+    }
+    let preset = match cvar.value().to_ascii_lowercase().as_str() {
+        "ultra" => GraphicsPreset::Ultra,
+        "enhanced" => GraphicsPreset::Enhanced,
+        "classic" | "competitive" => GraphicsPreset::CompetitiveClassic,
+        _ => return,
+    };
+    preset_writer.write(GraphicsPresetChangedEvent(preset));
+}
+
+/// Handles map loading and connection commands resolved by the command buffer.
+fn handle_bridge_local_commands_system(
+    mut reader: MessageReader<LocalCommandEvent>,
+    mut load_map_writer: MessageWriter<LoadMapRequest>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut session: ResMut<ClientGameSession>,
 ) {
-    for ConsoleCommandEvent(raw) in reader.read() {
-        let trimmed = raw.trim().trim_start_matches('/');
-        let mut parts = trimmed.split_whitespace();
-        let Some(cmd) = parts.next() else {
-            continue;
-        };
-
-        if cmd.eq_ignore_ascii_case("map") || cmd.eq_ignore_ascii_case("devmap") {
-            if let Some(map_name) = parts.next() {
-                info!(map = map_name, "Loading map via console command");
+    for ev in reader.read() {
+        let arg = ev.0.argv(1);
+        match ev.name().as_str() {
+            "map" | "devmap" if !arg.is_empty() => {
+                info!(map = arg, "Loading map via console command");
                 load_map_writer.write(LoadMapRequest {
-                    map_name: map_name.to_owned(),
+                    map_name: arg.to_owned(),
                 });
                 next_screen.set(UiScreen::InGame);
             }
-        } else if cmd.eq_ignore_ascii_case("r_visualPreset") {
-            if let Some(val) = parts.next() {
-                let preset = match val.to_ascii_lowercase().as_str() {
-                    "ultra" => Some(GraphicsPreset::Ultra),
-                    "enhanced" => Some(GraphicsPreset::Enhanced),
-                    "classic" | "competitive" => Some(GraphicsPreset::CompetitiveClassic),
-                    _ => None,
-                };
-                if let Some(p) = preset {
-                    preset_writer.write(GraphicsPresetChangedEvent(p));
-                }
-            }
-        } else if cmd.eq_ignore_ascii_case("connect") {
-            if let Some(addr) = parts.next() {
-                info!(server = addr, "Requested server connection");
-                session.target_server = Some(addr.to_owned());
+            "connect" if !arg.is_empty() => {
+                info!(server = arg, "Requested server connection");
+                session.target_server = Some(arg.to_owned());
                 next_screen.set(UiScreen::InGame);
             }
-        } else if cmd.eq_ignore_ascii_case("disconnect") {
-            session.target_server = None;
-            next_screen.set(UiScreen::MainMenu);
+            "disconnect" => {
+                session.target_server = None;
+                next_screen.set(UiScreen::MainMenu);
+            }
+            _ => {}
         }
     }
 }
 
+/// Hands reliable client commands to the network layer.
+///
+/// Hook for #41: queue each command on the live `NetClient`
+/// (`NetClient::queue_reliable_command`) once the session owns one.
+fn forward_commands_to_server_system(
+    mut reader: MessageReader<ForwardToServerCommand>,
+    session: Res<ClientGameSession>,
+) {
+    for ForwardToServerCommand(command) in reader.read() {
+        debug!(
+            server = ?session.target_server,
+            command = %command,
+            "Reliable client command queued (no live net client yet)"
+        );
+    }
+}
+
+/// Routes menu actions into the command buffer as the equivalent console commands.
+#[allow(clippy::too_many_arguments)]
 fn handle_browser_and_match_actions_system(
     mut browser_reader: MessageReader<ServerBrowserActionEvent>,
     mut limbo_reader: MessageReader<LimboActionEvent>,
     mut vsay_reader: MessageReader<VsayEvent>,
     mut vote_reader: MessageReader<VoteActionEvent>,
+    mut chat_reader: MessageReader<ChatSubmitEvent>,
     mut sound_writer: MessageWriter<PlaySoundEvent>,
-    mut session: ResMut<ClientGameSession>,
+    mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     mut next_screen: ResMut<NextState<UiScreen>>,
 ) {
+    let mut queue = |text: String| {
+        cmd_writer.write(ConsoleCommandEvent(text));
+    };
+
     for ev in browser_reader.read() {
         match ev {
             ServerBrowserActionEvent::ConnectTo(addr) => {
                 info!(server = %addr, "Server browser connect requested");
-                session.target_server = Some(addr.clone());
-                next_screen.set(UiScreen::InGame);
+                queue(format!("connect {}", quote_arg(addr)));
             }
             ServerBrowserActionEvent::RefreshMasterList => {
                 info!("Master server refresh requested");
@@ -185,7 +240,14 @@ fn handle_browser_and_match_actions_system(
     }
 
     for ev in limbo_reader.read() {
-        info!(action = ?ev, "Limbo action dispatched");
+        match ev {
+            LimboActionEvent::JoinTeam(team) => queue(format!("team {}", team_letter(*team))),
+            LimboActionEvent::SelectClass(class) => {
+                queue(format!("class {}", class_letter(*class)));
+            }
+            LimboActionEvent::SelectSpawn(id) => queue(format!("setspawnpt {id}")),
+            other => info!(action = ?other, "Limbo action dispatched"),
+        }
     }
 
     for ev in vsay_reader.read() {
@@ -194,9 +256,64 @@ fn handle_browser_and_match_actions_system(
             sender_pos: None,
             team_only: true,
         });
+        queue(format!("vsay_team {}", quote_arg(&ev.code)));
     }
 
+    for ev in chat_reader.read() {
+        let cmd = match ev.channel {
+            ChatChannel::Global => "say",
+            ChatChannel::Team => "say_team",
+            ChatChannel::Fireteam => "say_buddy",
+        };
+        queue(format!("{cmd} {}", quote_arg(&ev.text)));
+    }
+
+    // Vote keys/buttons already run `vote yes|no` through the buffer via the F1/F2 binds.
     for ev in vote_reader.read() {
         info!(vote = ?ev, "Vote action dispatched");
+    }
+}
+
+/// Wraps `arg` in quotes for the command tokenizer (which has no escaping, so embedded
+/// quotes and line breaks are dropped).
+fn quote_arg(arg: &str) -> String {
+    let clean: String = arg
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\n' | '\r'))
+        .collect();
+    format!("\"{clean}\"")
+}
+
+/// `team` command letter (`b` = allies, `r` = axis, `s` = spectator).
+fn team_letter(team: Team) -> &'static str {
+    match team {
+        Team::Axis => "r",
+        Team::Allies => "b",
+        Team::Spectator => "s",
+    }
+}
+
+/// `class` command letter.
+fn class_letter(class: PlayerClass) -> &'static str {
+    match class {
+        PlayerClass::Soldier => "s",
+        PlayerClass::Medic => "m",
+        PlayerClass::Engineer => "e",
+        PlayerClass::FieldOps => "f",
+        PlayerClass::CovertOps => "c",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_cvar::CmdArgs;
+
+    #[test]
+    fn menu_commands_tokenize_back_to_their_arguments() {
+        let say = CmdArgs::tokenize(&format!("say {}", quote_arg("hi; \"there\"\n")));
+        assert_eq!(say.tokens(), ["say", "hi; there"]);
+        assert_eq!(team_letter(Team::Allies), "b");
+        assert_eq!(class_letter(PlayerClass::CovertOps), "c");
     }
 }
