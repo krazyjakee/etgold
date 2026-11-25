@@ -1,0 +1,163 @@
+//! Automatic PBR surface material hint derivation for ETGold's `Q3EnhancedMaterial`.
+
+use crate::ir::{BlendFunc, MapSource, ShaderDef, SurfaceParms, TcGen};
+
+/// Physically-based rendering material hints automatically derived from Quake 3 / W:ET
+/// `SurfaceParms`, shader naming conventions, and render stages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PbrSurfaceHint {
+    /// Perceptual roughness in `[0.0, 1.0]` (`0.0` = mirror smooth, `1.0` = completely matte).
+    pub roughness: f32,
+    /// Metallic factor in `[0.0, 1.0]` (`0.0` = dielectric, `1.0` = bare metal).
+    pub metallic: f32,
+    /// Dielectric specular reflectance in `[0.0, 1.0]`.
+    pub reflectance: f32,
+    /// True if this shader represents a water/liquid surface.
+    pub is_water: bool,
+    /// True if this shader represents a glass/window surface.
+    pub is_glass: bool,
+    /// True if this shader emits light (surfacelight, lava, or additive glow stage).
+    pub is_emissive: bool,
+}
+
+impl Default for PbrSurfaceHint {
+    fn default() -> Self {
+        Self {
+            roughness: 0.80,
+            metallic: 0.0,
+            reflectance: 0.35,
+            is_water: false,
+            is_glass: false,
+            is_emissive: false,
+        }
+    }
+}
+
+impl PbrSurfaceHint {
+    /// Automatically derive PBR material hints from a compiled [`ShaderDef`].
+    #[must_use]
+    pub fn derive(shader: &ShaderDef) -> Self {
+        derive_pbr_hint(shader)
+    }
+}
+
+/// Automatically derive [`PbrSurfaceHint`] from a shader's [`SurfaceParms`], name, and stages.
+#[must_use]
+pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
+    let parms = shader.surface_parms;
+    let name_lower = shader.name.to_ascii_lowercase();
+    let is_sky = parms.contains(SurfaceParms::SKY) || shader.sky_parms.is_some();
+
+    let is_lava = parms.contains(SurfaceParms::LAVA) || contains_any(&name_lower, &["lava", "magma"]);
+    let is_slime =
+        parms.contains(SurfaceParms::SLIME) || contains_any(&name_lower, &["slime", "acid"]);
+
+    let is_water = parms.contains(SurfaceParms::WATER)
+        || (!is_lava
+            && !is_slime
+            && contains_any(
+                &name_lower,
+                &["water", "liquids/", "ocean", "river", "lake", "pond", "puddle"],
+            ));
+
+    let has_translucent_stage = shader
+        .stages
+        .iter()
+        .any(|s| s.blend_func.is_some_and(|b| b.is_translucent() && !b.is_filter()));
+
+    let is_glass = parms.contains(SurfaceParms::GLASS)
+        || contains_any(&name_lower, &["glass", "windshield"])
+        || (contains_any(&name_lower, &["window"])
+            && (parms.contains(SurfaceParms::TRANSLUCENT) || has_translucent_stage));
+
+    let has_env_map = shader
+        .stages
+        .iter()
+        .any(|s| matches!(s.tc_gen, TcGen::Environment));
+
+    let has_additive_glow_stage = shader.stages.iter().any(|s| {
+        s.blend_func.is_some_and(BlendFunc::is_additive)
+            && !matches!(s.map, Some(MapSource::Lightmap))
+    });
+
+    let is_emissive = !is_sky
+        && (is_lava
+            || shader.surface_light.is_some_and(|v| v > 0.0)
+            || (!is_water && !is_glass && has_additive_glow_stage)
+            || contains_any(
+                &name_lower,
+                &["lights/", "flame", "fire", "glow", "neon", "lamp", "bulb"],
+            ));
+
+    let is_metal = parms.contains(SurfaceParms::METALSTEPS)
+        || contains_any(
+            &name_lower,
+            &[
+                "metal", "steel", "iron", "chrome", "copper", "brass", "alu", "tank", "pipe",
+                "grate", "girder", "rail", "barrel", "weapon",
+            ],
+        );
+
+    let (roughness, metallic, reflectance): (f32, f32, f32) = if is_water {
+        (0.08, 0.0, 0.55)
+    } else if is_glass {
+        (0.06, 0.05, 0.75)
+    } else if is_slime {
+        (0.25, 0.0, 0.45)
+    } else if is_lava {
+        (0.45, 0.0, 0.35)
+    } else if is_metal {
+        if has_env_map || contains_any(&name_lower, &["chrome", "mirror", "polish", "shine"]) {
+            (0.22, 0.90, 0.70)
+        } else {
+            (0.38, 0.80, 0.60)
+        }
+    } else if parms.contains(SurfaceParms::SLICK) || contains_any(&name_lower, &["ice"]) {
+        (0.14, 0.0, 0.60)
+    } else if parms.contains(SurfaceParms::SNOWSTEPS) || contains_any(&name_lower, &["snow"]) {
+        (0.82, 0.0, 0.35)
+    } else if parms.contains(SurfaceParms::WOODSTEPS)
+        || contains_any(&name_lower, &["wood", "plank", "crate", "timber", "door"])
+    {
+        (0.74, 0.0, 0.35)
+    } else if parms.contains(SurfaceParms::GRASSSTEPS)
+        || contains_any(&name_lower, &["grass", "foliage", "leaf", "leaves", "tree", "bush"])
+    {
+        (0.88, 0.0, 0.25)
+    } else if parms.intersects(SurfaceParms::GRAVELSTEPS | SurfaceParms::RUBBLESTEPS)
+        || contains_any(
+            &name_lower,
+            &["gravel", "rubble", "dirt", "sand", "mud", "terrain", "ground", "earth"],
+        )
+    {
+        (0.90, 0.0, 0.25)
+    } else if parms.contains(SurfaceParms::CARPETSTEPS)
+        || contains_any(&name_lower, &["carpet", "cloth", "fabric", "flag", "banner", "rug"])
+    {
+        (0.92, 0.0, 0.20)
+    } else if parms.contains(SurfaceParms::ROOFSTEPS)
+        || contains_any(
+            &name_lower,
+            &["roof", "tile", "stone", "brick", "concrete", "rock", "bunker", "castle", "wall"],
+        )
+    {
+        (0.78, 0.0, 0.35)
+    } else if has_env_map {
+        (0.28, 0.25, 0.60)
+    } else {
+        (0.80, 0.0, 0.35)
+    };
+
+    PbrSurfaceHint {
+        roughness: roughness.clamp(0.0, 1.0),
+        metallic: metallic.clamp(0.0, 1.0),
+        reflectance: reflectance.clamp(0.0, 1.0),
+        is_water,
+        is_glass,
+        is_emissive,
+    }
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|needle| haystack.contains(needle))
+}
