@@ -15,6 +15,7 @@ use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
 use crate::ui::hud::{HudAnchor, HudDynamicIcon, HudRoot, HudSized, spawn_quake_text};
+use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, HudViewModel, PlayerClass, Team};
 use crate::ui::vfs_assets::{class_icon_path, rank_icon_path, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
@@ -350,12 +351,17 @@ pub fn crosshair_drawn(hud: &HudViewModel, draw_crosshair: i32) -> bool {
 fn update_stock_crosshair_system(
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
+    layout: Option<Res<HudLayout>>,
     mut icons: Query<(&HudDynamicIcon, &mut HudAnchor, &mut ImageNode)>,
 ) {
     let reg = &cvars.0;
     let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(1);
     let custom = CustomCrosshair::from_cvar(reg.get_i32("cg_customCrosshair").unwrap_or(0));
-    let shown = crosshair_drawn(&hud, draw) && custom.is_none();
+    let shown = crosshair_drawn(&hud, draw)
+        && custom.is_none()
+        && layout
+            .as_ref()
+            .is_none_or(|l| l.placement("crosshair").is_none_or(|p| p.component.visible));
     let size = reg.get_f32("cg_crosshairSize").unwrap_or(48.0).max(1.0);
     let scale = Vec2::new(
         reg.get_f32("cg_crosshairScaleX").unwrap_or(1.0),
@@ -368,6 +374,11 @@ fn update_stock_crosshair_system(
     let pulse = reg.get_bool("cg_crosshairPulse").unwrap_or(true) && hud.crosshair.dynamic_spread;
     let spread = if pulse { hud.feedback.aim_spread } else { 0.0 };
     let rect = crosshair_rect(Vec2::splat(size) * scale, spread, offset);
+    // HUD editor / profile placement of the `crosshair` component.
+    let target = layout
+        .as_ref()
+        .and_then(|l| l.map("crosshair", rect))
+        .unwrap_or_else(|| HudAnchor::auto(rect));
     let health_tint = reg.get_i32("cg_crosshairHealth").unwrap_or(0) != 0;
 
     for (icon, mut anchor, mut image) in &mut icons {
@@ -389,8 +400,8 @@ fn update_stock_crosshair_system(
         if image.color != color {
             image.color = color;
         }
-        if anchor.rect != rect {
-            anchor.rect = rect;
+        if *anchor != target {
+            *anchor = target;
         }
     }
 }
@@ -425,6 +436,7 @@ fn spawn_crosshair_info_system(mut commands: Commands, root: Query<Entity, With<
     commands.entity(root).with_children(|hud| {
         hud.spawn((
             CrosshairNameText,
+            HudComponentTag::new("crosshairtext", NAME_RECT),
             HudAnchor::auto(NAME_RECT),
             Node {
                 position_type: PositionType::Absolute,
@@ -435,6 +447,7 @@ fn spawn_crosshair_info_system(mut commands: Commands, root: Query<Entity, With<
         ));
         hud.spawn((
             CrosshairBarRoot,
+            HudComponentTag::new("crosshairbar", BAR_RECT),
             HudAnchor::auto(BAR_RECT),
             Node {
                 position_type: PositionType::Absolute,
@@ -480,6 +493,7 @@ fn spawn_crosshair_info_system(mut commands: Commands, root: Query<Entity, With<
         });
         hud.spawn((
             StabilityBarRoot,
+            HudComponentTag::new("weaponstability", STABILITY_RECT),
             HudAnchor::auto(STABILITY_RECT),
             Node {
                 position_type: PositionType::Absolute,

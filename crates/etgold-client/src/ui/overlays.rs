@@ -1,0 +1,1302 @@
+//! Class & weapon context overlays (Issue #95): cursor hints + action progress bar, scoped
+//! rifle / binocular / mortar reticles, weapon icon flash, powerup & objective-carried icons
+//! and the underwater breath bar.
+//!
+//! ET:Legacy references: `cg_newDraw.c` `CG_DrawCursorhint` / `CG_DrawCursorHintBar`,
+//! `cg_draw.c` `CG_DrawScopedReticle` / `CG_DrawBinocReticle` / `CG_DrawMortarReticle`,
+//! `cg_draw_hud.c` `CG_DrawGunIcon` / `CG_DrawPowerUps` / `CG_DrawBreathBar`.
+//!
+//! HUD elements are parented to [`HudRoot`] and placed through the HUD layout registry
+//! (`cursorhints`, `cursorhintsbar`, `powerups`, `breathbar`); the reticles live in their own
+//! root below the HUD so they stay visible with `cg_draw2D 0` (ET:Legacy draws the crosshair /
+//! reticle without the 2D HUD) while the HUD panels still draw over the scope masks.
+
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use etgold_cgame::WeaponId;
+use etgold_cvar::{CvarFlags, CvarRegistry};
+
+use crate::bridge::ClientGameSession;
+use crate::bridge::world::ZoomOverlayState;
+use crate::render::MapVfsResource;
+use crate::ui::crosshair::parse_et_color;
+use crate::ui::hud::{HudAnchor, HudDynamicIcon, HudRoot};
+use crate::ui::hud_layout::{HudComponentTag, HudLayout};
+use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
+use crate::ui::vfs_assets::{UiVfsImages, load_vfs_image};
+use crate::ui::virtual_screen::{
+    HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
+};
+
+/// `hintType_t` values (`bg_public.h`).
+pub mod hint {
+    /// `HINT_NONE`.
+    pub const NONE: i32 = 0;
+    /// `HINT_FORCENONE`.
+    pub const FORCENONE: i32 = 1;
+    /// `HINT_ACTIVATE`.
+    pub const ACTIVATE: i32 = 3;
+    /// `HINT_DOOR`.
+    pub const DOOR: i32 = 4;
+    /// `HINT_DOOR_ROTATING`.
+    pub const DOOR_ROTATING: i32 = 5;
+    /// `HINT_DOOR_LOCKED`.
+    pub const DOOR_LOCKED: i32 = 6;
+    /// `HINT_DOOR_ROTATING_LOCKED`.
+    pub const DOOR_ROTATING_LOCKED: i32 = 7;
+    /// `HINT_MG42`.
+    pub const MG42: i32 = 8;
+    /// `HINT_BREAKABLE`.
+    pub const BREAKABLE: i32 = 9;
+    /// `HINT_BREAKABLE_DYNAMITE`.
+    pub const BREAKABLE_DYNAMITE: i32 = 10;
+    /// `HINT_CHAIR`.
+    pub const CHAIR: i32 = 11;
+    /// `HINT_HEALTH`.
+    pub const HEALTH: i32 = 13;
+    /// `HINT_KNIFE`.
+    pub const KNIFE: i32 = 15;
+    /// `HINT_LADDER`.
+    pub const LADDER: i32 = 16;
+    /// `HINT_BUTTON`.
+    pub const BUTTON: i32 = 17;
+    /// `HINT_WATER`.
+    pub const WATER: i32 = 18;
+    /// `HINT_WEAPON`.
+    pub const WEAPON: i32 = 25;
+    /// `HINT_AMMO`.
+    pub const AMMO: i32 = 26;
+    /// `HINT_POWERUP`.
+    pub const POWERUP: i32 = 28;
+    /// `HINT_BUILD`.
+    pub const BUILD: i32 = 38;
+    /// `HINT_DISARM`.
+    pub const DISARM: i32 = 39;
+    /// `HINT_REVIVE`.
+    pub const REVIVE: i32 = 40;
+    /// `HINT_DYNAMITE`.
+    pub const DYNAMITE: i32 = 41;
+    /// `HINT_CONSTRUCTIBLE`.
+    pub const CONSTRUCTIBLE: i32 = 42;
+    /// `HINT_UNIFORM`.
+    pub const UNIFORM: i32 = 43;
+    /// `HINT_LANDMINE`.
+    pub const LANDMINE: i32 = 44;
+    /// `HINT_TANK`.
+    pub const TANK: i32 = 45;
+    /// `HINT_SATCHELCHARGE`.
+    pub const SATCHELCHARGE: i32 = 46;
+    /// `HINT_RESTRICTED`.
+    pub const RESTRICTED: i32 = 48;
+    /// `HINT_BAD_USER`.
+    pub const BAD_USER: i32 = 49;
+    /// `HINT_COMPLETED`.
+    pub const COMPLETED: i32 = 50;
+    /// `HINT_NO_DARM_FIRST_REVIVE`.
+    pub const NO_DARM_FIRST_REVIVE: i32 = 51;
+}
+
+/// Powerup slots (`powerup_t`).
+pub mod pw {
+    /// `PW_INVULNERABLE` (spawn shield).
+    pub const INVULNERABLE: usize = 1;
+    /// `PW_REDFLAG` (carrying the Allied objective).
+    pub const REDFLAG: usize = 5;
+    /// `PW_BLUEFLAG` (carrying the Axis objective).
+    pub const BLUEFLAG: usize = 6;
+    /// `PW_OPS_DISGUISED`.
+    pub const OPS_DISGUISED: usize = 7;
+    /// `PW_ADRENALINE`.
+    pub const ADRENALINE: usize = 11;
+}
+
+const TEAM_AXIS: i32 = 1;
+const TEAM_SPECTATOR: i32 = 3;
+const PMF_FOLLOW: i32 = 4096;
+const PMF_LIMBO: i32 = 16384;
+const EF_MG42_ACTIVE: i32 = 0x0000_0020;
+const EF_MOUNTEDTANK: i32 = 0x0000_8000;
+const EF_AAGUN_ACTIVE: i32 = 0x0040_0000;
+const EF_PRONE_MOVING: i32 = 0x0010_0000;
+/// `HOLDBREATHTIME` (ms).
+pub const HOLDBREATHTIME: i32 = 12_000;
+/// `stats[STAT_AIRLEFT]`.
+const STAT_AIRLEFT: usize = 7;
+const STAT_HEALTH: usize = 0;
+const PERS_TEAM: usize = 3;
+/// `weaponstate_t`.
+const WEAPON_RAISING: i32 = 1;
+const WEAPON_DROPPING: i32 = 3;
+const WEAPON_DROPPING_TORELOAD: i32 = 4;
+const WEAPON_FIRING: i32 = 7;
+const WEAPON_FIRINGALT: i32 = 8;
+const WEAPON_RELOADING: i32 = 9;
+/// `CURSORHINT_SCALE`.
+const CURSORHINT_SCALE: f32 = 10.0;
+
+/// Cursor hint icon for a `hintType_t`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HintIcon {
+    /// No icon.
+    None,
+    /// Keep the previous icon (`HINT_COMPLETED`).
+    Keep,
+    /// Candidate VFS shaders (ET:Legacy `legacy_*` art first, then stock W:ET).
+    Paths(&'static [&'static str]),
+}
+
+/// `CG_DrawCursorhint` icon selection.
+#[must_use]
+pub const fn cursor_hint_icon(hint_type: i32) -> HintIcon {
+    use hint::*;
+    let paths: &'static [&'static str] = match hint_type {
+        NONE | FORCENONE => return HintIcon::None,
+        COMPLETED => return HintIcon::Keep,
+        DOOR => &["gfx/2d/doorHint"],
+        DOOR_ROTATING => &["gfx/2d/doorRotateHint"],
+        DOOR_LOCKED | DOOR_ROTATING_LOCKED | NO_DARM_FIRST_REVIVE => {
+            &["gfx/2d/legacy_lockedhint", "gfx/2d/lockedhint"]
+        }
+        MG42 => &["gfx/2d/mg42Hint"],
+        BREAKABLE => &["gfx/2d/legacy_breakableHint", "gfx/2d/breakableHint"],
+        BREAKABLE_DYNAMITE | DYNAMITE => &["gfx/2d/dynamiteHint"],
+        TANK => &["gfx/2d/tankHint"],
+        SATCHELCHARGE => &["gfx/2d/satchelchargeHint"],
+        CONSTRUCTIBLE | BUILD => &["gfx/2d/buildHint"],
+        UNIFORM => &["gfx/2d/uniformHint"],
+        LANDMINE => &["gfx/2d/landmineHint"],
+        CHAIR => &["gfx/2d/legacy_notUsableHint", "gfx/2d/notUsableHint"],
+        HEALTH => &["gfx/2d/legacy_healthHint", "gfx/2d/healthHint"],
+        KNIFE => &["gfx/2d/knifeHint"],
+        LADDER => &["gfx/2d/ladderHint"],
+        BUTTON => &["gfx/2d/legacy_buttonHint", "gfx/2d/buttonHint"],
+        WATER => &["gfx/2d/waterHint"],
+        WEAPON => &["gfx/2d/legacy_weaponHint", "gfx/2d/weaponHint"],
+        AMMO => &["gfx/2d/legacy_ammoHint", "gfx/2d/ammoHint"],
+        POWERUP => &["gfx/2d/legacy_powerupHint", "gfx/2d/powerupHint"],
+        DISARM => &["gfx/2d/legacy_disarmHint", "gfx/2d/disarmHint"],
+        REVIVE => &["gfx/2d/reviveHint"],
+        RESTRICTED => &["gfx/2d/friendlycross"],
+        // HINT_ACTIVATE, HINT_BAD_USER and anything unknown.
+        _ => &["gfx/2d/legacy_usableHint", "gfx/2d/usableHint"],
+    };
+    HintIcon::Paths(paths)
+}
+
+/// Action progress (`serverCursorHintVal / 255`), `None` when there is no progress to show.
+#[must_use]
+pub fn cursor_hint_progress(hint_val: i32) -> Option<f32> {
+    (hint_val > 0).then(|| (hint_val.min(255) as f32 / 255.0).clamp(0.0, 1.0))
+}
+
+/// `cg_cursorHintsFade`: a hint stays visible for `fade_ms` after it was last seen.
+#[must_use]
+pub fn cursor_hint_visible(now_ms: f64, last_seen_ms: Option<f64>, fade_ms: f64) -> bool {
+    last_seen_ms.is_some_and(|t| fade_ms > 0.0 && now_ms - t < fade_ms)
+}
+
+/// Component style animation: `(extra size in virtual units, alpha multiplier)`.
+/// Bits: `1` sine size pulse, `2` one-way strobe, `4` alpha pulse.
+#[must_use]
+pub fn cursor_hint_pulse(style: i32, now_ms: f64) -> (f32, f32) {
+    let sin = (0.5 + 0.5 * (now_ms / 150.0).sin()) as f32;
+    let alpha = if style & 4 != 0 { sin } else { 1.0 };
+    let scale = if style & 2 != 0 {
+        (now_ms.rem_euclid(1000.0) / 100.0) as f32
+    } else if style & 1 != 0 {
+        CURSORHINT_SCALE * sin
+    } else {
+        0.0
+    };
+    (scale, alpha)
+}
+
+/// Linear RGBA interpolation (`BAR_LERP_COLOR`).
+#[must_use]
+pub fn lerp_rgba(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t)
+}
+
+/// Breath bar fill (`stats[STAT_AIRLEFT] / HOLDBREATHTIME`).
+#[must_use]
+pub fn breath_fraction(air_left_ms: i32) -> f32 {
+    (air_left_ms as f32 / HOLDBREATHTIME as f32).clamp(0.0, 1.0)
+}
+
+/// Breath bar shown for a living, non-spectating player losing air (underwater).
+#[must_use]
+pub const fn breath_visible(team: i32, health: i32, air_left_ms: i32) -> bool {
+    team != TEAM_SPECTATOR && health > 0 && air_left_ms < HOLDBREATHTIME
+}
+
+/// `CG_DrawPowerUps`: `(icon, adrenaline pulse)`.
+#[must_use]
+pub fn powerup_icon(powerups: &[i32], team: i32, pm_flags: i32) -> Option<(&'static str, bool)> {
+    let pw = |i: usize| powerups.get(i).copied().unwrap_or(0);
+    if team == TEAM_SPECTATOR {
+        None
+    } else if pw(pw::REDFLAG) != 0 || pw(pw::BLUEFLAG) != 0 {
+        Some(("sprites/objective", false))
+    } else if pw(pw::OPS_DISGUISED) != 0 {
+        Some((
+            if team == TEAM_AXIS {
+                "sprites/uniform_allied_hud"
+            } else {
+                "sprites/uniform_axis_hud"
+            },
+            false,
+        ))
+    } else if pw(pw::ADRENALINE) > 0 {
+        Some(("gfx/hud/adrenaline", true))
+    } else if pw(pw::INVULNERABLE) != 0 && pm_flags & PMF_LIMBO == 0 {
+        Some(("sprites/shield", false))
+    } else {
+        None
+    }
+}
+
+/// `CG_DrawGunIcon` style `1`: yellow while switching / reloading, red while firing.
+#[must_use]
+pub fn weapon_flash_color(style: i32, weaponstate: i32, main: [f32; 4]) -> [f32; 4] {
+    if style & 1 == 0 {
+        return main;
+    }
+    let rgb = match weaponstate {
+        WEAPON_RAISING | WEAPON_DROPPING | WEAPON_DROPPING_TORELOAD | WEAPON_RELOADING => {
+            [1.0, 1.0, 0.0]
+        }
+        WEAPON_FIRING | WEAPON_FIRINGALT => [1.0, 0.0, 0.0],
+        _ => [main[0], main[1], main[2]],
+    };
+    [rgb[0], rgb[1], rgb[2], main[3]]
+}
+
+/// Scoped reticle line style (`cg_scopeReticleStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeStyle {
+    /// Image only.
+    Plain,
+    /// FG42 crosshair (`style 1`).
+    Cross,
+    /// K43 / Garand post (`style 2`).
+    Post,
+    /// Centre dot only (`style 3+`).
+    Dot,
+}
+
+/// Reticle overlay to draw this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reticle {
+    /// No overlay.
+    None,
+    /// Full-screen rifle scope.
+    Scope(ScopeStyle),
+    /// Binocular overlay.
+    Binoculars,
+    /// Deployed mortar scales.
+    Mortar,
+}
+
+/// Inputs of [`reticle_for`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ReticleInputs {
+    /// `cg.zoomed`.
+    pub scoped: bool,
+    /// `cg.zoomedBinoc`.
+    pub binoculars: bool,
+    /// `cg.renderingThirdPerson`.
+    pub third_person: bool,
+    /// `STAT_HEALTH > 0`.
+    pub alive: bool,
+    /// `PMF_FOLLOW` or spectator.
+    pub following: bool,
+    /// Active weapon number.
+    pub weapon: i32,
+    /// `playerState.weaponstate`.
+    pub weaponstate: i32,
+    /// `eFlags`.
+    pub e_flags: i32,
+    /// `cg_scopeReticleStyle`.
+    pub scope_style: i32,
+}
+
+/// Style for a scoped weapon (`CG_DrawScopedReticle`).
+#[must_use]
+pub fn scope_style(style_cvar: i32, weapon: Option<WeaponId>) -> ScopeStyle {
+    let w = weapon.unwrap_or(WeaponId::None);
+    if (style_cvar < 1 && w == WeaponId::Fg42Scope) || style_cvar == 1 {
+        ScopeStyle::Cross
+    } else if (style_cvar < 1 && matches!(w, WeaponId::GarandScope | WeaponId::K43Scope))
+        || style_cvar == 2
+    {
+        ScopeStyle::Post
+    } else if style_cvar > 2 {
+        ScopeStyle::Dot
+    } else {
+        ScopeStyle::Plain
+    }
+}
+
+/// `CG_DrawCrosshair` reticle branch.
+#[must_use]
+pub fn reticle_for(i: &ReticleInputs) -> Reticle {
+    if (!i.alive && !i.following) || i.third_person {
+        return Reticle::None;
+    }
+    if i.binoculars {
+        return Reticle::Binoculars;
+    }
+    let weapon = WeaponId::from_i32(i.weapon);
+    let mounted = i.e_flags & (EF_MG42_ACTIVE | EF_MOUNTEDTANK | EF_AAGUN_ACTIVE) != 0;
+    if i.scoped && !mounted {
+        let scoped_weapon = matches!(
+            weapon,
+            Some(WeaponId::GarandScope | WeaponId::K43Scope | WeaponId::Fg42Scope)
+        );
+        return if scoped_weapon && i.alive {
+            Reticle::Scope(scope_style(i.scope_style, weapon))
+        } else {
+            Reticle::None
+        };
+    }
+    if i.e_flags & EF_PRONE_MOVING != 0 {
+        return Reticle::None;
+    }
+    if matches!(weapon, Some(WeaponId::MortarSet | WeaponId::Mortar2Set))
+        && i.weaponstate != WEAPON_RAISING
+    {
+        return Reticle::Mortar;
+    }
+    Reticle::None
+}
+
+/// What a reticle quad shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum QuadKind {
+    /// Solid fill.
+    Fill,
+    /// Stretched VFS image.
+    Image(&'static str),
+    /// Procedural scope ring (image missing).
+    Ring,
+    /// Text label (font size in px).
+    Text(String, f32),
+}
+
+/// One reticle element in window logical pixels.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReticleQuad {
+    /// Screen rectangle.
+    pub rect: ScreenRect,
+    /// RGBA.
+    pub color: [f32; 4],
+    /// Content.
+    pub kind: QuadKind,
+}
+
+fn fill(x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> ReticleQuad {
+    ReticleQuad {
+        rect: ScreenRect { x, y, w, h },
+        color,
+        kind: QuadKind::Fill,
+    }
+}
+
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// Rectangle in the centred `640x480` canvas (`x + cgs.wideXoffset`) to screen pixels.
+fn centred(vs: &VirtualScreen, r: VRect) -> ScreenRect {
+    vs.to_screen(r, HAnchor::Center, VAnchor::Middle)
+}
+
+/// `CG_DrawScopedReticle` for a `w x h` (logical px) window.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn scope_reticle_quads(
+    style: ScopeStyle,
+    w: f32,
+    h: f32,
+    line: f32,
+    dot: f32,
+    color: [f32; 4],
+    dot_color: [f32; 4],
+    has_image: bool,
+) -> Vec<ReticleQuad> {
+    let (x, y) = (w * 0.5, h * 0.5);
+    let mut q = Vec::new();
+    match style {
+        ScopeStyle::Cross => {
+            q.push(fill((x - line * 0.5) * 0.80, y - line * 0.5, (x - line * 0.5) * 0.20, line, color));
+            q.push(fill(0.0, y - line, (x - line * 0.5) * 0.80, line * 2.0, color));
+            q.push(fill(x, y - line * 0.5, (x - line * 0.5) * 0.80, line, color));
+            q.push(fill(w - x * 0.80, y - line, (x - line * 0.5) * 0.80, line * 2.0, color));
+            q.push(fill(x - line, 0.0, line * 2.0, (y - line * 0.5) * 0.65, color));
+            q.push(fill(
+                x - line * 0.5,
+                (y - line * 0.5) * 0.65,
+                line,
+                (y - line * 0.5) * 0.35,
+                color,
+            ));
+            q.push(fill(x - line * 0.5, y + line * 0.5, line, (y - 1.0) * 0.35, color));
+            q.push(fill(
+                x - line,
+                y + 1.0 + (y - line * 0.5) * 0.35,
+                line * 2.0,
+                (y - line * 0.5) * 0.65,
+                color,
+            ));
+            q.push(fill(x - dot * 0.5, y - dot * 0.5, dot, dot, dot_color));
+        }
+        ScopeStyle::Post => {
+            q.push(fill(0.0, y - line, x * 0.85, line * 2.0, color));
+            q.push(fill(w - x * 0.85, y - line, x * 0.85, line * 2.0, color));
+            q.push(fill(x - line * 0.5, y + line * 0.5, line, (y - line * 0.5) * 0.25, color));
+            q.push(fill(
+                x - line,
+                y + line * 0.5 + (y - line * 0.5) * 0.25,
+                line * 2.0,
+                (y - line * 0.5) * 0.75,
+                color,
+            ));
+            if dot_color != color {
+                q.push(fill(x - dot * 0.5, y - dot * 0.5, dot, dot, dot_color));
+            }
+        }
+        ScopeStyle::Dot => q.push(fill(x - dot * 0.5, y - dot * 0.5, dot, dot, dot_color)),
+        ScopeStyle::Plain => {}
+    }
+
+    // Black side masks + the circular `reticlesimple` frame (centred 480x480 square).
+    let vs = VirtualScreen::new(w, h, 1.0);
+    let square = centred(&vs, VRect::new(80.0, 0.0, 480.0, 480.0));
+    q.push(fill(0.0, 0.0, square.x.max(0.0), h, BLACK));
+    let right = square.x + square.w;
+    q.push(fill(right, 0.0, (w - right).max(0.0), h, BLACK));
+    if square.y > 0.0 {
+        q.push(fill(square.x, 0.0, square.w, square.y, BLACK));
+        let bottom = square.y + square.h;
+        q.push(fill(square.x, bottom, square.w, (h - bottom).max(0.0), BLACK));
+    }
+    q.push(ReticleQuad {
+        rect: square,
+        color: [1.0; 4],
+        kind: if has_image {
+            QuadKind::Image(RETICLE_SCOPE)
+        } else {
+            QuadKind::Ring
+        },
+    });
+    q
+}
+
+/// `CG_DrawBinocReticle`.
+#[must_use]
+pub fn binocular_reticle_quads(w: f32, h: f32, has_image: bool) -> Vec<ReticleQuad> {
+    let vs = VirtualScreen::new(w, h, 1.0);
+    let mut q = Vec::new();
+    if has_image {
+        q.push(ReticleQuad {
+            rect: ScreenRect { x: 0.0, y: 0.0, w, h },
+            color: [1.0; 4],
+            kind: QuadKind::Image(RETICLE_BINOC),
+        });
+    }
+    let lines = [
+        (146.0, 239.0, 348.0, 1.0),
+        (188.0, 234.0, 1.0, 13.0),
+        (234.0, 226.0, 1.0, 29.0),
+        (274.0, 234.0, 1.0, 13.0),
+        (320.0, 213.0, 1.0, 55.0),
+        (360.0, 234.0, 1.0, 13.0),
+        (406.0, 226.0, 1.0, 29.0),
+        (452.0, 234.0, 1.0, 13.0),
+    ];
+    for (x, y, lw, lh) in lines {
+        let r = centred(&vs, VRect::new(x, y, lw, lh));
+        q.push(fill(r.x, r.y, r.w.max(1.0), r.h.max(1.0), BLACK));
+    }
+    q
+}
+
+fn angle_normalize_360(a: f32) -> f32 {
+    a.rem_euclid(360.0)
+}
+
+fn angle_normalize_180(a: f32) -> f32 {
+    let a = angle_normalize_360(a);
+    if a > 180.0 { a - 360.0 } else { a }
+}
+
+/// `CG_DrawMortarReticle` scales (yaw / pitch ticks with labels). The traverse extremes and
+/// last-fire / fire-request markers need `pmext.mountedWeaponAngles` and are not drawn.
+#[must_use]
+pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec<ReticleQuad> {
+    let vs = VirtualScreen::new(w, h, 1.0);
+    let color = [1.0, 1.0, 1.0, 0.5];
+    let back = [0.0, 0.0, 0.0, 0.25];
+    let text_px = vs.px(et_textscale_to_virtual_px(0.15));
+    let mut q = Vec::new();
+    let mut rect = |x: f32, y: f32, rw: f32, rh: f32, c: [f32; 4]| {
+        let r = centred(&vs, VRect::new(x, y, rw, rh));
+        q.push(fill(r.x, r.y, r.w.max(1.0), r.h.max(1.0), c));
+    };
+    rect(136.0, 236.0, 154.0, 38.0, back);
+    rect(290.0, 160.0, 60.0, 208.0, back);
+    rect(350.0, 236.0, 154.0, 38.0, back);
+    rect(140.0, 264.0, 150.0, 1.0, color);
+    rect(350.0, 264.0, 150.0, 1.0, color);
+    rect(295.0, 164.0, 1.0, 200.0, color);
+    rect(345.0, 164.0, 1.0, 200.0, color);
+
+    let mut labels: Vec<(VRect, String)> = Vec::new();
+    // Horizontal (yaw) scale: 10 units = 5 degrees.
+    let angle = 360.0 - angle_normalize_360(yaw_deg - 90.0);
+    let offset = (5.0 / 65536.0) * (((angle * (65536.0 / 5.0)) as i32 & 65535) as f32);
+    let base = angle_normalize_360(angle - 90.0);
+    let min = (base / 15.0) as i32 * 15;
+    let major = ((base.floor() as i32 % 15) as f32 / 5.0).floor() as i32;
+    let mut val = 0;
+    for i in 0..36 {
+        let local = i as f32 * 10.0 + offset * 2.0;
+        if (150.0..=210.0).contains(&local) {
+            if i % 3 == major {
+                val += 1;
+            }
+            continue;
+        }
+        if i % 3 == major {
+            let printval = (min - val * 15 + 180).rem_euclid(360);
+            labels.push((VRect::new(500.0 - local - 10.0, 236.0, 20.0, 8.0), printval.to_string()));
+            rect(500.0 - local, 248.0, 1.0, 16.0, color);
+            val += 1;
+        } else {
+            rect(500.0 - local, 256.0, 1.0, 8.0, color);
+        }
+    }
+
+    // Vertical (pitch) scale: 10 units = 2.5 degrees.
+    let angle = angle_normalize_180(360.0 - (pitch_deg - 60.0));
+    let offset = (2.5 / 65536.0) * (((angle * (65536.0 / 2.5)) as i32 & 65535) as f32);
+    let min = ((angle + 25.0) / 10.0).floor() as i32 * 10;
+    let major = ((((angle + 25.0) * 10.0) as i32 % 100) as f32 / 25.0).floor() as i32;
+    let mut val = 0;
+    for i in 0..20 {
+        let local = i as f32 * 10.0 + offset * 4.0;
+        if i % 4 == major {
+            let mut printval = min - val * 10;
+            if printval <= -180 {
+                printval += 360;
+            } else if printval >= 180 {
+                printval -= 180;
+            }
+            labels.push((VRect::new(310.0, 164.0 + local - 4.0, 20.0, 8.0), printval.to_string()));
+            rect(296.0, 164.0 + local, 12.0, 1.0, color);
+            rect(333.0, 164.0 + local, 12.0, 1.0, color);
+            val += 1;
+        } else {
+            rect(296.0, 164.0 + local, 8.0, 1.0, color);
+            rect(337.0, 164.0 + local, 8.0, 1.0, color);
+        }
+    }
+    for (r, text) in labels {
+        q.push(ReticleQuad {
+            rect: centred(&vs, r),
+            color,
+            kind: QuadKind::Text(text, text_px),
+        });
+    }
+    q
+}
+
+/// `reticleShaderSimple`.
+pub const RETICLE_SCOPE: &str = "gfx/misc/reticlesimple";
+/// `binocShaderSimple`.
+pub const RETICLE_BINOC: &str = "gfx/misc/binocsimple";
+
+/// Every VFS image the overlays may use.
+fn overlay_image_paths() -> Vec<&'static str> {
+    let mut out = vec![
+        RETICLE_SCOPE,
+        RETICLE_BINOC,
+        "sprites/objective",
+        "sprites/uniform_allied_hud",
+        "sprites/uniform_axis_hud",
+        "gfx/hud/adrenaline",
+        "sprites/shield",
+    ];
+    for hint_type in 0..=hint::NO_DARM_FIRST_REVIVE {
+        if let HintIcon::Paths(paths) = cursor_hint_icon(hint_type) {
+            for p in paths {
+                if !out.contains(p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Registers the overlay cvars.
+pub fn register_overlay_cvars(reg: &mut CvarRegistry) {
+    let _ = reg.register_i32("cg_cursorHints", 1, CvarFlags::ARCHIVE);
+    let _ = reg.register_i32("cg_cursorHintsFade", 50, CvarFlags::ARCHIVE);
+    let _ = reg.register_f32("cg_cursorHintsAlpha", 1.0, CvarFlags::ARCHIVE);
+    let _ = reg.register_i32("cg_scopeReticleStyle", 0, CvarFlags::ARCHIVE);
+    let _ = reg.register("cg_scopeReticleColor", "#000000FF", CvarFlags::ARCHIVE);
+    let _ = reg.register("cg_scopeReticleDotColor", "#000000FF", CvarFlags::ARCHIVE);
+    let _ = reg.register_f32("cg_scopeReticleLineThickness", 2.0, CvarFlags::ARCHIVE);
+    let _ = reg.register_f32("cg_scopeReticleDotThickness", 2.0, CvarFlags::ARCHIVE);
+}
+
+#[derive(Component)]
+struct CursorHintIcon;
+#[derive(Component)]
+struct CursorHintBar;
+#[derive(Component)]
+struct CursorHintBarFill;
+#[derive(Component)]
+struct PowerupIcon;
+#[derive(Component)]
+struct BreathBar;
+#[derive(Component)]
+struct BreathBarFill;
+/// Full-screen reticle layer (below the HUD).
+#[derive(Component)]
+pub struct ReticleRoot;
+
+const CURSORHINT_RECT: VRect = VRect::new(296.0, 260.0, 48.0, 48.0);
+const CURSORHINTBAR_RECT: VRect = VRect::new(296.0, 316.0, 48.0, 8.0);
+const POWERUPS_RECT: VRect = VRect::new(600.0, 344.0, 36.0, 36.0);
+const BREATHBAR_RECT: VRect = VRect::new(4.0, 388.0, 12.0, 72.0);
+
+fn abs_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        ..default()
+    }
+}
+
+fn spawn_overlays_system(mut commands: Commands, root: Query<Entity, With<HudRoot>>) {
+    commands.spawn((
+        ReticleRoot,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        Visibility::Hidden,
+        GlobalZIndex(9),
+    ));
+    let Ok(root) = root.single() else {
+        return;
+    };
+    let image = || ImageNode {
+        color: Color::WHITE,
+        image_mode: NodeImageMode::Stretch,
+        ..default()
+    };
+    commands.entity(root).with_children(|hud| {
+        hud.spawn((
+            CursorHintIcon,
+            HudComponentTag::new("cursorhints", CURSORHINT_RECT),
+            HudAnchor::auto(CURSORHINT_RECT),
+            abs_node(),
+            image(),
+            UiTransform::IDENTITY,
+            Visibility::Hidden,
+        ));
+        hud.spawn((
+            CursorHintBar,
+            HudComponentTag::new("cursorhintsbar", CURSORHINTBAR_RECT),
+            HudAnchor::auto(CURSORHINTBAR_RECT),
+            Node {
+                border: UiRect::all(Val::Px(1.0)),
+                ..abs_node()
+            },
+            BackgroundColor(Color::srgba(0.16, 0.2, 0.17, 0.5)),
+            BorderColor::all(Color::srgba(0.5, 0.5, 0.5, 0.5)),
+            Visibility::Hidden,
+        ))
+        .with_children(|bar| {
+            bar.spawn((
+                CursorHintBarFill,
+                Node {
+                    width: Val::Percent(0.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+            ));
+        });
+        hud.spawn((
+            PowerupIcon,
+            HudComponentTag::new("powerups", POWERUPS_RECT),
+            HudAnchor::auto(POWERUPS_RECT),
+            abs_node(),
+            image(),
+            Visibility::Hidden,
+        ));
+        hud.spawn((
+            BreathBar,
+            HudComponentTag::new("breathbar", BREATHBAR_RECT),
+            HudAnchor::auto(BREATHBAR_RECT),
+            abs_node(),
+            BackgroundColor(Color::srgba(0.16, 0.2, 0.17, 0.5)),
+            Visibility::Hidden,
+        ))
+        .with_children(|bar| {
+            bar.spawn((
+                BreathBarFill,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    bottom: Val::Px(0.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                BackgroundColor(Color::WHITE),
+            ));
+        });
+    });
+}
+
+/// Loads the hint / reticle / powerup art into [`UiVfsImages`] when the VFS is (re)mounted.
+fn load_overlay_images_system(
+    vfs: Option<Res<MapVfsResource>>,
+    mut images: ResMut<Assets<Image>>,
+    mut ui_images: ResMut<UiVfsImages>,
+    mut loaded_from: Local<Option<usize>>,
+) {
+    let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
+    if source == *loaded_from {
+        return;
+    }
+    *loaded_from = source;
+    let Some(vfs) = vfs else {
+        return;
+    };
+    for path in overlay_image_paths() {
+        if let Some(image) = load_vfs_image(&vfs.vfs, path, &mut images) {
+            ui_images.insert(path, image);
+        }
+    }
+}
+
+/// Snapshot of the player-state fields the overlays read.
+#[derive(Debug, Clone, Copy, Default)]
+struct PsView {
+    hint: i32,
+    hint_val: i32,
+    powerups: [i32; 16],
+    team: i32,
+    health: i32,
+    air: i32,
+    weapon: i32,
+    weaponstate: i32,
+    e_flags: i32,
+    pm_flags: i32,
+    pitch: f32,
+    yaw: f32,
+}
+
+fn ps_view(session: &ClientGameSession) -> Option<PsView> {
+    let snap = &session.cgame.interpolator.snap()?.player_state;
+    let pred = session.cgame.prediction.predicted_player_state();
+    let mut powerups = [0; 16];
+    for (dst, src) in powerups.iter_mut().zip(snap.powerups.iter()) {
+        *dst = *src;
+    }
+    Some(PsView {
+        hint: snap.server_cursor_hint,
+        hint_val: snap.server_cursor_hint_val,
+        powerups,
+        team: snap.persistant.get(PERS_TEAM).copied().map_or(0, i32::from),
+        health: snap.stats.get(STAT_HEALTH).copied().map_or(0, i32::from),
+        air: pred.stats.get(STAT_AIRLEFT).copied().map_or(HOLDBREATHTIME, i32::from),
+        weapon: pred.weapon,
+        weaponstate: pred.weaponstate,
+        e_flags: pred.e_flags,
+        pm_flags: snap.pm_flags,
+        pitch: pred.viewangles.x,
+        yaw: pred.viewangles.y,
+    })
+}
+
+fn rgba(c: [f32; 4]) -> Color {
+    Color::srgba(c[0], c[1], c[2], c[3])
+}
+
+fn show(on: bool) -> Visibility {
+    if on {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    }
+}
+
+/// Cursor-hint persistence (`cg.cursorHintTime`, `cg.lastUsedHintIcon`).
+#[derive(Default)]
+struct HintMemory {
+    last_seen_ms: Option<f64>,
+    icon: Option<&'static str>,
+}
+
+/// Updates cursor hints, the powerup icon, the breath bar and the weapon icon flash.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_hud_overlays_system(
+    time: Res<Time>,
+    cvars: Res<CvarStore>,
+    layout: Res<HudLayout>,
+    ui_images: Res<UiVfsImages>,
+    session: Option<Res<ClientGameSession>>,
+    mut memory: Local<HintMemory>,
+    mut icon_q: Query<
+        (&mut ImageNode, &mut Visibility, &mut UiTransform, &HudAnchor),
+        (With<CursorHintIcon>, Without<PowerupIcon>),
+    >,
+    mut bar_q: Query<&mut Visibility, (With<CursorHintBar>, Without<CursorHintIcon>, Without<PowerupIcon>, Without<BreathBar>)>,
+    mut bar_fill_q: Query<(&mut Node, &mut BackgroundColor), (With<CursorHintBarFill>, Without<BreathBarFill>)>,
+    mut powerup_q: Query<(&mut ImageNode, &mut Visibility), (With<PowerupIcon>, Without<CursorHintIcon>)>,
+    mut breath_q: Query<&mut Visibility, (With<BreathBar>, Without<CursorHintIcon>, Without<PowerupIcon>, Without<CursorHintBar>)>,
+    mut breath_fill_q: Query<(&mut Node, &mut BackgroundColor), (With<BreathBarFill>, Without<CursorHintBarFill>)>,
+    mut weapon_icons: Query<(&HudDynamicIcon, &mut ImageNode), (Without<CursorHintIcon>, Without<PowerupIcon>)>,
+) {
+    let now = time.elapsed_secs_f64() * 1000.0;
+    let reg = &cvars.0;
+    let ps = session.as_deref().and_then(ps_view);
+    let image_of = |paths: &[&'static str]| paths.iter().copied().find(|p| ui_images.contains(p));
+
+    // --- Cursor hints -----------------------------------------------------------------------
+    let hints_on = reg.get_i32("cg_cursorHints").unwrap_or(1) != 0;
+    let fade = f64::from(reg.get_i32("cg_cursorHintsFade").unwrap_or(50).max(0));
+    let hint_alpha = reg.get_f32("cg_cursorHintsAlpha").unwrap_or(1.0).clamp(0.0, 1.0);
+    let mut progress = None;
+    if let Some(ps) = ps.filter(|p| hints_on && p.team != TEAM_SPECTATOR) {
+        match cursor_hint_icon(ps.hint) {
+            HintIcon::None => memory.icon = None,
+            HintIcon::Keep => {}
+            HintIcon::Paths(paths) => memory.icon = image_of(paths).or(paths.first().copied()),
+        }
+        if ps.hint != hint::NONE && ps.hint != hint::FORCENONE {
+            memory.last_seen_ms = Some(now);
+        }
+        if ps.health > 0 {
+            progress = cursor_hint_progress(ps.hint_val);
+        }
+    } else {
+        memory.icon = None;
+    }
+    let hint_live = cursor_hint_visible(now, memory.last_seen_ms, fade.max(1.0));
+    let style = layout.placement("cursorhints").map_or(1, |p| p.component.style);
+    let (extra, pulse_alpha) = cursor_hint_pulse(style, now);
+    for (mut image, mut vis, mut transform, anchor) in &mut icon_q {
+        let path = memory.icon.filter(|p| ui_images.contains(p) && hint_live);
+        vis.set_if_neq(show(path.is_some()));
+        if let Some(path) = path
+            && let Some(img) = ui_images.get(path)
+            && image.image != img.handle
+        {
+            image.image = img.handle.clone();
+        }
+        let color = Color::srgba(1.0, 1.0, 1.0, hint_alpha * pulse_alpha);
+        if image.color != color {
+            image.color = color;
+        }
+        let w = anchor.rect.w.max(1.0);
+        let scale = Vec2::new((w + extra) / w, (anchor.rect.h.max(1.0) + extra) / anchor.rect.h.max(1.0));
+        if transform.scale != scale {
+            transform.scale = scale;
+        }
+    }
+    let bar_comp = layout.placement("cursorhintsbar").map(|p| p.component.clone());
+    let bar_on = hint_live && progress.is_some();
+    for mut vis in &mut bar_q {
+        vis.set_if_neq(show(bar_on));
+    }
+    if let Some(frac) = progress {
+        let (main, secondary) = bar_comp
+            .as_ref()
+            .map_or(([0.0, 1.0, 0.0, 1.0], [1.0, 0.0, 0.0, 1.0]), |c| (c.main_color, c.secondary_color));
+        let mut c = lerp_rgba(secondary, main, frac);
+        c[3] *= hint_alpha;
+        for (mut node, mut bg) in &mut bar_fill_q {
+            let width = Val::Percent(frac * 100.0);
+            if node.width != width {
+                node.width = width;
+            }
+            bg.0 = rgba(c);
+        }
+    }
+
+    // --- Powerups / objective carried --------------------------------------------------------
+    let powerup = ps.and_then(|p| powerup_icon(&p.powerups, p.team, p.pm_flags));
+    for (mut image, mut vis) in &mut powerup_q {
+        let resolved = powerup.filter(|(path, _)| ui_images.contains(path));
+        vis.set_if_neq(show(resolved.is_some()));
+        if let Some((path, pulse)) = resolved {
+            if let Some(img) = ui_images.get(path)
+                && image.image != img.handle
+            {
+                image.image = img.handle.clone();
+            }
+            let color = if pulse {
+                Color::srgba(1.0, 0.0, 0.0, (0.5 + 0.5 * (now / 150.0).sin()) as f32)
+            } else {
+                Color::WHITE
+            };
+            if image.color != color {
+                image.color = color;
+            }
+        }
+    }
+
+    // --- Breath bar ---------------------------------------------------------------------------
+    let breath = ps.filter(|p| breath_visible(p.team, p.health, p.air));
+    for mut vis in &mut breath_q {
+        vis.set_if_neq(show(breath.is_some()));
+    }
+    if let Some(p) = breath {
+        let frac = breath_fraction(p.air);
+        let (main, secondary) = layout
+            .placement("breathbar")
+            .map_or(([0.0, 0.1, 1.0, 0.5], [1.0, 0.1, 0.0, 0.5]), |c| {
+                (c.component.main_color, c.component.secondary_color)
+            });
+        for (mut node, mut bg) in &mut breath_fill_q {
+            let height = Val::Percent(frac * 100.0);
+            if node.height != height {
+                node.height = height;
+            }
+            bg.0 = rgba(lerp_rgba(secondary, main, frac));
+        }
+    }
+
+    // --- Weapon icon flash --------------------------------------------------------------------
+    let (style, main) = layout
+        .placement("weaponicon")
+        .map_or((1, [1.0; 4]), |p| (p.component.style, p.component.main_color));
+    let tint = rgba(ps.map_or(main, |p| weapon_flash_color(style, p.weaponstate, main)));
+    for (icon, mut image) in &mut weapon_icons {
+        if *icon == HudDynamicIcon::Weapon && image.color != tint {
+            image.color = tint;
+        }
+    }
+}
+
+/// Rebuilds the reticle layer when the reticle (or the window) changes.
+#[allow(clippy::too_many_arguments)]
+fn update_reticle_system(
+    mut commands: Commands,
+    screen: Res<State<UiScreen>>,
+    overlays: Res<UiOverlays>,
+    cvars: Res<CvarStore>,
+    ui_scale: Res<UiScale>,
+    ui_images: Res<UiVfsImages>,
+    zoom: Option<Res<ZoomOverlayState>>,
+    session: Option<Res<ClientGameSession>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut root: Query<(Entity, &mut Visibility), With<ReticleRoot>>,
+    mut last: Local<Vec<ReticleQuad>>,
+) {
+    let Ok((root, mut vis)) = root.single_mut() else {
+        return;
+    };
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let reg = &cvars.0;
+    let in_game = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
+    let ps = session.as_deref().and_then(ps_view);
+    let kind = match (ps, zoom.as_deref()) {
+        (Some(p), Some(z)) if in_game => reticle_for(&ReticleInputs {
+            scoped: z.scoped,
+            binoculars: z.binoculars,
+            third_person: z.third_person,
+            alive: p.health > 0,
+            following: p.pm_flags & PMF_FOLLOW != 0 || p.team == TEAM_SPECTATOR,
+            weapon: p.weapon,
+            weaponstate: p.weaponstate,
+            e_flags: p.e_flags,
+            scope_style: reg.get_i32("cg_scopeReticleStyle").unwrap_or(0),
+        }),
+        _ => Reticle::None,
+    };
+    let (w, h) = (window.width(), window.height());
+    let quads = match kind {
+        Reticle::None => Vec::new(),
+        Reticle::Scope(style) => {
+            let color = reg
+                .get_str("cg_scopeReticleColor")
+                .and_then(parse_et_color)
+                .unwrap_or(BLACK);
+            let dot_color = reg
+                .get_str("cg_scopeReticleDotColor")
+                .and_then(parse_et_color)
+                .unwrap_or(BLACK);
+            scope_reticle_quads(
+                style,
+                w,
+                h,
+                reg.get_f32("cg_scopeReticleLineThickness").unwrap_or(2.0).clamp(1.0, 5.0),
+                reg.get_f32("cg_scopeReticleDotThickness").unwrap_or(2.0).clamp(1.0, 5.0),
+                color,
+                dot_color,
+                ui_images.contains(RETICLE_SCOPE),
+            )
+        }
+        Reticle::Binoculars => binocular_reticle_quads(w, h, ui_images.contains(RETICLE_BINOC)),
+        Reticle::Mortar => {
+            let p = ps.unwrap_or_default();
+            mortar_reticle_quads(w, h, p.yaw, p.pitch)
+        }
+    };
+    vis.set_if_neq(show(!quads.is_empty()));
+    if *last == quads && !ui_images.is_changed() && !ui_scale.is_changed() {
+        return;
+    }
+    let inv = 1.0 / ui_scale.0.max(0.01);
+    commands.entity(root).despawn_related::<Children>();
+    commands.entity(root).with_children(|layer| {
+        for q in &quads {
+            let node = Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(q.rect.x * inv),
+                top: Val::Px(q.rect.y * inv),
+                width: Val::Px(q.rect.w * inv),
+                height: Val::Px(q.rect.h * inv),
+                ..default()
+            };
+            match &q.kind {
+                QuadKind::Fill => {
+                    layer.spawn((node, BackgroundColor(rgba(q.color))));
+                }
+                QuadKind::Image(path) => {
+                    if let Some(img) = ui_images.get(path) {
+                        layer.spawn((
+                            node,
+                            ImageNode {
+                                image: img.handle.clone(),
+                                color: rgba(q.color),
+                                image_mode: NodeImageMode::Stretch,
+                                ..default()
+                            },
+                        ));
+                    }
+                }
+                QuadKind::Ring => {
+                    layer.spawn((
+                        Node {
+                            border: UiRect::all(Val::Px(q.rect.w * 0.02 * inv)),
+                            border_radius: BorderRadius::MAX,
+                            ..node
+                        },
+                        BorderColor::all(Color::BLACK),
+                    ));
+                }
+                QuadKind::Text(text, px) => {
+                    layer.spawn((
+                        node,
+                        Text::new(text.clone()),
+                        TextFont::from_font_size(FontSize::Px((px * inv).max(1.0))),
+                        TextColor(rgba(q.color)),
+                        TextLayout::justify(Justify::Center),
+                    ));
+                }
+            }
+        }
+    });
+    *last = quads;
+}
+
+/// Context overlays plugin (#95).
+pub struct ContextOverlaysPlugin;
+
+impl Plugin for ContextOverlaysPlugin {
+    fn build(&self, app: &mut App) {
+        if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
+            register_overlay_cvars(&mut cvars.0);
+        }
+        app.add_systems(
+            Startup,
+            spawn_overlays_system.after(crate::ui::hud::spawn_hud_system),
+        )
+        .add_systems(
+            Update,
+            (
+                load_overlay_images_system
+                    .after(crate::ui::vfs_assets::load_ui_vfs_assets_system)
+                    .before(crate::ui::vfs_assets::apply_vfs_image_slots_system),
+                update_hud_overlays_system
+                    .after(crate::ui::hud::update_hud_decor_system)
+                    .before(crate::ui::hud::layout_hud_system),
+                update_reticle_system,
+            ),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_hint_icons_match_et_legacy() {
+        assert_eq!(cursor_hint_icon(hint::NONE), HintIcon::None);
+        assert_eq!(cursor_hint_icon(hint::COMPLETED), HintIcon::Keep);
+        let HintIcon::Paths(build) = cursor_hint_icon(hint::CONSTRUCTIBLE) else {
+            panic!("constructible has an icon");
+        };
+        assert_eq!(build, &["gfx/2d/buildHint"]);
+        assert_eq!(cursor_hint_icon(hint::BUILD), cursor_hint_icon(hint::CONSTRUCTIBLE));
+        assert_eq!(cursor_hint_icon(hint::DYNAMITE), cursor_hint_icon(hint::BREAKABLE_DYNAMITE));
+        assert_eq!(
+            cursor_hint_icon(hint::LADDER),
+            HintIcon::Paths(&["gfx/2d/ladderHint"])
+        );
+        // Unknown / activate fall back to the usable hand; legacy art first, stock W:ET second.
+        assert_eq!(
+            cursor_hint_icon(hint::ACTIVATE),
+            HintIcon::Paths(&["gfx/2d/legacy_usableHint", "gfx/2d/usableHint"])
+        );
+        assert_eq!(cursor_hint_icon(99), cursor_hint_icon(hint::BAD_USER));
+    }
+
+    #[test]
+    fn cursor_hint_progress_fills_and_fades() {
+        assert_eq!(cursor_hint_progress(0), None);
+        assert_eq!(cursor_hint_progress(255), Some(1.0));
+        assert!((cursor_hint_progress(128).unwrap() - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(cursor_hint_progress(400), Some(1.0));
+        assert!(cursor_hint_visible(1000.0, Some(980.0), 50.0));
+        assert!(!cursor_hint_visible(1000.0, Some(900.0), 50.0));
+        assert!(!cursor_hint_visible(1000.0, None, 50.0));
+        // Progress bar colour lerps red -> green.
+        let c = lerp_rgba([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], 0.25);
+        assert_eq!(c, [0.75, 0.25, 0.0, 1.0]);
+        let (extra, alpha) = cursor_hint_pulse(0, 1234.0);
+        assert_eq!((extra, alpha), (0.0, 1.0));
+        let (extra, _) = cursor_hint_pulse(1, 0.0);
+        assert!((extra - 5.0).abs() < 1e-4);
+        let (extra, _) = cursor_hint_pulse(2, 1450.0);
+        assert!((extra - 4.5).abs() < 1e-4);
+    }
+
+    fn inputs(weapon: WeaponId) -> ReticleInputs {
+        ReticleInputs {
+            alive: true,
+            weapon: weapon.as_i32(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn reticle_choice_per_weapon_and_zoom() {
+        let mut k43 = inputs(WeaponId::K43Scope);
+        assert_eq!(reticle_for(&k43), Reticle::None);
+        k43.scoped = true;
+        assert_eq!(reticle_for(&k43), Reticle::Scope(ScopeStyle::Post));
+        let mut fg = inputs(WeaponId::Fg42Scope);
+        fg.scoped = true;
+        assert_eq!(reticle_for(&fg), Reticle::Scope(ScopeStyle::Cross));
+        fg.scope_style = 3;
+        assert_eq!(reticle_for(&fg), Reticle::Scope(ScopeStyle::Dot));
+        // Dead (not following) or third person: nothing.
+        k43.alive = false;
+        assert_eq!(reticle_for(&k43), Reticle::None);
+        let mut binoc = inputs(WeaponId::Binoculars);
+        binoc.binoculars = true;
+        assert_eq!(reticle_for(&binoc), Reticle::Binoculars);
+        binoc.third_person = true;
+        assert_eq!(reticle_for(&binoc), Reticle::None);
+        let mut mortar = inputs(WeaponId::MortarSet);
+        assert_eq!(reticle_for(&mortar), Reticle::Mortar);
+        mortar.weaponstate = WEAPON_RAISING;
+        assert_eq!(reticle_for(&mortar), Reticle::None);
+        assert_eq!(reticle_for(&inputs(WeaponId::Mortar)), Reticle::None);
+        // Mounted MG while "zoomed": no scope.
+        let mut mg = inputs(WeaponId::K43Scope);
+        mg.scoped = true;
+        mg.e_flags = EF_MG42_ACTIVE;
+        assert_eq!(reticle_for(&mg), Reticle::None);
+        assert_eq!(scope_style(0, Some(WeaponId::Thompson)), ScopeStyle::Plain);
+        assert_eq!(scope_style(2, Some(WeaponId::Fg42Scope)), ScopeStyle::Post);
+    }
+
+    #[test]
+    fn scope_reticle_is_full_screen() {
+        let q = scope_reticle_quads(ScopeStyle::Post, 1920.0, 1080.0, 2.0, 2.0, BLACK, BLACK, true);
+        let img = q.iter().find(|q| q.kind == QuadKind::Image(RETICLE_SCOPE)).unwrap();
+        assert!((img.rect.h - 1080.0).abs() < 1e-3);
+        assert!((img.rect.x + img.rect.w * 0.5 - 960.0).abs() < 1e-3);
+        // Masks cover both sides up to the screen edges.
+        let left = &q[q.len() - 3];
+        let right = &q[q.len() - 2];
+        assert!((left.rect.w - img.rect.x).abs() < 1e-3);
+        assert!((right.rect.x + right.rect.w - 1920.0).abs() < 1e-3);
+        // Post style: left / right posts + bottom post; dot omitted when colours match.
+        assert_eq!(q.iter().filter(|q| q.kind == QuadKind::Fill).count(), 4 + 2);
+        let ring = scope_reticle_quads(ScopeStyle::Plain, 800.0, 600.0, 2.0, 2.0, BLACK, BLACK, false);
+        assert!(ring.iter().any(|q| q.kind == QuadKind::Ring));
+        let binoc = binocular_reticle_quads(1280.0, 720.0, true);
+        assert_eq!(binoc[0].rect, ScreenRect { x: 0.0, y: 0.0, w: 1280.0, h: 720.0 });
+        assert_eq!(binoc.len(), 9);
+        let mortar = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0);
+        assert!(mortar.iter().any(|q| matches!(q.kind, QuadKind::Text(..))));
+    }
+
+    #[test]
+    fn breath_bar_math() {
+        assert_eq!(breath_fraction(HOLDBREATHTIME), 1.0);
+        assert_eq!(breath_fraction(6000), 0.5);
+        assert_eq!(breath_fraction(-5), 0.0);
+        assert!(!breath_visible(1, 100, HOLDBREATHTIME));
+        assert!(breath_visible(1, 100, 11_000));
+        assert!(!breath_visible(TEAM_SPECTATOR, 100, 0));
+        assert!(!breath_visible(2, 0, 0));
+        let c = lerp_rgba([1.0, 0.1, 0.0, 0.5], [0.0, 0.1, 1.0, 0.5], breath_fraction(6000));
+        assert_eq!(c, [0.5, 0.1, 0.5, 0.5]);
+    }
+
+    #[test]
+    fn powerup_and_objective_icons() {
+        let mut pw = [0; 16];
+        assert_eq!(powerup_icon(&pw, 1, 0), None);
+        pw[pw::INVULNERABLE] = 5000;
+        assert_eq!(powerup_icon(&pw, 1, 0), Some(("sprites/shield", false)));
+        assert_eq!(powerup_icon(&pw, 1, PMF_LIMBO), None);
+        pw[pw::ADRENALINE] = 9000;
+        assert_eq!(powerup_icon(&pw, 1, 0), Some(("gfx/hud/adrenaline", true)));
+        pw[pw::OPS_DISGUISED] = 1;
+        assert_eq!(powerup_icon(&pw, TEAM_AXIS, 0), Some(("sprites/uniform_allied_hud", false)));
+        assert_eq!(powerup_icon(&pw, 2, 0), Some(("sprites/uniform_axis_hud", false)));
+        // Carrying the objective wins.
+        pw[pw::REDFLAG] = 1;
+        assert_eq!(powerup_icon(&pw, 2, 0), Some(("sprites/objective", false)));
+        assert_eq!(powerup_icon(&pw, TEAM_SPECTATOR, 0), None);
+    }
+
+    #[test]
+    fn weapon_icon_flash() {
+        let main = [1.0, 1.0, 1.0, 0.8];
+        assert_eq!(weapon_flash_color(1, WEAPON_FIRING, main), [1.0, 0.0, 0.0, 0.8]);
+        assert_eq!(weapon_flash_color(1, WEAPON_RELOADING, main), [1.0, 1.0, 0.0, 0.8]);
+        assert_eq!(weapon_flash_color(1, WEAPON_RAISING, main), [1.0, 1.0, 0.0, 0.8]);
+        assert_eq!(weapon_flash_color(1, 0, main), main);
+        assert_eq!(weapon_flash_color(0, WEAPON_FIRING, main), main);
+    }
+
+    #[test]
+    fn overlay_art_is_preloaded() {
+        let paths = overlay_image_paths();
+        assert!(paths.contains(&"gfx/2d/buildHint"));
+        assert!(paths.contains(&"gfx/2d/usableHint"));
+        assert!(paths.contains(&RETICLE_SCOPE));
+        assert!(paths.contains(&"sprites/objective"));
+    }
+}
