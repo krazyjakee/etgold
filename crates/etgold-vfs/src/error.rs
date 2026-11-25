@@ -91,6 +91,37 @@ pub enum VfsError {
         got: u32,
     },
 
+    /// A `.pk3` entry declares or decompresses to more than the allowed size (ZIP bomb guard).
+    #[error("PK3 entry '{path}' exceeds size limit ({size} > {limit} bytes)")]
+    EntryTooLarge {
+        /// Archive path and entry index.
+        path: String,
+        /// Declared or decompressed size that exceeded the limit.
+        size: u64,
+        /// Maximum allowed decompressed size.
+        limit: u64,
+    },
+
+    /// A download's size differs from the size announced by the server or `Content-Length`.
+    #[error("download size mismatch: got {received} bytes, expected {expected}")]
+    IncompleteDownload {
+        /// Bytes actually received.
+        received: u64,
+        /// Bytes announced by the server (`Content-Length` / `svc_download` size).
+        expected: u64,
+    },
+
+    /// A downloaded `.pk3` does not match the checksum the server referenced.
+    #[error("downloaded '{path}' has checksum {actual}, but the server expects {expected}")]
+    ChecksumMismatch {
+        /// Download path (`<mod>/<file>.pk3`).
+        path: String,
+        /// Checksum from `sv_referencedPaks`.
+        expected: i32,
+        /// Checksum of the received archive.
+        actual: i32,
+    },
+
     /// Protocol state error during a download session.
     #[error("download protocol error: {0}")]
     DownloadProtocol(String),

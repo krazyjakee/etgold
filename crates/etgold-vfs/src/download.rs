@@ -2,12 +2,18 @@
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use ureq::http::Uri;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
+
 use crate::error::VfsError;
 use crate::path::sanitize_download_path;
+use crate::vfs::pk3_file_checksum;
 
 /// Default maximum size for a single downloaded `.pk3` (512 MiB).
 pub const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
@@ -32,12 +38,18 @@ pub struct HttpDownloadConfig {
     pub connect_timeout: Duration,
     /// Per-read socket timeout.
     pub read_timeout: Duration,
-    /// Maximum number of HTTP redirects to follow.
+    /// Maximum number of HTTP redirects to follow. Every hop is re-validated (scheme, userinfo,
+    /// destination address policy) and `https://` -> `http://` downgrades are refused.
     pub max_redirects: u32,
     /// Optional `Referer` header (W:ET sends `ET://<server_ip>:<port>`).
     pub referer: Option<String>,
     /// HTTP `User-Agent` header value.
     pub user_agent: String,
+    /// Allow loopback, private (RFC 1918 / ULA), link-local and other non-public destinations.
+    ///
+    /// Off by default so a game server cannot point the client at internal services (SSRF);
+    /// callers enable it only when the game server itself is on such a network (LAN play).
+    pub allow_private_hosts: bool,
 }
 
 impl Default for HttpDownloadConfig {
@@ -49,6 +61,35 @@ impl Default for HttpDownloadConfig {
             max_redirects: 5,
             referer: None,
             user_agent: "ETGold/0.1".to_owned(),
+            allow_private_hosts: false,
+        }
+    }
+}
+
+/// One `.pk3` to fetch over HTTP: the server-side name used in the URL, the local destination,
+/// and what the finished file must match before it is moved into place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Pk3DownloadTarget<'a> {
+    /// `<mod>/<file>.pk3` appended to the base URL.
+    pub remote: &'a str,
+    /// `<mod>/<file>.pk3` destination under `home_path` (may differ from `remote` when a pak
+    /// with the same name but another checksum already exists).
+    pub local: &'a str,
+    /// Size announced by the game server, if known.
+    pub expected_size: Option<u64>,
+    /// Unkeyed pak checksum from `sv_referencedPaks`, if known.
+    pub expected_checksum: Option<i32>,
+}
+
+impl<'a> Pk3DownloadTarget<'a> {
+    /// Target fetching and storing `rel_path` without size or checksum expectations.
+    #[must_use]
+    pub fn new(rel_path: &'a str) -> Self {
+        Self {
+            remote: rel_path,
+            local: rel_path,
+            expected_size: None,
+            expected_checksum: None,
         }
     }
 }
@@ -82,13 +123,18 @@ impl HttpDownloader {
     /// Create a new [`HttpDownloader`] with the given configuration.
     #[must_use]
     pub fn new(config: HttpDownloadConfig) -> Self {
+        // Redirects are followed manually so every hop can be validated.
         let agent_config = ureq::Agent::config_builder()
             .timeout_connect(Some(config.connect_timeout))
             .timeout_per_read(Some(config.read_timeout))
-            .max_redirects(config.max_redirects)
+            .max_redirects(0)
             .user_agent(config.user_agent.as_str())
             .build();
-        let agent = ureq::Agent::new_with_config(agent_config);
+        let resolver = DestinationResolver {
+            inner: DefaultResolver::default(),
+            allow_private: config.allow_private_hosts,
+        };
+        let agent = ureq::Agent::with_parts(agent_config, DefaultConnector::default(), resolver);
         Self { agent, config }
     }
 
@@ -100,11 +146,8 @@ impl HttpDownloader {
 
     /// Download `rel_path` (`<mod>/<filename>.pk3`) from `base_url` into `home_path`.
     ///
-    /// - Only `http://` and `https://` base URLs are permitted.
-    /// - `rel_path` is strictly sanitized via [`sanitize_download_path`].
-    /// - Streams into `<target>.tmp` and atomically renames to `<target>` on success.
-    /// - Cleans up `<target>.tmp` on cancellation, size-limit violation, or I/O error.
-    /// - Calls `on_progress` after each received chunk.
+    /// Shorthand for [`Self::download_pk3_to`] with the same remote and local name and no
+    /// size or checksum expectation (the result must still be a valid `.pk3`).
     pub fn download_pk3<F>(
         &self,
         base_url: &str,
@@ -116,23 +159,49 @@ impl HttpDownloader {
     where
         F: FnMut(&DownloadProgress),
     {
+        self.download_pk3_to(
+            base_url,
+            &Pk3DownloadTarget::new(rel_path),
+            home_path,
+            cancel,
+            on_progress,
+        )
+    }
+
+    /// Download `target.remote` from `base_url` into `home_path/target.local`.
+    ///
+    /// - `base_url` must be a plain `http://` / `https://` URL (no userinfo, query or fragment)
+    ///   and, unless [`HttpDownloadConfig::allow_private_hosts`] is set, must not point at a
+    ///   loopback / private / link-local destination. Redirects are re-checked on every hop and
+    ///   may not downgrade `https://` to `http://`.
+    /// - Both paths are strictly sanitized via [`sanitize_download_path`].
+    /// - Streams into `<local>.tmp`; the file is only renamed to `<local>` after its size matches
+    ///   the announced size, it opens as a ZIP archive, and its pak checksum matches
+    ///   `target.expected_checksum` (when given).
+    /// - Cleans up `<local>.tmp` on cancellation, size-limit violation, verification failure, or
+    ///   I/O error.
+    /// - Calls `on_progress` after each received chunk.
+    pub fn download_pk3_to<F>(
+        &self,
+        base_url: &str,
+        target: &Pk3DownloadTarget<'_>,
+        home_path: &Path,
+        cancel: &AtomicBool,
+        on_progress: F,
+    ) -> Result<PathBuf, VfsError>
+    where
+        F: FnMut(&DownloadProgress),
+    {
         validate_http_url(base_url)?;
-        let sanitized = sanitize_download_path(rel_path)?;
+        let remote = sanitize_download_path(target.remote)?;
+        let remote_display = sanitized_to_forward_slash(&remote);
+        let sanitized = sanitize_download_path(target.local)?;
         let rel_display = sanitized_to_forward_slash(&sanitized);
 
         if cancel.load(Ordering::Relaxed) {
             return Err(VfsError::DownloadCancelled);
         }
-
-        let url = format!("{}/{}", base_url.trim().trim_end_matches('/'), rel_display);
-        let mut request = self.agent.get(&url);
-        if let Some(referer) = &self.config.referer {
-            request = request.header("Referer", referer.as_str());
-        }
-
-        let response = request.call()?;
-        let total_bytes = response.body().content_length();
-        if let Some(len) = total_bytes
+        if let Some(len) = target.expected_size
             && len > self.config.max_bytes
         {
             return Err(VfsError::DownloadTooLarge {
@@ -141,6 +210,77 @@ impl HttpDownloader {
             });
         }
 
+        let mut url = format!(
+            "{}/{}",
+            base_url.trim().trim_end_matches('/'),
+            remote_display
+        );
+        let mut current = parse_http_url(&url, false).map_err(|reason| VfsError::InvalidUrl {
+            url: url.clone(),
+            reason,
+        })?;
+        let mut redirects = 0u32;
+        let response = loop {
+            self.check_destination(&current, &url)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(VfsError::DownloadCancelled);
+            }
+            let mut request = self.agent.get(&url);
+            if let Some(referer) = &self.config.referer {
+                request = request.header("Referer", referer.as_str());
+            }
+            let response = request.call()?;
+            if !response.status().is_redirection() {
+                break response;
+            }
+            if redirects >= self.config.max_redirects {
+                return Err(VfsError::DownloadProtocol(format!(
+                    "too many HTTP redirects (limit {})",
+                    self.config.max_redirects
+                )));
+            }
+            redirects += 1;
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| {
+                    VfsError::DownloadProtocol("HTTP redirect without a Location header".to_owned())
+                })?;
+            let next_url = resolve_redirect(&current, location);
+            let next = parse_http_url(&next_url, true).map_err(|reason| VfsError::InvalidUrl {
+                url: next_url.clone(),
+                reason,
+            })?;
+            if current.https && !next.https {
+                return Err(VfsError::InvalidUrl {
+                    url: next_url,
+                    reason: "HTTPS to HTTP redirect downgrade is not allowed",
+                });
+            }
+            url = next_url;
+            current = next;
+        };
+
+        let content_length = response.body().content_length();
+        if let Some(len) = content_length
+            && len > self.config.max_bytes
+        {
+            return Err(VfsError::DownloadTooLarge {
+                received: len,
+                limit: self.config.max_bytes,
+            });
+        }
+        if let (Some(len), Some(announced)) = (content_length, target.expected_size)
+            && len != announced
+        {
+            return Err(VfsError::IncompleteDownload {
+                received: len,
+                expected: announced,
+            });
+        }
+        let total_bytes = content_length.or(target.expected_size);
+
         let reader = response.into_body().into_reader();
         self.stream_reader_to_pk3(
             reader,
@@ -148,13 +288,32 @@ impl HttpDownloader {
             &rel_display,
             home_path,
             total_bytes,
+            target.expected_checksum,
             cancel,
             on_progress,
         )
     }
 
+    fn check_destination(&self, parsed: &ParsedUrl, url: &str) -> Result<(), VfsError> {
+        if self.config.allow_private_hosts {
+            return Ok(());
+        }
+        let blocked = match parsed.host.parse::<IpAddr>() {
+            Ok(ip) => !is_public_ip(ip),
+            Err(_) => parsed.host == "localhost" || parsed.host.ends_with(".localhost"),
+        };
+        if blocked {
+            return Err(VfsError::InvalidUrl {
+                url: url.to_owned(),
+                reason: "download destination is a loopback, private, or link-local address",
+            });
+        }
+        Ok(())
+    }
+
     /// Stream from an arbitrary [`Read`] source into `<home_path>/<sanitized>` using the same
-    /// atomic `.tmp` -> `.pk3`, progress callback, max-size guard, and cancellation logic.
+    /// atomic `.tmp` -> `.pk3`, progress callback, max-size guard, cancellation, and
+    /// size / ZIP / checksum verification logic.
     #[allow(clippy::too_many_arguments)]
     fn stream_reader_to_pk3<R, F>(
         &self,
@@ -163,6 +322,7 @@ impl HttpDownloader {
         rel_display: &str,
         home_path: &Path,
         total_bytes: Option<u64>,
+        expected_checksum: Option<i32>,
         cancel: &AtomicBool,
         mut on_progress: F,
     ) -> Result<PathBuf, VfsError>
@@ -176,7 +336,7 @@ impl HttpDownloader {
         }
         let tmp_path = temp_path_for(&target_path);
 
-        let stream_result = (|| -> Result<(), VfsError> {
+        let stream_result = (|| -> Result<u64, VfsError> {
             let file = File::create(&tmp_path)?;
             let mut writer = BufWriter::new(file);
             let mut buf = [0u8; 16 * 1024];
@@ -209,17 +369,23 @@ impl HttpDownloader {
             }
 
             writer.flush()?;
-            Ok(())
+            Ok(bytes_received)
         })();
 
-        if let Err(err) = stream_result {
+        let committed = stream_result.and_then(|bytes_received| {
+            verify_and_commit(
+                &tmp_path,
+                &target_path,
+                rel_display,
+                bytes_received,
+                total_bytes,
+                expected_checksum,
+                true,
+            )
+        });
+        if let Err(err) = committed {
             let _ = fs::remove_file(&tmp_path);
             return Err(err);
-        }
-
-        if let Err(err) = fs::rename(&tmp_path, &target_path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(err.into());
         }
 
         Ok(target_path)
@@ -241,7 +407,8 @@ pub enum UdpBlockStatus {
         /// Next sequential block index still expected.
         expected_block: u32,
     },
-    /// Empty EOF block received: temporary file flushed and atomically renamed to `.pk3`.
+    /// Empty EOF block received: temporary file flushed, verified (announced size, non-empty, and
+    /// ZIP structure + checksum when a checksum is expected) and atomically renamed to `.pk3`.
     Completed {
         /// Final `.pk3` path on disk.
         path: PathBuf,
@@ -263,6 +430,8 @@ pub struct UdpDownloadSession {
     expected_block: u32,
     bytes_received: u64,
     max_bytes: u64,
+    expected_size: Option<u64>,
+    expected_checksum: Option<i32>,
     completed: bool,
 }
 
@@ -274,6 +443,8 @@ impl std::fmt::Debug for UdpDownloadSession {
             .field("expected_block", &self.expected_block)
             .field("bytes_received", &self.bytes_received)
             .field("max_bytes", &self.max_bytes)
+            .field("expected_size", &self.expected_size)
+            .field("expected_checksum", &self.expected_checksum)
             .field("completed", &self.completed)
             .finish()
     }
@@ -299,8 +470,32 @@ impl UdpDownloadSession {
             expected_block: 0,
             bytes_received: 0,
             max_bytes,
+            expected_size: None,
+            expected_checksum: None,
             completed: false,
         })
+    }
+
+    /// Sets the file size announced by the server (`svc_download` block 0); the finished file
+    /// must match it exactly. Sizes above `max_bytes` fail immediately.
+    pub fn set_expected_size(&mut self, size: Option<u64>) -> Result<(), VfsError> {
+        if let Some(len) = size
+            && len > self.max_bytes
+        {
+            self.abort();
+            return Err(VfsError::DownloadTooLarge {
+                received: len,
+                limit: self.max_bytes,
+            });
+        }
+        self.expected_size = size;
+        Ok(())
+    }
+
+    /// Sets the unkeyed pak checksum (`sv_referencedPaks`) the finished file must match; with a
+    /// checksum set, the finished file must also open as a ZIP archive.
+    pub fn set_expected_checksum(&mut self, checksum: Option<i32>) {
+        self.expected_checksum = checksum;
     }
 
     /// Process an incoming `svc_download` block `(block_num, data)`.
@@ -308,8 +503,10 @@ impl UdpDownloadSession {
     /// - If `block_num < expected_block`, returns [`UdpBlockStatus::Duplicate`].
     /// - If `block_num > expected_block`, returns [`VfsError::UnexpectedDownloadBlock`] without
     ///   aborting the session so the caller can re-request `expected_block`.
-    /// - If `block_num == expected_block` and `data` is empty, flushes and atomically renames
-    ///   `.tmp` -> `.pk3`, returning [`UdpBlockStatus::Completed`].
+    /// - If `block_num == expected_block` and `data` is empty, flushes, verifies the announced
+    ///   size, that the file is non-empty and (with an expected checksum) its ZIP structure and
+    ///   checksum, and atomically renames `.tmp` -> `.pk3`, returning
+    ///   [`UdpBlockStatus::Completed`]. A verification failure deletes the `.tmp` file.
     /// - Otherwise writes `data`, advances `expected_block`, and returns
     ///   [`UdpBlockStatus::InProgress`].
     pub fn receive_block(
@@ -337,10 +534,24 @@ impl UdpDownloadSession {
         }
 
         if data.is_empty() {
-            if let Some(mut writer) = self.writer.take() {
-                writer.flush()?;
+            let committed = (|| -> Result<(), VfsError> {
+                if let Some(mut writer) = self.writer.take() {
+                    writer.flush()?;
+                }
+                verify_and_commit(
+                    &self.tmp_path,
+                    &self.target_path,
+                    &self.rel_display,
+                    self.bytes_received,
+                    self.expected_size,
+                    self.expected_checksum,
+                    self.expected_checksum.is_some(),
+                )
+            })();
+            if let Err(err) = committed {
+                self.abort();
+                return Err(err);
             }
-            fs::rename(&self.tmp_path, &self.target_path)?;
             self.completed = true;
             return Ok(UdpBlockStatus::Completed {
                 path: self.target_path.clone(),
@@ -411,13 +622,13 @@ impl UdpDownloadSession {
         self.completed
     }
 
-    /// Current progress snapshot (total size is unknown for UDP `svc_download`).
+    /// Current progress snapshot (total size as announced by the server, if any).
     #[must_use]
     pub fn progress(&self) -> DownloadProgress {
         DownloadProgress {
             file: self.rel_display.clone(),
             bytes_received: self.bytes_received,
-            total_bytes: None,
+            total_bytes: self.expected_size,
         }
     }
 }
@@ -430,33 +641,260 @@ impl Drop for UdpDownloadSession {
     }
 }
 
-fn validate_http_url(base_url: &str) -> Result<(), VfsError> {
-    let trimmed = base_url.trim();
-    if trimmed.is_empty() {
-        return Err(VfsError::InvalidUrl {
-            url: base_url.to_owned(),
-            reason: "base URL is empty",
+/// Checks the finished `.tmp` file and atomically renames it to `target`.
+///
+/// Rejects size mismatches against the announced size, empty files, files that are not ZIP
+/// archives (e.g. an HTML error page served with `200 OK`; checked when `validate_zip` is set or
+/// a checksum is expected), and paks whose checksum differs from the one the server referenced.
+fn verify_and_commit(
+    tmp_path: &Path,
+    target_path: &Path,
+    rel_display: &str,
+    bytes_received: u64,
+    expected_size: Option<u64>,
+    expected_checksum: Option<i32>,
+    validate_zip: bool,
+) -> Result<(), VfsError> {
+    if let Some(expected) = expected_size
+        && bytes_received != expected
+    {
+        return Err(VfsError::IncompleteDownload {
+            received: bytes_received,
+            expected,
         });
     }
-    let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err(VfsError::InvalidUrl {
-            url: base_url.to_owned(),
-            reason: "only http:// and https:// URLs are allowed",
-        });
+    if bytes_received == 0 {
+        return Err(VfsError::DownloadProtocol(format!(
+            "download of {rel_display} is empty"
+        )));
     }
-    let after_scheme = if lower.starts_with("https://") {
-        &trimmed["https://".len()..]
-    } else {
-        &trimmed["http://".len()..]
-    };
-    if after_scheme.is_empty() || after_scheme.starts_with('/') {
-        return Err(VfsError::InvalidUrl {
-            url: base_url.to_owned(),
-            reason: "base URL is missing a host",
-        });
+    if validate_zip || expected_checksum.is_some() {
+        let actual = pk3_file_checksum(tmp_path)?;
+        if let Some(expected) = expected_checksum
+            && expected != actual
+        {
+            return Err(VfsError::ChecksumMismatch {
+                path: rel_display.to_owned(),
+                expected,
+                actual,
+            });
+        }
     }
+    fs::rename(tmp_path, target_path)?;
     Ok(())
+}
+
+/// Validates a download base URL (e.g. `sv_wwwBaseURL`).
+///
+/// Accepts only `http://` / `https://` URLs with a well-formed host (DNS name, IPv4, or bracketed
+/// IPv6) and optional port; rejects userinfo (`user@host`), queries, fragments, whitespace,
+/// control characters, backslashes and non-ASCII text. Destination address policy is enforced
+/// separately when the download starts.
+pub fn validate_http_url(base_url: &str) -> Result<(), VfsError> {
+    parse_http_url(base_url, false)
+        .map(|_| ())
+        .map_err(|reason| VfsError::InvalidUrl {
+            url: base_url.to_owned(),
+            reason,
+        })
+}
+
+/// Returns `true` for globally routable unicast addresses.
+///
+/// Loopback, unspecified, RFC 1918 / unique-local, link-local (including cloud metadata
+/// `169.254.169.254`), carrier-grade NAT, multicast, broadcast, documentation, benchmarking and
+/// reserved ranges are not public. IPv4-mapped / NAT64 IPv6 addresses are judged by their
+/// embedded IPv4 address.
+#[must_use]
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => is_public_ipv6(v6),
+    }
+}
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(a == 0
+        || a == 10
+        || a == 127
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 169 && b == 254)
+        || (a == 172 && (16..32).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 192 && b == 0 && c == 2)
+        || (a == 192 && b == 168)
+        || (a == 198 && (b == 18 || b == 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 224)
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_public_ipv4(v4);
+    }
+    let seg = ip.segments();
+    // NAT64 well-known prefix 64:ff9b::/96.
+    if seg[0] == 0x64 && seg[1] == 0xff9b && seg[2..6].iter().all(|&s| s == 0) {
+        let [.., hi, lo] = seg;
+        let v4 = Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+        return is_public_ipv4(v4);
+    }
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || ip.is_multicast()
+        // Deprecated IPv4-compatible ::a.b.c.d.
+        || seg[..6].iter().all(|&s| s == 0)
+        // Unique local fc00::/7.
+        || (seg[0] & 0xfe00) == 0xfc00
+        // Link-local fe80::/10 and deprecated site-local fec0::/10.
+        || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xffc0) == 0xfec0
+        // Documentation 2001:db8::/32.
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8))
+}
+
+/// Components of a validated `http(s)://` URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedUrl {
+    https: bool,
+    /// `host[:port]` as written (IPv6 hosts keep their brackets).
+    authority: String,
+    /// Lowercase host without IPv6 brackets.
+    host: String,
+    /// Path (and query, when allowed) after the authority; may be empty.
+    path: String,
+}
+
+/// Strict `http(s)://host[:port][/path]` parser. `allow_query` permits a `?query` (redirect
+/// targets such as signed CDN URLs); fragments and userinfo are always rejected.
+fn parse_http_url(url: &str, allow_query: bool) -> Result<ParsedUrl, &'static str> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("URL is empty");
+    }
+    if url
+        .bytes()
+        .any(|b| !b.is_ascii() || b.is_ascii_control() || b == b' ' || b == b'\\')
+    {
+        return Err("URL contains whitespace, control, backslash, or non-ASCII characters");
+    }
+    let lower = url.to_ascii_lowercase();
+    let (https, rest) = if lower.starts_with("https://") {
+        (true, &url["https://".len()..])
+    } else if lower.starts_with("http://") {
+        (false, &url["http://".len()..])
+    } else {
+        return Err("only http:// and https:// URLs are allowed");
+    };
+    if rest.contains('#') {
+        return Err("URL fragments are not allowed");
+    }
+    if !allow_query && rest.contains('?') {
+        return Err("URL queries are not allowed");
+    }
+    let authority_end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(authority_end);
+    if authority.is_empty() {
+        return Err("URL is missing a host");
+    }
+    if authority.contains('@') {
+        return Err("URL userinfo is not allowed");
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (host, after) = v6.split_once(']').ok_or("malformed IPv6 host")?;
+        if host.parse::<Ipv6Addr>().is_err() {
+            return Err("malformed IPv6 host");
+        }
+        (host, after)
+    } else {
+        let host_end = authority.find(':').unwrap_or(authority.len());
+        let host = &authority[..host_end];
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+        {
+            return Err("URL host contains invalid characters");
+        }
+        (host, &authority[host_end..])
+    };
+    if !port.is_empty() {
+        let digits = port.strip_prefix(':').ok_or("malformed URL port")?;
+        if digits.is_empty() || digits.parse::<u16>().is_err() {
+            return Err("malformed URL port");
+        }
+    }
+    Ok(ParsedUrl {
+        https,
+        authority: authority.to_owned(),
+        host: host.to_ascii_lowercase(),
+        path: path.to_owned(),
+    })
+}
+
+/// Resolves an HTTP `Location` header against the current URL (fragments are dropped).
+fn resolve_redirect(current: &ParsedUrl, location: &str) -> String {
+    let location = location.trim();
+    let location = location.split('#').next().unwrap_or_default();
+    let scheme = if current.https { "https" } else { "http" };
+    // Any `scheme:` prefix makes the location absolute; non-HTTP schemes are then rejected by
+    // the parser instead of being glued onto the current path.
+    let has_scheme = location.split_once(':').is_some_and(|(prefix, _)| {
+        prefix.starts_with(|c: char| c.is_ascii_alphabetic())
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    });
+    if has_scheme {
+        location.to_owned()
+    } else if location.starts_with("//") {
+        format!("{scheme}:{location}")
+    } else if location.starts_with('/') {
+        format!("{scheme}://{}{location}", current.authority)
+    } else {
+        let path = current.path.split('?').next().unwrap_or_default();
+        let dir = path.rfind('/').map_or("", |i| &path[..i]);
+        format!("{scheme}://{}{dir}/{location}", current.authority)
+    }
+}
+
+/// DNS resolver that drops non-public addresses (unless allowed), so DNS names cannot be used to
+/// reach loopback / private / link-local services. Applies to every connection, including
+/// redirect hops; the user's own configured proxy is exempt.
+#[derive(Debug)]
+struct DestinationResolver {
+    inner: DefaultResolver,
+    allow_private: bool,
+}
+
+impl Resolver for DestinationResolver {
+    fn resolve(
+        &self,
+        uri: &Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let addrs = self.inner.resolve(uri, config, timeout)?;
+        let is_proxy = config
+            .proxy()
+            .is_some_and(|proxy| uri.host() == Some(proxy.host()));
+        if self.allow_private || is_proxy {
+            return Ok(addrs);
+        }
+        let mut public = self.inner.empty();
+        for addr in addrs.iter().filter(|addr| is_public_ip(addr.ip())) {
+            public.push(*addr);
+        }
+        if public.is_empty() {
+            return Err(ureq::Error::BadUri(format!(
+                "{} resolves only to loopback, private, or link-local addresses",
+                uri.host().unwrap_or_default()
+            )));
+        }
+        Ok(public)
+    }
 }
 
 fn temp_path_for(target_path: &Path) -> PathBuf {
@@ -470,4 +908,49 @@ fn sanitized_to_forward_slash(path: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(url: &str) -> ParsedUrl {
+        parse_http_url(url, true).unwrap()
+    }
+
+    #[test]
+    fn redirect_locations_resolve_against_the_current_url() {
+        let cur = parsed("https://dl.example.com:8443/et/etmain/map.pk3");
+        assert_eq!(
+            resolve_redirect(&cur, "/mirror/etmain/map.pk3"),
+            "https://dl.example.com:8443/mirror/etmain/map.pk3"
+        );
+        assert_eq!(
+            resolve_redirect(&cur, "other.pk3#frag"),
+            "https://dl.example.com:8443/et/etmain/other.pk3"
+        );
+        assert_eq!(
+            resolve_redirect(&cur, "//cdn.example.net/x.pk3"),
+            "https://cdn.example.net/x.pk3"
+        );
+        assert_eq!(
+            resolve_redirect(&cur, "HTTP://cdn.example.net/x.pk3"),
+            "HTTP://cdn.example.net/x.pk3"
+        );
+        // Foreign schemes stay absolute so the parser rejects them.
+        let foreign = resolve_redirect(&cur, "file:///etc/passwd");
+        assert!(parse_http_url(&foreign, true).is_err());
+    }
+
+    #[test]
+    fn redirect_targets_allow_queries_but_never_userinfo_or_fragments() {
+        let signed = parsed("https://cdn.example.net/x.pk3?sig=abc");
+        assert_eq!(signed.host, "cdn.example.net");
+        assert_eq!(signed.path, "/x.pk3?sig=abc");
+        assert!(parse_http_url("https://cdn.example.net/x.pk3?sig=abc", false).is_err());
+        assert!(parse_http_url("https://u:p@cdn.example.net/x.pk3", true).is_err());
+        assert!(parse_http_url("https://cdn.example.net/x.pk3#f", true).is_err());
+        let v6 = parsed("http://[FE80::1]:8080/a");
+        assert_eq!((v6.host.as_str(), v6.https), ("fe80::1", false));
+    }
 }
