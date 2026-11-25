@@ -23,8 +23,9 @@ pub use classes::{
 };
 pub use engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameDecalEvent, CGameError, CGameFrameInput, CGameHudAlert,
-    CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGameRenderEvent, CGameVfxEvent,
-    ClientEngineApi, DecalKind, HudAlertChannel, RecordingEngineApi, VfxKind,
+    CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent,
+    CGameShaderRemap, CGameVfxEvent, CGameVoiceChat, CGameXpGain, ClientEngineApi, DecalKind,
+    HudAlertChannel, RecordingEngineApi, VfxKind, VoiceChatMode,
 };
 pub use events::{
     EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
@@ -43,16 +44,22 @@ pub use objectives::{
     CS_MULTI_INFO, CS_MULTI_MAPWINNER, CS_MULTI_OBJECTIVE, CS_MULTI_SPAWNTARGETS, CS_MUSIC,
     CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO, CS_SOUNDS, CS_SYSTEMINFO, CS_VOTE_NO,
     CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO, ConfigstringDecoder,
-    DecodedConfigstring, FireteamInfo, GameStateKind, MAX_CLIENTS, MAX_MODELS,
-    MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS, MatchInfo, ObjectiveMarker,
-    ObjectiveState, PlayerInfo, SpawnPointInfo, VOTE_DURATION_MS,
+    CS_CONFIGNAME, CS_SHADERS, CS_SHADERSTATE, CS_TEAMRESTRICTIONS, CS_UPGRADERANGE,
+    CS_VERSIONINFO, DecodedConfigstring, FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS,
+    MAX_MODELS, MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS, MapEntityInfo, MatchInfo,
+    ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo,
+    TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, map_entity_type, parse_map_entities,
+    parse_shader_state, parse_upgrade_range,
 };
 pub use predict::{
     DEFAULT_ERROR_DECAY_MS, MAX_PREDICT_ERROR_UNITS, MIN_PREDICT_ERROR_UNITS, PredictionState,
     apply_pmove_to_player_state, net_pm_type_to_physics, physics_pm_type_to_net,
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
-pub use state::{CGameRuntime, CGameState, LimboState, MAX_KILL_FEED_ENTRIES};
+pub use state::{
+    CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
+    unescape_unicode,
+};
 pub use weapons::{
     ViewModelState, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, weapon_def,
 };

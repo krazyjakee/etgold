@@ -255,7 +255,12 @@ pub struct MatchInfo {
     pub sv_fps: i32,
     /// Whether `sv_pure` is active.
     pub sv_pure: bool,
+    /// Game type (`g_gametype` from `CS_SERVERINFO`, `gametype_t`; [`GT_WOLF_LMS`] = `5`).
+    pub gametype: i32,
 }
+
+/// `GT_WOLF_LMS` (Last Man Standing) `gametype_t` value.
+pub const GT_WOLF_LMS: i32 = 5;
 
 impl Default for MatchInfo {
     fn default() -> Self {
@@ -280,6 +285,7 @@ impl Default for MatchInfo {
             charge_config: ClassChargeConfig::default(),
             sv_fps: 20,
             sv_pure: false,
+            gametype: 4,
         }
     }
 }
@@ -623,6 +629,300 @@ impl ActiveVote {
     }
 }
 
+/// Limbo class / heavy-weapon limits from `CS_TEAMRESTRICTIONS` (`CG_TeamRestrictionsChanged`).
+///
+/// Limit strings are kept verbatim (`-1` unlimited, `N` players, `N.` / `N.-` percent of the team
+/// rounded up / down); evaluate them with [`TeamRestrictions::max_count`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamRestrictions {
+    /// Per-class limits `c0..c4` (Soldier, Medic, Engineer, Field Ops, Covert Ops).
+    pub max_classes: [String; 5],
+    /// Mortar limit (`w0`).
+    pub max_mortars: String,
+    /// Flamethrower limit (`w1`).
+    pub max_flamers: String,
+    /// Mobile MG42 / MG limit (`w2`).
+    pub max_machineguns: String,
+    /// Panzerfaust / Bazooka limit (`w3`).
+    pub max_rockets: String,
+    /// Rifle grenade limit (`w4`).
+    pub max_rifle_grenades: String,
+    /// Landmine limit (`w5`).
+    pub max_landmines: String,
+    /// Maximum players per team (`m`, `0` = unlimited).
+    pub max_players: i32,
+}
+
+impl Default for TeamRestrictions {
+    fn default() -> Self {
+        let unlimited = || "-1".to_owned();
+        Self {
+            max_classes: std::array::from_fn(|_| unlimited()),
+            max_mortars: unlimited(),
+            max_flamers: unlimited(),
+            max_machineguns: unlimited(),
+            max_rockets: unlimited(),
+            max_rifle_grenades: unlimited(),
+            max_landmines: unlimited(),
+            max_players: 0,
+        }
+    }
+}
+
+impl TeamRestrictions {
+    /// Parse a `CS_TEAMRESTRICTIONS` infostring (`\c0\-1\...\w0\1\...\m\0`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        let info = InfoString::parse(raw);
+        let get = |k: &str| info.get(k).unwrap_or("").to_owned();
+        Self {
+            max_classes: std::array::from_fn(|i| get(&format!("c{i}"))),
+            max_mortars: get("w0"),
+            max_flamers: get("w1"),
+            max_machineguns: get("w2"),
+            max_rockets: get("w3"),
+            max_rifle_grenades: get("w4"),
+            max_landmines: get("w5"),
+            max_players: info
+                .get("m")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0),
+        }
+    }
+
+    /// Evaluate a limit string for a team of `player_count` (`CG_LimboPanel_MaxCount`).
+    #[must_use]
+    pub fn max_count(limit: &str, player_count: i32) -> i32 {
+        // `ExtractInt`: concatenated digits, negated by a leading `-`.
+        let digits: String = limit.chars().filter(char::is_ascii_digit).collect();
+        let mut n: i32 = digits.parse().unwrap_or(0);
+        if limit.trim_start().starts_with('-') {
+            n = -n;
+        }
+        if n == -1 {
+            return i32::from(MAX_CLIENTS);
+        }
+        let pct = n as f32 * player_count as f32 * 0.01;
+        if limit.contains(".-") {
+            pct.floor() as i32
+        } else if limit.contains('.') {
+            pct.ceil() as i32
+        } else {
+            n
+        }
+    }
+}
+
+/// Skill upgrade XP thresholds (levels 1..=4) per [`crate::classes::SkillCategory`] from
+/// `CS_UPGRADERANGE` (`CG_SkillLevelsChanged`).
+pub type SkillLevelTable = [[i32; 4]; SK_NUM_SKILLS];
+
+/// Parse a `CS_UPGRADERANGE` infostring (`\bs\20,50,90,140\en\...`). Keys are ordered by
+/// `SK_*`: `bs`, `en`, `md`, `fo`, `lw`, `sd` (heavy weapons), `cv`.
+#[must_use]
+pub fn parse_upgrade_range(raw: &str) -> SkillLevelTable {
+    let info = InfoString::parse(raw);
+    let mut table = [[0; 4]; SK_NUM_SKILLS];
+    for (row, key) in table
+        .iter_mut()
+        .zip(["bs", "en", "md", "fo", "lw", "sd", "cv"])
+    {
+        for (slot, tok) in row
+            .iter_mut()
+            .zip(info.get(key).unwrap_or("").split(','))
+        {
+            *slot = tok.trim().parse().unwrap_or(0);
+        }
+    }
+    table
+}
+
+/// Parse `CS_SHADERSTATE` (`<orig>=<new>:<timeOffset>@...`) into `(original_index, new_index,
+/// time_offset)` triples indexing the `CS_SHADERS` table (`CG_ShaderStateChanged`).
+#[must_use]
+pub fn parse_shader_state(raw: &str) -> Vec<(usize, usize, f32)> {
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while !rest.is_empty() {
+        let Some((orig, after)) = rest.split_once('=') else {
+            break;
+        };
+        let Some((new, after)) = after.split_once(':') else {
+            break;
+        };
+        let Some((time, after)) = after.split_once('@') else {
+            break;
+        };
+        if let (Ok(o), Ok(n)) = (orig.trim().parse(), new.trim().parse()) {
+            out.push((o, n, time.trim().parse().unwrap_or(0.0)));
+        }
+        rest = after;
+    }
+    out
+}
+
+/// One `sc0` / `sc1` scoreboard row (`CG_ParseScore`, 7 values per client).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScoreEntry {
+    /// Client slot.
+    pub client_num: i32,
+    /// Score / XP.
+    pub score: i32,
+    /// Ping in ms.
+    pub ping: i32,
+    /// Time on server in minutes.
+    pub time_min: i32,
+    /// Powerup bits.
+    pub powerups: i32,
+    /// Score flags (ready / `SCORE_*`).
+    pub score_flags: i32,
+    /// Lives left (`-1` = unlimited).
+    pub respawns_left: i32,
+}
+
+/// Teammate overlay data from `tinfo` (`CG_ParseTeamInfo`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct TeamInfoEntry {
+    /// Client slot.
+    pub client_num: i32,
+    /// Server-side location (`teamState.location`, world units).
+    pub location: Vec3,
+    /// Health (`0` when dead / limbo).
+    pub health: i32,
+    /// Powerup bits.
+    pub powerups: i32,
+    /// Ping in ms.
+    pub ping: i32,
+}
+
+/// `ME_*` command map entity type (`mapEntityType_t`).
+pub mod map_entity_type {
+    /// `ME_PLAYER`.
+    pub const PLAYER: i32 = 0;
+    /// `ME_PLAYER_REVIVE`.
+    pub const PLAYER_REVIVE: i32 = 1;
+    /// `ME_PLAYER_DISGUISED`.
+    pub const PLAYER_DISGUISED: i32 = 2;
+    /// `ME_PLAYER_OBJECTIVE`.
+    pub const PLAYER_OBJECTIVE: i32 = 3;
+    /// `ME_CONSTRUCT`.
+    pub const CONSTRUCT: i32 = 4;
+    /// `ME_DESTRUCT`.
+    pub const DESTRUCT: i32 = 5;
+    /// `ME_DESTRUCT_2`.
+    pub const DESTRUCT_2: i32 = 6;
+    /// `ME_LANDMINE`.
+    pub const LANDMINE: i32 = 7;
+    /// `ME_TANK`.
+    pub const TANK: i32 = 8;
+    /// `ME_TANK_DEAD`.
+    pub const TANK_DEAD: i32 = 9;
+    /// `ME_COMMANDMAP_MARKER`.
+    pub const COMMANDMAP_MARKER: i32 = 10;
+}
+
+/// Command map entity from `entnfo` (`CG_ParseMapEntity`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MapEntityInfo {
+    /// `ME_*` type (see [`map_entity_type`]).
+    pub kind: i32,
+    /// Owning team (`Axis` block first, then `Allies`).
+    pub team: Team,
+    /// World position (sent in 128-unit steps; `z` only with command map layers).
+    pub origin: Vec3,
+    /// Yaw in degrees (players, landmines; `None` for constructibles, tanks and markers).
+    pub yaw: Option<i32>,
+    /// Type-specific data (client number, objective index, ...).
+    pub data: i32,
+}
+
+/// Parse `entnfo <axis_count> <allied_count> <entities...>`; `layers` mirrors `cgs.ccLayers`
+/// (an extra `z` per entity).
+#[must_use]
+pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
+    let num = |i: usize| args.get(i).map_or(0, |s| c_atoi(s));
+    let axis = num(1).max(0) as usize;
+    let allies = num(2).max(0) as usize;
+    let mut offset = 3usize;
+    let mut out = Vec::with_capacity(axis + allies);
+    for (team, count) in [(Team::Axis, axis), (Team::Allies, allies)] {
+        for _ in 0..count {
+            if offset >= args.len() {
+                return out;
+            }
+            let kind = num(offset);
+            offset += 1;
+            let x = num(offset) * 128;
+            let y = num(offset + 1) * 128;
+            offset += 2;
+            let z = if layers {
+                offset += 1;
+                num(offset - 1) * 128
+            } else {
+                0
+            };
+            let yaw = if matches!(
+                kind,
+                map_entity_type::CONSTRUCT
+                    | map_entity_type::DESTRUCT
+                    | map_entity_type::DESTRUCT_2
+                    | map_entity_type::TANK
+                    | map_entity_type::TANK_DEAD
+                    | map_entity_type::COMMANDMAP_MARKER
+            ) {
+                None
+            } else {
+                offset += 1;
+                Some(num(offset - 1))
+            };
+            let data = num(offset);
+            offset += 1;
+            out.push(MapEntityInfo {
+                kind,
+                team,
+                origin: Vec3::new(x as f32, y as f32, z as f32),
+                yaw,
+                data,
+            });
+        }
+    }
+    out
+}
+
+/// C `atoi`: optional leading whitespace and sign, then decimal digits; `0` if none.
+#[must_use]
+pub fn c_atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let (neg, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let mut v: i32 = 0;
+    for b in digits.bytes().take_while(u8::is_ascii_digit) {
+        v = v.wrapping_mul(10).wrapping_add(i32::from(b - b'0'));
+    }
+    if neg { v.wrapping_neg() } else { v }
+}
+
+/// C `atof` prefix parse (`Q_atof`): longest leading float, `0.0` if none.
+#[must_use]
+pub fn c_atof(s: &str) -> f32 {
+    let s = s.trim_start();
+    let end = s
+        .char_indices()
+        .take_while(|&(i, c)| {
+            c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .last()
+        .unwrap_or(0);
+    (1..=end)
+        .rev()
+        .find_map(|e| s[..e].parse::<f32>().ok())
+        .unwrap_or(0.0)
+}
+
 /// Semantic update emitted by [`ConfigstringDecoder::decode`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum DecodedConfigstring {
@@ -718,6 +1018,23 @@ pub enum DecodedConfigstring {
         /// Constructible stage.
         stage: u8,
     },
+    /// `CS_SHADERS + offset`: game shader name table used by `CS_SHADERSTATE`.
+    Shader {
+        /// Zero-based shader index (`0..31`).
+        index: usize,
+        /// Shader name.
+        name: String,
+    },
+    /// `CS_SHADERSTATE` raw remap list (see [`parse_shader_state`]).
+    ShaderState(String),
+    /// `CS_TEAMRESTRICTIONS`.
+    TeamRestrictions(TeamRestrictions),
+    /// `CS_UPGRADERANGE`.
+    UpgradeRange(SkillLevelTable),
+    /// `CS_CONFIGNAME` (server config / competition settings name).
+    ConfigName(String),
+    /// `CS_VERSIONINFO` (server version string for demo compatibility).
+    VersionInfo(String),
     /// `CS_FIRETEAMS + offset`.
     Fireteam {
         /// Fireteam slot (`0..11`).
@@ -807,6 +1124,19 @@ impl ConfigstringDecoder {
             }
             CS_MAIN_AXIS_OBJECTIVE => {
                 DecodedConfigstring::MainAxisObjective(value.trim().parse().unwrap_or(0))
+            }
+            CS_SHADERSTATE => DecodedConfigstring::ShaderState(value.to_owned()),
+            CS_TEAMRESTRICTIONS => {
+                DecodedConfigstring::TeamRestrictions(TeamRestrictions::parse(value))
+            }
+            CS_UPGRADERANGE => DecodedConfigstring::UpgradeRange(parse_upgrade_range(value)),
+            CS_CONFIGNAME => DecodedConfigstring::ConfigName(value.to_owned()),
+            CS_VERSIONINFO => DecodedConfigstring::VersionInfo(value.to_owned()),
+            i if (CS_SHADERS..(CS_SHADERS + MAX_CS_SHADERS)).contains(&i) => {
+                DecodedConfigstring::Shader {
+                    index: usize::from(i - CS_SHADERS),
+                    name: value.to_owned(),
+                }
             }
             CS_MAIN_ALLIES_OBJECTIVE => {
                 DecodedConfigstring::MainAlliesObjective(value.trim().parse().unwrap_or(0))
