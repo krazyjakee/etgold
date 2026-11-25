@@ -6,7 +6,9 @@
 //! - [`ConsolePrintEvent`] carries server `print`, chat and centerprint text into the console.
 //! - `logfile 1/2` appends every console line to `fs_homepath/<fs_game>/etconsole.log` from a
 //!   background thread (`2` flushes each line), like `Com_Printf` in `src/qcommon/common.c`.
-//! - Console cvars: `developer`, `logfile`, `con_notifytime`, `con_numNotifies`, `con_scrollback`.
+//! - Console cvars: `developer`, `logfile`, `con_notifytime`, `con_numNotifies`, `con_scrollback`,
+//!   and the #86 look-and-feel cvars `con_openspeed`, `con_defaultHeight`, `con_scale`,
+//!   `con_background`, `con_autoclear`, `con_autochat` and `cl_consoleKeys`.
 
 use std::collections::VecDeque;
 use std::fmt::{self, Write as _};
@@ -26,7 +28,8 @@ use tracing_subscriber::layer::{Context, Layer};
 
 use crate::cmd::home_game_dir;
 use crate::ui::console::{
-    ConsolePrintEvent, DEFAULT_NOTIFY_TIME, DEFAULT_NUM_NOTIFIES, DEFAULT_SCROLLBACK_LINES,
+    ConsolePrintEvent, DEFAULT_CONSOLE_HEIGHT, DEFAULT_CONSOLE_KEYS, DEFAULT_NOTIFY_TIME,
+    DEFAULT_NUM_NOTIFIES, DEFAULT_OPEN_SPEED, DEFAULT_SCROLLBACK_LINES, console_keys_system,
 };
 use crate::ui::{ConsoleState, CvarStore};
 
@@ -214,7 +217,11 @@ impl Plugin for EtConsoleIoPlugin {
             .add_message::<ConsolePrintEvent>()
             .add_systems(Startup, register_console_cvars_system)
             .add_systems(First, update_console_clock_system)
-            .add_systems(Update, (sync_console_cvars_system, drain_console_output_system).chain());
+            .add_systems(Update, (sync_console_cvars_system, drain_console_output_system).chain())
+            .add_systems(
+                Update,
+                console_keys_system.before(crate::cmd::CmdSystems::Execute),
+            );
     }
 }
 
@@ -227,6 +234,13 @@ fn register_console_cvars_system(mut cvars: ResMut<CvarStore>) {
     let _ = reg.register("con_numNotifies", &notifies, CvarFlags::ARCHIVE_ND);
     let scrollback = DEFAULT_SCROLLBACK_LINES.to_string();
     let _ = reg.register("con_scrollback", &scrollback, CvarFlags::ARCHIVE_ND);
+    let _ = reg.register_f32("con_openspeed", DEFAULT_OPEN_SPEED, CvarFlags::empty());
+    let _ = reg.register_f32("con_defaultHeight", DEFAULT_CONSOLE_HEIGHT, CvarFlags::ARCHIVE_ND);
+    let _ = reg.register_f32("con_scale", 1.0, CvarFlags::ARCHIVE_ND);
+    let _ = reg.register("con_background", "", CvarFlags::ARCHIVE);
+    let _ = reg.register("con_autoclear", "1", CvarFlags::ARCHIVE_ND);
+    let _ = reg.register("con_autochat", "1", CvarFlags::ARCHIVE_ND);
+    let _ = reg.register("cl_consoleKeys", DEFAULT_CONSOLE_KEYS, CvarFlags::ARCHIVE);
 }
 
 fn update_console_clock_system(time: Res<Time>, mut console: ResMut<ConsoleState>) {

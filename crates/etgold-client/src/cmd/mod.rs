@@ -11,9 +11,11 @@
 //! Commands owned by other client subsystems are emitted as [`LocalCommandEvent`]s.
 
 pub mod buffer;
+pub mod complete;
 pub mod cvars;
 pub mod exec;
 pub mod files;
+pub mod profiles;
 pub mod registry;
 
 use bevy::prelude::*;
@@ -24,6 +26,7 @@ use crate::input::{ConsoleCommandEvent, InputState, KeyBindTable};
 use crate::ui::{ConsoleState, CvarStore};
 
 pub use buffer::{CommandBuffer, MAX_CMD_BUFFER};
+pub use complete::{CompletionContext, LineCompletion, complete_line};
 pub use exec::{
     CmdContext, LOCAL_COMMANDS, MAX_COMMANDS_PER_FRAME, default_extension, execute_frame,
     execute_string, home_game_dir, read_script, register_builtins,

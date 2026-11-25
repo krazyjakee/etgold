@@ -1,14 +1,28 @@
-//! Classic Drop-Down Console (`~`), Lagometer / Netgraph, and `bevy_egui` Dev Tools (Issue #33).
+//! Classic Drop-Down Console (`~`), Lagometer / Netgraph, and `bevy_egui` Dev Tools (Issue #33),
+//! with ET:Legacy console UX (#86, `src/client/cl_console.c` / `cl_keys.c`):
+//!
+//! - persistent per-profile history (`etl-history`, [`ConsoleState::set_history_file`]);
+//! - argument-aware Tab completion with cycling ([`crate::cmd::complete_line`]); Shift+Tab
+//!   cycles backwards, matches are listed with their cvar values, `cvar<space><Tab>` prints
+//!   the value and default;
+//! - Ctrl+L clear, Ctrl+P/N history, PgUp/PgDn and (Ctrl+)mouse wheel scrollback,
+//!   Shift+PgUp/PgDn and Ctrl/Shift+Home/End jump to top/bottom, Shift+Ins paste;
+//! - Ctrl+toggle opens a short console, Alt+toggle a full-height one (`Con_ToggleConsole_f`);
+//!   Shift+Esc and the keys in `cl_consoleKeys` also toggle it;
+//! - plain text is sent as `say` while connected (`con_autochat`), commands need `/` or `\`;
+//! - `con_openspeed`, `con_defaultHeight`, `con_scale`, `con_background`, `con_autoclear`.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, egui};
-use etgold_cvar::{CmdArgs, CvarRegistry, strip_colors};
+use bevy_egui::{EguiClipboard, EguiContexts, egui};
+use etgold_cvar::{CvarRegistry, strip_colors};
 
-use crate::cmd::CommandRegistry;
-use crate::input::ConsoleCommandEvent;
+use crate::bridge::ClientGameSession;
+use crate::cmd::{CommandRegistry, CompletionContext, complete_line};
+use crate::input::{ConsoleCommandEvent, InputKey};
 use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays};
 use crate::ui::theme::{egui_colors, monospace_quake_colored};
 
@@ -23,6 +37,27 @@ pub const DEFAULT_NUM_NOTIFIES: usize = 4;
 
 /// Most notify lines ever kept (`NUM_CON_TIMES`).
 pub const MAX_NOTIFY_LINES: usize = 32;
+
+/// Command history length (`COMMAND_HISTORY`).
+pub const MAX_HISTORY_LINES: usize = 32;
+
+/// Default console slide speed in screen heights per second (`con_openspeed`).
+pub const DEFAULT_OPEN_SPEED: f32 = 5.0;
+
+/// Default console height as a fraction of the screen (`con_defaultHeight`).
+pub const DEFAULT_CONSOLE_HEIGHT: f32 = 0.5;
+
+/// Default `cl_consoleKeys`.
+pub const DEFAULT_CONSOLE_KEYS: &str = "~ ` 0x7e 0x60";
+
+/// Console font size in points at `con_scale 1`.
+const BASE_FONT_SIZE: f32 = 12.5;
+
+/// Pixels used by the header, separators, input line and margins.
+const CONSOLE_CHROME_PX: f32 = 92.0;
+
+/// Most completion matches printed at once.
+const MAX_PRINTED_MATCHES: usize = 256;
 
 /// Text for the console scrollback from engine subsystems: server `print`, chat and
 /// centerprint (#41 bridge), or anything else that should appear like `Com_Printf`.
@@ -39,6 +74,113 @@ pub struct NotifyLine {
     pub text: String,
     /// [`ConsoleState::now`] when printed.
     pub time: f64,
+}
+
+/// Console height chosen when it was opened (`Con_ToggleConsole_f`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConsoleSize {
+    /// A few lines (Ctrl + toggle).
+    Short,
+    /// `con_defaultHeight` of the screen.
+    #[default]
+    Normal,
+    /// The whole screen (Alt + toggle).
+    Full,
+}
+
+impl ConsoleSize {
+    /// Height as a fraction of a `viewport_height` screen with text rows `row_height` high.
+    #[must_use]
+    pub fn fraction(self, default_height: f32, viewport_height: f32, row_height: f32) -> f32 {
+        let short = ((4.0 * row_height + CONSOLE_CHROME_PX) / viewport_height.max(1.0)).min(1.0);
+        match self {
+            Self::Short => short,
+            Self::Normal => default_height.clamp(short, 1.0),
+            Self::Full => 1.0,
+        }
+    }
+}
+
+/// `Con_ToggleConsole_f`: the size after a toggle with Ctrl / Alt held, `None` to close.
+/// An open console is resized instead of closed when the modifier asks for another size.
+#[must_use]
+pub fn toggle_console(open: Option<ConsoleSize>, ctrl: bool, alt: bool) -> Option<ConsoleSize> {
+    match open {
+        Some(current) if ctrl && current != ConsoleSize::Short => Some(ConsoleSize::Short),
+        Some(current) if alt && current != ConsoleSize::Full => Some(ConsoleSize::Full),
+        Some(_) => None,
+        None if ctrl => Some(ConsoleSize::Short),
+        None if alt => Some(ConsoleSize::Full),
+        None => Some(ConsoleSize::Normal),
+    }
+}
+
+/// Parses `con_background` (`"r g b a"`, normalized floats; alpha optional).
+#[must_use]
+pub fn parse_console_background(value: &str) -> Option<egui::Color32> {
+    let parts: Vec<f32> = value
+        .split_whitespace()
+        .map(str::parse::<f32>)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let alpha = parts.get(3).copied().unwrap_or(1.0);
+    Some(egui::Color32::from_rgba_unmultiplied(
+        byte(parts[0]),
+        byte(parts[1]),
+        byte(parts[2]),
+        byte(alpha),
+    ))
+}
+
+/// Parses `cl_consoleKeys`: key names, single characters or `0x`-prefixed character codes.
+#[must_use]
+pub fn parse_console_keys(value: &str) -> Vec<KeyCode> {
+    let mut out = Vec::new();
+    for token in value.split_whitespace() {
+        let name = match token.strip_prefix("0x").map(|h| u32::from_str_radix(h, 16)) {
+            Some(Ok(code)) => char::from_u32(code).map(String::from),
+            Some(Err(_)) => None,
+            None => Some(token.to_owned()),
+        };
+        if let Some(InputKey::Key(code)) = name.as_deref().and_then(InputKey::from_quake_name)
+            && !out.contains(&code)
+        {
+            out.push(code);
+        }
+    }
+    out
+}
+
+/// History lines from an `etl-history` file: trailing spaces trimmed, blank lines and
+/// repeated lines dropped, the newest [`MAX_HISTORY_LINES`] kept (`Con_LoadConsoleHistory`).
+#[must_use]
+pub fn parse_history(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        if line.is_empty() || lines.last().is_some_and(|l| l == line) {
+            continue;
+        }
+        lines.push(line.to_owned());
+    }
+    let skip = lines.len().saturating_sub(MAX_HISTORY_LINES);
+    lines.split_off(skip)
+}
+
+/// `Con_SaveConsoleHistory` file text: one line each, oldest first.
+#[must_use]
+pub fn history_text(lines: &[String]) -> String {
+    let skip = lines.len().saturating_sub(MAX_HISTORY_LINES);
+    let mut out = String::new();
+    for line in &lines[skip..] {
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    out
 }
 
 /// State for the classic translucent drop-down Quake / W:ET console (`~`).
@@ -60,12 +202,23 @@ pub struct ConsoleState {
     pub history: Vec<String>,
     /// Active cursor inside [`Self::history`] while pressing Up / Down.
     pub history_index: Option<usize>,
-    /// Smooth drop-down open fraction (`0.0` closed .. `1.0` fully deployed).
+    /// `etl-history` file the history is loaded from and saved to (per profile).
+    pub history_path: Option<PathBuf>,
+    /// Current height as a fraction of the screen (`con.displayFrac`, `0.0` = closed).
     pub open_fraction: f32,
+    /// Height chosen when the console was opened.
+    pub size: ConsoleSize,
     /// Request keyboard focus on the command input box on the next frame.
     pub focus_input_next_frame: bool,
-    /// Most recent Tab-completion candidate list.
+    /// Candidates of the last ambiguous Tab completion, cycled by further Tab presses.
     pub completion_candidates: Vec<String>,
+    /// Candidate currently cycled into the input line (highlighted).
+    pub completion_index: Option<usize>,
+    /// Lines scrolled back from the newest output (`0` = following new output).
+    pub scroll_offset: usize,
+    completion_head: String,
+    completion_applied: Option<String>,
+    was_open: bool,
 }
 
 impl Default for ConsoleState {
@@ -88,9 +241,16 @@ impl Default for ConsoleState {
             input_line: String::new(),
             history: Vec::new(),
             history_index: None,
+            history_path: None,
             open_fraction: 0.0,
+            size: ConsoleSize::Normal,
             focus_input_next_frame: false,
             completion_candidates: Vec::new(),
+            completion_index: None,
+            scroll_offset: 0,
+            completion_head: String::new(),
+            completion_applied: None,
+            was_open: false,
         }
     }
 }
@@ -115,6 +275,10 @@ impl ConsoleState {
             self.scrollback.pop_front();
         }
         self.scrollback.push_back(line);
+        if self.scroll_offset > 0 {
+            // Keep the lines being read in place while new output arrives.
+            self.scroll_up(1);
+        }
     }
 
     /// Prints possibly multi-line text (`CL_ConsolePrint`), honouring `[skipnotify]`.
@@ -147,6 +311,7 @@ impl ConsoleState {
         while self.scrollback.len() > self.max_lines {
             self.scrollback.pop_front();
         }
+        self.scroll_up(0);
     }
 
     fn push_notify(&mut self, text: String) {
@@ -188,6 +353,63 @@ impl ConsoleState {
         out
     }
 
+    /// `Con_ScrollUp`: moves the view `lines` back, stopping at the oldest line.
+    pub fn scroll_up(&mut self, lines: usize) {
+        let max = self.scrollback.len().saturating_sub(1);
+        self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max);
+    }
+
+    /// `Con_ScrollDown`.
+    pub fn scroll_down(&mut self, lines: usize) {
+        self.scroll_offset = self.scroll_offset.saturating_sub(lines);
+    }
+
+    /// `Con_ScrollTop`.
+    pub fn scroll_to_top(&mut self) {
+        self.scroll_up(usize::MAX);
+    }
+
+    /// `Con_ScrollBottom`: follow new output again.
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_offset = 0;
+    }
+
+    /// The scrollback lines ending `scroll_offset` lines before the newest, at most `rows`.
+    #[must_use]
+    pub fn visible_lines(&self, rows: usize) -> Vec<&str> {
+        let end = self.scrollback.len().saturating_sub(self.scroll_offset);
+        let start = end.saturating_sub(rows);
+        self.scrollback
+            .range(start..end)
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Uses `path` as the `etl-history` file and loads it (`Con_LoadConsoleHistory`).
+    pub fn set_history_file(&mut self, path: Option<PathBuf>) {
+        self.history_path = path;
+        self.history_index = None;
+        if let Some(path) = &self.history_path {
+            self.history = std::fs::read_to_string(path)
+                .map(|text| parse_history(&text))
+                .unwrap_or_default();
+        }
+    }
+
+    /// Writes the history to [`Self::history_path`] (`Con_SaveConsoleHistory`).
+    pub fn save_history(&self) {
+        let Some(path) = &self.history_path else {
+            return;
+        };
+        let result = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(path, history_text(&self.history)));
+        if let Err(err) = result {
+            warn!(path = %path.display(), "Couldn't write console history: {err}");
+        }
+    }
+
     /// Recalls the previous entry in command history (`ArrowUp`).
     pub fn history_prev(&mut self) {
         if self.history.is_empty() {
@@ -217,76 +439,82 @@ impl ConsoleState {
         }
     }
 
-    /// Performs interactive Tab completion: the first token completes against
-    /// [`CommandRegistry`] commands and cvars, later tokens use the command's completion hook.
-    pub fn complete_input(&mut self, cvars: &CvarRegistry, commands: &CommandRegistry) {
-        let raw = self.input_line.trim_start();
-        let line = raw.strip_prefix(['/', '\\']).unwrap_or(raw).to_owned();
+    /// Whether [`Self::completion_candidates`] belong to the current input (still cycling).
+    #[must_use]
+    pub fn completion_active(&self) -> bool {
+        !self.completion_candidates.is_empty()
+            && self.completion_applied.as_deref() == Some(self.input_line.as_str())
+    }
 
-        let (head, prefix, mut matches) = if line.contains(char::is_whitespace) {
-            // Argument completion for the last token of `<command> ... <partial>`.
-            let args = CmdArgs::tokenize(&line);
-            let partial = if line.ends_with(char::is_whitespace) {
-                ""
-            } else {
-                args.tokens().last().map(String::as_str).unwrap_or("")
+    fn reset_completion(&mut self) {
+        self.completion_candidates.clear();
+        self.completion_index = None;
+        self.completion_head.clear();
+        self.completion_applied = None;
+    }
+
+    /// Tab completion (`Field_AutoComplete`). A unique match is completed with a trailing
+    /// space; several matches complete their common prefix and are listed (cvars with their
+    /// values). Pressing Tab again on the unchanged line cycles through the matches
+    /// (`backwards` for Shift+Tab). While `connected`, a completed command gets a leading `\`
+    /// so it is not sent as chat.
+    pub fn complete_input(
+        &mut self,
+        ctx: &CompletionContext<'_>,
+        backwards: bool,
+        connected: bool,
+    ) {
+        if self.completion_active() {
+            let n = self.completion_candidates.len();
+            let next = match (self.completion_index, backwards) {
+                (None, false) => 0,
+                (None, true) => n - 1,
+                (Some(i), false) => (i + 1) % n,
+                (Some(i), true) => (i + n - 1) % n,
             };
-            if !line.ends_with(partial) {
-                // Trailing comment or unbalanced quote: nothing sensible to complete.
-                self.completion_candidates.clear();
-                return;
-            }
-            let head = line[..line.len() - partial.len()].to_owned();
-            let matches = commands.complete_argument(args.argv(0), partial, cvars);
-            (head, partial.to_owned(), matches)
-        } else {
-            let mut matches: Vec<String> = commands
-                .complete_prefix(&line)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            for name in cvars.complete_prefix(&line) {
-                if !matches.iter().any(|m| m.eq_ignore_ascii_case(name)) {
-                    matches.push(name.to_owned());
-                }
-            }
-            (String::new(), line, matches)
-        };
-        matches.sort_by_key(|m| m.to_ascii_lowercase());
+            self.completion_index = Some(next);
+            let candidate = &self.completion_candidates[next];
+            self.input_line = format!("{}{candidate}", self.completion_head);
+            self.completion_applied = Some(self.input_line.clone());
+            return;
+        }
+        self.reset_completion();
 
-        match matches.len() {
-            0 => {
-                self.completion_candidates.clear();
-            }
-            1 => {
-                self.input_line = format!("{head}{} ", matches[0]);
-                self.completion_candidates.clear();
-            }
+        let slash = match self.input_line.trim_start().chars().next() {
+            Some(c @ ('/' | '\\')) => Some(c),
+            _ => connected.then_some('\\'),
+        };
+        let result = complete_line(&self.input_line, ctx);
+        if let Some(info) = result.info {
+            self.push_line_skip_notify(info);
+            return;
+        }
+        let head = format!("{}{}", slash.map(String::from).unwrap_or_default(), result.head);
+        match result.matches.len() {
+            0 => {}
+            1 => self.input_line = format!("{head}{} ", result.matches[0]),
             _ => {
-                let common = longest_common_prefix(&matches);
-                if common.len() > prefix.len() {
+                let common = longest_common_prefix(&result.matches);
+                if common.len() >= result.partial.len() {
                     self.input_line = format!("{head}{common}");
                 }
-                self.completion_candidates = matches.clone();
-                let preview = matches
-                    .iter()
-                    .take(12)
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join("  ");
-                let suffix = if matches.len() > 12 {
-                    format!("  ^9(+{} more)", matches.len() - 12)
-                } else {
-                    String::new()
-                };
-                self.push_line(format!("^3Matches: ^7{preview}{suffix}"));
+                self.push_line_skip_notify(format!("^3]^7{}", self.input_line));
+                for line in match_lines(&result.matches, ctx.cvars) {
+                    self.push_line_skip_notify(line);
+                }
+                self.completion_head = head;
+                self.completion_candidates = result.matches;
+                self.completion_applied = Some(self.input_line.clone());
             }
         }
     }
 
     /// Records a submitted console line (scrollback echo + history) and returns the text to
     /// append to the command buffer, with the optional leading `/` or `\` stripped.
-    pub fn submit_line(&mut self, raw_line: &str) -> Option<String> {
+    ///
+    /// With `chat` (connected and `con_autochat 1`), a line without a leading `/` or `\` is
+    /// sent as `say` like ET:Legacy's `SLASH_COMMAND` console.
+    pub fn submit_line(&mut self, raw_line: &str, chat: bool) -> Option<String> {
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             return None;
@@ -295,13 +523,40 @@ impl ConsoleState {
         self.push_line(format!("^3] ^7{trimmed}"));
         if self.history.last().map(String::as_str) != Some(trimmed) {
             self.history.push(trimmed.to_owned());
+            let excess = self.history.len().saturating_sub(MAX_HISTORY_LINES);
+            self.history.drain(..excess);
         }
+        self.save_history();
         self.history_index = None;
-        self.completion_candidates.clear();
+        self.reset_completion();
+        self.scroll_to_bottom();
 
+        if chat && !trimmed.starts_with(['/', '\\']) {
+            return Some(format!("cmd say \"{}\"", trimmed.replace('"', "'")));
+        }
         let normalized = trimmed.strip_prefix(['/', '\\']).unwrap_or(trimmed).trim();
         (!normalized.is_empty()).then(|| normalized.to_owned())
     }
+}
+
+/// Completion match lines: names padded to one column, cvars followed by their value.
+fn match_lines(matches: &[String], cvars: &CvarRegistry) -> Vec<String> {
+    let width = matches.iter().map(String::len).max().unwrap_or(0);
+    let mut lines: Vec<String> = matches
+        .iter()
+        .take(MAX_PRINTED_MATCHES)
+        .map(|m| match cvars.get(m) {
+            Some(cvar) => format!("    ^7{m:<width$}  ^9\"{}^9\"", cvar.value()),
+            None => format!("    ^7{m}"),
+        })
+        .collect();
+    if matches.len() > MAX_PRINTED_MATCHES {
+        lines.push(format!(
+            "    ^9... {} more",
+            matches.len() - MAX_PRINTED_MATCHES
+        ));
+    }
+    lines
 }
 
 fn longest_common_prefix(items: &[String]) -> String {
@@ -321,26 +576,88 @@ fn longest_common_prefix(items: &[String]) -> String {
     first[..prefix_len].to_owned()
 }
 
+/// Shift+Esc and the extra `cl_consoleKeys` toggle the console (Backquote is handled by the
+/// input plugin).
+pub fn console_keys_system(
+    keys: Res<ButtonInput<KeyCode>>,
+    cvars: Res<CvarStore>,
+    mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
+) {
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let shift_esc = shift && keys.just_pressed(KeyCode::Escape);
+    let bound = || {
+        let value = cvars.0.get_str("cl_consoleKeys").unwrap_or(DEFAULT_CONSOLE_KEYS);
+        parse_console_keys(value)
+            .into_iter()
+            .any(|k| k != KeyCode::Backquote && keys.just_pressed(k))
+    };
+    if shift_esc || (keys.get_just_pressed().next().is_some() && bound()) {
+        cmd_writer.write(ConsoleCommandEvent("toggleconsole".to_owned()));
+    }
+}
+
 /// Renders the drop-down console (`~`), Lagometer / Netgraph, and BSP/Entity Dev Tools.
 #[allow(clippy::too_many_arguments)]
 pub fn render_console_and_devtools_system(
     mut contexts: EguiContexts,
     time: Res<Time>,
+    keys: Res<ButtonInput<KeyCode>>,
     mut overlays: ResMut<UiOverlays>,
     mut console: ResMut<ConsoleState>,
     mut cvars: ResMut<CvarStore>,
     commands: Res<CommandRegistry>,
+    session: Res<ClientGameSession>,
     netgraph: Res<NetGraphHistory>,
     mut devtools: ResMut<DevToolsState>,
+    mut clipboard: Option<ResMut<EguiClipboard>>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
 
-    // Animate smooth drop-down slide.
-    let target = if overlays.show_console { 1.0 } else { 0.0 };
-    let speed = 8.0 * time.delta_secs();
+    // `Con_ToggleConsole_f`: Ctrl opens a short console, Alt a full one, and toggling an
+    // open console with a modifier resizes it instead of closing it.
+    if overlays.show_console != console.was_open {
+        let ctrl = keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
+        let current = console.was_open.then_some(console.size);
+        match toggle_console(current, ctrl, alt) {
+            Some(size) => {
+                if current.is_none() && cvars.0.get_bool("con_autoclear").unwrap_or(true) {
+                    console.input_line.clear();
+                    console.reset_completion();
+                }
+                console.size = size;
+                overlays.show_console = true;
+                console.focus_input_next_frame = true;
+            }
+            None => overlays.show_console = false,
+        }
+        console.was_open = overlays.show_console;
+    }
+
+    let scale = cvars.0.get_f32("con_scale").unwrap_or(1.0).clamp(0.5, 4.0);
+    let font_size = BASE_FONT_SIZE * scale;
+    let row_height = ctx.fonts_mut(|f| f.row_height(&egui::FontId::monospace(font_size)));
+    let viewport_height = ctx.viewport_rect().height();
+
+    // Slide toward the target height at `con_openspeed` screens per second.
+    let target = if overlays.show_console {
+        let default_height = cvars
+            .0
+            .get_f32("con_defaultHeight")
+            .unwrap_or(DEFAULT_CONSOLE_HEIGHT);
+        console.size.fraction(default_height, viewport_height, row_height)
+    } else {
+        0.0
+    };
+    let speed = cvars
+        .0
+        .get_f32("con_openspeed")
+        .unwrap_or(DEFAULT_OPEN_SPEED)
+        .max(0.1)
+        * time.delta_secs();
     if console.open_fraction < target {
         console.open_fraction = (console.open_fraction + speed).min(target);
     } else if console.open_fraction > target {
@@ -357,12 +674,29 @@ pub fn render_console_and_devtools_system(
     }
 
     if console.open_fraction > 0.01 {
+        let view = ConsoleView {
+            font_size,
+            row_height,
+            background: cvars
+                .0
+                .get_str("con_background")
+                .and_then(parse_console_background)
+                .unwrap_or(egui_colors::BG_CONSOLE),
+            connected: session.is_connected(),
+            chat: session.is_connected() && cvars.0.get_bool("con_autochat").unwrap_or(true),
+        };
+        let completion = CompletionContext {
+            cvars: &cvars.0,
+            vfs: session.vfs.as_deref(),
+            commands: &commands,
+        };
         render_dropdown_console(
             ctx,
             &mut console,
             &mut overlays,
-            &cvars.0,
-            &commands,
+            &view,
+            &completion,
+            clipboard.as_deref_mut(),
             &mut cmd_writer,
         );
     }
@@ -409,24 +743,83 @@ fn render_notify_lines(
         });
 }
 
+/// Per-frame console look and mode from the `con_*` cvars and connection state.
+struct ConsoleView {
+    font_size: f32,
+    row_height: f32,
+    background: egui::Color32,
+    connected: bool,
+    chat: bool,
+}
+
+/// Console hotkeys (`Console_Key`) pressed this frame.
+#[derive(Default)]
+struct ConsoleKeys {
+    tab: bool,
+    shift_tab: bool,
+    history_prev: bool,
+    history_next: bool,
+    clear: bool,
+    page_up: bool,
+    page_down: bool,
+    top: bool,
+    bottom: bool,
+    paste: bool,
+    wheel: f32,
+    ctrl: bool,
+}
+
+fn read_console_keys(ui: &egui::Ui) -> ConsoleKeys {
+    use egui::Key;
+    ui.input(|i| {
+        let m = i.modifiers;
+        let tab = i.key_pressed(Key::Tab);
+        let home_end = m.ctrl || m.shift;
+        ConsoleKeys {
+            tab: tab && !m.shift,
+            shift_tab: tab && m.shift,
+            history_prev: i.key_pressed(Key::ArrowUp) || (m.ctrl && i.key_pressed(Key::P)),
+            history_next: i.key_pressed(Key::ArrowDown) || (m.ctrl && i.key_pressed(Key::N)),
+            clear: m.ctrl && i.key_pressed(Key::L),
+            page_up: i.key_pressed(Key::PageUp) && !m.shift,
+            page_down: i.key_pressed(Key::PageDown) && !m.shift,
+            top: (m.shift && i.key_pressed(Key::PageUp)) || (home_end && i.key_pressed(Key::Home)),
+            bottom: (m.shift && i.key_pressed(Key::PageDown))
+                || (home_end && i.key_pressed(Key::End)),
+            paste: m.shift && i.key_pressed(Key::Insert),
+            wheel: i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::MouseWheel { delta, .. } => Some(delta.y.signum()),
+                    _ => None,
+                })
+                .sum(),
+            ctrl: m.ctrl || m.command,
+        }
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_dropdown_console(
     ctx: &egui::Context,
     console: &mut ConsoleState,
     overlays: &mut UiOverlays,
-    cvars: &CvarRegistry,
-    commands: &CommandRegistry,
+    view: &ConsoleView,
+    completion: &CompletionContext<'_>,
+    clipboard: Option<&mut EguiClipboard>,
     cmd_writer: &mut MessageWriter<ConsoleCommandEvent>,
 ) {
     let viewport = ctx.viewport_rect();
-    let full_height = (viewport.height() * 0.44).clamp(240.0, 480.0);
-    let height = full_height * console.open_fraction;
+    let height = (viewport.height() * console.open_fraction - 20.0).max(40.0);
+    let mut clipboard = clipboard;
 
     egui::Area::new(egui::Id::new("etgold_dropdown_console"))
         .fixed_pos(egui::pos2(0.0, 0.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             egui::Frame::default()
-                .fill(egui_colors::BG_CONSOLE)
+                .fill(view.background)
                 .stroke(egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
@@ -469,19 +862,74 @@ fn render_dropdown_console(
                     });
                     ui.separator();
 
-                    // Scrollback output with Quake colored spans
-                    let scroll_height = (height - 72.0).max(80.0);
-                    // Only visible rows are laid out, so a long scrollback stays cheap.
-                    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-                    egui::ScrollArea::vertical()
-                        .max_height(scroll_height)
-                        .stick_to_bottom(true)
-                        .show_rows(ui, row_height, console.scrollback.len(), |ui, rows| {
-                            ui.set_width(ui.available_width());
-                            for line in console.scrollback.range(rows) {
-                                monospace_quake_colored(ui, line, 12.5);
+                    // Scrollback: the rows ending `scroll_offset` lines before the newest,
+                    // drawn bottom-up and clipped at the top (`Con_DrawSolidConsole`).
+                    let show_matches = console.completion_active();
+                    let reserved = if show_matches { 72.0 + view.row_height } else { 72.0 };
+                    let scroll_height = (height - reserved).max(view.row_height);
+                    let rows = (scroll_height / view.row_height).floor().max(1.0) as usize;
+                    let (rect, response) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), scroll_height),
+                        egui::Sense::hover(),
+                    );
+                    let mut lines = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::bottom_up(egui::Align::Min)),
+                    );
+                    lines.set_clip_rect(rect.intersect(ui.clip_rect()));
+                    let scrolled = console.scroll_offset > 0;
+                    if scrolled {
+                        // Quake's "^ ^ ^" marker for scrolled-back output.
+                        monospace_quake_colored(&mut lines, "^3^   ^   ^   ^   ^", view.font_size);
+                    }
+                    let visible = rows.saturating_sub(usize::from(scrolled));
+                    for line in console.visible_lines(visible).into_iter().rev() {
+                        monospace_quake_colored(&mut lines, line, view.font_size);
+                    }
+
+                    let keys = read_console_keys(ui);
+                    let page = rows.saturating_sub(2).max(1);
+                    if response.hovered() && keys.wheel != 0.0 {
+                        let step = if keys.ctrl { rows } else { (rows / 4).max(1) };
+                        if keys.wheel > 0.0 {
+                            console.scroll_up(step);
+                        } else {
+                            console.scroll_down(step);
+                        }
+                    }
+                    if keys.page_up {
+                        console.scroll_up(page);
+                    }
+                    if keys.page_down {
+                        console.scroll_down(page);
+                    }
+                    if keys.top {
+                        console.scroll_to_top();
+                    }
+                    if keys.bottom {
+                        console.scroll_to_bottom();
+                    }
+
+                    // Tab-cycling candidates, the current one highlighted.
+                    if show_matches {
+                        ui.horizontal(|ui| {
+                            for (i, cand) in console.completion_candidates.iter().enumerate() {
+                                let selected = console.completion_index == Some(i);
+                                let text = egui::RichText::new(cand).monospace().color(if selected {
+                                    egui_colors::BG_DARK
+                                } else {
+                                    egui_colors::TEXT_MUTED
+                                });
+                                let text = if selected {
+                                    text.background_color(egui_colors::ACCENT_GOLD)
+                                } else {
+                                    text
+                                };
+                                ui.label(text);
                             }
                         });
+                    }
 
                     ui.separator();
 
@@ -493,11 +941,17 @@ fn render_dropdown_console(
                                 .strong()
                                 .color(egui_colors::ACCENT_GOLD),
                         );
+                        let hint = if view.connected {
+                            "Chat, or /command (Tab to complete)..."
+                        } else {
+                            "Enter command or cvar (Tab to complete)..."
+                        };
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut console.input_line)
-                                .font(egui::TextStyle::Monospace)
+                                .font(egui::FontId::monospace(view.font_size))
+                                .lock_focus(true)
                                 .desired_width(ui.available_width() - 70.0)
-                                .hint_text("Enter command or cvar (Tab to complete)..."),
+                                .hint_text(hint),
                         );
 
                         if console.focus_input_next_frame {
@@ -506,14 +960,27 @@ fn render_dropdown_console(
                         }
 
                         if resp.has_focus() {
-                            if ui.input(|i| i.key_pressed(egui::Key::ArrowUp)) {
+                            if keys.history_prev {
                                 console.history_prev();
                             }
-                            if ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                            if keys.history_next {
                                 console.history_next();
                             }
-                            if ui.input(|i| i.key_pressed(egui::Key::Tab)) {
-                                console.complete_input(cvars, commands);
+                            if keys.tab || keys.shift_tab {
+                                console.complete_input(completion, keys.shift_tab, view.connected);
+                                set_cursor_to_end(ui, resp.id, &console.input_line);
+                            }
+                            if keys.clear {
+                                cmd_writer.write(ConsoleCommandEvent("clear".to_owned()));
+                            }
+                            let pasted = if keys.paste {
+                                clipboard.as_deref_mut().and_then(EguiClipboard::get_text)
+                            } else {
+                                None
+                            };
+                            if let Some(text) = pasted {
+                                console.input_line.push_str(text.lines().next().unwrap_or(""));
+                                set_cursor_to_end(ui, resp.id, &console.input_line);
                             }
                         }
 
@@ -521,7 +988,7 @@ fn render_dropdown_console(
                             resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         if submit_enter || ui.button("Run").clicked() {
                             let line = std::mem::take(&mut console.input_line);
-                            if let Some(text) = console.submit_line(&line) {
+                            if let Some(text) = console.submit_line(&line, view.chat) {
                                 cmd_writer.write(ConsoleCommandEvent(text));
                             }
                             console.focus_input_next_frame = true;
@@ -529,6 +996,17 @@ fn render_dropdown_console(
                     });
                 });
         });
+}
+
+/// Moves the text cursor of the console input to the end after completion / paste.
+fn set_cursor_to_end(ui: &egui::Ui, id: egui::Id, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ui.ctx(), id);
+    }
 }
 
 fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: &mut bool) {
@@ -783,33 +1261,196 @@ fn render_dev_tools_window(
 mod tests {
     use super::*;
 
+    fn completion_fixture() -> (CvarRegistry, CommandRegistry) {
+        use etgold_cvar::CvarFlags;
+        let mut cvars = CvarRegistry::new();
+        cvars.register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE).unwrap();
+        cvars.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
+        cvars.register_i32("cg_fovMax", 120, CvarFlags::ARCHIVE).unwrap();
+        (cvars, CommandRegistry::with_builtins())
+    }
+
+    fn tab(console: &mut ConsoleState, cvars: &CvarRegistry, commands: &CommandRegistry) {
+        let ctx = CompletionContext {
+            cvars,
+            vfs: None,
+            commands,
+        };
+        console.complete_input(&ctx, false, false);
+    }
+
     #[test]
     fn console_completion_and_submission() {
         let mut console = ConsoleState::default();
-        let cvars = CvarStore::default().0;
-        let commands = CommandRegistry::with_builtins();
+        let (cvars, commands) = completion_fixture();
 
         // Tab-complete unique cvar prefix and unique command prefix.
         console.input_line = "cg_hudS".to_owned();
-        console.complete_input(&cvars, &commands);
+        tab(&mut console, &cvars, &commands);
         assert_eq!(console.input_line, "cg_hudScale ");
         console.input_line = "/unbinda".to_owned();
-        console.complete_input(&cvars, &commands);
-        assert_eq!(console.input_line, "unbindall ");
+        tab(&mut console, &cvars, &commands);
+        assert_eq!(console.input_line, "/unbindall ");
 
         // Argument completion through the command's hook.
         console.input_line = "seta cg_hudS".to_owned();
-        console.complete_input(&cvars, &commands);
+        tab(&mut console, &cvars, &commands);
         assert_eq!(console.input_line, "seta cg_hudScale ");
 
         // Submission strips the leading slash and records history.
         assert_eq!(
-            console.submit_line("  /vstr my_alias; echo \"a;b\" "),
+            console.submit_line("  /vstr my_alias; echo \"a;b\" ", false),
             Some("vstr my_alias; echo \"a;b\"".to_owned())
         );
-        assert_eq!(console.submit_line("   "), None);
+        assert_eq!(console.submit_line("   ", false), None);
         console.history_prev();
         assert!(console.input_line.contains("vstr my_alias"));
+    }
+
+    #[test]
+    fn tab_cycles_matches_and_lists_cvar_values() {
+        let mut console = ConsoleState::default();
+        let (cvars, commands) = completion_fixture();
+        let ctx = CompletionContext {
+            cvars: &cvars,
+            vfs: None,
+            commands: &commands,
+        };
+
+        console.input_line = "bind MOU".to_owned();
+        console.complete_input(&ctx, false, false);
+        assert_eq!(console.input_line, "bind MOUSE");
+        // MOUSE1..MOUSE16, in numeric order.
+        let count = console.completion_candidates.len();
+        assert!(count >= 5);
+        for n in 1..=count {
+            console.complete_input(&ctx, false, false);
+            assert_eq!(console.input_line, format!("bind MOUSE{n}"));
+            assert_eq!(console.completion_index, Some(n - 1), "highlighted candidate");
+        }
+        console.complete_input(&ctx, false, false);
+        assert_eq!(console.input_line, "bind MOUSE1", "wraps around");
+        console.complete_input(&ctx, true, false);
+        assert_eq!(console.input_line, format!("bind MOUSE{count}"), "Shift+Tab goes back");
+
+        // Editing the line starts a fresh completion.
+        console.input_line = "cg_fo".to_owned();
+        assert!(!console.completion_active());
+        console.complete_input(&ctx, false, false);
+        assert_eq!(console.input_line, "cg_fov");
+        let listed: Vec<&String> = console.scrollback.iter().rev().take(2).collect();
+        assert_eq!(listed[1], "    ^7cg_fov     ^9\"90^9\"");
+        assert_eq!(listed[0], "    ^7cg_fovMax  ^9\"120^9\"");
+        console.complete_input(&ctx, false, false);
+        assert_eq!(console.input_line, "cg_fov");
+        console.complete_input(&ctx, false, false);
+        assert_eq!(console.input_line, "cg_fovMax");
+
+        // `cvar<space><Tab>` prints value and default.
+        console.input_line = "cg_fov ".to_owned();
+        console.complete_input(&ctx, false, false);
+        assert_eq!(
+            console.scrollback.back().map(String::as_str),
+            Some("^7\"cg_fov\" is:\"90^7\" ^9default:\"90^9\"")
+        );
+
+        // In game, completed commands get a `\` so they are not sent as chat.
+        console.input_line = "unbinda".to_owned();
+        console.complete_input(&ctx, false, true);
+        assert_eq!(console.input_line, "\\unbindall ");
+    }
+
+    #[test]
+    fn history_survives_restart() {
+        let dir = std::env::temp_dir().join(format!("etgold-history-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("profiles/p").join(crate::profile::HISTORY_FILE);
+
+        let mut first = ConsoleState::default();
+        first.set_history_file(Some(path.clone()));
+        assert!(first.history.is_empty());
+        for i in 0..40 {
+            first.submit_line(&format!("echo {i}"), false);
+        }
+        first.submit_line("echo 39", false);
+        first.submit_line("/map oasis  ", false);
+        assert_eq!(first.history.len(), MAX_HISTORY_LINES);
+
+        let mut second = ConsoleState::default();
+        second.set_history_file(Some(path.clone()));
+        assert_eq!(second.history, first.history);
+        assert_eq!(second.history.first().map(String::as_str), Some("echo 9"));
+        second.history_prev();
+        assert_eq!(second.input_line, "/map oasis");
+
+        assert_eq!(
+            parse_history("a  \n\na\nb\r\nb\nc"),
+            vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]
+        );
+        assert_eq!(history_text(&["x ".to_owned(), "y".to_owned()]), "x\ny\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plain_text_is_chat_while_connected() {
+        let mut console = ConsoleState::default();
+        assert_eq!(
+            console.submit_line("hello; \"world\"", true),
+            Some("cmd say \"hello; 'world'\"".to_owned())
+        );
+        assert_eq!(console.submit_line("\\kill", true), Some("kill".to_owned()));
+        assert_eq!(console.submit_line("kill", false), Some("kill".to_owned()));
+    }
+
+    #[test]
+    fn scrollback_scrolling_keeps_view_while_output_arrives() {
+        let mut console = ConsoleState::default();
+        console.scrollback.clear();
+        for i in 0..10 {
+            console.push_line(format!("l{i}"));
+        }
+        assert_eq!(console.visible_lines(3), vec!["l7", "l8", "l9"]);
+        console.scroll_up(4);
+        assert_eq!(console.visible_lines(3), vec!["l3", "l4", "l5"]);
+        console.push_line("l10");
+        assert_eq!(console.visible_lines(3), vec!["l3", "l4", "l5"], "view stays put");
+        console.scroll_to_top();
+        assert_eq!(console.visible_lines(3), vec!["l0"]);
+        console.scroll_down(2);
+        assert_eq!(console.visible_lines(3), vec!["l0", "l1", "l2"]);
+        console.scroll_to_bottom();
+        assert_eq!(console.visible_lines(2), vec!["l9", "l10"]);
+        console.submit_line("echo x", false);
+        assert_eq!(console.scroll_offset, 0);
+    }
+
+    #[test]
+    fn toggle_sizes_background_and_console_keys() {
+        use ConsoleSize::{Full, Normal, Short};
+        assert_eq!(toggle_console(None, false, false), Some(Normal));
+        assert_eq!(toggle_console(None, true, false), Some(Short));
+        assert_eq!(toggle_console(None, false, true), Some(Full));
+        assert_eq!(toggle_console(Some(Normal), false, false), None);
+        assert_eq!(toggle_console(Some(Normal), true, false), Some(Short), "resize");
+        assert_eq!(toggle_console(Some(Short), true, false), None);
+        assert_eq!(toggle_console(Some(Short), false, true), Some(Full));
+        assert_eq!(toggle_console(Some(Full), false, true), None);
+
+        assert_eq!(Full.fraction(0.5, 1000.0, 15.0), 1.0);
+        assert_eq!(Normal.fraction(0.5, 1000.0, 15.0), 0.5);
+        let short = Short.fraction(0.5, 1000.0, 15.0);
+        assert!((short - 0.152).abs() < 1e-4);
+        assert_eq!(Normal.fraction(0.05, 1000.0, 15.0), short, "clamped to the short size");
+
+        assert_eq!(
+            parse_console_background("0.2 0.2 0.2 0.8"),
+            Some(egui::Color32::from_rgba_unmultiplied(51, 51, 51, 204))
+        );
+        assert_eq!(parse_console_background(""), None);
+        assert_eq!(parse_console_background("1 x 0"), None);
+
+        assert_eq!(parse_console_keys(DEFAULT_CONSOLE_KEYS), vec![KeyCode::Backquote]);
+        assert_eq!(parse_console_keys("F1 0x7e bogus"), vec![KeyCode::F1, KeyCode::Backquote]);
     }
 
     #[test]

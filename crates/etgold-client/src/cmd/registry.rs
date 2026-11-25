@@ -3,15 +3,17 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::Resource;
-use etgold_cvar::{CmdArgs, CvarRegistry};
+use etgold_cvar::CmdArgs;
 
+use super::complete::CompletionContext;
 use super::exec::CmdContext;
 
 /// Command handler invoked with the tokenized command line.
 pub type CommandHandler = fn(&mut CmdContext<'_>, &CmdArgs);
 
-/// Argument completion hook: returns candidates for the partially typed argument.
-pub type CompletionHook = fn(&CvarRegistry, &str) -> Vec<String>;
+/// Argument completion hook (`completionFunc_t`): given the argument index being completed
+/// (`1` = first argument) and its partial text, returns candidates.
+pub type CompletionHook = fn(&CompletionContext<'_>, usize, &str) -> Vec<String>;
 
 /// A registered console command.
 #[derive(Debug, Clone)]
@@ -100,17 +102,30 @@ impl CommandRegistry {
             .collect()
     }
 
-    /// Runs `command`'s completion hook for the partially typed argument `partial`.
+    /// Attaches (or replaces) the completion hook of an existing command
+    /// (`Cmd_SetCommandCompletionFunc`). Returns `false` when `name` is not registered.
+    pub fn set_completion(&mut self, name: &str, completion: Option<CompletionHook>) -> bool {
+        match self.commands.get_mut(&name.to_ascii_lowercase()) {
+            Some(def) => {
+                def.completion = completion;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Runs `command`'s completion hook for argument `arg` with partial text `partial`.
     #[must_use]
     pub fn complete_argument(
         &self,
+        ctx: &CompletionContext<'_>,
         command: &str,
+        arg: usize,
         partial: &str,
-        cvars: &CvarRegistry,
     ) -> Vec<String> {
         self.get(command)
             .and_then(|def| def.completion)
-            .map(|hook| hook(cvars, partial))
+            .map(|hook| hook(ctx, arg, partial))
             .unwrap_or_default()
     }
 }

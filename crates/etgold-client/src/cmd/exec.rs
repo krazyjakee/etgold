@@ -2,10 +2,13 @@
 
 use std::path::Path;
 
-use etgold_cvar::{CmdArgs, CvarError, CvarFlags, CvarRegistry};
+use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_vfs::Vfs;
 
 use super::buffer::CommandBuffer;
+use super::complete::{
+    complete_bind, complete_cfg_name, complete_cvar_name, complete_key_name, complete_map_name,
+};
 use super::registry::CommandRegistry;
 use crate::input::{InputKey, KBUTTON_NAMES, KButtons, KeyBindTable};
 use crate::ui::ConsoleState;
@@ -33,6 +36,12 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("toggle_devtools", "Toggles the developer tools window."),
     ("open_settings", "Opens the settings window."),
     ("connect", "Connects to a server: connect <host[:port]>"),
+    ("reconnect", "Reconnects to the last server."),
+    ("rcon", "Sends a remote console command: rcon <command>"),
+    ("serverstatus", "Queries a server's status: serverstatus [host[:port]]"),
+    ("ping", "Pings a server: ping <host[:port]>"),
+    ("clientinfo", "Prints client connection info."),
+    ("configstrings", "Lists the current config strings."),
     ("disconnect", "Disconnects from the current server."),
     ("map", "Loads a map: map <name>"),
     ("devmap", "Loads a map with cheats enabled: devmap <name>"),
@@ -41,6 +50,14 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("weapnext", "Selects the next weapon."),
     ("weapprev", "Selects the previous weapon."),
     ("weapalt", "Switches to the alternate weapon mode."),
+    (
+        "screenshot",
+        "Saves a screenshot: screenshot [silent|levelshot|<name>]",
+    ),
+    ("screenshotJPEG", "Saves a JPEG screenshot: screenshotJPEG [silent|<name>]"),
+    ("screenshotPNG", "Saves a PNG screenshot: screenshotPNG [silent|<name>]"),
+    ("autoscreenshot", "Saves a screenshot named after the date and map."),
+    ("profiles", "Opens the player profile manager."),
 ];
 
 /// Everything a command handler may touch while the buffer executes.
@@ -141,18 +158,23 @@ fn forward_to_server(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     ctx.forwarded.push(text);
 }
 
-fn set_cvar(
-    cvars: &mut CvarRegistry,
-    name: &str,
-    value: &str,
-    flags: CvarFlags,
-) -> Option<CvarError> {
+/// Sets a cvar from the console or a config, returning the error text on failure.
+///
+/// While `com_crashed` is set (crash safe mode), `CVAR_UNSAFE` cvars keep their defaults.
+fn set_cvar(cvars: &mut CvarRegistry, name: &str, value: &str, flags: CvarFlags) -> Option<String> {
+    if cvars.get_bool("com_crashed") == Some(true)
+        && cvars
+            .get(name)
+            .is_some_and(|c| c.flags().contains(CvarFlags::UNSAFE))
+    {
+        return Some(format!("{name} is unsafe. Check com_crashed."));
+    }
     let result = if flags.is_empty() {
         cvars.set(name, value).map(|_| ())
     } else {
         cvars.set_with_flags(name, value, flags).map(|_| ())
     };
-    result.err()
+    result.err().map(|err| err.to_string())
 }
 
 pub(super) fn print_cvar(ctx: &mut CmdContext<'_>, name: &str) {
@@ -270,17 +292,24 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
         cmd_reset,
         Some(complete_cvar_name),
     );
-    reg.add(
+    reg.add_with_completion(
         "bind",
         "Binds a command to a key: bind <key> [command]",
         cmd_bind,
+        Some(complete_bind),
     );
-    reg.add("unbind", "Removes a key binding: unbind <key>", cmd_unbind);
+    reg.add_with_completion(
+        "unbind",
+        "Removes a key binding: unbind <key>",
+        cmd_unbind,
+        Some(complete_key_name),
+    );
     reg.add("unbindall", "Removes all key bindings.", cmd_unbindall);
     reg.add("bindlist", "Lists all key bindings.", cmd_bindlist);
     reg.add("cmdlist", "Lists commands: cmdlist [filter*]", cmd_cmdlist);
     super::cvars::register(reg);
     super::files::register(reg);
+    super::profiles::register(reg);
     reg.add("clear", "Clears the console.", cmd_clear);
     reg.add("help", "Shows console help.", cmd_help);
     reg.add(
@@ -301,6 +330,8 @@ pub fn register_builtins(reg: &mut CommandRegistry) {
     for (name, desc) in LOCAL_COMMANDS {
         reg.add(name, desc, cmd_dispatch_local);
     }
+    reg.set_completion("map", Some(complete_map_name));
+    reg.set_completion("devmap", Some(complete_map_name));
 }
 
 impl CommandRegistry {
@@ -311,34 +342,6 @@ impl CommandRegistry {
         register_builtins(&mut reg);
         reg
     }
-}
-
-pub(super) fn complete_cvar_name(cvars: &CvarRegistry, partial: &str) -> Vec<String> {
-    cvars
-        .complete_prefix(partial)
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
-}
-
-fn complete_cfg_name(cvars: &CvarRegistry, partial: &str) -> Vec<String> {
-    let Some(dir) = home_game_dir(cvars) else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let lower = partial.to_ascii_lowercase();
-    let mut out: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| {
-            let l = n.to_ascii_lowercase();
-            l.ends_with(".cfg") && l.starts_with(&lower)
-        })
-        .collect();
-    out.sort_by_key(|n| n.to_ascii_lowercase());
-    out
 }
 
 fn cmd_wait(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
@@ -478,6 +481,7 @@ fn cmd_cmdlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
 
 fn cmd_clear(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
     ctx.console.scrollback.clear();
+    ctx.console.scroll_to_bottom();
 }
 
 fn cmd_help(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
@@ -720,10 +724,12 @@ mod tests {
         h.run("exec ../escape");
         assert_eq!(h.printed().last().unwrap(), "couldn't exec ../escape.cfg");
 
-        assert_eq!(
-            complete_cfg_name(&h.cvars, "auto"),
-            vec!["autoexec.cfg".to_owned()]
-        );
+        let ctx = super::super::CompletionContext {
+            cvars: &h.cvars,
+            vfs: None,
+            commands: &h.registry,
+        };
+        assert_eq!(complete_cfg_name(&ctx, 1, "auto"), vec!["autoexec.cfg".to_owned()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -735,11 +741,17 @@ mod tests {
         assert_eq!(reg.complete_prefix("unb"), vec!["unbind", "unbindall"]);
         let mut cv = CvarRegistry::new();
         cv.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
+        let ctx = super::super::CompletionContext {
+            cvars: &cv,
+            vfs: None,
+            commands: &reg,
+        };
         assert_eq!(
-            reg.complete_argument("seta", "cg_f", &cv),
+            reg.complete_argument(&ctx, "seta", 1, "cg_f"),
             vec!["cg_fov".to_owned()]
         );
-        assert!(reg.complete_argument("echo", "x", &cv).is_empty());
+        assert!(reg.complete_argument(&ctx, "seta", 2, "cg_f").is_empty());
+        assert!(reg.complete_argument(&ctx, "echo", 1, "x").is_empty());
         assert_eq!(default_extension("a/b", ".cfg"), "a/b.cfg");
         assert_eq!(default_extension("a.b/c.txt", ".cfg"), "a.b/c.txt");
         assert_eq!(atoi(" 12abc"), 12);

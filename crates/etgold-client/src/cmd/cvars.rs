@@ -3,7 +3,8 @@
 
 use etgold_cvar::{CmdArgs, Cvar, CvarError, CvarFlags};
 
-use super::exec::{CmdContext, atoi, complete_cvar_name, print_cvar};
+use super::complete::complete_cvar_name;
+use super::exec::{CmdContext, atoi, print_cvar};
 use super::registry::CommandRegistry;
 
 /// Cvars kept across `cvar_restart`: they locate the install and the homepath, which ET
