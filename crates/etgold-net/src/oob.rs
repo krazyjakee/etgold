@@ -492,6 +492,39 @@ pub fn parse_disconnect(packet: &[u8]) -> Result<Option<String>, NetError> {
     Ok(reason)
 }
 
+/// ET:Legacy message-of-the-day server (`MOTD_SERVER_NAME`, `com_motdServer`).
+pub const MOTD_SERVER_NAME: &str = "motd.etlegacy.com";
+/// Default MOTD server port (`PORT_MOTD`).
+pub const PORT_MOTD: u16 = 27951;
+
+/// Build a `getmotd "\challenge\<c>\version\<v>\platform\<p>"` query (`CL_RequestMotd`).
+#[must_use]
+pub fn build_getmotd(challenge: &str, version: &str, platform: &str) -> Vec<u8> {
+    let mut info = InfoString::new();
+    for (key, value) in [("challenge", challenge), ("version", version), ("platform", platform)] {
+        let value: String = value.chars().filter(|c| !matches!(c, '\\' | '"' | ';')).collect();
+        let _ = info.set(key, &value);
+    }
+    build_oob_print(&format!("getmotd \"{}\"", info.to_wire_string()))
+}
+
+/// Parse a `motd "\challenge\<c>\motd\<text>"` reply (`CL_MotdPacket`). Returns the MOTD text
+/// when the packet is a `motd` reply carrying `challenge`, `None` otherwise.
+#[must_use]
+pub fn parse_motd_response(packet: &[u8], challenge: &str) -> Option<String> {
+    let text = strip_oob_text(packet).ok()?;
+    let line = text.split('\n').next()?.trim_matches(['\r', '\0', ' ']);
+    let (cmd, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+    if !cmd.eq_ignore_ascii_case("motd") {
+        return None;
+    }
+    let rest = rest.trim();
+    let rest = rest.strip_prefix('"').unwrap_or(rest);
+    let rest = rest.strip_suffix('"').unwrap_or(rest);
+    let info = InfoString::parse(rest);
+    (info.get("challenge") == Some(challenge)).then(|| info.get("motd").unwrap_or("").to_owned())
+}
+
 /// Parse any connectionless OOB packet (`0xFFFFFFFF` prefix) into [`OobPacket`].
 pub fn parse_oob_packet(
     packet: &[u8],
@@ -757,5 +790,19 @@ mod tests {
         let full = ServerPrint::classify("Server is full.\n");
         assert!(!full.is_error());
         assert_eq!(full.user_message(), "Server is full.");
+    }
+
+    #[test]
+    fn motd_query_and_reply() {
+        let query = build_getmotd("1234", "0.1.0", "linux\\x86_64");
+        assert_eq!(
+            &query[4..],
+            b"getmotd \"\\challenge\\1234\\version\\0.1.0\\platform\\linuxx86_64\""
+        );
+        let reply = build_oob_print("motd \"\\challenge\\1234\\motd\\^1Welcome ^7to ET\"\n");
+        assert_eq!(parse_motd_response(&reply, "1234").as_deref(), Some("^1Welcome ^7to ET"));
+        assert_eq!(parse_motd_response(&reply, "999"), None, "challenge mismatch");
+        assert_eq!(parse_motd_response(&build_oob_print("print hi"), "1234"), None);
+        assert_eq!(parse_motd_response(b"motd x", "1234"), None, "missing OOB header");
     }
 }

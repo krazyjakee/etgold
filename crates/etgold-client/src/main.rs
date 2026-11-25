@@ -4,8 +4,14 @@ pub mod audio;
 pub mod bridge;
 pub mod cmd;
 pub mod config;
+pub mod crash;
+pub mod diagnostics;
+pub mod i18n;
 pub mod input;
+pub mod irc;
 pub mod logging;
+pub mod motd;
+pub mod net_features;
 pub mod profile;
 pub mod render;
 pub mod screenshot;
@@ -26,8 +32,13 @@ use crate::audio::EtAudioPlugin;
 use crate::bridge::{ClientGameSession, EtBridgePlugin};
 use crate::cmd::EtCmdPlugin;
 use crate::config::{ConfigState, EtConfigPlugin, StartupCommands};
+use crate::crash::EtCrashPlugin;
+use crate::diagnostics::EtDiagnosticsPlugin;
+use crate::i18n::EtI18nPlugin;
 use crate::input::{ConsoleCommandEvent, EtInputPlugin};
+use crate::irc::EtIrcPlugin;
 use crate::logging::EtConsoleIoPlugin;
+use crate::motd::EtMotdPlugin;
 use crate::profile::EtProfilePlugin;
 use crate::render::{
     EtRenderPlugin, FreeCamController, LoadedMapAssets, RenderSettings, VisualPreset,
@@ -161,6 +172,8 @@ fn default_log_filter() -> String {
 }
 
 fn main() {
+    // First, so a panic anywhere during startup still leaves a crash log (#101).
+    crash::install_panic_hook();
     let mut launch = parse_launch_args();
     let mut lines = launch.console_lines.clone();
     if launch.screenshot_path.is_some() {
@@ -170,6 +183,7 @@ fn main() {
     let startup = StartupCommands { lines };
     launch.home_path = startup.home_path(crate::ui::wizard::default_etgold_home_path);
     launch.fs_game = startup.fs_game();
+    crash::set_log_dir(launch.home_path.join(&launch.fs_game));
     if launch.et_dir.is_none()
         && let Some(base) = config::persisted_base_path(
             &launch.home_path,
@@ -212,7 +226,8 @@ fn main() {
                 .set(LogPlugin {
                     filter: default_log_filter(),
                     // Copies warnings/errors (and info with `developer 1`) into the console.
-                    custom_layer: logging::console_log_layer,
+                    // Plus the last log lines kept for crash reports.
+                    custom_layer: crash::log_layers,
                     ..default()
                 })
                 .disable::<BevyDefaultAudioPlugin>(),
@@ -229,6 +244,14 @@ fn main() {
             EtConsoleIoPlugin,
             EtProfilePlugin,
             EtScreenshotPlugin,
+        ))
+        .add_plugins((
+            EtCrashPlugin,
+            EtDiagnosticsPlugin,
+            EtI18nPlugin,
+            EtIrcPlugin,
+            EtMotdPlugin,
+            net_features::EtNetFeaturesPlugin,
         ))
         .insert_resource(initial_vfx)
         .add_systems(

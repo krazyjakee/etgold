@@ -1,0 +1,107 @@
+# ETGold client UI - French (cl_lang fr).
+msgid ""
+msgstr ""
+"Project-Id-Version: ETGold\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "PLAY ONLINE — SERVER BROWSER"
+msgstr "JOUER EN LIGNE — NAVIGATEUR DE SERVEURS"
+
+msgid "LOCAL MAP EXPLORER (IN-GAME)"
+msgstr "EXPLORATEUR DE CARTES LOCAL (EN JEU)"
+
+msgid "SETTINGS & ETCONFIG.CFG IMPORT"
+msgstr "PARAMÈTRES & IMPORT ETCONFIG.CFG"
+
+msgid "GAME DATA FOLDER WIZARD"
+msgstr "ASSISTANT DU DOSSIER DE DONNÉES"
+
+msgid "DROP-DOWN CONSOLE (~)"
+msgstr "CONSOLE (~)"
+
+msgid "QUIT TO DESKTOP"
+msgstr "QUITTER VERS LE BUREAU"
+
+msgid "CREDITS"
+msgstr "CRÉDITS"
+
+msgid "CHANGELOG"
+msgstr "NOTES DE VERSION"
+
+msgid "IRC CHAT"
+msgstr "CHAT IRC"
+
+msgid "Language"
+msgstr "Langue"
+
+msgid "Close"
+msgstr "Fermer"
+
+msgid "Connect"
+msgstr "Se connecter"
+
+msgid "Disconnect"
+msgstr "Se déconnecter"
+
+msgid "Send"
+msgstr "Envoyer"
+
+msgid "Not connected."
+msgstr "Non connecté."
+
+msgid "Server"
+msgstr "Serveur"
+
+msgid "Channel"
+msgstr "Canal"
+
+msgid "Nickname"
+msgstr "Pseudo"
+
+msgid "%d new message"
+msgid_plural "%d new messages"
+msgstr[0] "%d nouveau message"
+msgstr[1] "%d nouveaux messages"
+
+msgid "UPDATE AVAILABLE"
+msgstr "MISE À JOUR DISPONIBLE"
+
+msgid "ETGold %s is available (you are running %s)."
+msgstr "ETGold %s est disponible (version installée : %s)."
+
+msgid "Open release page"
+msgstr "Ouvrir la page de la version"
+
+msgid "Dismiss"
+msgstr "Ignorer"
+
+msgid "Message of the day"
+msgstr "Message du jour"
+
+msgid "ETGOLD CRASHED LAST TIME"
+msgstr "ETGOLD S'EST ARRÊTÉ ANORMALEMENT"
+
+msgid "Use safe settings"
+msgstr "Utiliser les paramètres sûrs"
+
+msgid "Keep my settings"
+msgstr "Garder mes paramètres"
+
+msgid "A crash report was saved to:"
+msgstr "Un rapport de plantage a été enregistré dans :"
+
+msgid "Open folder"
+msgstr "Ouvrir le dossier"
+
+msgid "Programming"
+msgstr "Programmation"
+
+msgid "Based on"
+msgstr "Basé sur"
+
+msgid "Special thanks"
+msgstr "Remerciements"

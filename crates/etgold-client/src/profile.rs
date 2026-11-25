@@ -12,6 +12,8 @@
 //!   run). `com_ignorecrash 1` skips the check.
 //!
 //! [`EtProfilePlugin`] draws the crash prompt and the profile manager window (`profiles`).
+//! A panic keeps the `profile.pid` in place and writes a crash log ([`crate::crash`]); the crash
+//! prompt links the newest one.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -326,16 +328,35 @@ fn open_profile_manager_system(
     }
 }
 
+/// `fs_homepath/<fs_game>` from a profile folder (`<fs_game>/profiles/<name>`), where crash
+/// logs are written.
+fn game_dir_of_profile(profile_dir: &Path) -> Option<&Path> {
+    profile_dir.parent()?.parent()
+}
+
 /// The ET:Legacy "crashed last time" dialog, shown before the configs run.
-fn render_crash_prompt_system(mut contexts: EguiContexts, mut config: ResMut<ConfigState>) {
+fn render_crash_prompt_system(
+    mut contexts: EguiContexts,
+    mut config: ResMut<ConfigState>,
+    mut crash_log: Local<Option<Option<PathBuf>>>,
+) {
     let Some(profile) = config.crash_prompt().map(str::to_owned) else {
         return;
     };
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    let crash_log = crash_log
+        .get_or_insert_with(|| {
+            config
+                .profile()
+                .and_then(|p| game_dir_of_profile(&p.dir))
+                .and_then(crate::crash::latest_crash_log)
+        })
+        .clone();
     let mut answer = None;
-    egui::Window::new("ETGOLD CRASHED LAST TIME")
+    egui::Window::new(crate::i18n::tr("ETGOLD CRASHED LAST TIME"))
+        .id(egui::Id::new("etgold_crash_prompt"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -353,11 +374,23 @@ fn render_crash_prompt_system(mut contexts: EguiContexts, mut config: ResMut<Con
                 .size(12.0)
                 .color(egui_colors::TEXT_MUTED),
             );
+            if let Some(log) = &crash_log {
+                ui.horizontal(|ui| {
+                    ui.label(crate::i18n::tr("A crash report was saved to:"));
+                    ui.monospace(log.display().to_string());
+                    if let Some(dir) = log.parent()
+                        && ui.button(crate::i18n::tr("Open folder")).clicked()
+                        && let Err(err) = crate::diagnostics::open_external(&dir.to_string_lossy())
+                    {
+                        tracing::warn!("couldn't open {}: {err}", dir.display());
+                    }
+                });
+            }
             ui.horizontal(|ui| {
-                if ui.button("Use safe settings").clicked() {
+                if ui.button(crate::i18n::tr("Use safe settings")).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Keep my settings").clicked() {
+                if ui.button(crate::i18n::tr("Keep my settings")).clicked() {
                     answer = Some(false);
                 }
             });
@@ -522,6 +555,17 @@ mod tests {
         assert_eq!(delete_profile(&game, "bob", Some("default")).unwrap(), "Bob");
         assert!(matches!(delete_profile(&game, "Bob", None), Err(ProfileError::NotFound(_))));
         assert_eq!(list_profiles(&game), vec!["default"]);
+        let _ = std::fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
+    fn crash_logs_live_next_to_the_profiles() {
+        let game = temp_game_dir("crashlog");
+        let dir = profile_dir(&game, "p");
+        assert_eq!(game_dir_of_profile(&dir), Some(game.as_path()));
+        let name = crate::crash::crash_log_name(1_000);
+        let log = crate::crash::write_crash_log(&game, &name, "boom").unwrap();
+        assert_eq!(crate::crash::latest_crash_log(game_dir_of_profile(&dir).unwrap()), Some(log));
         let _ = std::fs::remove_dir_all(game.parent().unwrap());
     }
 
