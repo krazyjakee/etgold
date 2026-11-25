@@ -169,12 +169,18 @@ impl ModelMaterial {
         lightgrid_lit: Option<LightgridLit>,
     ) -> Entity {
         let mut ec = match self {
-            Self::Standard(h) => {
-                commands.spawn((Mesh3d(mesh), MeshMaterial3d(h.clone()), local, ChildOf(parent)))
-            }
-            Self::Enhanced(h) => {
-                commands.spawn((Mesh3d(mesh), MeshMaterial3d(h.clone()), local, ChildOf(parent)))
-            }
+            Self::Standard(h) => commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(h.clone()),
+                local,
+                ChildOf(parent),
+            )),
+            Self::Enhanced(h) => commands.spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(h.clone()),
+                local,
+                ChildOf(parent),
+            )),
         };
         if !shadow_caster {
             ec.insert(NotShadowCaster);

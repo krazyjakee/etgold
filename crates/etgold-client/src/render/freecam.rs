@@ -146,7 +146,9 @@ pub fn freecam_movement_system(
 
     let active = freecam_input_active(
         screen.as_deref().map(|s| *s.get()),
-        session.as_deref().is_some_and(ClientGameSession::is_connected),
+        session
+            .as_deref()
+            .is_some_and(ClientGameSession::is_connected),
         overlays
             .as_deref()
             .is_some_and(UiOverlays::captures_cursor_or_keys),
@@ -285,7 +287,12 @@ mod tests {
             .capture_gameplay_input = true;
         step_with_input(&mut app, KeyCode::KeyW, Vec2::new(50.0, 20.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
-        assert!(!app.world().get::<FreeCamController>(cam).unwrap().cursor_locked);
+        assert!(
+            !app.world()
+                .get::<FreeCamController>(cam)
+                .unwrap()
+                .cursor_locked
+        );
 
         // Transition to InGame, then open console: still blocked.
         app.world_mut()
@@ -294,14 +301,24 @@ mod tests {
         app.world_mut().resource_mut::<UiOverlays>().show_console = true;
         step_with_input(&mut app, KeyCode::Space, Vec2::new(30.0, -15.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
-        assert!(!app.world().get::<FreeCamController>(cam).unwrap().cursor_locked);
+        assert!(
+            !app.world()
+                .get::<FreeCamController>(cam)
+                .unwrap()
+                .cursor_locked
+        );
 
         // Close console, open Esc menu: still blocked.
         app.world_mut().resource_mut::<UiOverlays>().show_console = false;
         app.world_mut().resource_mut::<IngameMenuState>().open = true;
         step_with_input(&mut app, KeyCode::KeyE, Vec2::new(25.0, 10.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
-        assert!(!app.world().get::<FreeCamController>(cam).unwrap().cursor_locked);
+        assert!(
+            !app.world()
+                .get::<FreeCamController>(cam)
+                .unwrap()
+                .cursor_locked
+        );
 
         // Close Esc menu, release capture_gameplay_input: still blocked.
         app.world_mut().resource_mut::<IngameMenuState>().open = false;
@@ -335,7 +352,10 @@ mod tests {
             (tf.translation - initial_tf.translation).length() > 1.0,
             "WASD must move camera offline in-game"
         );
-        assert!(ctrl.yaw.abs() > 1e-4, "mouselook yaw must work without right-click");
+        assert!(
+            ctrl.yaw.abs() > 1e-4,
+            "mouselook yaw must work without right-click"
+        );
         assert!(
             ctrl.pitch.abs() > 1e-4,
             "mouselook pitch must work without right-click"

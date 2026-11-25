@@ -2012,8 +2012,10 @@ mod tests {
             client_num: 1,
             ..Gamestate::default()
         };
-        gs.configstrings
-            .insert(CS_SOUNDS + 4, "sound/vehicles/tank/tank_move.wav".to_owned());
+        gs.configstrings.insert(
+            CS_SOUNDS + 4,
+            "sound/vehicles/tank/tank_move.wav".to_owned(),
+        );
         gs.configstrings.insert(
             CS_SOUNDS + 5,
             "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
@@ -2090,10 +2092,13 @@ mod tests {
             origin: Vec3::new(200.0, 50.0, 10.0),
         }));
         assert!(
-            !out1
-                .audio
-                .iter()
-                .any(|a| matches!(a, CGameAudioEvent::Looping { entity_num: 200, .. })),
+            !out1.audio.iter().any(|a| matches!(
+                a,
+                CGameAudioEvent::Looping {
+                    entity_num: 200,
+                    ..
+                }
+            )),
             "temp event headshot loop_sound must not emit Looping"
         );
         assert!(out1.audio.contains(&CGameAudioEvent::AlertSpeaker {

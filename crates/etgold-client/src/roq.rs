@@ -154,7 +154,7 @@ pub fn decode_dpcm_stereo(payload: &[u8], chunk_arg: u16) -> Vec<i16> {
     let mut out = Vec::with_capacity(pairs * 2);
     let mut left = i32::from((chunk_arg >> 8) as i8) << 8;
     let mut right = i32::from((chunk_arg & 0xFF) as i8) << 8;
-    for pair in payload.chunks_exact(2) {
+    for pair in payload.as_chunks::<2>().0 {
         left = (left + ROQ_DPCM_SQR_TABLE[usize::from(pair[0])]).clamp(-32_768, 32_767);
         right = (right + ROQ_DPCM_SQR_TABLE[usize::from(pair[1])]).clamp(-32_768, 32_767);
         out.push(left as i16);
@@ -398,7 +398,10 @@ impl RoqDecoder {
             || !width.is_multiple_of(8)
             || !height.is_multiple_of(8)
         {
-            warn!(width, height, "ignoring RoQ ROQ_INFO with invalid dimensions");
+            warn!(
+                width,
+                height, "ignoring RoQ ROQ_INFO with invalid dimensions"
+            );
             return;
         }
         if width != self.width || height != self.height {
@@ -669,7 +672,7 @@ impl<'a> VqBitReader<'a> {
 }
 
 fn clear_opaque_black(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px[0] = 0;
         px[1] = 0;
         px[2] = 0;
@@ -728,14 +731,7 @@ fn copy_block(
 }
 
 #[inline]
-fn blit_2x2(
-    dst: &mut [u8],
-    width: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-    cell: &[[u8; 4]; 4],
-) {
+fn blit_2x2(dst: &mut [u8], width: usize, height: usize, x: usize, y: usize, cell: &[[u8; 4]; 4]) {
     put_px(dst, width, height, x, y, cell[0]);
     put_px(dst, width, height, x + 1, y, cell[1]);
     put_px(dst, width, height, x, y + 1, cell[2]);
@@ -1215,7 +1211,7 @@ fn upload_roq_frame(
     height: u32,
     rgba: &[u8],
 ) {
-    let Some(img) = images.get_mut(handle) else {
+    let Some(mut img) = images.get_mut(handle) else {
         return;
     };
     let w = width.max(1);
@@ -1336,7 +1332,7 @@ fn stop_active_cinematic(
     music_writer: &mut MessageWriter<MusicCommand>,
     screen: Option<UiScreen>,
     trigger_fade: bool,
-    mut fade_trigger: Option<&mut MenuFadeTrigger>,
+    fade_trigger: Option<&mut MenuFadeTrigger>,
 ) {
     let Some(active) = state.active.take() else {
         return;
@@ -1346,7 +1342,7 @@ fn stop_active_cinematic(
     {
         ec.try_despawn();
     }
-    if trigger_fade && let Some(trigger) = fade_trigger.as_deref_mut() {
+    if trigger_fade && let Some(trigger) = fade_trigger {
         trigger.pending = true;
     }
     if state.paused_menu_music {
@@ -1584,10 +1580,7 @@ fn update_cinematic_playback_system(
 
 /// Renders the active full-screen RoQ cinematic above all menu/egui windows with aspect-preserving
 /// framing and black letterbox/pillarbox bars.
-fn render_cinematic_overlay_system(
-    mut contexts: EguiContexts,
-    state: Res<CinematicPlayerState>,
-) {
+fn render_cinematic_overlay_system(mut contexts: EguiContexts, state: Res<CinematicPlayerState>) {
     let Some(active) = state.active.as_ref() else {
         return;
     };
@@ -1652,7 +1645,11 @@ fn update_video_map_streams_system(
 
     if let (Some(anims), Some(mats)) = (animations.as_deref(), materials.as_deref_mut()) {
         let vfs_ref = vfs.as_deref().map(|v| v.vfs.as_ref());
-        type VideoBinding = (AssetId<Q3EnhancedMaterial>, Option<String>, Vec<(usize, String)>);
+        type VideoBinding = (
+            AssetId<Q3EnhancedMaterial>,
+            Option<String>,
+            Vec<(usize, String)>,
+        );
         let pending: Vec<VideoBinding> = anims
             .entries
             .iter()
@@ -1753,14 +1750,9 @@ mod tests {
         //   block 2 (0,8) = 0 (MOT skip -> black)
         //   block 3 (8,8) = 2 (SLD 4x4 doubled, idx 0)
         // First 8 codes: [2, 3, 2, 3, 0, 2, 0, 2]
-        let word0: u16 = (2 << 14)
-            | (3 << 12)
-            | (2 << 10)
-            | (3 << 8)
-            | (0 << 6)
-            | (2 << 4)
-            | (0 << 2)
-            | 2;
+        #[allow(clippy::identity_op)]
+        let word0: u16 =
+            (2 << 14) | (3 << 12) | (2 << 10) | (3 << 8) | (0 << 6) | (2 << 4) | (0 << 2) | 2;
         let mut vq1 = Vec::new();
         vq1.extend_from_slice(&word0.to_le_bytes());
         vq1.push(0); // block 0 SLD idx 0

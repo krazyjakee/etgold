@@ -696,7 +696,13 @@ fn prone_wall_view_angle_clamp_matches_etlded_in_world_and_collision_free_paths(
         angles: Vec3::new(0.0, 90.0, 0.0),
         ..PmoveInput::default()
     };
-    pm_update_view_angles_with_world(&mut nudge_ps, &turn_left, 0.008, &one_wall, MASK_PLAYERSOLID);
+    pm_update_view_angles_with_world(
+        &mut nudge_ps,
+        &turn_left,
+        0.008,
+        &one_wall,
+        MASK_PLAYERSOLID,
+    );
     assert!(
         (nudge_ps.view_angles.y - 90.0).abs() < 0.02,
         "expected turn to succeed after nudging clear, got {:?}",
@@ -777,9 +783,8 @@ fn mover_contact_physics_prediction_matches_server_push_and_preserves_start_soli
 
     let lift_ent = 70;
     let lift_vel = Vec3::new(40.0, 0.0, 80.0); // moving diagonally (tank/lift)
-    let lift_origin_at = |t_ms: i32| {
-        Vec3::new(0.0, 0.0, 100.0) + lift_vel * ((t_ms - BASE_TIME) as f32 * 0.001)
-    };
+    let lift_origin_at =
+        |t_ms: i32| Vec3::new(0.0, 0.0, 100.0) + lift_vel * ((t_ms - BASE_TIME) as f32 * 0.001);
 
     // Server path: each 8ms tick G_RunMover advances lift & carries the rider, then Pmove runs
     // against the lift at the new pose.

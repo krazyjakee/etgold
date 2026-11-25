@@ -306,9 +306,10 @@ pub fn prepare_decal_rgba(rgba: &mut RgbaImage, kind: DecalKind) {
         DecalKind::Blood => [128, 12, 12],
     };
     for pixel in rgba.pixels_mut() {
-        let lum =
-            ((u16::from(pixel[0]) * 77 + u16::from(pixel[1]) * 150 + u16::from(pixel[2]) * 29) >> 8)
-                as u8;
+        let lum = ((u16::from(pixel[0]) * 77
+            + u16::from(pixel[1]) * 150
+            + u16::from(pixel[2]) * 29)
+            >> 8) as u8;
         pixel.0 = [tint[0], tint[1], tint[2], lum];
     }
 }

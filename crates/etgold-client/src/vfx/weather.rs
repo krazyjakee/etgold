@@ -502,7 +502,9 @@ pub fn compute_weather_clip_volume(
     let sheltered = ceiling.is_sheltered(viewer);
 
     let (min_y, active) = if sheltered {
-        let roof_y = ceiling.ceiling_height_at(viewer.x, viewer.z).unwrap_or(viewer.y);
+        let roof_y = ceiling
+            .ceiling_height_at(viewer.x, viewer.z)
+            .unwrap_or(viewer.y);
         // Probe a ring around the viewer so players standing deep inside a bunker pause GPU
         // weather emission completely, while doorway/edge views still clip cleanly at roof height.
         let probe_r = radius * 0.6;
@@ -688,10 +690,7 @@ pub fn build_snow_effect() -> EffectAsset {
 
 /// Startup system building GPU `bevy_hanabi` weather [`EffectAsset`] presets (gracefully skipped
 /// in headless tests that do not register `Assets<EffectAsset>`).
-pub fn init_weather_assets(
-    mut commands: Commands,
-    effects: Option<ResMut<Assets<EffectAsset>>>,
-) {
+pub fn init_weather_assets(mut commands: Commands, effects: Option<ResMut<Assets<EffectAsset>>>) {
     let Some(mut effects) = effects else {
         return;
     };
@@ -1108,9 +1107,11 @@ mod tests {
         assert!((kill_min_y - 160.0).abs() < 1e-3);
 
         // Switching to WeatherKind::None despawns the GPU emitter cleanly.
-        app.world_mut().entity_mut(cam).insert(GlobalTransform::from(
-            Transform::from_translation(et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0))),
-        ));
+        app.world_mut()
+            .entity_mut(cam)
+            .insert(GlobalTransform::from(Transform::from_translation(
+                et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0)),
+            )));
         app.world_mut().resource_mut::<WeatherConfig>().kind = WeatherKind::None;
         app.update();
         let mut emitters_after = app.world_mut().query::<&WeatherEmitter>();

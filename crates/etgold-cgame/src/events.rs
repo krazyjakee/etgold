@@ -2231,12 +2231,7 @@ mod tests {
             ..EntityState::default()
         };
         let mut out_rumble = CGameOutput::new();
-        dispatcher.dispatch_entity_events(
-            &rumble,
-            Vec3::new(1.0, 2.0, 3.0),
-            &ctx,
-            &mut out_rumble,
-        );
+        dispatcher.dispatch_entity_events(&rumble, Vec3::new(1.0, 2.0, 3.0), &ctx, &mut out_rumble);
         assert_eq!(
             dispatcher.take_shakes(),
             vec![(Vec3::new(1.0, 2.0, 3.0), 512)]
@@ -2273,12 +2268,7 @@ mod tests {
                 .iter()
                 .any(|v| v.kind == VfxKind::ImpactSparks)
         );
-        assert!(
-            !out_metal
-                .vfx
-                .iter()
-                .any(|v| v.kind == VfxKind::BloodImpact)
-        );
+        assert!(!out_metal.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
 
         // 2. Bullet hitting flesh (`effect1_time != 0`) -> BloodImpact + BloodSplatter,
         //    never ImpactSparks.
@@ -2292,12 +2282,7 @@ mod tests {
         };
         let mut out_flesh = CGameOutput::new();
         dispatcher.dispatch_entity_events(&flesh_bullet, Vec3::ZERO, &ctx, &mut out_flesh);
-        assert!(
-            out_flesh
-                .vfx
-                .iter()
-                .any(|v| v.kind == VfxKind::BloodImpact)
-        );
+        assert!(out_flesh.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
         assert!(
             out_flesh
                 .decals

@@ -380,8 +380,7 @@ impl EtCloudsCompositor {
     /// Loads the `ui/assets/et_clouds` stage textures from a mounted [`Vfs`].
     #[must_use]
     pub fn load_from_vfs(vfs: &Vfs, width: u32, height: u32) -> Option<Self> {
-        let clouds =
-            load_vfs_rgba(vfs, WURZBURG_CLOUDS).or_else(|| load_vfs_rgba(vfs, CLOUDS));
+        let clouds = load_vfs_rgba(vfs, WURZBURG_CLOUDS).or_else(|| load_vfs_rgba(vfs, CLOUDS));
         let lightning = load_vfs_rgba(vfs, YDNAR_LIGHTNING);
         let mask = load_vfs_rgba(vfs, BACKGROUND_MASK);
         if clouds.is_none() && lightning.is_none() && mask.is_none() {
@@ -669,14 +668,17 @@ pub fn update_menu_backdrop_system(
         });
         anim.rendered_once = false;
         anim.last_render_time = 0.0;
+        let anim = &mut *anim;
         if let Some(comp) = &anim.compositor {
-            let byte_len = (comp.width() * comp.height() * 4) as usize;
+            let w = comp.width();
+            let h = comp.height();
+            let byte_len = (w * h * 4) as usize;
             anim.scratch.resize(byte_len, 255);
             if anim.image_handle.is_none() {
                 let mut image = Image::new(
                     Extent3d {
-                        width: comp.width(),
-                        height: comp.height(),
+                        width: w,
+                        height: h,
                         depth_or_array_layers: 1,
                     },
                     TextureDimension::D2,
@@ -745,6 +747,7 @@ pub fn update_menu_backdrop_system(
 
     // Advance the animated 5-stage `et_clouds` texture at ~30 Hz.
     let now = time.elapsed_secs();
+    let anim = &mut *anim;
     if let (Some(comp), Some(handle)) = (&anim.compositor, &anim.image_handle)
         && (!anim.rendered_once || now - anim.last_render_time >= ANIMATED_BACKDROP_INTERVAL_SECS)
     {
@@ -753,7 +756,7 @@ pub fn update_menu_backdrop_system(
             anim.scratch.resize(byte_len, 255);
         }
         comp.composite_at(now, &mut anim.scratch);
-        if let Some(img) = images.get_mut(handle) {
+        if let Some(mut img) = images.get_mut(handle) {
             if let Some(buf) = img.data.as_mut()
                 && buf.len() == anim.scratch.len()
             {
@@ -904,7 +907,10 @@ mod tests {
 
             // Stock 2:1 `et_logo_huge.tga` (1024x512) -> 400x200 virtual units, centered.
             let et = backdrop_layer_rect(BackdropLayer::Logo, &vs, 1024.0 / 512.0);
-            assert!((et.w / et.h - 2.0).abs() < 1e-3, "2:1 logo distorted at {w}x{h}");
+            assert!(
+                (et.w / et.h - 2.0).abs() < 1e-3,
+                "2:1 logo distorted at {w}x{h}"
+            );
             assert!((et.w - 400.0 * scale).abs() < 1e-2);
             assert!((et.h - 200.0 * scale).abs() < 1e-2);
             assert!((et.x + et.w * 0.5 - w * 0.5).abs() < 1e-2);
@@ -912,7 +918,10 @@ mod tests {
 
             // ET:Legacy 1:1 `etl_logo_huge.tga` (512x512) -> 200x200 virtual units, centered.
             let etl = backdrop_layer_rect(BackdropLayer::Logo, &vs, 1.0);
-            assert!((etl.w / etl.h - 1.0).abs() < 1e-3, "1:1 logo distorted at {w}x{h}");
+            assert!(
+                (etl.w / etl.h - 1.0).abs() < 1e-3,
+                "1:1 logo distorted at {w}x{h}"
+            );
             assert!((etl.w - 200.0 * scale).abs() < 1e-2);
             assert!((etl.h - 200.0 * scale).abs() < 1e-2);
             assert!((etl.x + etl.w * 0.5 - w * 0.5).abs() < 1e-2);

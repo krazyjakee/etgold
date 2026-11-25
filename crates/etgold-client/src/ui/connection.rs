@@ -233,8 +233,11 @@ pub fn render_connection_ui_system(
     if *screen.get() == UiScreen::Connecting
         && state.levelshot.is_none()
         && !state.map.is_empty()
-        && let (Some(vfs), Some(images), Some(ui_images)) =
-            (vfs.as_deref(), images.as_deref_mut(), ui_images.as_deref_mut())
+        && let (Some(vfs), Some(images), Some(ui_images)) = (
+            vfs.as_deref(),
+            images.as_deref_mut(),
+            ui_images.as_deref_mut(),
+        )
         && let Some(key) = ensure_levelshot_loaded(&vfs.vfs, &state.map, images, ui_images)
     {
         vfs_levelshot = egui_texture(&mut contexts, ui_images, &key);
@@ -303,7 +306,9 @@ fn render_connecting_screen(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .fixed_width(panel_w)
+        .default_width(panel_w)
+        .min_width(panel_w)
+        .max_width(panel_w)
         .show(ctx, |ui| {
             et_titlebar(ui, "CONNECTING", |ui| {
                 ui.label(
@@ -348,11 +353,8 @@ fn render_connecting_screen(
                         egui::vec2(preview_w, preview_h),
                         egui::Sense::hover(),
                     );
-                    ui.painter().rect_filled(
-                        rect,
-                        egui::CornerRadius::ZERO,
-                        egui_colors::BG_DARK,
-                    );
+                    ui.painter()
+                        .rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
                     if let Some((tex_id, nat_size)) = levelshot {
                         let dst = fit_rect_preserving_aspect(rect.shrink(1.0), nat_size);
                         ui.painter().image(
@@ -440,9 +442,7 @@ fn render_connecting_screen(
                         egui::Stroke::new(1.0, egui_colors::ET_BORDER),
                         egui::StrokeKind::Inside,
                     );
-                    let status_text = state
-                        .stage
-                        .map_or("Initializing...", ConnectStage::label);
+                    let status_text = state.stage.map_or("Initializing...", ConnectStage::label);
                     ui.painter().text(
                         bar_rect.center(),
                         egui::Align2::CENTER_CENTER,
@@ -518,9 +518,7 @@ fn render_dialog(
                     input,
                 } => {
                     if !message.is_empty() {
-                        ui.label(
-                            egui::RichText::new(&*message).color(egui_colors::ACCENT_CRIMSON),
-                        );
+                        ui.label(egui::RichText::new(&*message).color(egui_colors::ACCENT_CRIMSON));
                     }
                     ui.label(format!("Enter the password for {server}:"));
                     ui.add_space(4.0);
@@ -530,8 +528,7 @@ fn render_dialog(
                             .desired_width(280.0),
                     );
                     resp.request_focus();
-                    let enter =
-                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked()
@@ -556,9 +553,7 @@ fn render_dialog(
                         if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked() {
                             let (server, password) = target
                                 .split_once('/')
-                                .map_or((target.as_str(), None), |(s, p)| {
-                                    (s, Some(p.to_owned()))
-                                });
+                                .map_or((target.as_str(), None), |(s, p)| (s, Some(p.to_owned())));
                             action = Some(ConnectionUiAction::Connect {
                                 server: server.to_owned(),
                                 password,

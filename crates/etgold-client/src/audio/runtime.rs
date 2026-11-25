@@ -102,14 +102,7 @@ fn tap_vfs_wav(
         format!("{norm}.wav")
     };
     if let Ok(bytes) = vfs.0.read_bytes(&wav) {
-        tracker.tap_wav_bytes(
-            bus,
-            Arc::from(bytes),
-            out_rate,
-            source_gain,
-            volumes,
-            gains,
-        );
+        tracker.tap_wav_bytes(bus, Arc::from(bytes), out_rate, source_gain, volumes, gains);
     }
 }
 
@@ -814,7 +807,6 @@ pub fn handle_say_player_class(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy_seedling::firewheel::sample_resource::SampleResourceInfo;
     use etgold_vfs::{Vfs, VfsConfig};
 
     fn test_pcm_wav(channels: u16, rate: u32, samples: &[i16]) -> Vec<u8> {
@@ -981,7 +973,10 @@ mod tests {
         app.update();
         assert!(app.world().resource::<MusicPlayer>().entity.is_none());
         assert_eq!(
-            app.world().resource::<MusicPlayer>().pending_play.as_deref(),
+            app.world()
+                .resource::<MusicPlayer>()
+                .pending_play
+                .as_deref(),
             Some(MENU_MUSIC_TRACK)
         );
 
@@ -1118,7 +1113,11 @@ mod tests {
 
         std::fs::write(base.join("etmain/sound/music/menu_server.wav"), &music_wav).unwrap();
         std::fs::write(base.join("etmain/sound/world/wind.wav"), &wind_wav).unwrap();
-        std::fs::write(base.join("etmain/sound/weapons/mp40/mp40_fire.wav"), &fire_wav).unwrap();
+        std::fs::write(
+            base.join("etmain/sound/weapons/mp40/mp40_fire.wav"),
+            &fire_wav,
+        )
+        .unwrap();
         std::fs::write(base.join("etmain/sound/chat/allies/medic.wav"), &voice_wav).unwrap();
         std::fs::write(base.join("etmain/sound/menu/select.wav"), &click_wav).unwrap();
         std::fs::write(
@@ -1206,8 +1205,7 @@ mod tests {
         );
 
         // (b) Offline map loads `sound/maps/oasis.sps` ambient speaker -> Effects bus.
-        app.world_mut()
-            .write_message(LoadMapRequest::new("oasis"));
+        app.world_mut().write_message(LoadMapRequest::new("oasis"));
         app.update();
         let fx_after_sps = app.world().resource::<AudioBusEnergyTracker>().effects;
         assert!(

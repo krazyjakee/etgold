@@ -2276,10 +2276,7 @@ fn skip_weap_value(toks: &[String], pos: &mut usize) {
     }
     if first != "{" {
         *pos += 1;
-        while toks
-            .get(*pos)
-            .is_some_and(|t| t.parse::<f32>().is_ok())
-        {
+        while toks.get(*pos).is_some_and(|t| t.parse::<f32>().is_ok()) {
             *pos += 1;
         }
         return;
@@ -2461,8 +2458,7 @@ impl WeaponAssetOverride {
                                 }
                             }
                             "weaponiconscale" => {
-                                ov.weapon_icon_scale =
-                                    Some(next_f32(&mut pos, "weaponIconScale")?);
+                                ov.weapon_icon_scale = Some(next_f32(&mut pos, "weaponIconScale")?);
                             }
                             "weaponselectedicon" => {
                                 if let Some(s) =
@@ -2777,13 +2773,17 @@ impl WeaponAssetTable {
     /// Limbo weapon card horizontal UV range (`weaponCardPointS`).
     #[must_use]
     pub fn weapon_card_point_s(&self, id: WeaponId) -> Option<[f32; 2]> {
-        self.overrides.get(&id).and_then(|ov| ov.weapon_card_point_s)
+        self.overrides
+            .get(&id)
+            .and_then(|ov| ov.weapon_card_point_s)
     }
 
     /// Limbo weapon card vertical UV range (`weaponCardPointT`).
     #[must_use]
     pub fn weapon_card_point_t(&self, id: WeaponId) -> Option<[f32; 2]> {
-        self.overrides.get(&id).and_then(|ov| ov.weapon_card_point_t)
+        self.overrides
+            .get(&id)
+            .and_then(|ov| ov.weapon_card_point_t)
     }
 }
 
@@ -2951,10 +2951,7 @@ mod tests {
             table.no_ammo_sound(WeaponId::Mp40),
             Some("sound/custom/dry.wav")
         );
-        assert_eq!(
-            table.weapon_icon(WeaponId::Mp40),
-            Some("icons/custom_mp40")
-        );
+        assert_eq!(table.weapon_icon(WeaponId::Mp40), Some("icons/custom_mp40"));
         assert_eq!(
             table.weapon_selected_icon(WeaponId::Mp40),
             Some("icons/custom_mp40_sel")

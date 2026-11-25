@@ -2417,9 +2417,10 @@ mod tests {
             &mut events,
         );
         assert!(
-            !events
-                .iter()
-                .any(|e| matches!(e, ClientEvent::Download(DownloadMessage::WwwRedirect { .. }))),
+            !events.iter().any(|e| matches!(
+                e,
+                ClientEvent::Download(DownloadMessage::WwwRedirect { .. })
+            )),
             "HTTP redirect must not be emitted when cl_wwwDownload is 0"
         );
         let idx = (client.reliable_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);

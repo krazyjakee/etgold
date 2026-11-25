@@ -518,7 +518,10 @@ mod tests {
     #[test]
     fn button_click_classification_and_egui_audio_queue_roundtrip() {
         assert_eq!(classify_button_click_cue("BACK"), UiAudioCue::Cancel);
-        assert_eq!(classify_button_click_cue("Cancel Download"), UiAudioCue::Cancel);
+        assert_eq!(
+            classify_button_click_cue("Cancel Download"),
+            UiAudioCue::Cancel
+        );
         assert_eq!(classify_button_click_cue("Close"), UiAudioCue::Cancel);
         assert_eq!(classify_button_click_cue("NO"), UiAudioCue::Cancel);
         assert_eq!(classify_button_click_cue("X"), UiAudioCue::Cancel);

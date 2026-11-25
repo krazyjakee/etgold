@@ -612,11 +612,9 @@ fn render_initial_profile_modal_system(
             if !can_create {
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(tr(
-                        "Enter a valid profile name (letters, digits, _ - .).",
-                    ))
-                    .size(11.5)
-                    .color(egui_colors::ACCENT_CRIMSON),
+                    egui::RichText::new(tr("Enter a valid profile name (letters, digits, _ - .)."))
+                        .size(11.5)
+                        .color(egui_colors::ACCENT_CRIMSON),
                 );
             } else if let Some(err) = &draft.error {
                 ui.add_space(4.0);
@@ -1056,10 +1054,7 @@ mod tests {
         let home = game.parent().unwrap();
         let mut store = CvarStore::default();
         crate::config::register_profile_cvars(&mut store.0);
-        store
-            .0
-            .set("fs_homepath", home.to_str().unwrap())
-            .unwrap();
+        store.0.set("fs_homepath", home.to_str().unwrap()).unwrap();
 
         let mut manager = ProfileManagerState::default();
         manager.open_initial_create(&store.0);

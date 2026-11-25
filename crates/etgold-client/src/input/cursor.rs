@@ -72,12 +72,11 @@ fn cursor_grab_system(
     let Ok(mut options) = cursor.single_mut() else {
         return;
     };
-    let policy = gameplay_cursor_policy(state.capture_gameplay_input, &settings).unwrap_or(
-        CursorPolicy {
+    let policy =
+        gameplay_cursor_policy(state.capture_gameplay_input, &settings).unwrap_or(CursorPolicy {
             grab_mode: CursorGrabMode::None,
             visible: true,
-        },
-    );
+        });
     let force = std::mem::take(&mut restart.0);
     if force || options.grab_mode != policy.grab_mode || options.visible != policy.visible {
         options.grab_mode = policy.grab_mode;

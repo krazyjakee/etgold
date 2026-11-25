@@ -22,8 +22,7 @@ use crate::ui::command_map::register_local_command;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::state::{UiOverlays, UiScreen};
 use crate::ui::theme::{
-    egui_colors, et_compact_titlebar, et_ingame_frame, label_quake_colored,
-    monospace_quake_colored,
+    egui_colors, et_compact_titlebar, et_ingame_frame, label_quake_colored, monospace_quake_colored,
 };
 
 /// A reliable server command line as received (`CL_GetServerCommand`), for UI-side parsers.

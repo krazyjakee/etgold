@@ -232,7 +232,14 @@ fn spawn_animated(
             lit_materials.push((material.clone(), base));
         }
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
-        material.spawn_child(commands, mesh.clone(), Transform::IDENTITY, parent, false, None);
+        material.spawn_child(
+            commands,
+            mesh.clone(),
+            Transform::IDENTITY,
+            parent,
+            false,
+            None,
+        );
         surfaces.push((idx, mesh));
     }
     AnimatedModel {

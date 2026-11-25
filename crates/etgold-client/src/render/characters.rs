@@ -283,7 +283,14 @@ pub fn spawn_player_character(
         let lit = material
             .receives_lightgrid(ctx.materials, ctx.q3_materials)
             .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
-        material.spawn_child(commands, mesh.clone(), Transform::IDENTITY, pivot, true, lit);
+        material.spawn_child(
+            commands,
+            mesh.clone(),
+            Transform::IDENTITY,
+            pivot,
+            true,
+            lit,
+        );
         surfaces.push((idx, mesh));
     }
     if surfaces.is_empty() {
@@ -296,7 +303,14 @@ pub fn spawn_player_character(
     if let Some((head, head_skin)) = &character.head {
         head_mouth = head.interpolate_tag("tag_mouth", 0, 0, 0.0);
         let parts = md3_parts_q3(head, 0, head_skin.as_ref(), ctx);
-        spawn_attachment(commands, pivot, parts, AttachKind::Head, ctx, &mut attachments);
+        spawn_attachment(
+            commands,
+            pivot,
+            parts,
+            AttachKind::Head,
+            ctx,
+            &mut attachments,
+        );
     }
     for acc in &character.accessories {
         if acc.kind == AccessoryKind::Rank {
