@@ -12,8 +12,8 @@ use bevy::prelude::*;
 use etgold_cvar::{EtColor, parse_color_spans};
 
 use crate::ui::state::{
-    ChatChannel, ChatEntry, ChatSubmitEvent, HudViewModel, Team, UiOverlays, UiScreen,
-    VoteActionEvent, VsayEvent,
+    ChatChannel, ChatSubmitEvent, HudViewModel, Team, UiOverlays, UiScreen, VoteActionEvent,
+    VsayEvent,
 };
 use crate::ui::theme;
 
@@ -233,13 +233,13 @@ fn spawn_top_center_cluster(root: &mut ChildSpawnerCommands<'_>) {
             ));
             box_ui.spawn((
                 HudTextRole::Timer,
-                Text::new("REINFORCE: 00:15   |   ROUND: 00:00 / 30:00"),
+                Text::new(""),
                 TextFont::from_font_size(FontSize::Px(12.0)),
                 TextColor(theme::TEXT_PARCHMENT),
             ));
             box_ui.spawn((
                 HudTextRole::Objective,
-                Text::new("Escort the Tank"),
+                Text::new(""),
                 TextFont::from_font_size(FontSize::Px(11.0)),
                 TextColor(theme::TEXT_MUTED),
             ));
@@ -397,7 +397,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
             .with_children(|row| {
                 row.spawn((
                     HudTextRole::ClassBadge,
-                    Text::new("ALLIES | MED"),
+                    Text::new(""),
                     TextFont::from_font_size(FontSize::Px(12.5)),
                     TextColor(theme::ACCENT_ALLIES),
                 ));
@@ -435,7 +435,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
         // Health row + bar
         panel.spawn((
             HudTextRole::Health,
-            Text::new("HP 100 / 100"),
+            Text::new(""),
             TextFont::from_font_size(FontSize::Px(20.0)),
             TextColor(theme::TEXT_PARCHMENT),
         ));
@@ -469,13 +469,13 @@ fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
     .with_children(|panel| {
         panel.spawn((
             HudTextRole::Weapon,
-            Text::new("THOMPSON"),
+            Text::new(""),
             TextFont::from_font_size(FontSize::Px(13.0)),
             TextColor(theme::ACCENT_GOLD),
         ));
         panel.spawn((
             HudTextRole::Ammo,
-            Text::new("30 / 90"),
+            Text::new(""),
             TextFont::from_font_size(FontSize::Px(24.0)),
             TextColor(theme::TEXT_PARCHMENT),
         ));
@@ -910,7 +910,12 @@ pub fn update_hud_feeds_system(
                     ChatChannel::Team => "^5[TEAM] ",
                     ChatChannel::Fireteam => "^3[FT] ",
                 };
-                let formatted = format!("{prefix}{}^7: {}", entry.sender, entry.message);
+                // Server chat lines arrive pre-formatted (`name^7: text`) with no sender.
+                let formatted = if entry.sender.is_empty() {
+                    format!("{prefix}{}", entry.message)
+                } else {
+                    format!("{prefix}{}^7: {}", entry.sender, entry.message)
+                };
                 spawn_quake_colored_row(parent, &formatted, 12.5);
             }
         });
@@ -983,15 +988,10 @@ pub fn handle_hud_interactive_input_system(
                     let trimmed = text.trim();
                     if !trimmed.is_empty() {
                         let channel = overlays.chat_channel;
+                        // The server echoes the line back as `chat` / `tchat`.
                         chat_writer.write(ChatSubmitEvent {
                             channel,
                             text: trimmed.to_owned(),
-                        });
-                        hud.chat_log.push(ChatEntry {
-                            channel,
-                            sender: "^3You".to_owned(),
-                            message: trimmed.to_owned(),
-                            ttl_secs: 10.0,
                         });
                     }
                     overlays.show_chat_input = false;

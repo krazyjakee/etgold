@@ -115,6 +115,12 @@ impl Default for CvarStore {
         let _ = reg.register_bool("r_lightmap", false, CvarFlags::CHEAT);
         let _ = reg.register_bool("cg_lagometer", false, CvarFlags::ARCHIVE);
 
+        // Network (`cl_timeout`, `cl_timeNudge`, `cl_packetdup`, `rconPassword`, `net_qport`, ...)
+        let _ = etgold_net::register_net_cvars(&mut reg);
+        let _ = reg.register_i32("cl_maxpackets", 125, CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("rate", 25000, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
+        let _ = reg.register_i32("snaps", 20, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
+
         Self(reg)
     }
 }
@@ -398,26 +404,27 @@ pub struct HudViewModel {
 }
 
 impl Default for HudViewModel {
+    /// Neutral HUD before the first snapshot; live values come from the bridge (#56).
     fn default() -> Self {
         Self {
-            health: 100,
+            health: 0,
             max_health: 100,
             stamina: 1.0,
-            ammo_clip: 30,
-            ammo_reserve: 90,
-            weapon_name: "Thompson".to_owned(),
+            ammo_clip: 0,
+            ammo_reserve: 0,
+            weapon_name: String::new(),
             weapon_heat: 0.0,
             charge_fraction: 1.0,
             xp: 0,
             rank: 0,
-            rank_name: "Private".to_owned(),
-            team: Team::Allies,
-            player_class: PlayerClass::Medic,
+            rank_name: String::new(),
+            team: Team::Spectator,
+            player_class: PlayerClass::Soldier,
             yaw_deg: 0.0,
-            reinforce_secs: 15,
+            reinforce_secs: 0,
             round_time_secs: 0,
-            round_limit_secs: 1800,
-            objective_summary: "Escort the Tank and secure the Gold Crates".to_owned(),
+            round_limit_secs: 0,
+            objective_summary: String::new(),
             crosshair: CrosshairConfig::default(),
             spread_px: 0.0,
             kill_feed: Vec::new(),
@@ -493,54 +500,17 @@ pub struct LimboViewModel {
 }
 
 impl Default for LimboViewModel {
+    /// Empty command map; map name, briefing, spawns, and markers come from the live cgame.
     fn default() -> Self {
         Self {
             selected_team: Team::Allies,
-            selected_class: PlayerClass::Medic,
+            selected_class: PlayerClass::Soldier,
             selected_weapon: "Thompson".to_owned(),
             selected_spawn_id: 0,
-            map_name: "oasis".to_owned(),
-            map_briefing: "Allies must capture the Old City, breach the Oasis Wall, and destroy both Anti-Tank Guns.".to_owned(),
-            spawn_points: vec![
-                SpawnPointPin {
-                    id: 1,
-                    name: "Allied Camp".to_owned(),
-                    norm_pos: [0.18, 0.78],
-                    team: Team::Allies,
-                },
-                SpawnPointPin {
-                    id: 2,
-                    name: "Old City Forward Spawn".to_owned(),
-                    norm_pos: [0.48, 0.52],
-                    team: Team::Allies,
-                },
-                SpawnPointPin {
-                    id: 3,
-                    name: "Axis Garrison".to_owned(),
-                    norm_pos: [0.82, 0.24],
-                    team: Team::Axis,
-                },
-            ],
-            markers: vec![
-                MapMarker {
-                    label: "North Anti-Tank Gun".to_owned(),
-                    norm_pos: [0.74, 0.30],
-                    kind: MapMarkerKind::Objective,
-                    team: Team::Axis,
-                },
-                MapMarker {
-                    label: "South Anti-Tank Gun".to_owned(),
-                    norm_pos: [0.76, 0.54],
-                    kind: MapMarkerKind::Objective,
-                    team: Team::Axis,
-                },
-                MapMarker {
-                    label: "Old City Wall".to_owned(),
-                    norm_pos: [0.58, 0.44],
-                    kind: MapMarkerKind::Hazard,
-                    team: Team::Allies,
-                },
-            ],
+            map_name: String::new(),
+            map_briefing: String::new(),
+            spawn_points: Vec::new(),
+            markers: Vec::new(),
         }
     }
 }
@@ -603,10 +573,10 @@ pub struct ScoreboardViewModel {
 impl Default for ScoreboardViewModel {
     fn default() -> Self {
         Self {
-            server_name: "^1ETGold ^7Tactical Server".to_owned(),
-            map_name: "oasis".to_owned(),
-            campaign_name: "North Africa (1/3)".to_owned(),
-            gametype: "Campaign".to_owned(),
+            server_name: String::new(),
+            map_name: String::new(),
+            campaign_name: String::new(),
+            gametype: String::new(),
             axis_score: 0,
             allies_score: 0,
             axis_players: Vec::new(),
