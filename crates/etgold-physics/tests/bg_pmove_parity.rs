@@ -16,7 +16,7 @@ use etgold_physics::{
     PmType, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH,
     STAT_PLAYER_CLASS, SURF_METAL, WButtons, WP_DUMMY_MG42, WeaponState, bg_add_predictable_event,
     owns_weapon, pm_adjust_aim_spread_scale, pm_correct_all_solid, pm_update_view_angles,
-    pm_update_view_angles_with_world, pmove, weapon_entry,
+    pm_update_view_angles_with_world, pmove, pmove_final_time, weapon_entry,
 };
 use glam::Vec3;
 
@@ -105,6 +105,10 @@ impl MapBuilder {
     }
 
     fn build(self) -> ClipMap {
+        ClipMap::from_bsp(&self.build_bsp())
+    }
+
+    fn build_bsp(self) -> BspMap {
         let num_world_brushes = self.world_brushes.len() as i32;
         let leaf = |cluster, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
             cluster,
@@ -125,7 +129,7 @@ impl MapBuilder {
             num_brushes: num_world_brushes,
         }];
         models.extend(self.inline_models);
-        let bsp = BspMap {
+        BspMap {
             header: BspHeader {
                 magic: BSP_MAGIC,
                 version: BSP_VERSION,
@@ -159,8 +163,7 @@ impl MapBuilder {
             lightmaps: Vec::new(),
             light_grid: LightGrid::empty(),
             vis_data: BspVisData::default(),
-        };
-        ClipMap::from_bsp(&bsp)
+        }
     }
 }
 
@@ -453,7 +456,7 @@ fn correct_all_solid_gives_up_when_buried() {
     let cm = b.build();
     let mut ps = player(Vec3::ZERO);
     ps.ground_entity_num = 0;
-    assert!(pm_correct_all_solid(&mut ps, &cm).is_none());
+    assert!(pm_correct_all_solid(&mut ps, &cm, MASK_PLAYERSOLID).is_none());
     assert_eq!(ps.ground_entity_num, ENTITYNUM_NONE);
 }
 
@@ -1208,4 +1211,175 @@ fn mounted_mg42_clamps_around_the_guns_arcs_not_the_origin() {
         pm_update_view_angles(&mut held, &aim(110.0, 10.0), 1.0);
         assert_eq!(held.view_angles, ps.view_angles);
     }
+}
+
+#[test]
+fn ef_crouching_follows_the_crouch_view_height() {
+    // `BG_AnimUpdatePlayerStateConditions` (first thing in `PmoveSingle`) sets `EF_CROUCHING`
+    // from `viewheight == crouchViewHeight`, so it trails `PMF_DUCKED` by one slice.
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    let crouch = |_: i32| PmoveInput {
+        up_move: -127,
+        ..PmoveInput::default()
+    };
+    run(&mut ps, &cm, &cfg, 1..=1, crouch);
+    assert!(ps.is_crouched());
+    assert!(!ps.eflags.contains(EntityFlags::CROUCHING));
+    run(&mut ps, &cm, &cfg, 2..=2, crouch);
+    assert!(ps.eflags.contains(EntityFlags::CROUCHING));
+
+    // Standing up clears it again.
+    run(&mut ps, &cm, &cfg, 3..=4, |_| PmoveInput::default());
+    assert!(!ps.is_crouched());
+    assert!(!ps.eflags.contains(EntityFlags::CROUCHING));
+}
+
+#[test]
+fn pmove_fixed_rounds_the_command_time_and_keeps_the_raw_oldcmd() {
+    let cfg = fixed_config();
+    assert_eq!(pmove_final_time(&cfg, BASE_TIME + 3), BASE_TIME + 8);
+    assert_eq!(pmove_final_time(&cfg, BASE_TIME + 8), BASE_TIME + 8);
+    let clamped = PmoveConfig {
+        pmove_msec: 5,
+        ..cfg
+    };
+    assert_eq!(pmove_final_time(&clamped, BASE_TIME + 3), BASE_TIME + 8);
+    let unfixed = PmoveConfig::default();
+    assert_eq!(pmove_final_time(&unfixed, BASE_TIME + 3), BASE_TIME + 3);
+
+    let cm = floor_map(0);
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    let mut input = PmoveInput {
+        server_time: BASE_TIME + 3,
+        angles: Vec3::new(0.0, 10.0, 0.0),
+        ..PmoveInput::default()
+    };
+    pmove(&mut ps, &input, &cm, &cfg);
+    assert_eq!(ps.command_time, BASE_TIME + 8);
+    // `cg_pmove.oldcmd` is the raw previous usercmd, not the rounded command time.
+    assert_eq!(ps.old_cmd, Some((BASE_TIME + 3, input.angles)));
+
+    // A command that rounds onto the current command time runs no slice, but it is still the
+    // next command's `oldcmd`; so is a stale one.
+    for server_time in [BASE_TIME + 6, BASE_TIME - 20] {
+        input.server_time = server_time;
+        pmove(&mut ps, &input, &cm, &cfg);
+        assert_eq!(ps.command_time, BASE_TIME + 8);
+        assert_eq!(ps.old_cmd.map(|(t, _)| t), Some(server_time));
+    }
+}
+
+#[test]
+fn set_mortar_centres_on_the_ground_plane_not_the_view_pitch() {
+    // `PM_BeginWeaponChange` derives `mountedWeaponAngles` from `pml.forward`, which
+    // `PM_WalkMove` projected onto the ground plane: looking 30 degrees down at flat ground
+    // centres the set mortar (WP_MORTAR 34 -> WP_MORTAR_SET 43) level.
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+    let mut ps = armed(34, 1, 10);
+    ps.weapons[1] |= 1 << (43 - 32);
+    run(&mut ps, &cm, &cfg, 1..=1, |_| PmoveInput {
+        angles: Vec3::new(30.0, 0.0, 0.0),
+        weapon: 43,
+        ..PmoveInput::default()
+    });
+    assert!((ps.view_angles.x - 30.0).abs() < 0.01, "{:?}", ps.view_angles);
+    assert_eq!(ps.next_weapon, 43);
+    let mounted = ps.ext.mounted_weapon_angles;
+    assert!(
+        mounted.x.abs() < 1e-3 && mounted.y.abs() < 1e-3,
+        "mounted angles follow the ground, got {mounted:?}"
+    );
+}
+
+#[test]
+fn correct_all_solid_uses_the_pmove_tracemask() {
+    // A corpse overlapping a living player's `CONTENTS_BODY` box is not stuck: the dead trace
+    // with `MASK_PLAYERSOLID & ~CONTENTS_BODY`, and `PM_CorrectAllSolid` uses `pm->tracemask`.
+    let floor = floor_map(0);
+    let teammate = DynamicEntityCollider::TempBox {
+        entity_num: 2,
+        origin: Vec3::new(0.0, 0.0, STANDING_Z),
+        mins: Vec3::new(-18.0, -18.0, -24.0),
+        maxs: Vec3::new(18.0, 18.0, 48.0),
+        contents: CONTENTS_BODY,
+    };
+    let world = CompositeWorld {
+        clipmap: &floor,
+        entities: &[teammate],
+    };
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    assert!(pm_correct_all_solid(&mut ps, &world, MASK_PLAYERSOLID).is_none());
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    let corrected = pm_correct_all_solid(&mut ps, &world, MASK_PLAYERSOLID & !CONTENTS_BODY);
+    assert!(corrected.is_some_and(|t| !t.all_solid), "{corrected:?}");
+}
+
+#[test]
+fn zero_friction_or_gravity_never_produce_nan_or_phantom_events() {
+    let cm = floor_map(0);
+    let cfg = fixed_config();
+
+    // `ps->friction == 0` with a zero wish speed (`ps->speed == 0`) while sliding backwards:
+    // `PM_Accelerate` would compute `0 * (1 / 0)`.
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.friction = 0.0;
+    ps.speed = 0;
+    ps.velocity = Vec3::new(-100.0, 0.0, 0.0);
+    run(&mut ps, &cm, &cfg, 1..=4, |_| PmoveInput {
+        forward_move: 127,
+        ..PmoveInput::default()
+    });
+    assert!(
+        ps.velocity.is_finite() && ps.origin.is_finite(),
+        "{:?} {:?}",
+        ps.velocity,
+        ps.origin
+    );
+
+    // `ps->gravity == 0`: the landing-time solve in `PM_CrashLand` is `0 / 0`; landing must
+    // not raise a footstep or fall event.
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z + 6.0));
+    ps.gravity = 0;
+    ps.velocity = Vec3::new(0.0, 0.0, -500.0);
+    let events = run(&mut ps, &cm, &cfg, 1..=10, |_| PmoveInput::default());
+    assert_ne!(ps.ground_entity_num, ENTITYNUM_NONE, "landed");
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn malformed_bsp_lump_indices_do_not_panic() {
+    let mut b = MapBuilder::new();
+    let solid = b.shader(0, CONTENTS_SOLID);
+    b.add_box(
+        Vec3::new(-64.0, -64.0, -64.0),
+        Vec3::new(64.0, 64.0, 0.0),
+        solid,
+    );
+    let mut bsp = b.build_bsp();
+    // Lump indices past the end of their arrays, as a corrupt or hostile map may carry.
+    bsp.brushes.push(BspBrush {
+        first_side: 10_000,
+        num_sides: 6,
+        shader_num: solid,
+    });
+    for leaf in &mut bsp.leaves {
+        leaf.first_leaf_face = 5_000;
+        leaf.num_leaf_faces = 3;
+    }
+    bsp.leaves[0].first_leaf_brush = 9_000;
+    bsp.models[0].first_face = 7_000;
+    bsp.models[0].num_faces = 2;
+    let cm = ClipMap::from_bsp(&bsp);
+    let tr = cm.box_trace(
+        Vec3::new(0.0, 0.0, 100.0),
+        Vec3::new(0.0, 0.0, -100.0),
+        Vec3::splat(-1.0),
+        Vec3::splat(1.0),
+        0,
+        MASK_PLAYERSOLID,
+    );
+    assert!(tr.fraction.is_finite());
 }

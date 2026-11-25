@@ -39,6 +39,31 @@ pub const EF_PATH_LINK: i32 = 0x0002_0000;
 /// carry the brush mins/maxs used by capsule (player) traces in `CG_ClipMoveToEntities`.
 pub const EF_FAKEBMODEL: i32 = 0x0001_0000;
 
+/// `EF_NONSOLID_BMODEL`: the `SOLID_BMODEL` is visible but not solid (e.g. unbuilt
+/// constructibles).
+const EF_NONSOLID_BMODEL: i32 = 0x0000_0002;
+
+/// `entityType_t` values `CG_BuildSolidList` never adds to `cg_solidEntities`.
+const ET_ITEM: i32 = 2;
+const ET_TELEPORT_TRIGGER: i32 = 9;
+const ET_OID_TRIGGER: i32 = 12;
+const ET_EBS_FIRETEAM: i32 = 57;
+const ET_EBS_SHOUTCAST: i32 = 58;
+
+/// Whether `CG_BuildSolidList` puts `ent` in `cg_solidEntities` (the entities prediction
+/// collides with): it must be solid and not a non-solid brush model, an item, a teleport /
+/// objective-info trigger or an EBS (fireteam / shoutcast) entity.
+#[must_use]
+pub fn is_prediction_solid(ent: &EntityState) -> bool {
+    if ent.solid == 0 || (ent.solid == SOLID_BMODEL && ent.e_flags & EF_NONSOLID_BMODEL != 0) {
+        return false;
+    }
+    !matches!(
+        ent.e_type,
+        ET_ITEM | ET_TELEPORT_TRIGGER | ET_OID_TRIGGER | ET_EBS_FIRETEAM | ET_EBS_SHOUTCAST
+    )
+}
+
 /// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
 pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
 
@@ -876,8 +901,12 @@ impl SnapshotInterpolator {
     ///
     /// Prediction always traces capsules (`CG_TraceCapsule`), so `EF_FAKEBMODEL` boxes take
     /// their bounds from `origin2`/`angles2` as `CG_ClipMoveToEntities(capsule = qtrue)` does.
+    /// Like the reference, boxes (players included) are temp *boxes* (`trap_CM_TempBoxModel`,
+    /// capsule vs. box) at their interpolated origin (`cent->lerpOrigin`); brush models are
+    /// re-evaluated at the snapshot time by prediction.
     ///
-    /// Skips the local player's own entity (`local_client_num`).
+    /// Skips the local player's own entity (`local_client_num`) and everything
+    /// `CG_BuildSolidList` keeps out of `cg_solidEntities` ([`is_prediction_solid`]).
     #[must_use]
     pub fn build_dynamic_colliders(
         &self,
@@ -899,7 +928,7 @@ impl SnapshotInterpolator {
     ) {
         out.clear();
         for ent in interpolated {
-            if ent.number == local_client_num {
+            if ent.number == local_client_num || !is_prediction_solid(&ent.state) {
                 continue;
             }
             if let Some(model_idx) = ent.inline_model_index {
@@ -1182,6 +1211,67 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn dynamic_colliders_skip_triggers_items_and_nonsolid_bmodels() {
+        // `CG_BuildSolidList`: items, teleport / objective triggers, EBS entities and
+        // `EF_NONSOLID_BMODEL` brush models never block prediction; everything else solid does.
+        let mut interp = SnapshotInterpolator::new();
+        let box_solid = encode_packed_solid_bounds(
+            Vec3::new(-18.0, -18.0, -24.0),
+            Vec3::new(18.0, 18.0, 48.0),
+        );
+        let ent = |number: i32, e_type: i32, solid: i32, e_flags: i32| EntityState {
+            number,
+            e_type,
+            solid,
+            e_flags,
+            modelindex: if solid == SOLID_BMODEL { 3 } else { 0 },
+            ..EntityState::default()
+        };
+        let entities = vec![
+            // ET_PLAYER: solid.
+            ent(1, 1, box_solid, 0),
+            // Item, teleporter, objective info trigger, shoutcast marker: trigger list only.
+            ent(2, ET_ITEM, box_solid, 0),
+            ent(3, ET_TELEPORT_TRIGGER, SOLID_BMODEL, 0),
+            ent(4, ET_OID_TRIGGER, SOLID_BMODEL, 0),
+            ent(5, ET_EBS_SHOUTCAST, box_solid, 0),
+            // A non-solid door is skipped, a solid one is not.
+            ent(6, ET_MOVER, SOLID_BMODEL, EF_NONSOLID_BMODEL),
+            ent(7, ET_MOVER, SOLID_BMODEL, 0),
+            // ET_CONSTRUCTIBLE goes to both lists and stays solid.
+            ent(8, 33, SOLID_BMODEL, 0),
+            // Not solid at all.
+            ent(9, 0, 0, 0),
+        ];
+        for (message_num, server_time) in [(1, 1000), (2, 1100)] {
+            interp.push_snapshot(Snapshot {
+                server_time,
+                message_num,
+                valid: true,
+                entities: entities.clone(),
+                ..Snapshot::default()
+            });
+        }
+        interp.advance_time(1050);
+        let ents = interp.interpolate_entities();
+        let collider_nums = |local: i32| {
+            let mut nums: Vec<i32> = interp
+                .build_dynamic_colliders(&ents, local)
+                .iter()
+                .map(|c| match *c {
+                    DynamicEntityCollider::TempBox { entity_num, .. }
+                    | DynamicEntityCollider::InlineModel { entity_num, .. } => entity_num,
+                })
+                .collect();
+            nums.sort_unstable();
+            nums
+        };
+        assert_eq!(collider_nums(0), vec![1, 7, 8]);
+        // The local player's own entity is never a collider.
+        assert_eq!(collider_nums(1), vec![7, 8]);
     }
 
     #[test]

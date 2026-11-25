@@ -478,7 +478,11 @@ impl ClipMap {
                     .ok()
                     .and_then(|idx| bsp.shaders.get(idx))
                     .map_or(0, |s| s.content_flags as u32);
-                let first_side = usize::try_from(b.first_side).unwrap_or(0);
+                // Malformed lumps may point past the side array; clamp so every later
+                // `brush_sides[first_side..first_side + num_sides]` slice stays in bounds.
+                let first_side = usize::try_from(b.first_side)
+                    .unwrap_or(0)
+                    .min(brush_sides.len());
                 let num_sides = usize::try_from(b.num_sides)
                     .unwrap_or(0)
                     .min(brush_sides.len().saturating_sub(first_side));
@@ -566,7 +570,7 @@ impl ClipMap {
                     usize::try_from(leaf.num_leaf_brushes),
                 ) {
                     let end = first.saturating_add(count).min(bsp.leaf_brushes.len());
-                    for &raw_idx in &bsp.leaf_brushes[first..end] {
+                    for &raw_idx in bsp.leaf_brushes.get(first..end).unwrap_or_default() {
                         if let Ok(idx) = usize::try_from(raw_idx)
                             && idx < brushes.len()
                         {
@@ -582,7 +586,7 @@ impl ClipMap {
                     usize::try_from(leaf.num_leaf_faces),
                 ) {
                     let end = first.saturating_add(count).min(bsp.leaf_faces.len());
-                    for &raw_face in &bsp.leaf_faces[first..end] {
+                    for &raw_face in bsp.leaf_faces.get(first..end).unwrap_or_default() {
                         if let Ok(face_idx) = usize::try_from(raw_face)
                             && let Some(Some(patch_idx)) = face_to_patch.get(face_idx)
                         {
@@ -623,7 +627,7 @@ impl ClipMap {
                     (usize::try_from(m.first_face), usize::try_from(m.num_faces))
                 {
                     let end = first.saturating_add(count).min(face_to_patch.len());
-                    for slot in &face_to_patch[first..end] {
+                    for slot in face_to_patch.get(first..end).unwrap_or_default() {
                         if let Some(patch_idx) = *slot {
                             leaf_patches.push(patch_idx as u32);
                         }
@@ -846,11 +850,10 @@ impl ClipMap {
             }
         });
 
+        // `CG_Trace` / `SV_Trace`: `entityNum = fraction != 1.0 ? ENTITYNUM_WORLD :
+        // ENTITYNUM_NONE`, even when the trace started (but did not stay) in solid.
         if trace.fraction == 1.0 {
             trace.end_pos = end;
-            if trace.start_solid {
-                trace.entity_num = ENTITYNUM_WORLD;
-            }
         } else {
             trace.end_pos = start + (end - start) * trace.fraction;
             trace.entity_num = ENTITYNUM_WORLD;
@@ -1820,9 +1823,10 @@ impl ClipMap {
             }
         }
 
+        // ET `CM_TraceThroughBrush` reports no contents for a sweep that starts inside a brush
+        // (only an entering hit or a position test does); an earlier hit's contents survive.
         if !startout {
             trace.start_solid = true;
-            trace.contents = brush.contents;
             if !getout {
                 trace.all_solid = true;
                 trace.fraction = 0.0;

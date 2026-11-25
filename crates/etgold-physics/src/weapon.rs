@@ -486,10 +486,12 @@ fn pm_begin_weapon_reload(
     }
 }
 
-/// `PM_BeginWeaponChange`.
+/// `PM_BeginWeaponChange`. `pml` supplies `pml.forward` / `pml.right`, which centre a set
+/// weapon's arcs (`mountedWeaponAngles`).
 fn pm_begin_weapon_change(
     ps: &mut PmovePlayerState,
     cmd: &PmoveInput,
+    pml: &PmoveLocals,
     old_weapon: i32,
     new_weapon: i32,
     reload: bool,
@@ -527,10 +529,11 @@ fn pm_begin_weapon_change(
                 ps.weapon_time += weapon_entry(new_weapon).alt_switch_time_to;
             }
             if weapon_has_type(new_weapon, WEAPON_TYPE_SET) {
-                let a = ps.view_angles;
-                let (forward, _, _) = angle_vectors(a);
-                let pitch = -forward.z.asin().to_degrees();
-                ps.ext.mounted_weapon_angles = Vec3::new(pitch, a.y, 0.0);
+                // `AxisToAngles({ pml.forward, forward x right, pml.right })`: pitch and yaw come
+                // from `pml.forward`, which `PM_WalkMove` projected onto the ground plane (and
+                // `PM_AirMove` flattened), so a set mortar / bipod centres on the slope, not on
+                // the view pitch. The roll is never read.
+                ps.ext.mounted_weapon_angles = crate::bg_move::vectoangles(pml.forward);
             }
         }
     } else {
@@ -640,6 +643,7 @@ fn pm_check_for_reload(
     ps: &mut PmovePlayerState,
     cmd: &PmoveInput,
     config: &PmoveConfig,
+    pml: &PmoveLocals,
     weapon: i32,
 ) {
     if config.no_weap_clips {
@@ -676,14 +680,14 @@ fn pm_check_for_reload(
 
     if do_reload {
         if wd.kind & WEAPON_TYPE_SCOPED != 0 {
-            pm_begin_weapon_change(ps, cmd, weapon, wd.weap_alts, true);
+            pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, true);
         }
         pm_begin_weapon_reload(ps, cmd, config, weapon);
     }
 }
 
 /// `PM_SwitchIfEmpty`.
-fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
+fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput, pml: &PmoveLocals) {
     let weapon = ps.weapon;
     let wd = weapon_entry(weapon);
     if wd.firing_mode & (FIRING_MODE_ONE_SHOT | FIRING_MODE_THROWABLE) == 0
@@ -714,10 +718,10 @@ fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
     } else if weapon == WP_SATCHEL {
         ps.ammoclip[WP_SATCHEL_DET as usize] = 1;
         ps.ammoclip[WP_SATCHEL as usize] = 0;
-        pm_begin_weapon_change(ps, cmd, WP_SATCHEL, WP_SATCHEL_DET, false);
+        pm_begin_weapon_change(ps, cmd, pml, WP_SATCHEL, WP_SATCHEL_DET, false);
     }
     if wd.kind & WEAPON_TYPE_RIFLENADE != 0 {
-        pm_begin_weapon_change(ps, cmd, weapon, wd.weap_alts, false);
+        pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
     }
     bg_add_predictable_event(ps, EV_NOAMMO, 0);
 }
@@ -971,12 +975,13 @@ pub fn pm_forced_weapon_switches(
     ps: &mut PmovePlayerState,
     cmd: &PmoveInput,
     _config: &PmoveConfig,
+    pml: &PmoveLocals,
 ) {
     let weapon = ps.weapon;
     let wd = weapon_entry(weapon);
     if weapon_has_all_types(weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SET) {
         if !ps.eflags.contains(EntityFlags::PRONE) {
-            pm_begin_weapon_change(ps, cmd, weapon, wd.weap_alts, false);
+            pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
         }
     } else if wd.kind & WEAPON_TYPE_SCOPED != 0 {
         if ps.weap_anim & !ANIM_TOGGLEBIT == WEAP_ALTSWITCHFROM {
@@ -987,10 +992,10 @@ pub fn pm_forced_weapon_switches(
             && cmd.server_time > ps.ext.switch_to_scope_time + 200)
             || (ps.ext.air_time != 0 && cmd.server_time > ps.ext.air_time + 500)
         {
-            pm_begin_weapon_change(ps, cmd, weapon, wd.weap_alts, false);
+            pm_begin_weapon_change(ps, cmd, pml, weapon, wd.weap_alts, false);
         }
     } else if weapon == WP_SATCHEL_DET && ps.ammoclip[WP_SATCHEL_DET as usize] == 0 {
-        pm_begin_weapon_change(ps, cmd, WP_SATCHEL_DET, WP_SATCHEL, true);
+        pm_begin_weapon_change(ps, cmd, pml, WP_SATCHEL_DET, WP_SATCHEL, true);
     }
 }
 
@@ -1079,7 +1084,7 @@ pub fn pm_weapon(
         ps.viewlocked = VIEWLOCK_NONE;
         let current = ps.weapon;
         if current != cmd.weapon {
-            pm_begin_weapon_change(ps, cmd, current, cmd.weapon, false);
+            pm_begin_weapon_change(ps, cmd, pml, current, cmd.weapon, false);
         }
     }
 
@@ -1089,7 +1094,7 @@ pub fn pm_weapon(
 
     // Check for clip change.
     let current = ps.weapon;
-    pm_check_for_reload(ps, cmd, config, current);
+    pm_check_for_reload(ps, cmd, config, pml, current);
 
     if ps.weapon_time > 0 || ps.weapon_delay > 0 {
         return;
@@ -1385,7 +1390,7 @@ pub fn pm_weapon(
         ps.grenade_time_left = 0;
     }
 
-    pm_switch_if_empty(ps, cmd);
+    pm_switch_if_empty(ps, cmd, pml);
 }
 
 pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [

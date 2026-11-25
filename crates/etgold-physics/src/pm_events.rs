@@ -230,7 +230,9 @@ pub fn pm_crash_land(
     if ps.water_level == 1 {
         delta *= 0.5;
     }
-    if delta < 1.0 {
+    // `ps.gravity == 0` makes the landing-time solve `0 / 0`; a NaN delta must not fall through
+    // the `delta < 1` check into the footstep / fall events.
+    if delta.is_nan() || delta < 1.0 {
         return;
     }
 

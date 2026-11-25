@@ -211,6 +211,11 @@ pub struct PmoveLocals {
     pub previous_velocity: Vec3,
     /// Water level at the start of the slice (after the first `PM_SetWaterLevel`).
     pub previous_waterlevel: i32,
+    /// `pml.forward`: view forward, flattened (air) or projected onto the ground plane (walk)
+    /// by the movement code before `PM_Weapon` runs.
+    pub forward: Vec3,
+    /// `pml.right`: view right, flattened / ground-projected like [`Self::forward`].
+    pub right: Vec3,
 }
 
 /// Player movement mode (`pmtype_t` in W:ET `q_shared.h`).
@@ -535,6 +540,8 @@ impl Default for PmovePlayerState {
         // A freshly spawned, living player (`PM_UpdateViewAngles` / `PM_CheckLadderMove` treat
         // `health <= 0` as dead).
         stats[STAT_HEALTH] = 100;
+        // A fresh player has a full breath (`stats[STAT_AIRLEFT] = HOLDBREATHTIME`).
+        stats[STAT_AIRLEFT] = HOLDBREATHTIME;
         Self {
             origin: Vec3::ZERO,
             velocity: Vec3::ZERO,
@@ -1231,7 +1238,7 @@ pub fn pm_ground_trace_full<W: PmoveWorld + ?Sized>(
 
     // Do something corrective if the trace starts in a solid.
     if trace.all_solid && !ps.eflags.contains(EntityFlags::MOUNTEDTANK) {
-        match pm_correct_all_solid(ps, world) {
+        match pm_correct_all_solid(ps, world, MASK_PLAYERSOLID) {
             Some(corrected) => trace = corrected,
             None => {
                 return GroundState {
@@ -1511,13 +1518,33 @@ pub fn pm_drop_timers(ps: &mut PmovePlayerState, msec: i32) {
     }
 }
 
+/// The command time `Pmove` advances to for a usercmd at `server_time`.
+///
+/// With `pmove_fixed` this is the rounding `CG_PredictPlayerState` / `ClientThink_real` apply
+/// to `cmd.serverTime` before calling `Pmove`
+/// (`((serverTime + pmove_msec - 1) / pmove_msec) * pmove_msec`, `pmove_msec` clamped to
+/// `8..=33`); otherwise `server_time` itself. Saved prediction states are keyed by this time.
+#[must_use]
+pub fn pmove_final_time(config: &PmoveConfig, server_time: i32) -> i32 {
+    if config.pmove_fixed {
+        let msec = config.pmove_msec.clamp(8, 33);
+        server_time.saturating_add(msec - 1) / msec * msec
+    } else {
+        server_time
+    }
+}
+
 /// Top-level `Pmove` entry point implementing `pmove_fixed` fixed-timestep command slicing
 /// (`Pmove` in ET:Legacy `bg_pmove.c`).
 ///
 /// When `config.pmove_fixed` is `true`, `input.server_time` is rounded up to a multiple of
-/// `config.pmove_msec.clamp(8, 33)` and stepped in identical fixed increments, producing
-/// deterministic physics regardless of client frame rate. Without it, slices are capped at 50ms.
-/// `PM_AdjustAimSpreadScale` runs before every slice against [`PmovePlayerState::old_cmd`].
+/// `config.pmove_msec.clamp(8, 33)` ([`pmove_final_time`]) and stepped in identical fixed
+/// increments, producing deterministic physics regardless of client frame rate. Without it,
+/// slices are capped at 50ms like ET:Legacy (`msec > 50`).
+///
+/// `PM_AdjustAimSpreadScale` runs before every slice against [`PmovePlayerState::old_cmd`], the
+/// previous usercmd (`cg_pmove.oldcmd = trap_GetUserCmd(cmdNum - 1)`, unrounded), exactly like
+/// the reference; `old_cmd` then becomes this command, even when no slice ran.
 pub fn pmove<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
@@ -1525,20 +1552,11 @@ pub fn pmove<W: PmoveWorld + ?Sized>(
     config: &PmoveConfig,
 ) {
     let fixed_msec = config.pmove_msec.clamp(8, 33);
-    let final_time = if config.pmove_fixed {
-        let rem = input.server_time % fixed_msec;
-        if rem == 0 {
-            input.server_time
-        } else if input.server_time >= 0 {
-            input.server_time + (fixed_msec - rem)
-        } else {
-            input.server_time - rem
-        }
-    } else {
-        input.server_time
-    };
+    let final_time = pmove_final_time(config, input.server_time);
 
     if final_time < ps.command_time {
+        // Should not happen; the next command still sees this one as `oldcmd`.
+        ps.old_cmd = Some((input.server_time, input.angles));
         return;
     }
 

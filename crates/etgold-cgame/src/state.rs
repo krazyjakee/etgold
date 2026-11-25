@@ -1394,6 +1394,17 @@ impl CGameRuntime {
             self.last_server_count = Some(count);
         }
 
+        // Learn the local client number before building the solid list so the very first
+        // predicted frame never collides with the player's own entity.
+        if let Some(snap) = self.interpolator.snap() {
+            let auth_ps = &snap.player_state;
+            let following =
+                PmFlags::from_bits_truncate(auth_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+            if self.state.local_client_num == 0 && auth_ps.client_num != 0 && !following {
+                self.state.local_client_num = auth_ps.client_num;
+            }
+        }
+
         let mut interpolated = std::mem::take(&mut self.latest_entities);
         self.interpolator
             .interpolate_entities_into(&mut interpolated);
@@ -1408,11 +1419,6 @@ impl CGameRuntime {
         // switch, server restart or teleport).
         if let Some(snap) = self.interpolator.snap() {
             let auth_ps = &snap.player_state;
-            let following =
-                PmFlags::from_bits_truncate(auth_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
-            if self.state.local_client_num == 0 && auth_ps.client_num != 0 && !following {
-                self.state.local_client_num = auth_ps.client_num;
-            }
             let next = if self.interpolator.next_frame_teleport() {
                 None
             } else {
