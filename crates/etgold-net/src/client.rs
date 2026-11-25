@@ -21,6 +21,7 @@ use crate::protocol::{
     CMD_BACKUP, CMD_MASK, ClcOp, MAX_PACKET_USERCMDS, MAX_RELIABLE_COMMANDS, PACKET_BACKUP,
     PACKET_MASK, ProtocolProfile, UserCmd, write_delta_usercmd_key,
 };
+use crate::server_cmd::{ServerCommandAction, ServerCommandFilter};
 use crate::snapshot::{
     DownloadMessage, Gamestate, ServerEvent, Snapshot, SnapshotHistory, parse_server_message,
 };
@@ -105,7 +106,10 @@ pub enum ClientEvent {
     ChallengeReceived(ChallengeResponse),
     /// Server delivered a full gamestate (`svc_gamestate`).
     Gamestate(Gamestate),
-    /// Reliable server command received (`svc_serverCommand`).
+    /// Reliable server command for the cgame (`svc_serverCommand` after `CL_GetServerCommand`).
+    ///
+    /// Engine-only commands (`bcs0`/`bcs1`, `//` comments, `popup`) are not emitted; a completed
+    /// `bcs0`/`bcs1`/`bcs2` sequence is emitted once as a synthetic `cs <index> "<value>"`.
     ServerCommand {
         /// Monotonic server command sequence number.
         sequence: i32,
@@ -150,6 +154,8 @@ pub struct NetClient {
     server_command_sequence: i32,
     /// Ring buffer of received server commands (`MAX_RELIABLE_COMMANDS = 256`).
     server_commands: Vec<String>,
+    /// Engine-side server command handling (`bcs` reassembly, lost command detection).
+    server_command_filter: ServerCommandFilter,
 
     /// Last reliable client command sequence queued by us.
     reliable_sequence: i32,
@@ -190,6 +196,7 @@ impl NetClient {
             server_message_sequence: 0,
             server_command_sequence: 0,
             server_commands: vec![String::new(); MAX_RELIABLE_COMMANDS],
+            server_command_filter: ServerCommandFilter::new(),
             reliable_sequence: 0,
             reliable_acknowledge: 0,
             reliable_commands: vec![String::new(); MAX_RELIABLE_COMMANDS],
@@ -675,6 +682,7 @@ impl NetClient {
                     self.client_num = gs.client_num;
                     self.checksum_feed = gs.checksum_feed;
                     self.server_command_sequence = gs.server_command_sequence;
+                    self.server_command_filter.reset(gs.server_command_sequence);
                     self.latest_gamestate = Some(gs.clone());
 
                     debug!(
@@ -698,8 +706,10 @@ impl NetClient {
                     let idx = (sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
                     self.server_commands[idx] = command.clone();
 
-                    self.apply_server_command_side_effects(&command, events);
-                    events.push(ClientEvent::ServerCommand { sequence, command });
+                    if !self.execute_server_command(sequence, &command, events) {
+                        // Connection dropped; ignore the rest of this message.
+                        return Ok(());
+                    }
                 }
                 ServerEvent::Download(dl) => {
                     events.push(ClientEvent::Download(dl));
@@ -766,37 +776,54 @@ impl NetClient {
         Ok(())
     }
 
-    fn apply_server_command_side_effects(&mut self, command: &str, events: &mut Vec<ClientEvent>) {
-        let trimmed = command.trim();
-        let mut tokens = trimmed.splitn(3, ' ');
-        let verb = tokens.next().unwrap_or_default();
-
-        if verb.eq_ignore_ascii_case("cs") {
-            if let Some(idx_str) = tokens.next()
-                && let Ok(idx) = idx_str.parse::<u16>()
-            {
-                let raw_val = tokens.next().unwrap_or_default().trim();
-                let val = raw_val
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .unwrap_or(raw_val)
-                    .to_owned();
+    /// Run engine-side server command handling (`CL_GetServerCommand`) and emit the resulting
+    /// events. Returns `false` when the connection was dropped.
+    fn execute_server_command(
+        &mut self,
+        sequence: i32,
+        command: &str,
+        events: &mut Vec<ClientEvent>,
+    ) -> bool {
+        match self.server_command_filter.process(sequence, command) {
+            ServerCommandAction::Ignore => {}
+            ServerCommandAction::Forward { command } => {
+                events.push(ClientEvent::ServerCommand { sequence, command });
+            }
+            ServerCommandAction::Configstring {
+                index,
+                value,
+                command,
+            } => {
                 if let Some(gs) = &mut self.latest_gamestate {
-                    gs.configstrings.insert(idx, val);
-                    if idx == 1 {
+                    gs.configstrings.insert(index, value);
+                    if index == 1 {
                         self.server_id = gs.server_id();
                     }
                 }
+                events.push(ClientEvent::ServerCommand { sequence, command });
             }
-        } else if verb.eq_ignore_ascii_case("disconnect") {
-            let reason = trimmed
-                .split_once(char::is_whitespace)
-                .map(|(_, r)| r.trim().trim_matches('"').to_owned())
-                .filter(|s| !s.is_empty());
-            warn!(?reason, "server sent reliable disconnect command");
-            self.reset_session();
-            events.push(ClientEvent::Disconnected(reason));
+            ServerCommandAction::MapRestart { command } => {
+                // Clear outgoing commands before passing the restart to the cgame. The command
+                // number is kept, as in the C client (`Com_Memset(cl.cmds, 0, ...)`).
+                for cmd in &mut self.usercmds {
+                    *cmd = UserCmd::default();
+                }
+                events.push(ClientEvent::ServerCommand { sequence, command });
+            }
+            ServerCommandAction::Disconnect(reason) => {
+                warn!(?reason, "server sent reliable disconnect command");
+                self.reset_session();
+                events.push(ClientEvent::Disconnected(reason));
+                return false;
+            }
+            ServerCommandAction::Drop(reason) => {
+                warn!(%reason, "dropping connection");
+                self.reset_session();
+                events.push(ClientEvent::Disconnected(Some(reason)));
+                return false;
+            }
         }
+        true
     }
 
     fn send_getchallenge(&mut self) -> Result<(), NetError> {
@@ -850,6 +877,7 @@ impl NetClient {
         for s in &mut self.server_commands {
             s.clear();
         }
+        self.server_command_filter.reset(0);
         self.reliable_sequence = 0;
         self.reliable_acknowledge = 0;
         for s in &mut self.reliable_commands {
@@ -915,4 +943,79 @@ pub fn build_move_message(
 
     writer.write_byte(ClcOp::Eof as u8)?;
     Ok(writer.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_client() -> NetClient {
+        NetClient::bind_ephemeral(NetClientConfig::default()).expect("bind ephemeral UDP socket")
+    }
+
+    #[test]
+    fn bcs_sequence_yields_single_configstring_update() {
+        let mut client = test_client();
+        client.latest_gamestate = Some(Gamestate::default());
+        let mut events = Vec::new();
+        assert!(client.execute_server_command(1, r#"bcs0 0 "\mapname\oasis""#, &mut events));
+        assert!(client.execute_server_command(2, r#"bcs1 0 "\sv_hostname\Big""#, &mut events));
+        assert!(client.execute_server_command(3, r#"bcs2 0 " Server""#, &mut events));
+
+        assert_eq!(events.len(), 1);
+        let ClientEvent::ServerCommand { sequence, command } = &events[0] else {
+            panic!("expected a single ServerCommand event, got {events:?}");
+        };
+        assert_eq!(*sequence, 3);
+        assert_eq!(command, r#"cs 0 "\mapname\oasis\sv_hostname\Big Server""#);
+        assert_eq!(
+            client
+                .gamestate()
+                .and_then(|gs| gs.configstrings.get(&0))
+                .map(String::as_str),
+            Some(r"\mapname\oasis\sv_hostname\Big Server")
+        );
+    }
+
+    #[test]
+    fn map_restart_clears_queued_usercmds_but_keeps_cmd_number() {
+        let mut client = test_client();
+        for t in 1..=5 {
+            client.push_usercmd(UserCmd {
+                server_time: t * 50,
+                ..UserCmd::default()
+            });
+        }
+        let mut events = Vec::new();
+        assert!(client.execute_server_command(1, "map_restart 0", &mut events));
+        assert_eq!(client.cmd_number, 5);
+        assert!(client.usercmds.iter().all(|c| *c == UserCmd::default()));
+        assert!(matches!(
+            &events[..],
+            [ClientEvent::ServerCommand { command, .. }] if command == "map_restart 0"
+        ));
+    }
+
+    #[test]
+    fn comment_commands_are_not_forwarded() {
+        let mut client = test_client();
+        let mut events = Vec::new();
+        assert!(client.execute_server_command(1, "//auth-srv challenge 123", &mut events));
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn cycled_out_reliable_command_drops_connection() {
+        let mut client = test_client();
+        let mut events = Vec::new();
+        assert!(client.execute_server_command(1, "print \"a\"", &mut events));
+        let lost = 2 + MAX_RELIABLE_COMMANDS as i32;
+        assert!(!client.execute_server_command(lost, "print \"b\"", &mut events));
+        assert!(matches!(
+            events.last(),
+            Some(ClientEvent::Disconnected(Some(reason)))
+                if reason == crate::server_cmd::ERR_RELIABLE_CYCLED_OUT
+        ));
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+    }
 }

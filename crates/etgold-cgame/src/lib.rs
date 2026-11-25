@@ -22,7 +22,7 @@ pub use classes::{
     primary_weapons_for, rank_for_xp, rank_title, sidearm_for, skill_level_for_xp,
 };
 pub use engine_api::{
-    CGameAudioEvent, CGameDecalEvent, CGameError, CGameFrameInput, CGameHudAlert,
+    CGameAudioEvent, CGameChatMessage, CGameDecalEvent, CGameError, CGameFrameInput, CGameHudAlert,
     CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGameRenderEvent, CGameVfxEvent,
     ClientEngineApi, DecalKind, HudAlertChannel, RecordingEngineApi, VfxKind,
 };

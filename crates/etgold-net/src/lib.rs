@@ -12,6 +12,7 @@ pub mod msg;
 pub mod netchan;
 pub mod oob;
 pub mod protocol;
+pub mod server_cmd;
 pub mod snapshot;
 pub mod transport;
 
@@ -49,6 +50,10 @@ pub use protocol::{
     PACKET_MASK, PLAYER_STATE_FIELDS, PROTOCOL_VERSION, PlayerState, ProtocolProfile, SvcOp,
     Trajectory, TrajectoryType, UserCmd, buttons, read_delta_entity, read_delta_playerstate,
     read_delta_usercmd_key, write_delta_entity, write_delta_playerstate, write_delta_usercmd_key,
+};
+pub use server_cmd::{
+    ERR_BCS_OVERFLOW, ERR_CS_RANGE, ERR_RELIABLE_CYCLED_OUT, ServerCommandAction,
+    ServerCommandFilter,
 };
 pub use snapshot::{
     DL_FLAG_DISCON, DL_FLAG_URL, DLTYPE_WWW, DownloadBlock, DownloadMessage, Gamestate,

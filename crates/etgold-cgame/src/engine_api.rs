@@ -245,6 +245,17 @@ pub struct CGameHudAlert {
     pub duration_ms: i32,
 }
 
+/// Chat line received via the `chat` / `tchat` server commands (`CG_AddToTeamChat`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CGameChatMessage {
+    /// Sending client slot, or `None` for console / server messages (`-1` in C).
+    pub client_num: Option<i32>,
+    /// Chat text (`Cmd_Argv(1)`, may contain Quake color codes).
+    pub text: String,
+    /// Whether this is a team chat line (`tchat`).
+    pub team_only: bool,
+}
+
 /// Target HUD channel for [`CGameHudAlert`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HudAlertChannel {
@@ -275,6 +286,8 @@ pub struct CGameOutput {
     pub kill_feed: Vec<CGameKillFeedEntry>,
     /// HUD notifications and alerts.
     pub alerts: Vec<CGameHudAlert>,
+    /// Chat lines received this frame / event batch.
+    pub chat: Vec<CGameChatMessage>,
     /// Reliable client commands to queue to the server (e.g. `team`, `class`, `vote`).
     pub client_commands: Vec<String>,
 }
@@ -296,6 +309,7 @@ impl CGameOutput {
             && self.lights.is_empty()
             && self.kill_feed.is_empty()
             && self.alerts.is_empty()
+            && self.chat.is_empty()
             && self.client_commands.is_empty()
     }
 
@@ -308,6 +322,7 @@ impl CGameOutput {
         self.lights.append(&mut other.lights);
         self.kill_feed.append(&mut other.kill_feed);
         self.alerts.append(&mut other.alerts);
+        self.chat.append(&mut other.chat);
         self.client_commands.append(&mut other.client_commands);
     }
 }
