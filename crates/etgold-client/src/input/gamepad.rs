@@ -6,6 +6,7 @@
 
 use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 
 use super::controller::{ConnectedGamepadInfo, ControllerGlyphStyle, GamepadTelemetry};
 use super::movement::{
@@ -193,6 +194,7 @@ pub fn poll_gamepads_system(
     mut keys: ResMut<PadKeyInput>,
     mut telemetry: ResMut<GamepadTelemetry>,
     mut state: ResMut<InputState>,
+    windows: Query<&Window, With<PrimaryWindow>>,
 ) {
     let topology_changed =
         !*synced_pads || !changed_pads.is_empty() || removed_pads.read().next().is_some();
@@ -323,7 +325,9 @@ pub fn poll_gamepads_system(
         telemetry.last_input_was_gamepad = true;
     }
 
-    let gameplay_axes = if state.capture_gameplay_input {
+    // An unfocused window never aims or moves (`com_unfocused`), even though pads keep polling.
+    let focused = windows.iter().next().is_none_or(|w| w.focused);
+    let gameplay_axes = if state.capture_gameplay_input && focused {
         axes
     } else {
         [0.0; JOY_AXES]

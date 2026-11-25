@@ -29,7 +29,7 @@ use tracing_subscriber::layer::{Context, Layer};
 use crate::cmd::home_game_dir;
 use crate::ui::console::{
     ConsolePrintEvent, DEFAULT_CONSOLE_HEIGHT, DEFAULT_CONSOLE_KEYS, DEFAULT_NOTIFY_TIME,
-    DEFAULT_NUM_NOTIFIES, DEFAULT_OPEN_SPEED, DEFAULT_SCROLLBACK_LINES, console_keys_system,
+    DEFAULT_NUM_NOTIFIES, DEFAULT_OPEN_SPEED, DEFAULT_SCROLLBACK_LINES,
 };
 use crate::ui::{ConsoleState, CvarStore};
 
@@ -223,10 +223,6 @@ impl Plugin for EtConsoleIoPlugin {
             .add_systems(
                 Update,
                 (sync_console_cvars_system, drain_console_output_system).chain(),
-            )
-            .add_systems(
-                Update,
-                console_keys_system.before(crate::cmd::CmdSystems::Execute),
             );
     }
 }

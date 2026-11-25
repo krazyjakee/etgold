@@ -243,7 +243,9 @@ pub fn ingame_menu_escape_system(
             .as_deref()
             .is_some_and(|c| c.show_credits || c.show_changelog)
         || irc.as_deref().is_some_and(|i| i.show_pane);
-    let esc_pressed = keys.just_pressed(KeyCode::Escape);
+    // Shift+Esc toggles the console instead (`CL_KeyDownEvent`), never the Esc menu.
+    let esc_pressed = keys.just_pressed(KeyCode::Escape)
+        && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let pad_start = pad_keys
         .as_deref()
         .is_some_and(|p| p.0.just_pressed(PadKey::Start));
@@ -1345,6 +1347,24 @@ mod tests {
             });
         press_esc(&mut app);
         assert!(!app.world().resource::<IngameMenuState>().open);
+    }
+
+    #[test]
+    fn shift_escape_does_not_open_the_menu() {
+        let mut app = esc_app();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ShiftLeft);
+        press_esc(&mut app);
+        assert!(
+            !app.world().resource::<IngameMenuState>().open,
+            "Shift+Esc belongs to the console toggle"
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::ShiftLeft);
+        press_esc(&mut app);
+        assert!(app.world().resource::<IngameMenuState>().open);
     }
 
     #[test]

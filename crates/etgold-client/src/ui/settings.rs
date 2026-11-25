@@ -297,6 +297,9 @@ pub struct SettingsDraft {
     pub listening_for_command: Option<String>,
     /// Which key of that action is being rebound (`0` = primary, `1` = secondary).
     pub listening_slot: usize,
+    /// Set for the frame in which Esc cancelled a pending remap, so the same Esc press does not
+    /// also close the Options window once listening has already been cleared.
+    pub remap_cancelled_by_escape: bool,
     /// Display tab edits, applied with "Apply" (loaded from the cvars when the tab opens).
     pub display: Option<DisplayDraft>,
     /// File path or pasted text buffer for `etconfig.cfg` import.
@@ -337,6 +340,7 @@ impl Default for SettingsDraft {
             available_audio_devices: Vec::new(),
             listening_for_command: None,
             listening_slot: 0,
+            remap_cancelled_by_escape: false,
             display: None,
             import_path: String::new(),
             import_text: String::new(),
@@ -707,9 +711,15 @@ pub fn capture_keybind_remap_system(
     mut draft: ResMut<SettingsDraft>,
     mut binds: ResMut<KeyBindTable>,
 ) {
+    if draft.remap_cancelled_by_escape {
+        draft.remap_cancelled_by_escape = false;
+    }
     if bind_keys.keys.just_pressed(KeyCode::Escape) {
-        draft.listening_for_command = None;
-        draft.controller.cancel_listening();
+        if draft.is_listening_for_remap() {
+            draft.listening_for_command = None;
+            draft.controller.cancel_listening();
+            draft.remap_cancelled_by_escape = true;
+        }
         return;
     }
 
@@ -749,6 +759,14 @@ pub fn capture_keybind_remap_system(
         rebind_slot(&mut binds, &target_cmd, draft.listening_slot, key);
         draft.listening_for_command = None;
     }
+}
+
+/// Whether this frame's Esc press closes Options: never while a remap is listening, nor on the
+/// frame in which [`capture_keybind_remap_system`] (earlier, in `Update`) used that Esc to cancel
+/// a remap. Consumes the cancel latch.
+fn escape_closes_options(draft: &mut SettingsDraft, escape_pressed: bool) -> bool {
+    let consumed_by_remap = std::mem::take(&mut draft.remap_cancelled_by_escape);
+    escape_pressed && !consumed_by_remap && !draft.is_listening_for_remap()
 }
 
 /// Renders the ET:Legacy-styled Options modal window (`GAME`, `VIEW / HUD`, `CONTROLS`, `SYSTEM`,
@@ -803,8 +821,8 @@ pub fn render_settings_window_system(
     let viewport = ctx.content_rect().size();
     let win_w = (viewport.x - 24.0).min((viewport.x * 0.88).clamp(640.0, 820.0));
     let win_h = (viewport.y - 116.0).clamp(420.0, 580.0);
-    let mut close_requested =
-        !draft.is_listening_for_remap() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut close_requested = escape_closes_options(&mut draft, esc_pressed);
 
     egui::Window::new("OPTIONS")
         .id(egui::Id::new("etgold_options_window"))
@@ -3159,5 +3177,37 @@ seta com_hunkmegs "56"
         for sub in SettingsTab::SYSTEM_TABS {
             assert_eq!(sub.category(), SettingsCategory::System);
         }
+    }
+
+    #[test]
+    fn escape_cancelling_remap_does_not_close_options() {
+        use bevy::input::keyboard::Key;
+
+        let mut app = App::new();
+        app.init_resource::<BindKeyInput>()
+            .init_resource::<PadKeyInput>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<SettingsDraft>()
+            .insert_resource(KeyBindTable::default_et())
+            .add_systems(Update, capture_keybind_remap_system);
+        app.world_mut()
+            .resource_mut::<SettingsDraft>()
+            .listening_for_command = Some("+forward".to_owned());
+
+        app.world_mut()
+            .resource_mut::<BindKeyInput>()
+            .apply(KeyCode::Escape, &Key::Escape, true, false);
+        app.update();
+        let mut draft = app.world_mut().resource_mut::<SettingsDraft>();
+        assert!(!draft.is_listening_for_remap(), "Esc cancels the remap");
+        assert!(draft.remap_cancelled_by_escape);
+        // The same Esc press, seen by the Options window later this frame, must not close it.
+        assert!(!escape_closes_options(&mut draft, true));
+        // A later Esc (remap no longer pending) closes Options as usual.
+        assert!(escape_closes_options(&mut draft, true));
+        assert!(!escape_closes_options(&mut draft, false));
+        // While listening, Esc never closes Options directly.
+        draft.listening_for_command = Some("+back".to_owned());
+        assert!(!escape_closes_options(&mut draft, true));
     }
 }

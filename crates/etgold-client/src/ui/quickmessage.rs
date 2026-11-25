@@ -13,7 +13,8 @@ use etgold_cvar::CmdArgs;
 
 use crate::audio::AudioVfs;
 use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
-use crate::input::ConsoleCommandEvent;
+use crate::input::{BindKeyInput, ConsoleCommandEvent, InputSets};
+use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::state::{CvarStore, HudViewModel};
 use crate::ui::theme::{egui_colors, et_compact_titlebar, et_ingame_frame};
 use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
@@ -305,35 +306,56 @@ fn key_name(code: KeyCode) -> Option<char> {
         .map(|i| (b'0' + i as u8) as char)
 }
 
-/// `execKey` handling. Runs in `PreUpdate` and consumes matched keys so they do not also
-/// trigger gameplay binds.
+/// Feeds this frame's just-pressed bindable keys to the open menu and returns the first key an
+/// `execKey` item matched together with the commands it runs.
+fn match_hotkey(
+    qm: &mut QuickMessageMenu,
+    pressed: impl IntoIterator<Item = KeyCode>,
+) -> Option<(KeyCode, Vec<String>)> {
+    pressed.into_iter().find_map(|code| {
+        let ch = key_name(code)?;
+        qm.press(&ch.to_string()).map(|execs| (code, execs))
+    })
+}
+
+/// `execKey` handling. Runs in `PreUpdate` after [`InputSets::Translate`] and reads the
+/// layout-aware [`BindKeyInput`] (`in_physicalKeys 0` letters follow the key labels), consuming
+/// matched hotkeys there so `poll_input_system` never also fires their gameplay binds.
 fn quick_message_input(
+    mut bind_keys: ResMut<BindKeyInput>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut qm: ResMut<QuickMessageMenu>,
     overlays: Res<UiOverlays>,
+    screen: Res<State<UiScreen>>,
+    ingame_menu: Option<Res<IngameMenuState>>,
     mut out: MessageWriter<ConsoleCommandEvent>,
 ) {
     if qm.open.is_none() {
         return;
     }
-    if overlays.captures_cursor_or_keys() {
+    if *screen.get() != UiScreen::InGame
+        || overlays.captures_cursor_or_keys()
+        || ingame_menu.is_some_and(|menu| menu.open)
+    {
         qm.open = None;
         return;
     }
-    if keys.just_pressed(KeyCode::Escape) {
+    let shift = bind_keys
+        .keys
+        .any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let esc = bind_keys.keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::Escape);
+    // Shift+Esc is left to the console toggle; plain Esc only closes this menu.
+    if esc && !shift {
+        bind_keys.keys.clear_just_pressed(KeyCode::Escape);
         keys.clear_just_pressed(KeyCode::Escape);
         qm.open = None;
         return;
     }
-    let pressed: Vec<KeyCode> = keys.get_just_pressed().copied().collect();
-    for code in pressed {
-        let Some(ch) = key_name(code) else { continue };
-        if let Some(execs) = qm.press(&ch.to_string()) {
-            keys.clear_just_pressed(code);
-            for cmd in execs {
-                out.write(ConsoleCommandEvent(cmd));
-            }
-            break;
+    let pressed: Vec<KeyCode> = bind_keys.keys.get_just_pressed().copied().collect();
+    if let Some((code, execs)) = match_hotkey(&mut qm, pressed) {
+        bind_keys.keys.clear_just_pressed(code);
+        for cmd in execs {
+            out.write(ConsoleCommandEvent(cmd));
         }
     }
 }
@@ -402,7 +424,12 @@ impl Plugin for QuickMessagePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<QuickMessageMenu>()
             .add_systems(Startup, register_quick_message_command)
-            .add_systems(PreUpdate, quick_message_input.after(InputSystems))
+            .add_systems(
+                PreUpdate,
+                quick_message_input
+                    .after(InputSystems)
+                    .after(InputSets::Translate),
+            )
             .add_systems(
                 Update,
                 (load_quick_message_menus, handle_quick_message_commands),
@@ -470,6 +497,98 @@ QM_MENU_END
         assert_eq!(key_name(KeyCode::KeyP), Some('p'));
         assert_eq!(key_name(KeyCode::Digit7), Some('7'));
         assert_eq!(key_name(KeyCode::Space), None);
+    }
+
+    fn qm_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<UiOverlays>()
+            .init_resource::<IngameMenuState>()
+            .init_resource::<BindKeyInput>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<QuickMessageMenu>()
+            .add_message::<ConsoleCommandEvent>()
+            .add_systems(Update, quick_message_input);
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.update();
+        let mut qm = app.world_mut().resource_mut::<QuickMessageMenu>();
+        qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
+        qm.open_menu("wm_quickmessage");
+        app
+    }
+
+    fn press(app: &mut App, physical: KeyCode, typed: &str) {
+        let mut keys = app.world_mut().resource_mut::<BindKeyInput>();
+        keys.keys.clear();
+        keys.apply(
+            physical,
+            &bevy::input::keyboard::Key::Character(typed.into()),
+            true,
+            false,
+        );
+        app.update();
+    }
+
+    #[test]
+    fn hotkeys_consume_layout_aware_bind_keys() {
+        let mut app = qm_app();
+        // Dvorak: the QWERTY `;` position types "s" -> S. Statements.
+        press(&mut app, KeyCode::Semicolon, "s");
+        let world = app.world();
+        assert_eq!(
+            world.resource::<QuickMessageMenu>().open.as_deref(),
+            Some("wm_quickstatements")
+        );
+        let keys = &world.resource::<BindKeyInput>().keys;
+        assert!(keys.pressed(KeyCode::KeyS));
+        assert!(
+            !keys.just_pressed(KeyCode::KeyS),
+            "matched hotkey must not reach gameplay binds (`+back`)"
+        );
+
+        // `P. Path Cleared.` runs its exec line and closes the menu.
+        press(&mut app, KeyCode::KeyR, "p");
+        let sent: Vec<_> = app
+            .world()
+            .resource::<Messages<ConsoleCommandEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert_eq!(
+            sent,
+            vec![ConsoleCommandEvent("VoiceTeamChat PathCleared".to_owned())]
+        );
+        assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
+
+        // Unmatched keys are left for gameplay binds.
+        app.world_mut()
+            .resource_mut::<QuickMessageMenu>()
+            .open_menu("wm_quickmessage");
+        press(&mut app, KeyCode::KeyZ, "z");
+        assert!(
+            app.world()
+                .resource::<BindKeyInput>()
+                .keys
+                .just_pressed(KeyCode::KeyZ)
+        );
+    }
+
+    #[test]
+    fn menu_closes_with_esc_menu_or_leaving_the_game() {
+        let mut app = qm_app();
+        app.world_mut().resource_mut::<IngameMenuState>().open = true;
+        app.update();
+        assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
+
+        let mut app = qm_app();
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::MainMenu);
+        app.update();
+        assert!(app.world().resource::<QuickMessageMenu>().open.is_none());
     }
 
     #[test]
