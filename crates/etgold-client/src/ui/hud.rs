@@ -1994,50 +1994,59 @@ pub fn handle_hud_interactive_input_system(
     mut overlays: ResMut<UiOverlays>,
     mut hud: ResMut<HudViewModel>,
     mut chat_writer: MessageWriter<ChatSubmitEvent>,
+    mut was_typing: Local<bool>,
 ) {
-    if *screen.get() != UiScreen::InGame || overlays.show_console || overlays.show_settings {
+    let typing = *screen.get() == UiScreen::InGame
+        && !overlays.show_console
+        && !overlays.show_settings
+        && overlays.show_chat_input;
+    let just_opened = typing && !*was_typing;
+    *was_typing = typing;
+    // `KeyboardInput` is double-buffered and a reader only advances when drained, so always
+    // consume it while the prompt is not taking text, and drop the frame it opens on: that
+    // frame holds the `T` / `Y` / `U` trigger and any gameplay keys pressed alongside it.
+    if !typing || just_opened {
+        key_messages.clear();
         return;
     }
 
     // Active chat input typing capture
-    if overlays.show_chat_input {
-        for ev in key_messages.read() {
-            if ev.state != ButtonState::Pressed {
-                continue;
+    for ev in key_messages.read() {
+        if ev.state != ButtonState::Pressed {
+            continue;
+        }
+        match &ev.logical_key {
+            Key::Escape => {
+                overlays.show_chat_input = false;
+                hud.chat_draft.clear();
             }
-            match &ev.logical_key {
-                Key::Escape => {
-                    overlays.show_chat_input = false;
-                    hud.chat_draft.clear();
+            Key::Enter => {
+                let text = std::mem::take(&mut hud.chat_draft);
+                let trimmed = text.trim();
+                if !trimmed.is_empty() {
+                    let channel = overlays.chat_channel;
+                    // The server echoes the line back as `chat` / `tchat`.
+                    chat_writer.write(ChatSubmitEvent {
+                        channel,
+                        text: trimmed.to_owned(),
+                    });
                 }
-                Key::Enter => {
-                    let text = std::mem::take(&mut hud.chat_draft);
-                    let trimmed = text.trim();
-                    if !trimmed.is_empty() {
-                        let channel = overlays.chat_channel;
-                        // The server echoes the line back as `chat` / `tchat`.
-                        chat_writer.write(ChatSubmitEvent {
-                            channel,
-                            text: trimmed.to_owned(),
-                        });
-                    }
-                    overlays.show_chat_input = false;
-                }
-                Key::Backspace => {
-                    hud.chat_draft.pop();
-                }
-                Key::Space => {
-                    if hud.chat_draft.len() < 160 {
-                        hud.chat_draft.push(' ');
-                    }
-                }
-                Key::Character(s) if hud.chat_draft.len() < 160 => {
-                    for ch in s.chars().filter(|c| !c.is_control()) {
-                        hud.chat_draft.push(ch);
-                    }
-                }
-                _ => {}
+                overlays.show_chat_input = false;
             }
+            Key::Backspace => {
+                hud.chat_draft.pop();
+            }
+            Key::Space => {
+                if hud.chat_draft.len() < 160 {
+                    hud.chat_draft.push(' ');
+                }
+            }
+            Key::Character(s) if hud.chat_draft.len() < 160 => {
+                for ch in s.chars().filter(|c| !c.is_control()) {
+                    hud.chat_draft.push(ch);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -2045,6 +2054,56 @@ pub fn handle_hud_interactive_input_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chat_app() -> App {
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<UiOverlays>()
+            .init_resource::<HudViewModel>()
+            .add_message::<KeyboardInput>()
+            .add_message::<ChatSubmitEvent>()
+            .add_systems(Update, handle_hud_interactive_input_system);
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.update();
+        app
+    }
+
+    fn type_key(app: &mut App, key_code: KeyCode, text: &str) {
+        app.world_mut().write_message(KeyboardInput {
+            key_code,
+            logical_key: Key::Character(text.into()),
+            state: ButtonState::Pressed,
+            text: Some(text.into()),
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+    }
+
+    #[test]
+    fn opening_chat_does_not_leak_trigger_or_gameplay_keys() {
+        let mut app = chat_app();
+        // Gameplay frame: W and D held while walking; nobody reads them as text.
+        type_key(&mut app, KeyCode::KeyW, "w");
+        type_key(&mut app, KeyCode::KeyD, "d");
+        app.update();
+        // Trigger frame: `T` runs `messagemode`, which opens the prompt this same frame.
+        type_key(&mut app, KeyCode::KeyT, "t");
+        app.world_mut().resource_mut::<UiOverlays>().show_chat_input = true;
+        app.update();
+        assert_eq!(app.world().resource::<HudViewModel>().chat_draft, "");
+        // Still nothing stale on the next frame (`Messages` double-buffering).
+        app.update();
+        assert_eq!(app.world().resource::<HudViewModel>().chat_draft, "");
+
+        // Real typing after the prompt is open is captured.
+        type_key(&mut app, KeyCode::KeyH, "h");
+        type_key(&mut app, KeyCode::KeyI, "i");
+        app.update();
+        assert_eq!(app.world().resource::<HudViewModel>().chat_draft, "hi");
+    }
 
     #[test]
     fn round_clock_counts_down_with_limit() {

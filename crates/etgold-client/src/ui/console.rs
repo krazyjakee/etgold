@@ -593,29 +593,6 @@ fn longest_common_prefix(items: &[String]) -> String {
     first[..prefix_len].to_owned()
 }
 
-/// Shift+Esc and the extra `cl_consoleKeys` toggle the console (Backquote is handled by the
-/// input plugin).
-pub fn console_keys_system(
-    keys: Res<ButtonInput<KeyCode>>,
-    cvars: Res<CvarStore>,
-    mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
-) {
-    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-    let shift_esc = shift && keys.just_pressed(KeyCode::Escape);
-    let bound = || {
-        let value = cvars
-            .0
-            .get_str("cl_consoleKeys")
-            .unwrap_or(DEFAULT_CONSOLE_KEYS);
-        parse_console_keys(value)
-            .into_iter()
-            .any(|k| k != KeyCode::Backquote && keys.just_pressed(k))
-    };
-    if shift_esc || (keys.get_just_pressed().next().is_some() && bound()) {
-        cmd_writer.write(ConsoleCommandEvent("toggleconsole".to_owned()));
-    }
-}
-
 /// Optional UI/gameplay resources inspected by the console notify overlay to suppress or offset
 /// top-left notify lines cleanly when modal menus or the Map Explorer badge are active.
 #[derive(bevy::ecs::system::SystemParam)]
