@@ -187,6 +187,40 @@ impl MdxSkeleton {
             torso_angles_offset,
         )
     }
+
+    /// Evaluate a pose from explicit frames that may belong to *different* `.mdx` files sharing
+    /// this skeleton's bone hierarchy (`refEntity_t::frameModel` / `torsoFrameModel`, used by
+    /// `.anim` groups that split animations across several `.mdx` files).
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_pose_frames(
+        &self,
+        legs_old: &MdxFrame,
+        legs_frame: &MdxFrame,
+        legs_backlerp: f32,
+        torso_old: &MdxFrame,
+        torso_frame: &MdxFrame,
+        torso_backlerp: f32,
+        torso_angles_offset: Vec3,
+    ) -> Result<SkeletonPose, ModelError> {
+        let num_bones = self.bones.len();
+        for frame in [legs_old, legs_frame, torso_old, torso_frame] {
+            if frame.bones.len() != num_bones {
+                return Err(ModelError::InvalidBoneIndex {
+                    context: "mdx.evaluate_pose_frames",
+                    index: frame.bones.len() as i32,
+                    num_bones,
+                });
+            }
+        }
+        Ok(evaluate_skeleton_frames(
+            &self.bones,
+            &self.bone_order,
+            [legs_old, legs_frame, torso_old, torso_frame],
+            legs_backlerp,
+            torso_backlerp,
+            torso_angles_offset,
+        ))
+    }
 }
 
 /// Shared bone info table parser used by both `.mdx` and `.mds`.
@@ -369,20 +403,40 @@ pub(crate) fn evaluate_skeleton_pose(
         }
     }
 
+    Ok(evaluate_skeleton_frames(
+        bones,
+        bone_order,
+        [
+            &frames[legs_old],
+            &frames[legs_frame],
+            &frames[torso_old],
+            &frames[torso_frame],
+        ],
+        legs_backlerp,
+        torso_backlerp,
+        torso_angles_offset,
+    ))
+}
+
+/// Pose evaluation over explicit `[legs_old, legs_new, torso_old, torso_new]` frames whose bone
+/// arrays have already been validated to match `bones`.
+fn evaluate_skeleton_frames(
+    bones: &[MdxBoneInfo],
+    bone_order: &[usize],
+    [f_legs_old, f_legs_new, f_torso_old, f_torso_new]: [&MdxFrame; 4],
+    legs_backlerp: f32,
+    torso_backlerp: f32,
+    torso_angles_offset: Vec3,
+) -> SkeletonPose {
     let num_bones = bones.len();
     if num_bones == 0 {
-        return Ok(SkeletonPose {
+        return SkeletonPose {
             bone_matrices: Vec::new(),
-        });
+        };
     }
 
     let legs_front = 1.0 - legs_backlerp.clamp(0.0, 1.0);
     let torso_front = 1.0 - torso_backlerp.clamp(0.0, 1.0);
-
-    let f_legs_old = &frames[legs_old];
-    let f_legs_new = &frames[legs_frame];
-    let f_torso_old = &frames[torso_old];
-    let f_torso_new = &frames[torso_frame];
 
     let has_torso_offset = torso_angles_offset.length_squared() > 1e-8;
     let full_torso_rot = if has_torso_offset {
@@ -466,7 +520,7 @@ pub(crate) fn evaluate_skeleton_pose(
         );
     }
 
-    Ok(SkeletonPose { bone_matrices })
+    SkeletonPose { bone_matrices }
 }
 
 #[inline]

@@ -10,10 +10,12 @@
 //! - Runtime shader remaps (`shader_remap`, #63)
 
 pub mod bsp_loader;
+pub mod characters;
 pub mod coords;
 pub mod flares;
 pub mod fog;
 pub mod freecam;
+pub mod gamemodels;
 pub mod image_quality;
 pub mod lighting;
 pub mod material;
@@ -30,7 +32,14 @@ pub use bsp_loader::{
     create_missing_texture_image, find_map_spawn_transform, foliage_radix,
     handle_load_map_requests_system, pvs_visibility_system, update_q3_deforms_system,
 };
+pub use characters::{
+    CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system,
+    spawn_player_character,
+};
 pub use flares::{FlareBillboard, FlareFade, FlareSource};
+pub use gamemodels::{
+    MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels, spawn_md3_lod_model,
+};
 pub use fog::{FogMode, FogSpec, GlobalFogState, MapCollision};
 pub use image_quality::{
     BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
@@ -63,8 +72,8 @@ pub use material::{
     map_alpha_mode, map_cull_mode, plan_stage_layers, update_q3_materials_system,
 };
 pub use models::{
-    SkeletalCharacter, TagAttachment, evaluated_mesh_to_bevy_mesh, tag_transform_to_bevy,
-    update_skeletal_characters_system,
+    ModelAssetCtx, SkeletalCharacter, TagAttachment, evaluated_mesh_to_bevy_mesh, md3_parts,
+    tag_transform_to_bevy, update_skeletal_characters_system,
 };
 pub use presets::{
     PresetProfile, RenderSettings, VisualPreset, apply_brightness_to_camera,
@@ -119,6 +128,8 @@ impl Plugin for EtRenderPlugin {
         .init_resource::<MapCollision>()
         .init_resource::<SkyPortalState>()
         .init_resource::<SkyRenderState>()
+        .init_resource::<CharacterCache>()
+        .init_resource::<ModelLodSettings>()
         .add_message::<LoadMapRequest>()
         .add_message::<ShaderRemapEvent>()
         .add_systems(Startup, image_quality::register_render_cvars_system)
@@ -169,6 +180,17 @@ impl Plugin for EtRenderPlugin {
                     .after(fog::refresh_map_fog_system)
                     .after(freecam_movement_system),
             ),
+        )
+        .add_systems(
+            Update,
+            (
+                gamemodels::spawn_misc_gamemodels_system.after(handle_load_map_requests_system),
+                gamemodels::update_model_lods_system.after(freecam_movement_system),
+            ),
+        )
+        .add_systems(
+            PostUpdate,
+            animate_characters_system.before(TransformSystems::Propagate),
         );
     }
 }

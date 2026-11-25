@@ -4,6 +4,7 @@ use etgold_vfs::Vfs;
 use glam::{Vec2, Vec3};
 
 use crate::error::ModelError;
+use crate::mdc::{MDC_MAGIC, MdcModel};
 use crate::skin::SkinMapping;
 use crate::types::{
     BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagTransform, checked_offset, checked_span,
@@ -256,10 +257,28 @@ impl Md3Model {
         })
     }
 
+    /// Parse `.md3` (`IDP3`) or compressed `.mdc` (`IDPC`) bytes, dispatching on the magic
+    /// number (`RE_RegisterModel`); `.mdc` payloads are decompressed via [`MdcModel::to_md3`].
+    pub fn from_bytes_any(bytes: &[u8]) -> Result<Self, ModelError> {
+        if bytes.get(..4) == Some(MDC_MAGIC.as_slice()) {
+            return Ok(MdcModel::from_bytes(bytes)?.to_md3());
+        }
+        Self::from_bytes(bytes)
+    }
+
     /// Load and parse an `.md3` model from the virtual filesystem.
+    ///
+    /// Mirrors `RE_RegisterModel`: for `.md3`/`.mdc` paths the `.md3` file is tried first and
+    /// the `.mdc` sibling second; whichever is found is decoded by its magic number.
     pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
-        let bytes = vfs.read_bytes(path)?;
-        Self::from_bytes(&bytes)
+        let bytes = match mesh_path_candidates(path) {
+            Some([md3, mdc]) => match vfs.read_bytes(&md3) {
+                Ok(bytes) => bytes,
+                Err(err) => vfs.read_bytes(&mdc).map_err(|_| err)?,
+            },
+            None => vfs.read_bytes(path)?,
+        };
+        Self::from_bytes_any(&bytes)
     }
 
     /// Find a surface index by name (case-insensitive).
@@ -399,6 +418,17 @@ impl Md3Model {
         let frontlerp = 1.0 - backlerp.clamp(0.0, 1.0);
         Some(old_slice[tag_idx].lerp(&new_slice[tag_idx], frontlerp))
     }
+}
+
+/// `[".md3", ".mdc"]` lookup candidates for a mesh path ending in `.md3` or `.mdc`.
+#[must_use]
+pub fn mesh_path_candidates(path: &str) -> Option<[String; 2]> {
+    let lower = path.to_ascii_lowercase();
+    if !(lower.ends_with(".md3") || lower.ends_with(".mdc")) {
+        return None;
+    }
+    let stem = &path[..path.len() - 1];
+    Some([format!("{stem}3"), format!("{stem}c")])
 }
 
 fn parse_md3_surface(

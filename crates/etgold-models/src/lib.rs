@@ -1,9 +1,15 @@
 //! Pure-Rust (Bevy-free) loaders and evaluators for Wolfenstein: Enemy Territory models and
-//! skeletal animations: `.md3`, `.skin`, `.tag`, `.mdx`, `.mdm`, `.mds`, and animation configs.
+//! skeletal animations: `.md3`, `.mdc`, `.skin`, `.tag`, `.mdx`, `.mdm`, `.mds`, animation
+//! configs, player animation scripts and runtime `.char` characters.
 
 pub mod anim;
+pub mod animscript;
+pub mod anorms;
+pub mod character;
 pub mod error;
+pub mod lod;
 pub mod md3;
+pub mod mdc;
 pub mod mdm;
 pub mod mds;
 pub mod mdx;
@@ -12,11 +18,26 @@ pub mod tag;
 pub mod types;
 
 #[cfg(test)]
+mod stock_tests;
+#[cfg(test)]
 mod tests;
 
 pub use anim::{AnimGroup, AnimGroupFile, AnimationDef, AnimationTable, CharacterDef};
+pub use animscript::{
+    ANIM_TOGGLEBIT, AnimConditions, AnimScript, BodyPart, CharacterAnimation, CharacterAnimations,
+    PlayerAnimState, ScriptCommand, ScriptItem,
+};
+pub use character::{
+    AccessoryKind, CharacterAccessory, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput,
+    PlayerAngles, Swing, character_file,
+};
 pub use error::ModelError;
-pub use md3::{MD3_MAGIC, MD3_VERSION, Md3Frame, Md3Model, Md3Shader, Md3Surface, Md3Vertex};
+pub use lod::{Md3LodSet, compute_lod, lod_path, project_radius, radius_from_bounds};
+pub use md3::{
+    MD3_MAGIC, MD3_VERSION, Md3Frame, Md3Model, Md3Shader, Md3Surface, Md3Vertex,
+    mesh_path_candidates,
+};
+pub use mdc::{MDC_MAGIC, MDC_VERSION, MdcModel, MdcSurface, MdcTag, decode_mdc_offset};
 pub use mdm::{
     MDM_MAGIC, MDM_VERSION, MdmModel, MdmSurface, MdmTag, MdmVertex, MdmWeight, evaluate_tag,
     skin_surface, skin_surface_lod,
