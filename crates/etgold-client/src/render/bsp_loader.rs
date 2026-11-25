@@ -12,12 +12,13 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::ecs::system::SystemParam;
 use bevy::image::ImageSampler;
 use bevy::light::DirectionalLightShadowMap;
-use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::Lightmap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_cvar::CvarRegistry;
+use etgold_physics::{ClipMap, MASK_ALL};
 use etgold_shader::eval::{
     AUTOSPRITE_QUAD_UVS, apply_vertex_deforms, autosprite_quad, autosprite2_quad, has_autosprite,
     has_positional_deform,
@@ -145,6 +146,27 @@ pub struct SubmodelMeshPart {
     pub mesh: Handle<Mesh>,
     pub material: Handle<Q3EnhancedMaterial>,
     pub lightmap: Option<Handle<Image>>,
+    /// Optional CPU `deformVertexes` capture for deformed inline brush submodel surfaces.
+    pub deform: Option<Q3DeformedSurface>,
+}
+
+/// Center-ray BSP surface readout populated while Dev Tools' Shader Overlay is enabled (#124).
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct CrosshairShaderInfo {
+    /// Shader name of the BSP face under the camera crosshair (`None` if no hit).
+    pub shader_name: Option<String>,
+    /// Distance in Quake units from the camera to the hit surface.
+    pub distance: f32,
+    /// `SURF_*` surface flags from ClipMap or BSP shader lump.
+    pub surface_flags: u32,
+    /// `CONTENTS_*` content flags from ClipMap or BSP shader lump.
+    pub contents: u32,
+    /// BSP face geometry kind (`"Planar"`, `"Patch"`, `"Mesh"`, `"Foliage"`).
+    pub face_type: Option<&'static str>,
+    /// BSP lightmap index of the hit face, if any.
+    pub lightmap_num: Option<i32>,
+    /// Current camera BSP PVS cluster (`-1` if outside world).
+    pub cluster: i32,
 }
 
 /// Resource storing the currently loaded [`BspMap`], decoded lightmap handles, and extracted
@@ -905,6 +927,18 @@ impl EtViewAxes {
             up: bevy_to_et_normal(*transform.up()),
         }
     }
+
+    /// Transforms world-space Bevy camera axes into an inline brush entity's local Z-up space
+    /// so `autosprite` / `autosprite2` quads face the camera on rotated brush movers.
+    #[must_use]
+    pub fn from_bevy_local(camera: &GlobalTransform, entity: &GlobalTransform) -> Self {
+        let inv_rot = entity.rotation().inverse();
+        Self {
+            forward: bevy_to_et_normal(inv_rot * *camera.forward()),
+            left: bevy_to_et_normal(inv_rot * *camera.left()),
+            up: bevy_to_et_normal(inv_rot * *camera.up()),
+        }
+    }
 }
 
 impl Q3DeformedSurface {
@@ -971,7 +1005,8 @@ impl Q3DeformedSurface {
     }
 }
 
-/// Per-frame system re-evaluating CPU `deformVertexes` on deformed world batches.
+/// Per-frame system re-evaluating CPU `deformVertexes` on deformed world and inline brush
+/// submodel batches.
 pub fn update_q3_deforms_system(
     time: Res<Time>,
     camera_query: Query<
@@ -982,16 +1017,26 @@ pub fn update_q3_deforms_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    surfaces: Query<(&Q3DeformedSurface, &Mesh3d)>,
+    surfaces: Query<(
+        &Q3DeformedSurface,
+        &Mesh3d,
+        Option<&GlobalTransform>,
+        Option<&InlineBrushModel>,
+    )>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
     if surfaces.is_empty() {
         return;
     }
     let time_sec = time.elapsed_secs();
-    let view = camera_query.iter().next().map(EtViewAxes::from_bevy);
+    let cam_tf = camera_query.iter().next();
+    let world_view = cam_tf.map(EtViewAxes::from_bevy);
 
-    for (surface, mesh3d) in &surfaces {
+    for (surface, mesh3d, entity_tf, inline) in &surfaces {
+        let view = match (cam_tf, entity_tf, inline) {
+            (Some(cam), Some(ent), Some(_)) => Some(EtViewAxes::from_bevy_local(cam, ent)),
+            _ => world_view,
+        };
         let (positions, normals) = surface.evaluate(time_sec, view);
         let Some(mut mesh) = meshes.get_mut(&mesh3d.0) else {
             continue;
@@ -999,9 +1044,23 @@ pub fn update_q3_deforms_system(
         if mesh.count_vertices() != positions.len() {
             continue;
         }
-        mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        if let Some(VertexAttributeValues::Float32x3(buf)) =
+            mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+            && buf.len() == positions.len()
+        {
+            buf.copy_from_slice(&positions);
+        } else {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+        }
         if let Some(normals) = normals {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+            if let Some(VertexAttributeValues::Float32x3(buf)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+                && buf.len() == normals.len()
+            {
+                buf.copy_from_slice(&normals);
+            } else {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+            }
         }
     }
 }
@@ -1519,14 +1578,17 @@ fn load_bsp_into_world(
                 &mut params.material_animations,
                 &mut params.shader_remaps,
             );
-            // Inline movers keep static geometry: their per-entity transforms would need
-            // entity-local deform evaluation (not yet supported).
-            builder.deform = None;
+            let deform = builder.deform.take().and_then(|capture| {
+                shader_defs
+                    .get(shader_idx)
+                    .map(|def| Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture))
+            });
             let mesh = params.meshes.add(builder.build_mesh());
             parts.push(SubmodelMeshPart {
                 mesh,
                 material,
                 lightmap: lm_handle,
+                deform,
             });
         }
         if !parts.is_empty() {
@@ -1559,13 +1621,22 @@ fn load_bsp_into_world(
         let transform = Transform::from_translation(origin_bevy).with_rotation(rot_bevy);
 
         for (part_idx, part) in parts.iter().enumerate() {
+            let mesh_handle = if part.deform.is_some() {
+                params
+                    .meshes
+                    .get(&part.mesh)
+                    .cloned()
+                    .map_or_else(|| part.mesh.clone(), |cloned| params.meshes.add(cloned))
+            } else {
+                part.mesh.clone()
+            };
             let mut ec = params.commands.spawn((
                 Name::new(format!("InlineModel_{model_idx}_p{part_idx}")),
                 MapEntity,
                 InlineBrushModel {
                     model_index: model_idx,
                 },
-                Mesh3d(part.mesh.clone()),
+                Mesh3d(mesh_handle),
                 MeshMaterial3d(part.material.clone()),
                 transform,
                 Visibility::Inherited,
@@ -1575,6 +1646,9 @@ fn load_bsp_into_world(
                     image: lm_image.clone(),
                     ..default()
                 });
+            }
+            if let Some(deform) = &part.deform {
+                ec.insert((deform.clone(), NoFrustumCulling));
             }
         }
     }
@@ -1614,12 +1688,31 @@ fn load_bsp_into_world(
     params.loaded_map.foliage_instances = foliage_instances;
 }
 
+/// Resolves the active camera PVS cluster, freezing it at the cluster captured when `r_lockpvs`
+/// was enabled (`locked_cluster`).
+#[must_use]
+pub fn resolve_pvs_cluster(
+    bsp: &BspMap,
+    cam_et: glam::Vec3,
+    lock_pvs: bool,
+    locked_cluster: &mut Option<i32>,
+) -> i32 {
+    if lock_pvs {
+        *locked_cluster.get_or_insert_with(|| bsp.point_cluster(cam_et))
+    } else {
+        *locked_cluster = None;
+        bsp.point_cluster(cam_et)
+    }
+}
+
 /// Per-frame PVS visibility system toggling [`Visibility`] of occluded [`PvsCluster`] batches
-/// based on the active 3D camera's current BSP cluster.
+/// based on the active 3D camera's current (or `r_lockpvs`-frozen) BSP cluster.
 #[allow(clippy::too_many_arguments)]
 pub fn pvs_visibility_system(
     loaded_map: Res<LoadedMapAssets>,
     settings: Res<RenderSettings>,
+    cvars: Option<Res<CvarStore>>,
+    devtools: Option<Res<crate::ui::DevToolsState>>,
     camera_query: Query<
         &GlobalTransform,
         (
@@ -1637,11 +1730,16 @@ pub fn pvs_visibility_system(
     mut batch_query: Query<(&PvsCluster, &mut Visibility)>,
     mut last_camera_cluster: Local<Option<(i32, i32, Vec<i32>)>>,
     mut last_pvs_enabled: Local<bool>,
+    mut locked_cluster: Local<Option<i32>>,
 ) {
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         *last_camera_cluster = None;
+        *locked_cluster = None;
         return;
     };
+    if loaded_map.is_changed() {
+        *locked_cluster = None;
+    }
 
     if !settings.pvs_culling_enabled {
         if *last_pvs_enabled {
@@ -1658,8 +1756,13 @@ pub fn pvs_visibility_system(
         return;
     };
 
+    let lock_pvs = cvars
+        .as_ref()
+        .and_then(|c| c.0.get_bool("r_lockpvs"))
+        .or_else(|| devtools.as_ref().map(|d| d.lock_pvs))
+        .unwrap_or(false);
     let cam_et = bevy_to_et_pos(cam_transform.translation());
-    let current_cluster = bsp.point_cluster(cam_et);
+    let current_cluster = resolve_pvs_cluster(bsp, cam_et, lock_pvs, &mut locked_cluster);
     // While a sky-portal camera renders, the portal scene's PVS is visible too (#66).
     let portal_cluster = portal
         .as_ref()
@@ -1696,6 +1799,279 @@ pub fn pvs_visibility_system(
             Visibility::Hidden
         };
     }
+}
+
+/// Möller–Trumbore ray-triangle intersection returning distance `t > 0.001` if hit.
+fn ray_triangle_intersect(
+    origin: glam::Vec3,
+    dir: glam::Vec3,
+    v0: glam::Vec3,
+    v1: glam::Vec3,
+    v2: glam::Vec3,
+) -> Option<f32> {
+    const EPS: f32 = 1e-6;
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
+    let h = dir.cross(e2);
+    let a = e1.dot(h);
+    if a.abs() < EPS {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = origin - v0;
+    let u = f * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = f * dir.dot(q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * e2.dot(q);
+    (t > 0.001).then_some(t)
+}
+
+/// Center-ray BSP face shader lookup for the Dev Tools Shader Overlay (`devtools.show_shader_names`).
+///
+/// Combines [`ClipMap::box_trace`] (when loaded) with exact ray-face intersection against the
+/// worldspawn BSP faces so the readout reports the exact Q3 shader name, face type, lightmap
+/// index, surface/content flags, distance, and camera PVS cluster.
+#[must_use]
+pub fn raycast_bsp_shader(
+    bsp: &BspMap,
+    clipmap: Option<&ClipMap>,
+    origin_et: glam::Vec3,
+    forward_et: glam::Vec3,
+    max_dist: f32,
+) -> CrosshairShaderInfo {
+    let dir = forward_et.normalize_or_zero();
+    let cluster = bsp.point_cluster(origin_et);
+    if dir.length_squared() < 1e-6 || max_dist <= 0.0 {
+        return CrosshairShaderInfo {
+            cluster,
+            ..Default::default()
+        };
+    }
+
+    let clip_hit = clipmap.map(|cm| {
+        let end_et = origin_et + dir * max_dist;
+        cm.box_trace(
+            origin_et,
+            end_et,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            MASK_ALL,
+        )
+    });
+
+    let mut best_t = clip_hit
+        .filter(|tr| tr.fraction < 1.0)
+        .map_or(max_dist, |tr| (tr.fraction * max_dist + 4.0).min(max_dist));
+    let mut best_face: Option<(usize, &BspFace)> = None;
+
+    let face_range = bsp
+        .worldspawn_model()
+        .map(|m| m.face_range)
+        .unwrap_or(0..bsp.faces.len());
+
+    for face_idx in face_range {
+        let Some(face) = bsp.faces.get(face_idx) else {
+            continue;
+        };
+        if matches!(face.face_type, FaceType::Flare | FaceType::Foliage) {
+            continue;
+        }
+        let Ok(shader_idx) = usize::try_from(face.shader_num) else {
+            continue;
+        };
+        if let Some(sh) = bsp.shaders.get(shader_idx)
+            && (sh.surface_flags & SURF_NODRAW) != 0
+        {
+            continue;
+        }
+
+        match face.face_type {
+            FaceType::Planar | FaceType::Mesh => {
+                let (Some(verts), Some(indices)) =
+                    (bsp.face_vertices(face), bsp.face_indices(face))
+                else {
+                    continue;
+                };
+                if verts.is_empty() || indices.len() < 3 {
+                    continue;
+                }
+                // Fast O(1) ray-plane distance pre-reject for planar faces.
+                if face.face_type == FaceType::Planar {
+                    let n = if face.lightmap_vecs[2].length_squared() > 1e-6 {
+                        face.lightmap_vecs[2]
+                    } else {
+                        verts[0].normal
+                    };
+                    let denom = n.dot(dir);
+                    if denom.abs() > 1e-6 {
+                        let t_plane = (verts[0].position - origin_et).dot(n) / denom;
+                        if t_plane <= 0.001 || t_plane >= best_t {
+                            continue;
+                        }
+                    }
+                }
+                for tri in indices.as_chunks::<3>().0 {
+                    let (Ok(i0), Ok(i1), Ok(i2)) = (
+                        usize::try_from(tri[0]),
+                        usize::try_from(tri[1]),
+                        usize::try_from(tri[2]),
+                    ) else {
+                        continue;
+                    };
+                    let (Some(v0), Some(v1), Some(v2)) =
+                        (verts.get(i0), verts.get(i1), verts.get(i2))
+                    else {
+                        continue;
+                    };
+                    if let Some(t) =
+                        ray_triangle_intersect(origin_et, dir, v0.position, v1.position, v2.position)
+                        && t < best_t
+                    {
+                        best_t = t;
+                        best_face = Some((face_idx, face));
+                    }
+                }
+            }
+            FaceType::Patch => {
+                let Some(verts) = bsp.face_vertices(face) else {
+                    continue;
+                };
+                if verts.is_empty() {
+                    continue;
+                }
+                // Quick bounding-sphere reject before tessellating the patch at coarse LOD.
+                let mut mins = glam::Vec3::splat(f32::INFINITY);
+                let mut maxs = glam::Vec3::splat(f32::NEG_INFINITY);
+                for v in verts {
+                    mins = mins.min(v.position);
+                    maxs = maxs.max(v.position);
+                }
+                let center = (mins + maxs) * 0.5;
+                let radius = (maxs - center).length();
+                let to_center = center - origin_et;
+                let proj = to_center.dot(dir);
+                if proj + radius < 0.0 || proj - radius > best_t {
+                    continue;
+                }
+                let perp_sq = to_center.length_squared() - proj * proj;
+                if perp_sq > radius * radius {
+                    continue;
+                }
+                if let Ok(patch) = bsp.tessellate_face(face_idx, 2) {
+                    for tri in patch.indices.as_chunks::<3>().0 {
+                        let (Some(v0), Some(v1), Some(v2)) = (
+                            patch.vertices.get(tri[0] as usize),
+                            patch.vertices.get(tri[1] as usize),
+                            patch.vertices.get(tri[2] as usize),
+                        ) else {
+                            continue;
+                        };
+                        if let Some(t) = ray_triangle_intersect(
+                            origin_et,
+                            dir,
+                            v0.position,
+                            v1.position,
+                            v2.position,
+                        ) && t < best_t
+                        {
+                            best_t = t;
+                            best_face = Some((face_idx, face));
+                        }
+                    }
+                }
+            }
+            FaceType::Flare | FaceType::Foliage => {}
+        }
+    }
+
+    if let Some((_, face)) = best_face {
+        let bsp_shader = usize::try_from(face.shader_num)
+            .ok()
+            .and_then(|idx| bsp.shaders.get(idx));
+        let face_type = Some(match face.face_type {
+            FaceType::Planar => "Planar",
+            FaceType::Patch => "Patch",
+            FaceType::Mesh => "Mesh",
+            FaceType::Foliage => "Foliage",
+            FaceType::Flare => "Flare",
+        });
+        let (surface_flags, contents) = match (clip_hit.filter(|tr| tr.fraction < 1.0), bsp_shader) {
+            (Some(tr), _) if (tr.fraction * max_dist - best_t).abs() < 8.0 => {
+                (tr.surface_flags, tr.contents)
+            }
+            (_, Some(sh)) => (sh.surface_flags as u32, sh.content_flags as u32),
+            _ => (0, 0),
+        };
+        return CrosshairShaderInfo {
+            shader_name: bsp_shader.map(|s| s.name.clone()),
+            distance: best_t,
+            surface_flags,
+            contents,
+            face_type,
+            lightmap_num: (face.lightmap_num >= 0).then_some(face.lightmap_num),
+            cluster,
+        };
+    }
+
+    if let Some(tr) = clip_hit.filter(|tr| tr.fraction < 1.0) {
+        return CrosshairShaderInfo {
+            shader_name: Some("(clip brush)".to_owned()),
+            distance: tr.fraction * max_dist,
+            surface_flags: tr.surface_flags,
+            contents: tr.contents,
+            face_type: Some("Brush"),
+            lightmap_num: None,
+            cluster,
+        };
+    }
+
+    CrosshairShaderInfo {
+        cluster,
+        ..Default::default()
+    }
+}
+
+/// Updates [`CrosshairShaderInfo`] along the main camera's center ray while Dev Tools'
+/// Shader Overlay (`devtools.show_shader_names`) is active (#124).
+pub fn update_crosshair_shader_system(
+    devtools: Option<Res<crate::ui::DevToolsState>>,
+    loaded_map: Res<LoadedMapAssets>,
+    collision: Option<Res<super::fog::MapCollision>>,
+    camera_query: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut info: ResMut<CrosshairShaderInfo>,
+) {
+    let enabled = devtools.as_ref().is_some_and(|d| d.show_shader_names);
+    if !enabled {
+        if info.shader_name.is_some() {
+            *info = CrosshairShaderInfo::default();
+        }
+        return;
+    }
+    let Some(bsp) = loaded_map.bsp.as_deref() else {
+        *info = CrosshairShaderInfo::default();
+        return;
+    };
+    let Some(cam_tf) = camera_query.iter().next() else {
+        return;
+    };
+    let origin_et = bevy_to_et_pos(cam_tf.translation());
+    let forward_et = bevy_to_et_normal(*cam_tf.forward());
+    let clipmap = collision.as_ref().and_then(|c| c.clip.as_deref());
+    *info = raycast_bsp_shader(bsp, clipmap, origin_et, forward_et, 8192.0);
 }
 
 #[cfg(test)]
@@ -2045,5 +2421,206 @@ mod tests {
             app.world().resource::<CapturedLoads>().0,
             vec!["goldrush".to_owned()]
         );
+    }
+
+    #[test]
+    fn resolve_pvs_cluster_freezes_cluster_while_r_lockpvs_is_enabled() {
+        use etgold_bsp::{
+            BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LightGrid, LumpDirEntry,
+        };
+        let bsp = BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: vec![BspPlane {
+                normal: glam::Vec3::X,
+                dist: 0.0,
+            }],
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-128, -128, -128],
+                maxs: [128, 128, 128],
+            }],
+            leaves: vec![
+                BspLeaf {
+                    cluster: 0,
+                    area: 0,
+                    mins: [0, -128, -128],
+                    maxs: [128, 128, 128],
+                    first_leaf_face: 0,
+                    num_leaf_faces: 0,
+                    first_leaf_brush: 0,
+                    num_leaf_brushes: 0,
+                },
+                BspLeaf {
+                    cluster: 1,
+                    area: 0,
+                    mins: [-128, -128, -128],
+                    maxs: [0, 128, 128],
+                    first_leaf_face: 0,
+                    num_leaf_faces: 0,
+                    first_leaf_brush: 0,
+                    num_leaf_brushes: 0,
+                },
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData::default(),
+        };
+
+        let mut locked = None;
+        // Unlocked: +X is cluster 0, -X is cluster 1.
+        assert_eq!(
+            resolve_pvs_cluster(&bsp, glam::Vec3::new(32.0, 0.0, 0.0), false, &mut locked),
+            0
+        );
+        assert_eq!(locked, None);
+        // Lock at cluster 0, then move camera into cluster 1 -> stays frozen at cluster 0.
+        assert_eq!(
+            resolve_pvs_cluster(&bsp, glam::Vec3::new(32.0, 0.0, 0.0), true, &mut locked),
+            0
+        );
+        assert_eq!(
+            resolve_pvs_cluster(&bsp, glam::Vec3::new(-32.0, 0.0, 0.0), true, &mut locked),
+            0
+        );
+        assert_eq!(locked, Some(0));
+        // Unlock -> immediately resolves cluster 1 again.
+        assert_eq!(
+            resolve_pvs_cluster(&bsp, glam::Vec3::new(-32.0, 0.0, 0.0), false, &mut locked),
+            1
+        );
+        assert_eq!(locked, None);
+    }
+
+    #[test]
+    fn raycast_bsp_shader_returns_hit_face_shader_name_and_distance() {
+        use etgold_bsp::{
+            BspDrawVert, BspHeader, BspModel, BspShader, BspVisData, LightGrid, LumpDirEntry,
+        };
+        let bsp = BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: vec![BspShader {
+                name: "textures/oasis/sand_wall".to_owned(),
+                surface_flags: 0,
+                content_flags: 1,
+            }],
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: vec![BspModel {
+                mins: glam::Vec3::splat(-128.0),
+                maxs: glam::Vec3::splat(128.0),
+                first_face: 0,
+                num_faces: 1,
+                first_brush: 0,
+                num_brushes: 0,
+            }],
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: vec![
+                BspDrawVert {
+                    position: glam::Vec3::new(100.0, -32.0, -32.0),
+                    uv0: glam::Vec2::ZERO,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::NEG_X,
+                    color: [255; 4],
+                },
+                BspDrawVert {
+                    position: glam::Vec3::new(100.0, 32.0, -32.0),
+                    uv0: glam::Vec2::ZERO,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::NEG_X,
+                    color: [255; 4],
+                },
+                BspDrawVert {
+                    position: glam::Vec3::new(100.0, 0.0, 64.0),
+                    uv0: glam::Vec2::ZERO,
+                    uv1: glam::Vec2::ZERO,
+                    normal: glam::Vec3::NEG_X,
+                    color: [255; 4],
+                },
+            ],
+            draw_indexes: vec![0, 1, 2],
+            fogs: Vec::new(),
+            faces: vec![BspFace {
+                shader_num: 0,
+                fog_num: -1,
+                face_type: FaceType::Planar,
+                first_vert: 0,
+                num_verts: 3,
+                first_index: 0,
+                num_indexes: 3,
+                lightmap_num: 2,
+                lightmap_x: 0,
+                lightmap_y: 0,
+                lightmap_width: 128,
+                lightmap_height: 128,
+                lightmap_origin: glam::Vec3::ZERO,
+                lightmap_vecs: [glam::Vec3::ZERO, glam::Vec3::ZERO, glam::Vec3::NEG_X],
+                patch_width: 0,
+                patch_height: 0,
+            }],
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData::default(),
+        };
+
+        let hit = raycast_bsp_shader(&bsp, None, glam::Vec3::ZERO, glam::Vec3::X, 1024.0);
+        assert_eq!(hit.shader_name.as_deref(), Some("textures/oasis/sand_wall"));
+        assert!((hit.distance - 100.0).abs() < 1e-3);
+        assert_eq!(hit.face_type, Some("Planar"));
+        assert_eq!(hit.lightmap_num, Some(2));
+
+        let miss = raycast_bsp_shader(&bsp, None, glam::Vec3::ZERO, glam::Vec3::NEG_X, 1024.0);
+        assert!(miss.shader_name.is_none());
+    }
+
+    #[test]
+    fn inline_submodel_local_view_axes_unrotate_camera_by_entity_rotation() {
+        let cam = GlobalTransform::from(Transform::IDENTITY);
+        let entity = GlobalTransform::from(Transform::from_rotation(Quat::from_rotation_y(
+            std::f32::consts::FRAC_PI_2,
+        )));
+        let local = EtViewAxes::from_bevy_local(&cam, &entity);
+        // Camera looks Bevy -Z; entity is rotated +90 deg around Y, so inv(-90 deg) maps -Z -> +X (ET +X).
+        assert!((local.forward - glam::Vec3::X).length() < 1e-4);
     }
 }

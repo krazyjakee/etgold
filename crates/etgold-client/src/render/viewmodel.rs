@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 
-use bevy::light::NotShadowCaster;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use etgold_cgame::CGameRenderEvent;
 use etgold_models::weap::weap_anim;
@@ -25,11 +25,14 @@ use etgold_models::{
 use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_SYRINGUE};
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
 
-use super::bsp_loader::MapVfsResource;
+use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
+use super::lighting::{lightgrid_et_tint, quantize_lightgrid_color};
+use super::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
-    ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh, model_material,
-    tag_transform_to_bevy,
+    ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
+    md3_parts_q3, model_material_q3, tag_transform_to_bevy, update_bevy_mesh_in_place,
 };
+use super::presets::RenderSettings;
 use super::weapons::{
     EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, MUZZLE_FLASH_TIME_MS,
     MuzzleAnchors, WeaponAssetCache, WeaponAssets, et_anchor_to_bevy, frame_shooters,
@@ -37,6 +40,7 @@ use super::weapons::{
 use super::{TextureCache, et_to_bevy_pos};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::world::FirstPersonViewModel;
 use crate::ui::CvarStore;
 
 /// Uniform scale toward the eye applied to the viewmodel (depth compression).
@@ -193,7 +197,7 @@ impl AnimatedModel {
                 .evaluate_surface(*idx, old.min(n), frame.min(n), backlerp)
                 && let Some(mut mesh) = meshes.get_mut(handle)
             {
-                *mesh = evaluated_mesh_to_bevy_mesh(&eval);
+                update_bevy_mesh_in_place(&mut mesh, &eval);
             }
         }
     }
@@ -209,7 +213,8 @@ fn spawn_animated(
     parent: Entity,
     model: Arc<Md3Model>,
     skin: Option<&SkinMapping>,
-    ctx: &mut ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    lit_materials: &mut Vec<(ModelMaterial, Color)>,
 ) -> AnimatedModel {
     let mut surfaces = Vec::new();
     for idx in 0..model.surfaces.len() {
@@ -218,18 +223,16 @@ fn spawn_animated(
         };
         let Some(material) = model
             .resolve_shader(idx, skin)
-            .and_then(|shader| model_material(ctx, shader))
+            .and_then(|shader| model_material_q3(ctx, shader))
         else {
             continue;
         };
+        if material.receives_lightgrid(ctx.materials, ctx.q3_materials) {
+            let base = material.base_color(ctx.materials, ctx.q3_materials);
+            lit_materials.push((material.clone(), base));
+        }
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            NotShadowCaster,
-            ChildOf(parent),
-        ));
+        material.spawn_child(commands, mesh.clone(), Transform::IDENTITY, parent, false, None);
         surfaces.push((idx, mesh));
     }
     AnimatedModel {
@@ -237,6 +240,32 @@ fn spawn_animated(
         surfaces,
         last: None,
     }
+}
+
+/// Spawns the root first-person viewmodel entity tagged with [`FirstPersonViewModel`] so
+/// `With<FirstPersonViewModel>` / `Without<FirstPersonViewModel>` queries match in
+/// `bridge::world` and `render::multiview`.
+pub fn spawn_viewmodel_root(commands: &mut Commands) -> Entity {
+    commands
+        .spawn((
+            Name::new("FirstPersonViewModel"),
+            FirstPersonViewModel,
+            Transform::IDENTITY,
+            Visibility::Hidden,
+        ))
+        .id()
+}
+
+/// Bundled asset resources for [`sync_viewmodel_system`].
+#[derive(SystemParam)]
+pub struct ViewModelAssetParams<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+    material_animations: ResMut<'w, Q3MaterialAnimations>,
+    images: ResMut<'w, Assets<Image>>,
+    textures: ResMut<'w, TextureCache>,
+    settings: Res<'w, RenderSettings>,
 }
 
 #[derive(Debug, Clone)]
@@ -259,6 +288,10 @@ pub struct ViewModelRig {
     gun_model: Option<Arc<Md3Model>>,
     flash_node: Option<Entity>,
     parts: Vec<PartRig>,
+    /// Lit viewmodel surface materials (hands, gun, parts; excludes additive flashes) paired
+    /// with their base albedo tint for per-frame BSP lightgrid modulation.
+    lit_materials: Vec<(ModelMaterial, Color)>,
+    last_lightgrid: Option<[u8; 3]>,
     lerp: WeapLerpFrame,
     fired_ms: Option<i32>,
 }
@@ -289,7 +322,7 @@ impl ViewModelRig {
         &mut self,
         commands: &mut Commands,
         cache: &mut WeaponAssetCache,
-        ctx: &mut ModelAssetCtx<'_>,
+        ctx: &mut Q3ModelAssetCtx<'_>,
         assets: Arc<WeaponAssets>,
         fallback_model: &str,
         team: i32,
@@ -300,6 +333,9 @@ impl ViewModelRig {
         if let Some(content) = self.content.take() {
             commands.entity(content).despawn();
         }
+        self.lit_materials.clear();
+        self.last_lightgrid = None;
+
         let content = commands
             .spawn((
                 Name::new("ViewModelContent"),
@@ -315,7 +351,7 @@ impl ViewModelRig {
             .hands_model
             .as_deref()
             .and_then(|p| cache.model(vfs, p))
-            .map(|m| spawn_animated(commands, content, m, None, ctx));
+            .map(|m| spawn_animated(commands, content, m, None, ctx, &mut self.lit_materials));
 
         let gun_node = commands
             .spawn((
@@ -334,22 +370,20 @@ impl ViewModelRig {
             fp.skin.as_deref(),
             fp.axis_skin.as_deref(),
             fp.allied_skin.as_deref(),
-        );
-        if let Some(parts) = gun_path
-            .as_deref()
-            .and_then(|p| cache.static_parts(p, gun_skin, ctx))
-        {
-            for (mesh, material) in parts.iter() {
-                commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::IDENTITY,
-                    NotShadowCaster,
-                    ChildOf(gun_node),
-                ));
+        )
+        .and_then(|s| cache.skin(vfs, s));
+        let gun_model = gun_path.as_deref().and_then(|p| cache.model(vfs, p));
+        if let Some(model) = &gun_model {
+            let parts = md3_parts_q3(model, 0, gun_skin.as_deref(), ctx);
+            for (mesh, material) in parts {
+                if material.receives_lightgrid(ctx.materials, ctx.q3_materials) {
+                    let base = material.base_color(ctx.materials, ctx.q3_materials);
+                    self.lit_materials.push((material.clone(), base));
+                }
+                material.spawn_child(commands, mesh, Transform::IDENTITY, gun_node, false, None);
             }
         }
-        self.gun_model = gun_path.as_deref().and_then(|p| cache.model(vfs, p));
+        self.gun_model = gun_model;
         self.gun_node = Some(gun_node);
 
         let flash_node = commands
@@ -360,19 +394,12 @@ impl ViewModelRig {
                 ChildOf(gun_node),
             ))
             .id();
-        if let Some(parts) = fp
-            .flash_model
-            .as_deref()
-            .and_then(|p| cache.static_parts(p, None, ctx))
-        {
-            for (mesh, material) in parts.iter() {
-                commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::IDENTITY,
-                    NotShadowCaster,
-                    ChildOf(flash_node),
-                ));
+        if let Some(flash_model) = fp.flash_model.as_deref().and_then(|p| cache.model(vfs, p)) {
+            // Muzzle flashes route through Q3EnhancedMaterial (additive blend / animMap / tcMod)
+            // and are intentionally excluded from `lit_materials` so they stay fullbright.
+            let parts = md3_parts_q3(&flash_model, 0, None, ctx);
+            for (mesh, material) in parts {
+                material.spawn_child(commands, mesh, Transform::IDENTITY, flash_node, false, None);
             }
         }
         self.flash_node = Some(flash_node);
@@ -397,7 +424,14 @@ impl ViewModelRig {
                     ChildOf(content),
                 ))
                 .id();
-            let anim = spawn_animated(commands, node, model, skin.as_deref(), ctx);
+            let anim = spawn_animated(
+                commands,
+                node,
+                model,
+                skin.as_deref(),
+                ctx,
+                &mut self.lit_materials,
+            );
             self.parts.push(PartRig {
                 index: part.index,
                 tag: part.tag.clone(),
@@ -413,7 +447,8 @@ impl ViewModelRig {
 }
 
 /// `PostUpdate`: spawns / animates / hides the first-person viewmodel from the frame's
-/// `ViewModelUpdate` + `CameraUpdate`, and publishes the muzzle (`tag_flash`) position.
+/// `ViewModelUpdate` + `CameraUpdate`, samples the BSP lightgrid at the eye position, and
+/// publishes the muzzle (`tag_flash`) position.
 #[allow(clippy::too_many_arguments)]
 pub fn sync_viewmodel_system(
     mut commands: Commands,
@@ -421,13 +456,11 @@ pub fn sync_viewmodel_system(
     session: Option<Res<ClientGameSession>>,
     cvars: Option<Res<CvarStore>>,
     vfs: Option<Res<MapVfsResource>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
     mut rig: ResMut<ViewModelRig>,
     mut cache: ResMut<WeaponAssetCache>,
     mut anchors: ResMut<MuzzleAnchors>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut textures: ResMut<TextureCache>,
+    mut asset_params: ViewModelAssetParams,
     mut nodes: Query<(&mut Transform, &mut Visibility)>,
 ) {
     let rig = &mut *rig;
@@ -496,25 +529,22 @@ pub fn sync_viewmodel_system(
     };
 
     cache.sync_vfs(&vfs.vfs);
-    let mut ctx = ModelAssetCtx {
-        meshes: &mut meshes,
-        materials: &mut materials,
-        images: &mut images,
-        textures: &mut textures,
-        vfs: Some(&*vfs.vfs),
-        shaders: Some(&*vfs.shaders),
-    };
-    let root = *rig.root.get_or_insert_with(|| {
-        commands
-            .spawn((
-                Name::new("FirstPersonViewModel"),
-                Transform::IDENTITY,
-                Visibility::Hidden,
-            ))
-            .id()
-    });
+    let root = *rig
+        .root
+        .get_or_insert_with(|| spawn_viewmodel_root(&mut commands));
     let team = hide_input.team;
     if rig.key != Some((weapon, team)) {
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut asset_params.meshes,
+            materials: &mut asset_params.materials,
+            q3_materials: &mut asset_params.q3_materials,
+            material_animations: &mut asset_params.material_animations,
+            images: &mut asset_params.images,
+            textures: &mut asset_params.textures,
+            vfs: Some(&*vfs.vfs),
+            shaders: Some(&*vfs.shaders),
+            settings: &asset_params.settings,
+        };
         let assets = cache.weapon(&vfs.vfs, weapon);
         rig.rebuild(
             &mut commands,
@@ -530,6 +560,23 @@ pub fn sync_viewmodel_system(
         return;
     };
 
+    // Sample the BSP lightgrid at the player's eye position to shade viewmodel hands and weapon.
+    if let Some(bsp) = loaded_map.as_ref().and_then(|m| m.bsp.as_deref()) {
+        let tint = lightgrid_et_tint(bsp, *eye);
+        let quantized = quantize_lightgrid_color(tint);
+        if rig.last_lightgrid != Some(quantized) {
+            for (mat, base_tint) in &rig.lit_materials {
+                mat.apply_lightgrid_tint(
+                    *base_tint,
+                    tint,
+                    &mut asset_params.materials,
+                    &mut asset_params.q3_materials,
+                );
+            }
+            rig.last_lightgrid = Some(quantized);
+        }
+    }
+
     // `CG_WeaponAnimation`: hands frames from `ps->weapAnim`.
     let now_ms = frame.cg_time_ms;
     rig.lerp.run(&assets.anims, ps.weap_anim, now_ms);
@@ -543,7 +590,7 @@ pub fn sync_viewmodel_system(
 
     let mut tag_weapon = None;
     if let Some(hands) = rig.hands.as_mut() {
-        hands.update(&mut meshes, old, cur, backlerp);
+        hands.update(&mut asset_params.meshes, old, cur, backlerp);
         tag_weapon = hands.tag("tag_weapon", old, cur, backlerp);
     }
     if let (Some(node), Some(tag)) = (rig.gun_node, tag_weapon.as_ref())
@@ -581,7 +628,7 @@ pub fn sync_viewmodel_system(
                 part_frame(&assets.anims, anim, index, old),
                 part_frame(&assets.anims, anim, index, cur),
             );
-            part.anim.update(&mut meshes, po, pf, backlerp);
+            part.anim.update(&mut asset_params.meshes, po, pf, backlerp);
         }
     }
 
@@ -726,5 +773,17 @@ mod tests {
         assert!(part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 30));
         assert!(!part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 40));
         assert!(!part_hidden(3, 2, 0, weap_anim::IDLE1, 0));
+    }
+
+    #[test]
+    fn spawn_viewmodel_root_inserts_first_person_viewmodel_marker() {
+        let mut app = App::new();
+        app.add_systems(Startup, |mut commands: Commands| {
+            let _ = spawn_viewmodel_root(&mut commands);
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut q = world.query_filtered::<Entity, With<FirstPersonViewModel>>();
+        assert_eq!(q.iter(world).count(), 1);
     }
 }

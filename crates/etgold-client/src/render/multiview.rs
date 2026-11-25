@@ -360,6 +360,7 @@ fn sync_multiview_cameras_system(
             Without<FirstPersonViewModel>,
         ),
     >,
+    mut viewmodels: Query<&mut Visibility, With<FirstPersonViewModel>>,
 ) {
     let views = &mut *views;
     let snap = session.cgame.interpolator.snap();
@@ -385,6 +386,10 @@ fn sync_multiview_cameras_system(
             if let Projection::Perspective(p) = &mut *projection {
                 p.fov = mv_fov_y(pose.fov_x, p.aspect_ratio.max(0.1), 1.0).to_radians();
             }
+        }
+        // Hide the local first-person viewmodel while watching another player's multiview feed.
+        for mut vis in &mut viewmodels {
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
 

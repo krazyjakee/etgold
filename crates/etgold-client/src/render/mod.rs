@@ -29,18 +29,20 @@ pub mod splash;
 pub mod viewmodel;
 pub mod weapons;
 
+use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 
 pub use bsp_loader::{
-    EtViewAxes, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster,
-    Q3DeformedSurface, SubmodelMeshPart, TextureCache, apply_latched_render_cvars,
-    build_shader_material, create_missing_texture_image, find_map_spawn_transform, foliage_radix,
-    handle_load_map_requests_system, handle_vid_restart_system, pvs_visibility_system,
-    update_q3_deforms_system,
+    CrosshairShaderInfo, EtViewAxes, InlineBrushModel, LoadMapRequest, LoadedMapAssets,
+    MapVfsResource, PvsCluster, Q3DeformedSurface, SubmodelMeshPart, TextureCache,
+    apply_latched_render_cvars, build_shader_material, create_missing_texture_image,
+    find_map_spawn_transform, foliage_radix, handle_load_map_requests_system,
+    handle_vid_restart_system, pvs_visibility_system, raycast_bsp_shader, resolve_pvs_cluster,
+    update_crosshair_shader_system, update_q3_deforms_system,
 };
 pub use characters::{
     CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system,
-    spawn_player_character,
+    rank_badge_shader, spawn_player_character,
 };
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_basis_matrix, et_to_bevy_normal,
@@ -59,23 +61,26 @@ pub use image_quality::{
     BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
 };
 pub use lighting::{
-    DEFAULT_LIGHTMAP_OVERBRIGHT, MAX_STATIC_POINT_LIGHTS, MapEntity, MapPointLight, MapSunLight,
-    decode_all_bsp_lightmaps, decode_all_map_lightmaps, decode_bsp_lightmap, decode_rgba_lightmap,
-    find_map_sun_light, lightmap_texel_to_linear_hdr, sample_lightgrid_bevy,
-    sample_lightgrid_color, spawn_map_lighting, sun_transform_from_zup_dir,
+    DEFAULT_LIGHTMAP_OVERBRIGHT, LightgridLit, MAX_STATIC_POINT_LIGHTS, MapEntity, MapPointLight,
+    MapSunLight, decode_all_bsp_lightmaps, decode_all_map_lightmaps, decode_bsp_lightmap,
+    decode_rgba_lightmap, find_map_sun_light, lightgrid_entity_tint, lightgrid_et_tint,
+    lightmap_texel_to_linear_hdr, sample_lightgrid_bevy, sample_lightgrid_color,
+    spawn_map_lighting, sun_transform_from_zup_dir, update_dynamic_lightgrid_system,
 };
 pub use material::{
-    Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,
+    LightmapDebugState, Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,
     Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS,
     Q3_FLAG_IS_WATER, Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension, Q3EnhancedMaterial,
     Q3EnhancedUniform, Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs,
-    Q3StageLayerUniform, VertexColorEncoding, build_q3_enhanced_material, extract_q3_uniform,
-    generate_procedural_normal_map, generate_procedural_roughness_map, lighting_model,
-    map_alpha_mode, map_cull_mode, plan_stage_layers, update_q3_materials_system,
+    Q3StageLayerUniform, VertexColorEncoding, apply_lightmap_debug_mode,
+    build_q3_enhanced_material, extract_q3_uniform, generate_procedural_normal_map,
+    generate_procedural_roughness_map, lighting_model, map_alpha_mode, map_cull_mode,
+    plan_stage_layers, sync_lightmap_debug_system, update_q3_materials_system,
 };
 pub use models::{
-    ModelAssetCtx, SkeletalCharacter, TagAttachment, evaluated_mesh_to_bevy_mesh, md3_parts,
-    tag_transform_to_bevy, update_skeletal_characters_system,
+    ModelAssetCtx, ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts,
+    md3_parts_q3, mds_parts_q3, model_material_q3, tag_transform_to_bevy,
+    update_bevy_mesh_in_place,
 };
 pub use presets::{
     GraphicsOverrides, PresetProfile, RenderAntiAliasing, RenderSettings, VisualPreset,
@@ -126,89 +131,229 @@ impl Plugin for EtRenderPlugin {
             MaterialPlugin::<Q3EnhancedMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
             overhead::OverheadSpritesPlugin,
-        ))
-        .insert_resource(RenderSettings::with_preset(self.initial_preset))
-        .init_resource::<LoadedMapAssets>()
-        .init_resource::<TextureCache>()
-        .init_resource::<Q3MaterialAnimations>()
-        .init_resource::<RenderCvarState>()
-        .init_resource::<ShaderRemapState>()
-        .init_resource::<GlobalFogState>()
-        .init_resource::<MapCollision>()
-        .init_resource::<SkyPortalState>()
-        .init_resource::<SkyRenderState>()
-        .init_resource::<CharacterCache>()
-        .init_resource::<ModelLodSettings>()
-        .add_message::<LoadMapRequest>()
-        .add_message::<ShaderRemapEvent>()
-        .add_message::<crate::ui::video::VidRestartEvent>()
-        .add_systems(Startup, image_quality::register_render_cvars_system)
-        .add_systems(
-            Update,
-            (
-                image_quality::sync_render_cvars_system,
-                image_quality::apply_brightness_system
-                    .after(image_quality::sync_render_cvars_system),
-                image_quality::apply_texture_filter_system
-                    .after(image_quality::sync_render_cvars_system),
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                handle_vid_restart_system
-                    .after(image_quality::apply_brightness_system)
-                    .before(handle_load_map_requests_system),
-                handle_load_map_requests_system.after(image_quality::sync_render_cvars_system),
-                preset_hotkey_system,
-                sync_graphics_cvars_system.after(preset_hotkey_system),
-                sync_render_scale_system,
-                apply_render_settings_system
-                    .after(sync_graphics_cvars_system)
-                    .after(image_quality::apply_brightness_system),
-                update_q3_materials_system.after(apply_render_settings_system),
-                update_q3_deforms_system.after(handle_load_map_requests_system),
-                update_skeletal_characters_system,
-                freecam_movement_system,
-                pvs_visibility_system
-                    .after(freecam_movement_system)
-                    .after(handle_load_map_requests_system),
-                shader_remap::apply_shader_remaps_system.after(handle_load_map_requests_system),
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                fog::refresh_map_fog_system.after(handle_load_map_requests_system),
-                fog::update_underwater_system
-                    .after(fog::refresh_map_fog_system)
-                    .after(freecam_movement_system),
-                fog::sync_global_fog_system.after(fog::update_underwater_system),
-                sky::spawn_map_sky_system.after(handle_load_map_requests_system),
-                sky::ensure_camera_sky_layers_system,
-                sky::update_sky_portal_camera_system
-                    .after(sky::spawn_map_sky_system)
-                    .after(freecam_movement_system),
-                sky::update_sky_system.after(sky::update_sky_portal_camera_system),
-                flares::spawn_map_flares_system.after(handle_load_map_requests_system),
-                flares::update_flares_system
-                    .after(flares::spawn_map_flares_system)
-                    .after(fog::refresh_map_fog_system)
-                    .after(freecam_movement_system),
-            ),
-        )
-        .add_systems(
-            Update,
-            (
-                gamemodels::spawn_misc_gamemodels_system.after(handle_load_map_requests_system),
-                gamemodels::update_model_lods_system.after(freecam_movement_system),
-            ),
-        )
-        .add_systems(
-            PostUpdate,
-            animate_characters_system.before(TransformSystems::Propagate),
-        );
+        ));
+        if !app.is_plugin_added::<WireframePlugin>() {
+            app.add_plugins(WireframePlugin::default());
+        }
+        app.insert_resource(RenderSettings::with_preset(self.initial_preset))
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<TextureCache>()
+            .init_resource::<Q3MaterialAnimations>()
+            .init_resource::<LightmapDebugState>()
+            .init_resource::<CrosshairShaderInfo>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<ShaderRemapState>()
+            .init_resource::<GlobalFogState>()
+            .init_resource::<MapCollision>()
+            .init_resource::<SkyPortalState>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<CharacterCache>()
+            .init_resource::<ModelLodSettings>()
+            .add_message::<LoadMapRequest>()
+            .add_message::<ShaderRemapEvent>()
+            .add_message::<crate::ui::video::VidRestartEvent>()
+            .add_systems(Startup, image_quality::register_render_cvars_system)
+            .add_systems(
+                Update,
+                (
+                    image_quality::sync_render_cvars_system,
+                    image_quality::apply_brightness_system
+                        .after(image_quality::sync_render_cvars_system),
+                    image_quality::apply_texture_filter_system
+                        .after(image_quality::sync_render_cvars_system),
+                    sync_dev_debug_cvars_system,
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    handle_vid_restart_system
+                        .after(image_quality::apply_brightness_system)
+                        .before(handle_load_map_requests_system),
+                    handle_load_map_requests_system.after(image_quality::sync_render_cvars_system),
+                    preset_hotkey_system,
+                    sync_graphics_cvars_system.after(preset_hotkey_system),
+                    sync_render_scale_system,
+                    apply_render_settings_system
+                        .after(sync_graphics_cvars_system)
+                        .after(image_quality::apply_brightness_system),
+                    update_q3_materials_system.after(apply_render_settings_system),
+                    sync_lightmap_debug_system
+                        .after(update_q3_materials_system)
+                        .after(handle_load_map_requests_system),
+                    update_q3_deforms_system.after(handle_load_map_requests_system),
+                    freecam_movement_system,
+                    pvs_visibility_system
+                        .after(freecam_movement_system)
+                        .after(handle_load_map_requests_system),
+                    update_crosshair_shader_system
+                        .after(freecam_movement_system)
+                        .after(handle_load_map_requests_system),
+                    shader_remap::apply_shader_remaps_system.after(handle_load_map_requests_system),
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    fog::refresh_map_fog_system.after(handle_load_map_requests_system),
+                    fog::update_underwater_system
+                        .after(fog::refresh_map_fog_system)
+                        .after(freecam_movement_system),
+                    fog::sync_global_fog_system.after(fog::update_underwater_system),
+                    sky::spawn_map_sky_system.after(handle_load_map_requests_system),
+                    sky::ensure_camera_sky_layers_system,
+                    sky::update_sky_portal_camera_system
+                        .after(sky::spawn_map_sky_system)
+                        .after(freecam_movement_system),
+                    sky::update_sky_system.after(sky::update_sky_portal_camera_system),
+                    flares::spawn_map_flares_system.after(handle_load_map_requests_system),
+                    flares::update_flares_system
+                        .after(flares::spawn_map_flares_system)
+                        .after(fog::refresh_map_fog_system)
+                        .after(freecam_movement_system),
+                ),
+            )
+            .add_systems(
+                Update,
+                (
+                    gamemodels::spawn_misc_gamemodels_system.after(handle_load_map_requests_system),
+                    gamemodels::update_model_lods_system.after(freecam_movement_system),
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    animate_characters_system.before(TransformSystems::Propagate),
+                    update_dynamic_lightgrid_system.after(TransformSystems::Propagate),
+                    crate::bridge::world::draw_entity_bboxes_system
+                        .after(TransformSystems::Propagate),
+                    crate::bridge::world::populate_devtools_inspector_system
+                        .after(crate::bridge::world::sync_live_entities_system),
+                ),
+            );
         app.add_plugins(LiveWeaponsPlugin);
+    }
+}
+
+/// Applies `r_wireframe` and `r_showtris` flags to Bevy's [`WireframeConfig`].
+///
+/// - `r_wireframe` enables depth-tested wireframe lines (`xray_mode = false`).
+/// - `r_showtris` enables x-ray triangle outline overlay (`xray_mode = true`).
+pub fn apply_wireframe_debug_config(wireframe: bool, show_tris: bool, config: &mut WireframeConfig) {
+    let want_global = wireframe || show_tris;
+    let want_xray = show_tris;
+    let want_color = if show_tris {
+        Color::srgb(1.0, 0.92, 0.25)
+    } else {
+        Color::srgb(0.25, 0.95, 0.35)
+    };
+    if config.global != want_global
+        || config.xray_mode != want_xray
+        || config.default_color != want_color
+    {
+        config.global = want_global;
+        config.xray_mode = want_xray;
+        config.default_color = want_color;
+    }
+}
+
+/// Synchronises renderer debug cvars (`r_wireframe`, `r_showtris`, `r_showbboxes`, `r_lockpvs`,
+/// `r_lightmap`) with [`WireframeConfig`] and [`crate::ui::DevToolsState`] (#124).
+pub fn sync_dev_debug_cvars_system(
+    cvars: Option<Res<crate::ui::CvarStore>>,
+    mut devtools: Option<ResMut<crate::ui::DevToolsState>>,
+    mut wireframe: Option<ResMut<WireframeConfig>>,
+) {
+    let (r_wireframe, r_showtris, r_showbboxes, r_lockpvs, r_lightmap) = match cvars.as_deref() {
+        Some(store) => (
+            store.0.get_bool("r_wireframe").unwrap_or(false),
+            store.0.get_bool("r_showtris").unwrap_or(false),
+            store.0.get_bool("r_showbboxes").unwrap_or(false),
+            store.0.get_bool("r_lockpvs").unwrap_or(false),
+            store.0.get_bool("r_lightmap").unwrap_or(false),
+        ),
+        None => match devtools.as_deref() {
+            Some(dt) => (
+                dt.wireframe,
+                dt.show_tris,
+                dt.show_bboxes,
+                dt.lock_pvs,
+                dt.lightmaps_only,
+            ),
+            None => return,
+        },
+    };
+
+    if let Some(dt) = devtools.as_deref_mut()
+        && (dt.wireframe != r_wireframe
+            || dt.show_tris != r_showtris
+            || dt.show_bboxes != r_showbboxes
+            || dt.lock_pvs != r_lockpvs
+            || dt.lightmaps_only != r_lightmap)
+    {
+        dt.wireframe = r_wireframe;
+        dt.show_tris = r_showtris;
+        dt.show_bboxes = r_showbboxes;
+        dt.lock_pvs = r_lockpvs;
+        dt.lightmaps_only = r_lightmap;
+    }
+
+    if let Some(cfg) = wireframe.as_deref_mut() {
+        apply_wireframe_debug_config(r_wireframe, r_showtris, cfg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_dev_debug_cvars_updates_wireframe_config_and_devtools_state() {
+        let mut app = App::new();
+        let mut store = crate::ui::CvarStore::default();
+        store.0.force_set("r_wireframe", "1").unwrap();
+        store.0.force_set("r_showbboxes", "1").unwrap();
+        store.0.force_set("r_lockpvs", "1").unwrap();
+        store.0.force_set("r_lightmap", "1").unwrap();
+
+        app.insert_resource(store)
+            .init_resource::<crate::ui::DevToolsState>()
+            .init_resource::<WireframeConfig>()
+            .add_systems(Update, sync_dev_debug_cvars_system);
+        app.update();
+
+        let cfg = app.world().resource::<WireframeConfig>();
+        assert!(cfg.global);
+        assert!(!cfg.xray_mode);
+
+        let dt = app.world().resource::<crate::ui::DevToolsState>();
+        assert!(dt.wireframe);
+        assert!(!dt.show_tris);
+        assert!(dt.show_bboxes);
+        assert!(dt.lock_pvs);
+        assert!(dt.lightmaps_only);
+
+        // Enabling r_showtris switches wireframe into x-ray triangle outline mode.
+        app.world_mut()
+            .resource_mut::<crate::ui::CvarStore>()
+            .0
+            .force_set("r_showtris", "1")
+            .unwrap();
+        app.update();
+        let cfg = app.world().resource::<WireframeConfig>();
+        assert!(cfg.global);
+        assert!(cfg.xray_mode);
+
+        // Disabling both turns global wireframe off.
+        {
+            let mut store = app.world_mut().resource_mut::<crate::ui::CvarStore>();
+            store.0.force_set("r_wireframe", "0").unwrap();
+            store.0.force_set("r_showtris", "0").unwrap();
+        }
+        app.update();
+        let cfg = app.world().resource::<WireframeConfig>();
+        assert!(!cfg.global);
+        assert!(!cfg.xray_mode);
     }
 }
 

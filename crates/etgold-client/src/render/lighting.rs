@@ -11,7 +11,9 @@ use etgold_shader::{ShaderLibrary, SunLightDef};
 use etgold_vfs::Vfs;
 use image::{ImageFormat, RgbaImage};
 
+use super::bsp_loader::LoadedMapAssets;
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
+use super::material::{Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3EnhancedMaterial};
 use super::presets::RenderSettings;
 
 /// Default gamma-space lightmap / vertex-light overbright multiplier: ET:Legacy shifts lightmap
@@ -310,6 +312,134 @@ pub fn sample_lightgrid_bevy(bsp: &BspMap, bevy_pos: Vec3) -> (Color, Vec3) {
         Vec3::Y
     };
     (color, safe_dir)
+}
+
+/// Minimum sRGB floor applied to dynamic lightgrid shading so indoor models retain readable
+/// silhouette while still contrasting strongly with sunlit outdoor lightgrid cells.
+const LIGHTGRID_MIN_FLOOR: f32 = 0.22;
+
+/// Sample the BSP volumetric lightgrid at a native ET Z-up position and return a calibrated
+/// multiplicative tint [`Color`] suitable for modulating dynamic models alongside real-time
+/// sun and point lights.
+#[must_use]
+pub fn lightgrid_et_tint(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
+    let raw = sample_lightgrid_color(bsp, et_pos).to_srgba();
+    Color::srgb(
+        raw.red.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
+        raw.green.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
+        raw.blue.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
+    )
+}
+
+/// Sample the BSP volumetric lightgrid at a Bevy Y-up position and return a calibrated
+/// multiplicative tint [`Color`] for dynamic entities, characters, weapons, and viewmodels.
+#[must_use]
+pub fn lightgrid_entity_tint(bsp: &BspMap, bevy_pos: Vec3) -> Color {
+    let (raw, _) = sample_lightgrid_bevy(bsp, bevy_pos);
+    let s = raw.to_srgba();
+    Color::srgb(
+        s.red.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
+        s.green.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
+        s.blue.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
+    )
+}
+
+/// Multiply two colors channel-wise in sRGB space (preserving `base`'s alpha).
+#[must_use]
+pub fn multiply_srgb_colors(base: Color, tint: Color) -> Color {
+    let a = base.to_srgba();
+    let b = tint.to_srgba();
+    Color::srgba(
+        (a.red * b.red).clamp(0.0, 1.0),
+        (a.green * b.green).clamp(0.0, 1.0),
+        (a.blue * b.blue).clamp(0.0, 1.0),
+        a.alpha,
+    )
+}
+
+/// Quantize a lightgrid tint to 5-bit per channel RGB (`0..=31`) to avoid redundant GPU material
+/// uploads when a dynamic entity moves within a uniform lightgrid region.
+#[must_use]
+pub fn quantize_lightgrid_color(color: Color) -> [u8; 3] {
+    let s = color.to_srgba();
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 31.0).round() as u8;
+    [q(s.red), q(s.green), q(s.blue)]
+}
+
+/// Component attached to dynamic mesh entities that own a per-instance material handle and should
+/// modulate their albedo tint from the loaded BSP volumetric lightgrid each frame.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct LightgridLit {
+    /// Original un-tinted material `base_color` before lightgrid modulation.
+    pub base_tint: Color,
+    /// Last applied quantized lightgrid RGB key (avoids unnecessary asset mutations).
+    last_quantized: [u8; 3],
+    /// Whether the lightgrid has been applied at least once.
+    initialized: bool,
+}
+
+impl LightgridLit {
+    /// Create a [`LightgridLit`] component preserving `base_tint`.
+    #[must_use]
+    pub const fn new(base_tint: Color) -> Self {
+        Self {
+            base_tint,
+            last_quantized: [0; 3],
+            initialized: false,
+        }
+    }
+}
+
+impl Default for LightgridLit {
+    fn default() -> Self {
+        Self::new(Color::WHITE)
+    }
+}
+
+/// `PostUpdate` (after `TransformSystems::Propagate`): samples the loaded BSP volumetric
+/// lightgrid at each [`LightgridLit`] entity's world position and modulates its owned
+/// [`StandardMaterial`] or [`Q3EnhancedMaterial`] base color.
+pub fn update_dynamic_lightgrid_system(
+    loaded_map: Res<LoadedMapAssets>,
+    mut std_materials: ResMut<Assets<StandardMaterial>>,
+    mut q3_materials: ResMut<Assets<Q3EnhancedMaterial>>,
+    mut query: Query<(
+        &GlobalTransform,
+        &mut LightgridLit,
+        Option<&MeshMaterial3d<StandardMaterial>>,
+        Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
+    )>,
+) {
+    let Some(bsp) = loaded_map.bsp.as_deref() else {
+        return;
+    };
+
+    for (global_tf, mut lit, std_mat, q3_mat) in &mut query {
+        let tint = lightgrid_entity_tint(bsp, global_tf.translation());
+        let quantized = quantize_lightgrid_color(tint);
+        if lit.initialized && lit.last_quantized == quantized {
+            continue;
+        }
+        lit.last_quantized = quantized;
+        lit.initialized = true;
+
+        let final_color = multiply_srgb_colors(lit.base_tint, tint);
+        if let Some(handle) = std_mat
+            && let Some(mut mat) = std_materials.get_mut(&handle.0)
+            && !mat.unlit
+            && mat.alpha_mode != AlphaMode::Add
+        {
+            mat.base_color = final_color;
+        }
+        if let Some(handle) = q3_mat
+            && let Some(mut mat) = q3_materials.get_mut(&handle.0)
+            && !mat.base.unlit
+            && mat.base.alpha_mode != AlphaMode::Add
+            && (mat.extension.params.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_IS_EMISSIVE)) == 0
+        {
+            mat.base.base_color = final_color;
+        }
+    }
 }
 
 /// Locate the directional sun definition (`q3map_sun` / `q3map_sunExt`) for a [`BspMap`]
@@ -631,5 +761,99 @@ mod tests {
         let t_east = sun_transform_from_zup_dir(glam::Vec3::X);
         let ray_east = t_east.forward().as_vec3();
         assert!((ray_east - Vec3::NEG_X).length() < 1e-4);
+    }
+
+    #[test]
+    fn lightgrid_sampling_distinguishes_bright_outdoor_and_dim_indoor_cells() {
+        use etgold_bsp::{
+            BSP_MAGIC, BSP_VERSION, BspHeader, BspVisData, LUMP_COUNT, LightGrid, LightGridCell,
+            LumpDirEntry,
+        };
+
+        // 2x1x1 lightgrid: x=0 is dark indoor (ambient 40, directed 20), x=1 is sunlit outdoor.
+        let grid = LightGrid {
+            origin: glam::Vec3::ZERO,
+            cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+            bounds: [2, 1, 1],
+            cells: vec![
+                LightGridCell {
+                    ambient: [40, 35, 30],
+                    directed: [20, 20, 20],
+                    lat_long: [0, 0],
+                },
+                LightGridCell {
+                    ambient: [200, 190, 175],
+                    directed: [240, 230, 200],
+                    lat_long: [0, 0],
+                },
+            ],
+        };
+        let bsp = BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Vec::new(),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: grid,
+            vis_data: BspVisData::default(),
+        };
+
+        let indoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 0.0)));
+        let outdoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(64.0, 0.0, 0.0)));
+        let indoor_s = indoor.to_srgba();
+        let outdoor_s = outdoor.to_srgba();
+        assert!(indoor_s.red >= LIGHTGRID_MIN_FLOOR - 1e-4);
+        assert!(outdoor_s.red > indoor_s.red + 0.4);
+        assert_ne!(
+            quantize_lightgrid_color(indoor),
+            quantize_lightgrid_color(outdoor)
+        );
+
+        let tinted = multiply_srgb_colors(Color::srgba(0.5, 1.0, 0.5, 0.8), outdoor);
+        assert!((tinted.to_srgba().alpha - 0.8).abs() < 1e-4);
+
+        // Verify ECS system applies BSP lightgrid tint to LightgridLit entities.
+        let mut app = App::new();
+        app.init_resource::<LoadedMapAssets>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .init_resource::<Assets<Q3EnhancedMaterial>>()
+            .add_systems(Update, update_dynamic_lightgrid_system);
+
+        app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(std::sync::Arc::new(bsp));
+        let mat_handle = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        app.world_mut().spawn((
+            GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 0.0))),
+            LightgridLit::default(),
+            MeshMaterial3d(mat_handle.clone()),
+        ));
+        app.update();
+
+        let mat = app
+            .world()
+            .resource::<Assets<StandardMaterial>>()
+            .get(&mat_handle)
+            .expect("material");
+        assert!((mat.base_color.to_srgba().red - indoor_s.red).abs() < 1e-3);
     }
 }

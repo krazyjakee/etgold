@@ -19,10 +19,12 @@ use etgold_models::{
 use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
+use super::lighting::LightgridLit;
 use super::models::{
-    ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh, md3_parts,
-    model_material, tag_transform_to_bevy,
+    ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
+    md3_parts_q3, model_material_q3, tag_transform_to_bevy, update_bevy_mesh_in_place,
 };
+use crate::ui::vfs_assets::rank_icon_path;
 
 /// `EF_DEAD`.
 pub const EF_DEAD: i32 = 0x0000_0001;
@@ -180,11 +182,19 @@ pub struct CharacterRig {
     head_mouth: Option<TagTransform>,
 }
 
+/// Shader path for a player's 3D rank badge accessory (`AccessoryKind::Rank`, `rankicons[rank]`).
+/// Returns `None` for rank 0 (privates wear no insignia).
+#[must_use]
+pub fn rank_badge_shader(rank: u8) -> Option<String> {
+    rank_icon_path(rank)
+}
+
 fn spawn_attachment(
     commands: &mut Commands,
     pivot: Entity,
-    parts: Vec<(Handle<Mesh>, Handle<StandardMaterial>)>,
+    parts: Vec<(Handle<Mesh>, ModelMaterial)>,
     kind: AttachKind,
+    ctx: &Q3ModelAssetCtx<'_>,
     out: &mut Vec<RigAttachment>,
 ) {
     if parts.is_empty() {
@@ -194,26 +204,45 @@ fn spawn_attachment(
         .spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(pivot)))
         .id();
     for (mesh, material) in parts {
-        commands.spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            ChildOf(entity),
-        ));
+        let lit = material
+            .receives_lightgrid(ctx.materials, ctx.q3_materials)
+            .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
+        material.spawn_child(commands, mesh, Transform::IDENTITY, entity, true, lit);
     }
     out.push(RigAttachment { entity, kind });
+}
+
+/// Build meshes + materials for an `AccessoryKind::Rank` badge using the player's rank shader.
+fn rank_accessory_parts(
+    model: &etgold_models::Md3Model,
+    rank_shader: &str,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(Handle<Mesh>, ModelMaterial)> {
+    let mut parts = Vec::new();
+    for idx in 0..model.surfaces.len() {
+        let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) else {
+            continue;
+        };
+        let Some(material) = model_material_q3(ctx, rank_shader) else {
+            continue;
+        };
+        parts.push((ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval)), material));
+    }
+    parts
 }
 
 /// Spawn a skeletal character for `char_path` under `root` and insert [`CharacterAnimState`] +
 /// [`CharacterRig`] on `root`. Returns `false` (spawning nothing) when the character cannot be
 /// loaded, so the caller can keep its placeholder.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_player_character(
     commands: &mut Commands,
-    ctx: &mut ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     cache: &mut CharacterCache,
     root: Entity,
     char_path: &str,
     client_num: i32,
+    rank: u8,
 ) -> bool {
     let Some(vfs) = ctx.vfs else {
         return false;
@@ -244,19 +273,17 @@ pub fn spawn_player_character(
             .as_ref()
             .and_then(|s| s.get(&surface.name))
             .unwrap_or(surface.shader.as_str());
-        let Some(material) = model_material(ctx, shader) else {
+        let Some(material) = model_material_q3(ctx, shader) else {
             continue;
         };
         let Ok(eval) = skin_surface(surface, &pose) else {
             continue;
         };
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            ChildOf(pivot),
-        ));
+        let lit = material
+            .receives_lightgrid(ctx.materials, ctx.q3_materials)
+            .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
+        material.spawn_child(commands, mesh.clone(), Transform::IDENTITY, pivot, true, lit);
         surfaces.push((idx, mesh));
     }
     if surfaces.is_empty() {
@@ -268,12 +295,21 @@ pub fn spawn_player_character(
     let mut head_mouth = None;
     if let Some((head, head_skin)) = &character.head {
         head_mouth = head.interpolate_tag("tag_mouth", 0, 0, 0.0);
-        let parts = md3_parts(head, 0, head_skin.as_ref(), ctx);
-        spawn_attachment(commands, pivot, parts, AttachKind::Head, &mut attachments);
+        let parts = md3_parts_q3(head, 0, head_skin.as_ref(), ctx);
+        spawn_attachment(commands, pivot, parts, AttachKind::Head, ctx, &mut attachments);
     }
     for acc in &character.accessories {
-        // Rank badges need the per-player rank shader (`rankicons`); skip until wired.
         if acc.kind == AccessoryKind::Rank {
+            let Some(shader) = rank_badge_shader(rank) else {
+                continue;
+            };
+            let kind = if head_mouth.is_some() {
+                AttachKind::HeadAccessory
+            } else {
+                AttachKind::Head
+            };
+            let parts = rank_accessory_parts(&acc.model, &shader, ctx);
+            spawn_attachment(commands, pivot, parts, kind, ctx, &mut attachments);
             continue;
         }
         let kind = if acc.kind.on_head() {
@@ -284,8 +320,8 @@ pub fn spawn_player_character(
         } else {
             AttachKind::Body(acc.kind.tag())
         };
-        let parts = md3_parts(&acc.model, 0, acc.skin.as_ref(), ctx);
-        spawn_attachment(commands, pivot, parts, kind, &mut attachments);
+        let parts = md3_parts_q3(&acc.model, 0, acc.skin.as_ref(), ctx);
+        spawn_attachment(commands, pivot, parts, kind, ctx, &mut attachments);
     }
 
     let weapon_slot = commands
@@ -411,7 +447,7 @@ pub fn animate_characters_system(
                 && let Ok(eval) = skin_surface(surface, &pose)
                 && let Some(mut mesh) = meshes.get_mut(handle)
             {
-                *mesh = evaluated_mesh_to_bevy_mesh(&eval);
+                update_bevy_mesh_in_place(&mut mesh, &eval);
             }
         }
 
@@ -491,5 +527,16 @@ mod tests {
         let mut cache = CharacterCache::default();
         assert!(cache.get_or_load(&vfs, "characters/none.char").is_none());
         assert!(cache.characters.contains_key("characters/none.char"));
+    }
+
+    #[test]
+    fn rank_badge_shader_maps_non_private_ranks() {
+        assert_eq!(rank_badge_shader(0), None);
+        assert_eq!(rank_badge_shader(1).as_deref(), Some("gfx/hud/ranks/rank2"));
+        assert_eq!(
+            rank_badge_shader(10).as_deref(),
+            Some("gfx/hud/ranks/rank11")
+        );
+        assert_eq!(rank_badge_shader(11), None);
     }
 }
