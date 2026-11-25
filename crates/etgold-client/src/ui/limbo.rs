@@ -1,9 +1,17 @@
-//! Limbo Menu & Interactive Tactical Command Map (`L` key — Issues #32, #94).
+//! Limbo Menu & Interactive Tactical Command Map (`L` key — Issues #32, #94, #115).
+//!
+//! Styled after ET:Legacy `cg_limbopanel.c`: a full-frame sharp-bordered military dossier split
+//! with the interactive Command Map and Objectives/Briefing on the left (~54% width), Team /
+//! Class / Weapons / Deployment loadout controls on the right (~46% width), and the classic
+//! `CANCEL` / `OK` bottom bar.
 //!
 //! While connected the command map is the real `levelshots/<map>_cc` image projected with the
 //! worldspawn mapcoords ([`crate::ui::command_map`]), with live objectives, teammates and this
 //! team's spawn flags; clicking a flag (or a spawn button) runs `setspawnpt N`. Offline (no
-//! live cgame) the procedural mock map from the view-model is shown.
+//! live cgame) the tactical `A`–`H` / `1`–`8` grid command map from the view-model is shown.
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
@@ -19,7 +27,17 @@ use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::state::{
     LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, Team, UiOverlays, UiScreen,
 };
-use crate::ui::theme::egui_colors;
+use crate::ui::theme::{
+    egui_colors, et_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
+};
+use crate::ui::vfs_assets::{
+    UiVfsImages, class_icon_path, egui_texture, team_flag_path, weapon_icon_path,
+};
+
+/// Tactical grid column headers along the top edge of the offline Command Map (`A`–`H`).
+const GRID_COL_LABELS: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+/// Tactical grid row headers along the left edge of the offline Command Map (`1`–`8`).
+const GRID_ROW_LABELS: [&str; 8] = ["1", "2", "3", "4", "5", "6", "7", "8"];
 
 /// Live command map inputs for one frame.
 struct LiveMap<'a> {
@@ -30,7 +48,80 @@ struct LiveMap<'a> {
     textures: MapTextures,
 }
 
-/// Renders the Limbo Menu overlay (`L`) with Team, Class, Weapon, and interactive Command Map.
+/// Pre-registered egui texture handles for Limbo VFS art (flags, class emblems, weapon silhouettes).
+#[derive(Default)]
+struct LimboIcons {
+    axis_flag: Option<(egui::TextureId, egui::Vec2)>,
+    allies_flag: Option<(egui::TextureId, egui::Vec2)>,
+    classes: [Option<(egui::TextureId, egui::Vec2)>; 5],
+    weapons: HashMap<&'static str, (egui::TextureId, egui::Vec2)>,
+}
+
+impl LimboIcons {
+    /// Registers every Limbo icon needed for the current frame before borrowing `contexts.ctx_mut()`.
+    fn register(
+        contexts: &mut EguiContexts,
+        ui_images: &UiVfsImages,
+        limbo: &LimboViewModel,
+    ) -> Self {
+        let mut out = Self::default();
+        if ui_images.is_empty() {
+            return out;
+        }
+        out.axis_flag =
+            team_flag_path(Team::Axis).and_then(|p| egui_texture(contexts, ui_images, p));
+        out.allies_flag =
+            team_flag_path(Team::Allies).and_then(|p| egui_texture(contexts, ui_images, p));
+        for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
+            *slot = egui_texture(contexts, ui_images, class_icon_path(class));
+        }
+        for &weapon in limbo.selected_class.primary_weapons(limbo.selected_team) {
+            if let Some(path) = weapon_icon_path(weapon)
+                && let Entry::Vacant(slot) = out.weapons.entry(path)
+                && let Some(tex) = egui_texture(contexts, ui_images, path)
+            {
+                slot.insert(tex);
+            }
+        }
+        if let Some(path) = weapon_icon_path(&limbo.selected_weapon)
+            && let Entry::Vacant(slot) = out.weapons.entry(path)
+            && let Some(tex) = egui_texture(contexts, ui_images, path)
+        {
+            slot.insert(tex);
+        }
+        out
+    }
+
+    #[must_use]
+    fn team_flag(&self, team: Team) -> Option<(egui::TextureId, egui::Vec2)> {
+        match team {
+            Team::Axis => self.axis_flag,
+            Team::Allies => self.allies_flag,
+            Team::Spectator => None,
+        }
+    }
+
+    #[must_use]
+    fn class_icon(&self, class: PlayerClass) -> Option<(egui::TextureId, egui::Vec2)> {
+        let idx = match class {
+            PlayerClass::Soldier => 0,
+            PlayerClass::Medic => 1,
+            PlayerClass::Engineer => 2,
+            PlayerClass::FieldOps => 3,
+            PlayerClass::CovertOps => 4,
+        };
+        self.classes[idx]
+    }
+
+    #[must_use]
+    fn weapon_icon(&self, weapon_name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        let path = weapon_icon_path(weapon_name)?;
+        self.weapons.get(path).copied()
+    }
+}
+
+/// Renders the Limbo Menu overlay (`L`) with Command Map, Briefing, Team, Class, Weapons, and
+/// Deployment summary.
 #[allow(clippy::too_many_arguments)]
 pub fn render_limbo_menu_system(
     mut contexts: EguiContexts,
@@ -42,6 +133,7 @@ pub fn render_limbo_menu_system(
     frame: Res<LiveFrame>,
     map: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
+    ui_images: Option<Res<UiVfsImages>>,
     mut console_cmds: MessageWriter<ConsoleCommandEvent>,
 ) {
     if *screen.get() != UiScreen::InGame || !overlays.show_limbo {
@@ -63,66 +155,125 @@ pub fn render_limbo_menu_system(
         }
     });
 
+    // Register VFS team flags, class icons, and weapon silhouettes before borrowing `ctx_mut()`.
+    let icons = ui_images
+        .as_deref()
+        .map(|imgs| LimboIcons::register(&mut contexts, imgs, &limbo))
+        .unwrap_or_default();
+
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
     let mut spawn_cmd: Option<u32> = None;
-
     let mut close_limbo = false;
 
-    egui::Window::new("LIMBO — TACTICAL DEPLOYMENT")
+    let map_title = if limbo.map_name.trim().is_empty() {
+        "UNKNOWN".to_owned()
+    } else {
+        limbo.map_name.to_ascii_uppercase()
+    };
+    let spawn_label = active_spawn_label(live_map.as_ref(), &limbo);
+
+    egui::Window::new("LIMBO MENU")
+        .id(egui::Id::new("etgold_limbo_menu"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_size([860.0, 560.0])
+        .default_size([920.0, 600.0])
         .show(ctx, |ui| {
-            // Top tactical map briefing strip
-            ui.horizontal(|ui| {
+            // Top sharp-bordered ET titlebar with OPERATION: <MAP> and live team/spawn status.
+            et_titlebar(ui, "LIMBO MENU", |ui| {
+                let team_badge = if limbo.selected_team == Team::Spectator {
+                    "SPECTATOR".to_owned()
+                } else {
+                    format!(
+                        "{} • {}",
+                        limbo.selected_team.label().to_ascii_uppercase(),
+                        limbo.selected_class.short_code()
+                    )
+                };
                 ui.label(
-                    egui::RichText::new(format!(
-                        "OPERATION: {}",
-                        limbo.map_name.to_ascii_uppercase()
-                    ))
-                    .strong()
-                    .size(16.0)
-                    .color(egui_colors::ACCENT_GOLD),
+                    egui::RichText::new(format!("SPAWN: {spawn_label}"))
+                        .size(11.5)
+                        .color(egui_colors::TEXT_MUTED),
                 );
+                ui.label(egui::RichText::new("|").color(egui_colors::ET_BORDER));
+                ui.label(
+                    egui::RichText::new(team_badge)
+                        .size(11.5)
+                        .strong()
+                        .color(team_egui_color(limbo.selected_team)),
+                );
+                ui.label(egui::RichText::new("|").color(egui_colors::ET_BORDER));
+                ui.label(
+                    egui::RichText::new(format!("OPERATION: {map_title}"))
+                        .size(12.0)
+                        .strong()
+                        .color(egui_colors::ACCENT_GOLD),
+                );
+            });
+            ui.add_space(6.0);
+
+            // Classic ET:Legacy split-pane order:
+            // LEFT PANE (~54%): COMMAND MAP + OBJECTIVES / BRIEFING
+            // RIGHT PANE (~46%): TEAM + CLASS + WEAPONS + DEPLOYMENT
+            let total_width = ui.available_width().max(880.0);
+            let spacing = ui.spacing().item_spacing.x;
+            let usable = (total_width - spacing).max(600.0);
+            let left_width = (usable * 0.54).floor();
+            let right_width = (usable - left_width).max(260.0);
+
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(left_width);
+                    et_subwindow(ui, "COMMAND MAP", |ui| match &live_map {
+                        Some(live) => {
+                            spawn_cmd = render_live_command_map(ui, live, &limbo);
+                        }
+                        None => {
+                            render_offline_command_map(ui, &mut limbo, &mut actions);
+                        }
+                    });
+                    ui.add_space(6.0);
+                    et_subwindow(ui, "OBJECTIVES / BRIEFING", |ui| {
+                        render_objectives_briefing(ui, &limbo);
+                    });
+                });
+
+                ui.vertical(|ui| {
+                    ui.set_width(right_width);
+                    et_subwindow(ui, "TEAM", |ui| {
+                        render_team_selector(ui, &mut limbo, &icons, &mut actions);
+                    });
+                    ui.add_space(5.0);
+                    et_subwindow(ui, "CLASS", |ui| {
+                        render_class_selector(ui, &mut limbo, &icons, &mut actions);
+                    });
+                    ui.add_space(5.0);
+                    et_subwindow(ui, "WEAPONS", |ui| {
+                        render_weapon_selector(ui, &mut limbo, &icons, &mut actions);
+                    });
+                    ui.add_space(5.0);
+                    et_subwindow(ui, "DEPLOYMENT", |ui| {
+                        render_deployment_summary(ui, &limbo, &icons, &spawn_label);
+                    });
+                });
+            });
+
+            // Classic ET:Legacy 2-button bottom bar: CANCEL (left) and OK (right).
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if et_button(ui, "CANCEL", egui::vec2(120.0, 26.0)).clicked() {
+                    close_limbo = true;
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close (L)").clicked() {
-                        close_limbo = true;
-                    }
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("DEPLOY / CONFIRM")
-                                    .strong()
-                                    .color(egui_colors::BG_DARK),
-                            )
-                            .fill(egui_colors::ACCENT_GOLD),
-                        )
-                        .clicked()
-                    {
+                    if et_primary_button(ui, "OK", egui::vec2(140.0, 26.0)).clicked() {
                         actions.write(LimboActionEvent::ConfirmAndClose);
                         close_limbo = true;
                     }
                 });
-            });
-            ui.label(
-                egui::RichText::new(&limbo.map_briefing)
-                    .size(12.5)
-                    .color(egui_colors::TEXT_MUTED),
-            );
-            ui.separator();
-
-            ui.columns(2, |cols| {
-                // LEFT COLUMN: Team, 5-Class selector, Primary weapon selector
-                render_loadout_column(&mut cols[0], &mut limbo, &mut actions);
-
-                // RIGHT COLUMN: Interactive Command Map with clickable spawn pins
-                match &live_map {
-                    Some(live) => spawn_cmd = render_live_command_map(&mut cols[1], live, &limbo),
-                    None => render_command_map_column(&mut cols[1], &mut limbo, &mut actions),
-                }
             });
         });
 
@@ -137,37 +288,33 @@ pub fn render_limbo_menu_system(
     }
 }
 
-/// Live command map (`CG_DrawMap` interactive) + spawn buttons. Returns the spawn to select.
+/// Live command map (`CG_DrawMap` interactive) + compact spawnpoint selector buttons.
 fn render_live_command_map(
     ui: &mut egui::Ui,
     map: &LiveMap<'_>,
     limbo: &LimboViewModel,
 ) -> Option<u32> {
-    ui.label(
-        egui::RichText::new("4. COMMAND MAP — CLICK SPAWNPOINT")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-    let side = ui.available_width().clamp(160.0, 400.0);
+    let side = ui.available_width().clamp(220.0, 352.0);
     let icons = collect_map_icons(map.state, &map.live, &map.fireteam, true, true);
     let coords = map.data.effective_coords(map.state);
-    let mut picked = limbo_command_map(
-        ui,
-        egui::vec2(side, side),
-        coords.as_ref(),
-        &map.textures,
-        &icons,
-    )
-    .map(u32::from);
+    let mut picked = None;
 
-    ui.add_space(6.0);
+    ui.vertical_centered(|ui| {
+        picked = limbo_command_map(
+            ui,
+            egui::vec2(side, side),
+            coords.as_ref(),
+            &map.textures,
+            &icons,
+        )
+        .map(u32::from);
+    });
+
+    ui.add_space(5.0);
     let selected = u32::from(map.state.limbo.selected_spawn_point);
     let spectator = matches!(map.live.team, CgTeam::Spectator | CgTeam::Free);
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .selectable_label(selected == 0, "Auto Spawn (0)")
-            .clicked()
-        {
+        if spawn_chip_button(ui, "Auto (0)", selected == 0) {
             picked = Some(0);
         }
         for s in map.state.spawn_points.values() {
@@ -176,13 +323,8 @@ fn render_live_command_map(
             }
             let id = u32::from(s.index);
             let label = format!("#{id} {}", etgold_cvar::strip_colors(&s.name));
-            if ui
-                .selectable_label(
-                    selected == id || limbo.selected_spawn_id == id && selected == 0,
-                    label,
-                )
-                .clicked()
-            {
+            let is_sel = selected == id || (limbo.selected_spawn_id == id && selected == 0);
+            if spawn_chip_button(ui, &label, is_sel) {
                 picked = Some(id);
             }
         }
@@ -190,259 +332,171 @@ fn render_live_command_map(
     picked
 }
 
-fn render_loadout_column(
+/// Offline tactical Command Map with `A`–`H` / `1`–`8` grid coordinates and clickable spawn pins.
+fn render_offline_command_map(
     ui: &mut egui::Ui,
     limbo: &mut LimboViewModel,
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
-    ui.label(
-        egui::RichText::new("1. SELECT TEAM")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-    ui.horizontal(|ui| {
-        for (team, accent) in [
-            (Team::Axis, egui_colors::ACCENT_CRIMSON),
-            (Team::Allies, egui_colors::ACCENT_ALLIES),
-            (Team::Spectator, egui_colors::BORDER_GUNMETAL),
-        ] {
-            let selected = limbo.selected_team == team;
-            let fill = if selected {
-                accent
-            } else {
-                egui_colors::BG_ELEVATED
-            };
-            let btn = egui::Button::new(
-                egui::RichText::new(team.label().to_ascii_uppercase())
-                    .strong()
-                    .color(egui_colors::TEXT_PARCHMENT),
-            )
-            .fill(fill)
-            .min_size(egui::vec2(115.0, 32.0));
-
-            if ui.add(btn).clicked() && limbo.selected_team != team {
-                limbo.selected_team = team;
-                ensure_valid_weapon(limbo);
-                actions.write(LimboActionEvent::JoinTeam(team));
-            }
-        }
-    });
-
-    ui.add_space(10.0);
-    ui.label(
-        egui::RichText::new("2. SELECT CLASS")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-
-    for class in PlayerClass::ALL {
-        let selected = limbo.selected_class == class;
-        let fill = if selected {
-            egui::Color32::from_rgb(0x3a, 0x35, 0x1e)
-        } else {
-            egui_colors::BG_ELEVATED
-        };
-        let stroke = if selected {
-            egui::Stroke::new(1.5, egui_colors::ACCENT_GOLD)
-        } else {
-            egui::Stroke::new(1.0, egui_colors::BORDER_GUNMETAL)
-        };
-
-        let frame = egui::Frame::default()
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(2.0)
-            .inner_margin(egui::Margin::same(6));
-
-        let resp = frame
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("[{}]", class.short_code()))
-                            .monospace()
-                            .strong()
-                            .color(egui_colors::ACCENT_GOLD),
-                    );
-                    ui.label(
-                        egui::RichText::new(class.label())
-                            .strong()
-                            .color(egui_colors::TEXT_PARCHMENT),
-                    );
-                });
-                ui.label(
-                    egui::RichText::new(class.role_summary())
-                        .size(11.5)
-                        .color(egui_colors::TEXT_MUTED),
-                );
-            })
-            .response
-            .interact(egui::Sense::click());
-
-        if resp.clicked() && limbo.selected_class != class {
-            limbo.selected_class = class;
-            ensure_valid_weapon(limbo);
-            actions.write(LimboActionEvent::SelectClass(class));
-        }
-        ui.add_space(3.0);
-    }
-
-    ui.add_space(8.0);
-    ui.label(
-        egui::RichText::new("3. PRIMARY WEAPON")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-
-    let weapons = limbo.selected_class.primary_weapons(limbo.selected_team);
-    ui.horizontal_wrapped(|ui| {
-        for &weapon in weapons {
-            let selected = limbo.selected_weapon == weapon;
-            let fill = if selected {
-                egui_colors::ACCENT_GOLD
-            } else {
-                egui_colors::BG_ELEVATED
-            };
-            let text_col = if selected {
-                egui_colors::BG_DARK
-            } else {
-                egui_colors::TEXT_PARCHMENT
-            };
-            if ui
-                .add(
-                    egui::Button::new(egui::RichText::new(weapon).strong().color(text_col))
-                        .fill(fill),
-                )
-                .clicked()
-            {
-                limbo.selected_weapon = weapon.to_owned();
-                actions.write(LimboActionEvent::SelectWeapon(weapon.to_owned()));
-            }
-        }
-    });
-}
-
-fn render_command_map_column(
-    ui: &mut egui::Ui,
-    limbo: &mut LimboViewModel,
-    actions: &mut MessageWriter<LimboActionEvent>,
-) {
-    ui.label(
-        egui::RichText::new("4. COMMAND MAP — CLICK SPAWNPOINT")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-
-    let map_size = egui::vec2(ui.available_width().min(400.0), 360.0);
-    let (rect, response) = ui.allocate_exact_size(map_size, egui::Sense::click());
-    let painter = ui.painter_at(rect);
-
-    // Tactical olive topographic backdrop + grid
-    painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(0x16, 0x1d, 0x14));
-    let grid_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x25, 0x30, 0x22));
-    for i in 1..6 {
-        let t = i as f32 / 6.0;
-        let x = rect.left() + rect.width() * t;
-        let y = rect.top() + rect.height() * t;
-        painter.line_segment(
-            [egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())],
-            grid_stroke,
-        );
-        painter.line_segment(
-            [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-            grid_stroke,
-        );
-    }
-    painter.rect_stroke(
-        rect,
-        2.0,
-        egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL),
-        egui::StrokeKind::Inside,
-    );
-
-    // Draw objective, hazard, and teammate markers
-    for marker in &limbo.markers {
-        let pos = map_norm_to_screen(rect, marker.norm_pos);
-        let (color, glyph, radius) = match marker.kind {
-            MapMarkerKind::Objective => (egui_colors::ACCENT_GOLD, "OBJ", 8.0),
-            MapMarkerKind::Teammate => (team_egui_color(marker.team), "•", 5.0),
-            MapMarkerKind::LocalPlayer => (egui_colors::ACCENT_COMPATIBLE, "YOU", 6.5),
-            MapMarkerKind::Hazard => (egui_colors::ACCENT_CRIMSON, "!", 7.5),
-        };
-        painter.circle_filled(pos, radius, color);
-        painter.text(
-            pos + egui::vec2(0.0, -radius - 8.0),
-            egui::Align2::CENTER_CENTER,
-            format!("{glyph}: {}", marker.label),
-            egui::FontId::proportional(10.5),
-            egui_colors::TEXT_PARCHMENT,
-        );
-    }
-
-    // Draw clickable spawnpoint pins
-    let click_pos = response
-        .clicked()
-        .then(|| response.interact_pointer_pos())
-        .flatten();
+    let side = ui.available_width().clamp(220.0, 352.0);
     let mut clicked_spawn: Option<u32> = None;
 
-    for pin in &limbo.spawn_points {
-        let pos = map_norm_to_screen(rect, pin.norm_pos);
-        let is_selected = limbo.selected_spawn_id == pin.id;
-        let pin_color = team_egui_color(pin.team);
-        let radius = if is_selected { 11.0 } else { 8.5 };
+    ui.vertical_centered(|ui| {
+        let (outer, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+        let painter = ui.painter_at(outer);
 
-        painter.circle_filled(pos, radius, pin_color);
-        painter.circle_stroke(
-            pos,
-            radius + 2.0,
-            egui::Stroke::new(
-                if is_selected { 2.5 } else { 1.0 },
+        // Reserve 16px top/left strips for A-H and 1-8 tactical grid labels.
+        let axis_pad = 16.0;
+        let map_rect = egui::Rect::from_min_max(
+            egui::pos2(outer.left() + axis_pad, outer.top() + axis_pad),
+            outer.max,
+        );
+
+        // Backdrop and grid header bars.
+        painter.rect_filled(outer, egui::CornerRadius::ZERO, egui_colors::ET_TAB_BG);
+        painter.rect_filled(
+            map_rect,
+            egui::CornerRadius::ZERO,
+            egui::Color32::from_rgb(0x16, 0x1d, 0x14),
+        );
+
+        let cols = GRID_COL_LABELS.len();
+        let rows = GRID_ROW_LABELS.len();
+        let col_w = map_rect.width() / cols as f32;
+        let row_h = map_rect.height() / rows as f32;
+        let grid_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgb(0x25, 0x30, 0x22));
+
+        for col in 0..cols {
+            let x = map_rect.left() + col as f32 * col_w;
+            if col > 0 {
+                painter.line_segment(
+                    [egui::pos2(x, map_rect.top()), egui::pos2(x, map_rect.bottom())],
+                    grid_stroke,
+                );
+            }
+            if let Some(label) = grid_col_label(col) {
+                painter.text(
+                    egui::pos2(x + col_w * 0.5, outer.top() + axis_pad * 0.5),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::monospace(9.5),
+                    egui_colors::ET_TEXT_HEADER,
+                );
+            }
+        }
+
+        for row in 0..rows {
+            let y = map_rect.top() + row as f32 * row_h;
+            if row > 0 {
+                painter.line_segment(
+                    [egui::pos2(map_rect.left(), y), egui::pos2(map_rect.right(), y)],
+                    grid_stroke,
+                );
+            }
+            if let Some(label) = grid_row_label(row) {
+                painter.text(
+                    egui::pos2(outer.left() + axis_pad * 0.5, y + row_h * 0.5),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::monospace(9.5),
+                    egui_colors::ET_TEXT_HEADER,
+                );
+            }
+        }
+
+        painter.rect_stroke(
+            map_rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        painter.rect_stroke(
+            outer,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+            egui::StrokeKind::Inside,
+        );
+
+        // Objective, hazard, and teammate markers.
+        for marker in &limbo.markers {
+            let pos = map_norm_to_screen(map_rect, marker.norm_pos);
+            let (color, glyph, radius) = match marker.kind {
+                MapMarkerKind::Objective => (egui_colors::ACCENT_GOLD, "OBJ", 7.5),
+                MapMarkerKind::Teammate => (team_egui_color(marker.team), "•", 4.5),
+                MapMarkerKind::LocalPlayer => (egui_colors::ACCENT_COMPATIBLE, "YOU", 6.0),
+                MapMarkerKind::Hazard => (egui_colors::ACCENT_CRIMSON, "!", 7.0),
+            };
+            painter.circle_filled(pos, radius, color);
+            painter.text(
+                pos + egui::vec2(0.0, -radius - 7.5),
+                egui::Align2::CENTER_CENTER,
+                format!("{glyph}: {}", marker.label),
+                egui::FontId::proportional(10.0),
+                egui_colors::TEXT_PARCHMENT,
+            );
+        }
+
+        // Clickable spawnpoint pins.
+        let click_pos = response
+            .clicked()
+            .then(|| response.interact_pointer_pos())
+            .flatten();
+
+        for pin in &limbo.spawn_points {
+            let pos = map_norm_to_screen(map_rect, pin.norm_pos);
+            let is_selected = limbo.selected_spawn_id == pin.id;
+            let pin_color = team_egui_color(pin.team);
+            let radius = if is_selected { 10.5 } else { 8.0 };
+
+            painter.circle_filled(pos, radius, pin_color);
+            painter.circle_stroke(
+                pos,
+                radius + 2.0,
+                egui::Stroke::new(
+                    if is_selected { 2.0 } else { 1.0 },
+                    if is_selected {
+                        egui_colors::ACCENT_GOLD
+                    } else {
+                        egui_colors::TEXT_PARCHMENT
+                    },
+                ),
+            );
+            painter.text(
+                pos,
+                egui::Align2::CENTER_CENTER,
+                format!("{}", pin.id),
+                egui::FontId::monospace(10.0),
+                egui_colors::TEXT_PARCHMENT,
+            );
+            painter.text(
+                pos + egui::vec2(0.0, radius + 9.0),
+                egui::Align2::CENTER_CENTER,
+                &pin.name,
+                egui::FontId::proportional(10.5),
                 if is_selected {
                     egui_colors::ACCENT_GOLD
                 } else {
                     egui_colors::TEXT_PARCHMENT
                 },
-            ),
-        );
-        painter.text(
-            pos,
-            egui::Align2::CENTER_CENTER,
-            format!("{}", pin.id),
-            egui::FontId::monospace(10.5),
-            egui_colors::TEXT_PARCHMENT,
-        );
-        painter.text(
-            pos + egui::vec2(0.0, radius + 10.0),
-            egui::Align2::CENTER_CENTER,
-            &pin.name,
-            egui::FontId::proportional(11.0),
-            if is_selected {
-                egui_colors::ACCENT_GOLD
-            } else {
-                egui_colors::TEXT_PARCHMENT
-            },
-        );
+            );
 
-        if let Some(cp) = click_pos
-            && cp.distance(pos) <= 18.0
-        {
-            clicked_spawn = Some(pin.id);
+            if let Some(cp) = click_pos
+                && cp.distance(pos) <= 18.0
+            {
+                clicked_spawn = Some(pin.id);
+            }
         }
-    }
+    });
 
     if let Some(spawn_id) = clicked_spawn {
         limbo.selected_spawn_id = spawn_id;
         actions.write(LimboActionEvent::SelectSpawn(spawn_id));
     }
 
-    ui.add_space(6.0);
-    // Fallback explicit spawn buttons for quick keyboard/accessibility selection
+    ui.add_space(5.0);
+    // Compact spawnpoint selector buttons right below the Command Map.
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .selectable_label(limbo.selected_spawn_id == 0, "Auto Spawn (0)")
-            .clicked()
-        {
+        if spawn_chip_button(ui, "Auto (0)", limbo.selected_spawn_id == 0) {
             limbo.selected_spawn_id = 0;
             actions.write(LimboActionEvent::SelectSpawn(0));
         }
@@ -452,15 +506,386 @@ fn render_command_map_column(
             .map(|p| (p.id, p.name.clone()))
             .collect();
         for (id, name) in pins {
-            if ui
-                .selectable_label(limbo.selected_spawn_id == id, format!("#{id} {name}"))
-                .clicked()
-            {
+            let label = format!("#{id} {name}");
+            if spawn_chip_button(ui, &label, limbo.selected_spawn_id == id) {
                 limbo.selected_spawn_id = id;
                 actions.write(LimboActionEvent::SelectSpawn(id));
             }
         }
     });
+}
+
+fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    let fill = if selected {
+        egui_colors::ET_BUTTON_PRIMARY
+    } else {
+        egui_colors::ET_BUTTON_BG
+    };
+    let stroke = if selected {
+        egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD)
+    } else {
+        egui::Stroke::new(1.0, egui_colors::ET_BORDER)
+    };
+    let text_color = if selected {
+        egui_colors::TEXT_PARCHMENT
+    } else {
+        egui_colors::ET_TEXT_BUTTON
+    };
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).size(11.0).strong().color(text_color))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::ZERO)
+            .min_size(egui::vec2(0.0, 20.0)),
+    )
+    .clicked()
+}
+
+/// Scrollable mission briefing and objective summary below the Command Map.
+fn render_objectives_briefing(ui: &mut egui::Ui, limbo: &LimboViewModel) {
+    egui::ScrollArea::vertical()
+        .id_salt("limbo_briefing_scroll")
+        .max_height(96.0)
+        .show(ui, |ui| {
+            if limbo.map_briefing.trim().is_empty() {
+                ui.label(
+                    egui::RichText::new("No mission briefing available for this operation.")
+                        .size(11.5)
+                        .color(egui_colors::TEXT_MUTED),
+                );
+            } else {
+                ui.label(
+                    egui::RichText::new(&limbo.map_briefing)
+                        .size(11.5)
+                        .color(egui_colors::TEXT_PARCHMENT),
+                );
+            }
+
+            let objectives: Vec<&str> = limbo
+                .markers
+                .iter()
+                .filter(|m| m.kind == MapMarkerKind::Objective)
+                .map(|m| m.label.as_str())
+                .collect();
+            if !objectives.is_empty() {
+                ui.add_space(4.0);
+                for obj in objectives {
+                    ui.label(
+                        egui::RichText::new(format!("• {obj}"))
+                            .size(11.0)
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                }
+            }
+        });
+}
+
+/// Axis / Allies / Spectator rectangular buttons with stock `gfx/limbo/flag_*` icons.
+fn render_team_selector(
+    ui: &mut egui::Ui,
+    limbo: &mut LimboViewModel,
+    icons: &LimboIcons,
+    actions: &mut MessageWriter<LimboActionEvent>,
+) {
+    let spacing = ui.spacing().item_spacing.x;
+    let btn_width = ((ui.available_width() - 2.0 * spacing) / 3.0).max(80.0);
+
+    ui.horizontal(|ui| {
+        for (team, accent) in [
+            (Team::Axis, egui_colors::ACCENT_CRIMSON),
+            (Team::Allies, egui_colors::ACCENT_ALLIES),
+            (Team::Spectator, egui_colors::ACCENT_GOLD),
+        ] {
+            let selected = limbo.selected_team == team;
+            let fill = if selected {
+                selected_team_fill(team)
+            } else {
+                egui_colors::ET_BUTTON_BG
+            };
+            let stroke = if selected {
+                egui::Stroke::new(1.5, accent)
+            } else {
+                egui::Stroke::new(1.0, egui_colors::ET_BORDER)
+            };
+
+            let frame = egui::Frame::new()
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(egui::CornerRadius::ZERO)
+                .inner_margin(egui::Margin::symmetric(6, 4));
+
+            let resp = frame
+                .show(ui, |ui| {
+                    ui.set_width((btn_width - 14.0).max(60.0));
+                    ui.set_min_height(22.0);
+                    ui.horizontal(|ui| {
+                        if let Some((tex, nat)) = icons.team_flag(team) {
+                            let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+                        }
+                        ui.label(
+                            egui::RichText::new(team.label().to_ascii_uppercase())
+                                .size(11.5)
+                                .strong()
+                                .color(if selected {
+                                    egui_colors::TEXT_PARCHMENT
+                                } else {
+                                    egui_colors::ET_TEXT_BUTTON
+                                }),
+                        );
+                    });
+                })
+                .response
+                .interact(egui::Sense::click());
+
+            if resp.clicked() && select_team(limbo, team) {
+                actions.write(LimboActionEvent::JoinTeam(team));
+            }
+        }
+    });
+}
+
+/// 5-class selector cards with stock `gfx/limbo/ic_*` icons (24x24) or `[S]`..`[C]` fallback.
+fn render_class_selector(
+    ui: &mut egui::Ui,
+    limbo: &mut LimboViewModel,
+    icons: &LimboIcons,
+    actions: &mut MessageWriter<LimboActionEvent>,
+) {
+    for (idx, class) in PlayerClass::ALL.into_iter().enumerate() {
+        let selected = limbo.selected_class == class;
+        let fill = if selected {
+            egui_colors::ET_BUTTON_PRIMARY
+        } else {
+            egui_colors::ET_BUTTON_BG
+        };
+        let stroke = if selected {
+            egui::Stroke::new(1.5, egui_colors::ACCENT_GOLD)
+        } else {
+            egui::Stroke::new(1.0, egui_colors::ET_BORDER)
+        };
+
+        let frame = egui::Frame::new()
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(egui::CornerRadius::ZERO)
+            .inner_margin(egui::Margin::symmetric(6, 4));
+
+        let resp = frame
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if let Some((tex, _)) = icons.class_icon(class) {
+                        ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                            tex,
+                            egui::vec2(24.0, 24.0),
+                        )));
+                    } else {
+                        ui.label(
+                            egui::RichText::new(class_fallback_badge(class))
+                                .monospace()
+                                .size(12.5)
+                                .strong()
+                                .color(egui_colors::ACCENT_GOLD),
+                        );
+                    }
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(class.label())
+                                .size(12.0)
+                                .strong()
+                                .color(egui_colors::TEXT_PARCHMENT),
+                        );
+                        ui.label(
+                            egui::RichText::new(class.role_summary())
+                                .size(10.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                    });
+                });
+            })
+            .response
+            .interact(egui::Sense::click());
+
+        if resp.clicked() && select_class(limbo, class) {
+            actions.write(LimboActionEvent::SelectClass(class));
+        }
+        if idx + 1 < PlayerClass::ALL.len() {
+            ui.add_space(3.0);
+        }
+    }
+}
+
+/// Primary weapon selector buttons displaying stock `icons/iconw_*_1_select` silhouettes.
+fn render_weapon_selector(
+    ui: &mut egui::Ui,
+    limbo: &mut LimboViewModel,
+    icons: &LimboIcons,
+    actions: &mut MessageWriter<LimboActionEvent>,
+) {
+    let weapons = limbo.selected_class.primary_weapons(limbo.selected_team);
+    ui.horizontal_wrapped(|ui| {
+        for &weapon in weapons {
+            let selected = limbo.selected_weapon == weapon;
+            let fill = if selected {
+                egui_colors::ET_BUTTON_PRIMARY
+            } else {
+                egui_colors::ET_BUTTON_BG
+            };
+            let stroke = if selected {
+                egui::Stroke::new(1.5, egui_colors::ACCENT_GOLD)
+            } else {
+                egui::Stroke::new(1.0, egui_colors::ET_BORDER)
+            };
+
+            let frame = egui::Frame::new()
+                .fill(fill)
+                .stroke(stroke)
+                .corner_radius(egui::CornerRadius::ZERO)
+                .inner_margin(egui::Margin::symmetric(6, 4));
+
+            let resp = frame
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        if let Some((tex, nat)) = icons.weapon_icon(weapon) {
+                            let sz = fit_image_size(nat, egui::vec2(44.0, 18.0));
+                            ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+                        }
+                        ui.label(
+                            egui::RichText::new(weapon)
+                                .size(11.5)
+                                .strong()
+                                .color(if selected {
+                                    egui_colors::ACCENT_GOLD
+                                } else {
+                                    egui_colors::ET_TEXT_BUTTON
+                                }),
+                        );
+                    });
+                })
+                .response
+                .interact(egui::Sense::click());
+
+            if resp.clicked() {
+                limbo.selected_weapon = weapon.to_owned();
+                actions.write(LimboActionEvent::SelectWeapon(weapon.to_owned()));
+            }
+        }
+    });
+}
+
+/// Compact deployment summary card showing selected team flag, class icon, weapon silhouette,
+/// and active spawnpoint.
+fn render_deployment_summary(
+    ui: &mut egui::Ui,
+    limbo: &LimboViewModel,
+    icons: &LimboIcons,
+    spawn_label: &str,
+) {
+    ui.horizontal_wrapped(|ui| {
+        if let Some((tex, nat)) = icons.team_flag(limbo.selected_team) {
+            let sz = fit_image_size(nat, egui::vec2(26.0, 18.0));
+            ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+        }
+        ui.label(
+            egui::RichText::new(limbo.selected_team.label().to_ascii_uppercase())
+                .size(11.5)
+                .strong()
+                .color(team_egui_color(limbo.selected_team)),
+        );
+        ui.label(egui::RichText::new("|").color(egui_colors::ET_BORDER));
+
+        if let Some((tex, _)) = icons.class_icon(limbo.selected_class) {
+            ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                tex,
+                egui::vec2(20.0, 20.0),
+            )));
+        } else {
+            ui.label(
+                egui::RichText::new(class_fallback_badge(limbo.selected_class))
+                    .monospace()
+                    .size(11.5)
+                    .strong()
+                    .color(egui_colors::ACCENT_GOLD),
+            );
+        }
+        ui.label(
+            egui::RichText::new(limbo.selected_class.label())
+                .size(11.5)
+                .strong()
+                .color(egui_colors::TEXT_PARCHMENT),
+        );
+        ui.label(egui::RichText::new("|").color(egui_colors::ET_BORDER));
+
+        if let Some((tex, nat)) = icons.weapon_icon(&limbo.selected_weapon) {
+            let sz = fit_image_size(nat, egui::vec2(40.0, 16.0));
+            ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
+        }
+        ui.label(
+            egui::RichText::new(&limbo.selected_weapon)
+                .size(11.5)
+                .color(egui_colors::ACCENT_GOLD),
+        );
+    });
+    ui.add_space(2.0);
+    ui.label(
+        egui::RichText::new(format!("Spawn Point: {spawn_label}"))
+            .size(11.0)
+            .color(egui_colors::TEXT_MUTED),
+    );
+}
+
+#[must_use]
+fn active_spawn_label(live_map: Option<&LiveMap<'_>>, limbo: &LimboViewModel) -> String {
+    if let Some(live) = live_map {
+        let id = u32::from(live.state.limbo.selected_spawn_point);
+        if id == 0 {
+            return "Auto (0)".to_owned();
+        }
+        if let Some(s) = live
+            .state
+            .spawn_points
+            .values()
+            .find(|s| u32::from(s.index) == id)
+        {
+            return format!("#{id} {}", etgold_cvar::strip_colors(&s.name));
+        }
+        return format!("#{id}");
+    }
+    if limbo.selected_spawn_id == 0 {
+        return "Auto (0)".to_owned();
+    }
+    if let Some(pin) = limbo
+        .spawn_points
+        .iter()
+        .find(|p| p.id == limbo.selected_spawn_id)
+    {
+        format!("#{} {}", pin.id, pin.name)
+    } else {
+        format!("#{}", limbo.selected_spawn_id)
+    }
+}
+
+/// Applies a team selection change to `limbo`, ensuring the primary weapon remains valid.
+/// Returns `true` when the team changed.
+fn select_team(limbo: &mut LimboViewModel, team: Team) -> bool {
+    if limbo.selected_team == team {
+        return false;
+    }
+    limbo.selected_team = team;
+    ensure_valid_weapon(limbo);
+    true
+}
+
+/// Applies a class selection change to `limbo`, ensuring the primary weapon remains valid.
+/// Returns `true` when the class changed.
+fn select_class(limbo: &mut LimboViewModel, class: PlayerClass) -> bool {
+    if limbo.selected_class == class {
+        return false;
+    }
+    limbo.selected_class = class;
+    ensure_valid_weapon(limbo);
+    true
 }
 
 fn ensure_valid_weapon(limbo: &mut LimboViewModel) {
@@ -472,6 +897,46 @@ fn ensure_valid_weapon(limbo: &mut LimboViewModel) {
     }
 }
 
+/// Column label (`A`–`H`) for the tactical command map grid.
+#[must_use]
+pub fn grid_col_label(index: usize) -> Option<&'static str> {
+    GRID_COL_LABELS.get(index).copied()
+}
+
+/// Row label (`1`–`8`) for the tactical command map grid.
+#[must_use]
+pub fn grid_row_label(index: usize) -> Option<&'static str> {
+    GRID_ROW_LABELS.get(index).copied()
+}
+
+/// Combined grid coordinate label (e.g. `"A1"`..`"H8"`).
+#[must_use]
+pub fn grid_coord_label(col: usize, row: usize) -> Option<String> {
+    Some(format!("{}{}", grid_col_label(col)?, grid_row_label(row)?))
+}
+
+/// Compact `[S]`/`[M]`/`[E]`/`[F]`/`[C]` fallback emblem when stock `gfx/limbo/ic_*` art is absent.
+#[must_use]
+const fn class_fallback_badge(class: PlayerClass) -> &'static str {
+    match class {
+        PlayerClass::Soldier => "[S]",
+        PlayerClass::Medic => "[M]",
+        PlayerClass::Engineer => "[E]",
+        PlayerClass::FieldOps => "[F]",
+        PlayerClass::CovertOps => "[C]",
+    }
+}
+
+#[must_use]
+fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
+    if natural.x <= 0.0 || natural.y <= 0.0 {
+        return max_size;
+    }
+    let scale = (max_size.x / natural.x).min(max_size.y / natural.y);
+    egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0))
+}
+
+#[must_use]
 fn map_norm_to_screen(rect: egui::Rect, norm_pos: [f32; 2]) -> egui::Pos2 {
     egui::pos2(
         rect.left() + norm_pos[0].clamp(0.05, 0.95) * rect.width(),
@@ -479,10 +944,113 @@ fn map_norm_to_screen(rect: egui::Rect, norm_pos: [f32; 2]) -> egui::Pos2 {
     )
 }
 
-fn team_egui_color(team: Team) -> egui::Color32 {
+#[must_use]
+const fn team_egui_color(team: Team) -> egui::Color32 {
     match team {
         Team::Axis => egui_colors::ACCENT_CRIMSON,
         Team::Allies => egui_colors::ACCENT_ALLIES,
         Team::Spectator => egui_colors::TEXT_MUTED,
+    }
+}
+
+#[must_use]
+const fn selected_team_fill(team: Team) -> egui::Color32 {
+    match team {
+        Team::Axis => egui::Color32::from_rgba_unmultiplied(120, 26, 22, 185),
+        Team::Allies => egui::Color32::from_rgba_unmultiplied(34, 72, 118, 185),
+        Team::Spectator => egui_colors::ET_BUTTON_PRIMARY,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ensure_valid_weapon_resets_incompatible_weapon() {
+        let mut limbo = LimboViewModel {
+            selected_team: Team::Allies,
+            selected_class: PlayerClass::Soldier,
+            selected_weapon: "Thompson".to_owned(),
+            ..Default::default()
+        };
+        // Valid weapon is preserved.
+        ensure_valid_weapon(&mut limbo);
+        assert_eq!(limbo.selected_weapon, "Thompson");
+
+        // Switching to Axis makes Thompson invalid -> resets to MP40.
+        limbo.selected_team = Team::Axis;
+        ensure_valid_weapon(&mut limbo);
+        assert_eq!(limbo.selected_weapon, "MP40");
+
+        // Switching to Covert Ops makes MP40 invalid -> resets to Sten.
+        limbo.selected_class = PlayerClass::CovertOps;
+        ensure_valid_weapon(&mut limbo);
+        assert_eq!(limbo.selected_weapon, "Sten");
+    }
+
+    #[test]
+    fn map_norm_to_screen_projects_and_clamps() {
+        let rect = egui::Rect::from_min_size(egui::pos2(100.0, 50.0), egui::vec2(200.0, 200.0));
+
+        let center = map_norm_to_screen(rect, [0.5, 0.5]);
+        assert!((center.x - 200.0).abs() < 1e-4);
+        assert!((center.y - 150.0).abs() < 1e-4);
+
+        let clamped_min = map_norm_to_screen(rect, [-0.5, 0.0]);
+        assert!((clamped_min.x - 110.0).abs() < 1e-4);
+        assert!((clamped_min.y - 60.0).abs() < 1e-4);
+
+        let clamped_max = map_norm_to_screen(rect, [1.5, 1.0]);
+        assert!((clamped_max.x - 290.0).abs() < 1e-4);
+        assert!((clamped_max.y - 240.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn grid_label_helpers_cover_a_to_h_and_1_to_8() {
+        let cols: Vec<&str> = (0..8).filter_map(grid_col_label).collect();
+        assert_eq!(cols, vec!["A", "B", "C", "D", "E", "F", "G", "H"]);
+        assert_eq!(grid_col_label(8), None);
+
+        let rows: Vec<&str> = (0..8).filter_map(grid_row_label).collect();
+        assert_eq!(rows, vec!["1", "2", "3", "4", "5", "6", "7", "8"]);
+        assert_eq!(grid_row_label(8), None);
+
+        assert_eq!(grid_coord_label(0, 0).as_deref(), Some("A1"));
+        assert_eq!(grid_coord_label(7, 7).as_deref(), Some("H8"));
+        assert_eq!(grid_coord_label(8, 0), None);
+        assert_eq!(grid_coord_label(0, 8), None);
+    }
+
+    #[test]
+    fn team_and_class_selection_state_transitions() {
+        let mut limbo = LimboViewModel::default();
+        assert_eq!(limbo.selected_team, Team::Allies);
+        assert_eq!(limbo.selected_class, PlayerClass::Soldier);
+
+        // Selecting the already-active team/class is a no-op.
+        assert!(!select_team(&mut limbo, Team::Allies));
+        assert!(!select_class(&mut limbo, PlayerClass::Soldier));
+
+        // Switching to Axis updates team and primary weapon.
+        assert!(select_team(&mut limbo, Team::Axis));
+        assert_eq!(limbo.selected_team, Team::Axis);
+        assert_eq!(limbo.selected_weapon, "MP40");
+
+        // Switching to Engineer keeps MP40 (valid for Axis Engineer).
+        assert!(select_class(&mut limbo, PlayerClass::Engineer));
+        assert_eq!(limbo.selected_class, PlayerClass::Engineer);
+        assert_eq!(limbo.selected_weapon, "MP40");
+
+        // Switching to Covert Ops switches to Sten.
+        assert!(select_class(&mut limbo, PlayerClass::CovertOps));
+        assert_eq!(limbo.selected_weapon, "Sten");
+
+        // Single-letter class fallback emblems match expected codes.
+        let badges: Vec<&str> = PlayerClass::ALL
+            .into_iter()
+            .map(class_fallback_badge)
+            .collect();
+        assert_eq!(badges, vec!["[S]", "[M]", "[E]", "[F]", "[C]"]);
     }
 }

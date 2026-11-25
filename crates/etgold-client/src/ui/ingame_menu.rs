@@ -1,8 +1,10 @@
-//! In-game Esc menu (#88): resume, limbo, callvote hub (map / players / misc), in-game server
-//! info, favourite toggle, options, referee / rcon panel, and confirmed disconnect / quit.
+//! In-game Esc menu (#88, #115): resume, limbo, callvote hub (map / players / misc), in-game
+//! server info, favourite toggle, options, referee / rcon panel, and confirmed disconnect / exit.
 //!
-//! After ET:Legacy `etmain/ui/ingame_main.menu`, `ingame_vote*.menu`, `ingame_serverinfo.menu`,
-//! `ingame_disconnect.menu` and `quit.menu`.
+//! Styled after ET:Legacy `etmain/ui/ingame_main.menu`, `ingame_vote*.menu`,
+//! `ingame_serverinfo.menu`, `ingame_disconnect.menu` and `quit.menu`: the main menu docks at the
+//! top-left with the stock ET/ET:Legacy small logo and red version stamp directly beneath, while
+//! subpages open as centered sharp-bordered ET subwindows.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
@@ -15,11 +17,22 @@ use crate::input::{ConsoleCommandEvent, InputState};
 use crate::ui::browser::{BrowserExtras, GAMETYPES, render_server_details};
 use crate::ui::settings::SettingsDraft;
 use crate::ui::state::{CvarStore, ServerBrowserState, UiOverlays, UiScreen};
-use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
+    label_quake_colored,
+};
+use crate::ui::vfs_assets::{UiVfsImages, egui_texture, preferred_small_logo};
 use crate::ui::vote_menu::{
     self, CS_SERVERTOGGLES, MAP_VOTES, MISC_VOTES, PLAYER_REF_ACTIONS, PLAYER_VOTES,
     REFEREE_ACTIONS, callvote_command, clean_player_name, ref_command, vote_button,
 };
+
+/// Docked main menu outer width in logical pixels (`ui/ingame_main.menu` parity).
+const MAIN_MENU_INNER_WIDTH: f32 = 218.0;
+/// Top-left anchor offset for the docked main Esc menu.
+const MAIN_MENU_OFFSET: egui::Vec2 = egui::Vec2::new(24.0, 24.0);
+/// Standard stacked button size for the docked main Esc menu.
+const MAIN_BUTTON_SIZE: egui::Vec2 = egui::Vec2::new(MAIN_MENU_INNER_WIDTH, 24.0);
 
 /// Page of the in-game menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -156,6 +169,35 @@ fn ingame_menu_commands_system(
     }
 }
 
+/// Returns the parent page navigated to when pressing Esc or clicking `BACK` on a subpage.
+#[must_use]
+const fn parent_page(page: IngamePage) -> IngamePage {
+    match page {
+        IngamePage::VoteMap | IngamePage::VotePlayers | IngamePage::VoteMisc => IngamePage::Vote,
+        _ => IngamePage::Main,
+    }
+}
+
+/// Label for the server favourite toggle button in the docked main Esc menu.
+#[must_use]
+const fn favorite_button_label(is_favorite: bool) -> &'static str {
+    if is_favorite {
+        "REMOVE FAVORITE"
+    } else {
+        "FAVORITE"
+    }
+}
+
+/// Scales `natural` to fit inside `max_size` while preserving aspect ratio.
+#[must_use]
+fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
+    if natural.x <= 0.0 || natural.y <= 0.0 {
+        return max_size;
+    }
+    let scale = (max_size.x / natural.x).min(max_size.y / natural.y);
+    egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0))
+}
+
 /// `Update` (before the HUD's Esc handling): Esc closes the topmost overlay, steps back a menu
 /// page, or toggles the in-game menu.
 pub fn ingame_menu_escape_system(
@@ -196,12 +238,7 @@ pub fn ingame_menu_escape_system(
     } else if menu.page == IngamePage::Main {
         menu.close();
     } else {
-        menu.page = match menu.page {
-            IngamePage::VoteMap | IngamePage::VotePlayers | IngamePage::VoteMisc => {
-                IngamePage::Vote
-            }
-            _ => IngamePage::Main,
-        };
+        menu.page = parent_page(menu.page);
     }
 }
 
@@ -223,7 +260,8 @@ struct LiveServer {
     status_players: Vec<StatusPlayer>,
 }
 
-fn team_label(team: etgold_cgame::Team) -> &'static str {
+#[must_use]
+const fn team_label(team: etgold_cgame::Team) -> &'static str {
     match team {
         etgold_cgame::Team::Axis => "Axis",
         etgold_cgame::Team::Allies => "Allies",
@@ -290,11 +328,6 @@ fn load_map_lists(menu: &mut IngameMenuState, session: &ClientGameSession) {
     menu.campaigns = campaigns;
 }
 
-fn menu_button(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.add(egui::Button::new(egui::RichText::new(label).strong()).min_size(egui::vec2(240.0, 30.0)))
-        .clicked()
-}
-
 /// Renders the in-game menu.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_ingame_menu_system(
@@ -305,6 +338,7 @@ pub fn render_ingame_menu_system(
     mut browser: ResMut<ServerBrowserState>,
     mut extras: ResMut<BrowserExtras>,
     session: Option<Res<ClientGameSession>>,
+    ui_images: Option<Res<UiVfsImages>>,
     mut cvars: ResMut<CvarStore>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsoleCommandEvent>,
@@ -315,6 +349,18 @@ pub fn render_ingame_menu_system(
     let Some(session) = session else {
         return;
     };
+
+    // Register stock small logo (`ui/assets/etl_logo` fallback `ui/assets/et_logo`) before
+    // borrowing the egui context.
+    let small_logo = (menu.page == IngamePage::Main)
+        .then(|| {
+            ui_images.as_deref().and_then(|imgs| {
+                let path = preferred_small_logo(imgs);
+                egui_texture(&mut contexts, imgs, path)
+            })
+        })
+        .flatten();
+
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -324,440 +370,29 @@ pub fn render_ingame_menu_system(
     let mut close = false;
     let menu = &mut *menu;
 
-    let title = match menu.page {
-        IngamePage::Main => "MENU",
-        IngamePage::Vote => "CALL VOTE",
-        IngamePage::VoteMap => "CALL VOTE — MAP",
-        IngamePage::VotePlayers => "CALL VOTE — PLAYERS",
-        IngamePage::VoteMisc => "CALL VOTE — MISC",
-        IngamePage::Referee => "REFEREE / RCON",
-        IngamePage::ServerInfo => "SERVER INFO",
-        IngamePage::ConfirmDisconnect => "DISCONNECT",
-        IngamePage::ConfirmQuit => "QUIT",
-    };
-
-    egui::Window::new(title)
-        .id(egui::Id::new("ingame_menu"))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            if !matches!(menu.page, IngamePage::Main) && ui.button("← Back").clicked() {
-                menu.page = match menu.page {
-                    IngamePage::VoteMap | IngamePage::VotePlayers | IngamePage::VoteMisc => {
-                        IngamePage::Vote
-                    }
-                    _ => IngamePage::Main,
-                };
-            }
-            match menu.page {
-                IngamePage::Main => {
-                    ui.vertical_centered(|ui| {
-                        if menu_button(ui, "RESUME") {
-                            close = true;
-                        }
-                        if menu_button(ui, "LIMBO MENU") {
-                            overlays.show_limbo = true;
-                            close = true;
-                        }
-                        if menu_button(ui, "VOTE") {
-                            menu.page = IngamePage::Vote;
-                        }
-                        if menu_button(ui, "SERVER INFO") {
-                            menu.page = IngamePage::ServerInfo;
-                        }
-                        if let Some(addr) = live.address {
-                            let fav = browser.is_favorite(addr);
-                            if menu_button(
-                                ui,
-                                if fav {
-                                    "★ REMOVE FAVOURITE"
-                                } else {
-                                    "☆ ADD TO FAVOURITES"
-                                },
-                            ) {
-                                if browser.toggle_favorite(addr) {
-                                    let name =
-                                        live.serverinfo.get("sv_hostname").unwrap_or_default();
-                                    extras.favourite_names.insert(addr, name.to_owned());
-                                } else {
-                                    extras.favourite_names.remove(&addr);
-                                }
-                            }
-                        }
-                        if menu_button(ui, "OPTIONS") {
-                            overlays.show_settings = true;
-                        }
-                        if menu_button(ui, "REFEREE / RCON") {
-                            menu.page = IngamePage::Referee;
-                        }
-                        if menu_button(ui, "DISCONNECT") {
-                            menu.page = IngamePage::ConfirmDisconnect;
-                        }
-                        if menu_button(ui, "QUIT") {
-                            menu.page = IngamePage::ConfirmQuit;
-                        }
-                    });
-                }
-                IngamePage::Vote => {
-                    ui.vertical_centered(|ui| {
-                        if menu_button(ui, "MAP") {
-                            menu.page = IngamePage::VoteMap;
-                        }
-                        if menu_button(ui, "PLAYERS") {
-                            menu.page = IngamePage::VotePlayers;
-                        }
-                        if menu_button(ui, "MISC") {
-                            menu.page = IngamePage::VoteMisc;
-                        }
-                    });
-                }
-                IngamePage::VoteMap => {
-                    if !menu.lists_loaded {
-                        load_map_lists(menu, &session);
-                    }
-                    let disabled = live.disabled_votes;
-                    let map_ok = vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_MAP);
-                    ui.horizontal(|ui| {
-                        ui.label("Filter:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut menu.map_filter).desired_width(160.0),
-                        );
-                    });
-                    ui.columns(2, |cols| {
-                        vote_menu::heading(&mut cols[0], "MAPS");
-                        let needle = menu.map_filter.to_ascii_lowercase();
-                        egui::ScrollArea::vertical()
-                            .id_salt("vote_maps")
-                            .max_height(220.0)
-                            .show(&mut cols[0], |ui| {
-                                if menu.maps.is_empty() {
-                                    ui.label(
-                                        egui::RichText::new("No maps found in the game data.")
-                                            .color(egui_colors::TEXT_MUTED),
-                                    );
-                                }
-                                for map in menu.maps.iter().filter(|m| m.contains(&needle)) {
-                                    let sel = menu.selected_map.as_deref() == Some(map.as_str());
-                                    if ui.selectable_label(sel, map).clicked() {
-                                        menu.selected_map = Some(map.clone());
-                                    }
-                                }
-                            });
-                        vote_menu::heading(&mut cols[1], "CAMPAIGNS");
-                        egui::ScrollArea::vertical()
-                            .id_salt("vote_campaigns")
-                            .max_height(220.0)
-                            .show(&mut cols[1], |ui| {
-                                for c in &menu.campaigns {
-                                    let sel = menu.selected_campaign.as_deref() == Some(c.as_str());
-                                    if ui.selectable_label(sel, c).clicked() {
-                                        menu.selected_campaign = Some(c.clone());
-                                    }
-                                }
-                            });
-                    });
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        let map = menu.selected_map.clone();
-                        if vote_button(ui, "Vote Map", map_ok && map.is_some())
-                            && let Some(map) = map
-                        {
-                            send.push(callvote_command("map", Some(map.as_str())));
-                            close = true;
-                        }
-                        let campaign = menu.selected_campaign.clone();
-                        if vote_button(ui, "Vote Campaign", map_ok && campaign.is_some())
-                            && let Some(c) = campaign
-                        {
-                            send.push(callvote_command("campaign", Some(c.as_str())));
-                            close = true;
-                        }
-                        for o in MAP_VOTES.iter().filter(|o| o.visible(live.toggles)) {
-                            if vote_button(ui, o.label, o.allowed(disabled)) {
-                                send.push(callvote_command(o.args, None));
-                                close = true;
-                            }
-                        }
-                    });
-                    if menu.gametype < 2 {
-                        menu.gametype = 2;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label("Gametype:");
-                        let current = usize::try_from(menu.gametype)
-                            .ok()
-                            .and_then(|g| GAMETYPES.get(g))
-                            .map_or("?", |(n, _)| *n);
-                        egui::ComboBox::from_id_salt("vote_gametype")
-                            .selected_text(current)
-                            .show_ui(ui, |ui| {
-                                for (i, (name, _)) in GAMETYPES.iter().enumerate().skip(2) {
-                                    ui.selectable_value(
-                                        &mut menu.gametype,
-                                        i32::try_from(i).unwrap_or(0),
-                                        *name,
-                                    );
-                                }
-                            });
-                        if vote_button(
-                            ui,
-                            "Vote Gametype",
-                            vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_GAMETYPE),
-                        ) {
-                            send.push(callvote_command(
-                                "gametype",
-                                Some(menu.gametype.to_string().as_str()),
-                            ));
-                            close = true;
-                        }
-                    });
-                }
-                IngamePage::VotePlayers => {
-                    let disabled = live.disabled_votes;
-                    egui::ScrollArea::vertical()
-                        .id_salt("vote_players")
-                        .max_height(220.0)
-                        .show(ui, |ui| {
-                            if live.players.is_empty() {
-                                ui.label(
-                                    egui::RichText::new("No players.")
-                                        .color(egui_colors::TEXT_MUTED),
-                                );
-                            }
-                            for (num, name, team) in &live.players {
-                                ui.horizontal(|ui| {
-                                    let sel = menu.selected_player == Some(*num);
-                                    if ui.selectable_label(sel, format!("{num:>2}")).clicked() {
-                                        menu.selected_player = Some(*num);
-                                    }
-                                    if label_quake_colored(ui, name)
-                                        .interact(egui::Sense::click())
-                                        .clicked()
-                                    {
-                                        menu.selected_player = Some(*num);
-                                    }
-                                    ui.label(
-                                        egui::RichText::new(*team).color(egui_colors::TEXT_MUTED),
-                                    );
-                                });
-                            }
-                        });
-                    let target = menu.selected_player.and_then(|n| {
-                        live.players
-                            .iter()
-                            .find(|(num, _, _)| *num == n)
-                            .map(|(_, name, _)| clean_player_name(name))
-                    });
-                    ui.separator();
-                    vote_menu::heading(ui, "VOTE");
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, vote, flag) in PLAYER_VOTES {
-                            let ok = target.is_some() && vote_menu::vote_allowed(disabled, *flag);
-                            if vote_button(ui, label, ok)
-                                && let Some(t) = &target
-                            {
-                                send.push(callvote_command(vote, Some(t.as_str())));
-                                close = true;
-                            }
-                        }
-                    });
-                    vote_menu::heading(ui, "REFEREE");
-                    ui.horizontal_wrapped(|ui| {
-                        for (label, cmd) in PLAYER_REF_ACTIONS {
-                            if vote_button(ui, label, target.is_some())
-                                && let Some(t) = &target
-                            {
-                                send.push(ref_command(cmd, &[t.as_str()]));
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Warn reason:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut menu.warn_reason).desired_width(200.0),
-                        );
-                        if vote_button(ui, "Warn", target.is_some())
-                            && let Some(t) = &target
-                        {
-                            send.push(ref_command("warn", &[t.as_str(), menu.warn_reason.trim()]));
-                            menu.warn_reason.clear();
-                        }
-                    });
-                }
-                IngamePage::VoteMisc => {
-                    let disabled = live.disabled_votes;
-                    ui.horizontal_wrapped(|ui| {
-                        ui.set_max_width(560.0);
-                        for o in MISC_VOTES.iter().filter(|o| o.visible(live.toggles)) {
-                            if vote_button(ui, o.label, o.allowed(disabled)) {
-                                send.push(format!("callvote {}", o.args));
-                                close = true;
-                            }
-                        }
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("Timelimit (min):");
-                        ui.add(egui::TextEdit::singleline(&mut menu.timelimit).desired_width(60.0));
-                        let value = menu
-                            .timelimit
-                            .trim()
-                            .parse::<f32>()
-                            .ok()
-                            .filter(|v| *v >= 0.0);
-                        if vote_button(
-                            ui,
-                            "Vote Timelimit",
-                            value.is_some()
-                                && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_TIMELIMIT),
-                        ) && let Some(v) = value
-                        {
-                            send.push(callvote_command("timelimit", Some(v.to_string().as_str())));
-                            close = true;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Poll:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut menu.poll_text).desired_width(240.0),
-                        );
-                        if vote_button(
-                            ui,
-                            "Start Poll",
-                            !menu.poll_text.trim().is_empty()
-                                && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_POLL),
-                        ) {
-                            send.push(callvote_command("poll", Some(menu.poll_text.trim())));
-                            menu.poll_text.clear();
-                            close = true;
-                        }
-                    });
-                }
-                IngamePage::Referee => {
-                    vote_menu::heading(ui, "REFEREE");
-                    ui.horizontal(|ui| {
-                        ui.label("Password:");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut menu.ref_password)
-                                .password(true)
-                                .desired_width(140.0),
-                        );
-                        if ui.button("Login").clicked() && !menu.ref_password.is_empty() {
-                            send.push(ref_command(&menu.ref_password, &[]));
-                            menu.ref_password.clear();
-                        }
-                        if ui.button("Logout").clicked() {
-                            send.push("ref logout".to_owned());
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.set_max_width(560.0);
-                        for o in REFEREE_ACTIONS.iter().filter(|o| o.visible(live.toggles)) {
-                            if vote_button(ui, o.label, true) {
-                                send.push(format!("ref {}", o.args));
-                            }
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("ref");
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut menu.ref_command).desired_width(260.0),
-                        );
-                        let enter =
-                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.button("Send").clicked() || enter)
-                            && !menu.ref_command.trim().is_empty()
-                        {
-                            send.push(format!("ref {}", menu.ref_command.trim()));
-                            menu.ref_command.clear();
-                        }
-                    });
-                    ui.separator();
-                    vote_menu::heading(ui, "RCON");
-                    ui.horizontal(|ui| {
-                        ui.label("rconPassword:");
-                        let mut pw = cvars
-                            .0
-                            .get_str("rconPassword")
-                            .unwrap_or_default()
-                            .to_owned();
-                        if ui
-                            .add(
-                                egui::TextEdit::singleline(&mut pw)
-                                    .password(true)
-                                    .desired_width(140.0),
-                            )
-                            .changed()
-                        {
-                            let _ = cvars.0.set("rconPassword", &pw);
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("rcon");
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut menu.rcon_command).desired_width(260.0),
-                        );
-                        let enter =
-                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if (ui.button("Send").clicked() || enter)
-                            && !menu.rcon_command.trim().is_empty()
-                        {
-                            local.push(format!("rcon {}", menu.rcon_command.trim()));
-                            menu.rcon_command.clear();
-                        }
-                    });
-                    ui.label(
-                        egui::RichText::new("Replies appear in the console (~).")
-                            .size(11.5)
-                            .color(egui_colors::TEXT_MUTED),
-                    );
-                }
-                IngamePage::ServerInfo => {
-                    ui.set_min_width(620.0);
-                    if let Some(name) = live.serverinfo.get("sv_hostname") {
-                        label_quake_colored(ui, name);
-                    }
-                    if let Some(addr) = live.address {
-                        ui.label(
-                            egui::RichText::new(addr.to_string())
-                                .monospace()
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                    }
-                    render_server_details(
-                        ui,
-                        "ingame_serverinfo",
-                        &live.status_players,
-                        Some(&live.serverinfo),
-                    );
-                }
-                IngamePage::ConfirmDisconnect => {
-                    ui.label("Disconnect from this server?");
-                    ui.horizontal(|ui| {
-                        if ui.button("Yes").clicked() {
-                            local.push("disconnect".to_owned());
-                            close = true;
-                        }
-                        if ui.button("No").clicked() {
-                            menu.page = IngamePage::Main;
-                        }
-                    });
-                }
-                IngamePage::ConfirmQuit => {
-                    ui.label("Quit Wolfenstein: Enemy Territory?");
-                    ui.horizontal(|ui| {
-                        if ui.button("Yes").clicked() {
-                            local.push("quit".to_owned());
-                            close = true;
-                        }
-                        if ui.button("No").clicked() {
-                            menu.page = IngamePage::Main;
-                        }
-                    });
-                }
-            }
-        });
+    if menu.page == IngamePage::Main {
+        render_main_docked(
+            ctx,
+            menu,
+            &mut overlays,
+            &mut browser,
+            &mut extras,
+            &live,
+            small_logo,
+            &mut close,
+        );
+    } else {
+        render_subpage_window(
+            ctx,
+            menu,
+            &session,
+            &live,
+            &mut cvars,
+            &mut send,
+            &mut local,
+            &mut close,
+        );
+    }
 
     for text in send {
         forward.write(ForwardToServerCommand(text));
@@ -767,6 +402,571 @@ pub fn render_ingame_menu_system(
     }
     if close {
         menu.close();
+    }
+}
+
+/// Top-left docked `ui/ingame_main.menu` box with stock small logo + red version label below.
+#[allow(clippy::too_many_arguments)]
+fn render_main_docked(
+    ctx: &egui::Context,
+    menu: &mut IngameMenuState,
+    overlays: &mut UiOverlays,
+    browser: &mut ServerBrowserState,
+    extras: &mut BrowserExtras,
+    live: &LiveServer,
+    small_logo: Option<(egui::TextureId, egui::Vec2)>,
+    close: &mut bool,
+) {
+    egui::Area::new(egui::Id::new("ingame_menu_main"))
+        .anchor(egui::Align2::LEFT_TOP, MAIN_MENU_OFFSET)
+        .interactable(true)
+        .show(ctx, |ui| {
+            et_ingame_frame().show(ui, |ui| {
+                ui.set_width(MAIN_MENU_INNER_WIDTH);
+                et_titlebar(ui, "MENU", |_| {});
+                ui.add_space(6.0);
+
+                if et_primary_button(ui, "RESUME", MAIN_BUTTON_SIZE).clicked() {
+                    *close = true;
+                }
+                ui.add_space(3.0);
+                if et_button(ui, "LIMBO MENU", MAIN_BUTTON_SIZE).clicked() {
+                    overlays.show_limbo = true;
+                    *close = true;
+                }
+                ui.add_space(3.0);
+                if et_button(ui, "VOTE", MAIN_BUTTON_SIZE).clicked() {
+                    menu.page = IngamePage::Vote;
+                }
+                ui.add_space(3.0);
+                if et_button(ui, "SERVER INFO", MAIN_BUTTON_SIZE).clicked() {
+                    menu.page = IngamePage::ServerInfo;
+                }
+                ui.add_space(3.0);
+                if et_button(ui, "OPTIONS", MAIN_BUTTON_SIZE).clicked() {
+                    overlays.show_settings = true;
+                }
+                if let Some(addr) = live.address {
+                    ui.add_space(3.0);
+                    let fav = browser.is_favorite(addr);
+                    if et_button(ui, favorite_button_label(fav), MAIN_BUTTON_SIZE).clicked() {
+                        if browser.toggle_favorite(addr) {
+                            let name = live.serverinfo.get("sv_hostname").unwrap_or_default();
+                            extras.favourite_names.insert(addr, name.to_owned());
+                        } else {
+                            extras.favourite_names.remove(&addr);
+                        }
+                    }
+                }
+                ui.add_space(3.0);
+                if et_button(ui, "REFEREE / RCON", MAIN_BUTTON_SIZE).clicked() {
+                    menu.page = IngamePage::Referee;
+                }
+                ui.add_space(3.0);
+                if et_button(ui, "DISCONNECT", MAIN_BUTTON_SIZE).clicked() {
+                    menu.page = IngamePage::ConfirmDisconnect;
+                }
+                ui.add_space(3.0);
+                if et_button(ui, "EXIT", MAIN_BUTTON_SIZE).clicked() {
+                    menu.page = IngamePage::ConfirmQuit;
+                }
+            });
+
+            // Stock ET/ET:Legacy small logo + red version stamp directly below the docked box
+            // (`ui/ingame_main.menu` lines 97-115).
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.set_width(MAIN_MENU_INNER_WIDTH + 12.0);
+                if let Some((tex_id, natural)) = small_logo {
+                    let size = fit_image_size(natural, egui::vec2(220.0, 64.0));
+                    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+                        tex_id, size,
+                    )));
+                    ui.add_space(4.0);
+                }
+                ui.label(
+                    egui::RichText::new(format!("ETGold {}", env!("CARGO_PKG_VERSION")))
+                        .strong()
+                        .size(13.0)
+                        .color(egui_colors::ACCENT_CRIMSON),
+                );
+            });
+        });
+}
+
+/// Centered sharp-bordered ET window for all in-game subpages.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn render_subpage_window(
+    ctx: &egui::Context,
+    menu: &mut IngameMenuState,
+    session: &ClientGameSession,
+    live: &LiveServer,
+    cvars: &mut CvarStore,
+    send: &mut Vec<String>,
+    local: &mut Vec<String>,
+    close: &mut bool,
+) {
+    let title = match menu.page {
+        IngamePage::Main => "MENU",
+        IngamePage::Vote => "CALL VOTE",
+        IngamePage::VoteMap => "CALL VOTE — MAP",
+        IngamePage::VotePlayers => "CALL VOTE — PLAYERS",
+        IngamePage::VoteMisc => "CALL VOTE — MISC",
+        IngamePage::Referee => "REFEREE / RCON",
+        IngamePage::ServerInfo => "SERVER INFO",
+        IngamePage::ConfirmDisconnect => "DISCONNECT",
+        IngamePage::ConfirmQuit => "EXIT",
+    };
+
+    let mut go_back = false;
+
+    egui::Window::new(title)
+        .id(egui::Id::new("ingame_menu_subpage"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            et_titlebar(ui, title, |ui| {
+                if et_button(ui, "BACK", egui::vec2(64.0, 18.0)).clicked() {
+                    go_back = true;
+                }
+            });
+            ui.add_space(6.0);
+
+            match menu.page {
+                IngamePage::Main => {}
+                IngamePage::Vote => {
+                    et_subwindow(ui, "VOTE CATEGORY", |ui| {
+                        let btn = egui::vec2(240.0, 26.0);
+                        ui.vertical_centered(|ui| {
+                            if et_button(ui, "MAP", btn).clicked() {
+                                menu.page = IngamePage::VoteMap;
+                            }
+                            ui.add_space(4.0);
+                            if et_button(ui, "PLAYERS", btn).clicked() {
+                                menu.page = IngamePage::VotePlayers;
+                            }
+                            ui.add_space(4.0);
+                            if et_button(ui, "MISC", btn).clicked() {
+                                menu.page = IngamePage::VoteMisc;
+                            }
+                        });
+                    });
+                }
+                IngamePage::VoteMap => {
+                    if !menu.lists_loaded {
+                        load_map_lists(menu, session);
+                    }
+                    let disabled = live.disabled_votes;
+                    let map_ok = vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_MAP);
+
+                    et_subwindow(ui, "MAPS & CAMPAIGNS", |ui| {
+                        ui.set_min_width(520.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Filter:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut menu.map_filter)
+                                    .desired_width(180.0),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.columns(2, |cols| {
+                            vote_menu::heading(&mut cols[0], "MAPS");
+                            let needle = menu.map_filter.to_ascii_lowercase();
+                            egui::ScrollArea::vertical()
+                                .id_salt("vote_maps")
+                                .max_height(220.0)
+                                .show(&mut cols[0], |ui| {
+                                    if menu.maps.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("No maps found in the game data.")
+                                                .color(egui_colors::TEXT_MUTED),
+                                        );
+                                    }
+                                    for map in menu.maps.iter().filter(|m| m.contains(&needle)) {
+                                        let sel =
+                                            menu.selected_map.as_deref() == Some(map.as_str());
+                                        if ui.selectable_label(sel, map).clicked() {
+                                            menu.selected_map = Some(map.clone());
+                                        }
+                                    }
+                                });
+                            vote_menu::heading(&mut cols[1], "CAMPAIGNS");
+                            egui::ScrollArea::vertical()
+                                .id_salt("vote_campaigns")
+                                .max_height(220.0)
+                                .show(&mut cols[1], |ui| {
+                                    for c in &menu.campaigns {
+                                        let sel =
+                                            menu.selected_campaign.as_deref() == Some(c.as_str());
+                                        if ui.selectable_label(sel, c).clicked() {
+                                            menu.selected_campaign = Some(c.clone());
+                                        }
+                                    }
+                                });
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    et_subwindow(ui, "MAP VOTES & GAMETYPE", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let map = menu.selected_map.clone();
+                            if vote_button(ui, "Vote Map", map_ok && map.is_some())
+                                && let Some(map) = map
+                            {
+                                send.push(callvote_command("map", Some(map.as_str())));
+                                *close = true;
+                            }
+                            let campaign = menu.selected_campaign.clone();
+                            if vote_button(ui, "Vote Campaign", map_ok && campaign.is_some())
+                                && let Some(c) = campaign
+                            {
+                                send.push(callvote_command("campaign", Some(c.as_str())));
+                                *close = true;
+                            }
+                            for o in MAP_VOTES.iter().filter(|o| o.visible(live.toggles)) {
+                                if vote_button(ui, o.label, o.allowed(disabled)) {
+                                    send.push(callvote_command(o.args, None));
+                                    *close = true;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        if menu.gametype < 2 {
+                            menu.gametype = 2;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Gametype:");
+                            let current = usize::try_from(menu.gametype)
+                                .ok()
+                                .and_then(|g| GAMETYPES.get(g))
+                                .map_or("?", |(n, _)| *n);
+                            egui::ComboBox::from_id_salt("vote_gametype")
+                                .selected_text(current)
+                                .show_ui(ui, |ui| {
+                                    for (i, (name, _)) in GAMETYPES.iter().enumerate().skip(2) {
+                                        ui.selectable_value(
+                                            &mut menu.gametype,
+                                            i32::try_from(i).unwrap_or(0),
+                                            *name,
+                                        );
+                                    }
+                                });
+                            if vote_button(
+                                ui,
+                                "Vote Gametype",
+                                vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_GAMETYPE),
+                            ) {
+                                send.push(callvote_command(
+                                    "gametype",
+                                    Some(menu.gametype.to_string().as_str()),
+                                ));
+                                *close = true;
+                            }
+                        });
+                    });
+                }
+                IngamePage::VotePlayers => {
+                    let disabled = live.disabled_votes;
+                    et_subwindow(ui, "PLAYERS", |ui| {
+                        ui.set_min_width(520.0);
+                        egui::ScrollArea::vertical()
+                            .id_salt("vote_players")
+                            .max_height(210.0)
+                            .show(ui, |ui| {
+                                if live.players.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new("No players.")
+                                            .color(egui_colors::TEXT_MUTED),
+                                    );
+                                }
+                                for (num, name, team) in &live.players {
+                                    ui.horizontal(|ui| {
+                                        let sel = menu.selected_player == Some(*num);
+                                        if ui.selectable_label(sel, format!("{num:>2}")).clicked() {
+                                            menu.selected_player = Some(*num);
+                                        }
+                                        if label_quake_colored(ui, name)
+                                            .interact(egui::Sense::click())
+                                            .clicked()
+                                        {
+                                            menu.selected_player = Some(*num);
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(*team)
+                                                .color(egui_colors::TEXT_MUTED),
+                                        );
+                                    });
+                                }
+                            });
+                    });
+
+                    let target = menu.selected_player.and_then(|n| {
+                        live.players
+                            .iter()
+                            .find(|(num, _, _)| *num == n)
+                            .map(|(_, name, _)| clean_player_name(name))
+                    });
+
+                    ui.add_space(6.0);
+                    et_subwindow(ui, "VOTE", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, vote, flag) in PLAYER_VOTES {
+                                let ok =
+                                    target.is_some() && vote_menu::vote_allowed(disabled, *flag);
+                                if vote_button(ui, label, ok)
+                                    && let Some(t) = &target
+                                {
+                                    send.push(callvote_command(vote, Some(t.as_str())));
+                                    *close = true;
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    et_subwindow(ui, "REFEREE", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, cmd) in PLAYER_REF_ACTIONS {
+                                if vote_button(ui, label, target.is_some())
+                                    && let Some(t) = &target
+                                {
+                                    send.push(ref_command(cmd, &[t.as_str()]));
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Warn reason:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut menu.warn_reason)
+                                    .desired_width(200.0),
+                            );
+                            if vote_button(ui, "Warn", target.is_some())
+                                && let Some(t) = &target
+                            {
+                                send.push(ref_command(
+                                    "warn",
+                                    &[t.as_str(), menu.warn_reason.trim()],
+                                ));
+                                menu.warn_reason.clear();
+                            }
+                        });
+                    });
+                }
+                IngamePage::VoteMisc => {
+                    let disabled = live.disabled_votes;
+                    et_subwindow(ui, "MATCH & SERVER SETTINGS", |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_max_width(560.0);
+                            for o in MISC_VOTES.iter().filter(|o| o.visible(live.toggles)) {
+                                if vote_button(ui, o.label, o.allowed(disabled)) {
+                                    send.push(format!("callvote {}", o.args));
+                                    *close = true;
+                                }
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    et_subwindow(ui, "TIMELIMIT & POLL", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Timelimit (min):");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut menu.timelimit).desired_width(60.0),
+                            );
+                            let value = menu
+                                .timelimit
+                                .trim()
+                                .parse::<f32>()
+                                .ok()
+                                .filter(|v| *v >= 0.0);
+                            if vote_button(
+                                ui,
+                                "Vote Timelimit",
+                                value.is_some()
+                                    && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_TIMELIMIT),
+                            ) && let Some(v) = value
+                            {
+                                send.push(callvote_command(
+                                    "timelimit",
+                                    Some(v.to_string().as_str()),
+                                ));
+                                *close = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Poll:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut menu.poll_text)
+                                    .desired_width(240.0),
+                            );
+                            if vote_button(
+                                ui,
+                                "Start Poll",
+                                !menu.poll_text.trim().is_empty()
+                                    && vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_POLL),
+                            ) {
+                                send.push(callvote_command("poll", Some(menu.poll_text.trim())));
+                                menu.poll_text.clear();
+                                *close = true;
+                            }
+                        });
+                    });
+                }
+                IngamePage::Referee => {
+                    et_subwindow(ui, "REFEREE", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Password:");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut menu.ref_password)
+                                    .password(true)
+                                    .desired_width(140.0),
+                            );
+                            if et_button(ui, "LOGIN", egui::vec2(72.0, 22.0)).clicked()
+                                && !menu.ref_password.is_empty()
+                            {
+                                send.push(ref_command(&menu.ref_password, &[]));
+                                menu.ref_password.clear();
+                            }
+                            if et_button(ui, "LOGOUT", egui::vec2(72.0, 22.0)).clicked() {
+                                send.push("ref logout".to_owned());
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.set_max_width(560.0);
+                            for o in REFEREE_ACTIONS.iter().filter(|o| o.visible(live.toggles)) {
+                                if vote_button(ui, o.label, true) {
+                                    send.push(format!("ref {}", o.args));
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("ref");
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut menu.ref_command)
+                                    .desired_width(260.0),
+                            );
+                            let enter =
+                                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (et_button(ui, "SEND", egui::vec2(68.0, 22.0)).clicked() || enter)
+                                && !menu.ref_command.trim().is_empty()
+                            {
+                                send.push(format!("ref {}", menu.ref_command.trim()));
+                                menu.ref_command.clear();
+                            }
+                        });
+                    });
+
+                    ui.add_space(6.0);
+                    et_subwindow(ui, "RCON", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("rconPassword:");
+                            let mut pw = cvars
+                                .0
+                                .get_str("rconPassword")
+                                .unwrap_or_default()
+                                .to_owned();
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut pw)
+                                        .password(true)
+                                        .desired_width(140.0),
+                                )
+                                .changed()
+                            {
+                                let _ = cvars.0.set("rconPassword", &pw);
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("rcon");
+                            let resp = ui.add(
+                                egui::TextEdit::singleline(&mut menu.rcon_command)
+                                    .desired_width(260.0),
+                            );
+                            let enter =
+                                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if (et_button(ui, "SEND", egui::vec2(68.0, 22.0)).clicked() || enter)
+                                && !menu.rcon_command.trim().is_empty()
+                            {
+                                local.push(format!("rcon {}", menu.rcon_command.trim()));
+                                menu.rcon_command.clear();
+                            }
+                        });
+                        ui.label(
+                            egui::RichText::new("Replies appear in the console (~).")
+                                .size(11.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                    });
+                }
+                IngamePage::ServerInfo => {
+                    ui.set_min_width(620.0);
+                    et_subwindow(ui, "SERVER", |ui| {
+                        if let Some(name) = live.serverinfo.get("sv_hostname") {
+                            label_quake_colored(ui, name);
+                        }
+                        if let Some(addr) = live.address {
+                            ui.label(
+                                egui::RichText::new(addr.to_string())
+                                    .monospace()
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        }
+                    });
+                    ui.add_space(6.0);
+                    et_subwindow(ui, "PLAYERS & CVARS", |ui| {
+                        render_server_details(
+                            ui,
+                            "ingame_serverinfo",
+                            &live.status_players,
+                            Some(&live.serverinfo),
+                        );
+                    });
+                }
+                IngamePage::ConfirmDisconnect => {
+                    et_subwindow(ui, "CONFIRM DISCONNECT", |ui| {
+                        ui.set_min_width(280.0);
+                        ui.label("Disconnect from this server?");
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
+                                local.push("disconnect".to_owned());
+                                *close = true;
+                            }
+                            if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
+                                menu.page = IngamePage::Main;
+                            }
+                        });
+                    });
+                }
+                IngamePage::ConfirmQuit => {
+                    et_subwindow(ui, "CONFIRM EXIT", |ui| {
+                        ui.set_min_width(280.0);
+                        ui.label("Exit Wolfenstein: Enemy Territory?");
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
+                                local.push("quit".to_owned());
+                                *close = true;
+                            }
+                            if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
+                                menu.page = IngamePage::Main;
+                            }
+                        });
+                    });
+                }
+            }
+        });
+
+    if go_back {
+        menu.page = parent_page(menu.page);
     }
 }
 
@@ -819,5 +1019,18 @@ mod tests {
         app.world_mut().resource_mut::<UiOverlays>().show_vsay = true;
         press_esc(&mut app);
         assert!(!app.world().resource::<IngameMenuState>().open);
+    }
+
+    #[test]
+    fn parent_page_and_favorite_label_helpers() {
+        assert_eq!(parent_page(IngamePage::VoteMap), IngamePage::Vote);
+        assert_eq!(parent_page(IngamePage::VotePlayers), IngamePage::Vote);
+        assert_eq!(parent_page(IngamePage::VoteMisc), IngamePage::Vote);
+        assert_eq!(parent_page(IngamePage::Vote), IngamePage::Main);
+        assert_eq!(parent_page(IngamePage::ServerInfo), IngamePage::Main);
+        assert_eq!(parent_page(IngamePage::ConfirmQuit), IngamePage::Main);
+
+        assert_eq!(favorite_button_label(false), "FAVORITE");
+        assert_eq!(favorite_button_label(true), "REMOVE FAVORITE");
     }
 }
