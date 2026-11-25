@@ -1,0 +1,465 @@
+//! Loader and skeletal pose evaluator for Wolfenstein: Enemy Territory `.mdx` skeletons.
+
+use etgold_vfs::Vfs;
+use glam::{Mat4, Vec3};
+
+use crate::error::ModelError;
+use crate::types::{
+    BinReader, MAX_QPATH, SkeletonPose, angle_forward, angles_to_axis, checked_offset,
+    checked_span, lerp_angle_deg, non_negative_count, short_to_angle_deg,
+};
+
+/// `.mdx` magic identifier (`"MDXW"`).
+pub const MDX_MAGIC: &[u8; 4] = b"MDXW";
+
+/// Supported `.mdx` format version (`2`).
+pub const MDX_VERSION: i32 = 2;
+
+const MDX_HEADER_SIZE: usize = 96;
+pub(crate) const MDX_BONE_INFO_SIZE: usize = 80;
+pub(crate) const MDX_FRAME_HEADER_SIZE: usize = 52;
+pub(crate) const MDX_COMPRESSED_BONE_SIZE: usize = 12;
+
+/// Static bone hierarchy definition from `.mdx` / `.mds`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MdxBoneInfo {
+    /// Bone name (e.g. `"Bip01 Pelvis"`, `"Bip01 Spine"`).
+    pub name: String,
+    /// Parent bone index, or `-1` for a root bone.
+    pub parent: i32,
+    /// Upper-body (torso) animation blend weight in `[0.0, 1.0]`.
+    pub torso_weight: f32,
+    /// Fixed distance along `ofs_angles` from the parent bone's origin.
+    pub parent_dist: f32,
+    /// Bone flags bitmask (e.g. `BONEFLAG_TAG = 1`).
+    pub flags: i32,
+}
+
+/// Compressed per-bone pose in a single `.mdx` / `.mds` animation frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MdxCompressedBone {
+    /// Compressed `[pitch, yaw, roll]` Euler orientation angles (`i16` scaled by `360 / 65536`).
+    pub angles: [i16; 3],
+    /// Compressed `[pitch, yaw]` direction vector from parent bone (`i16` scaled by `360 / 65536`).
+    pub ofs_angles: [i16; 2],
+}
+
+/// Single animation frame in an `.mdx` / `.mds` skeleton.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MdxFrame {
+    /// Bounding box minimum corner (raw from file).
+    pub mins: Vec3,
+    /// Bounding box maximum corner (raw from file).
+    pub maxs: Vec3,
+    /// Local bounding origin.
+    pub local_origin: Vec3,
+    /// Bounding sphere radius.
+    pub radius: f32,
+    /// Root bone translation offset for this frame.
+    pub parent_offset: Vec3,
+    /// Compressed bone transforms for every bone in the skeleton.
+    pub bones: Vec<MdxCompressedBone>,
+}
+
+/// Parsed Wolfenstein: Enemy Territory `.mdx` skeletal animation archive.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MdxSkeleton {
+    /// Internal asset name stored in header.
+    pub name: String,
+    /// Index of the torso pivot parent bone (`-1` if none).
+    pub torso_parent: i32,
+    /// Bone hierarchy table.
+    pub bones: Vec<MdxBoneInfo>,
+    /// Skeletal animation frames.
+    pub frames: Vec<MdxFrame>,
+    /// Precomputed topological bone evaluation order (parent always before child).
+    bone_order: Vec<usize>,
+}
+
+impl MdxSkeleton {
+    /// Parse a binary `.mdx` file with strict bounds and hierarchy validation.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ModelError> {
+        if bytes.len() < MDX_HEADER_SIZE {
+            return Err(ModelError::UnexpectedEof {
+                context: "mdx.header",
+                required: MDX_HEADER_SIZE,
+                available: bytes.len(),
+            });
+        }
+
+        let mut reader = BinReader::new(bytes);
+        let magic = reader.read_array::<4>("mdx.ident")?;
+        if &magic != MDX_MAGIC {
+            return Err(ModelError::InvalidMagic {
+                format: "MDX",
+                expected: "MDXW",
+                found: magic,
+            });
+        }
+
+        let version = reader.read_i32("mdx.version")?;
+        if version != MDX_VERSION {
+            return Err(ModelError::UnsupportedVersion {
+                format: "MDX",
+                expected: MDX_VERSION,
+                found: version,
+            });
+        }
+
+        let name = reader.read_cstr(MAX_QPATH, "mdx.name")?;
+        let num_frames = non_negative_count(reader.read_i32("mdx.num_frames")?, "mdx.num_frames")?;
+        let num_bones = non_negative_count(reader.read_i32("mdx.num_bones")?, "mdx.num_bones")?;
+        let ofs_frames_raw = reader.read_i32("mdx.ofs_frames")?;
+        let ofs_bones_raw = reader.read_i32("mdx.ofs_bones")?;
+        let torso_parent = reader.read_i32("mdx.torso_parent")?;
+        let ofs_end = checked_offset(0, reader.read_i32("mdx.ofs_end")?, bytes.len(), "mdx.ofs_end")?;
+
+        if torso_parent < -1 || (torso_parent >= 0 && (torso_parent as usize) >= num_bones) {
+            return Err(ModelError::InvalidBoneIndex {
+                context: "mdx.torso_parent",
+                index: torso_parent,
+                num_bones,
+            });
+        }
+
+        let ofs_frames = checked_offset(0, ofs_frames_raw, ofs_end, "mdx.ofs_frames")?;
+        let ofs_bones = checked_offset(0, ofs_bones_raw, ofs_end, "mdx.ofs_bones")?;
+
+        let bones = parse_mdx_bones(bytes, ofs_bones, num_bones, ofs_end)?;
+        let bone_order = compute_bone_order(&bones)?;
+        let frames = parse_mdx_frames(bytes, ofs_frames, num_frames, num_bones, ofs_end)?;
+
+        Ok(Self {
+            name,
+            torso_parent,
+            bones,
+            frames,
+            bone_order,
+        })
+    }
+
+    /// Load and parse an `.mdx` skeleton from the virtual filesystem.
+    pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
+        let bytes = vfs.read_bytes(path)?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// Find a bone index by name (case-insensitive).
+    #[must_use]
+    pub fn find_bone(&self, name: &str) -> Option<usize> {
+        self.bones
+            .iter()
+            .position(|b| b.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Evaluate a full skeletal pose with independent lower-body (legs) and upper-body (torso)
+    /// animation blending.
+    ///
+    /// - `legs_backlerp` / `torso_backlerp`: `0.0` = 100% current frame, `1.0` = 100% old frame.
+    /// - Bones with `torso_weight > 0.0` blend smoothly from the legs pose into the torso pose
+    ///   and apply `torso_angles_offset` `(pitch, yaw, roll)` in degrees weighted by `torso_weight`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_pose(
+        &self,
+        legs_old: usize,
+        legs_frame: usize,
+        legs_backlerp: f32,
+        torso_old: usize,
+        torso_frame: usize,
+        torso_backlerp: f32,
+        torso_angles_offset: Vec3,
+    ) -> Result<SkeletonPose, ModelError> {
+        evaluate_skeleton_pose(
+            &self.bones,
+            &self.frames,
+            &self.bone_order,
+            legs_old,
+            legs_frame,
+            legs_backlerp,
+            torso_old,
+            torso_frame,
+            torso_backlerp,
+            torso_angles_offset,
+        )
+    }
+}
+
+/// Shared bone info table parser used by both `.mdx` and `.mds`.
+pub(crate) fn parse_mdx_bones(
+    bytes: &[u8],
+    ofs_bones: usize,
+    num_bones: usize,
+    file_end: usize,
+) -> Result<Vec<MdxBoneInfo>, ModelError> {
+    checked_span(ofs_bones, num_bones, MDX_BONE_INFO_SIZE, file_end, "skeleton.bones")?;
+    let mut reader = BinReader::at(bytes, ofs_bones, "skeleton.bones")?;
+    let mut bones = Vec::with_capacity(num_bones);
+    for bone_idx in 0..num_bones {
+        let name = reader.read_cstr(MAX_QPATH, "skeleton.bone.name")?;
+        let parent = reader.read_i32("skeleton.bone.parent")?;
+        let torso_weight = reader.read_f32("skeleton.bone.torso_weight")?;
+        let parent_dist = reader.read_f32("skeleton.bone.parent_dist")?;
+        let flags = reader.read_i32("skeleton.bone.flags")?;
+
+        if parent < -1 || (parent >= 0 && (parent as usize) >= num_bones) {
+            return Err(ModelError::InvalidBoneIndex {
+                context: "skeleton.bone.parent",
+                index: parent,
+                num_bones,
+            });
+        }
+        if parent == bone_idx as i32 {
+            return Err(ModelError::CyclicBoneHierarchy {
+                bone_index: bone_idx,
+            });
+        }
+
+        bones.push(MdxBoneInfo {
+            name,
+            parent,
+            torso_weight,
+            parent_dist,
+            flags,
+        });
+    }
+    Ok(bones)
+}
+
+/// Compute topological bone evaluation order (parent always before child), rejecting cycles.
+pub(crate) fn compute_bone_order(bones: &[MdxBoneInfo]) -> Result<Vec<usize>, ModelError> {
+    let n = bones.len();
+    // 0 = unvisited, 1 = visiting, 2 = visited
+    let mut state = vec![0u8; n];
+    let mut order = Vec::with_capacity(n);
+
+    for start in 0..n {
+        if state[start] == 2 {
+            continue;
+        }
+        // Iterative parent chain walk so deeply nested skeletons never overflow the call stack.
+        let mut chain = Vec::new();
+        let mut curr = start;
+        while state[curr] == 0 {
+            state[curr] = 1;
+            chain.push(curr);
+            let parent = bones[curr].parent;
+            if parent < 0 {
+                break;
+            }
+            let p_idx = parent as usize;
+            if state[p_idx] == 1 {
+                return Err(ModelError::CyclicBoneHierarchy { bone_index: p_idx });
+            }
+            if state[p_idx] == 2 {
+                break;
+            }
+            curr = p_idx;
+        }
+        // Emit parents before children
+        while let Some(idx) = chain.pop() {
+            state[idx] = 2;
+            order.push(idx);
+        }
+    }
+
+    Ok(order)
+}
+
+/// Shared skeletal frame array parser used by both `.mdx` and `.mds`.
+pub(crate) fn parse_mdx_frames(
+    bytes: &[u8],
+    ofs_frames: usize,
+    num_frames: usize,
+    num_bones: usize,
+    file_end: usize,
+) -> Result<Vec<MdxFrame>, ModelError> {
+    let bones_bytes = num_bones
+        .checked_mul(MDX_COMPRESSED_BONE_SIZE)
+        .ok_or(ModelError::InvalidOffset {
+            context: "skeleton.frame_stride",
+            offset: num_bones as i64,
+            size: file_end,
+        })?;
+    let frame_stride = MDX_FRAME_HEADER_SIZE
+        .checked_add(bones_bytes)
+        .ok_or(ModelError::InvalidOffset {
+            context: "skeleton.frame_stride",
+            offset: bones_bytes as i64,
+            size: file_end,
+        })?;
+
+    checked_span(ofs_frames, num_frames, frame_stride, file_end, "skeleton.frames")?;
+    let mut reader = BinReader::at(bytes, ofs_frames, "skeleton.frames")?;
+    let mut frames = Vec::with_capacity(num_frames);
+
+    for _ in 0..num_frames {
+        let mins = reader.read_vec3("skeleton.frame.mins")?;
+        let maxs = reader.read_vec3("skeleton.frame.maxs")?;
+        let local_origin = reader.read_vec3("skeleton.frame.local_origin")?;
+        let radius = reader.read_f32("skeleton.frame.radius")?;
+        let parent_offset = reader.read_vec3("skeleton.frame.parent_offset")?;
+
+        let mut frame_bones = Vec::with_capacity(num_bones);
+        for _ in 0..num_bones {
+            let a0 = reader.read_i16("skeleton.bone.angle0")?;
+            let a1 = reader.read_i16("skeleton.bone.angle1")?;
+            let a2 = reader.read_i16("skeleton.bone.angle2")?;
+            let _pad = reader.read_i16("skeleton.bone.angle_pad")?;
+            let o0 = reader.read_i16("skeleton.bone.ofs_angle0")?;
+            let o1 = reader.read_i16("skeleton.bone.ofs_angle1")?;
+            frame_bones.push(MdxCompressedBone {
+                angles: [a0, a1, a2],
+                ofs_angles: [o0, o1],
+            });
+        }
+
+        frames.push(MdxFrame {
+            mins,
+            maxs,
+            local_origin,
+            radius,
+            parent_offset,
+            bones: frame_bones,
+        });
+    }
+
+    Ok(frames)
+}
+
+/// Shared skeletal pose evaluator for both `.mdx` and `.mds`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_skeleton_pose(
+    bones: &[MdxBoneInfo],
+    frames: &[MdxFrame],
+    bone_order: &[usize],
+    legs_old: usize,
+    legs_frame: usize,
+    legs_backlerp: f32,
+    torso_old: usize,
+    torso_frame: usize,
+    torso_backlerp: f32,
+    torso_angles_offset: Vec3,
+) -> Result<SkeletonPose, ModelError> {
+    let num_frames = frames.len();
+    for f in [legs_old, legs_frame, torso_old, torso_frame] {
+        if f >= num_frames {
+            return Err(ModelError::InvalidFrameIndex {
+                frame: f,
+                num_frames,
+            });
+        }
+    }
+
+    let num_bones = bones.len();
+    if num_bones == 0 {
+        return Ok(SkeletonPose {
+            bone_matrices: Vec::new(),
+        });
+    }
+
+    let legs_front = 1.0 - legs_backlerp.clamp(0.0, 1.0);
+    let torso_front = 1.0 - torso_backlerp.clamp(0.0, 1.0);
+
+    let f_legs_old = &frames[legs_old];
+    let f_legs_new = &frames[legs_frame];
+    let f_torso_old = &frames[torso_old];
+    let f_torso_new = &frames[torso_frame];
+
+    let has_torso_offset = torso_angles_offset.length_squared() > 1e-8;
+    let full_torso_rot = if has_torso_offset {
+        Some(angles_to_axis(torso_angles_offset))
+    } else {
+        None
+    };
+
+    let root_translation = f_legs_old
+        .parent_offset
+        .lerp(f_legs_new.parent_offset, legs_front);
+
+    let mut bone_origins = vec![Vec3::ZERO; num_bones];
+    let mut bone_matrices = vec![Mat4::IDENTITY; num_bones];
+
+    for &bone_idx in bone_order {
+        let info = &bones[bone_idx];
+        let legs_old_b = &f_legs_old.bones[bone_idx];
+        let legs_new_b = &f_legs_new.bones[bone_idx];
+
+        let mut angles = lerp_compressed_angles3(legs_old_b.angles, legs_new_b.angles, legs_front);
+        let mut ofs_angles =
+            lerp_compressed_angles2(legs_old_b.ofs_angles, legs_new_b.ofs_angles, legs_front);
+
+        let w = info.torso_weight.clamp(0.0, 1.0);
+        if w > 0.0 {
+            let torso_old_b = &f_torso_old.bones[bone_idx];
+            let torso_new_b = &f_torso_new.bones[bone_idx];
+            let torso_angles =
+                lerp_compressed_angles3(torso_old_b.angles, torso_new_b.angles, torso_front);
+            let torso_ofs =
+                lerp_compressed_angles2(torso_old_b.ofs_angles, torso_new_b.ofs_angles, torso_front);
+
+            if w >= 1.0 {
+                angles = torso_angles;
+                ofs_angles = torso_ofs;
+            } else {
+                angles = Vec3::new(
+                    lerp_angle_deg(angles.x, torso_angles.x, w),
+                    lerp_angle_deg(angles.y, torso_angles.y, w),
+                    lerp_angle_deg(angles.z, torso_angles.z, w),
+                );
+                ofs_angles = (
+                    lerp_angle_deg(ofs_angles.0, torso_ofs.0, w),
+                    lerp_angle_deg(ofs_angles.1, torso_ofs.1, w),
+                );
+            }
+        }
+
+        let mut rot = angles_to_axis(angles);
+        let mut dir = angle_forward(ofs_angles.0, ofs_angles.1);
+
+        if w > 0.0
+            && let Some(full_rot) = full_torso_rot
+        {
+            let weighted_rot = if (w - 1.0).abs() < 1e-5 {
+                full_rot
+            } else {
+                angles_to_axis(torso_angles_offset * w)
+            };
+            rot = weighted_rot * rot;
+            dir = weighted_rot * dir;
+        }
+
+        let translation = if info.parent < 0 {
+            root_translation
+        } else {
+            let parent_origin = bone_origins[info.parent as usize];
+            parent_origin + dir * info.parent_dist
+        };
+
+        bone_origins[bone_idx] = translation;
+        bone_matrices[bone_idx] = Mat4::from_cols(
+            rot.x_axis.extend(0.0),
+            rot.y_axis.extend(0.0),
+            rot.z_axis.extend(0.0),
+            translation.extend(1.0),
+        );
+    }
+
+    Ok(SkeletonPose { bone_matrices })
+}
+
+#[inline]
+fn lerp_compressed_angles3(old: [i16; 3], new: [i16; 3], frontlerp: f32) -> Vec3 {
+    Vec3::new(
+        lerp_angle_deg(short_to_angle_deg(old[0]), short_to_angle_deg(new[0]), frontlerp),
+        lerp_angle_deg(short_to_angle_deg(old[1]), short_to_angle_deg(new[1]), frontlerp),
+        lerp_angle_deg(short_to_angle_deg(old[2]), short_to_angle_deg(new[2]), frontlerp),
+    )
+}
+
+#[inline]
+fn lerp_compressed_angles2(old: [i16; 2], new: [i16; 2], frontlerp: f32) -> (f32, f32) {
+    (
+        lerp_angle_deg(short_to_angle_deg(old[0]), short_to_angle_deg(new[0]), frontlerp),
+        lerp_angle_deg(short_to_angle_deg(old[1]), short_to_angle_deg(new[1]), frontlerp),
+    )
+}
