@@ -1,0 +1,127 @@
+//! Input / frame-pacing cvars and commands (`CL_InitInput`, `IN_Init`, `Com_Init` subsets).
+
+use bevy::prelude::*;
+use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
+
+use crate::cmd::{CmdContext, CommandRegistry};
+use crate::ui::CvarStore;
+
+/// `CVAR_ARCHIVE_ND`: archived only when changed from the default.
+const ARCHIVE_ND: CvarFlags = CvarFlags::ARCHIVE.union(CvarFlags::NODEFAULT);
+
+/// `(name, default, flags)` for every cvar owned by the input module.
+pub const INPUT_CVARS: &[(&str, &str, CvarFlags)] = &[
+    // Mouse (`cl_cvars.c`, `sdl_input.c`).
+    ("m_filter", "0", ARCHIVE_ND),
+    ("m_side", "0.25", ARCHIVE_ND),
+    ("m_forward", "0.25", ARCHIVE_ND),
+    ("cl_freelook", "1", ARCHIVE_ND),
+    ("in_mouse", "1", CvarFlags::ARCHIVE),
+    ("in_nograb", "0", CvarFlags::ARCHIVE),
+    // Keyboard.
+    ("cl_yawspeed", "140", ARCHIVE_ND),
+    ("cl_pitchspeed", "140", ARCHIVE_ND),
+    ("cl_anglespeedkey", "1.5", CvarFlags::empty()),
+    ("cl_run", "1", ARCHIVE_ND),
+    ("cl_doubletapdelay", "0", ARCHIVE_ND),
+    ("in_physicalKeys", "0", CvarFlags::ARCHIVE),
+    // Joystick / gamepad. ETGold enables gamepads and analog sticks by default.
+    ("in_joystick", "1", ARCHIVE_ND),
+    ("in_joystickNo", "0", CvarFlags::ARCHIVE),
+    ("in_joystickThreshold", "0.25", ARCHIVE_ND),
+    ("in_joystickUseAnalog", "1", CvarFlags::ARCHIVE),
+    ("in_availableJoysticks", "", CvarFlags::ROM),
+    ("j_pitch", "0.022", ARCHIVE_ND),
+    ("j_yaw", "-0.022", ARCHIVE_ND),
+    ("j_forward", "-0.25", ARCHIVE_ND),
+    ("j_side", "0.25", ARCHIVE_ND),
+    ("j_up", "0", ARCHIVE_ND),
+    ("j_pitch_axis", "3", ARCHIVE_ND),
+    ("j_yaw_axis", "2", ARCHIVE_ND),
+    ("j_forward_axis", "1", ARCHIVE_ND),
+    ("j_side_axis", "0", ARCHIVE_ND),
+    ("j_up_axis", "4", ARCHIVE_ND),
+    // Frame pacing (`common.c`, `sdl_glimp.c`).
+    ("com_maxfps", "125", CvarFlags::ARCHIVE),
+    ("com_maxfpsUnfocused", "-1", CvarFlags::ARCHIVE),
+    ("com_maxfpsMinimized", "-1", CvarFlags::ARCHIVE),
+    ("com_speeds", "0", CvarFlags::empty()),
+    ("r_swapInterval", "0", ARCHIVE_ND),
+];
+
+/// Registers [`INPUT_CVARS`], keeping values already set by configs or the command line.
+pub fn register_input_cvars(cvars: &mut CvarRegistry) {
+    for (name, default, flags) in INPUT_CVARS {
+        if let Err(err) = cvars.register(name, default, *flags) {
+            tracing::warn!(cvar = name, %err, "failed to register input cvar");
+        }
+    }
+}
+
+fn cmd_dispatch_input(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.dispatched.push(args.clone());
+}
+
+/// Registers `in_restart` and `joystickInfo` (handled by [`super::cursor`]).
+pub fn register_input_commands(registry: &mut CommandRegistry) {
+    if !registry.contains("in_restart") {
+        registry.add(
+            "in_restart",
+            "Restarts mouse / keyboard / joystick input.",
+            cmd_dispatch_input,
+        );
+    }
+    if !registry.contains("joystickInfo") {
+        registry.add("joystickInfo", "Prints joystick info.", cmd_dispatch_input);
+    }
+}
+
+/// `Startup`: registers input cvars and commands.
+pub fn register_input_cvars_system(
+    cvars: Option<ResMut<CvarStore>>,
+    registry: Option<ResMut<CommandRegistry>>,
+) {
+    if let Some(mut cvars) = cvars {
+        register_input_cvars(&mut cvars.0);
+    }
+    if let Some(mut registry) = registry {
+        register_input_commands(&mut registry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::InputSettings;
+
+    #[test]
+    fn registered_defaults_sync_to_settings() {
+        let mut cvars = CvarRegistry::new();
+        cvars.set("com_maxfps", "333").unwrap();
+        register_input_cvars(&mut cvars);
+        // Config values set before registration survive.
+        assert_eq!(cvars.get_i32("com_maxfps"), Some(333));
+        assert_eq!(cvars.get_f32("j_yaw"), Some(-0.022));
+
+        cvars.set("m_filter", "1").unwrap();
+        cvars.set("cl_doubletapdelay", "250").unwrap();
+        cvars.set("j_side_axis", "2").unwrap();
+        let mut settings = InputSettings::default();
+        settings.sync_from_cvars(&cvars);
+        assert!(settings.m_filter);
+        assert_eq!(settings.cl_doubletapdelay, 250);
+        assert_eq!(settings.joy.side_axis, 2);
+        assert!((settings.cl_yawspeed - 140.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn input_commands_are_registered() {
+        let mut registry = CommandRegistry::with_builtins();
+        register_input_commands(&mut registry);
+        assert!(registry.contains("in_restart"));
+        assert!(registry.contains("joysticKinfo"));
+        assert!(registry.contains("+strafe"));
+        assert!(registry.contains("-mlook"));
+        assert!(registry.contains("+lookdown"));
+    }
+}
