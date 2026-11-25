@@ -13,6 +13,12 @@ use bevy_hanabi::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::coords::bevy_to_et_pos;
+use crate::render::fog::{GlobalFogState, MapCollision};
+use crate::render::presets::{RenderSettings, VisualPreset};
+use crate::render::sky::SkyPortalCamera;
+use crate::render::visual_lab::VisualLabConfig;
 use crate::vfx::decals::DecalKind;
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::lights::{
@@ -316,11 +322,35 @@ pub struct VfxEffectPresets {
     pub smoke_covert_classic: Handle<EffectAsset>,
     pub smoke_burning_tank: Handle<EffectAsset>,
     pub shell_casing_mesh: Handle<Mesh>,
+    pub shell_casing_cylinder_mesh: Handle<Mesh>,
     pub shell_casing_material: Handle<StandardMaterial>,
+    pub debris_wood_mesh: Handle<Mesh>,
+    pub debris_wood_material: Handle<StandardMaterial>,
+    pub debris_stone_mesh: Handle<Mesh>,
+    pub debris_stone_material: Handle<StandardMaterial>,
+    pub debris_snow_material: Handle<StandardMaterial>,
+    pub bubble_mesh: Handle<Mesh>,
+    pub bubble_material: Handle<StandardMaterial>,
     pub gib_chunk_mesh: Handle<Mesh>,
     pub gib_chunk_material: Handle<StandardMaterial>,
     pub tracer_mesh: Handle<Mesh>,
     pub tracer_materials: TracerMaterialCache,
+}
+
+/// Hard cap on simultaneously active experimental 3D shell casings / combat debris (`#200`).
+pub const MAX_EXP_COMBAT_DEBRIS: usize = 64;
+
+/// Marker for ring-capped experimental 3D brass casings and surface-matched impact debris (`#200`).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct ExpCombatDebris {
+    pub bounces_remaining: u8,
+}
+
+/// Marker for subtle rising underwater bubble particles (`#196`).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct UnderwaterBubble {
+    pub rise_speed: f32,
+    pub wobble_phase: f32,
 }
 
 impl VfxEffectPresets {
@@ -422,10 +452,36 @@ pub fn init_vfx_presets(
     let smoke_burning_tank = effects.add(build_burning_tank_smoke_effect());
 
     let shell_casing_mesh = meshes.add(Cuboid::new(0.8, 0.8, 2.2));
+    let shell_casing_cylinder_mesh = meshes.add(Cylinder::new(0.36, 2.2));
     let shell_casing_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.86, 0.69, 0.28),
-        metallic: 0.9,
-        perceptual_roughness: 0.28,
+        base_color: Color::srgb(0.88, 0.71, 0.28),
+        metallic: 0.92,
+        perceptual_roughness: 0.24,
+        ..default()
+    });
+    let debris_wood_mesh = meshes.add(Cuboid::new(0.55, 0.35, 3.2));
+    let debris_wood_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.48, 0.32, 0.18),
+        perceptual_roughness: 0.85,
+        ..default()
+    });
+    let debris_stone_mesh = meshes.add(Cuboid::new(1.1, 0.9, 1.0));
+    let debris_stone_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.54, 0.52, 0.49),
+        perceptual_roughness: 0.90,
+        ..default()
+    });
+    let debris_snow_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.88, 0.92, 0.96),
+        perceptual_roughness: 0.72,
+        ..default()
+    });
+    let bubble_mesh = meshes.add(Sphere::new(0.9));
+    let bubble_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.75, 0.92, 0.98, 0.42),
+        emissive: LinearRgba::rgb(0.18, 0.32, 0.40),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
         ..default()
     });
     let gib_chunk_mesh = meshes.add(Cuboid::new(3.2, 2.4, 3.8));
@@ -453,7 +509,15 @@ pub fn init_vfx_presets(
         smoke_covert_classic,
         smoke_burning_tank,
         shell_casing_mesh,
+        shell_casing_cylinder_mesh,
         shell_casing_material,
+        debris_wood_mesh,
+        debris_wood_material,
+        debris_stone_mesh,
+        debris_stone_material,
+        debris_snow_material,
+        bubble_mesh,
+        bubble_material,
         gib_chunk_mesh,
         gib_chunk_material,
         tracer_mesh,
@@ -1038,6 +1102,10 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     gore: Option<Res<GoreSettings>>,
+    visual_lab: Option<Res<VisualLabConfig>>,
+    render_settings: Option<Res<RenderSettings>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    existing_debris: Query<Entity, With<ExpCombatDebris>>,
     mut pooled: Query<
         (&mut ParticleEffect, &mut EffectSpawner, &mut Transform),
         With<PooledBurstEffect>,
@@ -1050,6 +1118,20 @@ pub fn handle_spawn_vfx_events(
         events.clear();
         return;
     };
+    let preset = render_settings
+        .as_deref()
+        .map_or(VisualPreset::Enhanced, |s| s.preset);
+    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+    let eff_vl = visual_lab
+        .as_deref()
+        .map(|cfg| cfg.effective(preset, map_name))
+        .unwrap_or_default();
+    let eff_quality = if eff_vl.soft_particles && *quality == VfxQuality::Classic {
+        VfxQuality::Enhanced
+    } else {
+        *quality
+    };
+    let mut debris_count = existing_debris.iter().count();
 
     for event in events.read() {
         match event {
@@ -1061,7 +1143,7 @@ pub fn handle_spawn_vfx_events(
                     &mut burst_pool,
                     &mut pooled,
                     BurstArchetype::ExplosionFireball,
-                    presets.fireball_for(*quality),
+                    presets.fireball_for(eff_quality),
                     fireball_count,
                     Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
                 );
@@ -1157,6 +1239,57 @@ pub fn handle_spawn_vfx_events(
                     count,
                     Transform::from_translation(*pos).with_rotation(rot),
                 );
+                // #200 Surface-matched 3D impact debris bursts (wood splinters, stone chips, snow).
+                if eff_vl.combat_debris && debris_count < MAX_EXP_COMBAT_DEBRIS {
+                    let (mesh, mat, chips) = match surface {
+                        ImpactSurface::Wood => (
+                            presets.debris_wood_mesh.clone(),
+                            presets.debris_wood_material.clone(),
+                            3usize,
+                        ),
+                        ImpactSurface::Snow => (
+                            presets.debris_stone_mesh.clone(),
+                            presets.debris_snow_material.clone(),
+                            3usize,
+                        ),
+                        ImpactSurface::Stone | ImpactSurface::Metal => (
+                            presets.debris_stone_mesh.clone(),
+                            presets.debris_stone_material.clone(),
+                            2usize,
+                        ),
+                        ImpactSurface::Flesh => unreachable!(),
+                    };
+                    let tangent = if up.y.abs() < 0.9 {
+                        up.cross(Vec3::Y).normalize_or(Vec3::X)
+                    } else {
+                        up.cross(Vec3::X).normalize_or(Vec3::Z)
+                    };
+                    let bitangent = up.cross(tangent).normalize_or(Vec3::Z);
+                    for i in 0..chips {
+                        if debris_count >= MAX_EXP_COMBAT_DEBRIS {
+                            break;
+                        }
+                        let a = (i as f32) * std::f32::consts::TAU / (chips as f32) + pos.x * 0.1;
+                        let spread =
+                            (tangent * a.cos() + bitangent * a.sin()) * (55.0 + i as f32 * 18.0);
+                        let vel = up * (95.0 + i as f32 * 24.0) + spread;
+                        commands.spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(mat.clone()),
+                            Transform::from_translation(*pos + up * 1.5),
+                            NotShadowCaster,
+                            ShellCasingPhysics {
+                                velocity: vel,
+                                angular_velocity: Vec3::new(11.0, 8.0 + i as f32 * 2.0, 14.0),
+                            },
+                            ExpCombatDebris {
+                                bounces_remaining: 2,
+                            },
+                            EphemeralVfx { remaining_sec: 1.1 },
+                        ));
+                        debris_count += 1;
+                    }
+                }
             }
             SpawnVfxEvent::BloodPuff { pos, normal, scale } => {
                 if !gore.blood_puff_enabled() {
@@ -1250,11 +1383,19 @@ pub fn handle_spawn_vfx_events(
                 let Some(lifetime) = gore.brass_lifetime_secs() else {
                     continue;
                 };
-                if *quality == VfxQuality::Classic {
+                if *quality == VfxQuality::Classic && !eff_vl.combat_debris {
                     continue;
                 }
-                commands.spawn((
-                    Mesh3d(presets.shell_casing_mesh.clone()),
+                if eff_vl.combat_debris && debris_count >= MAX_EXP_COMBAT_DEBRIS {
+                    continue;
+                }
+                let mesh = if eff_vl.combat_debris {
+                    presets.shell_casing_cylinder_mesh.clone()
+                } else {
+                    presets.shell_casing_mesh.clone()
+                };
+                let mut ec = commands.spawn((
+                    Mesh3d(mesh),
                     MeshMaterial3d(presets.shell_casing_material.clone()),
                     Transform::from_translation(*pos),
                     NotShadowCaster,
@@ -1266,6 +1407,12 @@ pub fn handle_spawn_vfx_events(
                         remaining_sec: lifetime,
                     },
                 ));
+                if eff_vl.combat_debris {
+                    ec.insert(ExpCombatDebris {
+                        bounces_remaining: 3,
+                    });
+                    debris_count += 1;
+                }
             }
             SpawnVfxEvent::SmokePlume {
                 pos,
@@ -1344,20 +1491,136 @@ pub fn tick_tracers(time: Res<Time>, mut query: Query<(&mut Transform, &TracerFl
     }
 }
 
-/// Integrates ballistic gravity and spin for ejected shell casings.
+/// Integrates ballistic gravity, spin, and optional ground-bounce physics (`#200`) for ejected
+/// shell casings and surface-matched combat debris.
 pub fn tick_shell_casings(
     time: Res<Time>,
-    mut query: Query<(&mut Transform, &mut ShellCasingPhysics)>,
+    collision: Option<Res<MapCollision>>,
+    mut query: Query<(
+        &mut Transform,
+        &mut ShellCasingPhysics,
+        Option<&mut ExpCombatDebris>,
+    )>,
 ) {
     let dt = time.delta_secs();
-    for (mut transform, mut phys) in &mut query {
+    let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
+    for (mut transform, mut phys, debris) in &mut query {
         phys.velocity.y -= 640.0 * dt;
-        transform.translation += phys.velocity * dt;
+        let next_pos = transform.translation + phys.velocity * dt;
+        if let Some(mut debris) = debris
+            && debris.bounces_remaining > 0
+            && let Some(clip) = clip
+        {
+            let start_et = bevy_to_et_pos(transform.translation);
+            let end_et = bevy_to_et_pos(next_pos);
+            let tr = clip.box_trace(
+                start_et,
+                end_et,
+                glam::Vec3::splat(-1.0),
+                glam::Vec3::splat(1.0),
+                0,
+                etgold_physics::MASK_SOLID,
+            );
+            if tr.fraction < 1.0 && !tr.start_solid {
+                let hit_pos = transform.translation.lerp(next_pos, tr.fraction);
+                let n = Vec3::new(tr.plane_normal.x, tr.plane_normal.z, -tr.plane_normal.y)
+                    .normalize_or(Vec3::Y);
+                let reflected = phys.velocity - 2.0 * phys.velocity.dot(n) * n;
+                phys.velocity = reflected * 0.42;
+                phys.angular_velocity *= 0.6;
+                transform.translation = hit_pos + n * 0.8;
+                debris.bounces_remaining = debris.bounces_remaining.saturating_sub(1);
+                continue;
+            }
+        }
+        transform.translation = next_pos;
         let spin = phys.angular_velocity * dt;
         transform.rotate_x(spin.x);
         transform.rotate_y(spin.y);
         transform.rotate_z(spin.z);
     }
+}
+
+/// Spawns and animates subtle rising underwater bubble particles around the camera when submerged
+/// and Visual Lab `r_expUnderwaterFx` is enabled (`#196`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn tick_underwater_bubbles_system(
+    mut commands: Commands,
+    time: Res<Time>,
+    fog_state: Option<Res<GlobalFogState>>,
+    visual_lab: Option<Res<VisualLabConfig>>,
+    render_settings: Option<Res<RenderSettings>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    presets: Option<Res<VfxEffectPresets>>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
+    mut bubbles: Query<(&mut Transform, &UnderwaterBubble)>,
+    mut spawn_accum: Local<f32>,
+    mut rng_seq: Local<u32>,
+) {
+    let dt = time.delta_secs();
+    let t = time.elapsed_secs();
+    for (mut tf, b) in &mut bubbles {
+        tf.translation.y += b.rise_speed * dt;
+        tf.translation.x += (t * 3.1 + b.wobble_phase).sin() * 6.0 * dt;
+        tf.translation.z += (t * 2.7 + b.wobble_phase).cos() * 6.0 * dt;
+    }
+
+    let underwater = fog_state.as_deref().is_some_and(|f| f.underwater);
+    if !underwater {
+        *spawn_accum = 0.0;
+        return;
+    }
+    let preset = render_settings
+        .as_deref()
+        .map_or(VisualPreset::Enhanced, |s| s.preset);
+    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+    let enabled = visual_lab
+        .as_deref()
+        .is_some_and(|cfg| cfg.effective(preset, map_name).underwater_fx);
+    if !enabled {
+        return;
+    }
+    let (Some(presets), Some(cam_tf)) = (presets.as_deref(), cameras.iter().next()) else {
+        return;
+    };
+    if bubbles.iter().count() >= 24 {
+        return;
+    }
+
+    *spawn_accum += dt;
+    if *spawn_accum < 0.14 {
+        return;
+    }
+    *spawn_accum = 0.0;
+    *rng_seq = rng_seq.wrapping_add(1);
+    let h1 = ((*rng_seq as f32 * 12.9898).sin() * 43_758.547)
+        .fract()
+        .abs();
+    let h2 = ((*rng_seq as f32 * 78.233).sin() * 23_421.63).fract().abs();
+    let offset = Vec3::new((h1 - 0.5) * 90.0, -28.0, (h2 - 0.5) * 90.0);
+    let pos = cam_tf.translation() + *cam_tf.forward() * 48.0 + offset;
+    let scale = 0.45 + h1 * 0.75;
+    commands.spawn((
+        Mesh3d(presets.bubble_mesh.clone()),
+        MeshMaterial3d(presets.bubble_material.clone()),
+        Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+        NotShadowCaster,
+        NotShadowReceiver,
+        UnderwaterBubble {
+            rise_speed: 22.0 + h2 * 18.0,
+            wobble_phase: h1 * std::f32::consts::TAU,
+        },
+        EphemeralVfx {
+            remaining_sec: 1.6 + h2 * 0.9,
+        },
+    ));
 }
 
 #[cfg(test)]

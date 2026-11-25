@@ -26,7 +26,9 @@ use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource};
-use super::lighting::{lightgrid_et_tint, quantize_lightgrid_color};
+use super::lighting::{
+    lightgrid_et_tint, quantize_lightgrid_color, sample_lightgrid_directional_et,
+};
 use super::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
@@ -307,7 +309,7 @@ pub struct ViewModelRig {
     /// Lit viewmodel surface materials (hands, gun, parts; excludes additive flashes) paired
     /// with their base albedo tint for per-frame BSP lightgrid modulation.
     lit_materials: Vec<(ModelMaterial, Color)>,
-    last_lightgrid: Option<[u8; 3]>,
+    last_lightgrid: Option<([u8; 3], bool)>,
     lerp: WeapLerpFrame,
     fired_ms: Option<i32>,
 }
@@ -494,6 +496,7 @@ pub fn sync_viewmodel_system(
     cvars: Option<Res<CvarStore>>,
     vfs: Option<Res<MapVfsResource>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
     mut rig: ResMut<ViewModelRig>,
     mut cache: ResMut<WeaponAssetCache>,
     mut anchors: ResMut<MuzzleAnchors>,
@@ -607,18 +610,27 @@ pub fn sync_viewmodel_system(
 
     // Sample the BSP lightgrid at the player's eye position to shade viewmodel hands and weapon.
     if let Some(bsp) = loaded_map.as_ref().and_then(|m| m.bsp.as_deref()) {
+        let map_name = loaded_map.as_ref().and_then(|m| m.map_name.as_deref());
+        let use_dir = visual_lab.as_deref().is_some_and(|cfg| {
+            cfg.effective(asset_params.settings.preset, map_name)
+                .dir_lightgrid
+        });
         let tint = lightgrid_et_tint(bsp, *eye);
         let quantized = quantize_lightgrid_color(tint);
-        if rig.last_lightgrid != Some(quantized) {
+        if rig.last_lightgrid != Some((quantized, use_dir)) {
+            let dir_sample = use_dir
+                .then(|| sample_lightgrid_directional_et(bsp, *eye))
+                .flatten();
             for (mat, base_tint) in &rig.lit_materials {
-                mat.apply_lightgrid_tint(
+                mat.apply_lightgrid(
                     *base_tint,
                     tint,
+                    dir_sample,
                     &mut asset_params.materials,
                     &mut asset_params.q3_materials,
                 );
             }
-            rig.last_lightgrid = Some(quantized);
+            rig.last_lightgrid = Some((quantized, use_dir));
         }
     }
 

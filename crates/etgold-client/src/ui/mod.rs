@@ -160,6 +160,7 @@ impl Plugin for EtUiPlugin {
                 EguiPrimaryContextPass,
                 (
                     apply_et_theme_once_system,
+                    crate::render::visual_lab::render_underwater_ripple_overlay_system,
                     brand::render_branded_fallback_backdrop_system,
                     wizard::render_first_launch_wizard_system,
                     browser::render_main_menu_and_browser_system,

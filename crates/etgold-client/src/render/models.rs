@@ -132,11 +132,24 @@ impl ModelMaterial {
         }
     }
 
-    /// Multiplies the material's `base_color` by `tint` if it receives lightgrid lighting.
+    /// Multiplies the material's `base_color` by `tint` if it receives lightgrid lighting, or
+    /// applies Visual Lab directional BSP lightgrid uniforms (`#189`) when `directional` is `Some`.
     pub fn apply_lightgrid_tint(
         &self,
         base_tint: Color,
         tint: Color,
+        std_mats: &mut Assets<StandardMaterial>,
+        q3_mats: &mut Assets<Q3EnhancedMaterial>,
+    ) {
+        self.apply_lightgrid(base_tint, tint, None, std_mats, q3_mats);
+    }
+
+    /// Applies either flat lightgrid tint or Visual Lab directional lightgrid shading (`#189`).
+    pub fn apply_lightgrid(
+        &self,
+        base_tint: Color,
+        tint: Color,
+        directional: Option<(Vec3, Vec3, Vec3)>,
         std_mats: &mut Assets<StandardMaterial>,
         q3_mats: &mut Assets<Q3EnhancedMaterial>,
     ) {
@@ -152,7 +165,23 @@ impl ModelMaterial {
             }
             Self::Enhanced(h) => {
                 if let Some(mut mat) = q3_mats.get_mut(h) {
-                    mat.base.base_color = color;
+                    if let Some((amb, dir_col, dir_bevy)) = directional {
+                        mat.base.base_color = base_tint;
+                        mat.extension.params.exp_info.x |= super::material::Q3_EXP_DIR_LIGHTGRID;
+                        mat.extension.params.exp_lg_ambient = Vec4::new(amb.x, amb.y, amb.z, 1.0);
+                        mat.extension.params.exp_lg_directed = Vec4::new(
+                            dir_col.x,
+                            dir_col.y,
+                            dir_col.z,
+                            mat.extension.params.exp_lg_directed.w,
+                        );
+                        mat.extension.params.exp_lg_dir =
+                            Vec4::new(dir_bevy.x, dir_bevy.y, dir_bevy.z, 0.0);
+                    } else {
+                        mat.extension.params.exp_info.x &= !super::material::Q3_EXP_DIR_LIGHTGRID;
+                        mat.extension.params.exp_lg_ambient.w = 0.0;
+                        mat.base.base_color = color;
+                    }
                 }
             }
         }
@@ -285,6 +314,8 @@ pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<
                 diffuse_texture: Handle::default(),
                 normal_texture: None,
                 roughness_texture: None,
+                height_texture: None,
+                diffuse_dims: None,
                 has_lightmap: false,
                 settings: ctx.settings,
                 layer_textures: Default::default(),
@@ -295,13 +326,17 @@ pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<
         // Dynamic models do not carry BSP lightmaps or baked world vertex colours: for implicit
         // lightmap shaders (`implicitMap -`, `implicitMask -`, `implicitBlend -`), use real-time
         // lighting + BSP lightgrid modulation rather than unlit vertex lighting.
-        if shader_uses_lightmap(def)
-            && lighting_model(def, false) == Q3LightingModel::VertexLight
-            && let Some(mut mat) = ctx.q3_materials.get_mut(&handle)
-        {
-            mat.base.unlit = false;
-            mat.extension.params.flags &=
-                !(Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_BAKED_LIGHT | Q3_FLAG_ET_GAMMA_LIGHT);
+        if let Some(mut mat) = ctx.q3_materials.get_mut(&handle) {
+            mat.extension.params.exp_info.z |= super::material::Q3_META_IS_DYNAMIC_MODEL;
+            // Dynamic models are never static architectural POM walls.
+            mat.extension.params.exp_info.z &= !super::material::Q3_META_ALLOW_POM;
+            if shader_uses_lightmap(def)
+                && lighting_model(def, false) == Q3LightingModel::VertexLight
+            {
+                mat.base.unlit = false;
+                mat.extension.params.flags &=
+                    !(Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_BAKED_LIGHT | Q3_FLAG_ET_GAMMA_LIGHT);
+            }
         }
         return Some(ModelMaterial::Enhanced(handle));
     }

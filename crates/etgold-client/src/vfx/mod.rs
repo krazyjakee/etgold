@@ -236,6 +236,7 @@ impl Plugin for EtVfxPlugin {
                     particles::tick_tracers,
                     particles::tick_ephemeral_vfx,
                     particles::tick_shell_casings,
+                    particles::tick_underwater_bubbles_system,
                     smoke::tick_smoke_plumes,
                     lights::handle_combat_light_events,
                     lights::tick_combat_light_pool,

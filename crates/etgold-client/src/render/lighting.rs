@@ -13,8 +13,11 @@ use image::{ImageFormat, RgbaImage};
 
 use super::bsp_loader::LoadedMapAssets;
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
-use super::material::{Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3EnhancedMaterial};
+use super::material::{
+    Q3_EXP_DIR_LIGHTGRID, Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3EnhancedMaterial,
+};
 use super::presets::RenderSettings;
+use super::visual_lab::VisualLabConfig;
 
 /// Default gamma-space lightmap / vertex-light overbright multiplier: ET:Legacy shifts lightmap
 /// and vertex-colour bytes left by `r_mapOverBrightBits - tr.overbrightBits` (stock `2 - 0`)
@@ -347,6 +350,40 @@ pub fn lightgrid_et_tint(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
     )
 }
 
+/// Sample the BSP volumetric lightgrid at an ET Z-up position and return directional shading
+/// `(ambient_linear, directed_linear, dir_bevy)` for Visual Lab (`#189`).
+///
+/// Returns `None` when the map has no lightgrid lump so callers fall back cleanly to flat tint.
+/// Guards against degenerate/NaN lightgrid directions and enforces `LIGHTGRID_MIN_FLOOR`.
+#[must_use]
+pub fn sample_lightgrid_directional_et(
+    bsp: &BspMap,
+    et_pos: glam::Vec3,
+) -> Option<(Vec3, Vec3, Vec3)> {
+    if bsp.light_grid.is_empty() {
+        return None;
+    }
+    let sample = bsp.sample_lightgrid(et_pos);
+    let to_lin = |v: glam::Vec3, floor: f32| -> Vec3 {
+        let s = Color::srgb(
+            v.x.clamp(floor, 1.0),
+            v.y.clamp(floor, 1.0),
+            v.z.clamp(floor, 1.0),
+        )
+        .to_linear();
+        Vec3::new(s.red, s.green, s.blue)
+    };
+    let ambient = to_lin(sample.ambient, LIGHTGRID_MIN_FLOOR);
+    let directed = to_lin(sample.directed, 0.0);
+    let raw_dir = et_to_bevy_normal(sample.direction);
+    let dir_bevy = if raw_dir.is_finite() && raw_dir.length_squared() > 1e-6 {
+        raw_dir.normalize()
+    } else {
+        Vec3::Y
+    };
+    Some((ambient, directed, dir_bevy))
+}
+
 /// Sample the BSP volumetric lightgrid at a Bevy Y-up position and return a calibrated
 /// multiplicative tint [`Color`] for dynamic entities, characters, weapons, and viewmodels.
 #[must_use]
@@ -384,6 +421,8 @@ pub struct LightgridLit {
     pub base_tint: Color,
     /// Last applied quantized lightgrid RGB key (avoids unnecessary asset mutations).
     last_quantized: [u8; 3],
+    /// Whether directional lightgrid mode (`#189`) was applied on the last update.
+    last_directional: bool,
     /// Whether the lightgrid has been applied at least once.
     initialized: bool,
 }
@@ -395,6 +434,7 @@ impl LightgridLit {
         Self {
             base_tint,
             last_quantized: [0; 3],
+            last_directional: false,
             initialized: false,
         }
     }
@@ -406,22 +446,31 @@ impl Default for LightgridLit {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_lightgrid_to_entity(
     bsp: &BspMap,
     global_tf: &GlobalTransform,
     lit: &mut LightgridLit,
+    use_directional: bool,
     std_mat: Option<&MeshMaterial3d<StandardMaterial>>,
     q3_mat: Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
     std_materials: &mut Assets<StandardMaterial>,
     q3_materials: &mut Assets<Q3EnhancedMaterial>,
 ) {
-    let tint = lightgrid_entity_tint(bsp, global_tf.translation());
+    let et_pos = bevy_to_et_pos(global_tf.translation());
+    let tint = lightgrid_et_tint(bsp, et_pos);
     let quantized = quantize_lightgrid_color(tint);
-    if lit.initialized && lit.last_quantized == quantized {
+    if lit.initialized && lit.last_quantized == quantized && lit.last_directional == use_directional
+    {
         return;
     }
     lit.last_quantized = quantized;
+    lit.last_directional = use_directional;
     lit.initialized = true;
+
+    let dir_sample = use_directional
+        .then(|| sample_lightgrid_directional_et(bsp, et_pos))
+        .flatten();
 
     let final_color = multiply_srgb_colors(lit.base_tint, tint);
     if let Some(handle) = std_mat
@@ -438,19 +487,39 @@ fn apply_lightgrid_to_entity(
         && !mat_ref.base.unlit
         && mat_ref.base.alpha_mode != AlphaMode::Add
         && (mat_ref.extension.params.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_IS_EMISSIVE)) == 0
-        && mat_ref.base.base_color != final_color
         && let Some(mut mat) = q3_materials.get_mut(&handle.0)
     {
-        mat.base.base_color = final_color;
+        if let Some((amb, dir_col, dir_bevy)) = dir_sample {
+            // Directional lightgrid shading in fragment shader (#189): keep base albedo un-tinted.
+            mat.base.base_color = lit.base_tint;
+            mat.extension.params.exp_info.x |= Q3_EXP_DIR_LIGHTGRID;
+            mat.extension.params.exp_lg_ambient = Vec4::new(amb.x, amb.y, amb.z, 1.0);
+            mat.extension.params.exp_lg_directed = Vec4::new(
+                dir_col.x,
+                dir_col.y,
+                dir_col.z,
+                mat.extension.params.exp_lg_directed.w,
+            );
+            mat.extension.params.exp_lg_dir = Vec4::new(dir_bevy.x, dir_bevy.y, dir_bevy.z, 0.0);
+        } else {
+            mat.extension.params.exp_info.x &= !Q3_EXP_DIR_LIGHTGRID;
+            mat.extension.params.exp_lg_ambient.w = 0.0;
+            if mat.base.base_color != final_color {
+                mat.base.base_color = final_color;
+            }
+        }
     }
 }
 
 /// `PostUpdate` (after `TransformSystems::Propagate`): samples the loaded BSP volumetric
 /// lightgrid at each moved or newly spawned [`LightgridLit`] entity's world position and
-/// modulates its owned [`StandardMaterial`] or [`Q3EnhancedMaterial`] base color.
-#[allow(clippy::type_complexity)]
+/// modulates its owned [`StandardMaterial`] or [`Q3EnhancedMaterial`] base color (or directional
+/// lightgrid uniforms when Visual Lab `r_expDirLightgrid` is enabled, `#189`).
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_dynamic_lightgrid_system(
     loaded_map: Res<LoadedMapAssets>,
+    visual_lab: Option<Res<VisualLabConfig>>,
+    settings: Option<Res<RenderSettings>>,
     mut std_materials: ResMut<Assets<StandardMaterial>>,
     mut q3_materials: ResMut<Assets<Q3EnhancedMaterial>>,
     mut queries: ParamSet<(
@@ -470,17 +539,28 @@ pub fn update_dynamic_lightgrid_system(
             Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
         )>,
     )>,
+    mut last_dir_mode: Local<bool>,
 ) {
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         return;
     };
+    let preset = settings
+        .as_deref()
+        .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+    let use_directional = visual_lab.as_deref().is_some_and(|cfg| {
+        cfg.effective(preset, loaded_map.map_name.as_deref())
+            .dir_lightgrid
+    });
+    let mode_changed = use_directional != *last_dir_mode;
+    *last_dir_mode = use_directional;
 
-    if loaded_map.is_changed() {
+    if loaded_map.is_changed() || mode_changed {
         for (global_tf, mut lit, std_mat, q3_mat) in &mut queries.p1() {
             apply_lightgrid_to_entity(
                 bsp,
                 global_tf,
                 &mut lit,
+                use_directional,
                 std_mat,
                 q3_mat,
                 &mut std_materials,
@@ -493,6 +573,7 @@ pub fn update_dynamic_lightgrid_system(
                 bsp,
                 global_tf,
                 &mut lit,
+                use_directional,
                 std_mat,
                 q3_mat,
                 &mut std_materials,

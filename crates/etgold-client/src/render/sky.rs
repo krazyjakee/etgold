@@ -57,6 +57,8 @@ pub const SKY_FLAG_PORTAL: u32 = 1 << 1;
 pub const SKY_FLAG_FAST: u32 = 1 << 2;
 /// Sky flag: `skyfogvars` fog.
 pub const SKY_FLAG_FOG: u32 = 1 << 3;
+/// Sky flag: opt-in Visual Lab (`#201`) atmospheric horizon blending & `q3map_sun` halo.
+pub const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1 << 4;
 
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
@@ -87,6 +89,12 @@ pub struct SkyUniform {
     pub _pad2: u32,
     /// Cloud-dome stage layers.
     pub layers: [Q3StageLayerUniform; SKY_MAX_LAYERS],
+    /// Visual Lab (`#201`): `xyz` = ET Z-up direction toward `q3map_sun`, `w` = halo strength (`0` = hidden).
+    pub exp_sun: Vec4,
+    /// Visual Lab (`#201`): `rgb` = linear horizon/fog colour, `a` = blend strength (`0..1`).
+    pub exp_horizon: Vec4,
+    /// Visual Lab (`#201`): `rgb` = linear sun halo tint, `a` = pad.
+    pub exp_sun_color: Vec4,
 }
 
 impl Default for SkyUniform {
@@ -99,6 +107,9 @@ impl Default for SkyUniform {
             _pad1: 0,
             _pad2: 0,
             layers: [Q3StageLayerUniform::default(); SKY_MAX_LAYERS],
+            exp_sun: Vec4::new(0.45, 0.35, 0.82, 0.0),
+            exp_horizon: Vec4::ZERO,
+            exp_sun_color: Vec4::ONE,
         }
     }
 }
@@ -709,12 +720,18 @@ pub fn update_sky_portal_camera_system(
     tracing::info!(origin = ?portal.origin, "sky portal camera enabled");
 }
 
-/// Per-frame sky update: follow cameras, clock / wave stages, `r_fastsky`, portal mode.
-#[allow(clippy::type_complexity)]
+/// Per-frame sky update: follow cameras, clock / wave stages, `r_fastsky`, portal mode,
+/// and opt-in Visual Lab (`#201`) horizon blending & `q3map_sun` halo.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_sky_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
     state: Res<SkyRenderState>,
+    visual_lab: Option<Res<super::visual_lab::VisualLabConfig>>,
+    vl_runtime: Option<Res<super::visual_lab::VisualLabRuntimeAssets>>,
+    settings: Option<Res<super::presets::RenderSettings>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    fog_state: Option<Res<super::fog::GlobalFogState>>,
     main_cameras: Query<
         &GlobalTransform,
         (
@@ -734,6 +751,14 @@ pub fn update_sky_system(
         .next()
         .map(GlobalTransform::translation);
     let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
+
+    let preset = settings
+        .as_deref()
+        .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+    let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
+    let sky_atmo_on = visual_lab
+        .as_deref()
+        .is_some_and(|cfg| cfg.effective(preset, map_name).sky_atmosphere);
 
     for (surface, mut transform, material) in &mut skies {
         if surface.portal_view && !portal_active {
@@ -758,11 +783,61 @@ pub fn update_sky_system(
         set_flag(&mut new_flags, SKY_FLAG_FAST, cvars.fast_sky);
         let portal_mode = !surface.portal_view && portal_active && !cvars.fast_sky;
         set_flag(&mut new_flags, SKY_FLAG_PORTAL, portal_mode);
+        let atmo_active = sky_atmo_on && !portal_mode && !cvars.fast_sky && !surface.portal_view;
+        set_flag(&mut new_flags, SKY_FLAG_EXP_ATMOSPHERE, atmo_active);
+
         let new_fog = if (new_flags & SKY_FLAG_FOG) == 0 && cvars.fast_sky {
             Vec4::ZERO
         } else {
             p_ref.fog
         };
+        let (new_exp_sun, new_exp_horizon, new_exp_sun_col) = if atmo_active {
+            let rt = vl_runtime.as_deref();
+            let (sun_dir, sun_w, sun_col) = match rt {
+                Some(r) if r.has_sun => (r.sun_dir_et, 1.0_f32, r.sun_color_linear),
+                Some(r) => (r.sun_dir_et, 0.0_f32, r.sun_color_linear),
+                None => (Vec3::new(0.45, 0.35, 0.82), 0.0_f32, Vec3::ONE),
+            };
+            // Derive horizon haze from map fogvars / skyfogvars / farbox edge — never hardcoded blue.
+            let horizon_rgb = fog_state
+                .as_deref()
+                .and_then(|f| f.effective())
+                .map(|f| {
+                    let lin = Color::srgb(f.color.x, f.color.y, f.color.z).to_linear();
+                    Vec3::new(lin.red, lin.green, lin.blue)
+                })
+                .or_else(|| {
+                    ((p_ref.flags & SKY_FLAG_FOG) != 0).then_some(Vec3::new(
+                        p_ref.fog.x,
+                        p_ref.fog.y,
+                        p_ref.fog.z,
+                    ))
+                })
+                .or_else(|| rt.map(|r| r.sky_horizon_tint))
+                .unwrap_or(Vec3::splat(0.25));
+            let horizon_strength = if fog_state.as_deref().and_then(|f| f.effective()).is_some() {
+                0.78
+            } else {
+                0.38
+            };
+            (
+                Vec4::new(sun_dir.x, sun_dir.y, sun_dir.z, sun_w),
+                Vec4::new(
+                    horizon_rgb.x,
+                    horizon_rgb.y,
+                    horizon_rgb.z,
+                    horizon_strength,
+                ),
+                Vec4::new(sun_col.x, sun_col.y, sun_col.z, 1.0),
+            )
+        } else {
+            (
+                Vec4::new(p_ref.exp_sun.x, p_ref.exp_sun.y, p_ref.exp_sun.z, 0.0),
+                Vec4::ZERO,
+                p_ref.exp_sun_color,
+            )
+        };
+
         let portal_tex = if portal_mode {
             state.portal_target.as_ref()
         } else {
@@ -784,7 +859,14 @@ pub fn update_sky_system(
             }
         }
 
-        if new_flags == p_ref.flags && new_fog == p_ref.fog && !portal_changed && !color_changed {
+        if new_flags == p_ref.flags
+            && new_fog == p_ref.fog
+            && new_exp_sun == p_ref.exp_sun
+            && new_exp_horizon == p_ref.exp_horizon
+            && new_exp_sun_col == p_ref.exp_sun_color
+            && !portal_changed
+            && !color_changed
+        {
             continue;
         }
 
@@ -793,6 +875,9 @@ pub fn update_sky_system(
         };
         mat.params.flags = new_flags;
         mat.params.fog = new_fog;
+        mat.params.exp_sun = new_exp_sun;
+        mat.params.exp_horizon = new_exp_horizon;
+        mat.params.exp_sun_color = new_exp_sun_col;
         for (slot, c) in mat.params.layers.iter_mut().zip(new_colors) {
             if let Some(c) = c {
                 slot.color = c;

@@ -40,15 +40,20 @@ use super::image_quality::{
 };
 use super::lighting::{MapEntity, decode_all_map_lightmaps, spawn_map_lighting};
 use super::material::{
-    Q3_MAX_STAGE_LAYERS, Q3EnhancedMaterial, Q3LightingModel, Q3MaterialAnimation,
-    Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation, VertexColorEncoding,
-    build_q3_enhanced_material, generate_procedural_normal_map, generate_procedural_roughness_map,
-    lighting_model, map_alpha_mode, plan_stage_layers, primary_diffuse_stage,
-    repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames,
+    Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
+    Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation,
+    VertexColorEncoding, build_q3_enhanced_material, compute_exp_meta_flags,
+    generate_multiscale_normal_and_height_map, generate_procedural_normal_map,
+    generate_procedural_roughness_map, lighting_model, map_alpha_mode, plan_stage_layers,
+    primary_diffuse_stage, repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames,
 };
 use super::presets::RenderSettings;
 use super::shader_remap::ShaderRemapState;
 use super::sky::{SkyPortalCamera, SkyPortalState};
+use super::visual_lab::{
+    VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
+    resolve_cosmetic_sidecar_image,
+};
 use crate::ui::CvarStore;
 use crate::ui::video::VidRestartEvent;
 
@@ -192,10 +197,12 @@ pub struct LoadedMapAssets {
 struct CachedDiffuse {
     handle: Handle<Image>,
     found: bool,
+    dims: Option<(u32, u32)>,
 }
 
 /// Cache of decoded VFS diffuse textures, drop-in/procedural normal maps, roughness maps,
-/// and the procedural missing-texture checkerboard fallback.
+/// height maps (`#193`), local cosmetic PBR sidecars (`#202`), and the procedural missing-texture
+/// checkerboard fallback.
 ///
 /// Textures get CPU mip chains and `r_picmip` downscaling (#64) according to
 /// [`TextureCache::quality`] and the per-shader [`TextureLoadFlags`].
@@ -204,9 +211,16 @@ pub struct TextureCache {
     diffuse: HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
     normals: HashMap<String, Handle<Image>>,
     roughness: HashMap<(String, u8, u8), Handle<Image>>,
+    heights: HashMap<String, Handle<Image>>,
     missing_fallback: Option<Handle<Image>>,
     /// Active picmip / filtering / anisotropy used for new loads.
     quality: TextureQuality,
+    /// Visual Lab (`#193`): whether multi-scale Gaussian normal + height synthesis is enabled.
+    multiscale_normals: bool,
+    /// Visual Lab (`#202`): optional local cosmetic PBR sidecar root (`<homepath>/etgold_pbr`).
+    sidecar_root: Option<std::path::PathBuf>,
+    /// Visual Lab (`#202`): count of cosmetic sidecar textures resolved on the current map.
+    sidecar_hits: usize,
 }
 
 impl TextureCache {
@@ -215,6 +229,41 @@ impl TextureCache {
         self.diffuse.clear();
         self.normals.clear();
         self.roughness.clear();
+        self.heights.clear();
+    }
+
+    /// Configures Visual Lab PBR generation & local cosmetic sidecar options for the next map load.
+    pub fn configure_visual_lab(
+        &mut self,
+        multiscale_normals: bool,
+        sidecar_root: Option<std::path::PathBuf>,
+    ) {
+        if self.multiscale_normals != multiscale_normals || self.sidecar_root != sidecar_root {
+            self.normals.clear();
+            self.roughness.clear();
+            self.heights.clear();
+            self.multiscale_normals = multiscale_normals;
+            self.sidecar_root = sidecar_root;
+        }
+        self.sidecar_hits = 0;
+    }
+
+    /// Count of cosmetic PBR sidecar textures resolved on the most recently loaded map (`#202`).
+    #[must_use]
+    pub const fn sidecar_hits(&self) -> usize {
+        self.sidecar_hits
+    }
+
+    /// Returns cached `(width, height)` dimensions of a diffuse texture, if known.
+    #[must_use]
+    pub fn cached_diffuse_dims(
+        &self,
+        texture_path: &str,
+        clamped: bool,
+        flags: TextureLoadFlags,
+    ) -> Option<(u32, u32)> {
+        let key = (normalize_shader_name(texture_path), clamped, flags);
+        self.diffuse.get(&key).and_then(|c| c.dims)
     }
 
     /// Active texture quality.
@@ -331,6 +380,7 @@ impl TextureCache {
 
         let (entry, transient_rgba) = match decode_rgba_from_vfs(vfs, texture_path) {
             Some(rgba) => {
+                let dims = Some(rgba.dimensions());
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
                 let image =
                     self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, &key.0, clamped, flags);
@@ -338,6 +388,7 @@ impl TextureCache {
                     CachedDiffuse {
                         handle: images.add(image),
                         found: true,
+                        dims,
                     },
                     Some(Arc::new(rgba)),
                 )
@@ -351,6 +402,7 @@ impl TextureCache {
                     CachedDiffuse {
                         handle: self.missing_fallback(images),
                         found: false,
+                        dims: None,
                     },
                     None,
                 )
@@ -394,11 +446,13 @@ impl TextureCache {
                 CachedDiffuse {
                     handle: images.add(image),
                     found: true,
+                    dims: Some((w, h)),
                 }
             }
             None => CachedDiffuse {
                 handle: self.missing_fallback(images),
                 found: false,
+                dims: None,
             },
         };
         let found_handle = entry.found.then(|| entry.handle.clone());
@@ -420,9 +474,19 @@ impl TextureCache {
             return Some(handle.clone());
         }
 
-        // Prefer artist drop-in override `<path>_n.<ext>` when present in VFS.
+        // Prefer local Visual Lab cosmetic PBR sidecar (`<homepath>/etgold_pbr/<path>_n.*`, #202),
+        // then VFS drop-in override `<path>_n.<ext>`, then multi-scale (#193) or Sobel procedural.
         let override_base = format!("{base_key}_n");
-        let handle = if let Some(override_rgba) = decode_rgba_from_vfs(vfs, &override_base) {
+        let sidecar_n = self
+            .sidecar_root
+            .as_deref()
+            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_n"));
+        if sidecar_n.is_some() {
+            self.sidecar_hits += 1;
+        }
+        let handle = if let Some(override_rgba) =
+            sidecar_n.or_else(|| decode_rgba_from_vfs(vfs, &override_base))
+        {
             let rgba = apply_picmip(
                 override_rgba,
                 TextureLoadFlags::default().picmip_levels(&self.quality),
@@ -450,10 +514,62 @@ impl TextureCache {
                     &decoded_fallback
                 }
             };
-            images.add(self.with_mips(generate_procedural_normal_map(rgba)))
+            if self.multiscale_normals {
+                let (normal_img, height_img) = generate_multiscale_normal_and_height_map(rgba);
+                let h_handle = images.add(self.with_mips(height_img));
+                self.heights.insert(base_key.clone(), h_handle);
+                images.add(self.with_mips(normal_img))
+            } else {
+                images.add(self.with_mips(generate_procedural_normal_map(rgba)))
+            }
         };
 
         self.normals.insert(base_key, handle.clone());
+        Some(handle)
+    }
+
+    /// Loads an optional cosmetic height map (`_h` sidecar `#202`, or multi-scale height `#193`).
+    pub fn load_or_generate_height(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut Assets<Image>,
+        texture_path: &str,
+        diffuse_rgba: Option<&RgbaImage>,
+    ) -> Option<Handle<Image>> {
+        let base_key = normalize_shader_name(texture_path);
+        if let Some(handle) = self.heights.get(&base_key) {
+            return Some(handle.clone());
+        }
+        if let Some(sidecar_h) = self
+            .sidecar_root
+            .as_deref()
+            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"))
+        {
+            self.sidecar_hits += 1;
+            let (w, h) = sidecar_h.dimensions();
+            let handle = images.add(self.make_image_from_raw(
+                w,
+                h,
+                sidecar_h.into_raw(),
+                TextureFormat::Rgba8Unorm,
+                &format!("{base_key}_h"),
+                false,
+                TextureLoadFlags::default(),
+            ));
+            self.heights.insert(base_key, handle.clone());
+            return Some(handle);
+        }
+        let decoded_fallback;
+        let rgba = match diffuse_rgba {
+            Some(r) => r,
+            None => {
+                decoded_fallback = decode_rgba_from_vfs(vfs, texture_path)?;
+                &decoded_fallback
+            }
+        };
+        let (_, height_img) = generate_multiscale_normal_and_height_map(rgba);
+        let handle = images.add(self.with_mips(height_img));
+        self.heights.insert(base_key, handle.clone());
         Some(handle)
     }
 
@@ -478,7 +594,35 @@ impl TextureCache {
         }
 
         let override_base = format!("{base_key}_r");
-        let handle = if let Some(override_rgba) = decode_rgba_from_vfs(vfs, &override_base) {
+        let sidecar_r = self
+            .sidecar_root
+            .as_deref()
+            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_r"));
+        let sidecar_m = self
+            .sidecar_root
+            .as_deref()
+            .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_m"));
+        if sidecar_r.is_some() {
+            self.sidecar_hits += 1;
+        }
+        if sidecar_m.is_some() {
+            self.sidecar_hits += 1;
+        }
+        let handle = if let Some(mut override_rgba) =
+            sidecar_r.or_else(|| decode_rgba_from_vfs(vfs, &override_base))
+        {
+            // Combine optional cosmetic `_m` metallic sidecar into glTF/Bevy B channel (#202).
+            if let Some(m_img) = sidecar_m {
+                let (rw, rh) = override_rgba.dimensions();
+                let m_resized = if m_img.dimensions() == (rw, rh) {
+                    m_img
+                } else {
+                    image::imageops::resize(&m_img, rw, rh, image::imageops::FilterType::Triangle)
+                };
+                for (r_px, m_px) in override_rgba.pixels_mut().zip(m_resized.pixels()) {
+                    r_px[2] = m_px[0];
+                }
+            }
             let rgba = apply_picmip(
                 override_rgba,
                 TextureLoadFlags::default().picmip_levels(&self.quality),
@@ -647,6 +791,8 @@ struct MeshBatchBuilder {
     foliage_height_scale: Option<f32>,
     /// Number of foliage instances expanded into this batch.
     foliage_instances: usize,
+    /// Visual-only Bezier patch subdivision level (`#199`, defaults to `DEFAULT_PATCH_SUBDIVISIONS`).
+    patch_subdivisions: usize,
 }
 
 /// ET `RB_SurfaceFoliage` "radix" distance multiplier thinning out every other instance
@@ -869,7 +1015,12 @@ impl MeshBatchBuilder {
     }
 
     fn append_patch_face(&mut self, bsp: &BspMap, face_idx: usize) {
-        let Ok(patch) = bsp.tessellate_face(face_idx, DEFAULT_PATCH_SUBDIVISIONS) else {
+        let subdiv = if self.patch_subdivisions > 0 {
+            self.patch_subdivisions
+        } else {
+            DEFAULT_PATCH_SUBDIVISIONS
+        };
+        let Ok(patch) = bsp.tessellate_face(face_idx, subdiv) else {
             return;
         };
         if patch.vertices.is_empty() || patch.indices.is_empty() {
@@ -1326,6 +1477,10 @@ pub fn build_shader_material(
 
     let (diffuse_handle, diffuse_rgba) =
         texture_cache.load_diffuse_with(vfs, images, diffuse_path, clamped, flags);
+    let diffuse_dims = diffuse_rgba
+        .as_deref()
+        .map(RgbaImage::dimensions)
+        .or_else(|| texture_cache.cached_diffuse_dims(diffuse_path, clamped, flags));
 
     // Multi-stage composition (#37/#65): load every animMap frame of the base stage and the
     // textures of up to Q3_MAX_STAGE_LAYERS extra stages.
@@ -1349,32 +1504,45 @@ pub fn build_shader_material(
         );
     }
 
-    let (normal_handle, roughness_handle) = if profile.procedural_normals && !def.pbr_hint.is_water
-    {
-        let n = texture_cache.load_or_generate_normal(
-            vfs,
-            images,
-            diffuse_path,
-            diffuse_rgba.as_deref(),
-        );
-        let r = texture_cache.load_or_generate_roughness(
-            vfs,
-            images,
-            diffuse_path,
-            diffuse_rgba.as_deref(),
-            def.pbr_hint.roughness,
-            def.pbr_hint.metallic,
-        );
-        (n, r)
-    } else {
-        (None, None)
-    };
+    let meta_flags = compute_exp_meta_flags(def, has_lightmap, diffuse_dims);
+    let (normal_handle, roughness_handle, height_handle) =
+        if profile.procedural_normals && !def.pbr_hint.is_water {
+            let n = texture_cache.load_or_generate_normal(
+                vfs,
+                images,
+                diffuse_path,
+                diffuse_rgba.as_deref(),
+            );
+            let r = texture_cache.load_or_generate_roughness(
+                vfs,
+                images,
+                diffuse_path,
+                diffuse_rgba.as_deref(),
+                def.pbr_hint.roughness,
+                def.pbr_hint.metallic,
+            );
+            let h = if (meta_flags & super::material::Q3_META_ALLOW_POM) != 0 {
+                texture_cache.load_or_generate_height(
+                    vfs,
+                    images,
+                    diffuse_path,
+                    diffuse_rgba.as_deref(),
+                )
+            } else {
+                None
+            };
+            (n, r, h)
+        } else {
+            (None, None, None)
+        };
 
     let mat = build_q3_enhanced_material(Q3MaterialBuildInputs {
         shader: def,
         diffuse_texture: diffuse_handle,
         normal_texture: normal_handle,
         roughness_texture: roughness_handle,
+        height_texture: height_handle,
+        diffuse_dims,
         has_lightmap,
         settings,
         layer_textures,
@@ -1409,6 +1577,8 @@ pub struct MapLoaderParams<'w, 's> {
         Query<'w, 's, (&'static mut Transform, &'static mut FreeCamController), With<Camera3d>>,
     pub shader_remaps: ResMut<'w, ShaderRemapState>,
     pub render_cvars: Res<'w, RenderCvarState>,
+    pub visual_lab: Option<Res<'w, VisualLabConfig>>,
+    pub vl_runtime: Option<ResMut<'w, VisualLabRuntimeAssets>>,
 }
 
 /// Applies latched texture and lightmap cvars (`r_picmip`, `r_mapOverBrightBits`,
@@ -1555,6 +1725,24 @@ fn load_bsp_into_world(
 ) {
     let settings_snapshot = params.settings.clone();
     let cvars = params.render_cvars.clone();
+    let eff_vl = params
+        .visual_lab
+        .as_deref()
+        .map(|cfg| cfg.effective(settings_snapshot.preset, Some(map_name)))
+        .unwrap_or_default();
+    let sidecar_root = eff_vl
+        .pbr_sidecars
+        .then(|| {
+            params
+                .vl_runtime
+                .as_deref()
+                .and_then(|rt| rt.sidecar_dir.clone())
+        })
+        .flatten();
+    params
+        .texture_cache
+        .configure_visual_lab(eff_vl.multi_scale_normals, sidecar_root);
+    let patch_subdiv = adaptive_patch_subdivisions(&bsp, eff_vl.patch_subdivisions);
     // Latched image quality (#64): `r_picmip` / filtering apply from this load on.
     params
         .texture_cache
@@ -1704,6 +1892,7 @@ fn load_bsp_into_world(
                     let mut builder =
                         MeshBatchBuilder::for_shader(shader_def, lm_key >= 0, overbright);
                     builder.foliage_height_scale = Some(cvars.draw_foliage);
+                    builder.patch_subdivisions = patch_subdiv;
                     builder
                 });
             if clusters_for_face.is_empty() {
@@ -1742,6 +1931,19 @@ fn load_bsp_into_world(
             &mut params.shader_remaps,
         );
         let deform = builder.deform.take();
+        // #195 Capture rest positions ONLY for explicitly non-solid / alpha-masked / distanceCull
+        // foliage and banner batches (never solid brushwork, never competing with Q3DeformedSurface).
+        let sway_capture = if deform.is_none()
+            && shader_defs.get(shader_idx).is_some_and(|def| {
+                (compute_exp_meta_flags(def, has_lightmap, None) & Q3_META_ALLOW_FOLIAGE_SWAY) != 0
+            }) {
+            Some(VisualLabFoliageSway::from_geometry(
+                &builder.positions,
+                &builder.uv0s,
+            ))
+        } else {
+            None
+        };
         let mesh = params.meshes.add(builder.build_mesh());
 
         let mut ec = params.commands.spawn((
@@ -1759,6 +1961,9 @@ fn load_bsp_into_world(
             Transform::IDENTITY,
             Visibility::Inherited,
         ));
+        if let Some(sway) = sway_capture {
+            ec.insert(sway);
+        }
         if shader_defs
             .get(shader_idx)
             .is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap))
@@ -1801,7 +2006,9 @@ fn load_bsp_into_world(
             sub_batches
                 .entry((shader_idx, lm_key))
                 .or_insert_with(|| {
-                    MeshBatchBuilder::for_shader(shader_def, lm_key >= 0, overbright)
+                    let mut b = MeshBatchBuilder::for_shader(shader_def, lm_key >= 0, overbright);
+                    b.patch_subdivisions = patch_subdiv;
+                    b
                 })
                 .append_face(&bsp, face_idx, face);
         }
@@ -1924,6 +2131,10 @@ fn load_bsp_into_world(
         lights = light_entities.len(),
         "loaded IBSP v47 scene"
     );
+
+    if let Some(rt) = params.vl_runtime.as_deref_mut() {
+        rt.sidecar_hits = params.texture_cache.sidecar_hits();
+    }
 
     params.loaded_map.map_name = Some(map_name.to_owned());
     params.loaded_map.bsp = Some(bsp);
