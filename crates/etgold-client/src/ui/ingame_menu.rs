@@ -13,7 +13,7 @@ use etgold_net::StatusPlayer;
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
-use crate::input::{ConsoleCommandEvent, InputState, PadKey, PadKeyInput};
+use crate::input::{ConsoleCommandEvent, InputKey, InputState, KeyBindTable, PadKey, PadKeyInput};
 use crate::render::{LoadMapRequest, RenderSettings, VisualPreset};
 use crate::ui::browser::{BrowserExtras, GAMETYPES, render_server_details};
 use crate::ui::settings::SettingsDraft;
@@ -122,7 +122,8 @@ impl Plugin for IngameMenuPlugin {
                 (
                     ingame_menu_escape_system
                         .before(crate::ui::hud::handle_hud_interactive_input_system)
-                        .before(crate::ui::settings::capture_keybind_remap_system),
+                        .before(crate::ui::settings::capture_keybind_remap_system)
+                        .before(crate::input::InputSets::Gate),
                     ingame_menu_commands_system.after(crate::cmd::CmdSystems::Execute),
                 ),
             )
@@ -205,12 +206,21 @@ fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
     egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0))
 }
 
+/// Whether `poll_input_system` fires `PAD0_START`'s bind this frame (gameplay owns the input and
+/// Start is bound, `togglemenu` by every controller preset), so the Esc handling leaves it alone
+/// instead of toggling the menu a second time.
+fn start_fires_its_bind(binds: Option<&KeyBindTable>, input: Option<&InputState>) -> bool {
+    input.is_some_and(|i| i.capture_gameplay_input)
+        && binds.is_some_and(|b| b.get(InputKey::Pad(PadKey::Start)).is_some())
+}
+
 /// `Update` (before the HUD's Esc handling): Esc (or controller Start/B in menus) closes the
 /// topmost overlay, steps back a menu page, or toggles the in-game menu.
 #[allow(clippy::too_many_arguments)]
 pub fn ingame_menu_escape_system(
     keys: Res<ButtonInput<KeyCode>>,
     pad_keys: Option<Res<PadKeyInput>>,
+    start_bind: (Option<Res<KeyBindTable>>, Option<Res<InputState>>),
     screen: Res<State<UiScreen>>,
     mut overlays: ResMut<UiOverlays>,
     mut menu: ResMut<IngameMenuState>,
@@ -248,7 +258,8 @@ pub fn ingame_menu_escape_system(
         && !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     let pad_start = pad_keys
         .as_deref()
-        .is_some_and(|p| p.0.just_pressed(PadKey::Start));
+        .is_some_and(|p| p.0.just_pressed(PadKey::Start))
+        && !start_fires_its_bind(start_bind.0.as_deref(), start_bind.1.as_deref());
     let pad_back = pad_keys
         .as_deref()
         .is_some_and(|p| p.0.just_pressed(PadKey::B))
@@ -1365,6 +1376,36 @@ mod tests {
             .release(KeyCode::ShiftLeft);
         press_esc(&mut app);
         assert!(app.world().resource::<IngameMenuState>().open);
+    }
+
+    #[test]
+    fn pad_start_toggles_the_menu_once() {
+        let mut app = esc_app();
+        app.init_resource::<PadKeyInput>()
+            .insert_resource(KeyBindTable::default_et())
+            .init_resource::<InputState>();
+        let press_start = |app: &mut App, captured: bool| {
+            app.world_mut()
+                .resource_mut::<InputState>()
+                .capture_gameplay_input = captured;
+            let mut pad = app.world_mut().resource_mut::<PadKeyInput>();
+            pad.0.release(PadKey::Start);
+            pad.0.clear();
+            pad.0.press(PadKey::Start);
+            app.update();
+            app.world().resource::<IngameMenuState>().open
+        };
+        // In gameplay the preset's `togglemenu` bind (fired by `poll_input_system`) opens the
+        // menu; the Esc handling must not toggle it a second time on the same press.
+        let start = InputKey::Pad(PadKey::Start);
+        assert_eq!(KeyBindTable::default_et().get(start), Some("togglemenu"));
+        assert!(!press_start(&mut app, true));
+        // Inside the open menu binds do not fire, so Start closes it here.
+        app.world_mut().resource_mut::<IngameMenuState>().open = true;
+        assert!(!press_start(&mut app, false));
+        // An unbound Start still opens the menu.
+        app.world_mut().resource_mut::<KeyBindTable>().unbind(start);
+        assert!(press_start(&mut app, true));
     }
 
     #[test]

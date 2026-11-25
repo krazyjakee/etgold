@@ -19,7 +19,7 @@ pub mod pacing;
 
 use bevy::ecs::system::SystemParam;
 use bevy::input::InputSystems;
-use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cvar::CvarRegistry;
@@ -326,8 +326,9 @@ pub fn bind_press_commands(binding: &str, key_name: &str) -> Vec<String> {
     split_command_text(binding)
         .into_iter()
         .map(|part| {
-            if part.starts_with('+') {
-                format!("{part} \"{key_name}\"")
+            let command = strip_trailing_comment(part);
+            if command.starts_with('+') {
+                format!("{command} \"{key_name}\"")
             } else {
                 part.to_owned()
             }
@@ -341,9 +342,35 @@ pub fn bind_press_commands(binding: &str, key_name: &str) -> Vec<String> {
 pub fn bind_release_commands(binding: &str, key_name: &str) -> Vec<String> {
     split_command_text(binding)
         .into_iter()
-        .filter_map(|part| part.strip_prefix('+'))
+        .filter_map(|part| strip_trailing_comment(part).strip_prefix('+'))
         .map(|rest| format!("-{rest} \"{key_name}\""))
         .collect()
+}
+
+/// One command of a binding without a trailing `//` (or unterminated `/*`) comment, so the key
+/// name appended to a `+cmd` never lands inside the comment (which `Cmd_TokenizeString` drops,
+/// turning a keyed release into one that clears every key holding the button).
+fn strip_trailing_comment(part: &str) -> &str {
+    let b = part.as_bytes();
+    let mut in_quotes = false;
+    let mut i = 0;
+    while i < b.len() {
+        let slash_next = |c: u8| b[i] == b'/' && b.get(i + 1) == Some(&c);
+        if b[i] == b'"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes && slash_next(b'/') && (i == 0 || b[i - 1] != b':') {
+            return part[..i].trim_end();
+        } else if !in_quotes && slash_next(b'*') {
+            // A closed `/* */` is skipped by the tokenizer; an open one swallows the rest.
+            let Some(end) = part[i + 2..].find("*/") else {
+                return part[..i].trim_end();
+            };
+            i += end + 4;
+            continue;
+        }
+        i += 1;
+    }
+    part
 }
 
 /// Mouse, keyboard and joystick tuning matching classic Quake / W:ET / ET:Legacy cvars.
@@ -578,6 +605,9 @@ pub struct InputState {
     pub capture_gameplay_input: bool,
     /// Whether chat talk balloon flag (`BUTTON_TALK`) should be set on `UserCmd`.
     pub talking: bool,
+    /// A key catcher (chat, console, Esc / Limbo menus, modal panels) owns input in game
+    /// (`cls.keyCatchers != 0`), which also sets `BUTTON_TALK`. Kept by `build_usercmd_system`.
+    pub key_catcher_active: bool,
     /// Monotonic client-side command timestamp in milliseconds (`com_frameTime`).
     pub server_time_ms: i32,
     /// Integer msec of the current frame (`com_frameTime - lastTime`).
@@ -606,6 +636,7 @@ impl Default for InputState {
             selected_weapon: 0,
             capture_gameplay_input: false,
             talking: false,
+            key_catcher_active: false,
             server_time_ms: 0,
             frame_msec: 0,
             pending_mouse: Vec2::ZERO,
@@ -819,7 +850,8 @@ impl InputState {
         if held(KButtonId::Attack) {
             cmd.buttons |= buttons::BUTTON_ATTACK;
         }
-        if self.talking {
+        // `CL_CmdButtons`: other players see the talk / menu icon and pmove blocks firing.
+        if self.talking || self.key_catcher_active {
             cmd.buttons |= buttons::BUTTON_TALK;
         }
         if held(KButtonId::Salute) {
@@ -908,6 +940,94 @@ fn wrap_angle_deg(angle: f32) -> f32 {
 pub enum InputSets {
     /// `PreUpdate`: translate raw keyboard / gamepad state into bindable keys.
     Translate,
+    /// `Update`: systems claiming gameplay keys outside the bind table (shoutcaster F1-F12,
+    /// demo keys). Runs once [`InputState::capture_gameplay_input`] is final for the frame:
+    /// after the UI capture sync and every menu / panel override, so nothing reads a value
+    /// from before an overlay opened or closed.
+    Gate,
+    /// `Update`: `poll_input_system` firing binds, after [`Self::Gate`] and before
+    /// [`CmdSystems::Execute`].
+    Poll,
+}
+
+/// Pixels of smooth (touchpad) scrolling per `MWHEELUP` / `MWHEELDOWN` notch.
+pub const PIXELS_PER_WHEEL_NOTCH: f32 = 40.0;
+/// Most wheel notches fired in one frame.
+const MAX_WHEEL_NOTCHES: i32 = 4;
+
+/// Turns [`AccumulatedMouseScroll`] into discrete wheel notches: one per line, or one per
+/// [`PIXELS_PER_WHEEL_NOTCH`] pixels, carrying sub-notch remainders over (and dropping them when
+/// the direction flips) so smooth touchpad or high-resolution scrolling does not fire a wheel
+/// bind every frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WheelNotches {
+    remainder: f32,
+}
+
+impl WheelNotches {
+    /// Feeds one frame of vertical scroll; returns signed notches (`> 0` up, `< 0` down).
+    pub fn feed(&mut self, unit: MouseScrollUnit, delta_y: f32) -> i32 {
+        if !delta_y.is_finite() || delta_y == 0.0 {
+            return 0;
+        }
+        let notches = match unit {
+            MouseScrollUnit::Line => delta_y,
+            MouseScrollUnit::Pixel => delta_y / PIXELS_PER_WHEEL_NOTCH,
+        };
+        if self.remainder != 0.0 && self.remainder.signum() != notches.signum() {
+            self.remainder = 0.0;
+        }
+        self.remainder += notches;
+        let whole = self.remainder.trunc();
+        self.remainder -= whole;
+        (whole as i32).clamp(-MAX_WHEEL_NOTCHES, MAX_WHEEL_NOTCHES)
+    }
+
+    /// Drops any partial notch (menus took the wheel).
+    pub fn reset(&mut self) {
+        self.remainder = 0.0;
+    }
+}
+
+/// The gameplay keyboard gate shared by every system turning keys into gameplay actions outside
+/// the bind table (shoutcaster F1-F12, demo playback keys), so they honour the same modal state
+/// as the binds: the finalized [`InputState::capture_gameplay_input`] (in game with no console,
+/// chat, Esc / Limbo menu, modal or panel open) and no quick-message menu reading hotkeys.
+#[derive(SystemParam)]
+pub struct GameplayKeyGate<'w> {
+    state: Res<'w, InputState>,
+    quick_message: Option<Res<'w, crate::ui::quickmessage::QuickMessageMenu>>,
+}
+
+impl GameplayKeyGate<'_> {
+    /// Whether gameplay owns the keyboard this frame.
+    #[must_use]
+    pub fn keys_free(&self) -> bool {
+        self.state.capture_gameplay_input
+            && self
+                .quick_message
+                .as_deref()
+                .is_none_or(|qm| qm.open.is_none())
+    }
+}
+
+/// Orders the `Update` input sets: [`InputSets::Gate`] after every system that finalizes
+/// [`InputState::capture_gameplay_input`] (the UI capture sync runs before each of them), then
+/// [`InputSets::Poll`], then the command buffer.
+fn configure_input_sets(app: &mut App) {
+    app.configure_sets(
+        Update,
+        (
+            InputSets::Gate
+                .after(crate::ui::ingame_menu::release_gameplay_input_system)
+                .after(crate::ui::debriefing::release_cursor_for_panels_system)
+                .after(crate::ui::hud_editor::release_cursor_while_editing_system)
+                .before(crate::demo_play::ui::demo_keys_system),
+            InputSets::Poll
+                .after(InputSets::Gate)
+                .before(CmdSystems::Execute),
+        ),
+    );
 }
 
 /// Bevy plugin providing Quake keybinds, mouse-look, gamepads, cursor capture, frame pacing
@@ -939,13 +1059,14 @@ impl Plugin for EtInputPlugin {
             .add_systems(
                 Update,
                 (
-                    poll_input_system.before(CmdSystems::Execute),
+                    poll_input_system.in_set(InputSets::Poll),
                     build_usercmd_system.after(CmdSystems::Execute),
                     cursor::input_local_commands_system.after(CmdSystems::Execute),
                     controller::gamepad_rumble_system.after(build_usercmd_system),
                 ),
             )
             .add_plugins((cursor::CursorGrabPlugin, pacing::FramePacingPlugin));
+        configure_input_sets(app);
     }
 }
 
@@ -996,6 +1117,10 @@ struct MouseCaptureTracker {
     active: bool,
     /// `in_raw 0`: the cursor has been warped to the centre since capture began.
     warped: bool,
+    /// Whether gameplay owned the keyboard on the previous frame.
+    captured: bool,
+    /// Sub-notch scroll carried between frames.
+    wheel: WheelNotches,
 }
 
 /// `CL_KeyDownEvent` console keys: the hardcoded console key (Backquote), the `cl_consoleKeys`
@@ -1073,9 +1198,13 @@ fn poll_input_system(
             mouse_motion.delta
         };
         state.pending_mouse += delta;
-    } else if !capture && state.buttons.any_down_this_frame() {
+    }
+    if tracker.captured && !capture {
+        // `Key_ClearStates` once when a menu / console / focus loss takes the keyboard, so a
+        // `+forward` typed at the open console is not wiped on the next frame.
         state.clear_held_actions();
     }
+    tracker.captured = capture;
 
     // Like `CL_KeyEvent`, presses only fire bindings in gameplay, while `+cmd` releases are
     // always sent so nothing sticks.
@@ -1098,13 +1227,21 @@ fn poll_input_system(
             .get_just_released()
             .map(|&b| InputKey::Mouse(b).canonical()),
     );
-    // The wheel has no hold: it presses and releases in the same frame.
-    if mouse_scroll.delta.y > 0.0 {
-        pressed.push(InputKey::WheelUp);
-        released.push(InputKey::WheelUp);
-    } else if mouse_scroll.delta.y < 0.0 {
-        pressed.push(InputKey::WheelDown);
-        released.push(InputKey::WheelDown);
+    // The wheel has no hold: each notch presses and releases in the same frame.
+    let notches = if capture {
+        tracker.wheel.feed(mouse_scroll.unit, mouse_scroll.delta.y)
+    } else {
+        tracker.wheel.reset();
+        0
+    };
+    let wheel = if notches > 0 {
+        InputKey::WheelUp
+    } else {
+        InputKey::WheelDown
+    };
+    for _ in 0..notches.unsigned_abs() {
+        pressed.push(wheel);
+        released.push(wheel);
     }
     pressed.extend(pad_keys.0.get_just_pressed().map(|&p| InputKey::Pad(p)));
     released.extend(pad_keys.0.get_just_released().map(|&p| InputKey::Pad(p)));
@@ -1172,7 +1309,13 @@ fn is_function_key(key: InputKey) -> bool {
 }
 
 /// Assembles the frame's [`UserCmd`] after the command buffer has updated the buttons.
-fn build_usercmd_system(mut state: ResMut<InputState>, settings: Res<InputSettings>) {
+fn build_usercmd_system(
+    mut state: ResMut<InputState>,
+    settings: Res<InputSettings>,
+    screen: Option<Res<State<crate::ui::state::UiScreen>>>,
+) {
+    let in_game = screen.is_none_or(|s| *s.get() == crate::ui::state::UiScreen::InGame);
+    state.key_catcher_active = in_game && !state.capture_gameplay_input;
     let frame_msec = state.frame_msec;
     state.last_user_cmd = state.create_cmd(&settings, frame_msec);
     state.buttons.clear_was_pressed();
@@ -1495,6 +1638,13 @@ mod tests {
     }
 
     fn poll_app() -> App {
+        let mut app = poll_resources_app();
+        app.add_systems(Update, poll_input_system);
+        app
+    }
+
+    /// The resources `poll_input_system` needs, with gameplay input captured.
+    fn poll_resources_app() -> App {
         let mut app = App::new();
         app.init_resource::<Time<Real>>()
             .init_resource::<BindKeyInput>()
@@ -1507,12 +1657,16 @@ mod tests {
             .init_resource::<InputState>()
             .init_resource::<GamepadTelemetry>()
             .init_resource::<CvarStore>()
-            .add_message::<ConsoleCommandEvent>()
-            .add_systems(Update, poll_input_system);
+            .add_message::<ConsoleCommandEvent>();
         app.world_mut()
             .resource_mut::<InputState>()
             .capture_gameplay_input = true;
         app
+    }
+
+    fn forward_held(app: &App) -> bool {
+        let state = app.world().resource::<InputState>();
+        state.is_action_active("+forward")
     }
 
     /// One frame of physical key events (`translate_keyboard_system` clears edges first).
@@ -1625,6 +1779,168 @@ mod tests {
         assert_eq!(state.pending_mouse, Vec2::ZERO);
         assert_eq!(state.mouse_filter, MouseFilter::default());
         assert!(!state.buttons.any_down_this_frame());
+    }
+
+    #[test]
+    fn console_typed_actions_survive_while_uncaptured_and_keys_clear_on_capture_loss() {
+        let mut app = poll_app();
+        key_frame(&mut app, &[(KeyCode::KeyW, true)]);
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .buttons
+            .key_down("+forward", Some("W"));
+        // The console opens: W's hold is released once, on the transition.
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = false;
+        key_frame(&mut app, &[]);
+        assert!(!forward_held(&app));
+        // `+forward` typed at the console stays held on later uncaptured frames...
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .buttons
+            .key_down("+forward", None);
+        for _ in 0..3 {
+            key_frame(&mut app, &[]);
+        }
+        assert!(forward_held(&app));
+        // ...and after the console closes.
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        key_frame(&mut app, &[(KeyCode::KeyW, false)]);
+        assert!(forward_held(&app));
+    }
+
+    #[test]
+    fn capture_overrides_run_before_poll_in_the_same_frame() {
+        let mut app = poll_resources_app();
+        configure_input_sets(&mut app);
+        app.init_resource::<crate::ui::ingame_menu::IngameMenuState>()
+            .add_systems(
+                Update,
+                (
+                    crate::ui::ingame_menu::release_gameplay_input_system,
+                    poll_input_system.in_set(InputSets::Poll),
+                ),
+            );
+        for _ in 0..8 {
+            // The Esc menu opened since the last frame: W must not leak into gameplay.
+            app.world_mut()
+                .resource_mut::<crate::ui::ingame_menu::IngameMenuState>()
+                .open = true;
+            app.world_mut()
+                .resource_mut::<InputState>()
+                .capture_gameplay_input = true;
+            let sent = key_frame(&mut app, &[(KeyCode::KeyW, true)]);
+            assert!(sent.is_empty(), "{sent:?}");
+            key_frame(&mut app, &[(KeyCode::KeyW, false)]);
+        }
+    }
+
+    #[test]
+    fn pixel_scroll_accumulates_to_whole_notches() {
+        let mut wheel = WheelNotches::default();
+        // Smooth touchpad scrolling: 10 px per frame is one notch every four frames.
+        let fired: Vec<i32> = (0..8)
+            .map(|_| wheel.feed(MouseScrollUnit::Pixel, -10.0))
+            .collect();
+        assert_eq!(fired, vec![0, 0, 0, -1, 0, 0, 0, -1]);
+        // A direction change drops the partial notch; line units are one notch per line.
+        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, -30.0), 0);
+        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, 30.0), 0);
+        assert_eq!(wheel.feed(MouseScrollUnit::Pixel, 10.0), 1);
+        assert_eq!(wheel.feed(MouseScrollUnit::Line, 1.0), 1);
+        assert_eq!(wheel.feed(MouseScrollUnit::Line, -2.0), -2);
+        assert_eq!(wheel.feed(MouseScrollUnit::Line, 0.4), 0);
+        assert_eq!(wheel.feed(MouseScrollUnit::Line, 0.6), 1);
+        assert_eq!(wheel.feed(MouseScrollUnit::Line, f32::NAN), 0);
+        assert_eq!(wheel.feed(MouseScrollUnit::Line, 50.0), MAX_WHEEL_NOTCHES);
+    }
+
+    #[test]
+    fn touchpad_scroll_does_not_fire_wheel_binds_every_frame() {
+        let mut app = poll_app();
+        let mut weapnext = 0;
+        for _ in 0..8 {
+            app.insert_resource(AccumulatedMouseScroll {
+                unit: MouseScrollUnit::Pixel,
+                delta: Vec2::new(0.0, -10.0),
+            });
+            let sent = key_frame(&mut app, &[]);
+            weapnext += sent.iter().filter(|c| *c == "weapnext").count();
+        }
+        assert_eq!(weapnext, 2);
+        // A mouse wheel notch still fires at once.
+        app.insert_resource(AccumulatedMouseScroll {
+            unit: MouseScrollUnit::Line,
+            delta: Vec2::new(0.0, 1.0),
+        });
+        assert_eq!(key_frame(&mut app, &[]), vec!["weapprev".to_owned()]);
+    }
+
+    #[test]
+    fn button_talk_is_set_while_a_key_catcher_owns_input_in_game() {
+        let mut app = App::new();
+        app.init_resource::<InputState>()
+            .init_resource::<InputSettings>()
+            .add_systems(Update, build_usercmd_system);
+        let talk = |app: &mut App, captured: bool| {
+            app.world_mut()
+                .resource_mut::<InputState>()
+                .capture_gameplay_input = captured;
+            app.update();
+            let bits = app.world().resource::<InputState>().last_user_cmd.buttons;
+            bits & buttons::BUTTON_TALK != 0
+        };
+        // Console, Limbo, Esc menu or chat open in game.
+        assert!(talk(&mut app, false));
+        assert!(!talk(&mut app, true));
+        // Chat keeps it even if a caller left capture on.
+        app.world_mut().resource_mut::<InputState>().talking = true;
+        assert!(talk(&mut app, true));
+    }
+
+    #[test]
+    fn commented_plus_binds_keep_their_key_name() {
+        assert_eq!(
+            bind_press_commands("+forward // walk", "W"),
+            vec!["+forward \"W\""]
+        );
+        assert_eq!(
+            bind_release_commands("+forward // walk", "W"),
+            vec!["-forward \"W\""]
+        );
+        assert_eq!(
+            bind_release_commands("+attack /* fire */; +sprint /* open", "K"),
+            vec!["-attack /* fire */ \"K\"", "-sprint \"K\""]
+        );
+        // `//` inside quotes or after `:` is not a comment.
+        assert_eq!(strip_trailing_comment("+vstr \"a//b\""), "+vstr \"a//b\"");
+        assert_eq!(strip_trailing_comment("+x http://y"), "+x http://y");
+    }
+
+    #[test]
+    fn gameplay_key_gate_follows_capture_and_quick_message_menu() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut app = App::new();
+        app.init_resource::<InputState>()
+            .init_resource::<crate::ui::quickmessage::QuickMessageMenu>();
+        let free = |app: &mut App| {
+            app.world_mut()
+                .run_system_once(|gate: GameplayKeyGate| gate.keys_free())
+                .unwrap()
+        };
+        assert!(!free(&mut app), "uncaptured (menu / console) keys are not free");
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        assert!(free(&mut app));
+        app.world_mut()
+            .resource_mut::<crate::ui::quickmessage::QuickMessageMenu>()
+            .open = Some("main".to_owned());
+        assert!(!free(&mut app), "quick-message menu owns the keys");
     }
 
     #[test]

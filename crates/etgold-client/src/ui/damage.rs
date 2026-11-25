@@ -236,7 +236,10 @@ impl Plugin for DamagePlugin {
             )
             .add_systems(
                 Update,
-                update_damage_feedback_system.after(crate::ui::hud::update_hud_crosshair_system),
+                // Gamepad rumble reads `hud.feedback.damage` before this system drains it.
+                update_damage_feedback_system
+                    .after(crate::ui::hud::update_hud_crosshair_system)
+                    .after(crate::input::controller::gamepad_rumble_system),
             );
     }
 }
@@ -502,6 +505,57 @@ mod tests {
         assert_eq!(damage_angle(255, 255, 0.0, 0.0), None);
         assert_eq!(DamageSector::from_angle(45.0), DamageSector::TopRight);
         assert_eq!(DamageSector::from_angle(315.0), DamageSector::TopLeft);
+    }
+
+    #[test]
+    fn damage_rumble_reads_hits_before_feedback_drains_them() {
+        use bevy::input::gamepad::GamepadRumbleRequest;
+
+        use crate::input::{
+            ControllerRumbleQueue, GamepadTelemetry, InputSettings, InputState, controller,
+        };
+
+        let mut app = App::new();
+        app.init_resource::<CvarStore>()
+            .init_resource::<Time>()
+            .init_resource::<UiScale>()
+            .init_resource::<HudViewModel>()
+            .init_resource::<InputSettings>()
+            .init_resource::<InputState>()
+            .init_resource::<GamepadTelemetry>()
+            .init_resource::<ControllerRumbleQueue>()
+            .add_message::<PlaySoundEvent>()
+            .add_message::<GamepadRumbleRequest>()
+            .add_plugins(DamagePlugin)
+            .add_systems(Update, controller::gamepad_rumble_system);
+        let pad = app.world_mut().spawn_empty().id();
+        {
+            let mut telemetry = app.world_mut().resource_mut::<GamepadTelemetry>();
+            telemetry.active_entity = Some(pad);
+            telemetry.last_input_was_gamepad = true;
+        }
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        for frame in 0..4 {
+            app.world_mut()
+                .resource_mut::<HudViewModel>()
+                .feedback
+                .damage
+                .push(crate::ui::state::DamageHit {
+                    angle_deg: None,
+                    kick: 8.0,
+                });
+            app.update();
+            let rumbles = app
+                .world()
+                .resource::<Messages<GamepadRumbleRequest>>()
+                .iter_current_update_messages()
+                .count();
+            assert_eq!(rumbles, 1, "frame {frame}: damage kick rumble dropped");
+            let hud = app.world().resource::<HudViewModel>();
+            assert!(hud.feedback.damage.is_empty());
+        }
     }
 
     #[test]

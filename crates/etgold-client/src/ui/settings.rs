@@ -701,13 +701,15 @@ fn is_safe_import_cvar(name: &str) -> bool {
     ALLOWED_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
-/// Captures the next pressed bindable key, mouse button, or `PAD0_*` gamepad button while the user
-/// is remapping a keybind or controller action. Keys come from [`BindKeyInput`], so the captured
+/// Captures the next pressed bindable key, mouse button, wheel direction (`MWHEELUP` /
+/// `MWHEELDOWN`), or `PAD0_*` gamepad button while the user is remapping a keybind or controller
+/// action. Keys come from [`BindKeyInput`], so the captured
 /// key honours the `in_physicalKeys` layout mode exactly like the live bind dispatcher.
 pub fn capture_keybind_remap_system(
     bind_keys: Res<BindKeyInput>,
     pad_keys: Res<PadKeyInput>,
     mouse: Res<ButtonInput<MouseButton>>,
+    scroll: Option<Res<bevy::input::mouse::AccumulatedMouseScroll>>,
     mut draft: ResMut<SettingsDraft>,
     mut binds: ResMut<KeyBindTable>,
 ) {
@@ -746,6 +748,17 @@ pub fn capture_keybind_remap_system(
                 .get_just_pressed()
                 .next()
                 .map(|&btn| InputKey::Mouse(btn))
+        })
+        .or_else(|| {
+            // `MWHEELUP` / `MWHEELDOWN`: any scroll this frame picks the direction.
+            let dy = scroll.as_deref().map_or(0.0, |s| s.delta.y);
+            if dy > 0.0 {
+                Some(InputKey::WheelUp)
+            } else if dy < 0.0 {
+                Some(InputKey::WheelDown)
+            } else {
+                None
+            }
         })
         .or_else(|| {
             pad_keys
@@ -2256,7 +2269,6 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
         "Weapons",
         &[
             ("Attack", "+attack"),
-            ("Zoom", "+weapzoom"),
             ("Switch to Alternate", "weapalt"),
             ("Reload Weapon", "+reload"),
             ("Binoculars Zoom", "+zoom"),
@@ -2312,7 +2324,6 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Objectives", "+objectives"),
             ("Team Selection", "teammenu"),
             ("Class Selection", "classmenu"),
-            ("Spawn Selection", "openlimbomenu"),
             ("Call Vote Menu", "callvotemenu"),
             ("Pause / In-Game Menu", "togglemenu"),
         ],
@@ -2882,7 +2893,15 @@ fn render_downloads_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
             "cl_wwwDownload",
             "Use HTTP downloads when offered (cl_wwwDownload)",
         );
+        cvar_checkbox(
+            ui,
+            cvars,
+            "cl_mirrorFallback",
+            "Fall back to community mirrors (cl_mirrorFallback)",
+        );
     });
+    ui.add_space(6.0);
+    crate::ui::update::render_options_update_section(ui, cvars);
 }
 
 fn render_screenshots_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
@@ -3030,6 +3049,59 @@ seta com_hunkmegs "56"
                 .iter()
                 .any(|c| c.eq_ignore_ascii_case("autoRecord"))
         );
+    }
+
+    #[test]
+    fn keybind_rows_are_unique_and_resolve_to_real_commands() {
+        let rows: Vec<&str> = KEYBIND_CATEGORIES
+            .iter()
+            .flat_map(|(_, actions)| actions.iter().map(|(_, c)| *c))
+            .collect();
+        for (i, command) in rows.iter().enumerate() {
+            assert!(
+                !rows[..i].iter().any(|c| c.eq_ignore_ascii_case(command)),
+                "duplicate remap row for {command:?}"
+            );
+            // Every `+action` row is a `kbutton_t` or a held UI command (`+scores`, ...).
+            if command.starts_with('+') {
+                let ui_held = ["+scores", "+mapexpand", "+stats", "+topshots", "+objectives"];
+                assert!(
+                    crate::input::KBUTTON_NAMES.contains(&&command[1..])
+                        || ui_held.contains(command),
+                    "{command:?} has no +/- handler"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keybind_remapper_captures_mouse_wheel() {
+        use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
+
+        let mut app = App::new();
+        app.init_resource::<BindKeyInput>()
+            .init_resource::<PadKeyInput>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<SettingsDraft>()
+            .insert_resource(KeyBindTable::empty())
+            .add_systems(Update, capture_keybind_remap_system);
+        for (command, dy, key) in [
+            ("weapnext", -1.0, InputKey::WheelDown),
+            ("weapprev", 3.5, InputKey::WheelUp),
+        ] {
+            app.world_mut()
+                .resource_mut::<SettingsDraft>()
+                .listening_for_command = Some(command.to_owned());
+            app.insert_resource(AccumulatedMouseScroll {
+                unit: MouseScrollUnit::Pixel,
+                delta: Vec2::new(0.0, dy),
+            });
+            app.update();
+            assert_eq!(app.world().resource::<KeyBindTable>().get(key), Some(command));
+            let draft = app.world().resource::<SettingsDraft>();
+            assert!(!draft.is_listening_for_remap());
+        }
     }
 
     #[test]

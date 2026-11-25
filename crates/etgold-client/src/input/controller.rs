@@ -269,7 +269,7 @@ pub enum ControllerButtonPreset {
     Tactical = 1,
     /// Moves Jump to Left Bumper (LB) for effortless W:ET strafe-jumping while aiming.
     BumperJumper = 2,
-    /// ET Veteran layout emphasizing quick Limbo, Binoculars, Command Map, and Quick Chat.
+    /// ET Veteran layout emphasizing quick Limbo, Binoculars and Quick Chat.
     ClassicEt = 3,
     /// Mirrors triggers and bumpers for left-handed firing (`LT` fire, `RT` alt/scope).
     LeftHanded = 4,
@@ -329,7 +329,7 @@ impl ControllerButtonPreset {
                 "Moves Jump to Left Bumper (LB) for smooth W:ET strafe-jumping without lifting your thumb."
             }
             Self::ClassicEt => {
-                "ET-focused layout with quick Use/Objective on X, Binoculars on D-Up, and Limbo on D-Down."
+                "ET-focused layout: Use/Objective on X, Binoculars on LT, Quick Chat on D-Down, Limbo on Back."
             }
             Self::LeftHanded => {
                 "Mirrors combat triggers and bumpers: LT Fire, RT Alt/Scope, RB/LB Lean."
@@ -383,7 +383,7 @@ impl ControllerButtonPreset {
                 (PadKey::LeftTrigger, "weapalt"),
                 (PadKey::LeftShoulder, "+moveup"),
                 (PadKey::RightShoulder, "+activate"),
-                (PadKey::A, "+leanleft"),
+                (PadKey::A, "weapprev"),
                 (PadKey::B, "+movedown"),
                 (PadKey::X, "+reload"),
                 (PadKey::Y, "weapnext"),
@@ -828,6 +828,40 @@ mod tests {
                 assert_eq!(table.get(InputKey::Pad(pad)), Some(cmd));
             }
         }
+    }
+
+    #[test]
+    fn presets_bind_each_key_and_command_once_as_described() {
+        for preset in ControllerButtonPreset::ALL {
+            let bindings = preset.bindings();
+            for (i, &(pad, cmd)) in bindings.iter().enumerate() {
+                let earlier = &bindings[..i];
+                assert!(
+                    !earlier.iter().any(|&(p, _)| p == pad),
+                    "{preset:?} binds {pad:?} twice"
+                );
+                assert!(
+                    !earlier.iter().any(|&(_, c)| c.eq_ignore_ascii_case(cmd)),
+                    "{preset:?} binds {cmd:?} twice"
+                );
+            }
+        }
+        let classic = ControllerButtonPreset::ClassicEt;
+        let bound = |pad: PadKey| {
+            classic
+                .bindings()
+                .iter()
+                .find(|(p, _)| *p == pad)
+                .map(|(_, c)| *c)
+        };
+        assert!(classic.description().contains("Use/Objective on X"));
+        assert_eq!(bound(PadKey::X), Some("+activate"));
+        assert!(classic.description().contains("Binoculars on LT"));
+        assert_eq!(bound(PadKey::LeftTrigger), Some("+zoom"));
+        assert!(classic.description().contains("Quick Chat on D-Down"));
+        assert_eq!(bound(PadKey::DpadDown), Some("mp_quickmessage"));
+        assert!(classic.description().contains("Limbo on Back"));
+        assert_eq!(bound(PadKey::Back), Some("OpenLimboMenu"));
     }
 
     #[test]

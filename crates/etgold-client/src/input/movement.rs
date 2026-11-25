@@ -65,7 +65,8 @@ pub struct JoystickSettings {
     pub enabled: bool,
     /// `in_joystickNo`: which connected gamepad is `PAD0`.
     pub device: usize,
-    /// `in_joystickThreshold`: legacy shared dead zone fallback as a fraction of full deflection.
+    /// `in_joystickThreshold`: axial actuation threshold of the digital `PAD0_*STICK_*` keys as
+    /// a fraction of full deflection (the analog sticks use the radial deadzones below).
     pub threshold: f32,
     /// `in_joyLeftDeadzone`: circular radial deadzone for the left analog stick (`0.0..=0.6`).
     pub left_deadzone: f32,
@@ -441,6 +442,13 @@ impl DoubleTapState {
     /// `now_ms` is `com_frameTime`, `frame_msec` is `cls.frametime` and `delay` is
     /// `cl_doubletapdelay`. Returns the `DT_*` value for this usercmd.
     pub fn update(&mut self, now_ms: i32, frame_msec: i32, delay: i32, down: [bool; DT_NUM]) -> u8 {
+        // `cl_doubletapdelay 0` disables double taps outright, so a hitch-sized `frame_msec`
+        // window can never turn two quick taps into one.
+        if delay <= 0 {
+            self.pressed_time = [0; DT_NUM];
+            self.released_time = [0; DT_NUM];
+            return DT_NONE;
+        }
         let mut result = DT_NONE;
         // Double tap only once every `delay + 150` msec (plus a frame for low fps).
         if now_ms.wrapping_sub(self.last_double_tap) <= delay + 150 + frame_msec {
@@ -452,6 +460,11 @@ impl DoubleTapState {
             let since_release = now_ms.wrapping_sub(self.released_time[i]);
             if key_down && self.pressed_time[i] == 0 {
                 self.pressed_time[i] = now_ms;
+            } else if key_down && self.released_time[i] != 0 && since_press >= window {
+                // The previous tap expired before a key-up frame reset it: this press starts a
+                // new double tap instead of being swallowed until release.
+                self.pressed_time[i] = now_ms;
+                self.released_time[i] = 0;
             } else if !key_down && self.released_time[i] == 0 && since_press < window {
                 self.released_time[i] = now_ms;
             } else if key_down && since_press < window && since_release < window {
@@ -679,6 +692,39 @@ mod tests {
         assert_eq!(dt.update(t, 8, delay, none), DT_NONE);
         t += 50;
         assert_eq!(dt.update(t, 8, delay, tap(DT_LEANLEFT)), DT_LEANLEFT);
+    }
+
+    #[test]
+    fn double_tap_disabled_by_zero_delay_even_on_frame_hitches() {
+        let mut dt = DoubleTapState::default();
+        let none = [false; DT_NUM];
+        let mut t = 5_000;
+        // 100 msec hitch frames used to open a 100 msec window with `cl_doubletapdelay 0`.
+        for _ in 0..4 {
+            assert_eq!(dt.update(t, 100, 0, tap(DT_FORWARD)), DT_NONE);
+            t += 30;
+            assert_eq!(dt.update(t, 100, 0, none), DT_NONE);
+            t += 30;
+        }
+    }
+
+    #[test]
+    fn expired_tap_does_not_swallow_the_next_press() {
+        let mut dt = DoubleTapState::default();
+        let none = [false; DT_NUM];
+        let delay = 250;
+        let mut t = 20_000;
+        // Tap W, release, then press again just after the window expired.
+        assert_eq!(dt.update(t, 8, delay, tap(DT_FORWARD)), DT_NONE);
+        t += 80;
+        assert_eq!(dt.update(t, 8, delay, none), DT_NONE);
+        t += 180;
+        assert_eq!(dt.update(t, 8, delay, tap(DT_FORWARD)), DT_NONE);
+        // That press is the first tap of a new double tap.
+        t += 60;
+        assert_eq!(dt.update(t, 8, delay, none), DT_NONE);
+        t += 60;
+        assert_eq!(dt.update(t, 8, delay, tap(DT_FORWARD)), DT_FORWARD);
     }
 
     #[test]

@@ -460,7 +460,8 @@ fn cmd_bind(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
         ctx.print(line);
         return;
     }
-    if !ctx.binds.bind_name(key, args.args_from(2)) {
+    let command = crate::input::binds::join_bind_command(args.tokens().get(2..).unwrap_or(&[]));
+    if !ctx.binds.bind_name(key, command) {
         ctx.print(format!("^1\"{key}\" isn't a valid key"));
     }
 }
@@ -641,6 +642,34 @@ mod tests {
 
         // Releasing a down-only bind queues nothing.
         assert!(bind_release_commands(&binding, "X").is_empty());
+    }
+
+    #[test]
+    fn multi_token_bind_keeps_quoted_semicolon_in_one_command() {
+        let mut h = Harness::new();
+        h.run("bind k echo \"hello; world\"");
+        let binding = h.binds.get_by_name("k").unwrap().to_owned();
+        assert_eq!(binding, "echo \"hello; world\"");
+        h.queue_all(bind_press_commands(&binding, "K"));
+        h.frame();
+        assert_eq!(h.printed(), vec!["hello; world"]);
+    }
+
+    #[test]
+    fn commented_plus_bind_keeps_its_key_on_release() {
+        let mut h = Harness::new();
+        h.run("bind w \"+forward // walk\"");
+        let binding = h.binds.get_by_name("w").unwrap().to_owned();
+        h.queue_all(bind_press_commands(&binding, "W"));
+        h.queue_all(bind_press_commands("+forward", "UPARROW"));
+        h.frame();
+        // Releasing W must only release W's hold, not clear UPARROW's as well.
+        h.queue_all(bind_release_commands(&binding, "W"));
+        h.frame();
+        assert!(h.buttons.is_active("+forward"), "UPARROW still holds +forward");
+        h.queue_all(bind_release_commands("+forward", "UPARROW"));
+        h.frame();
+        assert!(!h.buttons.is_active("+forward"));
     }
 
     #[test]

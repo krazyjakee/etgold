@@ -15,7 +15,7 @@ use super::player::{DemoPhase, DemoPlayback, clamp_timescale};
 use super::video::VideoCapture;
 use crate::bridge::ClientGameSession;
 use crate::cmd::home_game_dir;
-use crate::input::ConsoleCommandEvent;
+use crate::input::{BindKeyInput, ConsoleCommandEvent, GameplayKeyGate};
 use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
     et_tab_button, et_titlebar,
@@ -83,17 +83,21 @@ fn quoted(name: &str) -> String {
     format!("\"{}\"", name.replace('"', ""))
 }
 
-/// `Update`: ET:Legacy demo keys while a demo plays and no overlay has the keyboard.
+/// `Update`, after [`crate::input::InputSets::Gate`]: ET:Legacy demo keys while a demo plays,
+/// read from the layout-aware [`BindKeyInput`] and gated like the binds, so nothing
+/// typed into the console, chat, Esc menu (Rcon / Ref fields), IRC pane, a modal or the
+/// quick-message menu pauses or seeks the demo.
 pub fn demo_keys_system(
-    keys: Res<ButtonInput<KeyCode>>,
+    bind_keys: Res<BindKeyInput>,
+    gate: GameplayKeyGate<'_>,
     demo: Res<DemoPlayback>,
-    overlays: Res<UiOverlays>,
     cvars: Res<CvarStore>,
     mut commands: MessageWriter<ConsoleCommandEvent>,
 ) {
-    if demo.phase != DemoPhase::Playing || overlays.captures_cursor_or_keys() {
+    if demo.phase != DemoPhase::Playing || !gate.keys_free() {
         return;
     }
+    let keys = &bind_keys.keys;
     let mut send = |text: String| {
         commands.write(ConsoleCommandEvent(text));
     };
@@ -405,6 +409,45 @@ pub fn demo_browser_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_keys_are_ignored_behind_menus_and_modals() {
+        use crate::input::InputState;
+        use crate::ui::quickmessage::QuickMessageMenu;
+
+        let demo = DemoPlayback {
+            phase: DemoPhase::Playing,
+            ..Default::default()
+        };
+        let mut app = App::new();
+        app.init_resource::<BindKeyInput>()
+            .init_resource::<InputState>()
+            .init_resource::<QuickMessageMenu>()
+            .init_resource::<CvarStore>()
+            .insert_resource(demo)
+            .add_message::<ConsoleCommandEvent>()
+            .add_systems(Update, demo_keys_system);
+        let press_p = |app: &mut App| -> Vec<String> {
+            let mut input = app.world_mut().resource_mut::<BindKeyInput>();
+            input.keys.release(KeyCode::KeyP);
+            input.keys.clear();
+            input.keys.press(KeyCode::KeyP);
+            app.update();
+            app.world()
+                .resource::<Messages<ConsoleCommandEvent>>()
+                .iter_current_update_messages()
+                .map(|ev| ev.0.clone())
+                .collect()
+        };
+        // Esc menu (Rcon / Ref text fields), console, IRC pane or another modal is open.
+        assert!(press_p(&mut app).is_empty());
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        assert_eq!(press_p(&mut app), vec!["pausedemo".to_owned()]);
+        app.world_mut().resource_mut::<QuickMessageMenu>().open = Some("main".to_owned());
+        assert!(press_p(&mut app).is_empty());
+    }
 
     #[test]
     fn clock_text() {
