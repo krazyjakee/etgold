@@ -427,6 +427,19 @@ impl CvarRegistry {
         Ok(cvar)
     }
 
+    /// `Cvar_SetSafe`: a forced write from a restricted source (the cgame / server-enforced
+    /// `sv_cvar` rules), refused only for `PROTECTED` cvars. Unknown cvars are created
+    /// (`USER_CREATED`).
+    pub fn set_safe(&mut self, name: &str, value: &str) -> Result<&Cvar, CvarError> {
+        if self
+            .get(name)
+            .is_some_and(|c| c.flags().contains(CvarFlags::PROTECTED))
+        {
+            return Err(CvarError::Protected(name.to_string()));
+        }
+        self.force_set(name, value)
+    }
+
     /// Sets a cvar from an untrusted source: a server's `systeminfo` (`CL_SystemInfoChanged`
     /// with `Cvar_SetSafe`).
     ///
