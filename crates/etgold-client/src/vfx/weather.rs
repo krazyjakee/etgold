@@ -7,6 +7,7 @@ use etgold_bsp::{BspMap, FaceType};
 use etgold_shader::ShaderLibrary;
 use serde::{Deserialize, Serialize};
 
+use crate::render::SkyPortalCamera;
 use crate::vfx::et_pos_to_bevy;
 use crate::vfx::particles::VfxQuality;
 
@@ -501,7 +502,7 @@ pub fn tick_weather_particles(
     quality: Res<VfxQuality>,
     ceiling: Res<SkyCeilingMap>,
     assets: Option<Res<WeatherAssets>>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>)>,
     mut particles: Query<(Entity, &mut Transform, &WeatherParticle)>,
     mut seed: Local<u64>,
 ) {
