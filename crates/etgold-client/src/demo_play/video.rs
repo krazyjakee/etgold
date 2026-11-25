@@ -7,27 +7,30 @@
 //!   or a `video` is recording, every frame advances the demo clock (and Bevy's clock, through
 //!   [`TimeUpdateStrategy::ManualDuration`]) by `CL_VideoFrameStep` whole milliseconds, carrying
 //!   the fraction, so exactly `N` frames are captured per demo second.
-//! - Frames are read back with Bevy's [`Screenshot`] and handed to one worker thread, which
-//!   re-orders them and writes numbered images (`cl_avidemo`, `video`) or raw RGBA frames into
-//!   an `ffmpeg` process on stdin (`video-pipe`; only spawned by that command).
-//! - Audio is tapped from the Firewheel main bus ([`CaptureTapNode`]) into a 16-bit stereo WAV
-//!   (`wav_record`, and alongside `video` / `video-pipe`). The mixer runs in real time, so while
-//!   audio is captured the fixed steps are held back to wall-clock pace; `video-pipe` muxes the
-//!   WAV in a second `ffmpeg` pass (with `atempo` correcting any residual drift when rendering
-//!   was slower than real time).
+//! - Frames are read back with Bevy's [`Screenshot`] and moved (not copied) to a worker thread,
+//!   which encodes numbered images on a few threads (`cl_avidemo`, `video`) or re-orders raw
+//!   RGBA frames into a buffered `ffmpeg` stdin (`video-pipe`; only spawned by that command).
+//! - Audio is tapped from the Firewheel main bus ([`CaptureTapNode`]) through a lock-free ring
+//!   into a 16-bit stereo WAV written on its own thread (`wav_record`, and alongside `video` /
+//!   `video-pipe`). The mixer runs in real time, so while audio is captured the fixed steps are
+//!   held back to wall-clock pace; `video-pipe` muxes the WAV in a second `ffmpeg` pass (with
+//!   `atempo` correcting any residual drift when rendering was slower than real time).
+//! - While a step is held back (audio pacing or encoder backpressure) the frame limiter naps
+//!   for [`VideoCapture::stall`] instead of rendering identical frames flat out.
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
+use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::window::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::time::TimeUpdateStrategy;
 use bevy_seedling::firewheel::StreamInfo;
@@ -38,6 +41,7 @@ use bevy_seedling::firewheel::node::{
 };
 use bevy_seedling::prelude::{Connect, MainBus};
 use etgold_cvar::{CmdArgs, CvarRegistry};
+use image::DynamicImage;
 
 use super::player::{DemoPhase, DemoPlayback, clamp_timescale};
 use crate::cmd::home_game_dir;
@@ -63,6 +67,16 @@ pub const MAX_TAP_SAMPLES: usize = 48_000 * 2 * 10;
 pub const STOP_DRAIN_SECS: f64 = 2.0;
 /// Maximum unread/unencoded video capture frames allowed in flight before applying backpressure.
 const MAX_IN_FLIGHT_FRAMES: u64 = 16;
+/// Longest nap while the video waits for the audio clock (keeps the window responsive).
+const MAX_AUDIO_STALL_MS: f64 = 20.0;
+/// Nap while the encoder works through its backlog.
+const BACKPRESSURE_STALL_MS: f64 = 2.0;
+/// Buffer in front of `ffmpeg`'s stdin.
+const PIPE_BUFFER_BYTES: usize = 1 << 20;
+/// Most threads encoding an image sequence.
+const MAX_IMAGE_ENCODERS: usize = 4;
+/// Sample chunks queued to a WAV writer thread before the sender waits.
+const WAV_QUEUE_CHUNKS: usize = 256;
 
 // ---------------------------------------------------------------------------------------------
 // Frame timing
@@ -108,6 +122,22 @@ pub fn effective_capture_fps(video_fps: i32, timescale: f32) -> f32 {
     }
 }
 
+/// How long to nap on a frame whose step is held back: the video's lead over the wall clock
+/// (`lead_ms`, audio pacing) clamped to 1..=20 ms, and at least 2 ms under encoder
+/// `backpressure`. Zero when neither applies.
+#[must_use]
+pub fn capture_stall(lead_ms: f64, backpressure: bool) -> Duration {
+    let mut wait_ms = if lead_ms > 0.0 {
+        lead_ms.clamp(1.0, MAX_AUDIO_STALL_MS)
+    } else {
+        0.0
+    };
+    if backpressure {
+        wait_ms = wait_ms.max(BACKPRESSURE_STALL_MS);
+    }
+    Duration::from_micros((wait_ms * 1000.0).round() as u64)
+}
+
 // ---------------------------------------------------------------------------------------------
 // WAV
 // ---------------------------------------------------------------------------------------------
@@ -146,6 +176,8 @@ pub struct WavWriter<W: Write + Seek> {
     sample_rate: u32,
     channels: u16,
     data_bytes: u32,
+    /// Reused PCM conversion buffer.
+    scratch: Vec<u8>,
 }
 
 impl<W: Write + Seek> WavWriter<W> {
@@ -157,18 +189,20 @@ impl<W: Write + Seek> WavWriter<W> {
             sample_rate,
             channels,
             data_bytes: 0,
+            scratch: Vec::new(),
         })
     }
 
     /// Appends interleaved `[-1, 1]` samples as 16-bit PCM.
     pub fn write_samples(&mut self, samples: &[f32]) -> io::Result<()> {
-        let mut bytes = Vec::with_capacity(samples.len() * 2);
+        self.scratch.clear();
+        self.scratch.reserve(samples.len() * 2);
         for &s in samples {
             let v = (s.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
-            bytes.extend_from_slice(&v.to_le_bytes());
+            self.scratch.extend_from_slice(&v.to_le_bytes());
         }
-        self.out.write_all(&bytes)?;
-        let added = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        self.out.write_all(&self.scratch)?;
+        let added = u32::try_from(self.scratch.len()).unwrap_or(u32::MAX);
         self.data_bytes = self.data_bytes.saturating_add(added);
         Ok(())
     }
@@ -195,12 +229,17 @@ impl<W: Write + Seek> WavWriter<W> {
     }
 }
 
-/// An open WAV file.
+/// An open WAV file. Samples are converted and written on its own thread, so file I/O stays
+/// off the main thread; chunk buffers are recycled, so steady-state recording doesn't allocate.
+/// Dropping it without [`Self::close`] still finishes the file.
 #[derive(Debug)]
 pub struct WavFile {
     /// Path on disk.
     pub path: PathBuf,
-    writer: WavWriter<BufWriter<File>>,
+    tx: Option<SyncSender<Vec<f32>>>,
+    /// Emptied chunks coming back from the writer (`Mutex` only for `Sync`; never locked).
+    recycled: Mutex<Receiver<Vec<f32>>>,
+    thread: Option<JoinHandle<io::Result<f64>>>,
 }
 
 impl WavFile {
@@ -210,23 +249,164 @@ impl WavFile {
             std::fs::create_dir_all(parent)?;
         }
         let writer = WavWriter::new(BufWriter::new(File::create(path)?), sample_rate, 2)?;
+        let (tx, rx) = sync_channel(WAV_QUEUE_CHUNKS);
+        let (recycle, recycled) = sync_channel(WAV_QUEUE_CHUNKS);
+        let thread = std::thread::Builder::new()
+            .name("etgold-wav".to_owned())
+            .spawn(move || write_wav_chunks(writer, &rx, &recycle))?;
         Ok(Self {
             path: path.to_path_buf(),
-            writer,
+            tx: Some(tx),
+            recycled: Mutex::new(recycled),
+            thread: Some(thread),
         })
     }
 
-    /// Closes the file; returns its length in seconds.
-    pub fn close(self) -> io::Result<f64> {
-        let secs = self.writer.seconds();
-        self.writer.finish()?;
-        Ok(secs)
+    /// Queues interleaved stereo samples for the writer thread.
+    pub fn push(&mut self, samples: &[f32]) {
+        let Some(tx) = self.tx.as_ref() else {
+            return;
+        };
+        if samples.is_empty() {
+            return;
+        }
+        let mut chunk = match self.recycled.get_mut() {
+            Ok(recycled) => recycled.try_recv().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+        chunk.clear();
+        chunk.extend_from_slice(samples);
+        let _ = tx.send(chunk);
     }
+
+    /// Writes what is queued and closes the file; returns its length in seconds.
+    pub fn close(mut self) -> io::Result<f64> {
+        self.tx = None;
+        match self.thread.take().map(JoinHandle::join) {
+            Some(Ok(result)) => result,
+            _ => Err(io::Error::other("WAV writer thread failed")),
+        }
+    }
+}
+
+/// WAV writer thread: writes chunks until the sender is dropped, then patches the header.
+/// Returns the length in seconds.
+fn write_wav_chunks<W: Write + Seek>(
+    mut writer: WavWriter<W>,
+    chunks: &Receiver<Vec<f32>>,
+    recycle: &SyncSender<Vec<f32>>,
+) -> io::Result<f64> {
+    let mut result = Ok(());
+    for chunk in chunks {
+        if result.is_ok() {
+            result = writer.write_samples(&chunk);
+        }
+        let _ = recycle.try_send(chunk);
+    }
+    result?;
+    let secs = writer.seconds();
+    writer.finish()?;
+    Ok(secs)
 }
 
 // ---------------------------------------------------------------------------------------------
 // Mixer tap
 // ---------------------------------------------------------------------------------------------
+
+/// Lock-free single-producer / single-consumer ring of interleaved samples: the real-time
+/// audio callback pushes without locking or allocating, the main thread drains.
+pub struct SampleRing {
+    slots: Box<[AtomicU32]>,
+    mask: usize,
+    /// Most samples held; a block that doesn't fit is dropped whole.
+    limit: usize,
+    /// Total samples pushed (producer-owned).
+    write: AtomicUsize,
+    /// Total samples drained (consumer-owned).
+    read: AtomicUsize,
+}
+
+impl std::fmt::Debug for SampleRing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SampleRing")
+            .field("limit", &self.limit)
+            .field("len", &self.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SampleRing {
+    /// A ring holding up to `limit` samples (storage rounded up to a power of two).
+    #[must_use]
+    pub fn with_limit(limit: usize) -> Self {
+        let limit = limit.max(2);
+        let capacity = limit.next_power_of_two();
+        Self {
+            slots: (0..capacity).map(|_| AtomicU32::new(0)).collect(),
+            mask: capacity - 1,
+            limit,
+            write: AtomicUsize::new(0),
+            read: AtomicUsize::new(0),
+        }
+    }
+
+    fn slot(&self, at: usize) -> &AtomicU32 {
+        &self.slots[at & self.mask]
+    }
+
+    /// Samples waiting to be drained.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        let read = self.read.load(Ordering::Acquire);
+        self.write.load(Ordering::Acquire).wrapping_sub(read)
+    }
+
+    /// Whether nothing waits to be drained.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Producer: appends `frames` stereo frames from `frame(i)`; returns `false` (dropping the
+    /// whole block) when it doesn't fit.
+    pub fn push_frames(&self, frames: usize, mut frame: impl FnMut(usize) -> (f32, f32)) -> bool {
+        let write = self.write.load(Ordering::Relaxed);
+        let read = self.read.load(Ordering::Acquire);
+        let samples = frames * 2;
+        if write.wrapping_sub(read) + samples > self.limit {
+            return false;
+        }
+        for i in 0..frames {
+            let (left, right) = frame(i);
+            let at = write.wrapping_add(i * 2);
+            let next = at.wrapping_add(1);
+            self.slot(at).store(left.to_bits(), Ordering::Relaxed);
+            self.slot(next).store(right.to_bits(), Ordering::Relaxed);
+        }
+        self.write
+            .store(write.wrapping_add(samples), Ordering::Release);
+        true
+    }
+
+    /// Consumer: appends every buffered sample to `out` (no allocation once `out` has grown).
+    pub fn drain_into(&self, out: &mut Vec<f32>) {
+        let read = self.read.load(Ordering::Relaxed);
+        let write = self.write.load(Ordering::Acquire);
+        let count = write.wrapping_sub(read);
+        out.reserve(count);
+        for i in 0..count {
+            let sample = self.slot(read.wrapping_add(i)).load(Ordering::Relaxed);
+            out.push(f32::from_bits(sample));
+        }
+        self.read.store(write, Ordering::Release);
+    }
+
+    /// Consumer: drops everything buffered.
+    pub fn clear(&self) {
+        self.read
+            .store(self.write.load(Ordering::Acquire), Ordering::Release);
+    }
+}
 
 /// State shared between the audio thread tap and the main thread.
 #[derive(Debug, Default)]
@@ -235,8 +415,8 @@ pub struct TapShared {
     pub enabled: AtomicBool,
     /// Output stream sample rate.
     pub sample_rate: AtomicU32,
-    /// Interleaved stereo samples since the last drain.
-    pub buffer: Mutex<Vec<f32>>,
+    /// Interleaved stereo samples since the last drain (allocated when first enabled).
+    ring: OnceLock<SampleRing>,
 }
 
 /// Main-bus tap handle; the node is connected once the [`MainBus`] exists.
@@ -250,20 +430,23 @@ pub struct AudioTap {
 impl AudioTap {
     /// Starts / stops collecting, clearing stale samples.
     pub fn set_enabled(&self, on: bool) {
+        if on {
+            self.shared
+                .ring
+                .get_or_init(|| SampleRing::with_limit(MAX_TAP_SAMPLES));
+        }
         if self.shared.enabled.swap(on, Ordering::AcqRel) != on
-            && let Ok(mut buf) = self.shared.buffer.lock()
+            && let Some(ring) = self.shared.ring.get()
         {
-            buf.clear();
+            ring.clear();
         }
     }
 
-    /// Takes the collected samples.
-    pub fn drain(&self) -> Vec<f32> {
-        self.shared
-            .buffer
-            .lock()
-            .map(|mut b| std::mem::take(&mut *b))
-            .unwrap_or_default()
+    /// Appends the collected samples to `out`.
+    pub fn drain_into(&self, out: &mut Vec<f32>) {
+        if let Some(ring) = self.shared.ring.get() {
+            ring.drain_into(out);
+        }
     }
 
     /// Stream sample rate (48 kHz until the stream reports).
@@ -326,21 +509,17 @@ impl AudioNodeProcessor for CaptureTapProcessor {
         if !self.shared.enabled.load(Ordering::Relaxed) {
             return ProcessStatus::ClearAllOutputs;
         }
+        let Some(ring) = self.shared.ring.get() else {
+            return ProcessStatus::ClearAllOutputs;
+        };
         let silent = info.in_silence_mask.all_channels_silent(2);
         let left = buffers.inputs.first();
         let right = buffers.inputs.get(1).or(left);
-        if let Ok(mut buf) = self.shared.buffer.lock()
-            && buf.len() < MAX_TAP_SAMPLES
-        {
-            for i in 0..info.frames {
-                let (l, r) = match (silent, left, right) {
-                    (false, Some(l), Some(r)) => (l[i], r[i]),
-                    _ => (0.0, 0.0),
-                };
-                buf.push(l);
-                buf.push(r);
-            }
-        }
+        // Real-time safe: no lock, no allocation. A block that doesn't fit is dropped.
+        ring.push_frames(info.frames, |i| match (silent, left, right) {
+            (false, Some(l), Some(r)) => (l[i], r[i]),
+            _ => (0.0, 0.0),
+        });
         ProcessStatus::ClearAllOutputs
     }
 
@@ -480,11 +659,50 @@ pub fn ffmpeg_mux_args(
     args
 }
 
+/// The captured frame as an image without copying its pixels: 8-bit RGBA / BGRA readbacks
+/// (the swapchain formats) are reused in place, anything else goes through Bevy's conversion.
+fn frame_image(frame: Image) -> Result<DynamicImage, String> {
+    let (width, height) = (frame.width(), frame.height());
+    let format = frame.texture_descriptor.format;
+    let bgra = match format {
+        TextureFormat::Rgba8UnormSrgb => false,
+        TextureFormat::Bgra8UnormSrgb | TextureFormat::Bgra8Unorm => true,
+        _ => return frame.try_into_dynamic().map_err(|err| err.to_string()),
+    };
+    let mut data = frame.data.ok_or_else(|| "uninitialized frame".to_owned())?;
+    if bgra {
+        for px in data.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+    }
+    image::RgbaImage::from_raw(width, height, data)
+        .map(DynamicImage::ImageRgba8)
+        .ok_or_else(|| "frame size mismatch".to_owned())
+}
+
+/// Encodes frame `index` of an image-sequence sink (`kind`).
+fn write_frame_image(kind: &SinkKind, base: &Path, index: u64, img: Image) -> Result<(), String> {
+    match kind {
+        SinkKind::Images {
+            dir,
+            prefix,
+            format,
+            quality,
+        } => {
+            let dynamic = frame_image(img).map_err(|err| format!("frame {index}: {err}"))?;
+            let path = dir.join(format!("{prefix}{index:06}.{}", format.extension()));
+            write_image(&dynamic, &path, *format, *quality, false)
+                .map_err(|err| format!("couldn't write {}: {err}", shown(&path, base)))
+        }
+        SinkKind::Pipe { .. } => Ok(()),
+    }
+}
+
 /// Frame writer running on its own thread.
 struct FrameWorker {
     kind: SinkKind,
     base: PathBuf,
-    ffmpeg: Option<(Child, ChildStdin, u32, u32, PathBuf)>,
+    ffmpeg: Option<(Child, BufWriter<ChildStdin>, u32, u32, PathBuf)>,
     written: u64,
     error: Option<String>,
 }
@@ -495,87 +713,66 @@ impl FrameWorker {
         out.with_extension(format!("tmp.{ext}"))
     }
 
-    fn write(&mut self, index: u64, image: Image) {
+    fn write(&mut self, index: u64, frame: Image) {
         if self.error.is_some() {
             return;
         }
-        let dynamic = match image.try_into_dynamic() {
-            Ok(img) => img,
-            Err(err) => {
-                self.error = Some(format!("frame {index}: {err}"));
-                return;
-            }
+        let result = if matches!(self.kind, SinkKind::Images { .. }) {
+            write_frame_image(&self.kind, &self.base, index, frame)
+        } else {
+            self.write_pipe(index, frame)
         };
-        match &self.kind {
-            SinkKind::Images {
-                dir,
-                prefix,
-                format,
-                quality,
-            } => {
-                let path = dir.join(format!("{prefix}{index:06}.{}", format.extension()));
-                if let Err(err) = write_image(&dynamic, &path, *format, *quality, false) {
-                    self.error = Some(format!(
-                        "couldn't write {}: {err}",
-                        shown(&path, &self.base)
-                    ));
-                    return;
-                }
-            }
-            SinkKind::Pipe { out, format, fps } => {
-                let mut rgba = dynamic.to_rgba8();
-                if self.ffmpeg.is_none() {
-                    let (w, h) = rgba.dimensions();
-                    // Even sizes for yuv420p.
-                    let (w, h) = ((w & !1).max(2), (h & !1).max(2));
-                    let tmp = Self::tmp_video(out);
-                    if let Some(parent) = tmp.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let log = File::create(out.with_extension("log.txt")).ok();
-                    let mut cmd = Command::new("ffmpeg");
-                    cmd.args(ffmpeg_pipe_args(w, h, *fps, format, &tmp))
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::null());
-                    match log {
-                        Some(log) => cmd.stderr(log),
-                        None => cmd.stderr(Stdio::null()),
-                    };
-                    match cmd.spawn() {
-                        Ok(mut child) => match child.stdin.take() {
-                            Some(stdin) => self.ffmpeg = Some((child, stdin, w, h, tmp)),
-                            None => {
-                                let _ = child.kill();
-                                self.error = Some("ffmpeg has no stdin".to_owned());
-                                return;
-                            }
-                        },
-                        Err(err) => {
-                            self.error = Some(format!(
-                                "couldn't start ffmpeg ({err}); make sure ffmpeg is in PATH"
-                            ));
-                            return;
-                        }
-                    }
-                }
-                let Some((_, stdin, w, h, _)) = self.ffmpeg.as_mut() else {
-                    return;
-                };
-                if rgba.dimensions() != (*w, *h) {
-                    rgba = image::imageops::resize(
-                        &rgba,
-                        *w,
-                        *h,
-                        image::imageops::FilterType::Triangle,
-                    );
-                }
-                if let Err(err) = stdin.write_all(rgba.as_raw()) {
-                    self.error = Some(format!("ffmpeg pipe closed ({err}), see the -log.txt"));
-                    return;
-                }
-            }
+        match result {
+            Ok(()) => self.written += 1,
+            Err(err) => self.error = Some(err),
         }
-        self.written += 1;
+    }
+
+    /// Writes one raw RGBA frame into `ffmpeg`, started on the first frame.
+    fn write_pipe(&mut self, index: u64, frame: Image) -> Result<(), String> {
+        let SinkKind::Pipe { out, format, fps } = &self.kind else {
+            return Ok(());
+        };
+        let mut rgba = match frame_image(frame).map_err(|err| format!("frame {index}: {err}"))? {
+            DynamicImage::ImageRgba8(rgba) => rgba,
+            other => other.to_rgba8(),
+        };
+        if self.ffmpeg.is_none() {
+            let (w, h) = rgba.dimensions();
+            // Even sizes for yuv420p.
+            let (w, h) = ((w & !1).max(2), (h & !1).max(2));
+            let tmp = Self::tmp_video(out);
+            if let Some(parent) = tmp.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let log = File::create(out.with_extension("log.txt")).ok();
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(ffmpeg_pipe_args(w, h, *fps, format, &tmp))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null());
+            match log {
+                Some(log) => cmd.stderr(log),
+                None => cmd.stderr(Stdio::null()),
+            };
+            let mut child = cmd.spawn().map_err(|err| {
+                format!("couldn't start ffmpeg ({err}); make sure ffmpeg is in PATH")
+            })?;
+            let Some(stdin) = child.stdin.take() else {
+                let _ = child.kill();
+                return Err("ffmpeg has no stdin".to_owned());
+            };
+            let stdin = BufWriter::with_capacity(PIPE_BUFFER_BYTES, stdin);
+            self.ffmpeg = Some((child, stdin, w, h, tmp));
+        }
+        let Some((_, stdin, w, h, _)) = self.ffmpeg.as_mut() else {
+            return Ok(());
+        };
+        if rgba.dimensions() != (*w, *h) {
+            rgba = image::imageops::resize(&rgba, *w, *h, image::imageops::FilterType::Triangle);
+        }
+        stdin
+            .write_all(rgba.as_raw())
+            .map_err(|err| format!("ffmpeg pipe closed ({err}), see the -log.txt"))
     }
 
     /// Closes the sink; muxes `wav` into a piped video. Returns the console report.
@@ -607,8 +804,9 @@ impl FrameWorker {
                     }
                     return "video-pipe: no frames captured".to_owned();
                 };
-                drop(stdin);
-                let ok = child.wait().is_ok_and(|s| s.success());
+                // Flushes the pipe buffer, then closes stdin so ffmpeg finishes.
+                let flushed = stdin.into_inner().is_ok();
+                let ok = child.wait().is_ok_and(|s| s.success()) && flushed;
                 if !ok {
                     return format!(
                         "^1video-pipe: ffmpeg failed, see {}",
@@ -654,6 +852,9 @@ fn run_worker(
     closed: Arc<AtomicBool>,
     written: Arc<AtomicU64>,
 ) -> FrameWorker {
+    if matches!(worker.kind, SinkKind::Images { .. }) {
+        return run_image_encoders(worker, rx, &closed, &written);
+    }
     let mut pending: BTreeMap<u64, Image> = BTreeMap::new();
     let mut next = 0u64;
     loop {
@@ -677,6 +878,67 @@ fn run_worker(
         worker.write(index, image);
         written.fetch_add(1, Ordering::Relaxed);
     }
+    worker
+}
+
+/// Image sequences need no ordering (every frame names its own file), so they are encoded on
+/// several threads until the session is closed.
+fn run_image_encoders(
+    mut worker: FrameWorker,
+    rx: Receiver<(u64, Image)>,
+    closed: &AtomicBool,
+    written: &AtomicU64,
+) -> FrameWorker {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get() / 2)
+        .clamp(1, MAX_IMAGE_ENCODERS);
+    let rx = Mutex::new(rx);
+    let error: Mutex<Option<String>> = Mutex::new(None);
+    let encoded = AtomicU64::new(0);
+    let encode = |index: u64, frame: Image| {
+        // After the first error nothing more is written (like the sequential writer).
+        if !error.lock().is_ok_and(|e| e.is_some()) {
+            match write_frame_image(&worker.kind, &worker.base, index, frame) {
+                Ok(()) => {
+                    encoded.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(err) => {
+                    if let Ok(mut first) = error.lock()
+                        && first.is_none()
+                    {
+                        *first = Some(err);
+                    }
+                }
+            }
+        }
+        written.fetch_add(1, Ordering::Relaxed);
+    };
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let next = match rx.lock() {
+                        Ok(rx) => rx.recv_timeout(Duration::from_millis(100)),
+                        Err(_) => break,
+                    };
+                    match next {
+                        Ok((index, frame)) => encode(index, frame),
+                        Err(RecvTimeoutError::Timeout) if closed.load(Ordering::Acquire) => break,
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+        }
+    });
+    // Readbacks that arrived after the close.
+    if let Ok(rx) = rx.into_inner() {
+        for (index, frame) in rx.try_iter() {
+            encode(index, frame);
+        }
+    }
+    worker.written += encoded.into_inner();
+    worker.error = error.into_inner().ok().flatten();
     worker
 }
 
@@ -749,8 +1011,11 @@ impl VideoSession {
         self.requested += 1;
         let received = Arc::clone(&self.received);
         commands.spawn(Screenshot::primary_window()).observe(
-            move |captured: On<ScreenshotCaptured>| {
-                let _ = tx.send((index, captured.image.clone()));
+            move |mut captured: On<ScreenshotCaptured>| {
+                // Move the readback out instead of cloning the whole framebuffer.
+                let frame =
+                    std::mem::replace(&mut captured.event_mut().image, Image::default_uninit());
+                let _ = tx.send((index, frame));
                 received.fetch_add(1, Ordering::Relaxed);
             },
         );
@@ -822,6 +1087,10 @@ pub struct VideoCapture {
     finished: Arc<Mutex<Vec<String>>>,
     has_finished: Arc<AtomicBool>,
     closing: Vec<VideoSession>,
+    /// Nap for the frame limiter while this frame's step is held back.
+    stall: Duration,
+    /// Reused buffer for the tapped audio.
+    audio_scratch: Vec<f32>,
 }
 
 impl VideoCapture {
@@ -829,6 +1098,13 @@ impl VideoCapture {
     #[must_use]
     pub fn recording(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// How long the frame limiter should nap this frame: non-zero only while the capture holds
+    /// a step back for the audio clock or the encoder (see [`capture_stall`]).
+    #[must_use]
+    pub fn stall(&self) -> Duration {
+        self.stall
     }
 
     /// Starts a capture into `kind`; with `audio`, a WAV next to it.
@@ -1160,13 +1436,16 @@ pub fn video_frame_system(
         capture.wav.is_some() || capture.session.as_ref().is_some_and(|s| s.wav.is_some());
     tap.set_enabled(want_audio);
     if want_audio {
-        let samples = tap.drain();
+        let mut samples = std::mem::take(&mut capture.audio_scratch);
+        samples.clear();
+        tap.drain_into(&mut samples);
         if let Some(file) = capture.wav.as_mut() {
-            let _ = file.writer.write_samples(&samples);
+            file.push(&samples);
         }
         if let Some(file) = capture.session.as_mut().and_then(|s| s.wav.as_mut()) {
-            let _ = file.writer.write_samples(&samples);
+            file.push(&samples);
         }
+        capture.audio_scratch = samples;
     }
 
     // Capture this frame.
@@ -1203,7 +1482,12 @@ pub fn video_frame_system(
         // The mixer runs in real time: with audio, don't let the video get ahead of the clock.
         let audio = session.wav.is_some() || capture.wav.is_some();
         let video_ms = session.scheduled as f64 * 1000.0 / f64::from(session.fps.max(1));
-        let ahead = audio && video_ms > session.started.elapsed().as_secs_f64() * 1000.0;
+        let lead_ms = if audio {
+            video_ms - session.started.elapsed().as_secs_f64() * 1000.0
+        } else {
+            0.0
+        };
+        let ahead = lead_ms > 0.0;
         let backpressure = session.in_flight() >= MAX_IN_FLIGHT_FRAMES;
         let step = if ahead || backpressure {
             0
@@ -1215,11 +1499,17 @@ pub fn video_frame_system(
         };
         demo.fixed_step_ms = Some(step);
         capture.capture_pending = step > 0;
+        capture.stall = if step > 0 {
+            Duration::ZERO
+        } else {
+            capture_stall(lead_ms, backpressure)
+        };
         let step_ms = u64::try_from(step).unwrap_or(0);
         *strategy = TimeUpdateStrategy::ManualDuration(Duration::from_millis(step_ms));
         capture.fixed_time = true;
     } else {
         capture.capture_pending = false;
+        capture.stall = Duration::ZERO;
         if std::mem::take(&mut capture.fixed_time) {
             demo.fixed_step_ms = None;
             capture.stepper.reset();
@@ -1350,6 +1640,191 @@ mod tests {
         )
         .join(" ");
         assert!(mux.contains("-af atempo=1.100000"), "{mux}");
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("etgold-video-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A `width`×1 readback in `format` with distinct channel bytes.
+    fn readback(width: u32, format: TextureFormat) -> Image {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::render::render_resource::{Extent3d, TextureDimension};
+        let data = (0..width * 4).map(|i| (i * 37 % 251) as u8).collect();
+        let size = Extent3d {
+            width,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        Image::new(
+            size,
+            TextureDimension::D2,
+            data,
+            format,
+            RenderAssetUsages::default(),
+        )
+    }
+
+    #[test]
+    fn audio_ring_drains_without_locks_or_steady_state_allocation() {
+        let ring = SampleRing::with_limit(64);
+        let mut out = Vec::with_capacity(64);
+        let buffer = out.as_ptr();
+        let mut expected = 0.0f32;
+        let mut next = 0.0f32;
+        // Many wrap-arounds of the power-of-two storage keep the sample order.
+        for round in 0..200 {
+            let frames = 1 + round % 13;
+            assert!(ring.push_frames(frames, |_| {
+                next += 1.0;
+                (next, -next)
+            }));
+            out.clear();
+            ring.drain_into(&mut out);
+            assert_eq!(out.len(), frames * 2);
+            for pair in out.chunks(2) {
+                expected += 1.0;
+                assert_eq!(pair, [expected, -expected]);
+            }
+            assert!(ring.is_empty());
+        }
+        // The reused drain buffer never reallocated.
+        assert_eq!(out.as_ptr(), buffer);
+
+        // A block that doesn't fit is dropped whole (stereo frames stay aligned).
+        let ring = SampleRing::with_limit(8);
+        assert!(ring.push_frames(3, |_| (1.0, 2.0)));
+        assert!(!ring.push_frames(2, |_| (3.0, 4.0)));
+        assert_eq!(ring.len(), 6);
+        ring.clear();
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn audio_tap_collects_only_while_enabled() {
+        let tap = AudioTap::default();
+        let mut out = Vec::new();
+        tap.drain_into(&mut out);
+        assert!(out.is_empty());
+        // The audio thread finds no ring (and drops nothing into a lock) until enabled.
+        assert!(tap.shared.ring.get().is_none());
+        tap.set_enabled(true);
+        let ring = tap.shared.ring.get().expect("allocated on enable");
+        assert!(ring.push_frames(2, |i| (i as f32, 0.5)));
+        tap.drain_into(&mut out);
+        assert_eq!(out, vec![0.0, 0.5, 1.0, 0.5]);
+        // Toggling clears stale samples.
+        assert!(ring.push_frames(1, |_| (0.25, 0.25)));
+        tap.set_enabled(false);
+        tap.set_enabled(true);
+        out.clear();
+        tap.drain_into(&mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn wav_file_is_written_on_its_own_thread() {
+        let dir = temp_dir("wav-thread");
+        let path = dir.join("a.wav");
+        let mut file = WavFile::create(&path, 48_000).unwrap();
+        file.push(&[0.0, 1.0]);
+        file.push(&[]);
+        file.push(&[-1.0, 0.5]);
+        let secs = file.close().unwrap();
+        assert!((secs - 2.0 / 48_000.0).abs() < 1e-9);
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes[..44], wav_header(48_000, 2, 16, 8));
+        let samples: Vec<i16> = bytes[44..]
+            .chunks(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(samples, vec![0, i16::MAX, -i16::MAX, 16_384]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn held_back_steps_nap_instead_of_spinning() {
+        assert_eq!(capture_stall(0.0, false), Duration::ZERO);
+        assert_eq!(capture_stall(-12.0, false), Duration::ZERO);
+        assert_eq!(capture_stall(f64::NAN, false), Duration::ZERO);
+        // Ahead of the audio clock: sleep the lead, at least 1 ms, at most 20 ms.
+        assert_eq!(capture_stall(0.2, false), Duration::from_millis(1));
+        assert_eq!(capture_stall(7.5, false), Duration::from_micros(7_500));
+        assert_eq!(capture_stall(400.0, false), Duration::from_millis(20));
+        // Encoder backpressure: a short nap while it catches up.
+        assert_eq!(capture_stall(0.0, true), Duration::from_millis(2));
+        assert_eq!(capture_stall(9.0, true), Duration::from_millis(9));
+        assert_eq!(VideoCapture::default().stall(), Duration::ZERO);
+    }
+
+    #[test]
+    fn readbacks_are_converted_in_place() {
+        for format in [TextureFormat::Bgra8UnormSrgb, TextureFormat::Rgba8UnormSrgb] {
+            let frame = readback(5, format);
+            let expected = frame.clone().try_into_dynamic().unwrap();
+            let pixels = frame.data.as_ref().unwrap().as_ptr();
+            let converted = frame_image(frame).unwrap();
+            assert_eq!(converted, expected, "{format:?}");
+            let DynamicImage::ImageRgba8(rgba) = converted else {
+                panic!("{format:?}: not RGBA8");
+            };
+            // The readback buffer itself was reused: no framebuffer copy.
+            assert_eq!(rgba.as_raw().as_ptr(), pixels, "{format:?}");
+        }
+        let bgra = readback(1, TextureFormat::Bgra8Unorm);
+        let raw = bgra.data.clone().unwrap();
+        let DynamicImage::ImageRgba8(rgba) = frame_image(bgra).unwrap() else {
+            panic!("not RGBA8");
+        };
+        assert_eq!(rgba.as_raw()[..], [raw[2], raw[1], raw[0], raw[3]]);
+    }
+
+    #[test]
+    fn image_sequences_encode_every_frame_on_worker_threads() {
+        let dir = temp_dir("sequence");
+        let worker = FrameWorker {
+            kind: SinkKind::Images {
+                dir: dir.clone(),
+                prefix: "shot".to_owned(),
+                format: ScreenshotFormat::Tga,
+                quality: 90,
+            },
+            base: dir.clone(),
+            ffmpeg: None,
+            written: 0,
+            error: None,
+        };
+        let (tx, rx) = channel();
+        for index in [3u64, 0, 5, 1, 4, 2] {
+            tx.send((index, readback(4, TextureFormat::Bgra8UnormSrgb)))
+                .unwrap();
+        }
+        drop(tx);
+        let written = Arc::new(AtomicU64::new(0));
+        let worker = run_worker(
+            worker,
+            rx,
+            Arc::new(AtomicBool::new(false)),
+            Arc::clone(&written),
+        );
+        assert_eq!(worker.error, None);
+        assert_eq!(worker.written, 6);
+        assert_eq!(written.load(Ordering::Relaxed), 6);
+        // Same bytes as encoding the converted copy the old way.
+        let reference = dir.join("reference.tga");
+        let old = readback(4, TextureFormat::Bgra8UnormSrgb)
+            .try_into_dynamic()
+            .unwrap();
+        write_image(&old, &reference, ScreenshotFormat::Tga, 90, false).unwrap();
+        let reference = std::fs::read(reference).unwrap();
+        for index in 0..6 {
+            let frame = std::fs::read(dir.join(format!("shot{index:06}.tga"))).unwrap();
+            assert_eq!(frame, reference, "frame {index}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
