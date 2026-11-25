@@ -430,10 +430,12 @@ pub fn spawn_weapon_model(
         ))
         .id();
     for (mesh, material) in parts.iter() {
+        // Held weapons vanish inside the character's own shadow (#213).
         commands.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             Transform::IDENTITY,
+            NotShadowCaster,
             ChildOf(holder),
         ));
     }

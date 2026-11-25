@@ -7,13 +7,16 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
 use etgold_models::lod::DEFAULT_LOD_SCALE;
-use etgold_models::{Md3LodSet, angles_to_axis, compute_lod, project_radius};
+use etgold_models::{Md3LodSet, angles_to_axis, compute_lod_at_depth};
 use tracing::debug;
 
 use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
 use super::coords::et_to_bevy_pos;
-use super::lighting::{MapEntity, lightgrid_et_tint, quantize_lightgrid_color};
-use super::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
+use super::image_quality::RenderCvarState;
+use super::lighting::{MapEntity, lightgrid_et_tint};
+use super::material::{
+    LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
+};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts_q3,
     missing_model_placeholder,
@@ -90,6 +93,24 @@ impl Default for ModelLodSettings {
     }
 }
 
+/// Mirrors `r_lodbias` / `r_lodscale` ([`RenderCvarState`]) into [`ModelLodSettings`] (#213),
+/// touching the resource only when a value changed.
+pub fn sync_model_lod_settings_system(
+    cvars: Res<RenderCvarState>,
+    mut settings: ResMut<ModelLodSettings>,
+) {
+    if !cvars.is_changed() {
+        return;
+    }
+    let next = ModelLodSettings {
+        lod_bias: cvars.lod_bias,
+        lod_scale: cvars.lod_scale,
+    };
+    if *settings != next {
+        *settings = next;
+    }
+}
+
 /// A model root whose children are one entity per LOD (`levels[0]` = full detail).
 #[derive(Component, Debug, Clone, PartialEq)]
 pub struct ModelLods {
@@ -129,67 +150,26 @@ fn load_lod_parts(path: &str, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts>
 
 /// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; missing models get a
 /// magenta debug placeholder. `scale` is the ET-space model scale used for the LOD radius.
-/// When `lightgrid_tint` is provided, each lit surface material is tinted once at spawn time
-/// (cached by `(path, quantized_rgb)` in `tinted_cache`) so static props reflect indoor/outdoor
-/// BSP lightgrid shading without per-frame overhead.
+/// When `lightgrid_tint` is provided, each lit surface uses the shared
+/// [`ModelMaterialCache`] lightgrid variant of its template (#206), so static props reflect
+/// indoor/outdoor BSP lightgrid shading without per-frame overhead and identical props in the
+/// same lightgrid bucket share material handles.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_md3_lod_model(
     commands: &mut Commands,
     ctx: &mut Q3ModelAssetCtx<'_>,
     cache: &mut HashMap<String, Option<LodParts>>,
-    tinted_cache: &mut HashMap<(String, [u8; 3]), LodParts>,
     path: &str,
     transform: Transform,
     scale: glam::Vec3,
     lightgrid_tint: Option<Color>,
 ) -> Entity {
     let lower = path.to_ascii_lowercase();
-    let base_parts = cache
-        .entry(lower.clone())
+    let parts = cache
+        .entry(lower)
         .or_insert_with(|| load_lod_parts(path, ctx))
         .clone();
-    let parts = match (base_parts, lightgrid_tint) {
-        (Some(base), Some(tint)) => {
-            let key = (lower, quantize_lightgrid_color(tint));
-            let tinted = tinted_cache
-                .entry(key)
-                .or_insert_with(|| {
-                    let (lod_parts, set) = &*base;
-                    let tinted_lods = lod_parts
-                        .iter()
-                        .map(|meshes| {
-                            meshes
-                                .iter()
-                                .map(|(mesh, mat)| {
-                                    if mat.receives_lightgrid(ctx.materials, ctx.q3_materials) {
-                                        let orig_color =
-                                            mat.base_color(ctx.materials, ctx.q3_materials);
-                                        let cloned = mat.clone_for_instance(
-                                            ctx.materials,
-                                            ctx.q3_materials,
-                                            ctx.material_animations,
-                                        );
-                                        cloned.apply_lightgrid_tint(
-                                            orig_color,
-                                            tint,
-                                            ctx.materials,
-                                            ctx.q3_materials,
-                                        );
-                                        (mesh.clone(), cloned)
-                                    } else {
-                                        (mesh.clone(), mat.clone())
-                                    }
-                                })
-                                .collect()
-                        })
-                        .collect();
-                    Arc::new((tinted_lods, Arc::clone(set)))
-                })
-                .clone();
-            Some(tinted)
-        }
-        (parts, _) => parts,
-    };
+    let key = lightgrid_tint.map(LightgridVariantKey::flat);
 
     let root = commands
         .spawn((
@@ -214,7 +194,18 @@ pub fn spawn_md3_lod_model(
                         ChildOf(root),
                     ))
                     .id();
-                for (mesh, material) in meshes {
+                for (mesh, template) in meshes {
+                    let material = match (key, ctx.material_cache.as_deref_mut()) {
+                        (Some(key), Some(model_cache)) => template.lightgrid_variant(
+                            key,
+                            key,
+                            model_cache,
+                            ctx.materials,
+                            ctx.q3_materials,
+                            ctx.material_animations,
+                        ),
+                        _ => template.clone(),
+                    };
                     material.spawn_child(
                         commands,
                         mesh.clone(),
@@ -233,7 +224,7 @@ pub fn spawn_md3_lod_model(
             });
         }
         None => {
-            let (mesh, material) = missing_model_placeholder(ctx.meshes, ctx.materials);
+            let (mesh, material) = missing_model_placeholder(ctx);
             commands.spawn((
                 Mesh3d(mesh),
                 MeshMaterial3d(material),
@@ -269,6 +260,7 @@ pub fn spawn_misc_gamemodels_system(
     mut material_animations: ResMut<Q3MaterialAnimations>,
     mut images: ResMut<Assets<Image>>,
     mut textures: ResMut<TextureCache>,
+    mut material_cache: ResMut<ModelMaterialCache>,
     mut last_bsp: Local<Option<usize>>,
 ) {
     if !loaded_map.is_changed() {
@@ -297,9 +289,9 @@ pub fn spawn_misc_gamemodels_system(
         vfs: vfs_res.as_ref().map(|r| &*r.vfs),
         shaders: vfs_res.as_ref().map(|r| &*r.shaders),
         settings: &settings,
+        material_cache: Some(&mut *material_cache),
     };
     let mut cache = HashMap::new();
-    let mut tinted_cache = HashMap::new();
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
         let lightgrid_tint = Some(lightgrid_et_tint(bsp, spawn.origin));
@@ -307,7 +299,6 @@ pub fn spawn_misc_gamemodels_system(
             &mut commands,
             &mut ctx,
             &mut cache,
-            &mut tinted_cache,
             &spawn.model,
             transform,
             spawn.scale,
@@ -326,6 +317,12 @@ pub fn spawn_misc_gamemodels_system(
 }
 
 /// Picks the visible LOD of every [`ModelLods`] from the main camera (`R_ComputeLOD`).
+///
+/// `PostUpdate`, after transform propagation and before visibility propagation (#214): uses
+/// this frame's camera pose. Models hidden last frame (PVS-culled or under a hidden parent) are
+/// skipped; models entirely behind the camera take their coarsest LOD
+/// ([`compute_lod_at_depth`], #213).
+#[allow(clippy::type_complexity)]
 pub fn update_model_lods_system(
     settings: Res<ModelLodSettings>,
     cameras: Query<
@@ -336,7 +333,12 @@ pub fn update_model_lods_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut models: Query<(&GlobalTransform, &mut ModelLods)>,
+    mut models: Query<(
+        Entity,
+        &GlobalTransform,
+        &mut ModelLods,
+        Option<&InheritedVisibility>,
+    )>,
     mut visibility: Query<&mut Visibility>,
 ) {
     let Some((cam, projection)) = cameras.iter().next() else {
@@ -348,13 +350,22 @@ pub fn update_model_lods_system(
     };
     let cam_pos = cam.translation();
     let forward = *cam.forward();
-    for (transform, mut lods) in &mut models {
+    for (entity, transform, mut lods, inherited) in &mut models {
         if lods.levels.len() < 2 {
             continue;
         }
+        let hidden = inherited.is_some_and(|v| !v.get())
+            || visibility
+                .get(entity)
+                .is_ok_and(|v| *v == Visibility::Hidden);
+        if hidden {
+            continue;
+        }
         let depth = forward.dot(transform.translation() - cam_pos);
-        let lod = compute_lod(
-            project_radius(lods.radius, depth, proj_y),
+        let lod = compute_lod_at_depth(
+            lods.radius,
+            depth,
+            proj_y,
             lods.levels.len(),
             settings.lod_scale,
             settings.lod_bias,
@@ -423,6 +434,103 @@ mod tests {
             assert!(misc_gamemodel_from_entity(&server).is_none(), "{key}");
         }
         assert!(misc_gamemodel_from_entity(&ent(&[("classname", "func_static")])).is_none());
+    }
+
+    #[derive(Resource)]
+    struct CameraPose(Vec3);
+
+    /// Stand-in for `sync_live_camera_system`: moves the camera in `PostUpdate` before
+    /// transform propagation.
+    fn move_camera(pose: Res<CameraPose>, mut cameras: Query<&mut Transform, With<Camera3d>>) {
+        for mut transform in &mut cameras {
+            transform.translation = pose.0;
+        }
+    }
+
+    #[test]
+    fn model_lods_use_this_frames_camera_and_drop_behind_it() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::transform::TransformPlugin))
+            .init_resource::<ModelLodSettings>()
+            .insert_resource(CameraPose(Vec3::ZERO))
+            .add_systems(
+                PostUpdate,
+                (
+                    move_camera.before(TransformSystems::Propagate),
+                    update_model_lods_system.after(TransformSystems::Propagate),
+                ),
+            );
+        // Camera at the origin looking down -Z; a radius-10 model 100 units ahead.
+        app.world_mut().spawn(Camera3d::default());
+        let root = app
+            .world_mut()
+            .spawn((
+                Transform::from_xyz(0.0, 0.0, -100.0),
+                Visibility::Inherited,
+                InheritedVisibility::VISIBLE,
+            ))
+            .id();
+        let levels: Vec<Entity> = (0..3)
+            .map(|lod| {
+                let vis = if lod == 0 {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                app.world_mut()
+                    .spawn((Transform::IDENTITY, vis, ChildOf(root)))
+                    .id()
+            })
+            .collect();
+        app.world_mut().entity_mut(root).insert(ModelLods {
+            levels: levels.clone(),
+            radius: 10.0,
+            active: 0,
+        });
+        app.update();
+        assert_eq!(app.world().get::<ModelLods>(root).unwrap().active, 0);
+
+        // The camera moves past the model in `PostUpdate`: the same frame already sees it
+        // entirely behind the view and switches to the coarsest LOD.
+        app.world_mut().resource_mut::<CameraPose>().0 = Vec3::new(0.0, 0.0, -200.0);
+        app.update();
+        assert_eq!(app.world().get::<ModelLods>(root).unwrap().active, 2);
+        assert_eq!(
+            *app.world().get::<Visibility>(levels[2]).unwrap(),
+            Visibility::Inherited
+        );
+        assert_eq!(
+            *app.world().get::<Visibility>(levels[0]).unwrap(),
+            Visibility::Hidden
+        );
+
+        // Hidden (e.g. PVS-culled) models are not re-evaluated.
+        app.world_mut().entity_mut(root).insert(Visibility::Hidden);
+        app.world_mut().resource_mut::<CameraPose>().0 = Vec3::ZERO;
+        app.update();
+        assert_eq!(app.world().get::<ModelLods>(root).unwrap().active, 2);
+    }
+
+    #[test]
+    fn lod_cvars_sync_into_model_lod_settings() {
+        let mut app = App::new();
+        app.init_resource::<RenderCvarState>()
+            .init_resource::<ModelLodSettings>()
+            .add_systems(Update, sync_model_lod_settings_system);
+        app.update();
+        assert_eq!(
+            *app.world().resource::<ModelLodSettings>(),
+            ModelLodSettings::default()
+        );
+        {
+            let mut cvars = app.world_mut().resource_mut::<RenderCvarState>();
+            cvars.lod_bias = 1;
+            cvars.lod_scale = 2.5;
+        }
+        app.update();
+        let lod = *app.world().resource::<ModelLodSettings>();
+        assert_eq!(lod.lod_bias, 1);
+        assert!((lod.lod_scale - 2.5).abs() < 1e-6);
     }
 
     #[test]

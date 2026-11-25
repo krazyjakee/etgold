@@ -54,6 +54,9 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     ("r_flareSize", "40"),
     ("cg_coronas", "1"),
     ("cg_coronafardist", "1536"),
+    // #81 / #213 `.md3` / `.mdm` level of detail
+    ("r_lodbias", "0"),
+    ("r_lodscale", "5"),
 ];
 
 /// GL texture filter modes accepted by `r_textureMode`.
@@ -581,6 +584,10 @@ pub struct RenderCvarState {
     pub coronas: i32,
     /// `cg_coronafardist`: corona trace distance.
     pub corona_far_dist: f32,
+    /// `r_lodbias`: added to every computed model LOD (clamped to `-2..=2`).
+    pub lod_bias: i32,
+    /// `r_lodscale`: projected-radius LOD scale (`R_ComputeLOD` caps it at 20).
+    pub lod_scale: f32,
 }
 
 impl Default for RenderCvarState {
@@ -596,6 +603,8 @@ impl Default for RenderCvarState {
             flare_size: 40.0,
             coronas: 1,
             corona_far_dist: 1536.0,
+            lod_bias: 0,
+            lod_scale: etgold_models::lod::DEFAULT_LOD_SCALE,
         }
     }
 }
@@ -646,6 +655,8 @@ impl RenderCvarState {
             flare_size: f("r_flareSize", 40.0).max(0.0),
             coronas: i("cg_coronas", 1).clamp(0, 2),
             corona_far_dist: f("cg_coronafardist", 1536.0).max(0.0),
+            lod_bias: i("r_lodbias", 0).clamp(-2, 2),
+            lod_scale: f("r_lodscale", d.lod_scale).clamp(0.0, 20.0),
         }
     }
 }

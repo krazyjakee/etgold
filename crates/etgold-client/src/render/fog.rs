@@ -247,10 +247,14 @@ pub fn refresh_map_fog_system(
 }
 
 /// Tracks whether the main camera is underwater (`CONTENTS_WATER`).
+///
+/// Runs in `PostUpdate` after every camera writer and before transform propagation (#214), so
+/// it reads the root camera's current-frame `Transform` rather than last frame's
+/// `GlobalTransform`.
 pub fn update_underwater_system(
     collision: Res<MapCollision>,
     cameras: Query<
-        &GlobalTransform,
+        &Transform,
         (
             With<Camera3d>,
             Without<super::sky::SkyPortalCamera>,
@@ -261,7 +265,7 @@ pub fn update_underwater_system(
 ) {
     let underwater = match (collision.clip.as_ref(), cameras.iter().next()) {
         (Some(clip), Some(cam)) if fog.water.is_some() => {
-            (clip.point_contents(bevy_to_et_pos(cam.translation()), 0) & CONTENTS_WATER) != 0
+            (clip.point_contents(bevy_to_et_pos(cam.translation), 0) & CONTENTS_WATER) != 0
         }
         _ => false,
     };

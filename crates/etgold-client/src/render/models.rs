@@ -15,12 +15,12 @@ use etgold_vfs::Vfs;
 
 use crate::render::bsp_loader::{TextureCache, build_shader_material};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
-use crate::render::lighting::{LightgridLit, multiply_srgb_colors};
+use crate::render::lighting::{LightgridLit, LightgridTemplate, multiply_srgb_colors};
 use crate::render::material::{
-    Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT, Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE,
-    Q3_FLAG_VERTEX_LIGHT, Q3EnhancedMaterial, Q3LightingModel, Q3MaterialAnimations,
-    Q3MaterialBuildInputs, build_q3_enhanced_material, lighting_model, map_alpha_mode,
-    map_cull_mode, shader_uses_lightmap,
+    LightgridVariantKey, ModelMaterialCache, Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT,
+    Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_VERTEX_LIGHT, Q3EnhancedMaterial,
+    Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs, build_q3_enhanced_material,
+    lighting_model, map_alpha_mode, map_cull_mode, plain_q3_material, shader_uses_lightmap,
 };
 use crate::render::presets::RenderSettings;
 
@@ -62,6 +62,11 @@ pub struct Q3ModelAssetCtx<'a> {
     pub shaders: Option<&'a ShaderLibrary>,
     /// Active visual quality preset and exposure settings.
     pub settings: &'a RenderSettings,
+    /// Shared model material templates and lightgrid variants (#206). `Some`: every surface
+    /// shader resolves to one shared template handle (never mutate it; lightgrid tinting swaps
+    /// in [`ModelMaterialCache`] variants). `None`: each call builds a fresh, caller-owned
+    /// material (the first-person viewmodel tints its own materials in place).
+    pub material_cache: Option<&'a mut ModelMaterialCache>,
 }
 
 /// Material handle for a dynamic or static model surface.
@@ -107,44 +112,28 @@ impl ModelMaterial {
         }
     }
 
-    /// Clones the underlying material asset into a unique per-instance handle so per-entity
-    /// BSP lightgrid tinting never mutates shared cached materials.
+    /// Shared [`ModelMaterialCache`] lightgrid variant of this template (#206): `q3_key` (flat
+    /// or Visual Lab directional) for [`Q3EnhancedMaterial`]s, `flat_key` for
+    /// [`StandardMaterial`]s (flat tint only). Templates that do not receive lightgrid lighting
+    /// are returned unchanged, so identical models in the same lightgrid bucket share handles.
     #[must_use]
-    pub fn clone_for_instance(
+    pub fn lightgrid_variant(
         &self,
+        flat_key: LightgridVariantKey,
+        q3_key: LightgridVariantKey,
+        cache: &mut ModelMaterialCache,
         std_mats: &mut Assets<StandardMaterial>,
         q3_mats: &mut Assets<Q3EnhancedMaterial>,
         animations: &mut Q3MaterialAnimations,
     ) -> Self {
         match self {
-            Self::Standard(h) => match std_mats.get(h).cloned() {
-                Some(mat) => Self::Standard(std_mats.add(mat)),
-                None => Self::Standard(h.clone()),
-            },
-            Self::Enhanced(h) => match q3_mats.get(h).cloned() {
-                Some(mat) => {
-                    let cloned = q3_mats.add(mat);
-                    animations.clone_entry(h, &cloned);
-                    Self::Enhanced(cloned)
-                }
-                None => Self::Enhanced(h.clone()),
-            },
+            Self::Standard(h) => Self::Standard(cache.standard_variant(h, flat_key, std_mats)),
+            Self::Enhanced(h) => Self::Enhanced(cache.q3_variant(h, q3_key, q3_mats, animations)),
         }
     }
 
-    /// Multiplies the material's `base_color` by `tint` if it receives lightgrid lighting, or
-    /// applies Visual Lab directional BSP lightgrid uniforms (`#189`) when `directional` is `Some`.
-    pub fn apply_lightgrid_tint(
-        &self,
-        base_tint: Color,
-        tint: Color,
-        std_mats: &mut Assets<StandardMaterial>,
-        q3_mats: &mut Assets<Q3EnhancedMaterial>,
-    ) {
-        self.apply_lightgrid(base_tint, tint, None, std_mats, q3_mats);
-    }
-
-    /// Applies either flat lightgrid tint or Visual Lab directional lightgrid shading (`#189`).
+    /// Applies either flat lightgrid tint or Visual Lab directional lightgrid shading (`#189`)
+    /// to this (caller-owned, uncached) material in place.
     pub fn apply_lightgrid(
         &self,
         base_tint: Color,
@@ -187,17 +176,15 @@ impl ModelMaterial {
         }
     }
 
-    /// Spawns a child mesh entity using this material under `parent`.
-    pub fn spawn_child(
+    /// Spawns a `Mesh3d` + this material under `parent`.
+    fn spawn_mesh<'c>(
         &self,
-        commands: &mut Commands,
+        commands: &'c mut Commands<'_, '_>,
         mesh: Handle<Mesh>,
         local: Transform,
         parent: Entity,
-        shadow_caster: bool,
-        lightgrid_lit: Option<LightgridLit>,
-    ) -> Entity {
-        let mut ec = match self {
+    ) -> EntityCommands<'c> {
+        match self {
             Self::Standard(h) => commands.spawn((
                 Mesh3d(mesh),
                 MeshMaterial3d(h.clone()),
@@ -210,12 +197,51 @@ impl ModelMaterial {
                 local,
                 ChildOf(parent),
             )),
-        };
+        }
+    }
+
+    /// Spawns a child mesh entity using this material under `parent`.
+    ///
+    /// A [`LightgridLit`] given here samples the lightgrid at the child itself; prefer
+    /// [`Self::spawn_lightgrid_child`] with one [`LightgridLit`] on the model root.
+    pub fn spawn_child(
+        &self,
+        commands: &mut Commands,
+        mesh: Handle<Mesh>,
+        local: Transform,
+        parent: Entity,
+        shadow_caster: bool,
+        lightgrid_lit: Option<LightgridLit>,
+    ) -> Entity {
+        let mut ec = self.spawn_mesh(commands, mesh, local, parent);
         if !shadow_caster {
             ec.insert(NotShadowCaster);
         }
         if let Some(lit) = lightgrid_lit {
             ec.insert(lit);
+        }
+        ec.id()
+    }
+
+    /// Spawns a child mesh entity with this (shared template) material under `parent`. With
+    /// `lightgrid`, the child carries a [`LightgridTemplate`] and its material handle is swapped
+    /// for the [`ModelMaterialCache`] variant of the lightgrid bucket sampled once at the nearest
+    /// ancestor carrying [`LightgridLit`] (#206).
+    pub fn spawn_lightgrid_child(
+        &self,
+        commands: &mut Commands,
+        mesh: Handle<Mesh>,
+        local: Transform,
+        parent: Entity,
+        shadow_caster: bool,
+        lightgrid: bool,
+    ) -> Entity {
+        let mut ec = self.spawn_mesh(commands, mesh, local, parent);
+        if !shadow_caster {
+            ec.insert(NotShadowCaster);
+        }
+        if lightgrid {
+            ec.insert(LightgridTemplate(self.clone()));
         }
         ec.id()
     }
@@ -285,14 +311,40 @@ pub fn model_material(
 
 /// Build a [`ModelMaterial`] for a model surface shader, routing surfaces whose shader exists in
 /// [`ShaderLibrary`] through [`Q3EnhancedMaterial`] (additive muzzle flashes/glows, blend
-/// glass/visors, `tcMod`, `rgbGen`, `animMap`) and falling back to [`StandardMaterial`] for bare
-/// unscripted textures (`None` for `nodraw`).
+/// glass/visors, `tcMod`, `rgbGen`, `animMap`) and bare unscripted textures through a neutral
+/// [`plain_q3_material`] (shaded like a plain [`StandardMaterial`], plus the Classic preset's
+/// in-shader SDR grading, #208). `None` for `nodraw`.
+///
+/// With [`Q3ModelAssetCtx::material_cache`], the material is built once per shader name and
+/// the shared template handle is returned on every later call (#206).
 pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<ModelMaterial> {
     let shader_trimmed = shader.trim();
     if shader_trimmed.is_empty() {
         return None;
     }
+    if let Some(cache) = ctx.material_cache.as_deref() {
+        if let Some(handle) = cache.q3_template(shader_trimmed) {
+            return Some(ModelMaterial::Enhanced(handle));
+        }
+        if let Some(handle) = cache.standard_template(shader_trimmed) {
+            return Some(ModelMaterial::Standard(handle));
+        }
+    }
+    let material = build_model_material_q3(ctx, shader_trimmed)?;
+    if let Some(cache) = ctx.material_cache.as_deref_mut() {
+        match &material {
+            ModelMaterial::Enhanced(h) => cache.insert_q3_template(shader_trimmed, h.clone()),
+            ModelMaterial::Standard(h) => cache.insert_standard_template(shader_trimmed, h.clone()),
+        }
+    }
+    Some(material)
+}
 
+/// Uncached body of [`model_material_q3`] for a trimmed, non-empty shader name.
+fn build_model_material_q3(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    shader_trimmed: &str,
+) -> Option<ModelMaterial> {
     if let Some(def) = ctx.shaders.and_then(|lib| lib.get(shader_trimmed)) {
         if def.is_nodraw() {
             return None;
@@ -346,15 +398,40 @@ pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<
             .load_diffuse(vfs, ctx.images, shader_trimmed, false)
             .0
     });
-    let handle = ctx.materials.add(StandardMaterial {
-        base_color_texture,
-        alpha_mode: AlphaMode::Mask(0.5),
-        cull_mode: None,
-        double_sided: true,
-        perceptual_roughness: 0.85,
-        ..default()
-    });
-    Some(ModelMaterial::Standard(handle))
+    let handle = ctx.q3_materials.add(plain_q3_material(
+        StandardMaterial {
+            base_color_texture,
+            alpha_mode: AlphaMode::Mask(0.5),
+            cull_mode: None,
+            double_sided: true,
+            perceptual_roughness: 0.85,
+            ..default()
+        },
+        ctx.settings,
+    ));
+    Some(ModelMaterial::Enhanced(handle))
+}
+
+/// Shared flat-coloured model material (e.g. the per-team player capsule fallback): a
+/// [`plain_q3_material`] of `base`, so it receives the Classic preset's in-shader SDR grading
+/// (#208), cached under `key` in [`Q3ModelAssetCtx::material_cache`] when present (#206).
+pub fn plain_model_material(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    key: &str,
+    base: StandardMaterial,
+) -> ModelMaterial {
+    if let Some(handle) = ctx
+        .material_cache
+        .as_deref()
+        .and_then(|cache| cache.q3_template(key))
+    {
+        return ModelMaterial::Enhanced(handle);
+    }
+    let handle = ctx.q3_materials.add(plain_q3_material(base, ctx.settings));
+    if let Some(cache) = ctx.material_cache.as_deref_mut() {
+        cache.insert_q3_template(key, handle.clone());
+    }
+    ModelMaterial::Enhanced(handle)
 }
 
 /// Static meshes + materials for every drawable surface of `model` at `frame`, applying an
@@ -441,19 +518,15 @@ pub fn mds_parts_q3(
     parts
 }
 
-/// Debug placeholder (a small magenta cube) for models that failed to load.
+/// Debug placeholder (a small magenta cube) for models that failed to load: the single shared
+/// [`ModelMaterialCache::placeholder`] when the context carries the cache (#206).
 pub fn missing_model_placeholder(
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> (Handle<Mesh>, Handle<StandardMaterial>) {
-    (
-        meshes.add(Cuboid::new(8.0, 8.0, 8.0)),
-        materials.add(StandardMaterial {
-            base_color: Color::srgb(1.0, 0.0, 1.0),
-            unlit: true,
-            ..default()
-        }),
-    )
+    if let Some(cache) = ctx.material_cache.as_deref_mut() {
+        return cache.placeholder(ctx.meshes, ctx.materials);
+    }
+    ModelMaterialCache::default().placeholder(ctx.meshes, ctx.materials)
 }
 
 /// Bevy rotation for an ET basis (`[forward, left, up]` columns, Z-up model space).
@@ -776,6 +849,7 @@ mod tests {
             vfs: None,
             shaders: Some(&lib),
             settings: &settings,
+            material_cache: None,
         };
 
         // Scripted additive muzzle flash -> Q3EnhancedMaterial with AlphaMode::Add & unlit.
@@ -804,10 +878,120 @@ mod tests {
         // Nodraw shader -> None.
         assert!(model_material_q3(&mut ctx, "models/common/nodraw").is_none());
 
-        // Unscripted bare texture -> StandardMaterial fallback receiving lightgrid.
+        // Unscripted bare texture -> neutral plain Q3 material (StandardMaterial look plus SDR
+        // grading) receiving lightgrid.
         let bare = model_material_q3(&mut ctx, "models/props/crate.tga").expect("bare");
-        assert!(matches!(bare, ModelMaterial::Standard(_)));
+        match &bare {
+            ModelMaterial::Enhanced(h) => {
+                let mat = ctx.q3_materials.get(h).expect("plain mat");
+                assert_eq!(mat.base.alpha_mode, AlphaMode::Mask(0.5));
+                assert!(mat.base.double_sided);
+                assert_eq!(mat.extension.params.layers[0].modes.z, 0);
+            }
+            ModelMaterial::Standard(_) => panic!("expected plain Q3EnhancedMaterial"),
+        }
         assert!(bare.receives_lightgrid(ctx.materials, ctx.q3_materials));
+
+        // Without a cache every call builds a fresh, caller-owned material.
+        let again = model_material_q3(&mut ctx, "models/props/crate.tga").expect("bare");
+        assert!(!same_material(&bare, &again));
+    }
+
+    fn same_material(a: &ModelMaterial, b: &ModelMaterial) -> bool {
+        match (a, b) {
+            (ModelMaterial::Standard(a), ModelMaterial::Standard(b)) => a == b,
+            (ModelMaterial::Enhanced(a), ModelMaterial::Enhanced(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn cached_model_materials_share_templates_variants_and_placeholder() {
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            r#"
+            models/players/body
+            {
+                {
+                    map models/players/body.tga
+                }
+            }
+            "#,
+        );
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mut cache = ModelMaterialCache::default();
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: Some(&lib),
+            settings: &settings,
+            material_cache: Some(&mut cache),
+        };
+
+        // Every instance / LOD of the same surface shader resolves to one template handle
+        // (case- and slash-insensitive), without building a new asset.
+        let a = model_material_q3(&mut ctx, "models/players/body").expect("body");
+        let assets_after_first = ctx.q3_materials.len();
+        let b = model_material_q3(&mut ctx, " Models\\Players\\BODY ").expect("body");
+        assert!(same_material(&a, &b));
+        assert_eq!(ctx.q3_materials.len(), assets_after_first);
+        let bare = model_material_q3(&mut ctx, "models/props/crate.tga").expect("bare");
+        let bare_again = model_material_q3(&mut ctx, "models/props/crate.tga").expect("bare");
+        assert!(same_material(&bare, &bare_again));
+        assert!(!same_material(&a, &bare));
+
+        // Per-team capsule materials are cached per key.
+        let axis = plain_model_material(&mut ctx, "*capsule/axis", StandardMaterial::default());
+        let axis2 = plain_model_material(&mut ctx, "*capsule/axis", StandardMaterial::default());
+        let allies = plain_model_material(&mut ctx, "*capsule/allies", StandardMaterial::default());
+        assert!(same_material(&axis, &axis2));
+        assert!(!same_material(&axis, &allies));
+
+        // One shared missing-model placeholder.
+        let (mesh1, mat1) = missing_model_placeholder(&mut ctx);
+        let (mesh2, mat2) = missing_model_placeholder(&mut ctx);
+        assert_eq!((mesh1, mat1), (mesh2, mat2));
+
+        // Lightgrid variants are shared per bucket and never mutate the template.
+        let ModelMaterial::Enhanced(template) = a.clone() else {
+            panic!("expected Q3EnhancedMaterial template");
+        };
+        let template_color = ctx.q3_materials.get(&template).unwrap().base.base_color;
+        let key = LightgridVariantKey::flat(Color::srgb(0.5, 0.25, 0.25));
+        let cache = ctx.material_cache.as_deref_mut().expect("cache");
+        let v1 = a.lightgrid_variant(
+            key,
+            key,
+            cache,
+            ctx.materials,
+            ctx.q3_materials,
+            ctx.material_animations,
+        );
+        let v2 = b.lightgrid_variant(
+            key,
+            key,
+            cache,
+            ctx.materials,
+            ctx.q3_materials,
+            ctx.material_animations,
+        );
+        assert!(same_material(&v1, &v2));
+        assert!(!same_material(&v1, &a));
+        assert_eq!(
+            ctx.q3_materials.get(&template).unwrap().base.base_color,
+            template_color
+        );
     }
 
     #[test]

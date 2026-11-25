@@ -592,6 +592,8 @@ pub fn sync_viewmodel_system(
             vfs: Some(&*vfs.vfs),
             shaders: Some(&*vfs.shaders),
             settings: &asset_params.settings,
+            // The viewmodel tints its own (uncached) materials in place from the eye position.
+            material_cache: None,
         };
         let assets = cache.weapon(&vfs.vfs, weapon);
         rig.rebuild(

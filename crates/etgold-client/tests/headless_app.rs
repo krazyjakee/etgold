@@ -1024,7 +1024,9 @@ seta cg_hudScale "1.45"
     assert_eq!(render.overrides.water_quality, Some(0));
     let profile = render.profile();
     assert!(profile.directional_shadows);
-    assert_eq!(profile.shadow_map_size, 4096);
+    // `r_shadowQuality 3` = Ultra shadows: 3 x 2048px cascades over 3072 units (#213).
+    assert_eq!(profile.shadow_map_size, 2048);
+    assert_eq!(profile.cascade_count, 3);
     assert!(profile.ssao_quality.is_none());
     assert!(profile.fxaa_enabled);
     assert!((profile.water_quality - 0.0).abs() < 1e-5);

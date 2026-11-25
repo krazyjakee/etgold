@@ -5,6 +5,9 @@
 // `r_fastsky`, and opt-in Visual Lab (#201) sky-to-fog horizon blending + `q3map_sun` halo
 // analytically from the view direction, so the geometry only has to surround the camera.
 // In sky-portal mode it instead shows the `CS_SKYBOXORG` portal camera's render.
+// `sin` / `triangle` / `square` / `sawtooth` `rgbGen wave` / `alphaGen wave` stages are evaluated
+// here from `globals.time` (#203; `noise` stays CPU-evaluated into `SkyLayer::color`), and SDR
+// (Classic) cameras apply `r_gamma` / `r_intensity` in-shader like world surfaces (#208).
 // CPU reference: `etgold_shader::sky`.
 
 import bevy_pbr::render::{
@@ -42,6 +45,12 @@ struct SkyUniform {
     exp_horizon: vec4<f32>,
     // Visual Lab (#201): rgb = linear sun halo tint, a = pad
     exp_sun_color: vec4<f32>,
+    // Q3_WAVE_* codes per layer (xyz): bits 0..4 = rgbGen function, bits 4..8 = alphaGen function
+    wave_funcs: vec4<u32>,
+    // GPU rgbGen wave (base, amplitude, phase, freq) per layer
+    rgb_waves: array<vec4<f32>, 3>,
+    // GPU alphaGen wave (base, amplitude, phase, freq) per layer
+    alpha_waves: array<vec4<f32>, 3>,
 };
 
 const SKY_FLAG_FARBOX: u32 = 1u << 0u;
@@ -49,6 +58,13 @@ const SKY_FLAG_PORTAL: u32 = 1u << 1u;
 const SKY_FLAG_FAST: u32 = 1u << 2u;
 const SKY_FLAG_FOG: u32 = 1u << 3u;
 const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1u << 4u;
+const SKY_FLAG_SDR_GRADING: u32 = 1u << 5u;
+
+const Q3_WAVE_SIN: u32 = 1u;
+const Q3_WAVE_TRIANGLE: u32 = 2u;
+const Q3_WAVE_SQUARE: u32 = 3u;
+const Q3_WAVE_SAWTOOTH: u32 = 4u;
+const Q3_WAVE_INVERSE_SAWTOOTH: u32 = 5u;
 
 const Q3_LAYER_ACTIVE: u32 = 1u << 0u;
 
@@ -171,11 +187,105 @@ fn sky_blend_factor(code: u32, src: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
     }
 }
 
-fn sky_apply_layer(layer: SkyLayer, texel: vec4<f32>, dst: vec4<f32>) -> vec4<f32> {
+// id Tech 3 `waveForm_t`, clamped to [0, 1] (mirrors `q3_wave` in `q3_enhanced.wgsl`).
+fn sky_wave(func: u32, wave: vec4<f32>, time_sec: f32) -> f32 {
+    let raw = wave.z + time_sec * wave.w;
+    let t = raw - floor(raw);
+    var v = 0.0;
+    switch func {
+        case Q3_WAVE_SIN: {
+            v = sin(t * TAU);
+        }
+        case Q3_WAVE_TRIANGLE: {
+            if t < 0.25 {
+                v = 4.0 * t;
+            } else if t < 0.75 {
+                v = 2.0 - 4.0 * t;
+            } else {
+                v = 4.0 * t - 4.0;
+            }
+        }
+        case Q3_WAVE_SQUARE: {
+            v = select(-1.0, 1.0, t < 0.5);
+        }
+        case Q3_WAVE_SAWTOOTH: {
+            v = t;
+        }
+        case Q3_WAVE_INVERSE_SAWTOOTH: {
+            v = 1.0 - t;
+        }
+        default: {
+            return 1.0;
+        }
+    }
+    return clamp(wave.x + wave.y * v, 0.0, 1.0);
+}
+
+// Layer `rgbGen` / `alphaGen` multiplier: CPU-baked constant / noise terms, GPU waves.
+fn sky_layer_color(
+    layer: SkyLayer,
+    funcs: u32,
+    rgb_wave: vec4<f32>,
+    alpha_wave: vec4<f32>,
+    time_sec: f32,
+) -> vec4<f32> {
+    var c = layer.color;
+    let rgb_func = funcs & 0xFu;
+    if rgb_func != 0u {
+        c = vec4<f32>(vec3<f32>(sky_wave(rgb_func, rgb_wave, time_sec)), c.a);
+    }
+    let alpha_func = (funcs >> 4u) & 0xFu;
+    if alpha_func != 0u {
+        c.a = sky_wave(alpha_func, alpha_wave, time_sec);
+    }
+    return c;
+}
+
+// `r_gamma` / `r_intensity` for SDR (Classic) cameras: the exact grading of `q3_sdr_grade` in
+// `q3_enhanced.wgsl` (Bevy's `sectional_color_grading`), so the sky matches world surfaces.
+fn sky_sdr_grade(in_rgb: vec3<f32>) -> vec3<f32> {
+    let cg = view.color_grading;
+    var color = max(in_rgb, vec3<f32>(0.0));
+    let level = (color.r + color.g + color.b) / 3.0;
+    var levels = vec3<f32>(0.0);
+    let midtone_range = cg.midtone_range;
+    if level < midtone_range.x - 0.1 {
+        levels.x = 1.0;
+    } else if level < midtone_range.x + 0.1 {
+        levels.y = ((level - midtone_range.x) * 5.0) + 0.5;
+        levels.z = 1.0 - levels.y;
+    } else if level < midtone_range.y - 0.1 {
+        levels.y = 1.0;
+    } else if level < midtone_range.y + 0.1 {
+        levels.z = ((level - midtone_range.y) * 5.0) + 0.5;
+        levels.y = 1.0 - levels.z;
+    } else {
+        levels.z = 1.0;
+    }
+    let contrast = dot(levels, cg.contrast);
+    let saturation = dot(levels, cg.saturation);
+    let gamma = dot(levels, cg.gamma);
+    let gain = dot(levels, cg.gain);
+    let lift = dot(levels, cg.lift);
+    let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    color = luma + saturation * (color - luma);
+    color = 0.5 + (color - 0.5) * contrast;
+    let cdl = color * gain + lift;
+    color = pow(abs(cdl), vec3<f32>(1.0 / gamma)) * sign(cdl);
+    color = color * exp2(cg.exposure);
+    return max(color, vec3<f32>(0.0));
+}
+
+fn sky_apply_layer(
+    layer: SkyLayer,
+    layer_color: vec4<f32>,
+    texel: vec4<f32>,
+    dst: vec4<f32>,
+) -> vec4<f32> {
     if (layer.modes.z & Q3_LAYER_ACTIVE) == 0u {
         return dst;
     }
-    let src = texel * layer.color;
+    let src = texel * layer_color;
     let fs = sky_blend_factor(layer.modes.x, src, dst);
     let fd = sky_blend_factor(layer.modes.y, src, dst);
     return clamp(src * fs + dst * fd, vec4<f32>(0.0), vec4<f32>(1.0));
@@ -226,7 +336,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                         ddx0,
                         ddy0,
                     );
-                    color = sky_apply_layer(sky.layers[0], t0, color);
+                    let c0 = sky_layer_color(
+                        sky.layers[0],
+                        sky.wave_funcs[0],
+                        sky.rgb_waves[0],
+                        sky.alpha_waves[0],
+                        time_sec,
+                    );
+                    color = sky_apply_layer(sky.layers[0], c0, t0, color);
                 }
             }
             if (sky.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
@@ -241,7 +358,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                         ddx1,
                         ddy1,
                     );
-                    color = sky_apply_layer(sky.layers[1], t1, color);
+                    let c1 = sky_layer_color(
+                        sky.layers[1],
+                        sky.wave_funcs[1],
+                        sky.rgb_waves[1],
+                        sky.alpha_waves[1],
+                        time_sec,
+                    );
+                    color = sky_apply_layer(sky.layers[1], c1, t1, color);
                 }
             }
             if (sky.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
@@ -256,7 +380,14 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
                         ddx2,
                         ddy2,
                     );
-                    color = sky_apply_layer(sky.layers[2], t2, color);
+                    let c2 = sky_layer_color(
+                        sky.layers[2],
+                        sky.wave_funcs[2],
+                        sky.rgb_waves[2],
+                        sky.alpha_waves[2],
+                        time_sec,
+                    );
+                    color = sky_apply_layer(sky.layers[2], c2, t2, color);
                 }
             }
         }
@@ -283,6 +414,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     }
     color.a = 1.0;
+    if (sky.flags & SKY_FLAG_SDR_GRADING) != 0u {
+        color = vec4<f32>(sky_sdr_grade(color.rgb), 1.0);
+    }
 
 @if(TONEMAP_IN_SHADER) {
     color = tone_mapping(color, view.color_grading);

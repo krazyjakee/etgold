@@ -1169,6 +1169,33 @@ pub const fn with_et_gamma_light(flags: u32, preset: VisualPreset) -> u32 {
     }
 }
 
+/// [`Q3EnhancedMaterial`] wrapping a plain `base` [`StandardMaterial`] with a neutral extension
+/// (no stages, waves, `tcMod` or lightmap: it shades exactly like `base`) plus the
+/// settings-dependent flags, so unscripted model textures and flat-coloured fallbacks receive the
+/// Classic preset's in-shader SDR `r_gamma` / `r_intensity` grading like every scripted surface
+/// (#208; Bevy grades plain `StandardMaterial`s only in its HDR tonemapping pass).
+/// [`update_q3_materials_system`] keeps the flags in sync with live preset / gamma changes.
+#[must_use]
+pub fn plain_q3_material(base: StandardMaterial, settings: &RenderSettings) -> Q3EnhancedMaterial {
+    let params = Q3EnhancedUniform {
+        runtime: Vec4::new(-1.0, 1.0, settings.water_quality(), 1.0),
+        flags: preset_shader_flags(0, settings),
+        light_params: Vec4::new(settings.lightmap_exposure(), 0.0, 0.0, 0.0),
+        exp_info: UVec4::new(0, Q3_SURF_NEUTRAL, Q3_META_IS_DYNAMIC_MODEL, 0),
+        ..Default::default()
+    };
+    ExtendedMaterial {
+        base: StandardMaterial {
+            lightmap_exposure: settings.lightmap_exposure(),
+            ..base
+        },
+        extension: Q3EnhancedExtension {
+            params,
+            ..Default::default()
+        },
+    }
+}
+
 /// Classifies `shader` into a [`Q3_SURF_*`] micro-detail category (`#192`).
 #[must_use]
 pub fn classify_surface_category(shader: &ShaderDef) -> u32 {
@@ -3055,6 +3082,29 @@ mod tests {
         assert_eq!(preset_shader_flags(Q3_FLAG_SDR_GRADING, &neutral), 0);
         let enhanced = RenderSettings::default();
         assert_eq!(preset_shader_flags(Q3_FLAG_SDR_GRADING, &enhanced), 0);
+    }
+
+    #[test]
+    fn plain_q3_material_shades_like_its_base_and_grades_only_sdr_presets() {
+        let base = StandardMaterial {
+            base_color: Color::srgb(0.2, 0.4, 0.6),
+            alpha_mode: AlphaMode::Mask(0.5),
+            perceptual_roughness: 0.85,
+            ..default()
+        };
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+        let mat = plain_q3_material(base.clone(), &classic);
+        assert_eq!(mat.base.base_color, base.base_color);
+        assert_eq!(mat.base.alpha_mode, base.alpha_mode);
+        assert_eq!(mat.base.perceptual_roughness, base.perceptual_roughness);
+        // Only the SDR grading block is compiled in: no stages, waves, tcMod or gamma math.
+        let key = Q3EnhancedKey::from(&mat.extension);
+        assert_eq!(key.bits, Q3EnhancedKey::SDR_GRADING);
+        assert!(q3_receives_lightgrid(&mat));
+        assert_ne!(mat.extension.params.exp_info.z & Q3_META_IS_DYNAMIC_MODEL, 0);
+
+        let enhanced = plain_q3_material(base, &RenderSettings::default());
+        assert_eq!(Q3EnhancedKey::from(&enhanced.extension).bits, 0);
     }
 
     #[test]

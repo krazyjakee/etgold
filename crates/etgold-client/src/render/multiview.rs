@@ -440,7 +440,7 @@ fn perspective(fov_x: f32, aspect: f32) -> Projection {
 
 /// `PostUpdate`: main view override and PIP camera spawn / update / despawn.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn sync_multiview_cameras_system(
+pub(crate) fn sync_multiview_cameras_system(
     mut commands: Commands,
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
@@ -972,6 +972,7 @@ impl Plugin for MultiviewPlugin {
                 (
                     sync_multiview_cameras_system
                         .after(crate::bridge::world::sync_live_camera_system)
+                        .before(crate::render::occlusion::update_world_view_occlusion_system)
                         .before(TransformSystems::Propagate),
                     tag_secondary_view_layers_system.after(sync_multiview_cameras_system),
                     sync_secondary_view_sun_system

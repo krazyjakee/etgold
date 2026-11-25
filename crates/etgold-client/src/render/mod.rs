@@ -31,6 +31,7 @@ pub mod viewmodel;
 pub mod visual_lab;
 pub mod weapons;
 
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 
@@ -63,26 +64,27 @@ pub use image_quality::{
     BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
 };
 pub use lighting::{
-    DEFAULT_LIGHTMAP_OVERBRIGHT, LightgridLit, MAX_STATIC_POINT_LIGHTS, MapEntity, MapPointLight,
-    MapSunLight, decode_all_bsp_lightmaps, decode_all_map_lightmaps, decode_bsp_lightmap,
-    decode_rgba_lightmap, find_map_sun_light, lightgrid_entity_tint, lightgrid_et_tint,
-    lightmap_texel_to_linear_hdr, sample_lightgrid_bevy, sample_lightgrid_color,
+    DEFAULT_LIGHTMAP_OVERBRIGHT, LightgridLit, LightgridTemplate, MAX_STATIC_POINT_LIGHTS,
+    MapEntity, MapPointLight, MapSunLight, decode_all_bsp_lightmaps, decode_all_map_lightmaps,
+    decode_bsp_lightmap, decode_rgba_lightmap, find_map_sun_light, lightgrid_entity_tint,
+    lightgrid_et_tint, lightmap_texel_to_linear_hdr, sample_lightgrid_bevy, sample_lightgrid_color,
     spawn_map_lighting, sun_transform_from_zup_dir, update_dynamic_lightgrid_system,
 };
 pub use material::{
-    LightmapDebugState, Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,
-    Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS,
-    Q3_FLAG_IS_WATER, Q3_FLAG_NEEDS_ENV_UV, Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension,
-    Q3EnhancedMaterial, Q3EnhancedUniform, Q3LightingModel, Q3MaterialAnimations,
-    Q3MaterialBuildInputs, Q3StageLayerUniform, VertexColorEncoding, apply_lightmap_debug_mode,
-    build_q3_enhanced_material, extract_q3_uniform, generate_procedural_normal_map,
-    generate_procedural_roughness_map, lighting_model, map_alpha_mode, map_cull_mode,
-    plan_stage_layers, sync_lightmap_debug_system, update_q3_materials_system,
+    LightgridVariantKey, LightmapDebugState, ModelMaterialCache, Q3_ENHANCED_SHADER_HANDLE,
+    Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP, Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB,
+    Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS, Q3_FLAG_IS_WATER, Q3_FLAG_NEEDS_ENV_UV,
+    Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension, Q3EnhancedMaterial, Q3EnhancedUniform,
+    Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageLayerUniform,
+    VertexColorEncoding, apply_lightmap_debug_mode, build_q3_enhanced_material, extract_q3_uniform,
+    generate_procedural_normal_map, generate_procedural_roughness_map, lighting_model,
+    map_alpha_mode, map_cull_mode, plan_stage_layers, sync_lightmap_debug_system,
+    update_q3_materials_system,
 };
 pub use models::{
     ModelAssetCtx, ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts,
-    md3_parts_q3, mds_parts_q3, model_material_q3, tag_pose_to_bevy, tag_transform_to_bevy,
-    update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
+    md3_parts_q3, mds_parts_q3, model_material_q3, plain_model_material, tag_pose_to_bevy,
+    tag_transform_to_bevy, update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
 };
 pub use presets::{
     GraphicsOverrides, PresetProfile, RenderAntiAliasing, RenderSettings, VisualPreset,
@@ -160,6 +162,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<SkyPortalState>()
             .init_resource::<SkyRenderState>()
             .init_resource::<CharacterCache>()
+            .init_resource::<ModelMaterialCache>()
             .init_resource::<ModelLodSettings>()
             .init_resource::<VisualLabConfig>()
             .init_resource::<VisualLabDiagnostics>()
@@ -205,9 +208,6 @@ impl Plugin for EtRenderPlugin {
                         .after(handle_load_map_requests_system),
                     update_q3_deforms_system.after(handle_load_map_requests_system),
                     freecam_movement_system,
-                    pvs_visibility_system
-                        .after(freecam_movement_system)
-                        .after(handle_load_map_requests_system),
                     update_crosshair_shader_system
                         .after(freecam_movement_system)
                         .after(handle_load_map_requests_system),
@@ -218,28 +218,20 @@ impl Plugin for EtRenderPlugin {
                 Update,
                 (
                     fog::refresh_map_fog_system.after(handle_load_map_requests_system),
-                    fog::update_underwater_system
-                        .after(fog::refresh_map_fog_system)
-                        .after(freecam_movement_system),
-                    fog::sync_global_fog_system.after(fog::update_underwater_system),
                     sky::spawn_map_sky_system.after(handle_load_map_requests_system),
                     sky::ensure_camera_sky_layers_system,
-                    sky::update_sky_portal_camera_system
-                        .after(sky::spawn_map_sky_system)
-                        .after(freecam_movement_system),
-                    sky::update_sky_system.after(sky::update_sky_portal_camera_system),
                     flares::spawn_map_flares_system.after(handle_load_map_requests_system),
-                    flares::update_flares_system
-                        .after(flares::spawn_map_flares_system)
-                        .after(fog::refresh_map_fog_system)
-                        .after(freecam_movement_system),
+                    lighting::clear_model_material_cache_on_map_change_system
+                        .after(handle_load_map_requests_system)
+                        .before(gamemodels::spawn_misc_gamemodels_system),
+                    gamemodels::sync_model_lod_settings_system
+                        .after(image_quality::sync_render_cvars_system),
                 ),
             )
             .add_systems(
                 Update,
                 (
                     gamemodels::spawn_misc_gamemodels_system.after(handle_load_map_requests_system),
-                    gamemodels::update_model_lods_system.after(freecam_movement_system),
                     visual_lab::refresh_visual_lab_map_assets_system
                         .after(handle_load_map_requests_system)
                         .after(fog::refresh_map_fog_system)
@@ -247,16 +239,53 @@ impl Plugin for EtRenderPlugin {
                     visual_lab::apply_visual_lab_camera_system
                         .after(apply_render_settings_system)
                         .after(visual_lab::refresh_visual_lab_map_assets_system),
-                    visual_lab::sync_visual_lab_materials_system
-                        .after(update_q3_materials_system)
-                        .after(visual_lab::refresh_visual_lab_map_assets_system)
-                        .after(fog::update_underwater_system),
                     visual_lab::update_visual_lab_lights_system
                         .after(apply_render_settings_system)
                         .after(freecam_movement_system),
-                    visual_lab::update_foliage_sway_system.after(pvs_visibility_system),
                     visual_lab::update_visual_lab_diagnostics_system
                         .after(visual_lab::apply_visual_lab_camera_system),
+                ),
+            )
+            // Camera-relative world systems (#214): after every camera writer of the frame
+            // (free-cam in `Update`, live / offline / multiview cameras in `PostUpdate`).
+            // Sky, sky-portal and underwater systems write transforms / cameras, so they run
+            // before transform propagation and read the (root) cameras' `Transform`s; the
+            // portal camera is toggled before the menu / cinematic occlusion pass so its
+            // decision wins.
+            .add_systems(
+                PostUpdate,
+                (
+                    fog::update_underwater_system,
+                    fog::sync_global_fog_system.after(fog::update_underwater_system),
+                    sky::update_sky_portal_camera_system
+                        .after(fog::sync_global_fog_system)
+                        .before(occlusion::update_world_view_occlusion_system),
+                    sky::update_sky_system.after(sky::update_sky_portal_camera_system),
+                )
+                    .after(crate::bridge::world::sync_live_camera_system)
+                    .after(crate::bridge::offline::offline_pmove_system)
+                    .after(multiview::sync_multiview_cameras_system)
+                    .before(TransformSystems::Propagate),
+            )
+            // PVS, flares and model LODs read propagated camera / entity transforms and feed
+            // `Visibility` before it is propagated (#214).
+            .add_systems(
+                PostUpdate,
+                (
+                    pvs_visibility_system,
+                    flares::update_flares_system,
+                    // Skips models the PVS pass just hid.
+                    gamemodels::update_model_lods_system.after(pvs_visibility_system),
+                )
+                    .after(TransformSystems::Propagate)
+                    .before(VisibilitySystems::VisibilityPropagate),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    visual_lab::sync_visual_lab_materials_system
+                        .after(fog::update_underwater_system),
+                    visual_lab::update_foliage_sway_system.after(pvs_visibility_system),
                 ),
             )
             .add_systems(

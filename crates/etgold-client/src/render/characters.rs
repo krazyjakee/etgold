@@ -33,7 +33,8 @@ use super::gamemodels::ModelLodSettings;
 use super::lighting::LightgridLit;
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
-    model_material_q3, tag_pose_to_bevy, update_bevy_mesh_skinned_prefix_in_place,
+    model_material_q3, plain_model_material, tag_pose_to_bevy,
+    update_bevy_mesh_skinned_prefix_in_place,
 };
 use super::multiview::MultiviewCamera;
 use super::sky::SkyPortalCamera;
@@ -434,11 +435,15 @@ pub fn rank_badge_shader(rank: u8) -> Option<String> {
     rank_icon_path(rank)
 }
 
+/// Spawns an attachment node under `pivot` with shared template materials; lit parts follow
+/// the lightgrid sampled once at the character root (#206). Only the head casts shadows: rank
+/// badges and `md3_*` accessories are too small to matter in the shadow cascades (#213).
 fn spawn_attachment(
     commands: &mut Commands,
     pivot: Entity,
     parts: Vec<(Handle<Mesh>, ModelMaterial)>,
     kind: AttachKind,
+    shadow_caster: bool,
     ctx: &Q3ModelAssetCtx<'_>,
     out: &mut Vec<RigAttachment>,
 ) {
@@ -449,15 +454,39 @@ fn spawn_attachment(
         .spawn((Transform::IDENTITY, Visibility::Inherited, ChildOf(pivot)))
         .id();
     for (mesh, material) in parts {
-        let lit = material
-            .receives_lightgrid(ctx.materials, ctx.q3_materials)
-            .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
-        material.spawn_child(commands, mesh, Transform::IDENTITY, entity, true, lit);
+        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        material.spawn_lightgrid_child(
+            commands,
+            mesh,
+            Transform::IDENTITY,
+            entity,
+            shadow_caster,
+            lit,
+        );
     }
     out.push(RigAttachment { entity, kind });
 }
 
-/// Pair shared frame-0 MD3 meshes from `cache` with per-player materials (using `skin`).
+/// Shared per-team material of the player capsule drawn when a character cannot be loaded
+/// (`team_key` e.g. `"axis"`): one cached [`plain_model_material`] per team (#206), lit by a
+/// [`LightgridLit`] on the capsule (or its root) like every other model surface.
+pub fn player_capsule_material(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    team_key: &str,
+    base_color: Color,
+) -> ModelMaterial {
+    plain_model_material(
+        ctx,
+        &format!("*player_capsule/{team_key}"),
+        StandardMaterial {
+            base_color,
+            perceptual_roughness: 0.8,
+            ..default()
+        },
+    )
+}
+
+/// Pair shared frame-0 MD3 meshes from `cache` with shared template materials (using `skin`).
 fn cached_md3_parts(
     model: &etgold_models::Md3Model,
     skin: Option<&etgold_models::SkinMapping>,
@@ -479,7 +508,7 @@ fn cached_md3_parts(
     parts
 }
 
-/// Build shared frame-0 meshes + per-player materials for an `AccessoryKind::Rank` badge.
+/// Build shared frame-0 meshes + shared template materials for an `AccessoryKind::Rank` badge.
 fn rank_accessory_parts(
     model: &etgold_models::Md3Model,
     rank_shader: &str,
@@ -547,10 +576,8 @@ pub fn spawn_player_character(
             continue;
         };
         let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
-        let lit = material
-            .receives_lightgrid(ctx.materials, ctx.q3_materials)
-            .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
-        let surface_entity = material.spawn_child(
+        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        let surface_entity = material.spawn_lightgrid_child(
             commands,
             mesh.clone(),
             Transform::IDENTITY,
@@ -580,6 +607,7 @@ pub fn spawn_player_character(
             pivot,
             parts,
             AttachKind::Head,
+            true,
             ctx,
             &mut attachments,
         );
@@ -595,7 +623,7 @@ pub fn spawn_player_character(
                 AttachKind::Head
             };
             let parts = rank_accessory_parts(&acc.model, &shader, cache, ctx);
-            spawn_attachment(commands, pivot, parts, kind, ctx, &mut attachments);
+            spawn_attachment(commands, pivot, parts, kind, false, ctx, &mut attachments);
             continue;
         }
         let kind = if acc.kind.on_head() {
@@ -610,7 +638,7 @@ pub fn spawn_player_character(
             AttachKind::Body(tag_idx)
         };
         let parts = cached_md3_parts(&acc.model, acc.skin.as_ref(), cache, ctx);
-        spawn_attachment(commands, pivot, parts, kind, ctx, &mut attachments);
+        spawn_attachment(commands, pivot, parts, kind, false, ctx, &mut attachments);
     }
 
     let weapon_slot = commands
@@ -635,6 +663,8 @@ pub fn spawn_player_character(
     let weapon_tag2_idx = character.find_tag_index("tag_weapon2");
 
     commands.entity(root).insert((
+        // One lightgrid sample per character, shared by every lit surface and attachment.
+        LightgridLit::new(),
         CharacterAnimState::new(char_path, client_num),
         CharacterRig {
             character,

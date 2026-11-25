@@ -41,7 +41,10 @@ use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache, decode_rg
 use super::coords::et_to_bevy_pos;
 use super::image_quality::{RenderCvarState, TextureLoadFlags, build_texture_image};
 use super::lighting::MapEntity;
-use super::material::{Q3_LAYER_ACTIVE, Q3StageLayerUniform, build_stage_layer, stage_color_mod};
+use super::material::{
+    Q3_LAYER_ACTIVE, Q3StageLayerUniform, build_stage_layer, is_cpu_wave, stage_color_mod,
+    stage_gpu_waves,
+};
 
 /// Stable handle of the embedded `q3_sky.wgsl` shader.
 pub const Q3_SKY_SHADER_HANDLE: Handle<Shader> =
@@ -62,6 +65,11 @@ pub const SKY_FLAG_FAST: u32 = 1 << 2;
 pub const SKY_FLAG_FOG: u32 = 1 << 3;
 /// Sky flag: opt-in Visual Lab (`#201`) atmospheric horizon blending & `q3map_sun` halo.
 pub const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1 << 4;
+/// Sky flag: in-shader `r_gamma` / `r_intensity` grading for SDR (Classic) cameras, matching
+/// `Q3_FLAG_SDR_GRADING` on world surfaces (#208, [`RenderSettings::sdr_shader_grading`]).
+///
+/// [`RenderSettings::sdr_shader_grading`]: super::presets::RenderSettings::sdr_shader_grading
+pub const SKY_FLAG_SDR_GRADING: u32 = 1 << 5;
 
 /// Render layer of the main view's sky (seen only by non-portal cameras).
 pub const SKY_MAIN_LAYER: usize = 21;
@@ -105,6 +113,13 @@ pub struct SkyUniform {
     pub exp_horizon: Vec4,
     /// Visual Lab (`#201`): `rgb` = linear sun halo tint, `a` = pad.
     pub exp_sun_color: Vec4,
+    /// `Q3_WAVE_*` codes per cloud layer (`xyz`): bits `0..4` = `rgbGen` function, bits `4..8`
+    /// = `alphaGen` function, evaluated on the GPU from `globals.time` (#203).
+    pub wave_funcs: UVec4,
+    /// GPU `rgbGen wave` generators `(base, amplitude, phase, freq)` per cloud layer.
+    pub rgb_waves: [Vec4; SKY_MAX_LAYERS],
+    /// GPU `alphaGen wave` generators per cloud layer.
+    pub alpha_waves: [Vec4; SKY_MAX_LAYERS],
 }
 
 impl Default for SkyUniform {
@@ -120,6 +135,9 @@ impl Default for SkyUniform {
             exp_sun: Vec4::new(0.45, 0.35, 0.82, 0.0),
             exp_horizon: Vec4::ZERO,
             exp_sun_color: Vec4::ONE,
+            wave_funcs: UVec4::ZERO,
+            rgb_waves: [Vec4::ZERO; SKY_MAX_LAYERS],
+            alpha_waves: [Vec4::ZERO; SKY_MAX_LAYERS],
         }
     }
 }
@@ -227,8 +245,12 @@ pub fn sky_uniform_for_shader(def: &ShaderDef, has_farbox: bool) -> SkyUniform {
         u.params.y = parms.cloud_height;
     }
     let stages = sky_cloud_stages(def);
-    for (slot, stage) in u.layers.iter_mut().zip(stages.iter()) {
-        *slot = build_stage_layer(stage, 0.0);
+    for (i, stage) in stages.iter().enumerate().take(SKY_MAX_LAYERS) {
+        u.layers[i] = build_stage_layer(stage, 0.0);
+        let (funcs, rgb, alpha) = stage_gpu_waves(stage.rgb_gen, stage.alpha_gen);
+        u.wave_funcs[i] = funcs;
+        u.rgb_waves[i] = rgb;
+        u.alpha_waves[i] = alpha;
     }
     u.params.w = stages.len() as f32;
     if has_farbox {
@@ -425,7 +447,8 @@ pub struct SkyPortalCamera;
 pub struct SkySurface {
     /// `true` for the portal scene's own sky.
     pub portal_view: bool,
-    /// Cloud stages, for per-frame `rgbGen` / `alphaGen` wave evaluation.
+    /// Cloud stages, for per-frame CPU `rgbGen` / `alphaGen` `noise` evaluation (other waves
+    /// run on the GPU).
     pub stages: Vec<ShaderStage>,
 }
 
@@ -640,6 +663,11 @@ pub fn ensure_camera_sky_layers_system(
 }
 
 /// Spawns / updates / despawns the sky-portal camera and its HDR render target.
+///
+/// `PostUpdate`, after every camera writer and before transform propagation (#214): reads the
+/// (root) main camera's current-frame `Transform`. The portal camera stays idle while no sky is
+/// in the main view's PVS or an opaque menu / cinematic occludes the world
+/// ([`super::occlusion::WorldViewOcclusion`], which runs after this system).
 #[allow(clippy::too_many_arguments)]
 pub fn update_sky_portal_camera_system(
     mut commands: Commands,
@@ -647,9 +675,10 @@ pub fn update_sky_portal_camera_system(
     cvars: Res<RenderCvarState>,
     settings: Option<Res<super::presets::RenderSettings>>,
     map_fog: Option<Res<crate::vfx::MapFogSettings>>,
+    occlusion: Option<Res<super::occlusion::WorldViewOcclusion>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     main_cameras: Query<
-        (&GlobalTransform, &Projection),
+        (&Transform, &Projection),
         (
             With<Camera3d>,
             Without<SkyPortalCamera>,
@@ -658,7 +687,7 @@ pub fn update_sky_portal_camera_system(
     >,
     mut portal_cameras: Query<
         (&mut Transform, &mut Projection, &mut Camera),
-        With<SkyPortalCamera>,
+        (With<SkyPortalCamera>, With<Camera3d>),
     >,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<SkyRenderState>,
@@ -713,7 +742,7 @@ pub fn update_sky_portal_camera_system(
     };
 
     let transform = Transform::from_translation(et_to_bevy_pos(portal.origin))
-        .with_rotation(main_transform.rotation());
+        .with_rotation(main_transform.rotation);
     let fog = portal.fog.map(|fog| DistanceFog {
         color: Color::srgb(fog.color.x, fog.color.y, fog.color.z),
         directional_light_color: Color::NONE,
@@ -724,7 +753,8 @@ pub fn update_sky_portal_camera_system(
         },
     });
 
-    let wanted_active = !state.sky_pvs_culled;
+    let occluded = occlusion.as_deref().is_some_and(|o| o.is_occluded());
+    let wanted_active = !state.sky_pvs_culled && !occluded;
     if let Some(entity) = state.portal_camera
         && let Ok((mut cam_tf, mut projection, mut camera)) = portal_cameras.get_mut(entity)
     {
@@ -793,8 +823,12 @@ pub fn update_sky_portal_camera_system(
     tracing::info!(origin = ?portal.origin, "sky portal camera enabled");
 }
 
-/// Per-frame sky update: follow cameras, clock / wave stages, `r_fastsky`, portal mode,
-/// and opt-in Visual Lab (`#201`) horizon blending & `q3map_sun` halo.
+/// Per-frame sky update: follow cameras, CPU `noise` wave stages, `r_fastsky`, portal mode,
+/// SDR grading and opt-in Visual Lab (`#201`) horizon blending & `q3map_sun` halo.
+///
+/// `PostUpdate`, after the portal camera update and before transform propagation (#214): the
+/// sky cubes follow the cameras' current-frame `Transform`s (main and portal cameras are root
+/// entities).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_sky_system(
     time: Res<Time>,
@@ -806,28 +840,31 @@ pub fn update_sky_system(
     loaded_map: Option<Res<LoadedMapAssets>>,
     fog_state: Option<Res<super::fog::GlobalFogState>>,
     main_cameras: Query<
-        &GlobalTransform,
+        &Transform,
         (
             With<Camera3d>,
             Without<SkyPortalCamera>,
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    portal_cameras: Query<&GlobalTransform, With<SkyPortalCamera>>,
-    mut skies: Query<(&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>)>,
+    portal_cameras: Query<&Transform, (With<SkyPortalCamera>, With<Camera3d>)>,
+    mut skies: Query<
+        (&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>),
+        Without<Camera3d>,
+    >,
     mut materials: ResMut<Assets<SkyMaterial>>,
 ) {
     let elapsed = time.elapsed_secs();
-    let main_pos = main_cameras.iter().next().map(GlobalTransform::translation);
-    let portal_pos = portal_cameras
-        .iter()
-        .next()
-        .map(GlobalTransform::translation);
+    let main_pos = main_cameras.iter().next().map(|t| t.translation);
+    let portal_pos = portal_cameras.iter().next().map(|t| t.translation);
     let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
 
     let preset = settings
         .as_deref()
         .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
+    let sdr_grading = settings
+        .as_deref()
+        .is_some_and(super::presets::RenderSettings::sdr_shader_grading);
     let map_name = loaded_map.as_deref().and_then(|m| m.map_name.as_deref());
     let sky_atmo_on = visual_lab
         .as_deref()
@@ -858,6 +895,7 @@ pub fn update_sky_system(
         set_flag(&mut new_flags, SKY_FLAG_PORTAL, portal_mode);
         let atmo_active = sky_atmo_on && !portal_mode && !cvars.fast_sky && !surface.portal_view;
         set_flag(&mut new_flags, SKY_FLAG_EXP_ATMOSPHERE, atmo_active);
+        set_flag(&mut new_flags, SKY_FLAG_SDR_GRADING, sdr_grading);
 
         let new_fog = if (new_flags & SKY_FLAG_FOG) == 0 && cvars.fast_sky {
             Vec4::ZERO
@@ -921,8 +959,9 @@ pub fn update_sky_system(
         let mut new_colors: [Option<Vec4>; SKY_MAX_LAYERS] = [None; SKY_MAX_LAYERS];
         let mut color_changed = false;
         for (i, stage) in surface.stages.iter().enumerate().take(SKY_MAX_LAYERS) {
-            if matches!(stage.rgb_gen, RgbGen::Wave(_))
-                || matches!(stage.alpha_gen, AlphaGen::Wave(_))
+            // Only `noise` waves stay on the CPU; the others run in `q3_sky.wgsl` (#203).
+            if matches!(stage.rgb_gen, RgbGen::Wave(w) if is_cpu_wave(&w))
+                || matches!(stage.alpha_gen, AlphaGen::Wave(w) if is_cpu_wave(&w))
             {
                 let c = stage_color_mod(stage, elapsed);
                 if c != p_ref.layers[i].color {
@@ -1117,6 +1156,111 @@ textures/skies/sd_goldrush
         assert_eq!(portal_target_size(UVec2::new(7680, 4320)), UVec2::new(1920, 1080));
         assert_eq!(portal_target_size(UVec2::new(1, 1)), UVec2::new(1, 1));
         assert_eq!(portal_target_size(UVec2::ZERO), UVec2::new(1, 1));
+    }
+
+    #[test]
+    fn periodic_sky_waves_run_on_the_gpu_and_noise_stays_on_the_cpu() {
+        let lib = lib(r#"
+textures/skies/waves
+{
+	surfaceparm sky
+	skyparms - 256 -
+	{
+		map textures/skies/a.tga
+		rgbGen wave sin 0.5 0.25 0.1 2
+	}
+	{
+		map textures/skies/b.tga
+		blendfunc add
+		alphaGen wave sawtooth 0 1 0 0.5
+	}
+	{
+		map textures/skies/c.tga
+		blendfunc add
+		rgbGen wave noise 0.5 0.5 0 1
+	}
+}
+"#);
+        let def = lib.get_or_default("textures/skies/waves");
+        let u = sky_uniform_for_shader(&def, false);
+        assert_eq!(u.wave_funcs.x, crate::render::material::Q3_WAVE_SIN);
+        assert_eq!(u.rgb_waves[0], Vec4::new(0.5, 0.25, 0.1, 2.0));
+        assert_eq!(u.wave_funcs.y, crate::render::material::Q3_WAVE_SAWTOOTH << 4);
+        assert_eq!(u.alpha_waves[1], Vec4::new(0.0, 1.0, 0.0, 0.5));
+        // `noise` has no GPU equivalent and keeps the CPU path.
+        assert_eq!(u.wave_funcs.z, 0);
+        let stages = sky_cloud_stages(&def);
+        let cpu = |stage: &ShaderStage| {
+            matches!(stage.rgb_gen, RgbGen::Wave(w) if is_cpu_wave(&w))
+                || matches!(stage.alpha_gen, AlphaGen::Wave(w) if is_cpu_wave(&w))
+        };
+        assert!(!cpu(stages[0]));
+        assert!(!cpu(stages[1]));
+        assert!(cpu(stages[2]));
+    }
+
+    #[test]
+    fn sky_follows_the_current_camera_transform_and_grades_sdr_presets() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<Assets<SkyMaterial>>()
+            .insert_resource(super::super::presets::RenderSettings {
+                brightness_graded: true,
+                ..super::super::presets::RenderSettings::with_preset(
+                    super::super::presets::VisualPreset::Classic,
+                )
+            })
+            .add_systems(Update, update_sky_system);
+        let material = app
+            .world_mut()
+            .resource_mut::<Assets<SkyMaterial>>()
+            .add(SkyMaterial::default());
+        // Camera moved this frame: `GlobalTransform` is still last frame's (not propagated).
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Transform::from_xyz(100.0, 20.0, -50.0),
+            GlobalTransform::default(),
+        ));
+        let sky = app
+            .world_mut()
+            .spawn((
+                SkySurface {
+                    portal_view: false,
+                    stages: Vec::new(),
+                },
+                Transform::default(),
+                MeshMaterial3d(material.clone()),
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            app.world().get::<Transform>(sky).unwrap().translation,
+            Vec3::new(100.0, 20.0, -50.0)
+        );
+        let flags = app
+            .world()
+            .resource::<Assets<SkyMaterial>>()
+            .get(&material)
+            .unwrap()
+            .params
+            .flags;
+        assert_ne!(flags & SKY_FLAG_SDR_GRADING, 0);
+
+        // HDR presets grade in the tonemapping pass instead.
+        app.world_mut()
+            .resource_mut::<super::super::presets::RenderSettings>()
+            .set_preset(super::super::presets::VisualPreset::Enhanced);
+        app.update();
+        let flags = app
+            .world()
+            .resource::<Assets<SkyMaterial>>()
+            .get(&material)
+            .unwrap()
+            .params
+            .flags;
+        assert_eq!(flags & SKY_FLAG_SDR_GRADING, 0);
     }
 
     #[test]

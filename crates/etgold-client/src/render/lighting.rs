@@ -3,7 +3,7 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::light::DirectionalLightShadowMap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspEntity, BspLightmap, BspMap, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH};
@@ -14,8 +14,9 @@ use image::{ImageFormat, RgbaImage};
 use super::bsp_loader::{LoadedMapAssets, PvsCluster, PvsCullByLayers, all_scene_layers};
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
 use super::material::{
-    Q3_EXP_DIR_LIGHTGRID, Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3EnhancedMaterial,
+    LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
 };
+use super::models::ModelMaterial;
 use super::presets::RenderSettings;
 use super::visual_lab::VisualLabConfig;
 
@@ -564,134 +565,158 @@ pub fn quantize_lightgrid_color(color: Color) -> [u8; 3] {
     [q(s.red), q(s.green), q(s.blue)]
 }
 
-/// Component attached to dynamic mesh entities that own a per-instance material handle and should
-/// modulate their albedo tint from the loaded BSP volumetric lightgrid each frame.
-#[derive(Component, Debug, Clone, Copy)]
+/// Marks a dynamic model root (or a single mesh entity) lit by the BSP volumetric lightgrid
+/// (#206).
+///
+/// [`update_dynamic_lightgrid_system`] samples the lightgrid once at this entity's world
+/// position and points every lit mesh of its hierarchy (descendants carrying
+/// [`LightgridTemplate`], and the entity itself) at the shared [`ModelMaterialCache`] variant
+/// of its template for that lightgrid bucket. Material assets are never mutated per entity, so
+/// identical models in the same bucket keep identical handles and batch. An entity carrying a
+/// mesh material but no [`LightgridTemplate`] uses that material as its template.
+#[derive(Component, Debug, Clone, Default)]
 pub struct LightgridLit {
-    /// Original un-tinted material `base_color` before lightgrid modulation.
-    pub base_tint: Color,
-    /// Last applied quantized lightgrid RGB key (avoids unnecessary asset mutations).
+    /// Last applied quantized flat lightgrid colour (avoids re-sampling within a bucket).
     last_quantized: [u8; 3],
     /// Whether directional lightgrid mode (`#189`) was applied on the last update.
     last_directional: bool,
-    /// Whether the lightgrid has been applied at least once.
-    initialized: bool,
+    /// Last applied `(StandardMaterial, Q3EnhancedMaterial)` variant keys.
+    keys: Option<(LightgridVariantKey, LightgridVariantKey)>,
+    /// Template of this entity's own material when it carries no [`LightgridTemplate`]
+    /// (captured on the first update).
+    own_template: Option<ModelMaterial>,
 }
 
 impl LightgridLit {
-    /// Create a [`LightgridLit`] component preserving `base_tint`.
+    /// A [`LightgridLit`] that has not sampled the lightgrid yet.
     #[must_use]
-    pub const fn new(base_tint: Color) -> Self {
+    pub const fn new() -> Self {
         Self {
-            base_tint,
             last_quantized: [0; 3],
             last_directional: false,
-            initialized: false,
+            keys: None,
+            own_template: None,
+        }
+    }
+
+    /// Last applied `(StandardMaterial, Q3EnhancedMaterial)` lightgrid variant keys.
+    #[must_use]
+    pub const fn keys(&self) -> Option<(LightgridVariantKey, LightgridVariantKey)> {
+        self.keys
+    }
+}
+
+/// Shared template material of a lightgrid-lit mesh (#206): its [`MeshMaterial3d`] handle is
+/// swapped for the template's lightgrid variant chosen by the nearest [`LightgridLit`] ancestor.
+#[derive(Component, Debug, Clone)]
+pub struct LightgridTemplate(pub ModelMaterial);
+
+/// Mesh material handles of a lightgrid-lit entity.
+type LightgridTargetData = (
+    Option<&'static LightgridTemplate>,
+    Option<&'static mut MeshMaterial3d<StandardMaterial>>,
+    Option<&'static mut MeshMaterial3d<Q3EnhancedMaterial>>,
+);
+
+/// Asset access of [`update_dynamic_lightgrid_system`].
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct LightgridMaterialAssets<'w> {
+    cache: ResMut<'w, ModelMaterialCache>,
+    animations: ResMut<'w, Q3MaterialAnimations>,
+    std_materials: ResMut<'w, Assets<StandardMaterial>>,
+    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+}
+
+impl LightgridMaterialAssets<'_> {
+    /// Points `std_mat` / `q3_mat` at `template`'s variant for `keys` (handle swap in place).
+    fn apply(
+        &mut self,
+        template: &ModelMaterial,
+        (flat_key, q3_key): (LightgridVariantKey, LightgridVariantKey),
+        std_mat: Option<Mut<MeshMaterial3d<StandardMaterial>>>,
+        q3_mat: Option<Mut<MeshMaterial3d<Q3EnhancedMaterial>>>,
+    ) {
+        let variant = template.lightgrid_variant(
+            flat_key,
+            q3_key,
+            &mut self.cache,
+            &mut self.std_materials,
+            &mut self.q3_materials,
+            &mut self.animations,
+        );
+        match (variant, std_mat, q3_mat) {
+            (ModelMaterial::Standard(handle), Some(mut mat), _) => {
+                if mat.0 != handle {
+                    mat.0 = handle;
+                }
+            }
+            (ModelMaterial::Enhanced(handle), _, Some(mut mat)) => {
+                if mat.0 != handle {
+                    mat.0 = handle;
+                }
+            }
+            _ => {}
         }
     }
 }
 
-impl Default for LightgridLit {
-    fn default() -> Self {
-        Self::new(Color::WHITE)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_lightgrid_to_entity(
+/// Lightgrid variant keys at `et_pos`, or `None` while the flat bucket and mode are unchanged.
+fn lightgrid_keys(
     bsp: &BspMap,
-    global_tf: &GlobalTransform,
+    et_pos: glam::Vec3,
     lit: &mut LightgridLit,
     use_directional: bool,
-    std_mat: Option<&MeshMaterial3d<StandardMaterial>>,
-    q3_mat: Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
-    std_materials: &mut Assets<StandardMaterial>,
-    q3_materials: &mut Assets<Q3EnhancedMaterial>,
-) {
-    let et_pos = bevy_to_et_pos(global_tf.translation());
+) -> Option<(LightgridVariantKey, LightgridVariantKey)> {
     let tint = lightgrid_et_tint(bsp, et_pos);
     let quantized = quantize_lightgrid_color(tint);
-    if lit.initialized && lit.last_quantized == quantized && lit.last_directional == use_directional
+    if lit.keys.is_some()
+        && lit.last_quantized == quantized
+        && lit.last_directional == use_directional
     {
-        return;
+        return None;
     }
     lit.last_quantized = quantized;
     lit.last_directional = use_directional;
-    lit.initialized = true;
-
-    let dir_sample = use_directional
+    let flat = LightgridVariantKey::Flat(quantized);
+    // Directional shading (#189) is a `Q3EnhancedMaterial` feature; `StandardMaterial`s keep
+    // the flat tint.
+    let q3 = use_directional
         .then(|| sample_lightgrid_directional_et(bsp, et_pos))
-        .flatten();
-
-    let final_color = multiply_srgb_colors(lit.base_tint, tint);
-    if let Some(handle) = std_mat
-        && let Some(mat_ref) = std_materials.get(&handle.0)
-        && !mat_ref.unlit
-        && mat_ref.alpha_mode != AlphaMode::Add
-        && mat_ref.base_color != final_color
-        && let Some(mut mat) = std_materials.get_mut(&handle.0)
-    {
-        mat.base_color = final_color;
-    }
-    if let Some(handle) = q3_mat
-        && let Some(mat_ref) = q3_materials.get(&handle.0)
-        && !mat_ref.base.unlit
-        && mat_ref.base.alpha_mode != AlphaMode::Add
-        && (mat_ref.extension.params.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_IS_EMISSIVE)) == 0
-        && let Some(mut mat) = q3_materials.get_mut(&handle.0)
-    {
-        if let Some((amb, dir_col, dir_bevy)) = dir_sample {
-            // Directional lightgrid shading in fragment shader (#189): keep base albedo un-tinted.
-            mat.base.base_color = lit.base_tint;
-            mat.extension.params.exp_info.x |= Q3_EXP_DIR_LIGHTGRID;
-            mat.extension.params.exp_lg_ambient = Vec4::new(amb.x, amb.y, amb.z, 1.0);
-            mat.extension.params.exp_lg_directed = Vec4::new(
-                dir_col.x,
-                dir_col.y,
-                dir_col.z,
-                mat.extension.params.exp_lg_directed.w,
-            );
-            mat.extension.params.exp_lg_dir = Vec4::new(dir_bevy.x, dir_bevy.y, dir_bevy.z, 0.0);
-        } else {
-            mat.extension.params.exp_info.x &= !Q3_EXP_DIR_LIGHTGRID;
-            mat.extension.params.exp_lg_ambient.w = 0.0;
-            if mat.base.base_color != final_color {
-                mat.base.base_color = final_color;
-            }
-        }
-    }
+        .flatten()
+        .map_or(flat, |(amb, dir_col, dir_bevy)| {
+            LightgridVariantKey::directional(amb, dir_col, dir_bevy)
+        });
+    lit.keys = Some((flat, q3));
+    lit.keys
 }
 
+/// Frames between [`ModelMaterialCache::prune_unused_variants`] passes.
+const LIGHTGRID_VARIANT_PRUNE_FRAMES: u32 = 256;
+
 /// `PostUpdate` (after `TransformSystems::Propagate`): samples the loaded BSP volumetric
-/// lightgrid at each moved or newly spawned [`LightgridLit`] entity's world position and
-/// modulates its owned [`StandardMaterial`] or [`Q3EnhancedMaterial`] base color (or directional
-/// lightgrid uniforms when Visual Lab `r_expDirLightgrid` is enabled, `#189`).
+/// lightgrid once per moved or newly spawned [`LightgridLit`] root and swaps the
+/// [`MeshMaterial3d`] handle of every lit mesh under it for the shared [`ModelMaterialCache`]
+/// variant of its [`LightgridTemplate`] (flat tint, or Visual Lab directional lightgrid
+/// uniforms when `r_expDirLightgrid` is enabled, `#189`). Templates spawned later under an
+/// already-lit root pick up its current variant. Unused variants are pruned periodically.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_dynamic_lightgrid_system(
     loaded_map: Res<LoadedMapAssets>,
     visual_lab: Option<Res<VisualLabConfig>>,
     settings: Option<Res<RenderSettings>>,
-    mut std_materials: ResMut<Assets<StandardMaterial>>,
-    mut q3_materials: ResMut<Assets<Q3EnhancedMaterial>>,
-    mut queries: ParamSet<(
-        Query<
-            (
-                &GlobalTransform,
-                &mut LightgridLit,
-                Option<&MeshMaterial3d<StandardMaterial>>,
-                Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
-            ),
-            Or<(Changed<GlobalTransform>, Added<LightgridLit>)>,
-        >,
-        Query<(
-            &GlobalTransform,
-            &mut LightgridLit,
-            Option<&MeshMaterial3d<StandardMaterial>>,
-            Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
-        )>,
-    )>,
+    mut assets: LightgridMaterialAssets,
+    mut roots: Query<(Entity, Ref<GlobalTransform>, &mut LightgridLit)>,
+    added_templates: Query<Entity, Added<LightgridTemplate>>,
+    children: Query<&Children>,
+    parents: Query<&ChildOf>,
+    mut targets: Query<LightgridTargetData>,
     mut last_dir_mode: Local<bool>,
+    mut frames: Local<u32>,
 ) {
+    *frames = frames.wrapping_add(1);
+    if frames.is_multiple_of(LIGHTGRID_VARIANT_PRUNE_FRAMES) {
+        assets.cache.prune_unused_variants();
+    }
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         return;
     };
@@ -702,35 +727,80 @@ pub fn update_dynamic_lightgrid_system(
         cfg.effective(preset, loaded_map.map_name.as_deref())
             .dir_lightgrid
     });
-    let mode_changed = use_directional != *last_dir_mode;
+    let refresh_all = loaded_map.is_changed() || use_directional != *last_dir_mode;
     *last_dir_mode = use_directional;
 
-    if loaded_map.is_changed() || mode_changed {
-        for (global_tf, mut lit, std_mat, q3_mat) in &mut queries.p1() {
-            apply_lightgrid_to_entity(
-                bsp,
-                global_tf,
-                &mut lit,
-                use_directional,
-                std_mat,
-                q3_mat,
-                &mut std_materials,
-                &mut q3_materials,
-            );
+    for (root, global_tf, mut lit) in &mut roots {
+        if !refresh_all && !global_tf.is_changed() && lit.keys.is_some() {
+            continue;
         }
-    } else {
-        for (global_tf, mut lit, std_mat, q3_mat) in &mut queries.p0() {
-            apply_lightgrid_to_entity(
-                bsp,
-                global_tf,
-                &mut lit,
-                use_directional,
-                std_mat,
-                q3_mat,
-                &mut std_materials,
-                &mut q3_materials,
-            );
+        if refresh_all {
+            lit.keys = None;
         }
+        let et_pos = bevy_to_et_pos(global_tf.translation());
+        let Some(keys) = lightgrid_keys(bsp, et_pos, &mut lit, use_directional) else {
+            continue;
+        };
+        // The root itself: its explicit template, or its own material captured once.
+        if let Ok((template, std_mat, q3_mat)) = targets.get_mut(root) {
+            let template = match template {
+                Some(t) => Some(t.0.clone()),
+                None => {
+                    if lit.own_template.is_none() {
+                        lit.own_template = match (&std_mat, &q3_mat) {
+                            (Some(m), _) => Some(ModelMaterial::Standard(m.0.clone())),
+                            (_, Some(m)) => Some(ModelMaterial::Enhanced(m.0.clone())),
+                            _ => None,
+                        };
+                    }
+                    lit.own_template.clone()
+                }
+            };
+            if let Some(template) = template {
+                assets.apply(&template, keys, std_mat, q3_mat);
+            }
+        }
+        for child in children.iter_descendants(root) {
+            if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(child) {
+                let template = template.0.clone();
+                assets.apply(&template, keys, std_mat, q3_mat);
+            }
+        }
+    }
+
+    // Lit meshes attached after their root was sampled (late attachments, respawned parts).
+    for entity in &added_templates {
+        let keys = std::iter::once(entity)
+            .chain(parents.iter_ancestors(entity))
+            .find_map(|e| roots.get(e).ok().and_then(|(_, _, lit)| lit.keys));
+        let Some(keys) = keys else {
+            continue;
+        };
+        if let Ok((Some(template), std_mat, q3_mat)) = targets.get_mut(entity) {
+            let template = template.0.clone();
+            assets.apply(&template, keys, std_mat, q3_mat);
+        }
+    }
+}
+
+/// `Update` (after the map loader, before map-scoped model spawners): drops every
+/// [`ModelMaterialCache`] entry when a new BSP is loaded, so templates and variants built with
+/// the previous map's textures are released (#206). Live entities keep their own handles.
+pub fn clear_model_material_cache_on_map_change_system(
+    loaded_map: Res<LoadedMapAssets>,
+    mut cache: ResMut<ModelMaterialCache>,
+    mut last_bsp: Local<Option<usize>>,
+) {
+    if !loaded_map.is_changed() {
+        return;
+    }
+    let ptr = loaded_map
+        .bsp
+        .as_ref()
+        .map(|bsp| std::sync::Arc::as_ptr(bsp) as usize);
+    if *last_bsp != ptr {
+        *last_bsp = ptr;
+        cache.clear();
     }
 }
 
@@ -929,14 +999,7 @@ pub fn spawn_map_lighting(
         }
     };
 
-    let cascade_config = CascadeShadowConfigBuilder {
-        num_cascades: profile.cascade_count.max(1),
-        minimum_distance: 4.0,
-        first_cascade_far_bound: 384.0,
-        maximum_distance: 4096.0,
-        overlap_proportion: 0.2,
-    }
-    .build();
+    let cascade_config = super::presets::sun_cascade_config(&profile);
 
     let sun_entity = commands
         .spawn((
@@ -1141,6 +1204,53 @@ mod tests {
 
     #[test]
     fn lightgrid_sampling_distinguishes_bright_outdoor_and_dim_indoor_cells() {
+        let bsp = two_cell_lightgrid_bsp();
+
+        let indoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 0.0)));
+        let outdoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(64.0, 0.0, 0.0)));
+        let indoor_s = indoor.to_srgba();
+        let outdoor_s = outdoor.to_srgba();
+        assert!(indoor_s.red >= LIGHTGRID_MIN_FLOOR - 1e-4);
+        assert!(outdoor_s.red > indoor_s.red + 0.4);
+        assert_ne!(
+            quantize_lightgrid_color(indoor),
+            quantize_lightgrid_color(outdoor)
+        );
+
+        let tinted = multiply_srgb_colors(Color::srgba(0.5, 1.0, 0.5, 0.8), outdoor);
+        assert!((tinted.to_srgba().alpha - 0.8).abs() < 1e-4);
+
+        // Verify the ECS system points LightgridLit entities at a tinted shared variant.
+        let mut app = lightgrid_app(bsp);
+        let mat_handle = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let entity = app
+            .world_mut()
+            .spawn((
+                GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 0.0))),
+                LightgridLit::default(),
+                MeshMaterial3d(mat_handle.clone()),
+            ))
+            .id();
+        app.update();
+
+        let current = app
+            .world()
+            .get::<MeshMaterial3d<StandardMaterial>>(entity)
+            .expect("material")
+            .0
+            .clone();
+        assert_ne!(current, mat_handle, "the template itself is never tinted");
+        let mats = app.world().resource::<Assets<StandardMaterial>>();
+        let mat = mats.get(&current).expect("variant");
+        assert!((mat.base_color.to_srgba().red - indoor_s.red).abs() < 2.0 / 31.0);
+        assert_eq!(mats.get(&mat_handle).unwrap().base_color, Color::WHITE);
+    }
+
+    /// Two-cell lightgrid: dark at ET `x = 0`, bright at ET `x = 64`.
+    fn two_cell_lightgrid_bsp() -> BspMap {
         use etgold_bsp::{
             BSP_MAGIC, BSP_VERSION, BspHeader, BspVisData, LUMP_COUNT, LightGrid, LightGridCell,
             LumpDirEntry,
@@ -1164,7 +1274,7 @@ mod tests {
                 },
             ],
         };
-        let bsp = BspMap {
+        BspMap {
             header: BspHeader {
                 magic: BSP_MAGIC,
                 version: BSP_VERSION,
@@ -1190,46 +1300,97 @@ mod tests {
             lightmaps: Vec::new(),
             light_grid: grid,
             vis_data: BspVisData::default(),
-        };
+        }
+    }
 
-        let indoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 0.0)));
-        let outdoor = lightgrid_entity_tint(&bsp, et_to_bevy_pos(glam::Vec3::new(64.0, 0.0, 0.0)));
-        let indoor_s = indoor.to_srgba();
-        let outdoor_s = outdoor.to_srgba();
-        assert!(indoor_s.red >= LIGHTGRID_MIN_FLOOR - 1e-4);
-        assert!(outdoor_s.red > indoor_s.red + 0.4);
-        assert_ne!(
-            quantize_lightgrid_color(indoor),
-            quantize_lightgrid_color(outdoor)
-        );
-
-        let tinted = multiply_srgb_colors(Color::srgba(0.5, 1.0, 0.5, 0.8), outdoor);
-        assert!((tinted.to_srgba().alpha - 0.8).abs() < 1e-4);
-
-        // Verify ECS system applies BSP lightgrid tint to LightgridLit entities.
+    fn lightgrid_app(bsp: BspMap) -> App {
         let mut app = App::new();
         app.init_resource::<LoadedMapAssets>()
             .init_resource::<Assets<StandardMaterial>>()
             .init_resource::<Assets<Q3EnhancedMaterial>>()
+            .init_resource::<ModelMaterialCache>()
+            .init_resource::<Q3MaterialAnimations>()
             .add_systems(Update, update_dynamic_lightgrid_system);
-
         app.world_mut().resource_mut::<LoadedMapAssets>().bsp = Some(std::sync::Arc::new(bsp));
-        let mat_handle = app
+        app
+    }
+
+    #[test]
+    fn lightgrid_roots_share_cached_variants_and_swap_child_handles_in_place() {
+        let mut app = lightgrid_app(two_cell_lightgrid_bsp());
+        let template = app
             .world_mut()
             .resource_mut::<Assets<StandardMaterial>>()
             .add(StandardMaterial::default());
-        app.world_mut().spawn((
-            GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(0.0, 0.0, 0.0))),
-            LightgridLit::default(),
-            MeshMaterial3d(mat_handle.clone()),
-        ));
+        let model = ModelMaterial::Standard(template.clone());
+        let spawn_model = |app: &mut App, et_x: f32| {
+            let pos = et_to_bevy_pos(glam::Vec3::new(et_x, 0.0, 0.0));
+            let root = app
+                .world_mut()
+                .spawn((
+                    Transform::default(),
+                    GlobalTransform::from_translation(pos),
+                    LightgridLit::default(),
+                ))
+                .id();
+            let child = app
+                .world_mut()
+                .spawn((
+                    MeshMaterial3d(template.clone()),
+                    LightgridTemplate(model.clone()),
+                    ChildOf(root),
+                ))
+                .id();
+            (root, child)
+        };
+        let handle = |app: &App, e: Entity| {
+            app.world()
+                .get::<MeshMaterial3d<StandardMaterial>>(e)
+                .unwrap()
+                .0
+                .clone()
+        };
+        let (_, a) = spawn_model(&mut app, 0.0);
+        let (_, b) = spawn_model(&mut app, 0.0);
+        let (far_root, c) = spawn_model(&mut app, 64.0);
         app.update();
 
-        let mat = app
-            .world()
-            .resource::<Assets<StandardMaterial>>()
-            .get(&mat_handle)
-            .expect("material");
-        assert!((mat.base_color.to_srgba().red - indoor_s.red).abs() < 1e-3);
+        // Same lightgrid bucket -> identical (batchable) variant handles; other bucket differs.
+        assert_eq!(handle(&app, a), handle(&app, b));
+        assert_ne!(handle(&app, a), handle(&app, c));
+        assert_ne!(handle(&app, a), template);
+        assert_eq!(app.world().resource::<ModelMaterialCache>().variant_count(), 2);
+        let mats_before = app.world().resource::<Assets<StandardMaterial>>().len();
+
+        // Moving into the dark bucket swaps the child's handle to the shared variant; no new
+        // material asset is created and the template stays untouched.
+        let moved = GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::ZERO));
+        app.world_mut().entity_mut(far_root).insert(moved);
+        app.update();
+        assert_eq!(handle(&app, c), handle(&app, a));
+        assert_eq!(
+            app.world().resource::<Assets<StandardMaterial>>().len(),
+            mats_before
+        );
+        assert_eq!(
+            app.world()
+                .resource::<Assets<StandardMaterial>>()
+                .get(&template)
+                .unwrap()
+                .base_color,
+            Color::WHITE
+        );
+
+        // A part attached later under an already-lit root picks up the root's variant.
+        let late = app
+            .world_mut()
+            .spawn((
+                MeshMaterial3d(template.clone()),
+                LightgridTemplate(model.clone()),
+                ChildOf(far_root),
+            ))
+            .id();
+        app.update();
+        assert_eq!(handle(&app, late), handle(&app, a));
     }
 }
