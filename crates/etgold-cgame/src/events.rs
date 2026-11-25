@@ -13,8 +13,9 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::engine_api::{
-    CGameAudioEvent, CGameDecalEvent, CGameKillFeedEntry, CGameLightEvent, CGameOutput,
-    CGameVfxEvent, DecalKind, VfxKind,
+    CGameAudioEvent, CGameDecalEvent, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent,
+    CGameOutput, CGameVfxEvent, DecalKind, HudAlertChannel, PopupIcon, ScriptSpeakerAction,
+    VfxKind,
 };
 use crate::weapons::WeaponId;
 
@@ -480,8 +481,24 @@ impl EventDispatcher {
     }
 
     fn note_entity_event(&mut self, ev: EntityEvent, ent: &EntityState, origin: Vec3) {
-        if ev == EntityEvent::Shake {
-            self.shake_log.push((origin, ent.on_fire_start));
+        match ev {
+            EntityEvent::Shake => {
+                self.shake_log.push((origin, ent.on_fire_start));
+            }
+            EntityEvent::RumbleEfx => {
+                // `CG_RumbleEfx(es->angles[0], es->angles[1])`: derive an effective shake
+                // radius from rumble intensity (or `on_fire_start` when provided).
+                let intensity = ent.angles.x.abs().max(ent.angles.y.abs());
+                let radius = if ent.on_fire_start > 0 {
+                    ent.on_fire_start
+                } else if intensity > 0.0 {
+                    (intensity * 256.0).clamp(128.0, 2048.0) as i32
+                } else {
+                    512
+                };
+                self.shake_log.push((origin, radius));
+            }
+            _ => {}
         }
     }
 
@@ -590,6 +607,7 @@ impl EventDispatcher {
             if raw != 0 {
                 let ev = self.decode(raw);
                 self.player_event_log.push((ev, parm));
+                self.note_entity_event(ev, &synthetic_ent, ps.origin);
                 self.emit_event(ev, parm, &synthetic_ent, ps.origin, ctx, out);
             }
         }
@@ -1030,51 +1048,662 @@ impl EventDispatcher {
                     weapon: WeaponId::from_i32(ent.weapon).unwrap_or_default(),
                 });
             }
-            // Decodable, but not yet rendered by ETGold (later tickets wire these up).
-            EntityEvent::Step4
-            | EntityEvent::Step8
-            | EntityEvent::Step12
-            | EntityEvent::Step16
-            | EntityEvent::Mg42Fixed
-            | EntityEvent::WeapOverheat
-            | EntityEvent::ChangeWeapon
-            | EntityEvent::ChangeWeapon2
-            | EntityEvent::FxSound
-            | EntityEvent::LoseHat
-            | EntityEvent::Explode
-            | EntityEvent::Rubble
-            | EntityEvent::Effect
-            | EntityEvent::MortarEfx
-            | EntityEvent::Spinup
-            | EntityEvent::Shard
-            | EntityEvent::Junk
-            | EntityEvent::Emitter
-            | EntityEvent::OilParticles
-            | EntityEvent::OilSlick
-            | EntityEvent::OilSlickRemove
-            | EntityEvent::SnowFlurry
-            | EntityEvent::Dust
-            | EntityEvent::RumbleEfx
-            | EntityEvent::GunSparks
-            | EntityEvent::FlamethrowerEffect
-            | EntityEvent::Shake
-            | EntityEvent::DisguiseSound
-            | EntityEvent::BuildDecayedSound
-            | EntityEvent::FireWeaponAaGun
-            | EntityEvent::Debris
-            | EntityEvent::AlertSpeaker
-            | EntityEvent::PopupMessage
-            | EntityEvent::ArtyMessage
-            | EntityEvent::AirstrikeMessage
-            | EntityEvent::MedicCall
-            | EntityEvent::ShoveSound
-            | EntityEvent::BodyDp
-            | EntityEvent::FlagIndicator
-            | EntityEvent::MissileFalling
-            | EntityEvent::PlayerHit
-            | EntityEvent::PlayerRevive
-            | EntityEvent::Unknown(_) => {}
+            // Combat & weapon feedback.
+            EntityEvent::WeapOverheat => {
+                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::MobileMg42);
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: overheat_sound_path(weapon).to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.9,
+                    max_distance: 768.0,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 0.4,
+                    color: [0.85, 0.85, 0.85, 0.65],
+                    duration_ms: 900,
+                });
+            }
+            EntityEvent::ChangeWeapon | EntityEvent::ChangeWeapon2 => {
+                let weapon = WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::None);
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: weapon_switch_sound_path(weapon).to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.65,
+                    max_distance: 384.0,
+                });
+            }
+            EntityEvent::GunSparks => {
+                let dir = if ent.angles2.length_squared() > 0.0 {
+                    ent.angles2.normalize_or_zero()
+                } else {
+                    decode_byte_dir(parm)
+                };
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::ImpactSparks,
+                    origin,
+                    direction_or_end: dir,
+                    scale: 0.9,
+                    color: [1.0, 0.85, 0.35, 1.0],
+                    duration_ms: 220,
+                });
+            }
+            EntityEvent::FlamethrowerEffect => {
+                let dir = if ent.angles2.length_squared() > 0.0 {
+                    ent.angles2.normalize_or_zero()
+                } else {
+                    Vec3::X
+                };
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::FlameStream,
+                    origin,
+                    direction_or_end: dir,
+                    scale: 1.2,
+                    color: [1.0, 0.55, 0.15, 0.95],
+                    duration_ms: 350,
+                });
+                out.lights.push(CGameLightEvent {
+                    origin,
+                    color: [1.0, 0.55, 0.15],
+                    radius: 220.0,
+                    duration_ms: 140,
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/weapons/flamethrower/flame_burn.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.75,
+                    max_distance: 896.0,
+                });
+            }
+            EntityEvent::Spinup => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/weapons/rocket/rocket_charge.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 768.0,
+                });
+            }
+            EntityEvent::FireWeaponAaGun => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/maps/gun_fire.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 1.0,
+                    max_distance: 3200.0,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::MuzzleFlash,
+                    origin,
+                    direction_or_end: Vec3::X,
+                    scale: 1.6,
+                    color: [1.0, 0.82, 0.4, 1.0],
+                    duration_ms: 85,
+                });
+                out.lights.push(CGameLightEvent {
+                    origin,
+                    color: [1.0, 0.72, 0.3],
+                    radius: 280.0,
+                    duration_ms: 90,
+                });
+            }
+            EntityEvent::Mg42Fixed => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/build.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 768.0,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::ImpactSparks,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 0.7,
+                    color: [1.0, 0.85, 0.4, 1.0],
+                    duration_ms: 200,
+                });
+            }
+            EntityEvent::MortarEfx => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/weapons/mortar/mortar_fire.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 1.0,
+                    max_distance: 2560.0,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::MuzzleFlash,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 1.6,
+                    color: [1.0, 0.75, 0.35, 1.0],
+                    duration_ms: 120,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 1.2,
+                    color: [0.8, 0.8, 0.8, 0.75],
+                    duration_ms: 1400,
+                });
+                out.lights.push(CGameLightEvent {
+                    origin,
+                    color: [1.0, 0.7, 0.3],
+                    radius: 260.0,
+                    duration_ms: 120,
+                });
+            }
+            EntityEvent::PlayerHit => {
+                let headshot = parm == 2;
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::BloodImpact,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: if headshot { 1.3 } else { 1.0 },
+                    color: [0.7, 0.05, 0.05, 0.95],
+                    duration_ms: 250,
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/weapons/impact/flesh1.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: if headshot { 0.85 } else { 0.7 },
+                    max_distance: 512.0,
+                });
+                if headshot {
+                    out.decals.push(CGameDecalEvent {
+                        kind: DecalKind::BloodSplatter,
+                        origin,
+                        normal: Vec3::Z,
+                        radius: 14.0,
+                    });
+                }
+            }
+            EntityEvent::PlayerRevive => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/misc/vo_revive.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.9,
+                    max_distance: 768.0,
+                });
+            }
+            EntityEvent::LoseHat => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/weapons/impact/metal1.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 640.0,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::ImpactSparks,
+                    origin,
+                    direction_or_end: decode_byte_dir(parm),
+                    scale: 0.7,
+                    color: [1.0, 0.9, 0.5, 1.0],
+                    duration_ms: 220,
+                });
+            }
+            EntityEvent::Shake | EntityEvent::RumbleEfx => {
+                // Camera shake / rumble is queued by `note_entity_event` into `shake_log` and
+                // consumed by `ViewState::on_shake_event` in `CGameRuntime::tick_frame`.
+            }
+            // Class / team / objective cues.
+            EntityEvent::MedicCall => {
+                let axis = ent.team_num == 1 || parm == 1;
+                let sound_path = if axis {
+                    "sound/chat/axis/medic.wav"
+                } else {
+                    "sound/chat/allies/medic.wav"
+                };
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: sound_path.to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.9,
+                    max_distance: 1024.0,
+                });
+            }
+            EntityEvent::DisguiseSound => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/misc/body_pickup.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 640.0,
+                });
+            }
+            EntityEvent::BuildDecayedSound => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/boardbreak.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 1024.0,
+                });
+            }
+            EntityEvent::ShoveSound => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/misc/bag_toss.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 512.0,
+                });
+            }
+            EntityEvent::AlertSpeaker => {
+                if let Ok(speaker_index) = usize::try_from(ent.other_entity_num) {
+                    let action = match ent.other_entity_num2 {
+                        1 => ScriptSpeakerAction::Off,
+                        2 => ScriptSpeakerAction::On,
+                        _ => ScriptSpeakerAction::Toggle,
+                    };
+                    out.audio.push(CGameAudioEvent::AlertSpeaker {
+                        speaker_index,
+                        action,
+                    });
+                }
+            }
+            EntityEvent::PopupMessage => {
+                let icon = PopupIcon::from_i32(parm).unwrap_or(PopupIcon::Message);
+                let (message, sound) = popup_message_details(icon);
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Popup,
+                    message: message.to_owned(),
+                    team: None,
+                    duration_ms: 4000,
+                    icon: Some(icon),
+                });
+                if let Some(sound_path) = sound {
+                    out.audio.push(CGameAudioEvent::Spatial {
+                        sound_path: sound_path.to_owned(),
+                        origin,
+                        entity_num: Some(ent.number),
+                        volume: 0.8,
+                        max_distance: 512.0,
+                    });
+                }
+            }
+            EntityEvent::ArtyMessage => {
+                let message = match parm {
+                    0 => "Firing for effect!",
+                    1 => "Insufficient fire support.",
+                    2 => "Aborting fire mission.",
+                    _ => "Artillery strike requested.",
+                };
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Popup,
+                    message: message.to_owned(),
+                    team: None,
+                    duration_ms: 4000,
+                    icon: Some(PopupIcon::Announce),
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/radio_static_01.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.7,
+                    max_distance: 512.0,
+                });
+            }
+            EntityEvent::AirstrikeMessage => {
+                let message = match parm {
+                    0 => "Aborting air strike.",
+                    1 => "Insufficient fire support.",
+                    2 => "Air strike on the way!",
+                    _ => "Air strike requested.",
+                };
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Popup,
+                    message: message.to_owned(),
+                    team: None,
+                    duration_ms: 4000,
+                    icon: Some(PopupIcon::Announce),
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/radio_static_02.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.7,
+                    max_distance: 512.0,
+                });
+            }
+            EntityEvent::FlagIndicator => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/flag.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 1024.0,
+                });
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Objective,
+                    message: "Objective flag status updated".to_owned(),
+                    team: None,
+                    duration_ms: 3000,
+                    icon: Some(PopupIcon::Objective),
+                });
+            }
+            EntityEvent::MissileFalling => {
+                let sound_path = match WeaponId::from_i32(ent.weapon) {
+                    Some(
+                        WeaponId::Mortar
+                        | WeaponId::MortarSet
+                        | WeaponId::Mortar2
+                        | WeaponId::Mortar2Set
+                        | WeaponId::MapMortar,
+                    ) => "sound/weapons/mortar/mortar_fly.wav",
+                    _ => "sound/weapons/artillery/artillery_fly_1.wav",
+                };
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: sound_path.to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.95,
+                    max_distance: 2560.0,
+                });
+            }
+            // World effects & footsteps.
+            EntityEvent::FxSound => {
+                let sound_path = fx_sound_path(parm, ctx.sound_table);
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path,
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.9,
+                    max_distance: 1536.0,
+                });
+            }
+            EntityEvent::Explode => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::Explosion,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 1.8,
+                    color: [1.0, 0.65, 0.2, 1.0],
+                    duration_ms: 750,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 2.0,
+                    color: [0.55, 0.55, 0.55, 0.85],
+                    duration_ms: 2500,
+                });
+                out.decals.push(CGameDecalEvent {
+                    kind: DecalKind::BlastScorch,
+                    origin,
+                    normal: Vec3::Z,
+                    radius: 48.0,
+                });
+                out.lights.push(CGameLightEvent {
+                    origin,
+                    color: [1.0, 0.55, 0.18],
+                    radius: 420.0,
+                    duration_ms: 320,
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/maps/expl_med.wav".to_owned(),
+                    origin,
+                    entity_num: None,
+                    volume: 1.0,
+                    max_distance: 3200.0,
+                });
+            }
+            EntityEvent::Rubble => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::MortarBlast,
+                    origin,
+                    direction_or_end: decode_byte_dir(parm),
+                    scale: 1.3,
+                    color: [0.65, 0.6, 0.52, 0.9],
+                    duration_ms: 700,
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/debris1.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.9,
+                    max_distance: 1536.0,
+                });
+            }
+            EntityEvent::Debris => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::ImpactSparks,
+                    origin,
+                    direction_or_end: decode_byte_dir(parm),
+                    scale: 1.4,
+                    color: [0.72, 0.66, 0.56, 0.95],
+                    duration_ms: 550,
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/debris2.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 1280.0,
+                });
+            }
+            EntityEvent::Shard => {
+                let sound_path = match ent.other_entity_num2 {
+                    0 => "sound/world/boardbreak.wav",
+                    2 => "sound/world/metalbreak.wav",
+                    _ => "sound/world/glassbreak1.wav",
+                };
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::ImpactSparks,
+                    origin,
+                    direction_or_end: decode_byte_dir(parm),
+                    scale: 1.1,
+                    color: [0.85, 0.92, 1.0, 0.9],
+                    duration_ms: 400,
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: sound_path.to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.85,
+                    max_distance: 1024.0,
+                });
+            }
+            EntityEvent::Junk => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::ImpactSparks,
+                    origin,
+                    direction_or_end: decode_byte_dir(parm),
+                    scale: 1.0,
+                    color: [0.65, 0.62, 0.58, 0.95],
+                    duration_ms: 450,
+                });
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/world/debris3.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.8,
+                    max_distance: 1024.0,
+                });
+            }
+            EntityEvent::Effect => {
+                let dir = decode_byte_dir(parm);
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: dir,
+                    scale: 1.4,
+                    color: [0.8, 0.8, 0.8, 0.8],
+                    duration_ms: 1500,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::ImpactSparks,
+                    origin,
+                    direction_or_end: dir,
+                    scale: 1.0,
+                    color: [1.0, 0.85, 0.45, 1.0],
+                    duration_ms: 300,
+                });
+            }
+            EntityEvent::Emitter => {
+                let dir = if ent.angles2.length_squared() > 0.0 {
+                    ent.angles2.normalize_or_zero()
+                } else {
+                    Vec3::Z
+                };
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: dir,
+                    scale: 1.1,
+                    color: [0.85, 0.85, 0.85, 0.7],
+                    duration_ms: 1200,
+                });
+            }
+            EntityEvent::OilParticles => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::WaterSplash,
+                    origin,
+                    direction_or_end: decode_byte_dir(parm),
+                    scale: 0.8,
+                    color: [0.12, 0.1, 0.08, 0.9],
+                    duration_ms: 500,
+                });
+            }
+            EntityEvent::OilSlick => {
+                out.decals.push(CGameDecalEvent {
+                    kind: DecalKind::BlastScorch,
+                    origin,
+                    normal: Vec3::Z,
+                    radius: 32.0,
+                });
+            }
+            EntityEvent::OilSlickRemove => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 0.5,
+                    color: [0.25, 0.22, 0.2, 0.45],
+                    duration_ms: 600,
+                });
+            }
+            EntityEvent::SnowFlurry => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 1.4,
+                    color: [0.95, 0.97, 1.0, 0.75],
+                    duration_ms: 1200,
+                });
+            }
+            EntityEvent::Dust => {
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::SmokePlume,
+                    origin,
+                    direction_or_end: decode_byte_dir(parm),
+                    scale: 1.3,
+                    color: [0.78, 0.72, 0.62, 0.7],
+                    duration_ms: 1100,
+                });
+            }
+            EntityEvent::BodyDp => {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/player/land_hurt.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume: 0.65,
+                    max_distance: 512.0,
+                });
+                out.decals.push(CGameDecalEvent {
+                    kind: DecalKind::BloodSplatter,
+                    origin,
+                    normal: Vec3::Z,
+                    radius: 18.0,
+                });
+            }
+            EntityEvent::Step4 | EntityEvent::Step8 | EntityEvent::Step12 | EntityEvent::Step16 => {
+                let volume = match event {
+                    EntityEvent::Step4 => 0.25,
+                    EntityEvent::Step8 => 0.35,
+                    EntityEvent::Step12 => 0.45,
+                    _ => 0.55,
+                };
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: "sound/player/footsteps/stone1.wav".to_owned(),
+                    origin,
+                    entity_num: Some(ent.number),
+                    volume,
+                    max_distance: 384.0,
+                });
+            }
+            EntityEvent::Unknown(_) => {}
         }
+    }
+}
+
+fn overheat_sound_path(weapon: WeaponId) -> &'static str {
+    match weapon {
+        WeaponId::Sten => "sound/weapons/sten/sten_heat.wav",
+        WeaponId::MobileBrowning | WeaponId::MobileBrowningSet => {
+            "sound/weapons/browning/browning_heat.wav"
+        }
+        _ => "sound/weapons/mg42/mg42_heat.wav",
+    }
+}
+
+fn weapon_switch_sound_path(weapon: WeaponId) -> &'static str {
+    match weapon {
+        WeaponId::SilencedLuger
+        | WeaponId::SilencedColt
+        | WeaponId::AkimboSilencedLuger
+        | WeaponId::AkimboSilencedColt => "sound/weapons/misc/silence_on.wav",
+        WeaponId::MortarSet | WeaponId::Mortar2Set => "sound/weapons/mortar/mortar_on.wav",
+        WeaponId::Gpg40 => "sound/weapons/k43/k43_grenade_on.wav",
+        WeaponId::M7 => "sound/weapons/garand/m1_grenade_on.wav",
+        _ => "sound/weapons/misc/change.wav",
+    }
+}
+
+fn fx_sound_path(parm: i32, sound_table: &BTreeMap<usize, String>) -> String {
+    match parm {
+        0 | 6 => "sound/world/boardbreak.wav".to_owned(),
+        1 => "sound/world/glassbreak1.wav".to_owned(),
+        2 => "sound/world/metalbreak.wav".to_owned(),
+        3 => "sound/player/gib.wav".to_owned(),
+        4 => "sound/world/debris1.wav".to_owned(),
+        5 => "sound/world/debris2.wav".to_owned(),
+        other => usize::try_from(other)
+            .ok()
+            .and_then(|idx| sound_table.get(&idx))
+            .cloned()
+            .unwrap_or_else(|| "sound/world/debris.wav".to_owned()),
+    }
+}
+
+fn popup_message_details(icon: PopupIcon) -> (&'static str, Option<&'static str>) {
+    match icon {
+        PopupIcon::Dynamite => ("Dynamite event", None),
+        PopupIcon::Construction => ("Construction update", None),
+        PopupIcon::Mines => ("Landmine warning", None),
+        PopupIcon::Death | PopupIcon::DeathHeadshot => ("Player eliminated", None),
+        PopupIcon::Objective => ("Objective updated", None),
+        PopupIcon::Destruction => ("Objective destroyed", None),
+        PopupIcon::Team => ("Team notification", None),
+        PopupIcon::AmmoPickup => ("Picked up ammo", Some("sound/misc/am_pkup.wav")),
+        PopupIcon::HealthPickup => ("Picked up health", Some("sound/misc/health_pickup.wav")),
+        PopupIcon::WeaponPickup => ("Picked up weapon", Some("sound/misc/w_pkup.wav")),
+        PopupIcon::Connect => ("Player connected", None),
+        PopupIcon::Disconnect => ("Player disconnected", None),
+        PopupIcon::Announce => ("Announcement", None),
+        PopupIcon::Message => ("Message", None),
     }
 }
 
@@ -1337,5 +1966,225 @@ mod tests {
         dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
         assert_eq!(dispatcher.issued_player_event_count(), 1);
         assert_eq!(dispatcher.predictable_event(3), 16);
+    }
+
+    #[test]
+    fn ev_alert_speaker_emits_toggle_off_and_on_commands() {
+        let sounds = BTreeMap::new();
+        let names = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &names);
+        let mut dispatcher = EventDispatcher::new();
+
+        for (num, action_code, expected) in [
+            (300, 0, ScriptSpeakerAction::Toggle),
+            (301, 1, ScriptSpeakerAction::Off),
+            (302, 2, ScriptSpeakerAction::On),
+            (303, 99, ScriptSpeakerAction::Toggle),
+        ] {
+            let ent = EntityState {
+                number: num,
+                e_type: ET_EVENTS_LEGACY + EntityEvent::AlertSpeaker.as_raw(),
+                other_entity_num: 4,
+                other_entity_num2: action_code,
+                ..EntityState::default()
+            };
+            let mut out = CGameOutput::new();
+            dispatcher.dispatch_entity_events(&ent, Vec3::ZERO, &ctx, &mut out);
+            assert_eq!(
+                out.audio,
+                vec![CGameAudioEvent::AlertSpeaker {
+                    speaker_index: 4,
+                    action: expected,
+                }]
+            );
+        }
+
+        // Negative speaker indices are ignored cleanly.
+        let bad = EntityState {
+            number: 304,
+            e_type: ET_EVENTS_LEGACY + EntityEvent::AlertSpeaker.as_raw(),
+            other_entity_num: -1,
+            other_entity_num2: 2,
+            ..EntityState::default()
+        };
+        let mut out = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&bad, Vec3::ZERO, &ctx, &mut out);
+        assert!(out.audio.is_empty());
+    }
+
+    #[test]
+    fn all_42_previously_dropped_entity_events_produce_effects() {
+        let mut sounds = BTreeMap::new();
+        sounds.insert(12, "sound/world/alarm_01.wav".to_owned());
+        let names = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &names);
+
+        let all_42 = [
+            EntityEvent::WeapOverheat,
+            EntityEvent::ChangeWeapon,
+            EntityEvent::ChangeWeapon2,
+            EntityEvent::GunSparks,
+            EntityEvent::FlamethrowerEffect,
+            EntityEvent::Spinup,
+            EntityEvent::FireWeaponAaGun,
+            EntityEvent::Mg42Fixed,
+            EntityEvent::MortarEfx,
+            EntityEvent::PlayerHit,
+            EntityEvent::PlayerRevive,
+            EntityEvent::LoseHat,
+            EntityEvent::Shake,
+            EntityEvent::RumbleEfx,
+            EntityEvent::MedicCall,
+            EntityEvent::DisguiseSound,
+            EntityEvent::BuildDecayedSound,
+            EntityEvent::ShoveSound,
+            EntityEvent::AlertSpeaker,
+            EntityEvent::PopupMessage,
+            EntityEvent::ArtyMessage,
+            EntityEvent::AirstrikeMessage,
+            EntityEvent::FlagIndicator,
+            EntityEvent::MissileFalling,
+            EntityEvent::FxSound,
+            EntityEvent::Explode,
+            EntityEvent::Rubble,
+            EntityEvent::Debris,
+            EntityEvent::Shard,
+            EntityEvent::Junk,
+            EntityEvent::Effect,
+            EntityEvent::Emitter,
+            EntityEvent::OilParticles,
+            EntityEvent::OilSlick,
+            EntityEvent::OilSlickRemove,
+            EntityEvent::SnowFlurry,
+            EntityEvent::Dust,
+            EntityEvent::BodyDp,
+            EntityEvent::Step4,
+            EntityEvent::Step8,
+            EntityEvent::Step12,
+            EntityEvent::Step16,
+        ];
+        assert_eq!(all_42.len(), 42);
+
+        let mut dispatcher = EventDispatcher::new();
+        for (i, &ev) in all_42.iter().enumerate() {
+            let ent = EntityState {
+                number: 400 + i as i32,
+                event: ev.as_raw(),
+                event_parm: 2,
+                weapon: WeaponId::Sten.as_i32(),
+                other_entity_num: 1,
+                other_entity_num2: 2,
+                on_fire_start: 300,
+                angles: Vec3::new(1.5, 0.5, 0.0),
+                angles2: Vec3::new(0.0, 1.0, 0.0),
+                team_num: 1,
+                ..EntityState::default()
+            };
+            let mut out = CGameOutput::new();
+            dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out);
+            let shakes = dispatcher.take_shakes();
+            assert!(
+                !out.is_empty() || !shakes.is_empty(),
+                "EntityEvent::{ev:?} produced no output or camera shake"
+            );
+        }
+    }
+
+    #[test]
+    fn overheat_medic_call_fx_sound_and_rumble_choose_expected_assets_and_shakes() {
+        let mut sounds = BTreeMap::new();
+        sounds.insert(15, "sound/world/transformer.wav".to_owned());
+        let names = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &names);
+        let mut dispatcher = EventDispatcher::new();
+
+        // Sten overheat -> sten_heat.wav + smoke puff.
+        let sten = EntityState {
+            number: 500,
+            weapon: WeaponId::Sten.as_i32(),
+            event: EntityEvent::WeapOverheat.as_raw(),
+            ..EntityState::default()
+        };
+        let mut out = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&sten, Vec3::ZERO, &ctx, &mut out);
+        assert!(out.audio.iter().any(|a| matches!(
+            a,
+            CGameAudioEvent::Spatial { sound_path, .. }
+                if sound_path == "sound/weapons/sten/sten_heat.wav"
+        )));
+        assert!(out.vfx.iter().any(|v| v.kind == VfxKind::SmokePlume));
+
+        // Medic call chooses team-specific voice line.
+        let axis_medic = EntityState {
+            number: 501,
+            team_num: 1,
+            event: EntityEvent::MedicCall.as_raw(),
+            ..EntityState::default()
+        };
+        let allies_medic = EntityState {
+            number: 502,
+            team_num: 2,
+            event: EntityEvent::MedicCall.as_raw(),
+            ..EntityState::default()
+        };
+        let mut out_axis = CGameOutput::new();
+        let mut out_allies = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&axis_medic, Vec3::ZERO, &ctx, &mut out_axis);
+        dispatcher.dispatch_entity_events(&allies_medic, Vec3::ZERO, &ctx, &mut out_allies);
+        assert!(out_axis.audio.iter().any(|a| matches!(
+            a,
+            CGameAudioEvent::Spatial { sound_path, .. } if sound_path == "sound/chat/axis/medic.wav"
+        )));
+        assert!(out_allies.audio.iter().any(|a| matches!(
+            a,
+            CGameAudioEvent::Spatial { sound_path, .. }
+                if sound_path == "sound/chat/allies/medic.wav"
+        )));
+
+        // FxSound uses fxType_t table and falls back to CS_SOUNDS for higher indices.
+        let fx_glass = EntityState {
+            number: 503,
+            event: EntityEvent::FxSound.as_raw(),
+            event_parm: 1,
+            ..EntityState::default()
+        };
+        let fx_custom = EntityState {
+            number: 504,
+            event: EntityEvent::FxSound.as_raw(),
+            event_parm: 15,
+            ..EntityState::default()
+        };
+        let mut out_fx = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&fx_glass, Vec3::ZERO, &ctx, &mut out_fx);
+        dispatcher.dispatch_entity_events(&fx_custom, Vec3::ZERO, &ctx, &mut out_fx);
+        assert!(out_fx.audio.iter().any(|a| matches!(
+            a,
+            CGameAudioEvent::Spatial { sound_path, .. }
+                if sound_path == "sound/world/glassbreak1.wav"
+        )));
+        assert!(out_fx.audio.iter().any(|a| matches!(
+            a,
+            CGameAudioEvent::Spatial { sound_path, .. }
+                if sound_path == "sound/world/transformer.wav"
+        )));
+
+        // RumbleEfx feeds shake_log with a derived radius.
+        let rumble = EntityState {
+            number: 505,
+            event: EntityEvent::RumbleEfx.as_raw(),
+            angles: Vec3::new(2.0, 0.5, 0.0),
+            ..EntityState::default()
+        };
+        let mut out_rumble = CGameOutput::new();
+        dispatcher.dispatch_entity_events(
+            &rumble,
+            Vec3::new(1.0, 2.0, 3.0),
+            &ctx,
+            &mut out_rumble,
+        );
+        assert_eq!(
+            dispatcher.take_shakes(),
+            vec![(Vec3::new(1.0, 2.0, 3.0), 512)]
+        );
     }
 }

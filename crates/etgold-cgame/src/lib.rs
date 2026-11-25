@@ -30,8 +30,8 @@ pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
     CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput,
     CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameVfxEvent, CGameVoiceChat, CGameXpGain,
-    ClientEngineApi, DecalKind, HudAlertChannel, PopupIcon, RecordingEngineApi, VfxKind,
-    VoiceChatMode,
+    ClientEngineApi, DecalKind, HudAlertChannel, PopupIcon, RecordingEngineApi,
+    ScriptSpeakerAction, VfxKind, VoiceChatMode,
 };
 pub use events::{
     EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,

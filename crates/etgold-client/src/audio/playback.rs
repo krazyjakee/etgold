@@ -90,9 +90,10 @@ pub enum PlaySoundEvent {
 }
 
 /// Maps a cgame audio event to playback. Entity-attached sounds use the channel inferred by
-/// [`infer_channel`] until the cgame reports channels.
+/// [`infer_channel`] until the cgame reports channels. Returns `None` for non-playback control
+/// events routed elsewhere (such as [`CGameAudioEvent::AlertSpeaker`]).
 #[must_use]
-pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> PlaySoundEvent {
+pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
     match ev {
         CGameAudioEvent::Spatial {
             sound_path,
@@ -100,7 +101,7 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> PlaySoundEvent {
             entity_num: Some(entity_num),
             volume,
             max_distance,
-        } => PlaySoundEvent::Entity {
+        } => Some(PlaySoundEvent::Entity {
             entity_num: *entity_num,
             channel: infer_channel(sound_path),
             flags: SoundFlags::NONE,
@@ -109,38 +110,39 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> PlaySoundEvent {
             volume: *volume,
             range: *max_distance,
             bus: AudioBus::Effects,
-        },
+        }),
         CGameAudioEvent::Spatial {
             sound_path,
             origin,
             entity_num: None,
             volume,
             max_distance,
-        } => PlaySoundEvent::Spatial {
+        } => Some(PlaySoundEvent::Spatial {
             path: sound_path.clone(),
             pos: et_pos_to_bevy(*origin),
             volume: *volume,
             max_distance: *max_distance,
             bus: AudioBus::Effects,
-        },
-        CGameAudioEvent::Global { sound_path, volume } => PlaySoundEvent::Global {
+        }),
+        CGameAudioEvent::Global { sound_path, volume } => Some(PlaySoundEvent::Global {
             path: sound_path.clone(),
             volume: *volume,
             bus: AudioBus::Effects,
-        },
+        }),
         CGameAudioEvent::Looping {
             entity_num,
             sound_path,
             origin,
-        } => PlaySoundEvent::LoopingEntity {
+        } => Some(PlaySoundEvent::LoopingEntity {
             entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
             path: sound_path.clone(),
             pos: et_pos_to_bevy(*origin),
             active: true,
-        },
-        CGameAudioEvent::StopEntity { entity_num } => PlaySoundEvent::StopEntity {
+        }),
+        CGameAudioEvent::StopEntity { entity_num } => Some(PlaySoundEvent::StopEntity {
             entity_num: *entity_num,
-        },
+        }),
+        CGameAudioEvent::AlertSpeaker { .. } => None,
     }
 }
 
@@ -169,6 +171,8 @@ pub struct ActiveLoopingSound {
     pub entity: Entity,
     pub path: String,
     pub pos: Vec3,
+    /// Playback frame counter on which this looping entity was last refreshed.
+    pub last_seen_frame: u64,
 }
 
 /// Tracks active `entityState.loopSound` sample entities keyed by network `entity_num`.
@@ -204,6 +208,23 @@ impl LoopingEntitySounds {
         } else {
             false
         }
+    }
+
+    /// Stops and despawns any looping entity sound that was not refreshed on `current_frame`.
+    ///
+    /// Matches id Tech 3 / W:ET `S_ClearLoopingSounds` / `S_AddLoopingSound` semantics so
+    /// entities leaving the snapshot / PVS without an explicit `StopEntity` never leak emitters.
+    pub fn prune_stale(&mut self, commands: &mut Commands, current_frame: u64) -> usize {
+        let stale: Vec<u16> = self
+            .active
+            .iter()
+            .filter_map(|(&num, entry)| (entry.last_seen_frame < current_frame).then_some(num))
+            .collect();
+        let count = stale.len();
+        for num in stale {
+            self.stop_entity(commands, num);
+        }
+        count
     }
 
     /// Stops and despawns all tracked looping entity sounds (e.g. on map restart).
@@ -549,6 +570,7 @@ pub fn handle_play_sound_events(
                 if let Some(existing) = loops.active.get_mut(entity_num) {
                     if existing.path == normalized {
                         existing.pos = *pos;
+                        existing.last_seen_frame = frame;
                         if let Ok(mut tf) = transforms.get_mut(existing.entity) {
                             tf.translation = *pos;
                         }
@@ -578,11 +600,13 @@ pub fn handle_play_sound_events(
                         entity,
                         path: normalized,
                         pos: *pos,
+                        last_seen_frame: frame,
                     },
                 );
             }
         }
     }
+    loops.prune_stale(&mut commands, frame);
 }
 
 /// Parameters of one channel-slot sound start.
@@ -701,12 +725,12 @@ mod tests {
             volume: 1.0,
             max_distance: 0.0,
         };
-        let PlaySoundEvent::Entity {
+        let Some(PlaySoundEvent::Entity {
             entity_num,
             channel,
             origin,
             ..
-        } = play_sound_from_cgame(&ev)
+        }) = play_sound_from_cgame(&ev)
         else {
             panic!("expected entity sound");
         };
@@ -715,8 +739,27 @@ mod tests {
         assert_eq!(origin, Some(Vec3::new(1.0, 3.0, -2.0)));
         assert!(matches!(
             play_sound_from_cgame(&CGameAudioEvent::StopEntity { entity_num: 9 }),
-            PlaySoundEvent::StopEntity { entity_num: 9 }
+            Some(PlaySoundEvent::StopEntity { entity_num: 9 })
         ));
+        assert!(matches!(
+            play_sound_from_cgame(&CGameAudioEvent::Looping {
+                entity_num: 12,
+                sound_path: "sound/vehicles/tank/tank_move.wav".into(),
+                origin: glam::Vec3::new(4.0, 5.0, 6.0),
+            }),
+            Some(PlaySoundEvent::LoopingEntity {
+                entity_num: 12,
+                active: true,
+                ..
+            })
+        ));
+        assert!(
+            play_sound_from_cgame(&CGameAudioEvent::AlertSpeaker {
+                speaker_index: 2,
+                action: etgold_cgame::ScriptSpeakerAction::Toggle,
+            })
+            .is_none()
+        );
         assert_eq!(infer_channel("sound/world/door.wav"), SoundChannel::Auto);
         assert_eq!(resolve_vsay_sound_path("Medic"), "sound/chat/medic.wav");
         assert_eq!(
@@ -758,6 +801,7 @@ mod tests {
                 entity: e1,
                 path: "sound/world/generator.wav".to_owned(),
                 pos: Vec3::ZERO,
+                last_seen_frame: 1,
             },
         );
         loops.active.insert(
@@ -766,6 +810,7 @@ mod tests {
                 entity: e2,
                 path: "sound/vehicles/tank/idle.wav".to_owned(),
                 pos: Vec3::new(10.0, 0.0, 0.0),
+                last_seen_frame: 1,
             },
         );
         assert_eq!(loops.len(), 2);
@@ -781,5 +826,43 @@ mod tests {
         world.flush();
         assert!(world.get_entity(e1).is_err());
         assert!(world.get_entity(e2).is_err());
+    }
+
+    #[test]
+    fn looping_entity_sounds_prunes_stale_emitters_without_stop_entity() {
+        let mut world = World::new();
+        let stale_ent = world.spawn_empty().id();
+        let fresh_ent = world.spawn_empty().id();
+
+        let mut loops = LoopingEntitySounds::default();
+        loops.active.insert(
+            3,
+            ActiveLoopingSound {
+                entity: stale_ent,
+                path: "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
+                pos: Vec3::ZERO,
+                last_seen_frame: 4,
+            },
+        );
+        loops.active.insert(
+            8,
+            ActiveLoopingSound {
+                entity: fresh_ent,
+                path: "sound/vehicles/tank/tank_move.wav".to_owned(),
+                pos: Vec3::new(5.0, 0.0, 0.0),
+                last_seen_frame: 5,
+            },
+        );
+
+        {
+            let mut commands = world.commands();
+            assert_eq!(loops.prune_stale(&mut commands, 5), 1);
+        }
+        world.flush();
+
+        assert!(loops.get(3).is_none());
+        assert!(loops.get(8).is_some());
+        assert!(world.get_entity(stale_ent).is_err());
+        assert!(world.get_entity(fresh_ent).is_ok());
     }
 }

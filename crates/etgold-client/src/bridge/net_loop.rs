@@ -19,8 +19,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cgame::{
-    CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi, DecalKind as CgDecalKind, VfxKind,
-    events::et_events_base,
+    CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
+    DecalKind as CgDecalKind, ScriptSpeakerAction, VfxKind, events::et_events_base,
 };
 use etgold_cvar::{CmdArgs, CvarRegistry};
 use etgold_net::{
@@ -34,7 +34,7 @@ use tracing::{debug, info, warn};
 use super::ClientGameSession;
 use super::download::{missing_downloads, missing_pak_names, referenced_paks};
 use super::viewmodels;
-use crate::audio::{PlaySoundEvent, et_pos_to_bevy};
+use crate::audio::{PlaySoundEvent, ScriptSpeakerCommand, SpeakerAction, et_pos_to_bevy};
 use crate::input::{ConsoleCommandEvent, InputState};
 use crate::render::{LoadMapRequest, LoadedMapAssets};
 use crate::ui::connection::{ConnectionUiState, classify_drop};
@@ -843,6 +843,26 @@ pub fn net_frame_system(
     frame.output = out;
 }
 
+/// Maps a cgame [`CGameAudioEvent::AlertSpeaker`] into a Bevy [`ScriptSpeakerCommand`].
+#[must_use]
+pub fn script_speaker_command_from_cgame(ev: &CGameAudioEvent) -> Option<ScriptSpeakerCommand> {
+    let CGameAudioEvent::AlertSpeaker {
+        speaker_index,
+        action,
+    } = ev
+    else {
+        return None;
+    };
+    Some(ScriptSpeakerCommand {
+        index: *speaker_index,
+        action: match action {
+            ScriptSpeakerAction::Toggle => SpeakerAction::Toggle,
+            ScriptSpeakerAction::On => SpeakerAction::On,
+            ScriptSpeakerAction::Off => SpeakerAction::Off,
+        },
+    })
+}
+
 /// `PostUpdate`: routes cgame audio / VFX / decal output and HUD feeds (alerts, chat, kill feed).
 /// Muzzle flashes carry the shooter's weapon and ride its `tag_flash`; impact sparks take the
 /// struck surface's material; water splashes spawn splash rings.
@@ -854,6 +874,7 @@ pub fn route_cgame_output_system(
     mut hud: ResMut<HudViewModel>,
     mut console: MessageWriter<ConsolePrintEvent>,
     mut sounds: MessageWriter<PlaySoundEvent>,
+    mut speakers: MessageWriter<ScriptSpeakerCommand>,
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
     gore: Option<Res<GoreSettings>>,
@@ -873,7 +894,11 @@ pub fn route_cgame_output_system(
     }
 
     for ev in &out.audio {
-        sounds.write(crate::audio::play_sound_from_cgame(ev));
+        if let Some(cmd) = script_speaker_command_from_cgame(ev) {
+            speakers.write(cmd);
+        } else if let Some(play) = crate::audio::play_sound_from_cgame(ev) {
+            sounds.write(play);
+        }
     }
     for chat in &out.voice_chat {
         voice.write(crate::audio::VoiceChatEvent::from_cgame(
@@ -1172,5 +1197,43 @@ mod tests {
             })
         );
         assert!(music_command_for_server_command("cs 3 \"non-music\"").is_none());
+    }
+
+    #[test]
+    fn alert_speaker_cgame_events_map_to_script_speaker_commands() {
+        assert_eq!(
+            script_speaker_command_from_cgame(&CGameAudioEvent::AlertSpeaker {
+                speaker_index: 5,
+                action: ScriptSpeakerAction::Toggle,
+            }),
+            Some(ScriptSpeakerCommand {
+                index: 5,
+                action: SpeakerAction::Toggle,
+            })
+        );
+        assert_eq!(
+            script_speaker_command_from_cgame(&CGameAudioEvent::AlertSpeaker {
+                speaker_index: 2,
+                action: ScriptSpeakerAction::On,
+            }),
+            Some(ScriptSpeakerCommand {
+                index: 2,
+                action: SpeakerAction::On,
+            })
+        );
+        assert_eq!(
+            script_speaker_command_from_cgame(&CGameAudioEvent::AlertSpeaker {
+                speaker_index: 2,
+                action: ScriptSpeakerAction::Off,
+            }),
+            Some(ScriptSpeakerCommand {
+                index: 2,
+                action: SpeakerAction::Off,
+            })
+        );
+        assert!(
+            script_speaker_command_from_cgame(&CGameAudioEvent::StopEntity { entity_num: 1 })
+                .is_none()
+        );
     }
 }

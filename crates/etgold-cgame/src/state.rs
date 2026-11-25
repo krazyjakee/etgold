@@ -2,7 +2,7 @@
 //! and [`CGameRuntime`] implementing [`CGameModule`] across interpolation, prediction, weapons,
 //! events, and objectives for Issues #18, #23, #26, and #27.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, UserCmd};
@@ -15,11 +15,11 @@ use crate::classes::{
     ClassSpecificState, ClassStateUpdate, PlayerClass, Team, primary_weapons_for,
 };
 use crate::engine_api::{
-    CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameModule,
-    CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameVoiceChat, CGameXpGain,
-    ClientEngineApi, HudAlertChannel, PopupIcon, VoiceChatMode,
+    CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
+    CGameKillFeedEntry, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap,
+    CGameVoiceChat, CGameXpGain, ClientEngineApi, HudAlertChannel, PopupIcon, VoiceChatMode,
 };
-use crate::events::{EventContext, EventDispatcher};
+use crate::events::{EventContext, EventDispatcher, et_events_base};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
 use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
@@ -1028,6 +1028,9 @@ pub struct CGameRuntime {
     demo_playback: bool,
     /// `cg.identifyClientRequest`: last entity under the crosshair (`usercmd_t.identClient`).
     identify_client_request: i32,
+    /// Entity indices that emitted `CGameAudioEvent::Looping` on the previous frame so
+    /// entities whose `loop_sound` clears or that leave the snapshot emit `StopEntity`.
+    active_looping_entities: BTreeSet<i32>,
 }
 
 /// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
@@ -1067,6 +1070,7 @@ impl CGameRuntime {
             last_uinfo: None,
             demo_playback: false,
             identify_client_request: 0,
+            active_looping_entities: BTreeSet::new(),
         }
     }
 
@@ -1258,6 +1262,7 @@ impl CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.latest_entities.clear();
+        self.active_looping_entities.clear();
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
         self.last_server_count = None;
@@ -1348,10 +1353,27 @@ impl CGameRuntime {
         };
         self.events
             .dispatch_player_events(&predicted_ps, &ev_ctx, &mut out);
+        let et_events = et_events_base(self.events.profile());
+        let mut frame_looping = BTreeSet::new();
         let mut entity_renders = Vec::with_capacity(interpolated.len());
         for ent in &interpolated {
             self.events
                 .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, &mut out);
+
+            // Emit spatial looping audio for non-temp entities with `loopSound > 0`
+            // (temp-event entities reuse `loopSound` as event metadata, e.g. headshot).
+            if ent.e_type < et_events
+                && ent.state.loop_sound > 0
+                && let Some(sound_path) = self.state.sounds.get(&(ent.state.loop_sound as usize))
+                && !sound_path.is_empty()
+            {
+                frame_looping.insert(ent.number);
+                out.audio.push(CGameAudioEvent::Looping {
+                    entity_num: ent.number,
+                    sound_path: sound_path.clone(),
+                    origin: ent.origin,
+                });
+            }
 
             let model_path = if ent.model_index > 0 {
                 self.state.models.get(&(ent.model_index as usize)).cloned()
@@ -1368,6 +1390,12 @@ impl CGameRuntime {
                 e_type: ent.e_type,
             });
         }
+        for stale_entity_num in self.active_looping_entities.difference(&frame_looping) {
+            out.audio.push(CGameAudioEvent::StopEntity {
+                entity_num: *stale_entity_num,
+            });
+        }
+        self.active_looping_entities = frame_looping;
 
         // Weapon selection bookkeeping and event-driven auto-switching.
         let ctx = WeaponSelectContext {
@@ -1531,6 +1559,7 @@ impl CGameModule for CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.latest_entities.clear();
+        self.active_looping_entities.clear();
         self.last_frame_time = None;
         self.last_server_count = None;
         self.identify_client_request = 0;
@@ -1545,6 +1574,7 @@ impl CGameModule for CGameRuntime {
         self.events.reset();
         self.weapon_selection.reset();
         self.view.reset();
+        self.active_looping_entities.clear();
         self.last_server_count = None;
         // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction.
         if let Some(info) = gamestate.configstrings.get(&crate::objectives::CS_MODINFO) {
@@ -1859,5 +1889,169 @@ mod tests {
         assert!(rt.prediction.config.demo_playback);
         rt.set_demo_playback(false);
         assert!(!rt.prediction.config.demo_playback);
+    }
+
+    #[test]
+    fn entity_loop_sound_emits_looping_tracks_motion_and_stops_when_cleared_or_gone() {
+        use crate::engine_api::ScriptSpeakerAction;
+        use crate::events::ET_EVENTS_LEGACY;
+
+        let mut rt = CGameRuntime::default();
+        let mut gs = Gamestate {
+            client_num: 1,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_SOUNDS + 4, "sound/vehicles/tank/tank_move.wav".to_owned());
+        gs.configstrings.insert(
+            CS_SOUNDS + 5,
+            "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
+        );
+        rt.on_gamestate(&gs).expect("gamestate applied");
+
+        let clipmap = ClipMap::empty();
+        let make_ent = |number: i32, e_type: i32, loop_sound: i32, pos: Vec3| EntityState {
+            number,
+            e_type,
+            loop_sound,
+            pos: Trajectory {
+                tr_type: TrajectoryType::Stationary,
+                tr_base: pos,
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        };
+
+        // Frame 1: moving tank (ent 20) + ticking dynamite (ent 21) + obituary temp entity
+        // with `loop_sound = 1` (headshot flag must NOT emit a looping sound) + AlertSpeaker.
+        let mut obit = make_ent(
+            200,
+            ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw(),
+            1,
+            Vec3::ZERO,
+        );
+        obit.other_entity_num = 2;
+        obit.other_entity_num2 = 1;
+        let mut speaker = make_ent(
+            201,
+            ET_EVENTS_LEGACY + EntityEvent::AlertSpeaker.as_raw(),
+            0,
+            Vec3::ZERO,
+        );
+        speaker.other_entity_num = 3;
+        speaker.other_entity_num2 = 2; // On
+        let snap1 = Snapshot {
+            server_time: 1000,
+            message_num: 1,
+            valid: true,
+            player_state: PlayerState {
+                client_num: 1,
+                command_time: 1000,
+                ..PlayerState::default()
+            },
+            entities: vec![
+                make_ent(20, 4, 4, Vec3::new(100.0, 0.0, 0.0)),
+                make_ent(21, 3, 5, Vec3::new(200.0, 50.0, 10.0)),
+                obit,
+                speaker,
+            ],
+            ..Snapshot::default()
+        };
+        rt.on_snapshot(snap1).expect("snap1");
+        let out1 = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1000,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame 1");
+
+        assert!(out1.audio.contains(&CGameAudioEvent::Looping {
+            entity_num: 20,
+            sound_path: "sound/vehicles/tank/tank_move.wav".to_owned(),
+            origin: Vec3::new(100.0, 0.0, 0.0),
+        }));
+        assert!(out1.audio.contains(&CGameAudioEvent::Looping {
+            entity_num: 21,
+            sound_path: "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
+            origin: Vec3::new(200.0, 50.0, 10.0),
+        }));
+        assert!(
+            !out1
+                .audio
+                .iter()
+                .any(|a| matches!(a, CGameAudioEvent::Looping { entity_num: 200, .. })),
+            "temp event headshot loop_sound must not emit Looping"
+        );
+        assert!(out1.audio.contains(&CGameAudioEvent::AlertSpeaker {
+            speaker_index: 3,
+            action: ScriptSpeakerAction::On,
+        }));
+
+        // Frame 2: tank moved and still loops; dynamite cleared `loop_sound` -> StopEntity(21).
+        let snap2 = Snapshot {
+            server_time: 1050,
+            message_num: 2,
+            valid: true,
+            player_state: PlayerState {
+                client_num: 1,
+                command_time: 1050,
+                ..PlayerState::default()
+            },
+            entities: vec![
+                make_ent(20, 4, 4, Vec3::new(140.0, 0.0, 0.0)),
+                make_ent(21, 3, 0, Vec3::new(200.0, 50.0, 10.0)),
+            ],
+            ..Snapshot::default()
+        };
+        rt.on_snapshot(snap2).expect("snap2");
+        let out2 = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1050,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame 2");
+        assert!(out2.audio.contains(&CGameAudioEvent::Looping {
+            entity_num: 20,
+            sound_path: "sound/vehicles/tank/tank_move.wav".to_owned(),
+            origin: Vec3::new(140.0, 0.0, 0.0),
+        }));
+        assert!(
+            out2.audio
+                .contains(&CGameAudioEvent::StopEntity { entity_num: 21 })
+        );
+
+        // Frame 3: tank leaves snapshot / PVS -> StopEntity(20).
+        let snap3 = Snapshot {
+            server_time: 1100,
+            message_num: 3,
+            valid: true,
+            player_state: PlayerState {
+                client_num: 1,
+                command_time: 1100,
+                ..PlayerState::default()
+            },
+            entities: Vec::new(),
+            ..Snapshot::default()
+        };
+        rt.on_snapshot(snap3).expect("snap3");
+        let out3 = rt
+            .tick_frame(
+                &clipmap,
+                CGameFrameInput {
+                    cg_time_ms: 1100,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame 3");
+        assert!(
+            out3.audio
+                .contains(&CGameAudioEvent::StopEntity { entity_num: 20 })
+        );
     }
 }

@@ -99,6 +99,17 @@ pub enum CGameRenderEvent {
     },
 }
 
+/// Action carried by [`CGameAudioEvent::AlertSpeaker`] (`EV_ALERT_SPEAKER`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ScriptSpeakerAction {
+    /// Toggle speaker active state (`otherEntityNum2 == 0` or default).
+    Toggle,
+    /// Activate speaker (`otherEntityNum2 == 2`).
+    On,
+    /// Deactivate speaker (`otherEntityNum2 == 1`).
+    Off,
+}
+
 /// Spatial audio playback command emitted by `cgame`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CGameAudioEvent {
@@ -135,6 +146,13 @@ pub enum CGameAudioEvent {
     StopEntity {
         /// Target entity index.
         entity_num: i32,
+    },
+    /// Trigger a scripted `.sps` map speaker (`EV_ALERT_SPEAKER`).
+    AlertSpeaker {
+        /// Speaker index in `.sps` file order (`ent.other_entity_num`).
+        speaker_index: usize,
+        /// Toggle / On / Off action (`ent.other_entity_num2`).
+        action: ScriptSpeakerAction,
     },
 }
 
