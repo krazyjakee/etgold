@@ -1168,14 +1168,21 @@ mod tests {
     }
 
     #[test]
-    fn msg_huffman_zero_is_shortest_code() {
+    fn msg_huffman_codes_match_reference_tree_shape() {
+        // Root-to-leaf codes of ET:Legacy `MSG_initHuffman` (full table and provenance in
+        // `tests/wire_vectors.rs`): byte 0 (weight 250315) is the only 2-bit code, rare byte 247
+        // (weight 740) shares the deepest level with the NYT escape.
         let huff = msg_huffman();
-        let code_zero = huff.symbol_code(0).unwrap();
-        let code_rare = huff.symbol_code(247).unwrap();
-        // Byte 0 has frequency 250315 (~35% of all weight), so its code must be much shorter than
-        // rare byte 247 (weight 740).
-        assert!(code_zero.len() <= 3, "code_zero={code_zero:?}");
-        assert!(code_rare.len() > code_zero.len());
+        let code = |sym: u8| huff.symbol_code(sym).unwrap();
+        assert_eq!(code(0), [0, 1]);
+        assert_eq!(code(1), [1, 1, 0, 1, 1]);
+        assert_eq!(code(255), [0, 0, 1, 0, 0, 1]);
+        assert_eq!(code(247), [0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1]);
+        let mut by_len = [0usize; 12];
+        for sym in 0..=255u8 {
+            by_len[code(sym).len()] += 1;
+        }
+        assert_eq!(by_len, [0, 0, 1, 0, 0, 2, 7, 24, 43, 49, 129, 1]);
     }
 
     #[test]

@@ -518,3 +518,47 @@ fn clip_header_and_bcs_reassembly_stay_consistent() {
     assert_eq!(configstrings[&21], "new");
     assert_eq!(configstrings[&22], "abcdefghi");
 }
+
+/// Issue #186: a vanilla 2.60b demo is detected from its `CS_SERVERINFO` version and read with
+/// `msg->strip` (high-ASCII text becomes '.'), unlike ET:Legacy which keeps the bytes.
+#[test]
+fn vanilla_260b_demo_is_detected_and_strips_high_ascii() {
+    let vanilla = ProtocolProfile::Et260b;
+    let mut gs = gamestate();
+    let server_info = r"\mapname\oasis\version\ET 2.60b linux-i386 May  8 2006";
+    gs.configstrings.insert(0, server_info.to_owned());
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, FIRST_SEQ, vanilla).unwrap();
+    let mut w = MsgWriter::new(MAX_MSGLEN);
+    w.write_long(0).unwrap();
+    w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+    w.write_long(4).unwrap();
+    w.write_string("print \"caf\u{e9}\"").unwrap();
+    write_snapshot(&mut w, &snapshot(0), None, &gs.baselines, vanilla).unwrap();
+    w.write_byte(SvcOp::Eof as u8).unwrap();
+    writer.write_message(FIRST_SEQ, &w.into_bytes()).unwrap();
+    let bytes = writer.finish().unwrap();
+
+    let records = read_demo_messages(&bytes);
+    assert_eq!(DemoReader::detect_profile(&records), vanilla);
+    for (profile, print) in [
+        (vanilla, "print \"caf..\""),
+        (ProtocolProfile::EtLegacy, "print \"caf\u{e9}\""),
+    ] {
+        let mut reader = DemoReader::from_bytes(&bytes, profile).unwrap();
+        assert_eq!(reader.profile(), profile);
+        let mut events = Vec::new();
+        while let Some(evs) = reader.read_message().unwrap() {
+            events.extend(evs);
+        }
+        let commands: Vec<&str> = events
+            .iter()
+            .filter_map(|e| match e {
+                ClientEvent::ServerCommand { command, .. } => Some(command.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(commands, vec![print], "{profile:?}");
+        assert_eq!(snapshots(&events).len(), 1);
+    }
+}

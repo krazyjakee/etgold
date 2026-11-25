@@ -1,0 +1,7 @@
+cs 0 "\mapname\oasis"
+bcs0 1 "\sv_serverid\7"
+bcs1 1 "77"
+bcs2 1 "7"
+print "hi"
+map_restart 0
+disconnect "bye"

@@ -864,4 +864,56 @@ mod tests {
             assert_eq!(reused.as_bytes(), fresh.as_bytes());
         }
     }
+
+    // ---- Issue #186: known answers and the 2.60b (`strip_high_ascii`) profile ----------------
+
+    #[test]
+    fn huffman_bits_are_packed_lsb_first_with_the_reference_codes() {
+        // Byte 0 is the 2-bit code `01` in the `msg_hData` tree; `Huff_putBit` fills each byte
+        // from bit 0 upwards, so two zero bytes pack into 0b1010 after 4 bits.
+        let mut w = MsgWriter::new(8);
+        w.write_byte(0).unwrap();
+        assert_eq!((w.bit_pos(), w.as_bytes()), (2, &[0x02u8][..]));
+        w.write_byte(0).unwrap();
+        assert_eq!((w.bit_pos(), w.as_bytes()), (4, &[0x0Au8][..]));
+        // Raw (non byte-aligned) bits follow at bit 4: 0b101 -> 0x50.
+        w.write_bits(0b101, 3).unwrap();
+        assert_eq!((w.bit_pos(), w.as_bytes()), (7, &[0x5Au8][..]));
+    }
+
+    #[test]
+    fn strip_high_ascii_applies_to_strings_and_hash_keys_only() {
+        let mut w = MsgWriter::new(64);
+        w.set_strip_high_ascii(true);
+        w.write_string("caf\u{e9}").unwrap();
+        w.write_bits(0xE9, 8).unwrap(); // raw bytes are never stripped
+        let bytes = w.into_bytes();
+        let mut r = MsgReader::new(&bytes);
+        assert_eq!(r.read_string().unwrap(), "caf..");
+        assert_eq!(r.read_byte().unwrap(), 0xE9);
+
+        // Reader-side stripping (`msg->strip`) covers strings, big strings and lines.
+        let mut w = MsgWriter::new(64);
+        w.write_string("\u{e9}").unwrap();
+        w.write_big_string("x\u{e9}").unwrap();
+        w.write_string("y\u{e9}\nz").unwrap();
+        let bytes = w.into_bytes();
+        let mut r = MsgReader::new(&bytes);
+        r.set_strip_high_ascii(true);
+        assert_eq!(r.read_string().unwrap(), "..");
+        assert_eq!(r.read_big_string().unwrap(), "x..");
+        assert_eq!(r.read_string_line().unwrap(), "y..");
+        let mut r = MsgReader::new(&bytes);
+        assert_eq!(r.read_string().unwrap(), "\u{e9}");
+
+        // `MSG_HashKey`: 'a' * 119 = 11543, 11543 ^ (11543 >> 10) = 11548.
+        assert_eq!(msg_hash_key("a", 32, false), 11_548);
+        // Signed `char` arithmetic for bytes > 127 unless stripped (values derived from msg.c,
+        // see `tests/wire_vectors.rs`).
+        assert_eq!(msg_hash_key("say caf\u{e9} 100%", 32, false), 91_067);
+        assert_eq!(msg_hash_key("say caf\u{e9} 100%", 32, true), 121_598);
+        // `maxlen` bounds the hash and '%' always hashes as '.'.
+        assert_eq!(msg_hash_key("abc", 2, false), msg_hash_key("ab", 32, false));
+        assert_eq!(msg_hash_key("a%", 32, false), msg_hash_key("a.", 32, false));
+    }
 }

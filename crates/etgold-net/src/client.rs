@@ -2753,4 +2753,135 @@ mod tests {
         let vanilla = build(ProtocolProfile::Et260b);
         assert_ne!(legacy, vanilla, "the usercmd key must depend on high-ASCII stripping");
     }
+
+    // ---- Issue #186: OOB and sequenced packets from strangers --------------------------------
+
+    fn silent(sock: &UdpTransport) -> bool {
+        let mut buf = vec![0u8; MAX_MSGLEN];
+        let wait = Duration::from_millis(100);
+        sock.recv_with_timeout(&mut buf, wait).unwrap().is_none()
+    }
+
+    #[test]
+    fn echo_from_an_untrusted_peer_is_not_reflected() {
+        let server = loopback_server();
+        let stranger = loopback_server();
+        let mut client = connected_client(server.local_addr(), ConnectionState::Active);
+        let mut events = Vec::new();
+        let echo = b"\xff\xff\xff\xffecho reflected";
+        let from = stranger.local_addr();
+        client.handle_oob(from, echo, &mut events).unwrap();
+        assert!(silent(&stranger), "no reflection to a stranger");
+        assert!(silent(&server));
+        assert!(events.is_empty());
+
+        // The rcon target is trusted like the server (`CL_ConnectionlessPacket`).
+        client.rcon_addr = Some(from);
+        client.handle_oob(from, echo, &mut events).unwrap();
+        let (pkt, _) = recv(&stranger).expect("echo reply to the rcon target");
+        assert_eq!(pkt, b"\xff\xff\xff\xffreflected");
+    }
+
+    #[test]
+    fn connect_response_from_a_stranger_does_not_open_the_netchan() {
+        let server = loopback_server();
+        let stranger = SocketAddr::from(([10, 6, 6, 6], 27960));
+        let mut client = connected_client(server.local_addr(), ConnectionState::Connecting);
+        let mut events = Vec::new();
+        let pkt = b"\xff\xff\xff\xffconnectResponse";
+        client.handle_oob(stranger, pkt, &mut events).unwrap();
+        assert_eq!(client.state(), ConnectionState::Connecting);
+        assert!(client.netchan().is_none());
+        assert_eq!(events, vec![ClientEvent::Oob(OobPacket::ConnectResponse)]);
+        assert!(silent(&server), "no netchan packet yet");
+
+        events.clear();
+        let server_addr = server.local_addr();
+        client.handle_oob(server_addr, pkt, &mut events).unwrap();
+        assert_eq!(client.state(), ConnectionState::Connected);
+        assert!(client.netchan().is_some());
+        assert!(recv(&server).is_some(), "first netchan packet");
+    }
+
+    #[test]
+    fn handshake_info_response_from_a_stranger_is_not_trusted() {
+        let server = loopback_server();
+        let stranger = SocketAddr::from(([10, 6, 6, 6], 27960));
+        let mut client = connected_client(server.local_addr(), ConnectionState::Connecting);
+        client.awaiting_info = true;
+        let mut events = Vec::new();
+        // A spoofed protocol mismatch must not abort the handshake...
+        let spoof = b"\xff\xff\xff\xffinfoResponse\n\\protocol\\83\\version\\ET 2.60b";
+        client.handle_oob(stranger, spoof, &mut events).unwrap();
+        assert_eq!(client.state(), ConnectionState::Connecting);
+        assert!(client.awaiting_server_info());
+        assert_eq!(events.len(), 1);
+        assert!(matches!(events[0], ClientEvent::Oob(OobPacket::InfoResponse(_))));
+        assert!(silent(&server), "no connect on a stranger's info");
+
+        // ...while the real server's reply picks the profile and sends `connect`.
+        events.clear();
+        let info = "infoResponse\n\\protocol\\84\\version\\ET Legacy v2.83.2 linux-x86_64";
+        let real = build_oob_print(info);
+        let server_addr = server.local_addr();
+        client.handle_oob(server_addr, &real, &mut events).unwrap();
+        assert!(!client.awaiting_server_info());
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ClientEvent::ProfileDetected {
+                profile: ProtocolProfile::EtLegacy,
+                ..
+            }
+        )));
+        let (pkt, _) = recv(&server).expect("connect");
+        assert!(crate::oob::parse_connect_packet(&pkt).is_ok());
+    }
+
+    #[test]
+    fn oob_disconnect_from_a_stranger_is_ignored() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let stranger = SocketAddr::from(([10, 6, 6, 6], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        // Outside the 3 s anti-spoof window a server disconnect would be honoured.
+        client.last_packet_recv = Instant::now() - Duration::from_secs(10);
+        let mut events = Vec::new();
+        let pkt = b"\xff\xff\xff\xffdisconnect";
+        client.handle_oob(stranger, pkt, &mut events).unwrap();
+        assert_eq!(client.state(), ConnectionState::Active);
+        assert_eq!(events, vec![ClientEvent::Oob(OobPacket::Disconnect(None))]);
+
+        events.clear();
+        client.handle_oob(server, pkt, &mut events).unwrap();
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+    }
+
+    #[test]
+    fn sequenced_packets_from_a_stranger_are_ignored() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let stranger = SocketAddr::from(([10, 6, 6, 6], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        client.netchan = Some(Netchan::new_client(1));
+        let stale = Instant::now() - Duration::from_secs(10);
+        client.last_packet_recv = stale;
+        let mut sv = Netchan::new(NetSource::Server, 0);
+        let dgram = server_packet(&mut sv, 0, |w| {
+            w.write_long(0).unwrap();
+            w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+            w.write_long(1).unwrap();
+            w.write_string("print \"spoofed\"").unwrap();
+        });
+
+        let mut events = Vec::new();
+        client.handle_datagram(stranger, &dgram, &mut events).unwrap();
+        assert!(events.is_empty());
+        assert_eq!(client.last_packet_recv, stale);
+        assert_eq!(client.netchan().map(|c| c.incoming_sequence), Some(0));
+        assert_eq!(client.server_command_sequence, 0);
+
+        // The identical datagram from the server is accepted.
+        client.handle_datagram(server, &dgram, &mut events).unwrap();
+        assert_eq!(client.netchan().map(|c| c.incoming_sequence), Some(1));
+        assert_eq!(client.server_command_sequence, 1);
+        assert!(client.last_packet_recv > stale);
+    }
 }
