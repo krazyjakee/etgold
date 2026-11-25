@@ -6,15 +6,15 @@
 
 ## Documentation
 
-> **HTML Field Manual:** Open [`docs/html/index.html`](docs/html/index.html) in any browser for the Wolfenstein: Enemy Territory themed interactive documentation (complete with an inline SVG architecture diagram, filterable Rust crate audit, and `~` drop-down console).
+> **Self-Contained HTML Field Manual:** Open [`docs/html/index.html`](docs/html/index.html) in any browser or preview pane (Paseo, Gitea, local `file://`) for the Wolfenstein: Enemy Territory themed interactive documentation—fully self-contained in a single file with inlined CSS/JS, an inline SVG architecture diagram, filterable Rust crate audit, and a `~` drop-down console.
 
-| Document | Markdown | HTML Edition | Purpose |
+| Document | Markdown | HTML Section | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Overview** | [README.md](README.md) | [docs/html/index.html](docs/html/index.html) | Dossier landing page & project summary |
-| **Mission Statement** | [docs/mission-statement.md](docs/mission-statement.md) | [docs/html/mission-statement.html](docs/html/mission-statement.html) | Why ETGold exists, core values, scope boundaries, and licensing posture |
-| **Design Guidelines** | [docs/design-guidelines.md](docs/design-guidelines.md) | [docs/html/design-guidelines.html](docs/html/design-guidelines.html) | Engineering principles, Bevy ECS conventions, physics/protocol fidelity rules, and testing standards |
-| **Product Specification** | [docs/product-spec.md](docs/product-spec.md) | [docs/html/product-spec.html](docs/html/product-spec.html) | Non-technical product vision, user personas, player journeys, milestones, and UX quality bar |
-| **Technical Specification** | [docs/technical-spec.md](docs/technical-spec.md) | [docs/html/technical-spec.html](docs/html/technical-spec.html) | System architecture, Cargo workspace layout, verified Rust crate audit (Bevy 0.20), protocol/rendering/physics design, and engineering roadmap |
+| **Overview** | [README.md](README.md) | [`docs/html/index.html`](docs/html/index.html) | Dossier landing page & project summary |
+| **Mission Statement** | [docs/mission-statement.md](docs/mission-statement.md) | [`index.html#view-mission`](docs/html/index.html#view-mission) | Why ETGold exists, core values, scope boundaries, and licensing posture |
+| **Design Guidelines** | [docs/design-guidelines.md](docs/design-guidelines.md) | [`index.html#view-guidelines`](docs/html/index.html#view-guidelines) | Engineering principles, Bevy ECS conventions, physics/protocol fidelity rules, and testing standards |
+| **Product Specification** | [docs/product-spec.md](docs/product-spec.md) | [`index.html#view-product`](docs/html/index.html#view-product) | Non-technical product vision, user personas, player journeys, milestones, and UX quality bar |
+| **Technical Specification** | [docs/technical-spec.md](docs/technical-spec.md) | [`index.html#view-technical`](docs/html/index.html#view-technical) | System architecture, Cargo workspace layout, verified Rust crate audit (Bevy 0.20), protocol/rendering/physics design, and engineering roadmap |
 
 ## Vision in Brief
 
