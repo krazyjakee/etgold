@@ -1,21 +1,41 @@
-//! Native `bevy_ui` In-Game HUD (Issue #31).
+//! Native `bevy_ui` In-Game HUD (Issues #31, #46).
 //!
-//! Scales cleanly across 1080p, 4K, and ultrawide monitors using percentage viewport anchors and
-//! `UiScale`. Displays health, stamina, ammo/clip/overheat, class charge bar, XP/rank pips,
-//! reinforcement/round timers, customizable dynamic crosshair + hitmarker, tactical compass strip,
-//! Quake-colored kill feed, center-print announcements, chat log + input box, `vsay` menu (`V`),
-//! and callvote bar (`F1`/`F2`).
+//! Every component is authored at its stock W:ET / ET:Legacy default position in the classic
+//! `640x480` virtual space (`CG_setDefaultHudValues`) and mapped to the window by
+//! [`VirtualScreen`]: uniform scale (never stretched), with each component anchored to its
+//! nearest screen edge so 16:9 / ultrawide keep the classic quadrant layout:
+//!
+//! * bottom-left: vertical stamina + health bars with `ic_stamina` / `ic_health`, class
+//!   portrait, HP / XP readouts and rank insignia,
+//! * bottom-right: weapon silhouette with overheat gauge, `clip/reserve` ammo, class charge bar,
+//! * top-right: rotating circular compass (`gfx/2d/compass*`) with the round / reinforcement
+//!   timer beneath,
+//! * left: popup messages / kill feed (`pm_death`), vote text and `vsay` menu; centre-bottom chat,
+//! * centre: `cg_drawCrosshair` crosshairs, hitmarker, centre-print.
+//!
+//! Stock art and the `ariblk_27` glyph font are loaded from the user's VFS at runtime
+//! ([`crate::ui::vfs_assets`]); missing assets fall back to procedural shapes and the bundled
+//! Noto Sans font.
 
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use etgold_cvar::{EtColor, parse_color_spans};
 
+use crate::ui::fonts::{EtVfsFonts, layout_et_text};
 use crate::ui::state::{
-    ChatChannel, ChatSubmitEvent, HudViewModel, Team, UiOverlays, UiScreen, VoteActionEvent,
-    VsayEvent,
+    ChatChannel, ChatSubmitEvent, CvarStore, HudViewModel, Team, UiOverlays, UiScreen,
+    VoteActionEvent, VsayEvent,
 };
 use crate::ui::theme;
+use crate::ui::vfs_assets::{
+    UiVfsImages, VfsFallback, VfsImageSlot, class_icon_path, crosshair_path, rank_icon_path,
+    vfs_image_bundle, weapon_icon_path,
+};
+use crate::ui::virtual_screen::{
+    HAnchor, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
+};
 
 /// Single quick-chat `vsay` leaf entry: `(hotkey_digit, canonical_code, display_text)`.
 pub type VsayItem = (u8, &'static str, &'static str);
@@ -101,14 +121,130 @@ pub const VSAY_CATEGORIES: &[VsayCategory] = &[
     ),
 ];
 
+/// Stock ET:Legacy default HUD component rectangles (`CG_setDefaultHudValues`, 640x480).
+pub mod layout {
+    use crate::ui::virtual_screen::VRect;
+
+    /// `staminabar`.
+    pub const STAMINA_BAR: VRect = VRect::new(4.0, 388.0, 12.0, 72.0);
+    /// `healthbar`.
+    pub const HEALTH_BAR: VRect = VRect::new(24.0, 388.0, 12.0, 72.0);
+    /// `weaponchargebar`.
+    pub const CHARGE_BAR: VRect = VRect::new(624.0, 388.0, 12.0, 72.0);
+    /// `hudhead` (class portrait).
+    pub const PORTRAIT: VRect = VRect::new(44.0, 384.0, 62.0, 80.0);
+    /// `healthtext`.
+    pub const HEALTH_TEXT: VRect = VRect::new(47.0, 465.0, 57.0, 14.0);
+    /// `xptext`.
+    pub const XP_TEXT: VRect = VRect::new(108.0, 465.0, 57.0, 14.0);
+    /// `statsdisplay` (rank insignia / skill column).
+    pub const STATS: VRect = VRect::new(116.0, 394.0, 42.0, 70.0);
+    /// `weaponicon` / `weaponheatbar`.
+    pub const WEAPON_ICON: VRect = VRect::new(552.0, 428.0, 60.0, 32.0);
+    /// `weaponammo`.
+    pub const AMMO_TEXT: VRect = VRect::new(558.0, 458.0, 57.0, 14.0);
+    /// `compass`.
+    pub const COMPASS: VRect = VRect::new(504.0, 0.0, 132.0, 132.0);
+    /// `roundtimer` (reinforcement + round clock).
+    pub const ROUND_TIMER: VRect = VRect::new(560.0, 152.0, 77.0, 14.0);
+    /// Objective summary line under the timer.
+    pub const OBJECTIVE: VRect = VRect::new(400.0, 168.0, 237.0, 12.0);
+    /// `popupmessages` (kill feed).
+    pub const POPUPS: VRect = VRect::new(4.0, 245.0, 422.0, 96.0);
+    /// `votetext`.
+    pub const VOTE: VRect = VRect::new(4.0, 202.0, 278.0, 28.0);
+    /// `vsay` quick-chat menu (`wm_quickmessage`).
+    pub const VSAY: VRect = VRect::new(4.0, 104.0, 220.0, 94.0);
+    /// `chat`.
+    pub const CHAT: VRect = VRect::new(165.0, 406.0, 364.0, 72.0);
+    /// `messagemode` input line above the chat.
+    pub const CHAT_INPUT: VRect = VRect::new(165.0, 388.0, 364.0, 16.0);
+    /// `centerprint`.
+    pub const CENTER_PRINT: VRect = VRect::new(109.0, 378.0, 422.0, 24.0);
+    /// `crosshair`.
+    pub const CROSSHAIR: VRect = VRect::new(296.0, 216.0, 48.0, 48.0);
+    /// Screen centre (procedural crosshair arms origin).
+    pub const CENTER: VRect = VRect::new(320.0, 240.0, 0.0, 0.0);
+
+    /// Icon below a vertical bar (`CG_FilledBar` `BAR_ICON`: `y + h + 4`, `w x w`).
+    #[must_use]
+    pub const fn bar_icon(bar: VRect) -> VRect {
+        VRect::new(bar.x, bar.y + bar.h + 4.0, bar.w, bar.w)
+    }
+}
+
+/// ET `textscale` values used by the stock HUD components.
+const TS_HUD: f32 = 0.25;
+const TS_SMALL: f32 = 0.19;
+const TS_POPUP: f32 = 0.22;
+const TS_CHAT: f32 = 0.20;
+
+/// `HUD_Background` / `HUD_Border` (ET:Legacy defaults).
+const HUD_BG: Color = Color::srgba(0.16, 0.2, 0.17, 0.5);
+const HUD_BORDER: Color = Color::srgba(0.5, 0.5, 0.5, 0.5);
+
 /// Root marker for the native `bevy_ui` HUD hierarchy.
 #[derive(Component)]
 pub struct HudRoot;
 
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
+/// Places a node at a `640x480` virtual rectangle with screen-edge anchors.
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct HudAnchor {
+    /// Virtual rectangle.
+    pub rect: VRect,
+    /// Horizontal anchor.
+    pub h: HAnchor,
+    /// Vertical anchor.
+    pub v: VAnchor,
+}
+
+impl HudAnchor {
+    /// Anchor chosen by [`VRect::auto_anchor`] (ET:Legacy closest-anchor rule).
+    #[must_use]
+    pub fn auto(rect: VRect) -> Self {
+        let (h, v) = rect.auto_anchor();
+        Self { rect, h, v }
+    }
+
+    /// Top-right anchor (components stacked under the compass, parented to it in ET:Legacy).
+    #[must_use]
+    pub const fn top_right(rect: VRect) -> Self {
+        Self {
+            rect,
+            h: HAnchor::Right,
+            v: VAnchor::Top,
+        }
+    }
+}
+
+/// Font size in virtual units (rescaled with the viewport).
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct HudFontPx(pub f32);
+
+/// Fixed in-flow node size in virtual units (e.g. kill feed icons).
+#[derive(Component, Debug, Clone, Copy, PartialEq)]
+pub struct HudSized {
+    /// Width.
+    pub w: f32,
+    /// Height.
+    pub h: f32,
+}
+
+/// Current virtual-screen mapping of the primary window (updated by [`layout_hud_system`]).
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct HudViewport(pub VirtualScreen);
+
+impl Default for HudViewport {
+    fn default() -> Self {
+        Self(VirtualScreen::new(1.0, 1.0, 1.0))
+    }
+}
+
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HudTextRole {
     Compass,
     Timer,
+    Reinforce,
     Objective,
     Health,
     ClassBadge,
@@ -135,10 +271,29 @@ pub enum HudPanelRole {
     CenterPrint,
     ChatInput,
     Vsay,
+    Overheat,
+}
+
+/// Dynamic VFS icon whose path follows the live [`HudViewModel`].
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HudDynamicIcon {
+    Weapon,
+    Class,
+    Rank,
+    Crosshair,
+    CrosshairAlt,
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub struct HudRankPip(u8);
+
+/// Team-coloured class portrait frame.
+#[derive(Component)]
+pub struct HudPortraitFrame;
+
+/// Rotating compass dial (`compass2`) container.
+#[derive(Component)]
+pub struct HudCompassDial;
 
 #[derive(Component)]
 pub struct HudCrosshairRoot;
@@ -166,6 +321,79 @@ pub struct HudKillFeedContainer;
 #[derive(Component)]
 pub struct HudChatLogContainer;
 
+/// HUD readout drawn with the stock W:ET `ariblk_27` glyph atlas when present in the VFS.
+#[derive(Component, Debug, Clone, PartialEq)]
+pub struct HudBitmapLabel {
+    /// Value source.
+    pub role: HudTextRole,
+    /// Current text (Quake colour codes allowed).
+    pub text: String,
+    /// ET `textscale`.
+    pub textscale: f32,
+    /// Horizontal alignment inside the box.
+    pub align: Justify,
+    /// Box size in virtual units.
+    pub box_size: Vec2,
+    /// Colour for `^7` / uncoloured spans.
+    pub color: Color,
+}
+
+/// TTF fallback twin of a [`HudBitmapLabel`] (hidden while the VFS glyph font is loaded).
+#[derive(Component)]
+pub struct HudBitmapTwin;
+
+fn shadow() -> TextShadow {
+    TextShadow {
+        offset: Vec2::splat(1.0),
+        color: Color::srgba(0.0, 0.0, 0.0, 0.8),
+    }
+}
+
+/// Text bundle sized in virtual units (`textscale`) with an ET-style drop shadow.
+fn hud_text(
+    text: impl Into<String>,
+    textscale: f32,
+    color: Color,
+    justify: Justify,
+) -> impl Bundle {
+    let px = et_textscale_to_virtual_px(textscale);
+    (
+        Text::new(text),
+        TextFont::from_font_size(FontSize::Px(px)),
+        HudFontPx(px),
+        TextColor(color),
+        TextLayout::justify(justify),
+        shadow(),
+        Node {
+            width: Val::Percent(100.0),
+            ..default()
+        },
+    )
+}
+
+/// Absolutely positioned node anchored to a virtual rectangle.
+fn anchored(rect: VRect) -> (HudAnchor, Node) {
+    (
+        HudAnchor::auto(rect),
+        Node {
+            position_type: PositionType::Absolute,
+            ..default()
+        },
+    )
+}
+
+/// Node filling its parent (overlay layers inside an anchored box).
+fn fill_parent() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left: Val::Px(0.0),
+        top: Val::Px(0.0),
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        ..default()
+    }
+}
+
 /// Spawns the complete native `bevy_ui` HUD tree at startup (initially hidden until `InGame`).
 pub fn spawn_hud_system(mut commands: Commands) {
     commands
@@ -181,448 +409,704 @@ pub fn spawn_hud_system(mut commands: Commands) {
             GlobalZIndex(10),
         ))
         .with_children(|root| {
-            spawn_top_center_cluster(root);
-            spawn_kill_feed_panel(root);
+            spawn_compass_and_timers(root);
+            spawn_feeds_and_messages(root);
             spawn_crosshair_and_center_print(root);
             spawn_bottom_left_vitals(root);
             spawn_bottom_right_weapon(root);
-            spawn_chat_and_vsay_cluster(root);
         });
 }
 
-fn panel_node(padding_x: f32, padding_y: f32) -> Node {
-    Node {
-        padding: UiRect::axes(Val::Px(padding_x), Val::Px(padding_y)),
-        border: UiRect::all(Val::Px(1.5)),
-        border_radius: BorderRadius::px(2.0, 2.0, 2.0, 2.0),
-        ..default()
-    }
-}
-
-fn spawn_top_center_cluster(root: &mut ChildSpawnerCommands<'_>) {
-    root.spawn(Node {
-        position_type: PositionType::Absolute,
-        top: Val::Px(12.0),
-        left: Val::Percent(50.0),
-        margin: UiRect::left(Val::Px(-220.0)),
-        width: Val::Px(440.0),
-        flex_direction: FlexDirection::Column,
-        align_items: AlignItems::Center,
-        row_gap: Val::Px(6.0),
-        ..default()
-    })
-    .with_children(|col| {
-        // Tactical compass + round / reinforce timers bar
-        col.spawn((
-            Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: Val::Px(3.0),
-                ..panel_node(12.0, 6.0)
-            },
-            BackgroundColor(theme::BG_PANEL_TRANSLUCENT),
-            BorderColor::all(theme::BORDER_GUNMETAL),
-        ))
-        .with_children(|box_ui| {
-            box_ui.spawn((
-                HudTextRole::Compass,
-                Text::new("NW  ...  [ N ]  ...  NE   000"),
-                TextFont::from_font_size(FontSize::Px(13.0)),
-                TextColor(theme::ACCENT_GOLD),
-            ));
-            box_ui.spawn((
-                HudTextRole::Timer,
-                Text::new(""),
-                TextFont::from_font_size(FontSize::Px(12.0)),
-                TextColor(theme::TEXT_PARCHMENT),
-            ));
-            box_ui.spawn((
-                HudTextRole::Objective,
-                Text::new(""),
-                TextFont::from_font_size(FontSize::Px(11.0)),
-                TextColor(theme::TEXT_MUTED),
-            ));
-        });
-
-        // Callvote banner (`F1` Yes / `F2` No)
-        col.spawn((
-            HudPanelRole::Vote,
-            Node {
-                width: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                ..panel_node(10.0, 5.0)
-            },
-            BackgroundColor(Color::srgba_u8(0x28, 0x16, 0x14, 230)),
-            BorderColor::all(theme::ACCENT_GOLD),
-            Visibility::Hidden,
-        ))
-        .with_children(|vote| {
-            vote.spawn((
-                HudTextRole::Vote,
-                Text::new("VOTE: [F1] YES (0)  /  [F2] NO (0)"),
-                TextFont::from_font_size(FontSize::Px(12.5)),
-                TextColor(theme::TEXT_PARCHMENT),
-            ));
-        });
-    });
-}
-
-fn spawn_kill_feed_panel(root: &mut ChildSpawnerCommands<'_>) {
-    root.spawn((
-        HudKillFeedContainer,
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Px(14.0),
-            right: Val::Px(16.0),
-            width: Val::Px(360.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::FlexEnd,
-            row_gap: Val::Px(3.0),
-            ..default()
-        },
-    ));
-}
-
-fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
-    // Centered crosshair container
-    root.spawn((
-        HudCrosshairRoot,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Percent(50.0),
-            top: Val::Percent(50.0),
-            width: Val::Px(0.0),
-            height: Val::Px(0.0),
-            ..default()
-        },
-    ))
-    .with_children(|ch| {
-        for arm in [
-            CrosshairArm::Top,
-            CrosshairArm::Bottom,
-            CrosshairArm::Left,
-            CrosshairArm::Right,
-        ] {
-            ch.spawn((
-                HudCrosshairArm(arm),
+/// Vertical `CG_FilledBar` (`BAR_LEFT | BAR_VERT | BAR_BG | BAR_DECOR | BAR_ICON`).
+fn spawn_vertical_bar(
+    root: &mut ChildSpawnerCommands<'_>,
+    rect: VRect,
+    role: HudBarRole,
+    icon: &'static str,
+    icon_rect: VRect,
+) {
+    root.spawn((anchored(rect), BackgroundColor(HUD_BG)))
+        .with_children(|bar| {
+            bar.spawn((
+                role,
                 Node {
                     position_type: PositionType::Absolute,
-                    width: Val::Px(2.0),
-                    height: Val::Px(10.0),
+                    left: Val::Px(0.0),
+                    bottom: Val::Px(0.0),
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
                     ..default()
                 },
-                BackgroundColor(theme::ACCENT_GOLD),
+                BackgroundColor(Color::WHITE),
             ));
-        }
-
-        ch.spawn((
-            HudCrosshairDot,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(-1.5),
-                top: Val::Px(-1.5),
-                width: Val::Px(3.0),
-                height: Val::Px(3.0),
-                ..default()
-            },
-            BackgroundColor(theme::ACCENT_GOLD),
-        ));
-
-        ch.spawn((
-            HudHitmarker,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(-11.0),
-                top: Val::Px(-11.0),
-                width: Val::Px(22.0),
-                height: Val::Px(22.0),
-                border: UiRect::all(Val::Px(2.0)),
-                ..default()
-            },
-            BorderColor::all(theme::ACCENT_CRIMSON),
-            Visibility::Hidden,
-        ));
-    });
-
-    // Center-print tactical announcement banner
-    root.spawn((
-        HudPanelRole::CenterPrint,
-        Node {
-            position_type: PositionType::Absolute,
-            top: Val::Percent(24.0),
-            left: Val::Percent(50.0),
-            margin: UiRect::left(Val::Px(-260.0)),
-            width: Val::Px(520.0),
-            justify_content: JustifyContent::Center,
-            ..panel_node(14.0, 8.0)
-        },
-        BackgroundColor(Color::srgba_u8(0x13, 0x17, 0x12, 215)),
-        BorderColor::all(theme::ACCENT_GOLD),
-        Visibility::Hidden,
-    ))
-    .with_children(|cp| {
-        cp.spawn((
-            HudTextRole::CenterPrint,
-            Text::new(""),
-            TextFont::from_font_size(FontSize::Px(16.0)),
-            TextColor(theme::ACCENT_GOLD),
-        ));
-    });
+            // Stock `sprintbar` decoration frame; procedural border when missing.
+            bar.spawn((fill_parent(), vfs_image_bundle("ui/assets/hudsprint")));
+            bar.spawn((
+                Node {
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..fill_parent()
+                },
+                BorderColor::all(HUD_BORDER),
+                VfsFallback::new("ui/assets/hudsprint"),
+            ));
+        });
+    root.spawn((anchored(icon_rect), vfs_image_bundle(icon)));
 }
 
 fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
+    spawn_vertical_bar(
+        root,
+        layout::STAMINA_BAR,
+        HudBarRole::Stamina,
+        "gfx/hud/ic_stamina",
+        layout::bar_icon(layout::STAMINA_BAR),
+    );
+    spawn_vertical_bar(
+        root,
+        layout::HEALTH_BAR,
+        HudBarRole::Health,
+        "gfx/hud/ic_health",
+        layout::bar_icon(layout::HEALTH_BAR),
+    );
+
+    // Class portrait (stands in for the 3D `hudhead`): team-coloured frame + `ic_<class>`.
     root.spawn((
+        HudAnchor::auto(layout::PORTRAIT),
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(18.0),
-            bottom: Val::Px(18.0),
-            width: Val::Px(280.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
-            ..panel_node(12.0, 10.0)
+            border: UiRect::all(Val::Px(1.0)),
+            ..default()
         },
-        BackgroundColor(theme::BG_PANEL_TRANSLUCENT),
-        BorderColor::all(theme::BORDER_GUNMETAL),
+        HudPortraitFrame,
+        BackgroundColor(HUD_BG),
+        BorderColor::all(HUD_BORDER),
     ))
-    .with_children(|panel| {
-        // Class / Team header + XP
-        panel
-            .spawn(Node {
+    .with_children(|frame| {
+        frame.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(0.0),
+                top: Val::Percent(11.25),
                 width: Val::Percent(100.0),
-                justify_content: JustifyContent::SpaceBetween,
-                align_items: AlignItems::Center,
+                height: Val::Percent(77.5),
                 ..default()
-            })
-            .with_children(|row| {
-                row.spawn((
+            },
+            HudDynamicIcon::Class,
+            vfs_image_bundle(""),
+        ));
+        frame
+            .spawn((
+                Node {
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..fill_parent()
+                },
+                HudDynamicIcon::Class,
+                VfsFallback::new(""),
+            ))
+            .with_children(|fb| {
+                fb.spawn((
                     HudTextRole::ClassBadge,
-                    Text::new(""),
-                    TextFont::from_font_size(FontSize::Px(12.5)),
-                    TextColor(theme::ACCENT_ALLIES),
-                ));
-                row.spawn((
-                    HudTextRole::Xp,
-                    Text::new("XP 0 | Private"),
-                    TextFont::from_font_size(FontSize::Px(11.5)),
-                    TextColor(theme::ACCENT_GOLD),
+                    hud_text("", TS_HUD, theme::TEXT_PARCHMENT, Justify::Center),
                 ));
             });
+    });
 
-        // Rank pips row (5 military chevrons/pips)
-        panel
-            .spawn(Node {
-                flex_direction: FlexDirection::Row,
-                column_gap: Val::Px(4.0),
-                ..default()
-            })
-            .with_children(|pips| {
-                for idx in 0..5 {
-                    pips.spawn((
-                        HudRankPip(idx),
-                        Node {
-                            width: Val::Px(14.0),
-                            height: Val::Px(5.0),
-                            border: UiRect::all(Val::Px(1.0)),
-                            ..default()
-                        },
-                        BackgroundColor(theme::BG_DARK),
-                        BorderColor::all(theme::BORDER_GUNMETAL),
-                    ));
-                }
-            });
+    spawn_readout(root, layout::HEALTH_TEXT, HudTextRole::Health, TS_HUD, Justify::Center);
+    spawn_readout(root, layout::XP_TEXT, HudTextRole::Xp, TS_HUD, Justify::Center);
 
-        // Health row + bar
-        panel.spawn((
-            HudTextRole::Health,
-            Text::new(""),
-            TextFont::from_font_size(FontSize::Px(20.0)),
-            TextColor(theme::TEXT_PARCHMENT),
+    // `statsdisplay`: rank insignia, five procedural pips when the insignia is unavailable.
+    let stats = layout::STATS;
+    root.spawn((
+        anchored(VRect::new(stats.x + 5.0, stats.y + 24.0, 32.0, 32.0)),
+        HudDynamicIcon::Rank,
+        vfs_image_bundle(""),
+    ));
+    root.spawn((
+        anchored(VRect::new(stats.x + 2.0, stats.y + 58.0, 38.0, 5.0)),
+        HudDynamicIcon::Rank,
+        VfsFallback::new(""),
+    ))
+    .with_children(|pips| {
+        for idx in 0..5 {
+            pips.spawn((
+                HudRankPip(idx),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(f32::from(idx) * 20.0 + 1.0),
+                    width: Val::Percent(18.0),
+                    height: Val::Percent(100.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    ..default()
+                },
+                BackgroundColor(theme::BG_DARK),
+                BorderColor::all(theme::BORDER_GUNMETAL),
+            ));
+        }
+    });
+}
+
+/// Readout box with a TTF [`Text`] twin and a VFS glyph-font [`HudBitmapLabel`].
+fn spawn_readout(
+    root: &mut ChildSpawnerCommands<'_>,
+    rect: VRect,
+    role: HudTextRole,
+    textscale: f32,
+    align: Justify,
+) {
+    root.spawn((
+        HudAnchor::auto(rect),
+        Node {
+            position_type: PositionType::Absolute,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+    ))
+    .with_children(|bx| {
+        bx.spawn((
+            role,
+            HudBitmapTwin,
+            hud_text("", textscale, theme::TEXT_PARCHMENT, align),
         ));
-        spawn_meter_bar(panel, HudBarRole::Health, theme::ACCENT_COMPATIBLE, 10.0);
-
-        // Stamina label + bar
-        panel.spawn((
-            Text::new("STAMINA"),
-            TextFont::from_font_size(FontSize::Px(10.0)),
-            TextColor(theme::TEXT_MUTED),
+        bx.spawn((
+            HudBitmapLabel {
+                role,
+                text: String::new(),
+                textscale,
+                align,
+                box_size: Vec2::new(rect.w, rect.h),
+                color: Color::WHITE,
+            },
+            fill_parent(),
+            Visibility::Hidden,
         ));
-        spawn_meter_bar(panel, HudBarRole::Stamina, theme::ACCENT_GOLD, 6.0);
     });
 }
 
 fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
+    // `weaponheatbar` (horizontal, behind the icon) + `weaponicon`.
     root.spawn((
+        anchored(layout::WEAPON_ICON),
+        HudPanelRole::Overheat,
+        BackgroundColor(HUD_BG),
+        Visibility::Hidden,
+    ))
+    .with_children(|heat| {
+        heat.spawn((
+            HudBarRole::Overheat,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(0.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(1.0, 1.0, 0.0, 0.3)),
+        ));
+    });
+    root.spawn((
+        anchored(layout::WEAPON_ICON),
+        HudDynamicIcon::Weapon,
+        vfs_image_bundle(""),
+    ));
+    root.spawn((
+        HudAnchor::auto(layout::WEAPON_ICON),
         Node {
             position_type: PositionType::Absolute,
-            right: Val::Px(18.0),
-            bottom: Val::Px(18.0),
-            width: Val::Px(260.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::FlexEnd,
-            row_gap: Val::Px(6.0),
-            ..panel_node(12.0, 10.0)
+            align_items: AlignItems::Center,
+            ..default()
         },
-        BackgroundColor(theme::BG_PANEL_TRANSLUCENT),
-        BorderColor::all(theme::BORDER_GUNMETAL),
+        HudDynamicIcon::Weapon,
+        VfsFallback::new(""),
     ))
-    .with_children(|panel| {
-        panel.spawn((
+    .with_children(|fb| {
+        fb.spawn((
             HudTextRole::Weapon,
-            Text::new(""),
-            TextFont::from_font_size(FontSize::Px(13.0)),
-            TextColor(theme::ACCENT_GOLD),
+            hud_text("", TS_SMALL, theme::ACCENT_GOLD, Justify::Right),
         ));
-        panel.spawn((
-            HudTextRole::Ammo,
-            Text::new(""),
-            TextFont::from_font_size(FontSize::Px(24.0)),
-            TextColor(theme::TEXT_PARCHMENT),
-        ));
+    });
 
-        panel.spawn((
-            Text::new("WEAPON HEAT"),
-            TextFont::from_font_size(FontSize::Px(10.0)),
-            TextColor(theme::TEXT_MUTED),
-        ));
-        spawn_meter_bar(panel, HudBarRole::Overheat, theme::ACCENT_CRIMSON, 6.0);
+    spawn_readout(root, layout::AMMO_TEXT, HudTextRole::Ammo, TS_HUD, Justify::Right);
 
-        panel.spawn((
-            Text::new("CLASS CHARGE"),
-            TextFont::from_font_size(FontSize::Px(10.0)),
-            TextColor(theme::TEXT_MUTED),
+    // `weaponchargebar` + half-width `ic_power`.
+    let icon = layout::bar_icon(layout::CHARGE_BAR);
+    spawn_vertical_bar(
+        root,
+        layout::CHARGE_BAR,
+        HudBarRole::Charge,
+        "gfx/hud/ic_power",
+        VRect::new(icon.x + icon.w * 0.25, icon.y, icon.w * 0.5, icon.h),
+    );
+}
+
+fn spawn_compass_and_timers(root: &mut ChildSpawnerCommands<'_>) {
+    // `CG_DrawNewCompass`: ring (`compass`) + rotating dial (`compass2`), inset 4 units.
+    let c = layout::COMPASS;
+    let inner = VRect::new(c.x + 4.0, c.y + 4.0, c.w - 8.0, c.h - 8.0);
+    root.spawn(anchored(inner)).with_children(|compass| {
+        // Procedural fallback disc.
+        compass
+            .spawn((
+                Node {
+                    border: UiRect::all(Val::Px(2.0)),
+                    border_radius: BorderRadius::MAX,
+                    justify_content: JustifyContent::Center,
+                    align_items: AlignItems::Center,
+                    ..fill_parent()
+                },
+                BackgroundColor(Color::srgba(0.07, 0.09, 0.07, 0.55)),
+                BorderColor::all(theme::BORDER_GUNMETAL),
+                VfsFallback::new("gfx/2d/compass"),
+            ))
+            .with_children(|disc| {
+                disc.spawn((
+                    HudTextRole::Compass,
+                    hud_text("", TS_SMALL, theme::ACCENT_GOLD, Justify::Center),
+                ));
+            });
+        compass.spawn((fill_parent(), vfs_image_bundle("gfx/2d/compass")));
+        compass
+            .spawn((HudCompassDial, fill_parent(), UiTransform::IDENTITY))
+            .with_children(|dial| {
+                dial.spawn((fill_parent(), vfs_image_bundle("gfx/2d/compass2")));
+                dial.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: Val::Percent(4.0),
+                        width: Val::Percent(100.0),
+                        ..default()
+                    },
+                    VfsFallback::new("gfx/2d/compass2"),
+                ))
+                .with_children(|north| {
+                    north.spawn(hud_text("N", TS_SMALL, theme::ACCENT_CRIMSON, Justify::Center));
+                });
+            });
+    });
+
+    // `roundtimer`: reinforcement (team colour) + round clock.
+    root.spawn((
+        HudAnchor::top_right(layout::ROUND_TIMER),
+        Node {
+            position_type: PositionType::Absolute,
+            border: UiRect::all(Val::Px(1.0)),
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        BackgroundColor(HUD_BG),
+        BorderColor::all(HUD_BORDER),
+    ))
+    .with_children(|timer| {
+        timer
+            .spawn((
+                HudBitmapTwin,
+                Node {
+                    width: Val::Percent(100.0),
+                    justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(6.0),
+                    ..default()
+                },
+            ))
+            .with_children(|row| {
+                row.spawn((
+                    HudTextRole::Reinforce,
+                    hud_text("", TS_SMALL, theme::ACCENT_ALLIES, Justify::Right),
+                ));
+                row.spawn((
+                    HudTextRole::Timer,
+                    hud_text("", TS_SMALL, theme::TEXT_PARCHMENT, Justify::Left),
+                ));
+            });
+        let r = layout::ROUND_TIMER;
+        timer.spawn((
+            HudBitmapLabel {
+                role: HudTextRole::Timer,
+                text: String::new(),
+                textscale: TS_SMALL,
+                align: Justify::Center,
+                box_size: Vec2::new(r.w, r.h),
+                color: Color::WHITE,
+            },
+            fill_parent(),
+            Visibility::Hidden,
         ));
-        spawn_meter_bar(panel, HudBarRole::Charge, theme::ACCENT_ALLIES, 8.0);
+    });
+
+    root.spawn((
+        HudAnchor::top_right(layout::OBJECTIVE),
+        Node {
+            position_type: PositionType::Absolute,
+            ..default()
+        },
+    ))
+    .with_children(|obj| {
+        obj.spawn((
+            HudTextRole::Objective,
+            hud_text("", TS_SMALL * 0.9, theme::TEXT_MUTED, Justify::Right),
+        ));
     });
 }
 
-fn spawn_chat_and_vsay_cluster(root: &mut ChildSpawnerCommands<'_>) {
-    // Chat log + input bar (above bottom-left vitals)
-    root.spawn(Node {
-        position_type: PositionType::Absolute,
-        left: Val::Px(18.0),
-        bottom: Val::Px(176.0),
-        width: Val::Px(420.0),
-        flex_direction: FlexDirection::Column,
-        row_gap: Val::Px(6.0),
-        ..default()
-    })
-    .with_children(|col| {
-        col.spawn((
-            HudChatLogContainer,
-            Node {
-                width: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(2.0),
-                ..default()
-            },
-        ));
-
-        col.spawn((
-            HudPanelRole::ChatInput,
-            Node {
-                width: Val::Percent(100.0),
-                ..panel_node(8.0, 5.0)
-            },
-            BackgroundColor(Color::srgba_u8(0x13, 0x17, 0x12, 235)),
-            BorderColor::all(theme::ACCENT_GOLD),
-            Visibility::Hidden,
-        ))
-        .with_children(|input| {
-            input.spawn((
-                HudTextRole::ChatInput,
-                Text::new("[ALL] _"),
-                TextFont::from_font_size(FontSize::Px(13.0)),
-                TextColor(theme::TEXT_PARCHMENT),
-            ));
-        });
-    });
-
-    // `vsay` quick-chat popup (`V`) on mid-left
+fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
+    // `popupmessages`: newest at the bottom, growing upwards.
     root.spawn((
-        HudPanelRole::Vsay,
+        HudKillFeedContainer,
+        HudAnchor::auto(layout::POPUPS),
         Node {
             position_type: PositionType::Absolute,
-            left: Val::Px(18.0),
-            top: Val::Percent(28.0),
-            width: Val::Px(260.0),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(4.0),
-            ..panel_node(12.0, 10.0)
+            justify_content: JustifyContent::FlexEnd,
+            ..default()
         },
-        BackgroundColor(Color::srgba_u8(0x13, 0x17, 0x12, 232)),
+    ));
+
+    // `chat`.
+    root.spawn((
+        HudChatLogContainer,
+        HudAnchor::auto(layout::CHAT),
+        Node {
+            position_type: PositionType::Absolute,
+            flex_direction: FlexDirection::Column,
+            justify_content: JustifyContent::FlexEnd,
+            ..default()
+        },
+    ));
+
+    // `messagemode` input line.
+    root.spawn((
+        HudPanelRole::ChatInput,
+        HudAnchor::auto(layout::CHAT_INPUT),
+        Node {
+            position_type: PositionType::Absolute,
+            border: UiRect::all(Val::Px(1.0)),
+            align_items: AlignItems::Center,
+            padding: UiRect::horizontal(Val::Px(4.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.6)),
         BorderColor::all(theme::ACCENT_GOLD),
+        Visibility::Hidden,
+    ))
+    .with_children(|input| {
+        input.spawn((
+            HudTextRole::ChatInput,
+            hud_text("", TS_CHAT, theme::TEXT_PARCHMENT, Justify::Left),
+        ));
+    });
+
+    // `votetext` (yellow, no panel in stock ET).
+    root.spawn((
+        HudPanelRole::Vote,
+        anchored(layout::VOTE),
+        Visibility::Hidden,
+    ))
+    .with_children(|vote| {
+        vote.spawn((
+            HudTextRole::Vote,
+            hud_text("", TS_POPUP, Color::srgb(1.0, 1.0, 0.0), Justify::Left),
+        ));
+    });
+
+    // `vsay` quick-chat popup (`V`).
+    root.spawn((
+        HudPanelRole::Vsay,
+        HudAnchor::auto(layout::VSAY),
+        Node {
+            position_type: PositionType::Absolute,
+            border: UiRect::all(Val::Px(1.0)),
+            padding: UiRect::all(Val::Px(4.0)),
+            ..default()
+        },
+        BackgroundColor(HUD_BG),
+        BorderColor::all(HUD_BORDER),
         Visibility::Hidden,
     ))
     .with_children(|vsay| {
         vsay.spawn((
             HudTextRole::Vsay,
-            Text::new("VOICE CHAT (V)"),
-            TextFont::from_font_size(FontSize::Px(12.5)),
-            TextColor(theme::TEXT_PARCHMENT),
+            hud_text("", TS_CHAT, theme::TEXT_PARCHMENT, Justify::Left),
         ));
     });
 }
 
-fn spawn_meter_bar(
-    parent: &mut ChildSpawnerCommands<'_>,
-    role: HudBarRole,
-    fill_color: Color,
-    height_px: f32,
-) {
-    parent
-        .spawn((
-            Node {
-                width: Val::Percent(100.0),
-                height: Val::Px(height_px),
-                border: UiRect::all(Val::Px(1.0)),
-                ..default()
-            },
-            BackgroundColor(theme::BG_DARK),
-            BorderColor::all(theme::BORDER_GUNMETAL),
-        ))
-        .with_children(|track| {
-            track.spawn((
-                role,
+fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
+    // Stock `cg_drawCrosshair` shader + `_alt` layer (hidden when missing / disabled).
+    root.spawn((
+        anchored(layout::CROSSHAIR),
+        HudDynamicIcon::Crosshair,
+        vfs_image_bundle(""),
+    ));
+    root.spawn((
+        anchored(layout::CROSSHAIR),
+        HudDynamicIcon::CrosshairAlt,
+        vfs_image_bundle(""),
+    ));
+
+    // Procedural crosshair container (screen centre).
+    root.spawn((HudCrosshairRoot, anchored(layout::CENTER)))
+        .with_children(|ch| {
+            for arm in [
+                CrosshairArm::Top,
+                CrosshairArm::Bottom,
+                CrosshairArm::Left,
+                CrosshairArm::Right,
+            ] {
+                ch.spawn((
+                    HudCrosshairArm(arm),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Px(2.0),
+                        height: Val::Px(10.0),
+                        ..default()
+                    },
+                    BackgroundColor(theme::ACCENT_GOLD),
+                ));
+            }
+
+            ch.spawn((
+                HudCrosshairDot,
                 Node {
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(-1.5),
+                    top: Val::Px(-1.5),
+                    width: Val::Px(3.0),
+                    height: Val::Px(3.0),
                     ..default()
                 },
-                BackgroundColor(fill_color),
+                BackgroundColor(theme::ACCENT_GOLD),
+            ));
+
+            ch.spawn((
+                HudHitmarker,
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(-11.0),
+                    top: Val::Px(-11.0),
+                    width: Val::Px(22.0),
+                    height: Val::Px(22.0),
+                    border: UiRect::all(Val::Px(2.0)),
+                    ..default()
+                },
+                BorderColor::all(theme::ACCENT_CRIMSON),
+                Visibility::Hidden,
             ));
         });
+
+    // `centerprint` (shadowed text, no panel in stock ET).
+    root.spawn((
+        HudPanelRole::CenterPrint,
+        HudAnchor::auto(layout::CENTER_PRINT),
+        Node {
+            position_type: PositionType::Absolute,
+            align_items: AlignItems::Center,
+            ..default()
+        },
+        Visibility::Hidden,
+    ))
+    .with_children(|cp| {
+        cp.spawn((
+            HudTextRole::CenterPrint,
+            hud_text("", TS_POPUP * 1.2, theme::ACCENT_GOLD, Justify::Center),
+        ));
+    });
+}
+
+/// Maps every [`HudAnchor`] / [`HudFontPx`] / [`HudSized`] from virtual to window units when the
+/// window size, `cg_hudScale`, or the set of HUD nodes changes.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn layout_hud_system(
+    windows: Query<&Window, With<PrimaryWindow>>,
+    hud: Res<HudViewModel>,
+    ui_scale: Res<UiScale>,
+    mut viewport: ResMut<HudViewport>,
+    mut anchors: Query<(Ref<HudAnchor>, &mut Node), Without<HudSized>>,
+    mut sized: Query<(Ref<HudSized>, &mut Node), Without<HudAnchor>>,
+    mut fonts: Query<(Ref<HudFontPx>, &mut TextFont)>,
+) {
+    let Ok(window) = windows.single() else {
+        return;
+    };
+    let vs = VirtualScreen::new(window.width(), window.height(), hud.hud_scale);
+    let all = viewport.0 != vs || ui_scale.is_changed();
+    if viewport.0 != vs {
+        viewport.0 = vs;
+    }
+    let inv = 1.0 / ui_scale.0.max(0.01);
+
+    for (anchor, mut node) in &mut anchors {
+        if !all && !anchor.is_changed() {
+            continue;
+        }
+        let r = vs.to_screen(anchor.rect, anchor.h, anchor.v);
+        node.left = Val::Px(r.x * inv);
+        node.top = Val::Px(r.y * inv);
+        node.width = Val::Px(r.w * inv);
+        node.height = Val::Px(r.h * inv);
+    }
+    for (size, mut node) in &mut sized {
+        if !all && !size.is_changed() {
+            continue;
+        }
+        node.width = Val::Px(vs.px(size.w) * inv);
+        node.height = Val::Px(vs.px(size.h) * inv);
+    }
+    for (px, mut font) in &mut fonts {
+        if !all && !px.is_changed() {
+            continue;
+        }
+        font.font_size = FontSize::Px((vs.px(px.0) * inv).max(1.0));
+    }
 }
 
 /// Shows the native HUD exclusively in `UiScreen::InGame` when Limbo isn't covering the viewport.
 pub fn update_hud_visibility_system(
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
-    hud: Res<HudViewModel>,
-    mut ui_scale: ResMut<UiScale>,
     mut root_q: Query<&mut Visibility, With<HudRoot>>,
 ) {
-    let target_scale = hud.hud_scale.clamp(0.75, 1.5);
-    if (ui_scale.0 - target_scale).abs() > 0.001 {
-        ui_scale.0 = target_scale;
-    }
-
     let visible = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
     for mut vis in &mut root_q {
-        *vis = if visible {
+        vis.set_if_neq(if visible {
             Visibility::Visible
         } else {
             Visibility::Hidden
-        };
+        });
     }
 }
 
-/// Decays transient HUD timers and updates HUD text labels, progress bars, rank pips, and panels.
+/// Compass heading (degrees clockwise from north) for a Q3 view yaw (counter-clockwise from +X).
+#[must_use]
+pub fn compass_heading_deg(q3_yaw_deg: f32) -> f32 {
+    (90.0 - q3_yaw_deg).rem_euclid(360.0)
+}
+
+/// `mm:ss` clock.
+#[must_use]
+pub fn format_clock(secs: u32) -> String {
+    format!("{:02}:{:02}", secs / 60, secs % 60)
+}
+
+/// Round clock: time remaining when a limit is set, elapsed time otherwise.
+#[must_use]
+pub fn round_clock_secs(elapsed: u32, limit: u32) -> u32 {
+    if limit > 0 {
+        limit.saturating_sub(elapsed)
+    } else {
+        elapsed
+    }
+}
+
+/// `ET_HealthColor`-style bar colour: white when healthy, through yellow, to red.
+#[must_use]
+pub fn health_bar_color(frac: f32) -> Color {
+    let f = frac.clamp(0.0, 1.0);
+    if f >= 0.5 {
+        let t = (f - 0.5) * 2.0;
+        Color::srgba(1.0, 1.0, t, 0.6)
+    } else {
+        let t = f * 2.0;
+        Color::srgba(1.0, t, 0.0, 0.6)
+    }
+}
+
+fn lerp_color(empty: Color, full: Color, frac: f32) -> Color {
+    let a = empty.to_srgba();
+    let b = full.to_srgba();
+    let t = frac.clamp(0.0, 1.0);
+    Color::srgba(
+        a.red + (b.red - a.red) * t,
+        a.green + (b.green - a.green) * t,
+        a.blue + (b.blue - a.blue) * t,
+        a.alpha + (b.alpha - a.alpha) * t,
+    )
+}
+
+const fn team_color_code(team: Team) -> char {
+    match team {
+        Team::Axis => '1',
+        Team::Allies => '5',
+        Team::Spectator => '9',
+    }
+}
+
+/// Text for a HUD readout role (`None` = leave unchanged).
+fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Option<String> {
+    Some(match role {
+        HudTextRole::Compass => format_compass_strip(compass_heading_deg(hud.yaw_deg)),
+        HudTextRole::Timer => {
+            format_clock(round_clock_secs(hud.round_time_secs, hud.round_limit_secs))
+        }
+        HudTextRole::Reinforce => hud.reinforce_secs.to_string(),
+        HudTextRole::Objective => hud.objective_summary.clone(),
+        HudTextRole::Health => format!("{} HP", hud.health.max(0)),
+        HudTextRole::ClassBadge => hud.player_class.short_code().to_owned(),
+        HudTextRole::Xp => format!("{} XP", hud.xp),
+        HudTextRole::Weapon => hud.weapon_name.to_ascii_uppercase(),
+        HudTextRole::Ammo => {
+            if hud.ammo_clip <= 0 && hud.ammo_reserve <= 0 && hud.weapon_name.is_empty() {
+                String::new()
+            } else {
+                format!("{}/{}", hud.ammo_clip.max(0), hud.ammo_reserve.max(0))
+            }
+        }
+        HudTextRole::CenterPrint => hud.center_print.clone()?,
+        HudTextRole::Vote => {
+            let vote = hud.active_vote.as_ref()?;
+            let status = match vote.local_voted {
+                Some(true) => " (voted YES)",
+                Some(false) => " (voted NO)",
+                None => "",
+            };
+            format!(
+                "VOTE({:.0}): {}\nYes(F1): {}, No(F2): {}{}",
+                vote.time_left_secs.max(0.0),
+                vote.description,
+                vote.yes_votes,
+                vote.no_votes,
+                status
+            )
+        }
+        HudTextRole::ChatInput => {
+            if !overlays.show_chat_input {
+                return None;
+            }
+            format!("{}: {}_", overlays.chat_channel.label(), hud.chat_draft)
+        }
+        HudTextRole::Vsay => {
+            if !overlays.show_vsay {
+                return None;
+            }
+            format_vsay_menu(hud.vsay_category)
+        }
+    })
+}
+
+/// Text for a glyph-font readout (timer merges reinforcement + clock with colour codes).
+fn bitmap_role_text(
+    role: HudTextRole,
+    hud: &HudViewModel,
+    overlays: &UiOverlays,
+) -> Option<String> {
+    match role {
+        HudTextRole::Timer => Some(format!(
+            "^{}{} ^7{}",
+            team_color_code(hud.team),
+            hud.reinforce_secs,
+            format_clock(round_clock_secs(hud.round_time_secs, hud.round_limit_secs))
+        )),
+        other => role_text(other, hud, overlays),
+    }
+}
+
+/// Decays transient HUD timers and updates HUD text labels, bars, rank pips, and panels.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_metrics_system(
     time: Res<Time>,
     overlays: Res<UiOverlays>,
     mut hud: ResMut<HudViewModel>,
     mut texts: Query<(&HudTextRole, &mut Text, &mut TextColor)>,
+    mut labels: Query<&mut HudBitmapLabel>,
     mut bars: Query<(&HudBarRole, &mut Node, &mut BackgroundColor), Without<HudRankPip>>,
     mut pips: Query<(&HudRankPip, &mut BackgroundColor), Without<HudBarRole>>,
     mut panels: Query<(&HudPanelRole, &mut Visibility)>,
@@ -655,113 +1139,95 @@ pub fn update_hud_metrics_system(
     };
 
     for (role, mut text, mut color) in &mut texts {
+        if let Some(value) = role_text(*role, &hud, &overlays)
+            && text.0 != value
+        {
+            text.0 = value;
+        }
         match role {
-            HudTextRole::Compass => {
-                **text = format_compass_strip(hud.yaw_deg);
-            }
-            HudTextRole::Timer => {
-                **text = format!(
-                    "REINFORCE: {:02}:{:02}   |   ROUND: {:02}:{:02} / {:02}:{:02}",
-                    hud.reinforce_secs / 60,
-                    hud.reinforce_secs % 60,
-                    hud.round_time_secs / 60,
-                    hud.round_time_secs % 60,
-                    hud.round_limit_secs / 60,
-                    hud.round_limit_secs % 60,
-                );
-            }
-            HudTextRole::Objective => {
-                text.0.clone_from(&hud.objective_summary);
+            HudTextRole::ClassBadge | HudTextRole::Reinforce => {
+                if color.0 != team_color {
+                    color.0 = team_color;
+                }
             }
             HudTextRole::Health => {
-                **text = format!("HP {} / {}", hud.health.max(0), hud.max_health.max(1));
-            }
-            HudTextRole::ClassBadge => {
-                **text = format!(
-                    "{} | {}",
-                    hud.team.label().to_ascii_uppercase(),
-                    hud.player_class.short_code()
-                );
-                color.0 = team_color;
-            }
-            HudTextRole::Xp => {
-                **text = format!("XP {} | {}", hud.xp, hud.rank_name);
-            }
-            HudTextRole::Weapon => {
-                **text = hud.weapon_name.to_ascii_uppercase();
-            }
-            HudTextRole::Ammo => {
-                **text = format!("{} / {}", hud.ammo_clip.max(0), hud.ammo_reserve.max(0));
-            }
-            HudTextRole::CenterPrint => {
-                if let Some(msg) = &hud.center_print {
-                    text.0.clone_from(msg);
+                let low = hud.health <= hud.max_health.max(1) / 4;
+                let target = if low {
+                    theme::ACCENT_CRIMSON
+                } else {
+                    theme::TEXT_PARCHMENT
+                };
+                if color.0 != target {
+                    color.0 = target;
                 }
             }
-            HudTextRole::Vote => {
-                if let Some(vote) = &hud.active_vote {
-                    let status = match vote.local_voted {
-                        Some(true) => " (Voted YES)",
-                        Some(false) => " (Voted NO)",
-                        None => "",
-                    };
-                    **text = format!(
-                        "VOTE ({:.0}s): {}  |  [F1] YES: {}   [F2] NO: {}{}",
-                        vote.time_left_secs.max(0.0),
-                        vote.description,
-                        vote.yes_votes,
-                        vote.no_votes,
-                        status
-                    );
-                }
-            }
-            HudTextRole::ChatInput => {
-                if overlays.show_chat_input {
-                    **text = format!("[{}] {}_", overlays.chat_channel.label(), hud.chat_draft);
-                }
-            }
-            HudTextRole::Vsay => {
-                if overlays.show_vsay {
-                    **text = format_vsay_menu(hud.vsay_category);
-                }
-            }
+            _ => {}
+        }
+    }
+
+    for mut label in &mut labels {
+        if let Some(value) = bitmap_role_text(label.role, &hud, &overlays)
+            && label.text != value
+        {
+            label.text = value;
         }
     }
 
     let hp_frac = (hud.health as f32 / hud.max_health.max(1) as f32).clamp(0.0, 1.0);
-    let hp_color = if hp_frac <= 0.25 {
-        theme::ACCENT_CRIMSON
-    } else if hp_frac <= 0.55 {
-        theme::ACCENT_GOLD
-    } else {
-        theme::ACCENT_COMPATIBLE
-    };
-
     for (role, mut node, mut bg) in &mut bars {
-        match role {
-            HudBarRole::Health => {
-                node.width = Val::Percent(hp_frac * 100.0);
-                bg.0 = hp_color;
+        let (frac, color, vertical) = match role {
+            HudBarRole::Health => (hp_frac, health_bar_color(hp_frac), true),
+            HudBarRole::Stamina => (
+                hud.stamina,
+                lerp_color(
+                    Color::srgba(1.0, 0.0, 0.1, 0.5),
+                    Color::srgba(0.0, 1.0, 0.1, 0.5),
+                    hud.stamina,
+                ),
+                true,
+            ),
+            HudBarRole::Charge => (
+                hud.charge_fraction,
+                lerp_color(
+                    Color::srgba(1.0, 1.0, 0.1, 0.25),
+                    Color::srgba(1.0, 1.0, 1.0, 0.75),
+                    hud.charge_fraction,
+                ),
+                true,
+            ),
+            HudBarRole::Overheat => (
+                hud.weapon_heat,
+                lerp_color(
+                    Color::srgba(1.0, 1.0, 0.0, 0.3),
+                    Color::srgba(1.0, 0.0, 0.0, 0.7),
+                    hud.weapon_heat,
+                ),
+                false,
+            ),
+        };
+        let pct = Val::Percent(frac.clamp(0.0, 1.0) * 100.0);
+        if vertical {
+            if node.height != pct {
+                node.height = pct;
             }
-            HudBarRole::Stamina => {
-                node.width = Val::Percent(hud.stamina.clamp(0.0, 1.0) * 100.0);
-            }
-            HudBarRole::Overheat => {
-                node.width = Val::Percent(hud.weapon_heat.clamp(0.0, 1.0) * 100.0);
-            }
-            HudBarRole::Charge => {
-                node.width = Val::Percent(hud.charge_fraction.clamp(0.0, 1.0) * 100.0);
-            }
+        } else if node.width != pct {
+            node.width = pct;
+        }
+        if bg.0 != color {
+            bg.0 = color;
         }
     }
 
     let filled_pips = hud.rank.min(5);
     for (pip, mut bg) in &mut pips {
-        bg.0 = if pip.0 < filled_pips {
+        let target = if pip.0 < filled_pips {
             theme::ACCENT_GOLD
         } else {
             theme::BG_DARK
         };
+        if bg.0 != target {
+            bg.0 = target;
+        }
     }
 
     for (panel, mut vis) in &mut panels {
@@ -770,19 +1236,98 @@ pub fn update_hud_metrics_system(
             HudPanelRole::CenterPrint => hud.center_print.is_some(),
             HudPanelRole::ChatInput => overlays.show_chat_input,
             HudPanelRole::Vsay => overlays.show_vsay,
+            HudPanelRole::Overheat => hud.weapon_heat > 0.001,
         };
-        *vis = if show {
-            Visibility::Visible
+        vis.set_if_neq(if show {
+            Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
 }
 
-/// Updates the dynamic customizable crosshair arms, center dot, and hitmarker flash.
+/// VFS path for a dynamic HUD icon.
+fn dynamic_icon_path(icon: HudDynamicIcon, hud: &HudViewModel, draw_crosshair: i32) -> String {
+    let crosshair = || {
+        if hud.crosshair.visible {
+            crosshair_path(draw_crosshair)
+        } else {
+            None
+        }
+    };
+    match icon {
+        HudDynamicIcon::Weapon => weapon_icon_path(&hud.weapon_name)
+            .unwrap_or_default()
+            .to_owned(),
+        HudDynamicIcon::Class => {
+            if hud.team == Team::Spectator {
+                String::new()
+            } else {
+                class_icon_path(hud.player_class).to_owned()
+            }
+        }
+        HudDynamicIcon::Rank => rank_icon_path(hud.rank).unwrap_or_default(),
+        HudDynamicIcon::Crosshair => crosshair().unwrap_or_default(),
+        HudDynamicIcon::CrosshairAlt => crosshair().map(|p| format!("{p}_alt")).unwrap_or_default(),
+    }
+}
+
+/// Updates dynamic icon paths, the portrait frame colour, and the compass dial rotation.
+#[allow(clippy::type_complexity)]
+pub fn update_hud_decor_system(
+    hud: Res<HudViewModel>,
+    cvars: Res<CvarStore>,
+    mut icons: Query<(&HudDynamicIcon, Option<&mut VfsImageSlot>, Option<&mut VfsFallback>)>,
+    mut crosshair_tint: Query<(&HudDynamicIcon, &mut ImageNode)>,
+    mut frames: Query<&mut BorderColor, With<HudPortraitFrame>>,
+    mut dials: Query<&mut UiTransform, With<HudCompassDial>>,
+) {
+    let draw_crosshair = cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0);
+    for (icon, slot, fallback) in &mut icons {
+        let path = dynamic_icon_path(*icon, &hud, draw_crosshair);
+        if let Some(mut slot) = slot
+            && slot.path != path
+        {
+            slot.path.clone_from(&path);
+        }
+        if let Some(mut fallback) = fallback
+            && fallback.path != path
+        {
+            fallback.path = path;
+        }
+    }
+    for (icon, mut image) in &mut crosshair_tint {
+        if *icon == HudDynamicIcon::Crosshair && image.color != hud.crosshair.color {
+            image.color = hud.crosshair.color;
+        }
+    }
+
+    let frame_color = match hud.team {
+        Team::Axis => theme::ACCENT_CRIMSON,
+        Team::Allies => theme::ACCENT_ALLIES,
+        Team::Spectator => HUD_BORDER,
+    };
+    for mut border in &mut frames {
+        if border.top != frame_color {
+            border.set_all(frame_color);
+        }
+    }
+
+    let rotation = Rot2::degrees(-compass_heading_deg(hud.yaw_deg));
+    for mut transform in &mut dials {
+        if transform.rotation != rotation {
+            transform.rotation = rotation;
+        }
+    }
+}
+
+/// Updates the dynamic customizable crosshair arms, center dot, and hitmarker flash. The
+/// procedural arms are hidden while a stock `cg_drawCrosshair` image is shown.
 #[allow(clippy::type_complexity)]
 pub fn update_hud_crosshair_system(
     hud: Res<HudViewModel>,
+    cvars: Res<CvarStore>,
+    ui_images: Res<UiVfsImages>,
     mut arms: Query<
         (
             &HudCrosshairArm,
@@ -810,6 +1355,10 @@ pub fn update_hud_crosshair_system(
     >,
 ) {
     let cfg = hud.crosshair;
+    let stock = crosshair_path(cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0))
+        .is_some_and(|p| ui_images.contains(&p));
+    let procedural = cfg.visible && !stock;
+
     let spread = if cfg.dynamic_spread {
         hud.spread_px.clamp(0.0, 48.0)
     } else {
@@ -821,60 +1370,44 @@ pub fn update_hud_crosshair_system(
     let half_t = thick * 0.5;
 
     for (arm, mut node, mut bg, mut vis) in &mut arms {
-        *vis = if cfg.visible {
-            Visibility::Visible
+        vis.set_if_neq(if procedural {
+            Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
         bg.0 = cfg.color;
-        match arm.0 {
-            CrosshairArm::Top => {
-                node.left = Val::Px(-half_t);
-                node.top = Val::Px(-(gap + arm_len));
-                node.width = Val::Px(thick);
-                node.height = Val::Px(arm_len);
-            }
-            CrosshairArm::Bottom => {
-                node.left = Val::Px(-half_t);
-                node.top = Val::Px(gap);
-                node.width = Val::Px(thick);
-                node.height = Val::Px(arm_len);
-            }
-            CrosshairArm::Left => {
-                node.left = Val::Px(-(gap + arm_len));
-                node.top = Val::Px(-half_t);
-                node.width = Val::Px(arm_len);
-                node.height = Val::Px(thick);
-            }
-            CrosshairArm::Right => {
-                node.left = Val::Px(gap);
-                node.top = Val::Px(-half_t);
-                node.width = Val::Px(arm_len);
-                node.height = Val::Px(thick);
-            }
-        }
+        let (left, top, w, h) = match arm.0 {
+            CrosshairArm::Top => (-half_t, -(gap + arm_len), thick, arm_len),
+            CrosshairArm::Bottom => (-half_t, gap, thick, arm_len),
+            CrosshairArm::Left => (-(gap + arm_len), -half_t, arm_len, thick),
+            CrosshairArm::Right => (gap, -half_t, arm_len, thick),
+        };
+        node.left = Val::Px(left);
+        node.top = Val::Px(top);
+        node.width = Val::Px(w);
+        node.height = Val::Px(h);
     }
 
     for (mut bg, mut vis) in &mut dot {
         bg.0 = cfg.color;
-        *vis = if cfg.visible && cfg.center_dot {
-            Visibility::Visible
+        vis.set_if_neq(if procedural && cfg.center_dot {
+            Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
 
     for (mut border, mut vis) in &mut hitmarker {
         if cfg.hitmarker_alpha > 0.01 {
-            *vis = Visibility::Visible;
+            vis.set_if_neq(Visibility::Inherited);
             border.set_all(Color::srgba(0.85, 0.16, 0.14, cfg.hitmarker_alpha));
         } else {
-            *vis = Visibility::Hidden;
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
 }
 
-/// Rebuilds the Quake-colored Kill Feed and Chat Log `TextSpan` rows when [`HudViewModel`] changes.
+/// Rebuilds the Quake-colored popup messages (kill feed) and chat rows when they change.
 pub fn update_hud_feeds_system(
     mut commands: Commands,
     hud: Res<HudViewModel>,
@@ -886,20 +1419,43 @@ pub fn update_hud_feeds_system(
     if !hud.is_changed() && *last_counts == counts {
         return;
     }
+    if *last_counts == counts && hud.kill_feed.is_empty() && hud.chat_log.is_empty() {
+        return;
+    }
     *last_counts = counts;
 
+    let popup_px = et_textscale_to_virtual_px(TS_POPUP);
     if let Ok(kf_entity) = kill_feed_root.single() {
         commands.entity(kf_entity).despawn_related::<Children>();
         commands.entity(kf_entity).with_children(|parent| {
-            let start = hud.kill_feed.len().saturating_sub(6);
+            let start = hud.kill_feed.len().saturating_sub(5);
             for entry in &hud.kill_feed[start..] {
-                let formatted =
-                    format!("{} ^9[{}]^7 {}", entry.attacker, entry.weapon, entry.victim);
-                spawn_quake_colored_row(parent, &formatted, 12.0);
+                parent
+                    .spawn(Node {
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(3.0),
+                        ..default()
+                    })
+                    .with_children(|row| {
+                        row.spawn((
+                            Node::default(),
+                            HudSized {
+                                w: popup_px * 1.2,
+                                h: popup_px * 1.2,
+                            },
+                            vfs_image_bundle("gfx/hud/pm_death"),
+                        ));
+                        let formatted = format!(
+                            "{}^7 killed by {} ^9({})",
+                            entry.victim, entry.attacker, entry.weapon
+                        );
+                        spawn_quake_colored_text(row, &formatted, popup_px);
+                    });
             }
         });
     }
 
+    let chat_px = et_textscale_to_virtual_px(TS_CHAT);
     if let Ok(chat_entity) = chat_log_root.single() {
         commands.entity(chat_entity).despawn_related::<Children>();
         commands.entity(chat_entity).with_children(|parent| {
@@ -907,8 +1463,8 @@ pub fn update_hud_feeds_system(
             for entry in &hud.chat_log[start..] {
                 let prefix = match entry.channel {
                     ChatChannel::Global => "^7",
-                    ChatChannel::Team => "^5[TEAM] ",
-                    ChatChannel::Fireteam => "^3[FT] ",
+                    ChatChannel::Team => "^5(team) ",
+                    ChatChannel::Fireteam => "^3(fireteam) ",
                 };
                 // Server chat lines arrive pre-formatted (`name^7: text`) with no sender.
                 let formatted = if entry.sender.is_empty() {
@@ -916,44 +1472,120 @@ pub fn update_hud_feeds_system(
                 } else {
                     format!("{prefix}{}^7: {}", entry.sender, entry.message)
                 };
-                spawn_quake_colored_row(parent, &formatted, 12.5);
+                spawn_quake_colored_text(parent, &formatted, chat_px);
             }
         });
     }
 }
 
-fn spawn_quake_colored_row(parent: &mut ChildSpawnerCommands<'_>, quake_text: &str, font_px: f32) {
+/// Spawns one shadowed Quake-coloured text line sized in virtual units.
+fn spawn_quake_colored_text(parent: &mut ChildSpawnerCommands<'_>, quake_text: &str, font_px: f32) {
     let spans = parse_color_spans(quake_text);
     parent
         .spawn((
-            Node {
-                padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
-                border_radius: BorderRadius::px(2.0, 2.0, 2.0, 2.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgba_u8(0x13, 0x17, 0x12, 180)),
+            Text::new(""),
+            TextFont::from_font_size(FontSize::Px(font_px)),
+            HudFontPx(font_px),
+            TextColor(theme::TEXT_PARCHMENT),
+            shadow(),
         ))
-        .with_children(|row| {
-            row.spawn((
-                Text::new(""),
-                TextFont::from_font_size(FontSize::Px(font_px)),
-                TextColor(theme::TEXT_PARCHMENT),
-            ))
-            .with_children(|text_root| {
-                for span in spans {
-                    let color = if span.color == EtColor::WHITE {
-                        theme::TEXT_PARCHMENT
-                    } else {
-                        theme::et_color_to_bevy(span.color)
+        .with_children(|text_root| {
+            for span in spans {
+                let color = if span.color == EtColor::WHITE {
+                    theme::TEXT_PARCHMENT
+                } else {
+                    theme::et_color_to_bevy(span.color)
+                };
+                text_root.spawn((
+                    TextSpan::new(span.text),
+                    TextFont::from_font_size(FontSize::Px(font_px)),
+                    HudFontPx(font_px),
+                    TextColor(color),
+                ));
+            }
+        });
+}
+
+/// Rebuilds [`HudBitmapLabel`] glyph quads from the VFS `ariblk_27` atlas and toggles the TTF
+/// twins (bundled font) when the glyph font is unavailable.
+#[allow(clippy::type_complexity)]
+pub fn update_hud_bitmap_text_system(
+    mut commands: Commands,
+    fonts: Res<EtVfsFonts>,
+    viewport: Res<HudViewport>,
+    ui_scale: Res<UiScale>,
+    mut labels: Query<(Entity, Ref<HudBitmapLabel>, &mut Visibility), Without<HudBitmapTwin>>,
+    mut twins: Query<&mut Visibility, (With<HudBitmapTwin>, Without<HudBitmapLabel>)>,
+) {
+    let font = fonts.hud.as_ref();
+    let (label_vis, twin_vis) = if font.is_some() {
+        (Visibility::Inherited, Visibility::Hidden)
+    } else {
+        (Visibility::Hidden, Visibility::Inherited)
+    };
+    for mut vis in &mut twins {
+        vis.set_if_neq(twin_vis);
+    }
+
+    let relayout_all = fonts.is_changed() || viewport.is_changed() || ui_scale.is_changed();
+    let k = viewport.0.scale / ui_scale.0.max(0.01);
+    for (entity, label, mut vis) in &mut labels {
+        vis.set_if_neq(label_vis);
+        if !relayout_all && !label.is_changed() {
+            continue;
+        }
+        commands.entity(entity).despawn_related::<Children>();
+        let Some(font) = font else {
+            continue;
+        };
+        let layout = layout_et_text(&font.info, &label.text, label.textscale);
+        let off_x = match label.align {
+            Justify::Center => (label.box_size.x - layout.width) * 0.5,
+            Justify::Right | Justify::End => label.box_size.x - layout.width,
+            _ => 0.0,
+        };
+        let off_y = (label.box_size.y - layout.height) * 0.5;
+        commands.entity(entity).with_children(|parent| {
+            // Shadow pass (ITEM_TEXTSTYLE_SHADOWED, 1 unit offset) then the glyphs.
+            for (shadow_pass, offset) in [(true, 1.0_f32), (false, 0.0)] {
+                for quad in &layout.quads {
+                    let Some((handle, size)) = font.pages.get(quad.page) else {
+                        continue;
                     };
-                    text_root.spawn((
-                        TextSpan::new(span.text),
-                        TextFont::from_font_size(FontSize::Px(font_px)),
-                        TextColor(color),
+                    let size = size.as_vec2();
+                    let color = if shadow_pass {
+                        Color::srgba(0.0, 0.0, 0.0, 0.8)
+                    } else if quad.color == EtColor::WHITE {
+                        label.color
+                    } else {
+                        theme::et_color_to_bevy(quad.color)
+                    };
+                    parent.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px((off_x + quad.x + offset) * k),
+                            top: Val::Px((off_y + quad.y + offset) * k),
+                            width: Val::Px(quad.w * k),
+                            height: Val::Px(quad.h * k),
+                            ..default()
+                        },
+                        ImageNode {
+                            image: handle.clone(),
+                            rect: Some(Rect::new(
+                                quad.uv[0] * size.x,
+                                quad.uv[1] * size.y,
+                                quad.uv[2] * size.x,
+                                quad.uv[3] * size.y,
+                            )),
+                            color,
+                            image_mode: NodeImageMode::Stretch,
+                            ..default()
+                        },
                     ));
                 }
-            });
+            }
         });
+    }
 }
 
 /// Handles interactive `vsay` quick-chat menu (`V` -> `1..6` -> `1..7`), chat typing, and `F1`/`F2` votes.
@@ -1120,5 +1752,93 @@ mod tests {
         assert!(format_compass_strip(90.0).contains("[ E ]"));
         assert!(format_compass_strip(-90.0).contains("[ W ]"));
         assert!(format_compass_strip(180.0).contains("[ S ]"));
+    }
+
+    #[test]
+    fn compass_heading_converts_q3_yaw() {
+        // Q3 yaw 90 = +Y = north; yaw 0 = +X = east; yaw 270 = south.
+        assert!((compass_heading_deg(90.0) - 0.0).abs() < 1e-4);
+        assert!((compass_heading_deg(0.0) - 90.0).abs() < 1e-4);
+        assert!((compass_heading_deg(270.0) - 180.0).abs() < 1e-4);
+        assert!((compass_heading_deg(180.0) - 270.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn round_clock_counts_down_with_limit() {
+        assert_eq!(round_clock_secs(60, 600), 540);
+        assert_eq!(round_clock_secs(700, 600), 0);
+        assert_eq!(round_clock_secs(75, 0), 75);
+        assert_eq!(format_clock(540), "09:00");
+        assert_eq!(format_clock(75), "01:15");
+    }
+
+    #[test]
+    fn stock_layout_anchors_to_classic_quadrants() {
+        use crate::ui::virtual_screen::{HAnchor, VAnchor};
+        let bl = [layout::STAMINA_BAR, layout::HEALTH_BAR, layout::PORTRAIT, layout::HEALTH_TEXT];
+        for rect in bl {
+            assert_eq!(rect.auto_anchor(), (HAnchor::Left, VAnchor::Bottom), "{rect:?}");
+        }
+        for rect in [layout::CHARGE_BAR, layout::WEAPON_ICON, layout::AMMO_TEXT] {
+            assert_eq!(rect.auto_anchor(), (HAnchor::Right, VAnchor::Bottom), "{rect:?}");
+        }
+        assert_eq!(layout::COMPASS.auto_anchor(), (HAnchor::Right, VAnchor::Top));
+        // Timer / objective stack under the compass regardless of the window height.
+        for rect in [layout::ROUND_TIMER, layout::OBJECTIVE] {
+            assert_eq!(rect.auto_anchor().0, HAnchor::Right, "{rect:?}");
+            let a = HudAnchor::top_right(rect);
+            assert_eq!((a.h, a.v), (HAnchor::Right, VAnchor::Top));
+        }
+        assert_eq!(layout::CENTER.auto_anchor(), (HAnchor::Center, VAnchor::Middle));
+        assert_eq!(layout::CROSSHAIR.auto_anchor(), (HAnchor::Center, VAnchor::Middle));
+        assert_eq!(layout::POPUPS.auto_anchor().0, HAnchor::Left);
+        assert_eq!(
+            layout::bar_icon(layout::STAMINA_BAR),
+            VRect::new(4.0, 464.0, 12.0, 12.0)
+        );
+    }
+
+    #[test]
+    fn widescreen_hud_keeps_edge_margins() {
+        let vs = VirtualScreen::new(2560.0, 1080.0, 1.0);
+        let a = HudAnchor::auto(layout::CHARGE_BAR);
+        let r = vs.to_screen(a.rect, a.h, a.v);
+        assert!((2560.0 - (r.x + r.w) - 4.0 * vs.scale).abs() < 1e-3);
+        let c = HudAnchor::auto(layout::CROSSHAIR);
+        let r = vs.to_screen(c.rect, c.h, c.v);
+        assert!((r.x + r.w * 0.5 - 1280.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn health_bar_color_goes_white_to_red() {
+        let full = health_bar_color(1.0).to_srgba();
+        assert!(full.red > 0.99 && full.green > 0.99 && full.blue > 0.99);
+        let empty = health_bar_color(0.0).to_srgba();
+        assert!(empty.red > 0.99 && empty.green < 0.01);
+    }
+
+    #[test]
+    fn dynamic_icons_follow_view_model() {
+        let mut hud = HudViewModel {
+            weapon_name: "Thompson".to_owned(),
+            team: Team::Allies,
+            rank: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1),
+            "icons/iconw_thompson_1_select"
+        );
+        assert_eq!(dynamic_icon_path(HudDynamicIcon::Class, &hud, 1), "gfx/limbo/ic_soldier");
+        assert_eq!(dynamic_icon_path(HudDynamicIcon::Rank, &hud, 1), "gfx/hud/ranks/rank4");
+        assert_eq!(dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1), "gfx/2d/crosshairb");
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::CrosshairAlt, &hud, 1),
+            "gfx/2d/crosshairb_alt"
+        );
+        hud.team = Team::Spectator;
+        hud.crosshair.visible = false;
+        assert_eq!(dynamic_icon_path(HudDynamicIcon::Class, &hud, 1), "");
+        assert_eq!(dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1), "");
     }
 }
