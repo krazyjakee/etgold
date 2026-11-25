@@ -136,6 +136,35 @@ impl ActiveSmokePlume {
         self.current_opacity() > 0.25
             && self.center.distance_squared(point) <= self.occlusion_radius * self.occlusion_radius
     }
+
+    /// Returns `true` if the line segment `start..=end` (Bevy Y-up) passes through or terminates
+    /// inside this smoke plume's occlusion sphere.
+    #[must_use]
+    pub fn occludes_segment(&self, start: Vec3, end: Vec3) -> bool {
+        if self.current_opacity() <= 0.25 {
+            return false;
+        }
+        let seg = end - start;
+        let len_sq = seg.length_squared();
+        if len_sq <= 1e-6 {
+            return self.occludes_point(start);
+        }
+        let t = ((self.center - start).dot(seg) / len_sq).clamp(0.0, 1.0);
+        self.occludes_point(start + seg * t)
+    }
+}
+
+/// Returns `true` if any active smoke plume in `plumes` occludes the sightline from `start` to
+/// `end` (both in Bevy Y-up space).
+#[must_use]
+pub fn smoke_occludes_sightline<'a>(
+    plumes: impl IntoIterator<Item = &'a ActiveSmokePlume>,
+    start: Vec3,
+    end: Vec3,
+) -> bool {
+    plumes
+        .into_iter()
+        .any(|plume| plume.occludes_segment(start, end))
 }
 
 /// Builds a `bevy_hanabi` [`EffectAsset`] for Covert Ops smoke tailored to `quality`
@@ -376,5 +405,29 @@ mod tests {
         assert!((plume.current_opacity() - COVERT_SMOKE_CORE_OPACITY).abs() < 1e-6);
         assert!(plume.occludes_point(Vec3::new(100.0, 0.0, 0.0)));
         assert!(!plume.occludes_point(Vec3::new(200.0, 0.0, 0.0)));
+    }
+
+    #[test]
+    fn smoke_sightline_occludes_targets_behind_active_plume_only() {
+        let active = ActiveSmokePlume {
+            kind: SmokeKind::CovertSmoke,
+            center: Vec3::new(0.0, 32.0, -300.0),
+            occlusion_radius: 100.0,
+            core_opacity: COVERT_SMOKE_CORE_OPACITY,
+            elapsed_sec: 3.0,
+            duration_sec: 15.0,
+        };
+        let eye = Vec3::new(0.0, 32.0, 0.0);
+        let behind = Vec3::new(0.0, 32.0, -600.0);
+        let beside = Vec3::new(260.0, 32.0, -600.0);
+
+        assert!(smoke_occludes_sightline([&active], eye, behind));
+        assert!(!smoke_occludes_sightline([&active], eye, beside));
+
+        let dissipated = ActiveSmokePlume {
+            elapsed_sec: 16.0,
+            ..active
+        };
+        assert!(!smoke_occludes_sightline([&dissipated], eye, behind));
     }
 }

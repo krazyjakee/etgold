@@ -404,6 +404,7 @@ pub fn net_receive_system(
     mut connection_ui: ResMut<ConnectionUiState>,
     mut commands: Commands,
     mut sysinfo: ResMut<crate::net_features::sysinfo::SystemInfoState>,
+    mut decal_pool: Option<ResMut<crate::vfx::DecalPool>>,
 ) {
     let now_secs = time.elapsed_secs_f64();
     let session = &mut *session;
@@ -440,6 +441,9 @@ pub fn net_receive_system(
                     info!(?profile, "server protocol dialect detected");
                 }
                 ClientEvent::Gamestate(gs) => {
+                    if let Some(pool) = decal_pool.as_deref_mut() {
+                        crate::vfx::decals::clear_decal_pool(&mut commands, pool);
+                    }
                     audio
                         .music
                         .write(crate::audio::MusicCommand::Stop { fade_out_ms: 0 });
@@ -609,6 +613,9 @@ pub fn net_receive_system(
         let www_disconnect = session.download.reconnect_after && session.download.is_active();
         let missing = std::mem::take(&mut session.link.missing_paks);
         reset_game(session);
+        if let Some(pool) = decal_pool.as_deref_mut() {
+            crate::vfx::decals::clear_decal_pool(&mut commands, pool);
+        }
         if let Some(speakers) = audio.speakers.as_deref_mut() {
             speakers.clear(&mut commands);
         }
@@ -943,10 +950,15 @@ pub fn route_cgame_output_system(
                     trace_impact_surface(clip, ev.origin, ev.direction_or_end)
                 }),
             },
-            VfxKind::BloodImpact | VfxKind::Gibs => SpawnVfxEvent::ImpactSparks {
+            VfxKind::BloodImpact => SpawnVfxEvent::BloodPuff {
                 pos,
                 normal: dir,
-                surface: ImpactSurface::Flesh,
+                scale: ev.scale.max(0.25),
+            },
+            VfxKind::Gibs => SpawnVfxEvent::GibBurst {
+                pos,
+                normal: dir,
+                scale: ev.scale.max(0.25),
             },
             VfxKind::Explosion => SpawnVfxEvent::Explosion {
                 pos,
@@ -992,16 +1004,26 @@ pub fn route_cgame_output_system(
     }
 
     for ev in &out.decals {
+        let kind = match ev.kind {
+            CgDecalKind::BulletHole => {
+                if clip.as_deref().is_some_and(|c| {
+                    trace_impact_surface(c, ev.origin, ev.normal) == ImpactSurface::Metal
+                }) {
+                    DecalKind::BulletHoleMetal
+                } else {
+                    DecalKind::BulletHole
+                }
+            }
+            CgDecalKind::BulletHoleMetal => DecalKind::BulletHoleMetal,
+            CgDecalKind::BlastScorch => DecalKind::ScorchMark,
+            CgDecalKind::BloodSplatter => DecalKind::Blood,
+            CgDecalKind::Footprint => DecalKind::Footprint,
+        };
         decals.write(SpawnDecalEvent {
             pos: et_pos_to_bevy(ev.origin),
             normal: et_dir_to_bevy(ev.normal),
             radius: ev.radius,
-            kind: match ev.kind {
-                CgDecalKind::BulletHole | CgDecalKind::BulletHoleMetal => DecalKind::BulletHole,
-                CgDecalKind::BlastScorch => DecalKind::ScorchMark,
-                CgDecalKind::BloodSplatter => DecalKind::Blood,
-                CgDecalKind::Footprint => DecalKind::Footprint,
-            },
+            kind,
         });
     }
 }
@@ -1235,5 +1257,99 @@ mod tests {
             script_speaker_command_from_cgame(&CGameAudioEvent::StopEntity { entity_num: 1 })
                 .is_none()
         );
+    }
+
+    #[test]
+    fn route_cgame_output_routes_blood_gibs_and_deduplicates_bullet_decals() {
+        use etgold_cgame::{CGameDecalEvent, CGameVfxEvent};
+
+        let mut app = App::new();
+        let mut frame = LiveFrame {
+            active: true,
+            ..LiveFrame::default()
+        };
+        frame.output.vfx.push(CGameVfxEvent {
+            kind: VfxKind::BloodImpact,
+            origin: glam::Vec3::new(10.0, 20.0, 30.0),
+            direction_or_end: glam::Vec3::Z,
+            scale: 1.0,
+            color: [0.7, 0.05, 0.05, 1.0],
+            duration_ms: 250,
+        });
+        frame.output.vfx.push(CGameVfxEvent {
+            kind: VfxKind::Gibs,
+            origin: glam::Vec3::new(40.0, 50.0, 60.0),
+            direction_or_end: glam::Vec3::Z,
+            scale: 1.2,
+            color: [0.6, 0.04, 0.04, 1.0],
+            duration_ms: 800,
+        });
+        frame.output.vfx.push(CGameVfxEvent {
+            kind: VfxKind::ImpactSparks,
+            origin: glam::Vec3::new(100.0, 0.0, 32.0),
+            direction_or_end: glam::Vec3::X,
+            scale: 0.8,
+            color: [1.0, 0.85, 0.4, 1.0],
+            duration_ms: 200,
+        });
+        frame.output.decals.push(CGameDecalEvent {
+            kind: CgDecalKind::BulletHoleMetal,
+            origin: glam::Vec3::new(100.0, 0.0, 32.0),
+            normal: glam::Vec3::X,
+            radius: 3.0,
+        });
+
+        app.insert_resource(frame)
+            .init_resource::<ClientGameSession>()
+            .init_resource::<HudViewModel>()
+            .init_resource::<GoreSettings>()
+            .add_message::<crate::audio::VoiceChatEvent>()
+            .add_message::<ConsolePrintEvent>()
+            .add_message::<PlaySoundEvent>()
+            .add_message::<ScriptSpeakerCommand>()
+            .add_message::<SpawnVfxEvent>()
+            .add_message::<SpawnDecalEvent>()
+            .add_message::<crate::render::splash::WaterSplashEvent>()
+            .add_systems(Update, route_cgame_output_system);
+
+        app.update();
+
+        let vfx_events: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnVfxEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert!(
+            vfx_events
+                .iter()
+                .any(|e| matches!(e, SpawnVfxEvent::BloodPuff { .. })),
+            "BloodImpact must route to SpawnVfxEvent::BloodPuff"
+        );
+        assert!(
+            vfx_events
+                .iter()
+                .any(|e| matches!(e, SpawnVfxEvent::GibBurst { .. })),
+            "Gibs must route to SpawnVfxEvent::GibBurst"
+        );
+        assert!(
+            !vfx_events.iter().any(|e| matches!(
+                e,
+                SpawnVfxEvent::ImpactSparks {
+                    surface: ImpactSurface::Flesh,
+                    ..
+                }
+            )),
+            "Blood/Gibs must never route to ImpactSparks"
+        );
+
+        let decal_events: Vec<_> = app
+            .world()
+            .resource::<Messages<SpawnDecalEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert_eq!(decal_events.len(), 1);
+        assert_eq!(decal_events[0].kind, DecalKind::BulletHoleMetal);
     }
 }
