@@ -169,10 +169,13 @@ pub struct ServerSpec {
     pub pmove_fixed: bool,
     /// `g_gametype` (`None` = mod default).
     pub gametype: Option<u8>,
+    /// `sv_allowDownload` (off by default so a missing pk3 fails fast instead of downloading).
+    pub allow_download: bool,
 }
 
 impl ServerSpec {
-    /// Defaults: devmap, `sv_pure 1`, `sv_fps 20`, `pmove_fixed 0`, objective gametype (2).
+    /// Defaults: devmap, `sv_pure 1`, `sv_fps 20`, `pmove_fixed 0`, objective gametype (2),
+    /// `sv_allowDownload 0`.
     pub fn new(mod_name: &'static str, map: &'static str) -> Self {
         Self {
             mod_name,
@@ -182,20 +185,45 @@ impl ServerSpec {
             sv_fps: 20,
             pmove_fixed: false,
             gametype: Some(2),
+            allow_download: false,
         }
+    }
+
+    /// `ETGOLD_EXTRA_ARGS` of `run_test_server.sh` for this cell (without the
+    /// `ETGOLD_LIVE_SERVER_ARGS` diagnostics hook).
+    pub fn extra_server_args(&self) -> String {
+        let download = format!("+set sv_allowDownload {}", u8::from(self.allow_download));
+        [
+            "+set omnibot_enable 0",
+            "+set g_doWarmup 0",
+            "+set sv_floodprotect 0",
+            "+set g_redlimbotime 2000",
+            "+set g_bluelimbotime 2000",
+            "+set g_inactivity 0",
+            "+set g_spectatorInactivity 0",
+            "+set g_teamForceBalance 0",
+            "+set timelimit 0",
+            download.as_str(),
+        ]
+        .join(" ")
     }
 
     /// Short label for diagnostics.
     pub fn label(&self) -> String {
         format!(
-            "{} {} sv_pure={} sv_fps={} pmove_fixed={} g_gametype={}",
+            "{} {} sv_pure={} sv_fps={} pmove_fixed={} g_gametype={}{}",
             self.mod_name,
             self.map,
             self.sv_pure,
             self.sv_fps,
             u8::from(self.pmove_fixed),
             self.gametype
-                .map_or_else(|| "default".to_owned(), |g| g.to_string())
+                .map_or_else(|| "default".to_owned(), |g| g.to_string()),
+            if self.allow_download {
+                " sv_allowDownload=1"
+            } else {
+                ""
+            }
         )
     }
 }
@@ -232,19 +260,7 @@ impl EtldedServer {
         let log_path = std::env::temp_dir().join(format!("{tag}.log"));
         let log = File::create(&log_path).expect("create etlded log");
         let rcon = format!("etgold{port}");
-        let extra = [
-            "+set omnibot_enable 0",
-            "+set g_doWarmup 0",
-            "+set sv_floodprotect 0",
-            "+set g_redlimbotime 2000",
-            "+set g_bluelimbotime 2000",
-            "+set g_inactivity 0",
-            "+set g_spectatorInactivity 0",
-            "+set g_teamForceBalance 0",
-            "+set timelimit 0",
-            "+set sv_allowDownload 0",
-        ]
-        .join(" ");
+        let extra = spec.extra_server_args();
         // Diagnostics hook, e.g. `ETGOLD_LIVE_SERVER_ARGS="+set g_debugMove 2"` makes etlded
         // print `bg_pmove` per-slice traces (stepping, kickoff, land, plane nudges) to its log.
         let extra = match std::env::var("ETGOLD_LIVE_SERVER_ARGS") {
@@ -1858,6 +1874,42 @@ pub struct ProxyStats {
     pub forwarded: u64,
     pub dropped: u64,
     pub reordered: u64,
+    /// Server -> client fragments delivered before an earlier fragment of the same message.
+    pub fragments_reordered: u64,
+}
+
+/// How a [`NetsimProxy`] delivers the server -> client fragments of one netchan message.
+///
+/// Q3 / ET netchan drops any packet whose sequence is not newer than the last one accepted and
+/// cannot reassemble fragments that arrive out of order, so a fragmented message (the
+/// gamestate) is only deliverable if nothing overtakes its fragments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FragmentOrder {
+    /// Fragments share one jitter draw, queue FIFO behind everything already scheduled and
+    /// nothing overtakes them; independent single-datagram messages (snapshots) still reorder.
+    Preserve,
+    /// The fragments of the first `n` fragmented messages are delivered in reverse order (the
+    /// client must drop them without delivering a corrupt message and recover through the
+    /// server's dropped-gamestate retransmission); later ones are preserved.
+    ReverseFirst(usize),
+    /// Every fragment gets its own jitter draw and no ordering barrier: fragments reorder
+    /// freely, which can leave a large message undeliverable.
+    Jitter,
+}
+
+/// [`NetsimProxy`] impairments.
+#[derive(Debug, Clone, Copy)]
+pub struct NetsimConfig {
+    /// Loss percentage in each direction.
+    pub loss_percent: u32,
+    /// Base one-way latency.
+    pub base: Duration,
+    /// Maximum extra random latency (reorders packets).
+    pub jitter: Duration,
+    /// Loss / jitter RNG seed.
+    pub seed: u64,
+    /// Server -> client fragment handling.
+    pub fragment_order: FragmentOrder,
 }
 
 /// Bidirectional UDP proxy between the client and `etlded` applying `netsim::PacketSimulator`
@@ -1871,8 +1923,51 @@ pub struct NetsimProxy {
 
 type Queue = BinaryHeap<Reverse<(Instant, u64, Vec<u8>)>>;
 
+/// `(sequence header, fragment_start, fragment_length)` of a server -> client netchan
+/// fragment (`FRAGMENT_BIT` set, not connectionless); `None` for anything else.
+fn fragment_header(datagram: &[u8]) -> Option<(i32, u16, u16)> {
+    let b = datagram.get(..8)?;
+    let header = i32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    if header == -1 || header >= 0 {
+        return None;
+    }
+    Some((
+        header,
+        u16::from_le_bytes([b[4], b[5]]),
+        u16::from_le_bytes([b[6], b[7]]),
+    ))
+}
+
+/// Downstream ordering constraints of [`FragmentOrder::Preserve`].
+#[derive(Default)]
+struct DownOrder {
+    /// Latest scheduled downstream delivery.
+    last_due: Option<Instant>,
+    /// Latest scheduled netchan fragment: nothing may overtake it.
+    frag_barrier: Option<Instant>,
+}
+
+impl DownOrder {
+    /// Delivery time of a datagram drawn for `due`: never before the last fragment, and a
+    /// fragment never before anything already scheduled.
+    fn due(&mut self, mut due: Instant, fragment: bool) -> Instant {
+        if let Some(barrier) = self.frag_barrier {
+            due = due.max(barrier);
+        }
+        if fragment {
+            if let Some(last) = self.last_due {
+                due = due.max(last);
+            }
+            self.frag_barrier = Some(due);
+        }
+        self.last_due = Some(self.last_due.map_or(due, |l| l.max(due)));
+        due
+    }
+}
+
 impl NetsimProxy {
-    /// Start proxying to `server`.
+    /// Start proxying to `server`, keeping netchan fragments in order
+    /// ([`FragmentOrder::Preserve`]).
     pub fn start(
         server: SocketAddr,
         loss_percent: u32,
@@ -1880,6 +1975,27 @@ impl NetsimProxy {
         jitter: Duration,
         seed: u64,
     ) -> Self {
+        Self::start_with(
+            server,
+            NetsimConfig {
+                loss_percent,
+                base,
+                jitter,
+                seed,
+                fragment_order: FragmentOrder::Preserve,
+            },
+        )
+    }
+
+    /// Start proxying to `server` with `cfg`.
+    pub fn start_with(server: SocketAddr, cfg: NetsimConfig) -> Self {
+        let NetsimConfig {
+            loss_percent,
+            base,
+            jitter,
+            seed,
+            fragment_order,
+        } = cfg;
         let front = UdpSocket::bind("127.0.0.1:0").expect("bind proxy front");
         let back = UdpSocket::bind("127.0.0.1:0").expect("bind proxy back");
         front.set_nonblocking(true).expect("nonblocking");
@@ -1903,9 +2019,16 @@ impl NetsimProxy {
             let mut to_server: Queue = BinaryHeap::new();
             let mut to_client: Queue = BinaryHeap::new();
             let (mut seq, mut last_up, mut last_down) = (0u64, 0u64, 0u64);
-            // Latest scheduled downstream delivery and latest scheduled netchan fragment.
-            let mut last_down_due: Option<Instant> = None;
-            let mut frag_barrier: Option<Instant> = None;
+            let mut order = DownOrder::default();
+            // `FragmentOrder::ReverseFirst`: messages still to reverse and the held fragments of
+            // the one being reversed.
+            let mut reverse_left = match fragment_order {
+                FragmentOrder::ReverseFirst(n) => n,
+                FragmentOrder::Preserve | FragmentOrder::Jitter => 0,
+            };
+            let mut held: Vec<Vec<u8>> = Vec::new();
+            // Last delivered fragment `(sequence header, fragment_start)`.
+            let mut last_fragment: Option<(i32, u16)> = None;
             let mut client: Option<SocketAddr> = None;
             let mut buf = vec![0u8; 65_536];
             while !stop_flag.load(Ordering::Relaxed) {
@@ -1931,31 +2054,43 @@ impl NetsimProxy {
                     let Some(c) = client else { continue };
                     if down.submit(&buf[..n], c, now) == SimVerdict::Drop {
                         stats.dropped += 1;
-                    } else {
-                        seq += 1;
-                        let mut due = now + base + down_jitter;
-                        // Q3 / ET netchan drops any packet whose sequence is not newer than the
-                        // last one accepted and cannot reassemble fragments that arrive out of
-                        // order, so a fragmented message (the gamestate) is only deliverable if
-                        // nothing overtakes its fragments. Keep fragments FIFO behind everything
-                        // already scheduled and let nothing overtake a fragment; independent
-                        // single-datagram messages (snapshots) still reorder freely.
-                        let header = buf
-                            .get(..4)
-                            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                        let fragment = header.is_some_and(|h| h != -1 && h < 0);
-                        if let Some(barrier) = frag_barrier {
-                            due = due.max(barrier);
-                        }
-                        if fragment {
-                            if let Some(last) = last_down_due {
-                                due = due.max(last);
-                            }
-                            frag_barrier = Some(due);
-                        }
-                        last_down_due = Some(last_down_due.map_or(due, |l| l.max(due)));
-                        to_client.push(Reverse((due, seq, buf[..n].to_vec())));
+                        continue;
                     }
+                    let fragment = fragment_header(&buf[..n]);
+                    if fragment_order == FragmentOrder::Jitter {
+                        // No barrier: every datagram (fragment or not) jitters on its own.
+                        seq += 1;
+                        let due = now + base + Duration::from_millis(jitter_ms());
+                        to_client.push(Reverse((due, seq, buf[..n].to_vec())));
+                        continue;
+                    }
+                    if reverse_left > 0
+                        && let Some((header, _, len)) = fragment
+                    {
+                        // A fragment of a newer message while an older one is still held (its
+                        // last fragment was lost): that message is gone, start over.
+                        if held
+                            .first()
+                            .and_then(|h| fragment_header(h))
+                            .is_some_and(|(h, ..)| h != header)
+                        {
+                            held.clear();
+                        }
+                        held.push(buf[..n].to_vec());
+                        if usize::from(len) < etgold_net::FRAGMENT_SIZE {
+                            // Last fragment: deliver the whole message back to front.
+                            reverse_left -= 1;
+                            let due = order.due(now + base + down_jitter, true);
+                            for data in held.drain(..).rev() {
+                                seq += 1;
+                                to_client.push(Reverse((due, seq, data)));
+                            }
+                        }
+                        continue;
+                    }
+                    seq += 1;
+                    let due = order.due(now + base + down_jitter, fragment.is_some());
+                    to_client.push(Reverse((due, seq, buf[..n].to_vec())));
                 }
                 while to_server
                     .peek()
@@ -1979,6 +2114,12 @@ impl NetsimProxy {
                             stats.reordered += 1;
                         }
                         last_down = last_down.max(s);
+                        if let Some((header, start, _)) = fragment_header(&data) {
+                            if last_fragment.is_some_and(|(h, st)| h == header && start < st) {
+                                stats.fragments_reordered += 1;
+                            }
+                            last_fragment = Some((header, start));
+                        }
                         let _ = front.send_to(&data, c);
                         stats.forwarded += 1;
                     }

@@ -38,6 +38,7 @@ player stands on a mover. Failures print per-scenario counts and the first misma
 | `live_stock_map_{oasis,goldrush,fueldump,battery}` | full trajectory set on each stock map |
 | `live_clock_sync_sv_fps_{20,40}` | #50: over 15 s, `cg_time` must fall inside `[snap.server_time, next_snap.server_time]` on at least 99% of frames |
 | `live_netsim_loss_jitter_reorder` | UDP proxy built on `etgold_net::netsim::PacketSimulator`: 10% loss in each direction, 30 ms latency plus 0–60 ms jitter (reorders packets). Requires zero disconnects, zero Netchan / XOR / Huffman errors, and valid delta snapshots again afterwards |
+| `live_netsim_reordered_gamestate_fragments_recover` | #186: the proxy (`FragmentOrder::ReverseFirst(1)`) delivers the first gamestate's netchan fragments back to front. The client must drop it without a corrupt message or protocol error and connect on the server's dropped-gamestate retransmission. `NetsimConfig::fragment_order` also offers `Jitter` (no fragment barrier), and `ServerSpec::allow_download` stops forcing `sv_allowDownload 0` for download tests |
 
 The `etmain` cells need a 64-bit `etmain/qagame.mp.x86_64.so`. Stock 2.60b only ships an i386
 module, so those cells skip with a banner unless `ETGOLD_REQUIRE_ETMAIN=1`.

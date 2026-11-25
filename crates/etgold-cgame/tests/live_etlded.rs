@@ -17,8 +17,8 @@ mod live_support;
 use std::time::Duration;
 
 use live_support::{
-    COVERT_STEN, EtldedServer, LiveSession, NetsimProxy, ServerSpec, SessionOptions,
-    full_scenarios, live_env, mod_available, quick_scenarios, serial,
+    COVERT_STEN, EtldedServer, FragmentOrder, LiveSession, NetsimConfig, NetsimProxy, ServerSpec,
+    SessionOptions, full_scenarios, live_env, mod_available, quick_scenarios, serial,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -324,4 +324,127 @@ fn live_netsim_loss_jitter_reorder() {
     );
     assert_eq!(s.client.state(), etgold_net::ConnectionState::Active);
     s.assert_clean_cgame();
+}
+
+/// #186: a gamestate whose fragments arrive back to front is dropped by the netchan without
+/// delivering a corrupt message, and the server's dropped-gamestate retransmission connects.
+#[test]
+fn live_netsim_reordered_gamestate_fragments_recover() {
+    let test = "live_netsim_reordered_gamestate_fragments_recover";
+    let Some(env) = live_env(test) else { return };
+    let _guard = serial();
+    let spec = ServerSpec::new("legacy", "oasis");
+    let server = EtldedServer::start(&env, &spec);
+    let proxy = NetsimProxy::start_with(
+        server.addr,
+        NetsimConfig {
+            loss_percent: 0,
+            base: Duration::from_millis(10),
+            jitter: Duration::ZERO,
+            seed: 0x0186_f4a9,
+            fragment_order: FragmentOrder::ReverseFirst(1),
+        },
+    );
+    let mut opts = SessionOptions::new(&format!("{test} [{}]", spec.label()), spec.sv_fps);
+    opts.compare = false;
+    opts.tolerate_protocol_errors = true;
+    let mut s = LiveSession::connect(&env, proxy.addr, opts);
+    s.wait_active(Duration::from_secs(60));
+    s.run_for(2_000);
+    let stats = proxy.finish();
+    eprintln!(
+        "[{test}] proxy {stats:?}; gamestates={} protocol_errors={:?}",
+        s.gamestates, s.protocol_errors
+    );
+    assert!(
+        stats.fragments_reordered > 0,
+        "the gamestate was not fragmented / reordered: {stats:?}"
+    );
+    assert!(
+        s.protocol_errors.is_empty(),
+        "reordered fragments surfaced as Netchan / XOR / Huffman errors: {:?}",
+        s.protocol_errors
+    );
+    assert!(s.disconnects.is_empty(), "disconnected: {:?}", s.disconnects);
+    assert_eq!(s.gamestates, 1, "exactly the retransmitted gamestate was parsed");
+    assert_eq!(s.client.state(), etgold_net::ConnectionState::Active);
+    s.assert_clean_cgame();
+}
+
+/// The proxy reorders the fragments of the first fragmented message only (no `etlded` needed).
+#[test]
+fn netsim_proxy_reverses_the_first_fragmented_message_only() {
+    use std::net::UdpSocket;
+
+    let server = UdpSocket::bind("127.0.0.1:0").expect("bind fake server");
+    let client = UdpSocket::bind("127.0.0.1:0").expect("bind fake client");
+    for socket in [&server, &client] {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+    }
+    let proxy = NetsimProxy::start_with(
+        server.local_addr().expect("server addr"),
+        NetsimConfig {
+            loss_percent: 0,
+            base: Duration::ZERO,
+            jitter: Duration::ZERO,
+            seed: 1,
+            fragment_order: FragmentOrder::ReverseFirst(1),
+        },
+    );
+    // The client speaks first so the proxy learns where to deliver downstream traffic.
+    client.send_to(b"hello", proxy.addr).expect("client send");
+    let mut buf = [0u8; 2048];
+    let (_, back) = server.recv_from(&mut buf).expect("forwarded client packet");
+
+    let fragment = |sequence: u32, start: u16, len: u16| {
+        let mut datagram = (sequence | etgold_net::FRAGMENT_BIT).to_le_bytes().to_vec();
+        datagram.extend_from_slice(&start.to_le_bytes());
+        datagram.extend_from_slice(&len.to_le_bytes());
+        datagram.extend_from_slice(&[0xAB; 8]);
+        datagram
+    };
+    let full = u16::try_from(etgold_net::FRAGMENT_SIZE).expect("FRAGMENT_SIZE fits u16");
+    for sequence in [5u32, 6] {
+        for (start, len) in [(0, full), (full, full), (2 * full, 10)] {
+            server
+                .send_to(&fragment(sequence, start, len), back)
+                .expect("server send");
+        }
+    }
+    let mut received = Vec::new();
+    for _ in 0..6 {
+        let (n, _) = client.recv_from(&mut buf).expect("delivered fragment");
+        assert!(n >= 8);
+        let header = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
+        let sequence = header & !etgold_net::FRAGMENT_BIT;
+        received.push((sequence, u16::from_le_bytes([buf[4], buf[5]])));
+    }
+    let stats = proxy.finish();
+    assert_eq!(
+        received,
+        vec![
+            (5, 2 * full),
+            (5, full),
+            (5, 0),
+            (6, 0),
+            (6, full),
+            (6, 2 * full),
+        ]
+    );
+    assert_eq!(stats.fragments_reordered, 2, "{stats:?}");
+}
+
+/// `sv_allowDownload` is a per-test option, off by default.
+#[test]
+fn server_args_allow_downloads_only_when_requested() {
+    let mut spec = ServerSpec::new("legacy", "oasis");
+    assert!(spec.extra_server_args().contains("+set sv_allowDownload 0"));
+    assert!(!spec.label().contains("sv_allowDownload"));
+    spec.allow_download = true;
+    let args = spec.extra_server_args();
+    assert!(args.contains("+set sv_allowDownload 1"), "{args}");
+    assert!(!args.contains("sv_allowDownload 0"), "{args}");
+    assert!(spec.label().contains("sv_allowDownload=1"));
 }

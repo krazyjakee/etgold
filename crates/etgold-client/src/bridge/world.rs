@@ -21,7 +21,7 @@ use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, InterpolatedEntity, ItemType, Team as CgTeam,
     angles_to_axis, attach_to_tag, item_by_index,
 };
-use etgold_models::{Md3Model, MdsModel, character_file};
+use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose, character_file};
 use etgold_net::EntityState;
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
 use tracing::debug;
@@ -29,13 +29,15 @@ use tracing::debug;
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::ClearLoopingSoundsEvent;
-use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
+use crate::render::characters::player_capsule_material;
 use crate::render::flares::FLARE_TEXTURE;
+use crate::render::gamemodels::ModelLods;
 use crate::render::lighting::LightgridLit;
-use crate::render::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
+use crate::render::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
 use crate::render::models::{
     ModelMaterial, Q3ModelAssetCtx, et_scale_to_bevy, md3_parts_q3, mds_parts_q3,
-    update_bevy_mesh_in_place,
+    update_bevy_mesh_positions_normals_in_place,
 };
 use crate::render::presets::RenderSettings;
 use crate::render::weapons::{EF_NODRAW, WeaponAssetCache};
@@ -369,12 +371,69 @@ const SCRIPTED_DLIGHT_LUMENS: f32 = 60_000.0;
 pub struct SpottedLandmineHighlight;
 
 /// Runtime animation state for a spawned legacy `.mds` skeletal entity so frame updates skin
-/// vertex buffers in place without reallocating `Mesh` assets.
+/// vertex buffers in place without reallocating `Mesh` assets or scratch buffers (#205).
 #[derive(Component, Debug)]
 pub struct MdsModelInstance {
     model: Arc<MdsModel>,
     surfaces: Vec<(usize, Handle<Mesh>)>,
     last_frame: usize,
+    /// Reused bone palette of the last evaluated frame.
+    pose: SkeletonPose,
+    /// Reused skinned positions / normals of one surface.
+    positions: Vec<glam::Vec3>,
+    normals: Vec<glam::Vec3>,
+}
+
+impl MdsModelInstance {
+    fn new(model: Arc<MdsModel>, surfaces: Vec<(usize, Handle<Mesh>)>) -> Self {
+        Self {
+            model,
+            surfaces,
+            last_frame: 0,
+            pose: SkeletonPose {
+                bone_matrices: Vec::new(),
+            },
+            positions: Vec::new(),
+            normals: Vec::new(),
+        }
+    }
+
+    /// Skins every surface at `frame` into its mesh in place (`false` when the pose fails).
+    fn skin_frame(&mut self, frame: usize, meshes: &mut Assets<Mesh>) -> bool {
+        let Self {
+            model,
+            surfaces,
+            pose,
+            positions,
+            normals,
+            ..
+        } = self;
+        if model
+            .evaluate_pose_into(
+                frame,
+                frame,
+                0.0,
+                frame,
+                frame,
+                0.0,
+                glam::Vec3::ZERO,
+                &mut pose.bone_matrices,
+            )
+            .is_err()
+        {
+            return false;
+        }
+        for (surf_idx, handle) in surfaces.iter() {
+            if model
+                .skin_surface_into(*surf_idx, pose, positions, normals)
+                .is_ok()
+                && let Some(mut mesh) = meshes.get_mut(handle)
+            {
+                update_bevy_mesh_positions_normals_in_place(&mut mesh, positions, normals);
+            }
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -552,9 +611,18 @@ struct LiveAssets {
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
     /// Parsed `.md3` / `.mdc` models whose tags carry `CS_TAGCONNECTS` children.
     tag_models: HashMap<String, Option<Arc<Md3Model>>>,
-    /// Cached frame-0 static MD3/MDC meshes and template materials keyed by
+    /// Cached frame-0 static MD3/MDC LOD meshes and template materials keyed by
     /// `(lowercase_model_path, lowercase_skin_path)`.
-    static_models: HashMap<(String, String), Vec<(Handle<Mesh>, ModelMaterial)>>,
+    static_models: HashMap<(String, String), Arc<LiveModelParts>>,
+}
+
+/// Frame-0 meshes and shared template materials of a vertex model and its `_1` / `_2` LODs.
+#[derive(Debug, Default)]
+struct LiveModelParts {
+    /// Parts per LOD (`lods[0]` = full detail); empty when the model failed to load.
+    lods: Vec<Vec<(Handle<Mesh>, ModelMaterial)>>,
+    /// Unscaled frame-0 bounding radius of the full-detail model (`R_ComputeLOD`).
+    radius: f32,
 }
 
 impl LiveAssets {
@@ -640,6 +708,8 @@ pub struct LiveWorld {
     spawned: HashMap<i32, (Entity, LiveVisual)>,
     /// Pooled scripted `CS_DLIGHTS` point lights by entity number.
     dlights: HashMap<i32, Entity>,
+    /// ET origin each live entity's [`PvsCluster`] was last computed at.
+    pvs_anchors: HashMap<i32, glam::Vec3>,
     assets: LiveAssets,
     was_active: bool,
 }
@@ -656,6 +726,16 @@ pub fn model_rotation(angles_deg: glam::Vec3) -> Quat {
 pub fn vertical_fov_rad(fov_x_deg: f32, aspect: f32) -> f32 {
     let half_x = (fov_x_deg.clamp(1.0, 179.0) * 0.5).to_radians();
     2.0 * (half_x.tan() / aspect.max(0.01)).atan()
+}
+
+/// [`player_capsule_material`] cache key of `team`.
+const fn team_key(team: CgTeam) -> &'static str {
+    match team {
+        CgTeam::Axis => "axis",
+        CgTeam::Allies => "allies",
+        CgTeam::Spectator => "spectator",
+        CgTeam::Free => "free",
+    }
 }
 
 fn team_color(team: CgTeam) -> Color {
@@ -738,66 +818,120 @@ pub struct WorldModelAssets<'w> {
     images: ResMut<'w, Assets<Image>>,
     textures: ResMut<'w, TextureCache>,
     settings: Res<'w, RenderSettings>,
+    material_cache: ResMut<'w, ModelMaterialCache>,
+    /// BSP for live entity PVS clusters (#214).
+    loaded_map: Option<Res<'w, LoadedMapAssets>>,
 }
 
-/// Static frame-0 meshes of `path` routed through [`Q3EnhancedMaterial`] when scripted in
-/// `ShaderLibrary`, cached per `(model_path, skin_path)` in [`LiveAssets`] so projectiles,
-/// pickups, and props share GPU vertex buffers. Lightgrid-lit materials are cloned per instance so
-/// per-entity BSP lightgrid tinting never mutates cached template materials.
-fn model_children_q3(
+/// Static frame-0 meshes of `path` and its LODs (`Md3LodSet`) routed through
+/// [`Q3EnhancedMaterial`] when scripted in `ShaderLibrary`, cached per `(model_path, skin_path)`
+/// in [`LiveAssets`] so projectiles, pickups, and props share GPU vertex buffers and the shared
+/// [`ModelMaterialCache`] template materials (#206). Lightgrid lighting swaps in shared variants
+/// from one [`LightgridLit`] on the entity root, so templates are never cloned per instance.
+fn model_parts_q3(
     assets: &mut LiveAssets,
     weapons: &mut WeaponAssetCache,
     ctx: &mut Q3ModelAssetCtx<'_>,
     path: &str,
     skin: Option<&str>,
-    local: Transform,
-) -> Vec<(Handle<Mesh>, ModelMaterial, Transform)> {
+) -> Arc<LiveModelParts> {
     let Some(vfs) = ctx.vfs else {
-        return Vec::new();
+        return Arc::default();
     };
     let key = (
         path.to_ascii_lowercase(),
         skin.unwrap_or_default().to_ascii_lowercase(),
     );
-    if !assets.static_models.contains_key(&key) {
-        let built = weapons
-            .model(vfs, path)
-            .map(|model| {
-                let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
-                md3_parts_q3(&model, 0, skin_map.as_deref(), ctx)
-            })
-            .unwrap_or_default();
-        assets.static_models.insert(key.clone(), built);
+    if let Some(parts) = assets.static_models.get(&key) {
+        return Arc::clone(parts);
     }
-    let Some(template) = assets.static_models.get(&key) else {
-        return Vec::new();
-    };
-    template
-        .iter()
-        .map(|(mesh, mat)| {
-            let instance_mat = if mat.receives_lightgrid(ctx.materials, ctx.q3_materials) {
-                mat.clone_for_instance(ctx.materials, ctx.q3_materials, ctx.material_animations)
-            } else {
-                mat.clone()
-            };
-            (mesh.clone(), instance_mat, local)
+    let built = Md3LodSet::load_from_vfs(vfs, path)
+        .map_err(|err| debug!(path, %err, "failed to load live entity model"))
+        .ok()
+        .map(|set| {
+            let skin_map = skin.and_then(|s| weapons.skin(vfs, s));
+            let mut lods: Vec<_> = set
+                .lods
+                .iter()
+                .map(|model| md3_parts_q3(model, 0, skin_map.as_deref(), ctx))
+                .collect();
+            // A LOD without drawable surfaces would make the model vanish at that distance.
+            if let Some(empty) = lods.iter().position(Vec::is_empty) {
+                lods.truncate(empty);
+            }
+            LiveModelParts {
+                lods,
+                radius: set.radius(0, glam::Vec3::ONE),
+            }
         })
-        .collect()
+        .unwrap_or_default();
+    let built = Arc::new(built);
+    assets.static_models.insert(key, Arc::clone(&built));
+    built
 }
 
+/// Spawns one child per surface of `surfaces` under `parent`; `true` if any receives lightgrid
+/// lighting (its template is swapped for the shared lightgrid variant).
+fn spawn_surfaces(
+    commands: &mut Commands,
+    ctx: &Q3ModelAssetCtx<'_>,
+    parent: Entity,
+    surfaces: &[(Handle<Mesh>, ModelMaterial)],
+    local: Transform,
+    shadow_caster: bool,
+) -> bool {
+    let mut any_lit = false;
+    for (mesh, material) in surfaces {
+        let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+        any_lit |= lit;
+        material.spawn_lightgrid_child(commands, mesh.clone(), local, parent, shadow_caster, lit);
+    }
+    any_lit
+}
+
+/// Spawns `parts` under `root` at `local`: one child per surface, or one level entity per LOD
+/// driven by [`ModelLods`] (`render::gamemodels::update_model_lods_system`). Lit surfaces carry
+/// their template and share one [`LightgridLit`] on `root`. Returns `false` when the model has
+/// no drawable surface.
 fn spawn_model_children(
     commands: &mut Commands,
     root: Entity,
     ctx: &Q3ModelAssetCtx<'_>,
-    children: Vec<(Handle<Mesh>, ModelMaterial, Transform)>,
+    parts: &LiveModelParts,
+    local: Transform,
+    root_scale: Vec3,
     shadow_caster: bool,
-) {
-    for (mesh, material, local) in children {
-        let lit = material
-            .receives_lightgrid(ctx.materials, ctx.q3_materials)
-            .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
-        material.spawn_child(commands, mesh, local, root, shadow_caster, lit);
+) -> bool {
+    let Some(first) = parts.lods.first().filter(|lod| !lod.is_empty()) else {
+        return false;
+    };
+    let mut any_lit = false;
+    if parts.lods.len() < 2 {
+        any_lit = spawn_surfaces(commands, ctx, root, first, local, shadow_caster);
+    } else {
+        let mut levels = Vec::with_capacity(parts.lods.len());
+        for (lod, meshes) in parts.lods.iter().enumerate() {
+            let visibility = if lod == 0 {
+                Visibility::Inherited
+            } else {
+                Visibility::Hidden
+            };
+            let level = commands
+                .spawn((Transform::IDENTITY, visibility, ChildOf(root)))
+                .id();
+            any_lit |= spawn_surfaces(commands, ctx, level, meshes, local, shadow_caster);
+            levels.push(level);
+        }
+        commands.entity(root).insert(ModelLods {
+            levels,
+            radius: parts.radius * root_scale.abs().max_element(),
+            active: 0,
+        });
     }
+    if any_lit {
+        commands.entity(root).insert(LightgridLit::new());
+    }
+    true
 }
 
 fn spawn_landmine_highlight_ring(
@@ -844,6 +978,8 @@ fn spawn_visual(
     visual: &LiveVisual,
     entity_num: i32,
     transform: Transform,
+    pvs: PvsCluster,
+    shadow_caster: bool,
 ) -> Entity {
     let root = commands
         .spawn((
@@ -851,6 +987,7 @@ fn spawn_visual(
             LiveEntity { entity_num },
             transform,
             Visibility::Inherited,
+            pvs,
         ))
         .id();
 
@@ -874,27 +1011,25 @@ fn spawn_visual(
                         .add(Capsule3d::new(PLAYER_RADIUS, PLAYER_CAPSULE_LENGTH))
                 })
                 .clone();
-            let base_color = team_color(*team);
-            let material = ctx.materials.add(StandardMaterial {
-                base_color,
-                perceptual_roughness: 0.8,
-                ..default()
-            });
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
+            // One shared material per team (#206), lit through the capsule's own template.
+            let material = player_capsule_material(ctx, team_key(*team), team_color(*team));
+            material.spawn_child(
+                commands,
+                mesh,
                 Transform::from_xyz(0.0, PLAYER_CENTER_HEIGHT, 0.0),
-                LightgridLit::new(base_color),
-                ChildOf(root),
-            ));
+                root,
+                true,
+                Some(LightgridLit::new()),
+            );
         }
         LiveVisual::Missile(path) | LiveVisual::SpottedLandmine(path) => {
             let spotted = matches!(visual, LiveVisual::SpottedLandmine(_));
-            let parts = path
-                .as_deref()
-                .map(|p| model_children_q3(assets, weapons, ctx, p, None, Transform::IDENTITY))
-                .unwrap_or_default();
-            if parts.is_empty() {
+            let spawned = path.as_deref().is_some_and(|p| {
+                let parts = model_parts_q3(assets, weapons, ctx, p, None);
+                let local = Transform::IDENTITY;
+                spawn_model_children(commands, root, ctx, &parts, local, transform.scale, false)
+            });
+            if !spawned {
                 let mesh = assets
                     .missile_mesh
                     .get_or_insert_with(|| ctx.meshes.add(Sphere::new(2.0)))
@@ -926,18 +1061,19 @@ fn spawn_visual(
                     Mesh3d(mesh),
                     MeshMaterial3d(material),
                     Transform::IDENTITY,
+                    NotShadowCaster,
                     ChildOf(root),
                 ));
-            } else {
-                spawn_model_children(commands, root, ctx, parts, true);
             }
             if spotted {
                 spawn_landmine_highlight_ring(commands, assets, ctx, root);
             }
         }
         LiveVisual::Model(path) => {
-            let parts = model_children_q3(assets, weapons, ctx, path, None, Transform::IDENTITY);
-            spawn_model_children(commands, root, ctx, parts, true);
+            let parts = model_parts_q3(assets, weapons, ctx, path, None);
+            let local = Transform::IDENTITY;
+            let scale = transform.scale;
+            spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
         }
         LiveVisual::MdsModel(path) => {
             if let Some(vfs) = ctx.vfs
@@ -945,28 +1081,25 @@ fn spawn_visual(
             {
                 let parts = mds_parts_q3(&model, 0, None, ctx);
                 let mut surfaces = Vec::with_capacity(parts.len());
+                let mut any_lit = false;
                 for (surf_idx, mesh, material) in parts {
-                    let lit = material
-                        .receives_lightgrid(ctx.materials, ctx.q3_materials)
-                        .then(|| {
-                            LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials))
-                        });
-                    material.spawn_child(
+                    let lit = material.receives_lightgrid(ctx.materials, ctx.q3_materials);
+                    any_lit |= lit;
+                    material.spawn_lightgrid_child(
                         commands,
                         mesh.clone(),
                         Transform::IDENTITY,
                         root,
-                        true,
+                        shadow_caster,
                         lit,
                     );
                     surfaces.push((surf_idx, mesh));
                 }
+                if any_lit {
+                    commands.entity(root).insert(LightgridLit::new());
+                }
                 if !surfaces.is_empty() {
-                    commands.entity(root).insert(MdsModelInstance {
-                        model,
-                        surfaces,
-                        last_frame: 0,
-                    });
+                    commands.entity(root).insert(MdsModelInstance::new(model, surfaces));
                 }
             }
         }
@@ -977,8 +1110,9 @@ fn spawn_visual(
                 .and_then(|vfs| weapons.model(vfs, stand))
                 .and_then(|m| m.interpolate_tag("tag_stand", 0, 0, 0.0))
                 .map_or(Transform::IDENTITY, |tag| tag_transform_to_bevy(&tag));
-            let parts = model_children_q3(assets, weapons, ctx, model, None, local);
-            spawn_model_children(commands, root, ctx, parts, true);
+            let parts = model_parts_q3(assets, weapons, ctx, model, None);
+            let scale = transform.scale;
+            spawn_model_children(commands, root, ctx, &parts, local, scale, shadow_caster);
         }
         LiveVisual::Beam { color_rgb } => {
             let mesh = assets
@@ -1338,6 +1472,44 @@ fn resolve_tag_attachment(
     Some(pose)
 }
 
+/// Padding (Quake units) of a live entity's PVS box: its clusters stay conservative while it
+/// drifts up to [`LIVE_PVS_REFRESH_DIST`] from where they were computed.
+const LIVE_PVS_PAD: f32 = 64.0;
+/// Distance a live entity moves before its [`PvsCluster`] is recomputed.
+const LIVE_PVS_REFRESH_DIST: f32 = 32.0;
+
+/// PVS clusters of a live entity at ET `origin` with local `(mins, maxs)` (#214), padded by
+/// [`LIVE_PVS_PAD`]; outside the clustered world it stays visible from everywhere.
+fn live_pvs_cluster(
+    bsp: &BspMap,
+    origin: glam::Vec3,
+    (mins, maxs): (glam::Vec3, glam::Vec3),
+) -> PvsCluster {
+    let pad = glam::Vec3::splat(LIVE_PVS_PAD);
+    PvsCluster::from_clusters(bsp.box_clusters(origin + mins - pad, origin + maxs + pad))
+}
+
+/// Recomputes `pvs` in place once the entity moved [`LIVE_PVS_REFRESH_DIST`] from its anchor,
+/// writing (and so flagging `Changed<PvsCluster>`) only when the clusters differ.
+fn refresh_live_pvs(
+    bsp: &BspMap,
+    anchors: &mut HashMap<i32, glam::Vec3>,
+    entity_num: i32,
+    origin: glam::Vec3,
+    bounds: (glam::Vec3, glam::Vec3),
+    pvs: &mut Mut<PvsCluster>,
+) {
+    let anchor = anchors.entry(entity_num).or_insert(origin);
+    if anchor.distance_squared(origin) <= LIVE_PVS_REFRESH_DIST * LIVE_PVS_REFRESH_DIST {
+        return;
+    }
+    *anchor = origin;
+    let next = live_pvs_cluster(bsp, origin, bounds);
+    if pvs.clusters != next.clusters {
+        **pvs = next;
+    }
+}
+
 /// `PostUpdate`: spawns, moves, and despawns live entities and brush movers from
 /// `CGameRenderEvent::EntitySync`.
 #[allow(clippy::too_many_arguments)]
@@ -1351,8 +1523,8 @@ pub fn sync_live_entities_system(
     mut characters: ResMut<CharacterCache>,
     mut weapons: ResMut<WeaponAssetCache>,
     mut anim_states: Query<&mut CharacterAnimState>,
-    mut mds_instances: Query<&mut MdsModelInstance>,
-    mut transforms: Query<&mut Transform, With<LiveEntity>>,
+    mut mds_instances: Query<(&mut MdsModelInstance, &InheritedVisibility)>,
+    mut transforms: Query<(&mut Transform, &mut PvsCluster), With<LiveEntity>>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility), Without<LiveEntity>>,
     mut dlights: ScriptedDlightQuery<'_, '_>,
     mut clear_loops: MessageWriter<ClearLoopingSoundsEvent>,
@@ -1364,6 +1536,7 @@ pub fn sync_live_entities_system(
             for (_, (entity, _)) in world.spawned.drain() {
                 commands.entity(entity).despawn();
             }
+            world.pvs_anchors.clear();
             for (_, entity) in world.dlights.drain() {
                 commands.entity(entity).despawn();
             }
@@ -1391,7 +1564,9 @@ pub fn sync_live_entities_system(
         vfs: vfs.as_ref().map(|r| &*r.vfs),
         shaders: vfs.as_ref().map(|r| &*r.shaders),
         settings: &model_assets.settings,
+        material_cache: Some(&mut *model_assets.material_cache),
     };
+    let bsp = model_assets.loaded_map.as_ref().and_then(|m| m.bsp.as_deref());
     let scratch = &mut *scratch;
     let interp_slice = session.cgame.interpolated_entities();
     scratch.interpolated.clear();
@@ -1767,10 +1942,28 @@ pub fn sync_live_entities_system(
             .with_scale(scale);
         scratch.seen.insert(*entity_num);
 
+        // PVS box of the entity (#214): beams and spotlight cones reach far beyond it.
+        let long_range = matches!(kind, EntityVisualKind::Beam | EntityVisualKind::Spotlight);
+        let pvs_bounds = (!long_range).then(|| {
+            state.map_or(
+                (glam::Vec3::splat(-8.0), glam::Vec3::splat(8.0)),
+                |s| unpack_entity_bbox(s, bsp),
+            )
+        });
         let needs_spawn = match world.spawned.get(entity_num) {
             Some((entity, existing)) if existing.matches(&visual) => {
-                if let Ok(mut t) = transforms.get_mut(*entity) {
+                if let Ok((mut t, mut pvs)) = transforms.get_mut(*entity) {
                     t.set_if_neq(transform);
+                    if let (Some(bsp), Some((mins, maxs))) = (bsp, pvs_bounds) {
+                        refresh_live_pvs(
+                            bsp,
+                            &mut world.pvs_anchors,
+                            *entity_num,
+                            *origin,
+                            (mins, maxs),
+                            &mut pvs,
+                        );
+                    }
                 }
                 false
             }
@@ -1782,6 +1975,13 @@ pub fn sync_live_entities_system(
         };
         if needs_spawn {
             let owned_visual = visual.into_owned();
+            world.pvs_anchors.insert(*entity_num, *origin);
+            let pvs = match (bsp, pvs_bounds) {
+                (Some(bsp), Some(bounds)) => live_pvs_cluster(bsp, *origin, bounds),
+                _ => PvsCluster::from_clusters(Vec::new()),
+            };
+            // Projectiles, landmines and pickups are too small for the shadow cascades (#213).
+            let shadow_caster = !matches!(kind, EntityVisualKind::Missile | EntityVisualKind::Item);
             let entity = spawn_visual(
                 &mut commands,
                 &mut world.assets,
@@ -1791,6 +1991,8 @@ pub fn sync_live_entities_system(
                 &owned_visual,
                 *entity_num,
                 transform,
+                pvs,
+                shadow_caster,
             );
             debug!(entity_num, e_type, visual = ?owned_visual, "spawned live entity");
             world.spawned.insert(*entity_num, (entity, owned_visual));
@@ -1823,31 +2025,17 @@ pub fn sync_live_entities_system(
                 );
             }
         }
-        // Update animated `.mds` skeletal entity frames in place when `state.frame` advances.
+        // Update animated `.mds` skeletal entity frames in place when `state.frame` advances,
+        // reusing the instance's pose and vertex scratch (#205). Hidden (PVS-culled or
+        // otherwise invisible) instances keep their old frame and catch up once visible.
         if let Some((entity, LiveVisual::MdsModel(_))) = world.spawned.get(entity_num)
             && let Some(s) = state
-            && let Ok(mut inst) = mds_instances.get_mut(*entity)
+            && let Ok((mut inst, visible)) = mds_instances.get_mut(*entity)
+            && visible.get()
         {
             let target_frame =
                 (s.frame.max(0) as usize).min(inst.model.frames.len().saturating_sub(1));
-            if target_frame != inst.last_frame
-                && let Ok(pose) = inst.model.evaluate_pose(
-                    target_frame,
-                    target_frame,
-                    0.0,
-                    target_frame,
-                    target_frame,
-                    0.0,
-                    glam::Vec3::ZERO,
-                )
-            {
-                for (surf_idx, handle) in &inst.surfaces {
-                    if let Ok(eval) = inst.model.skin_surface(*surf_idx, &pose)
-                        && let Some(mut mesh) = ctx.meshes.get_mut(handle)
-                    {
-                        update_bevy_mesh_in_place(&mut mesh, &eval);
-                    }
-                }
+            if target_frame != inst.last_frame && inst.skin_frame(target_frame, ctx.meshes) {
                 inst.last_frame = target_frame;
             }
         }
@@ -1860,6 +2048,7 @@ pub fn sync_live_entities_system(
         }
         keep
     });
+    world.pvs_anchors.retain(|num, _| world.spawned.contains_key(num));
 
     // Scripted `CS_DLIGHTS` light styles: one pooled point light per lit entity, despawned as
     // soon as the cgame stops emitting it (switched off, out of the snapshot, map change).
@@ -2625,6 +2814,79 @@ mod tests {
             resolve(107),
             Some((glam::Vec3::new(1.0, 2.0, 3.0), glam::Vec3::ZERO))
         );
+    }
+
+    #[test]
+    fn live_models_spawn_lod_levels_sharing_one_root_lightgrid() {
+        use bevy::ecs::world::CommandQueue;
+
+        use crate::render::lighting::LightgridTemplate;
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let lit = ModelMaterial::Standard(std_mats.add(StandardMaterial::default()));
+        let glow = ModelMaterial::Standard(std_mats.add(StandardMaterial {
+            unlit: true,
+            ..default()
+        }));
+        let ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: None,
+            settings: &settings,
+            material_cache: None,
+        };
+        let parts = LiveModelParts {
+            lods: vec![
+                vec![(mesh.clone(), lit.clone()), (mesh.clone(), glow)],
+                vec![(mesh, lit)],
+            ],
+            radius: 10.0,
+        };
+
+        let mut world = World::new();
+        let mut queue = CommandQueue::default();
+        let (root, bare) = {
+            let mut commands = Commands::new(&mut queue, &world);
+            let root = commands.spawn(Transform::IDENTITY).id();
+            let local = Transform::IDENTITY;
+            let scale = Vec3::splat(2.0);
+            let ok = spawn_model_children(&mut commands, root, &ctx, &parts, local, scale, false);
+            assert!(ok);
+            let bare = commands.spawn(Transform::IDENTITY).id();
+            let empty = LiveModelParts::default();
+            let none = spawn_model_children(&mut commands, bare, &ctx, &empty, local, scale, true);
+            assert!(!none, "no drawable surface");
+            (root, bare)
+        };
+        queue.apply(&mut world);
+
+        let lods = world.get::<ModelLods>(root).expect("multi-LOD root").clone();
+        assert_eq!(lods.levels.len(), 2);
+        assert!((lods.radius - 20.0).abs() < 1e-5, "radius scales with the entity");
+        assert_eq!(world.get::<Visibility>(lods.levels[0]), Some(&Visibility::Inherited));
+        assert_eq!(world.get::<Visibility>(lods.levels[1]), Some(&Visibility::Hidden));
+        assert!(world.get::<LightgridLit>(root).is_some(), "one lightgrid sample per root");
+        assert!(world.get::<LightgridLit>(bare).is_none());
+
+        let mut surfaces = world.query::<(&Mesh3d, Has<LightgridTemplate>, Has<NotShadowCaster>)>();
+        let surfaces: Vec<_> = surfaces.iter(&world).map(|(_, t, n)| (t, n)).collect();
+        assert_eq!(surfaces.len(), 3);
+        assert_eq!(surfaces.iter().filter(|(template, _)| *template).count(), 2);
+        assert!(surfaces.iter().all(|(_, no_shadow)| *no_shadow));
+        assert_eq!(team_key(CgTeam::Axis), "axis");
+        assert_eq!(team_key(CgTeam::Allies), "allies");
     }
 
     #[derive(Resource, Default)]
