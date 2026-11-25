@@ -21,6 +21,7 @@ pub mod lighting;
 pub mod material;
 pub mod models;
 pub mod multiview;
+pub mod occlusion;
 pub mod overhead;
 pub mod presets;
 pub mod shader_remap;
@@ -141,6 +142,7 @@ impl Plugin for EtRenderPlugin {
             MaterialPlugin::<Q3EnhancedMaterial>::default(),
             MaterialPlugin::<SkyMaterial>::default(),
             overhead::OverheadSpritesPlugin,
+            occlusion::WorldOcclusionPlugin,
         ));
         if !app.is_plugin_added::<WireframePlugin>() {
             app.add_plugins(WireframePlugin::default());

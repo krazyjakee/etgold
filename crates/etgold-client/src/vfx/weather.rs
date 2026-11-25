@@ -15,6 +15,7 @@ use etgold_shader::ShaderLibrary;
 use serde::{Deserialize, Serialize};
 
 use crate::render::SkyPortalCamera;
+use crate::render::occlusion::WorldViewOcclusion;
 use crate::vfx::et_pos_to_bevy;
 use crate::vfx::particles::VfxQuality;
 
@@ -781,6 +782,7 @@ pub fn tick_weather_particles(
         Option<&mut EffectProperties>,
     )>,
     legacy_particles: Query<Entity, With<WeatherParticle>>,
+    occlusion: Option<Res<WorldViewOcclusion>>,
 ) {
     for entity in &legacy_particles {
         commands.entity(entity).despawn();
@@ -796,6 +798,22 @@ pub fn tick_weather_particles(
     let Some(assets) = assets else {
         return;
     };
+
+    // Behind an opaque menu / RoQ cinematic no world camera renders (#209): pause emission in
+    // place (no viewer to follow, no new emitter) until the view is visible again.
+    if occlusion
+        .as_deref()
+        .is_some_and(WorldViewOcclusion::is_occluded)
+    {
+        for (_, _, _, maybe_spawner, _) in &mut emitters {
+            if let Some(mut spawner) = maybe_spawner
+                && spawner.active
+            {
+                spawner.active = false;
+            }
+        }
+        return;
+    }
 
     let viewer = cameras
         .iter()
@@ -1173,6 +1191,60 @@ mod tests {
         app.update();
         let mut emitters_after = app.world_mut().query::<&WeatherEmitter>();
         assert_eq!(emitters_after.iter(app.world()).count(), 0);
+    }
+
+    #[test]
+    fn occluded_world_pauses_weather_emitter_until_visible() {
+        let bsp = minimal_bsp_with_roof_and_courtyard();
+        let mut app = App::new();
+        app.init_resource::<Assets<EffectAsset>>()
+            .insert_resource(WeatherConfig {
+                kind: WeatherKind::Rain,
+                ..default()
+            })
+            .init_resource::<VfxQuality>()
+            .insert_resource(SkyCeilingMap::from_bsp(&bsp, 16.0))
+            .insert_resource(WorldViewOcclusion::with_occluded(true))
+            .add_systems(Startup, init_weather_assets)
+            .add_systems(Update, tick_weather_particles);
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from(Transform::from_translation(et_pos_to_bevy(
+                glam::Vec3::new(200.0, 200.0, 48.0),
+            ))),
+        ));
+        let spawners = |app: &mut App| -> Vec<(bool, Vec3)> {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<(&EffectSpawner, &Transform), With<WeatherEmitter>>();
+            q.iter(app.world())
+                .map(|(s, tf)| (s.active, tf.translation))
+                .collect()
+        };
+
+        // Behind an opaque menu no GPU emitter is created.
+        app.update();
+        assert!(spawners(&mut app).is_empty());
+
+        // Visible: one active emitter.
+        app.insert_resource(WorldViewOcclusion::with_occluded(false));
+        app.update();
+        let visible = spawners(&mut app);
+        assert_eq!(visible.len(), 1);
+        assert!(visible[0].0);
+
+        // Occluded again (cinematic): emission pauses in place.
+        app.insert_resource(WorldViewOcclusion::with_occluded(true));
+        app.update();
+        let paused = spawners(&mut app);
+        assert_eq!(paused.len(), 1);
+        assert!(!paused[0].0);
+        assert_eq!(paused[0].1, visible[0].1);
+
+        // And resumes once the view is visible.
+        app.insert_resource(WorldViewOcclusion::with_occluded(false));
+        app.update();
+        assert!(spawners(&mut app)[0].0);
     }
 
     #[test]

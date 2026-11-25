@@ -570,12 +570,22 @@ fn main() {
     app.run();
 }
 
-fn setup_initial_camera(mut commands: Commands, settings: Res<RenderSettings>) {
+fn setup_initial_camera(
+    mut commands: Commands,
+    settings: Res<RenderSettings>,
+    egui_settings: Option<ResMut<bevy_egui::EguiGlobalSettings>>,
+) {
     spawn_freecam_camera(
         &mut commands,
         Transform::from_xyz(0.0, 64.0, 128.0).looking_at(Vec3::ZERO, Vec3::Y),
         &settings,
     );
+    // UI and egui live on their own SDR camera so the world camera can idle behind opaque
+    // menus and cinematics (#209); keep egui from also claiming the world camera.
+    if let Some(mut egui_settings) = egui_settings {
+        egui_settings.auto_create_primary_context = false;
+    }
+    crate::render::occlusion::spawn_ui_camera(&mut commands);
 }
 
 fn apply_launch_args_system(

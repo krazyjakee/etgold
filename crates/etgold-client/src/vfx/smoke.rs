@@ -13,6 +13,7 @@ use etgold_bsp::BspMap;
 
 use crate::render::bsp_loader::PvsCluster;
 use crate::render::coords::bevy_to_et_pos;
+use crate::render::occlusion::WorldViewOcclusion;
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
@@ -409,23 +410,30 @@ pub fn spawn_smoke_plume(
         .id()
 }
 
-/// Advances active smoke plume lifetimes, halts new particle emission during tail fade-out,
-/// and despawns expired plumes cleanly.
+/// Advances active smoke plume lifetimes, halts new particle emission during tail fade-out
+/// and while an opaque menu / cinematic hides the world (#209), and despawns expired plumes
+/// cleanly.
 pub fn tick_smoke_plumes(
     mut commands: Commands,
     time: Res<Time>,
+    occlusion: Option<Res<WorldViewOcclusion>>,
     mut query: Query<(Entity, &mut ActiveSmokePlume, Option<&mut EffectSpawner>)>,
 ) {
     let dt = time.delta_secs();
+    let occluded = occlusion
+        .as_deref()
+        .is_some_and(WorldViewOcclusion::is_occluded);
     for (entity, mut plume, spawner) in &mut query {
         plume.elapsed_sec += dt;
 
-        // Stop emitting new puffs near the end so existing puffs dissipate smoothly.
-        if plume.elapsed_sec >= (plume.duration_sec - COVERT_SMOKE_FADE_OUT_SEC).max(0.0)
-            && let Some(mut spawner) = spawner
-            && spawner.active
+        // Stop emitting new puffs near the end so existing puffs dissipate smoothly; the
+        // plume's lifetime keeps running while hidden so it resumes in sync with the game.
+        let emitting = !occluded
+            && plume.elapsed_sec < (plume.duration_sec - COVERT_SMOKE_FADE_OUT_SEC).max(0.0);
+        if let Some(mut spawner) = spawner
+            && spawner.active != emitting
         {
-            spawner.active = false;
+            spawner.active = emitting;
         }
 
         if plume.elapsed_sec >= plume.duration_sec + COVERT_SMOKE_FADE_OUT_SEC {
@@ -486,6 +494,44 @@ mod tests {
             ..active
         };
         assert!(!smoke_occludes_sightline([&dissipated], eye, behind));
+    }
+
+    #[test]
+    fn occluded_world_pauses_smoke_emission_and_resumes_it() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .insert_resource(WorldViewOcclusion::with_occluded(true))
+            .add_systems(Update, tick_smoke_plumes);
+        let plume = app
+            .world_mut()
+            .spawn((
+                ActiveSmokePlume {
+                    kind: SmokeKind::CovertSmoke,
+                    center: Vec3::ZERO,
+                    occlusion_radius: COVERT_SMOKE_DEFAULT_RADIUS,
+                    core_opacity: COVERT_SMOKE_CORE_OPACITY,
+                    elapsed_sec: 2.0,
+                    duration_sec: 15.0,
+                },
+                EffectSpawner::new(&SpawnerSettings::rate(10.0.into())),
+            ))
+            .id();
+        let emitting = |app: &App| app.world().get::<EffectSpawner>(plume).unwrap().active;
+
+        app.update();
+        assert!(!emitting(&app), "no new puffs behind an opaque menu / cinematic");
+
+        app.insert_resource(WorldViewOcclusion::with_occluded(false));
+        app.update();
+        assert!(emitting(&app), "emission resumes once the world is visible");
+
+        // Fade-out still wins once the view is visible.
+        app.world_mut()
+            .get_mut::<ActiveSmokePlume>(plume)
+            .unwrap()
+            .elapsed_sec = 14.0;
+        app.update();
+        assert!(!emitting(&app));
     }
 
     #[derive(Resource, Default)]
