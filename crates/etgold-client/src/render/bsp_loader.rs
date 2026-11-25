@@ -1521,8 +1521,9 @@ pub fn pvs_visibility_system(
     camera_query: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     portal: Option<Res<SkyPortalState>>,
     portal_cameras: Query<(), With<SkyPortalCamera>>,
+    multiview_cameras: Query<(&Camera, &GlobalTransform), With<crate::render::multiview::MultiviewCamera>>,
     mut batch_query: Query<(&PvsCluster, &mut Visibility)>,
-    mut last_camera_cluster: Local<Option<(i32, i32)>>,
+    mut last_camera_cluster: Local<Option<(i32, i32, Vec<i32>)>>,
     mut last_pvs_enabled: Local<bool>,
 ) {
     let Some(bsp) = loaded_map.bsp.as_deref() else {
@@ -1553,18 +1554,30 @@ pub fn pvs_visibility_system(
         .and_then(|p| p.effective())
         .filter(|_| !portal_cameras.is_empty())
         .map_or(i32::MIN, |p| bsp.point_cluster(p.origin));
-    let key = (current_cluster, portal_cluster);
+    // Active multiview window cameras (#106) see their own PVS as well.
+    let mut extra_clusters: Vec<i32> = multiview_cameras
+        .iter()
+        .filter(|(camera, _)| camera.is_active)
+        .map(|(_, tf)| bsp.point_cluster(bevy_to_et_pos(tf.translation())))
+        .collect();
+    extra_clusters.sort_unstable();
+    extra_clusters.dedup();
+    let key = (current_cluster, portal_cluster, extra_clusters);
 
-    if *last_pvs_enabled && *last_camera_cluster == Some(key) && !loaded_map.is_changed() {
+    if *last_pvs_enabled && last_camera_cluster.as_ref() == Some(&key) && !loaded_map.is_changed() {
         return;
     }
 
     *last_pvs_enabled = true;
+    let extra_clusters = key.2.clone();
     *last_camera_cluster = Some(key);
 
     for (cluster, mut vis) in &mut batch_query {
         let visible = cluster.is_visible_from(bsp, current_cluster)
-            || (portal_cluster != i32::MIN && cluster.is_visible_from(bsp, portal_cluster));
+            || (portal_cluster != i32::MIN && cluster.is_visible_from(bsp, portal_cluster))
+            || extra_clusters
+                .iter()
+                .any(|&c| cluster.is_visible_from(bsp, c));
         *vis = if visible {
             Visibility::Inherited
         } else {
