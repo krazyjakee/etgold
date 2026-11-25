@@ -544,8 +544,8 @@ pub mod entity_types {
     pub const ET_PLAYER: i32 = 1;
     /// Missile / projectile / planted explosive (`ET_MISSILE = 3`).
     pub const ET_MISSILE: i32 = 3;
-    /// Smoke / airstrike canister marker (`ET_SMOKER = 18`).
-    pub const ET_SMOKER: i32 = 18;
+    /// Smoke / airstrike canister marker (`ET_SMOKER = 42`; `18` is `ET_TRAP`).
+    pub const ET_SMOKER: i32 = 42;
     /// Entity flag: player downed waiting for Medic (`EF_DEAD = 0x1`).
     pub const EF_DEAD: i32 = 0x0000_0001;
     /// Powerup slot: Covert Ops disguised uniform (`PW_OPS_DISGUISED = 1`).

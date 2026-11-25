@@ -91,13 +91,16 @@ pub fn player_state_to_pmove(ps: &PlayerState) -> PmovePlayerState {
         maxs,
         view_height,
         pm_type: net_pm_type_to_physics(ps.pm_type),
-        pm_flags: PmFlags::from_bits_truncate(ps.pm_flags as u32),
+        // Retain every reference `PMF_*` bit (including any not modelled locally) so a
+        // predict/apply round-trip never drops server-owned flags.
+        pm_flags: PmFlags::from_bits_retain(ps.pm_flags as u32),
         pm_time: ps.pm_time,
         command_time: ps.command_time,
         ground_entity_num: ps.ground_entity_num,
         water_level: 0,
         water_type: 0,
         sprint_time: stats[STAT_SPRINTTIME],
+        sprinting: false,
         eflags: EntityFlags::from_bits_truncate(ps.e_flags as u32),
         leanf: ps.leanf,
         stats,
