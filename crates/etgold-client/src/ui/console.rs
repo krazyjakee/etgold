@@ -1,21 +1,57 @@
 //! Classic Drop-Down Console (`~`), Lagometer / Netgraph, and `bevy_egui` Dev Tools (Issue #33).
 
 use std::collections::VecDeque;
+use std::sync::mpsc::Sender;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
-use etgold_cvar::{CmdArgs, CvarRegistry};
+use etgold_cvar::{CmdArgs, CvarRegistry, strip_colors};
 
 use crate::cmd::CommandRegistry;
 use crate::input::ConsoleCommandEvent;
 use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays};
 use crate::ui::theme::{egui_colors, monospace_quake_colored};
 
+/// Default scrollback length in lines (`con_scrollback`).
+pub const DEFAULT_SCROLLBACK_LINES: usize = 4096;
+
+/// Default seconds a notify line stays visible (`con_notifytime`).
+pub const DEFAULT_NOTIFY_TIME: f32 = 7.0;
+
+/// Default number of notify lines shown while the console is closed (`con_numNotifies`).
+pub const DEFAULT_NUM_NOTIFIES: usize = 4;
+
+/// Most notify lines ever kept (`NUM_CON_TIMES`).
+pub const MAX_NOTIFY_LINES: usize = 32;
+
+/// Text for the console scrollback from engine subsystems: server `print`, chat and
+/// centerprint (#41 bridge), or anything else that should appear like `Com_Printf`.
+///
+/// Multi-line text is split on `\n`. A leading `[skipnotify]` keeps the text out of the
+/// notify overlay (as in ET's cgame), and `[cgnotify]` is stripped.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct ConsolePrintEvent(pub String);
+
+/// A console line with the time it was printed, for the notify overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotifyLine {
+    /// Line text with colour codes.
+    pub text: String,
+    /// [`ConsoleState::now`] when printed.
+    pub time: f64,
+}
+
 /// State for the classic translucent drop-down Quake / W:ET console (`~`).
 #[derive(Resource, Debug, Clone)]
 pub struct ConsoleState {
     /// Scrollback ring buffer of console output lines (Quake `^0`–`^z` color codes supported).
     pub scrollback: VecDeque<String>,
+    /// Recent lines with print times, drawn while the console is closed (`con.times`).
+    pub notify: VecDeque<NotifyLine>,
+    /// Current time in seconds, refreshed every frame; stamps [`Self::notify`] lines.
+    pub now: f64,
+    /// `logfile` sink: every printed line is sent here when set (`etconsole.log`).
+    pub log_sink: Option<Sender<String>>,
     /// Maximum lines retained in [`Self::scrollback`].
     pub max_lines: usize,
     /// Current editable command input buffer.
@@ -35,6 +71,7 @@ pub struct ConsoleState {
 impl Default for ConsoleState {
     fn default() -> Self {
         let mut scrollback = VecDeque::with_capacity(512);
+        // The banner is not routed through `push_line`, so it never shows as notify text.
         scrollback.push_back(
             "^3ETGold Console ^7— Wolfenstein: Enemy Territory (Protocol 84)".to_owned(),
         );
@@ -44,7 +81,10 @@ impl Default for ConsoleState {
         );
         Self {
             scrollback,
-            max_lines: 500,
+            notify: VecDeque::new(),
+            now: 0.0,
+            log_sink: None,
+            max_lines: DEFAULT_SCROLLBACK_LINES,
             input_line: String::new(),
             history: Vec::new(),
             history_index: None,
@@ -56,12 +96,96 @@ impl Default for ConsoleState {
 }
 
 impl ConsoleState {
-    /// Appends a colored line to the console scrollback buffer.
+    /// Appends a colored line to the scrollback, the notify overlay and the `logfile`.
     pub fn push_line(&mut self, line: impl Into<String>) {
-        if self.scrollback.len() >= self.max_lines {
+        let line = line.into();
+        self.push_notify(line.clone());
+        self.push_line_skip_notify(line);
+    }
+
+    /// Appends a line to the scrollback and `logfile` only (`[skipnotify]`).
+    pub fn push_line_skip_notify(&mut self, line: impl Into<String>) {
+        let line = line.into();
+        if let Some(sink) = &self.log_sink
+            && sink.send(line.clone()).is_err()
+        {
+            self.log_sink = None;
+        }
+        while self.scrollback.len() >= self.max_lines.max(1) {
             self.scrollback.pop_front();
         }
-        self.scrollback.push_back(line.into());
+        self.scrollback.push_back(line);
+    }
+
+    /// Prints possibly multi-line text (`CL_ConsolePrint`), honouring `[skipnotify]`.
+    pub fn print_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let mut text = text.strip_prefix("[cgnotify]").unwrap_or(text);
+        let skip_notify = match text.strip_prefix("[skipnotify]") {
+            Some(rest) => {
+                text = rest;
+                true
+            }
+            None => false,
+        };
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        for line in text.split('\n') {
+            let line = line.trim_end_matches('\r');
+            if skip_notify {
+                self.push_line_skip_notify(line);
+            } else {
+                self.push_line(line);
+            }
+        }
+    }
+
+    /// Changes the scrollback length, dropping the oldest lines when shrinking.
+    pub fn set_max_lines(&mut self, max_lines: usize) {
+        self.max_lines = max_lines.max(1);
+        while self.scrollback.len() > self.max_lines {
+            self.scrollback.pop_front();
+        }
+    }
+
+    fn push_notify(&mut self, text: String) {
+        if self.notify.len() >= MAX_NOTIFY_LINES {
+            self.notify.pop_front();
+        }
+        self.notify.push_back(NotifyLine {
+            text,
+            time: self.now,
+        });
+    }
+
+    /// `Con_ClearNotify`.
+    pub fn clear_notify(&mut self) {
+        self.notify.clear();
+    }
+
+    /// `Con_DrawNotify`: of the last `max_lines` printed lines, those younger than
+    /// `notify_time` seconds at `now`, oldest first.
+    #[must_use]
+    pub fn notify_lines(&self, now: f64, notify_time: f32, max_lines: usize) -> Vec<&str> {
+        let skip = self.notify.len().saturating_sub(max_lines);
+        self.notify
+            .iter()
+            .skip(skip)
+            .filter(|n| now - n.time < f64::from(notify_time))
+            .map(|n| n.text.as_str())
+            .collect()
+    }
+
+    /// The scrollback as plain text with colour codes stripped (`condump`).
+    #[must_use]
+    pub fn plain_text(&self) -> String {
+        let mut out = String::new();
+        for line in &self.scrollback {
+            out.push_str(strip_colors(line).trim_end());
+            out.push('\n');
+        }
+        out
     }
 
     /// Recalls the previous entry in command history (`ArrowUp`).
@@ -223,6 +347,15 @@ pub fn render_console_and_devtools_system(
         console.open_fraction = (console.open_fraction - speed).max(target);
     }
 
+    if overlays.show_console {
+        // `Con_ToggleConsole_f` clears the notify lines.
+        if !console.notify.is_empty() {
+            console.clear_notify();
+        }
+    } else if console.open_fraction <= 0.01 {
+        render_notify_lines(ctx, &console, &cvars.0, time.elapsed_secs_f64());
+    }
+
     if console.open_fraction > 0.01 {
         render_dropdown_console(
             ctx,
@@ -246,6 +379,34 @@ pub fn render_console_and_devtools_system(
             &mut overlays.show_dev_tools,
         );
     }
+}
+
+/// `Con_DrawNotify`: the last `con_numNotifies` lines younger than `con_notifytime` seconds,
+/// drawn top-left while the console is closed.
+fn render_notify_lines(
+    ctx: &egui::Context,
+    console: &ConsoleState,
+    cvars: &CvarRegistry,
+    now: f64,
+) {
+    let notify_time = cvars.get_f32("con_notifytime").unwrap_or(DEFAULT_NOTIFY_TIME);
+    let max_lines = cvars
+        .get_i32("con_numNotifies")
+        .map_or(DEFAULT_NUM_NOTIFIES, |n| usize::try_from(n).unwrap_or(0))
+        .min(MAX_NOTIFY_LINES);
+    let lines = console.notify_lines(now, notify_time, max_lines);
+    if lines.is_empty() {
+        return;
+    }
+    egui::Area::new(egui::Id::new("etgold_console_notify"))
+        .fixed_pos(egui::pos2(8.0, 4.0))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            for line in lines {
+                monospace_quake_colored(ui, line, 12.5);
+            }
+        });
 }
 
 fn render_dropdown_console(
@@ -310,12 +471,14 @@ fn render_dropdown_console(
 
                     // Scrollback output with Quake colored spans
                     let scroll_height = (height - 72.0).max(80.0);
+                    // Only visible rows are laid out, so a long scrollback stays cheap.
+                    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
                     egui::ScrollArea::vertical()
                         .max_height(scroll_height)
                         .stick_to_bottom(true)
-                        .show(ui, |ui| {
+                        .show_rows(ui, row_height, console.scrollback.len(), |ui, rows| {
                             ui.set_width(ui.available_width());
-                            for line in &console.scrollback {
+                            for line in console.scrollback.range(rows) {
                                 monospace_quake_colored(ui, line, 12.5);
                             }
                         });
@@ -647,5 +810,45 @@ mod tests {
         assert_eq!(console.submit_line("   "), None);
         console.history_prev();
         assert!(console.input_line.contains("vstr my_alias"));
+    }
+
+    #[test]
+    fn notify_lines_expire_after_notify_time() {
+        let mut console = ConsoleState::default();
+        assert!(console.notify_lines(0.0, 7.0, 4).is_empty(), "banner is not notify text");
+        console.now = 10.0;
+        console.push_line("^2first");
+        console.now = 12.0;
+        console.print_text("second\nthird\n");
+        console.print_text("[skipnotify]hidden");
+
+        assert_eq!(console.notify_lines(12.5, 3.0, 4), vec!["^2first", "second", "third"]);
+        // Only the last `con_numNotifies` lines are candidates.
+        assert_eq!(console.notify_lines(12.5, 3.0, 2), vec!["second", "third"]);
+        // `first` expires after con_notifytime seconds, the rest a bit later.
+        assert_eq!(console.notify_lines(13.5, 3.0, 4), vec!["second", "third"]);
+        assert!(console.notify_lines(15.0, 3.0, 4).is_empty());
+        assert_eq!(console.scrollback.back().map(String::as_str), Some("hidden"));
+
+        console.clear_notify();
+        assert!(console.notify_lines(12.5, 3.0, 4).is_empty());
+    }
+
+    #[test]
+    fn scrollback_cap_plain_text_and_log_sink() {
+        let mut console = ConsoleState::default();
+        console.scrollback.clear();
+        let (tx, rx) = std::sync::mpsc::channel();
+        console.log_sink = Some(tx);
+        for i in 0..5 {
+            console.push_line(format!("^{i}line {i}"));
+        }
+        console.set_max_lines(3);
+        assert_eq!(console.scrollback.len(), 3);
+        assert_eq!(console.plain_text(), "line 2\nline 3\nline 4\n");
+        assert_eq!(rx.try_iter().count(), 5, "every line reaches the logfile");
+        drop(rx);
+        console.push_line("after close");
+        assert!(console.log_sink.is_none());
     }
 }

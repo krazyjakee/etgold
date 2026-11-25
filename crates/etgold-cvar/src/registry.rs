@@ -166,6 +166,16 @@ impl CvarRegistry {
                     cvar.flags.remove(CvarFlags::USER_CREATED);
                     cvar.name = name.to_string();
                 }
+                // Servers cannot mark engine-registered cvars as SERVER_CREATED, and an
+                // engine registration clears the mark (`Cvar_Get`).
+                let mut flags = flags;
+                if cvar.flags.contains(CvarFlags::SERVER_CREATED) {
+                    if !flags.contains(CvarFlags::SERVER_CREATED) {
+                        cvar.flags.remove(CvarFlags::SERVER_CREATED);
+                    }
+                } else {
+                    flags.remove(CvarFlags::SERVER_CREATED);
+                }
                 cvar.flags |= flags;
                 cvar.reset_value = default_value.to_string();
 
@@ -417,6 +427,65 @@ impl CvarRegistry {
         Ok(cvar)
     }
 
+    /// Sets a cvar from an untrusted source: a server's `systeminfo` (`CL_SystemInfoChanged`
+    /// with `Cvar_SetSafe`).
+    ///
+    /// Unknown cvars are created as `SERVER_CREATED | ROM`. Existing cvars must be
+    /// `SYSTEMINFO`, `SERVER_CREATED` or `USER_CREATED` and never `PROTECTED`; the write is
+    /// forced past `ROM`/`INIT`/`CHEAT`/`LATCH` like the engine's `Cvar_Set`.
+    pub fn set_from_server(&mut self, name: &str, value: &str) -> Result<&Cvar, CvarError> {
+        let Some(flags) = self.get(name).map(Cvar::flags) else {
+            return self.register(name, value, CvarFlags::SERVER_CREATED | CvarFlags::ROM);
+        };
+        if flags.contains(CvarFlags::PROTECTED) {
+            return Err(CvarError::Protected(name.to_string()));
+        }
+        let settable =
+            CvarFlags::SYSTEMINFO | CvarFlags::SERVER_CREATED | CvarFlags::USER_CREATED;
+        if !flags.intersects(settable) {
+            return Err(CvarError::ServerNotAllowed(name.to_string()));
+        }
+        self.force_set(name, value)
+    }
+
+    /// Removes a cvar from the registry, returning it.
+    pub fn remove(&mut self, name: &str) -> Option<Cvar> {
+        self.cvars.remove(&name.to_ascii_lowercase())
+    }
+
+    /// `unset`: removes a `USER_CREATED` cvar (`Cvar_Unset_f`).
+    pub fn unset(&mut self, name: &str) -> Result<Cvar, CvarError> {
+        let flags = self
+            .get(name)
+            .map(Cvar::flags)
+            .ok_or_else(|| CvarError::NotFound(name.to_string()))?;
+        if !flags.contains(CvarFlags::USER_CREATED) {
+            return Err(CvarError::NotUserCreated(name.to_string()));
+        }
+        self.remove(name).ok_or_else(|| CvarError::NotFound(name.to_string()))
+    }
+
+    /// `cvar_trim`: removes every `USER_CREATED` cvar, returning their names.
+    pub fn trim_user_created(&mut self) -> Vec<String> {
+        let mut removed = Vec::new();
+        self.cvars.retain(|_, cvar| {
+            let user = cvar.flags.contains(CvarFlags::USER_CREATED);
+            if user {
+                removed.push(cvar.name.clone());
+            }
+            !user
+        });
+        removed
+    }
+
+    /// `cvar_restart` (`Cvar_Restart`): removes user-created cvars and resets the rest
+    /// (see [`Self::reset_all`]). Returns the removed cvar names.
+    pub fn restart(&mut self) -> Vec<String> {
+        let removed = self.trim_user_created();
+        self.reset_all();
+        removed
+    }
+
     /// Resets all mutable cvars to their default values (`cvar_restart`), skipping
     /// `ROM`, `INIT`, and `NORESTART` cvars.
     pub fn reset_all(&mut self) {
@@ -555,28 +624,48 @@ impl CvarRegistry {
     /// across restarts (matching idTech3 `Cvar_WriteVariables`).
     #[must_use]
     pub fn archive_cfg(&self) -> String {
+        self.archive_cfg_with(false)
+    }
+
+    /// `Cvar_WriteVariables`: like [`Self::archive_cfg`], but cvars equal to their default
+    /// (case-insensitive) are skipped when they are `NODEFAULT` or `nodefaults` is set
+    /// (`writeconfig -nd`), and `UNSAFE` cvars get a trailing `unsafe` marker.
+    #[must_use]
+    pub fn archive_cfg_with(&self, nodefaults: bool) -> String {
         let mut out = String::new();
         for cvar in self.cvars.values() {
-            if cvar.flags.contains(CvarFlags::ARCHIVE) && !cvar.flags.contains(CvarFlags::TEMP) {
-                let val = cvar.latched_value.as_deref().unwrap_or(&cvar.value);
-                out.push_str("seta ");
-                out.push_str(&cvar.name);
-                out.push_str(" \"");
-                out.push_str(val);
-                out.push_str("\"\n");
+            if !cvar.flags.contains(CvarFlags::ARCHIVE) || cvar.flags.contains(CvarFlags::TEMP) {
+                continue;
             }
+            let val = cvar.latched_value.as_deref().unwrap_or(&cvar.value);
+            if (nodefaults || cvar.flags.contains(CvarFlags::NODEFAULT))
+                && val.eq_ignore_ascii_case(&cvar.reset_value)
+            {
+                continue;
+            }
+            out.push_str("seta ");
+            out.push_str(&cvar.name);
+            out.push_str(" \"");
+            out.push_str(val);
+            out.push('"');
+            if cvar.flags.contains(CvarFlags::UNSAFE) {
+                out.push_str(" unsafe");
+            }
+            out.push('\n');
         }
         out
     }
 
     /// Returns sorted canonical cvar names matching `prefix` (ASCII case-insensitive),
-    /// for interactive console tab-completion.
+    /// for interactive console tab-completion. `NOTABCOMPLETE` cvars are skipped.
     #[must_use]
     pub fn complete_prefix(&self, prefix: &str) -> Vec<&str> {
         let lower = prefix.to_ascii_lowercase();
         self.cvars
             .iter()
-            .filter(|(key, _)| key.starts_with(&lower))
+            .filter(|(key, cvar)| {
+                key.starts_with(&lower) && !cvar.flags.contains(CvarFlags::NOTABCOMPLETE)
+            })
             .map(|(_, cvar)| cvar.name.as_str())
             .collect()
     }
@@ -1063,5 +1152,82 @@ exec autoexec.cfg
             reg.expand_vstr_with_max_depth("d0", 2),
             Err(CvarError::VstrRecursionLimit { max_depth: 2, .. })
         ));
+    }
+
+    #[test]
+    fn nodefault_and_unsafe_archive_semantics() {
+        let mut reg = CvarRegistry::new();
+        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
+        reg.register("con_autoclear", "1", CvarFlags::ARCHIVE_ND).unwrap();
+        reg.register("r_mode", "4", CvarFlags::ARCHIVE | CvarFlags::UNSAFE).unwrap();
+        reg.register("name", "ETPlayer", CvarFlags::ARCHIVE_ND).unwrap();
+        reg.set("name", "etplayer").unwrap(); // case-insensitive default match
+
+        let all = reg.archive_cfg();
+        assert!(all.contains("seta cg_fov \"90\"\n"));
+        assert!(all.contains("seta r_mode \"4\" unsafe\n"));
+        assert!(!all.contains("con_autoclear"), "NODEFAULT at default is skipped");
+        assert!(!all.contains("seta name"));
+
+        reg.set("con_autoclear", "0").unwrap();
+        let all = reg.archive_cfg();
+        assert!(all.contains("seta con_autoclear \"0\"\n"));
+
+        // `writeconfig -nd` drops every cvar at its default.
+        let nd = reg.archive_cfg_with(true);
+        assert!(!nd.contains("cg_fov"));
+        assert!(nd.contains("seta con_autoclear \"0\"\n"));
+
+        // The `unsafe` marker round-trips through `seta`.
+        let mut other = CvarRegistry::new();
+        other.apply_cfg(&all);
+        assert_eq!(other.get_str("r_mode"), Some("4"));
+    }
+
+    #[test]
+    fn unset_trim_restart_and_server_flags() {
+        let mut reg = CvarRegistry::new();
+        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
+        reg.register("cl_guid", "x", CvarFlags::PROTECTED).unwrap();
+        reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO).unwrap();
+        reg.register("r_secret", "0", CvarFlags::NOTABCOMPLETE).unwrap();
+        reg.set("my_alias", "echo hi").unwrap();
+        reg.set("other_alias", "echo yo").unwrap();
+        reg.set("cg_fov", "110").unwrap();
+
+        assert_eq!(
+            reg.unset("cg_fov").unwrap_err(),
+            CvarError::NotUserCreated("cg_fov".into())
+        );
+        assert!(reg.unset("my_alias").is_ok());
+        assert!(!reg.contains("my_alias"));
+
+        assert!(reg.complete_prefix("r_").is_empty(), "NOTABCOMPLETE hidden");
+
+        // Server-side writes: protected and engine cvars are refused, systeminfo is forced.
+        assert_eq!(
+            reg.set_from_server("cl_guid", "y").unwrap_err(),
+            CvarError::Protected("cl_guid".into())
+        );
+        assert_eq!(
+            reg.set_from_server("cg_fov", "50").unwrap_err(),
+            CvarError::ServerNotAllowed("cg_fov".into())
+        );
+        reg.set_from_server("fs_game", "legacy").unwrap();
+        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
+        let created = reg.set_from_server("sv_newthing", "1").unwrap();
+        assert!(created.flags().contains(CvarFlags::SERVER_CREATED | CvarFlags::ROM));
+        // An engine registration clears SERVER_CREATED; servers cannot add it later.
+        reg.register("sv_newthing", "1", CvarFlags::empty()).unwrap();
+        assert!(!reg.get("sv_newthing").unwrap().flags().contains(CvarFlags::SERVER_CREATED));
+        reg.register("cg_fov", "90", CvarFlags::SERVER_CREATED).unwrap();
+        assert!(!reg.get("cg_fov").unwrap().flags().contains(CvarFlags::SERVER_CREATED));
+
+        // cvar_restart drops user cvars and resets the rest (INIT stays).
+        assert_eq!(reg.restart(), vec!["other_alias".to_owned()]);
+        assert_eq!(reg.get_str("cg_fov"), Some("90"));
+        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
+        reg.set("tmp", "1").unwrap();
+        assert_eq!(reg.trim_user_created(), vec!["tmp".to_owned()]);
     }
 }

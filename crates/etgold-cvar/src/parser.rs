@@ -142,19 +142,19 @@ impl ConfigCommand {
         match name.to_ascii_lowercase().as_str() {
             "set" if line.tokens.len() >= 2 => Some(Self::Set {
                 name: line.tokens[1].clone(),
-                value: line.joined_args(1),
+                value: set_value(&line.tokens),
             }),
             "seta" if line.tokens.len() >= 2 => Some(Self::SetA {
                 name: line.tokens[1].clone(),
-                value: line.joined_args(1),
+                value: set_value(&line.tokens),
             }),
             "sets" if line.tokens.len() >= 2 => Some(Self::SetS {
                 name: line.tokens[1].clone(),
-                value: line.joined_args(1),
+                value: set_value(&line.tokens),
             }),
             "setu" if line.tokens.len() >= 2 => Some(Self::SetU {
                 name: line.tokens[1].clone(),
-                value: line.joined_args(1),
+                value: set_value(&line.tokens),
             }),
             "bind" if line.tokens.len() >= 2 => Some(Self::Bind {
                 key: line.tokens[1].clone(),
@@ -342,9 +342,43 @@ pub fn parse_cfg(cfg_text: &str) -> Vec<ConfigCommand> {
         .collect()
 }
 
+/// Value of a `set`/`seta`/`sets`/`setu` line: tokens `2..`, dropping a trailing `unsafe`
+/// marker (`Cvar_Set_f`, written by `Cvar_WriteVariables` for `CVAR_UNSAFE` cvars).
+#[must_use]
+pub fn set_value(tokens: &[String]) -> String {
+    let end = if tokens.len() >= 4 && tokens[tokens.len() - 1] == "unsafe" {
+        tokens.len() - 1
+    } else {
+        tokens.len()
+    };
+    tokens.get(2..end).map(|t| t.join(" ")).unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn set_value_drops_trailing_unsafe_marker() {
+        let cmds = parse_cfg("seta r_mode \"4\" unsafe\nset a b c\nset u unsafe\n");
+        assert_eq!(
+            cmds,
+            vec![
+                ConfigCommand::SetA {
+                    name: "r_mode".into(),
+                    value: "4".into()
+                },
+                ConfigCommand::Set {
+                    name: "a".into(),
+                    value: "b c".into()
+                },
+                ConfigCommand::Set {
+                    name: "u".into(),
+                    value: "unsafe".into()
+                },
+            ]
+        );
+    }
 
     #[test]
     fn tokenize_chaining_comments_and_quotes() {
