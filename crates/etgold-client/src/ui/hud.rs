@@ -10,8 +10,12 @@
 //! * bottom-right: weapon silhouette with overheat gauge, `clip/reserve` ammo, class charge bar,
 //! * top-right: rotating circular compass (`gfx/2d/compass*`) with the round / reinforcement
 //!   timer beneath,
-//! * left: popup messages / kill feed (`pm_death`), vote text and `vsay` menu; centre-bottom chat,
-//! * centre: `cg_drawCrosshair` crosshairs, hitmarker, centre-print.
+//! * left: vote text and `vsay` menu; centre-bottom chat ([`crate::ui::chat`]),
+//! * centre: `cg_drawCrosshair` crosshairs ([`crate::ui::crosshair`]), hitmarker
+//!   ([`crate::ui::damage`]), centre-print.
+//!
+//! Popup messages, timers / readouts and damage feedback live in [`crate::ui::popups`],
+//! [`crate::ui::hud_timers`] and [`crate::ui::damage`], parented to [`HudRoot`].
 //!
 //! Stock art and the `ariblk_27` glyph font are loaded from the user's VFS at runtime
 //! ([`crate::ui::vfs_assets`]); missing assets fall back to procedural shapes and the bundled
@@ -287,6 +291,10 @@ pub enum HudDynamicIcon {
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub struct HudRankPip(u8);
 
+/// Container of the local player's vitals (health / stamina / weapon / ammo / charge).
+#[derive(Component)]
+pub struct HudVitalsGroup;
+
 /// Team-coloured class portrait frame.
 #[derive(Component)]
 pub struct HudPortraitFrame;
@@ -314,9 +322,6 @@ pub enum CrosshairArm {
     Left,
     Right,
 }
-
-#[derive(Component)]
-pub struct HudKillFeedContainer;
 
 #[derive(Component)]
 pub struct HudChatLogContainer;
@@ -412,8 +417,12 @@ pub fn spawn_hud_system(mut commands: Commands) {
             spawn_compass_and_timers(root);
             spawn_feeds_and_messages(root);
             spawn_crosshair_and_center_print(root);
-            spawn_bottom_left_vitals(root);
-            spawn_bottom_right_weapon(root);
+            // Own vitals, hidden while free-fly spectating (#57).
+            root.spawn((HudVitalsGroup, fill_parent(), Visibility::Inherited))
+                .with_children(|vitals| {
+                    spawn_bottom_left_vitals(vitals);
+                    spawn_bottom_right_weapon(vitals);
+                });
         });
 }
 
@@ -749,18 +758,6 @@ fn spawn_compass_and_timers(root: &mut ChildSpawnerCommands<'_>) {
 }
 
 fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
-    // `popupmessages`: newest at the bottom, growing upwards.
-    root.spawn((
-        HudKillFeedContainer,
-        HudAnchor::auto(layout::POPUPS),
-        Node {
-            position_type: PositionType::Absolute,
-            flex_direction: FlexDirection::Column,
-            justify_content: JustifyContent::FlexEnd,
-            ..default()
-        },
-    ));
-
     // `chat`.
     root.spawn((
         HudChatLogContainer,
@@ -861,6 +858,7 @@ fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
                         ..default()
                     },
                     BackgroundColor(theme::ACCENT_GOLD),
+                    BorderColor::all(Color::NONE),
                 ));
             }
 
@@ -875,6 +873,7 @@ fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
                     ..default()
                 },
                 BackgroundColor(theme::ACCENT_GOLD),
+                BorderColor::all(Color::NONE),
             ));
 
             ch.spawn((
@@ -1109,9 +1108,17 @@ pub fn update_hud_metrics_system(
     mut labels: Query<&mut HudBitmapLabel>,
     mut bars: Query<(&HudBarRole, &mut Node, &mut BackgroundColor), Without<HudRankPip>>,
     mut pips: Query<(&HudRankPip, &mut BackgroundColor), Without<HudBarRole>>,
-    mut panels: Query<(&HudPanelRole, &mut Visibility)>,
+    mut panels: Query<(&HudPanelRole, &mut Visibility), Without<HudVitalsGroup>>,
+    mut vitals: Query<&mut Visibility, (With<HudVitalsGroup>, Without<HudPanelRole>)>,
 ) {
     let dt = time.delta_secs();
+    for mut vis in &mut vitals {
+        vis.set_if_neq(if hud.feedback.free_spectating {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
 
     if hud.crosshair.hitmarker_alpha > 0.0 {
         hud.crosshair.hitmarker_alpha = (hud.crosshair.hitmarker_alpha - dt * 3.5).max(0.0);
@@ -1278,7 +1285,6 @@ pub fn update_hud_decor_system(
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     mut icons: Query<(&HudDynamicIcon, Option<&mut VfsImageSlot>, Option<&mut VfsFallback>)>,
-    mut crosshair_tint: Query<(&HudDynamicIcon, &mut ImageNode)>,
     mut frames: Query<&mut BorderColor, With<HudPortraitFrame>>,
     mut dials: Query<&mut UiTransform, With<HudCompassDial>>,
 ) {
@@ -1294,11 +1300,6 @@ pub fn update_hud_decor_system(
             && fallback.path != path
         {
             fallback.path = path;
-        }
-    }
-    for (icon, mut image) in &mut crosshair_tint {
-        if *icon == HudDynamicIcon::Crosshair && image.color != hud.crosshair.color {
-            image.color = hud.crosshair.color;
         }
     }
 
@@ -1321,8 +1322,10 @@ pub fn update_hud_decor_system(
     }
 }
 
-/// Updates the dynamic customizable crosshair arms, center dot, and hitmarker flash. The
-/// procedural arms are hidden while a stock `cg_drawCrosshair` image is shown.
+/// Updates the procedural crosshair: the ET:Legacy custom crosshair (`cg_customCrosshair`,
+/// outlined / rounded arms and dot, spread coefficient) or, when the stock
+/// `cg_drawCrosshair` image is missing, the fallback arms + dot. The hitmarker is driven by
+/// [`crate::ui::damage`].
 #[allow(clippy::type_complexity)]
 pub fn update_hud_crosshair_system(
     hud: Res<HudViewModel>,
@@ -1333,32 +1336,88 @@ pub fn update_hud_crosshair_system(
             &HudCrosshairArm,
             &mut Node,
             &mut BackgroundColor,
+            &mut BorderColor,
             &mut Visibility,
         ),
-        (Without<HudCrosshairDot>, Without<HudHitmarker>),
+        Without<HudCrosshairDot>,
     >,
     mut dot: Query<
-        (&mut BackgroundColor, &mut Visibility),
         (
-            With<HudCrosshairDot>,
-            Without<HudCrosshairArm>,
-            Without<HudHitmarker>,
+            &mut Node,
+            &mut BackgroundColor,
+            &mut BorderColor,
+            &mut Visibility,
         ),
-    >,
-    mut hitmarker: Query<
-        (&mut BorderColor, &mut Visibility),
-        (
-            With<HudHitmarker>,
-            Without<HudCrosshairArm>,
-            Without<HudCrosshairDot>,
-        ),
+        (With<HudCrosshairDot>, Without<HudCrosshairArm>),
     >,
 ) {
+    let reg = &cvars.0;
     let cfg = hud.crosshair;
-    let stock = crosshair_path(cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0))
-        .is_some_and(|p| ui_images.contains(&p));
-    let procedural = cfg.visible && !stock;
+    let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(0);
+    let drawn = crate::ui::crosshair::crosshair_drawn(&hud, draw);
+    let custom = crate::ui::crosshair::CustomCrosshairStyle::from_cvars(
+        reg,
+        hud.health,
+        hud.feedback.aim_spread,
+        hud.feedback.airborne,
+    );
+    let rgba = |c: [f32; 4]| Color::srgba(c[0], c[1], c[2], c[3]);
+    let show = |on: bool| {
+        if on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        }
+    };
 
+    if let Some(style) = custom {
+        let (w, len, o) = (style.cross_width, style.cross_length, style.cross_outline_width);
+        let gap = w * 0.5 + style.cross_gap;
+        let (thick, long) = (w + 2.0 * o, len + 2.0 * o);
+        let off = style.offset;
+        for (arm, mut node, mut bg, mut border, mut vis) in &mut arms {
+            vis.set_if_neq(show(drawn && style.kind.has_cross()));
+            let (left, top, nw, nh) = match arm.0 {
+                CrosshairArm::Top => (-thick * 0.5, -(gap + long), thick, long),
+                CrosshairArm::Bottom => (-thick * 0.5, gap, thick, long),
+                CrosshairArm::Left => (-(gap + long), -thick * 0.5, long, thick),
+                CrosshairArm::Right => (gap, -thick * 0.5, long, thick),
+            };
+            node.left = Val::Px(off.x + left);
+            node.top = Val::Px(off.y + top);
+            node.width = Val::Px(nw);
+            node.height = Val::Px(nh);
+            node.border = UiRect::all(Val::Px(o));
+            node.border_radius = if style.cross_rounded && o > 0.0 && o <= 1.0 {
+                BorderRadius::all(Val::Px(o))
+            } else {
+                BorderRadius::ZERO
+            };
+            bg.0 = rgba(style.cross_color);
+            border.set_all(rgba(style.cross_outline_color));
+        }
+        let d = style.dot_width + 2.0 * style.dot_outline_width;
+        for (mut node, mut bg, mut border, mut vis) in &mut dot {
+            vis.set_if_neq(show(drawn && style.kind.has_dot()));
+            node.left = Val::Px(off.x - d * 0.5);
+            node.top = Val::Px(off.y - d * 0.5);
+            node.width = Val::Px(d);
+            node.height = Val::Px(d);
+            node.border = UiRect::all(Val::Px(style.dot_outline_width));
+            node.border_radius = if style.dot_rounded && style.dot_outline_width <= 1.0 {
+                BorderRadius::all(Val::Px(style.dot_outline_width))
+            } else {
+                BorderRadius::ZERO
+            };
+            bg.0 = rgba(style.dot_color);
+            border.set_all(rgba(style.dot_outline_color));
+        }
+        return;
+    }
+
+    // Fallback arms while the stock shader image is unavailable.
+    let stock = crosshair_path(draw).is_some_and(|p| ui_images.contains(&p));
+    let procedural = drawn && !stock;
     let spread = if cfg.dynamic_spread {
         hud.spread_px.clamp(0.0, 48.0)
     } else {
@@ -1369,13 +1428,10 @@ pub fn update_hud_crosshair_system(
     let thick = cfg.thickness.clamp(1.0, 8.0);
     let half_t = thick * 0.5;
 
-    for (arm, mut node, mut bg, mut vis) in &mut arms {
-        vis.set_if_neq(if procedural {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+    for (arm, mut node, mut bg, mut border, mut vis) in &mut arms {
+        vis.set_if_neq(show(procedural));
         bg.0 = cfg.color;
+        border.set_all(Color::NONE);
         let (left, top, w, h) = match arm.0 {
             CrosshairArm::Top => (-half_t, -(gap + arm_len), thick, arm_len),
             CrosshairArm::Bottom => (-half_t, gap, thick, arm_len),
@@ -1386,108 +1442,95 @@ pub fn update_hud_crosshair_system(
         node.top = Val::Px(top);
         node.width = Val::Px(w);
         node.height = Val::Px(h);
+        node.border = UiRect::ZERO;
+        node.border_radius = BorderRadius::ZERO;
     }
 
-    for (mut bg, mut vis) in &mut dot {
+    for (mut node, mut bg, mut border, mut vis) in &mut dot {
         bg.0 = cfg.color;
-        vis.set_if_neq(if procedural && cfg.center_dot {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
-
-    for (mut border, mut vis) in &mut hitmarker {
-        if cfg.hitmarker_alpha > 0.01 {
-            vis.set_if_neq(Visibility::Inherited);
-            border.set_all(Color::srgba(0.85, 0.16, 0.14, cfg.hitmarker_alpha));
-        } else {
-            vis.set_if_neq(Visibility::Hidden);
-        }
+        border.set_all(Color::NONE);
+        node.left = Val::Px(-1.5);
+        node.top = Val::Px(-1.5);
+        node.width = Val::Px(3.0);
+        node.height = Val::Px(3.0);
+        node.border = UiRect::ZERO;
+        vis.set_if_neq(show(procedural && cfg.center_dot));
     }
 }
 
-/// Rebuilds the Quake-colored popup messages (kill feed) and chat rows when they change.
+/// Rebuilds the chat rows (`CG_DrawTeamInfo`): the newest `cg_teamChatHeight` lines, team and
+/// fireteam chat on a team-coloured background.
 pub fn update_hud_feeds_system(
     mut commands: Commands,
     hud: Res<HudViewModel>,
-    mut last_counts: Local<(usize, usize)>,
-    kill_feed_root: Query<Entity, With<HudKillFeedContainer>>,
+    cvars: Res<CvarStore>,
+    mut last: Local<Vec<(ChatChannel, String)>>,
     chat_log_root: Query<Entity, With<HudChatLogContainer>>,
 ) {
-    let counts = (hud.kill_feed.len(), hud.chat_log.len());
-    if !hud.is_changed() && *last_counts == counts {
+    let height = cvars
+        .0
+        .get_i32("cg_teamChatHeight")
+        .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_HEIGHT)
+        .clamp(0, 32) as usize;
+    let start = hud.chat_log.len().saturating_sub(height);
+    let rows: Vec<(ChatChannel, String)> = hud.chat_log[start..]
+        .iter()
+        .map(|entry| {
+            // Server chat lines arrive pre-formatted (`name^7: text`) with no sender.
+            let text = if entry.sender.is_empty() {
+                entry.message.clone()
+            } else {
+                format!("{}^7: {}", entry.sender, entry.message)
+            };
+            (entry.channel, text)
+        })
+        .collect();
+    if *last == rows {
         return;
     }
-    if *last_counts == counts && hud.kill_feed.is_empty() && hud.chat_log.is_empty() {
-        return;
-    }
-    *last_counts = counts;
-
-    let popup_px = et_textscale_to_virtual_px(TS_POPUP);
-    if let Ok(kf_entity) = kill_feed_root.single() {
-        commands.entity(kf_entity).despawn_related::<Children>();
-        commands.entity(kf_entity).with_children(|parent| {
-            let start = hud.kill_feed.len().saturating_sub(5);
-            for entry in &hud.kill_feed[start..] {
-                parent
-                    .spawn(Node {
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(3.0),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        row.spawn((
-                            Node::default(),
-                            HudSized {
-                                w: popup_px * 1.2,
-                                h: popup_px * 1.2,
-                            },
-                            vfs_image_bundle("gfx/hud/pm_death"),
-                        ));
-                        let formatted = format!(
-                            "{}^7 killed by {} ^9({})",
-                            entry.victim, entry.attacker, entry.weapon
-                        );
-                        spawn_quake_colored_text(row, &formatted, popup_px);
-                    });
-            }
-        });
-    }
-
+    let team_bg = match hud.team {
+        Team::Axis => Color::srgba(0.75, 0.0, 0.0, 0.2),
+        Team::Allies => Color::srgba(0.0, 0.0, 0.75, 0.2),
+        Team::Spectator => Color::srgba(0.5, 0.5, 0.5, 0.2),
+    };
     let chat_px = et_textscale_to_virtual_px(TS_CHAT);
     if let Ok(chat_entity) = chat_log_root.single() {
         commands.entity(chat_entity).despawn_related::<Children>();
         commands.entity(chat_entity).with_children(|parent| {
-            let start = hud.chat_log.len().saturating_sub(6);
-            for entry in &hud.chat_log[start..] {
-                let prefix = match entry.channel {
-                    ChatChannel::Global => "^7",
-                    ChatChannel::Team => "^5(team) ",
-                    ChatChannel::Fireteam => "^3(fireteam) ",
+            for (channel, text) in &rows {
+                let bg = match channel {
+                    ChatChannel::Global => Color::NONE,
+                    ChatChannel::Team | ChatChannel::Fireteam => team_bg,
                 };
-                // Server chat lines arrive pre-formatted (`name^7: text`) with no sender.
-                let formatted = if entry.sender.is_empty() {
-                    format!("{prefix}{}", entry.message)
-                } else {
-                    format!("{prefix}{}^7: {}", entry.sender, entry.message)
-                };
-                spawn_quake_colored_text(parent, &formatted, chat_px);
+                parent
+                    .spawn((Node::default(), BackgroundColor(bg)))
+                    .with_children(|row| spawn_quake_text(row, text, chat_px, 1.0));
             }
         });
     }
+    *last = rows;
 }
 
-/// Spawns one shadowed Quake-coloured text line sized in virtual units.
-fn spawn_quake_colored_text(parent: &mut ChildSpawnerCommands<'_>, quake_text: &str, font_px: f32) {
+/// Spawns one shadowed Quake-coloured text line sized in virtual units, with `alpha` applied to
+/// every span (popup fades).
+pub fn spawn_quake_text(
+    parent: &mut ChildSpawnerCommands<'_>,
+    quake_text: &str,
+    font_px: f32,
+    alpha: f32,
+) {
     let spans = parse_color_spans(quake_text);
+    let a = alpha.clamp(0.0, 1.0);
     parent
         .spawn((
             Text::new(""),
             TextFont::from_font_size(FontSize::Px(font_px)),
             HudFontPx(font_px),
-            TextColor(theme::TEXT_PARCHMENT),
-            shadow(),
+            TextColor(theme::TEXT_PARCHMENT.with_alpha(a)),
+            TextShadow {
+                offset: Vec2::splat(1.0),
+                color: Color::srgba(0.0, 0.0, 0.0, 0.8 * a),
+            },
         ))
         .with_children(|text_root| {
             for span in spans {
@@ -1500,7 +1543,7 @@ fn spawn_quake_colored_text(parent: &mut ChildSpawnerCommands<'_>, quake_text: &
                     TextSpan::new(span.text),
                     TextFont::from_font_size(FontSize::Px(font_px)),
                     HudFontPx(font_px),
-                    TextColor(color),
+                    TextColor(color.with_alpha(color.alpha() * a)),
                 ));
             }
         });

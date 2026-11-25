@@ -3,15 +3,20 @@
 //! `etconfig.cfg` Importer, and First-Launch Data Wizard (Issues #18, #31, #32, #33, #34).
 
 pub mod browser;
+pub mod chat;
 pub mod connection;
 pub mod console;
 pub mod credits;
+pub mod crosshair;
+pub mod damage;
 pub mod fonts;
 pub mod hud;
+pub mod hud_timers;
 pub mod ingame_menu;
 pub mod irc;
 pub mod limbo;
 pub mod menu_backdrop;
+pub mod popups;
 pub mod quickmessage;
 pub mod scoreboard;
 pub mod settings;
@@ -138,6 +143,14 @@ impl Plugin for EtUiPlugin {
                 )
                     .chain(),
             );
+        // HUD crosshair, popups, chat, timers and hit / damage feedback (#90-#93, #75).
+        app.add_plugins((
+            chat::ChatPlugin,
+            crosshair::CrosshairPlugin,
+            damage::DamagePlugin,
+            hud_timers::HudTimersPlugin,
+            popups::PopupsPlugin,
+        ));
     }
 }
 
