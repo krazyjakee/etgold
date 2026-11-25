@@ -16,8 +16,8 @@ use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
 use bevy::window::WindowResolution;
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::{Vfs, VfsConfig};
+use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use tracing::{info, warn};
-use tracing_subscriber::EnvFilter;
 
 use crate::audio::{AudioVfs, EtAudioPlugin};
 use crate::bridge::{ClientGameSession, EtBridgePlugin};
@@ -113,14 +113,13 @@ fn parse_launch_args() -> LaunchArgs {
     args
 }
 
-fn main() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info,wgpu=warn,naga=warn")),
-        )
-        .try_init();
+/// Default log filter layered on top of Bevy's defaults. `RUST_LOG` directives
+/// are appended by [`LogPlugin`] and override these per target.
+fn default_log_filter() -> String {
+    format!("{DEFAULT_FILTER},wgpu=warn,naga=warn")
+}
 
+fn main() {
     let launch = parse_launch_args();
     let initial_preset = launch.preset;
     let initial_vfx = match initial_preset {
@@ -129,8 +128,14 @@ fn main() {
         VisualPreset::Classic => VfxQuality::Classic,
     };
 
-    App::new()
-        .insert_resource(ClearColor(Color::srgb(0.46, 0.62, 0.80)))
+    let mut app = App::new();
+    if let Some(et_dir) = &launch.et_dir {
+        // `apply_launch_args_system` mounts this directory itself; tell the
+        // wizard scan to skip its own auto-detect/confirm so the VFS and the
+        // shader library are only built once per launch.
+        app.insert_resource(crate::ui::wizard::LaunchDataDirOverride(et_dir.clone()));
+    }
+    app.insert_resource(ClearColor(Color::srgb(0.46, 0.62, 0.80)))
         .insert_resource(launch)
         .init_resource::<ScreenshotCaptureState>()
         .add_plugins(
@@ -141,6 +146,10 @@ fn main() {
                         resolution: WindowResolution::new(1280, 720),
                         ..default()
                     }),
+                    ..default()
+                })
+                .set(LogPlugin {
+                    filter: default_log_filter(),
                     ..default()
                 })
                 .disable::<BevyDefaultAudioPlugin>(),
@@ -183,7 +192,8 @@ fn apply_launch_args_system(
     mut hud: ResMut<HudViewModel>,
 ) {
     if let Some(et_dir) = &launch.et_dir {
-        match Vfs::mount(VfsConfig::new(et_dir, et_dir, "etmain")) {
+        let home = crate::ui::wizard::default_etgold_home_path();
+        match Vfs::mount(VfsConfig::new(et_dir, home, "etmain")) {
             Ok(vfs) => {
                 info!(dir = %et_dir.display(), "Mounted VFS from --et-dir");
                 let shaders = Arc::new(ShaderLibrary::load_from_vfs(&vfs));
