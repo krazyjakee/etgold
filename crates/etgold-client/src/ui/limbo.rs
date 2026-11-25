@@ -77,7 +77,7 @@ impl LimboIcons {
         for (slot, class) in out.classes.iter_mut().zip(PlayerClass::ALL) {
             *slot = egui_texture(contexts, ui_images, class_icon_path(class));
         }
-        for &weapon in limbo.selected_class.primary_weapons(limbo.selected_team) {
+        for &weapon in limbo.primary_weapons() {
             if let Some(path) = weapon_icon_path(weapon)
                 && let Entry::Vacant(slot) = out.weapons.entry(path)
                 && let Some(tex) = egui_texture(contexts, ui_images, path)
@@ -833,7 +833,7 @@ fn render_weapon_selector(
     icons: &LimboIcons,
     actions: &mut MessageWriter<LimboActionEvent>,
 ) {
-    let weapons = limbo.selected_class.primary_weapons(limbo.selected_team);
+    let weapons = limbo.primary_weapons();
     ui.horizontal_wrapped(|ui| {
         for &weapon in weapons {
             let selected = limbo.selected_weapon == weapon;
@@ -1022,7 +1022,7 @@ fn select_class(limbo: &mut LimboViewModel, class: PlayerClass) -> bool {
 }
 
 fn ensure_valid_weapon(limbo: &mut LimboViewModel) {
-    let valid = limbo.selected_class.primary_weapons(limbo.selected_team);
+    let valid = limbo.primary_weapons();
     if !valid.iter().any(|&w| w == limbo.selected_weapon)
         && let Some(&first) = valid.first()
     {
@@ -1119,6 +1119,33 @@ mod tests {
         // Switching to Covert Ops makes MP40 invalid -> resets to Sten.
         limbo.selected_class = PlayerClass::CovertOps;
         ensure_valid_weapon(&mut limbo);
+        assert_eq!(limbo.selected_weapon, "Sten");
+    }
+
+    #[test]
+    fn legacy_server_offers_its_class_weapons_and_keeps_the_selected_slot() {
+        use crate::ui::state::ServerGame;
+
+        let mut limbo = LimboViewModel {
+            selected_team: Team::Allies,
+            selected_class: PlayerClass::Soldier,
+            selected_weapon: "Panzerfaust".to_owned(),
+            ..Default::default()
+        };
+        limbo.set_server_game(ServerGame::Legacy);
+        assert_eq!(limbo.selected_weapon, "Bazooka");
+        assert!(limbo.primary_weapons().contains(&"Mobile Browning"));
+        assert!(!limbo.primary_weapons().contains(&"Mobile MG42"));
+
+        // Team switches re-validate against the legacy tables.
+        assert!(select_team(&mut limbo, Team::Axis));
+        assert_eq!(limbo.selected_weapon, "MP40");
+        assert!(limbo.primary_weapons().contains(&"Granatwerfer"));
+        assert!(select_class(&mut limbo, PlayerClass::CovertOps));
+        assert_eq!(limbo.selected_weapon, "MP 34");
+
+        // Back on a vanilla server the same slot maps back.
+        limbo.set_server_game(ServerGame::Etmain);
         assert_eq!(limbo.selected_weapon, "Sten");
     }
 

@@ -62,7 +62,7 @@ fn cmd_dispatch(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     ctx.dispatched.push(args.clone());
 }
 
-/// `VoiceChat` / `VoiceTeamChat` / `VoiceFireTeamChat <id>` -> `vsay*` to the server.
+/// `VoiceChat` / `VoiceTeamChat <id>` -> `vsay` / `vsay_team` to the server.
 fn cmd_voice_chat(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     let Some(text) = voice_command_to_server(args) else {
         ctx.print(format!("usage: {} <voice chat id>", args.argv(0)));
@@ -70,6 +70,18 @@ fn cmd_voice_chat(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     };
     if ctx.connected {
         ctx.forwarded.push(text);
+    } else {
+        ctx.print("Not connected to a server.");
+    }
+}
+
+/// `VoiceFireTeamChat <id>` (`CG_BuddyVoiceChat_f`): dispatched to the fireteam UI, which
+/// owns the `selectbuddy` selection the `vsay_buddy -1 <count> <clientnums...> <id>` needs.
+fn cmd_voice_fireteam_chat(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    if args.argc() != 2 {
+        ctx.print(format!("usage: {} <voice chat id>", args.argv(0)));
+    } else if ctx.connected {
+        ctx.dispatched.push(args.clone());
     } else {
         ctx.print("Not connected to a server.");
     }
@@ -131,7 +143,7 @@ pub fn register_audio_cvars_and_commands(
     reg.add(
         "VoiceFireTeamChat",
         "Sends a fireteam voice chat: VoiceFireTeamChat <id>",
-        cmd_voice_chat,
+        cmd_voice_fireteam_chat,
     );
     reg.add(
         "wm_sayPlayerClass",

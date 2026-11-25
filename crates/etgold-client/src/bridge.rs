@@ -15,7 +15,7 @@ pub mod world;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cgame::CGameRuntime;
+use etgold_cgame::{CGameRuntime, CS_SERVERINFO, WeaponId};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_net::{ConnectionState, NetClient};
 use etgold_shader::ShaderLibrary;
@@ -30,6 +30,7 @@ use crate::input::{ConsoleCommandEvent, InputSettings};
 use crate::net_features::SystemInfoState;
 use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, RenderSettings, VisualPreset};
 use crate::ui::console::ConsolePrintEvent;
+use crate::ui::state::ServerGame;
 use crate::ui::{
     ChatChannel, ChatSubmitEvent, CvarStore, DownloadOverlayState, EtDataPathConfirmedEvent,
     GraphicsPreset, GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel, PlayerClass,
@@ -101,6 +102,7 @@ impl Plugin for EtBridgePlugin {
                     sync_cvars_to_input_system,
                     sync_visual_preset_cvar_system.before(sync_graphics_preset_system),
                     handle_browser_and_match_actions_system.before(CmdSystems::Execute),
+                    sync_limbo_server_game_system,
                     // Same frame as the renderer's map load and `MapCollision` refresh, so a
                     // map resident from an earlier load is never taken for the requested one.
                     net_loop::finish_loading_system
@@ -119,6 +121,7 @@ impl Plugin for EtBridgePlugin {
                 (
                     handle_bridge_local_commands_system,
                     cgame_cmds::handle_cgame_commands_system,
+                    crate::ui::scoreboard::request_scores_system,
                     forward_commands_to_server_system,
                 )
                     .chain()
@@ -540,7 +543,8 @@ fn handle_browser_and_match_actions_system(
     for ev in limbo_reader.read() {
         match ev {
             LimboActionEvent::ConfirmAndClose => {
-                for command in limbo_commit_commands(&limbo) {
+                let game = server_game(&session, Some(&cvars.0));
+                for command in limbo_commit_commands(&limbo, game) {
                     queue(command);
                 }
             }
@@ -566,35 +570,79 @@ fn handle_browser_and_match_actions_system(
     }
 }
 
-/// Limbo "Deploy": `team <t> <class> <weapon>` (`Cmd_Team_f`) plus `setspawnpt <id>`.
-fn limbo_commit_commands(limbo: &LimboViewModel) -> Vec<String> {
-    let team = team_letter(limbo.selected_team);
-    if limbo.selected_team == Team::Spectator {
-        return vec![format!("team {team}")];
+/// `Info_ValueForKey` without allocating (keys are case-insensitive).
+fn info_value<'a>(info: &'a str, key: &str) -> Option<&'a str> {
+    let mut parts = info.strip_prefix('\\').unwrap_or(info).split('\\');
+    while let (Some(k), Some(v)) = (parts.next(), parts.next()) {
+        if k.eq_ignore_ascii_case(key) {
+            return Some(v);
+        }
     }
+    None
+}
+
+/// The game module the server runs, which picks its class weapon tables: `gamename` from
+/// `CS_SERVERINFO` (set by the game module), else the `fs_game` the server's systeminfo set.
+#[must_use]
+pub fn server_game(session: &ClientGameSession, cvars: Option<&CvarRegistry>) -> ServerGame {
+    let serverinfo = session
+        .net
+        .as_ref()
+        .and_then(NetClient::gamestate)
+        .and_then(|gs| gs.configstrings.get(&CS_SERVERINFO));
+    let gamename = serverinfo.and_then(|info| info_value(info, "gamename"));
+    ServerGame::detect(gamename, cvars.and_then(|c| c.get_str("fs_game")))
+}
+
+/// Keeps the limbo weapon lists on the connected server's game tables.
+fn sync_limbo_server_game_system(
+    session: Res<ClientGameSession>,
+    cvars: Res<CvarStore>,
+    mut limbo: ResMut<LimboViewModel>,
+) {
+    let game = server_game(&session, Some(&cvars.0));
+    if limbo.server_game != game {
+        limbo.set_server_game(game);
+    }
+}
+
+/// Limbo "Deploy": `team <t> <class> <weapon>` (`Cmd_Team_f`) plus `setspawnpt <id>`, with the
+/// weapon number from `game`'s class tables (`Cmd_Team_f` latches it as given).
+fn limbo_commit_commands(limbo: &LimboViewModel, game: ServerGame) -> Vec<String> {
+    let team = team_letter(limbo.selected_team);
+    let cg_team = match limbo.selected_team {
+        Team::Axis => etgold_cgame::Team::Axis,
+        Team::Allies => etgold_cgame::Team::Allies,
+        Team::Spectator => return vec![format!("team {team}")],
+    };
     let class = class_number(limbo.selected_class);
     let mut team_cmd = format!("team {team} {class}");
     if let Some(weapon) = weapon_number(&limbo.selected_weapon) {
-        team_cmd.push_str(&format!(" {weapon}"));
+        let weapon = cgame_cmds::game_primary_weapon(game, cg_team, weapon);
+        team_cmd.push_str(&format!(" {}", weapon.as_i32()));
     }
     vec![team_cmd, format!("setspawnpt {}", limbo.selected_spawn_id)]
 }
 
-/// `weapon_t` number for a limbo primary weapon label (`bg_public.h`).
-fn weapon_number(name: &str) -> Option<i32> {
+/// `weapon_t` for a limbo primary weapon label (`bg_public.h`).
+fn weapon_number(name: &str) -> Option<WeaponId> {
     Some(match name {
-        "MP40" => 3,
-        "Panzerfaust" => 5,
-        "Flamethrower" => 6,
-        "Thompson" => 8,
-        "Sten" => 10,
-        "K43 Rifle Grenade" => 23,       // WP_KAR98
-        "M1 Garand Rifle Grenade" => 24, // WP_CARBINE
-        "Mobile MG42" => 30,
-        "K43 Scoped" => 31,       // WP_K43
-        "M1 Garand Scoped" => 25, // WP_GARAND
-        "FG42" => 32,
-        "Mortar" => 34,
+        "MP40" => WeaponId::Mp40,
+        "Panzerfaust" => WeaponId::Panzerfaust,
+        "Flamethrower" => WeaponId::Flamethrower,
+        "Thompson" => WeaponId::Thompson,
+        "Sten" => WeaponId::Sten,
+        "K43 Rifle Grenade" => WeaponId::Kar98,
+        "M1 Garand Rifle Grenade" => WeaponId::Carbine,
+        "Mobile MG42" => WeaponId::MobileMg42,
+        "K43 Scoped" => WeaponId::K43,
+        "M1 Garand Scoped" => WeaponId::Garand,
+        "FG42" => WeaponId::Fg42,
+        "Mortar" => WeaponId::Mortar,
+        "Mobile Browning" => WeaponId::MobileBrowning,
+        "Granatwerfer" => WeaponId::Mortar2,
+        "Bazooka" => WeaponId::Bazooka,
+        "MP 34" => WeaponId::Mp34,
         _ => return None,
     })
 }
@@ -670,14 +718,64 @@ mod tests {
             ..LimboViewModel::default()
         };
         assert_eq!(
-            limbo_commit_commands(&limbo),
+            limbo_commit_commands(&limbo, ServerGame::Etmain),
             vec!["team r 2 23".to_owned(), "setspawnpt 2".to_owned()]
         );
         let spectator = LimboViewModel {
             selected_team: Team::Spectator,
             ..LimboViewModel::default()
         };
-        assert_eq!(limbo_commit_commands(&spectator), vec!["team s".to_owned()]);
+        assert_eq!(
+            limbo_commit_commands(&spectator, ServerGame::Legacy),
+            vec!["team s".to_owned()]
+        );
+    }
+
+    #[test]
+    fn limbo_deploy_sends_the_legacy_mods_weapon_numbers() {
+        let deploy = |team, class, weapon: &str, game| {
+            let limbo = LimboViewModel {
+                selected_team: team,
+                selected_class: class,
+                selected_weapon: weapon.to_owned(),
+                ..LimboViewModel::default()
+            };
+            limbo_commit_commands(&limbo, game).remove(0)
+        };
+        let (ax, al) = (Team::Axis, Team::Allies);
+        let (sol, cov) = (PlayerClass::Soldier, PlayerClass::CovertOps);
+        let (leg, et) = (ServerGame::Legacy, ServerGame::Etmain);
+        for (team, class, weapon, game, sent) in [
+            // `bg_classes.c`: WP_MOBILE_BROWNING, WP_BAZOOKA, WP_MORTAR2, WP_MP34.
+            (al, sol, "Mobile Browning", leg, "team b 0 49"),
+            (al, sol, "Bazooka", leg, "team b 0 53"),
+            (ax, sol, "Granatwerfer", leg, "team r 0 51"),
+            (ax, cov, "MP 34", leg, "team r 4 54"),
+            // Unchanged slots, and selections made before the server's game was known.
+            (al, cov, "Sten", leg, "team b 4 10"),
+            (ax, sol, "Panzerfaust", leg, "team r 0 5"),
+            (al, sol, "Panzerfaust", leg, "team b 0 53"),
+            (ax, sol, "Mortar", leg, "team r 0 51"),
+            // Vanilla servers keep the vanilla numbers.
+            (al, sol, "Panzerfaust", et, "team b 0 5"),
+            (ax, sol, "Mortar", et, "team r 0 34"),
+            (al, sol, "Bazooka", et, "team b 0 5"),
+        ] {
+            assert_eq!(deploy(team, class, weapon, game), sent, "{weapon}");
+        }
+    }
+
+    #[test]
+    fn server_game_reads_gamename_from_serverinfo() {
+        let info = "\\mapname\\oasis\\GameName\\legacy\\g_gametype\\4";
+        assert_eq!(info_value(info, "gamename"), Some("legacy"));
+        assert_eq!(info_value(info, "g_gametype"), Some("4"));
+        assert_eq!(info_value(info, "fs_game"), None);
+        let mut cvars = CvarRegistry::new();
+        let _ = cvars.register("fs_game", "legacy", CvarFlags::INIT);
+        let session = ClientGameSession::default();
+        assert_eq!(server_game(&session, Some(&cvars)), ServerGame::Legacy);
+        assert_eq!(server_game(&session, None), ServerGame::Etmain);
     }
 
     #[test]

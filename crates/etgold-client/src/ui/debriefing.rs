@@ -336,6 +336,7 @@ pub struct DebriefingState {
     got_kd: bool,
     got_acc: bool,
     got_ws: bool,
+    got_score: bool,
     next_request: f64,
     gamestate_key: Option<(i32, i32)>,
 }
@@ -378,6 +379,9 @@ impl DebriefingState {
             "imwa".to_owned()
         } else if !self.got_ws {
             format!("imws {}", self.selected_client)
+        } else if !self.got_score {
+            // `cgs.dbLastScoreReceived`: with nothing else pending, ask for the final scores.
+            "score".to_owned()
         } else {
             return None;
         })
@@ -408,6 +412,8 @@ impl DebriefingState {
                 self.weapon_stats = Some(parse_imws(args));
                 self.got_ws = true;
             }
+            // `CG_ParseScore` during the intermission sets `cgs.dbLastScoreReceived`.
+            "sc0" | "sc1" if self.intermission => self.got_score = true,
             "immaplist" => {
                 let rating = self.serverinfo_i32("g_skillRating") > 0;
                 let (multi, maps) = parse_immaplist(args, rating);
@@ -937,6 +943,16 @@ mod tests {
         db.apply_server_command(&tok("imwa 10 5"));
         assert_eq!(db.next_info_request(2).as_deref(), Some("imws 2"));
         db.apply_server_command(&tok("imws 0 0 0 0"));
+        // The debriefing ends with a `score` request, answered by `sc0` / `sc1`.
+        assert_eq!(db.next_info_request(2).as_deref(), Some("score"));
+        db.apply_server_command(&tok("sc0 1 0 0"));
+        assert_eq!(
+            db.next_info_request(2).as_deref(),
+            Some("score"),
+            "scores from before the intermission do not count"
+        );
+        db.intermission = true;
+        db.apply_server_command(&tok("sc0 1 0 0"));
         assert_eq!(db.next_info_request(2), None);
         db.apply_server_command(&tok("cs 37 1 2 3"));
         assert_eq!(db.endgame, "1 2 3");
