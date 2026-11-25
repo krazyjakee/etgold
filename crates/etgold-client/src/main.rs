@@ -75,9 +75,34 @@ struct LaunchArgs {
 #[derive(Resource, Debug, Default)]
 struct ScreenshotCaptureState {
     frames_after_ready: u32,
+    /// Consecutive frames with no render pipelines left compiling.
+    idle_frames: u32,
     captured: bool,
     frames_after_capture: u32,
 }
+
+/// Set by the render world when its pipeline cache has nothing left to compile. Bevy compiles
+/// pipelines asynchronously and skips draws until they are ready, so automated screenshots
+/// must wait for this instead of a fixed frame count.
+#[derive(Resource, Clone, Default)]
+struct PipelinesIdle(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+fn track_pipelines_idle_system(
+    cache: Res<bevy::render::render_resource::PipelineCache>,
+    idle: Res<PipelinesIdle>,
+) {
+    idle.0.store(
+        cache.waiting_pipelines().next().is_none(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+/// Minimum frames after the map is ready before capturing.
+const SCREENSHOT_MIN_FRAMES: u32 = 16;
+/// Consecutive idle-pipeline frames required before capturing.
+const SCREENSHOT_IDLE_FRAMES: u32 = 8;
+/// Capture anyway after this many frames so a stuck pipeline cannot hang automation.
+const SCREENSHOT_MAX_FRAMES: u32 = 1800;
 
 fn parse_vec3_csv(raw: &str) -> Option<glam::Vec3> {
     let parts: Vec<f32> = raw
@@ -268,8 +293,17 @@ fn main() {
                 apply_launch_args_system.after(crate::ui::wizard::init_wizard_scan_system),
             ),
         )
-        .add_systems(Update, screenshot_capture_system)
-        .run();
+        .add_systems(Update, screenshot_capture_system);
+
+    let pipelines_idle = PipelinesIdle::default();
+    app.insert_resource(pipelines_idle.clone());
+    if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+        render_app.insert_resource(pipelines_idle).add_systems(
+            bevy::render::Render,
+            track_pipelines_idle_system.in_set(bevy::render::RenderSystems::Cleanup),
+        );
+    }
+    app.run();
 }
 
 fn setup_initial_camera(mut commands: Commands, settings: Res<RenderSettings>) {
@@ -308,12 +342,18 @@ fn screenshot_capture_system(
     mut state: ResMut<ScreenshotCaptureState>,
     mut cameras: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
     mut exit_writer: MessageWriter<AppExit>,
+    pipelines_idle: Res<PipelinesIdle>,
 ) {
     let Some(path) = &launch.screenshot_path else {
         return;
     };
 
-    let map_ready = launch.map.is_none() || loaded.bsp.is_some();
+    // A `+connect` launch loads the server's map, so wait for it like `--map`.
+    let connecting = launch
+        .console_lines
+        .iter()
+        .any(|l| l.trim_start().to_ascii_lowercase().starts_with("connect "));
+    let map_ready = (launch.map.is_none() && !connecting) || loaded.bsp.is_some();
     if !map_ready {
         return;
     }
@@ -334,7 +374,17 @@ fn screenshot_capture_system(
 
     if !state.captured {
         state.frames_after_ready += 1;
-        if state.frames_after_ready >= 16 {
+        if pipelines_idle.0.load(std::sync::atomic::Ordering::Relaxed) {
+            state.idle_frames += 1;
+        } else {
+            state.idle_frames = 0;
+        }
+        let ready = state.frames_after_ready >= SCREENSHOT_MIN_FRAMES
+            && state.idle_frames >= SCREENSHOT_IDLE_FRAMES;
+        if ready || state.frames_after_ready >= SCREENSHOT_MAX_FRAMES {
+            if !ready {
+                warn!("render pipelines still compiling; capturing screenshot anyway");
+            }
             info!(path = %path.display(), "Capturing ETGold screenshot");
             commands
                 .spawn(Screenshot::primary_window())
