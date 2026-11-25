@@ -10,23 +10,182 @@
 //! Every finished file is verified (announced size, ZIP structure, `sv_referencedPaks` checksum)
 //! before it replaces anything under `fs_homepath`; HTTP redirects are restricted to public
 //! destinations unless the game server itself is on a private network.
+//!
+//! Community mirror fallback (`cl_mirrorFallback`, `cl_mirrorURLs`): server FastDL is always
+//! tried first. When the server answers with UDP block 0 (no HTTP service, or after its HTTP
+//! download failed) and a mirror index lists the pak, the client sends `stopdl`, fetches
+//! `<mirror>/<sha256>.pk3` (verified against both the index SHA-256 and the server checksum),
+//! and continues with the next file. A mirror miss goes straight to UDP; a failed mirror
+//! transfer re-requests the file from the server over UDP.
 
 use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use etgold_cvar::InfoString;
+use etgold_cvar::{CvarFlags, CvarRegistry, InfoString};
 use etgold_net::{DL_FLAG_DISCON, DL_FLAG_URL, DownloadMessage};
 use etgold_vfs::{
-    DEFAULT_MAX_DOWNLOAD_BYTES, DownloadProgress, HttpDownloadConfig, HttpDownloader,
-    Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, VfsError, is_public_ip,
+    DEFAULT_MAX_DOWNLOAD_BYTES, DEFAULT_MIRROR_URLS, DownloadProgress, HttpDownloadConfig,
+    HttpDownloader, MirrorEntry, MirrorIndex, Pk3DownloadTarget, UdpBlockStatus,
+    UdpDownloadSession, VfsError, is_public_ip, mirror_cache_dir, parse_mirror_urls,
     validate_http_url,
 };
 use tracing::{info, warn};
+
+/// Registers `cl_mirrorFallback` (1 = fall back to community mirrors) and `cl_mirrorURLs`
+/// (space/comma-separated mirror base URLs; empty disables mirrors).
+pub fn register_mirror_cvars(reg: &mut CvarRegistry) {
+    let _ = reg.register_i32("cl_mirrorFallback", 1, CvarFlags::ARCHIVE);
+    let _ = reg.register("cl_mirrorURLs", DEFAULT_MIRROR_URLS, CvarFlags::ARCHIVE);
+}
+
+/// Mirror fallback configuration (`cl_mirrorFallback`, `cl_mirrorURLs`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MirrorSettings {
+    /// `cl_mirrorFallback != 0`.
+    pub enabled: bool,
+    /// Validated mirror base URLs, in priority order.
+    pub urls: Vec<String>,
+}
+
+impl MirrorSettings {
+    /// Reads the mirror cvars (unregistered cvars use their defaults).
+    #[must_use]
+    pub fn from_cvars(cvars: &CvarRegistry) -> Self {
+        Self {
+            enabled: cvars.get_i32("cl_mirrorFallback").unwrap_or(1) != 0,
+            urls: parse_mirror_urls(cvars.get_str("cl_mirrorURLs").unwrap_or(DEFAULT_MIRROR_URLS)),
+        }
+    }
+
+    /// Whether any mirror may be used.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.enabled && !self.urls.is_empty()
+    }
+}
+
+/// Mirror indices loaded for one URL list: `(base URL, index)` in priority order. Set exactly
+/// once by the loader thread (empty when no mirror could be reached).
+type LoadedIndices = Arc<OnceLock<Vec<(String, MirrorIndex)>>>;
+
+/// Longest a mirror transfer waits for the index loader before giving up.
+const MIRROR_INDEX_WAIT: Duration = Duration::from_secs(90);
+
+/// Background-loaded mirror indices for the configured URLs.
+struct MirrorCatalog {
+    urls: Vec<String>,
+    indices: LoadedIndices,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for MirrorCatalog {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Downloader for user-configured mirrors: no `Referer` (the game server address is not sent
+/// to third parties); private mirrors only while playing on a private network.
+fn mirror_downloader(server: Option<SocketAddr>) -> HttpDownloader {
+    HttpDownloader::new(HttpDownloadConfig {
+        allow_private_hosts: server.is_some_and(|addr| !is_public_ip(addr.ip())),
+        ..HttpDownloadConfig::default()
+    })
+}
+
+/// Starts fetching (or revalidating, via the `ETag` cache) every mirror index.
+fn spawn_catalog(urls: Vec<String>, home: &Path, server: Option<SocketAddr>) -> MirrorCatalog {
+    let indices: LoadedIndices = Arc::new(OnceLock::new());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let thread_indices = Arc::clone(&indices);
+    let thread_cancel = Arc::clone(&cancel);
+    let thread_urls = urls.clone();
+    let cache = mirror_cache_dir(home);
+    let spawned = std::thread::Builder::new()
+        .name("etgold-mirror-index".to_owned())
+        .spawn(move || {
+            let downloader = mirror_downloader(server);
+            let mut loaded = Vec::new();
+            for url in thread_urls {
+                if thread_cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                match downloader.fetch_mirror_index(&url, Some(&cache), &thread_cancel) {
+                    Ok(fetched) => {
+                        info!(
+                            mirror = %url,
+                            entries = fetched.index.len(),
+                            source = ?fetched.source,
+                            "mirror index ready"
+                        );
+                        loaded.push((url, fetched.index));
+                    }
+                    Err(err) => warn!(mirror = %url, %err, "mirror index unavailable"),
+                }
+            }
+            let _ = thread_indices.set(loaded);
+        });
+    if let Err(err) = spawned {
+        warn!(%err, "failed to start mirror index thread");
+        let _ = indices.set(Vec::new());
+    }
+    MirrorCatalog {
+        urls,
+        indices,
+        cancel,
+    }
+}
+
+/// Mirror objects for `file`, best first: mirrors in configured order, then index order.
+fn mirror_candidates(
+    indices: &[(String, MirrorIndex)],
+    file: &PendingDownload,
+) -> Vec<(String, MirrorEntry)> {
+    indices
+        .iter()
+        .flat_map(|(base, index)| {
+            index
+                .lookup(file.checksum, &file.remote)
+                .into_iter()
+                .map(move |entry| (base.clone(), entry.clone()))
+        })
+        .collect()
+}
+
+/// Everything the mirror worker thread needs for one file.
+struct MirrorJob {
+    indices: LoadedIndices,
+    file: PendingDownload,
+    home: PathBuf,
+    server: Option<SocketAddr>,
+}
+
+/// A mirror transfer for `file`, or `None` when mirrors are off or the (already loaded)
+/// indices do not list it, so the miss costs no HTTP request.
+fn mirror_job(
+    catalog: Option<&MirrorCatalog>,
+    file: &PendingDownload,
+    home: &Path,
+    server: Option<SocketAddr>,
+) -> Option<MirrorJob> {
+    let catalog = catalog?;
+    if let Some(indices) = catalog.indices.get()
+        && mirror_candidates(indices, file).is_empty()
+    {
+        return None;
+    }
+    Some(MirrorJob {
+        indices: Arc::clone(&catalog.indices),
+        file: file.clone(),
+        home: home.to_path_buf(),
+        server,
+    })
+}
 
 /// One file to fetch: the server-side name and the local destination (both `<mod>/<file>.pk3`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,7 +372,7 @@ pub fn eta_secs(received: u64, total: Option<u64>, bytes_per_sec: f64) -> Option
     (bytes_per_sec > 1.0 && received < total).then(|| (total - received) as f64 / bytes_per_sec)
 }
 
-/// Why an HTTP transfer failed: `checksum` selects `wwwdl chkfail` over `wwwdl fail`.
+/// Why an HTTP or mirror transfer failed: `checksum` selects `wwwdl chkfail` over `wwwdl fail`.
 struct HttpFailure {
     checksum: bool,
     message: String,
@@ -250,6 +409,8 @@ enum Transfer {
     Http(HttpTransfer),
     /// The server keeps resending the redirect until it sees `wwwdl ack`; ignore those.
     HttpFailed,
+    /// Community mirror transfer on a worker thread (`stopdl` already sent to the server).
+    Mirror(HttpTransfer),
 }
 
 struct ActiveDownload {
@@ -281,6 +442,14 @@ pub struct DownloadDriver {
     /// the download history so a still-mismatching pak is reported instead of looping.
     reconnect_pending: bool,
     rate: RateEstimator,
+    /// `cl_mirrorFallback` / `cl_mirrorURLs` (kept across connections).
+    mirrors: MirrorSettings,
+    /// Mirror indices for `mirrors.urls` (per connection; kept across `DL_FLAG_DISCON`).
+    catalog: Option<MirrorCatalog>,
+    /// Remote names whose server HTTP download failed on this connection.
+    http_failed: HashSet<String>,
+    /// Remote names whose mirror download failed on this connection (go to UDP next).
+    mirror_failed: HashSet<String>,
     /// Every queued file finished: remount the VFS and send `donedl` (or reconnect).
     pub complete: bool,
     /// `DL_FLAG_DISCON`: the server drops us during the HTTP download; reconnect afterwards.
@@ -303,16 +472,34 @@ impl DownloadDriver {
     }
 
     /// Forget everything (new connection). After [`Self::prepare_reconnect`] the download
-    /// history and server address survive this one reset.
+    /// history, server address, mirror indices and fallback history survive this one reset.
+    /// Mirror settings are configuration and always survive.
     pub fn reset(&mut self) {
         self.cancel();
-        let keep = std::mem::take(&mut self.reconnect_pending)
-            .then(|| (std::mem::take(&mut self.downloaded), self.server));
-        *self = Self::default();
-        if let Some((downloaded, server)) = keep {
-            self.downloaded = downloaded;
-            self.server = server;
+        let reconnect = std::mem::take(&mut self.reconnect_pending);
+        let old = std::mem::take(self);
+        self.mirrors = old.mirrors;
+        if reconnect {
+            self.downloaded = old.downloaded;
+            self.server = old.server;
+            self.catalog = old.catalog;
+            self.http_failed = old.http_failed;
+            self.mirror_failed = old.mirror_failed;
         }
+    }
+
+    /// Applies `cl_mirrorFallback` / `cl_mirrorURLs` (call before [`Self::start`]). A changed
+    /// URL list reloads the indices on the next batch.
+    pub fn set_mirror_settings(&mut self, settings: MirrorSettings) {
+        if !settings.active()
+            || self
+                .catalog
+                .as_ref()
+                .is_some_and(|catalog| catalog.urls != settings.urls)
+        {
+            self.catalog = None;
+        }
+        self.mirrors = settings;
     }
 
     /// Marks the upcoming reset as the automatic `DL_FLAG_DISCON` reconnect to the same server.
@@ -335,6 +522,13 @@ impl DownloadDriver {
         self.server = server;
         self.complete = false;
         self.reconnect_after = false;
+        if self.mirrors.active() && !self.queue.is_empty() && self.catalog.is_none() {
+            self.catalog = Some(spawn_catalog(
+                self.mirrors.urls.clone(),
+                &self.home,
+                self.server,
+            ));
+        }
         self.next()
     }
 
@@ -402,9 +596,16 @@ impl DownloadDriver {
                     return step;
                 }
                 step.commands.push("wwwdl ack".to_owned());
+                if self.http_failed.contains(&cur.file.remote) {
+                    // Already failed on this connection: go on to mirror / UDP, no retry loop.
+                    step.commands.push("wwwdl fail".to_owned());
+                    cur.transfer = Transfer::HttpFailed;
+                    return step;
+                }
                 let Some(base) = www_base_url(&url, &cur.file.remote) else {
                     // Fall back to UDP (`wwwdl fail`).
                     warn!(url = %url, "rejecting download redirect URL");
+                    self.http_failed.insert(cur.file.remote.clone());
                     step.commands.push("wwwdl fail".to_owned());
                     cur.transfer = Transfer::HttpFailed;
                     return step;
@@ -428,6 +629,18 @@ impl DownloadDriver {
                 if matches!(cur.transfer, Transfer::Requested | Transfer::HttpFailed)
                     && block.block == 0
                 {
+                    // The server only offers (capped) UDP: prefer a mirror that lists the pak.
+                    if !self.mirror_failed.contains(&cur.file.remote)
+                        && let Some(job) =
+                            mirror_job(self.catalog.as_ref(), &cur.file, &self.home, self.server)
+                    {
+                        info!(file = %cur.file.remote, "server sends UDP; trying community mirror");
+                        step.commands.push("stopdl".to_owned());
+                        cur.transfer = Transfer::Mirror(spawn_mirror(job));
+                        cur.received = 0;
+                        cur.total = None;
+                        return step;
+                    }
                     let total = block
                         .total_size
                         .and_then(|s| u64::try_from(s).ok())
@@ -483,14 +696,16 @@ impl DownloadDriver {
         step
     }
 
-    /// Advances an HTTP transfer (`Com_WebDownloadLoop`).
+    /// Advances an HTTP or mirror transfer (`Com_WebDownloadLoop`).
     pub fn poll_http(&mut self) -> DownloadStep {
         let mut step = DownloadStep::default();
         let Some(cur) = self.current.as_mut() else {
             return step;
         };
-        let Transfer::Http(http) = &cur.transfer else {
-            return step;
+        let (http, mirror) = match &cur.transfer {
+            Transfer::Http(http) => (http, false),
+            Transfer::Mirror(http) => (http, true),
+            _ => return step,
         };
         let mut done = None;
         if let Ok(rx) = http.rx.lock() {
@@ -530,16 +745,44 @@ impl DownloadDriver {
                 self.queue.clear();
                 self.complete = true;
             }
+            Some(Ok(())) if mirror => {
+                // The server stopped its UDP transfer (`stopdl`); just ask for the next file.
+                step.commands.extend(self.finish_current());
+            }
             Some(Ok(())) => {
                 step.commands.push("wwwdl done".to_owned());
                 step.commands.extend(self.finish_current());
             }
+            Some(Err(failure)) if mirror => {
+                self.mirror_failed.insert(cur.file.remote.clone());
+                if self.reconnect_after {
+                    step.error = Some(failure.message);
+                } else {
+                    warn!(error = %failure.message, "mirror download failed; using server UDP");
+                    step.commands.push(format!("download {}", cur.file.remote));
+                    cur.transfer = Transfer::Requested;
+                    cur.received = 0;
+                    cur.total = None;
+                }
+            }
             Some(Err(failure)) if self.reconnect_after => {
-                // Disconnected download: nobody to fall back to (`Com_WebDownloadComplete`).
-                step.error = Some(failure.message);
+                // Disconnected download: the server cannot fall back to UDP, but a mirror can
+                // still provide the file before the reconnect.
+                self.http_failed.insert(cur.file.remote.clone());
+                match mirror_job(self.catalog.as_ref(), &cur.file, &self.home, self.server) {
+                    Some(job) if !self.mirror_failed.contains(&cur.file.remote) => {
+                        warn!(error = %failure.message, "HTTP download failed; trying a mirror");
+                        cur.transfer = Transfer::Mirror(spawn_mirror(job));
+                        cur.received = 0;
+                        cur.total = None;
+                    }
+                    _ => step.error = Some(failure.message),
+                }
             }
             Some(Err(failure)) => {
-                // `Com_WebDownloadComplete`: tell the server so it falls back to UDP.
+                // `Com_WebDownloadComplete`: tell the server so it falls back to UDP (a mirror
+                // is tried when its UDP transfer starts).
+                self.http_failed.insert(cur.file.remote.clone());
                 warn!(error = %failure.message, "HTTP download failed; falling back to UDP");
                 step.commands.push(
                     if failure.checksum {
@@ -561,7 +804,7 @@ impl DownloadDriver {
     /// Stops the current transfer (cancel / disconnect); the partial file is removed.
     pub fn cancel(&mut self) {
         if let Some(cur) = self.current.take()
-            && let Transfer::Http(http) = &cur.transfer
+            && let Transfer::Http(http) | Transfer::Mirror(http) = &cur.transfer
         {
             http.cancel.store(true, Ordering::Relaxed);
         }
@@ -583,11 +826,12 @@ impl DownloadDriver {
         ))
     }
 
-    /// `"HTTP"` or `"UDP"` for the modal.
+    /// `"HTTP"`, `"MIRROR"` or `"UDP"` for the modal.
     #[must_use]
     pub fn transport_label(&self) -> &'static str {
         match self.current.as_ref().map(|c| &c.transfer) {
             Some(Transfer::Http(_)) => "HTTP",
+            Some(Transfer::Mirror(_)) => "MIRROR",
             _ => "UDP",
         }
     }
@@ -633,6 +877,84 @@ fn spawn_http(job: HttpJob) -> HttpTransfer {
         cancel,
         rx: Mutex::new(rx),
     }
+}
+
+fn spawn_mirror(job: MirrorJob) -> HttpTransfer {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = channel();
+    let thread_cancel = Arc::clone(&cancel);
+    let spawned = std::thread::Builder::new()
+        .name("etgold-mirror-download".to_owned())
+        .spawn(move || {
+            let progress_tx = tx.clone();
+            let result = run_mirror_job(&job, &thread_cancel, |p| {
+                let _ = progress_tx.send(HttpUpdate::Progress(p.bytes_received, p.total_bytes));
+            });
+            let _ = tx.send(HttpUpdate::Done(result));
+        });
+    if let Err(err) = spawned {
+        warn!(%err, "failed to start mirror download thread");
+    }
+    HttpTransfer {
+        cancel,
+        rx: Mutex::new(rx),
+    }
+}
+
+/// Waits for the mirror indices, then tries every listed object until one verifies.
+fn run_mirror_job(
+    job: &MirrorJob,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(&DownloadProgress),
+) -> Result<(), HttpFailure> {
+    let remote = &job.file.remote;
+    let fail = |message: String| HttpFailure {
+        checksum: false,
+        message,
+    };
+    let deadline = Instant::now() + MIRROR_INDEX_WAIT;
+    let indices = loop {
+        if let Some(indices) = job.indices.get() {
+            break indices;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(fail(failure_message(remote, &VfsError::DownloadCancelled)));
+        }
+        if Instant::now() >= deadline {
+            return Err(fail(format!("Mirror indices for {remote} did not load in time")));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let candidates = mirror_candidates(indices, &job.file);
+    if candidates.is_empty() {
+        return Err(fail(format!("{remote} is not on any configured mirror")));
+    }
+    let downloader = mirror_downloader(job.server);
+    let mut last = String::new();
+    for (base, entry) in &candidates {
+        match downloader.download_mirror_pk3(
+            base,
+            entry,
+            &job.file.local,
+            job.file.checksum,
+            &job.home,
+            cancel,
+            &mut on_progress,
+        ) {
+            Ok(path) => {
+                info!(mirror = %base, path = %path.display(), "mirror download complete");
+                return Ok(());
+            }
+            Err(VfsError::DownloadCancelled) => {
+                return Err(fail(failure_message(remote, &VfsError::DownloadCancelled)));
+            }
+            Err(err) => {
+                warn!(mirror = %base, %err, "mirror download failed");
+                last = failure_message(remote, &err);
+            }
+        }
+    }
+    Err(fail(last))
 }
 
 #[cfg(test)]
@@ -1123,5 +1445,318 @@ mod tests {
         assert!(step.error.unwrap().contains("https://example.com/get-maps"));
         let step = driver.on_message(DownloadMessage::Error("File not found".to_owned()));
         assert_eq!(step.error.as_deref(), Some("File not found"));
+    }
+
+    // ---- community mirror fallback (#221) ----
+
+    /// Mirror URL that the SSRF filter refuses without any network I/O (no private server).
+    const OFFLINE_MIRROR: &str = "http://127.0.0.1:9/pk3";
+
+    fn mirror_entry(checksum: i32, name: &str) -> MirrorEntry {
+        MirrorEntry {
+            checksum,
+            sha256: "a".repeat(64),
+            size: 10,
+            canonical_name: name.to_owned(),
+        }
+    }
+
+    /// Installs an already-loaded mirror catalog.
+    fn with_mirror(driver: &mut DownloadDriver, index: MirrorIndex) {
+        let urls = vec![OFFLINE_MIRROR.to_owned()];
+        let indices: LoadedIndices = Arc::new(OnceLock::new());
+        indices.set(vec![(urls[0].clone(), index)]).unwrap();
+        driver.set_mirror_settings(MirrorSettings {
+            enabled: true,
+            urls: urls.clone(),
+        });
+        driver.catalog = Some(MirrorCatalog {
+            urls,
+            indices,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+    }
+
+    /// Feeds a mirror worker result straight into the driver.
+    fn fake_mirror(driver: &mut DownloadDriver, result: Result<(), HttpFailure>) {
+        let (tx, rx) = channel();
+        tx.send(HttpUpdate::Done(result)).unwrap();
+        if let Some(cur) = driver.current.as_mut() {
+            cur.transfer = Transfer::Mirror(HttpTransfer {
+                cancel: Arc::new(AtomicBool::new(false)),
+                rx: Mutex::new(rx),
+            });
+        }
+    }
+
+    fn failure(message: &str) -> HttpFailure {
+        HttpFailure {
+            checksum: false,
+            message: message.to_owned(),
+        }
+    }
+
+    #[test]
+    fn mirror_cvars_default_to_the_community_mirror_and_can_be_cleared() {
+        let mut reg = CvarRegistry::new();
+        register_mirror_cvars(&mut reg);
+        let settings = MirrorSettings::from_cvars(&reg);
+        assert!(settings.active());
+        assert_eq!(settings.urls, parse_mirror_urls(DEFAULT_MIRROR_URLS));
+        reg.set("cl_mirrorURLs", "https://a.example/m, https://b.example/m/")
+            .unwrap();
+        assert_eq!(
+            MirrorSettings::from_cvars(&reg).urls,
+            ["https://a.example/m", "https://b.example/m"]
+        );
+        reg.set("cl_mirrorURLs", "").unwrap();
+        assert!(!MirrorSettings::from_cvars(&reg).active());
+        reg.set("cl_mirrorURLs", "https://a.example/m").unwrap();
+        reg.set("cl_mirrorFallback", "0").unwrap();
+        assert!(!MirrorSettings::from_cvars(&reg).active());
+    }
+
+    #[test]
+    fn fallback_order_is_server_http_then_mirror_then_server_udp() {
+        let home = temp_home("mirror-order");
+        let mut driver = DownloadDriver::default();
+        with_mirror(
+            &mut driver,
+            MirrorIndex::from_entries([mirror_entry(0, "etmain/one.pk3")]),
+        );
+        driver.start(two_files(), home.clone(), None);
+
+        // 1. Server FastDL is always tried first.
+        let redirect = DownloadMessage::WwwRedirect {
+            url: "http://192.0.2.1/et/etmain/one.pk3".to_owned(),
+            size: 10,
+            flags: 0,
+        };
+        let step = driver.on_message(redirect.clone());
+        assert_eq!(step.commands, vec!["wwwdl ack".to_owned()]);
+        assert_eq!(driver.transport_label(), "HTTP");
+        fake_http(&mut driver, Err(failure("503")));
+        let step = driver.poll_http();
+        assert_eq!(step.commands, vec!["wwwdl fail".to_owned()]);
+
+        // 2. The server falls back to UDP: stop it and use the mirror instead.
+        let step = driver.on_message(block(0, Some(10), b"0123456789"));
+        assert_eq!(step.commands, vec!["stopdl".to_owned()]);
+        assert!(step.error.is_none());
+        assert_eq!(driver.transport_label(), "MIRROR");
+        // Stray UDP blocks are ignored while the mirror runs.
+        assert!(driver.on_message(block(1, None, b"x")).commands.is_empty());
+
+        // 3. Mirror failure: re-request the file from the server over UDP.
+        fake_mirror(&mut driver, Err(failure("sha mismatch")));
+        let step = driver.poll_http();
+        assert_eq!(step.commands, vec!["download etmain/one.pk3".to_owned()]);
+        assert!(step.error.is_none());
+        assert_eq!(driver.transport_label(), "UDP");
+        // A repeated redirect does not loop through the broken FastDL host again.
+        let step = driver.on_message(redirect);
+        assert_eq!(
+            step.commands,
+            vec!["wwwdl ack".to_owned(), "wwwdl fail".to_owned()]
+        );
+        let step = driver.on_message(block(0, Some(10), b"0123456789"));
+        assert_eq!(step.commands, vec!["nextdl 0".to_owned()]);
+        assert_eq!(driver.transport_label(), "UDP");
+        driver.cancel();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mirror_miss_or_disabled_mirrors_go_straight_to_udp() {
+        let home = temp_home("mirror-miss");
+        for mirrored in [false, true] {
+            let mut driver = DownloadDriver::default();
+            if mirrored {
+                // Loaded index without this pak: no `stopdl`, no HTTP request.
+                with_mirror(
+                    &mut driver,
+                    MirrorIndex::from_entries([mirror_entry(99, "etmain/one.pk3")]),
+                );
+            }
+            driver.start(two_files(), home.clone(), None);
+            let step = driver.on_message(block(0, Some(10), b"0123456789"));
+            assert_eq!(step.commands, vec!["nextdl 0".to_owned()], "{mirrored}");
+            assert_eq!(driver.transport_label(), "UDP");
+            driver.cancel();
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn mirror_success_continues_the_batch_without_wwwdl_done() {
+        let mut driver = DownloadDriver::default();
+        with_mirror(
+            &mut driver,
+            MirrorIndex::from_entries([mirror_entry(0, "etmain/one.pk3")]),
+        );
+        driver.start(two_files(), temp_home("mirror-ok"), None);
+        let step = driver.on_message(block(0, None, b"x"));
+        assert_eq!(step.commands, vec!["stopdl".to_owned()]);
+        fake_mirror(&mut driver, Ok(()));
+        let step = driver.poll_http();
+        assert_eq!(step.commands, vec!["download etmain/two.pk3".to_owned()]);
+        assert_eq!(driver.downloaded(), ["etmain/one.pk3".to_owned()]);
+        assert_eq!(driver.file_number(), 2);
+        driver.cancel();
+    }
+
+    #[test]
+    fn disconnected_http_failure_is_rescued_by_a_mirror() {
+        let mut driver = DownloadDriver::default();
+        with_mirror(
+            &mut driver,
+            MirrorIndex::from_entries([mirror_entry(0, "etmain/one.pk3")]),
+        );
+        driver.start(two_files(), temp_home("mirror-discon"), None);
+        driver.reconnect_after = true;
+        fake_http(&mut driver, Err(failure("timeout")));
+        let step = driver.poll_http();
+        assert!(step.error.is_none());
+        assert!(step.commands.is_empty());
+        assert_eq!(driver.transport_label(), "MIRROR");
+        fake_mirror(&mut driver, Ok(()));
+        let step = driver.poll_http();
+        assert!(step.commands.is_empty());
+        assert!(driver.complete);
+        assert_eq!(driver.downloaded(), ["etmain/one.pk3".to_owned()]);
+
+        // Without a mirror copy the disconnected failure still drops the connection.
+        let mut driver = DownloadDriver::default();
+        driver.start(two_files(), temp_home("mirror-discon2"), None);
+        driver.reconnect_after = true;
+        fake_http(&mut driver, Err(failure("timeout")));
+        assert!(driver.poll_http().error.is_some());
+    }
+
+    #[test]
+    fn reset_keeps_mirror_settings_and_cancel_stops_mirror_transfers() {
+        let mut driver = DownloadDriver::default();
+        with_mirror(
+            &mut driver,
+            MirrorIndex::from_entries([mirror_entry(0, "etmain/one.pk3")]),
+        );
+        driver.start(two_files(), temp_home("mirror-cancel"), None);
+        driver.on_message(block(0, None, b"x"));
+        let cancel = match &driver.current.as_ref().unwrap().transfer {
+            Transfer::Mirror(http) => Arc::clone(&http.cancel),
+            _ => panic!("expected a mirror transfer"),
+        };
+        driver.reset();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert!(!driver.is_active());
+        assert!(driver.mirrors.active());
+        assert!(driver.catalog.is_none(), "indices reload per connection");
+    }
+
+    /// Minimal loopback HTTP server answering `count` requests from `files` (404 otherwise).
+    fn serve_files(
+        files: Vec<(String, Vec<u8>)>,
+        count: usize,
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::Read;
+        const NOT_FOUND: &[u8] =
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut paths = Vec::new();
+            for _ in 0..count {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned();
+                let body = files.iter().find(|(p, _)| *p == path).map(|(_, b)| b);
+                let mut response = match body {
+                    Some(body) => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes(),
+                    None => NOT_FOUND.to_vec(),
+                };
+                if let Some(body) = body {
+                    response.extend_from_slice(body);
+                }
+                let _ = stream.write_all(&response);
+                paths.push(path);
+            }
+            paths
+        });
+        (format!("127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[test]
+    fn udp_only_server_pak_is_fetched_and_verified_from_a_loopback_mirror() {
+        let home = temp_home("mirror-e2e");
+        let payload = pk3_bytes(&[("maps/mirrored.bsp", b"mirrored-bsp")]);
+        let checksum = pk3_checksum(&payload, &home);
+        let entry = MirrorEntry {
+            checksum,
+            sha256: etgold_vfs::sha256_hex(&payload),
+            size: payload.len() as u64,
+            canonical_name: "etmain/mirrored.pk3".to_owned(),
+        };
+        let index = MirrorIndex::from_entries([entry.clone()]);
+        let (host, server) = serve_files(
+            vec![
+                ("/m/index.tsv.gz".to_owned(), index.to_tsv_gz().unwrap()),
+                (format!("/m/{}", entry.object_name()), payload.clone()),
+            ],
+            2,
+        );
+        let mut driver = DownloadDriver::default();
+        driver.set_mirror_settings(MirrorSettings {
+            enabled: true,
+            urls: vec![format!("http://{host}/m")],
+        });
+        // LAN game server: private mirrors are reachable.
+        let lan: SocketAddr = "127.0.0.1:27960".parse().unwrap();
+        let files = vec![
+            PendingDownload {
+                remote: "etmain/mirrored.pk3".to_owned(),
+                local: "etmain/mirrored.pk3".to_owned(),
+                checksum,
+            },
+            PendingDownload {
+                remote: "etmain/after.pk3".to_owned(),
+                local: "etmain/after.pk3".to_owned(),
+                checksum: 1,
+            },
+        ];
+        driver.start(files, home.clone(), Some(lan));
+        let step = driver.on_message(block(0, Some(4), b"slow"));
+        assert_eq!(step.commands, vec!["stopdl".to_owned()]);
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let step = loop {
+            let step = driver.poll_http();
+            if !step.commands.is_empty() || step.error.is_some() {
+                break step;
+            }
+            assert!(Instant::now() < deadline, "mirror download timed out");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(step.error.is_none(), "{:?}", step.error);
+        assert_eq!(step.commands, vec!["download etmain/after.pk3".to_owned()]);
+        assert_eq!(
+            std::fs::read(home.join("etmain/mirrored.pk3")).unwrap(),
+            payload
+        );
+        let paths = server.join().unwrap();
+        assert_eq!(paths[1], format!("/m/{}", entry.object_name()));
+        driver.cancel();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

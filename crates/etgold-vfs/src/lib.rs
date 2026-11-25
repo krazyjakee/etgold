@@ -2,11 +2,13 @@
 //!
 //! This crate is 100% pure Rust (Bevy-free) and implements Wolfenstein: Enemy Territory's
 //! layered search path precedence, id Tech 3 `Com_BlockChecksum` / `Com_BlockChecksumKey`
-//! pure-server verification, and hardened `.pk3` autodownload.
+//! pure-server verification, hardened `.pk3` autodownload, and the community mirror index /
+//! verified mirror fallback shared with `etgold-mirror-pack`.
 
 pub mod checksum;
 pub mod download;
 pub mod error;
+pub mod mirror;
 pub mod path;
 pub mod pure;
 pub mod vfs;
@@ -20,6 +22,12 @@ pub use download::{
     Pk3DownloadTarget, UdpBlockStatus, UdpDownloadSession, is_public_ip, validate_http_url,
 };
 pub use error::VfsError;
+pub use mirror::{
+    DEFAULT_MIRROR_URLS, FetchedMirrorIndex, MAX_MIRROR_INDEX_BYTES, MIRROR_INDEX_GZ,
+    MIRROR_INDEX_HEADER, MIRROR_INDEX_TSV, MirrorEntry, MirrorIndex, MirrorIndexSource,
+    Pk3Fingerprint, STOCK_PAK_FILES, file_sha256_hex, inspect_pk3, is_sha256_hex, is_stock_pak,
+    mirror_cache_dir, parse_mirror_urls, sha256_hex,
+};
 pub use path::{normalize_vfs_dir, normalize_vfs_path, sanitize_download_path};
 pub use pure::{PakInfo, PureState};
 pub use vfs::{MAX_PK3_ENTRY_BYTES, Vfs, VfsConfig, pk3_file_checksum};

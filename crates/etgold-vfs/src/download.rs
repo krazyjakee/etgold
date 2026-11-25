@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use ureq::http::Uri;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
@@ -210,57 +211,19 @@ impl HttpDownloader {
             });
         }
 
-        let mut url = format!(
+        let url = format!(
             "{}/{}",
             base_url.trim().trim_end_matches('/'),
             remote_display
         );
-        let mut current = parse_http_url(&url, false).map_err(|reason| VfsError::InvalidUrl {
-            url: url.clone(),
-            reason,
-        })?;
-        let mut redirects = 0u32;
-        let response = loop {
-            self.check_destination(&current, &url)?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err(VfsError::DownloadCancelled);
-            }
-            let mut request = self.agent.get(&url);
-            if let Some(referer) = &self.config.referer {
-                request = request.header("Referer", referer.as_str());
-            }
-            let response = request.call()?;
-            if !response.status().is_redirection() {
-                break response;
-            }
-            if redirects >= self.config.max_redirects {
-                return Err(VfsError::DownloadProtocol(format!(
-                    "too many HTTP redirects (limit {})",
-                    self.config.max_redirects
-                )));
-            }
-            redirects += 1;
-            let location = response
-                .headers()
-                .get("location")
-                .and_then(|v| v.to_str().ok())
-                .ok_or_else(|| {
-                    VfsError::DownloadProtocol("HTTP redirect without a Location header".to_owned())
-                })?;
-            let next_url = resolve_redirect(&current, location);
-            let next = parse_http_url(&next_url, true).map_err(|reason| VfsError::InvalidUrl {
-                url: next_url.clone(),
-                reason,
-            })?;
-            if current.https && !next.https {
-                return Err(VfsError::InvalidUrl {
-                    url: next_url,
-                    reason: "HTTPS to HTTP redirect downgrade is not allowed",
-                });
-            }
-            url = next_url;
-            current = next;
-        };
+        let headers: Vec<(&str, &str)> = self
+            .config
+            .referer
+            .as_deref()
+            .map(|referer| ("Referer", referer))
+            .into_iter()
+            .collect();
+        let response = self.get_validated(&url, &headers, cancel)?;
 
         let content_length = response.body().content_length();
         if let Some(len) = content_length
@@ -289,9 +252,70 @@ impl HttpDownloader {
             home_path,
             total_bytes,
             target.expected_checksum,
+            None,
             cancel,
             on_progress,
         )
+    }
+
+    /// `GET url` with `headers`, following up to [`HttpDownloadConfig::max_redirects`]
+    /// redirects. Every hop is re-validated (scheme, userinfo, destination address policy) and
+    /// `https://` -> `http://` downgrades are refused. `304 Not Modified` is returned like any
+    /// other final response; `4xx` / `5xx` statuses are errors.
+    pub(crate) fn get_validated(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        cancel: &AtomicBool,
+    ) -> Result<ureq::http::Response<ureq::Body>, VfsError> {
+        let mut url = url.to_owned();
+        let mut current = parse_http_url(&url, false).map_err(|reason| VfsError::InvalidUrl {
+            url: url.clone(),
+            reason,
+        })?;
+        let mut redirects = 0u32;
+        loop {
+            self.check_destination(&current, &url)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(VfsError::DownloadCancelled);
+            }
+            let mut request = self.agent.get(&url);
+            for &(name, value) in headers {
+                request = request.header(name, value);
+            }
+            let response = request.call()?;
+            let status = response.status();
+            if !status.is_redirection() || status == ureq::http::StatusCode::NOT_MODIFIED {
+                return Ok(response);
+            }
+            if redirects >= self.config.max_redirects {
+                return Err(VfsError::DownloadProtocol(format!(
+                    "too many HTTP redirects (limit {})",
+                    self.config.max_redirects
+                )));
+            }
+            redirects += 1;
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| {
+                    VfsError::DownloadProtocol("HTTP redirect without a Location header".to_owned())
+                })?;
+            let next_url = resolve_redirect(&current, location);
+            let next = parse_http_url(&next_url, true).map_err(|reason| VfsError::InvalidUrl {
+                url: next_url.clone(),
+                reason,
+            })?;
+            if current.https && !next.https {
+                return Err(VfsError::InvalidUrl {
+                    url: next_url,
+                    reason: "HTTPS to HTTP redirect downgrade is not allowed",
+                });
+            }
+            url = next_url;
+            current = next;
+        }
     }
 
     fn check_destination(&self, parsed: &ParsedUrl, url: &str) -> Result<(), VfsError> {
@@ -313,9 +337,10 @@ impl HttpDownloader {
 
     /// Stream from an arbitrary [`Read`] source into `<home_path>/<sanitized>` using the same
     /// atomic `.tmp` -> `.pk3`, progress callback, max-size guard, cancellation, and
-    /// size / ZIP / checksum verification logic.
+    /// size / ZIP / checksum verification logic. With `expected_sha256` (lowercase hex) the
+    /// received bytes must also hash to that SHA-256 digest before anything is renamed.
     #[allow(clippy::too_many_arguments)]
-    fn stream_reader_to_pk3<R, F>(
+    pub(crate) fn stream_reader_to_pk3<R, F>(
         &self,
         mut reader: R,
         sanitized: &Path,
@@ -323,6 +348,7 @@ impl HttpDownloader {
         home_path: &Path,
         total_bytes: Option<u64>,
         expected_checksum: Option<i32>,
+        expected_sha256: Option<&str>,
         cancel: &AtomicBool,
         mut on_progress: F,
     ) -> Result<PathBuf, VfsError>
@@ -336,11 +362,12 @@ impl HttpDownloader {
         }
         let tmp_path = temp_path_for(&target_path);
 
-        let stream_result = (|| -> Result<u64, VfsError> {
+        let stream_result = (|| -> Result<(u64, Option<String>), VfsError> {
             let file = File::create(&tmp_path)?;
             let mut writer = BufWriter::new(file);
             let mut buf = [0u8; 16 * 1024];
             let mut bytes_received = 0u64;
+            let mut hasher = expected_sha256.map(|_| Sha256::new());
 
             loop {
                 if cancel.load(Ordering::Relaxed) {
@@ -361,6 +388,9 @@ impl HttpDownloader {
                 }
 
                 writer.write_all(&buf[..n])?;
+                if let Some(hasher) = hasher.as_mut() {
+                    hasher.update(&buf[..n]);
+                }
                 on_progress(&DownloadProgress {
                     file: rel_display.to_owned(),
                     bytes_received,
@@ -369,10 +399,19 @@ impl HttpDownloader {
             }
 
             writer.flush()?;
-            Ok(bytes_received)
+            Ok((bytes_received, hasher.map(|h| hex_lower(&h.finalize()))))
         })();
 
-        let committed = stream_result.and_then(|bytes_received| {
+        let committed = stream_result.and_then(|(bytes_received, digest)| {
+            if let (Some(expected), Some(actual)) = (expected_sha256, digest)
+                && !expected.eq_ignore_ascii_case(&actual)
+            {
+                return Err(VfsError::Sha256Mismatch {
+                    path: rel_display.to_owned(),
+                    expected: expected.to_ascii_lowercase(),
+                    actual,
+                });
+            }
             verify_and_commit(
                 &tmp_path,
                 &target_path,
@@ -903,7 +942,18 @@ fn temp_path_for(target_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn sanitized_to_forward_slash(path: &Path) -> String {
+/// Lowercase hexadecimal encoding of `bytes`.
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub(crate) fn sanitized_to_forward_slash(path: &Path) -> String {
     path.components()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
