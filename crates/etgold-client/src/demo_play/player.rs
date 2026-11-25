@@ -1,0 +1,640 @@
+//! Demo player (`CL_PlayDemo_f`, `CL_DemoRun`, `CL_DemoCompleted`, `pausedemo`, `seek`,
+//! `rewind`, `fastforward`, `timescale`, `timedemo`, `freecam` from ET:Legacy
+//! `src/client/cl_demo.c` and `cgame/cg_consolecmds.c`).
+//!
+//! [`DemoPlayback`] replaces the live [`etgold_net::NetClient`]: the live connection is closed,
+//! [`DemoReader`] events go into the same [`etgold_cgame::CGameRuntime`] as live packets, no
+//! usercmds are created, and the cgame frame is filled into the bridge's [`LiveFrame`] so
+//! camera, world, HUD, audio and VFX run unchanged. The cgame runs with `cg_nopredict 1`, so the
+//! view is the interpolated recorded playerstate instead of a prediction.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use bevy::prelude::*;
+use etgold_cgame::{
+    CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, ClientEngineApi,
+};
+use etgold_cvar::CvarRegistry;
+use etgold_net::{ClientEvent, DemoInfo, DemoReader, NetError};
+use etgold_physics::ClipMap;
+use tracing::{debug, info, warn};
+
+use crate::audio::{MusicCommand, music_from_configstrings, parse_music_server_command};
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::{LinkPhase, LiveFrame, normalize_map_name};
+use crate::render::{FreeCamController, LoadMapRequest, LoadedMapAssets};
+use crate::ui::{ConsoleState, CvarStore, UiScreen};
+
+/// `timescale` lower clamp (`0` freezes the demo clock).
+pub const MIN_TIMESCALE: f32 = 0.0;
+/// `timescale` upper clamp.
+pub const MAX_TIMESCALE: f32 = 100.0;
+/// Seconds allowed for the renderer to load the demo's map.
+pub const DEMO_MAP_LOAD_TIMEOUT_SECS: f64 = 60.0;
+
+/// Clamps a `timescale` value; non-finite values mean `1`.
+#[must_use]
+pub fn clamp_timescale(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(MIN_TIMESCALE, MAX_TIMESCALE)
+    } else {
+        1.0
+    }
+}
+
+/// Demo playback clock (`cl.serverTime` + `di.Overf` sub-millisecond carry).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DemoClock {
+    server_time: i32,
+    frac: f64,
+}
+
+impl DemoClock {
+    /// Current playback server time.
+    #[must_use]
+    pub fn server_time(&self) -> i32 {
+        self.server_time
+    }
+
+    /// Jumps to `server_time` (seek).
+    pub fn set(&mut self, server_time: i32) {
+        self.server_time = server_time;
+        self.frac = 0.0;
+    }
+
+    /// Advances by `real_ms * timescale`, carrying the fraction; returns whole ms advanced.
+    pub fn advance(&mut self, real_ms: f64, timescale: f32) -> i32 {
+        let total = self.frac + real_ms.max(0.0) * f64::from(clamp_timescale(timescale));
+        let whole = total.floor().min(f64::from(i32::MAX / 2));
+        self.frac = total - whole;
+        let step = whole as i32;
+        self.server_time = self.server_time.saturating_add(step);
+        step
+    }
+
+    /// Advances by exactly `ms` (fixed video steps).
+    pub fn step(&mut self, ms: i32) {
+        self.server_time = self.server_time.saturating_add(ms.max(0));
+    }
+}
+
+/// Playback phase.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum DemoPhase {
+    /// No demo.
+    #[default]
+    Idle,
+    /// Waiting for the renderer to load `map`.
+    Loading {
+        /// Bare map name.
+        map: String,
+    },
+    /// Frames are running.
+    Playing,
+}
+
+/// `timedemo 1` statistics (`clc.demo.timedemo`).
+#[derive(Debug, Clone, Copy)]
+pub struct TimedemoStats {
+    /// Frames rendered.
+    pub frames: u32,
+    /// Wall clock start.
+    pub started: Instant,
+}
+
+impl TimedemoStats {
+    /// `CL_TimedemoResults` summary line.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let secs = self.started.elapsed().as_secs_f64().max(1e-3);
+        format!(
+            "{} frames, {:.1} seconds: {:.1} fps",
+            self.frames,
+            secs,
+            f64::from(self.frames) / secs
+        )
+    }
+}
+
+/// What applying demo events asks of the rest of the client.
+#[derive(Debug, Default)]
+pub struct ApplyEffects {
+    /// Music changes (`CS_MUSIC` / `mu_*` commands).
+    pub music: Vec<MusicCommand>,
+    /// Map to load (first gamestate or a map change).
+    pub load_map: Option<String>,
+    /// The demo ended (`disconnect` in the stream).
+    pub ended: Option<String>,
+}
+
+impl ApplyEffects {
+    fn merge(&mut self, other: Self) {
+        self.music.extend(other.music);
+        if other.load_map.is_some() {
+            self.load_map = other.load_map;
+        }
+        if other.ended.is_some() {
+            self.ended = other.ended;
+        }
+    }
+}
+
+/// Demo playback state; `active()` while a demo is open.
+#[derive(Resource, Default)]
+pub struct DemoPlayback {
+    /// Open demo.
+    pub reader: Option<DemoReader>,
+    /// Demo name as given to `demo` (`clc.demo.demoName`).
+    pub name: String,
+    /// Phase.
+    pub phase: DemoPhase,
+    /// Map currently loaded for the demo.
+    pub map: String,
+    /// Playback clock (`cl.serverTime`).
+    pub clock: DemoClock,
+    /// `cl_freezeDemo` (`pausedemo`).
+    pub paused: bool,
+    /// Demo `freecam` instead of the recorded view.
+    pub freecam: bool,
+    /// Freecam was just switched on (sync its angles from the camera).
+    pub freecam_toggled: bool,
+    /// World collision for the cgame view.
+    pub clipmap: Option<Arc<ClipMap>>,
+    /// Server command output delivered with the next cgame frame.
+    pub pending_output: CGameOutput,
+    /// Fixed clock step for this frame, set by video capture (`CL_VideoFrameStep`).
+    pub fixed_step_ms: Option<i32>,
+    /// Clock advance of the current frame in ms.
+    pub frame_ms: i32,
+    /// `timedemo` statistics while benchmarking.
+    pub timedemo: Option<TimedemoStats>,
+    /// Realtime at which loading started.
+    pub loading_since: f64,
+    /// Another subsystem asks to end playback (e.g. a finished `democlip`), with a message.
+    pub end_request: Option<String>,
+}
+
+/// Minimal engine for [`CGameModule::init`] during playback: cvars, with `cg_nopredict 1`.
+struct DemoEngine<'a> {
+    cvars: &'a CvarRegistry,
+    clipmap: ClipMap,
+}
+
+impl ClientEngineApi for DemoEngine<'_> {
+    fn server_time_ms(&self) -> i32 {
+        0
+    }
+
+    fn get_cvar(&self, name: &str) -> Option<String> {
+        if name.eq_ignore_ascii_case("cg_nopredict") {
+            return Some("1".to_owned());
+        }
+        self.cvars.get(name).map(|c| c.value().to_owned())
+    }
+
+    fn set_cvar(&mut self, _name: &str, _value: &str) {}
+
+    fn get_configstring(&self, _index: u16) -> Option<&str> {
+        None
+    }
+
+    fn clipmap(&self) -> &ClipMap {
+        &self.clipmap
+    }
+
+    fn send_client_command(&mut self, _command: &str) {}
+
+    fn submit_output(&mut self, _output: CGameOutput) {}
+}
+
+impl DemoPlayback {
+    /// A demo is open (`clc.demo.playing`).
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.reader.is_some()
+    }
+
+    /// Open demo summary.
+    #[must_use]
+    pub fn info(&self) -> Option<&DemoInfo> {
+        self.reader.as_ref().map(DemoReader::info)
+    }
+
+    /// Playback position relative to the first snapshot, in ms.
+    #[must_use]
+    pub fn position_ms(&self) -> i32 {
+        self.info()
+            .map_or(0, |i| (self.clock.server_time() - i.first_server_time).max(0))
+    }
+
+    /// `CL_PlayDemo_f`: closes any live connection, resets the cgame and applies the first
+    /// gamestate. The map load is returned in the effects.
+    pub fn start(
+        &mut self,
+        session: &mut ClientGameSession,
+        cvars: &CvarRegistry,
+        reader: DemoReader,
+        name: &str,
+        now_secs: f64,
+    ) -> Result<ApplyEffects, String> {
+        crate::bridge::net_loop::disconnect(session);
+        *self = Self {
+            reader: Some(reader),
+            name: name.to_owned(),
+            loading_since: now_secs,
+            ..Self::default()
+        };
+        if cvars.get_i32("timedemo").unwrap_or(0) != 0 {
+            self.timedemo = Some(TimedemoStats {
+                frames: 0,
+                started: Instant::now(),
+            });
+        }
+        let mut effects = ApplyEffects::default();
+        loop {
+            let Some(reader) = self.reader.as_mut() else {
+                break;
+            };
+            let events = match reader.read_message() {
+                Ok(Some(events)) => events,
+                Ok(None) => break,
+                Err(err) => {
+                    self.stop(session);
+                    return Err(format!("^1demo: {err}"));
+                }
+            };
+            let got_gamestate = events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Gamestate(_)));
+            effects.merge(self.apply_events(session, cvars, events, true));
+            if got_gamestate {
+                break;
+            }
+        }
+        if effects.load_map.is_none() {
+            self.stop(session);
+            return Err("^1demo: no gamestate / mapname in demo".to_owned());
+        }
+        Ok(effects)
+    }
+
+    /// `CL_Disconnect` for a demo: drops the reader and the level.
+    pub fn stop(&mut self, session: &mut ClientGameSession) {
+        if self.active() {
+            session.cgame.shutdown();
+        }
+        *self = Self::default();
+    }
+
+    /// Routes demo events into the cgame (`CL_GetServerCommand` / `CL_GetSnapshot`). With
+    /// `live == false` (seeking) server command output is dropped (`S_StopAllSounds`).
+    pub fn apply_events(
+        &mut self,
+        session: &mut ClientGameSession,
+        cvars: &CvarRegistry,
+        events: Vec<ClientEvent>,
+        live: bool,
+    ) -> ApplyEffects {
+        let mut effects = ApplyEffects::default();
+        for event in events {
+            match event {
+                ClientEvent::Gamestate(gs) => {
+                    effects.music.extend(music_from_configstrings(&gs.configstrings));
+                    let mut engine = DemoEngine {
+                        cvars,
+                        clipmap: ClipMap::empty(),
+                    };
+                    if let Err(err) = session.cgame.init(&mut engine) {
+                        warn!(%err, "demo: cgame init failed");
+                    }
+                    session.cgame.prediction.config.no_predict = true;
+                    if let Err(err) = session.cgame.on_gamestate(&gs) {
+                        warn!(%err, "demo: cgame rejected gamestate");
+                    }
+                    self.pending_output = CGameOutput::default();
+                    let map = normalize_map_name(&session.cgame.state.match_info.map_name);
+                    if map != self.map || self.clipmap.is_none() {
+                        self.map.clone_from(&map);
+                        self.clipmap = None;
+                        self.phase = DemoPhase::Loading { map: map.clone() };
+                        effects.load_map = Some(map);
+                    }
+                }
+                ClientEvent::ServerCommand { command, .. } => {
+                    if live && let Some(m) = parse_music_server_command(&command) {
+                        effects.music.push(m);
+                    }
+                    match session.cgame.on_server_command(&command) {
+                        Ok(out) if live => self.pending_output.extend(out),
+                        Ok(_) => {}
+                        Err(err) => debug!(%err, command = %command, "demo: server command failed"),
+                    }
+                }
+                ClientEvent::Snapshot(snap) => {
+                    if snap.valid
+                        && let Err(err) = session.cgame.on_snapshot(snap)
+                    {
+                        debug!(%err, "demo: cgame rejected snapshot");
+                    }
+                }
+                ClientEvent::Disconnected(reason) => {
+                    effects.ended = Some(reason.unwrap_or_else(|| "Demo ended".to_owned()));
+                }
+                _ => {}
+            }
+        }
+        effects
+    }
+
+    /// `CL_DemoSeekMs`: moves playback to `server_time`. The previous frame's sounds and
+    /// pending output are dropped.
+    pub fn seek(
+        &mut self,
+        session: &mut ClientGameSession,
+        cvars: &CvarRegistry,
+        server_time: i32,
+    ) -> Result<ApplyEffects, NetError> {
+        let Some(reader) = self.reader.as_mut() else {
+            return Ok(ApplyEffects::default());
+        };
+        let info = reader.info();
+        let target = server_time.clamp(info.first_server_time, info.last_server_time);
+        let events = reader.seek(target)?;
+        let effects = self.apply_events(session, cvars, events, false);
+        self.pending_output = CGameOutput::default();
+        self.clock.set(target);
+        Ok(effects)
+    }
+
+    /// Advances the clock for this frame (fixed video step, pause, `timedemo`, `timescale`).
+    pub fn advance_clock(&mut self, real_ms: f64, timescale: f32) -> i32 {
+        let step = if let Some(fixed) = self.fixed_step_ms.take() {
+            self.clock.step(fixed);
+            fixed
+        } else if self.paused {
+            0
+        } else if let Some(stats) = self.timedemo.as_mut() {
+            // One snapshot per frame, as fast as possible.
+            stats.frames += 1;
+            let next = self
+                .reader
+                .as_ref()
+                .and_then(DemoReader::snap_server_time)
+                .unwrap_or(self.clock.server_time());
+            let step = (next - self.clock.server_time()).max(0);
+            self.clock.set(next);
+            step
+        } else {
+            self.clock.advance(real_ms, timescale)
+        };
+        self.frame_ms = step;
+        step
+    }
+}
+
+/// Writes [`ApplyEffects`] music and map loads.
+pub fn emit_effects(
+    effects: &mut ApplyEffects,
+    music: &mut MessageWriter<MusicCommand>,
+    load_map: &mut MessageWriter<LoadMapRequest>,
+) {
+    for m in effects.music.drain(..) {
+        music.write(m);
+    }
+    if let Some(map) = effects.load_map.take() {
+        info!(map = %map, "demo: loading map");
+        load_map.write(LoadMapRequest { map_name: map });
+    }
+}
+
+/// Ends the demo (`CL_DemoCompleted`): `timedemo` results, then back to the main menu.
+/// Video / WAV capture is stopped by [`crate::demo_play::video`] when it sees the demo end.
+pub fn finish_demo(
+    demo: &mut DemoPlayback,
+    session: &mut ClientGameSession,
+    console: &mut ConsoleState,
+    next_screen: &mut NextState<UiScreen>,
+    reason: &str,
+) {
+    if let Some(stats) = demo.timedemo {
+        console.push_line(stats.summary());
+    }
+    if !reason.is_empty() {
+        console.push_line(reason.to_owned());
+    }
+    demo.stop(session);
+    next_screen.set(UiScreen::MainMenu);
+}
+
+/// `PreUpdate` (after the bridge's net receive): `CL_DemoRun`.
+#[allow(clippy::too_many_arguments)]
+pub fn demo_advance_system(
+    time: Res<Time<Real>>,
+    cvars: Res<CvarStore>,
+    mut demo: ResMut<DemoPlayback>,
+    mut session: ResMut<ClientGameSession>,
+    mut console: ResMut<ConsoleState>,
+    mut music: MessageWriter<MusicCommand>,
+    mut load_map: MessageWriter<LoadMapRequest>,
+    mut next_screen: ResMut<NextState<UiScreen>>,
+) {
+    if !demo.active() {
+        return;
+    }
+    let session = &mut *session;
+    // A live connection (`connect`, `reconnect`, `map`) ends playback.
+    if session.is_connected() || session.link.phase != LinkPhase::Idle {
+        demo.stop(session);
+        return;
+    }
+    if let Some(reason) = demo.end_request.take() {
+        finish_demo(&mut demo, session, &mut console, &mut next_screen, &reason);
+        return;
+    }
+    if demo.phase != DemoPhase::Playing {
+        return;
+    }
+
+    let timescale = cvars.0.get_f32("timescale").unwrap_or(1.0);
+    demo.advance_clock(time.delta_secs_f64() * 1000.0, timescale);
+    let target = demo.clock.server_time();
+    let read = demo.reader.as_mut().map(|reader| {
+        reader.read_until(target).map(|events| {
+            let finished = reader.is_finished()
+                && reader.snap_server_time().is_none_or(|t| target >= t);
+            (events, finished)
+        })
+    });
+    let (events, finished) = match read {
+        None => return,
+        Some(Ok(read)) => read,
+        Some(Err(err)) => {
+            let reason = format!("^1demo: {err}");
+            finish_demo(&mut demo, session, &mut console, &mut next_screen, &reason);
+            return;
+        }
+    };
+    let mut effects = demo.apply_events(session, &cvars.0, events, true);
+    emit_effects(&mut effects, &mut music, &mut load_map);
+    if let Some(reason) = effects.ended {
+        finish_demo(&mut demo, session, &mut console, &mut next_screen, &reason);
+    } else if finished {
+        finish_demo(&mut demo, session, &mut console, &mut next_screen, "");
+    }
+}
+
+/// `Update`: finishes loading once the renderer holds the demo's map, then starts the clock
+/// at the first snapshot.
+#[allow(clippy::too_many_arguments)]
+pub fn demo_loading_system(
+    time: Res<Time<Real>>,
+    cvars: Res<CvarStore>,
+    loaded: Res<LoadedMapAssets>,
+    mut demo: ResMut<DemoPlayback>,
+    mut session: ResMut<ClientGameSession>,
+    mut console: ResMut<ConsoleState>,
+    mut music: MessageWriter<MusicCommand>,
+    mut load_map: MessageWriter<LoadMapRequest>,
+    mut next_screen: ResMut<NextState<UiScreen>>,
+) {
+    let DemoPhase::Loading { map } = &demo.phase else {
+        return;
+    };
+    let session = &mut *session;
+    let ready = loaded.bsp.as_ref().filter(|_| {
+        loaded
+            .map_name
+            .as_deref()
+            .is_some_and(|name| normalize_map_name(name) == *map)
+    });
+    let Some(bsp) = ready else {
+        if time.elapsed_secs_f64() - demo.loading_since > DEMO_MAP_LOAD_TIMEOUT_SECS {
+            let reason = format!("^1demo: could not load map {map} (missing .pk3?)");
+            finish_demo(&mut demo, session, &mut console, &mut next_screen, &reason);
+        }
+        return;
+    };
+    demo.clipmap = Some(Arc::new(ClipMap::from_bsp(bsp)));
+    demo.phase = DemoPhase::Playing;
+
+    // Load up to the first snapshot and start the clock there.
+    let Some(reader) = demo.reader.as_mut() else {
+        return;
+    };
+    let events = reader.read_until(i32::MIN).unwrap_or_default();
+    let start = reader.snap_server_time();
+    let mut effects = demo.apply_events(session, &cvars.0, events, true);
+    emit_effects(&mut effects, &mut music, &mut load_map);
+    match start {
+        Some(t) => demo.clock.set(t),
+        None => {
+            finish_demo(&mut demo, session, &mut console, &mut next_screen, "^1demo: no snapshots");
+            return;
+        }
+    }
+    info!(demo = %demo.name, "demo: playing");
+    next_screen.set(UiScreen::InGame);
+}
+
+/// `PostUpdate` (after the bridge's net frame, before output routing): one cgame frame at the
+/// demo clock into [`LiveFrame`].
+pub fn demo_frame_system(
+    cvars: Res<CvarStore>,
+    mut demo: ResMut<DemoPlayback>,
+    mut session: ResMut<ClientGameSession>,
+    mut frame: ResMut<LiveFrame>,
+) {
+    if demo.phase != DemoPhase::Playing {
+        return;
+    }
+    let Some(clipmap) = demo.clipmap.clone() else {
+        return;
+    };
+    let input = CGameFrameInput {
+        cg_time_ms: demo.clock.server_time(),
+        dt_sec: demo.frame_ms as f32 / 1000.0,
+        look_delta_deg: glam::Vec2::ZERO,
+        base_fov_deg: cvars.0.get_f32("cg_fov").unwrap_or(90.0),
+    };
+    let mut out = std::mem::take(&mut demo.pending_output);
+    match session.cgame.tick_frame(&clipmap, input) {
+        Ok(frame_out) => out.extend(frame_out),
+        Err(err) => debug!(%err, "demo: cgame frame failed"),
+    }
+    // Nothing is sent during playback.
+    out.client_commands.clear();
+    if demo.freecam {
+        out.render
+            .retain(|ev| !matches!(ev, CGameRenderEvent::CameraUpdate { .. }));
+    }
+    frame.active = true;
+    frame.cg_time_ms = demo.clock.server_time();
+    frame.local_client_num = session.cgame.state.local_client_num;
+    frame.interrupted = false;
+    frame.output = out;
+}
+
+/// `PostUpdate` (after the live camera sync): hands the camera to the [`FreeCamController`]
+/// while the demo `freecam` is on.
+pub fn demo_freecam_system(
+    mut demo: ResMut<DemoPlayback>,
+    mut cameras: Query<(&Transform, &mut FreeCamController), With<Camera3d>>,
+) {
+    if !demo.active() || !demo.freecam {
+        return;
+    }
+    let toggled = std::mem::take(&mut demo.freecam_toggled);
+    for (transform, mut controller) in &mut cameras {
+        if toggled {
+            controller.sync_angles_from_transform(transform);
+        }
+        controller.enabled = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timescale_is_clamped() {
+        assert_eq!(clamp_timescale(1.0), 1.0);
+        assert_eq!(clamp_timescale(-3.0), 0.0);
+        assert_eq!(clamp_timescale(1e9), MAX_TIMESCALE);
+        assert_eq!(clamp_timescale(f32::NAN), 1.0);
+        assert_eq!(clamp_timescale(f32::INFINITY), 1.0);
+    }
+
+    #[test]
+    fn clock_carries_fractions_and_scales() {
+        let mut clock = DemoClock::default();
+        clock.set(1000);
+        // 60 frames of 16.666 ms at timescale 1 add up to one second.
+        let total: i32 = (0..60).map(|_| clock.advance(1000.0 / 60.0, 1.0)).sum();
+        assert!((999..=1000).contains(&total), "{total}");
+        assert_eq!(clock.server_time(), 1000 + total);
+        // Half speed, paused, and negative timescale.
+        let t = clock.server_time();
+        assert_eq!(clock.advance(100.0, 0.5), 50);
+        assert_eq!(clock.advance(100.0, 0.0), 0);
+        assert_eq!(clock.advance(100.0, -2.0), 0);
+        assert_eq!(clock.server_time(), t + 50);
+        clock.step(17);
+        assert_eq!(clock.server_time(), t + 67);
+    }
+
+    #[test]
+    fn fixed_steps_and_pause_drive_the_clock() {
+        let mut demo = DemoPlayback::default();
+        demo.clock.set(5000);
+        demo.fixed_step_ms = Some(17);
+        assert_eq!(demo.advance_clock(1000.0, 1.0), 17, "video steps ignore real time");
+        assert_eq!(demo.fixed_step_ms, None);
+        demo.paused = true;
+        assert_eq!(demo.advance_clock(1000.0, 1.0), 0);
+        demo.paused = false;
+        assert_eq!(demo.advance_clock(10.0, 2.0), 20);
+        assert_eq!(demo.clock.server_time(), 5037);
+    }
+}

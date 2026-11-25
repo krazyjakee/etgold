@@ -5,6 +5,7 @@ pub mod bridge;
 pub mod cmd;
 pub mod config;
 pub mod crash;
+pub mod demo_play;
 pub mod diagnostics;
 pub mod i18n;
 pub mod input;
@@ -252,6 +253,7 @@ fn main() {
             EtIrcPlugin,
             EtMotdPlugin,
             net_features::EtNetFeaturesPlugin,
+            demo_play::EtDemoPlaybackPlugin,
         ))
         .insert_resource(initial_vfx)
         .add_systems(

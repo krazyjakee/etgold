@@ -37,6 +37,7 @@ pub fn render_main_menu_and_browser_system(
     mut connection: ResMut<ConnectionUiState>,
     mut extras: ResMut<BrowserExtras>,
     mut pings: MessageWriter<BrowserPingRequest>,
+    mut console_cmds: MessageWriter<crate::input::ConsoleCommandEvent>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -44,7 +45,7 @@ pub fn render_main_menu_and_browser_system(
 
     match *screen.get() {
         UiScreen::MainMenu => {
-            render_main_menu(ctx, &mut next_screen, &mut overlays, &mut app_exit);
+            render_main_menu(ctx, &mut next_screen, &mut overlays, &mut app_exit, &mut console_cmds);
         }
         UiScreen::ServerBrowser => {
             render_server_browser(
@@ -74,6 +75,7 @@ fn render_main_menu(
     next_screen: &mut NextState<UiScreen>,
     overlays: &mut UiOverlays,
     app_exit: &mut MessageWriter<AppExit>,
+    console_cmds: &mut MessageWriter<crate::input::ConsoleCommandEvent>,
 ) {
     egui::Window::new("ETGOLD — WOLFENSTEIN: ENEMY TERRITORY")
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -119,6 +121,14 @@ fn render_main_menu(
                     .clicked()
                 {
                     next_screen.set(UiScreen::InGame);
+                }
+
+                ui.add_space(6.0);
+                if ui
+                    .add(egui::Button::new(crate::i18n::tr("DEMOS")).min_size(btn_size))
+                    .clicked()
+                {
+                    console_cmds.write(crate::input::ConsoleCommandEvent("demobrowser".to_owned()));
                 }
 
                 ui.add_space(6.0);

@@ -83,6 +83,44 @@ pub fn cl_autorecord_name(map_path: &str, unix_secs: u64) -> String {
     autorecord_name(map, unix_secs, false)
 }
 
+/// Demo names (relative to `demo_dir`, `/`-separated, without the extension) of every
+/// `.dm_84` below `demo_dir`, sorted (`CL_CompleteDemoName` / the demo browser).
+#[must_use]
+pub fn list_demos(demo_dir: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, ext: &str, out: &mut Vec<String>, depth: u32) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth < 8 {
+                    walk(root, &path, ext, out, depth + 1);
+                }
+                continue;
+            }
+            let matches = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext));
+            if !matches {
+                continue;
+            }
+            if let Ok(rel) = path.with_extension("").strip_prefix(root) {
+                let name: Vec<String> = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                out.push(name.join("/"));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(demo_dir, demo_dir, &demo_extension(), &mut out, 0);
+    out.sort_by_key(|n| n.to_ascii_lowercase());
+    out
+}
+
 /// Validates a user demo name (`record <name>`) as a relative path below `demos/`.
 pub fn demo_relative_path(name: &str) -> Result<PathBuf, NetError> {
     let rel = format!("{DEMO_DIR}/{name}.{}", demo_extension());
