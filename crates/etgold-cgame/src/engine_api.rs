@@ -267,6 +267,91 @@ pub enum HudAlertChannel {
     Objective,
     /// Chat / console print line.
     Chat,
+    /// Top-of-screen rotating banner (`bp`, `CG_AddToBannerPrint`).
+    Banner,
+}
+
+/// Voice chat scope (`SAY_ALL` / `SAY_TEAM` / `SAY_BUDDY`, plus HQ system messages).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VoiceChatMode {
+    /// `vchat` (everyone).
+    All,
+    /// `vtchat` (team).
+    Team,
+    /// `vbchat` (fireteam / buddies).
+    Fireteam,
+    /// `vschat` HQ system message (`HQMessages`).
+    Hq,
+}
+
+/// Voice chat event (`CG_VoiceChat` / `vschat`) for the audio + voice sprite + chat systems.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameVoiceChat {
+    /// Delivery scope.
+    pub mode: VoiceChatMode,
+    /// Sending client slot.
+    pub client_num: i32,
+    /// Voice chat id (`"Medic"`, `"FollowMe"`, ...) or, for [`VoiceChatMode::Hq`], the full
+    /// voice script name (`"axis_hq_need_medic"`).
+    pub voice_id: String,
+    /// Play the sound without a chat line (`voiceOnly`).
+    pub voice_only: bool,
+    /// Sender origin for team / fireteam voice chats (location string, positional sprite).
+    pub origin: Option<Vec3>,
+    /// Server-chosen random number selecting the sound variant.
+    pub random: f32,
+    /// Explicit variant number (`vsayNum`, `-1` = random).
+    pub vsay_num: i32,
+    /// Custom chat text (or the HQ chat string), may be empty.
+    pub custom_message: String,
+}
+
+/// Renderer shader remap (`remapShader`, `CS_SHADERSTATE` -> `trap_R_RemapShader`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameShaderRemap {
+    /// Shader to replace on every surface that uses it.
+    pub old_shader: String,
+    /// Replacement shader.
+    pub new_shader: String,
+    /// Shader time offset in seconds.
+    pub time_offset: f32,
+}
+
+/// XP gain / loss popup (`xpgain <skill> <points> "<reason>"`, `CG_AddPMItemXP`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameXpGain {
+    /// Skill index (`SK_*`, icon selection).
+    pub skill: i32,
+    /// XP delta (negative = loss).
+    pub points: f32,
+    /// Reason text.
+    pub reason: String,
+}
+
+/// Interactive prompt requested by the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CGamePrompt {
+    /// `complaint <client>`: offer to file a teamkill complaint against `client_num`
+    /// (answered with `vote yes` / `vote no`) until `expires_at_ms`.
+    Complaint {
+        /// Offending client slot.
+        client_num: i32,
+        /// Server time when the prompt disappears.
+        expires_at_ms: i32,
+    },
+    /// `complaint <negative code>`: complaint result banner.
+    ComplaintStatus {
+        /// Status code (`-1` filed ... `-5` bot).
+        code: i32,
+        /// Display text.
+        message: String,
+    },
+    /// `reqforcespawn`: open the tap-out popup (`UIMENU_WM_TAPOUT[_LMS]`); accepting sends
+    /// `forcetapout`.
+    TapOut {
+        /// Last Man Standing variant.
+        last_man_standing: bool,
+    },
 }
 
 /// Aggregated typed output produced by a single `cgame` frame or event batch.
@@ -290,6 +375,14 @@ pub struct CGameOutput {
     pub chat: Vec<CGameChatMessage>,
     /// Reliable client commands to queue to the server (e.g. `team`, `class`, `vote`).
     pub client_commands: Vec<String>,
+    /// Voice chat events (`vchat`, `vtchat`, `vbchat`, `vschat`).
+    pub voice_chat: Vec<CGameVoiceChat>,
+    /// Renderer shader remaps (`remapShader`, `CS_SHADERSTATE`).
+    pub shader_remaps: Vec<CGameShaderRemap>,
+    /// XP popups (`xpgain`).
+    pub xp_gains: Vec<CGameXpGain>,
+    /// Server-requested prompts (`complaint`, `reqforcespawn`).
+    pub prompts: Vec<CGamePrompt>,
 }
 
 impl CGameOutput {
@@ -311,6 +404,10 @@ impl CGameOutput {
             && self.alerts.is_empty()
             && self.chat.is_empty()
             && self.client_commands.is_empty()
+            && self.voice_chat.is_empty()
+            && self.shader_remaps.is_empty()
+            && self.xp_gains.is_empty()
+            && self.prompts.is_empty()
     }
 
     /// Append all events from `other` into `self`.
@@ -324,6 +421,10 @@ impl CGameOutput {
         self.alerts.append(&mut other.alerts);
         self.chat.append(&mut other.chat);
         self.client_commands.append(&mut other.client_commands);
+        self.voice_chat.append(&mut other.voice_chat);
+        self.shader_remaps.append(&mut other.shader_remaps);
+        self.xp_gains.append(&mut other.xp_gains);
+        self.prompts.append(&mut other.prompts);
     }
 }
 

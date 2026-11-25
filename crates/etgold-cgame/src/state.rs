@@ -16,19 +16,81 @@ use crate::classes::{
 };
 use crate::engine_api::{
     CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameModule,
-    CGameOutput, CGameRenderEvent, ClientEngineApi, HudAlertChannel,
+    CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameVoiceChat, CGameXpGain,
+    ClientEngineApi, HudAlertChannel, VoiceChatMode,
 };
 use crate::events::{EventContext, EventDispatcher};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
 use crate::objectives::{
-    ActiveVote, ConfigstringDecoder, DecodedConfigstring, FireteamInfo, GameStateKind, MatchInfo,
-    ObjectiveMarker, ObjectiveState, PlayerInfo, SpawnPointInfo, VOTE_DURATION_MS,
+    ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring,
+    FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo,
+    ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo,
+    TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities,
+    parse_shader_state,
 };
 use crate::predict::PredictionState;
 use crate::weapons::{ViewModelState, WeaponId};
 
 /// Maximum retained entries in the rolling HUD kill feed.
 pub const MAX_KILL_FEED_ENTRIES: usize = 8;
+
+/// HQ system messages for `vschat <client> <msg>` (`HQMessages` in `bg_misc.c`):
+/// `(voice script suffix, chat string)`; the script is prefixed with `axis` / `allies`.
+pub const HQ_MESSAGES: [(&str, &str); 11] = [
+    ("_hq_need_medic", "^7(HQ): ^3We need a Medic!"),
+    ("_hq_need_engineer", "^7(HQ): ^3We need an Engineer!"),
+    ("_hq_need_fieldops", "^7(HQ): ^3We need an Field Ops!"),
+    ("_hq_need_covertops", "^7(HQ): ^3We need an Covert Ops!"),
+    ("_hq_men_down", "^7(HQ): ^3We've lost most of our men!"),
+    ("_hq_objective_captured", "^7(HQ): ^3Objective captured!"),
+    ("_hq_objective_lost", "^7(HQ): ^3Objective lost!"),
+    ("_hq_objective_destroyed", "^7(HQ): ^3Objective destroyed!"),
+    ("_hq_const_completed", "^7(HQ): ^3Construction complete!"),
+    ("_hq_const_failed", "^7(HQ): ^3Construction failed!"),
+    ("_hq_const_destroyed", "^7(HQ): ^3Construction destroyed!"),
+];
+
+/// Pending `complaint` prompt / status (`cgs.complaintClient`, `cgs.complaintEndTime`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingComplaint {
+    /// Offending client (`>= 0`) or negative status code.
+    pub client_num: i32,
+    /// Server time when the prompt / status expires.
+    pub expires_at_ms: i32,
+}
+
+/// `Q_UnescapeUnicode`: replace `\u{N}` (decimal code point) escapes with the character,
+/// dropping non-printable (`< 32`) or invalid code points.
+#[must_use]
+pub fn unescape_unicode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("\\u{") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 3..];
+        let Some(close) = after.find('}') else {
+            // Unterminated escape: ET:Legacy drops the remainder.
+            return out;
+        };
+        let number = &after[..close];
+        if !number.is_empty()
+            && let Some(c) = u32::try_from(atoi(number))
+                .ok()
+                .filter(|&n| n >= 32)
+                .and_then(char::from_u32)
+        {
+            out.push(c);
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn clean_chat(text: &str) -> String {
+    // `Q_UnescapeUnicodeInPlace` + `CG_RemoveChatEscapeChar`.
+    unescape_unicode(text).chars().filter(|&c| c != '\x19').collect()
+}
 
 /// Limbo menu selection state (team, class, primary weapon, spawnpoint).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,6 +182,40 @@ pub struct CGameState {
     pub limbo: LimboState,
     /// Latest centerprint message text, if any.
     pub last_center_print: Option<String>,
+    /// Team scores `[axis, allies]` from `sc0`.
+    pub team_scores: [i32; 2],
+    /// Scoreboard rows from `sc0` + `sc1` (`cg.scores`).
+    pub scores: Vec<ScoreEntry>,
+    /// Teammate health / location / ping from `tinfo`, keyed by client slot.
+    pub team_info: BTreeMap<i32, TeamInfoEntry>,
+    /// Command map entities from the latest `entnfo`.
+    pub map_entities: Vec<MapEntityInfo>,
+    /// Map uses command map layers (`cgs.ccLayers`, an extra `z` per `entnfo` entity).
+    pub command_map_layers: bool,
+    /// Game shader name table (`CS_SHADERS`).
+    pub shaders: BTreeMap<usize, String>,
+    /// Raw `CS_SHADERSTATE`.
+    pub shader_state: String,
+    /// Active renderer shader remaps keyed by original shader name (lower case).
+    pub shader_remaps: BTreeMap<String, CGameShaderRemap>,
+    /// Limbo class / weapon restrictions (`CS_TEAMRESTRICTIONS`).
+    pub team_restrictions: TeamRestrictions,
+    /// Skill upgrade XP thresholds (`CS_UPGRADERANGE`), if the server sent them.
+    pub skill_levels: Option<SkillLevelTable>,
+    /// `CS_CONFIGNAME`.
+    pub config_name: String,
+    /// `CS_VERSIONINFO`.
+    pub version_info: String,
+    /// Latest banner print (`bp`).
+    pub banner_print: Option<String>,
+    /// Latest `complaint` prompt / status.
+    pub complaint: Option<PendingComplaint>,
+    /// `cg_instanttapout`: answer `reqforcespawn` with `forcetapout` without a popup.
+    pub instant_tapout: bool,
+    /// `spawnserver` received: the server is about to restart (`cg.serverRespawning`).
+    pub server_respawning: bool,
+    /// Spawn point the server actually resolved (`getspawnpt`, `cgs.ccResolvedSpawnPoint`).
+    pub resolved_spawn_point: i32,
 }
 
 impl CGameState {
@@ -141,6 +237,28 @@ impl CGameState {
         for (&idx, val) in &gs.configstrings {
             self.apply_configstring(idx, val);
         }
+        // `CS_SHADERSTATE` indexes `CS_SHADERS`; resolve once the whole table is known.
+        self.refresh_shader_state();
+    }
+
+    /// Resolve `CS_SHADERSTATE` against `CS_SHADERS` into [`CGameShaderRemap`]s, recording them
+    /// in [`Self::shader_remaps`] (`CG_ShaderStateChanged`).
+    pub fn refresh_shader_state(&mut self) -> Vec<CGameShaderRemap> {
+        let remaps: Vec<CGameShaderRemap> = parse_shader_state(&self.shader_state)
+            .into_iter()
+            .filter_map(|(o, n, time_offset)| {
+                Some(CGameShaderRemap {
+                    old_shader: self.shaders.get(&o)?.clone(),
+                    new_shader: self.shaders.get(&n)?.clone(),
+                    time_offset,
+                })
+            })
+            .collect();
+        for r in &remaps {
+            self.shader_remaps
+                .insert(r.old_shader.to_ascii_lowercase(), r.clone());
+        }
+        remaps
     }
 
     /// Decode and apply a single Protocol 84 configstring `(index, value)`.
@@ -197,6 +315,9 @@ impl CGameState {
                     .and_then(|s| s.parse::<i32>().ok())
                 {
                     self.match_info.charge_config.covertops_ms = v;
+                }
+                if let Some(v) = info.get("g_gametype").and_then(|s| s.parse::<i32>().ok()) {
+                    self.match_info.gametype = v;
                 }
             }
             DecodedConfigstring::SystemInfo(info) => {
@@ -383,12 +504,26 @@ impl CGameState {
                     }
                 }
             }
+            DecodedConfigstring::Shader { index, name } => {
+                if name.is_empty() {
+                    self.shaders.remove(&index);
+                } else {
+                    self.shaders.insert(index, name);
+                }
+            }
+            DecodedConfigstring::ShaderState(raw) => self.shader_state = raw,
+            DecodedConfigstring::TeamRestrictions(r) => self.team_restrictions = r,
+            DecodedConfigstring::UpgradeRange(table) => self.skill_levels = Some(table),
+            DecodedConfigstring::ConfigName(name) => self.config_name = name,
+            DecodedConfigstring::VersionInfo(v) => self.version_info = v,
             DecodedConfigstring::Other { .. } => {}
         }
     }
 
-    /// Process a reliable `svc_serverCommand` string (`cs`, `scores`, `cp`, `cpm`, `print`,
-    /// `chat`, `tchat`), tokenized with `Cmd_TokenizeString` semantics.
+    /// Process a reliable `svc_serverCommand` string (`cs`, `scores`, `sc0`/`sc1`, `cp`, `cpm`,
+    /// `print`, `bp`, `chat`, `tchat`, `gamechat`, `vchat` family, `tinfo`, `entnfo`,
+    /// `remapShader`, `xpgain`, `complaint`, `reqforcespawn`, spawn point commands, `authMsg`),
+    /// tokenized with `Cmd_TokenizeString` semantics.
     pub fn apply_server_command(&mut self, command: &str, out: &mut CGameOutput) {
         self.apply_server_args(&CmdArgs::tokenize(command), out);
     }
@@ -400,7 +535,153 @@ impl CGameState {
                 // `CL_ConfigstringModified` stores `Cmd_ArgsFrom(2)`.
                 if let Ok(idx) = args.argv(1).parse::<u16>() {
                     self.apply_configstring(idx, &args.args_from(2));
+                    if idx == CS_SHADERSTATE {
+                        out.shader_remaps.extend(self.refresh_shader_state());
+                    }
                 }
+            }
+            head @ ("sc0" | "sc1") => self.parse_scores(args, head == "sc0"),
+            "tinfo" => self.parse_team_info(args),
+            "entnfo" => {
+                self.map_entities = parse_map_entities(args.tokens(), self.command_map_layers);
+            }
+            head @ ("vchat" | "vtchat" | "vbchat") => {
+                let mode = match head {
+                    "vtchat" => VoiceChatMode::Team,
+                    "vbchat" => VoiceChatMode::Fireteam,
+                    _ => VoiceChatMode::All,
+                };
+                // `CG_VoiceChat`: team / fireteam variants carry the sender origin.
+                let (origin, skip) = if mode == VoiceChatMode::All {
+                    (None, 0)
+                } else {
+                    let v = |i| atoi(args.argv(i)) as f32;
+                    (Some(Vec3::new(v(4), v(5), v(6))), 3)
+                };
+                out.voice_chat.push(CGameVoiceChat {
+                    mode,
+                    client_num: atoi(args.argv(2)),
+                    voice_id: args.argv(3).to_owned(),
+                    voice_only: atoi(args.argv(1)) != 0,
+                    origin,
+                    random: c_atof(args.argv(4 + skip)),
+                    vsay_num: atoi(args.argv(5 + skip)),
+                    custom_message: clean_chat(args.argv(6 + skip)),
+                });
+            }
+            "vschat" => {
+                let client_num = atoi(args.argv(1));
+                let Some(&(script, chat)) = usize::try_from(atoi(args.argv(2)))
+                    .ok()
+                    .and_then(|i| HQ_MESSAGES.get(i))
+                else {
+                    return;
+                };
+                let team = self.players.get(&client_num).map(|p| p.team);
+                let prefix = if team == Some(Team::Axis) { "axis" } else { "allies" };
+                out.voice_chat.push(CGameVoiceChat {
+                    mode: VoiceChatMode::Hq,
+                    client_num,
+                    voice_id: format!("{prefix}{script}"),
+                    voice_only: false,
+                    origin: None,
+                    random: 0.0,
+                    vsay_num: -1,
+                    custom_message: chat.to_owned(),
+                });
+                push_chat(out, Some(client_num), chat.to_owned(), false);
+            }
+            "gamechat" => {
+                // `gamechat "<text>" 1`: attributed to the local client.
+                let text = clean_chat(args.argv(1));
+                push_chat(out, Some(self.local_client_num), text, false);
+            }
+            "remapShader" => {
+                if args.argc() == 4 {
+                    let remap = CGameShaderRemap {
+                        old_shader: args.argv(1).to_owned(),
+                        new_shader: args.argv(2).to_owned(),
+                        time_offset: c_atof(args.argv(3)),
+                    };
+                    self.shader_remaps
+                        .insert(remap.old_shader.to_ascii_lowercase(), remap.clone());
+                    out.shader_remaps.push(remap);
+                }
+            }
+            "bp" => {
+                let text = args.argv(1).to_owned();
+                self.banner_print = Some(text.clone());
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::Banner,
+                    message: text,
+                    team: None,
+                    duration_ms: 10_000,
+                });
+            }
+            "xpgain" => out.xp_gains.push(CGameXpGain {
+                skill: atoi(args.argv(1)),
+                points: c_atof(args.argv(2)),
+                reason: args.argv(3).to_owned(),
+            }),
+            "complaint" => {
+                if self.match_info.game_state != GameStateKind::Playing {
+                    return;
+                }
+                let client_num = atoi(args.argv(1));
+                let expires_at_ms =
+                    self.server_time_ms + if client_num < 0 { 10_000 } else { 20_000 };
+                self.complaint = Some(PendingComplaint {
+                    client_num,
+                    expires_at_ms,
+                });
+                let message = match client_num {
+                    n if n >= 0 => {
+                        out.prompts.push(CGamePrompt::Complaint {
+                            client_num: n,
+                            expires_at_ms,
+                        });
+                        return;
+                    }
+                    -1 => "Your complaint has been filed",
+                    -2 => "Complaint dismissed",
+                    -3 => "Server Host cannot be complained against",
+                    // `CG_DrawTeamInfo` compares the negative code with the last attacker, so
+                    // ET:Legacy always shows "team-bled" here.
+                    -4 => "You were team-bled by the Server Host",
+                    -5 => "You were team-bled by a bot.",
+                    _ => "",
+                };
+                out.prompts.push(CGamePrompt::ComplaintStatus {
+                    code: client_num,
+                    message: message.to_owned(),
+                });
+            }
+            "reqforcespawn" => {
+                if self.instant_tapout || self.match_info.game_state != GameStateKind::Playing {
+                    out.client_commands.push("forcetapout".to_owned());
+                } else {
+                    out.prompts.push(CGamePrompt::TapOut {
+                        last_man_standing: self.match_info.gametype == GT_WOLF_LMS,
+                    });
+                }
+            }
+            "spawnserver" => self.server_respawning = true,
+            "getspawnpt" => {
+                self.limbo.selected_spawn_point = atoi(args.argv(1)).clamp(0, 255) as u8;
+                self.resolved_spawn_point = atoi(args.argv(3));
+            }
+            "setspawnpt" => {
+                self.limbo.selected_spawn_point = (atoi(args.argv(1)) + 1).clamp(0, 255) as u8;
+            }
+            "authMsg" => {
+                let text = args.argv(1).to_owned();
+                self.last_center_print = Some(text.clone());
+                out.alerts.push(CGameHudAlert {
+                    channel: HudAlertChannel::CenterPrint,
+                    message: text,
+                    team: None,
+                    duration_ms: 20_000,
+                });
             }
             "scores" => {
                 // W:ET format: `scores <num_players> <team1_score> <team2_score> (<client> <score> <ping> ...)`
@@ -467,21 +748,69 @@ impl CGameState {
                 let client_num = (team_only || args.argc() >= 3)
                     .then(|| atoi(args.argv(2)))
                     .filter(|&n| n >= 0);
-                // `CG_RemoveChatEscapeChar`.
-                let text: String = args.argv(1).chars().filter(|&c| c != '\x19').collect();
-                out.alerts.push(CGameHudAlert {
-                    channel: HudAlertChannel::Chat,
-                    message: text.clone(),
-                    team: None,
-                    duration_ms: 5000,
-                });
-                out.chat.push(CGameChatMessage {
-                    client_num,
-                    text,
-                    team_only,
-                });
+                push_chat(out, client_num, clean_chat(args.argv(1)), team_only);
             }
             _ => {}
+        }
+    }
+
+    /// `sc0 <axis> <allies> <n> (7 values)*` resets the scoreboard; `sc1 <n> (7 values)*`
+    /// appends (`CG_ParseScore`).
+    fn parse_scores(&mut self, args: &CmdArgs, first: bool) {
+        let offset = if first {
+            self.scores.clear();
+            self.team_scores = [atoi(args.argv(1)), atoi(args.argv(2))];
+            4
+        } else {
+            2
+        };
+        let count = atoi(args.argv(offset - 1)).clamp(0, i32::from(MAX_CLIENTS)) as usize;
+        for j in 0..count {
+            let v = |k: usize| atoi(args.argv(offset + k + j * 7));
+            let mut client_num = v(0);
+            if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
+                client_num = 0;
+            }
+            let entry = ScoreEntry {
+                client_num,
+                score: v(1),
+                ping: v(2),
+                time_min: v(3),
+                powerups: v(4),
+                score_flags: v(5),
+                respawns_left: v(6),
+            };
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.score = entry.score;
+                p.ping = entry.ping;
+            }
+            self.scores.push(entry);
+        }
+    }
+
+    /// `tinfo <n> (client x y z health powerups ping)*` (`CG_ParseTeamInfo`).
+    fn parse_team_info(&mut self, args: &CmdArgs) {
+        let n = atoi(args.argv(1));
+        if !(0..i32::from(MAX_CLIENTS)).contains(&n) {
+            return;
+        }
+        for i in 0..n as usize {
+            let v = |k: usize| atoi(args.argv(i * 7 + 2 + k));
+            let client_num = v(0);
+            if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
+                return;
+            }
+            let entry = TeamInfoEntry {
+                client_num,
+                location: Vec3::new(v(1) as f32, v(2) as f32, v(3) as f32),
+                health: v(4),
+                powerups: v(5),
+                ping: v(6),
+            };
+            if let Some(p) = self.players.get_mut(&client_num) {
+                p.ping = entry.ping;
+            }
+            self.team_info.insert(client_num, entry);
         }
     }
 
@@ -560,6 +889,21 @@ impl CGameState {
             charge_config: &self.match_info.charge_config,
         });
     }
+}
+
+/// Queue a chat line as both a HUD chat alert and a [`CGameChatMessage`] (`CG_AddToTeamChat`).
+fn push_chat(out: &mut CGameOutput, client_num: Option<i32>, text: String, team_only: bool) {
+    out.alerts.push(CGameHudAlert {
+        channel: HudAlertChannel::Chat,
+        message: text.clone(),
+        team: None,
+        duration_ms: 5000,
+    });
+    out.chat.push(CGameChatMessage {
+        client_num,
+        text,
+        team_only,
+    });
 }
 
 /// C `atoi`: optional leading whitespace and sign, then decimal digits; `0` if none.

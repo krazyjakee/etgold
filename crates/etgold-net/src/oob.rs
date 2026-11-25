@@ -1,7 +1,8 @@
 //! Out-of-band (OOB) connectionless UDP packets (`0xFFFFFFFF` header) for Protocol 84 / ET:Legacy.
 //!
 //! Covers:
-//! - Master server queries (`getservers 84 full empty`, `getserversExt`) & binary response parser
+//! - Master server queries (`getservers 84 full empty`, `getserversExt`, `getBlockedServers`) &
+//!   binary response parser
 //! - Server browser queries (`getstatus`, `getinfo`) & response parsers
 //! - Client connection handshake (`getchallenge`, `challengeResponse`, Huffman-compressed
 //!   `connect`, `connectResponse`, `disconnect`, `print`)
@@ -76,6 +77,8 @@ pub enum OobPacket {
     StatusResponse(ServerStatus),
     /// `getserversResponse` or `getserversExtResponse` server address list.
     GetServersResponse(Vec<SocketAddr>),
+    /// `getBlockedServersResponse` address list (ET:Legacy master block list).
+    BlockedServersResponse(Vec<SocketAddr>),
     /// `disconnect [reason]`
     Disconnect(Option<String>),
     /// `print\n<message>`
@@ -144,11 +147,46 @@ pub fn build_getservers_ext_query(
     build_oob_print(&cmd)
 }
 
+/// Which master response a [`ServerListResponse`] came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ServerListKind {
+    /// `getserversResponse` (IPv4 `\` entries only).
+    Standard,
+    /// `getserversExtResponse` (IPv4 `\` and IPv6 `/` entries).
+    Extended,
+    /// `getBlockedServersResponse` (ET:Legacy master block list, extended format).
+    Blocked,
+}
+
+/// Parsed master server list datagram (`CL_ParseResponseServers`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerListResponse {
+    /// Response header kind.
+    pub kind: ServerListKind,
+    /// Server addresses in datagram order (may contain duplicates across datagrams).
+    pub servers: Vec<SocketAddr>,
+    /// `true` when the `EOT` (or `EOF`) terminator was seen, i.e. this is the master's last
+    /// datagram for the query.
+    pub complete: bool,
+}
+
 /// Parse a master server `getserversResponse` or `getserversExtResponse` OOB packet.
 ///
 /// Extracts 6-byte IPv4 (`\xxxxpp`) entries and, for extended responses, 18-byte IPv6 (`/x*16pp`)
 /// entries until `EOT`/`EOF` or the end of the datagram.
 pub fn parse_getservers_response(packet: &[u8]) -> Result<Vec<SocketAddr>, NetError> {
+    let list = parse_server_list(packet)?;
+    if list.kind == ServerListKind::Blocked {
+        return Err(NetError::InvalidOob(
+            "expected getserversResponse or getserversExtResponse".to_owned(),
+        ));
+    }
+    Ok(list.servers)
+}
+
+/// Parse any master list datagram (`getserversResponse`, `getserversExtResponse` or
+/// `getBlockedServersResponse`), reporting whether the `EOT` terminator was reached.
+pub fn parse_server_list(packet: &[u8]) -> Result<ServerListResponse, NetError> {
     if !is_oob_packet(packet) {
         return Err(NetError::InvalidOob(
             "missing 0xFFFFFFFF OOB header".to_owned(),
@@ -156,15 +194,19 @@ pub fn parse_getservers_response(packet: &[u8]) -> Result<Vec<SocketAddr>, NetEr
     }
 
     let body = &packet[4..];
-    let (extended, header_len) = if body.starts_with(b"getserversExtResponse") {
-        (true, b"getserversExtResponse".len())
+    let (kind, header_len) = if body.starts_with(b"getserversExtResponse") {
+        (ServerListKind::Extended, b"getserversExtResponse".len())
     } else if body.starts_with(b"getserversResponse") {
-        (false, b"getserversResponse".len())
+        (ServerListKind::Standard, b"getserversResponse".len())
+    } else if body.starts_with(b"getBlockedServersResponse") {
+        (ServerListKind::Blocked, b"getBlockedServersResponse".len())
     } else {
         return Err(NetError::InvalidOob(
-            "expected getserversResponse or getserversExtResponse".to_owned(),
+            "expected getserversResponse, getserversExtResponse or getBlockedServersResponse"
+                .to_owned(),
         ));
     };
+    let extended = kind != ServerListKind::Standard;
 
     let mut pos = header_len;
     while pos < body.len() && body[pos] != b'\\' && (!extended || body[pos] != b'/') {
@@ -172,11 +214,16 @@ pub fn parse_getservers_response(packet: &[u8]) -> Result<Vec<SocketAddr>, NetEr
     }
 
     let mut servers = Vec::new();
+    let mut complete = false;
     while pos < body.len() {
         let delim = body[pos];
         if delim == b'\\' {
             pos += 1;
-            if is_eot_marker(&body[pos..]) || pos + 6 > body.len() {
+            if is_eot_marker(&body[pos..]) {
+                complete = true;
+                break;
+            }
+            if pos + 6 > body.len() {
                 break;
             }
             let ip = Ipv4Addr::new(body[pos], body[pos + 1], body[pos + 2], body[pos + 3]);
@@ -185,7 +232,11 @@ pub fn parse_getservers_response(packet: &[u8]) -> Result<Vec<SocketAddr>, NetEr
             servers.push(SocketAddr::V4(SocketAddrV4::new(ip, port)));
         } else if extended && delim == b'/' {
             pos += 1;
-            if is_eot_marker(&body[pos..]) || pos + 18 > body.len() {
+            if is_eot_marker(&body[pos..]) {
+                complete = true;
+                break;
+            }
+            if pos + 18 > body.len() {
                 break;
             }
             let mut octets = [0u8; 16];
@@ -199,7 +250,17 @@ pub fn parse_getservers_response(packet: &[u8]) -> Result<Vec<SocketAddr>, NetEr
         }
     }
 
-    Ok(servers)
+    Ok(ServerListResponse {
+        kind,
+        servers,
+        complete,
+    })
+}
+
+/// Build the ET:Legacy `getBlockedServers <protocol>` master query (`CL_GlobalBlockedServers_f`).
+#[must_use]
+pub fn build_get_blocked_servers(protocol: u32) -> Vec<u8> {
+    build_oob_print(&format!("getBlockedServers {protocol}"))
 }
 
 fn is_eot_marker(slice: &[u8]) -> bool {
@@ -444,10 +505,15 @@ pub fn parse_oob_packet(
     }
 
     let body = &packet[4..];
-    if body.starts_with(b"getserversResponse") || body.starts_with(b"getserversExtResponse") {
-        return Ok(OobPacket::GetServersResponse(parse_getservers_response(
-            packet,
-        )?));
+    if body.starts_with(b"getserversResponse")
+        || body.starts_with(b"getserversExtResponse")
+        || body.starts_with(b"getBlockedServersResponse")
+    {
+        let list = parse_server_list(packet)?;
+        return Ok(match list.kind {
+            ServerListKind::Blocked => OobPacket::BlockedServersResponse(list.servers),
+            _ => OobPacket::GetServersResponse(list.servers),
+        });
     }
 
     let text = strip_oob_text(packet)?;

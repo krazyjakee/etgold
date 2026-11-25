@@ -7,6 +7,7 @@
 
 pub mod address;
 pub mod agent;
+pub mod browser;
 pub mod client;
 pub mod clock;
 pub mod cvars;
@@ -26,6 +27,10 @@ pub mod transport;
 
 pub use address::{AddressFamily, PORT_SERVER, ServerTarget, resolve_server_address};
 pub use agent::{PRODUCT_LABEL, UserAgent};
+pub use browser::{
+    BrowserConfig, BrowserEvent, BrowserServer, BrowserService, Datagram, MASTER_SERVER_NAME,
+    PORT_MASTER, PingState, ServerBrowser, ServerSource, register_browser_cvars, resolve_master,
+};
 pub use client::{
     ClientEvent, ConnectionState, DEFAULT_RETRANSMIT_INTERVAL, DEFAULT_TIMEOUT, NetClient,
     NetClientConfig, SnapshotStats, build_move_message,
@@ -58,11 +63,12 @@ pub use netchan::{
 pub use netsim::PacketSimulator;
 pub use oob::{
     CONNECT_HUFFMAN_OFFSET, ChallengeResponse, OOB_HEADER, OobPacket, PROTOCOL_MISMATCH_ERROR_LONG,
-    ServerInfo, ServerPrint, ServerStatus, StatusPlayer, build_connect_packet, build_getchallenge,
+    ServerInfo, ServerListKind, ServerListResponse, ServerPrint, ServerStatus, StatusPlayer,
+    build_connect_packet, build_get_blocked_servers, build_getchallenge,
     build_getinfo, build_getservers_84, build_getservers_ext_query, build_getservers_query,
     build_getstatus, build_oob_print, build_rcon, is_oob_packet, parse_challenge_response,
     parse_connect_packet, parse_connect_response, parse_disconnect, parse_getservers_response,
-    parse_info_response, parse_oob_packet, parse_status_response,
+    parse_info_response, parse_oob_packet, parse_server_list, parse_status_response,
 };
 pub use protocol::{
     ANIM_BITS, CMD_BACKUP, CMD_MASK, ClcOp, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,
