@@ -207,6 +207,7 @@ fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
 
 /// `Update` (before the HUD's Esc handling): Esc (or controller Start/B in menus) closes the
 /// topmost overlay, steps back a menu page, or toggles the in-game menu.
+#[allow(clippy::too_many_arguments)]
 pub fn ingame_menu_escape_system(
     keys: Res<ButtonInput<KeyCode>>,
     pad_keys: Option<Res<PadKeyInput>>,
@@ -215,6 +216,13 @@ pub fn ingame_menu_escape_system(
     mut menu: ResMut<IngameMenuState>,
     draft: Option<Res<SettingsDraft>>,
     quick_message: Option<Res<crate::ui::quickmessage::QuickMessageMenu>>,
+    mut hud_layout: Option<ResMut<crate::ui::hud_layout::HudLayout>>,
+    mut fireteam: Option<ResMut<crate::ui::fireteam::FireteamUiState>>,
+    mut debriefing: Option<ResMut<crate::ui::debriefing::DebriefingState>>,
+    mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
+    mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
+    mut credits: Option<ResMut<crate::ui::credits::CreditsUiState>>,
+    mut irc: Option<ResMut<crate::irc::IrcClient>>,
 ) {
     if *screen.get() != UiScreen::InGame {
         if menu.open {
@@ -222,6 +230,19 @@ pub fn ingame_menu_escape_system(
         }
         return;
     }
+    let any_overlay_open = menu.open
+        || overlays.show_settings
+        || overlays.show_limbo
+        || overlays.show_dev_tools
+        || hud_layout.as_deref().is_some_and(|l| l.editing)
+        || fireteam.as_deref().is_some_and(|f| f.show_menu)
+        || debriefing.as_deref().is_some_and(|d| d.show)
+        || demos.as_deref().is_some_and(|d| d.show_browser)
+        || profiles.as_deref().is_some_and(|p| p.open)
+        || credits
+            .as_deref()
+            .is_some_and(|c| c.show_credits || c.show_changelog)
+        || irc.as_deref().is_some_and(|i| i.show_pane);
     let esc_pressed = keys.just_pressed(KeyCode::Escape);
     let pad_start = pad_keys
         .as_deref()
@@ -229,7 +250,7 @@ pub fn ingame_menu_escape_system(
     let pad_back = pad_keys
         .as_deref()
         .is_some_and(|p| p.0.just_pressed(PadKey::B))
-        && (menu.open || overlays.show_settings || overlays.show_limbo);
+        && any_overlay_open;
     if !esc_pressed && !pad_start && !pad_back {
         return;
     }
@@ -243,6 +264,53 @@ pub fn ingame_menu_escape_system(
     }
     if overlays.show_settings {
         overlays.show_settings = false;
+        return;
+    }
+    if let Some(layout) = hud_layout.as_deref_mut()
+        && layout.editing
+    {
+        layout.editing = false;
+        return;
+    }
+    if let Some(ft) = fireteam.as_deref_mut()
+        && ft.show_menu
+    {
+        ft.show_menu = false;
+        return;
+    }
+    if let Some(db) = debriefing.as_deref_mut()
+        && db.show
+    {
+        db.show = false;
+        return;
+    }
+    if let Some(d) = demos.as_deref_mut()
+        && d.show_browser
+    {
+        d.show_browser = false;
+        return;
+    }
+    if let Some(p) = profiles.as_deref_mut()
+        && p.open
+    {
+        p.open = false;
+        return;
+    }
+    if let Some(c) = credits.as_deref_mut()
+        && (c.show_credits || c.show_changelog)
+    {
+        c.show_credits = false;
+        c.show_changelog = false;
+        return;
+    }
+    if let Some(i) = irc.as_deref_mut()
+        && i.show_pane
+    {
+        i.show_pane = false;
+        return;
+    }
+    if overlays.show_dev_tools {
+        overlays.show_dev_tools = false;
         return;
     }
     if overlays.show_limbo {
@@ -679,7 +747,8 @@ fn render_subpage_window(
                     let map_ok = vote_menu::vote_allowed(disabled, vote_menu::CV_SVF_MAP);
 
                     et_subwindow(ui, "MAPS & CAMPAIGNS", |ui| {
-                        ui.set_min_width(520.0);
+                        let max_w = (ctx.content_rect().width() - 48.0).clamp(360.0, 520.0);
+                        ui.set_min_width(max_w);
                         ui.horizontal(|ui| {
                             ui.label("Filter:");
                             ui.add(
@@ -690,18 +759,28 @@ fn render_subpage_window(
                         ui.add_space(4.0);
                         ui.columns(2, |cols| {
                             vote_menu::heading(&mut cols[0], "MAPS");
-                            let needle = menu.map_filter.to_ascii_lowercase();
+                            let needle = menu.map_filter.trim().to_ascii_lowercase();
                             egui::ScrollArea::vertical()
                                 .id_salt("vote_maps")
                                 .max_height(220.0)
                                 .show(&mut cols[0], |ui| {
+                                    let matching: Vec<&String> = menu
+                                        .maps
+                                        .iter()
+                                        .filter(|m| needle.is_empty() || m.contains(&needle))
+                                        .collect();
                                     if menu.maps.is_empty() {
                                         ui.label(
                                             egui::RichText::new("No maps found in the game data.")
                                                 .color(egui_colors::TEXT_MUTED),
                                         );
+                                    } else if matching.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("No maps match the filter.")
+                                                .color(egui_colors::TEXT_MUTED),
+                                        );
                                     }
-                                    for map in menu.maps.iter().filter(|m| m.contains(&needle)) {
+                                    for map in matching {
                                         let sel =
                                             menu.selected_map.as_deref() == Some(map.as_str());
                                         if ui.selectable_label(sel, map).clicked() {
@@ -1026,7 +1105,7 @@ fn render_subpage_window(
                     });
                 }
                 IngamePage::ServerInfo => {
-                    ui.set_min_width(620.0);
+                    ui.set_min_width((ctx.content_rect().width() - 48.0).clamp(380.0, 620.0));
                     et_subwindow(ui, "SERVER", |ui| {
                         if let Some(name) = live.serverinfo.get("sv_hostname") {
                             label_quake_colored(ui, name);
@@ -1053,7 +1132,7 @@ fn render_subpage_window(
                     if !menu.lists_loaded {
                         load_map_lists(menu, session);
                     }
-                    ui.set_min_width(540.0);
+                    ui.set_min_width((ctx.content_rect().width() - 48.0).clamp(380.0, 560.0));
                     let needle = menu.map_filter.trim().to_ascii_lowercase();
                     ui.columns(2, |cols| {
                         et_subwindow(&mut cols[0], "MAPS", |ui| {
@@ -1069,17 +1148,23 @@ fn render_subpage_window(
                                 .max_height(210.0)
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    let matching: Vec<&String> = menu
+                                        .maps
+                                        .iter()
+                                        .filter(|m| needle.is_empty() || m.contains(&needle))
+                                        .collect();
                                     if menu.maps.is_empty() {
                                         ui.label(
                                             egui::RichText::new("No maps found in the game data.")
                                                 .color(egui_colors::TEXT_MUTED),
                                         );
+                                    } else if matching.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("No maps match the filter.")
+                                                .color(egui_colors::TEXT_MUTED),
+                                        );
                                     }
-                                    for map in menu
-                                        .maps
-                                        .iter()
-                                        .filter(|m| needle.is_empty() || m.contains(&needle))
-                                    {
+                                    for map in matching {
                                         let sel =
                                             menu.selected_map.as_deref() == Some(map.as_str());
                                         let resp = ui.selectable_label(
@@ -1110,10 +1195,13 @@ fn render_subpage_window(
                                 egui::CornerRadius::ZERO,
                                 egui_colors::BG_DARK,
                             );
-                            if let Some((tex_id, _)) = switch_map_levelshot {
+                            if let Some((tex_id, nat_size)) = switch_map_levelshot {
+                                let inner = rect.shrink(1.0);
+                                let fitted = fit_image_size(nat_size, inner.size());
+                                let dst = egui::Rect::from_center_size(inner.center(), fitted);
                                 ui.painter().image(
                                     tex_id,
-                                    rect.shrink(1.0),
+                                    dst,
                                     egui::Rect::from_min_max(
                                         egui::pos2(0.0, 0.0),
                                         egui::pos2(1.0, 1.0),

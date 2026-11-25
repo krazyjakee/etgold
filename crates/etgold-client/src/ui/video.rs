@@ -563,8 +563,8 @@ pub fn render_video_confirm_system(
         return;
     };
     let left = (deadline - time.elapsed_secs_f64()).max(0.0).ceil();
-    let mut keep = false;
-    let mut revert = false;
+    let mut keep = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    let mut revert = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     egui::Window::new("KEEP DISPLAY SETTINGS?")
         .id(egui::Id::new("etgold_video_confirm_window"))
         .title_bar(false)
@@ -586,8 +586,12 @@ pub fn render_video_confirm_system(
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    keep = et_primary_button(ui, "KEEP", egui::vec2(104.0, 24.0)).clicked();
-                    revert = et_cancel_button(ui, "REVERT", egui::vec2(104.0, 24.0)).clicked();
+                    if et_primary_button(ui, "KEEP", egui::vec2(104.0, 24.0)).clicked() {
+                        keep = true;
+                    }
+                    if et_cancel_button(ui, "REVERT", egui::vec2(104.0, 24.0)).clicked() {
+                        revert = true;
+                    }
                 });
             });
         });

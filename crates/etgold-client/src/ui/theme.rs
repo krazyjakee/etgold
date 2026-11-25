@@ -128,17 +128,20 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
     visuals.menu_corner_radius = egui::CornerRadius::ZERO;
     visuals.override_text_color = Some(egui_colors::TEXT_PARCHMENT);
 
-    visuals.selection.bg_fill = egui::Color32::from_rgb(0x4a, 0x52, 0x38);
+    visuals.selection.bg_fill = egui::Color32::from_rgb(0x4a, 0x56, 0x38);
     visuals.selection.stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
+    visuals.slider_trailing_fill = true;
 
-    visuals.widgets.noninteractive.bg_fill = egui_colors::BG_PANEL;
+    visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(0x22, 0x2a, 0x22);
+    visuals.widgets.noninteractive.weak_bg_fill = egui::Color32::from_rgb(0x1f, 0x26, 0x1f);
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, egui_colors::TEXT_PARCHMENT);
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
 
-    visuals.widgets.inactive.bg_fill = egui_colors::ET_BUTTON_BG;
+    visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x36, 0x3e, 0x36);
+    visuals.widgets.inactive.weak_bg_fill = egui_colors::ET_BUTTON_BG;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui_colors::TEXT_PARCHMENT);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
 
     visuals.widgets.hovered.bg_fill = egui_colors::ET_BUTTON_HOVER;
@@ -442,6 +445,25 @@ pub fn et_tab_button(
     response
 }
 
+/// Lifts very low-luminance saturated Quake text colours (notably `^4` pure blue `(0, 0, 255)`
+/// and `^0` pure black) so player and server names remain legible on dark tactical panels.
+#[must_use]
+pub fn legible_dark_panel_color(color: egui::Color32) -> egui::Color32 {
+    let [r, g, b, a] = color.to_array();
+    let luma = (u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114) / 1000;
+    if luma >= 64 {
+        return color;
+    }
+    if r == 0 && g == 0 && b == 0 {
+        return egui::Color32::from_rgba_unmultiplied(0x88, 0x90, 0x86, a);
+    }
+    if b >= 140 && r < 80 && g < 100 {
+        return egui::Color32::from_rgba_unmultiplied(r.max(0x5c), g.max(0xa4), b.max(0xf2), a);
+    }
+    let lift = |ch: u8| ch.saturating_add(((255u16 - u16::from(ch)) / 3) as u8);
+    egui::Color32::from_rgba_unmultiplied(lift(r), lift(g), lift(b), a)
+}
+
 /// Builds an [`egui::text::LayoutJob`] rendering Quake / W:ET `^0`–`^z` colored spans cleanly.
 #[must_use]
 pub fn quake_colored_layout_job(
@@ -459,7 +481,7 @@ pub fn quake_colored_layout_job(
         let color = if span.color == EtColor::WHITE {
             default_color
         } else {
-            et_color_to_egui(span.color)
+            legible_dark_panel_color(et_color_to_egui(span.color))
         };
         job.append(
             &span.text,
@@ -536,5 +558,15 @@ mod tests {
             vec![UiAudioCue::Hover, UiAudioCue::Select]
         );
         assert!(crate::audio::drain_egui_ui_audio(&ctx).is_empty());
+    }
+
+    #[test]
+    fn dark_panel_legibility_lifts_pure_blue_and_black_but_keeps_bright_colors() {
+        let lifted_blue = legible_dark_panel_color(egui::Color32::from_rgb(0, 0, 255));
+        assert!(lifted_blue.r() >= 0x50 && lifted_blue.g() >= 0x90 && lifted_blue.b() >= 0xe0);
+        let lifted_black = legible_dark_panel_color(egui::Color32::from_rgb(0, 0, 0));
+        assert!(lifted_black.r() >= 0x80);
+        let gold = egui_colors::ACCENT_GOLD;
+        assert_eq!(legible_dark_panel_color(gold), gold);
     }
 }

@@ -227,6 +227,7 @@ pub fn render_connection_ui_system(
     mut ui_images: Option<ResMut<UiVfsImages>>,
     mut actions: MessageWriter<ConnectionUiAction>,
     mut levelshot: Local<Option<(String, egui::TextureHandle)>>,
+    mut password_focused: Local<bool>,
 ) {
     // Resolve VFS map levelshot before borrowing `ctx_mut()` so we can register its egui texture.
     let mut vfs_levelshot: Option<(egui::TextureId, egui::Vec2)> = None;
@@ -270,13 +271,16 @@ pub fn render_connection_ui_system(
     }
 
     if let Some(dialog) = state.dialog.as_mut() {
-        let (close, action) = render_dialog(ctx, dialog);
+        let (close, action) = render_dialog(ctx, dialog, &mut password_focused);
         if let Some(action) = action {
             actions.write(action);
         }
         if close {
             state.dialog = None;
+            *password_focused = false;
         }
+    } else {
+        *password_focused = false;
     }
 }
 
@@ -478,14 +482,16 @@ fn render_connecting_screen(
 fn render_dialog(
     ctx: &egui::Context,
     dialog: &mut ConnectionDialog,
+    password_focused: &mut bool,
 ) -> (bool, Option<ConnectionUiAction>) {
-    let mut close = false;
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let mut action = None;
     let title = match dialog {
         ConnectionDialog::Error { title, .. } => title.to_uppercase(),
         ConnectionDialog::Password { .. } => "PASSWORD REQUIRED".to_owned(),
         ConnectionDialog::Redirect { .. } => "SERVER FULL".to_owned(),
     };
+    let max_w = (ctx.content_rect().width() - 24.0).clamp(300.0, 440.0);
     egui::Window::new(title.as_str())
         .id(egui::Id::new("connection_dialog"))
         .title_bar(false)
@@ -494,7 +500,8 @@ fn render_dialog(
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_width(440.0)
+        .default_width(max_w)
+        .max_width(max_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &title, |ui| {
                 if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -525,9 +532,12 @@ fn render_dialog(
                     let resp = ui.add(
                         egui::TextEdit::singleline(input)
                             .password(true)
-                            .desired_width(280.0),
+                            .desired_width(ui.available_width().max(180.0)),
                     );
-                    resp.request_focus();
+                    if !*password_focused {
+                        resp.request_focus();
+                        *password_focused = true;
+                    }
                     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
@@ -549,8 +559,11 @@ fn render_dialog(
                     ui.label("The server is full and redirects you to:");
                     ui.label(egui::RichText::new(&*target).monospace().strong());
                     ui.add_space(10.0);
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.horizontal(|ui| {
-                        if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked() {
+                        if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked()
+                            || enter
+                        {
                             let (server, password) = target
                                 .split_once('/')
                                 .map_or((target.as_str(), None), |(s, p)| (s, Some(p.to_owned())));

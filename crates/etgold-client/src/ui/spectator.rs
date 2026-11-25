@@ -410,6 +410,10 @@ fn text_block(ui: &mut egui::Ui, lines: &[String], size: f32) {
 #[allow(clippy::too_many_arguments)]
 fn render_spectator_hud_system(
     mut contexts: EguiContexts,
+    screen: Option<Res<State<crate::ui::UiScreen>>>,
+    overlays: Option<Res<crate::ui::UiOverlays>>,
+    debriefing: Option<Res<crate::ui::debriefing::DebriefingState>>,
+    hud: Option<Res<crate::ui::HudViewModel>>,
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
@@ -427,7 +431,15 @@ fn render_spectator_hud_system(
         ),
     >,
 ) {
-    if !frame.active {
+    if !frame.active
+        || screen
+            .as_deref()
+            .is_some_and(|s| *s.get() != crate::ui::UiScreen::InGame)
+        || overlays
+            .as_deref()
+            .is_some_and(|o| o.show_limbo || o.show_scoreboard)
+        || debriefing.as_deref().is_some_and(|d| d.show)
+    {
         return;
     }
     let Some(view) = decode_view(&session, frame.cg_time_ms, mv.as_deref()) else {
@@ -439,12 +451,23 @@ fn render_spectator_hud_system(
     let show_help = cvars.0.get_i32("cg_specHelp").unwrap_or(1) > 0 && !hud_state.help_hidden;
     let keys = SpectatorKeys::from_binds(&binds);
     let text = spectator_hud_text(&view, &keys, show_help);
-    let screen = ctx.content_rect();
-    let sx = screen.width() / 640.0;
-    let sy = screen.height() / 480.0;
+    let screen_rect = ctx.content_rect();
+    let hud_scale = hud
+        .as_deref()
+        .map_or_else(
+            || cvars.0.get_f32("cg_hudScale").unwrap_or(1.0),
+            |h| h.hud_scale,
+        )
+        .clamp(0.5, 2.0);
+    let vs = crate::ui::virtual_screen::VirtualScreen::new(
+        screen_rect.width(),
+        screen_rect.height(),
+        hud_scale,
+    );
+    let text_scale = (vs.scale / 1.5).clamp(0.75, 2.0);
     let frame_style = egui::Frame::new()
-        .fill(egui::Color32::from_black_alpha(110))
-        .inner_margin(egui::Margin::same(4));
+        .fill(egui::Color32::from_black_alpha(150))
+        .inner_margin(egui::Margin::same(5));
 
     // Follow / limbo text and key help share the left column (`followtext` at 4,124).
     let left: Vec<&[String]> = [&text.follow[..], &text.limbo[..], &text.help[..]]
@@ -452,29 +475,44 @@ fn render_spectator_hud_system(
         .filter(|b| !b.is_empty())
         .collect();
     if !left.is_empty() {
+        let left_r = vs.to_screen(
+            crate::ui::virtual_screen::VRect::new(4.0, 124.0, 278.0, 38.0),
+            crate::ui::virtual_screen::HAnchor::Left,
+            crate::ui::virtual_screen::VAnchor::Top,
+        );
         egui::Area::new(egui::Id::new("etgold_spectator_text"))
             .order(egui::Order::Background)
             .interactable(false)
-            .fixed_pos(egui::pos2(4.0 * sx, 124.0 * sy))
+            .fixed_pos(egui::pos2(
+                screen_rect.min.x + left_r.x,
+                screen_rect.min.y + left_r.y,
+            ))
             .show(ctx, |ui| {
                 for block in left {
-                    frame_style.show(ui, |ui| text_block(ui, block, 14.0 * sy.max(0.75)));
+                    frame_style.show(ui, |ui| text_block(ui, block, 13.0 * text_scale));
                     ui.add_space(4.0);
                 }
             });
     }
     if let Some(status) = &text.status {
+        let status_r = vs.to_screen(
+            crate::ui::virtual_screen::VRect::new(250.0, 421.0, 140.0, 24.0),
+            crate::ui::virtual_screen::HAnchor::Center,
+            crate::ui::virtual_screen::VAnchor::Bottom,
+        );
         egui::Area::new(egui::Id::new("etgold_spectator_status"))
             .order(egui::Order::Background)
             .interactable(false)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 421.0 * sy))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, status_r.y))
             .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(status)
-                        .size(18.0 * sy.max(0.75))
-                        .color(egui::Color32::WHITE)
-                        .strong(),
-                );
+                frame_style.show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(status)
+                            .size(16.0 * text_scale)
+                            .color(egui::Color32::WHITE)
+                            .strong(),
+                    );
+                });
             });
     }
 
