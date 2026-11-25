@@ -4,16 +4,26 @@
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameOutput, CGameState, HudAlertChannel, PlayerClass as CgClass, Team as CgTeam, WeaponId,
-    calculate_charge_fraction, class_recharge_time_ms, rank_for_xp, rank_title,
+    CGameKillFeedEntry, CGameOutput, CGameState, GameStateKind, HudAlertChannel, MeansOfDeath,
+    PlayerClass as CgClass, Team as CgTeam, WeaponId, calculate_charge_fraction,
+    class_recharge_time_ms, rank_for_xp, rank_title,
 };
-use etgold_net::{PlayerState, Snapshot};
+use etgold_net::{ENTITYNUM_NONE, PlayerState, Snapshot};
+use etgold_physics::contents::CONTENTS_SOLID;
 
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
+use crate::audio::{AudioBus, PlaySoundEvent};
+use crate::ui::chat::{IncomingChat, LocationGrid, format_chat_line, hidden_by_team_chats_only};
+use crate::ui::console::ConsolePrintEvent;
+use crate::ui::damage::{damage_angle, damage_kick};
+use crate::ui::state::{
+    BigPopupKind, BigPopupRequest, CrosshairTarget, DamageHit, HitKind, ObituaryInfo, PopupKind,
+    PopupRequest, XpGainRequest,
+};
 use crate::ui::{
-    ActiveVote, ChatChannel, ChatEntry, FireteamMember, FireteamViewModel, HudViewModel,
-    KillFeedEntry, LimboViewModel, MapMarker, MapMarkerKind, PlayerClass, ScoreboardPlayer,
+    ActiveVote, ChatChannel, ChatEntry, CvarStore, FireteamMember, FireteamViewModel,
+    HudViewModel, LimboViewModel, MapMarker, MapMarkerKind, PlayerClass, ScoreboardPlayer,
     ScoreboardViewModel, SpawnPointPin, Team,
 };
 
@@ -33,12 +43,13 @@ pub const PERS_TEAM: usize = 3;
 pub const SPRINT_TIME_MAX: f32 = 20_000.0;
 /// `EV_PLAYER_HIT` (`entity_event_t`).
 pub const EV_PLAYER_HIT: i32 = 132;
-/// Kill feed entry lifetime.
-pub const KILL_FEED_TTL_SECS: f32 = 6.0;
 /// Chat line lifetime.
 pub const CHAT_TTL_SECS: f32 = 10.0;
-const MAX_KILL_FEED: usize = 8;
-const MAX_CHAT_LINES: usize = 12;
+/// `PMF_FOLLOW` (`pmoveFlags`).
+pub const PMF_FOLLOW: i32 = 4096;
+/// `ET_PLAYER` (`entityType_t`).
+const ET_PLAYER: i32 = 1;
+const MAX_CHAT_LINES: usize = 32;
 
 /// Converts the wire team to the UI team.
 #[must_use]
@@ -299,12 +310,16 @@ pub fn apply_limbo(limbo: &mut LimboViewModel, state: &CGameState) {
         .collect();
 }
 
-/// Applies a cgame frame's alerts, chat, and kill feed to the HUD; returns console lines.
+/// Applies a cgame frame's centre prints and popup / objective alerts to the HUD; returns
+/// console lines.
 ///
-/// Text the HUD already shows (centerprints, popups, chat) is printed with `[skipnotify]` so
-/// it stays out of the console notify overlay; plain `print` text keeps notifying.
+/// Text the HUD already shows (centerprints, popups) is printed with `[skipnotify]` so it stays
+/// out of the console notify overlay; plain `print` text keeps notifying. `chat` / `tchat`
+/// lines, obituaries and XP gains need the cgame state and are handled by
+/// [`apply_cgame_hud_feeds`].
 pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<String> {
     const SKIP_NOTIFY: &str = "[skipnotify]";
+    let obituary_summaries: Vec<String> = out.kill_feed.iter().map(obituary_summary).collect();
     let mut console = Vec::new();
     for alert in &out.alerts {
         let message = alert.message.trim_end().to_owned();
@@ -319,15 +334,28 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
                 hud.center_print_ttl = ttl;
             }
             HudAlertChannel::Chat => {
-                let is_chat_line = out.chat.iter().any(|c| c.text.trim_end() == message);
-                console.push(if is_chat_line {
-                    format!("{SKIP_NOTIFY}{message}")
-                } else {
-                    message
+                // Chat lines are printed formatted by `apply_cgame_hud_feeds`.
+                if !out.chat.iter().any(|c| c.text.trim_end() == message) {
+                    console.push(message);
+                }
+            }
+            HudAlertChannel::Popup | HudAlertChannel::Objective => {
+                console.push(format!("{SKIP_NOTIFY}{message}"));
+                // Obituaries arrive twice (alert + kill feed); the kill feed drives the popup.
+                if alert.channel == HudAlertChannel::Popup && obituary_summaries.contains(&message)
+                {
+                    continue;
+                }
+                hud.feedback.popups.push(PopupRequest::Message {
+                    kind: if alert.channel == HudAlertChannel::Objective {
+                        PopupKind::Mission
+                    } else {
+                        PopupKind::Message
+                    },
+                    text: message,
                 });
             }
-            // Popup (`cpm`), objective, and banner messages.
-            _ => {
+            HudAlertChannel::Banner => {
                 console.push(format!("{SKIP_NOTIFY}{message}"));
                 hud.chat_log.push(ChatEntry {
                     channel: ChatChannel::Global,
@@ -338,49 +366,347 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
             }
         }
     }
-    for chat in &out.chat {
-        hud.chat_log.push(ChatEntry {
-            channel: if chat.team_only {
-                ChatChannel::Team
-            } else {
-                ChatChannel::Global
-            },
-            sender: String::new(),
-            message: chat.text.trim_end().to_owned(),
-            ttl_secs: CHAT_TTL_SECS,
-        });
-    }
-    for kill in &out.kill_feed {
-        hud.kill_feed.push(KillFeedEntry {
-            attacker: kill.attacker_name.clone().unwrap_or_default(),
-            victim: kill.victim_name.clone(),
-            weapon: kill.means_of_death.display_name().to_owned(),
-            ttl_secs: KILL_FEED_TTL_SECS,
-        });
-    }
-    let excess = hud.kill_feed.len().saturating_sub(MAX_KILL_FEED);
-    hud.kill_feed = hud.kill_feed.split_off(excess);
     let excess = hud.chat_log.len().saturating_sub(MAX_CHAT_LINES);
     hud.chat_log = hud.chat_log.split_off(excess);
     console
 }
 
-/// Edge-detects `EV_PLAYER_HIT` temp entities aimed at `local_client` (hitmarker).
+/// The `HudAlertChannel::Popup` summary the cgame emits next to each kill feed entry.
+fn obituary_summary(kill: &CGameKillFeedEntry) -> String {
+    match (&kill.attacker_name, kill.is_suicide) {
+        (Some(a), false) => format!(
+            "{a} [{}] {}",
+            kill.means_of_death.display_name(),
+            kill.victim_name
+        ),
+        _ => format!("{} ({})", kill.victim_name, kill.means_of_death.display_name()),
+    }
+}
+
+/// Local-player context for chat / obituary formatting.
+#[derive(Debug, Clone, Default)]
+pub struct FeedContext {
+    /// `cg_teamChatsOnly`.
+    pub team_chats_only: bool,
+    /// `cg_teamChatMention`.
+    pub mention: bool,
+    /// `cg_teamChatTime` in seconds.
+    pub chat_ttl_secs: f32,
+    /// Command-map grid for team chat locations.
+    pub grid: Option<LocationGrid>,
+}
+
+/// Result of [`apply_cgame_hud_feeds`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HudFeedOutput {
+    /// Console lines (formatted chat).
+    pub console: Vec<String>,
+    /// A chat line mentioned the local player (`cg_teamChatMention` sound).
+    pub mentioned: bool,
+}
+
+/// Formats `chat` / `tchat` (channels, sender + location for team chat, mentions,
+/// `cg_teamChatsOnly`), queues obituaries / XP gains for the popup stacks and the
+/// `"You killed ..."` centre print (`CG_Obituary`).
+pub fn apply_cgame_hud_feeds(
+    hud: &mut HudViewModel,
+    out: &CGameOutput,
+    state: &CGameState,
+    ctx: &FeedContext,
+) -> HudFeedOutput {
+    let mut result = HudFeedOutput::default();
+    let local = state.local_client_num;
+    let local_player = state.players.get(&local);
+    let local_name = local_player.map_or("", |p| p.name.as_str());
+    let local_team = local_player.map_or(CgTeam::Spectator, |p| p.team);
+    let spectator = matches!(local_team, CgTeam::Spectator | CgTeam::Free);
+
+    for chat in &out.chat {
+        let sender = chat.client_num.and_then(|c| state.players.get(&c));
+        let location = chat.client_num.and_then(|c| {
+            let grid = ctx.grid?;
+            let info = state.team_info.get(&c)?;
+            Some(grid.location(info.location.x, info.location.y))
+        });
+        let formatted = format_chat_line(
+            &IncomingChat {
+                text: chat.text.trim_end(),
+                client_num: chat.client_num,
+                team_only: chat.team_only,
+                sender_name: sender.map_or("console", |p| p.name.as_str()),
+                location: location.as_deref(),
+            },
+            local,
+            local_name,
+            ctx.mention,
+        );
+        result.console.push(format!("[skipnotify]{}", formatted.text));
+        if hidden_by_team_chats_only(formatted.channel, ctx.team_chats_only, spectator) {
+            continue;
+        }
+        result.mentioned |= formatted.mentioned;
+        hud.chat_log.push(ChatEntry {
+            channel: formatted.channel,
+            sender: String::new(),
+            message: formatted.text,
+            ttl_secs: ctx.chat_ttl_secs,
+        });
+    }
+    let excess = hud.chat_log.len().saturating_sub(MAX_CHAT_LINES);
+    hud.chat_log = hud.chat_log.split_off(excess);
+
+    for kill in &out.kill_feed {
+        let player = |c: i32| state.players.get(&c);
+        let victim_team = player(kill.victim_client_num).map_or(CgTeam::Spectator, |p| p.team);
+        let victim = player(kill.victim_client_num)
+            .map_or_else(|| kill.victim_name.clone(), |p| p.name.clone());
+        let attacker = kill.attacker_client_num.map(|a| {
+            let p = player(a);
+            (
+                a,
+                p.map_or_else(
+                    || kill.attacker_name.clone().unwrap_or_default(),
+                    |p| p.name.clone(),
+                ),
+                p.map_or(CgTeam::Spectator, |p| p.team),
+            )
+        });
+        // `CG_PriorityCenterPrint` for the local player's kills.
+        if let Some((a, _, a_team)) = &attacker
+            && *a == local
+            && *a != kill.victim_client_num
+        {
+            let text = if *a_team == victim_team {
+                if kill.means_of_death == MeansOfDeath::SwapPlaces {
+                    format!("You swapped places with {victim}")
+                } else {
+                    format!("^1You killed teammate^7 {victim}")
+                }
+            } else {
+                format!("You killed {victim}")
+            };
+            hud.center_print = Some(text);
+            hud.center_print_ttl = 1.5;
+        }
+        hud.feedback.popups.push(PopupRequest::Obituary(ObituaryInfo {
+            means_of_death: kill.means_of_death,
+            victim_client: kill.victim_client_num,
+            victim,
+            victim_team: ui_team(victim_team),
+            attacker: attacker.map(|(a, n, t)| (a, n, ui_team(t))),
+            headshot: false,
+            local_client: local,
+            local_team: ui_team(local_team),
+        }));
+    }
+
+    for xp in &out.xp_gains {
+        hud.feedback.xp_gains.push(XpGainRequest {
+            skill: xp.skill,
+            points: xp.points,
+            reason: xp.reason.clone(),
+        });
+    }
+    result
+}
+
+/// Skill names (`skillTable[].skillNames`).
+const SKILL_NAMES: [&str; 7] = [
+    "Battle Sense",
+    "Engineering",
+    "First Aid",
+    "Signals",
+    "Light Weapons",
+    "Heavy Weapons",
+    "Covert Ops",
+];
+
+/// `cgs.media.skillPics[]`.
+const SKILL_ICONS: [&str; 7] = [
+    "gfx/limbo/ic_battlesense",
+    "gfx/limbo/ic_engineer",
+    "gfx/limbo/ic_medic",
+    "gfx/limbo/ic_fieldops",
+    "gfx/limbo/ic_lightweap",
+    "gfx/limbo/ic_soldier",
+    "gfx/limbo/ic_covertops",
+];
+
+/// Rank / skill level-ups of the local player (`CG_NewClientInfo` -> `CG_AddPMItemBig`):
+/// compares against the previous `(client, rank, skills)` and updates it.
+pub fn detect_level_ups(
+    previous: &mut Option<(i32, u8, [u8; 7])>,
+    state: &CGameState,
+) -> Vec<BigPopupRequest> {
+    let Some(p) = state.local_player() else {
+        return Vec::new();
+    };
+    let mut skills = [0_u8; 7];
+    for (dst, src) in skills.iter_mut().zip(p.skill_levels.iter()) {
+        *dst = *src;
+    }
+    let current = (p.client_num, p.rank, skills);
+    let mut out = Vec::new();
+    if let Some((client, rank, old_skills)) = *previous
+        && client == current.0
+    {
+        if current.1 > rank {
+            out.push(BigPopupRequest {
+                kind: BigPopupKind::Rank,
+                text: format!("Promoted to rank {}!", rank_title(p.team, current.1)),
+                icon: crate::ui::vfs_assets::rank_icon_path(current.1).unwrap_or_default(),
+            });
+        }
+        for (i, (new, old)) in skills.iter().zip(old_skills.iter()).enumerate() {
+            if new > old {
+                out.push(BigPopupRequest {
+                    kind: BigPopupKind::Skill,
+                    text: format!("Increased {} skill to level {new}!", SKILL_NAMES[i]),
+                    icon: SKILL_ICONS[i].to_owned(),
+                });
+            }
+        }
+    }
+    *previous = Some(current);
+    out
+}
+
+/// `EV_PLAYER_HIT` temp entities fired by `local_client` that were not in the previous
+/// snapshot, with their hit type (`eventParm`, `HIT_NONE` dropped).
+pub fn detect_new_player_hits(
+    snap: &Snapshot,
+    et_events_base: i32,
+    local_client: i32,
+    previous: &mut Vec<i32>,
+) -> Vec<HitKind> {
+    let current: Vec<(i32, Option<HitKind>)> = snap
+        .entities
+        .iter()
+        .filter(|e| e.e_type == et_events_base + EV_PLAYER_HIT && e.client_num == local_client)
+        .map(|e| (e.number, HitKind::from_event_parm(e.event_parm)))
+        .collect();
+    let hits = current
+        .iter()
+        .filter(|(n, _)| !previous.contains(n))
+        .filter_map(|(_, k)| *k)
+        .collect();
+    *previous = current.into_iter().map(|(n, _)| n).collect();
+    hits
+}
+
+/// Edge-detects `EV_PLAYER_HIT` temp entities fired by `local_client` (hitmarker).
 pub fn detect_new_hits(
     snap: &Snapshot,
     et_events_base: i32,
     local_client: i32,
     previous: &mut Vec<i32>,
 ) -> bool {
-    let current: Vec<i32> = snap
-        .entities
+    !detect_new_player_hits(snap, et_events_base, local_client, previous).is_empty()
+}
+
+/// Player bounding box (`playerMins` / `playerMaxs`).
+const PLAYER_MINS: glam::Vec3 = glam::Vec3::new(-18.0, -18.0, -24.0);
+const PLAYER_MAXS: glam::Vec3 = glam::Vec3::new(18.0, 18.0, 48.0);
+/// `CG_ScanForCrosshairEntity` trace length.
+const CROSSHAIR_RANGE: f32 = 8192.0;
+
+/// Ray / AABB slab test: distance along `dir` to the box, if hit within `max_dist`.
+fn ray_box(origin: glam::Vec3, dir: glam::Vec3, mins: glam::Vec3, maxs: glam::Vec3, max_dist: f32) -> Option<f32> {
+    let (mut t0, mut t1) = (0.0_f32, max_dist);
+    for i in 0..3 {
+        if dir[i].abs() < 1e-6 {
+            if origin[i] < mins[i] || origin[i] > maxs[i] {
+                return None;
+            }
+            continue;
+        }
+        let inv = 1.0 / dir[i];
+        let (a, b) = ((mins[i] - origin[i]) * inv, (maxs[i] - origin[i]) * inv);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+        if t0 > t1 {
+            return None;
+        }
+    }
+    Some(t0)
+}
+
+/// `CG_ScanForCrosshairEntity` for players: the nearest player box along the view, not
+/// occluded by world geometry (`world_dist`).
+#[must_use]
+pub fn scan_crosshair_client(
+    eye: glam::Vec3,
+    view_angles: glam::Vec3,
+    players: impl IntoIterator<Item = (i32, glam::Vec3)>,
+    world_dist: f32,
+) -> Option<i32> {
+    let (sp, cp) = view_angles.x.to_radians().sin_cos();
+    let (sy, cy) = view_angles.y.to_radians().sin_cos();
+    let dir = glam::Vec3::new(cp * cy, cp * sy, -sp);
+    players
+        .into_iter()
+        .filter_map(|(client, origin)| {
+            ray_box(eye, dir, origin + PLAYER_MINS, origin + PLAYER_MAXS, world_dist)
+                .map(|t| (client, t))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(client, _)| client)
+}
+
+/// Writes speed, spread, warmup, timers and lives (`cg.snap->ps`, `CS_WARMUP`, `sc0`).
+pub fn apply_feedback_state(
+    hud: &mut HudViewModel,
+    ps: &PlayerState,
+    predicted: &PlayerState,
+    state: &CGameState,
+    server_time_ms: i32,
+) {
+    let fb = &mut hud.feedback;
+    let info = &state.match_info;
+    fb.free_spectating = ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from) == 3
+        && ps.pm_flags & PMF_FOLLOW == 0;
+    fb.aim_spread = (ps.aim_spread_scale as f32 / 255.0).clamp(0.0, 1.0);
+    fb.airborne = predicted.ground_entity_num == ENTITYNUM_NONE;
+    fb.speed_ups = predicted.velocity.length();
+    fb.playing = info.game_state == GameStateKind::Playing;
+    fb.warmup = matches!(
+        info.game_state,
+        GameStateKind::Warmup | GameStateKind::WarmupCountdown | GameStateKind::WaitingForPlayers
+    );
+    fb.warmup_countdown_secs = (info.game_state == GameStateKind::WarmupCountdown
+        && info.warmup_end_time_ms > server_time_ms)
+        .then(|| ceil_secs(info.warmup_end_time_ms - server_time_ms));
+    fb.level_elapsed_ms = server_time_ms - info.level_start_time_ms;
+    fb.time_limit_ms = (info.time_limit_min.max(0.0) * 60_000.0).round() as i32;
+    let (enemy_ms, own_period, enemy_period) = match hud.team {
+        Team::Axis => (
+            info.allies_respawn_remaining_ms(server_time_ms),
+            info.axis_reinforce_interval_ms,
+            info.allies_reinforce_interval_ms,
+        ),
+        _ => (
+            info.axis_respawn_remaining_ms(server_time_ms),
+            info.allies_reinforce_interval_ms,
+            info.axis_reinforce_interval_ms,
+        ),
+    };
+    fb.enemy_reinforce_secs = ceil_secs(enemy_ms);
+    fb.own_limbo_secs = floor_secs(own_period);
+    fb.enemy_limbo_secs = floor_secs(enemy_period);
+    fb.lives_left = state
+        .scores
         .iter()
-        .filter(|e| e.e_type == et_events_base + EV_PLAYER_HIT && e.client_num == local_client)
-        .map(|e| e.number)
-        .collect();
-    let hit = current.iter().any(|n| !previous.contains(n));
-    *previous = current;
-    hit
+        .find(|s| s.client_num == state.local_client_num)
+        .map(|s| s.respawns_left)
+        .filter(|l| *l >= 0);
+}
+
+/// Per-session edge detection for the bridge feedback.
+#[derive(Default)]
+pub struct FeedbackTracker {
+    last_hits: Vec<i32>,
+    last_damage_event: Option<i32>,
+    last_levels: Option<(i32, u8, [u8; 7])>,
 }
 
 /// Clears live data from the view-models after a disconnect, keeping user HUD settings.
@@ -403,19 +729,26 @@ pub fn reset_view_models(
     limbo.markers.clear();
 }
 
-/// `PostUpdate`: binds the HUD, scoreboard, fireteam, and limbo view-models to the live cgame.
+/// `PostUpdate`: binds the HUD, scoreboard, fireteam, and limbo view-models to the live cgame,
+/// and feeds the chat, popups, crosshair target, timers and hit / damage feedback.
+#[allow(clippy::too_many_arguments)]
 pub fn sync_view_models_system(
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
+    cvars: Res<CvarStore>,
     mut hud: ResMut<HudViewModel>,
     mut scoreboard: ResMut<ScoreboardViewModel>,
     mut fireteam: ResMut<FireteamViewModel>,
     mut limbo: ResMut<LimboViewModel>,
+    mut console: MessageWriter<ConsolePrintEvent>,
+    mut sounds: MessageWriter<PlaySoundEvent>,
     mut was_live: Local<bool>,
+    mut tracker: Local<FeedbackTracker>,
 ) {
     if !frame.active {
         if *was_live {
             reset_view_models(&mut hud, &mut scoreboard, &mut fireteam, &mut limbo);
+            *tracker = FeedbackTracker::default();
             *was_live = false;
         }
         return;
@@ -424,18 +757,55 @@ pub fn sync_view_models_system(
 
     let cgame = &session.cgame;
     let t = frame.cg_time_ms;
+    let predicted = cgame.prediction.predicted_player_state();
     if let Some(snap) = cgame.interpolator.snap() {
         apply_player_state(&mut hud, &snap.player_state, &cgame.state, t);
         // The compass follows the predicted view, not the last snapshot.
-        hud.yaw_deg = cgame
-            .prediction
-            .predicted_player_state()
-            .viewangles
-            .y
-            .rem_euclid(360.0);
+        hud.yaw_deg = predicted.viewangles.y.rem_euclid(360.0);
         hud.spread_px = cgame.viewmodel.crosshair_spread_radius;
+        apply_feedback_state(&mut hud, &snap.player_state, predicted, &cgame.state, t);
+        let latest = cgame.interpolator.next_snap().unwrap_or(snap);
+        hud.feedback.snapshot_time_ms = latest.server_time;
+        hud.feedback.lag_frame_offset_ms = Some(t - latest.server_time);
+        apply_hit_and_damage(&mut hud, &mut tracker, snap, predicted, &session);
+        hud.feedback.crosshair_target = crosshair_target(&hud, snap, predicted, &session);
+    } else {
+        hud.feedback.lag_frame_offset_ms = None;
+        hud.feedback.crosshair_target = None;
     }
+    hud.feedback.ping_ms = session.net.as_ref().and_then(|n| n.estimated_ping_ms());
     apply_match_state(&mut hud, &cgame.state, t);
+
+    let reg = &cvars.0;
+    let ctx = FeedContext {
+        team_chats_only: reg.get_i32("cg_teamChatsOnly").unwrap_or(0) != 0,
+        mention: reg.get_i32("cg_teamChatMention").unwrap_or(1) != 0,
+        chat_ttl_secs: reg
+            .get_i32("cg_teamChatTime")
+            .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_TIME_MS)
+            .max(0) as f32
+            / 1000.0,
+        grid: session
+            .link
+            .clipmap
+            .as_ref()
+            .and_then(|c| c.model_bounds(0))
+            .map(|(mins, maxs)| LocationGrid::from_bounds([mins.x, mins.y], [maxs.x, maxs.y])),
+    };
+    let feeds = apply_cgame_hud_feeds(&mut hud, &frame.output, &cgame.state, &ctx);
+    for line in feeds.console {
+        console.write(ConsolePrintEvent(line));
+    }
+    if feeds.mentioned {
+        sounds.write(PlaySoundEvent::Global {
+            path: crate::ui::chat::MENTION_SOUND.to_owned(),
+            volume: 1.0,
+            bus: AudioBus::Ui,
+        });
+    }
+    let level_ups = detect_level_ups(&mut tracker.last_levels, &cgame.state);
+    hud.feedback.big_popups.extend(level_ups);
+
     if frame.interrupted {
         hud.center_print = Some("Connection Interrupted".to_owned());
         hud.center_print_ttl = hud.center_print_ttl.max(0.25);
@@ -443,6 +813,91 @@ pub fn sync_view_models_system(
     build_scoreboard(&mut scoreboard, &cgame.state);
     build_fireteam(&mut fireteam, &cgame.state, (hud.health, hud.max_health));
     apply_limbo(&mut limbo, &cgame.state);
+}
+
+/// `EV_PLAYER_HIT` for the viewed player (`CG_PlayHitSound` skips while following someone
+/// else as a non-spectator) and `CG_DamageFeedback` on `damageEvent` changes.
+fn apply_hit_and_damage(
+    hud: &mut HudViewModel,
+    tracker: &mut FeedbackTracker,
+    snap: &Snapshot,
+    predicted: &PlayerState,
+    session: &ClientGameSession,
+) {
+    let ps = &snap.player_state;
+    if let Some(net) = session.net.as_ref() {
+        let base = etgold_cgame::events::et_events_base(net.config().profile);
+        let hits = detect_new_player_hits(snap, base, ps.client_num, &mut tracker.last_hits);
+        let following_as_player =
+            ps.client_num != session.cgame.state.local_client_num && hud.team != Team::Spectator;
+        if !following_as_player {
+            hud.feedback.hits.extend(hits);
+        }
+    }
+    let previous = tracker.last_damage_event.replace(ps.damage_event);
+    if previous.is_some_and(|p| p != ps.damage_event) && ps.damage_count > 0 {
+        hud.feedback.damage.push(DamageHit {
+            angle_deg: damage_angle(
+                ps.damage_yaw,
+                ps.damage_pitch,
+                predicted.viewangles.x,
+                predicted.viewangles.y,
+            ),
+            kick: damage_kick(ps.damage_count, hud.health),
+        });
+    }
+}
+
+/// The teammate under the crosshair with health from `identifyClientHealth` or `tinfo`.
+fn crosshair_target(
+    hud: &HudViewModel,
+    snap: &Snapshot,
+    predicted: &PlayerState,
+    session: &ClientGameSession,
+) -> Option<CrosshairTarget> {
+    let state = &session.cgame.state;
+    let ps = &snap.player_state;
+    let eye = predicted.origin + glam::Vec3::new(0.0, 0.0, predicted.viewheight as f32);
+    let (sp, cp) = predicted.viewangles.x.to_radians().sin_cos();
+    let (sy, cy) = predicted.viewangles.y.to_radians().sin_cos();
+    let end = eye + glam::Vec3::new(cp * cy, cp * sy, -sp) * CROSSHAIR_RANGE;
+    let world_dist = session.link.clipmap.as_ref().map_or(CROSSHAIR_RANGE, |c| {
+        c.box_trace(eye, end, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, CONTENTS_SOLID)
+            .fraction
+            * CROSSHAIR_RANGE
+    });
+    let players = session
+        .cgame
+        .interpolator
+        .interpolate_entities()
+        .into_iter()
+        .filter(|e| e.e_type == ET_PLAYER && e.client_num != ps.client_num)
+        .map(|e| (e.client_num, e.origin));
+    let client = scan_crosshair_client(eye, predicted.viewangles, players, world_dist)?;
+    let p = state.players.get(&client)?;
+    let spectator = hud.team == Team::Spectator;
+    if !spectator && ui_team(p.team) != hud.team {
+        return None;
+    }
+    let max_health = 100 + if p.skill_levels.first().copied().unwrap_or(0) >= 3 { 15 } else { 0 };
+    let health = if ps.identify_client == client {
+        if ps.identify_client_health > 156 {
+            0
+        } else {
+            ps.identify_client_health
+        }
+    } else {
+        state.team_info.get(&client).map_or(max_health, |i| i.health)
+    };
+    Some(CrosshairTarget {
+        client_num: client,
+        name: p.name.clone(),
+        health,
+        max_health: max_health.max(health),
+        class: ui_class(p.class),
+        rank: p.rank,
+        team: ui_team(p.team),
+    })
 }
 
 #[cfg(test)]
@@ -572,11 +1027,14 @@ mod tests {
         let console = apply_cgame_feeds(&mut hud, &out);
         assert_eq!(hud.center_print.as_deref(), Some("test"));
         assert!((hud.center_print_ttl - 3.0).abs() < 1e-6);
-        assert_eq!(hud.chat_log.len(), 2);
-        assert_eq!(hud.chat_log[0].message, "popup test");
-        assert_eq!(hud.chat_log[1].channel, ChatChannel::Team);
-        assert_eq!(hud.kill_feed[0].attacker, "EnemyTwo");
-        assert_eq!(hud.kill_feed[0].weapon, "MP40");
+        assert_eq!(
+            hud.feedback.popups,
+            vec![PopupRequest::Message {
+                kind: PopupKind::Message,
+                text: "popup test".to_owned()
+            }]
+        );
+        assert!(hud.chat_log.is_empty());
         assert_eq!(
             console,
             vec![
@@ -584,6 +1042,118 @@ mod tests {
                 "[skipnotify]popup test".to_owned()
             ]
         );
+
+        // Chat, obituaries and XP need the cgame state.
+        let mut state = recorded_state();
+        state.team_info.insert(
+            2,
+            etgold_cgame::TeamInfoEntry {
+                client_num: 2,
+                location: glam::Vec3::new(-4100.0, 4100.0, 0.0),
+                health: 50,
+                ..Default::default()
+            },
+        );
+        let mut out = out;
+        out.chat[0].text = "^5push".to_owned();
+        out.xp_gains.push(etgold_cgame::CGameXpGain {
+            skill: 1,
+            points: 3.0,
+            reason: "kill".to_owned(),
+        });
+        let ctx = FeedContext {
+            team_chats_only: true,
+            mention: true,
+            chat_ttl_secs: 8.0,
+            grid: Some(LocationGrid::new([-4200.0, 4200.0], [4200.0, -4200.0])),
+        };
+        let feeds = apply_cgame_hud_feeds(&mut hud, &out, &state, &ctx);
+        assert_eq!(hud.chat_log.len(), 1);
+        assert_eq!(hud.chat_log[0].channel, ChatChannel::Team);
+        assert_eq!(hud.chat_log[0].message, "(^1EnemyTwo^7)^3(A,0^3)^5: ^5push");
+        assert!((hud.chat_log[0].ttl_secs - 8.0).abs() < 1e-6);
+        assert_eq!(feeds.console.len(), 1);
+        let Some(PopupRequest::Obituary(ob)) = hud.feedback.popups.last() else {
+            panic!("missing obituary");
+        };
+        assert_eq!(ob.means_of_death, MeansOfDeath::Mp40);
+        assert_eq!(ob.victim_team, Team::Allies);
+        assert_eq!(ob.attacker.as_ref().map(|a| a.2), Some(Team::Axis));
+        assert_eq!(hud.feedback.xp_gains.len(), 1);
+
+        // `cg_teamChatsOnly` hides global chat in game but still prints it.
+        out.chat[0].team_only = false;
+        out.chat[0].text = "^1EnemyTwo^7: ^2hi PlayerOne".to_owned();
+        let feeds = apply_cgame_hud_feeds(&mut hud, &out, &state, &ctx);
+        assert_eq!(hud.chat_log.len(), 1);
+        assert_eq!(feeds.console.len(), 1);
+        assert!(feeds.console[0].contains("hi PlayerOne"));
+        let ctx = FeedContext {
+            team_chats_only: false,
+            ..ctx
+        };
+        let feeds = apply_cgame_hud_feeds(&mut hud, &out, &state, &ctx);
+        assert!(feeds.mentioned);
+        assert!(hud.chat_log[1].message.starts_with(crate::ui::chat::MENTION_PREFIX));
+    }
+
+    #[test]
+    fn local_rank_and_skill_ups_queue_big_popups() {
+        let mut state = recorded_state();
+        let mut prev = None;
+        assert!(detect_level_ups(&mut prev, &state).is_empty());
+        if let Some(p) = state.players.get_mut(&1) {
+            p.rank += 1;
+            p.skill_levels[4] += 1;
+        }
+        let ups = detect_level_ups(&mut prev, &state);
+        assert_eq!(ups.len(), 2);
+        assert_eq!(ups[0].kind, BigPopupKind::Rank);
+        assert!(ups[0].text.starts_with("Promoted to rank "));
+        assert_eq!(ups[1].kind, BigPopupKind::Skill);
+        assert!(ups[1].text.starts_with("Increased Light Weapons skill to level "));
+        assert!(detect_level_ups(&mut prev, &state).is_empty());
+    }
+
+    #[test]
+    fn crosshair_scan_picks_the_nearest_visible_player() {
+        let eye = glam::Vec3::ZERO;
+        let players = [
+            (4, glam::Vec3::new(500.0, 0.0, 0.0)),
+            (5, glam::Vec3::new(200.0, 0.0, 0.0)),
+            (6, glam::Vec3::new(200.0, 300.0, 0.0)),
+        ];
+        assert_eq!(scan_crosshair_client(eye, glam::Vec3::ZERO, players, 8192.0), Some(5));
+        // Occluded by a wall at 100 units.
+        assert_eq!(scan_crosshair_client(eye, glam::Vec3::ZERO, players, 100.0), None);
+        // Looking along +Y (yaw 90).
+        let up = glam::Vec3::new(0.0, 90.0, 0.0);
+        assert_eq!(scan_crosshair_client(eye, up, players, 8192.0), None);
+    }
+
+    #[test]
+    fn feedback_state_tracks_warmup_spread_and_enemy_wave() {
+        let snap = recorded_snapshot();
+        let mut state = recorded_state();
+        state.match_info.game_state = GameStateKind::WarmupCountdown;
+        state.match_info.warmup_end_time_ms = 64_500;
+        let mut hud = HudViewModel {
+            team: Team::Allies,
+            ..Default::default()
+        };
+        let mut ps = snap.player_state.clone();
+        ps.aim_spread_scale = 255;
+        ps.velocity = glam::Vec3::new(320.0, 0.0, 0.0);
+        apply_feedback_state(&mut hud, &ps, &ps, &state, 61_000);
+        let fb = &hud.feedback;
+        assert!(fb.warmup && !fb.playing);
+        assert_eq!(fb.warmup_countdown_secs, Some(4));
+        assert!((fb.aim_spread - 1.0).abs() < 1e-6);
+        assert!((fb.speed_ups - 320.0).abs() < 1e-3);
+        assert_eq!(fb.enemy_limbo_secs, 30);
+        assert_eq!(fb.own_limbo_secs, 20);
+        assert_eq!(fb.level_elapsed_ms, 60_000);
+        assert!(!fb.free_spectating);
     }
 
     #[test]
@@ -594,8 +1164,13 @@ mod tests {
             number: 700,
             e_type: base + EV_PLAYER_HIT,
             client_num: 1,
+            event_parm: 2, // HIT_HEADSHOT
             ..EntityState::default()
         });
+        assert_eq!(
+            detect_new_player_hits(&snap, base, 1, &mut Vec::new()),
+            vec![HitKind::Head]
+        );
         let mut seen = Vec::new();
         assert!(detect_new_hits(&snap, base, 1, &mut seen));
         assert!(!detect_new_hits(&snap, base, 1, &mut seen));

@@ -84,8 +84,8 @@ impl Default for CvarStore {
         // HUD & Crosshair
         let _ = reg.register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("cg_drawCrosshair", 1, CvarFlags::ARCHIVE);
-        let _ = reg.register_f32("cg_crosshairSize", 24.0, CvarFlags::ARCHIVE);
-        let _ = reg.register("cg_crosshairColor", "gold", CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("cg_crosshairSize", 48.0, CvarFlags::ARCHIVE);
+        let _ = reg.register("cg_crosshairColor", "White", CvarFlags::ARCHIVE);
         let _ = reg.register_bool("cg_crosshairPulse", true, CvarFlags::ARCHIVE);
 
         // Graphics & Visual Presets
@@ -353,6 +353,194 @@ pub struct ActiveVote {
     pub local_voted: Option<bool>,
 }
 
+/// `EV_PLAYER_HIT` hit type (`HIT_TEAMSHOT` / `HIT_HEADSHOT` / `HIT_BODYSHOT`, `bg_public.h`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitKind {
+    /// `HIT_TEAMSHOT = 1`.
+    Team,
+    /// `HIT_HEADSHOT = 2`.
+    Head,
+    /// `HIT_BODYSHOT = 3`.
+    Body,
+}
+
+impl HitKind {
+    /// Decodes the `EV_PLAYER_HIT` `eventParm` (`HIT_NONE` and unknown values = `None`).
+    #[must_use]
+    pub const fn from_event_parm(parm: i32) -> Option<Self> {
+        match parm {
+            1 => Some(Self::Team),
+            2 => Some(Self::Head),
+            3 => Some(Self::Body),
+            _ => None,
+        }
+    }
+}
+
+/// Damage taken this frame (`CG_DamageFeedback`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DamageHit {
+    /// `cg.v_dmg_angle` in degrees (`0` = front, `90` = right, `270` = left); `None` when the
+    /// damage has no direction (falling etc., all screen borders flash).
+    pub angle_deg: Option<f32>,
+    /// View kick (`5..=10`), scales the indicator.
+    pub kick: f32,
+}
+
+/// Player under the crosshair (`CG_ScanForCrosshairEntity` -> `CG_DrawCrosshairNames`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CrosshairTarget {
+    /// Client slot.
+    pub client_num: i32,
+    /// Name (Quake colour codes allowed).
+    pub name: String,
+    /// Health (`identifyClientHealth` or `tinfo`).
+    pub health: i32,
+    /// Maximum health for the bar.
+    pub max_health: i32,
+    /// Class (bar icon).
+    pub class: PlayerClass,
+    /// Rank (bar insignia).
+    pub rank: u8,
+    /// Team.
+    pub team: Team,
+}
+
+/// Popup message filter group (`popupMessageType_t` -> `CG_CheckPMItemFilter`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupKind {
+    /// `PM_CONNECT` / `PM_DISCONNECT`.
+    Connect,
+    /// `PM_TEAM`.
+    TeamJoin,
+    /// `PM_DYNAMITE` / `PM_CONSTRUCTION` / `PM_MINES` / `PM_OBJECTIVE` / `PM_DESTRUCTION`.
+    Mission,
+    /// `PM_*PICKUP`.
+    Pickup,
+    /// `PM_DEATH` / `PM_DEATH_HEADSHOT`.
+    Death,
+    /// `PM_MESSAGE` (`cpm`).
+    Message,
+    /// `PM_ANNOUNCE`.
+    Announce,
+}
+
+/// Obituary for the popup stack (`CG_Obituary`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObituaryInfo {
+    /// Means of death.
+    pub means_of_death: etgold_cgame::MeansOfDeath,
+    /// Victim client slot.
+    pub victim_client: i32,
+    /// Victim name.
+    pub victim: String,
+    /// Victim team.
+    pub victim_team: Team,
+    /// Attacker `(client slot, name, team)`; `None` for world deaths.
+    pub attacker: Option<(i32, String, Team)>,
+    /// `PM_DEATH_HEADSHOT` (`entityState.loopSound`).
+    pub headshot: bool,
+    /// Local (or followed) client slot (`cg.snap->ps.clientNum`, obituary filters).
+    pub local_client: i32,
+    /// Local team (`cg.snap->ps.teamNum`, obituary filters / colours).
+    pub local_team: Team,
+}
+
+/// Request for the popup message stack.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PopupRequest {
+    /// Plain popup line (`cpm`, objective notices).
+    Message {
+        /// Filter group.
+        kind: PopupKind,
+        /// Text (Quake colour codes allowed).
+        text: String,
+    },
+    /// Obituary (sentence or weapon icon form, `cg_popupFilter`).
+    Obituary(ObituaryInfo),
+}
+
+/// Big popup lane entry (`CG_AddPMItemBig`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BigPopupKind {
+    /// `PM_RANK` (plays `sound/misc/rank_up.wav`).
+    Rank,
+    /// `PM_SKILL` (plays `sound/misc/skill_up.wav`).
+    Skill,
+}
+
+/// Rank / skill level-up popup request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BigPopupRequest {
+    /// Kind (sound + filter).
+    pub kind: BigPopupKind,
+    /// Text (`"Promoted to rank %s!"`, `"Increased %s skill to level %i!"`).
+    pub text: String,
+    /// Extension-less VFS icon path.
+    pub icon: String,
+}
+
+/// XP gain popup request (`xpgain`, `CG_AddPMItemXP`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct XpGainRequest {
+    /// Skill index (`SK_*`).
+    pub skill: i32,
+    /// XP delta.
+    pub points: f32,
+    /// Reason text.
+    pub reason: String,
+}
+
+/// Live gameplay feedback for the HUD timers, crosshair, popups and hit / damage feedback,
+/// filled by the bridge (#90, #92, #93, #75). Queues are drained by the UI modules.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HudFeedback {
+    /// Free-fly spectating (spectator team without `PMF_FOLLOW`): own vitals are hidden.
+    pub free_spectating: bool,
+    /// `ps.aimSpreadScale / 255`.
+    pub aim_spread: f32,
+    /// `ps.groundEntityNum == ENTITYNUM_NONE` (custom crosshair OTG spread).
+    pub airborne: bool,
+    /// Player looked at (names / health bar), `None` when not looking at a player.
+    pub crosshair_target: Option<CrosshairTarget>,
+    /// Predicted velocity length in units/s.
+    pub speed_ups: f32,
+    /// Estimated ping in ms.
+    pub ping_ms: Option<u32>,
+    /// Latest snapshot server time.
+    pub snapshot_time_ms: i32,
+    /// `cg.time - cg.latestSnapshotTime` (lagometer frame line), `None` without snapshots.
+    pub lag_frame_offset_ms: Option<i32>,
+    /// `gamestate == GS_PLAYING`.
+    pub playing: bool,
+    /// Warmup (`GS_WARMUP` / `GS_WAITING_FOR_PLAYERS`) or countdown (`GS_WARMUP_COUNTDOWN`).
+    pub warmup: bool,
+    /// Seconds left in the warmup countdown (`CS_WARMUP`), if running.
+    pub warmup_countdown_secs: Option<u32>,
+    /// `cg.time - cgs.levelStartTime` in ms.
+    pub level_elapsed_ms: i32,
+    /// `timelimit` in ms (`0` = none).
+    pub time_limit_ms: i32,
+    /// Seconds until the enemy reinforcement wave.
+    pub enemy_reinforce_secs: u32,
+    /// Enemy reinforcement period in seconds (`g_redlimbotime` / `g_bluelimbotime`).
+    pub enemy_limbo_secs: u32,
+    /// Own reinforcement period in seconds.
+    pub own_limbo_secs: u32,
+    /// Lives left (`None` = unlimited).
+    pub lives_left: Option<i32>,
+    /// Pending popup lines.
+    pub popups: Vec<PopupRequest>,
+    /// Pending rank / skill popups.
+    pub big_popups: Vec<BigPopupRequest>,
+    /// Pending XP gains.
+    pub xp_gains: Vec<XpGainRequest>,
+    /// Pending `EV_PLAYER_HIT` feedback for the local player.
+    pub hits: Vec<HitKind>,
+    /// Pending damage taken.
+    pub damage: Vec<DamageHit>,
+}
+
 /// Decoupled in-game HUD view-model populated by `etgold-cgame` / `etgold-net`.
 #[derive(Resource, Debug, Clone)]
 pub struct HudViewModel {
@@ -412,6 +600,8 @@ pub struct HudViewModel {
     pub hud_scale: f32,
     /// Currently selected `vsay` category (`None` = top-level menu).
     pub vsay_category: Option<u8>,
+    /// Timers, crosshair target, popups and hit / damage feedback (#90, #92, #93, #75).
+    pub feedback: HudFeedback,
 }
 
 impl Default for HudViewModel {
@@ -446,6 +636,7 @@ impl Default for HudViewModel {
             active_vote: None,
             hud_scale: 1.0,
             vsay_category: None,
+            feedback: HudFeedback::default(),
         }
     }
 }
