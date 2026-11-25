@@ -1,0 +1,318 @@
+//! W:ET compass minimap & expanded automap (#94, ET:Legacy `CG_DrawNewCompass`,
+//! `CG_DrawAutoMap`, `CG_DrawExpandedAutoMap`).
+//!
+//! Replaces the old text compass strip: the `levelshots/<map>_cc` image is drawn inside the
+//! stock `compass` rectangle (round, or square with `cg_compassStyle & 1`), centred on the
+//! predicted player origin and rotated so the view points up (unless `COMPASS_POINT_TOWARD_NORTH`),
+//! with teammates, the fireteam, objectives, spawn flags, landmines and cardinal markers.
+//! `MapZoomIn` / `MapZoomOut` change `cg_automapZoom`, `ToggleAutoMap` hides it, and holding
+//! `+mapexpand` slides in the north-up expanded automap. Without a levelshot the map falls back
+//! to a dark disc with icons only; without mapcoords it uses a spawn / objective bounding box.
+
+use bevy::prelude::*;
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use etgold_cgame::GameStateKind;
+use glam::Vec2;
+
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::ui::command_map::{
+    AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapProjection, MapShape,
+    MapTextures, collect_map_icons, paint_map_background, paint_map_icons,
+};
+use crate::ui::fireteam::{FireteamTable, fireteam_of};
+use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
+use crate::ui::theme::egui_colors;
+use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
+
+/// Stock `compass` HUD component rectangle (640x480 virtual, top-right anchored).
+pub const COMPASS_RECT: VRect = VRect::new(504.0, 0.0, 132.0, 132.0);
+/// `CC_2D_W` / `CC_2D_H`: expanded automap size.
+pub const EXPANDED_SIZE: f32 = 352.0;
+/// `AUTOMAP_PLAYER_ICON_SIZE` (virtual units).
+pub const AUTOMAP_ICON_SIZE: f32 = 5.0;
+
+/// `cg_compassStyle` bit: square compass.
+pub const COMPASS_SQUARE: i32 = 1;
+/// `cg_compassStyle` bit: decorated ring (`gfx/2d/compass`).
+pub const COMPASS_DECOR: i32 = 16;
+/// `cg_compassStyle` bit: cardinal point markers.
+pub const COMPASS_CARDINAL_POINTS: i32 = 64;
+/// `cg_compassStyle` bit: map stays north-up, the player arrow rotates.
+pub const COMPASS_POINT_TOWARD_NORTH: i32 = 256;
+
+/// Compass cardinal / intercardinal labels and bearings.
+pub const CARDINALS: [(&str, f32); 8] = [
+    ("N", 0.0),
+    ("NE", 45.0),
+    ("E", 90.0),
+    ("SE", 135.0),
+    ("S", 180.0),
+    ("SW", 225.0),
+    ("W", 270.0),
+    ("NW", 315.0),
+];
+
+/// Heading (degrees clockwise from north) of a Q3 view yaw (counter-clockwise from +X).
+#[must_use]
+pub fn heading_deg(yaw_deg: f32) -> f32 {
+    (90.0 - yaw_deg).rem_euclid(360.0)
+}
+
+/// Bearing (degrees clockwise from north) from `from` to `to` in world XY.
+#[must_use]
+pub fn bearing_deg(from: Vec2, to: Vec2) -> f32 {
+    let d = to - from;
+    (90.0 - d.y.atan2(d.x).to_degrees()).rem_euclid(360.0)
+}
+
+/// Screen angle (degrees clockwise from "up") of a world `bearing` on the compass.
+#[must_use]
+pub fn compass_screen_angle(bearing: f32, yaw_deg: f32, north_up: bool) -> f32 {
+    if north_up {
+        bearing.rem_euclid(360.0)
+    } else {
+        (bearing - heading_deg(yaw_deg)).rem_euclid(360.0)
+    }
+}
+
+/// Unit offset (y-down screen) for a screen angle measured clockwise from up.
+#[must_use]
+pub fn screen_dir(angle_deg: f32) -> Vec2 {
+    let a = angle_deg.to_radians();
+    Vec2::new(a.sin(), -a.cos())
+}
+
+fn egui_pos(v: Vec2) -> egui::Pos2 {
+    egui::pos2(v.x, v.y)
+}
+
+/// Draws the compass minimap and, while `+mapexpand` is held, the expanded automap.
+#[allow(clippy::too_many_arguments)]
+pub fn render_compass_system(
+    mut contexts: EguiContexts,
+    screen: Res<State<UiScreen>>,
+    overlays: Res<UiOverlays>,
+    frame: Res<LiveFrame>,
+    session: Res<ClientGameSession>,
+    cvars: Res<CvarStore>,
+    automap: Res<AutomapState>,
+    data: Res<CommandMapData>,
+    fireteams: Res<FireteamTable>,
+) {
+    let state = &session.cgame.state;
+    if *screen.get() != UiScreen::InGame
+        || !frame.active
+        || overlays.show_limbo
+        || state.match_info.game_state == GameStateKind::Intermission
+    {
+        return;
+    }
+    let draw_compass = cvars.0.get_i32("cg_drawCompass").unwrap_or(1) != 0 && automap.visible;
+    if !draw_compass && !automap.expanded {
+        return;
+    }
+    let textures = MapTextures::register(&mut contexts, &data);
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    let content = ctx.content_rect();
+    let vs = VirtualScreen::new(content.width(), content.height(), 1.0);
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Background,
+        egui::Id::new("etgold_compass"),
+    ));
+    let live = LiveMapView::from_session(&session);
+    let coords = data.effective_coords(state);
+    let style = cvars.0.get_i32("cg_compassStyle").unwrap_or(COMPASS_DECOR | COMPASS_CARDINAL_POINTS);
+    let zoom = cvars
+        .0
+        .get_f32("cg_automapZoom")
+        .filter(|z| z.is_finite() && *z > 0.0)
+        .unwrap_or(AUTOMAP_ZOOM_DEFAULT);
+    let spawns = cvars.0.get_i32("cg_drawSpawnpoints").unwrap_or(1) != 0;
+    let edge_scale = cvars.0.get_f32("cg_compassIconsEdgeScale").unwrap_or(0.75);
+    let fireteam: Vec<i32> = fireteam_of(&fireteams.fireteams(state), live.local_client)
+        .map(|f| f.members.clone())
+        .unwrap_or_default();
+    let icons = collect_map_icons(state, &live, &fireteam, spawns, false);
+    let icon_px = vs.px(AUTOMAP_ICON_SIZE).max(4.0);
+
+    if draw_compass {
+        let r = vs.to_screen(COMPASS_RECT, HAnchor::Right, VAnchor::Top);
+        let outer = egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h))
+            .shrink(vs.px(4.0));
+        // The decor ring is drawn 1.25x the map area (`CG_DrawCircleCompassCase`).
+        let inner = egui::Rect::from_center_size(outer.center(), outer.size() / 1.25);
+        let square = style & COMPASS_SQUARE != 0;
+        let north_up = style & COMPASS_POINT_TOWARD_NORTH != 0;
+        let shape = if square {
+            MapShape::Rect(inner)
+        } else {
+            MapShape::Circle {
+                center: inner.center(),
+                radius: inner.width() * 0.5,
+            }
+        };
+
+        if style & COMPASS_DECOR != 0 {
+            if let Some(tex) = textures.icons.get("gfx/2d/compass") {
+                painter.image(
+                    *tex,
+                    outer,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            } else if square {
+                painter.rect_filled(outer, 2.0, egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128));
+            } else {
+                painter.circle_filled(
+                    outer.center(),
+                    outer.width() * 0.5,
+                    egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128),
+                );
+            }
+        }
+
+        let centre = Vec2::new(inner.center().x, inner.center().y);
+        let size = Vec2::new(inner.width(), inner.height());
+        let proj = coords.as_ref().map(|c| {
+            MapProjection::automap(c, centre, size, live.origin.truncate(), zoom, live.yaw, north_up)
+        });
+        if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
+            paint_map_background(&painter, shape, proj, Some(c), &textures, 1.0);
+            paint_map_icons(&painter, shape, proj, &textures, &icons, icon_px, Some(edge_scale), false);
+        } else {
+            // No map data at all: dark disc + local arrow.
+            let fallback = MapProjection {
+                center_px: centre,
+                center_world: live.origin.truncate(),
+                scale: Vec2::new(1.0, -1.0),
+                rotation: if north_up {
+                    0.0
+                } else {
+                    crate::ui::command_map::compass_rotation_deg(live.yaw).to_radians()
+                },
+            };
+            paint_map_background(&painter, shape, &fallback, None, &textures, 1.0);
+            let me: Vec<_> = icons
+                .iter()
+                .filter(|i| i.kind == crate::ui::command_map::MapIconKind::LocalPlayer)
+                .cloned()
+                .collect();
+            paint_map_icons(&painter, shape, &fallback, &textures, &me, icon_px, None, false);
+        }
+
+        let border = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(128, 128, 128, 160));
+        match shape {
+            MapShape::Circle { center, radius } => {
+                painter.circle_stroke(center, radius, border);
+            }
+            MapShape::Rect(rect) => {
+                painter.rect_stroke(rect, 0.0, border, egui::StrokeKind::Outside);
+            }
+        }
+
+        if style & COMPASS_CARDINAL_POINTS != 0 {
+            let radius = inner.width() * 0.5 + (outer.width() - inner.width()) * 0.25;
+            for (label, bearing) in CARDINALS.iter().step_by(2) {
+                let dir = screen_dir(compass_screen_angle(*bearing, live.yaw, north_up));
+                let p = centre + dir * radius;
+                painter.text(
+                    egui_pos(p),
+                    egui::Align2::CENTER_CENTER,
+                    *label,
+                    egui::FontId::proportional(vs.px(7.0).max(8.0)),
+                    if *label == "N" {
+                        egui_colors::ACCENT_CRIMSON
+                    } else {
+                        egui::Color32::from_gray(200)
+                    },
+                );
+            }
+        }
+    }
+
+    if automap.expanded
+        && let Some(c) = coords.as_ref()
+    {
+        let r = vs.to_screen(
+            VRect::new(640.0 - EXPANDED_SIZE - 20.0, 20.0, EXPANDED_SIZE, EXPANDED_SIZE),
+            HAnchor::Right,
+            VAnchor::Top,
+        );
+        let rect = egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h));
+        let proj = MapProjection::full_map(c, Vec2::new(rect.min.x, rect.min.y), Vec2::new(rect.width(), rect.height()));
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Middle,
+            egui::Id::new("etgold_expanded_automap"),
+        ));
+        let shape = MapShape::Rect(rect);
+        paint_map_background(&painter, shape, &proj, Some(c), &textures, 0.7);
+        paint_map_icons(&painter, shape, &proj, &textures, &icons, vs.px(6.0).max(5.0), None, false);
+        painter.rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL),
+            egui::StrokeKind::Outside,
+        );
+    }
+}
+
+/// Bevy plugin for the compass minimap.
+pub struct CompassPlugin;
+
+impl Plugin for CompassPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(EguiPrimaryContextPass, render_compass_system);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_converts_q3_yaw() {
+        assert!((heading_deg(90.0) - 0.0).abs() < 1e-4);
+        assert!((heading_deg(0.0) - 90.0).abs() < 1e-4);
+        assert!((heading_deg(270.0) - 180.0).abs() < 1e-4);
+        assert!((heading_deg(-90.0) - 180.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn bearing_between_world_points() {
+        let o = Vec2::ZERO;
+        assert!((bearing_deg(o, Vec2::new(0.0, 10.0)) - 0.0).abs() < 1e-3);
+        assert!((bearing_deg(o, Vec2::new(10.0, 0.0)) - 90.0).abs() < 1e-3);
+        assert!((bearing_deg(o, Vec2::new(0.0, -10.0)) - 180.0).abs() < 1e-3);
+        assert!((bearing_deg(o, Vec2::new(-10.0, 0.0)) - 270.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn cardinals_rotate_with_view() {
+        // Facing north: N at the top.
+        assert!(compass_screen_angle(0.0, 90.0, false).abs() < 1e-3);
+        // Facing east: N is on the left (270 clockwise from up), E at the top.
+        assert!((compass_screen_angle(0.0, 0.0, false) - 270.0).abs() < 1e-3);
+        assert!(compass_screen_angle(90.0, 0.0, false).abs() < 1e-3);
+        // North-up style ignores the view.
+        assert!((compass_screen_angle(90.0, 0.0, true) - 90.0).abs() < 1e-3);
+        let up = screen_dir(0.0);
+        assert!(up.x.abs() < 1e-6 && (up.y + 1.0).abs() < 1e-6);
+        let right = screen_dir(90.0);
+        assert!((right.x - 1.0).abs() < 1e-6 && right.y.abs() < 1e-6);
+    }
+
+    #[test]
+    fn cardinals_agree_with_map_projection() {
+        use crate::ui::command_map::MapCoords;
+        let c = MapCoords::from_worldspawn(Some("-4096 4096"), Some("4096 -4096")).unwrap();
+        for yaw in [0.0f32, 33.0, 90.0, 200.0, 315.0] {
+            let proj = MapProjection::automap(&c, Vec2::ZERO, Vec2::splat(100.0), Vec2::ZERO, 5.0, yaw, false);
+            let north = proj.world_to_screen(Vec2::new(0.0, 100.0)).normalize();
+            let marker = screen_dir(compass_screen_angle(0.0, yaw, false));
+            assert!((north - marker).length() < 1e-3, "yaw {yaw}");
+        }
+    }
+}

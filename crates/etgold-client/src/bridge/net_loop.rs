@@ -380,6 +380,7 @@ pub fn net_receive_system(
     mut browser: ResMut<ServerBrowserState>,
     mut load_map: MessageWriter<LoadMapRequest>,
     mut music: MessageWriter<crate::audio::MusicCommand>,
+    mut ui_cmds: MessageWriter<crate::ui::stats::UiServerCommand>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut connection_ui: ResMut<ConnectionUiState>,
 ) {
@@ -479,6 +480,7 @@ pub fn net_receive_system(
                     load_map.write(LoadMapRequest { map_name: map });
                 }
                 ClientEvent::ServerCommand { command, .. } => {
+                    ui_cmds.write(crate::ui::stats::UiServerCommand(command.clone()));
                     if let Some(m) = crate::audio::parse_music_server_command(&command) {
                         music.write(m);
                     }

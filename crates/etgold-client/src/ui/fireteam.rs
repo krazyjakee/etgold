@@ -1,0 +1,1178 @@
+//! Fireteams (#96, ET:Legacy `cg_fireteamoverlay.c`, `cg_fireteams.c`, `cg_servercmds.c`,
+//! `cg_draw.c` `CG_DrawVote`, `cg_players.c` fireteam sprites).
+//!
+//! * Live fireteam overlay from `CS_FIRETEAMS` + `tinfo`: health, area names from the
+//!   [`crate::ui::command_map::LocationTable`] (location files / `target_location`, grid
+//!   fallback), `cg_fireteamOverlayStyle` `FT_*` flags, `cg_fireteamNameMaxChars` /
+//!   `cg_fireteamNameAlign`, `cg_locations` / `cg_locationMaxChars`.
+//! * `invitation` / `proposition` / `application` / `aft` / `aftc` / `aftj` prompts answered with
+//!   `vote yes` / `vote no` (the vote keys or the prompt buttons), and their status replies.
+//! * `mp_fireteamadmin` / `mp_fireteammsg`: create / apply / leave / disband / privacy / invite /
+//!   propose / kick / warn / admin and `vsay_buddy` messages to the selected members.
+//! * `selectbuddy <0..7|-1|-2>` selection and overhead fireteam sprites (`cg_fireteamSprites`,
+//!   `cg_fireteamSpritesColor`, `cg_fireteamSpritesColorSelected`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bevy::prelude::*;
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use etgold_cgame::{
+    CGameModule, CGameState, CS_FIRETEAMS, FireteamInfo, PlayerClass as CgClass, PlayerInfo,
+    Team as CgTeam,
+};
+use etgold_cvar::{CmdArgs, CvarFlags};
+use glam::Vec3;
+
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::viewmodels::ui_class;
+use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
+use crate::ui::command_map::{CommandMapData, LocationTable, register_local_command};
+use crate::ui::state::{CvarStore, FireteamViewModel, UiOverlays, UiScreen};
+use crate::ui::stats::UiServerCommand;
+use crate::ui::theme::{egui_colors, quake_colored_layout_job};
+use crate::ui::vfs_assets::{UiVfsImages, class_icon_path, egui_texture, fireteam_icon_path};
+use crate::ui::virtual_screen::{VRect, VirtualScreen};
+
+/// Stock `fireteam` HUD component rectangle (640x480 virtual).
+pub const FIRETEAM_RECT: VRect = VRect::new(10.0, 10.0, 350.0, 100.0);
+/// Stock `votetext` rectangle, also used for fireteam prompts.
+pub const PROMPT_RECT: VRect = VRect::new(4.0, 202.0, 278.0, 28.0);
+/// `MAX_FIRETEAM_MEMBERS` (ET:Legacy).
+pub const MAX_FIRETEAM_MEMBERS: usize = 8;
+
+/// `FT_LATCHED_CLASS`: show the class the member will respawn as.
+pub const FT_LATCHED_CLASS: i32 = 1;
+/// `FT_NO_HEADER`.
+pub const FT_NO_HEADER: i32 = 1 << 1;
+/// `FT_COLORLESS_NAME`.
+pub const FT_COLORLESS_NAME: i32 = 1 << 2;
+/// `FT_STATUS_COLOR_NAME`: name coloured by health status.
+pub const FT_STATUS_COLOR_NAME: i32 = 1 << 3;
+/// `FT_STATUS_COLOR_ROW`: row background coloured by health status.
+pub const FT_STATUS_COLOR_ROW: i32 = 1 << 4;
+/// `FT_SPAWN_POINT`: selected spawn point (local player).
+pub const FT_SPAWN_POINT: i32 = 1 << 5;
+/// `FT_SPAWN_POINT_LOC`: spawn point instead of the location.
+pub const FT_SPAWN_POINT_LOC: i32 = 1 << 6;
+/// `FT_HEALTH_TEXT`.
+pub const FT_HEALTH_TEXT: i32 = 1 << 8;
+/// `FT_MINI_HEALTH_BAR`.
+pub const FT_MINI_HEALTH_BAR: i32 = 1 << 9;
+
+/// `STAT_HEALTH`.
+const STAT_HEALTH: usize = 0;
+/// `ET_PLAYER`.
+const ET_PLAYER: i32 = 1;
+
+/// One overlay row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FireteamRow {
+    /// Client slot.
+    pub client: i32,
+    /// Name (color codes).
+    pub name: String,
+    /// Current class.
+    pub class: CgClass,
+    /// Class after respawn.
+    pub latched_class: CgClass,
+    /// Health (`tinfo`), `<= 0` = wounded / dead.
+    pub health: i32,
+    /// Area / grid text.
+    pub location: String,
+    /// Fireteam leader.
+    pub leader: bool,
+    /// `selectbuddy` selected.
+    pub selected: bool,
+    /// Local player.
+    pub is_local: bool,
+}
+
+/// `MAX_FIRETEAMS`.
+pub const MAX_FIRETEAMS: u16 = 12;
+
+/// `bg_fireteamNamesAllies`.
+pub const FIRETEAM_NAMES_ALLIES: [&str; 6] = ["Able", "Baker", "Charlie", "Dog", "Easy", "Fox"];
+/// `bg_fireteamNamesAxis`.
+pub const FIRETEAM_NAMES_AXIS: [&str; 6] = ["Anton", "Bruno", "Casar", "Dora", "Emil", "Fritz"];
+
+/// Parses one `CS_FIRETEAMS` slot. ET:Legacy servers send
+/// `\id\<ident-1>\l\<leader>\p\<private>\c\<16 hex digit member bitmask>` (`id -1` = unused);
+/// the name comes from the leader's team (`bg_fireteamNames*`). Other layouts fall back to
+/// [`FireteamInfo::parse_configstring`].
+#[must_use]
+pub fn parse_fireteam_cs(slot: u8, raw: &str, players: &BTreeMap<i32, PlayerInfo>) -> Option<FireteamInfo> {
+    let info = etgold_cvar::InfoString::parse(raw);
+    let Some(mask) = info.get("c") else {
+        return FireteamInfo::parse_configstring(slot, raw);
+    };
+    let atoi = |k: &str| info.get(k).map(etgold_cgame::objectives::c_atoi);
+    let id = atoi("id")?;
+    if id < 0 {
+        return None;
+    }
+    let leader = atoi("l")?;
+    let word = |range: std::ops::Range<usize>| mask.get(range).and_then(|h| u32::from_str_radix(h, 16).ok()).unwrap_or(0);
+    let (high, low) = (word(0..8), word(8..16));
+    let members: Vec<i32> = (0..64)
+        .filter(|&j| if j < 32 { low & (1 << j) != 0 } else { high & (1 << (j - 32)) != 0 })
+        .collect();
+    let team = players.get(&leader).map_or(CgTeam::Allies, |p| p.team);
+    let names = if team == CgTeam::Axis { &FIRETEAM_NAMES_AXIS } else { &FIRETEAM_NAMES_ALLIES };
+    Some(FireteamInfo {
+        id: id as u8,
+        name: names.get(id as usize).copied().unwrap_or("Fireteam").to_owned(),
+        team,
+        leader_client_num: leader,
+        members,
+        private: atoi("p").is_some_and(|p| p != 0),
+    })
+}
+
+/// Raw `CS_FIRETEAMS` strings tracked from the gamestate and `cs` commands, so member lists
+/// follow the ET:Legacy bitmask format.
+#[derive(Resource, Debug, Default)]
+pub struct FireteamTable {
+    raw: BTreeMap<u8, String>,
+    gamestate_key: Option<(i32, i32)>,
+}
+
+impl FireteamTable {
+    /// Stores slot `index - CS_FIRETEAMS` when `index` is a fireteam configstring.
+    pub fn set_configstring(&mut self, index: u16, value: &str) {
+        if (CS_FIRETEAMS..CS_FIRETEAMS + MAX_FIRETEAMS).contains(&index) {
+            self.raw.insert((index - CS_FIRETEAMS) as u8, value.to_owned());
+        }
+    }
+
+    /// Decoded fireteams; falls back to the cgame's table when nothing was tracked.
+    #[must_use]
+    pub fn fireteams(&self, state: &CGameState) -> BTreeMap<u8, FireteamInfo> {
+        if self.raw.is_empty() {
+            return state.fireteams.clone();
+        }
+        self.raw
+            .iter()
+            .filter_map(|(slot, raw)| Some((*slot, parse_fireteam_cs(*slot, raw, &state.players)?)))
+            .collect()
+    }
+}
+
+/// Keeps [`FireteamTable`] in sync with the gamestate and `cs` updates.
+pub fn track_fireteam_configstrings_system(
+    mut reader: MessageReader<UiServerCommand>,
+    session: Res<ClientGameSession>,
+    mut table: ResMut<FireteamTable>,
+) {
+    let gs = session.net.as_ref().and_then(|n| n.gamestate());
+    let key = gs.map(|g| (g.checksum_feed, g.server_command_sequence));
+    if key != table.gamestate_key {
+        table.gamestate_key = key;
+        table.raw.clear();
+        if let Some(gs) = gs {
+            for (&idx, value) in gs.configstrings.range(CS_FIRETEAMS..CS_FIRETEAMS + MAX_FIRETEAMS) {
+                table.set_configstring(idx, value);
+            }
+        }
+    }
+    for UiServerCommand(text) in reader.read() {
+        let args = CmdArgs::tokenize(text);
+        if args.argv(0) == "cs"
+            && let Ok(idx) = args.argv(1).parse::<u16>()
+        {
+            table.set_configstring(idx, &args.args_from(2));
+        }
+    }
+}
+
+/// The fireteam containing `client`.
+#[must_use]
+pub fn fireteam_of(fireteams: &BTreeMap<u8, FireteamInfo>, client: i32) -> Option<&FireteamInfo> {
+    fireteams.values().find(|f| f.members.contains(&client))
+}
+
+/// `sortedFireTeamClients`: leader first, then the other members by slot (max 8).
+#[must_use]
+pub fn sorted_members(ft: &FireteamInfo) -> Vec<i32> {
+    let mut rest: Vec<i32> = ft
+        .members
+        .iter()
+        .copied()
+        .filter(|&c| c != ft.leader_client_num)
+        .collect();
+    rest.sort_unstable();
+    rest.dedup();
+    let mut out = Vec::with_capacity(rest.len() + 1);
+    if ft.members.contains(&ft.leader_client_num) {
+        out.push(ft.leader_client_num);
+    }
+    out.extend(rest);
+    out.truncate(MAX_FIRETEAM_MEMBERS);
+    out
+}
+
+/// Builds the overlay rows for the local player's fireteam.
+#[must_use]
+pub fn build_rows(
+    state: &CGameState,
+    fireteams: &BTreeMap<u8, FireteamInfo>,
+    locations: &LocationTable,
+    loc_flags: i32,
+    loc_max_chars: usize,
+    selected: &BTreeSet<i32>,
+    local_health: Option<i32>,
+) -> Vec<FireteamRow> {
+    let local = state.local_client_num;
+    let Some(ft) = fireteam_of(fireteams, local) else {
+        return Vec::new();
+    };
+    sorted_members(ft)
+        .into_iter()
+        .filter_map(|cid| {
+            let p = state.players.get(&cid)?;
+            let info = state.team_info.get(&cid);
+            let health = match (cid == local, local_health, info) {
+                (true, Some(h), _) => h,
+                (_, _, Some(t)) => t.health,
+                _ => 100,
+            };
+            let location = info
+                .map(|t| locations.describe(t.location, loc_flags, loc_max_chars))
+                .unwrap_or_default();
+            Some(FireteamRow {
+                client: cid,
+                name: p.name.clone(),
+                class: p.class,
+                latched_class: p.latched_class,
+                health,
+                location,
+                leader: cid == ft.leader_client_num,
+                selected: selected.contains(&cid),
+                is_local: cid == local,
+            })
+        })
+        .collect()
+}
+
+/// `CG_SelectBuddy_f`: `0..7` toggles that position, `-1` clears, `-2` selects all.
+pub fn apply_selectbuddy(selected: &mut BTreeSet<i32>, members: &[i32], pos: i32) {
+    match pos {
+        0..=7 => {
+            if let Some(&cid) = members.get(pos as usize)
+                && !selected.remove(&cid)
+            {
+                selected.insert(cid);
+            }
+        }
+        -1 => selected.clear(),
+        -2 => selected.extend(members.iter().copied()),
+        _ => {}
+    }
+}
+
+/// `CG_BuildSelectedFirteamString`: `"<count> <cid> ..."`, always including the sender.
+#[must_use]
+pub fn selected_buddy_string(members: &[i32], selected: &BTreeSet<i32>, local: i32) -> String {
+    let mut ids: Vec<i32> = members.iter().copied().filter(|c| selected.contains(c)).collect();
+    if ids.is_empty() {
+        return "0".to_owned();
+    }
+    if !ids.contains(&local) {
+        ids.push(local);
+    }
+    let list: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    format!("{} {}", ids.len(), list.join(" "))
+}
+
+/// Truncates to `max` visible characters, keeping `^x` color codes (`cg_fireteamNameMaxChars`).
+#[must_use]
+pub fn truncate_visible(name: &str, max: usize) -> String {
+    if max == 0 {
+        return name.to_owned();
+    }
+    let mut out = String::new();
+    let mut visible = 0;
+    let mut chars = name.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '^'
+            && let Some(&code) = chars.peek()
+            && code != '^'
+        {
+            out.push(c);
+            out.push(code);
+            chars.next();
+            continue;
+        }
+        if visible == max {
+            break;
+        }
+        out.push(c);
+        visible += 1;
+    }
+    out
+}
+
+/// `cg_fireteamNameAlign`: `0` left, `1` right (pads to `width` visible characters).
+#[must_use]
+pub fn align_name(name: &str, width: usize, align: i32) -> String {
+    let visible = etgold_cvar::strip_colors(name).chars().count();
+    if width == 0 || visible >= width {
+        return name.to_owned();
+    }
+    let pad = " ".repeat(width - visible);
+    if align == 1 { format!("{pad}{name}") } else { format!("{name}^7{pad}") }
+}
+
+/// Health status colour (`FT_STATUS_COLOR_*`, `FT_HEALTH_*`).
+#[must_use]
+pub fn status_color(health: i32) -> egui::Color32 {
+    if health <= 0 {
+        egui_colors::ACCENT_CRIMSON
+    } else if health < 40 {
+        egui::Color32::from_rgb(0xe8, 0x9a, 0x2a)
+    } else if health < 80 {
+        egui_colors::ACCENT_GOLD
+    } else {
+        egui::Color32::WHITE
+    }
+}
+
+/// `Q_ParseColor`: color names, `0xRRGGBB[AA]`, or `"r g b [a]"` (`0..1`, or `0..255`).
+#[must_use]
+pub fn parse_color(s: &str) -> Option<[u8; 4]> {
+    let t = s.trim();
+    let named = match t.to_ascii_lowercase().as_str() {
+        "white" => Some([255, 255, 255, 255]),
+        "black" => Some([0, 0, 0, 255]),
+        "red" => Some([255, 0, 0, 255]),
+        "green" => Some([0, 255, 0, 255]),
+        "blue" => Some([0, 0, 255, 255]),
+        "yellow" => Some([255, 255, 0, 255]),
+        "magenta" => Some([255, 0, 255, 255]),
+        "cyan" => Some([0, 255, 255, 255]),
+        "orange" => Some([255, 127, 0, 255]),
+        "mdred" => Some([127, 0, 0, 255]),
+        "mdgreen" => Some([0, 127, 0, 255]),
+        "dkgreen" => Some([0, 51, 0, 255]),
+        "mdcyan" => Some([0, 127, 127, 255]),
+        "mdyellow" => Some([127, 127, 0, 255]),
+        "mdorange" => Some([127, 63, 0, 255]),
+        "mdblue" => Some([0, 0, 127, 255]),
+        "ltgrey" | "ltgray" => Some([191, 191, 191, 255]),
+        "mdgrey" | "mdgray" => Some([127, 127, 127, 255]),
+        "dkgrey" | "dkgray" => Some([63, 63, 63, 255]),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")).or_else(|| t.strip_prefix('#')) {
+        let v = u32::from_str_radix(hex, 16).ok()?;
+        return match hex.len() {
+            6 => Some([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]),
+            8 => Some([(v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8]),
+            _ => None,
+        };
+    }
+    let vals: Vec<f32> = t.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+    if vals.len() < 3 {
+        return None;
+    }
+    let to_u8 = |v: f32| {
+        if vals.iter().take(3).any(|&x| x > 1.0) {
+            v.clamp(0.0, 255.0) as u8
+        } else {
+            (v.clamp(0.0, 1.0) * 255.0).round() as u8
+        }
+    };
+    let a = vals.get(3).map_or(255, |&a| if a > 1.0 { a.clamp(0.0, 255.0) as u8 } else { (a.clamp(0.0, 1.0) * 255.0).round() as u8 });
+    Some([to_u8(vals[0]), to_u8(vals[1]), to_u8(vals[2]), a])
+}
+
+/// Pending fireteam request answered with `vote yes` / `vote no`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireteamPromptKind {
+    /// `invitation <cid>`: join `cid`'s fireteam.
+    Invitation(i32),
+    /// `proposition <proposed> <by>`: `by` proposes inviting `proposed`.
+    Proposition(i32, i32),
+    /// `application <cid>`: `cid` applies to join our fireteam.
+    Application(i32),
+    /// `aft -1`: make the fireteam private.
+    AutoPrivate,
+    /// `aftc -1`: create a fireteam.
+    AutoCreate,
+    /// `aftj -1`: join a fireteam.
+    AutoJoin,
+}
+
+/// Parsed fireteam server notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FireteamNotice {
+    /// A request to answer, with its lifetime in seconds.
+    Prompt(FireteamPromptKind, f64),
+    /// A status line, with its lifetime in seconds.
+    Status(String, f64),
+}
+
+fn status_text(what: &str, code: i32) -> Option<String> {
+    let s = match code {
+        -1 => "has been submitted",
+        -2 if what == "application" => "failed",
+        -2 => "was rejected",
+        -3 if what == "application" => "has been approved",
+        -3 => "was accepted",
+        -4 => "reply has been sent",
+        _ => return None,
+    };
+    Some(format!("Your {what} {s}"))
+}
+
+/// Parses `invitation` / `proposition` / `application` / `aft` / `aftc` / `aftj`.
+#[must_use]
+pub fn parse_fireteam_notice(args: &CmdArgs) -> Option<FireteamNotice> {
+    let n = |i: usize| etgold_cgame::objectives::c_atoi(args.argv(i));
+    let head = args.argv(0);
+    Some(match head {
+        "invitation" | "application" | "proposition" => {
+            let a = n(1);
+            if a >= 0 {
+                let kind = match head {
+                    "invitation" => FireteamPromptKind::Invitation(a),
+                    "application" => FireteamPromptKind::Application(a),
+                    _ => FireteamPromptKind::Proposition(a, n(2)),
+                };
+                FireteamNotice::Prompt(kind, 20.0)
+            } else {
+                FireteamNotice::Status(status_text(head, a)?, 10.0)
+            }
+        }
+        "aft" | "aftc" | "aftj" => match n(1) {
+            -1 => FireteamNotice::Prompt(
+                match head {
+                    "aft" => FireteamPromptKind::AutoPrivate,
+                    "aftc" => FireteamPromptKind::AutoCreate,
+                    _ => FireteamPromptKind::AutoJoin,
+                },
+                20.0,
+            ),
+            -2 => FireteamNotice::Status("Response Sent".to_owned(), 10.0),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// Prompt question text (`CG_DrawVote`).
+#[must_use]
+pub fn prompt_text(kind: FireteamPromptKind, state: &CGameState) -> String {
+    let name = |c: i32| state.players.get(&c).map_or_else(|| format!("#{c}"), |p| p.name.clone());
+    match kind {
+        FireteamPromptKind::Invitation(c) => format!("Accept ^7{}^7's invitation to join their fireteam?", name(c)),
+        FireteamPromptKind::Application(c) => format!("Accept ^7{}^7's application to join your fireteam?", name(c)),
+        FireteamPromptKind::Proposition(proposed, by) => format!(
+            "Accept ^7{}^7's proposition to invite ^7{}^7 to join your fireteam?",
+            name(by),
+            name(proposed)
+        ),
+        FireteamPromptKind::AutoPrivate => "Make Fireteam private?".to_owned(),
+        FireteamPromptKind::AutoCreate => "Create a Fireteam?".to_owned(),
+        FireteamPromptKind::AutoJoin => "Join a Fireteam?".to_owned(),
+    }
+}
+
+/// Fireteam UI state.
+#[derive(Resource, Debug, Default)]
+pub struct FireteamUiState {
+    /// `selectbuddy` selection (client slots).
+    pub selected: BTreeSet<i32>,
+    /// Pending request and its expiry (real seconds).
+    pub prompt: Option<(FireteamPromptKind, f64)>,
+    /// Status line and its expiry.
+    pub status: Option<(String, f64)>,
+    /// `mp_fireteamadmin` / `mp_fireteammsg` window open.
+    pub show_menu: bool,
+}
+
+/// Fireteam commands.
+pub const FIRETEAM_COMMANDS: &[(&str, &str)] = &[
+    ("selectbuddy", "Selects fireteam members: selectbuddy <0-7|-1 none|-2 all>"),
+    ("mp_fireteamadmin", "Opens the fireteam admin menu."),
+    ("mp_fireteammsg", "Opens the fireteam message menu."),
+];
+
+/// `Startup`: fireteam commands and cvars.
+pub fn register_fireteam_system(registry: Option<ResMut<CommandRegistry>>, mut cvars: ResMut<CvarStore>) {
+    if let Some(mut reg) = registry {
+        for (name, desc) in FIRETEAM_COMMANDS {
+            register_local_command(&mut reg, name, desc);
+        }
+    }
+    let reg = &mut cvars.0;
+    for (name, value) in [
+        ("cg_locations", "3"),
+        ("cg_locationMaxChars", "0"),
+        ("cg_fireteamNameMaxChars", "0"),
+        ("cg_fireteamNameAlign", "0"),
+        ("cg_fireteamSprites", "1"),
+        ("cg_fireteamSpritesColor", "Green"),
+        ("cg_fireteamSpritesColorSelected", "Red"),
+        ("cg_fireteamOverlayStyle", "256"),
+    ] {
+        let _ = reg.register(name, value, CvarFlags::ARCHIVE);
+    }
+}
+
+/// Handles `selectbuddy`, the menu commands, fireteam server notices and vote answers.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_fireteam_system(
+    mut commands: MessageReader<LocalCommandEvent>,
+    mut server: MessageReader<UiServerCommand>,
+    time: Res<Time<Real>>,
+    session: Res<ClientGameSession>,
+    table: Res<FireteamTable>,
+    mut ui: ResMut<FireteamUiState>,
+) {
+    let now = time.elapsed_secs_f64();
+    let state = &session.cgame.state;
+    let fireteams = table.fireteams(state);
+    let members = fireteam_of(&fireteams, state.local_client_num)
+        .map(sorted_members)
+        .unwrap_or_default();
+    for ev in commands.read() {
+        match ev.name().as_str() {
+            "selectbuddy" if !members.is_empty() => {
+                let pos = etgold_cgame::objectives::c_atoi(ev.0.argv(1));
+                apply_selectbuddy(&mut ui.selected, &members, pos);
+            }
+            "mp_fireteamadmin" | "mp_fireteammsg" => ui.show_menu = !ui.show_menu,
+            // Answering through the vote keys.
+            "vote" => ui.prompt = None,
+            _ => {}
+        }
+    }
+    for UiServerCommand(text) in server.read() {
+        match parse_fireteam_notice(&CmdArgs::tokenize(text)) {
+            Some(FireteamNotice::Prompt(kind, ttl)) => ui.prompt = Some((kind, now + ttl)),
+            Some(FireteamNotice::Status(line, ttl)) => {
+                ui.status = Some((line, now + ttl));
+                ui.prompt = None;
+            }
+            None => {}
+        }
+    }
+    if ui.prompt.is_some_and(|(_, t)| now > t) {
+        ui.prompt = None;
+    }
+    if ui.status.as_ref().is_some_and(|(_, t)| now > *t) {
+        ui.status = None;
+    }
+    if ui.selected.iter().any(|c| !members.contains(c)) {
+        ui.selected.retain(|c| members.contains(c));
+    }
+}
+
+fn icon(ui: &mut egui::Ui, tex: egui::TextureId, size: f32) {
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, egui::vec2(size, size))));
+}
+
+/// Draws the fireteam overlay, prompts, the admin / message menu and overhead sprites.
+#[allow(clippy::too_many_arguments)]
+pub fn render_fireteam_system(
+    mut contexts: EguiContexts,
+    screen: Res<State<UiScreen>>,
+    overlays: Res<UiOverlays>,
+    frame: Res<LiveFrame>,
+    session: Res<ClientGameSession>,
+    cvars: Res<CvarStore>,
+    map: Res<CommandMapData>,
+    images: Res<UiVfsImages>,
+    fallback: Res<FireteamViewModel>,
+    table: Res<FireteamTable>,
+    mut ui_state: ResMut<FireteamUiState>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+    cameras: Query<(&Camera, &GlobalTransform), (With<Camera3d>, Without<crate::render::SkyPortalCamera>)>,
+) {
+    if *screen.get() != UiScreen::InGame {
+        return;
+    }
+    let state = &session.cgame.state;
+    let cv_i = |n: &str, d: i32| cvars.0.get_i32(n).unwrap_or(d);
+    let style = cv_i("cg_fireteamOverlayStyle", FT_HEALTH_TEXT);
+    let ps = session.cgame.prediction.predicted_player_state();
+    let local_health = frame.active.then(|| ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from));
+    let fireteams = table.fireteams(state);
+    let rows = if frame.active {
+        build_rows(
+            state,
+            &fireteams,
+            &map.locations,
+            cv_i("cg_locations", 3),
+            cv_i("cg_locationMaxChars", 0).max(0) as usize,
+            &ui_state.selected,
+            local_health,
+        )
+    } else {
+        fallback
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| FireteamRow {
+                client: i as i32,
+                name: m.name.clone(),
+                class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
+                latched_class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
+                health: m.health,
+                location: m.location.clone(),
+                leader: m.is_leader,
+                selected: false,
+                is_local: false,
+            })
+            .collect()
+    };
+    let ft = fireteam_of(&fireteams, state.local_client_num);
+    let ft_name = ft.map_or_else(|| fallback.fireteam_name.clone(), |f| f.name.clone());
+
+    // Textures.
+    let mut class_tex = std::collections::HashMap::new();
+    for class in [CgClass::Soldier, CgClass::Medic, CgClass::Engineer, CgClass::FieldOps, CgClass::CovertOps] {
+        if let Some((tex, _)) = egui_texture(&mut contexts, &images, class_icon_path(ui_class(class))) {
+            class_tex.insert(class as i32, tex);
+        }
+    }
+    let ft_tex = ft
+        .map(|f| format!("gfx/hud/fireteam/fireteam{}", f.id + 1))
+        .or_else(|| fireteam_icon_path(&ft_name))
+        .and_then(|p| egui_texture(&mut contexts, &images, &p))
+        .map(|(t, _)| t);
+    let sprite_tex = map
+        .icons
+        .get("sprites/fireteam")
+        .map(|img| contexts.add_image(bevy_egui::EguiTextureHandle::Strong(img.handle.clone())));
+
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    let content = ctx.content_rect();
+    let vs = VirtualScreen::new(content.width(), content.height(), 1.0);
+    let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
+
+    // Overlay.
+    if !rows.is_empty() && !overlays.show_limbo {
+        let r = vs.to_screen_auto(FIRETEAM_RECT);
+        let name_max = cv_i("cg_fireteamNameMaxChars", 0).max(0) as usize;
+        let name_align = cv_i("cg_fireteamNameAlign", 0);
+        egui::Area::new(egui::Id::new("etgold_fireteam_overlay"))
+            .fixed_pos(egui::pos2(content.min.x + r.x, content.min.y + r.y))
+            .order(egui::Order::Middle)
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.set_max_width(r.w);
+                egui::Frame::default()
+                    .fill(egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(128, 128, 128, 128)))
+                    .inner_margin(egui::Margin::same(4))
+                    .show(ui, |ui| {
+                        ui.set_width(r.w - 8.0);
+                        if style & FT_NO_HEADER == 0 {
+                            ui.horizontal(|ui| {
+                                if let Some(tex) = ft_tex {
+                                    icon(ui, tex, 14.0 * ts);
+                                }
+                                ui.label(
+                                    egui::RichText::new(format!("FIRETEAM: {}", ft_name.to_ascii_uppercase()))
+                                        .strong()
+                                        .size(11.0 * ts)
+                                        .color(egui_colors::ACCENT_GOLD),
+                                );
+                                if ft.is_some_and(|f| f.private) {
+                                    ui.label(egui::RichText::new("(private)").size(10.0 * ts).color(egui_colors::TEXT_MUTED));
+                                }
+                            });
+                        }
+                        for row in &rows {
+                            fireteam_row(ui, row, style, ts, name_max, name_align, &class_tex, state);
+                        }
+                    });
+            });
+    }
+
+    // Prompt / status (vote text area).
+    if let Some((kind, _)) = ui_state.prompt {
+        let r = vs.to_screen_auto(PROMPT_RECT);
+        let mut answer = None;
+        egui::Area::new(egui::Id::new("etgold_fireteam_prompt"))
+            .fixed_pos(egui::pos2(content.min.x + r.x, content.min.y + r.y))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                ui.label(quake_colored_layout_job(
+                    &prompt_text(kind, state),
+                    egui::FontId::proportional(12.0 * ts),
+                    egui_colors::ACCENT_GOLD,
+                ));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Press your vote keys (F1 = YES, F2 = NO)")
+                            .size(10.5 * ts)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    if ui.small_button("Accept").clicked() {
+                        answer = Some(true);
+                    }
+                    if ui.small_button("Decline").clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if let Some(yes) = answer {
+            forward.write(ForwardToServerCommand(if yes { "vote yes" } else { "vote no" }.to_owned()));
+            ui_state.prompt = None;
+        }
+    } else if let Some((line, _)) = &ui_state.status {
+        let r = vs.to_screen_auto(PROMPT_RECT);
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("etgold_ft_status")));
+        painter.text(
+            egui::pos2(content.min.x + r.x, content.min.y + r.y),
+            egui::Align2::LEFT_TOP,
+            line,
+            egui::FontId::proportional(12.0 * ts),
+            egui_colors::ACCENT_GOLD,
+        );
+    }
+
+    // Admin / message menu.
+    if ui_state.show_menu {
+        let mut open = true;
+        let mut sends: Vec<String> = Vec::new();
+        egui::Window::new("FIRETEAM")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::LEFT_CENTER, egui::vec2(16.0, 0.0))
+            .show(ctx, |ui| {
+                fireteam_menu(ui, state, &fireteams, &ui_state.selected, &mut sends);
+            });
+        if !open {
+            ui_state.show_menu = false;
+        }
+        for s in sends {
+            forward.write(ForwardToServerCommand(s));
+        }
+    }
+
+    // Overhead sprites over fireteam mates.
+    if frame.active && cv_i("cg_fireteamSprites", 1) != 0 && ft.is_some_and(|f| f.members.len() > 1) {
+        let Some((camera, cam_tf)) = cameras.iter().filter(|(c, _)| c.is_active).min_by_key(|(c, _)| c.order) else {
+            return;
+        };
+        let normal = cvars
+            .0
+            .get_str("cg_fireteamSpritesColor")
+            .and_then(parse_color)
+            .unwrap_or([0, 255, 0, 255]);
+        let picked = cvars
+            .0
+            .get_str("cg_fireteamSpritesColorSelected")
+            .and_then(parse_color)
+            .unwrap_or([255, 0, 0, 255]);
+        let members = ft.map(|f| f.members.clone()).unwrap_or_default();
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("etgold_ft_sprites")));
+        for e in session.cgame.interpolated_entities() {
+            if e.e_type != ET_PLAYER || e.client_num == state.local_client_num || !members.contains(&e.client_num) {
+                continue;
+            }
+            let world = crate::render::coords::et_to_bevy_pos(e.origin + Vec3::new(0.0, 0.0, 48.0));
+            let Ok(p) = camera.world_to_viewport(cam_tf, world) else {
+                continue;
+            };
+            let c = if ui_state.selected.contains(&e.client_num) { picked } else { normal };
+            let color = egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]);
+            let center = egui::pos2(content.min.x + p.x, content.min.y + p.y);
+            let size = 14.0 * ts;
+            if let Some(tex) = sprite_tex {
+                painter.image(
+                    tex,
+                    egui::Rect::from_center_size(center, egui::vec2(size, size)),
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    color,
+                );
+            } else {
+                let h = size * 0.5;
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        center + egui::vec2(0.0, -h),
+                        center + egui::vec2(h, 0.0),
+                        center + egui::vec2(0.0, h),
+                        center + egui::vec2(-h, 0.0),
+                    ],
+                    color,
+                    egui::Stroke::new(1.0, egui::Color32::BLACK),
+                ));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fireteam_row(
+    ui: &mut egui::Ui,
+    row: &FireteamRow,
+    style: i32,
+    ts: f32,
+    name_max: usize,
+    name_align: i32,
+    class_tex: &std::collections::HashMap<i32, egui::TextureId>,
+    state: &CGameState,
+) {
+    let status = status_color(row.health);
+    let frame = if style & FT_STATUS_COLOR_ROW != 0 && row.health < 80 {
+        egui::Frame::default().fill(status.gamma_multiply(0.25))
+    } else if row.selected {
+        egui::Frame::default().fill(egui::Color32::from_rgba_unmultiplied(0xd8, 0xae, 0x48, 40))
+    } else {
+        egui::Frame::default()
+    };
+    frame.show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(if row.leader { "*" } else if row.selected { ">" } else { " " })
+                    .monospace()
+                    .size(11.0 * ts)
+                    .color(egui_colors::ACCENT_GOLD),
+            );
+            let class_icon = |ui: &mut egui::Ui, class: CgClass| match class_tex.get(&(class as i32)) {
+                Some(tex) => icon(ui, *tex, 14.0 * ts),
+                None => {
+                    ui.label(
+                        egui::RichText::new(ui_class(class).short_code())
+                            .monospace()
+                            .size(11.0 * ts)
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                }
+            };
+            class_icon(ui, row.class);
+            if style & FT_LATCHED_CLASS != 0 && row.latched_class != row.class {
+                ui.label(egui::RichText::new("->").size(10.0 * ts).color(egui_colors::TEXT_MUTED));
+                class_icon(ui, row.latched_class);
+            }
+            let mut name = align_name(&truncate_visible(&row.name, name_max), name_max, name_align);
+            if style & (FT_COLORLESS_NAME | FT_STATUS_COLOR_NAME) != 0 {
+                name = etgold_cvar::strip_colors(&name);
+            }
+            let name_color = if style & FT_STATUS_COLOR_NAME != 0 { status } else { egui_colors::TEXT_PARCHMENT };
+            ui.label(quake_colored_layout_job(&name, egui::FontId::monospace(11.0 * ts), name_color));
+            if style & FT_HEALTH_TEXT != 0 {
+                ui.label(
+                    egui::RichText::new(format!("{:>3}", row.health.max(0)))
+                        .monospace()
+                        .size(11.0 * ts)
+                        .color(status),
+                );
+            }
+            if style & FT_MINI_HEALTH_BAR != 0 {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0 * ts, 6.0 * ts), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 1.0, egui::Color32::from_black_alpha(160));
+                let frac = (row.health.max(0) as f32 / 100.0).clamp(0.0, 1.0);
+                let mut fill = rect;
+                fill.set_width(rect.width() * frac);
+                ui.painter().rect_filled(fill, 1.0, status);
+            }
+            let loc = if style & (FT_SPAWN_POINT | FT_SPAWN_POINT_LOC) != 0 && row.is_local {
+                let sp = state.limbo.selected_spawn_point;
+                let spawn = sp
+                    .checked_sub(1)
+                    .and_then(|slot| state.spawn_points.get(&slot))
+                    .map_or("Auto Pick", |s| s.name.as_str());
+                if style & FT_SPAWN_POINT_LOC != 0 {
+                    spawn.to_owned()
+                } else {
+                    format!("{} [{spawn}]", row.location)
+                }
+            } else {
+                row.location.clone()
+            };
+            ui.label(quake_colored_layout_job(&loc, egui::FontId::proportional(11.0 * ts), egui_colors::TEXT_MUTED));
+        });
+    });
+}
+
+/// `vsay_buddy` messages: `(class submenu index or -1, label, vsay id)`.
+pub const FIRETEAM_MESSAGES: &[(i32, &str, &str)] = &[
+    (-1, "Attack", "FTAttack"),
+    (-1, "Fall Back", "FTFallBack"),
+    (0, "Cover Me", "FTCoverMe"),
+    (0, "Covering Fire", "FTCoveringFire"),
+    (0, "Mortar", "FTMortar"),
+    (1, "Heal Squad", "FTHealSquad"),
+    (1, "Heal Me", "FTHealMe"),
+    (1, "Revive Team Mate", "FTReviveTeamMate"),
+    (1, "Revive Me", "FTReviveMe"),
+    (2, "Destroy Objective", "FTDestroyObjective"),
+    (2, "Repair Objective", "FTRepairObjective"),
+    (2, "Construct Objective", "FTConstructObjective"),
+    (2, "Disarm Dynamite", "FTDisarmDynamite"),
+    (2, "Deploy Landmines", "FTDeployLandmines"),
+    (2, "Disarm Landmines", "FTDisarmLandmines"),
+    (3, "Call Air-Strike", "FTCallAirStrike"),
+    (3, "Call Artillery", "FTCallArtillery"),
+    (3, "Resupply Squad", "FTResupplySquad"),
+    (3, "Resupply Me", "FTResupplyMe"),
+    (4, "Explore Area", "FTExploreArea"),
+    (4, "Destroy Objective", "FTSatchelObjective"),
+    (4, "Infiltrate", "FTInfiltrate"),
+    (4, "Go Undercover", "FTGoUndercover"),
+    (4, "Provide Sniper Cover", "FTProvideSniperCover"),
+];
+
+/// Builds the `fireteam …` / `vsay_buddy …` command lines offered by the menu.
+fn fireteam_menu(
+    ui: &mut egui::Ui,
+    state: &CGameState,
+    fireteams: &BTreeMap<u8, FireteamInfo>,
+    selected: &BTreeSet<i32>,
+    sends: &mut Vec<String>,
+) {
+    let local = state.local_client_num;
+    let Some(me) = state.players.get(&local) else {
+        ui.label("Not connected.");
+        return;
+    };
+    let team = me.team;
+    if !matches!(team, CgTeam::Axis | CgTeam::Allies) {
+        ui.label(egui::RichText::new("Join a team to use fireteams.").color(egui_colors::TEXT_MUTED));
+        return;
+    }
+    let teammates: Vec<(i32, String)> = state
+        .players
+        .values()
+        .filter(|p| p.team == team && p.client_num != local)
+        .map(|p| (p.client_num, p.name.clone()))
+        .collect();
+    let mut button = |ui: &mut egui::Ui, label: &str, cmd: String| {
+        if ui.button(label).clicked() {
+            sends.push(cmd);
+        }
+    };
+    match fireteam_of(fireteams, local) {
+        None => {
+            button(ui, "Create Fireteam", "fireteam create".to_owned());
+            ui.separator();
+            ui.label(egui::RichText::new("Apply to join").strong().color(egui_colors::ACCENT_GOLD));
+            let mut any = false;
+            for ft in fireteams.values() {
+                let ft_team = state.players.get(&ft.leader_client_num).map_or(ft.team, |p| p.team);
+                if ft_team != team {
+                    continue;
+                }
+                any = true;
+                ui.horizontal(|ui| {
+                    ui.label(format!("{} ({} members{})", ft.name, ft.members.len(), if ft.private { ", private" } else { "" }));
+                    button(ui, "Apply", format!("fireteam apply {}", ft.name));
+                });
+            }
+            if !any {
+                ui.label(egui::RichText::new("No fireteams on your team.").color(egui_colors::TEXT_MUTED));
+            }
+        }
+        Some(ft) => {
+            let leader = ft.leader_client_num == local;
+            ui.label(egui::RichText::new(format!("Fireteam {}", ft.name)).strong().color(egui_colors::ACCENT_GOLD));
+            ui.horizontal(|ui| {
+                button(ui, "Leave", "fireteam leave".to_owned());
+                if leader {
+                    button(ui, "Disband", "fireteam disband".to_owned());
+                    button(
+                        ui,
+                        if ft.private { "Make Public" } else { "Make Private" },
+                        "fireteam privacy".to_owned(),
+                    );
+                }
+            });
+            let outside: Vec<&(i32, String)> = teammates
+                .iter()
+                .filter(|(c, _)| fireteam_of(fireteams, *c).is_none())
+                .collect();
+            if !outside.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new(if leader { "Invite" } else { "Propose" }).strong());
+                for (cid, name) in outside {
+                    ui.horizontal(|ui| {
+                        ui.label(quake_colored_layout_job(name, egui::FontId::proportional(12.0), egui_colors::TEXT_PARCHMENT));
+                        let verb = if leader { "invite" } else { "propose" };
+                        button(ui, verb, format!("fireteam {verb} {}", cid + 1));
+                    });
+                }
+            }
+            if leader {
+                ui.separator();
+                ui.label(egui::RichText::new("Members").strong());
+                for cid in sorted_members(ft).into_iter().filter(|&c| c != local) {
+                    let name = state.players.get(&cid).map_or_else(String::new, |p| p.name.clone());
+                    ui.horizontal(|ui| {
+                        ui.label(quake_colored_layout_job(&name, egui::FontId::proportional(12.0), egui_colors::TEXT_PARCHMENT));
+                        button(ui, "Kick", format!("fireteam kick {}", cid + 1));
+                        button(ui, "Warn", format!("fireteam warn {}", cid + 1));
+                        button(ui, "Make Leader", format!("fireteam admin {}", cid + 1));
+                    });
+                }
+            }
+            ui.separator();
+            let members = sorted_members(ft);
+            let targets = selected_buddy_string(&members, selected, local);
+            ui.label(egui::RichText::new("Messages").strong().color(egui_colors::ACCENT_GOLD));
+            for (group, title) in [(-1, "General"), (0, "Soldier"), (1, "Medic"), (2, "Engineer"), (3, "Field Ops"), (4, "Covert Ops")] {
+                ui.collapsing(title, |ui| {
+                    for (g, label, id) in FIRETEAM_MESSAGES.iter().filter(|(g, _, _)| *g == group) {
+                        button(ui, *label, format!("vsay_buddy {g} {targets} {id}"));
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Bevy plugin for fireteam UI.
+pub struct FireteamPlugin;
+
+impl Plugin for FireteamPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<FireteamUiState>()
+            .init_resource::<FireteamTable>()
+            .add_systems(Startup, register_fireteam_system)
+            .add_systems(
+                Update,
+                (
+                    track_fireteam_configstrings_system,
+                    handle_fireteam_system.after(crate::cmd::CmdSystems::Execute),
+                )
+                    .chain(),
+            )
+            .add_systems(EguiPrimaryContextPass, render_fireteam_system);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_cgame::CS_PLAYERS;
+
+    use super::*;
+
+    /// ET:Legacy `G_UpdateFireteamConfigString`: Allies fireteam ident 1, leader 7, members
+    /// 2, 5, 7 (bitmask `0xa4`).
+    const FT_CS: &str = "\\id\\0\\l\\7\\p\\0\\c\\00000000000000a4";
+
+    fn state_with_fireteam() -> (CGameState, FireteamTable) {
+        let mut s = CGameState::new();
+        s.local_client_num = 2;
+        for (cid, name) in [(2, "^1Me"), (5, "Alice"), (7, "Bob"), (9, "Eve")] {
+            s.apply_configstring(CS_PLAYERS + cid, &format!("n\\{name}\\t\\2\\c\\1"));
+        }
+        let mut table = FireteamTable::default();
+        table.set_configstring(CS_FIRETEAMS, FT_CS);
+        table.set_configstring(CS_FIRETEAMS + 1, "\\id\\-1");
+        (s, table)
+    }
+
+    #[test]
+    fn fireteam_configstring_flow_builds_sorted_rows() {
+        let (s, table) = state_with_fireteam();
+        let fts = table.fireteams(&s);
+        assert_eq!(fts.len(), 1, "unused slot (id -1) skipped");
+        let ft = fireteam_of(&fts, 2).expect("local player in fireteam");
+        assert_eq!(ft.name, "Able");
+        assert_eq!(ft.team, CgTeam::Allies);
+        assert!(!ft.private);
+        assert_eq!(sorted_members(ft), vec![7, 2, 5]);
+        let rows = build_rows(&s, &fts, &LocationTable::default(), 3, 0, &BTreeSet::new(), Some(55));
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].leader);
+        assert_eq!(rows[1].health, 55);
+        assert!(rows[1].is_local);
+        assert!(fireteam_of(&fts, 9).is_none());
+        // High word bit 0 = client 32.
+        let hi = parse_fireteam_cs(0, "\\id\\3\\l\\32\\p\\1\\c\\0000000100000000", &s.players).unwrap();
+        assert_eq!(hi.members, vec![32]);
+        assert!(hi.private);
+        assert_eq!(hi.name, "Dog");
+    }
+
+    #[test]
+    fn locations_resolve_member_area_names() {
+        let (mut s, table) = state_with_fireteam();
+        s.apply_server_command("tinfo 1 5 3000 3000 0 80 0 40", &mut etgold_cgame::CGameOutput::new());
+        let locs = LocationTable {
+            locations: vec![crate::ui::command_map::MapLocation {
+                origin: Vec3::new(2900.0, 3100.0, 0.0),
+                name: "Old City".into(),
+            }],
+            grid: None,
+        };
+        let rows = build_rows(&s, &table.fireteams(&s), &locs, 3, 0, &BTreeSet::new(), None);
+        let alice = rows.iter().find(|r| r.client == 5).unwrap();
+        assert_eq!(alice.location, "Old City");
+        assert_eq!(alice.health, 80);
+    }
+
+    #[test]
+    fn selectbuddy_toggles_clears_and_selects_all() {
+        let members = [7, 2, 5];
+        let mut sel = BTreeSet::new();
+        apply_selectbuddy(&mut sel, &members, 2);
+        assert!(sel.contains(&5));
+        apply_selectbuddy(&mut sel, &members, 2);
+        assert!(sel.is_empty());
+        apply_selectbuddy(&mut sel, &members, 6);
+        assert!(sel.is_empty());
+        apply_selectbuddy(&mut sel, &members, -2);
+        assert_eq!(sel.len(), 3);
+        apply_selectbuddy(&mut sel, &members, -1);
+        assert!(sel.is_empty());
+        assert_eq!(selected_buddy_string(&members, &sel, 2), "0");
+        sel.insert(5);
+        assert_eq!(selected_buddy_string(&members, &sel, 2), "2 5 2");
+    }
+
+    #[test]
+    fn invitation_prompt_and_status_codes() {
+        let n = |t: &str| parse_fireteam_notice(&CmdArgs::tokenize(t));
+        assert_eq!(n("invitation 5"), Some(FireteamNotice::Prompt(FireteamPromptKind::Invitation(5), 20.0)));
+        assert_eq!(n("proposition 9 5"), Some(FireteamNotice::Prompt(FireteamPromptKind::Proposition(9, 5), 20.0)));
+        assert_eq!(n("application 3"), Some(FireteamNotice::Prompt(FireteamPromptKind::Application(3), 20.0)));
+        assert_eq!(
+            n("invitation -3"),
+            Some(FireteamNotice::Status("Your invitation was accepted".into(), 10.0))
+        );
+        assert_eq!(
+            n("application -2"),
+            Some(FireteamNotice::Status("Your application failed".into(), 10.0))
+        );
+        assert_eq!(n("aftc -1"), Some(FireteamNotice::Prompt(FireteamPromptKind::AutoCreate, 20.0)));
+        assert_eq!(n("aft -2"), Some(FireteamNotice::Status("Response Sent".into(), 10.0)));
+        assert_eq!(n("aftj 3"), None);
+        assert_eq!(n("cp hello"), None);
+        let (s, _) = state_with_fireteam();
+        assert!(prompt_text(FireteamPromptKind::Invitation(5), &s).contains("Alice"));
+    }
+
+    #[test]
+    fn name_truncation_and_alignment_keep_colors() {
+        assert_eq!(truncate_visible("^1Al^2ice", 3), "^1Al^2i");
+        assert_eq!(truncate_visible("Bob", 0), "Bob");
+        assert_eq!(align_name("Bob", 5, 1), "  Bob");
+        assert_eq!(align_name("Bob", 5, 0), "Bob^7  ");
+        assert_eq!(align_name("Bobby", 3, 0), "Bobby");
+    }
+
+    #[test]
+    fn sprite_colors_parse_like_q_parsecolor() {
+        assert_eq!(parse_color("Green"), Some([0, 255, 0, 255]));
+        assert_eq!(parse_color("0xff8000"), Some([255, 128, 0, 255]));
+        assert_eq!(parse_color("0xff800080"), Some([255, 128, 0, 128]));
+        assert_eq!(parse_color("1 0.5 0"), Some([255, 128, 0, 255]));
+        assert_eq!(parse_color("255 128 0 64"), Some([255, 128, 0, 64]));
+        assert_eq!(parse_color("nope"), None);
+        assert_eq!(status_color(0), egui_colors::ACCENT_CRIMSON);
+        assert_eq!(status_color(100), egui::Color32::WHITE);
+    }
+}
