@@ -175,7 +175,8 @@ impl VisualPreset {
                 tonemapping: Tonemapping::None,
                 deband_dither: DebandDither::Disabled,
                 ssao_quality: None,
-                msaa: Msaa::Sample4,
+                // SDR fast path: matches `write_preset_graphics_cvars` (`r_antialiasing off`).
+                msaa: Msaa::Off,
                 fxaa_enabled: false,
                 directional_shadows: false,
                 shadow_map_size: 1024,
@@ -244,6 +245,9 @@ pub struct RenderSettings {
     pub pvs_culling_enabled: bool,
     /// Display / render scale factor (`r_scale`, clamped `0.2..=4.0`).
     pub render_scale: f32,
+    /// Whether `r_gamma` / `r_intensity` are non-neutral (mirrored from
+    /// [`BrightnessSettings::is_neutral_grading`] by `image_quality::apply_brightness_system`).
+    pub brightness_graded: bool,
 }
 
 impl Default for RenderSettings {
@@ -254,6 +258,7 @@ impl Default for RenderSettings {
             lightmap_overbright: super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT,
             pvs_culling_enabled: true,
             render_scale: 1.0,
+            brightness_graded: !BrightnessSettings::default().is_neutral_grading(),
         }
     }
 }
@@ -385,6 +390,14 @@ impl RenderSettings {
     pub fn water_quality(&self) -> f32 {
         self.profile().water_quality
     }
+
+    /// Whether `r_gamma` / `r_intensity` must be applied in-shader (#208): the camera renders
+    /// SDR (no HDR target, no tonemapping post pass) while grading is non-neutral. HDR presets
+    /// grade in Bevy's tonemapping pass instead.
+    #[must_use]
+    pub fn sdr_shader_grading(&self) -> bool {
+        self.brightness_graded && !self.profile().hdr_enabled
+    }
 }
 
 /// Construct a calibrated [`Bloom`] component for the given intensity.
@@ -439,18 +452,19 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
 }
 
 /// Applies the live `r_gamma` / `r_intensity` brightness grading (#64) to a camera after its
-/// preset. Classic (SDR, `Tonemapping::None`) cameras switch to HDR + `Tonemapping::Linear`
-/// while grading is non-neutral, because Bevy only applies sectional colour grading in the
-/// tonemapping post pass.
+/// preset.
+///
+/// HDR presets grade in Bevy's tonemapping post pass. SDR (Classic) cameras stay on the SDR
+/// fast path (`Rgba8UnormSrgb`, `Msaa::Off`, `Tonemapping::None`, no post pass, #208): the
+/// [`ColorGrading`](bevy::render::view::ColorGrading) is still attached so it reaches the view
+/// uniform, and `q3_enhanced.wgsl` applies it in-shader (`Q3_FLAG_SDR_GRADING`, see
+/// [`RenderSettings::sdr_shader_grading`]).
 pub fn apply_brightness_to_camera(
     entity_commands: &mut EntityCommands<'_>,
-    profile: &PresetProfile,
+    _profile: &PresetProfile,
     brightness: &BrightnessSettings,
 ) {
     entity_commands.insert(brightness.color_grading());
-    if !profile.hdr_enabled && !brightness.is_neutral_grading() {
-        entity_commands.insert((Hdr, Tonemapping::Linear));
-    }
 }
 
 /// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
@@ -489,7 +503,7 @@ pub fn apply_render_settings_system(
     let profile = settings.profile();
 
     if brightness_changed && !settings_changed {
-        // Brightness only: re-apply preset + grading so Classic can toggle HDR cleanly.
+        // Brightness only: re-apply preset + grading (SDR presets grade in-shader, #208).
         for (cam_entity, _) in &cameras {
             let mut ec = commands.entity(cam_entity);
             apply_preset_to_camera(&mut ec, &profile);
@@ -1010,6 +1024,85 @@ mod tests {
             app.world().resource::<RenderSettings>().preset,
             VisualPreset::Enhanced
         );
+    }
+
+    fn preset_camera_app(preset: VisualPreset, brightness: BrightnessSettings) -> (App, Entity) {
+        let mut app = App::new();
+        app.insert_resource(RenderSettings::with_preset(preset))
+            .insert_resource(RenderCvarState {
+                brightness,
+                ..RenderCvarState::default()
+            })
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .add_systems(
+                Update,
+                (
+                    super::super::image_quality::apply_brightness_system,
+                    apply_render_settings_system
+                        .after(super::super::image_quality::apply_brightness_system),
+                ),
+            );
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        (app, cam)
+    }
+
+    #[test]
+    fn classic_preset_keeps_sdr_fast_path_with_default_gamma() {
+        // #208: `write_preset_graphics_cvars` and the Classic profile agree on no MSAA.
+        let classic = VisualPreset::Classic.profile();
+        assert_eq!(classic.msaa, Msaa::Off);
+        assert!(!classic.fxaa_enabled);
+        let mut reg = CvarRegistry::new();
+        write_preset_graphics_cvars(&mut reg, VisualPreset::Classic);
+        assert_eq!(reg.get_str("r_antialiasing"), Some("off"));
+
+        // Stock r_gamma 1.3 is non-neutral, yet the Classic camera stays SDR with no
+        // tonemapping post pass and no MSAA; grading is applied in-shader instead.
+        let brightness = BrightnessSettings::default();
+        assert!(!brightness.is_neutral_grading());
+        let (app, cam) = preset_camera_app(VisualPreset::Classic, brightness);
+        let world = app.world();
+        assert!(world.get::<Hdr>(cam).is_none());
+        assert_eq!(*world.get::<Tonemapping>(cam).unwrap(), Tonemapping::None);
+        assert_eq!(*world.get::<Msaa>(cam).unwrap(), Msaa::Off);
+        assert!(world.get::<Fxaa>(cam).is_none());
+        assert!(world.get::<Bloom>(cam).is_none());
+        let grading = world
+            .get::<bevy::render::view::ColorGrading>(cam)
+            .expect("grading reaches the view uniform");
+        assert!((grading.midtones.gamma - 1.3).abs() < 1e-6);
+        let settings = world.resource::<RenderSettings>();
+        assert!(settings.brightness_graded);
+        assert!(settings.sdr_shader_grading());
+    }
+
+    #[test]
+    fn neutral_gamma_disables_sdr_shader_grading_and_hdr_presets_grade_in_post() {
+        let neutral = BrightnessSettings {
+            gamma: 1.0,
+            ..BrightnessSettings::default()
+        };
+        let (app, cam) = preset_camera_app(VisualPreset::Classic, neutral);
+        let settings = app.world().resource::<RenderSettings>();
+        assert!(!settings.brightness_graded);
+        assert!(!settings.sdr_shader_grading());
+        assert!(app.world().get::<Hdr>(cam).is_none());
+
+        // HDR presets keep grading in Bevy's tonemapping pass, never in-shader.
+        let (app, cam) = preset_camera_app(VisualPreset::Enhanced, BrightnessSettings::default());
+        let world = app.world();
+        assert!(world.get::<Hdr>(cam).is_some());
+        assert_eq!(*world.get::<Tonemapping>(cam).unwrap(), Tonemapping::AcesFitted);
+        assert_eq!(*world.get::<Msaa>(cam).unwrap(), Msaa::Sample4);
+        assert!(!world.resource::<RenderSettings>().sdr_shader_grading());
+
+        // A bloom override turns Classic HDR, which moves grading back to the post pass.
+        let mut settings = RenderSettings::with_preset(VisualPreset::Classic);
+        settings.overrides.bloom_intensity = Some(0.3);
+        assert!(settings.profile().hdr_enabled);
+        assert!(!settings.sdr_shader_grading());
     }
 
     #[test]

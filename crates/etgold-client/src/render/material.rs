@@ -13,20 +13,25 @@
 
 use bevy::asset::{AssetId, RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
-use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::mesh::MeshVertexBufferLayoutRef;
+use bevy::pbr::{
+    ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, Face, ShaderType, TextureDimension, TextureFormat,
+    AsBindGroup, Extent3d, Face, RenderPipelineDescriptor, ShaderType,
+    SpecializedMeshPipelineError, TextureDimension, TextureFormat,
 };
 use bevy::shader::ShaderRef;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use etgold_shader::eval::{
     anim_map_frame, blend_factor_code, evaluate_alpha_gen, evaluate_rgb_gen, has_autosprite,
 };
 use etgold_shader::{
     AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, MapSource, RgbGen, ShaderDef,
-    ShaderStage, SurfaceParms, TcGen, TcMod,
+    ShaderStage, SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 
 use super::presets::{RenderSettings, VisualPreset};
@@ -78,6 +83,23 @@ pub const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1 << 15;
 pub const Q3_FLAG_BAKED_LIGHT: u32 = 1 << 16;
 /// Uniform flag: base stage or at least one active extra layer uses `tcGen environment`.
 pub const Q3_FLAG_NEEDS_ENV_UV: u32 = 1 << 17;
+/// Uniform flag (#208): the camera renders SDR (Classic) with non-neutral `r_gamma` /
+/// `r_intensity`, so the shader applies the camera `ColorGrading` itself (Bevy only grades in
+/// the HDR tonemapping post pass). See [`RenderSettings::sdr_shader_grading`].
+pub const Q3_FLAG_SDR_GRADING: u32 = 1 << 18;
+
+/// GPU wave code: static / CPU-evaluated generator (`noise` waves, constants).
+pub const Q3_WAVE_NONE: u32 = 0;
+/// GPU wave code: `sin`.
+pub const Q3_WAVE_SIN: u32 = 1;
+/// GPU wave code: `triangle`.
+pub const Q3_WAVE_TRIANGLE: u32 = 2;
+/// GPU wave code: `square`.
+pub const Q3_WAVE_SQUARE: u32 = 3;
+/// GPU wave code: `sawtooth`.
+pub const Q3_WAVE_SAWTOOTH: u32 = 4;
+/// GPU wave code: `inversesawtooth`.
+pub const Q3_WAVE_INVERSE_SAWTOOTH: u32 = 5;
 
 /// Visual Lab (`#188`) experimental uniform flag: use map-derived sky reflection tint.
 pub const Q3_EXP_IBL: u32 = 1 << 0;
@@ -232,6 +254,14 @@ pub struct Q3EnhancedUniform {
     pub exp_lg_dir: Vec4,
     /// Visual Lab (M7): `SkyCeilingMap` bounds `(origin_x, origin_z, inv_width, inv_depth)`.
     pub exp_ceiling_bounds: Vec4,
+    /// GPU `rgbGen wave` generators `(base, amplitude, phase, freq)`: `[0]` = base stage,
+    /// `[1..=3]` = composited layers 0..2 (#203).
+    pub rgb_waves: [Vec4; Q3_MAX_STAGE_LAYERS + 1],
+    /// GPU `alphaGen wave` generators, laid out like [`Self::rgb_waves`].
+    pub alpha_waves: [Vec4; Q3_MAX_STAGE_LAYERS + 1],
+    /// `Q3_WAVE_*` codes: `x` = base stage, `yzw` = layers 0..2; bits `0..4` hold the `rgbGen`
+    /// function, bits `4..8` the `alphaGen` function ([`Q3_WAVE_NONE`] = static / CPU).
+    pub wave_funcs: UVec4,
 }
 
 impl Default for Q3EnhancedUniform {
@@ -260,6 +290,9 @@ impl Default for Q3EnhancedUniform {
             exp_lg_directed: Vec4::ZERO,
             exp_lg_dir: Vec4::new(0.0, 1.0, 0.0, 0.0),
             exp_ceiling_bounds: Vec4::ZERO,
+            rgb_waves: [Vec4::ZERO; Q3_MAX_STAGE_LAYERS + 1],
+            alpha_waves: [Vec4::ZERO; Q3_MAX_STAGE_LAYERS + 1],
+            wave_funcs: UVec4::ZERO,
         }
     }
 }
@@ -279,8 +312,107 @@ impl Q3EnhancedUniform {
     }
 }
 
+/// Compact pipeline specialization key of [`Q3EnhancedExtension`] (#203).
+///
+/// Every bit selects an optional block of `q3_enhanced.wgsl` through a shader def, so plain
+/// opaque world surfaces compile a lean permutation without `discard` (full Early-Z), extra layer
+/// bindings, water/glass, Visual Lab or gamma-space math. Derived from the material uniform, so
+/// live uniform changes (preset switch, Visual Lab toggles) re-specialize automatically.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Q3EnhancedKey {
+    /// `Q3EnhancedKey::*` bits.
+    pub bits: u32,
+}
+
+impl Q3EnhancedKey {
+    /// `distanceCull` foliage fade: the only Q3-specific `discard` (`Q3_DISTANCE_CULL`).
+    pub const DISTANCE_CULL: u32 = 1 << 0;
+    /// Composited extra stage layers (`Q3_EXTRA_LAYERS`).
+    pub const EXTRA_LAYERS: u32 = 1 << 1;
+    /// Reflective water / glass Fresnel (`Q3_WATER_GLASS`).
+    pub const WATER_OR_GLASS: u32 = 1 << 2;
+    /// Base stage `tcMod` scale / scroll / rotate / turb (`Q3_TC_MOD`).
+    pub const TC_MOD: u32 = 1 << 3;
+    /// Classic ET gamma-space `texture * light` (`Q3_CLASSIC_GAMMA`).
+    pub const CLASSIC_GAMMA: u32 = 1 << 4;
+    /// Any Visual Lab (M7) experimental flag active on the material (`Q3_VISUAL_LAB`).
+    pub const VISUAL_LAB: u32 = 1 << 5;
+    /// In-shader `r_gamma` / `r_intensity` grading for SDR cameras (`Q3_SDR_GRADING`, #208).
+    pub const SDR_GRADING: u32 = 1 << 6;
+    /// GPU-evaluated `rgbGen wave` / `alphaGen wave` (`Q3_GPU_WAVES`).
+    pub const GPU_WAVES: u32 = 1 << 7;
+
+    /// `(bit, shader def)` table consumed by [`Self::shader_defs`].
+    pub const SHADER_DEFS: [(u32, &'static str); 8] = [
+        (Self::DISTANCE_CULL, "Q3_DISTANCE_CULL"),
+        (Self::EXTRA_LAYERS, "Q3_EXTRA_LAYERS"),
+        (Self::WATER_OR_GLASS, "Q3_WATER_GLASS"),
+        (Self::TC_MOD, "Q3_TC_MOD"),
+        (Self::CLASSIC_GAMMA, "Q3_CLASSIC_GAMMA"),
+        (Self::VISUAL_LAB, "Q3_VISUAL_LAB"),
+        (Self::SDR_GRADING, "Q3_SDR_GRADING"),
+        (Self::GPU_WAVES, "Q3_GPU_WAVES"),
+    ];
+
+    /// Derives the key from a material uniform.
+    #[must_use]
+    pub fn from_params(p: &Q3EnhancedUniform) -> Self {
+        let mut bits = 0;
+        if (p.flags & Q3_FLAG_DISTANCE_CULL) != 0 {
+            bits |= Self::DISTANCE_CULL;
+        }
+        if p.light_params.y > 0.5 {
+            bits |= Self::EXTRA_LAYERS;
+        }
+        if (p.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) != 0 {
+            bits |= Self::WATER_OR_GLASS;
+        }
+        if (p.flags & Q3_FLAG_HAS_TC_TURB) != 0
+            || p.tc_mod_a.truncate() != Vec3::ZERO
+            || p.tc_mod_b.z != 1.0
+            || p.tc_mod_b.w != 1.0
+        {
+            bits |= Self::TC_MOD;
+        }
+        if (p.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0 {
+            bits |= Self::CLASSIC_GAMMA;
+        }
+        if p.exp_info.x != 0 {
+            bits |= Self::VISUAL_LAB;
+        }
+        if (p.flags & Q3_FLAG_SDR_GRADING) != 0 {
+            bits |= Self::SDR_GRADING;
+        }
+        if p.wave_funcs != UVec4::ZERO {
+            bits |= Self::GPU_WAVES;
+        }
+        Self { bits }
+    }
+
+    /// Returns `true` if every bit of `bits` is set.
+    #[must_use]
+    pub const fn contains(self, bits: u32) -> bool {
+        (self.bits & bits) == bits
+    }
+
+    /// Shader defs enabled by this key (empty for plain opaque single-stage surfaces).
+    pub fn shader_defs(self) -> impl Iterator<Item = &'static str> {
+        Self::SHADER_DEFS
+            .into_iter()
+            .filter(move |&(bit, _)| self.contains(bit))
+            .map(|(_, def)| def)
+    }
+}
+
+impl From<&Q3EnhancedExtension> for Q3EnhancedKey {
+    fn from(extension: &Q3EnhancedExtension) -> Self {
+        Self::from_params(&extension.params)
+    }
+}
+
 /// Bevy [`MaterialExtension`] extending [`StandardMaterial`] with Quake 3 / W:ET shader effects.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+#[bind_group_data(Q3EnhancedKey)]
 pub struct Q3EnhancedExtension {
     /// Uniform parameters controlling `tcMod`, waves, lightmap balance, and reflective water.
     #[uniform(100)]
@@ -326,6 +458,23 @@ impl MaterialExtension for Q3EnhancedExtension {
 
     fn deferred_fragment_shader() -> ShaderRef {
         Q3_ENHANCED_SHADER_HANDLE.into()
+    }
+
+    fn specialize(
+        _pipeline: &MaterialExtensionPipeline,
+        descriptor: &mut RenderPipelineDescriptor,
+        _layout: &MeshVertexBufferLayoutRef,
+        key: MaterialExtensionKey<Self>,
+    ) -> Result<(), SpecializedMeshPipelineError> {
+        // Only `q3_enhanced.wgsl` consumes the defs (Bevy's own prepass shader does not).
+        if let Some(fragment) = descriptor.fragment.as_mut()
+            && fragment.shader == Q3_ENHANCED_SHADER_HANDLE
+        {
+            fragment
+                .shader_defs
+                .extend(key.bind_group_data.shader_defs().map(Into::into));
+        }
+        Ok(())
     }
 }
 
@@ -759,15 +908,91 @@ pub fn build_stage_layer(stage: &ShaderStage, time_sec: f32) -> Q3StageLayerUnif
 /// the GPU).
 #[must_use]
 pub fn stage_color_mod(stage: &ShaderStage, time_sec: f32) -> Vec4 {
-    let rgb = match stage.rgb_gen {
+    gen_color_mod(stage.rgb_gen, stage.alpha_gen, time_sec)
+}
+
+/// [`stage_color_mod`] from the generators alone (no `ShaderStage` construction per frame).
+#[must_use]
+pub fn gen_color_mod(rgb_gen: RgbGen, alpha_gen: AlphaGen, time_sec: f32) -> Vec4 {
+    let rgb = match rgb_gen {
         RgbGen::Vertex | RgbGen::ExactVertex | RgbGen::OneMinusVertex => glam::Vec3::ONE,
         other => evaluate_rgb_gen(&other, glam::Vec3::ONE, time_sec),
     };
-    let a = match stage.alpha_gen {
+    let a = match alpha_gen {
         AlphaGen::Vertex | AlphaGen::OneMinusVertex => 1.0,
         other => evaluate_alpha_gen(&other, 1.0, time_sec),
     };
     Vec4::new(rgb.x, rgb.y, rgb.z, a)
+}
+
+/// `Q3_WAVE_*` code of a waveform the shader evaluates from `globals.time`; `noise` stays on
+/// the CPU ([`Q3_WAVE_NONE`]).
+#[must_use]
+pub const fn gpu_wave_code(func: WaveFunc) -> u32 {
+    match func {
+        WaveFunc::Sin => Q3_WAVE_SIN,
+        WaveFunc::Triangle => Q3_WAVE_TRIANGLE,
+        WaveFunc::Square => Q3_WAVE_SQUARE,
+        WaveFunc::Sawtooth => Q3_WAVE_SAWTOOTH,
+        WaveFunc::InverseSawtooth => Q3_WAVE_INVERSE_SAWTOOTH,
+        WaveFunc::Noise => Q3_WAVE_NONE,
+    }
+}
+
+/// Returns `true` if `wave` must be evaluated on the CPU (no GPU equivalent).
+#[must_use]
+pub const fn is_cpu_wave(wave: &WaveForm) -> bool {
+    gpu_wave_code(wave.func) == Q3_WAVE_NONE
+}
+
+/// GPU wave parameters of a stage: `(Q3_WAVE_* codes, rgb wave, alpha wave)`; codes pack the
+/// `rgbGen` function in bits `0..4` and the `alphaGen` function in bits `4..8`.
+#[must_use]
+pub fn stage_gpu_waves(rgb_gen: RgbGen, alpha_gen: AlphaGen) -> (u32, Vec4, Vec4) {
+    let pack = |w: &WaveForm| Vec4::new(w.base, w.amplitude, w.phase, w.freq);
+    let mut funcs = 0;
+    let mut rgb = Vec4::ZERO;
+    let mut alpha = Vec4::ZERO;
+    if let RgbGen::Wave(wave) = rgb_gen {
+        funcs |= gpu_wave_code(wave.func);
+        rgb = pack(&wave);
+    }
+    if let AlphaGen::Wave(wave) = alpha_gen {
+        funcs |= gpu_wave_code(wave.func) << 4;
+        alpha = pack(&wave);
+    }
+    (funcs, rgb, alpha)
+}
+
+/// CPU mirror of `q3_wave` in `q3_enhanced.wgsl` (used by tests to pin GPU/CPU parity with
+/// [`WaveForm::evaluate`]).
+#[must_use]
+pub fn gpu_wave_reference(code: u32, wave: Vec4, time_sec: f32) -> f32 {
+    let raw = wave.z + time_sec * wave.w;
+    let t = raw - raw.floor();
+    let v = match code {
+        Q3_WAVE_SIN => (t * std::f32::consts::TAU).sin(),
+        Q3_WAVE_TRIANGLE => {
+            if t < 0.25 {
+                4.0 * t
+            } else if t < 0.75 {
+                2.0 - 4.0 * t
+            } else {
+                4.0 * t - 4.0
+            }
+        }
+        Q3_WAVE_SQUARE => {
+            if t < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        Q3_WAVE_SAWTOOTH => t,
+        Q3_WAVE_INVERSE_SAWTOOTH => 1.0 - t,
+        _ => return 1.0,
+    };
+    (wave.x + wave.y * v).clamp(0.0, 1.0)
 }
 
 /// Build the [`Q3EnhancedUniform`] from a [`ShaderDef`] and active [`RenderSettings`].
@@ -842,7 +1067,7 @@ pub fn extract_q3_uniform(
         Q3LightingModel::Lightmap => u.flags |= Q3_FLAG_BAKED_LIGHT,
         Q3LightingModel::Realtime => {}
     }
-    u.flags = with_et_gamma_light(u.flags, settings.preset);
+    u.flags = preset_shader_flags(u.flags, settings);
     u.light_params.x = settings.lightmap_exposure();
     if let Some(cull) = shader.distance_cull {
         u.flags |= Q3_FLAG_DISTANCE_CULL;
@@ -869,6 +1094,22 @@ pub fn extract_q3_uniform(
     for (slot, stage) in u.layers.iter_mut().zip(plan.layers.iter()) {
         *slot = build_stage_layer(stage, 0.0);
     }
+    // `rgbGen wave` / `alphaGen wave` run on the GPU from `globals.time` (#203); the static
+    // `base_color_mod` / layer `color` keep the t = 0 value for `noise` (CPU-updated) waves.
+    // Slot 0 is the base stage; plans without a base stage have no layers either.
+    let mut wave_funcs = [0_u32; Q3_MAX_STAGE_LAYERS + 1];
+    let stages = plan
+        .base
+        .into_iter()
+        .chain(plan.layers.iter().copied())
+        .enumerate();
+    for (slot, stage) in stages {
+        let (funcs, rgb, alpha) = stage_gpu_waves(stage.rgb_gen, stage.alpha_gen);
+        wave_funcs[slot] = funcs;
+        u.rgb_waves[slot] = rgb;
+        u.alpha_waves[slot] = alpha;
+    }
+    u.wave_funcs = UVec4::from_array(wave_funcs);
     u.light_params.y = plan.layers.len() as f32;
     if (u.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0
         || u.layers
@@ -897,6 +1138,25 @@ pub fn extract_q3_uniform(
     }
 
     u
+}
+
+/// Applies every settings-dependent flag ([`Q3_FLAG_ET_GAMMA_LIGHT`], [`Q3_FLAG_SDR_GRADING`]).
+#[must_use]
+pub fn preset_shader_flags(flags: u32, settings: &RenderSettings) -> u32 {
+    with_sdr_grading(
+        with_et_gamma_light(flags, settings.preset),
+        settings.sdr_shader_grading(),
+    )
+}
+
+/// Sets or clears [`Q3_FLAG_SDR_GRADING`].
+#[must_use]
+pub const fn with_sdr_grading(flags: u32, enabled: bool) -> u32 {
+    if enabled {
+        flags | Q3_FLAG_SDR_GRADING
+    } else {
+        flags & !Q3_FLAG_SDR_GRADING
+    }
 }
 
 /// Sets [`Q3_FLAG_ET_GAMMA_LIGHT`] for baked-lit surfaces in the Classic preset only.
@@ -1553,19 +1813,26 @@ impl Q3StageAnimation {
         }
     }
 
-    /// Returns `true` if this stage changes over time.
+    /// Returns `true` if this stage needs CPU work over time (`animMap` frame flips, `videoMap`
+    /// streaming, or `noise` waves). Other waves run on the GPU (`Q3_GPU_WAVES`) and never
+    /// mutate the material asset (#203).
     #[must_use]
     pub fn is_animated(&self) -> bool {
-        matches!(self.rgb_gen, RgbGen::Wave(_))
-            || matches!(self.alpha_gen, AlphaGen::Wave(_))
-            || self.anim_frames.len() > 1
-            || self.video_map.is_some()
+        self.has_cpu_wave() || self.anim_frames.len() > 1 || self.video_map.is_some()
     }
 
-    /// Returns `true` if this stage has a CPU-evaluated wave `rgbGen` or `alphaGen`.
+    /// Returns `true` if this stage has a wave `rgbGen` or `alphaGen` (GPU- or CPU-evaluated).
     #[must_use]
     pub fn has_wave(&self) -> bool {
         matches!(self.rgb_gen, RgbGen::Wave(_)) || matches!(self.alpha_gen, AlphaGen::Wave(_))
+    }
+
+    /// Returns `true` if this stage has a wave the GPU cannot evaluate (`noise`), which
+    /// [`update_q3_materials_system`] refreshes on the CPU.
+    #[must_use]
+    pub fn has_cpu_wave(&self) -> bool {
+        matches!(self.rgb_gen, RgbGen::Wave(w) if is_cpu_wave(&w))
+            || matches!(self.alpha_gen, AlphaGen::Wave(w) if is_cpu_wave(&w))
     }
 
     /// Returns `true` if this stage cycles multiple `animMap` frames.
@@ -1587,12 +1854,7 @@ impl Q3StageAnimation {
     }
 
     fn color_mod(&self, time_sec: f32) -> Vec4 {
-        let stage = ShaderStage {
-            rgb_gen: self.rgb_gen,
-            alpha_gen: self.alpha_gen,
-            ..ShaderStage::default()
-        };
-        stage_color_mod(&stage, time_sec)
+        gen_color_mod(self.rgb_gen, self.alpha_gen, time_sec)
     }
 }
 
@@ -1646,6 +1908,278 @@ impl Q3MaterialAnimations {
     /// Drops all registered animations (map change).
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+}
+
+/// Returns `true` if a [`Q3EnhancedMaterial`] receives per-instance BSP lightgrid lighting (not
+/// unlit, additive, fullbright or emissive). Mirrors `ModelMaterial::receives_lightgrid`.
+#[must_use]
+pub fn q3_receives_lightgrid(material: &Q3EnhancedMaterial) -> bool {
+    !material.base.unlit
+        && material.base.alpha_mode != AlphaMode::Add
+        && (material.extension.params.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_IS_EMISSIVE)) == 0
+}
+
+/// Returns `true` if a [`StandardMaterial`] receives per-instance BSP lightgrid lighting.
+#[must_use]
+pub fn standard_receives_lightgrid(material: &StandardMaterial) -> bool {
+    !material.unlit && material.alpha_mode != AlphaMode::Add
+}
+
+/// Quantized BSP lightgrid sample shared by every dynamic model instance standing in the same
+/// lightgrid bucket (#206), so identical models keep identical material handles and batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LightgridVariantKey {
+    /// Flat lightgrid tint: 5-bit sRGB per channel (`lighting::quantize_lightgrid_color`).
+    Flat([u8; 3]),
+    /// Visual Lab directional lightgrid (#189): ambient / directed linear colour in `1/256`
+    /// steps and the incoming Bevy-space direction in `1/127` steps.
+    Directional {
+        /// Quantized linear ambient colour.
+        ambient: [u16; 3],
+        /// Quantized linear directed colour.
+        directed: [u16; 3],
+        /// Quantized normalized direction.
+        dir: [i8; 3],
+    },
+}
+
+impl LightgridVariantKey {
+    const LINEAR_STEPS: f32 = 256.0;
+
+    /// Flat-tint key for a lightgrid `tint`.
+    #[must_use]
+    pub fn flat(tint: Color) -> Self {
+        Self::Flat(super::lighting::quantize_lightgrid_color(tint))
+    }
+
+    /// Directional key for a Visual Lab lightgrid sample `(ambient, directed, dir_bevy)`.
+    #[must_use]
+    pub fn directional(ambient: Vec3, directed: Vec3, dir_bevy: Vec3) -> Self {
+        let lin = |v: Vec3| {
+            v.to_array().map(|c| {
+                let c = if c.is_finite() { c.max(0.0) } else { 0.0 };
+                (c * Self::LINEAR_STEPS).round().min(f32::from(u16::MAX)) as u16
+            })
+        };
+        let dir = dir_bevy.normalize_or(Vec3::Y);
+        Self::Directional {
+            ambient: lin(ambient),
+            directed: lin(directed),
+            dir: dir.to_array().map(|c| (c * 127.0).round().clamp(-127.0, 127.0) as i8),
+        }
+    }
+
+    /// De-quantized flat tint (bucket centre), or `None` for directional keys.
+    #[must_use]
+    pub fn flat_tint(self) -> Option<Color> {
+        match self {
+            Self::Flat(q) => Some(Color::srgb(
+                f32::from(q[0]) / 31.0,
+                f32::from(q[1]) / 31.0,
+                f32::from(q[2]) / 31.0,
+            )),
+            Self::Directional { .. } => None,
+        }
+    }
+
+    /// De-quantized `(ambient, directed, dir_bevy)`, or `None` for flat keys.
+    #[must_use]
+    pub fn directional_sample(self) -> Option<(Vec3, Vec3, Vec3)> {
+        match self {
+            Self::Flat(_) => None,
+            Self::Directional {
+                ambient,
+                directed,
+                dir,
+            } => {
+                let lin =
+                    |v: [u16; 3]| Vec3::from_array(v.map(|c| f32::from(c) / Self::LINEAR_STEPS));
+                let d = Vec3::from_array(dir.map(|c| f32::from(c) / 127.0)).normalize_or(Vec3::Y);
+                Some((lin(ambient), lin(directed), d))
+            }
+        }
+    }
+
+    /// Applies this lightgrid sample to a [`Q3EnhancedMaterial`] whose untinted albedo is
+    /// `base_tint` (same uniforms as the per-entity path in `lighting.rs`).
+    pub fn apply_q3(self, material: &mut Q3EnhancedMaterial, base_tint: Color) {
+        let params = &mut material.extension.params;
+        if let Some((amb, dir_col, dir_bevy)) = self.directional_sample() {
+            material.base.base_color = base_tint;
+            params.exp_info.x |= Q3_EXP_DIR_LIGHTGRID;
+            params.exp_lg_ambient = Vec4::new(amb.x, amb.y, amb.z, 1.0);
+            params.exp_lg_directed =
+                Vec4::new(dir_col.x, dir_col.y, dir_col.z, params.exp_lg_directed.w);
+            params.exp_lg_dir = Vec4::new(dir_bevy.x, dir_bevy.y, dir_bevy.z, 0.0);
+        } else if let Some(tint) = self.flat_tint() {
+            params.exp_info.x &= !Q3_EXP_DIR_LIGHTGRID;
+            params.exp_lg_ambient.w = 0.0;
+            material.base.base_color = super::lighting::multiply_srgb_colors(base_tint, tint);
+        }
+    }
+
+    /// Applies this lightgrid sample to a [`StandardMaterial`] (flat tint only; directional
+    /// shading is a [`Q3EnhancedMaterial`] feature).
+    pub fn apply_standard(self, material: &mut StandardMaterial, base_tint: Color) {
+        let tint = self.flat_tint().unwrap_or(Color::WHITE);
+        material.base_color = super::lighting::multiply_srgb_colors(base_tint, tint);
+    }
+}
+
+/// Shared dynamic-model material cache (#206).
+///
+/// - *Templates*: one material per model surface shader, shared across every model, LOD and
+///   instance (`model_material_q3`, `md3_parts_q3`, `misc_gamemodel` LODs).
+/// - *Lightgrid variants*: one clone per `(template, LightgridVariantKey)`, shared by every
+///   instance standing in the same lightgrid bucket, so identical models keep identical
+///   material handles (GPU batching) and bucket changes swap handles instead of mutating and
+///   re-uploading per-entity materials. Unlit / additive / fullbright / emissive templates are
+///   returned as-is.
+/// - A single missing-model placeholder `(mesh, material)`.
+///
+/// Call [`Self::clear`] on map change and [`Self::prune_unused_variants`] periodically.
+#[derive(Resource, Debug, Default)]
+pub struct ModelMaterialCache {
+    q3_templates: HashMap<String, Handle<Q3EnhancedMaterial>>,
+    standard_templates: HashMap<String, Handle<StandardMaterial>>,
+    q3_variants:
+        HashMap<(AssetId<Q3EnhancedMaterial>, LightgridVariantKey), Handle<Q3EnhancedMaterial>>,
+    standard_variants:
+        HashMap<(AssetId<StandardMaterial>, LightgridVariantKey), Handle<StandardMaterial>>,
+    placeholder: Option<(Handle<Mesh>, Handle<StandardMaterial>)>,
+}
+
+impl ModelMaterialCache {
+    /// Normalized cache key of a model surface shader / texture name.
+    #[must_use]
+    pub fn template_key(name: &str) -> String {
+        name.trim().replace('\\', "/").to_ascii_lowercase()
+    }
+
+    /// Cached [`Q3EnhancedMaterial`] template for shader `name`.
+    #[must_use]
+    pub fn q3_template(&self, name: &str) -> Option<Handle<Q3EnhancedMaterial>> {
+        self.q3_templates.get(&Self::template_key(name)).cloned()
+    }
+
+    /// Stores the [`Q3EnhancedMaterial`] template for shader `name`.
+    pub fn insert_q3_template(&mut self, name: &str, handle: Handle<Q3EnhancedMaterial>) {
+        self.q3_templates.insert(Self::template_key(name), handle);
+    }
+
+    /// Cached [`StandardMaterial`] template for (unscripted) texture `name`.
+    #[must_use]
+    pub fn standard_template(&self, name: &str) -> Option<Handle<StandardMaterial>> {
+        self.standard_templates.get(&Self::template_key(name)).cloned()
+    }
+
+    /// Stores the [`StandardMaterial`] template for texture `name`.
+    pub fn insert_standard_template(&mut self, name: &str, handle: Handle<StandardMaterial>) {
+        self.standard_templates.insert(Self::template_key(name), handle);
+    }
+
+    /// Shared lightgrid variant of `template` for `key` (created on first use). Templates that
+    /// do not receive lightgrid lighting (or whose asset is gone) are returned unchanged.
+    pub fn q3_variant(
+        &mut self,
+        template: &Handle<Q3EnhancedMaterial>,
+        key: LightgridVariantKey,
+        materials: &mut Assets<Q3EnhancedMaterial>,
+        animations: &mut Q3MaterialAnimations,
+    ) -> Handle<Q3EnhancedMaterial> {
+        let cache_key = (template.id(), key);
+        if let Some(handle) = self.q3_variants.get(&cache_key) {
+            return handle.clone();
+        }
+        let Some(source) = materials.get(template) else {
+            return template.clone();
+        };
+        if !q3_receives_lightgrid(source) {
+            return template.clone();
+        }
+        let mut variant = source.clone();
+        let base_tint = source.base.base_color;
+        key.apply_q3(&mut variant, base_tint);
+        let handle = materials.add(variant);
+        animations.clone_entry(template, &handle);
+        self.q3_variants.insert(cache_key, handle.clone());
+        handle
+    }
+
+    /// Shared lightgrid variant of a [`StandardMaterial`] `template` for `key`.
+    pub fn standard_variant(
+        &mut self,
+        template: &Handle<StandardMaterial>,
+        key: LightgridVariantKey,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        let cache_key = (template.id(), key);
+        if let Some(handle) = self.standard_variants.get(&cache_key) {
+            return handle.clone();
+        }
+        let Some(source) = materials.get(template) else {
+            return template.clone();
+        };
+        if !standard_receives_lightgrid(source) {
+            return template.clone();
+        }
+        let mut variant = source.clone();
+        let base_tint = source.base_color;
+        key.apply_standard(&mut variant, base_tint);
+        let handle = materials.add(variant);
+        self.standard_variants.insert(cache_key, handle.clone());
+        handle
+    }
+
+    /// Shared debug placeholder (small magenta unlit cube) for models that failed to load.
+    pub fn placeholder(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> (Handle<Mesh>, Handle<StandardMaterial>) {
+        self.placeholder
+            .get_or_insert_with(|| {
+                (
+                    meshes.add(Cuboid::new(8.0, 8.0, 8.0)),
+                    materials.add(StandardMaterial {
+                        base_color: Color::srgb(1.0, 0.0, 1.0),
+                        unlit: true,
+                        ..default()
+                    }),
+                )
+            })
+            .clone()
+    }
+
+    /// Number of cached templates (Q3 + standard).
+    #[must_use]
+    pub fn template_count(&self) -> usize {
+        self.q3_templates.len() + self.standard_templates.len()
+    }
+
+    /// Number of cached lightgrid variants (Q3 + standard).
+    #[must_use]
+    pub fn variant_count(&self) -> usize {
+        self.q3_variants.len() + self.standard_variants.len()
+    }
+
+    /// Drops lightgrid variants no entity references any more (the cache holds the only
+    /// strong handle), letting Bevy free the material assets.
+    pub fn prune_unused_variants(&mut self) {
+        fn in_use<A: Asset>(handle: &Handle<A>) -> bool {
+            match handle {
+                Handle::Strong(arc) => Arc::strong_count(arc) > 1,
+                Handle::Uuid(..) => true,
+            }
+        }
+        self.q3_variants.retain(|_, h| in_use(h));
+        self.standard_variants.retain(|_, h| in_use(h));
+    }
+
+    /// Drops every cached handle (map change / disconnect).
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }
 
@@ -1766,10 +2300,10 @@ pub fn sync_lightmap_debug_system(
     }
 }
 
-/// Per-frame system updating CPU-evaluated `Q3EnhancedMaterial` animations (wave `rgbGen` /
-/// `alphaGen` and `animMap` frame switches) and synchronizing preset exposure/water-quality
-/// changes live. Pure-GPU animated materials (`tcMod`, water) read `globals.time` directly in
-/// `q3_enhanced.wgsl` and require zero CPU mutations per frame.
+/// Per-frame system updating CPU-evaluated `Q3EnhancedMaterial` animations (`animMap` frame
+/// switches and `noise` waves) and synchronizing preset exposure/water-quality/grading changes
+/// live. GPU-animated materials (`tcMod`, water, `sin`/`triangle`/`square`/`sawtooth` waves)
+/// read `globals.time` directly in `q3_enhanced.wgsl` and require zero CPU mutations per frame.
 pub fn update_q3_materials_system(
     time: Res<Time>,
     settings: Res<RenderSettings>,
@@ -1781,12 +2315,11 @@ pub fn update_q3_materials_system(
     if settings.is_changed() {
         let lightmap_exposure = settings.lightmap_exposure();
         let water_quality = settings.water_quality();
-        let preset = settings.preset;
 
         scratch_ids.clear();
         for (id, material) in materials.iter() {
             let p = &material.extension.params;
-            let want_flags = with_et_gamma_light(p.flags, preset);
+            let want_flags = preset_shader_flags(p.flags, &settings);
             if p.runtime.y != 1.0
                 || p.runtime.z != water_quality
                 || p.light_params.x != lightmap_exposure
@@ -1802,7 +2335,7 @@ pub fn update_q3_materials_system(
                 material.extension.params.runtime.z = water_quality;
                 material.extension.params.light_params.x = lightmap_exposure;
                 material.extension.params.flags =
-                    with_et_gamma_light(material.extension.params.flags, preset);
+                    preset_shader_flags(material.extension.params.flags, &settings);
                 material.base.lightmap_exposure = lightmap_exposure;
             }
         }
@@ -1819,7 +2352,10 @@ pub fn update_q3_materials_system(
             continue;
         };
 
-        let base_color = anim.base.has_wave().then(|| anim.base.color_mod(elapsed));
+        let base_color = anim
+            .base
+            .has_cpu_wave()
+            .then(|| anim.base.color_mod(elapsed));
         let base_color_changed =
             base_color.is_some_and(|c| c != mat_ref.extension.params.base_color_mod);
         let base_next_frame = anim
@@ -1833,7 +2369,7 @@ pub fn update_q3_materials_system(
         let mut any_layer_changed = false;
 
         for (index, layer) in anim.layers.iter().enumerate().take(Q3_MAX_STAGE_LAYERS) {
-            if layer.has_wave() {
+            if layer.has_cpu_wave() {
                 let c = layer.color_mod(elapsed);
                 if c != mat_ref.extension.params.layers[index].color {
                     layer_colors[index] = Some(c);
@@ -2402,5 +2938,379 @@ mod tests {
             restored.extension.params.layers[0].modes.z & Q3_LAYER_ACTIVE,
             0
         );
+    }
+
+    fn build_test_material(
+        shader: &ShaderDef,
+        has_lightmap: bool,
+        settings: &RenderSettings,
+    ) -> Q3EnhancedMaterial {
+        build_q3_enhanced_material(Q3MaterialBuildInputs {
+            shader,
+            diffuse_texture: Handle::default(),
+            normal_texture: None,
+            roughness_texture: None,
+            height_texture: None,
+            diffuse_dims: None,
+            has_lightmap,
+            settings,
+            layer_textures: Default::default(),
+        })
+    }
+
+    fn key_of(material: &Q3EnhancedMaterial) -> Q3EnhancedKey {
+        Q3EnhancedKey::from(&material.extension)
+    }
+
+    #[test]
+    fn specialization_key_selects_lean_permutations() {
+        let enhanced = RenderSettings::default();
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+
+        // Plain lightmapped opaque wall: no shader defs -> no `discard`, no extra layer
+        // bindings, no gamma / water / Visual Lab code.
+        let wall = ShaderLibrary::default_for_texture("textures/test/plain");
+        let key = key_of(&build_test_material(&wall, true, &enhanced));
+        assert_eq!(key, Q3EnhancedKey::default());
+        assert_eq!(key.shader_defs().count(), 0);
+
+        // Multi-stage terrain composites extra layers.
+        let lib = library(TERRAIN_SCRIPT);
+        let terrain = lib.get("textures/mp_siwa/lmterrain_0to1").expect("terrain");
+        let key = key_of(&build_test_material(terrain, true, &enhanced));
+        assert_eq!(key.bits, Q3EnhancedKey::EXTRA_LAYERS);
+        assert_eq!(key.shader_defs().collect::<Vec<_>>(), ["Q3_EXTRA_LAYERS"]);
+
+        // Classic baked surfaces use ET gamma-space light and SDR in-shader grading.
+        let key = key_of(&build_test_material(&wall, true, &classic));
+        assert!(key.contains(Q3EnhancedKey::CLASSIC_GAMMA | Q3EnhancedKey::SDR_GRADING));
+        assert!(!key.contains(Q3EnhancedKey::DISTANCE_CULL));
+
+        // Alpha-tested fences rely on Bevy's `MAY_DISCARD`, never on `Q3_DISTANCE_CULL`.
+        let mut fences = ShaderLibrary::new();
+        fences.add_script(
+            r"
+            textures/test/fence
+            {
+                cull none
+                { map textures/test/fence.tga
+                  alphaFunc GE128 }
+            }
+            textures/test/grass
+            {
+                distanceCull 256 1024 0.49
+                { map textures/test/grass.tga
+                  alphaFunc GE128 }
+            }
+            textures/test/pool
+            {
+                surfaceparm water
+                surfaceparm trans
+                { map textures/test/water.tga
+                  blendFunc blend
+                  rgbGen wave sin 0.8 0.2 0 0.5 }
+            }
+            ",
+        );
+        let fence = fences.get("textures/test/fence").expect("fence");
+        assert_eq!(
+            key_of(&build_test_material(fence, false, &enhanced)),
+            Q3EnhancedKey::default()
+        );
+        let grass = fences.get("textures/test/grass").expect("grass");
+        assert!(grass.distance_cull.is_some());
+        let key = key_of(&build_test_material(grass, false, &enhanced));
+        assert!(key.contains(Q3EnhancedKey::DISTANCE_CULL));
+
+        // Water: Fresnel block, default scroll (tcMod) and a GPU-evaluated wave.
+        let pool = fences.get("textures/test/pool").expect("pool");
+        let key = key_of(&build_test_material(pool, false, &enhanced));
+        assert!(key.contains(
+            Q3EnhancedKey::WATER_OR_GLASS | Q3EnhancedKey::TC_MOD | Q3EnhancedKey::GPU_WAVES
+        ));
+
+        // Visual Lab flags re-specialize into the experimental permutation.
+        let mut lab = build_test_material(&wall, true, &enhanced);
+        lab.extension.params.exp_info.x = Q3_EXP_MICRO_DETAIL;
+        assert_eq!(key_of(&lab).bits, Q3EnhancedKey::VISUAL_LAB);
+
+        // Every shader def is consumed by `q3_enhanced.wgsl`.
+        for (_, def) in Q3EnhancedKey::SHADER_DEFS {
+            assert!(
+                Q3_ENHANCED_SHADER_SOURCE
+                    .lines()
+                    .any(|l| l.trim_start().starts_with("@if(") && l.contains(def)),
+                "{def} unused by q3_enhanced.wgsl"
+            );
+        }
+    }
+
+    #[test]
+    fn preset_flags_toggle_sdr_grading_only_for_sdr_presets() {
+        let classic = RenderSettings::with_preset(VisualPreset::Classic);
+        assert!(classic.sdr_shader_grading());
+        assert_ne!(preset_shader_flags(0, &classic) & Q3_FLAG_SDR_GRADING, 0);
+        let mut neutral = classic.clone();
+        neutral.brightness_graded = false;
+        assert_eq!(preset_shader_flags(Q3_FLAG_SDR_GRADING, &neutral), 0);
+        let enhanced = RenderSettings::default();
+        assert_eq!(preset_shader_flags(Q3_FLAG_SDR_GRADING, &enhanced), 0);
+    }
+
+    #[test]
+    fn gpu_waves_match_cpu_wave_evaluation() {
+        for func in [
+            WaveFunc::Sin,
+            WaveFunc::Triangle,
+            WaveFunc::Square,
+            WaveFunc::Sawtooth,
+            WaveFunc::InverseSawtooth,
+        ] {
+            let wave = WaveForm {
+                func,
+                base: 0.4,
+                amplitude: 0.7,
+                phase: 0.13,
+                freq: 1.7,
+            };
+            let (funcs, rgb, alpha) = stage_gpu_waves(RgbGen::Wave(wave), AlphaGen::Wave(wave));
+            assert_eq!(funcs & 0xF, gpu_wave_code(func));
+            assert_eq!(funcs >> 4, gpu_wave_code(func));
+            for step in 0..40 {
+                let t = step as f32 * 0.037;
+                let cpu = gen_color_mod(RgbGen::Wave(wave), AlphaGen::Wave(wave), t);
+                assert!((gpu_wave_reference(funcs & 0xF, rgb, t) - cpu.x).abs() < 1e-4);
+                assert!((gpu_wave_reference(funcs >> 4, alpha, t) - cpu.w).abs() < 1e-4);
+            }
+        }
+
+        // Base and layer waves are uploaded once; only `noise` stays on the CPU.
+        let lib = library(TERRAIN_SCRIPT);
+        let flame = lib.get("textures/sfx/wilsflame1").expect("flame");
+        let u = extract_q3_uniform(flame, false, &RenderSettings::default());
+        assert_eq!(u.wave_funcs.x & 0xF, Q3_WAVE_INVERSE_SAWTOOTH);
+        assert_eq!(u.wave_funcs.y & 0xF, Q3_WAVE_SIN);
+        assert_eq!(u.rgb_waves[1], Vec4::new(0.6, 0.2, 0.0, 0.6));
+        let plan = plan_stage_layers(flame);
+        let glow = Q3StageAnimation::new(plan.layers[0], Vec::new());
+        assert!(glow.has_wave());
+        assert!(!glow.has_cpu_wave());
+        assert!(!glow.is_animated(), "GPU waves never mutate the material asset");
+        let noise = Q3StageAnimation {
+            rgb_gen: RgbGen::Wave(WaveForm {
+                func: WaveFunc::Noise,
+                base: 0.5,
+                amplitude: 0.5,
+                phase: 0.0,
+                freq: 1.0,
+            }),
+            ..Q3StageAnimation::default()
+        };
+        assert!(noise.has_cpu_wave() && noise.is_animated());
+        assert_eq!(
+            stage_gpu_waves(noise.rgb_gen, noise.alpha_gen).0,
+            Q3_WAVE_NONE
+        );
+
+        // A wave-only material registers no CPU animation.
+        let mut anims = Q3MaterialAnimations::default();
+        anims.register(
+            &Handle::default(),
+            Q3MaterialAnimation {
+                base: Q3StageAnimation::default(),
+                layers: vec![glow],
+            },
+        );
+        assert!(anims.entries.is_empty());
+    }
+
+    /// CPU mirror of `q3_srgb_encode` in `q3_enhanced.wgsl`.
+    fn srgb_encode(c: Vec3) -> Vec3 {
+        Vec3::from_array(c.max(Vec3::ZERO).to_array().map(|x| {
+            if x <= 0.003_130_8 {
+                x * 12.92
+            } else {
+                1.055 * x.powf(1.0 / 2.4) - 0.055
+            }
+        }))
+    }
+
+    /// CPU mirror of `q3_srgb_decode` in `q3_enhanced.wgsl`.
+    fn srgb_decode(c: Vec3) -> Vec3 {
+        Vec3::from_array(c.max(Vec3::ZERO).to_array().map(|x| {
+            if x <= 0.040_45 {
+                x / 12.92
+            } else {
+                ((x + 0.055) / 1.055).powf(2.4)
+            }
+        }))
+    }
+
+    #[test]
+    fn single_gamma_encode_composite_matches_per_layer_round_trip() {
+        use etgold_shader::eval::apply_blend;
+
+        let funcs = [
+            BlendFunc {
+                src: BlendFactor::SrcAlpha,
+                dst: BlendFactor::OneMinusSrcAlpha,
+            },
+            BlendFunc {
+                src: BlendFactor::DstColor,
+                dst: BlendFactor::SrcColor,
+            },
+            BlendFunc {
+                src: BlendFactor::DstColor,
+                dst: BlendFactor::Zero,
+            },
+            BlendFunc {
+                src: BlendFactor::OneMinusDstColor,
+                dst: BlendFactor::One,
+            },
+        ];
+        let samples = [0.0_f32, 0.002, 0.03, 0.18, 0.5, 0.77, 1.0];
+        for (i, &a) in samples.iter().enumerate() {
+            for (j, &b) in samples.iter().enumerate() {
+                let base = Vec4::new(a, b, samples[(i + j) % samples.len()], 0.8);
+                let srcs = [
+                    Vec4::new(b, a, 0.4, samples[j]),
+                    Vec4::new(0.9, b, a, 1.0),
+                    Vec4::new(a * 0.5, 0.25, b, 0.3),
+                    Vec4::new(0.1, a, 0.6, 0.7),
+                ];
+
+                // Old shader: encode dst + src, blend, decode on every layer.
+                let mut old = base;
+                for (func, src) in funcs.iter().zip(srcs) {
+                    let src_g = srgb_encode(src.truncate()).extend(src.w);
+                    let dst_g = srgb_encode(old.truncate()).extend(old.w);
+                    let blended = apply_blend(Some(*func), src_g, dst_g);
+                    old = srgb_decode(blended.truncate()).extend(old.w);
+                }
+
+                // New shader: encode the composite once, stay in gamma, decode once.
+                let mut g = srgb_encode(base.truncate()).extend(base.w);
+                for (func, src) in funcs.iter().zip(srcs) {
+                    let src_g = srgb_encode(src.truncate()).extend(src.w);
+                    g = apply_blend(Some(*func), src_g, g).truncate().extend(g.w);
+                }
+                let new = srgb_decode(g.truncate()).extend(g.w);
+                assert!(
+                    (old - new).abs().max_element() < 1e-4,
+                    "base {base:?}: old {old:?} new {new:?}"
+                );
+                // Classic reuses the gamma composite instead of re-encoding the decoded one.
+                assert!((srgb_encode(new.truncate()) - g.truncate()).abs().max_element() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn model_material_cache_shares_templates_variants_and_placeholder() {
+        let settings = RenderSettings::default();
+        let lib = library(
+            r"
+            models/test/body
+            {
+                { map models/test/body.tga
+                  rgbGen lightingDiffuse }
+            }
+            ",
+        );
+        let body = lib.get("models/test/body").expect("body");
+        let flames = library(TERRAIN_SCRIPT);
+        let flame = flames.get("textures/sfx/wilsflame1").expect("flame");
+
+        let mut q3 = Assets::<Q3EnhancedMaterial>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut meshes = Assets::<Mesh>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut cache = ModelMaterialCache::default();
+
+        // Templates are shared across models / LODs (case-insensitive shader names).
+        let template = q3.add(build_test_material(body, false, &settings));
+        cache.insert_q3_template("models/test/body", template.clone());
+        assert_eq!(cache.q3_template("Models\\Test\\Body "), Some(template.clone()));
+        assert!(cache.q3_template("models/test/head").is_none());
+
+        // Instances in the same lightgrid bucket share one variant handle.
+        let warm = Color::srgb(0.8, 0.6, 0.4);
+        let key = LightgridVariantKey::flat(warm);
+        let a = cache.q3_variant(&template, key, &mut q3, &mut anims);
+        let b = cache.q3_variant(
+            &template,
+            LightgridVariantKey::flat(Color::srgb(0.805, 0.6, 0.4)),
+            &mut q3,
+            &mut anims,
+        );
+        assert_eq!(a, b);
+        assert_ne!(a, template);
+        let dark = cache.q3_variant(
+            &template,
+            LightgridVariantKey::flat(Color::srgb(0.1, 0.1, 0.1)),
+            &mut q3,
+            &mut anims,
+        );
+        assert_ne!(a, dark);
+        assert_eq!(q3.len(), 3);
+        assert_eq!(cache.variant_count(), 2);
+        // Variant albedo is the template tint times the bucket centre; template untouched.
+        let expected = super::super::lighting::multiply_srgb_colors(
+            Color::WHITE,
+            key.flat_tint().expect("flat"),
+        );
+        assert_eq!(q3.get(&a).expect("variant").base.base_color, expected);
+        assert_eq!(
+            q3.get(&template).expect("template").base.base_color,
+            Color::WHITE
+        );
+
+        // Directional (Visual Lab #189) keys are deterministic and enable the shading flag.
+        let dir_key = LightgridVariantKey::directional(
+            Vec3::new(0.2, 0.25, 0.3),
+            Vec3::new(0.9, 0.8, 0.6),
+            Vec3::new(0.3, 0.9, 0.1),
+        );
+        assert_eq!(
+            dir_key,
+            LightgridVariantKey::directional(
+                Vec3::new(0.2, 0.25, 0.3),
+                Vec3::new(0.9, 0.8, 0.6),
+                Vec3::new(0.3, 0.9, 0.1),
+            )
+        );
+        let lit = cache.q3_variant(&template, dir_key, &mut q3, &mut anims);
+        let lit_mat = q3.get(&lit).expect("directional variant");
+        assert_ne!(lit_mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert!((lit_mat.extension.params.exp_lg_directed.x - 0.9).abs() < 1e-2);
+
+        // Additive / fullbright templates are never cloned.
+        let glow = q3.add(build_test_material(flame, false, &settings));
+        assert_eq!(cache.q3_variant(&glow, key, &mut q3, &mut anims), glow);
+
+        // Standard materials follow the same sharing rules.
+        let std_template = std_mats.add(StandardMaterial::default());
+        cache.insert_standard_template("models/test/skin.tga", std_template.clone());
+        let s1 = cache.standard_variant(&std_template, key, &mut std_mats);
+        let s2 = cache.standard_variant(&std_template, key, &mut std_mats);
+        assert_eq!(s1, s2);
+        assert_eq!(std_mats.len(), 2);
+
+        // One shared placeholder for every missing model.
+        let p1 = cache.placeholder(&mut meshes, &mut std_mats);
+        let p2 = cache.placeholder(&mut meshes, &mut std_mats);
+        assert_eq!(p1, p2);
+        assert_eq!(meshes.len(), 1);
+
+        // Variants nobody references any more are pruned; referenced ones survive.
+        drop((b, dark, lit, s2));
+        cache.prune_unused_variants();
+        assert_eq!(cache.variant_count(), 2, "`a` and `s1` are still referenced");
+        drop((a, s1));
+        cache.prune_unused_variants();
+        assert_eq!(cache.variant_count(), 0);
+        assert_eq!(cache.template_count(), 2);
+        cache.clear();
+        assert_eq!(cache.template_count(), 0);
     }
 }
