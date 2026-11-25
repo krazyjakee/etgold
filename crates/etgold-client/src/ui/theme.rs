@@ -4,6 +4,8 @@ use bevy::prelude::Color;
 use bevy_egui::egui;
 use etgold_cvar::{EtColor, parse_color_spans};
 
+use crate::audio::{UiAudioCue, queue_egui_ui_audio};
+
 /// Deep olive-charcoal backdrop (`#131712`).
 pub const BG_DARK: Color = Color::srgb_u8(0x13, 0x17, 0x12);
 /// Tactical panel surface (`#191e17`).
@@ -287,9 +289,41 @@ pub fn et_subwindow(ui: &mut egui::Ui, title: &str, add_body: impl FnOnce(&mut e
     et_subwindow_with_header(ui, title, |_| {}, add_body);
 }
 
-/// Draws an ET:Legacy framed rectangular `BUTTON` (`ui/menumacros.h` `BUTTON`).
+/// Classifies a button label into its authentic W:ET click cue (`sound/menu/cancel.wav` for
+/// cancel/back/close actions, `sound/menu/select.wav` otherwise).
+#[must_use]
+pub fn classify_button_click_cue(label: &str) -> UiAudioCue {
+    let upper = label.trim().to_ascii_uppercase();
+    if matches!(upper.as_str(), "CANCEL" | "BACK" | "CLOSE" | "NO" | "X")
+        || upper.starts_with("CANCEL ")
+    {
+        UiAudioCue::Cancel
+    } else {
+        UiAudioCue::Select
+    }
+}
+
+/// Wires authentic W:ET hover (`sound/menu/filter.wav`) and click (`select.wav` / `cancel.wav`)
+/// audio cues onto an `egui::Response`, queueing them on `ui.ctx()` for the audio runtime.
+pub fn wire_ui_button_audio(ui: &egui::Ui, response: &egui::Response, click_cue: UiAudioCue) {
+    let hover_key = response.id.with("et_ui_audio_hovered");
+    let hovered = response.hovered();
+    let was_hovered = ui.ctx().data_mut(|data| {
+        let prev = data.get_temp::<bool>(hover_key).unwrap_or(false);
+        data.insert_temp(hover_key, hovered);
+        prev
+    });
+    if response.clicked() {
+        queue_egui_ui_audio(ui.ctx(), click_cue);
+    } else if hovered && !was_hovered {
+        queue_egui_ui_audio(ui.ctx(), UiAudioCue::Hover);
+    }
+}
+
+/// Draws an ET:Legacy framed rectangular `BUTTON` (`ui/menumacros.h` `BUTTON`) with automatic
+/// W:ET hover and click/cancel UI audio cues.
 pub fn et_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    ui.add(
+    let response = ui.add(
         egui::Button::new(
             egui::RichText::new(label)
                 .strong()
@@ -300,12 +334,33 @@ pub fn et_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Resp
         .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
         .corner_radius(egui::CornerRadius::ZERO)
         .min_size(size),
-    )
+    );
+    wire_ui_button_audio(ui, &response, classify_button_click_cue(label));
+    response
 }
 
-/// Draws an accented ET:Legacy primary CTA button (`PLAY`, `JOIN SERVER`, `OK`).
+/// Draws an ET:Legacy cancel/back button explicitly wired to `sound/menu/cancel.wav`.
+pub fn et_cancel_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
+    let response = ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .strong()
+                .size(12.5)
+                .color(egui_colors::ET_TEXT_BUTTON),
+        )
+        .fill(egui_colors::ET_BUTTON_BG)
+        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .min_size(size),
+    );
+    wire_ui_button_audio(ui, &response, UiAudioCue::Cancel);
+    response
+}
+
+/// Draws an accented ET:Legacy primary CTA button (`PLAY`, `JOIN SERVER`, `OK`) with automatic
+/// W:ET hover and selection UI audio cues.
 pub fn et_primary_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    ui.add(
+    let response = ui.add(
         egui::Button::new(
             egui::RichText::new(label)
                 .strong()
@@ -316,7 +371,47 @@ pub fn et_primary_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> eg
         .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
         .corner_radius(egui::CornerRadius::ZERO)
         .min_size(size),
-    )
+    );
+    wire_ui_button_audio(ui, &response, UiAudioCue::Select);
+    response
+}
+
+/// Draws an ET:Legacy tab button with automatic W:ET hover and selection UI audio cues.
+pub fn et_tab_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    active: bool,
+    size: egui::Vec2,
+) -> egui::Response {
+    let fill = if active {
+        egui_colors::ET_COLUMN_ACTIVE
+    } else {
+        egui_colors::ET_TAB_BG
+    };
+    let stroke_color = if active {
+        egui_colors::ACCENT_GOLD
+    } else {
+        egui_colors::ET_BORDER
+    };
+    let text_color = if active {
+        egui_colors::TEXT_PARCHMENT
+    } else {
+        egui_colors::ET_TEXT_BUTTON
+    };
+    let response = ui.add(
+        egui::Button::new(
+            egui::RichText::new(label)
+                .strong()
+                .size(12.0)
+                .color(text_color),
+        )
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke_color))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .min_size(size),
+    );
+    wire_ui_button_audio(ui, &response, UiAudioCue::Select);
+    response
 }
 
 /// Builds an [`egui::text::LayoutJob`] rendering Quake / W:ET `^0`–`^z` colored spans cleanly.
@@ -384,5 +479,25 @@ mod tests {
         }
         assert!(et_ingame_frame().fill.a() > et_menu_frame().fill.a());
         assert!(et_menu_frame().fill.a() > et_subwindow_frame().fill.a());
+    }
+
+    #[test]
+    fn button_click_classification_and_egui_audio_queue_roundtrip() {
+        assert_eq!(classify_button_click_cue("BACK"), UiAudioCue::Cancel);
+        assert_eq!(classify_button_click_cue("Cancel Download"), UiAudioCue::Cancel);
+        assert_eq!(classify_button_click_cue("Close"), UiAudioCue::Cancel);
+        assert_eq!(classify_button_click_cue("NO"), UiAudioCue::Cancel);
+        assert_eq!(classify_button_click_cue("X"), UiAudioCue::Cancel);
+        assert_eq!(classify_button_click_cue("PLAY"), UiAudioCue::Select);
+        assert_eq!(classify_button_click_cue("JOIN SERVER"), UiAudioCue::Select);
+
+        let ctx = egui::Context::default();
+        queue_egui_ui_audio(&ctx, UiAudioCue::Hover);
+        queue_egui_ui_audio(&ctx, UiAudioCue::Select);
+        assert_eq!(
+            crate::audio::drain_egui_ui_audio(&ctx),
+            vec![UiAudioCue::Hover, UiAudioCue::Select]
+        );
+        assert!(crate::audio::drain_egui_ui_audio(&ctx).is_empty());
     }
 }

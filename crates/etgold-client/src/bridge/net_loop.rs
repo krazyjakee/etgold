@@ -368,6 +368,25 @@ pub fn print_console(console: &mut MessageWriter<ConsolePrintEvent>, text: &str)
 // Systems
 // ---------------------------------------------------------------------------------------------
 
+/// Audio parameters used by [`net_receive_system`] for server music updates and disconnect
+/// cleanup.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct NetAudioParams<'w> {
+    /// Background music commands (`CS_MUSIC`, `CS_MUSIC_QUEUE`, `mu_*`, `snd_fade`).
+    pub music: MessageWriter<'w, crate::audio::MusicCommand>,
+    /// Clears entity looping and channel sounds on disconnect.
+    pub clear_sounds: MessageWriter<'w, crate::audio::ClearLoopingSoundsEvent>,
+    /// Active map `.sps` speakers, cleared on disconnect.
+    pub speakers: Option<ResMut<'w, crate::audio::ScriptSpeakers>>,
+}
+
+/// Parses live server commands affecting music, including mid-match `cs 2` (`CS_MUSIC`),
+/// `cs 27` (`CS_MUSIC_QUEUE`), and `mu_*` / `snd_fade` / `rockandroll`.
+#[must_use]
+pub fn music_command_for_server_command(command: &str) -> Option<crate::audio::MusicCommand> {
+    crate::audio::parse_music_server_command(command)
+}
+
 /// `PreUpdate`: cvar sync, socket poll, and event routing into the cgame.
 #[allow(clippy::too_many_arguments)]
 pub fn net_receive_system(
@@ -379,7 +398,7 @@ pub fn net_receive_system(
     mut netgraph: ResMut<NetGraphHistory>,
     mut browser: ResMut<ServerBrowserState>,
     mut load_map: MessageWriter<LoadMapRequest>,
-    mut music: MessageWriter<crate::audio::MusicCommand>,
+    mut audio: NetAudioParams<'_>,
     mut ui_cmds: MessageWriter<crate::ui::stats::UiServerCommand>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut connection_ui: ResMut<ConnectionUiState>,
@@ -421,8 +440,11 @@ pub fn net_receive_system(
                     info!(?profile, "server protocol dialect detected");
                 }
                 ClientEvent::Gamestate(gs) => {
+                    audio
+                        .music
+                        .write(crate::audio::MusicCommand::Stop { fade_out_ms: 0 });
                     for m in crate::audio::music_from_configstrings(&gs.configstrings) {
-                        music.write(m);
+                        audio.music.write(m);
                     }
                     let mut engine = CvarEngine {
                         cvars: &cvars.0,
@@ -491,8 +513,8 @@ pub fn net_receive_system(
                 }
                 ClientEvent::ServerCommand { command, .. } => {
                     ui_cmds.write(crate::ui::stats::UiServerCommand(command.clone()));
-                    if let Some(m) = crate::audio::parse_music_server_command(&command) {
-                        music.write(m);
+                    if let Some(m) = music_command_for_server_command(&command) {
+                        audio.music.write(m);
                     }
                     match session.cgame.on_server_command(&command) {
                         Ok(out) => session.link.pending_output.extend(out),
@@ -587,6 +609,17 @@ pub fn net_receive_system(
         let www_disconnect = session.download.reconnect_after && session.download.is_active();
         let missing = std::mem::take(&mut session.link.missing_paks);
         reset_game(session);
+        if let Some(speakers) = audio.speakers.as_deref_mut() {
+            speakers.clear(&mut commands);
+        }
+        audio
+            .clear_sounds
+            .write(crate::audio::ClearLoopingSoundsEvent);
+        if was_live {
+            audio
+                .music
+                .write(crate::audio::MusicCommand::Stop { fade_out_ms: 0 });
+        }
         print_console(&mut console, &reason);
         if www_disconnect {
             return;
@@ -1100,5 +1133,44 @@ mod tests {
         let (family, target) = family_and_target(&CmdArgs::tokenize("ping"));
         assert_eq!(family, AddressFamily::Any);
         assert!(target.is_none());
+    }
+
+    #[test]
+    fn live_music_configstring_server_commands_are_routed() {
+        use crate::audio::MusicCommand;
+
+        assert_eq!(
+            music_command_for_server_command("cs 2 \"sound/music/intro.wav sound/music/loop.wav\""),
+            Some(MusicCommand::Start {
+                intro: "sound/music/intro.wav".to_owned(),
+                loop_track: "sound/music/loop.wav".to_owned(),
+                fade_in_ms: 0,
+            })
+        );
+        assert_eq!(
+            music_command_for_server_command("cs 2 \"sound/music/oasis.wav\""),
+            Some(MusicCommand::Start {
+                intro: "sound/music/oasis.wav".to_owned(),
+                loop_track: "sound/music/oasis.wav".to_owned(),
+                fade_in_ms: 0,
+            })
+        );
+        assert_eq!(
+            music_command_for_server_command("cs 2 \"\""),
+            Some(MusicCommand::Stop { fade_out_ms: 0 })
+        );
+        assert_eq!(
+            music_command_for_server_command("cs 27 \"sound/music/next_loop.wav\""),
+            Some(MusicCommand::Queue {
+                track: "sound/music/next_loop.wav".to_owned(),
+            })
+        );
+        assert_eq!(
+            music_command_for_server_command("cs 27 \"\""),
+            Some(MusicCommand::Queue {
+                track: String::new(),
+            })
+        );
+        assert!(music_command_for_server_command("cs 3 \"non-music\"").is_none());
     }
 }

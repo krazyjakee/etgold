@@ -24,6 +24,8 @@ use bevy::prelude::*;
 use bevy_seedling::SeedlingCorePlugin;
 use bevy_seedling::prelude::{DefaultSpatialScale, SeedlingPlugins};
 
+use crate::cmd::CmdSystems;
+
 pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
     AudioBus, AudioBusVolumes, AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool,
@@ -42,7 +44,10 @@ pub use playback::{
     handle_clear_looping_sounds, handle_play_sound_events, play_sound_from_cgame,
     resolve_vsay_sound_path,
 };
-pub use runtime::MusicPlayer;
+pub use runtime::{
+    MENU_MUSIC_TRACK, MusicPlayer, PendingUiAudio, UiAudioCue, drain_egui_ui_audio,
+    is_menu_music_screen, queue_egui_ui_audio,
+};
 pub use scripts::{AudioRng, SoundScripts};
 pub use speakers::{ScriptSpeakerCommand, ScriptSpeakers, SpeakerAction, SpeakerScriptLoad};
 pub use voice::{VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers};
@@ -77,6 +82,7 @@ impl Plugin for EtAudioPlugin {
             .init_resource::<VoiceChatLists>()
             .init_resource::<VoiceSpriteTimers>()
             .init_resource::<MusicPlayer>()
+            .init_resource::<PendingUiAudio>()
             .init_resource::<AnnouncerState>()
             .init_resource::<AudioRng>()
             .add_message::<PlaySoundEvent>()
@@ -101,20 +107,22 @@ impl Plugin for EtAudioPlugin {
                         settings::sync_volume_cvars,
                         settings::update_focus_mute,
                         settings::apply_output_device,
+                        runtime::clear_sound_cache_on_vfs_change,
                         runtime::load_voice_lists,
                         runtime::run_announcer,
-                        runtime::handle_say_player_class,
+                        runtime::handle_say_player_class.after(CmdSystems::Execute),
                     ),
                     (
                         runtime::load_map_audio_scripts,
                         runtime::play_announcer_events,
+                        runtime::flush_pending_ui_audio,
                         playback::handle_clear_looping_sounds,
                         playback::update_sound_entity_origins,
                         playback::follow_entity_sounds,
                         playback::handle_play_sound_events,
                         runtime::handle_voice_chats,
                         runtime::tick_script_speakers,
-                        runtime::drive_music,
+                        runtime::drive_music.after(CmdSystems::Execute),
                         buses::sync_bus_volumes,
                     )
                         .chain(),

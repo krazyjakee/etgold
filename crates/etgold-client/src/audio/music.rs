@@ -93,7 +93,11 @@ pub fn parse_music_server_command(command: &str) -> Option<MusicCommand> {
         }),
         "cs" => {
             let index = args.argv(1).parse::<u16>().ok()?;
-            music_from_configstring(index, &args.args_from(2))
+            let value = args.args_from(2);
+            if index == CS_MUSIC && value.trim().is_empty() {
+                return Some(MusicCommand::Stop { fade_out_ms: 0 });
+            }
+            music_from_configstring(index, &value)
         }
         _ => None,
     }
@@ -104,10 +108,18 @@ pub fn parse_music_server_command(command: &str) -> Option<MusicCommand> {
 pub fn music_from_configstring(index: u16, value: &str) -> Option<MusicCommand> {
     let args = CmdArgs::tokenize(value);
     match index {
-        CS_MUSIC => (!args.argv(0).is_empty()).then(|| MusicCommand::Start {
-            intro: args.argv(0).to_owned(),
-            loop_track: args.argv(1).to_owned(),
-            fade_in_ms: 0,
+        CS_MUSIC => (!args.argv(0).is_empty()).then(|| {
+            let intro = args.argv(0).to_owned();
+            let loop_track = if args.argv(1).is_empty() {
+                intro.clone()
+            } else {
+                args.argv(1).to_owned()
+            };
+            MusicCommand::Start {
+                intro,
+                loop_track,
+                fade_in_ms: 0,
+            }
         }),
         CS_MUSIC_QUEUE => Some(MusicCommand::Queue {
             track: args.argv(0).to_owned(),
@@ -352,6 +364,24 @@ mod tests {
                 intro: "a.wav".into(),
                 loop_track: "b.wav".into(),
                 fade_in_ms: 0
+            })
+        );
+        assert_eq!(
+            parse_music_server_command("cs 2 \"sound/music/solo.wav\""),
+            Some(MusicCommand::Start {
+                intro: "sound/music/solo.wav".into(),
+                loop_track: "sound/music/solo.wav".into(),
+                fade_in_ms: 0
+            })
+        );
+        assert_eq!(
+            parse_music_server_command("cs 2 \"\""),
+            Some(MusicCommand::Stop { fade_out_ms: 0 })
+        );
+        assert_eq!(
+            parse_music_server_command("cs 27 \"\""),
+            Some(MusicCommand::Queue {
+                track: String::new()
             })
         );
         assert!(parse_music_server_command("cs 3 hello").is_none());
