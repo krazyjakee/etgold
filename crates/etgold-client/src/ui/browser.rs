@@ -45,7 +45,13 @@ pub fn render_main_menu_and_browser_system(
 
     match *screen.get() {
         UiScreen::MainMenu => {
-            render_main_menu(ctx, &mut next_screen, &mut overlays, &mut app_exit, &mut console_cmds);
+            render_main_menu(
+                ctx,
+                &mut next_screen,
+                &mut overlays,
+                &mut app_exit,
+                &mut console_cmds,
+            );
         }
         UiScreen::ServerBrowser => {
             render_server_browser(
@@ -117,7 +123,10 @@ fn render_main_menu(
 
                 ui.add_space(6.0);
                 if ui
-                    .add(egui::Button::new(crate::i18n::tr("LOCAL MAP EXPLORER (IN-GAME)")).min_size(btn_size))
+                    .add(
+                        egui::Button::new(crate::i18n::tr("LOCAL MAP EXPLORER (IN-GAME)"))
+                            .min_size(btn_size),
+                    )
                     .clicked()
                 {
                     next_screen.set(UiScreen::InGame);
@@ -133,7 +142,10 @@ fn render_main_menu(
 
                 ui.add_space(6.0);
                 if ui
-                    .add(egui::Button::new(crate::i18n::tr("SETTINGS & ETCONFIG.CFG IMPORT")).min_size(btn_size))
+                    .add(
+                        egui::Button::new(crate::i18n::tr("SETTINGS & ETCONFIG.CFG IMPORT"))
+                            .min_size(btn_size),
+                    )
                     .clicked()
                 {
                     overlays.show_settings = true;
@@ -141,7 +153,10 @@ fn render_main_menu(
 
                 ui.add_space(6.0);
                 if ui
-                    .add(egui::Button::new(crate::i18n::tr("GAME DATA FOLDER WIZARD")).min_size(btn_size))
+                    .add(
+                        egui::Button::new(crate::i18n::tr("GAME DATA FOLDER WIZARD"))
+                            .min_size(btn_size),
+                    )
                     .clicked()
                 {
                     next_screen.set(UiScreen::FirstLaunchWizard);
@@ -149,7 +164,10 @@ fn render_main_menu(
 
                 ui.add_space(6.0);
                 if ui
-                    .add(egui::Button::new(crate::i18n::tr("DROP-DOWN CONSOLE (~)")).min_size(btn_size))
+                    .add(
+                        egui::Button::new(crate::i18n::tr("DROP-DOWN CONSOLE (~)"))
+                            .min_size(btn_size),
+                    )
                     .clicked()
                 {
                     overlays.show_console = !overlays.show_console;
@@ -584,7 +602,11 @@ pub fn persist_browser_lists_system(
         return;
     };
     // Only addresses (and names of favourites) matter; ignore hostname churn of live rows.
-    let fav_changed = saved.favourites.iter().map(|(a, _)| a).ne(favourites.iter().map(|(a, _)| a));
+    let fav_changed = saved
+        .favourites
+        .iter()
+        .map(|(a, _)| a)
+        .ne(favourites.iter().map(|(a, _)| a));
     if fav_changed {
         write_list(&favourites_path, &favourites);
     }
@@ -667,8 +689,7 @@ pub fn visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -> Vec
                 .into_iter()
                 .filter(|s| {
                     let lan = extras.row_sources.get(&s.address) == Some(&ServerSource::Lan);
-                    let manual =
-                        extras.row_sources.get(&s.address) == Some(&ServerSource::Manual);
+                    let manual = extras.row_sources.get(&s.address) == Some(&ServerSource::Manual);
                     (lan == want_lan) && !manual
                 })
                 .filter(|s| extras.filters.passes(s, extras.infos.get(&s.address)))
@@ -696,7 +717,9 @@ pub fn visible_rows(browser: &ServerBrowserState, extras: &BrowserExtras) -> Vec
                 })
                 .filter(|s| {
                     needle.is_empty()
-                        || strip_colors(&s.hostname).to_ascii_lowercase().contains(&needle)
+                        || strip_colors(&s.hostname)
+                            .to_ascii_lowercase()
+                            .contains(&needle)
                         || s.map_name.to_ascii_lowercase().contains(&needle)
                 })
                 .collect()
@@ -768,7 +791,9 @@ pub fn render_server_details(
         );
         match info.filter(|i| !i.is_empty()) {
             None => {
-                cols[1].label(egui::RichText::new("Waiting for reply...").color(egui_colors::TEXT_MUTED));
+                cols[1].label(
+                    egui::RichText::new("Waiting for reply...").color(egui_colors::TEXT_MUTED),
+                );
             }
             Some(info) => {
                 let mut pairs: Vec<(&str, &str)> = info.iter().collect();
@@ -782,7 +807,11 @@ pub fn render_server_details(
                             .striped(true)
                             .show(ui, |ui| {
                                 for (k, v) in pairs {
-                                    ui.label(egui::RichText::new(k).monospace().color(egui_colors::TEXT_MUTED));
+                                    ui.label(
+                                        egui::RichText::new(k)
+                                            .monospace()
+                                            .color(egui_colors::TEXT_MUTED),
+                                    );
                                     label_quake_colored(ui, v);
                                     ui.end_row();
                                 }
@@ -1413,7 +1442,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         // Garbage and duplicates are skipped; a bare IP gets the default port.
-        let parsed = parse_server_list("// comment\nnot-an-address\n192.0.2.1\n192.0.2.1:27960 dup\n");
+        let parsed =
+            parse_server_list("// comment\nnot-an-address\n192.0.2.1\n192.0.2.1:27960 dup\n");
         assert_eq!(parsed, vec![(a, String::new())]);
     }
 
@@ -1421,14 +1451,22 @@ mod tests {
     fn recent_list_moves_to_front_dedupes_and_caps() {
         let mut recent = Vec::new();
         for port in 0..40u16 {
-            push_recent(&mut recent, SocketAddr::from(([192, 0, 2, 1], 27000 + port)), "x");
+            push_recent(
+                &mut recent,
+                SocketAddr::from(([192, 0, 2, 1], 27000 + port)),
+                "x",
+            );
         }
         assert_eq!(recent.len(), MAX_RECENT);
         let first: SocketAddr = "192.0.2.1:27039".parse().unwrap();
         assert_eq!(recent[0].0, first);
         let old: SocketAddr = "192.0.2.1:27020".parse().unwrap();
         push_recent(&mut recent, old, "");
-        assert_eq!(recent[0], (old, "x".to_owned()), "empty name keeps the known one");
+        assert_eq!(
+            recent[0],
+            (old, "x".to_owned()),
+            "empty name keeps the known one"
+        );
         assert_eq!(recent.iter().filter(|(a, _)| *a == old).count(), 1);
     }
 
@@ -1454,18 +1492,54 @@ mod tests {
             r"\gametype\4\friendlyFire\1\g_antilag\1\maxlives\0\weaprestrict\60\balancedteams\0",
         );
         let pass = |f: BrowserFilters| f.passes(&srv, Some(&info));
-        assert!(pass(BrowserFilters { gametype: Some(4), ..Default::default() }));
-        assert!(!pass(BrowserFilters { gametype: Some(3), ..Default::default() }));
-        assert!(pass(BrowserFilters { friendly_fire: TriFilter::With, ..Default::default() }));
-        assert!(!pass(BrowserFilters { antilag: TriFilter::Without, ..Default::default() }));
-        assert!(!pass(BrowserFilters { maxlives: TriFilter::With, ..Default::default() }));
-        assert!(pass(BrowserFilters { weapons_restricted: TriFilter::With, ..Default::default() }));
-        assert!(!pass(BrowserFilters { balanced_teams: TriFilter::With, ..Default::default() }));
-        assert!(!pass(BrowserFilters { password: TriFilter::With, ..Default::default() }));
-        assert!(pass(BrowserFilters { name_include: "fun, other".into(), ..Default::default() }));
-        assert!(!pass(BrowserFilters { name_exclude: "FUN".into(), ..Default::default() }));
-        assert!(!pass(BrowserFilters { map_include: "goldrush".into(), ..Default::default() }));
-        assert!(!pass(BrowserFilters { map_exclude: "oas".into(), ..Default::default() }));
+        assert!(pass(BrowserFilters {
+            gametype: Some(4),
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            gametype: Some(3),
+            ..Default::default()
+        }));
+        assert!(pass(BrowserFilters {
+            friendly_fire: TriFilter::With,
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            antilag: TriFilter::Without,
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            maxlives: TriFilter::With,
+            ..Default::default()
+        }));
+        assert!(pass(BrowserFilters {
+            weapons_restricted: TriFilter::With,
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            balanced_teams: TriFilter::With,
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            password: TriFilter::With,
+            ..Default::default()
+        }));
+        assert!(pass(BrowserFilters {
+            name_include: "fun, other".into(),
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            name_exclude: "FUN".into(),
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            map_include: "goldrush".into(),
+            ..Default::default()
+        }));
+        assert!(!pass(BrowserFilters {
+            map_exclude: "oas".into(),
+            ..Default::default()
+        }));
         assert_eq!(gametype_short(Some(3)), "SW");
         assert_eq!(gametype_short(None), "?");
     }
@@ -1486,7 +1560,10 @@ mod tests {
         extras.favourite_names.insert(offline, "Old Fav".to_owned());
 
         let names = |extras: &BrowserExtras| -> Vec<String> {
-            visible_rows(&browser, extras).into_iter().map(|e| e.hostname).collect()
+            visible_rows(&browser, extras)
+                .into_iter()
+                .map(|e| e.hostname)
+                .collect()
         };
         assert_eq!(names(&extras), vec!["Net"]);
         extras.source = BrowserSource::Lan;

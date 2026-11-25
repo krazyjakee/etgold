@@ -273,7 +273,12 @@ impl DemoRecorder {
             std::fs::create_dir_all(parent)?;
         }
         let mut writer = DemoWriter::new(BufWriter::new(File::create(path)?));
-        writer.write_header(gamestate, reliable_sequence, server_message_sequence, profile)?;
+        writer.write_header(
+            gamestate,
+            reliable_sequence,
+            server_message_sequence,
+            profile,
+        )?;
         Ok(Self {
             writer,
             name: name.to_owned(),
@@ -299,7 +304,9 @@ mod tests {
     use super::*;
     use crate::msg::MsgReader;
     use crate::protocol::EntityState;
-    use crate::snapshot::{ServerEvent, Snapshot, SnapshotHistory, parse_server_message, write_snapshot};
+    use crate::snapshot::{
+        ServerEvent, Snapshot, SnapshotHistory, parse_server_message, write_snapshot,
+    };
 
     fn sample_gamestate() -> Gamestate {
         let mut configstrings = BTreeMap::new();
@@ -324,7 +331,11 @@ mod tests {
         }
     }
 
-    fn snapshot_message(reliable_ack: i32, snap: &Snapshot, baselines: &BTreeMap<u16, EntityState>) -> Vec<u8> {
+    fn snapshot_message(
+        reliable_ack: i32,
+        snap: &Snapshot,
+        baselines: &BTreeMap<u16, EntityState>,
+    ) -> Vec<u8> {
         let profile = ProtocolProfile::EtLegacy;
         let mut w = MsgWriter::new(MAX_MSGLEN);
         w.set_bitstream();
@@ -370,8 +381,14 @@ mod tests {
         let mut history = SnapshotHistory::new();
         let mut cmd_seq = 0;
         let mut reader = MsgReader::new(&records[0].1);
-        let msg = parse_server_message(&mut reader, records[0].0, &mut cmd_seq, &mut history, profile)
-            .unwrap();
+        let msg = parse_server_message(
+            &mut reader,
+            records[0].0,
+            &mut cmd_seq,
+            &mut history,
+            profile,
+        )
+        .unwrap();
         assert_eq!(msg.reliable_acknowledge, 4);
         let [ServerEvent::Gamestate(parsed)] = msg.events.as_slice() else {
             panic!("expected a gamestate, got {:?}", msg.events);
@@ -379,13 +396,23 @@ mod tests {
         assert_eq!(parsed.client_num, 3);
         assert_eq!(parsed.checksum_feed, 0x1234);
         assert_eq!(parsed.server_command_sequence, 9);
-        assert_eq!(parsed.configstrings.len(), 2, "empty configstrings are skipped");
+        assert_eq!(
+            parsed.configstrings.len(),
+            2,
+            "empty configstrings are skipped"
+        );
         assert_eq!(parsed.configstrings[&0], gs.configstrings[&0]);
         assert_eq!(parsed.baselines[&12].e_type, 3);
 
         let mut reader = MsgReader::new(&records[1].1);
-        let msg = parse_server_message(&mut reader, records[1].0, &mut cmd_seq, &mut history, profile)
-            .unwrap();
+        let msg = parse_server_message(
+            &mut reader,
+            records[1].0,
+            &mut cmd_seq,
+            &mut history,
+            profile,
+        )
+        .unwrap();
         let [ServerEvent::Snapshot(parsed)] = msg.events.as_slice() else {
             panic!("expected a snapshot, got {:?}", msg.events);
         };
@@ -432,8 +459,17 @@ mod tests {
     fn autorecord_names_follow_the_etlegacy_scheme() {
         // 2026-11-25 13:04:05 UTC.
         let t = 1_795_611_845;
-        assert_eq!(autorecord_name("oasis", t, false), "2026-11-25-130405-oasis");
-        assert_eq!(autorecord_name("goldrush", t, true), "2026-11/2026-11-25-130405-goldrush");
-        assert_eq!(cl_autorecord_name("maps/fueldump.bsp", t), "2026-11-25-130405-fueldump");
+        assert_eq!(
+            autorecord_name("oasis", t, false),
+            "2026-11-25-130405-oasis"
+        );
+        assert_eq!(
+            autorecord_name("goldrush", t, true),
+            "2026-11/2026-11-25-130405-goldrush"
+        );
+        assert_eq!(
+            cl_autorecord_name("maps/fueldump.bsp", t),
+            "2026-11-25-130405-fueldump"
+        );
     }
 }

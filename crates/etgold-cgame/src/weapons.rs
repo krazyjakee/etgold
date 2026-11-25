@@ -5,10 +5,9 @@ use etgold_net::PlayerState;
 use etgold_physics::contents::ENTITYNUM_NONE;
 use etgold_physics::weapon::{
     ANIM_TOGGLEBIT, ATTRIBUT_AKIMBO, ATTRIBUT_SILENCED, FIRING_MODE_ONE_SHOT,
-    FIRING_MODE_THROWABLE, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MELEE,
-    WEAPON_TYPE_MG, WEAPON_TYPE_PANZER, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
-    WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
-    WEAPON_TYPE_SETTABLE,
+    FIRING_MODE_THROWABLE, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MELEE, WEAPON_TYPE_MG,
+    WEAPON_TYPE_PANZER, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE, WEAPON_TYPE_RIFLENADE,
+    WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET, WEAPON_TYPE_SETTABLE,
 };
 use etgold_physics::{
     EntityFlags, HOLDBREATHTIME, PERS_TEAM, PmFlags, STAT_AIRLEFT, TEAM_SPECTATOR, owns_weapon,
@@ -943,7 +942,13 @@ pub const WEAPON_BANKS_MP: [[WeaponId; MAX_WEAPS_IN_BANK_MP]; MAX_WEAP_BANKS_MP]
         ]),
         bank_row(&[W::GrenadeLauncher, W::GrenadePineapple]),
         bank_row(&[W::MedicSyringe, W::Pliers, W::SmokeMarker, W::SmokeGrenade]),
-        bank_row(&[W::Dynamite, W::Medpack, W::AmmoPack, W::Satchel, W::SatchelDet]),
+        bank_row(&[
+            W::Dynamite,
+            W::Medpack,
+            W::AmmoPack,
+            W::Satchel,
+            W::SatchelDet,
+        ]),
         bank_row(&[W::Landmine, W::Adrenaline]),
         bank_row(&[W::Binoculars]),
         bank_row(&[]),
@@ -996,10 +1001,9 @@ pub const fn weapon_equiv(weapon: WeaponId) -> WeaponId {
 #[must_use]
 pub const fn zoom_limits(weapon: WeaponId) -> (f32, f32) {
     match weapon {
-        WeaponId::Binoculars
-        | WeaponId::GarandScope
-        | WeaponId::K43Scope
-        | WeaponId::Fg42Scope => (32.0, 4.0),
+        WeaponId::Binoculars | WeaponId::GarandScope | WeaponId::K43Scope | WeaponId::Fg42Scope => {
+            (32.0, 4.0)
+        }
         WeaponId::MobileMg42Set | WeaponId::MobileBrowningSet => (55.0, 55.0),
         _ => (0.0, 0.0),
     }
@@ -1098,9 +1102,8 @@ fn prev_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) -> i32 {
 /// `BG_PlayerMounted`.
 #[must_use]
 pub fn player_mounted(e_flags: i32) -> bool {
-    EntityFlags::from_bits_truncate(e_flags as u32).intersects(
-        EntityFlags::MG42_ACTIVE | EntityFlags::MOUNTEDTANK | EntityFlags::AAGUN_ACTIVE,
-    )
+    EntityFlags::from_bits_truncate(e_flags as u32)
+        .intersects(EntityFlags::MG42_ACTIVE | EntityFlags::MOUNTEDTANK | EntityFlags::AAGUN_ACTIVE)
 }
 
 fn ammo_at(values: &[i16], index: i32) -> i32 {
@@ -1203,10 +1206,26 @@ impl WeaponSelectConfig {
     #[must_use]
     pub const fn client_flags(&self) -> i32 {
         (if self.auto_reload { CGF_AUTORELOAD } else { 0 })
-            | (if self.auto_action & AA_STATSDUMP != 0 { CGF_STATSDUMP } else { 0 })
-            | (if self.autoactivate { CGF_AUTOACTIVATE } else { 0 })
-            | (if self.predict_items { CGF_PREDICTITEMS } else { 0 })
-            | (if self.activate_lean { CGF_ACTIVATELEAN } else { 0 })
+            | (if self.auto_action & AA_STATSDUMP != 0 {
+                CGF_STATSDUMP
+            } else {
+                0
+            })
+            | (if self.autoactivate {
+                CGF_AUTOACTIVATE
+            } else {
+                0
+            })
+            | (if self.predict_items {
+                CGF_PREDICTITEMS
+            } else {
+                0
+            })
+            | (if self.activate_lean {
+                CGF_ACTIVATELEAN
+            } else {
+                0
+            })
     }
 
     /// `cg_uinfo` value: `"<client flags> <cl_timenudge> <cl_maxpackets>"`.
@@ -1307,8 +1326,11 @@ impl WeaponSelection {
         let pm_flags = PmFlags::from_bits_truncate(ctx.ps.pm_flags as u32);
         if pm_flags.contains(PmFlags::RESPAWNED) && self.weapon_select != ctx.ps.weapon {
             self.weapon_select = ctx.ps.weapon;
-            self.weapon_select_during_firing =
-                if ctx.ps.weaponstate == STATE_FIRING { ctx.time } else { 0 };
+            self.weapon_select_during_firing = if ctx.ps.weaponstate == STATE_FIRING {
+                ctx.time
+            } else {
+                0
+            };
         }
         if self.weapon_select == 0 && snap.weapon != 0 {
             self.weapon_select = snap.weapon;
@@ -1372,7 +1394,8 @@ impl WeaponSelection {
         let ne = weapon_entry(new_weapon);
         if last_weapon != ne.weap_alts {
             let ssa = ctx.silenced_side_arm;
-            let single_pistol = ne.kind & WEAPON_TYPE_PISTOL != 0 && ne.attributes & ATTRIBUT_AKIMBO == 0;
+            let single_pistol =
+                ne.kind & WEAPON_TYPE_PISTOL != 0 && ne.attributes & ATTRIBUT_AKIMBO == 0;
             let silenced = ne.attributes & ATTRIBUT_SILENCED != 0;
             if (single_pistol && ((!silenced && ssa & 1 != 0) || (silenced && ssa & 1 == 0)))
                 || (ne.kind & WEAPON_TYPE_RIFLE != 0 && ssa & 2 != 0)
@@ -1413,16 +1436,26 @@ impl WeaponSelection {
         }
 
         self.weapon_select = new_weapon;
-        self.weapon_select_during_firing =
-            if ctx.ps.weaponstate == STATE_FIRING { ctx.time } else { 0 };
+        self.weapon_select_during_firing = if ctx.ps.weaponstate == STATE_FIRING {
+            ctx.time
+        } else {
+            0
+        };
     }
 
     /// `CG_NextWeap`.
-    fn next_weap(&mut self, ctx: &WeaponSelectContext<'_>, switch_banks: bool, console: &mut Vec<String>) {
+    fn next_weap(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        switch_banks: bool,
+        console: &mut Vec<String>,
+    ) {
         let curweap = self.weapon_select;
         let mut num = curweap;
         let ce = weapon_entry(curweap);
-        if ce.kind & (WEAPON_TYPE_PISTOL | WEAPON_TYPE_RIFLE) != 0 && ce.attributes & ATTRIBUT_AKIMBO == 0 {
+        if ce.kind & (WEAPON_TYPE_PISTOL | WEAPON_TYPE_RIFLE) != 0
+            && ce.attributes & ATTRIBUT_AKIMBO == 0
+        {
             num = ce.weap_alts;
         }
         let (bank, cycle) = weapon_bank_index(curweap).unwrap_or((0, 0));
@@ -1501,7 +1534,12 @@ impl WeaponSelection {
     }
 
     /// `CG_PrevWeap`.
-    fn prev_weap(&mut self, ctx: &WeaponSelectContext<'_>, switch_banks: bool, console: &mut Vec<String>) {
+    fn prev_weap(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        switch_banks: bool,
+        console: &mut Vec<String>,
+    ) {
         let curweap = self.weapon_select;
         let mut num = curweap;
         let ce = weapon_entry(curweap);
@@ -1581,7 +1619,8 @@ impl WeaponSelection {
 
     /// `weapnext` (`CG_NextWeapon_f`, after the zoom overload).
     pub fn next_weapon(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
-        let follow = PmFlags::from_bits_truncate(ctx.snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+        let follow =
+            PmFlags::from_bits_truncate(ctx.snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
         if follow || !self.can_switch(ctx) {
             return;
         }
@@ -1590,7 +1629,8 @@ impl WeaponSelection {
 
     /// `weapprev` (`CG_PrevWeapon_f`, after the zoom overload).
     pub fn prev_weapon(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
-        let follow = PmFlags::from_bits_truncate(ctx.snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+        let follow =
+            PmFlags::from_bits_truncate(ctx.snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
         if follow || !self.can_switch(ctx) {
             return;
         }
@@ -1598,14 +1638,22 @@ impl WeaponSelection {
     }
 
     /// `weapnextinbank` (`CG_NextWeaponInBank_f`).
-    pub fn next_weapon_in_bank(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+    pub fn next_weapon_in_bank(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        console: &mut Vec<String>,
+    ) {
         if self.can_switch(ctx) {
             self.next_weap(ctx, false, console);
         }
     }
 
     /// `weapprevinbank` (`CG_PrevWeaponInBank_f`).
-    pub fn prev_weapon_in_bank(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+    pub fn prev_weapon_in_bank(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        console: &mut Vec<String>,
+    ) {
         if self.can_switch(ctx) {
             self.prev_weap(ctx, false, console);
         }
@@ -1628,7 +1676,12 @@ impl WeaponSelection {
     }
 
     /// `weaponbank <n>` (`CG_WeaponBank_f`).
-    pub fn weapon_bank(&mut self, ctx: &WeaponSelectContext<'_>, bank: i32, console: &mut Vec<String>) {
+    pub fn weapon_bank(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        bank: i32,
+        console: &mut Vec<String>,
+    ) {
         if !self.can_switch(ctx) || !(1..MAX_WEAP_BANKS_MP as i32).contains(&bank) {
             return;
         }
@@ -1673,7 +1726,11 @@ impl WeaponSelection {
                 W::Mortar,
             ];
             if heavy.iter().any(|w| owns(*w)) {
-                let order: &[WeaponId] = if bank == 2 { &[W::Mp40, W::Thompson] } else { &heavy };
+                let order: &[WeaponId] = if bank == 2 {
+                    &[W::Mp40, W::Thompson]
+                } else {
+                    &heavy
+                };
                 if let Some(w) = order.iter().find(|w| Self::selectable(ctx, w.as_i32())) {
                     self.finish_weapon_change(ctx, ws, w.as_i32(), console);
                     return;
@@ -1731,7 +1788,9 @@ impl WeaponSelection {
     pub fn alt_weapon(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
         let snap = ctx.snap_ps;
         let snap_pm = PmFlags::from_bits_truncate(snap.pm_flags as u32);
-        if snap_pm.contains(PmFlags::FOLLOW) || i32::from(snap.persistant[PERS_TEAM]) == TEAM_SPECTATOR {
+        if snap_pm.contains(PmFlags::FOLLOW)
+            || i32::from(snap.persistant[PERS_TEAM]) == TEAM_SPECTATOR
+        {
             console.push("followprev".to_owned());
             return;
         }
@@ -1802,7 +1861,8 @@ impl WeaponSelection {
             {
                 return;
             }
-        } else if we.kind & WEAPON_TYPE_SCOPABLE != 0 && eflags.contains(EntityFlags::PRONE_MOVING) {
+        } else if we.kind & WEAPON_TYPE_SCOPABLE != 0 && eflags.contains(EntityFlags::PRONE_MOVING)
+        {
             return;
         }
 

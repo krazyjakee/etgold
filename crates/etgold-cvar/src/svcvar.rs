@@ -236,10 +236,7 @@ impl SvCvarRule {
 #[must_use]
 pub fn parse_sv_cvars(configstring: &str) -> Vec<SvCvarRule> {
     let info = InfoString::parse(configstring);
-    let count = info
-        .get("N")
-        .map_or(0, c_atoi)
-        .clamp(0, MAX_SVCVARS as i32) as usize;
+    let count = info.get("N").map_or(0, c_atoi).clamp(0, MAX_SVCVARS as i32) as usize;
     (0..count)
         .filter_map(|i| info.get(&format!("V{i}")).and_then(SvCvarRule::parse))
         .collect()
@@ -357,39 +354,62 @@ mod tests {
 
     #[test]
     fn parses_cs_svcvar_info_string() {
-        let rules = parse_sv_cvars(
-            r"\N\3\V0\0 cl_maxpackets 100\V1\5 rate 15000 25000\V2\99 bogus 1",
-        );
+        let rules =
+            parse_sv_cvars(r"\N\3\V0\0 cl_maxpackets 100\V1\5 rate 15000 25000\V2\99 bogus 1");
         assert_eq!(rules.len(), 2, "unknown modes are skipped");
         assert_eq!(rules[0], rule("0 cl_maxpackets 100"));
         assert_eq!(rules[1].mode, SvCvarMode::Inside);
-        assert_eq!((rules[1].val1.as_str(), rules[1].val2.as_str()), ("15000", "25000"));
+        assert_eq!(
+            (rules[1].val1.as_str(), rules[1].val2.as_str()),
+            ("15000", "25000")
+        );
     }
 
     #[test]
     fn modes_match_cg_process_cvars() {
-        assert_eq!(rule("0 com_maxfps 125").enforce("333").as_deref(), Some("125"));
+        assert_eq!(
+            rule("0 com_maxfps 125").enforce("333").as_deref(),
+            Some("125")
+        );
         assert_eq!(rule("0 r_mode ABC").enforce("abc"), None);
         assert_eq!(rule("1 snaps 10").enforce("10").as_deref(), Some("11"));
-        assert_eq!(rule("1 cg_fov 90.5").enforce("80").as_deref(), Some(" 90.5001"));
+        assert_eq!(
+            rule("1 cg_fov 90.5").enforce("80").as_deref(),
+            Some(" 90.5001")
+        );
         assert_eq!(rule("2 rate 5000").enforce("4000").as_deref(), Some("5000"));
         assert_eq!(rule("3 cl_timenudge 0").enforce("0").as_deref(), Some("-1"));
-        assert_eq!(rule("4 cl_maxpackets 60").enforce("125").as_deref(), Some("60"));
-        assert_eq!(rule("4 m_pitch 0.5").enforce("1").as_deref(), Some("  0.5000"));
+        assert_eq!(
+            rule("4 cl_maxpackets 60").enforce("125").as_deref(),
+            Some("60")
+        );
+        assert_eq!(
+            rule("4 m_pitch 0.5").enforce("1").as_deref(),
+            Some("  0.5000")
+        );
         assert_eq!(rule("4 cl_maxpackets 60").enforce("30"), None);
 
         let inside = rule("5 cl_maxpackets 30 100");
         assert_eq!(inside.enforce("125").as_deref(), Some("100"));
         assert_eq!(inside.enforce("15").as_deref(), Some("30"));
         assert_eq!(inside.enforce("76"), None);
-        assert_eq!(rule("5 rate 0 25000").enforce("90000").as_deref(), Some("25000"));
+        assert_eq!(
+            rule("5 rate 0 25000").enforce("90000").as_deref(),
+            Some("25000")
+        );
 
         let outside = rule("6 cl_timenudge -20 20");
         assert_eq!(outside.enforce("0").as_deref(), Some("21"));
         assert_eq!(outside.enforce("-50"), None);
 
-        assert_eq!(rule("7 r_drawfoliage 1 1").enforce("0").as_deref(), Some("1"));
-        assert_eq!(rule("8 cg_tracers x y").enforce("axb").as_deref(), Some("y"));
+        assert_eq!(
+            rule("7 r_drawfoliage 1 1").enforce("0").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            rule("8 cg_tracers x y").enforce("axb").as_deref(),
+            Some("y")
+        );
         assert_eq!(rule("9 cg_bits 4").enforce("3").as_deref(), Some("7"));
         assert_eq!(rule("10 cg_bits 4").enforce("7").as_deref(), Some("3"));
         assert_eq!(rule("10 cg_bits 4").enforce("3"), None);
@@ -409,12 +429,19 @@ mod tests {
         let mut sv = SvCvarEnforcer::new();
         let cs = r"\N\2\V0\0 cl_maxpackets 60\V1\0 protected_one 0";
         assert!(sv.update(cs, &cvars));
-        assert!(!sv.update(cs, &cvars), "unchanged configstrings are not re-parsed");
+        assert!(
+            !sv.update(cs, &cvars),
+            "unchanged configstrings are not re-parsed"
+        );
 
         let applied = sv.apply(&mut cvars);
         assert_eq!(applied, vec![("cl_maxpackets".to_owned(), "60".to_owned())]);
         assert_eq!(cvars.get_str("cl_maxpackets"), Some("60"));
-        assert_eq!(cvars.get_str("protected_one"), Some("1"), "PROTECTED is never forced");
+        assert_eq!(
+            cvars.get_str("protected_one"),
+            Some("1"),
+            "PROTECTED is never forced"
+        );
 
         // The user changes it back; the next frame forces it again.
         cvars.set("cl_maxpackets", "90").unwrap();

@@ -12,9 +12,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use bevy::prelude::*;
-use etgold_cgame::{
-    CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, ClientEngineApi,
-};
+use etgold_cgame::{CGameFrameInput, CGameModule, CGameOutput, CGameRenderEvent, ClientEngineApi};
 use etgold_cvar::CvarRegistry;
 use etgold_net::{ClientEvent, DemoInfo, DemoReader, NetError};
 use etgold_physics::ClipMap;
@@ -224,8 +222,9 @@ impl DemoPlayback {
     /// Playback position relative to the first snapshot, in ms.
     #[must_use]
     pub fn position_ms(&self) -> i32 {
-        self.info()
-            .map_or(0, |i| (self.clock.server_time() - i.first_server_time).max(0))
+        self.info().map_or(0, |i| {
+            (self.clock.server_time() - i.first_server_time).max(0)
+        })
     }
 
     /// `CL_PlayDemo_f`: closes any live connection, resets the cgame and applies the first
@@ -254,10 +253,7 @@ impl DemoPlayback {
             });
         }
         let mut effects = ApplyEffects::default();
-        loop {
-            let Some(reader) = self.reader.as_mut() else {
-                break;
-            };
+        while let Some(reader) = self.reader.as_mut() {
             let events = match reader.read_message() {
                 Ok(Some(events)) => events,
                 Ok(None) => break,
@@ -303,7 +299,9 @@ impl DemoPlayback {
         for event in events {
             match event {
                 ClientEvent::Gamestate(gs) => {
-                    effects.music.extend(music_from_configstrings(&gs.configstrings));
+                    effects
+                        .music
+                        .extend(music_from_configstrings(&gs.configstrings));
                     let mut engine = DemoEngine {
                         cvars,
                         clipmap: ClipMap::empty(),
@@ -464,8 +462,8 @@ pub fn demo_advance_system(
     let target = demo.clock.server_time();
     let read = demo.reader.as_mut().map(|reader| {
         reader.read_until(target).map(|events| {
-            let finished = reader.is_finished()
-                && reader.snap_server_time().is_none_or(|t| target >= t);
+            let finished =
+                reader.is_finished() && reader.snap_server_time().is_none_or(|t| target >= t);
             (events, finished)
         })
     });
@@ -532,7 +530,13 @@ pub fn demo_loading_system(
     match start {
         Some(t) => demo.clock.set(t),
         None => {
-            finish_demo(&mut demo, session, &mut console, &mut next_screen, "^1demo: no snapshots");
+            finish_demo(
+                &mut demo,
+                session,
+                &mut console,
+                &mut next_screen,
+                "^1demo: no snapshots",
+            );
             return;
         }
     }
@@ -632,7 +636,11 @@ mod tests {
         let mut demo = DemoPlayback::default();
         demo.clock.set(5000);
         demo.fixed_step_ms = Some(17);
-        assert_eq!(demo.advance_clock(1000.0, 1.0), 17, "video steps ignore real time");
+        assert_eq!(
+            demo.advance_clock(1000.0, 1.0),
+            17,
+            "video steps ignore real time"
+        );
         assert_eq!(demo.fixed_step_ms, None);
         demo.paused = true;
         assert_eq!(demo.advance_clock(1000.0, 1.0), 0);

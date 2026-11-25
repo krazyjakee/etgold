@@ -116,7 +116,10 @@ impl MapCoords {
         }
         let half = ((hi - lo).max_element() * 1.2).max(512.0) * 0.5;
         let c = (lo + hi) * 0.5;
-        Self::new(Vec2::new(c.x - half, c.y + half), Vec2::new(c.x + half, c.y - half))
+        Self::new(
+            Vec2::new(c.x - half, c.y + half),
+            Vec2::new(c.x + half, c.y - half),
+        )
     }
 
     /// `cg.mapcoordsScale` (signed reciprocal extent).
@@ -262,7 +265,12 @@ pub fn parse_location_file(text: &str) -> Vec<MapLocation> {
         let mut parts = line.splitn(4, ' ');
         let mut coord = || parts.next().map_or(0, etgold_cgame::objectives::c_atoi);
         let (x, y, z) = (coord(), coord(), coord());
-        let desc: String = parts.next().unwrap_or("").chars().filter(|&c| c != '"').collect();
+        let desc: String = parts
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(|&c| c != '"')
+            .collect();
         if desc != "@" {
             message = desc;
         }
@@ -439,7 +447,11 @@ impl Default for AutomapState {
 /// `CG_AdjustAutomapZoom`: ×/÷ 1.2 within [`AUTOMAP_ZOOM_MIN`]..[`AUTOMAP_ZOOM_MAX`].
 #[must_use]
 pub fn adjust_automap_zoom(zoom: f32, zoom_in: bool) -> f32 {
-    let z = if zoom.is_finite() && zoom > 0.0 { zoom } else { AUTOMAP_ZOOM_DEFAULT };
+    let z = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        AUTOMAP_ZOOM_DEFAULT
+    };
     if zoom_in {
         (z * 1.2).min(AUTOMAP_ZOOM_MAX)
     } else {
@@ -465,7 +477,10 @@ pub fn register_local_command(reg: &mut CommandRegistry, name: &str, desc: &str)
 }
 
 /// `Startup`: automap commands and cvars.
-pub fn register_automap_system(registry: Option<ResMut<CommandRegistry>>, mut cvars: ResMut<CvarStore>) {
+pub fn register_automap_system(
+    registry: Option<ResMut<CommandRegistry>>,
+    mut cvars: ResMut<CvarStore>,
+) {
     if let Some(mut reg) = registry {
         for (name, desc) in AUTOMAP_COMMANDS {
             register_local_command(&mut reg, name, desc);
@@ -491,7 +506,10 @@ pub fn handle_automap_commands_system(
             "+mapexpand" => automap.expanded = true,
             "-mapexpand" => automap.expanded = false,
             name @ ("mapzoomin" | "mapzoomout") => {
-                let z = cvars.0.get_f32("cg_automapZoom").unwrap_or(AUTOMAP_ZOOM_DEFAULT);
+                let z = cvars
+                    .0
+                    .get_f32("cg_automapZoom")
+                    .unwrap_or(AUTOMAP_ZOOM_DEFAULT);
                 let z = adjust_automap_zoom(z, name == "mapzoomin");
                 let _ = cvars.0.set("cg_automapZoom", &format!("{z:.6}"));
             }
@@ -557,7 +575,11 @@ impl MapProjection {
     /// World XY → screen pixel.
     #[must_use]
     pub fn world_to_screen(&self, p: Vec2) -> Vec2 {
-        self.center_px + rotate(self.world_dir_to_screen_unrotated(p - self.center_world), self.rotation)
+        self.center_px
+            + rotate(
+                self.world_dir_to_screen_unrotated(p - self.center_world),
+                self.rotation,
+            )
     }
 
     /// Screen pixel → world XY.
@@ -595,7 +617,12 @@ pub fn rotate(v: Vec2, rad: f32) -> Vec2 {
 /// image is never smeared outside its own extent.
 #[must_use]
 pub fn clip_to_unit_uv(poly: &[(Vec2, Vec2)]) -> Vec<(Vec2, Vec2)> {
-    let planes: [(usize, f32, bool); 4] = [(0, 0.0, true), (0, 1.0, false), (1, 0.0, true), (1, 1.0, false)];
+    let planes: [(usize, f32, bool); 4] = [
+        (0, 0.0, true),
+        (0, 1.0, false),
+        (1, 0.0, true),
+        (1, 1.0, false),
+    ];
     let mut out: Vec<(Vec2, Vec2)> = poly.to_vec();
     for (axis, bound, keep_greater) in planes {
         let inside = |uv: Vec2| {
@@ -723,7 +750,12 @@ impl MapIconKind {
     pub const fn clamps_to_edge(self) -> bool {
         matches!(
             self,
-            Self::Construct | Self::Destruct | Self::Tank | Self::Marker | Self::ObjectiveCarrier | Self::Objective
+            Self::Construct
+                | Self::Destruct
+                | Self::Tank
+                | Self::Marker
+                | Self::ObjectiveCarrier
+                | Self::Objective
         )
     }
 }
@@ -764,7 +796,11 @@ impl MapIcon {
 /// `entnfo` entry → icon kind for a viewer on `viewer_team` (spectators see both teams).
 /// Enemy entries and the local player (drawn separately) are skipped (`CG_DrawMap`).
 #[must_use]
-pub fn classify_map_entity(e: &MapEntityInfo, viewer_team: CgTeam, local_client: i32) -> Option<MapIconKind> {
+pub fn classify_map_entity(
+    e: &MapEntityInfo,
+    viewer_team: CgTeam,
+    local_client: i32,
+) -> Option<MapIconKind> {
     let spectator = matches!(viewer_team, CgTeam::Spectator | CgTeam::Free);
     if !spectator && e.team != viewer_team {
         return None;
@@ -875,7 +911,10 @@ pub fn collect_map_icons(
         };
         let mut icon = MapIcon::new(e.origin.truncate(), kind, e.team);
         icon.yaw = e.yaw.map(|y| y as f32);
-        if kind == MapIconKind::Teammate || kind == MapIconKind::Disguised || kind == MapIconKind::Revive {
+        if kind == MapIconKind::Teammate
+            || kind == MapIconKind::Disguised
+            || kind == MapIconKind::Revive
+        {
             if let Some((origin, yaw)) = live.players.get(&e.data) {
                 icon.world = origin.truncate();
                 icon.yaw = yaw.or(icon.yaw);
@@ -916,7 +955,12 @@ impl MapTextures {
         let icons = data
             .icons
             .iter()
-            .map(|(path, img)| (*path, contexts.add_image(EguiTextureHandle::Strong(img.handle.clone()))))
+            .map(|(path, img)| {
+                (
+                    *path,
+                    contexts.add_image(EguiTextureHandle::Strong(img.handle.clone())),
+                )
+            })
             .collect();
         Self { levelshot, icons }
     }
@@ -945,7 +989,12 @@ impl MapShape {
                     center + egui::vec2(a.cos(), a.sin()) * radius
                 })
                 .collect(),
-            Self::Rect(r) => vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()],
+            Self::Rect(r) => vec![
+                r.left_top(),
+                r.right_top(),
+                r.right_bottom(),
+                r.left_bottom(),
+            ],
         }
     }
 
@@ -965,7 +1014,11 @@ impl MapShape {
             Self::Circle { center, radius } => {
                 let d = p - center;
                 let r = (radius - inset).max(0.0);
-                if d.length() > r { center + d.normalized() * r } else { p }
+                if d.length() > r {
+                    center + d.normalized() * r
+                } else {
+                    p
+                }
             }
             Self::Rect(r) => r.shrink(inset).clamp(p),
         }
@@ -1061,7 +1114,10 @@ pub fn paint_map_icons(
     // Draw order: objectives & entities, spawn flags, then players on top, local player last.
     let order = |k: MapIconKind| match k {
         MapIconKind::LocalPlayer => 3,
-        MapIconKind::Teammate | MapIconKind::FireteamMate | MapIconKind::Disguised | MapIconKind::Revive => 2,
+        MapIconKind::Teammate
+        | MapIconKind::FireteamMate
+        | MapIconKind::Disguised
+        | MapIconKind::Revive => 2,
         MapIconKind::SpawnFlag => 1,
         _ => 0,
     };
@@ -1089,7 +1145,11 @@ pub fn paint_map_icons(
                 egui::Align2::CENTER_CENTER,
                 etgold_cvar::strip_colors(&icon.label),
                 egui::FontId::proportional(10.5),
-                if icon.selected { egui_colors::ACCENT_GOLD } else { egui_colors::TEXT_PARCHMENT },
+                if icon.selected {
+                    egui_colors::ACCENT_GOLD
+                } else {
+                    egui_colors::TEXT_PARCHMENT
+                },
             );
         }
     }
@@ -1111,23 +1171,48 @@ fn paint_icon(
         _ => team_color(icon.team),
     };
     if icon.selected {
-        painter.circle_stroke(p, size * 0.65, egui::Stroke::new(2.0, egui_colors::ACCENT_GOLD));
+        painter.circle_stroke(
+            p,
+            size * 0.65,
+            egui::Stroke::new(2.0, egui_colors::ACCENT_GOLD),
+        );
     }
-    if let Some(tex) = icon.kind.art_path(icon.team).and_then(|path| textures.icons.get(path)) {
+    if let Some(tex) = icon
+        .kind
+        .art_path(icon.team)
+        .and_then(|path| textures.icons.get(path))
+    {
         let rect = egui::Rect::from_center_size(p, egui::vec2(size, size));
-        painter.image(*tex, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        painter.image(
+            *tex,
+            rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
         return;
     }
     match icon.kind {
-        MapIconKind::LocalPlayer | MapIconKind::Teammate | MapIconKind::FireteamMate | MapIconKind::Disguised => {
+        MapIconKind::LocalPlayer
+        | MapIconKind::Teammate
+        | MapIconKind::FireteamMate
+        | MapIconKind::Disguised => {
             if let Some(yaw) = icon.yaw {
-                let dir = proj.world_dir_to_screen(Vec2::new(yaw.to_radians().cos(), yaw.to_radians().sin()));
-                let dir = if dir.length_squared() > 0.0 { dir.normalize() } else { Vec2::NEG_Y };
+                let dir = proj
+                    .world_dir_to_screen(Vec2::new(yaw.to_radians().cos(), yaw.to_radians().sin()));
+                let dir = if dir.length_squared() > 0.0 {
+                    dir.normalize()
+                } else {
+                    Vec2::NEG_Y
+                };
                 let side = Vec2::new(-dir.y, dir.x);
                 let c = vec(p);
                 let r = size * 0.6;
                 painter.add(egui::Shape::convex_polygon(
-                    vec![pos(c + dir * r), pos(c - dir * r * 0.6 + side * r * 0.7), pos(c - dir * r * 0.6 - side * r * 0.7)],
+                    vec![
+                        pos(c + dir * r),
+                        pos(c - dir * r * 0.6 + side * r * 0.7),
+                        pos(c - dir * r * 0.6 - side * r * 0.7),
+                    ],
                     color,
                     egui::Stroke::new(1.0, egui::Color32::BLACK),
                 ));
@@ -1179,8 +1264,16 @@ pub fn limbo_command_map(
     paint_map_background(&painter, shape, &proj, Some(coords), textures, 1.0);
     let icon_px = (rect.width() / 352.0 * 6.0 * 2.0).max(8.0);
     let flags = paint_map_icons(&painter, shape, &proj, textures, icons, icon_px, None, true);
-    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL), egui::StrokeKind::Inside);
-    let click = response.clicked().then(|| response.interact_pointer_pos()).flatten()?;
+    painter.rect_stroke(
+        rect,
+        2.0,
+        egui::Stroke::new(1.5, egui_colors::BORDER_GUNMETAL),
+        egui::StrokeKind::Inside,
+    );
+    let click = response
+        .clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten()?;
     let half = FLAGSIZE_NORMAL * 0.5 * (rect.width() / 352.0).max(0.5);
     hit_spawn(&flags, vec(click), half)
 }
@@ -1290,7 +1383,11 @@ mod tests {
             (Vec2::new(0.0, 10.0), Vec2::new(-1.0, 0.6)),
         ];
         let clipped = clip_to_unit_uv(&half_out);
-        assert!(clipped.iter().all(|(_, uv)| uv.x >= -1e-5 && uv.x <= 1.0 + 1e-5));
+        assert!(
+            clipped
+                .iter()
+                .all(|(_, uv)| uv.x >= -1e-5 && uv.x <= 1.0 + 1e-5)
+        );
         assert!(clipped.iter().any(|(p, _)| (p.x - 5.0).abs() < 1e-4));
         let all_out = [
             (Vec2::ZERO, Vec2::new(2.0, 2.0)),
@@ -1322,16 +1419,48 @@ mod tests {
     fn icon_selection_follows_cg_drawmap_filters() {
         use map_entity_type as me;
         let a = CgTeam::Allies;
-        assert_eq!(classify_map_entity(&ent(me::PLAYER, a, 3), a, 0), Some(MapIconKind::Teammate));
-        assert_eq!(classify_map_entity(&ent(me::PLAYER, a, 0), a, 0), None, "local player drawn separately");
-        assert_eq!(classify_map_entity(&ent(me::PLAYER, CgTeam::Axis, 3), a, 0), None, "enemy hidden");
-        assert_eq!(classify_map_entity(&ent(me::PLAYER, CgTeam::Axis, 3), CgTeam::Spectator, 0), Some(MapIconKind::Teammate));
-        assert_eq!(classify_map_entity(&ent(me::PLAYER_REVIVE, a, 4), a, 0), Some(MapIconKind::Revive));
-        assert_eq!(classify_map_entity(&ent(me::LANDMINE, a, 0), a, 9), Some(MapIconKind::Landmine));
-        assert_eq!(classify_map_entity(&ent(me::DESTRUCT_2, a, 0), a, 9), Some(MapIconKind::Destruct));
-        assert_eq!(classify_map_entity(&ent(me::TANK_DEAD, a, 0), a, 9), Some(MapIconKind::Tank));
-        assert_eq!(MapIconKind::SpawnFlag.art_path(CgTeam::Axis), Some("gfx/limbo/cm_flagaxis"));
-        assert_eq!(MapIconKind::Landmine.art_path(a), Some("sprites/landmine_allied"));
+        assert_eq!(
+            classify_map_entity(&ent(me::PLAYER, a, 3), a, 0),
+            Some(MapIconKind::Teammate)
+        );
+        assert_eq!(
+            classify_map_entity(&ent(me::PLAYER, a, 0), a, 0),
+            None,
+            "local player drawn separately"
+        );
+        assert_eq!(
+            classify_map_entity(&ent(me::PLAYER, CgTeam::Axis, 3), a, 0),
+            None,
+            "enemy hidden"
+        );
+        assert_eq!(
+            classify_map_entity(&ent(me::PLAYER, CgTeam::Axis, 3), CgTeam::Spectator, 0),
+            Some(MapIconKind::Teammate)
+        );
+        assert_eq!(
+            classify_map_entity(&ent(me::PLAYER_REVIVE, a, 4), a, 0),
+            Some(MapIconKind::Revive)
+        );
+        assert_eq!(
+            classify_map_entity(&ent(me::LANDMINE, a, 0), a, 9),
+            Some(MapIconKind::Landmine)
+        );
+        assert_eq!(
+            classify_map_entity(&ent(me::DESTRUCT_2, a, 0), a, 9),
+            Some(MapIconKind::Destruct)
+        );
+        assert_eq!(
+            classify_map_entity(&ent(me::TANK_DEAD, a, 0), a, 9),
+            Some(MapIconKind::Tank)
+        );
+        assert_eq!(
+            MapIconKind::SpawnFlag.art_path(CgTeam::Axis),
+            Some("gfx/limbo/cm_flagaxis")
+        );
+        assert_eq!(
+            MapIconKind::Landmine.art_path(a),
+            Some("sprites/landmine_allied")
+        );
         assert!(MapIconKind::Construct.clamps_to_edge() && !MapIconKind::Teammate.clamps_to_edge());
     }
 
@@ -1351,18 +1480,34 @@ mod tests {
         let c = oasis();
         let mut table = LocationTable {
             locations: vec![
-                MapLocation { origin: Vec3::new(0.0, 0.0, 0.0), name: "Pump Station".into() },
-                MapLocation { origin: Vec3::new(3000.0, 3000.0, 0.0), name: "Old City".into() },
+                MapLocation {
+                    origin: Vec3::new(0.0, 0.0, 0.0),
+                    name: "Pump Station".into(),
+                },
+                MapLocation {
+                    origin: Vec3::new(3000.0, 3000.0, 0.0),
+                    name: "Old City".into(),
+                },
             ],
             grid: Some(LocationGrid::new(&c)),
         };
-        assert_eq!(table.describe(Vec3::new(2900.0, 2800.0, 0.0), 3, 0), "Old City");
+        assert_eq!(
+            table.describe(Vec3::new(2900.0, 2800.0, 0.0), 3, 0),
+            "Old City"
+        );
         assert_eq!(table.describe(Vec3::new(10.0, 10.0, 0.0), 3, 4), "Pump");
-        assert!(table.describe(Vec3::new(10.0, 10.0, 0.0), LOC_FTEAM | LOC_SHOWCOORDS, 0).starts_with("Pump Station ("));
+        assert!(
+            table
+                .describe(Vec3::new(10.0, 10.0, 0.0), LOC_FTEAM | LOC_SHOWCOORDS, 0)
+                .starts_with("Pump Station (")
+        );
         table.locations.clear();
         let grid = table.describe(Vec3::new(-4000.0, 4000.0, 0.0), 3, 0);
         assert_eq!(grid, "(A,0)");
-        assert_eq!(table.describe(Vec3::ZERO, LOC_FTEAM | LOC_KEEPUNKNOWN, 0), "Unknown");
+        assert_eq!(
+            table.describe(Vec3::ZERO, LOC_FTEAM | LOC_KEEPUNKNOWN, 0),
+            "Unknown"
+        );
         assert_eq!(table.describe(Vec3::new(-4000.0, 4000.0, 0.0), 0, 0), "A,0");
     }
 

@@ -119,7 +119,11 @@ impl AnnouncerState {
         // PREPARE TO FIGHT once per warmup countdown, at 10 s or at countdown start.
         if input.warmup_end_ms > 0 && state != GameStateKind::Playing {
             let sec = (input.warmup_end_ms - input.cg_time_ms) / 1000;
-            let announce_sec = if self.announce_at_warmup_start { sec } else { 10 };
+            let announce_sec = if self.announce_at_warmup_start {
+                sec
+            } else {
+                10
+            };
             if sec <= announce_sec && self.processed_warmup != Some(input.warmup_end_ms) {
                 if input.announcer {
                     cues.push(AnnouncerCue::Prepare);

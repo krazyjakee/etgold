@@ -31,7 +31,10 @@ use crate::ui::console::ConsolePrintEvent;
 
 /// Cgame-local commands resolved by [`handle_cgame_commands_system`].
 pub const CGAME_COMMANDS: &[(&str, &str)] = &[
-    ("kill", "Kills yourself (respawn after the next reinforcement wave)."),
+    (
+        "kill",
+        "Kills yourself (respawn after the next reinforcement wave).",
+    ),
     ("forcetapout", "Taps out to limbo immediately."),
     (
         "class",
@@ -39,8 +42,14 @@ pub const CGAME_COMMANDS: &[(&str, &str)] = &[
     ),
     ("classmenu", "Opens the class selection (limbo) menu."),
     ("teammenu", "Opens the team selection (limbo) menu."),
-    ("setspawnpt", "Selects your spawn point: setspawnpt <id> (0 = auto)"),
-    ("setclosestspawnpt", "Selects the spawn point closest to you."),
+    (
+        "setspawnpt",
+        "Selects your spawn point: setspawnpt <id> (0 = auto)",
+    ),
+    (
+        "setclosestspawnpt",
+        "Selects the spawn point closest to you.",
+    ),
     ("listspawnpt", "Lists the map's spawn points and their ids."),
 ];
 
@@ -246,7 +255,10 @@ fn complete_spawn_point(_: &CompletionContext<'_>, arg: usize, partial: &str) ->
     if arg != 1 {
         return Vec::new();
     }
-    spawn_point_completions(&SPAWN_POINTS.read().map(|g| g.clone()).unwrap_or_default(), partial)
+    spawn_point_completions(
+        &SPAWN_POINTS.read().map(|g| g.clone()).unwrap_or_default(),
+        partial,
+    )
 }
 
 /// `setspawnpt` argument candidates: `0` (auto) plus every spawn id.
@@ -260,10 +272,7 @@ pub fn spawn_point_completions(spawns: &[(u8, String)], partial: &str) -> Vec<St
 
 /// Publishes the spawn list for [`complete_spawn_point`].
 fn publish_spawn_points(spawns: &BTreeMap<u8, SpawnPointInfo>) {
-    let list: Vec<(u8, String)> = spawns
-        .values()
-        .map(|s| (s.index, s.name.clone()))
-        .collect();
+    let list: Vec<(u8, String)> = spawns.values().map(|s| (s.index, s.name.clone())).collect();
     if let Ok(mut guard) = SPAWN_POINTS.write()
         && *guard != list
     {
@@ -423,10 +432,9 @@ pub fn handle_cgame_commands_system(
                 match class_command(args, team, light) {
                     Ok(cmd) => {
                         let parts = CmdArgs::tokenize(&cmd);
-                        if let (Some(class), Ok(w1)) = (
-                            parse_class(parts.argv(2)),
-                            parts.argv(3).parse::<i32>(),
-                        ) {
+                        if let (Some(class), Ok(w1)) =
+                            (parse_class(parts.argv(2)), parts.argv(3).parse::<i32>())
+                        {
                             print(class_spawn_message(team, class, w1));
                         }
                         send(cmd);
@@ -491,8 +499,20 @@ mod tests {
     fn spawns() -> BTreeMap<u8, SpawnPointInfo> {
         [
             spawn(1, "Axis Depot", Team::Axis, true, Vec3::new(0.0, 0.0, 0.0)),
-            spawn(2, "Allied Camp", Team::Allies, true, Vec3::new(100.0, 0.0, 0.0)),
-            spawn(3, "Forward Bunker", Team::Axis, false, Vec3::new(90.0, 0.0, 0.0)),
+            spawn(
+                2,
+                "Allied Camp",
+                Team::Allies,
+                true,
+                Vec3::new(100.0, 0.0, 0.0),
+            ),
+            spawn(
+                3,
+                "Forward Bunker",
+                Team::Axis,
+                false,
+                Vec3::new(90.0, 0.0, 0.0),
+            ),
             spawn(4, "Old City", Team::Axis, true, Vec3::new(500.0, 0.0, 0.0)),
         ]
         .into_iter()
@@ -562,9 +582,13 @@ mod tests {
     #[test]
     fn class_builds_the_team_command_for_the_current_team() {
         let args = CmdArgs::tokenize("class m");
-        // Axis Medic: MP40 (3) + Luger (2).
+        // Axis Medic: MP40 (3) + Luger (2); Allies Medic with light weapons 4: Thompson (8) +
+        // akimbo Colts (WP_AKIMBO_COLT = 35).
         assert_eq!(class_command(&args, Team::Axis, 0).unwrap(), "team r 1 3 2");
-        assert_eq!(class_command(&args, Team::Allies, 4).unwrap(), "team b 1 8 37");
+        assert_eq!(
+            class_command(&args, Team::Allies, 4).unwrap(),
+            "team b 1 8 35"
+        );
         let eng = CmdArgs::tokenize("class e 2");
         assert_eq!(class_command(&eng, Team::Axis, 0).unwrap(), "team r 2 23 2");
         assert!(class_command(&CmdArgs::tokenize("class e 9"), Team::Axis, 0).is_err());

@@ -247,10 +247,26 @@ mod tests {
         let vs = VirtualScreen::new(1280.0, 960.0, 1.0);
         assert!(approx(vs.scale, 2.0));
         assert!(!vs.is_widescreen());
-        let r = vs.to_screen(VRect::new(4.0, 388.0, 12.0, 72.0), HAnchor::Left, VAnchor::Bottom);
-        assert_eq!(r, ScreenRect { x: 8.0, y: 776.0, w: 24.0, h: 144.0 });
+        let r = vs.to_screen(
+            VRect::new(4.0, 388.0, 12.0, 72.0),
+            HAnchor::Left,
+            VAnchor::Bottom,
+        );
+        assert_eq!(
+            r,
+            ScreenRect {
+                x: 8.0,
+                y: 776.0,
+                w: 24.0,
+                h: 144.0
+            }
+        );
         // Right anchor has no offset at 4:3.
-        let c = vs.to_screen(VRect::new(504.0, 0.0, 132.0, 132.0), HAnchor::Right, VAnchor::Top);
+        let c = vs.to_screen(
+            VRect::new(504.0, 0.0, 132.0, 132.0),
+            HAnchor::Right,
+            VAnchor::Top,
+        );
         assert!(approx(c.x, 1008.0));
     }
 
@@ -294,7 +310,11 @@ mod tests {
         let vs = VirtualScreen::new(640.0, 960.0, 1.0);
         assert!(approx(vs.scale, 1.0));
         assert!(approx(vs.virtual_height, 960.0));
-        let hp = vs.to_screen(VRect::new(47.0, 465.0, 57.0, 14.0), HAnchor::Left, VAnchor::Bottom);
+        let hp = vs.to_screen(
+            VRect::new(47.0, 465.0, 57.0, 14.0),
+            HAnchor::Left,
+            VAnchor::Bottom,
+        );
         assert!(approx(hp.y + hp.h, 960.0 - 1.0));
     }
 

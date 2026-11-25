@@ -157,11 +157,12 @@ pub fn apply_browser_event(
             browser.status_message = format!("{master} listed {servers} servers; pinging...");
         }
         BrowserEvent::RefreshComplete => {
-            let answered = service_rows.iter().filter(|s| s.ping_ms().is_some()).count();
-            browser.status_message = format!(
-                "{answered} of {} servers responded.",
-                service_rows.len()
-            );
+            let answered = service_rows
+                .iter()
+                .filter(|s| s.ping_ms().is_some())
+                .count();
+            browser.status_message =
+                format!("{answered} of {} servers responded.", service_rows.len());
         }
         BrowserEvent::ServerAdded(_) | BrowserEvent::StatusTimedOut(_) => {}
     }
@@ -183,7 +184,9 @@ pub fn record_browser_extras(
             }
         }
         BrowserEvent::Status(status) => {
-            extras.status_infos.insert(status.address, status.info.clone());
+            extras
+                .status_infos
+                .insert(status.address, status.info.clone());
         }
         BrowserEvent::ServerBlocked(address) => {
             extras.infos.remove(address);
@@ -285,11 +288,19 @@ mod tests {
         );
         let row = &browser.servers[0];
         assert_eq!(
-            (row.ping_ms, row.human_players, row.bot_players, row.max_players),
+            (
+                row.ping_ms,
+                row.human_players,
+                row.bot_players,
+                row.max_players
+            ),
             (42, 3, 2, 20)
         );
         assert!(row.needs_password && row.pure);
-        assert_eq!((row.map_name.as_str(), row.fs_game.as_str()), ("oasis", "legacy"));
+        assert_eq!(
+            (row.map_name.as_str(), row.fs_game.as_str()),
+            ("oasis", "legacy")
+        );
 
         apply_browser_event(&mut browser, &rows, BrowserEvent::PingTimedOut(address));
         assert_eq!(browser.servers[0].ping_ms, UNREACHABLE_PING_MS);

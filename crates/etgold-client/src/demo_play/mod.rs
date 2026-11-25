@@ -40,7 +40,10 @@ pub const DEMO_COMMANDS: &[(&str, &str)] = &[
     ("pausedemo", "Pauses / resumes demo playback."),
     ("demo_pause", "Pauses / resumes demo playback."),
     ("seek", "Seeks to <seconds> from the start of the demo."),
-    ("demo_seek", "Seeks to <seconds> from the start of the demo."),
+    (
+        "demo_seek",
+        "Seeks to <seconds> from the start of the demo.",
+    ),
     ("seekservertime", "Seeks to server time <milliseconds>."),
     ("seekend", "Seeks to <seconds> before the end of the demo."),
     ("seeknext", "Seeks to the next snapshot."),
@@ -49,13 +52,25 @@ pub const DEMO_COMMANDS: &[(&str, &str)] = &[
     ("fastforward", "Fast-forwards the demo by <seconds>."),
     ("ffwd", "Fast-forwards the demo by <seconds>."),
     ("freecam", "Toggles the free camera during demo playback."),
-    ("freecamsetpos", "Moves the free camera: freecamsetpos <x> <y> <z>"),
+    (
+        "freecamsetpos",
+        "Moves the free camera: freecamsetpos <x> <y> <z>",
+    ),
     ("freecamgetpos", "Prints the camera position."),
     ("demobrowser", "Opens the demo browser."),
-    ("video", "Records a video from the demo: video [name|$demo] [fps]"),
-    ("video-pipe", "Records a video through ffmpeg: video-pipe [name|$demo] [fps]"),
+    (
+        "video",
+        "Records a video from the demo: video [name|$demo] [fps]",
+    ),
+    (
+        "video-pipe",
+        "Records a video through ffmpeg: video-pipe [name|$demo] [fps]",
+    ),
     ("stopvideo", "Stops video recording."),
-    ("wav_record", "Records the game audio to wav/<name>.wav: wav_record [name]"),
+    (
+        "wav_record",
+        "Records the game audio to wav/<name>.wav: wav_record [name]",
+    ),
     ("wav_stoprecord", "Stops wav recording."),
     (
         "democlip",
@@ -139,7 +154,11 @@ pub fn register_demo_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register("cl_forceavidemo", "0", CvarFlags::TEMP);
     let rate = video::DEFAULT_AVI_FRAME_RATE.to_string();
     let _ = reg.register("cl_aviFrameRate", &rate, CvarFlags::ARCHIVE);
-    let _ = reg.register("cl_aviPipeFormat", video::DEFAULT_PIPE_FORMAT, CvarFlags::ARCHIVE);
+    let _ = reg.register(
+        "cl_aviPipeFormat",
+        video::DEFAULT_PIPE_FORMAT,
+        CvarFlags::ARCHIVE,
+    );
     let _ = reg.register(
         "cl_aviPipeExtension",
         video::DEFAULT_PIPE_EXTENSION,
@@ -161,11 +180,18 @@ pub fn parse_seconds(arg: &str, cvars: &CvarRegistry) -> Option<f64> {
 #[must_use]
 pub fn clip_time_to_ms(arg: &str, sv_fps: i32) -> Option<i32> {
     let (value, scale) = match arg.strip_prefix(['t', 'T']) {
-        Some(ticks) => (ticks, 1000.0 / f64::from(if sv_fps > 0 { sv_fps } else { 20 })),
+        Some(ticks) => (
+            ticks,
+            1000.0 / f64::from(if sv_fps > 0 { sv_fps } else { 20 }),
+        ),
         None => (arg, 1000.0),
     };
     let v = value.trim().parse::<f64>().ok().filter(|v| v.is_finite())?;
-    Some((v * scale + 0.5).floor().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32)
+    Some(
+        (v * scale + 0.5)
+            .floor()
+            .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+    )
 }
 
 /// Strips a trailing `.dm_84` from a user-typed demo name.
@@ -189,9 +215,13 @@ pub fn open_demo(
     let name = bare_demo_name(name);
     let rel = demo_relative_path(name).map_err(|e| format!("^1demo: {e}"))?;
     let rel_str = rel.to_string_lossy().replace('\\', "/");
-    let home = home_game_dir(cvars).map(|d| d.join(&rel)).filter(|p| p.is_file());
+    let home = home_game_dir(cvars)
+        .map(|d| d.join(&rel))
+        .filter(|p| p.is_file());
     let bytes = match home {
-        Some(path) => std::fs::read(&path).map_err(|e| format!("^1demo: {}: {e}", path.display()))?,
+        Some(path) => {
+            std::fs::read(&path).map_err(|e| format!("^1demo: {}: {e}", path.display()))?
+        }
         None => session
             .vfs
             .as_deref()
@@ -202,15 +232,19 @@ pub fn open_demo(
         .get_i32("cl_maxRewindBackups")
         .and_then(|v| usize::try_from(v).ok())
         .unwrap_or(etgold_net::DEFAULT_MAX_REWIND_BACKUPS);
-    DemoReader::from_records(read_demo_messages(&bytes), ProtocolProfile::EtLegacy, backups)
-        .map_err(|e| format!("^1demo: {rel_str}: {e}"))
+    DemoReader::from_records(
+        read_demo_messages(&bytes),
+        ProtocolProfile::EtLegacy,
+        backups,
+    )
+    .map_err(|e| format!("^1demo: {rel_str}: {e}"))
 }
 
 /// Writers and resources the command handlers need.
-struct Outputs<'a, 'w> {
-    music: &'a mut MessageWriter<'w, MusicCommand>,
-    load_map: &'a mut MessageWriter<'w, LoadMapRequest>,
-    clear_sounds: &'a mut MessageWriter<'w, ClearLoopingSoundsEvent>,
+struct Outputs<'a, 'w1, 'w2, 'w3> {
+    music: &'a mut MessageWriter<'w1, MusicCommand>,
+    load_map: &'a mut MessageWriter<'w2, LoadMapRequest>,
+    clear_sounds: &'a mut MessageWriter<'w3, ClearLoopingSoundsEvent>,
 }
 
 fn seek_to(
@@ -218,7 +252,7 @@ fn seek_to(
     session: &mut ClientGameSession,
     cvars: &CvarRegistry,
     target: i32,
-    out: &mut Outputs<'_, '_>,
+    out: &mut Outputs<'_, '_, '_, '_>,
 ) -> Option<String> {
     if demo.phase != DemoPhase::Playing {
         return Some("not playing demo can't seek".to_owned());
@@ -242,7 +276,7 @@ fn democlip_command(
     cvars: &mut CvarRegistry,
     capture: &mut VideoCapture,
     now: f64,
-    out: &mut Outputs<'_, '_>,
+    out: &mut Outputs<'_, '_, '_, '_>,
 ) -> Vec<String> {
     let argc = args.argc();
     if !(5..=7).contains(&argc) {
@@ -253,7 +287,9 @@ fn democlip_command(
                 .to_owned(),
         ];
     }
-    let mut fps = cvars.get_i32("cl_aviFrameRate").unwrap_or(video::DEFAULT_AVI_FRAME_RATE);
+    let mut fps = cvars
+        .get_i32("cl_aviFrameRate")
+        .unwrap_or(video::DEFAULT_AVI_FRAME_RATE);
     let (mut images, mut export) = (false, false);
     for i in 5..argc {
         match args.argv(i).to_ascii_lowercase().as_str() {
@@ -395,7 +431,9 @@ fn demo_command_system(
             "pausedemo" | "demo_pause" => {
                 if playing {
                     demo.paused = !demo.paused;
-                    let _ = cvars.0.force_set("cl_freezeDemo", if demo.paused { "1" } else { "0" });
+                    let _ = cvars
+                        .0
+                        .force_set("cl_freezeDemo", if demo.paused { "1" } else { "0" });
                 }
                 Vec::new()
             }
@@ -417,7 +455,9 @@ fn demo_command_system(
                         "fastforward" | "ffwd" => now_t + ms,
                         _ => info.first_server_time + ms,
                     };
-                    seek_to(demo, session, &cvars.0, target, &mut out).into_iter().collect()
+                    seek_to(demo, session, &cvars.0, target, &mut out)
+                        .into_iter()
+                        .collect()
                 } else {
                     vec![format!("usage: {name} <time in seconds>")]
                 }
@@ -435,7 +475,9 @@ fn demo_command_system(
                     } else {
                         now_t - 1000 / fps
                     };
-                    seek_to(demo, session, &cvars.0, target, &mut out).into_iter().collect()
+                    seek_to(demo, session, &cvars.0, target, &mut out)
+                        .into_iter()
+                        .collect()
                 } else {
                     not_playing()
                 }
@@ -444,7 +486,10 @@ fn demo_command_system(
                 if playing {
                     demo.freecam = !demo.freecam;
                     demo.freecam_toggled = demo.freecam;
-                    vec![format!("freecam {}", if demo.freecam { "ON" } else { "OFF" })]
+                    vec![format!(
+                        "freecam {}",
+                        if demo.freecam { "ON" } else { "OFF" }
+                    )]
                 } else {
                     vec!["freecam is only available during demo playback".to_owned()]
                 }

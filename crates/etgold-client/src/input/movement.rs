@@ -131,7 +131,11 @@ pub struct MouseFilter {
 impl MouseFilter {
     /// Returns the delta to apply this frame and remembers `raw` for the next one.
     pub fn filter(&mut self, raw: Vec2, enabled: bool) -> Vec2 {
-        let out = if enabled { (raw + self.prev) * 0.5 } else { raw };
+        let out = if enabled {
+            (raw + self.prev) * 0.5
+        } else {
+            raw
+        };
         self.prev = raw;
         out
     }
@@ -270,9 +274,8 @@ pub fn joystick_move(
     if speed {
         anglespeed *= anglespeedkey;
     }
-    let add = |current: i8, v: f32| {
-        clamp_char(i32::from(current) + (v * JOY_MOVE_SCALE).round() as i32)
-    };
+    let add =
+        |current: i8, v: f32| clamp_char(i32::from(current) + (v * JOY_MOVE_SCALE).round() as i32);
 
     if strafe {
         angles[1] += anglespeed * right;
@@ -457,7 +460,17 @@ mod tests {
             axes[1] = apply_deadzone(ly_sdl, j.threshold);
             let mut angles = [0.0; 3];
             let mut cmd = UserCmd::default();
-            joystick_move(&mut angles, &mut cmd, &axes, 8, false, false, false, 1.5, &j);
+            joystick_move(
+                &mut angles,
+                &mut cmd,
+                &axes,
+                8,
+                false,
+                false,
+                false,
+                1.5,
+                &j,
+            );
             (cmd.forward_move, cmd.right_move)
         };
         // Full forward (SDL Y is negative when pushed up).
@@ -480,7 +493,17 @@ mod tests {
         axes[3] = JOY_AXIS_MAX; // full down (SDL)
         let mut angles = [0.0; 3];
         let mut cmd = UserCmd::default();
-        joystick_move(&mut angles, &mut cmd, &axes, 10, false, false, false, 1.5, &j);
+        joystick_move(
+            &mut angles,
+            &mut cmd,
+            &axes,
+            10,
+            false,
+            false,
+            false,
+            1.5,
+            &j,
+        );
         // 0.01 s * -0.022 * 32767 = -7.2 degrees of yaw (turning right).
         assert!((angles[1] + 7.208_74).abs() < 1e-3);
         assert!((angles[0] - 7.208_74).abs() < 1e-3);

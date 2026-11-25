@@ -31,8 +31,14 @@ pub use sysinfo::SystemInfoState;
 pub const NET_FEATURE_COMMANDS: &[(&str, &str)] = &[
     ("record", "Records a demo: record [demoname]"),
     ("stoprecord", "Stops recording a demo."),
-    ("autoRecord", "Records a demo named after the date, time and map."),
-    ("auth", "Authentication handler: auth login [<user> <password>] | auth logout"),
+    (
+        "autoRecord",
+        "Records a demo named after the date, time and map.",
+    ),
+    (
+        "auth",
+        "Authentication handler: auth login [<user> <password>] | auth logout",
+    ),
     ("userinfo", "Prints the userinfo sent to the server."),
 ];
 

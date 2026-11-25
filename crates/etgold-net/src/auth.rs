@@ -200,7 +200,11 @@ pub fn json_get_string(json: &str, key: &str) -> Option<String> {
 /// `Auth_ClientLogin` body: `{"username","password","guid"}`.
 #[must_use]
 pub fn login_request_body(username: &str, password: &str, guid: &str) -> String {
-    json_object(&[("username", username), ("password", password), ("guid", guid)])
+    json_object(&[
+        ("username", username),
+        ("password", password),
+        ("guid", guid),
+    ])
 }
 
 /// `Auth_Client_FetchResponse` body: `{"challenge","userinfo"}` with `password` removed from
@@ -209,7 +213,10 @@ pub fn login_request_body(username: &str, password: &str, guid: &str) -> String 
 pub fn challenge_request_body(challenge: &str, userinfo: &InfoString) -> String {
     let mut info = userinfo.clone();
     info.remove("password");
-    json_object(&[("challenge", challenge), ("userinfo", &info.to_wire_string())])
+    json_object(&[
+        ("challenge", challenge),
+        ("userinfo", &info.to_wire_string()),
+    ])
 }
 
 /// Work the client must do in reaction to an `auth` console command or `//auth-srv` command.
@@ -398,7 +405,10 @@ impl AuthHttp {
             None,
             &login_request_body(username, password, guid),
         )?;
-        match (json_get_string(&body, "token"), json_get_string(&body, "username")) {
+        match (
+            json_get_string(&body, "token"),
+            json_get_string(&body, "username"),
+        ) {
             (Some(token), Some(user)) => Ok((token, user)),
             _ => Err(NetError::Command("auth: login rejected".to_owned())),
         }
@@ -483,7 +493,10 @@ mod tests {
         assert_eq!(json_get_string(resp, "token").as_deref(), Some("tAk"));
         assert_eq!(json_get_string(resp, "username").as_deref(), Some("Bob"));
         assert_eq!(json_get_string(resp, "nested"), None);
-        assert_eq!(json_get_string(r#"{"response":"r3sp"}"#, "response").as_deref(), Some("r3sp"));
+        assert_eq!(
+            json_get_string(r#"{"response":"r3sp"}"#, "response").as_deref(),
+            Some("r3sp")
+        );
     }
 
     #[test]
@@ -517,7 +530,10 @@ mod tests {
             state.console_command(&cmd("auth login")),
             AuthAction::SendCommand("login bob".to_owned())
         );
-        assert_eq!(state.console_command(&cmd("auth logout")), AuthAction::Logout);
+        assert_eq!(
+            state.console_command(&cmd("auth logout")),
+            AuthAction::Logout
+        );
         assert_eq!(
             state.server_command("auth-srv prompt"),
             AuthAction::SendCommand("login bob".to_owned())

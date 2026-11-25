@@ -527,18 +527,38 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
             });
     });
 
-    spawn_readout(root, "healthtext", layout::HEALTH_TEXT, HudTextRole::Health, TS_HUD, Justify::Center);
-    spawn_readout(root, "xptext", layout::XP_TEXT, HudTextRole::Xp, TS_HUD, Justify::Center);
+    spawn_readout(
+        root,
+        "healthtext",
+        layout::HEALTH_TEXT,
+        HudTextRole::Health,
+        TS_HUD,
+        Justify::Center,
+    );
+    spawn_readout(
+        root,
+        "xptext",
+        layout::XP_TEXT,
+        HudTextRole::Xp,
+        TS_HUD,
+        Justify::Center,
+    );
 
     // `statsdisplay`: rank insignia, five procedural pips when the insignia is unavailable.
     let stats = layout::STATS;
     root.spawn((
-        component("statsdisplay", VRect::new(stats.x + 5.0, stats.y + 24.0, 32.0, 32.0)),
+        component(
+            "statsdisplay",
+            VRect::new(stats.x + 5.0, stats.y + 24.0, 32.0, 32.0),
+        ),
         HudDynamicIcon::Rank,
         vfs_image_bundle(""),
     ));
     root.spawn((
-        component("statsdisplay", VRect::new(stats.x + 2.0, stats.y + 58.0, 38.0, 5.0)),
+        component(
+            "statsdisplay",
+            VRect::new(stats.x + 2.0, stats.y + 58.0, 38.0, 5.0),
+        ),
         HudDynamicIcon::Rank,
         VfsFallback::new(""),
     ))
@@ -645,7 +665,14 @@ fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
         ));
     });
 
-    spawn_readout(root, "weaponammo", layout::AMMO_TEXT, HudTextRole::Ammo, TS_HUD, Justify::Right);
+    spawn_readout(
+        root,
+        "weaponammo",
+        layout::AMMO_TEXT,
+        HudTextRole::Ammo,
+        TS_HUD,
+        Justify::Right,
+    );
 
     // `weaponchargebar` + half-width `ic_power`.
     let icon = layout::bar_icon(layout::CHARGE_BAR);
@@ -1253,7 +1280,11 @@ fn dynamic_icon_path(icon: HudDynamicIcon, hud: &HudViewModel, draw_crosshair: i
 pub fn update_hud_decor_system(
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
-    mut icons: Query<(&HudDynamicIcon, Option<&mut VfsImageSlot>, Option<&mut VfsFallback>)>,
+    mut icons: Query<(
+        &HudDynamicIcon,
+        Option<&mut VfsImageSlot>,
+        Option<&mut VfsFallback>,
+    )>,
     mut frames: Query<&mut BorderColor, With<HudPortraitFrame>>,
 ) {
     let draw_crosshair = cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0);
@@ -1332,7 +1363,11 @@ pub fn update_hud_crosshair_system(
     };
 
     if let Some(style) = custom {
-        let (w, len, o) = (style.cross_width, style.cross_length, style.cross_outline_width);
+        let (w, len, o) = (
+            style.cross_width,
+            style.cross_length,
+            style.cross_outline_width,
+        );
         let gap = w * 0.5 + style.cross_gap;
         let (thick, long) = (w + 2.0 * o, len + 2.0 * o);
         let off = style.offset;
@@ -1756,22 +1791,44 @@ mod tests {
     #[test]
     fn stock_layout_anchors_to_classic_quadrants() {
         use crate::ui::virtual_screen::{HAnchor, VAnchor};
-        let bl = [layout::STAMINA_BAR, layout::HEALTH_BAR, layout::PORTRAIT, layout::HEALTH_TEXT];
+        let bl = [
+            layout::STAMINA_BAR,
+            layout::HEALTH_BAR,
+            layout::PORTRAIT,
+            layout::HEALTH_TEXT,
+        ];
         for rect in bl {
-            assert_eq!(rect.auto_anchor(), (HAnchor::Left, VAnchor::Bottom), "{rect:?}");
+            assert_eq!(
+                rect.auto_anchor(),
+                (HAnchor::Left, VAnchor::Bottom),
+                "{rect:?}"
+            );
         }
         for rect in [layout::CHARGE_BAR, layout::WEAPON_ICON, layout::AMMO_TEXT] {
-            assert_eq!(rect.auto_anchor(), (HAnchor::Right, VAnchor::Bottom), "{rect:?}");
+            assert_eq!(
+                rect.auto_anchor(),
+                (HAnchor::Right, VAnchor::Bottom),
+                "{rect:?}"
+            );
         }
-        assert_eq!(layout::COMPASS.auto_anchor(), (HAnchor::Right, VAnchor::Top));
+        assert_eq!(
+            layout::COMPASS.auto_anchor(),
+            (HAnchor::Right, VAnchor::Top)
+        );
         // Timer / objective stack under the compass regardless of the window height.
         for rect in [layout::ROUND_TIMER, layout::OBJECTIVE] {
             assert_eq!(rect.auto_anchor().0, HAnchor::Right, "{rect:?}");
             let a = HudAnchor::top_right(rect);
             assert_eq!((a.h, a.v), (HAnchor::Right, VAnchor::Top));
         }
-        assert_eq!(layout::CENTER.auto_anchor(), (HAnchor::Center, VAnchor::Middle));
-        assert_eq!(layout::CROSSHAIR.auto_anchor(), (HAnchor::Center, VAnchor::Middle));
+        assert_eq!(
+            layout::CENTER.auto_anchor(),
+            (HAnchor::Center, VAnchor::Middle)
+        );
+        assert_eq!(
+            layout::CROSSHAIR.auto_anchor(),
+            (HAnchor::Center, VAnchor::Middle)
+        );
         assert_eq!(layout::POPUPS.auto_anchor().0, HAnchor::Left);
         assert_eq!(
             layout::bar_icon(layout::STAMINA_BAR),
@@ -1810,9 +1867,18 @@ mod tests {
             dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1),
             "icons/iconw_thompson_1_select"
         );
-        assert_eq!(dynamic_icon_path(HudDynamicIcon::Class, &hud, 1), "gfx/limbo/ic_soldier");
-        assert_eq!(dynamic_icon_path(HudDynamicIcon::Rank, &hud, 1), "gfx/hud/ranks/rank4");
-        assert_eq!(dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1), "gfx/2d/crosshairb");
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::Class, &hud, 1),
+            "gfx/limbo/ic_soldier"
+        );
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::Rank, &hud, 1),
+            "gfx/hud/ranks/rank4"
+        );
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1),
+            "gfx/2d/crosshairb"
+        );
         assert_eq!(
             dynamic_icon_path(HudDynamicIcon::CrosshairAlt, &hud, 1),
             "gfx/2d/crosshairb_alt"

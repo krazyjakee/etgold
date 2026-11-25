@@ -46,7 +46,10 @@ fn vtchat_queues_team_voice_event_with_sender_client_number() {
 #[test]
 fn vbchat_is_fireteam_scoped_with_custom_text() {
     let mut rt = CGameRuntime::default();
-    let out = cmd(&mut rt, r#"vbchat 1 7 FTAttack 10 20 30 0.900000 -1 "go \u{9731}""#);
+    let out = cmd(
+        &mut rt,
+        r#"vbchat 1 7 FTAttack 10 20 30 0.900000 -1 "go \u{9731}""#,
+    );
     let v = &out.voice_chat[0];
     assert_eq!(v.mode, VoiceChatMode::Fireteam);
     assert!(v.voice_only);
@@ -119,7 +122,10 @@ fn entnfo_fills_command_map_entities() {
 
     rt.state.command_map_layers = true;
     cmd(&mut rt, "entnfo 0 1 7 1 2 3 45 0");
-    assert_eq!(rt.state.map_entities[0].origin, Vec3::new(128.0, 256.0, 384.0));
+    assert_eq!(
+        rt.state.map_entities[0].origin,
+        Vec3::new(128.0, 256.0, 384.0)
+    );
     assert_eq!(rt.state.map_entities[0].yaw, Some(45));
 }
 
@@ -185,7 +191,10 @@ fn bp_and_authmsg_reach_the_hud() {
     let out = cmd(&mut rt, r#"bp "^3Visit etlegacy.com""#);
     assert_eq!(out.alerts[0].channel, HudAlertChannel::Banner);
     assert_eq!(out.alerts[0].message, "^3Visit etlegacy.com");
-    assert_eq!(rt.state.banner_print.as_deref(), Some("^3Visit etlegacy.com"));
+    assert_eq!(
+        rt.state.banner_print.as_deref(),
+        Some("^3Visit etlegacy.com")
+    );
 
     let out = cmd(&mut rt, r#"authMsg "Please log in""#);
     assert_eq!(out.alerts[0].channel, HudAlertChannel::CenterPrint);
@@ -299,6 +308,9 @@ fn team_restrictions_upgrade_range_and_version_configstrings() {
     assert_eq!(table[0], [20, 50, 90, 140]);
     assert_eq!(table[5], [30, 60, 100, 160]);
 
-    cmd(&mut rt, &format!(r#"cs {CS_VERSIONINFO} "ET Legacy v2.83.2""#));
+    cmd(
+        &mut rt,
+        &format!(r#"cs {CS_VERSIONINFO} "ET Legacy v2.83.2""#),
+    );
     assert_eq!(rt.state.version_info, "ET Legacy v2.83.2");
 }

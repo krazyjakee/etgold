@@ -114,7 +114,11 @@ pub fn evaluate_alpha_gen(alpha_gen: &AlphaGen, vertex_alpha: f32, time_sec: f32
 
 fn clamped_wave(wave: &WaveForm, time_sec: f32) -> f32 {
     let v = wave.evaluate(time_sec);
-    if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 }
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 /// Final colour a stage feeds into the blend unit: `texel * (rgbGen, alphaGen)` (GL_MODULATE).
@@ -188,7 +192,9 @@ pub fn has_positional_deform(deforms: &[DeformVertexes]) -> bool {
     deforms.iter().any(|d| {
         matches!(
             d,
-            DeformVertexes::Wave { .. } | DeformVertexes::Move { .. } | DeformVertexes::Bulge { .. }
+            DeformVertexes::Wave { .. }
+                | DeformVertexes::Move { .. }
+                | DeformVertexes::Bulge { .. }
         )
     })
 }
@@ -352,8 +358,8 @@ pub fn autosprite2_quad(corners: [Vec3; 4], view_forward: Vec3) -> [Vec3; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parse_shader_script;
     use crate::ir::WaveFunc;
+    use crate::parse_shader_script;
 
     fn approx(a: Vec4, b: Vec4) -> bool {
         (a - b).abs().max_element() < 1e-4
@@ -369,7 +375,10 @@ mod tests {
             Vec4::new(0.7, 0.65, 1.0, 1.0)
         ));
         // filter (lightmap multiply)
-        assert!(approx(apply_blend(Some(BlendFunc::FILTER), src, dst), src * dst));
+        assert!(approx(
+            apply_blend(Some(BlendFunc::FILTER), src, dst),
+            src * dst
+        ));
         // blend (alpha lerp)
         let lerp = src * 0.25 + dst * 0.75;
         assert!(approx(apply_blend(Some(BlendFunc::BLEND), src, dst), lerp));
@@ -437,7 +446,10 @@ mod tests {
         let out = composite_stages(shader, &texels, vertex, 0.0);
         let mixed = texels[0] * 0.5 + texels[1] * 0.5;
         let expected = (mixed * texels[2] + texels[3]).truncate();
-        assert!((out.truncate() - expected).abs().max_element() < 1e-4, "{out:?}");
+        assert!(
+            (out.truncate() - expected).abs().max_element() < 1e-4,
+            "{out:?}"
+        );
 
         // Perturbing any single stage changes the final pixel.
         for i in 0..texels.len() {
@@ -490,7 +502,10 @@ mod tests {
         assert_eq!(evaluate_rgb_gen(&RgbGen::Environment, v, 3.0), Vec3::ONE);
         assert_eq!(evaluate_rgb_gen(&RgbGen::Vertex, v, 0.0), v);
         assert_eq!(evaluate_rgb_gen(&RgbGen::ExactVertex, v, 0.0), v);
-        assert_eq!(evaluate_rgb_gen(&RgbGen::OneMinusVertex, v, 0.0), Vec3::ONE - v);
+        assert_eq!(
+            evaluate_rgb_gen(&RgbGen::OneMinusVertex, v, 0.0),
+            Vec3::ONE - v
+        );
         let wave = WaveForm {
             func: WaveFunc::Sawtooth,
             base: 0.0,

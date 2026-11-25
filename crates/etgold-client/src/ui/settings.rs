@@ -372,7 +372,13 @@ pub fn capture_keybind_remap_system(
                 .next()
                 .map(|&btn| InputKey::Mouse(btn))
         })
-        .or_else(|| pad_keys.0.get_just_pressed().next().map(|&pad| InputKey::Pad(pad)));
+        .or_else(|| {
+            pad_keys
+                .0
+                .get_just_pressed()
+                .next()
+                .map(|&pad| InputKey::Pad(pad))
+        });
 
     if let Some(key) = captured {
         rebind_slot(&mut binds, &target_cmd, draft.listening_slot, key);
@@ -393,7 +399,11 @@ pub fn render_settings_window_system(
     mut preset_writer: MessageWriter<GraphicsPresetChangedEvent>,
     mut video: Option<ResMut<VideoState>>,
     time: Res<Time>,
-    monitors: Query<(Entity, &bevy::window::Monitor, Has<bevy::window::PrimaryMonitor>)>,
+    monitors: Query<(
+        Entity,
+        &bevy::window::Monitor,
+        Has<bevy::window::PrimaryMonitor>,
+    )>,
 ) {
     if !overlays.show_settings {
         return;
@@ -705,7 +715,11 @@ fn render_controls_tab(
         ui.label(
             egui::RichText::new(format!(
                 "Press any key or mouse button to bind '{cmd}' ({}) — Esc to cancel...",
-                if draft.listening_slot == 0 { "primary" } else { "secondary" }
+                if draft.listening_slot == 0 {
+                    "primary"
+                } else {
+                    "secondary"
+                }
             ))
             .strong()
             .color(egui_colors::ACCENT_GOLD),
@@ -1156,7 +1170,11 @@ impl DisplayDraft {
 }
 
 fn monitor_names(
-    monitors: &Query<(Entity, &bevy::window::Monitor, Has<bevy::window::PrimaryMonitor>)>,
+    monitors: &Query<(
+        Entity,
+        &bevy::window::Monitor,
+        Has<bevy::window::PrimaryMonitor>,
+    )>,
 ) -> Vec<String> {
     let ordered = video::order_monitors(
         monitors
@@ -1293,9 +1311,21 @@ fn render_display_tab(
 
             ui.label("Window mode");
             ui.horizontal(|ui| {
-                ui.radio_value(&mut display.window_mode, DisplayWindowMode::Windowed, "Windowed");
-                ui.radio_value(&mut display.window_mode, DisplayWindowMode::Borderless, "Borderless");
-                ui.radio_value(&mut display.window_mode, DisplayWindowMode::Fullscreen, "Fullscreen");
+                ui.radio_value(
+                    &mut display.window_mode,
+                    DisplayWindowMode::Windowed,
+                    "Windowed",
+                );
+                ui.radio_value(
+                    &mut display.window_mode,
+                    DisplayWindowMode::Borderless,
+                    "Borderless",
+                );
+                ui.radio_value(
+                    &mut display.window_mode,
+                    DisplayWindowMode::Fullscreen,
+                    "Fullscreen",
+                );
             });
             ui.end_row();
 
@@ -1329,8 +1359,12 @@ fn render_display_tab(
         if ui
             .add_enabled(
                 changed,
-                egui::Button::new(egui::RichText::new("Apply").strong().color(egui_colors::BG_DARK))
-                    .fill(egui_colors::ACCENT_GOLD),
+                egui::Button::new(
+                    egui::RichText::new("Apply")
+                        .strong()
+                        .color(egui_colors::BG_DARK),
+                )
+                .fill(egui_colors::ACCENT_GOLD),
             )
             .clicked()
         {
@@ -1372,7 +1406,14 @@ fn render_display_tab(
                     ui,
                     cvars,
                     "com_maxfps",
-                    &[("43", 43), ("76", 76), ("125", 125), ("250", 250), ("333", 333), ("Unlimited", 0)],
+                    &[
+                        ("43", 43),
+                        ("76", 76),
+                        ("125", 125),
+                        ("250", 250),
+                        ("333", 333),
+                        ("Unlimited", 0),
+                    ],
                 );
                 cvar_slider_i32(ui, cvars, "com_maxfps", 0..=1000);
             });
@@ -1442,7 +1483,12 @@ fn render_network_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
             cvar_slider_i32(ui, cvars, "cl_timeNudge", -50..=50);
             ui.end_row();
             ui.label("Packet duplication (cl_packetdup)");
-            cvar_choice(ui, cvars, "cl_packetdup", &[("No", 0), ("x1", 1), ("x2", 2)]);
+            cvar_choice(
+                ui,
+                cvars,
+                "cl_packetdup",
+                &[("No", 0), ("x1", 1), ("x2", 2)],
+            );
             ui.end_row();
         });
 }
@@ -1474,7 +1520,13 @@ fn render_game_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
                 ui,
                 cvars,
                 "cg_autoswitch",
-                &[("Off", 0), ("Always", 1), ("If new", 2), ("If better", 3), ("New or better", 4)],
+                &[
+                    ("Off", 0),
+                    ("Always", 1),
+                    ("If new", 2),
+                    ("If better", 3),
+                    ("New or better", 4),
+                ],
             );
             ui.end_row();
             ui.label("Auto reload (cg_autoReload)");
@@ -1501,8 +1553,18 @@ fn render_game_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
 
 fn render_downloads_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
     section(ui, "DOWNLOADS");
-    cvar_checkbox(ui, cvars, "cl_allowDownload", "Download missing server files (cl_allowDownload)");
-    cvar_checkbox(ui, cvars, "cl_wwwDownload", "Use HTTP downloads when offered (cl_wwwDownload)");
+    cvar_checkbox(
+        ui,
+        cvars,
+        "cl_allowDownload",
+        "Download missing server files (cl_allowDownload)",
+    );
+    cvar_checkbox(
+        ui,
+        cvars,
+        "cl_wwwDownload",
+        "Use HTTP downloads when offered (cl_wwwDownload)",
+    );
 }
 
 fn render_screenshots_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
@@ -1516,7 +1578,11 @@ fn render_screenshots_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
                 ui,
                 cvars,
                 "r_screenshotFormat",
-                &[("TGA (lossless)", 0), ("JPEG (lossy)", 1), ("PNG (lossless)", 2)],
+                &[
+                    ("TGA (lossless)", 0),
+                    ("JPEG (lossy)", 1),
+                    ("PNG (lossless)", 2),
+                ],
             );
             ui.end_row();
             ui.label("JPEG quality");
@@ -1656,7 +1722,11 @@ seta com_hunkmegs "56"
 
         apply_network_preset(&mut cvars, 3);
         assert_eq!(
-            (cvars.get_i32("rate"), cvars.get_i32("snaps"), cvars.get_i32("cl_maxpackets")),
+            (
+                cvars.get_i32("rate"),
+                cvars.get_i32("snaps"),
+                cvars.get_i32("cl_maxpackets")
+            ),
             (Some(90000), Some(40), Some(125))
         );
 
@@ -1667,6 +1737,9 @@ seta com_hunkmegs "56"
         };
         draft.write_cvars(&mut cvars);
         assert_eq!(DisplayDraft::from_cvars(&cvars), draft);
-        assert_eq!((cvars.get_i32("r_fullscreen"), cvars.get_i32("r_noborder")), (Some(0), Some(1)));
+        assert_eq!(
+            (cvars.get_i32("r_fullscreen"), cvars.get_i32("r_noborder")),
+            (Some(0), Some(1))
+        );
     }
 }

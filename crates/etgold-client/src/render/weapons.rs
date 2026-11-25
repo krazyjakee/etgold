@@ -9,9 +9,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_cgame::weapons::WeaponId;
 use etgold_cgame::{CGameAudioEvent, CGameOutput, VfxKind};
-use etgold_models::{
-    Md3Model, SkinMapping, WeaponAnimation, WeaponFile, load_weapon_config,
-};
+use etgold_models::{Md3Model, SkinMapping, WeaponAnimation, WeaponFile, load_weapon_config};
 use etgold_vfs::Vfs;
 use tracing::debug;
 
@@ -430,7 +428,12 @@ pub fn update_held_weapons_system(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut textures: ResMut<TextureCache>,
-    mut rigs: Query<(Entity, &CharacterAnimState, &CharacterRig, Option<&mut HeldWeapon>)>,
+    mut rigs: Query<(
+        Entity,
+        &CharacterAnimState,
+        &CharacterRig,
+        Option<&mut HeldWeapon>,
+    )>,
     mut visibility: Query<&mut Visibility>,
 ) {
     let Some(vfs) = vfs else {
@@ -448,7 +451,9 @@ pub fn update_held_weapons_system(
     let (now_ms, shooters) = frame
         .as_ref()
         .filter(|f| f.active)
-        .map_or((0, HashSet::new()), |f| (f.cg_time_ms, frame_shooters(&f.output)));
+        .map_or((0, HashSet::new()), |f| {
+            (f.cg_time_ms, frame_shooters(&f.output))
+        });
 
     for (root, state, rig, held) in &mut rigs {
         let mut fresh = HeldWeapon {
@@ -508,9 +513,9 @@ pub fn update_held_weapons_system(
             }
         }
         let flash_on = !hidden
-            && held
-                .fired_ms
-                .is_some_and(|t| now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now_ms);
+            && held.fired_ms.is_some_and(|t| {
+                now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS.max(1) || t == now_ms
+            });
         for &flash in &held.flashes {
             if let Ok(mut vis) = visibility.get_mut(flash) {
                 vis.set_if_neq(if flash_on {
@@ -570,10 +575,22 @@ mod tests {
     #[test]
     fn fallback_uses_weapon_table_models() {
         let mp40 = fallback_weapon_file(3);
-        assert_eq!(mp40.first_person.model.as_deref(), Some("models/weapons2/mp40/v_mp40.md3"));
-        assert_eq!(mp40.third_person.model.as_deref(), Some("models/weapons2/mp40/mp40.md3"));
-        assert_eq!(fallback_weapon_file(4).missile_model.as_deref(), Some("models/ammo/grenade1.md3"));
-        assert_eq!(missile_model_fallback(43), Some("models/multiplayer/mortar/mortar_shell.md3"));
+        assert_eq!(
+            mp40.first_person.model.as_deref(),
+            Some("models/weapons2/mp40/v_mp40.md3")
+        );
+        assert_eq!(
+            mp40.third_person.model.as_deref(),
+            Some("models/weapons2/mp40/mp40.md3")
+        );
+        assert_eq!(
+            fallback_weapon_file(4).missile_model.as_deref(),
+            Some("models/ammo/grenade1.md3")
+        );
+        assert_eq!(
+            missile_model_fallback(43),
+            Some("models/multiplayer/mortar/mortar_shell.md3")
+        );
         assert_eq!(missile_model_fallback(3), None);
         let assets = WeaponAssets {
             file: mp40,

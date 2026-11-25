@@ -77,7 +77,9 @@ fn render_irc_pane_system(
                     if ui.button(tr("Connect")).clicked() {
                         action = Some("irc_connect");
                     }
-                    ui.label(egui::RichText::new(tr("Not connected.")).color(egui_colors::TEXT_MUTED));
+                    ui.label(
+                        egui::RichText::new(tr("Not connected.")).color(egui_colors::TEXT_MUTED),
+                    );
                 }
             });
             ui.separator();

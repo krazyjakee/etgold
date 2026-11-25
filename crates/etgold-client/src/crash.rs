@@ -45,8 +45,11 @@ pub struct CrashContext {
     pub gpu: Option<String>,
 }
 
-static CONTEXT: Mutex<CrashContext> =
-    Mutex::new(CrashContext { log_dir: None, profile_dir: None, gpu: None });
+static CONTEXT: Mutex<CrashContext> = Mutex::new(CrashContext {
+    log_dir: None,
+    profile_dir: None,
+    gpu: None,
+});
 static RECENT: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 static IN_HOOK: AtomicBool = AtomicBool::new(false);
 
@@ -143,12 +146,24 @@ pub fn format_crash_report(report: &CrashReport) -> String {
     let _ = writeln!(out, "===================");
     let _ = writeln!(out, "Time:     {} UTC", utc_stamp(report.unix_secs));
     let _ = writeln!(out, "Version:  {}", report.version);
-    let build = if cfg!(debug_assertions) { "debug" } else { "release" };
+    let build = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
     let _ = writeln!(out, "Build:    {build}");
-    let _ = writeln!(out, "GPU:      {}", report.gpu.as_deref().unwrap_or("unknown"));
+    let _ = writeln!(
+        out,
+        "GPU:      {}",
+        report.gpu.as_deref().unwrap_or("unknown")
+    );
     let _ = writeln!(out, "Thread:   {}", report.thread);
     let _ = writeln!(out, "Panic:    {}", report.message);
-    let _ = writeln!(out, "Location: {}", report.location.as_deref().unwrap_or("unknown"));
+    let _ = writeln!(
+        out,
+        "Location: {}",
+        report.location.as_deref().unwrap_or("unknown")
+    );
     let _ = writeln!(out);
     let _ = writeln!(out, "Backtrace:");
     let _ = writeln!(out, "{}", report.backtrace.trim_end());
@@ -202,14 +217,24 @@ fn handle_panic(info: &std::panic::PanicHookInfo<'_>) {
         unix_secs,
         version: version_string(),
         gpu: context.gpu.clone(),
-        thread: std::thread::current().name().unwrap_or("<unnamed>").to_owned(),
-        message: info.payload_as_str().unwrap_or("<non-string panic payload>").to_owned(),
+        thread: std::thread::current()
+            .name()
+            .unwrap_or("<unnamed>")
+            .to_owned(),
+        message: info
+            .payload_as_str()
+            .unwrap_or("<non-string panic payload>")
+            .to_owned(),
         location: info.location().map(ToString::to_string),
         backtrace: std::backtrace::Backtrace::force_capture().to_string(),
         log_lines: recent_log_lines(),
     };
     let dir = context.log_dir.clone().unwrap_or_else(std::env::temp_dir);
-    match write_crash_log(&dir, &crash_log_name(unix_secs), &format_crash_report(&report)) {
+    match write_crash_log(
+        &dir,
+        &crash_log_name(unix_secs),
+        &format_crash_report(&report),
+    ) {
         Ok(path) => eprintln!("ETGold crashed; crash report written to {}", path.display()),
         Err(err) => eprintln!("ETGold crashed; couldn't write a crash report: {err}"),
     }
@@ -253,7 +278,12 @@ impl<S: Subscriber> Layer<S> for RecentLogLayer {
         let meta = event.metadata();
         let mut visitor = MessageVisitor::default();
         event.record(&mut visitor);
-        record_log_line(format!("{:>5} {}: {}", meta.level(), meta.target(), visitor.0));
+        record_log_line(format!(
+            "{:>5} {}: {}",
+            meta.level(),
+            meta.target(),
+            visitor.0
+        ));
     }
 }
 
@@ -305,7 +335,12 @@ fn update_crash_context_system(
             .or_else(|| CONTEXT.lock().ok().and_then(|c| c.log_dir.clone())),
         profile_dir: config.profile().map(|p| p.dir.clone()),
         gpu: adapter.map(|a| {
-            describe_adapter(&a.name, &format!("{:?}", a.backend), &a.driver, &a.driver_info)
+            describe_adapter(
+                &a.name,
+                &format!("{:?}", a.backend),
+                &a.driver,
+                &a.driver_info,
+            )
         }),
     };
     if context != *last {
@@ -327,7 +362,10 @@ mod tests {
             message: "index out of bounds".to_owned(),
             location: Some("src/main.rs:10:5".to_owned()),
             backtrace: "   0: etgold::main\n".to_owned(),
-            log_lines: vec!["  WARN etgold: one".to_owned(), "ERROR etgold: two".to_owned()],
+            log_lines: vec![
+                "  WARN etgold: one".to_owned(),
+                "ERROR etgold: two".to_owned(),
+            ],
         }
     }
 
@@ -371,6 +409,9 @@ mod tests {
         }
         let lines = recent_log_lines();
         assert!(lines.len() <= RECENT_LOG_LINES);
-        assert_eq!(lines.last().map(String::as_str), Some("crash-ring-test 224"));
+        assert_eq!(
+            lines.last().map(String::as_str),
+            Some("crash-ring-test 224")
+        );
     }
 }

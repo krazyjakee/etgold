@@ -165,7 +165,8 @@ pub fn pm_check_duck<W: PmoveWorld + ?Sized>(
         ps.maxs = DEAD_MAXS;
         ps.view_height = DEAD_VIEWHEIGHT;
         ps.pm_flags.insert(PmFlags::DUCKED);
-        ps.eflags.remove(EntityFlags::PRONE | EntityFlags::PRONE_MOVING);
+        ps.eflags
+            .remove(EntityFlags::PRONE | EntityFlags::PRONE_MOVING);
         return;
     }
 
@@ -173,7 +174,8 @@ pub fn pm_check_duck<W: PmoveWorld + ?Sized>(
         ps.maxs = STAND_MAXS;
         ps.view_height = STAND_VIEWHEIGHT;
         ps.pm_flags.remove(PmFlags::DUCKED);
-        ps.eflags.remove(EntityFlags::PRONE | EntityFlags::PRONE_MOVING);
+        ps.eflags
+            .remove(EntityFlags::PRONE | EntityFlags::PRONE_MOVING);
         return;
     }
 
@@ -188,7 +190,13 @@ pub fn pm_check_duck<W: PmoveWorld + ?Sized>(
         ps.pm_flags.insert(PmFlags::DUCKED);
     } else if ps.pm_flags.contains(PmFlags::DUCKED) {
         // Stand up if possible.
-        let trace = world.trace(ps.origin, ps.origin, STAND_MINS, STAND_MAXS, MASK_PLAYERSOLID);
+        let trace = world.trace(
+            ps.origin,
+            ps.origin,
+            STAND_MINS,
+            STAND_MAXS,
+            MASK_PLAYERSOLID,
+        );
         if !trace.all_solid && !trace.start_solid && trace.fraction == 1.0 {
             ps.pm_flags.remove(PmFlags::DUCKED);
         }

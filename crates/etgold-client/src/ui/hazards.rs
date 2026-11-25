@@ -164,8 +164,16 @@ pub fn project_env_icon(
     let py = (fov_y_deg.to_radians() * 0.5).tan() * z.max(0.1);
     let raw = GVec2::new(xc - dir.dot(left) * xc / px, yc - dir.dot(up) * yc / py);
     let clamped = GVec2::new(
-        com_clamp(xc - xc * scale, (xc + xc * scale).min(width - icon_size), raw.x),
-        com_clamp(yc - yc * scale, (yc + yc * scale).min(height - (icon_size + 12.0)), raw.y),
+        com_clamp(
+            xc - xc * scale,
+            (xc + xc * scale).min(width - icon_size),
+            raw.x,
+        ),
+        com_clamp(
+            yc - yc * scale,
+            (yc + yc * scale).min(height - (icon_size + 12.0)),
+            raw.y,
+        ),
     );
     EnvProjection { raw, clamped }
 }
@@ -382,9 +390,7 @@ pub fn env_awareness_icon(ent: &EnvEntity, viewer: &SpriteViewer, flags: i32) ->
 /// Whether the local state allows awareness icons (alive, playing, not following / in limbo).
 #[must_use]
 pub fn env_awareness_allowed(viewer: &SpriteViewer, pm_flags: i32) -> bool {
-    pm_flags & (PMF_LIMBO | PMF_FOLLOW) == 0
-        && viewer.team != Team::Spectator
-        && viewer.health > 0
+    pm_flags & (PMF_LIMBO | PMF_FOLLOW) == 0 && viewer.team != Team::Spectator && viewer.health > 0
 }
 
 /// Latest camera from the cgame (`refdef`): origin, angles, `fov_x`, `fov_y`.
@@ -509,11 +515,18 @@ pub fn render_env_awareness_system(
             .entry(key.clone())
             .or_insert_with(|| {
                 let v = vfs.as_deref()?;
-                load_vfs_image(&v.vfs, &sprite_image_path(Some(v), icon.shader()), &mut images)
+                load_vfs_image(
+                    &v.vfs,
+                    &sprite_image_path(Some(v), icon.shader()),
+                    &mut images,
+                )
             })
             .clone();
         if let Some(image) = image {
-            textures.insert(key, contexts.add_image(EguiTextureHandle::Strong(image.handle)));
+            textures.insert(
+                key,
+                contexts.add_image(EguiTextureHandle::Strong(image.handle)),
+            );
         }
     }
 
@@ -528,7 +541,12 @@ pub fn render_env_awareness_system(
         egui::Order::Background,
         egui::Id::new("etgold_env_awareness"),
     ));
-    let to_screen = |p: GVec2| egui::pos2(content.min.x + p.x * vs.scale, content.min.y + p.y * vs.scale);
+    let to_screen = |p: GVec2| {
+        egui::pos2(
+            content.min.x + p.x * vs.scale,
+            content.min.y + p.y * vs.scale,
+        )
+    };
 
     for (icon, dir, len) in &found {
         let proj = project_env_icon(*dir, angles, fov_x, fov_y, w, h, cv.scale, cv.icon_size);
@@ -546,7 +564,12 @@ pub fn render_env_awareness_system(
             }
             None => {
                 let (color, glyph) = icon.fallback();
-                painter.circle(rect.center(), rect.width() * 0.5, color, egui::Stroke::new(1.0, egui::Color32::WHITE));
+                painter.circle(
+                    rect.center(),
+                    rect.width() * 0.5,
+                    color,
+                    egui::Stroke::new(1.0, egui::Color32::WHITE),
+                );
                 painter.text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -563,7 +586,11 @@ pub fn render_env_awareness_system(
             let tip = rect.center() + fwd * (size * 0.5 + 6.0) * vs.scale;
             let base = tip - fwd * 5.0 * vs.scale;
             painter.add(egui::Shape::convex_polygon(
-                vec![tip, base + side * 3.0 * vs.scale, base - side * 3.0 * vs.scale],
+                vec![
+                    tip,
+                    base + side * 3.0 * vs.scale,
+                    base - side * 3.0 * vs.scale,
+                ],
                 egui::Color32::WHITE,
                 egui::Stroke::new(1.0, egui::Color32::BLACK),
             ));
@@ -621,7 +648,16 @@ mod tests {
 
     #[test]
     fn centre_target_projects_to_screen_centre() {
-        let p = project_env_icon(GVec3::new(500.0, 0.0, 0.0), GVec3::ZERO, 90.0, 73.74, 640.0, 480.0, 0.8, 14.0);
+        let p = project_env_icon(
+            GVec3::new(500.0, 0.0, 0.0),
+            GVec3::ZERO,
+            90.0,
+            73.74,
+            640.0,
+            480.0,
+            0.8,
+            14.0,
+        );
         assert!((p.raw - GVec2::new(320.0, 240.0)).length() < 1e-3);
         assert_eq!(p.raw, p.clamped);
         assert_eq!(edge_arrow_angle(GVec2::new(320.0, 240.0), &p), None);
@@ -630,22 +666,55 @@ mod tests {
     #[test]
     fn off_screen_targets_clamp_to_the_edges() {
         // Far to the left (+Y is left when facing +X).
-        let left = project_env_icon(GVec3::new(100.0, 1000.0, 0.0), GVec3::ZERO, 90.0, 73.74, 640.0, 480.0, 0.8, 14.0);
+        let left = project_env_icon(
+            GVec3::new(100.0, 1000.0, 0.0),
+            GVec3::ZERO,
+            90.0,
+            73.74,
+            640.0,
+            480.0,
+            0.8,
+            14.0,
+        );
         assert!((left.clamped.x - (320.0 - 256.0)).abs() < 1e-3);
         let a = edge_arrow_angle(GVec2::new(320.0, 240.0), &left).unwrap();
-        assert!((a.abs() - std::f32::consts::PI).abs() < 0.1, "points left: {a}");
+        assert!(
+            (a.abs() - std::f32::consts::PI).abs() < 0.1,
+            "points left: {a}"
+        );
         // Right edge leaves room for the icon.
-        let right = project_env_icon(GVec3::new(100.0, -1000.0, 0.0), GVec3::ZERO, 90.0, 73.74, 640.0, 480.0, 1.0, 14.0);
+        let right = project_env_icon(
+            GVec3::new(100.0, -1000.0, 0.0),
+            GVec3::ZERO,
+            90.0,
+            73.74,
+            640.0,
+            480.0,
+            1.0,
+            14.0,
+        );
         assert!((right.clamped.x - 626.0).abs() < 1e-3);
     }
 
     #[test]
     fn landmine_behind_and_below_goes_to_the_bottom_edge() {
         // Eye at 40 units, mine on the floor 300 units behind.
-        let p = project_env_icon(GVec3::new(-300.0, 0.0, -40.0), GVec3::ZERO, 90.0, 73.74, 640.0, 480.0, 0.8, 14.0);
+        let p = project_env_icon(
+            GVec3::new(-300.0, 0.0, -40.0),
+            GVec3::ZERO,
+            90.0,
+            73.74,
+            640.0,
+            480.0,
+            0.8,
+            14.0,
+        );
         assert!((p.clamped.y - (240.0 + 192.0)).abs() < 1e-3, "{p:?}");
         let a = edge_arrow_angle(GVec2::new(320.0, 240.0), &p).unwrap();
-        assert!((a - std::f32::consts::FRAC_PI_2).abs() < 0.1, "points down: {a}");
+        assert!(
+            (a - std::f32::consts::FRAC_PI_2).abs() < 0.1,
+            "points down: {a}"
+        );
     }
 
     #[test]
@@ -668,15 +737,29 @@ mod tests {
             effect1_time: 1,
             ..default()
         };
-        assert_eq!(env_awareness_icon(&mine, &me, 7), None, "unspotted enemy mine");
+        assert_eq!(
+            env_awareness_icon(&mine, &me, 7),
+            None,
+            "unspotted enemy mine"
+        );
         mine.modelindex2 = 1;
-        assert_eq!(env_awareness_icon(&mine, &me, 7), Some(EnvIcon::Landmine(Team::Axis)));
-        assert_eq!(env_awareness_icon(&mine, &me, ENV_PRIMARY | ENV_ITEMS), None);
+        assert_eq!(
+            env_awareness_icon(&mine, &me, 7),
+            Some(EnvIcon::Landmine(Team::Axis))
+        );
+        assert_eq!(
+            env_awareness_icon(&mine, &me, ENV_PRIMARY | ENV_ITEMS),
+            None
+        );
         mine.effect1_time = 0;
         assert_eq!(env_awareness_icon(&mine, &me, 7), None, "unarmed");
         mine.effect1_time = 1;
         mine.team = Team::Allies;
-        assert_eq!(env_awareness_icon(&mine, &me, 7), None, "friendly mines are harmless");
+        assert_eq!(
+            env_awareness_icon(&mine, &me, 7),
+            None,
+            "friendly mines are harmless"
+        );
         let dyn_ = EnvEntity {
             e_type: et::MISSILE,
             weapon: WeaponId::Dynamite as i32,
@@ -698,8 +781,14 @@ mod tests {
             env_awareness_icon(&call, &viewer(Team::Allies, PlayerClass::Medic), 7),
             Some(EnvIcon::Voice(VOICE_MEDIC_SHADER.to_owned()))
         );
-        assert_eq!(env_awareness_icon(&call, &viewer(Team::Allies, PlayerClass::FieldOps), 7), None);
-        assert_eq!(env_awareness_icon(&call, &viewer(Team::Axis, PlayerClass::Medic), 7), None);
+        assert_eq!(
+            env_awareness_icon(&call, &viewer(Team::Allies, PlayerClass::FieldOps), 7),
+            None
+        );
+        assert_eq!(
+            env_awareness_icon(&call, &viewer(Team::Axis, PlayerClass::Medic), 7),
+            None
+        );
     }
 
     #[test]
@@ -711,8 +800,14 @@ mod tests {
             ..default()
         };
         assert_eq!(env_awareness_icon(&wall, &eng, 7), Some(EnvIcon::Destroy));
-        assert_eq!(env_awareness_icon(&wall, &viewer(Team::Allies, PlayerClass::Soldier), 7), None);
-        let primary = EnvEntity { primary: true, ..wall };
+        assert_eq!(
+            env_awareness_icon(&wall, &viewer(Team::Allies, PlayerClass::Soldier), 7),
+            None
+        );
+        let primary = EnvEntity {
+            primary: true,
+            ..wall
+        };
         assert_eq!(env_awareness_icon(&primary, &eng, 7), Some(EnvIcon::Attack));
         let tank = EnvEntity {
             e_type: et::TANK_INDICATOR,
@@ -729,6 +824,9 @@ mod tests {
         assert!(!env_awareness_allowed(&me, PMF_LIMBO));
         assert!(!env_awareness_allowed(&me, PMF_FOLLOW));
         assert!(!env_awareness_allowed(&SpriteViewer { health: 0, ..me }, 0));
-        assert!(!env_awareness_allowed(&viewer(Team::Spectator, PlayerClass::Soldier), 0));
+        assert!(!env_awareness_allowed(
+            &viewer(Team::Spectator, PlayerClass::Soldier),
+            0
+        ));
     }
 }

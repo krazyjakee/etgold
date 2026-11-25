@@ -325,7 +325,13 @@ fn current_map(loaded: &LoadedMapAssets) -> String {
     loaded
         .map_name
         .as_deref()
-        .map(|m| m.rsplit('/').next().unwrap_or(m).trim_end_matches(".bsp").to_owned())
+        .map(|m| {
+            m.rsplit('/')
+                .next()
+                .unwrap_or(m)
+                .trim_end_matches(".bsp")
+                .to_owned()
+        })
         .unwrap_or_default()
 }
 
@@ -368,7 +374,9 @@ fn capture_screenshot_system(
         let quality = cvars
             .0
             .get_i32("r_screenshotJpegQuality")
-            .map_or(DEFAULT_JPEG_QUALITY, |q| u8::try_from(q.clamp(1, 100)).unwrap_or(90));
+            .map_or(DEFAULT_JPEG_QUALITY, |q| {
+                u8::try_from(q.clamp(1, 100)).unwrap_or(90)
+            });
         let map = current_map(&loaded);
         let mut next = state.next_number;
         let Some((rel, format)) = resolve_target(&game_dir, req, format, &map, &mut next) else {
@@ -450,7 +458,10 @@ mod tests {
         let target = resolve_target(&game, &jpeg, ScreenshotFormat::Png, "oasis", &mut next);
         assert_eq!(
             target,
-            Some(("screenshots/shot0002.jpg".to_owned(), ScreenshotFormat::Jpeg))
+            Some((
+                "screenshots/shot0002.jpg".to_owned(),
+                ScreenshotFormat::Jpeg
+            ))
         );
         // The counter moves on even before the encoder has written the file.
         let target = resolve_target(&game, &jpeg, ScreenshotFormat::Png, "oasis", &mut next);
@@ -461,7 +472,10 @@ mod tests {
         assert!(plain.silent && plain.name.is_none());
         let mut next = 0;
         let target = resolve_target(&game, &plain, ScreenshotFormat::Tga, "", &mut next).unwrap();
-        assert_eq!(target, ("screenshots/shot0000.tga".to_owned(), ScreenshotFormat::Tga));
+        assert_eq!(
+            target,
+            ("screenshots/shot0000.tga".to_owned(), ScreenshotFormat::Tga)
+        );
         let _ = std::fs::remove_dir_all(&game);
     }
 
@@ -476,11 +490,16 @@ mod tests {
         );
         let named = ScreenshotRequest::from_command(&CmdArgs::tokenize("screenshotPNG fight"));
         assert_eq!(
-            resolve_target(game, &named, ScreenshotFormat::Tga, "", &mut next).unwrap().0,
+            resolve_target(game, &named, ScreenshotFormat::Tga, "", &mut next)
+                .unwrap()
+                .0,
             "screenshots/fight.png"
         );
         let evil = ScreenshotRequest::from_command(&CmdArgs::tokenize("screenshot ../../x"));
-        assert_eq!(resolve_target(game, &evil, ScreenshotFormat::Png, "", &mut next), None);
+        assert_eq!(
+            resolve_target(game, &evil, ScreenshotFormat::Png, "", &mut next),
+            None
+        );
         let level = ScreenshotRequest::from_command(&CmdArgs::tokenize("screenshot levelshot"));
         assert_eq!(
             resolve_target(game, &level, ScreenshotFormat::Png, "oasis", &mut next),
@@ -489,7 +508,10 @@ mod tests {
         assert_eq!(ScreenshotFormat::from_cvar(1), Some(ScreenshotFormat::Jpeg));
         assert_eq!(ScreenshotFormat::from_cvar(7), None);
         assert_eq!(autoscreenshot_name("oasis", 0), "1970-01-01-000000-oasis");
-        assert_eq!(autoscreenshot_name("radar", 1_764_067_445), "2025-11-25-104405-radar");
+        assert_eq!(
+            autoscreenshot_name("radar", 1_764_067_445),
+            "2025-11-25-104405-radar"
+        );
     }
 
     #[test]
@@ -516,22 +538,36 @@ mod tests {
     #[test]
     fn autoscreenshot_fires_once_per_intermission() {
         let mut cvars = CvarRegistry::new();
-        cvars.register("cg_autoAction", "0", CvarFlags::ARCHIVE).unwrap();
+        cvars
+            .register("cg_autoAction", "0", CvarFlags::ARCHIVE)
+            .unwrap();
         let mut latch = IntermissionAutoAction::default();
         assert!(latch.update(true, 10.0, &cvars, "oasis").is_none());
-        assert!(latch.update(true, 12.0, &cvars, "oasis").is_none(), "bit 2 not set");
+        assert!(
+            latch.update(true, 12.0, &cvars, "oasis").is_none(),
+            "bit 2 not set"
+        );
         latch.update(false, 13.0, &cvars, "oasis");
 
         cvars.set("cg_autoAction", "2").unwrap();
         assert!(intermission_autoscreenshot(&cvars));
         assert!(latch.update(false, 20.0, &cvars, "oasis").is_none());
         assert!(latch.update(true, 20.0, &cvars, "oasis").is_none());
-        assert!(latch.update(true, 20.5, &cvars, "oasis").is_none(), "scoreboard first");
+        assert!(
+            latch.update(true, 20.5, &cvars, "oasis").is_none(),
+            "scoreboard first"
+        );
         let req = latch.update(true, 21.0, &cvars, "oasis").unwrap();
         assert!(req.name.unwrap().ends_with("-oasis"));
-        assert!(latch.update(true, 30.0, &cvars, "oasis").is_none(), "only once");
+        assert!(
+            latch.update(true, 30.0, &cvars, "oasis").is_none(),
+            "only once"
+        );
         latch.update(false, 40.0, &cvars, "oasis");
         latch.update(true, 50.0, &cvars, "oasis");
-        assert!(latch.update(true, 51.0, &cvars, "oasis").is_some(), "next intermission");
+        assert!(
+            latch.update(true, 51.0, &cvars, "oasis").is_some(),
+            "next intermission"
+        );
     }
 }

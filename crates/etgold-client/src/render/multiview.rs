@@ -31,7 +31,9 @@ use etgold_net::Snapshot;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::world::{ET_PLAYER, FirstPersonViewModel, LiveEntity};
-use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
+use crate::cmd::{
+    CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent,
+};
 use crate::render::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, SkyPortalCamera, et_angles_to_bevy_quat,
     et_to_bevy_pos,
@@ -65,11 +67,23 @@ pub const MV_SERVER_COMMANDS: &[(&str, &str)] = &[
 pub const MV_LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("mvactivate", "Toggles multiview mode (mvall / mvnone)."),
     ("mvnew", "Adds a player view: mvnew <client number or name>"),
-    ("mvdel", "Removes a player view: mvdel [client number or name] (default: selected)"),
+    (
+        "mvdel",
+        "Removes a player view: mvdel [client number or name] (default: selected)",
+    ),
     ("mvhide", "Closes the selected multiview window."),
-    ("mvshow", "Opens a window for the next merged player without one."),
-    ("mvswap", "Swaps the selected multiview window with the main view."),
-    ("mvtoggle", "Shows the next hidden view or hides the selected window."),
+    (
+        "mvshow",
+        "Opens a window for the next merged player without one.",
+    ),
+    (
+        "mvswap",
+        "Swaps the selected multiview window with the main view.",
+    ),
+    (
+        "mvtoggle",
+        "Shows the next hidden view or hides the selected window.",
+    ),
     ("mvselect", "Selects the next multiview window."),
 ];
 
@@ -123,7 +137,11 @@ pub fn window_screen_rect(vs: &VirtualScreen, rect: MvRect, main: bool) -> egui:
     if main {
         return egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(vs.width, vs.height));
     }
-    let r = vs.to_screen(VRect::new(rect.x, rect.y, rect.w, rect.h), HAnchor::Left, VAnchor::Bottom);
+    let r = vs.to_screen(
+        VRect::new(rect.x, rect.y, rect.w, rect.h),
+        HAnchor::Left,
+        VAnchor::Bottom,
+    );
     egui::Rect::from_min_size(egui::pos2(r.x, r.y), egui::vec2(r.w, r.h))
 }
 
@@ -139,7 +157,10 @@ fn cmd_mv_server(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     }
 }
 
-fn register_multiview_system(registry: Option<ResMut<CommandRegistry>>, cvars: Option<ResMut<CvarStore>>) {
+fn register_multiview_system(
+    registry: Option<ResMut<CommandRegistry>>,
+    cvars: Option<ResMut<CvarStore>>,
+) {
     if let Some(mut reg) = registry {
         for (name, desc) in MV_SERVER_COMMANDS {
             reg.remove(name);
@@ -233,7 +254,10 @@ fn handle_mv_commands_system(
 ) {
     let now = now_ms(&time);
     for ev in reader.read() {
-        if !MV_LOCAL_COMMANDS.iter().any(|(n, _)| n.eq_ignore_ascii_case(&ev.name())) {
+        if !MV_LOCAL_COMMANDS
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(&ev.name()))
+        {
             continue;
         }
         match run_mv_command(&mut views.state, &session, &ev.0, now) {
@@ -339,7 +363,11 @@ fn sync_multiview_cameras_system(
 ) {
     let views = &mut *views;
     let snap = session.cgame.interpolator.snap();
-    let cg_fov = cvars.0.get_f32("cg_fov").filter(|f| f.is_finite() && *f > 1.0).unwrap_or(90.0);
+    let cg_fov = cvars
+        .0
+        .get_f32("cg_fov")
+        .filter(|f| f.is_finite() && *f > 1.0)
+        .unwrap_or(90.0);
     let binoc = cvars
         .0
         .get_f32("cg_zoomDefaultSniper")
@@ -472,7 +500,11 @@ pub fn border_pulse(ms: i64) -> f32 {
 fn pulse_color(base: egui::Color32, scale: f32) -> egui::Color32 {
     let f = |c: u8| {
         let c = f32::from(c) / 255.0;
-        let v = if scale <= 1.0 { c * scale } else { (c + scale - 1.0).min(1.0) };
+        let v = if scale <= 1.0 {
+            c * scale
+        } else {
+            (c + scale - 1.0).min(1.0)
+        };
         (v * 255.0) as u8
     };
     egui::Color32::from_rgb(f(base.r()), f(base.g()), f(base.b()))
@@ -480,7 +512,11 @@ fn pulse_color(base: egui::Color32, scale: f32) -> egui::Color32 {
 
 /// Text lines of a PIP overlay: `(bottom-left name, class, health, ammo, extra lines)`.
 #[must_use]
-pub fn window_overlay_lines(info: &MvClientInfo, class: PlayerClass, blink: bool) -> (String, String, Vec<String>) {
+pub fn window_overlay_lines(
+    info: &MvClientInfo,
+    class: PlayerClass,
+    blink: bool,
+) -> (String, String, Vec<String>) {
     let health = if info.health > 0 {
         format!("^7{}", info.health)
     } else if blink {
@@ -536,7 +572,11 @@ fn render_multiview_overlay_system(
     let blink = now % 500 > 250;
     let text = |pos: egui::Pos2, align: egui::Align2, s: &str| {
         let galley = ctx.fonts_mut(|f| {
-            f.layout_job(quake_colored_layout_job(s, font.clone(), egui::Color32::WHITE))
+            f.layout_job(quake_colored_layout_job(
+                s,
+                font.clone(),
+                egui::Color32::WHITE,
+            ))
         });
         let rect = align.anchor_size(pos, galley.size());
         painter.galley(rect.min, galley, egui::Color32::WHITE);
@@ -574,12 +614,22 @@ fn render_multiview_overlay_system(
         if w.scale < 0.99 {
             continue;
         }
-        let info = ps.and_then(|ps| MvClientInfo::decode(ps, w.pid)).unwrap_or_default();
+        let info = ps
+            .and_then(|ps| MvClientInfo::decode(ps, w.pid))
+            .unwrap_or_default();
         let (left, ammo, extra) = window_overlay_lines(&info, class, blink);
         let line = font.size * 1.1;
         let name = player.map_or_else(|| format!("#{}", w.pid), |p| p.name.clone());
-        text(rect.left_bottom() + egui::vec2(2.0, -line * 2.0), egui::Align2::LEFT_BOTTOM, &name);
-        text(rect.left_bottom() + egui::vec2(2.0, -1.0), egui::Align2::LEFT_BOTTOM, &left);
+        text(
+            rect.left_bottom() + egui::vec2(2.0, -line * 2.0),
+            egui::Align2::LEFT_BOTTOM,
+            &name,
+        );
+        text(
+            rect.left_bottom() + egui::vec2(2.0, -1.0),
+            egui::Align2::LEFT_BOTTOM,
+            &left,
+        );
         let ammo_color = match info.weapon_state {
             MV_WSTATE_FIRE => "^1",
             1 | 3 => "^3",
@@ -666,7 +716,10 @@ mod tests {
     fn pip_rects_stick_to_the_bottom_left() {
         let vs = VirtualScreen::new(1280.0, 960.0, 1.0);
         let r = window_screen_rect(&vs, etgold_cgame::multiview::pip_rect(0), false);
-        assert_eq!(r, egui::Rect::from_min_size(egui::pos2(8.0, 600.0), egui::vec2(256.0, 192.0)));
+        assert_eq!(
+            r,
+            egui::Rect::from_min_size(egui::pos2(8.0, 600.0), egui::vec2(256.0, 192.0))
+        );
         // Taller canvas: the PIP keeps its distance to the bottom edge.
         let tall = VirtualScreen::new(1280.0, 1200.0, 1.0);
         let r = window_screen_rect(&tall, etgold_cgame::multiview::pip_rect(0), false);
@@ -691,7 +744,10 @@ mod tests {
         assert_eq!(ammo, "30^1/^790");
         assert_eq!(extra, ["^2S^750%", "^3W:^720%"]);
         let dead = MvClientInfo::default();
-        assert_eq!(window_overlay_lines(&dead, PlayerClass::Medic, true).0, "^7M ^7*^10");
+        assert_eq!(
+            window_overlay_lines(&dead, PlayerClass::Medic, true).0,
+            "^7M ^7*^10"
+        );
         assert!((border_pulse(0) - 0.5).abs() < 1e-6);
         assert!(border_pulse(1024) > 1.3);
         assert!((border_pulse(2047) - 0.5).abs() < 1e-6);
@@ -702,7 +758,15 @@ mod tests {
         let names: Vec<&str> = MV_SERVER_COMMANDS.iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["mvadd", "mvall", "mvallies", "mvaxis", "mvnone"]);
         let local: Vec<&str> = MV_LOCAL_COMMANDS.iter().map(|(n, _)| *n).collect();
-        for n in ["mvactivate", "mvnew", "mvdel", "mvhide", "mvshow", "mvswap", "mvtoggle"] {
+        for n in [
+            "mvactivate",
+            "mvnew",
+            "mvdel",
+            "mvhide",
+            "mvshow",
+            "mvswap",
+            "mvtoggle",
+        ] {
             assert!(local.contains(&n), "{n}");
         }
     }

@@ -184,7 +184,10 @@ mod tests {
         let health = item_by_index(2).unwrap();
         assert_eq!(health.classname, "item_health");
         assert_eq!(health.item_type, ItemType::Health);
-        assert_eq!(health.model(), Some("models/multiplayer/medpack/medpack_pickup.md3"));
+        assert_eq!(
+            health.model(),
+            Some("models/multiplayer/medpack/medpack_pickup.md3")
+        );
         let (idx, ammo) = item_by_classname("weapon_magicammo").unwrap();
         assert_eq!(idx, 36);
         assert_eq!(ammo.weapon, WeaponId::AmmoPack);

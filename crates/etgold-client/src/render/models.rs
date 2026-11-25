@@ -58,11 +58,16 @@ pub fn resolve_model_texture(shaders: Option<&ShaderLibrary>, shader: &str) -> O
 }
 
 /// Alpha-tested, double-sided material for a model surface shader (`None` for `nodraw`).
-pub fn model_material(ctx: &mut ModelAssetCtx<'_>, shader: &str) -> Option<Handle<StandardMaterial>> {
+pub fn model_material(
+    ctx: &mut ModelAssetCtx<'_>,
+    shader: &str,
+) -> Option<Handle<StandardMaterial>> {
     let texture = resolve_model_texture(ctx.shaders, shader)?;
-    let base_color_texture = ctx
-        .vfs
-        .map(|vfs| ctx.textures.load_diffuse(vfs, ctx.images, &texture, false).0);
+    let base_color_texture = ctx.vfs.map(|vfs| {
+        ctx.textures
+            .load_diffuse(vfs, ctx.images, &texture, false)
+            .0
+    });
     Some(ctx.materials.add(StandardMaterial {
         base_color_texture,
         alpha_mode: AlphaMode::Mask(0.5),

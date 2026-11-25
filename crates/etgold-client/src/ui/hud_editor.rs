@@ -125,7 +125,11 @@ pub fn render_hud_editor_system(
             let painter = ui.painter().clone();
             for (name, rect, visible) in &boxes {
                 let selected = state.selected.as_deref() == Some(name.as_str());
-                let resp = ui.interact(*rect, ui.id().with(name.as_str()), egui::Sense::click_and_drag());
+                let resp = ui.interact(
+                    *rect,
+                    ui.id().with(name.as_str()),
+                    egui::Sense::click_and_drag(),
+                );
                 if resp.clicked() || resp.drag_started() {
                     state.selected = Some(name.clone());
                 }
@@ -183,9 +187,9 @@ pub fn render_hud_editor_system(
         });
     }
     let scale = vs.scale.max(f32::EPSILON);
-    let movement = drag
-        .map(|(name, d)| (name, d / scale))
-        .or_else(|| (nudge != egui::Vec2::ZERO).then(|| (state.selected.clone().unwrap_or_default(), nudge)));
+    let movement = drag.map(|(name, d)| (name, d / scale)).or_else(|| {
+        (nudge != egui::Vec2::ZERO).then(|| (state.selected.clone().unwrap_or_default(), nudge))
+    });
     if let Some((name, d)) = movement
         && d != egui::Vec2::ZERO
     {
@@ -216,7 +220,11 @@ pub fn render_hud_editor_system(
                             .map(|(i, h)| (i, h.name.clone(), h.builtin))
                             .collect();
                         for (i, name, builtin) in names {
-                            let label = if builtin { format!("{i}: {name}") } else { format!("{i}: {name} *") };
+                            let label = if builtin {
+                                format!("{i}: {name}")
+                            } else {
+                                format!("{i}: {name} *")
+                            };
                             if ui.selectable_label(i == layout.active, label).clicked() {
                                 let value = if i == 0 { "0".to_owned() } else { name };
                                 let _ = cvars.0.set("cg_altHud", &value);
@@ -233,7 +241,10 @@ pub fn render_hud_editor_system(
                     let _ = cvars.0.set("cg_altHud", &name);
                     state.rename.clear();
                 }
-                if ui.add_enabled(!builtin, egui::Button::new("Delete")).clicked() {
+                if ui
+                    .add_enabled(!builtin, egui::Button::new("Delete"))
+                    .clicked()
+                {
                     let idx = layout.active;
                     layout.huds.remove(idx);
                     layout.active = 0;
@@ -262,7 +273,10 @@ pub fn render_hud_editor_system(
                     if resp.lost_focus()
                         && !wanted.is_empty()
                         && wanted != active_name
-                        && !layout.huds.iter().any(|h| h.name.eq_ignore_ascii_case(&wanted))
+                        && !layout
+                            .huds
+                            .iter()
+                            .any(|h| h.name.eq_ignore_ascii_case(&wanted))
                     {
                         let idx = layout.active;
                         layout.huds[idx].name.clone_from(&wanted);
@@ -325,11 +339,22 @@ pub fn render_hud_editor_system(
                     ui.end_row();
                     ui.label("W / H");
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut c.rect.w).speed(0.5).range(1.0..=640.0));
-                        ui.add(egui::DragValue::new(&mut c.rect.h).speed(0.5).range(1.0..=480.0));
+                        ui.add(
+                            egui::DragValue::new(&mut c.rect.w)
+                                .speed(0.5)
+                                .range(1.0..=640.0),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut c.rect.h)
+                                .speed(0.5)
+                                .range(1.0..=480.0),
+                        );
                     });
                     ui.end_row();
-                    for (label, point) in [("Anchor", &mut c.anchor), ("Parent anchor", &mut c.parent_anchor)] {
+                    for (label, point) in [
+                        ("Anchor", &mut c.anchor),
+                        ("Parent anchor", &mut c.parent_anchor),
+                    ] {
                         ui.label(label);
                         egui::ComboBox::from_id_salt(("etgold_hud_anchor", label))
                             .selected_text(point.label())
@@ -357,7 +382,11 @@ pub fn render_hud_editor_system(
                         });
                     ui.end_row();
                     ui.label("Scale %");
-                    ui.add(egui::DragValue::new(&mut c.scale).speed(1.0).range(10.0..=400.0));
+                    ui.add(
+                        egui::DragValue::new(&mut c.scale)
+                            .speed(1.0)
+                            .range(10.0..=400.0),
+                    );
                     ui.end_row();
                     ui.label("Style");
                     ui.add(egui::DragValue::new(&mut c.style));
@@ -411,9 +440,7 @@ pub struct HudEditorPlugin;
 
 impl Plugin for HudEditorPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HudEditorState>().add_systems(
-            bevy_egui::EguiPrimaryContextPass,
-            render_hud_editor_system,
-        );
+        app.init_resource::<HudEditorState>()
+            .add_systems(bevy_egui::EguiPrimaryContextPass, render_hud_editor_system);
     }
 }

@@ -210,7 +210,11 @@ fn cmd_quick_message(ctx: &mut CmdContext<'_>, _args: &CmdArgs) {
 fn register_quick_message_command(registry: Option<ResMut<CommandRegistry>>) {
     let Some(mut reg) = registry else { return };
     reg.remove("mp_quickmessage");
-    reg.add("mp_QuickMessage", "Opens the voice chat menu.", cmd_quick_message);
+    reg.add(
+        "mp_QuickMessage",
+        "Opens the voice chat menu.",
+        cmd_quick_message,
+    );
 }
 
 /// Loads the stock menus (built-in copy first, game data overriding it when mounted).
@@ -250,13 +254,44 @@ fn handle_quick_message_commands(
 fn key_name(code: KeyCode) -> Option<char> {
     use KeyCode as K;
     const LETTERS: [KeyCode; 26] = [
-        K::KeyA, K::KeyB, K::KeyC, K::KeyD, K::KeyE, K::KeyF, K::KeyG, K::KeyH, K::KeyI, K::KeyJ,
-        K::KeyK, K::KeyL, K::KeyM, K::KeyN, K::KeyO, K::KeyP, K::KeyQ, K::KeyR, K::KeyS, K::KeyT,
-        K::KeyU, K::KeyV, K::KeyW, K::KeyX, K::KeyY, K::KeyZ,
+        K::KeyA,
+        K::KeyB,
+        K::KeyC,
+        K::KeyD,
+        K::KeyE,
+        K::KeyF,
+        K::KeyG,
+        K::KeyH,
+        K::KeyI,
+        K::KeyJ,
+        K::KeyK,
+        K::KeyL,
+        K::KeyM,
+        K::KeyN,
+        K::KeyO,
+        K::KeyP,
+        K::KeyQ,
+        K::KeyR,
+        K::KeyS,
+        K::KeyT,
+        K::KeyU,
+        K::KeyV,
+        K::KeyW,
+        K::KeyX,
+        K::KeyY,
+        K::KeyZ,
     ];
     const DIGITS: [KeyCode; 10] = [
-        K::Digit0, K::Digit1, K::Digit2, K::Digit3, K::Digit4, K::Digit5, K::Digit6, K::Digit7,
-        K::Digit8, K::Digit9,
+        K::Digit0,
+        K::Digit1,
+        K::Digit2,
+        K::Digit3,
+        K::Digit4,
+        K::Digit5,
+        K::Digit6,
+        K::Digit7,
+        K::Digit8,
+        K::Digit9,
     ];
     if let Some(i) = LETTERS.iter().position(|k| *k == code) {
         return Some((b'a' + i as u8) as char);

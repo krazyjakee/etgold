@@ -27,6 +27,7 @@ pub mod overlays;
 pub mod popups;
 pub mod quickmessage;
 pub mod scoreboard;
+pub mod server_prompts;
 pub mod settings;
 pub mod shoutcaster;
 pub mod spectator;
@@ -72,8 +73,14 @@ impl Plugin for EtUiPlugin {
         app.add_plugins(connection::ConnectionUiPlugin);
         app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
         app.add_plugins(quickmessage::QuickMessagePlugin);
-        app.add_plugins(spectator::SpectatorHudPlugin);
-        app.add_plugins((shoutcaster::ShoutcasterPlugin, crate::render::multiview::MultiviewPlugin));
+        app.add_plugins((
+            spectator::SpectatorHudPlugin,
+            server_prompts::ServerPromptsPlugin,
+        ));
+        app.add_plugins((
+            shoutcaster::ShoutcasterPlugin,
+            crate::render::multiview::MultiviewPlugin,
+        ));
         app.add_plugins(hazards::EnvAwarenessPlugin);
         app.add_plugins((
             browser::BrowserUiPlugin,
@@ -184,7 +191,8 @@ impl Plugin for EtUiPlugin {
         ))
         .add_systems(
             Update,
-            hud_editor::release_cursor_while_editing_system.after(sync_gameplay_input_capture_system),
+            hud_editor::release_cursor_while_editing_system
+                .after(sync_gameplay_input_capture_system),
         );
     }
 }

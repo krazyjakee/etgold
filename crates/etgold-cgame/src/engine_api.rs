@@ -323,7 +323,9 @@ impl PopupIcon {
     /// `popupMessageType_t` from its number, `None` outside `0..PM_NUM_TYPES`.
     #[must_use]
     pub fn from_i32(v: i32) -> Option<Self> {
-        usize::try_from(v).ok().and_then(|i| Self::ALL.get(i).copied())
+        usize::try_from(v)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
     }
 
     /// `cpm` icon selection (`CG_ServerCommand`): an empty / invalid `iconType` argument is

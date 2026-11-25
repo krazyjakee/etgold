@@ -789,10 +789,7 @@ pub fn parse_upgrade_range(raw: &str) -> SkillLevelTable {
         .iter_mut()
         .zip(["bs", "en", "md", "fo", "lw", "sd", "cv"])
     {
-        for (slot, tok) in row
-            .iter_mut()
-            .zip(info.get(key).unwrap_or("").split(','))
-        {
+        for (slot, tok) in row.iter_mut().zip(info.get(key).unwrap_or("").split(',')) {
             *slot = tok.trim().parse().unwrap_or(0);
         }
     }
@@ -973,9 +970,7 @@ pub fn c_atof(s: &str) -> f32 {
     let s = s.trim_start();
     let end = s
         .char_indices()
-        .take_while(|&(i, c)| {
-            c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)
-        })
+        .take_while(|&(i, c)| c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0))
         .map(|(i, c)| i + c.len_utf8())
         .last()
         .unwrap_or(0);
@@ -1382,10 +1377,9 @@ mod tests {
     fn fireteam_configstring_parses_et_legacy_bitmask_layout() {
         // `G_UpdateFireteamConfigString`: ident 3 (-1), leader 32, private, members 32 and 2.
         let raw = r"\id\3\l\32\p\1\c\0000000100000004";
-        let axis = FireteamInfo::parse_configstring_for(5, raw, |c| {
-            (c == 32).then_some(Team::Axis)
-        })
-        .expect("in use");
+        let axis =
+            FireteamInfo::parse_configstring_for(5, raw, |c| (c == 32).then_some(Team::Axis))
+                .expect("in use");
         assert_eq!(axis.id, 3);
         assert_eq!(axis.name, "Dora");
         assert_eq!(axis.team, Team::Axis);
@@ -1399,8 +1393,8 @@ mod tests {
 
         // `id -1` is an unused slot.
         assert!(FireteamInfo::parse_configstring(0, r"\id\-1").is_none());
-        let empty = FireteamInfo::parse_configstring(0, r"\id\0\l\4\p\0\c\0000000000000000")
-            .unwrap();
+        let empty =
+            FireteamInfo::parse_configstring(0, r"\id\0\l\4\p\0\c\0000000000000000").unwrap();
         assert!(empty.members.is_empty());
         assert!(!empty.private);
         assert_eq!(empty.name, "Able");

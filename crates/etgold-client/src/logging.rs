@@ -151,7 +151,10 @@ impl<S: Subscriber> Layer<S> for ConsoleLogLayer {
         let mut visitor = LineVisitor::default();
         event.record(&mut visitor);
         let target = visitor.log_target.as_deref().unwrap_or(meta.target());
-        self.queue.push(format!("{prefix}^9{target}: ^7{}{}", visitor.message, visitor.fields));
+        self.queue.push(format!(
+            "{prefix}^9{target}: ^7{}{}",
+            visitor.message, visitor.fields
+        ));
     }
 }
 
@@ -217,7 +220,10 @@ impl Plugin for EtConsoleIoPlugin {
             .add_message::<ConsolePrintEvent>()
             .add_systems(Startup, register_console_cvars_system)
             .add_systems(First, update_console_clock_system)
-            .add_systems(Update, (sync_console_cvars_system, drain_console_output_system).chain())
+            .add_systems(
+                Update,
+                (sync_console_cvars_system, drain_console_output_system).chain(),
+            )
             .add_systems(
                 Update,
                 console_keys_system.before(crate::cmd::CmdSystems::Execute),
@@ -235,7 +241,11 @@ fn register_console_cvars_system(mut cvars: ResMut<CvarStore>) {
     let scrollback = DEFAULT_SCROLLBACK_LINES.to_string();
     let _ = reg.register("con_scrollback", &scrollback, CvarFlags::ARCHIVE_ND);
     let _ = reg.register_f32("con_openspeed", DEFAULT_OPEN_SPEED, CvarFlags::empty());
-    let _ = reg.register_f32("con_defaultHeight", DEFAULT_CONSOLE_HEIGHT, CvarFlags::ARCHIVE_ND);
+    let _ = reg.register_f32(
+        "con_defaultHeight",
+        DEFAULT_CONSOLE_HEIGHT,
+        CvarFlags::ARCHIVE_ND,
+    );
     let _ = reg.register_f32("con_scale", 1.0, CvarFlags::ARCHIVE_ND);
     let _ = reg.register("con_background", "", CvarFlags::ARCHIVE);
     let _ = reg.register("con_autoclear", "1", CvarFlags::ARCHIVE_ND);
@@ -261,7 +271,9 @@ fn sync_console_cvars_system(
 
     let lines = reg
         .get_i32("con_scrollback")
-        .map_or(DEFAULT_SCROLLBACK_LINES, |n| usize::try_from(n).unwrap_or(0))
+        .map_or(DEFAULT_SCROLLBACK_LINES, |n| {
+            usize::try_from(n).unwrap_or(0)
+        })
         .clamp(SCROLLBACK_RANGE.0, SCROLLBACK_RANGE.1);
     if console.max_lines != lines {
         console.set_max_lines(lines);

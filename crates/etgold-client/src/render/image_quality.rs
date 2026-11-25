@@ -724,7 +724,10 @@ mod tests {
             anisotropy: 16,
             ..TextureQuality::default()
         };
-        assert_eq!(nearest.sampler_descriptor("t", true, true).anisotropy_clamp, 1);
+        assert_eq!(
+            nearest.sampler_descriptor("t", true, true).anisotropy_clamp,
+            1
+        );
         assert_eq!(
             TextureQuality {
                 anisotropy: 16,
@@ -738,7 +741,12 @@ mod tests {
     #[test]
     fn gamma_lut_and_overbright_bits() {
         let identity = gamma_lut(1.0, 1.0);
-        assert!(identity.iter().enumerate().all(|(i, &v)| usize::from(v) == i));
+        assert!(
+            identity
+                .iter()
+                .enumerate()
+                .all(|(i, &v)| usize::from(v) == i)
+        );
         let bright = gamma_lut(1.5, 1.0);
         assert!(bright[128] > 128 && bright[0] == 0 && bright[255] == 255);
         let intense = gamma_lut(1.0, 2.0);
@@ -746,9 +754,16 @@ mod tests {
         assert_eq!(intense[200], 255);
 
         assert!((lightmap_overbright_from_bits(2) - DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6);
-        assert!((lightmap_overbright_from_bits(3) - 2.0 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6);
-        assert!((lightmap_overbright_from_bits(0) - 0.25 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6);
-        assert_eq!(lightmap_overbright_from_bits(9), lightmap_overbright_from_bits(4));
+        assert!(
+            (lightmap_overbright_from_bits(3) - 2.0 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6
+        );
+        assert!(
+            (lightmap_overbright_from_bits(0) - 0.25 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6
+        );
+        assert_eq!(
+            lightmap_overbright_from_bits(9),
+            lightmap_overbright_from_bits(4)
+        );
 
         let b = BrightnessSettings {
             gamma: 2.0,
@@ -766,12 +781,17 @@ mod tests {
     fn cvar_state_reads_registry_with_defaults() {
         let mut reg = CvarRegistry::new();
         register_render_cvars(&mut reg);
-        assert_eq!(RenderCvarState::from_registry(&reg), RenderCvarState::default());
+        assert_eq!(
+            RenderCvarState::from_registry(&reg),
+            RenderCvarState::default()
+        );
 
         reg.set("r_picmip", "2").expect("set");
         reg.set("r_gamma", "1.3").expect("set");
-        reg.set("r_textureMode", "GL_LINEAR_MIPMAP_NEAREST").expect("set");
-        reg.set("r_ext_texture_filter_anisotropic", "0").expect("set");
+        reg.set("r_textureMode", "GL_LINEAR_MIPMAP_NEAREST")
+            .expect("set");
+        reg.set("r_ext_texture_filter_anisotropic", "0")
+            .expect("set");
         reg.set("r_fastsky", "1").expect("set");
         reg.set("r_drawfoliage", "5").expect("set");
         let s = RenderCvarState::from_registry(&reg);

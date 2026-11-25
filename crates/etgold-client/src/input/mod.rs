@@ -605,8 +605,7 @@ impl InputState {
         }
 
         // Never turn more than 90 degrees of pitch in one frame.
-        self.view_angles_deg[0] =
-            self.view_angles_deg[0].clamp(old_pitch - 90.0, old_pitch + 90.0);
+        self.view_angles_deg[0] = self.view_angles_deg[0].clamp(old_pitch - 90.0, old_pitch + 90.0);
         self.clamp_angles();
         cmd.set_view_angles(
             self.view_angles_deg[0],
@@ -774,10 +773,7 @@ impl Plugin for EtInputPlugin {
 }
 
 /// Mirrors input cvars into [`InputSettings`] whenever the cvar store changes.
-fn sync_input_settings_system(
-    cvars: Option<Res<CvarStore>>,
-    mut settings: ResMut<InputSettings>,
-) {
+fn sync_input_settings_system(cvars: Option<Res<CvarStore>>, mut settings: ResMut<InputSettings>) {
     if let Some(cvars) = cvars
         && cvars.is_changed()
     {
@@ -822,11 +818,9 @@ fn poll_input_system(
             mouse_motion.delta
         } else {
             // `in_raw 0`: OS-accelerated cursor motion, re-centred every frame.
-            windows
-                .single_mut()
-                .map_or(Vec2::ZERO, |mut window| {
-                    cursor::recenter_cursor(&mut window, &mut cursor_warped)
-                })
+            windows.single_mut().map_or(Vec2::ZERO, |mut window| {
+                cursor::recenter_cursor(&mut window, &mut cursor_warped)
+            })
         };
         state.pending_mouse += delta;
     } else {
@@ -841,7 +835,12 @@ fn poll_input_system(
     let mut pressed: Vec<InputKey> = Vec::new();
     let mut released: Vec<InputKey> = Vec::new();
     pressed.extend(bind_keys.keys.get_just_pressed().map(|&c| InputKey::Key(c)));
-    released.extend(bind_keys.keys.get_just_released().map(|&c| InputKey::Key(c)));
+    released.extend(
+        bind_keys
+            .keys
+            .get_just_released()
+            .map(|&c| InputKey::Key(c)),
+    );
     pressed.extend(
         mouse_buttons
             .get_just_pressed()
@@ -863,9 +862,7 @@ fn poll_input_system(
     pressed.extend(pad_keys.0.get_just_pressed().map(|&p| InputKey::Pad(p)));
     released.extend(pad_keys.0.get_just_released().map(|&p| InputKey::Pad(p)));
 
-    let suppressed = |key: InputKey, command: &str| {
-        matches!(key, InputKey::Pad(pad) if gamepad::is_analog_translated(pad, command, &settings.joy))
-    };
+    let suppressed = |key: InputKey, command: &str| matches!(key, InputKey::Pad(pad) if gamepad::is_analog_translated(pad, command, &settings.joy));
     // A shoutcaster's F1-F12 follow players instead of firing their binds
     // (`CGAME_EVENT_SHOUTCAST`).
     if shoutcaster.is_some_and(|sc| sc.follow_keys_active) {
@@ -975,10 +972,8 @@ mod tests {
         assert_eq!(turn(0.0), 0.0);
         assert!((turn(f32::NAN) - full).abs() < 1e-4);
 
-        let p = InputState::scale_mouse_params(
-            InputState::mouse_params(&settings, false, true),
-            0.5,
-        );
+        let p =
+            InputState::scale_mouse_params(InputState::mouse_params(&settings, false, true), 0.5);
         assert!((p.sensitivity - 1.0).abs() < 1e-6);
         assert!((p.accel - 0.25).abs() < 1e-6);
     }
@@ -1080,8 +1075,10 @@ mod tests {
             m_filter: true,
             ..InputSettings::default()
         };
-        let mut state = InputState::default();
-        state.pending_mouse = Vec2::new(-100.0, 0.0);
+        let mut state = InputState {
+            pending_mouse: Vec2::new(-100.0, 0.0),
+            ..InputState::default()
+        };
         state.create_cmd(&settings, 8);
         // Half of 100 counts * 0.022 deg.
         assert!((state.view_angles_deg[1] - 1.1).abs() < 1e-4);
@@ -1092,8 +1089,10 @@ mod tests {
             sensitivity: 1.0,
             ..InputSettings::default()
         };
-        let mut state = InputState::default();
-        state.pending_mouse = Vec2::new(-100.0, 0.0);
+        let mut state = InputState {
+            pending_mouse: Vec2::new(-100.0, 0.0),
+            ..InputState::default()
+        };
         state.create_cmd(&unfiltered, 8);
         assert!((state.view_angles_deg[1] - 2.2).abs() < 1e-4);
         assert_eq!(state.pending_mouse, Vec2::ZERO);
@@ -1178,7 +1177,11 @@ mod tests {
         let mut state = InputState::default();
         state.joystick_axes[1] = movement::apply_deadzone(-0.625, settings.joy.threshold);
         let cmd = state.create_cmd(&settings, 8);
-        assert!((60..=66).contains(&cmd.forward_move), "{}", cmd.forward_move);
+        assert!(
+            (60..=66).contains(&cmd.forward_move),
+            "{}",
+            cmd.forward_move
+        );
         state.joystick_axes[1] = movement::apply_deadzone(-1.0, settings.joy.threshold);
         assert_eq!(state.create_cmd(&settings, 8).forward_move, 127);
     }

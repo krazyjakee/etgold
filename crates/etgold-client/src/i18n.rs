@@ -187,7 +187,11 @@ impl PluralParser {
             return Err("expected ':'".to_owned());
         }
         let b = self.ternary()?;
-        Ok(PluralExpr::Ternary(Box::new(cond), Box::new(a), Box::new(b)))
+        Ok(PluralExpr::Ternary(
+            Box::new(cond),
+            Box::new(a),
+            Box::new(b),
+        ))
     }
 
     /// Precedence climbing over the binary operator levels (lowest first).
@@ -204,7 +208,10 @@ impl PluralParser {
             return self.unary();
         };
         let mut lhs = self.binary(level + 1)?;
-        while let Some(op) = self.peek().and_then(|t| ops.iter().find(|o| **o == t).copied()) {
+        while let Some(op) = self
+            .peek()
+            .and_then(|t| ops.iter().find(|o| **o == t).copied())
+        {
             self.pos += 1;
             let rhs = self.binary(level + 1)?;
             lhs = PluralExpr::Binary(op, Box::new(lhs), Box::new(rhs));
@@ -378,12 +385,12 @@ impl Catalog {
                 target.push_str(&value);
                 continue;
             }
-            let (keyword, rest) = line
-                .split_once(|c: char| c.is_whitespace())
-                .ok_or_else(|| PoError {
-                    line: line_no,
-                    message: format!("unexpected `{line}`"),
-                })?;
+            let (keyword, rest) =
+                line.split_once(|c: char| c.is_whitespace())
+                    .ok_or_else(|| PoError {
+                        line: line_no,
+                        message: format!("unexpected `{line}`"),
+                    })?;
             let value = parse_quoted(rest, line_no)?;
             match keyword {
                 "msgctxt" => {
@@ -498,7 +505,9 @@ impl Catalog {
             Some(expr) => expr.eval(n),
             None => u64::from(n != 1),
         };
-        usize::try_from(index).unwrap_or(0).min(self.nplurals.saturating_sub(1))
+        usize::try_from(index)
+            .unwrap_or(0)
+            .min(self.nplurals.saturating_sub(1))
     }
 
     /// Translation of `msgid`, if any.
@@ -600,7 +609,11 @@ pub fn tr(msgid: &str) -> String {
     ACTIVE
         .read()
         .ok()
-        .and_then(|a| a.as_ref().and_then(|c| c.translate(msgid)).map(str::to_owned))
+        .and_then(|a| {
+            a.as_ref()
+                .and_then(|c| c.translate(msgid))
+                .map(str::to_owned)
+        })
         .unwrap_or_else(|| msgid.to_owned())
 }
 
@@ -702,7 +715,12 @@ fn apply_language_system(
     session: Res<ClientGameSession>,
     mut applied: Local<Option<(String, bool)>>,
 ) {
-    let lang = cvars.0.get_str("cl_lang").unwrap_or(DEFAULT_LANGUAGE).trim().to_owned();
+    let lang = cvars
+        .0
+        .get_str("cl_lang")
+        .unwrap_or(DEFAULT_LANGUAGE)
+        .trim()
+        .to_owned();
     let key = (lang.clone(), session.vfs.is_some());
     if applied.as_ref() == Some(&key) {
         return;
@@ -761,10 +779,17 @@ msgstr[1] "%d Spielerinnen"
     fn po_entries_escapes_and_flags() {
         let c = Catalog::parse("de", PO).unwrap();
         assert_eq!(c.translate("QUIT TO DESKTOP"), Some("ZUM DESKTOP"));
-        assert_eq!(c.translate("Say \"hi\"\tnow"), Some("Sag \"hallo\"\tjetzt\n"));
+        assert_eq!(
+            c.translate("Say \"hi\"\tnow"),
+            Some("Sag \"hallo\"\tjetzt\n")
+        );
         assert_eq!(c.translate("Fuzzy"), None, "fuzzy entries are skipped");
         assert_eq!(c.translate("Untranslated"), None);
-        assert_eq!(c.translate("Back"), None, "context entries need the context");
+        assert_eq!(
+            c.translate("Back"),
+            None,
+            "context entries need the context"
+        );
         let back = c.entries.get("menu\u{4}Back").and_then(|s| s.first());
         assert_eq!(back.map(String::as_str), Some("Zurück"), "pgettext key");
         assert_eq!(c.len(), 4);
@@ -784,8 +809,10 @@ msgstr[1] "%d Spielerinnen"
                   msgid \"file\"\nmsgid_plural \"files\"\n\
                   msgstr[0] \"plik\"\nmsgstr[1] \"pliki\"\nmsgstr[2] \"plików\"\n";
         let c = Catalog::parse("pl", pl).unwrap();
-        let forms: Vec<_> =
-            [1, 2, 4, 5, 12, 22, 25, 101].iter().map(|&n| c.plural_index(n)).collect();
+        let forms: Vec<_> = [1, 2, 4, 5, 12, 22, 25, 101]
+            .iter()
+            .map(|&n| c.plural_index(n))
+            .collect();
         assert_eq!(forms, vec![0, 1, 1, 2, 2, 1, 2, 2]);
         assert_eq!(c.translate_plural("file", 22), Some("pliki"));
         assert_eq!(PluralExpr::parse("n > 1").unwrap().eval(2), 1);
@@ -808,7 +835,10 @@ msgstr[1] "%d Spielerinnen"
     fn language_fallbacks() {
         assert!(is_english("en") && is_english("en_GB") && is_english(""));
         assert!(!is_english("de") && !is_english("eng"));
-        assert_eq!(language_candidates("de_DE.UTF-8"), vec!["de_DE.UTF-8", "de"]);
+        assert_eq!(
+            language_candidates("de_DE.UTF-8"),
+            vec!["de_DE.UTF-8", "de"]
+        );
         assert_eq!(language_candidates("fr"), vec!["fr"]);
         assert_eq!(language_name("de_AT"), "Deutsch");
         assert_eq!(language_name("xx"), "xx");

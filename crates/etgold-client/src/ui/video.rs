@@ -279,7 +279,12 @@ pub struct VideoState {
 pub fn snapshot_video_cvars(reg: &CvarRegistry) -> Vec<(String, String)> {
     VIDEO_CVAR_NAMES
         .iter()
-        .map(|n| ((*n).to_owned(), reg.get_str(n).unwrap_or_default().to_owned()))
+        .map(|n| {
+            (
+                (*n).to_owned(),
+                reg.get_str(n).unwrap_or_default().to_owned(),
+            )
+        })
         .collect()
 }
 
@@ -344,7 +349,10 @@ impl Plugin for VideoSettingsPlugin {
                 )
                     .chain(),
             )
-            .add_systems(bevy_egui::EguiPrimaryContextPass, render_video_confirm_system);
+            .add_systems(
+                bevy_egui::EguiPrimaryContextPass,
+                render_video_confirm_system,
+            );
     }
 }
 
@@ -447,7 +455,11 @@ pub fn apply_video_settings_system(
             },
         );
     let plan = plan_window(&settings, &target);
-    info!(?plan, mode = settings.mode, "vid_restart: applying display mode");
+    info!(
+        ?plan,
+        mode = settings.mode,
+        "vid_restart: applying display mode"
+    );
     window.mode = plan.mode;
     window.decorations = plan.decorations;
     if let Some((w, h)) = plan.size {
@@ -474,7 +486,11 @@ pub fn track_window_location_system(
     }
     let (monitor, _, _) =
         parse_window_location(cvars.0.get_str("r_windowLocation").unwrap_or_default());
-    let value = format!("{monitor},{},{}", ev.position.x.max(0), ev.position.y.max(0));
+    let value = format!(
+        "{monitor},{},{}",
+        ev.position.x.max(0),
+        ev.position.y.max(0)
+    );
     if cvars.0.get_str("r_windowLocation") != Some(value.as_str()) {
         let _ = cvars.0.set("r_windowLocation", &value);
     }
@@ -502,10 +518,19 @@ pub fn render_video_confirm_system(
         .resizable(false)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            ui.label(format!("Reverting to the previous display settings in {left} s."));
+            ui.label(format!(
+                "Reverting to the previous display settings in {left} s."
+            ));
             ui.horizontal(|ui| {
                 keep = ui
-                    .add(egui::Button::new(egui::RichText::new("Keep").strong().color(egui_colors::BG_DARK)).fill(egui_colors::ACCENT_GOLD))
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("Keep")
+                                .strong()
+                                .color(egui_colors::BG_DARK),
+                        )
+                        .fill(egui_colors::ACCENT_GOLD),
+                    )
                     .clicked();
                 revert = ui.button("Revert").clicked();
             });
@@ -555,7 +580,10 @@ mod tests {
         assert_eq!(mode_resolution(99, (1, 1), None), FALLBACK_RESOLUTION);
         assert_eq!(mode_resolution(-1, (1600, 900), None), (1600, 900));
         assert_eq!(mode_resolution(-1, (10, 10), None), (320, 240));
-        assert_eq!(mode_resolution(-2, (1280, 720), Some((2560, 1440))), (2560, 1440));
+        assert_eq!(
+            mode_resolution(-2, (1280, 720), Some((2560, 1440))),
+            (2560, 1440)
+        );
         assert_eq!(mode_resolution(-2, (1280, 720), None), (1280, 720));
         assert_eq!(mode_label(6), "Mode 6: 1024x768");
     }
@@ -571,20 +599,44 @@ mod tests {
 
     #[test]
     fn fullscreen_and_windowed_plans() {
-        let plan = plan_window(&settings("seta r_mode -2\nseta r_fullscreen 1\n"), &monitor());
-        assert_eq!(plan.mode, WindowMode::BorderlessFullscreen(MonitorSelection::Index(0)));
-        let plan = plan_window(&settings("seta r_mode 6\nseta r_fullscreen 1\n"), &monitor());
-        assert!(matches!(plan.mode, WindowMode::Fullscreen(_, VideoModeSelection::Specific(m)) if m.physical_size == UVec2::new(1024, 768)));
-        let plan = plan_window(&settings("seta r_mode 3\nseta r_windowLocation \"1,100,50\"\n"), &monitor());
+        let plan = plan_window(
+            &settings("seta r_mode -2\nseta r_fullscreen 1\n"),
+            &monitor(),
+        );
+        assert_eq!(
+            plan.mode,
+            WindowMode::BorderlessFullscreen(MonitorSelection::Index(0))
+        );
+        let plan = plan_window(
+            &settings("seta r_mode 6\nseta r_fullscreen 1\n"),
+            &monitor(),
+        );
+        assert!(
+            matches!(plan.mode, WindowMode::Fullscreen(_, VideoModeSelection::Specific(m)) if m.physical_size == UVec2::new(1024, 768))
+        );
+        let plan = plan_window(
+            &settings("seta r_mode 3\nseta r_windowLocation \"1,100,50\"\n"),
+            &monitor(),
+        );
         assert_eq!(plan.size, Some((640, 480)));
         assert!(plan.decorations);
         assert_eq!(plan.position, WindowPosition::At(IVec2::new(100, 50)));
         let plan = plan_window(&settings(""), &monitor());
         assert_eq!(plan.size, Some((1280, 720)));
-        assert_eq!(plan.position, WindowPosition::Centered(MonitorSelection::Index(0)));
+        assert_eq!(
+            plan.position,
+            WindowPosition::Centered(MonitorSelection::Index(0))
+        );
         assert_eq!(parse_window_location("2,-1,-1"), (2, -1, -1));
         assert_eq!(parse_window_location("garbage"), (0, -1, -1));
-        assert_eq!(order_monitors(vec![(1, IVec2::new(0, 0), false), (2, IVec2::new(-1920, 0), true), (3, IVec2::new(-1920, 0), false)]), vec![2, 3, 1]);
+        assert_eq!(
+            order_monitors(vec![
+                (1, IVec2::new(0, 0), false),
+                (2, IVec2::new(-1920, 0), true),
+                (3, IVec2::new(-1920, 0), false)
+            ]),
+            vec![2, 3, 1]
+        );
     }
 
     #[test]

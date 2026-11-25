@@ -259,13 +259,21 @@ pub fn resolve_vsay_sound_path(voice_id: &str) -> String {
 /// camera).
 pub fn attach_spatial_listener_to_camera(
     mut commands: Commands,
-    existing_listeners: Query<Entity, (With<SpatialListener3D>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    existing_listeners: Query<
+        Entity,
+        (
+            With<SpatialListener3D>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     cameras: Query<
         Entity,
         (
             With<Camera3d>,
             Without<SpatialListener3D>,
-            Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
 ) {
@@ -728,7 +736,10 @@ mod tests {
         assert_eq!(r.file, "sound/vo/news.wav");
         assert_eq!(r.channel, Some(SoundChannel::Announcer));
         assert!(!r.attenuate);
-        assert_eq!(bus_for(SoundChannel::Announcer, AudioBus::Effects), AudioBus::Voice);
+        assert_eq!(
+            bus_for(SoundChannel::Announcer, AudioBus::Effects),
+            AudioBus::Voice
+        );
         let plain = resolve_sound(&scripts, "sound/world/a.wav", 0);
         assert_eq!(plain.file, "sound/world/a.wav");
         assert!(plain.attenuate && plain.channel.is_none());

@@ -244,7 +244,9 @@ fn crash_land_raises_fall_event_and_landing_timer() {
     let mut landed_tick = None;
     let mut events = Vec::new();
     for tick in 1..=125 {
-        events.extend(run(&mut ps, &cm, &cfg, tick..=tick, |_| PmoveInput::default()));
+        events.extend(run(&mut ps, &cm, &cfg, tick..=tick, |_| {
+            PmoveInput::default()
+        }));
         if landed_tick.is_none() && ps.ground_entity_num != ENTITYNUM_NONE {
             landed_tick = Some(tick);
             assert!(ps.pm_flags.contains(PmFlags::TIME_LAND), "landing timer");
@@ -262,7 +264,9 @@ fn crash_land_raises_fall_event_and_landing_timer() {
     let mut events = Vec::new();
     let mut knocked = false;
     for tick in 1..=200 {
-        events.extend(run(&mut ps, &cm, &cfg, tick..=tick, |_| PmoveInput::default()));
+        events.extend(run(&mut ps, &cm, &cfg, tick..=tick, |_| {
+            PmoveInput::default()
+        }));
         knocked |= ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK);
     }
     assert_eq!(count(&events, EV_FALL_DMG_25), 1, "{events:?}");
@@ -349,14 +353,21 @@ fn prone_legs_against_a_wall_push_forward_or_are_refused() {
     let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
     go_prone(&mut ps, &cm, &cfg);
     assert!(ps.is_prone());
-    assert!(ps.origin.x > 5.0, "pushed off the wall, got {:?}", ps.origin);
+    assert!(
+        ps.origin.x > 5.0,
+        "pushed off the wall, got {:?}",
+        ps.origin
+    );
     assert!(ps.origin.x - 32.0 - 13.5 > -40.0, "legs clear of the wall");
 
     // Front wall too: the pushed head box (24 ahead, 6 wide) no longer fits -> refused.
     let cm = corridor(-40.0, Some(28.0));
     let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
     go_prone(&mut ps, &cm, &cfg);
-    assert!(!ps.is_prone(), "prone must be blocked in a too-short corridor");
+    assert!(
+        !ps.is_prone(),
+        "prone must be blocked in a too-short corridor"
+    );
     assert_eq!(ps.origin.x, 0.0, "origin restored");
 
     // Crawling backwards stops when the legs, not the body, touch the wall.
@@ -379,7 +390,11 @@ fn prone_legs_against_a_wall_push_forward_or_are_refused() {
         "legs must stop at the wall, got {:?}",
         ps.origin
     );
-    assert!(ps.origin.x < -90.0, "player crawled back, got {:?}", ps.origin);
+    assert!(
+        ps.origin.x < -90.0,
+        "player crawled back, got {:?}",
+        ps.origin
+    );
 }
 
 #[test]
@@ -497,7 +512,11 @@ fn sten_overheats_and_cools() {
         weapon: 10,
         ..PmoveInput::default()
     });
-    assert!(ps.cur_weap_heat < hot, "cooling: {hot} -> {}", ps.cur_weap_heat);
+    assert!(
+        ps.cur_weap_heat < hot,
+        "cooling: {hot} -> {}",
+        ps.cur_weap_heat
+    );
 }
 
 #[test]
@@ -522,7 +541,11 @@ fn grenade_cooks_while_held_and_throws_on_release() {
     // The only grenade empties the clip, so it is thrown with the last-shot event.
     assert_eq!(count(&release, EV_FIRE_WEAPON_LASTSHOT), 1, "{release:?}");
     assert_eq!(count(&release, EV_NOAMMO), 1);
-    assert_eq!(ps.weapons[0] & (1 << 4), 0, "last grenade removes the weapon");
+    assert_eq!(
+        ps.weapons[0] & (1 << 4),
+        0,
+        "last grenade removes the weapon"
+    );
 }
 
 #[test]

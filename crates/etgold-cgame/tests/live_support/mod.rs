@@ -31,8 +31,8 @@ use etgold_net::{
     Snapshot, UserCmd, buttons, short2angle,
 };
 use etgold_physics::{
-    CONTENTS_WATER, ClipMap, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_PLAYERSOLID, PERS_TEAM,
-    PmFlags, STAND_MAXS, STAND_MINS, STAT_HEALTH, SURF_LADDER,
+    CONTENTS_WATER, ClipMap, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_PLAYERSOLID, PERS_TEAM, PmFlags,
+    STAND_MAXS, STAND_MINS, STAT_HEALTH, SURF_LADDER,
 };
 use etgold_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
@@ -87,9 +87,10 @@ pub fn live_env(test: &str) -> Option<LiveEnv> {
         |_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("etlegacy"),
         PathBuf::from,
     );
-    let etlded = std::env::var("ETGOLD_ETLDED")
-        .map_or_else(|_| et_dir.join("etlded.x86_64"), PathBuf::from);
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/etlded/run_test_server.sh");
+    let etlded =
+        std::env::var("ETGOLD_ETLDED").map_or_else(|_| et_dir.join("etlded.x86_64"), PathBuf::from);
+    let script =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/etlded/run_test_server.sh");
     let mut missing = Vec::new();
     if !etlded.is_file() {
         missing.push(format!("etlded binary {}", etlded.display()));
@@ -113,7 +114,11 @@ pub fn live_env(test: &str) -> Option<LiveEnv> {
 /// 2.60b `etmain` only ships `qagame.mp.i386.so`, so the `etmain` matrix cells need a 64-bit
 /// `etmain` game module (or a 32-bit etlded); they skip unless `ETGOLD_REQUIRE_ETMAIN=1`.
 pub fn mod_available(env: &LiveEnv, test: &str, mod_name: &str) -> bool {
-    let loose = env.et_dir.join(mod_name).join("qagame.mp.x86_64.so").is_file();
+    let loose = env
+        .et_dir
+        .join(mod_name)
+        .join("qagame.mp.x86_64.so")
+        .is_file();
     let packed = Vfs::mount(VfsConfig::new(&env.et_dir, &env.et_dir, mod_name))
         .is_ok_and(|vfs| vfs.exists("qagame.mp.x86_64.so"));
     if loose || packed {
@@ -123,7 +128,10 @@ pub fn mod_available(env: &LiveEnv, test: &str, mod_name: &str) -> bool {
         "mod '{mod_name}' has no qagame.mp.x86_64.so under {} (etlded.x86_64 cannot load it)",
         env.et_dir.display()
     );
-    assert!(!env_flag("ETGOLD_REQUIRE_ETMAIN"), "ETGOLD_REQUIRE_ETMAIN=1 but {why}");
+    assert!(
+        !env_flag("ETGOLD_REQUIRE_ETMAIN"),
+        "ETGOLD_REQUIRE_ETMAIN=1 but {why}"
+    );
     skip_banner(test, &why);
     false
 }
@@ -177,7 +185,8 @@ impl ServerSpec {
             self.sv_pure,
             self.sv_fps,
             u8::from(self.pmove_fixed),
-            self.gametype.map_or_else(|| "default".to_owned(), |g| g.to_string())
+            self.gametype
+                .map_or_else(|| "default".to_owned(), |g| g.to_string())
         )
     }
 }
@@ -277,8 +286,12 @@ impl EtldedServer {
                     self.log_tail(60)
                 );
             }
-            if let Ok(Some(status)) = probe.query_server_status(self.addr, Duration::from_millis(300))
-                && status.info.get("mapname").is_some_and(|m| m.eq_ignore_ascii_case(self.spec.map))
+            if let Ok(Some(status)) =
+                probe.query_server_status(self.addr, Duration::from_millis(300))
+                && status
+                    .info
+                    .get("mapname")
+                    .is_some_and(|m| m.eq_ignore_ascii_case(self.spec.map))
             {
                 return;
             }
@@ -460,7 +473,11 @@ pub fn quick_scenarios() -> Vec<Scenario> {
                 1150..4300 => Input::default(),
                 4300..5200 => Input {
                     weapon: Some(l.secondary),
-                    buttons: if pulse(t, 300, 40) { buttons::BUTTON_ATTACK } else { 0 },
+                    buttons: if pulse(t, 300, 40) {
+                        buttons::BUTTON_ATTACK
+                    } else {
+                        0
+                    },
                     ..Input::default()
                 },
                 _ => Input {
@@ -593,7 +610,8 @@ impl ParityStats {
     fn mismatch(&mut self, field: &'static str, scenario: &str, detail: String) {
         *self.mismatches_by_field.entry(field).or_default() += 1;
         if self.mismatch_samples.len() < 25 {
-            self.mismatch_samples.push(format!("[{scenario}] {field}: {detail}"));
+            self.mismatch_samples
+                .push(format!("[{scenario}] {field}: {detail}"));
         }
     }
 
@@ -723,7 +741,9 @@ impl LiveSession {
             packet_dup: opts.packet_dup,
             ..NetClientConfig::default()
         };
-        let _ = cfg.userinfo.set("name", &format!("ETGoldLive{}", std::process::id() % 1000));
+        let _ = cfg
+            .userinfo
+            .set("name", &format!("ETGoldLive{}", std::process::id() % 1000));
         let _ = cfg.userinfo.set("snaps", &opts.snaps.to_string());
         let _ = cfg.userinfo.set("rate", "90000");
         let mut client = NetClient::bind_ephemeral(cfg).expect("bind client socket");
@@ -808,7 +828,10 @@ impl LiveSession {
             }
             _ if state >= ConnectionState::Primed => {
                 // CA_PRIMED: keep sending moves so the server lets us enter the world.
-                if self.last_idle_send.is_none_or(|t| t.elapsed() >= Duration::from_millis(30)) {
+                if self
+                    .last_idle_send
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(30))
+                {
                     let t = self.latest.as_ref().map_or(100, |s| s.server_time);
                     self.client.push_usercmd(UserCmd {
                         server_time: t,
@@ -867,7 +890,8 @@ impl LiveSession {
                         self.settle(2 * SETTLE_MS);
                     }
                     if let Err(err) = self.runtime.on_server_command(&command) {
-                        self.cgame_errors.push(format!("server command {command:?}: {err}"));
+                        self.cgame_errors
+                            .push(format!("server command {command:?}: {err}"));
                     }
                 }
                 ClientEvent::Snapshot(snap) => self.on_snapshot(snap),
@@ -919,12 +943,8 @@ impl LiveSession {
         self.engine
             .set_cvar("pmove_msec", sys.get("pmove_msec").unwrap_or("8"));
         self.engine.configstrings = gs.configstrings.clone();
-        self.runtime
-            .init(&mut self.engine)
-            .expect("cgame init");
-        self.runtime
-            .on_gamestate(gs)
-            .expect("cgame gamestate");
+        self.runtime.init(&mut self.engine).expect("cgame init");
+        self.runtime.on_gamestate(gs).expect("cgame gamestate");
         self.predictions.clear();
         self.latest = None;
         self.first_snap_time = None;
@@ -955,7 +975,10 @@ impl LiveSession {
     fn comparing(&self) -> bool {
         self.opts.compare
             && self.cg_time >= self.settle_until
-            && self.latest.as_ref().is_some_and(|s| is_spawned(&s.player_state))
+            && self
+                .latest
+                .as_ref()
+                .is_some_and(|s| is_spawned(&s.player_state))
     }
 
     fn check_parity(&mut self, ps: &PlayerState) {
@@ -977,7 +1000,11 @@ impl LiveSession {
         let err = pred.origin.distance(ps.origin);
         self.parity.compared += 1;
         self.parity.max_origin_error = self.parity.max_origin_error.max(err);
-        let entry = self.parity.per_scenario.entry(scenario.clone()).or_default();
+        let entry = self
+            .parity
+            .per_scenario
+            .entry(scenario.clone())
+            .or_default();
         entry.0 += 1;
         entry.1 = entry.1.max(err);
         let t = ps.command_time;
@@ -985,7 +1012,10 @@ impl LiveSession {
             self.parity.mismatch(
                 "origin",
                 &scenario,
-                format!("t={t} predicted={:?} server={:?} err={err:.5}", pred.origin, ps.origin),
+                format!(
+                    "t={t} predicted={:?} server={:?} err={err:.5}",
+                    pred.origin, ps.origin
+                ),
             );
         }
         if pred.pm_flags != ps.pm_flags {
@@ -1011,11 +1041,16 @@ impl LiveSession {
             self.parity.mismatch(
                 "weaponstate",
                 &scenario,
-                format!("t={t} predicted={} server={}", pred.weaponstate, ps.weaponstate),
+                format!(
+                    "t={t} predicted={} server={}",
+                    pred.weaponstate, ps.weaponstate
+                ),
             );
         }
         if pred.ammoclip[..] != ps.ammoclip[..] {
-            let w = usize::try_from(ps.weapon).unwrap_or(0).min(ps.ammoclip.len() - 1);
+            let w = usize::try_from(ps.weapon)
+                .unwrap_or(0)
+                .min(ps.ammoclip.len() - 1);
             self.parity.mismatch(
                 "ammoclip",
                 &scenario,
@@ -1074,7 +1109,12 @@ impl LiveSession {
     }
 
     /// Run frames until `done` or `timeout` (panics with `what` on timeout).
-    pub fn run_until(&mut self, what: &str, timeout: Duration, mut done: impl FnMut(&Self) -> bool) {
+    pub fn run_until(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        mut done: impl FnMut(&Self) -> bool,
+    ) {
         let deadline = Instant::now() + timeout;
         while !done(self) {
             assert!(
@@ -1177,11 +1217,18 @@ impl LiveSession {
         let ready = match sc.setup {
             Setup::None => true,
             Setup::FaceNearestWall => self.face_nearest_wall(),
-            Setup::Water => self.teleport_to(find_water_spot(self.bsp.as_ref(), &self.engine.clipmap)),
-            Setup::Ladder => self.teleport_to(find_ladder_spot(self.bsp.as_ref(), &self.engine.clipmap)),
+            Setup::Water => {
+                self.teleport_to(find_water_spot(self.bsp.as_ref(), &self.engine.clipmap))
+            }
+            Setup::Ladder => {
+                self.teleport_to(find_ladder_spot(self.bsp.as_ref(), &self.engine.clipmap))
+            }
         };
         if !ready {
-            eprintln!("[{}] scenario {} skipped on {}: no suitable spot", self.opts.name, sc.name, self.map);
+            eprintln!(
+                "[{}] scenario {} skipped on {}: no suitable spot",
+                self.opts.name, sc.name, self.map
+            );
             return;
         }
         let base_yaw = self.input.yaw;
@@ -1256,11 +1303,18 @@ impl LiveSession {
         if !self.prints.is_empty() {
             self.prints.clear();
         }
-        self.command(&format!("setviewpos {:.1} {:.1} {:.1} {:.1}", pos.x, pos.y, pos.z, yaw));
+        self.command(&format!(
+            "setviewpos {:.1} {:.1} {:.1} {:.1}",
+            pos.x, pos.y, pos.z, yaw
+        ));
         self.settle(1500);
         self.input = Input::default();
         self.run_for(1000);
-        if self.prints.iter().any(|p| p.contains("setviewpos") || p.contains("Cheats")) {
+        if self
+            .prints
+            .iter()
+            .any(|p| p.contains("setviewpos") || p.contains("Cheats"))
+        {
             eprintln!("[{}] setviewpos refused: {:?}", self.opts.name, self.prints);
             return false;
         }
@@ -1269,7 +1323,10 @@ impl LiveSession {
             .as_ref()
             .is_some_and(|s| s.player_state.origin.distance(pos) < 96.0);
         if !arrived {
-            eprintln!("[{}] setviewpos to {pos:?} did not move the player", self.opts.name);
+            eprintln!(
+                "[{}] setviewpos to {pos:?} did not move the player",
+                self.opts.name
+            );
         }
         arrived
     }
@@ -1338,7 +1395,12 @@ impl LiveSession {
             c.worst_ahead_ms,
             c.worst_behind_ms
         );
-        assert!(c.frames >= min_frames, "[{}] only {} clock frames", self.opts.name, c.frames);
+        assert!(
+            c.frames >= min_frames,
+            "[{}] only {} clock frames",
+            self.opts.name,
+            c.frames
+        );
         assert!(
             c.within_fraction() >= MIN_CLOCK_WITHIN_FRACTION,
             "[{}] cg_time inside [snap, next_snap] on only {:.3}% of frames (need >= 99%): {c:?}",
@@ -1362,7 +1424,9 @@ fn brush_bounds(bsp: &BspMap, brush: &etgold_bsp::BspBrush) -> Option<(Vec3, Vec
     let mut mins = Vec3::splat(f32::MIN);
     let mut maxs = Vec3::splat(f32::MAX);
     for side in 0..brush.num_sides {
-        let s = bsp.brush_sides.get(usize::try_from(brush.first_side + side).ok()?)?;
+        let s = bsp
+            .brush_sides
+            .get(usize::try_from(brush.first_side + side).ok()?)?;
         let p = bsp.planes.get(usize::try_from(s.plane_num).ok()?)?;
         for axis in 0..3 {
             if (p.normal[axis] - 1.0).abs() < 1e-4 {
@@ -1376,10 +1440,9 @@ fn brush_bounds(bsp: &BspMap, brush: &etgold_bsp::BspBrush) -> Option<(Vec3, Vec
 }
 
 fn world_brushes(bsp: &BspMap) -> impl Iterator<Item = &etgold_bsp::BspBrush> {
-    let (first, count) = bsp
-        .models
-        .first()
-        .map_or((0, 0), |m| (m.first_brush.max(0) as usize, m.num_brushes.max(0) as usize));
+    let (first, count) = bsp.models.first().map_or((0, 0), |m| {
+        (m.first_brush.max(0) as usize, m.num_brushes.max(0) as usize)
+    });
     bsp.brushes.iter().skip(first).take(count)
 }
 
@@ -1440,7 +1503,10 @@ pub fn find_ladder_spot(bsp: Option<&BspMap>, clipmap: &ClipMap) -> Option<(Vec3
                 .ok()
                 .and_then(|i| bsp.shaders.get(i))
                 .is_some_and(|sh| (sh.surface_flags as u32) & SURF_LADDER != 0);
-            let Some(plane) = usize::try_from(s.plane_num).ok().and_then(|i| bsp.planes.get(i)) else {
+            let Some(plane) = usize::try_from(s.plane_num)
+                .ok()
+                .and_then(|i| bsp.planes.get(i))
+            else {
                 continue;
             };
             if !ladder || plane.normal.z.abs() > 0.1 {
@@ -1481,7 +1547,13 @@ type Queue = BinaryHeap<Reverse<(Instant, u64, Vec<u8>)>>;
 
 impl NetsimProxy {
     /// Start proxying to `server`.
-    pub fn start(server: SocketAddr, loss_percent: u32, base: Duration, jitter: Duration, seed: u64) -> Self {
+    pub fn start(
+        server: SocketAddr,
+        loss_percent: u32,
+        base: Duration,
+        jitter: Duration,
+        seed: u64,
+    ) -> Self {
         let front = UdpSocket::bind("127.0.0.1:0").expect("bind proxy front");
         let back = UdpSocket::bind("127.0.0.1:0").expect("bind proxy back");
         front.set_nonblocking(true).expect("nonblocking");
@@ -1492,7 +1564,8 @@ impl NetsimProxy {
         let handle = std::thread::spawn(move || {
             let mut stats = ProxyStats::default();
             let mut up = PacketSimulator::with_seed(loss_percent, Duration::ZERO, seed);
-            let mut down = PacketSimulator::with_seed(loss_percent, Duration::ZERO, seed ^ 0x9e37_79b9);
+            let mut down =
+                PacketSimulator::with_seed(loss_percent, Duration::ZERO, seed ^ 0x9e37_79b9);
             let mut rng = seed | 1;
             let mut jitter_ms = move || {
                 rng ^= rng << 13;
@@ -1528,7 +1601,10 @@ impl NetsimProxy {
                         to_client.push(Reverse((due, seq, buf[..n].to_vec())));
                     }
                 }
-                while to_server.peek().is_some_and(|Reverse((due, _, _))| *due <= now) {
+                while to_server
+                    .peek()
+                    .is_some_and(|Reverse((due, _, _))| *due <= now)
+                {
                     let Reverse((_, s, data)) = to_server.pop().expect("peeked");
                     if s < last_up {
                         stats.reordered += 1;
@@ -1538,7 +1614,10 @@ impl NetsimProxy {
                     stats.forwarded += 1;
                 }
                 if let Some(c) = client {
-                    while to_client.peek().is_some_and(|Reverse((due, _, _))| *due <= now) {
+                    while to_client
+                        .peek()
+                        .is_some_and(|Reverse((due, _, _))| *due <= now)
+                    {
                         let Reverse((_, s, data)) = to_client.pop().expect("peeked");
                         if s < last_down {
                             stats.reordered += 1;

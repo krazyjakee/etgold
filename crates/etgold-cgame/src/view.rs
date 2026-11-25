@@ -14,8 +14,8 @@ use etgold_physics::weapon::{
 };
 use etgold_physics::{
     CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, ClipMap, EntityFlags, MASK_SOLID,
-    PERS_HWEAPON_USE, PmFlags, STAT_HEALTH, angle_vectors, calc_lean_view_origin,
-    weapon_entry, weapon_has_all_types,
+    PERS_HWEAPON_USE, PmFlags, STAT_HEALTH, angle_vectors, calc_lean_view_origin, weapon_entry,
+    weapon_has_all_types,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -268,7 +268,11 @@ impl ViewState {
         view_angles: Vec3,
         time: i32,
     ) {
-        let scale = if health < 40 { 1.0 } else { 40.0 / health as f32 };
+        let scale = if health < 40 {
+            1.0
+        } else {
+            40.0 / health as f32
+        };
         let kick = (damage as f32 * scale).clamp(5.0, 10.0);
         if yaw_byte == 255 && pitch_byte == 255 {
             self.v_dmg_roll = 0.0;
@@ -339,7 +343,13 @@ impl ViewState {
     }
 
     /// `EV_SHAKE`: shake when within `radius` (`onFireStart`) of the explosion.
-    pub fn on_shake_event(&mut self, view_origin: Vec3, event_origin: Vec3, radius: i32, time: i32) {
+    pub fn on_shake_event(
+        &mut self,
+        view_origin: Vec3,
+        event_origin: Vec3,
+        radius: i32,
+        time: i32,
+    ) {
         if radius <= 0 {
             return;
         }
@@ -396,7 +406,12 @@ impl ViewState {
     }
 
     /// `CG_ZoomRequired`: with `cg_useWeapsForZoom`, `weapnext` / `weapprev` zoom while zoomed.
-    pub fn zoom_required(&mut self, is_next_weap: bool, use_weaps_for_zoom: i32, weapon: i32) -> bool {
+    pub fn zoom_required(
+        &mut self,
+        is_next_weap: bool,
+        use_weaps_for_zoom: i32,
+        weapon: i32,
+    ) -> bool {
         if self.zoom_val == 0.0 {
             return false;
         }
@@ -431,7 +446,8 @@ impl ViewState {
         } else {
             (input.weapon_select, input.ps.e_flags)
         };
-        let zooming = EntityFlags::from_bits_truncate(e_flags as u32).contains(EntityFlags::ZOOMING);
+        let zooming =
+            EntityFlags::from_bits_truncate(e_flags as u32).contains(EntityFlags::ZOOMING);
         if i32::from(input.ps.stats[STAT_HEALTH]) <= 0 && !is_following(input.snap_ps) {
             self.clear_zoom();
         } else if zooming {
@@ -476,7 +492,11 @@ impl ViewState {
 
         let mut fov_x = 0.0;
         if ps.pm_type != PM_INTERMISSION {
-            fov_x = if s.developer { s.fov } else { s.fov.clamp(FOV_MIN, FOV_MAX) };
+            fov_x = if s.developer {
+                s.fov
+            } else {
+                s.fov.clamp(FOV_MIN, FOV_MAX)
+            };
             if !third_person || s.developer {
                 let zoom_fov = if self.zoom_val != 0.0 {
                     self.zoom_val.clamp(1.0, 160.0)
@@ -513,8 +533,7 @@ impl ViewState {
             fov_x = 90.0;
         }
 
-        let (mut fov_x, mut fov_y) =
-            hor_plus_fov(fov_x, s.viewport_width, s.viewport_height);
+        let (mut fov_x, mut fov_y) = hor_plus_fov(fov_x, s.viewport_width, s.viewport_height);
 
         let underwater = clipmap.is_some_and(|cm| {
             cm.point_contents(view_origin, 0) & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)
@@ -596,12 +615,21 @@ impl ViewState {
     }
 
     /// `CG_OffsetThirdPersonView`: back the camera away from the eye, tracing against `clipmap`.
-    fn third_person_view(&self, ps: &PlayerState, eye: Vec3, angles: Vec3, clipmap: Option<&ClipMap>) -> (Vec3, Vec3) {
+    fn third_person_view(
+        &self,
+        ps: &PlayerState,
+        eye: Vec3,
+        angles: Vec3,
+        clipmap: Option<&ClipMap>,
+    ) -> (Vec3, Vec3) {
         let s = &self.settings;
         let mut angles = angles;
         let mut focus_angles = angles;
         let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
-        if ps.stats[STAT_HEALTH] <= 0 && !pm_flags.contains(PmFlags::LIMBO) && ps.viewlocked != VIEWLOCK_MEDIC {
+        if ps.stats[STAT_HEALTH] <= 0
+            && !pm_flags.contains(PmFlags::LIMBO)
+            && ps.viewlocked != VIEWLOCK_MEDIC
+        {
             let yaw = short_to_angle(i32::from(ps.stats[STAT_DEAD_YAW]));
             focus_angles.y = yaw;
             angles.y = yaw;
@@ -648,8 +676,10 @@ impl ViewState {
         let spread = snap.aim_spread_scale as f32 / 255.0;
         let t = time as f32 / 1000.0 * 2.0 * PI;
         Vec3::new(
-            (ZOOM_PITCH_AMPLITUDE * spread).max(ZOOM_PITCH_MIN_AMPLITUDE) * (t * ZOOM_PITCH_FREQUENCY).sin(),
-            (ZOOM_YAW_AMPLITUDE * spread).max(ZOOM_YAW_MIN_AMPLITUDE) * (t * ZOOM_YAW_FREQUENCY).sin(),
+            (ZOOM_PITCH_AMPLITUDE * spread).max(ZOOM_PITCH_MIN_AMPLITUDE)
+                * (t * ZOOM_PITCH_FREQUENCY).sin(),
+            (ZOOM_YAW_AMPLITUDE * spread).max(ZOOM_YAW_MIN_AMPLITUDE)
+                * (t * ZOOM_YAW_FREQUENCY).sin(),
             0.0,
         )
     }
@@ -693,7 +723,8 @@ impl ViewState {
                 let f = 0.25 * ps.weapon_time as f32 / wd.next_shot_time.max(1) as f32;
                 angles.x += a * f;
                 angles.y += b * f;
-            } else if wd.kind & WEAPON_TYPE_MG != 0 || eflags(ps).contains(EntityFlags::MOUNTEDTANK) {
+            } else if wd.kind & WEAPON_TYPE_MG != 0 || eflags(ps).contains(EntityFlags::MOUNTEDTANK)
+            {
                 angles.x += a * 0.5;
                 angles.y += b * 0.5;
             } else {
@@ -718,10 +749,13 @@ impl ViewState {
             };
             origin = input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
         } else {
-            let (offset_angles, bob) = self.first_person_offsets(ps, angles, input.time, input.frametime_ms);
+            let (offset_angles, bob) =
+                self.first_person_offsets(ps, angles, input.time, input.frametime_ms);
             angles = offset_angles + self.zoom_sway(snap, input.time);
             origin = match clipmap {
-                Some(cm) => calc_lean_view_origin(input.origin, ps.viewheight, ps.viewangles, ps.leanf, cm),
+                Some(cm) => {
+                    calc_lean_view_origin(input.origin, ps.viewheight, ps.viewangles, ps.leanf, cm)
+                }
                 None => input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32),
             };
             origin.z += bob;
@@ -736,7 +770,11 @@ impl ViewState {
             } else if ps.viewlocked != 0
                 && eflags(ps).intersects(EntityFlags::AAGUN_ACTIVE | EntityFlags::MG42_ACTIVE)
             {
-                let back = if eflags(ps).contains(EntityFlags::AAGUN_ACTIVE) { 0.0 } else { -34.0 };
+                let back = if eflags(ps).contains(EntityFlags::AAGUN_ACTIVE) {
+                    0.0
+                } else {
+                    -34.0
+                };
                 let z = origin.z;
                 origin = target + angle_vectors(angles).0 * back;
                 origin.z = z;
@@ -750,8 +788,19 @@ impl ViewState {
             let target = origin + shake;
             origin = match clipmap {
                 Some(cm) => {
-                    let tr = cm.box_trace(origin, target, Vec3::splat(-16.0), Vec3::splat(16.0), 0, MASK_SOLID);
-                    if tr.all_solid || tr.start_solid { origin } else { tr.end_pos }
+                    let tr = cm.box_trace(
+                        origin,
+                        target,
+                        Vec3::splat(-16.0),
+                        Vec3::splat(16.0),
+                        0,
+                        MASK_SOLID,
+                    );
+                    if tr.all_solid || tr.start_solid {
+                        origin
+                    } else {
+                        tr.end_pos
+                    }
                 }
                 None => target,
             };
@@ -806,7 +855,10 @@ mod tests {
         assert!((y43 - 73.74).abs() < 0.01);
         let (x169, y169) = hor_plus_fov(90.0, 1920.0, 1080.0);
         assert!((x169 - 106.26).abs() < 0.01, "16:9 fov_x = {x169}");
-        assert!((y169 - 73.74).abs() < 0.01, "vertical FOV is preserved: {y169}");
+        assert!(
+            (y169 - 73.74).abs() < 0.01,
+            "vertical FOV is preserved: {y169}"
+        );
         let (x219, y219) = hor_plus_fov(90.0, 2560.0, 1080.0);
         assert!((x219 - 121.28).abs() < 0.02, "21:9 fov_x = {x219}");
         assert!((y219 - 73.74).abs() < 0.01);
@@ -902,7 +954,11 @@ mod tests {
         let ps = moving_ps(0);
         let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
         assert!(out.third_person);
-        assert!((out.origin.x + 80.0).abs() < 1e-3, "camera backs away: {:?}", out.origin);
+        assert!(
+            (out.origin.x + 80.0).abs() < 1e-3,
+            "camera backs away: {:?}",
+            out.origin
+        );
 
         let mut view = ViewState::default();
         let mut dead = moving_ps(0);

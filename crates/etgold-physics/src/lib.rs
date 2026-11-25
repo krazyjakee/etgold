@@ -16,10 +16,9 @@ pub mod weapon;
 pub mod wet_move;
 
 pub use body::{
-    PLAYER_HEAD_PRONE_MAXS, PLAYER_HEAD_PRONE_MINS, PLAYER_LEGS_PRONE_MAXS,
-    PLAYER_LEGS_PRONE_MINS, head_collision_box_offset, legs_collision_box_offset,
-    pm_check_prone, pm_correct_all_solid, pm_trace_all, pm_trace_all_parts, pm_trace_head,
-    pm_trace_legs,
+    PLAYER_HEAD_PRONE_MAXS, PLAYER_HEAD_PRONE_MINS, PLAYER_LEGS_PRONE_MAXS, PLAYER_LEGS_PRONE_MINS,
+    head_collision_box_offset, legs_collision_box_offset, pm_check_prone, pm_correct_all_solid,
+    pm_trace_all, pm_trace_all_parts, pm_trace_head, pm_trace_legs,
 };
 pub use pm_events::{
     EV_CHANGE_WEAPON, EV_CHANGE_WEAPON_2, EV_FALL_DMG_10, EV_FALL_DMG_15, EV_FALL_DMG_25,
@@ -35,9 +34,8 @@ pub use pm_events::{
 };
 pub use weapon::{
     AIMSPREAD_MAXSPREAD, WEAPON_TABLE, WP_DUMMY_MG42, WP_NUM_WEAPONS, WeaponState,
-    WeaponTableEntry, is_valid_weapon, owns_weapon, pm_adjust_aim_spread_scale,
-    pm_cool_weapons, pm_weapon, pm_weapon_ammo_available, weapon_entry, weapon_has_all_types,
-    weapon_has_type,
+    WeaponTableEntry, is_valid_weapon, owns_weapon, pm_adjust_aim_spread_scale, pm_cool_weapons,
+    pm_weapon, pm_weapon_ammo_available, weapon_entry, weapon_has_all_types, weapon_has_type,
 };
 
 pub use clipmap::{ClipMap, ClipPlane, TraceResult, angle_vectors};

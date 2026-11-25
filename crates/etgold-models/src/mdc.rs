@@ -209,7 +209,13 @@ impl MdcModel {
         let ofs_end = checked_offset(0, r.read_i32("mdc.ofs_end")?, bytes.len(), "mdc.ofs_end")?;
 
         let ofs_frames = checked_offset(0, ofs_frames_raw, ofs_end, "mdc.ofs_frames")?;
-        checked_span(ofs_frames, num_frames, MD3_FRAME_SIZE, ofs_end, "mdc.frames")?;
+        checked_span(
+            ofs_frames,
+            num_frames,
+            MD3_FRAME_SIZE,
+            ofs_end,
+            "mdc.frames",
+        )?;
         let mut fr = BinReader::at(bytes, ofs_frames, "mdc.frames")?;
         let mut frames = Vec::with_capacity(num_frames);
         for _ in 0..num_frames {
@@ -315,7 +321,9 @@ impl MdcModel {
             frame: f,
             num_frames,
         };
-        let old = surface.decode_frame(old_frame).ok_or_else(|| bad(old_frame))?;
+        let old = surface
+            .decode_frame(old_frame)
+            .ok_or_else(|| bad(old_frame))?;
         let new = surface.decode_frame(frame).ok_or_else(|| bad(frame))?;
         let back = backlerp.clamp(0.0, 1.0);
         let front = 1.0 - back;
@@ -344,17 +352,14 @@ impl MdcModel {
         let mut tags = Vec::with_capacity(num_frames * num_tags);
         for frame in 0..num_frames {
             for (idx, name) in self.tag_names.iter().enumerate() {
-                let tag = self
-                    .tags
-                    .get(frame * num_tags + idx)
-                    .map_or_else(
-                        || TagTransform {
-                            name: name.clone(),
-                            origin: Vec3::ZERO,
-                            axis: glam::Mat3::IDENTITY,
-                        },
-                        |t| t.to_transform(name),
-                    );
+                let tag = self.tags.get(frame * num_tags + idx).map_or_else(
+                    || TagTransform {
+                        name: name.clone(),
+                        origin: Vec3::ZERO,
+                        axis: glam::Mat3::IDENTITY,
+                    },
+                    |t| t.to_transform(name),
+                );
                 tags.push(tag);
             }
         }
@@ -367,7 +372,8 @@ impl MdcModel {
                 for f in 0..frames {
                     for v in 0..s.num_verts {
                         let (p, n) = s.decode_vertex(f, v).unwrap_or((Vec3::ZERO, Vec3::Z));
-                        let q = |x: f32| (x / MD3_XYZ_SCALE).round().clamp(-32768.0, 32767.0) as i16;
+                        let q =
+                            |x: f32| (x / MD3_XYZ_SCALE).round().clamp(-32768.0, 32767.0) as i16;
                         vertices.push(Md3Vertex {
                             xyz: [q(p.x), q(p.y), q(p.z)],
                             normal_encoded: encode_md3_normal(n),
@@ -430,7 +436,9 @@ fn parse_mdc_surface(
     }
     let mut r = BinReader::at(bytes, start, "mdc.surface.header")?;
     let _ident = r.read_array::<4>("mdc.surface.ident")?;
-    let mut name = r.read_cstr(MAX_QPATH, "mdc.surface.name")?.to_ascii_lowercase();
+    let mut name = r
+        .read_cstr(MAX_QPATH, "mdc.surface.name")?
+        .to_ascii_lowercase();
     // R_LoadMDC: "strip off a trailing _1 or _2" (crutch for q3data).
     if name.len() > 2 && name.as_bytes()[name.len() - 2] == b'_' {
         name.truncate(name.len() - 2);
@@ -476,7 +484,12 @@ fn parse_mdc_surface(
         surface_section(bytes, start, end, rel, count, size, ctx)
     };
 
-    let mut sr = section(ofs_shaders, num_shaders, MD3_SHADER_SIZE, "mdc.surface.shaders")?;
+    let mut sr = section(
+        ofs_shaders,
+        num_shaders,
+        MD3_SHADER_SIZE,
+        "mdc.surface.shaders",
+    )?;
     let mut shaders = Vec::with_capacity(num_shaders);
     for _ in 0..num_shaders {
         shaders.push(Md3Shader {
@@ -514,7 +527,12 @@ fn parse_mdc_surface(
     let total_base = num_base_frames
         .checked_mul(num_verts)
         .ok_or_else(|| overflow("mdc.surface.xyz_normals"))?;
-    let mut xr = section(ofs_xyz, total_base, MD3_VERTEX_SIZE, "mdc.surface.xyz_normals")?;
+    let mut xr = section(
+        ofs_xyz,
+        total_base,
+        MD3_VERTEX_SIZE,
+        "mdc.surface.xyz_normals",
+    )?;
     let mut base_vertices = Vec::with_capacity(total_base);
     for _ in 0..total_base {
         base_vertices.push(Md3Vertex {
@@ -536,7 +554,12 @@ fn parse_mdc_surface(
         comp_vertices.push(cr.read_i32("mdc.ofs_vec")? as u32);
     }
 
-    let mut br = section(ofs_base_frames, num_frames, 2, "mdc.surface.frame_base_frames")?;
+    let mut br = section(
+        ofs_base_frames,
+        num_frames,
+        2,
+        "mdc.surface.frame_base_frames",
+    )?;
     let mut frame_base_frames = Vec::with_capacity(num_frames);
     for _ in 0..num_frames {
         let b = br.read_i16("mdc.frame_base_frame")?;
@@ -551,7 +574,12 @@ fn parse_mdc_surface(
 
     let mut frame_comp_frames = Vec::with_capacity(num_frames);
     if num_comp_frames > 0 {
-        let mut cfr = section(ofs_comp_frames, num_frames, 2, "mdc.surface.frame_comp_frames")?;
+        let mut cfr = section(
+            ofs_comp_frames,
+            num_frames,
+            2,
+            "mdc.surface.frame_comp_frames",
+        )?;
         for _ in 0..num_frames {
             let c = cfr.read_i16("mdc.frame_comp_frame")?;
             if c >= 0 && c as usize >= num_comp_frames {
@@ -609,7 +637,10 @@ mod tests {
     }
 
     fn pack(dx: i32, dy: i32, dz: i32, normal: u32) -> u32 {
-        ((127 + dx) as u32) | (((127 + dy) as u32) << 8) | (((127 + dz) as u32) << 16) | (normal << 24)
+        ((127 + dx) as u32)
+            | (((127 + dy) as u32) << 8)
+            | (((127 + dz) as u32) << 16)
+            | (normal << 24)
     }
 
     /// 3 frames: frame 0 = base 0, frame 1 = base 0 + compressed 0, frame 2 = base 1.
@@ -624,7 +655,10 @@ mod tests {
         i32s(&mut b, &[112, 280, 344, 380, 680]);
         assert_eq!(b.len(), 112);
         for f in 0..3 {
-            f32s(&mut b, &[-8.0, -8.0, 0.0, 8.0, 8.0, 16.0, 0.0, 0.0, 0.0, 12.0]);
+            f32s(
+                &mut b,
+                &[-8.0, -8.0, 0.0, 8.0, 8.0, 16.0, 0.0, 0.0, 0.0, 12.0],
+            );
             fixed(&mut b, &format!("frame{f}"), 16);
         }
         fixed(&mut b, "tag_a", MAX_QPATH);

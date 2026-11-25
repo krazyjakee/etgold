@@ -4,9 +4,9 @@
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameOutput, CGameState, GameStateKind, HudAlertChannel, MeansOfDeath,
-    PlayerClass as CgClass, PopupIcon, Team as CgTeam, WeaponId, calculate_charge_fraction,
-    class_recharge_time_ms, rank_for_xp, rank_title,
+    CGameOutput, CGameState, GameStateKind, HudAlertChannel, MeansOfDeath, PlayerClass as CgClass,
+    PopupIcon, Team as CgTeam, WeaponId, calculate_charge_fraction, class_recharge_time_ms,
+    rank_for_xp, rank_title,
 };
 use etgold_net::{ENTITYNUM_NONE, PlayerState, Snapshot};
 use etgold_physics::contents::CONTENTS_SOLID;
@@ -22,9 +22,9 @@ use crate::ui::state::{
     PopupRequest, XpGainRequest,
 };
 use crate::ui::{
-    ActiveVote, ChatChannel, ChatEntry, CvarStore, FireteamMember, FireteamViewModel,
-    HudViewModel, LimboViewModel, MapMarker, MapMarkerKind, PlayerClass, ScoreboardPlayer,
-    ScoreboardViewModel, SpawnPointPin, Team,
+    ActiveVote, ChatChannel, ChatEntry, CvarStore, FireteamMember, FireteamViewModel, HudViewModel,
+    LimboViewModel, MapMarker, MapMarkerKind, PlayerClass, ScoreboardPlayer, ScoreboardViewModel,
+    SpawnPointPin, Team,
 };
 
 /// `statIndex_t` (`bg_public.h`).
@@ -443,7 +443,9 @@ pub fn apply_cgame_hud_feeds(
             local_name,
             ctx.mention,
         );
-        result.console.push(format!("[skipnotify]{}", formatted.text));
+        result
+            .console
+            .push(format!("[skipnotify]{}", formatted.text));
         if hidden_by_team_chats_only(formatted.channel, ctx.team_chats_only, spectator) {
             continue;
         }
@@ -491,16 +493,18 @@ pub fn apply_cgame_hud_feeds(
             hud.center_print = Some(text);
             hud.center_print_ttl = 1.5;
         }
-        hud.feedback.popups.push(PopupRequest::Obituary(ObituaryInfo {
-            means_of_death: kill.means_of_death,
-            victim_client: kill.victim_client_num,
-            victim,
-            victim_team: ui_team(victim_team),
-            attacker: attacker.map(|(a, n, t)| (a, n, ui_team(t))),
-            headshot: kill.headshot,
-            local_client: local,
-            local_team: ui_team(local_team),
-        }));
+        hud.feedback
+            .popups
+            .push(PopupRequest::Obituary(ObituaryInfo {
+                means_of_death: kill.means_of_death,
+                victim_client: kill.victim_client_num,
+                victim,
+                victim_team: ui_team(victim_team),
+                attacker: attacker.map(|(a, n, t)| (a, n, ui_team(t))),
+                headshot: kill.headshot,
+                local_client: local,
+                local_team: ui_team(local_team),
+            }));
     }
 
     for xp in &out.xp_gains {
@@ -614,7 +618,13 @@ const PLAYER_MAXS: glam::Vec3 = glam::Vec3::new(18.0, 18.0, 48.0);
 const CROSSHAIR_RANGE: f32 = 8192.0;
 
 /// Ray / AABB slab test: distance along `dir` to the box, if hit within `max_dist`.
-fn ray_box(origin: glam::Vec3, dir: glam::Vec3, mins: glam::Vec3, maxs: glam::Vec3, max_dist: f32) -> Option<f32> {
+fn ray_box(
+    origin: glam::Vec3,
+    dir: glam::Vec3,
+    mins: glam::Vec3,
+    maxs: glam::Vec3,
+    max_dist: f32,
+) -> Option<f32> {
     let (mut t0, mut t1) = (0.0_f32, max_dist);
     for i in 0..3 {
         if dir[i].abs() < 1e-6 {
@@ -649,8 +659,14 @@ pub fn scan_crosshair_client(
     players
         .into_iter()
         .filter_map(|(client, origin)| {
-            ray_box(eye, dir, origin + PLAYER_MINS, origin + PLAYER_MAXS, world_dist)
-                .map(|t| (client, t))
+            ray_box(
+                eye,
+                dir,
+                origin + PLAYER_MINS,
+                origin + PLAYER_MAXS,
+                world_dist,
+            )
+            .map(|t| (client, t))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(client, _)| client)
@@ -865,8 +881,15 @@ fn crosshair_target(
     let (sy, cy) = predicted.viewangles.y.to_radians().sin_cos();
     let end = eye + glam::Vec3::new(cp * cy, cp * sy, -sp) * CROSSHAIR_RANGE;
     let world_dist = session.link.clipmap.as_ref().map_or(CROSSHAIR_RANGE, |c| {
-        c.box_trace(eye, end, glam::Vec3::ZERO, glam::Vec3::ZERO, 0, CONTENTS_SOLID)
-            .fraction
+        c.box_trace(
+            eye,
+            end,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            CONTENTS_SOLID,
+        )
+        .fraction
             * CROSSHAIR_RANGE
     });
     let players = session
@@ -882,7 +905,12 @@ fn crosshair_target(
     if !spectator && ui_team(p.team) != hud.team {
         return None;
     }
-    let max_health = 100 + if p.skill_levels.first().copied().unwrap_or(0) >= 3 { 15 } else { 0 };
+    let max_health = 100
+        + if p.skill_levels.first().copied().unwrap_or(0) >= 3 {
+            15
+        } else {
+            0
+        };
     let health = if ps.identify_client == client {
         if ps.identify_client_health > 156 {
             0
@@ -890,7 +918,10 @@ fn crosshair_target(
             ps.identify_client_health
         }
     } else {
-        state.team_info.get(&client).map_or(max_health, |i| i.health)
+        state
+            .team_info
+            .get(&client)
+            .map_or(max_health, |i| i.health)
     };
     Some(CrosshairTarget {
         client_num: client,
@@ -1103,7 +1134,11 @@ mod tests {
         };
         let feeds = apply_cgame_hud_feeds(&mut hud, &out, &state, &ctx);
         assert!(feeds.mentioned);
-        assert!(hud.chat_log[1].message.starts_with(crate::ui::chat::MENTION_PREFIX));
+        assert!(
+            hud.chat_log[1]
+                .message
+                .starts_with(crate::ui::chat::MENTION_PREFIX)
+        );
     }
 
     #[test]
@@ -1143,7 +1178,11 @@ mod tests {
         assert_eq!(ups[0].kind, BigPopupKind::Rank);
         assert!(ups[0].text.starts_with("Promoted to rank "));
         assert_eq!(ups[1].kind, BigPopupKind::Skill);
-        assert!(ups[1].text.starts_with("Increased Light Weapons skill to level "));
+        assert!(
+            ups[1]
+                .text
+                .starts_with("Increased Light Weapons skill to level ")
+        );
         assert!(detect_level_ups(&mut prev, &state).is_empty());
     }
 
@@ -1155,9 +1194,15 @@ mod tests {
             (5, glam::Vec3::new(200.0, 0.0, 0.0)),
             (6, glam::Vec3::new(200.0, 300.0, 0.0)),
         ];
-        assert_eq!(scan_crosshair_client(eye, glam::Vec3::ZERO, players, 8192.0), Some(5));
+        assert_eq!(
+            scan_crosshair_client(eye, glam::Vec3::ZERO, players, 8192.0),
+            Some(5)
+        );
         // Occluded by a wall at 100 units.
-        assert_eq!(scan_crosshair_client(eye, glam::Vec3::ZERO, players, 100.0), None);
+        assert_eq!(
+            scan_crosshair_client(eye, glam::Vec3::ZERO, players, 100.0),
+            None
+        );
         // Looking along +Y (yaw 90).
         let up = glam::Vec3::new(0.0, 90.0, 0.0);
         assert_eq!(scan_crosshair_client(eye, up, players, 8192.0), None);

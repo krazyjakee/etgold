@@ -251,15 +251,28 @@ impl PlayerStats {
             .iter()
             .filter(|w| w.has_headshots())
             .fold((0, 0), |(h, s), w| (h + w.hits, s + w.shots));
-        if shots == 0 { 0.0 } else { hits as f32 * 100.0 / shots as f32 }
+        if shots == 0 {
+            0.0
+        } else {
+            hits as f32 * 100.0 / shots as f32
+        }
     }
 
     /// Headshot percentage of headshot-capable hits (`hsRatio`).
     #[must_use]
     pub fn headshot_pct(&self) -> f32 {
-        let hits: i32 = self.weapons.iter().filter(|w| w.has_headshots()).map(|w| w.hits).sum();
+        let hits: i32 = self
+            .weapons
+            .iter()
+            .filter(|w| w.has_headshots())
+            .map(|w| w.hits)
+            .sum();
         let hs: i32 = self.weapons.iter().map(|w| w.headshots).sum();
-        if hits == 0 { 0.0 } else { hs as f32 * 100.0 / hits as f32 }
+        if hits == 0 {
+            0.0
+        } else {
+            hs as f32 * 100.0 / hits as f32
+        }
     }
 
     /// Total kills.
@@ -301,7 +314,12 @@ impl PlayerStats {
         for w in &self.weapons {
             let mut line = format!("^3{:<10}: ", w.name());
             if w.shots > 0 || w.hits > 0 {
-                line.push_str(&format!("^7{:5.1} ^5{:4}/{:<4} ", w.accuracy(), w.hits, w.shots));
+                line.push_str(&format!(
+                    "^7{:5.1} ^5{:4}/{:<4} ",
+                    w.accuracy(),
+                    w.hits,
+                    w.shots
+                ));
             } else {
                 line.push_str(&" ".repeat(16));
             }
@@ -383,7 +401,11 @@ impl TopShot {
     /// Hit percentage.
     #[must_use]
     pub fn accuracy(&self) -> f32 {
-        if self.shots > 0 { self.hits as f32 * 100.0 / self.shots as f32 } else { 0.0 }
+        if self.shots > 0 {
+            self.hits as f32 * 100.0 / self.shots as f32
+        } else {
+            0.0
+        }
     }
 }
 
@@ -433,7 +455,10 @@ pub struct StatsState {
 
 /// Commands handled by [`handle_stats_commands_system`].
 pub const STATS_COMMANDS: &[(&str, &str)] = &[
-    ("+stats", "Shows your (or the followed player's) statistics while held."),
+    (
+        "+stats",
+        "Shows your (or the followed player's) statistics while held.",
+    ),
     ("-stats", "Hides the statistics window."),
     ("+topshots", "Shows the match top shots while held."),
     ("-topshots", "Hides the top shots window."),
@@ -510,7 +535,11 @@ pub fn handle_stats_commands_system(
 }
 
 /// Requests `statsdump` (used by `cg_autoAction & 4` at intermission).
-pub fn request_statsdump(stats: &mut StatsState, now: f64, forward: &mut MessageWriter<ForwardToServerCommand>) {
+pub fn request_statsdump(
+    stats: &mut StatsState,
+    now: f64,
+    forward: &mut MessageWriter<ForwardToServerCommand>,
+) {
     if throttle(&mut stats.next_dump_request, now) {
         forward.write(ForwardToServerCommand("weaponstats".to_owned()));
     }
@@ -565,9 +594,14 @@ pub fn parse_stats_server_commands_system(
                     "^2{} Match Accuracies:",
                     if top { "BEST" } else { "WORST" }
                 )));
-                console.write(ConsolePrintEvent("^3WP   Acrcy Hits/Shts Kills Deaths HdShts Player".to_owned()));
+                console.write(ConsolePrintEvent(
+                    "^3WP   Acrcy Hits/Shts Kills Deaths HdShts Player".to_owned(),
+                ));
                 for s in shots {
-                    let (code, _, hs) = WEAPON_STATS_INFO.get(s.weapon).copied().unwrap_or(("????", "", false));
+                    let (code, _, hs) = WEAPON_STATS_INFO
+                        .get(s.weapon)
+                        .copied()
+                        .unwrap_or(("????", "", false));
                     console.write(ConsolePrintEvent(format!(
                         "^3{code} ^7{:5.1} ^5{:4}/{:<4} ^2{:5} ^1{:6} ^3{} ^7{}",
                         s.accuracy(),
@@ -575,7 +609,11 @@ pub fn parse_stats_server_commands_system(
                         s.shots,
                         s.kills,
                         s.deaths,
-                        if hs { format!("{:6}", s.headshots) } else { " ".repeat(6) },
+                        if hs {
+                            format!("{:6}", s.headshots)
+                        } else {
+                            " ".repeat(6)
+                        },
                         strip_colors(&player_name(state, s.client))
                     )));
                 }
@@ -587,9 +625,13 @@ pub fn parse_stats_server_commands_system(
                     "Weapon accuracies for: ^3{}",
                     WEAPON_STATS_INFO.get(weapon).map_or("UNKNOWN", |w| w.1)
                 )));
-                console.write(ConsolePrintEvent("^3  Acc Hits/Shts Kills Deaths HeadShots Player".to_owned()));
+                console.write(ConsolePrintEvent(
+                    "^3  Acc Hits/Shts Kills Deaths HeadShots Player".to_owned(),
+                ));
                 if clients == 0 {
-                    console.write(ConsolePrintEvent("NO QUALIFYING WEAPON INFO AVAILABLE.".to_owned()));
+                    console.write(ConsolePrintEvent(
+                        "NO QUALIFYING WEAPON INFO AVAILABLE.".to_owned(),
+                    ));
                 }
                 for c in 0..clients {
                     let v = |k: usize| atoi(args.argv(4 + c * 6 + k));
@@ -654,7 +696,10 @@ pub fn render_stats_overlays_system(
             .show(ctx, |ui| {
                 overlay_frame().show(ui, |ui| match &stats.gamestats {
                     None => {
-                        ui.label(egui::RichText::new("Waiting for stats...").color(egui_colors::TEXT_MUTED));
+                        ui.label(
+                            egui::RichText::new("Waiting for stats...")
+                                .color(egui_colors::TEXT_MUTED),
+                        );
                     }
                     Some(gs) => render_player_stats(ui, state, gs),
                 });
@@ -668,25 +713,42 @@ pub fn render_stats_overlays_system(
             .interactable(false)
             .show(ctx, |ui| {
                 overlay_frame().show(ui, |ui| {
-                    ui.label(egui::RichText::new("TOPSHOTS").strong().color(egui_colors::ACCENT_GOLD));
-                    egui::Grid::new("topshots_grid").striped(true).show(ui, |ui| {
-                        for h in ["Weapon", "Acc", "Hits/Shts", "Kills", "Deaths", "HS", "Player"] {
-                            ui.label(egui::RichText::new(h).color(egui_colors::TEXT_MUTED));
-                        }
-                        ui.end_row();
-                        for s in &stats.topshots {
-                            ui.label(WEAPON_STATS_INFO.get(s.weapon).map_or("?", |w| w.1));
-                            ui.label(format!("{:5.1}", s.accuracy()));
-                            ui.label(format!("{}/{}", s.hits, s.shots));
-                            ui.label(s.kills.to_string());
-                            ui.label(s.deaths.to_string());
-                            ui.label(s.headshots.to_string());
-                            label_quake_colored(ui, &player_name(state, s.client));
+                    ui.label(
+                        egui::RichText::new("TOPSHOTS")
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
+                    egui::Grid::new("topshots_grid")
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for h in [
+                                "Weapon",
+                                "Acc",
+                                "Hits/Shts",
+                                "Kills",
+                                "Deaths",
+                                "HS",
+                                "Player",
+                            ] {
+                                ui.label(egui::RichText::new(h).color(egui_colors::TEXT_MUTED));
+                            }
                             ui.end_row();
-                        }
-                    });
+                            for s in &stats.topshots {
+                                ui.label(WEAPON_STATS_INFO.get(s.weapon).map_or("?", |w| w.1));
+                                ui.label(format!("{:5.1}", s.accuracy()));
+                                ui.label(format!("{}/{}", s.hits, s.shots));
+                                ui.label(s.kills.to_string());
+                                ui.label(s.deaths.to_string());
+                                ui.label(s.headshots.to_string());
+                                label_quake_colored(ui, &player_name(state, s.client));
+                                ui.end_row();
+                            }
+                        });
                     if stats.topshots.is_empty() {
-                        ui.label(egui::RichText::new("No qualifying topshot info.").color(egui_colors::TEXT_MUTED));
+                        ui.label(
+                            egui::RichText::new("No qualifying topshot info.")
+                                .color(egui_colors::TEXT_MUTED),
+                        );
                     }
                 });
             });
@@ -699,7 +761,11 @@ pub fn render_stats_overlays_system(
             .interactable(false)
             .show(ctx, |ui| {
                 overlay_frame().show(ui, |ui| {
-                    ui.label(egui::RichText::new("OBJECTIVES").strong().color(egui_colors::ACCENT_GOLD));
+                    ui.label(
+                        egui::RichText::new("OBJECTIVES")
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
                     if !state.match_info.map_message.is_empty() {
                         label_quake_colored(ui, &state.match_info.map_message);
                     }
@@ -725,11 +791,19 @@ pub fn render_stats_overlays_system(
 
 fn render_player_stats(ui: &mut egui::Ui, state: &CGameState, gs: &PlayerStats) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("STATS:").strong().color(egui_colors::ACCENT_GOLD));
+        ui.label(
+            egui::RichText::new("STATS:")
+                .strong()
+                .color(egui_colors::ACCENT_GOLD),
+        );
         label_quake_colored(ui, &player_name(state, gs.client));
         ui.label(
-            egui::RichText::new(format!("({} round{})", gs.rounds, if gs.rounds == 1 { "" } else { "s" }))
-                .color(egui_colors::TEXT_MUTED),
+            egui::RichText::new(format!(
+                "({} round{})",
+                gs.rounds,
+                if gs.rounds == 1 { "" } else { "s" }
+            ))
+            .color(egui_colors::TEXT_MUTED),
         );
     });
     ui.label(
@@ -737,39 +811,64 @@ fn render_player_stats(ui: &mut egui::Ui, state: &CGameState, gs: &PlayerStats) 
             .color(egui_colors::TEXT_PARCHMENT),
     );
     ui.separator();
-    egui::Grid::new("stats_weapons").striped(true).show(ui, |ui| {
-        for h in ["Weapon", "Acrcy", "Hits/Shts", "Kills", "Deaths", "HS"] {
-            ui.label(egui::RichText::new(h).color(egui_colors::TEXT_MUTED));
-        }
-        ui.end_row();
-        for w in &gs.weapons {
-            ui.label(w.name());
-            if w.shots > 0 || w.hits > 0 {
-                ui.label(format!("{:5.1}", w.accuracy()));
-                ui.label(format!("{}/{}", w.hits, w.shots));
-            } else {
-                ui.label("");
-                ui.label("");
+    egui::Grid::new("stats_weapons")
+        .striped(true)
+        .show(ui, |ui| {
+            for h in ["Weapon", "Acrcy", "Hits/Shts", "Kills", "Deaths", "HS"] {
+                ui.label(egui::RichText::new(h).color(egui_colors::TEXT_MUTED));
             }
-            if w.weapon == WS_SYRINGE {
-                ui.label("");
-                ui.label("");
-            } else {
-                ui.label(w.kills.to_string());
-                ui.label(w.deaths.to_string());
-            }
-            ui.label(if w.has_headshots() { w.headshots.to_string() } else { String::new() });
             ui.end_row();
-        }
-    });
+            for w in &gs.weapons {
+                ui.label(w.name());
+                if w.shots > 0 || w.hits > 0 {
+                    ui.label(format!("{:5.1}", w.accuracy()));
+                    ui.label(format!("{}/{}", w.hits, w.shots));
+                } else {
+                    ui.label("");
+                    ui.label("");
+                }
+                if w.weapon == WS_SYRINGE {
+                    ui.label("");
+                    ui.label("");
+                } else {
+                    ui.label(w.kills.to_string());
+                    ui.label(w.deaths.to_string());
+                }
+                ui.label(if w.has_headshots() {
+                    w.headshots.to_string()
+                } else {
+                    String::new()
+                });
+                ui.end_row();
+            }
+        });
     if let Some(e) = &gs.extra {
         ui.separator();
         for line in [
-            format!("^3Damage Given: ^7{}    ^3Team Damage Given: ^7{}", e.damage_given, e.team_damage_given),
-            format!("^3Damage Recvd: ^7{}    ^3Team Damage Recvd: ^7{}", e.damage_received, e.team_damage_received),
-            format!("^3Kills: ^7{}   ^3Team Kills: ^7{}   ^3Accuracy: ^7{:5.1}%", gs.kills(), e.team_kills, gs.accuracy()),
-            format!("^3Deaths: ^7{}   ^3Self Kills: ^7{}   ^3Headshots: ^7{:5.1}%", gs.deaths(), e.self_kills, gs.headshot_pct()),
-            format!("^3Gibs: ^7{}   ^3Team Gibs: ^7{}   ^3Playtime: ^7{:5.1}%", e.gibs, e.team_gibs, e.playtime_pct),
+            format!(
+                "^3Damage Given: ^7{}    ^3Team Damage Given: ^7{}",
+                e.damage_given, e.team_damage_given
+            ),
+            format!(
+                "^3Damage Recvd: ^7{}    ^3Team Damage Recvd: ^7{}",
+                e.damage_received, e.team_damage_received
+            ),
+            format!(
+                "^3Kills: ^7{}   ^3Team Kills: ^7{}   ^3Accuracy: ^7{:5.1}%",
+                gs.kills(),
+                e.team_kills,
+                gs.accuracy()
+            ),
+            format!(
+                "^3Deaths: ^7{}   ^3Self Kills: ^7{}   ^3Headshots: ^7{:5.1}%",
+                gs.deaths(),
+                e.self_kills,
+                gs.headshot_pct()
+            ),
+            format!(
+                "^3Gibs: ^7{}   ^3Team Gibs: ^7{}   ^3Playtime: ^7{:5.1}%",
+                e.gibs, e.team_gibs, e.playtime_pct
+            ),
             format!("^3Assists: ^7{}", e.assists),
         ] {
             monospace_quake_colored(ui, &line, 11.5);
@@ -820,7 +919,8 @@ mod tests {
 
     /// Captured from etlded (`weaponstats` reply): MP40 (WS 4) and grenade (WS 11) used,
     /// Battle Sense + Light Weapons points.
-    const WS_LINE: &str = "ws 3 1 2064 40 160 7 4 11 0 3 1 0 0 1450 980 25 0 2 3 0 1 0 87.5 17 12 30";
+    const WS_LINE: &str =
+        "ws 3 1 2064 40 160 7 4 11 0 3 1 0 0 1450 980 25 0 2 3 0 1 0 87.5 17 12 30";
 
     #[test]
     fn ws_line_parses_per_weapon_accuracy_and_headshots() {
@@ -831,7 +931,16 @@ mod tests {
         assert_eq!(ps.weapons.len(), 2);
         let mp40 = ps.weapons[0];
         assert_eq!(mp40.name(), "MP 40");
-        assert_eq!((mp40.hits, mp40.shots, mp40.kills, mp40.deaths, mp40.headshots), (40, 160, 7, 4, 11));
+        assert_eq!(
+            (
+                mp40.hits,
+                mp40.shots,
+                mp40.kills,
+                mp40.deaths,
+                mp40.headshots
+            ),
+            (40, 160, 7, 4, 11)
+        );
         assert!((mp40.accuracy() - 25.0).abs() < 1e-4);
         let nade = ps.weapons[1];
         assert_eq!(nade.name(), "Grenade");
@@ -855,7 +964,11 @@ mod tests {
         let lines = ps.dump_lines("^1Bob", "Corporal");
         assert!(lines.iter().any(|l| l.contains("Overall stats for: ^3Bob")));
         assert!(lines.iter().any(|l| l.contains("Accuracy:  ^7 25.0%")));
-        assert!(lines.iter().any(|l| l.starts_with("^3MP 40     : ^7 25.0 ^5  40/160")));
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("^3MP 40     : ^7 25.0 ^5  40/160"))
+        );
         assert!(lines.iter().any(|l| l.contains("Rank: ^7Corporal (42 XP)")));
     }
 
@@ -863,14 +976,20 @@ mod tests {
     fn empty_and_rated_stats() {
         let ps = PlayerStats::parse(&CmdArgs::tokenize("gstats 5 0 0 0"), 1);
         assert!(ps.weapons.is_empty() && ps.extra.is_none() && ps.skills.is_empty());
-        assert!(ps.dump_lines("x", "Private").iter().any(|l| l.contains("No weapon info")));
+        assert!(
+            ps.dump_lines("x", "Private")
+                .iter()
+                .any(|l| l.contains("No weapon info"))
+        );
         let rated = PlayerStats::parse(&CmdArgs::tokenize("gstats 5 0 0 0 23.50 -0.25"), 1);
         assert_eq!(rated.rating, Some((23.5, -0.25)));
     }
 
     #[test]
     fn topshots_parse_until_terminator() {
-        let shots = parse_topshots(&CmdArgs::tokenize("wbstats 5 2 30 100 4 1 9 23 7 10 20 2 0 5 0"));
+        let shots = parse_topshots(&CmdArgs::tokenize(
+            "wbstats 5 2 30 100 4 1 9 23 7 10 20 2 0 5 0",
+        ));
         assert_eq!(shots.len(), 2);
         assert_eq!(shots[0].weapon, 4);
         assert_eq!(shots[0].client, 2);

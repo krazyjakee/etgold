@@ -15,8 +15,7 @@ use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use super::coords::et_to_bevy_pos;
 use super::lighting::MapEntity;
 use super::models::{
-    ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts,
-    missing_model_placeholder,
+    ModelAssetCtx, et_axis_to_bevy_rotation, et_scale_to_bevy, md3_parts, missing_model_placeholder,
 };
 use super::sky::SkyPortalCamera;
 
@@ -108,14 +107,21 @@ pub struct MiscGameModel {
 }
 
 /// Shared per-path LOD parts (built once per map).
-pub type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>, Arc<Md3LodSet>)>;
+pub type LodParts = Arc<(
+    Vec<Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>,
+    Arc<Md3LodSet>,
+)>;
 
 fn load_lod_parts(path: &str, ctx: &mut ModelAssetCtx<'_>) -> Option<LodParts> {
     let vfs = ctx.vfs?;
     let set = Md3LodSet::load_from_vfs(vfs, path)
         .map_err(|err| debug!(path, %err, "failed to load model"))
         .ok()?;
-    let parts: Vec<_> = set.lods.iter().map(|m| md3_parts(m, 0, None, ctx)).collect();
+    let parts: Vec<_> = set
+        .lods
+        .iter()
+        .map(|m| md3_parts(m, 0, None, ctx))
+        .collect();
     parts
         .first()
         .is_some_and(|p| !p.is_empty())
@@ -137,7 +143,11 @@ pub fn spawn_md3_lod_model(
         .or_insert_with(|| load_lod_parts(path, ctx))
         .clone();
     let root = commands
-        .spawn((Name::new(format!("Model {path}")), transform, Visibility::Inherited))
+        .spawn((
+            Name::new(format!("Model {path}")),
+            transform,
+            Visibility::Inherited,
+        ))
         .id();
     match parts {
         Some(parts) => {
@@ -225,10 +235,10 @@ pub fn spawn_misc_gamemodels_system(
         return;
     }
     let mut ctx = ModelAssetCtx {
-        meshes: &mut *meshes,
-        materials: &mut *materials,
-        images: &mut *images,
-        textures: &mut *textures,
+        meshes: &mut meshes,
+        materials: &mut materials,
+        images: &mut images,
+        textures: &mut textures,
         vfs: vfs_res.as_ref().map(|r| &*r.vfs),
         shaders: vfs_res.as_ref().map(|r| &*r.shaders),
     };
@@ -256,7 +266,14 @@ pub fn spawn_misc_gamemodels_system(
 /// Picks the visible LOD of every [`ModelLods`] from the main camera (`R_ComputeLOD`).
 pub fn update_model_lods_system(
     settings: Res<ModelLodSettings>,
-    cameras: Query<(&GlobalTransform, &Projection), (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    cameras: Query<
+        (&GlobalTransform, &Projection),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     mut models: Query<(&GlobalTransform, &mut ModelLods)>,
     mut visibility: Query<&mut Visibility>,
 ) {
@@ -336,7 +353,11 @@ mod tests {
         assert_eq!(s.angles, glam::Vec3::new(10.0, 20.0, 30.0));
 
         for key in ["targetname", "scriptname", "spawnflags"] {
-            let server = ent(&[("classname", "misc_gamemodel"), ("model", "a.md3"), (key, "x")]);
+            let server = ent(&[
+                ("classname", "misc_gamemodel"),
+                ("model", "a.md3"),
+                (key, "x"),
+            ]);
             assert!(misc_gamemodel_from_entity(&server).is_none(), "{key}");
         }
         assert!(misc_gamemodel_from_entity(&ent(&[("classname", "func_static")])).is_none());
@@ -371,7 +392,8 @@ mod tests {
         paths.sort_unstable();
         paths.dedup();
         for path in paths {
-            let set = Md3LodSet::load_from_vfs(&vfs, path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let set =
+                Md3LodSet::load_from_vfs(&vfs, path).unwrap_or_else(|e| panic!("{path}: {e}"));
             assert!(!set.lods[0].surfaces.is_empty(), "{path}");
         }
     }

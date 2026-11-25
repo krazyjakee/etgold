@@ -381,8 +381,22 @@ pub fn animate_characters_system(
 
         let speed = glam::Vec2::new(state.velocity.x, state.velocity.y).length();
         let (legs, torso) = (&mut state.legs, &mut state.torso);
-        legs.run(anims, legs_anim, now_ms, LerpPart::Legs, Some(speed), Some(&*torso));
-        torso.run(anims, state.torso_anim, now_ms, LerpPart::Torso, Some(speed), Some(&*legs));
+        legs.run(
+            anims,
+            legs_anim,
+            now_ms,
+            LerpPart::Legs,
+            Some(speed),
+            Some(&*torso),
+        );
+        torso.run(
+            anims,
+            state.torso_anim,
+            now_ms,
+            LerpPart::Torso,
+            Some(speed),
+            Some(&*legs),
+        );
 
         let torso_offset = glam::Vec3::new(
             angle_subtract(torso_angles.x, legs_angles.x),
@@ -402,11 +416,8 @@ pub fn animate_characters_system(
         }
 
         if let Ok(mut pivot) = transforms.get_mut(rig.pivot) {
-            pivot.rotation = et_axis_to_bevy_rotation(angles_to_axis(glam::Vec3::new(
-                0.0,
-                legs_angles.y,
-                0.0,
-            )));
+            pivot.rotation =
+                et_axis_to_bevy_rotation(angles_to_axis(glam::Vec3::new(0.0, legs_angles.y, 0.0)));
         }
 
         // Head: `CG_PositionRotatedEntityOnTag(head, body, "tag_head")` with head angles
@@ -437,7 +448,10 @@ pub fn animate_characters_system(
             }
         }
         // Held weapon sockets (`CG_PositionEntityOnTag(&gun, parent, "tag_weapon")`).
-        for (slot, name) in [(rig.weapon_slot, "tag_weapon"), (rig.weapon_slot2, "tag_weapon2")] {
+        for (slot, name) in [
+            (rig.weapon_slot, "tag_weapon"),
+            (rig.weapon_slot2, "tag_weapon2"),
+        ] {
             if let (Ok(tag), Ok(mut transform)) =
                 (ch.mesh.evaluate_tag(name, &pose), transforms.get_mut(slot))
             {

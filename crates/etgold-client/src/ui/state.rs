@@ -746,7 +746,7 @@ pub struct RoundAward {
 }
 
 /// Decoupled Scoreboard view-model.
-#[derive(Resource, Debug, Clone)]
+#[derive(Resource, Debug, Clone, Default)]
 pub struct ScoreboardViewModel {
     /// Server hostname (Quake color codes supported).
     pub server_name: String,
@@ -770,24 +770,6 @@ pub struct ScoreboardViewModel {
     pub show_end_round_awards: bool,
     /// End-of-round awards list.
     pub awards: Vec<RoundAward>,
-}
-
-impl Default for ScoreboardViewModel {
-    fn default() -> Self {
-        Self {
-            server_name: String::new(),
-            map_name: String::new(),
-            campaign_name: String::new(),
-            gametype: String::new(),
-            axis_score: 0,
-            allies_score: 0,
-            axis_players: Vec::new(),
-            allies_players: Vec::new(),
-            spectators: Vec::new(),
-            show_end_round_awards: false,
-            awards: Vec::new(),
-        }
-    }
 }
 
 /// Single squadmate row in the Fireteam HUD overlay.
@@ -957,7 +939,10 @@ impl ServerEntry {
     #[must_use]
     pub fn from_info(address: SocketAddr, info: &InfoString, ping_ms: u32) -> Self {
         let num = |key: &str| info.get(key).and_then(|v| v.trim().parse::<u32>().ok());
-        let flag = |key: &str| info.get(key).is_some_and(|v| v.trim() != "0" && !v.trim().is_empty());
+        let flag = |key: &str| {
+            info.get(key)
+                .is_some_and(|v| v.trim() != "0" && !v.trim().is_empty())
+        };
         let fs_game = info
             .get("game")
             .or_else(|| info.get("fs_game"))

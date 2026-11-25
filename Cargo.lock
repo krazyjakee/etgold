@@ -2974,6 +2974,7 @@ dependencies = [
  "etgold-cvar",
  "etgold-net",
  "etgold-physics",
+ "etgold-vfs",
  "glam 0.33.12",
  "serde",
  "thiserror 2.0.21",
@@ -3003,6 +3004,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "ureq",
 ]
 
 [[package]]

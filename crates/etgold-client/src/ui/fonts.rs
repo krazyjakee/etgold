@@ -57,7 +57,10 @@ pub fn et_egui_font_definitions() -> egui::FontDefinitions {
     proportional.insert(0, EGUI_MONO.to_owned());
     proportional.insert(0, EGUI_SANS.to_owned());
 
-    let monospace = fonts.families.entry(egui::FontFamily::Monospace).or_default();
+    let monospace = fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default();
     monospace.retain(|name| name != EGUI_SANS && name != EGUI_MONO);
     monospace.insert(0, EGUI_SANS.to_owned());
     monospace.insert(0, EGUI_MONO.to_owned());
@@ -194,7 +197,11 @@ impl EtFontInfo {
     /// Tallest glyph ascent (`top`) of the printable ASCII range, used as the line ascent.
     #[must_use]
     pub fn ascent(&self) -> i32 {
-        self.glyphs[33..127].iter().map(|g| g.top).max().unwrap_or(0)
+        self.glyphs[33..127]
+            .iter()
+            .map(|g| g.top)
+            .max()
+            .unwrap_or(0)
     }
 }
 
@@ -245,13 +252,19 @@ pub fn layout_et_text(font: &EtFontInfo, text: &str, textscale: f32) -> EtTextLa
     for span in parse_color_spans(text) {
         for ch in span.text.chars() {
             let code = u32::from(ch);
-            let code = if code < 256 { code as usize } else { usize::from(b'?') };
+            let code = if code < 256 {
+                code as usize
+            } else {
+                usize::from(b'?')
+            };
             let Some(glyph) = font.glyphs.get(code) else {
                 continue;
             };
             if glyph.image_width > 0
                 && glyph.image_height > 0
-                && let Some(page) = pages.iter().position(|p| p.eq_ignore_ascii_case(&glyph.page))
+                && let Some(page) = pages
+                    .iter()
+                    .position(|p| p.eq_ignore_ascii_case(&glyph.page))
             {
                 layout.quads.push(EtGlyphQuad {
                     x,
@@ -343,11 +356,7 @@ fn read_custom_font(
     cvars: &etgold_cvar::CvarRegistry,
 ) -> Option<Vec<u8>> {
     let candidates = custom_font_candidates(value);
-    let from_vfs = vfs.and_then(|v| {
-        candidates
-            .iter()
-            .find_map(|c| v.vfs.read_bytes(c).ok())
-    });
+    let from_vfs = vfs.and_then(|v| candidates.iter().find_map(|c| v.vfs.read_bytes(c).ok()));
     let from_fs = || {
         let home = crate::cmd::home_game_dir(cvars);
         candidates.iter().find_map(|c| {
@@ -375,32 +384,55 @@ fn load_custom_fonts_system(
         return;
     };
     let key = (
-        cvars.0.get_str("cg_customFont1").unwrap_or("").trim().to_owned(),
-        cvars.0.get_str("cg_customFont2").unwrap_or("").trim().to_owned(),
-        vfs.as_ref().map(|v| std::sync::Arc::as_ptr(&v.vfs) as usize),
+        cvars
+            .0
+            .get_str("cg_customFont1")
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        cvars
+            .0
+            .get_str("cg_customFont2")
+            .unwrap_or("")
+            .trim()
+            .to_owned(),
+        vfs.as_ref()
+            .map(|v| std::sync::Arc::as_ptr(&v.vfs) as usize),
     );
     if last.as_ref() == Some(&key) {
         return;
     }
     let previous = last.replace(key.clone());
     let vfs = vfs.as_deref();
-    if previous.as_ref().is_none_or(|p| p.0 != key.0 || p.2 != key.2) {
+    if previous
+        .as_ref()
+        .is_none_or(|p| p.0 != key.0 || p.2 != key.2)
+    {
         let hud = (!key.0.is_empty())
             .then(|| read_custom_font(&key.0, vfs, &cvars.0))
             .flatten()
             .map(|bytes| fonts.add(Font::from_bytes(bytes)));
         if !key.0.is_empty() && hud.is_none() {
-            warn!("UI: cg_customFont1 \"{}\" is not a readable TrueType font", key.0);
+            warn!(
+                "UI: cg_customFont1 \"{}\" is not a readable TrueType font",
+                key.0
+            );
         }
         custom.hud = hud;
     }
-    if previous.as_ref().is_none_or(|p| p.1 != key.1 || p.2 != key.2) {
+    if previous
+        .as_ref()
+        .is_none_or(|p| p.1 != key.1 || p.2 != key.2)
+    {
         let ui = (!key.1.is_empty())
             .then(|| read_custom_font(&key.1, vfs, &cvars.0))
             .flatten()
             .map(std::sync::Arc::new);
         if !key.1.is_empty() && ui.is_none() {
-            warn!("UI: cg_customFont2 \"{}\" is not a readable TrueType font", key.1);
+            warn!(
+                "UI: cg_customFont2 \"{}\" is not a readable TrueType font",
+                key.1
+            );
         }
         if ui.is_some() || custom.ui.is_some() {
             custom.ui = ui;
@@ -530,9 +562,15 @@ mod tests {
         assert_eq!(font.name, "test");
         assert!((font.glyph_scale - 48.0 / 27.0).abs() < 1e-6);
         let a = &font.glyphs[usize::from(b'A')];
-        assert_eq!((a.top, a.image_width, a.image_height, a.x_skip), (20, 24, 20, 22));
+        assert_eq!(
+            (a.top, a.image_width, a.image_height, a.x_skip),
+            (20, 24, 20, 22)
+        );
         assert_eq!(a.uv, [0.25, 0.0, 0.5, 0.0]);
-        assert_eq!(font.pages(), vec!["fonts/test_0_27.tga", "fonts/test_1_27.tga"]);
+        assert_eq!(
+            font.pages(),
+            vec!["fonts/test_0_27.tga", "fonts/test_1_27.tga"]
+        );
         assert_eq!(font.ascent(), 20);
         assert!(parse_et_font_dat(&[0_u8; 100]).is_none());
     }

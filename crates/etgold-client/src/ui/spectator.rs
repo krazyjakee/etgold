@@ -30,7 +30,8 @@ pub const PERS_RESPAWNS_PENALTY: usize = 8;
 const NAMEPLATE_HEIGHT: f32 = 64.0;
 
 /// `(name, ET:Legacy default)` spectator HUD cvars (`CVAR_ARCHIVE`).
-pub const SPECTATOR_CVARS: &[(&str, &str)] = &[("cg_specHelp", "1"), ("cg_drawSpectatorNames", "2")];
+pub const SPECTATOR_CVARS: &[(&str, &str)] =
+    &[("cg_specHelp", "1"), ("cg_drawSpectatorNames", "2")];
 
 /// Inputs for the spectator / death-state text, decoded from `cg.snap->ps` and `cgs`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -132,9 +133,10 @@ impl SpectatorKeys {
                 |k| k.to_quake_name().to_ascii_uppercase(),
             )
         };
-        let limbo = binds
-            .key_for_command("openlimbomenu")
-            .map_or_else(|| "ESCAPE".to_owned(), |k| k.to_quake_name().to_ascii_uppercase());
+        let limbo = binds.key_for_command("openlimbomenu").map_or_else(
+            || "ESCAPE".to_owned(),
+            |k| k.to_quake_name().to_ascii_uppercase(),
+        );
         Self {
             limbo,
             attack: key("+attack"),
@@ -184,7 +186,11 @@ pub fn spectator_hud_text(
             format!("Press {} to follow previous player", keys.weapalt),
         ];
         if view.local_team == CgTeam::Spectator && view.mv_allowed {
-            let action = if view.mv_active { "disable" } else { "activate" };
+            let action = if view.mv_active {
+                "disable"
+            } else {
+                "activate"
+            };
             text.help.push(format!(
                 "Press {} to {action} multiview mode",
                 keys.mvactivate
@@ -266,8 +272,17 @@ pub fn draw_float_info(view: &SpectatorView) -> bool {
 /// `cg_shoutcastDrawHealth 1` health (`^1` Axis / `^$` Allies); `sc_health_mode` is `0` for
 /// non-shoutcasters.
 #[must_use]
-pub fn float_text(name: &str, names_mode: i32, sc_health_mode: i32, team: CgTeam, health: i32) -> Option<String> {
-    let hp = format!("{}{health}hp", if team == CgTeam::Axis { "^1" } else { "^$" });
+pub fn float_text(
+    name: &str,
+    names_mode: i32,
+    sc_health_mode: i32,
+    team: CgTeam,
+    health: i32,
+) -> Option<String> {
+    let hp = format!(
+        "{}{health}hp",
+        if team == CgTeam::Axis { "^1" } else { "^$" }
+    );
     if names_mode > 0 {
         let name = nameplate_text(name, names_mode);
         Some(if sc_health_mode == 1 {
@@ -309,11 +324,19 @@ fn decode_view(
     let state = &cgame.state;
     let mi = &state.match_info;
     let pers = |i: usize| ps.persistant.get(i).copied().map_or(0, i32::from);
-    let team_of = |num: i32| state.players.get(&num).map_or(CgTeam::Spectator, |p| p.team);
+    let team_of = |num: i32| {
+        state
+            .players
+            .get(&num)
+            .map_or(CgTeam::Spectator, |p| p.team)
+    };
     let reinf = |team: CgTeam| {
         let (interval, offset) = match team {
             CgTeam::Axis => (mi.axis_reinforce_interval_ms, mi.axis_reinforce_offset_ms),
-            CgTeam::Allies => (mi.allies_reinforce_interval_ms, mi.allies_reinforce_offset_ms),
+            CgTeam::Allies => (
+                mi.allies_reinforce_interval_ms,
+                mi.allies_reinforce_offset_ms,
+            ),
             _ => return (0, 0),
         };
         (
@@ -396,7 +419,12 @@ fn render_spectator_hud_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
-        (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>, Without<MultiviewCamera>),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+            Without<MultiviewCamera>,
+        ),
     >,
 ) {
     if !frame.active {
@@ -496,7 +524,8 @@ fn render_spectator_hud_system(
         // cg_shoutcastDrawHealth 2: team-coloured health bar (`CG_PlayerFloatBar`).
         if sc_health == 2 {
             let frac = health_fraction(health, player_max_health(&state.players, *entity_num));
-            let bar = egui::Rect::from_min_size(anchor - egui::vec2(20.0, 5.0), egui::vec2(40.0, 5.0));
+            let bar =
+                egui::Rect::from_min_size(anchor - egui::vec2(20.0, 5.0), egui::vec2(40.0, 5.0));
             painter.rect_filled(bar, 0.0, egui::Color32::BLACK);
             let fill = if player.team == CgTeam::Axis {
                 egui::Color32::RED
@@ -570,7 +599,10 @@ mod tests {
 
     #[test]
     fn alive_player_sees_nothing() {
-        assert_eq!(spectator_hud_text(&view(), &keys(), true), SpectatorHudText::default());
+        assert_eq!(
+            spectator_hud_text(&view(), &keys(), true),
+            SpectatorHudText::default()
+        );
     }
 
     #[test]
@@ -654,7 +686,10 @@ mod tests {
             ..view()
         };
         let t = spectator_hud_text(&v, &keys(), true);
-        assert_eq!(t.follow, ["Deploying in ^35 ^*seconds", "(Following ^1Bob^*)"]);
+        assert_eq!(
+            t.follow,
+            ["Deploying in ^35 ^*seconds", "(Following ^1Bob^*)"]
+        );
         assert!(t.limbo.is_empty());
         assert_eq!(t.help.len(), 3);
 
@@ -713,11 +748,23 @@ mod tests {
         assert!(t.follow.is_empty());
         // Following as a shoutcaster still draws floating info; plain followers do not.
         assert!(draw_float_info(&caster));
-        assert!(!draw_float_info(&SpectatorView { shoutcaster: false, ..caster }));
+        assert!(!draw_float_info(&SpectatorView {
+            shoutcaster: false,
+            ..caster
+        }));
 
-        assert_eq!(float_text("^1Bob", 2, 0, CgTeam::Axis, 80).as_deref(), Some("^1Bob"));
-        assert_eq!(float_text("^1Bob", 1, 1, CgTeam::Axis, 80).as_deref(), Some("Bob ^180hp"));
-        assert_eq!(float_text("Al", 0, 1, CgTeam::Allies, 55).as_deref(), Some("^$55hp"));
+        assert_eq!(
+            float_text("^1Bob", 2, 0, CgTeam::Axis, 80).as_deref(),
+            Some("^1Bob")
+        );
+        assert_eq!(
+            float_text("^1Bob", 1, 1, CgTeam::Axis, 80).as_deref(),
+            Some("Bob ^180hp")
+        );
+        assert_eq!(
+            float_text("Al", 0, 1, CgTeam::Allies, 55).as_deref(),
+            Some("^$55hp")
+        );
         assert_eq!(float_text("Al", 0, 2, CgTeam::Allies, 55), None);
         assert_eq!(float_text("Al", 0, 0, CgTeam::Allies, 55), None);
     }

@@ -28,8 +28,7 @@ use crate::render::{LoadMapRequest, MapVfsResource, RenderSettings, VisualPreset
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
     ChatChannel, ChatSubmitEvent, CvarStore, DownloadOverlayState, EtDataPathConfirmedEvent,
-    GraphicsPreset,
-    GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel, PlayerClass,
+    GraphicsPreset, GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel, PlayerClass,
     ServerBrowserActionEvent, ServerBrowserState, SettingsDraft, Team, UiScreen, VoteActionEvent,
     VsayEvent,
 };
@@ -100,8 +99,7 @@ impl Plugin for EtBridgePlugin {
                     render_sync::sync_server_render_state_system,
                     lifecycle::sync_connection_ui_system,
                     auto_actions::intermission_autoscreenshot_system,
-                    lifecycle::handle_connection_ui_actions_system
-                        .before(CmdSystems::Execute),
+                    lifecycle::handle_connection_ui_actions_system.before(CmdSystems::Execute),
                 ),
             )
             .add_systems(
@@ -579,7 +577,12 @@ mod tests {
         register_cgame_cvars(&mut reg);
         assert_eq!(reg.get_str("cg_fov"), Some("100"));
         assert_eq!(reg.get_str("cg_zoomDefaultSniper"), Some("20"));
-        assert!(reg.get("cg_thirdPerson").unwrap().flags().contains(CvarFlags::CHEAT));
+        assert!(
+            reg.get("cg_thirdPerson")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::CHEAT)
+        );
         let uinfo = reg.get("cg_uinfo").unwrap();
         assert!(uinfo.flags().contains(CvarFlags::USERINFO));
         assert!(reg.force_set("cg_uinfo", "0 0 125").is_ok());

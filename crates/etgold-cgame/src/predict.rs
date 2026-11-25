@@ -29,9 +29,8 @@ use glam::Vec3;
 use tracing::info;
 
 use crate::interp::{
-    EF_TELEPORT_BIT, ET_MOVER, SOLID_BMODEL, adjust_position_for_mover_num,
+    EF_TELEPORT_BIT, ET_MOVER, SOLID_BMODEL, adjust_position_for_mover_num, bg_evaluate_trajectory,
     interpolate_player_state,
-    bg_evaluate_trajectory,
 };
 
 /// Default prediction error decay window in milliseconds (`cg_errordecay = 100`).
@@ -708,7 +707,11 @@ impl PredictionState {
         dynamic_colliders: &[DynamicEntityCollider],
     ) -> &PlayerState {
         let cg_time = frame.cg_time;
-        let cg_old_time = if self.valid { self.last_cg_time } else { cg_time };
+        let cg_old_time = if self.valid {
+            self.last_cg_time
+        } else {
+            cg_time
+        };
         self.last_cg_time = cg_time;
         self.stats = PredictionStats::default();
 
@@ -733,7 +736,10 @@ impl PredictionState {
             self.predicted_error = Vec3::ZERO;
             self.predicted_error_time = cg_time;
             self.last_prediction_error = 0.0;
-            self.miss(SHOWMISS_ERRORS, "CG_PredictPlayerState: PredictionTeleport".into());
+            self.miss(
+                SHOWMISS_ERRORS,
+                "CG_PredictPlayerState: PredictionTeleport".into(),
+            );
         }
 
         let pm_flags = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32);
@@ -827,7 +833,9 @@ impl PredictionState {
                     let matched = self.backup_states[i]
                         .as_ref()
                         .filter(|saved| saved.ps.command_time == authoritative_ps.command_time)
-                        .map(|saved| (prediction_ok(authoritative_ps, &saved.ps), saved.pm.clone()));
+                        .map(|saved| {
+                            (prediction_ok(authoritative_ps, &saved.ps), saved.pm.clone())
+                        });
                     if let Some((code, saved_pm)) = matched {
                         if code != 0 {
                             self.stats.last_mismatch = code;
@@ -906,7 +914,8 @@ impl PredictionState {
                 || (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top;
             if run {
                 if pm_state.old_cmd.is_none() && cmd_num > 1 {
-                    let prev = usercmd_to_pmove_input(&self.cmd_buffer[(idx + CMD_MASK) & CMD_MASK]);
+                    let prev =
+                        usercmd_to_pmove_input(&self.cmd_buffer[(idx + CMD_MASK) & CMD_MASK]);
                     pm_state.old_cmd = Some((prev.server_time, prev.angles));
                 }
                 pmove(&mut pm_state, &input, &world, &cfg);
@@ -1299,7 +1308,9 @@ mod tests {
         };
         cmd.set_view_angles(0.0, 90.0, 0.0);
         predictor.record_usercmd(cmd);
-        let ps = predictor.predict_player_state(&base, 1050, &cm, &[]).clone();
+        let ps = predictor
+            .predict_player_state(&base, 1050, &cm, &[])
+            .clone();
         assert_eq!(ps.origin, base.origin, "no movement is predicted");
         assert!((ps.viewangles.y - 90.0).abs() < 0.01);
         assert_eq!(predictor.last_replayed_count(), 0);
@@ -1318,9 +1329,14 @@ mod tests {
         };
         cmd.set_view_angles(0.0, 90.0, 0.0);
         predictor.record_usercmd(cmd);
-        let ps = predictor.predict_player_state(&base, 1050, &cm, &[]).clone();
+        let ps = predictor
+            .predict_player_state(&base, 1050, &cm, &[])
+            .clone();
         assert_eq!(ps.origin, base.origin, "no movement is predicted");
-        assert_eq!(ps.viewangles, base.viewangles, "demo keeps the recorded view");
+        assert_eq!(
+            ps.viewangles, base.viewangles,
+            "demo keeps the recorded view"
+        );
         assert_eq!(predictor.last_replayed_count(), 0);
     }
 

@@ -121,7 +121,11 @@ const fn opt_when(
 pub const MAP_VOTES: &[VoteOption] = &[
     opt("Next Map", "nextmap", CV_SVF_NEXTMAP),
     opt("Restart Map", "maprestart", CV_SVF_MAPRESTART),
-    opt("Restart Campaign", "restartcampaign", CV_SVF_RESTARTCAMPAIGN),
+    opt(
+        "Restart Campaign",
+        "restartcampaign",
+        CV_SVF_RESTARTCAMPAIGN,
+    ),
     opt("Next Campaign", "nextcampaign", CV_SVF_NEXTCAMPAIGN),
 ];
 
@@ -136,8 +140,20 @@ pub const MISC_VOTES: &[VoteOption] = &[
         CV_SVF_SHUFFLETEAMS_NORESTART,
     ),
     opt("Swap Teams", "swapteams", CV_SVF_SWAPTEAMS),
-    opt_when("Anti-Lag On", "antilag 1", CV_SVF_ANTILAG, CV_SVS_ANTILAG, false),
-    opt_when("Anti-Lag Off", "antilag 0", CV_SVF_ANTILAG, CV_SVS_ANTILAG, true),
+    opt_when(
+        "Anti-Lag On",
+        "antilag 1",
+        CV_SVF_ANTILAG,
+        CV_SVS_ANTILAG,
+        false,
+    ),
+    opt_when(
+        "Anti-Lag Off",
+        "antilag 0",
+        CV_SVF_ANTILAG,
+        CV_SVS_ANTILAG,
+        true,
+    ),
     opt_when(
         "Friendly Fire On",
         "friendlyfire 1",
@@ -166,8 +182,20 @@ pub const MISC_VOTES: &[VoteOption] = &[
         CV_SVS_BALANCEDTEAMS,
         true,
     ),
-    opt_when("Mute Specs", "mutespecs 1", CV_SVF_MUTESPECS, CV_SVS_MUTESPECS, false),
-    opt_when("Unmute Specs", "mutespecs 0", CV_SVF_MUTESPECS, CV_SVS_MUTESPECS, true),
+    opt_when(
+        "Mute Specs",
+        "mutespecs 1",
+        CV_SVF_MUTESPECS,
+        CV_SVS_MUTESPECS,
+        false,
+    ),
+    opt_when(
+        "Unmute Specs",
+        "mutespecs 0",
+        CV_SVF_MUTESPECS,
+        CV_SVS_MUTESPECS,
+        true,
+    ),
     opt("Coin Toss", "cointoss", CV_SVF_COINTOSS),
     opt("Surrender", "surrender", CV_SVF_SURRENDER),
     opt("Config: Public", "config defaultpublic", CV_SVF_CONFIG),
@@ -315,7 +343,10 @@ pub fn parse_campaign_shortnames(text: &str) -> Vec<String> {
 
 /// Draws a vote button that is greyed out (with a reason) when the server disallows it.
 pub fn vote_button(ui: &mut egui::Ui, label: &str, allowed: bool) -> bool {
-    let resp = ui.add_enabled(allowed, egui::Button::new(label).min_size(egui::vec2(170.0, 24.0)));
+    let resp = ui.add_enabled(
+        allowed,
+        egui::Button::new(label).min_size(egui::vec2(170.0, 24.0)),
+    );
     if allowed {
         resp.clicked()
     } else {
@@ -353,7 +384,10 @@ mod tests {
         assert!(!vote_allowed(disabled, CV_SVF_MAP));
         assert!(!vote_allowed(disabled, CV_SVF_KICK));
         assert!(vote_allowed(disabled, CV_SVF_NEXTMAP));
-        assert!(vote_allowed(disabled, 0), "flagless votes are always allowed");
+        assert!(
+            vote_allowed(disabled, 0),
+            "flagless votes are always allowed"
+        );
         assert_eq!(vote_flags(&InfoString::parse(r"\mapname\oasis")), 0);
 
         let enabled: Vec<&str> = MISC_VOTES
@@ -382,13 +416,19 @@ mod tests {
 
     #[test]
     fn callvote_and_ref_command_strings() {
-        assert_eq!(callvote_command("map", Some("goldrush")), "callvote map goldrush");
+        assert_eq!(
+            callvote_command("map", Some("goldrush")),
+            "callvote map goldrush"
+        );
         assert_eq!(callvote_command("nextmap", None), "callvote nextmap");
         assert_eq!(
             callvote_command("kick", Some(clean_player_name("^1Bad ^7Guy").as_str())),
             "callvote kick \"Bad Guy\""
         );
-        assert_eq!(callvote_command("poll", Some("a;b")), "callvote poll \"a;b\"");
+        assert_eq!(
+            callvote_command("poll", Some("a;b")),
+            "callvote poll \"a;b\""
+        );
         assert_eq!(
             ref_command("warn", &["Bad Guy", "spam"]),
             "ref warn \"Bad Guy\" spam"
@@ -403,6 +443,9 @@ mod tests {
             vec!["goldrush".to_owned(), "oasis".to_owned()]
         );
         let script = "{\n name \"North Africa\"\n shortname \"cmpgn_northafrica\"\n maps \"oasis;battery\"\n}\n";
-        assert_eq!(parse_campaign_shortnames(script), vec!["cmpgn_northafrica".to_owned()]);
+        assert_eq!(
+            parse_campaign_shortnames(script),
+            vec!["cmpgn_northafrica".to_owned()]
+        );
     }
 }

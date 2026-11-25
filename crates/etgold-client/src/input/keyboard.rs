@@ -105,7 +105,10 @@ mod tests {
         // Physical mode keeps the position.
         assert_eq!(bind_key_code(KeyCode::KeyQ, &ch("a"), true), KeyCode::KeyQ);
         // Non-letters (AZERTY digit row types "&") fall back to the physical key.
-        assert_eq!(bind_key_code(KeyCode::Digit1, &ch("&"), false), KeyCode::Digit1);
+        assert_eq!(
+            bind_key_code(KeyCode::Digit1, &ch("&"), false),
+            KeyCode::Digit1
+        );
         assert_eq!(
             bind_key_code(KeyCode::Space, &Key::Space, false),
             KeyCode::Space

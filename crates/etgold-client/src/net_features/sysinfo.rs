@@ -12,8 +12,7 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use etgold_cvar::SvCvarEnforcer;
 use etgold_net::{
-    CS_SVCVAR, CS_SYSTEMINFO, ConnectionState, apply_system_info, client_uinfo,
-    sync_userinfo_cvars,
+    CS_SVCVAR, CS_SYSTEMINFO, ConnectionState, apply_system_info, client_uinfo, sync_userinfo_cvars,
 };
 use etgold_vfs::Vfs;
 
@@ -114,7 +113,10 @@ pub fn systeminfo_system(
         state.sv_cvars.update(svcvar, &cvars.0);
 
         // CL_SystemInfoChanged.
-        let sysinfo = gs.configstrings.get(&CS_SYSTEMINFO).map_or("", String::as_str);
+        let sysinfo = gs
+            .configstrings
+            .get(&CS_SYSTEMINFO)
+            .map_or("", String::as_str);
         if state.last_systeminfo.as_deref() != Some(sysinfo) {
             let sysinfo = sysinfo.to_owned();
             let change = apply_system_info(&mut cvars.0, &sysinfo);
@@ -128,7 +130,9 @@ pub fn systeminfo_system(
 
             let game = target_game_dir(&change.fs_game);
             let mounted = session.vfs.as_deref().map(|v| v.config().fs_game.clone());
-            let game_changed = mounted.as_deref().is_some_and(|m| !m.eq_ignore_ascii_case(game));
+            let game_changed = mounted
+                .as_deref()
+                .is_some_and(|m| !m.eq_ignore_ascii_case(game));
             // `CL_PurgeCache` on a pure change; a new pure map also brings a new checksum feed.
             let checksum_feed = session
                 .net
@@ -148,7 +152,11 @@ pub fn systeminfo_system(
                 let gs = session.net.as_ref().and_then(|n| n.gamestate()).cloned();
                 let gs = gs.unwrap_or_default();
                 match remount_vfs(&mut commands, &mut session, game, &gs) {
-                    Ok(()) => info!(fs_game = game, pure = change.pure, "remounted VFS for server"),
+                    Ok(()) => info!(
+                        fs_game = game,
+                        pure = change.pure,
+                        "remounted VFS for server"
+                    ),
                     Err(err) => warn!(%err, fs_game = game, "VFS remount for server failed"),
                 }
             }
@@ -184,7 +192,9 @@ mod tests {
     #[test]
     fn forced_maxpackets_is_restored_after_disconnect() {
         let mut cvars = CvarRegistry::new();
-        cvars.register("cl_maxpackets", "125", CvarFlags::ARCHIVE).unwrap();
+        cvars
+            .register("cl_maxpackets", "125", CvarFlags::ARCHIVE)
+            .unwrap();
         cvars.set("cl_maxpackets", "100").unwrap();
         sync_userinfo_cvars(&mut cvars);
         assert_eq!(cvars.get_str("cg_uinfo"), Some("13 0 100"));
@@ -194,7 +204,11 @@ mod tests {
         state.sv_cvars.apply(&mut cvars);
         assert_eq!(cvars.get_str("cl_maxpackets"), Some("60"));
         assert!(sync_userinfo_cvars(&mut cvars));
-        assert_eq!(cvars.get_str("cg_uinfo"), Some("13 0 60"), "userinfo reflects the limit");
+        assert_eq!(
+            cvars.get_str("cg_uinfo"),
+            Some("13 0 60"),
+            "userinfo reflects the limit"
+        );
 
         state.sv_cvars.restore(&mut cvars);
         assert_eq!(cvars.get_str("cl_maxpackets"), Some("100"));

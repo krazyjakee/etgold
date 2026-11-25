@@ -194,13 +194,25 @@ mod tests {
 
     fn client_cvars() -> CvarRegistry {
         let mut cvars = CvarRegistry::new();
-        cvars.register("r_wireframe", "0", CvarFlags::CHEAT).unwrap();
-        cvars.register("cl_maxpackets", "125", CvarFlags::ARCHIVE).unwrap();
         cvars
-            .register("auth_server", "x", CvarFlags::PROTECTED | CvarFlags::SYSTEMINFO)
+            .register("r_wireframe", "0", CvarFlags::CHEAT)
             .unwrap();
-        cvars.register("sv_pure", "0", CvarFlags::SYSTEMINFO).unwrap();
-        cvars.register("pmove_fixed", "0", CvarFlags::empty()).unwrap();
+        cvars
+            .register("cl_maxpackets", "125", CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register(
+                "auth_server",
+                "x",
+                CvarFlags::PROTECTED | CvarFlags::SYSTEMINFO,
+            )
+            .unwrap();
+        cvars
+            .register("sv_pure", "0", CvarFlags::SYSTEMINFO)
+            .unwrap();
+        cvars
+            .register("pmove_fixed", "0", CvarFlags::empty())
+            .unwrap();
         cvars
     }
 
@@ -229,7 +241,11 @@ mod tests {
         assert_eq!(cvars.get_str("sv_pure"), Some("1"));
         // Unknown key: SERVER_CREATED | ROM.
         let custom = cvars.get("sv_custom").unwrap();
-        assert!(custom.flags().contains(CvarFlags::SERVER_CREATED | CvarFlags::ROM));
+        assert!(
+            custom
+                .flags()
+                .contains(CvarFlags::SERVER_CREATED | CvarFlags::ROM)
+        );
         // Not allowed: plain user cvar and PROTECTED cvar.
         assert_eq!(cvars.get_str("cl_maxpackets"), Some("125"));
         assert_eq!(cvars.get_str("auth_server"), Some("x"));

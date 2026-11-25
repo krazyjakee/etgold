@@ -40,14 +40,25 @@ pub struct DemoUiState {
 pub fn format_clock(ms: i32) -> String {
     let secs = ms.max(0) / 1000;
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
-    if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
 }
 
 /// Demo names from `<homepath>/<fs_game>/demos` and the VFS `demos/`, sorted, deduplicated.
 #[must_use]
-pub fn collect_demo_names(home_demos: Option<&std::path::Path>, vfs_files: &[String]) -> Vec<String> {
+pub fn collect_demo_names(
+    home_demos: Option<&std::path::Path>,
+    vfs_files: &[String],
+) -> Vec<String> {
     let ext = format!(".{}", demo_extension());
-    let mut names: BTreeSet<String> = home_demos.map(list_demos).unwrap_or_default().into_iter().collect();
+    let mut names: BTreeSet<String> = home_demos
+        .map(list_demos)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
     let prefix = format!("{DEMO_DIR}/");
     for file in vfs_files {
         let lower = file.to_ascii_lowercase();
@@ -100,7 +111,11 @@ pub fn demo_keys_system(
         send(format!("timescale {:.2}", timescale + 1.0));
     }
     if keys.just_pressed(KeyCode::Numpad2) {
-        let next = if timescale > 1.0 { timescale - 1.0 } else { timescale * 0.5 };
+        let next = if timescale > 1.0 {
+            timescale - 1.0
+        } else {
+            timescale * 0.5
+        };
         send(format!("timescale {:.2}", next.max(0.05)));
     }
     let jump = if shift { 60 } else { 10 };
@@ -154,7 +169,11 @@ pub fn demo_timeline_system(
                 ui.set_width(ui.ctx().content_rect().width().min(900.0) - 40.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(&demo.name).strong());
-                    ui.label(format!("{} — {}", info.map, if demo.paused { "paused" } else { "playing" }));
+                    ui.label(format!(
+                        "{} — {}",
+                        info.map,
+                        if demo.paused { "paused" } else { "playing" }
+                    ));
                     if demo.freecam {
                         ui.label(egui::RichText::new("freecam").italics());
                     }
@@ -200,7 +219,8 @@ pub fn demo_timeline_system(
                     );
                     if response.dragged() {
                         ui_state.scrub = Some(value);
-                    } else if response.drag_stopped() || (response.changed() && !response.dragged()) {
+                    } else if response.drag_stopped() || (response.changed() && !response.dragged())
+                    {
                         ui_state.scrub = None;
                         out.push(format!("seek {value:.3}"));
                     } else {
@@ -231,7 +251,10 @@ pub fn demo_browser_system(
         let vfs_files = session
             .vfs
             .as_deref()
-            .and_then(|vfs| vfs.list_files_recursive(DEMO_DIR, Some(demo_extension().as_str())).ok())
+            .and_then(|vfs| {
+                vfs.list_files_recursive(DEMO_DIR, Some(demo_extension().as_str()))
+                    .ok()
+            })
             .unwrap_or_default();
         ui_state.entries = collect_demo_names(home.as_deref(), &vfs_files);
     }
@@ -255,34 +278,40 @@ pub fn demo_browser_system(
             });
             ui.separator();
             let filter = state.filter.to_ascii_lowercase();
-            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                if state.entries.is_empty() {
-                    ui.label(format!("No .{} files in {DEMO_DIR}/", demo_extension()));
-                }
-                for name in state
-                    .entries
-                    .iter()
-                    .filter(|n| filter.is_empty() || n.to_ascii_lowercase().contains(&filter))
-                {
-                    let selected = state.selected.as_deref() == Some(name.as_str());
-                    let response = ui.selectable_label(selected, name.as_str());
-                    if response.clicked() {
-                        state.selected = Some(name.clone());
+            egui::ScrollArea::vertical()
+                .max_height(320.0)
+                .show(ui, |ui| {
+                    if state.entries.is_empty() {
+                        ui.label(format!("No .{} files in {DEMO_DIR}/", demo_extension()));
                     }
-                    if response.double_clicked() {
-                        out.push(format!("demo {}", quoted(name)));
+                    for name in state
+                        .entries
+                        .iter()
+                        .filter(|n| filter.is_empty() || n.to_ascii_lowercase().contains(&filter))
+                    {
+                        let selected = state.selected.as_deref() == Some(name.as_str());
+                        let response = ui.selectable_label(selected, name.as_str());
+                        if response.clicked() {
+                            state.selected = Some(name.clone());
+                        }
+                        if response.double_clicked() {
+                            out.push(format!("demo {}", quoted(name)));
+                        }
                     }
-                }
-            });
+                });
             ui.separator();
             ui.horizontal(|ui| {
                 let can_play = state.selected.is_some();
-                if ui.add_enabled(can_play, egui::Button::new("Play")).clicked()
+                if ui
+                    .add_enabled(can_play, egui::Button::new("Play"))
+                    .clicked()
                     && let Some(name) = &state.selected
                 {
                     out.push(format!("demo {}", quoted(name)));
                 }
-                if ui.add_enabled(can_play, egui::Button::new("Timedemo")).clicked()
+                if ui
+                    .add_enabled(can_play, egui::Button::new("Timedemo"))
+                    .clicked()
                     && let Some(name) = &state.selected
                 {
                     out.push(format!("timedemo 1; demo {}", quoted(name)));

@@ -20,7 +20,9 @@ use crate::ui::debriefing::{DebriefingState, parse_endgame_awards, select_awards
 use crate::ui::fireteam::FireteamTable;
 use crate::ui::state::{PlayerClass, ScoreboardViewModel, Team, UiOverlays, UiScreen};
 use crate::ui::theme::{egui_colors, label_quake_colored};
-use crate::ui::vfs_assets::{UiVfsImages, class_icon_path, egui_texture, rank_icon_path, team_flag_path};
+use crate::ui::vfs_assets::{
+    UiVfsImages, class_icon_path, egui_texture, rank_icon_path, team_flag_path,
+};
 
 /// One scoreboard row (`score_t` + `clientInfo_t`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,12 +58,17 @@ pub struct ScoreRow {
 /// Builds the rows in server score order (`cg.scores`), appending players the last `sc0` /
 /// `sc1` did not cover. Fireteam initials are shown for the viewer's team only.
 #[must_use]
-pub fn build_score_rows(state: &CGameState, fireteams: &BTreeMap<u8, FireteamInfo>) -> Vec<ScoreRow> {
+pub fn build_score_rows(
+    state: &CGameState,
+    fireteams: &BTreeMap<u8, FireteamInfo>,
+) -> Vec<ScoreRow> {
     let viewer_team = state.local_player().map_or(CgTeam::Spectator, |p| p.team);
     let mut seen = Vec::new();
     let mut rows = Vec::new();
     let push = |rows: &mut Vec<ScoreRow>, client: i32, score: Option<&etgold_cgame::ScoreEntry>| {
-        let Some(p) = state.players.get(&client) else { return };
+        let Some(p) = state.players.get(&client) else {
+            return;
+        };
         let fireteam = (viewer_team == CgTeam::Spectator || p.team == viewer_team)
             .then(|| fireteams.values().find(|f| f.members.contains(&client)))
             .flatten()
@@ -115,7 +122,10 @@ impl SbIcons {
 }
 
 fn icon(ui: &mut egui::Ui, tex: egui::TextureId, size: f32) -> egui::Response {
-    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, egui::vec2(size, size))))
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(
+        tex,
+        egui::vec2(size, size),
+    )))
 }
 
 /// Renders the match Scoreboard (`Tab`) in `UiScreen::InGame`.
@@ -143,8 +153,16 @@ pub fn render_scoreboard_and_fireteam_system(
 
     let mut icons = SbIcons::default();
     if !ui_images.is_empty() {
-        let mut paths: Vec<String> = PlayerClass::ALL.iter().map(|&c| class_icon_path(c).to_owned()).collect();
-        paths.extend([Team::Axis, Team::Allies].into_iter().filter_map(team_flag_path).map(str::to_owned));
+        let mut paths: Vec<String> = PlayerClass::ALL
+            .iter()
+            .map(|&c| class_icon_path(c).to_owned())
+            .collect();
+        paths.extend(
+            [Team::Axis, Team::Allies]
+                .into_iter()
+                .filter_map(team_flag_path)
+                .map(str::to_owned),
+        );
         paths.extend((1..=10).filter_map(rank_icon_path));
         for path in paths {
             if let Some((tex, _)) = egui_texture(&mut contexts, &ui_images, &path) {
@@ -175,7 +193,14 @@ pub fn render_scoreboard_and_fireteam_system(
     } else {
         (scoreboard.axis_score, scoreboard.allies_score)
     };
-    render_scoreboard_window(ctx, &scoreboard, &rows, (axis_score, allies_score), &awards, &icons);
+    render_scoreboard_window(
+        ctx,
+        &scoreboard,
+        &rows,
+        (axis_score, allies_score),
+        &awards,
+        &icons,
+    );
 }
 
 fn offline_rows(sb: &ScoreboardViewModel) -> Vec<ScoreRow> {
@@ -189,7 +214,11 @@ fn offline_rows(sb: &ScoreboardViewModel) -> Vec<ScoreRow> {
         xp: p.xp,
         time_min: 0,
         lives: None,
-        ping: if p.is_bot { "BOT".to_owned() } else { p.ping_ms.to_string() },
+        ping: if p.is_bot {
+            "BOT".to_owned()
+        } else {
+            p.ping_ms.to_string()
+        },
         ping_ms: p.ping_ms as i32,
         ready: p.ready,
         dead: false,
@@ -250,11 +279,35 @@ fn render_scoreboard_window(
 
             ui.columns(2, |cols| {
                 for (col, team, name, score, accent, grid) in [
-                    (0, CgTeam::Axis, "AXIS", scores.0, egui_colors::ACCENT_CRIMSON, "sb_axis_grid"),
-                    (1, CgTeam::Allies, "ALLIES", scores.1, egui_colors::ACCENT_ALLIES, "sb_allies_grid"),
+                    (
+                        0,
+                        CgTeam::Axis,
+                        "AXIS",
+                        scores.0,
+                        egui_colors::ACCENT_CRIMSON,
+                        "sb_axis_grid",
+                    ),
+                    (
+                        1,
+                        CgTeam::Allies,
+                        "ALLIES",
+                        scores.1,
+                        egui_colors::ACCENT_ALLIES,
+                        "sb_allies_grid",
+                    ),
                 ] {
-                    let team_rows: Vec<&ScoreRow> = rows.iter().filter(|r| r.team == team).collect();
-                    render_team_column(&mut cols[col], team, name, score, accent, &team_rows, grid, icons);
+                    let team_rows: Vec<&ScoreRow> =
+                        rows.iter().filter(|r| r.team == team).collect();
+                    render_team_column(
+                        &mut cols[col],
+                        team,
+                        name,
+                        score,
+                        accent,
+                        &team_rows,
+                        grid,
+                        icons,
+                    );
                 }
             });
 
@@ -292,7 +345,11 @@ fn render_scoreboard_window(
                     .spacing([18.0, 4.0])
                     .show(ui, |ui| {
                         for (title, winner, detail) in awards {
-                            ui.label(egui::RichText::new(title).strong().color(egui_colors::ACCENT_GOLD));
+                            ui.label(
+                                egui::RichText::new(title)
+                                    .strong()
+                                    .color(egui_colors::ACCENT_GOLD),
+                            );
                             label_quake_colored(ui, winner);
                             ui.label(egui::RichText::new(detail).color(egui_colors::TEXT_MUTED));
                             ui.end_row();
@@ -344,7 +401,12 @@ fn render_team_column(
 
     ui.add_space(4.0);
     let header = |ui: &mut egui::Ui, text: &str| {
-        ui.label(egui::RichText::new(text).strong().size(11.5).color(egui_colors::TEXT_MUTED));
+        ui.label(
+            egui::RichText::new(text)
+                .strong()
+                .size(11.5)
+                .color(egui_colors::TEXT_MUTED),
+        );
     };
     egui::ScrollArea::vertical()
         .id_salt(grid_id)
@@ -355,7 +417,9 @@ fn render_team_column(
                 .striped(true)
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
-                    for h in ["FT", "PLAYER", "CLS", "RNK", "XP", "TIME", "LIV", "PING", "RDY"] {
+                    for h in [
+                        "FT", "PLAYER", "CLS", "RNK", "XP", "TIME", "LIV", "PING", "RDY",
+                    ] {
                         header(ui, h);
                     }
                     ui.end_row();
@@ -366,7 +430,11 @@ fn render_team_column(
                                 .monospace()
                                 .color(egui_colors::ACCENT_GOLD),
                         );
-                        let name = if r.dead { format!("^9{}", etgold_cvar::strip_colors(&r.name)) } else { r.name.clone() };
+                        let name = if r.dead {
+                            format!("^9{}", etgold_cvar::strip_colors(&r.name))
+                        } else {
+                            r.name.clone()
+                        };
                         label_quake_colored(ui, &name);
                         if let Some(tex) = icons.get(class_icon_path(r.class)) {
                             let _ = icon(ui, tex, 16.0);
@@ -385,7 +453,12 @@ fn render_team_column(
                         }
                         ui.label(egui::RichText::new(r.xp.to_string()).monospace());
                         ui.label(egui::RichText::new(r.time_min.to_string()).monospace());
-                        ui.label(egui::RichText::new(r.lives.map_or_else(|| "-".to_owned(), |l| l.to_string())).monospace());
+                        ui.label(
+                            egui::RichText::new(
+                                r.lives.map_or_else(|| "-".to_owned(), |l| l.to_string()),
+                            )
+                            .monospace(),
+                        );
                         let ping_color = if r.ping_ms <= 0 {
                             egui_colors::TEXT_MUTED
                         } else if r.ping_ms < 60 {
@@ -396,11 +469,13 @@ fn render_team_column(
                             egui_colors::ACCENT_CRIMSON
                         };
                         ui.label(egui::RichText::new(&r.ping).monospace().color(ping_color));
-                        ui.label(egui::RichText::new(if r.ready { "✓" } else { "·" }).color(if r.ready {
-                            egui_colors::ACCENT_COMPATIBLE
-                        } else {
-                            egui_colors::TEXT_MUTED
-                        }));
+                        ui.label(egui::RichText::new(if r.ready { "✓" } else { "·" }).color(
+                            if r.ready {
+                                egui_colors::ACCENT_COMPATIBLE
+                            } else {
+                                egui_colors::TEXT_MUTED
+                            },
+                        ));
                         ui.end_row();
                     }
                 });
@@ -449,7 +524,10 @@ mod tests {
         let rows = build_score_rows(&s, &fts);
         assert_eq!(rows.len(), 3);
         let me = rows.iter().find(|r| r.client == 1).unwrap();
-        assert_eq!((me.xp, me.time_min, me.lives, me.ready), (120, 20, Some(3), true));
+        assert_eq!(
+            (me.xp, me.time_min, me.lives, me.ready),
+            (120, 20, Some(3), true)
+        );
         assert_eq!(me.fireteam, Some('A'));
         let bot = rows.iter().find(|r| r.client == 4).unwrap();
         assert_eq!(bot.ping, "BOT");

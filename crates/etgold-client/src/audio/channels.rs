@@ -371,13 +371,37 @@ mod tests {
         );
         // Other entity / other channel / CHAN_AUTO do not interfere.
         start(&mut slots, 4, w, SoundFlags::NONE, "b.wav", 2, 12);
-        start(&mut slots, 3, SoundChannel::Body, SoundFlags::NONE, "c.wav", 2, 13);
+        start(
+            &mut slots,
+            3,
+            SoundChannel::Body,
+            SoundFlags::NONE,
+            "c.wav",
+            2,
+            13,
+        );
         assert_eq!(
-            start(&mut slots, 3, SoundChannel::Auto, SoundFlags::NONE, "d.wav", 3, 14),
+            start(
+                &mut slots,
+                3,
+                SoundChannel::Auto,
+                SoundFlags::NONE,
+                "d.wav",
+                3,
+                14
+            ),
             ChannelStart::Play { cut: vec![] }
         );
         assert_eq!(
-            start(&mut slots, 3, SoundChannel::Auto, SoundFlags::NONE, "e.wav", 3, 15),
+            start(
+                &mut slots,
+                3,
+                SoundChannel::Auto,
+                SoundFlags::NONE,
+                "e.wav",
+                3,
+                15
+            ),
             ChannelStart::Play { cut: vec![] }
         );
         // Same sound twice in one frame on one entity is dropped.

@@ -232,8 +232,18 @@ mod tests {
                 ..GoreSettings::default()
             }
         );
-        assert!(reg.get("cg_tracerSpeed").unwrap().flags().contains(CvarFlags::CHEAT));
-        assert!(reg.get("cg_gibs").unwrap().flags().contains(CvarFlags::ARCHIVE));
+        assert!(
+            reg.get("cg_tracerSpeed")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::CHEAT)
+        );
+        assert!(
+            reg.get("cg_gibs")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::ARCHIVE)
+        );
     }
 
     #[test]

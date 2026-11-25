@@ -245,9 +245,10 @@ pub fn resolve_voice_chat(
     cvars: VoiceCvars,
 ) -> Option<VoiceChatOutcome> {
     let chat = &ev.chat;
-    let variant = lists
-        .for_team(ev.sender_team)
-        .lookup(&chat.voice_id, chat.random, chat.vsay_num)?;
+    let variant =
+        lists
+            .for_team(ev.sender_team)
+            .lookup(&chat.voice_id, chat.random, chat.vsay_num)?;
     if chat.mode == VoiceChatMode::All && cvars.team_only && ev.local_team != Team::Spectator {
         return None;
     }
@@ -318,7 +319,9 @@ impl VoiceSpriteTimers {
     /// Whether `client_num` shows a voice sprite at `now_secs`.
     #[must_use]
     pub fn is_active(&self, client_num: i32, now_secs: f64) -> bool {
-        self.until_secs.get(&client_num).is_some_and(|&t| t > now_secs)
+        self.until_secs
+            .get(&client_num)
+            .is_some_and(|&t| t > now_secs)
     }
 }
 
@@ -387,8 +390,14 @@ Medic
         assert_eq!(medic.variants[0].sprite, "sprites/medic");
         assert_eq!(medic.variants[1].sprite, "sprites/voiceChat");
         assert_eq!(medic.variants[1].text, "Medic!");
-        assert_eq!(list.lookup("medic", 0.99, -1).unwrap().sound, "sound/chat/axis/21b.wav");
-        assert_eq!(list.lookup("Medic", 0.99, 0).unwrap().sound, "sound/chat/axis/21a.wav");
+        assert_eq!(
+            list.lookup("medic", 0.99, -1).unwrap().sound,
+            "sound/chat/axis/21b.wav"
+        );
+        assert_eq!(
+            list.lookup("Medic", 0.99, 0).unwrap().sound,
+            "sound/chat/axis/21a.wav"
+        );
         assert!(parse_voice_script("robot\nX { }").is_err());
     }
 
@@ -428,9 +437,15 @@ Medic
     #[test]
     fn voice_console_commands_map_to_vsay() {
         let cmd = |s: &str| voice_command_to_server(&CmdArgs::tokenize(s));
-        assert_eq!(cmd("VoiceTeamChat PathCleared").as_deref(), Some("vsay_team PathCleared"));
+        assert_eq!(
+            cmd("VoiceTeamChat PathCleared").as_deref(),
+            Some("vsay_team PathCleared")
+        );
         assert_eq!(cmd("voicechat Hi").as_deref(), Some("vsay Hi"));
-        assert_eq!(cmd("VoiceFireTeamChat Medic").as_deref(), Some("vsay_buddy Medic"));
+        assert_eq!(
+            cmd("VoiceFireTeamChat Medic").as_deref(),
+            Some("vsay_buddy Medic")
+        );
         assert!(cmd("VoiceChat").is_none());
         assert_eq!(say_player_class_id(PlayerClass::FieldOps), "IamFieldOps");
     }

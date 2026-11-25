@@ -115,7 +115,7 @@ pub fn parse_sound_scripts(text: &str) -> Vec<SoundScript> {
             continue;
         }
         if iter.peek().is_none_or(|t| t.text != "{") {
-            tracing::warn!(script = %name.text, "sound script: expected '{'");
+            tracing::warn!(script = %name.text, "sound script: expected '{{'");
             continue;
         }
         iter.next();
@@ -174,7 +174,8 @@ impl SoundScripts {
     /// Adds scripts (later files override earlier names).
     pub fn extend(&mut self, scripts: impl IntoIterator<Item = SoundScript>) {
         for script in scripts {
-            self.scripts.insert(script.name.to_ascii_lowercase(), script);
+            self.scripts
+                .insert(script.name.to_ascii_lowercase(), script);
         }
     }
 

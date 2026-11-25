@@ -411,14 +411,13 @@ impl MultiviewState {
             }
             if list & bit == 0 {
                 self.free(i, now_ms);
-            } else if self.main.is_none() {
-                self.create(i, now_ms);
-            } else if self
-                .pips
-                .iter()
-                .filter(|w| w.phase != MvWindowPhase::Closing)
-                .count()
-                < auto_windows
+            } else if self.main.is_none()
+                || self
+                    .pips
+                    .iter()
+                    .filter(|w| w.phase != MvWindowPhase::Closing)
+                    .count()
+                    < auto_windows
             {
                 self.create(i, now_ms);
             }
@@ -466,7 +465,10 @@ impl MultiviewState {
                 });
                 self.main =
                     replacement.map(|pid| MvWindow::new(pid, MvWindowPhase::Opening, now_ms));
-                if self.active.is_none_or(|a| a == main.pid || self.window(a).is_none()) {
+                if self
+                    .active
+                    .is_none_or(|a| a == main.pid || self.window(a).is_none())
+                {
                     self.active = self.main_pid();
                 }
             }
@@ -614,7 +616,12 @@ mod tests {
         assert!(MvClientInfo::decode(&ps, 32).is_none());
         assert!(MvClientInfo::decode(&ps, -1).is_none());
         // Slot 31 uses ammo[1] / ammo[0].
-        assert_eq!(MvClientInfo::decode(&ps_with(31, 100, 0, 0), 31).unwrap().health, 100);
+        assert_eq!(
+            MvClientInfo::decode(&ps_with(31, 100, 0, 0), 31)
+                .unwrap()
+                .health,
+            100
+        );
     }
 
     #[test]
@@ -729,16 +736,40 @@ mod tests {
                 h: 480.0
             }
         );
-        assert_eq!(pip_rect(0), MvRect { x: 4.0, y: 300.0, w: 128.0, h: 96.0 });
+        assert_eq!(
+            pip_rect(0),
+            MvRect {
+                x: 4.0,
+                y: 300.0,
+                w: 128.0,
+                h: 96.0
+            }
+        );
         assert_eq!(pip_rect(3).x, 4.0 + 3.0 * 132.0);
-        assert_eq!(pip_rect(4), MvRect { x: 4.0, y: 200.0, w: 128.0, h: 96.0 });
+        assert_eq!(
+            pip_rect(4),
+            MvRect {
+                x: 4.0,
+                y: 200.0,
+                w: 128.0,
+                h: 96.0
+            }
+        );
         // 15 PIPs (MULTIVIEW_MAXVIEWS - 1) stay on screen.
         assert!(pip_rect(MULTIVIEW_MAXVIEWS - 2).y >= 0.0);
 
         let r = pip_rect(0);
         let (half, s) = animate_rect(r, MvWindowPhase::Opening, MV_WINDOW_ANIM_MS / 2);
         assert!((s - 0.5).abs() < 1e-6);
-        assert_eq!(half, MvRect { x: 36.0, y: 324.0, w: 64.0, h: 48.0 });
+        assert_eq!(
+            half,
+            MvRect {
+                x: 36.0,
+                y: 324.0,
+                w: 64.0,
+                h: 48.0
+            }
+        );
         let (gone, s) = animate_rect(r, MvWindowPhase::Closing, MV_WINDOW_ANIM_MS);
         assert_eq!(s, 0.0);
         assert_eq!(gone.w, 0.0);
@@ -748,7 +779,10 @@ mod tests {
     #[test]
     fn view_pose_and_fov() {
         assert_eq!(mv_view_origin(Vec3::ZERO, 0).z, DEFAULT_VIEWHEIGHT);
-        assert_eq!(mv_view_origin(Vec3::ZERO, EF_CROUCHING).z, CROUCH_VIEWHEIGHT);
+        assert_eq!(
+            mv_view_origin(Vec3::ZERO, EF_CROUCHING).z,
+            CROUCH_VIEWHEIGHT
+        );
         let alive = MvClientInfo {
             health: 50,
             ..MvClientInfo::default()

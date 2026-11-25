@@ -2,8 +2,8 @@
 //! `map_restart`, `//` comment commands and cycled-out reliable command detection.
 
 use etgold_net::{
-    BIG_INFO_STRING, ERR_BCS_OVERFLOW, ERR_CS_RANGE, ERR_RELIABLE_CYCLED_OUT, MAX_RELIABLE_COMMANDS,
-    ServerCommandAction, ServerCommandFilter,
+    BIG_INFO_STRING, ERR_BCS_OVERFLOW, ERR_CS_RANGE, ERR_RELIABLE_CYCLED_OUT,
+    MAX_RELIABLE_COMMANDS, ServerCommandAction, ServerCommandFilter,
 };
 
 #[test]
@@ -28,7 +28,11 @@ fn bcs_sequence_yields_exactly_one_configstring_update() {
             command: r#"cs 0 "\sv_hostname\My Big Server\mapname\oasis\g_gametype\4""#.to_owned(),
         }
     );
-    assert!(actions[..3].iter().all(|a| *a == ServerCommandAction::Ignore));
+    assert!(
+        actions[..3]
+            .iter()
+            .all(|a| *a == ServerCommandAction::Ignore)
+    );
 }
 
 #[test]
@@ -39,11 +43,9 @@ fn bcs_exceeding_big_info_string_drops() {
         f.process(1, &format!("bcs0 0 \"{chunk}\"")),
         ServerCommandAction::Ignore
     );
-    let mut seq = 2;
     let mut last = ServerCommandAction::Ignore;
-    for _ in 0..(BIG_INFO_STRING / chunk.len() + 1) {
+    for seq in (2..).take(BIG_INFO_STRING / chunk.len() + 1) {
         last = f.process(seq, &format!("bcs1 0 \"{chunk}\""));
-        seq += 1;
         if last != ServerCommandAction::Ignore {
             break;
         }
@@ -81,7 +83,10 @@ fn map_restart_disconnect_comments_and_forwarding() {
         f.execute(r#"disconnect "Kicked by admin""#),
         ServerCommandAction::Disconnect(Some("Kicked by admin".to_owned()))
     );
-    assert_eq!(f.execute("disconnect"), ServerCommandAction::Disconnect(None));
+    assert_eq!(
+        f.execute("disconnect"),
+        ServerCommandAction::Disconnect(None)
+    );
     assert_eq!(f.execute("//auth-srv 1 2 3"), ServerCommandAction::Ignore);
     assert_eq!(f.execute("popup \"hello\""), ServerCommandAction::Ignore);
     let chat = r#"chat "^7foo: hi" 3"#;

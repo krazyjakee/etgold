@@ -34,14 +34,13 @@ use etgold_cgame::{
     usercmd_to_pmove_input,
 };
 use etgold_net::{
-    ClientEvent, ConnectionState, EntityState, NetClient, NetClientConfig, PlayerState,
-    Trajectory, TrajectoryType, UserCmd,
+    ClientEvent, ConnectionState, EntityState, NetClient, NetClientConfig, PlayerState, Trajectory,
+    TrajectoryType, UserCmd,
 };
 use etgold_physics::{
     Buttons, CONTENTS_SOLID, ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_NONE,
-    EV_FALL_SHORT, EV_FOOTSTEP, MAX_SPRINT_TIME, PmoveConfig, PmoveInput,
-    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, SURF_LADDER,
-    WButtons, WeaponState, pmove,
+    EV_FALL_SHORT, EV_FOOTSTEP, MAX_SPRINT_TIME, PmoveConfig, PmoveInput, STAND_MAXS, STAND_MINS,
+    STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, SURF_LADDER, WButtons, WeaponState, pmove,
 };
 use glam::Vec3;
 
@@ -295,7 +294,10 @@ fn assert_ps_match(label: &str, t: i32, pred: &PlayerState, srv: &PlayerState, s
     same("e_flags", pred.e_flags, srv.e_flags);
     same("event_sequence", pred.event_sequence, srv.event_sequence);
     assert_eq!(pred.events, srv.events, "[{label}] tick t={t}ms events");
-    assert_eq!(pred.event_parms, srv.event_parms, "[{label}] tick t={t}ms event_parms");
+    assert_eq!(
+        pred.event_parms, srv.event_parms,
+        "[{label}] tick t={t}ms event_parms"
+    );
     same("bob_cycle", pred.bob_cycle, srv.bob_cycle);
     same("movement_dir", pred.movement_dir, srv.movement_dir);
     same("weapon", pred.weapon, srv.weapon);
@@ -303,7 +305,10 @@ fn assert_ps_match(label: &str, t: i32, pred: &PlayerState, srv: &PlayerState, s
     same("weapon_time", pred.weapon_time, srv.weapon_time);
     same("weapon_delay", pred.weapon_delay, srv.weapon_delay);
     assert_eq!(pred.ammo, srv.ammo, "[{label}] tick t={t}ms ammo");
-    assert_eq!(pred.ammoclip, srv.ammoclip, "[{label}] tick t={t}ms ammoclip");
+    assert_eq!(
+        pred.ammoclip, srv.ammoclip,
+        "[{label}] tick t={t}ms ammoclip"
+    );
     assert!(
         (pred.aim_spread_scale - srv.aim_spread_scale).abs() <= spread_tol,
         "[{label}] tick t={t}ms aimSpreadScale pred={} srv={}",
@@ -363,7 +368,13 @@ fn run_differential(
             .predict_player_state(&latest_acked, cmd.server_time, clipmap, &[])
             .clone();
 
-        assert_ps_match(label, cmd.server_time, &predicted, &server_ps, opts.spread_tolerance);
+        assert_ps_match(
+            label,
+            cmd.server_time,
+            &predicted,
+            &server_ps,
+            opts.spread_tolerance,
+        );
         run.server.push(server_ps.clone());
         run.predicted.push(predicted);
     }
@@ -388,7 +399,10 @@ fn run_differential_trajectory(
         latency_ticks,
         DiffOptions::default(),
     );
-    (run.server.pop().expect("at least one command"), run.predictor)
+    (
+        run.server.pop().expect("at least one command"),
+        run.predictor,
+    )
 }
 
 fn flat_floor() -> ClipMap {
@@ -729,7 +743,14 @@ fn optimize_prediction_reproduces_full_prediction() {
     let cmds = strafe_jump_commands();
     let initial = make_initial_player_state(Vec3::new(0.0, 0.0, 24.125));
 
-    let full = run_differential("full", &cm, initial.clone(), &cmds, 8, DiffOptions::default());
+    let full = run_differential(
+        "full",
+        &cm,
+        initial.clone(),
+        &cmds,
+        8,
+        DiffOptions::default(),
+    );
     let optimized = run_differential(
         "optimized",
         &cm,
@@ -742,7 +763,10 @@ fn optimize_prediction_reproduces_full_prediction() {
         },
     );
     for (a, b) in full.predicted.iter().zip(&optimized.predicted) {
-        assert_eq!(a, b, "cg_optimizePrediction must not change the predicted state");
+        assert_eq!(
+            a, b,
+            "cg_optimizePrediction must not change the predicted state"
+        );
     }
     assert!(
         optimized.predictor.stats.num_played_back > 0,
@@ -770,7 +794,14 @@ fn optimize_prediction_reproduces_full_prediction() {
         optimize: true,
         spread_tolerance: 2,
     };
-    run_differential("optimized_fire", &cm, armed_player(3, 30, 60), &fire, 8, opts);
+    run_differential(
+        "optimized_fire",
+        &cm,
+        armed_player(3, 30, 60),
+        &fire,
+        8,
+        opts,
+    );
 }
 
 #[test]
@@ -826,9 +857,7 @@ fn jump_and_land_events_fire_once_under_100ms_latency() {
             && let Some(arrived) = pipe.pop_front()
         {
             acked = arrived;
-            if first_server_footstep_tick.is_none()
-                && acked.events.contains(&EV_FOOTSTEP)
-            {
+            if first_server_footstep_tick.is_none() && acked.events.contains(&EV_FOOTSTEP) {
                 first_server_footstep_tick = Some(tick);
             }
         }
@@ -952,7 +981,8 @@ fn riding_a_moving_lift_has_zero_prediction_error() {
         let cmd = cmd_at(tick, PmoveInput::default(), 0);
         let now = cmd.server_time;
 
-        let push = bg_evaluate_trajectory(&lift.pos, now) - bg_evaluate_trajectory(&lift.pos, now - 8);
+        let push =
+            bg_evaluate_trajectory(&lift.pos, now) - bg_evaluate_trajectory(&lift.pos, now - 8);
         if server_pm.ground_entity_num == lift.number {
             server_pm.origin += push;
         }
@@ -961,7 +991,12 @@ fn riding_a_moving_lift_has_zero_prediction_error() {
             clipmap: &cm,
             entities: &colliders,
         };
-        pmove(&mut server_pm, &usercmd_to_pmove_input(&cmd), &world, &config);
+        pmove(
+            &mut server_pm,
+            &usercmd_to_pmove_input(&cmd),
+            &world,
+            &config,
+        );
         apply_pmove_to_player_state(&server_pm, &mut server_ps);
         pipe.push_back(server_ps.clone());
         if pipe.len() > latency_ticks
@@ -994,8 +1029,14 @@ fn riding_a_moving_lift_has_zero_prediction_error() {
         let naive_ps = naive.predict_player_state(&acked, now, &cm, &colliders);
         naive_max_error = naive_max_error.max((naive_ps.origin - server_ps.origin).length());
     }
-    assert!(server_ps.origin.z > 40.0 + 24.125, "the lift carried the player up");
-    assert!(naive_max_error > 1.0, "control: unadjusted prediction lags ({naive_max_error})");
+    assert!(
+        server_ps.origin.z > 40.0 + 24.125,
+        "the lift carried the player up"
+    );
+    assert!(
+        naive_max_error > 1.0,
+        "control: unadjusted prediction lags ({naive_max_error})"
+    );
 }
 
 #[test]

@@ -1021,7 +1021,10 @@ pub fn pm_ground_trace_full<W: PmoveWorld + ?Sized>(
     world: &W,
     config: &PmoveConfig,
 ) -> GroundState {
-    let down = if ps.eflags.intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE) {
+    let down = if ps
+        .eflags
+        .intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE)
+    {
         1.0
     } else {
         0.25
@@ -1165,9 +1168,9 @@ pub fn pm_check_jump(
     ps.velocity.z = config.jump_velocity;
 
     // `PM_PlayJumpAnim` backwards-jump flag.
-    if input.right_move != 0 && input.forward_move == 0 {
-        ps.pm_flags.remove(PmFlags::BACKWARDS_JUMP);
-    } else if !input.buttons.contains(Buttons::WALKING) && input.forward_move > 0 {
+    if (input.right_move != 0 && input.forward_move == 0)
+        || (!input.buttons.contains(Buttons::WALKING) && input.forward_move > 0)
+    {
         ps.pm_flags.remove(PmFlags::BACKWARDS_JUMP);
     } else {
         ps.pm_flags.insert(PmFlags::BACKWARDS_JUMP);

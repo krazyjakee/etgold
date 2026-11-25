@@ -95,7 +95,12 @@ pub struct CustomCrosshairStyle {
 impl CustomCrosshairStyle {
     /// Reads the `cg_customCrosshair*` cvars (`None` when the stock crosshair is used).
     #[must_use]
-    pub fn from_cvars(reg: &CvarRegistry, health: i32, aim_spread: f32, airborne: bool) -> Option<Self> {
+    pub fn from_cvars(
+        reg: &CvarRegistry,
+        health: i32,
+        aim_spread: f32,
+        airborne: bool,
+    ) -> Option<Self> {
         let kind = CustomCrosshair::from_cvar(reg.get_i32("cg_customCrosshair").unwrap_or(0))?;
         let f = |name: &str, d: f32| reg.get_f32(name).unwrap_or(d);
         let c = |name: &str, d: [f32; 4]| reg.get_str(name).and_then(parse_et_color).unwrap_or(d);
@@ -125,7 +130,10 @@ impl CustomCrosshairStyle {
             dot_color: tint(c("cg_customCrosshairDotColor", green)),
             dot_outline_width: f("cg_customCrosshairDotOutlineWidth", 1.0).max(0.0),
             dot_outline_color: c("cg_customCrosshairDotOutlineColor", black),
-            dot_rounded: reg.get_i32("cg_customCrosshairDotOutlineRounded").unwrap_or(1) != 0,
+            dot_rounded: reg
+                .get_i32("cg_customCrosshairDotOutlineRounded")
+                .unwrap_or(1)
+                != 0,
             cross_width: f("cg_customCrosshairCrossWidth", 2.0),
             cross_length: if kind == CustomCrosshair::FullCross {
                 length + spread
@@ -140,7 +148,10 @@ impl CustomCrosshairStyle {
             cross_color: tint(c("cg_customCrosshairCrossColor", green)),
             cross_outline_width: f("cg_customCrosshairCrossOutlineWidth", 1.0).max(0.0),
             cross_outline_color: c("cg_customCrosshairCrossOutlineColor", black),
-            cross_rounded: reg.get_i32("cg_customCrosshairCrossOutlineRounded").unwrap_or(1) != 0,
+            cross_rounded: reg
+                .get_i32("cg_customCrosshairCrossOutlineRounded")
+                .unwrap_or(1)
+                != 0,
             offset: Vec2::new(f("cg_crosshairX", 0.0), f("cg_crosshairY", 0.0)),
         })
     }
@@ -196,13 +207,19 @@ pub fn parse_et_color(s: &str) -> Option<[f32; 4]> {
         .or_else(|| s.strip_prefix('#'))
         .unwrap_or(s);
     if (hex.len() == 6 || hex.len() == 8) && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let byte = |i: usize| f32::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0)) / 255.0;
+        let byte =
+            |i: usize| f32::from(u8::from_str_radix(&hex[i..i + 2], 16).unwrap_or(0)) / 255.0;
         let a = if hex.len() == 8 { byte(6) } else { 1.0 };
         return Some([byte(0), byte(2), byte(4), a]);
     }
     let nums: Vec<f32> = s.split_whitespace().map_while(|t| t.parse().ok()).collect();
     if nums.len() >= 3 {
-        let mut c = [nums[0], nums[1], nums[2], nums.get(3).copied().unwrap_or(1.0)];
+        let mut c = [
+            nums[0],
+            nums[1],
+            nums[2],
+            nums.get(3).copied().unwrap_or(1.0),
+        ];
         if c.iter().all(|v| v.fract() == 0.0) && c.iter().any(|v| *v > 1.0) {
             for v in &mut c {
                 *v /= 255.0;
@@ -532,15 +549,32 @@ fn update_crosshair_info_system(
     mut memory: Local<TargetMemory>,
     name_root: Query<Entity, With<CrosshairNameText>>,
     mut bar_root: Query<&mut Visibility, (With<CrosshairBarRoot>, Without<StabilityBarRoot>)>,
-    mut bar_fill: Query<(&mut Node, &mut BackgroundColor), (With<CrosshairBarFill>, Without<StabilityBarFill>)>,
-    mut bar_icons: Query<(&CrosshairBarIcon, &mut crate::ui::vfs_assets::VfsImageSlot, &mut ImageNode)>,
+    mut bar_fill: Query<
+        (&mut Node, &mut BackgroundColor),
+        (With<CrosshairBarFill>, Without<StabilityBarFill>),
+    >,
+    mut bar_icons: Query<(
+        &CrosshairBarIcon,
+        &mut crate::ui::vfs_assets::VfsImageSlot,
+        &mut ImageNode,
+    )>,
     mut stab_root: Query<&mut Visibility, (With<StabilityBarRoot>, Without<CrosshairBarRoot>)>,
-    mut stab_fill: Query<(&mut Node, &mut BackgroundColor), (With<StabilityBarFill>, Without<CrosshairBarFill>)>,
+    mut stab_fill: Query<
+        (&mut Node, &mut BackgroundColor),
+        (With<StabilityBarFill>, Without<CrosshairBarFill>),
+    >,
 ) {
     let reg = &cvars.0;
     let now = time.elapsed_secs_f64() * 1000.0;
     if let Some(t) = &hud.feedback.crosshair_target {
-        memory.target = Some((t.client_num, t.name.clone(), t.health, t.max_health, t.class, t.rank));
+        memory.target = Some((
+            t.client_num,
+            t.name.clone(),
+            t.health,
+            t.max_health,
+            t.class,
+            t.rank,
+        ));
         memory.seen_ms = now;
     }
     let fade_ms = f64::from(reg.get_i32("cg_drawCrosshairFade").unwrap_or(250).max(0));
@@ -647,7 +681,10 @@ mod tests {
     fn parses_et_color_formats() {
         assert_eq!(parse_et_color("White"), Some([1.0, 1.0, 1.0, 1.0]));
         assert_eq!(parse_et_color("mdorange"), Some([0.5, 0.25, 0.0, 1.0]));
-        assert_eq!(parse_et_color("#00FF0080"), Some([0.0, 1.0, 0.0, 128.0 / 255.0]));
+        assert_eq!(
+            parse_et_color("#00FF0080"),
+            Some([0.0, 1.0, 0.0, 128.0 / 255.0])
+        );
         assert_eq!(parse_et_color("0xff0000"), Some([1.0, 0.0, 0.0, 1.0]));
         assert_eq!(parse_et_color("0 0.5 1"), Some([0.0, 0.5, 1.0, 1.0]));
         assert_eq!(parse_et_color("255 0 0 255"), Some([1.0, 0.0, 0.0, 1.0]));

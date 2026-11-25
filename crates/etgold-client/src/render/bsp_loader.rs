@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
-use bevy::image::ImageSampler;
 use bevy::ecs::system::SystemParam;
+use bevy::image::ImageSampler;
 use bevy::light::DirectionalLightShadowMap;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::Lightmap;
@@ -32,18 +32,15 @@ use super::coords::{
     et_to_bevy_tangent,
 };
 use super::freecam::FreeCamController;
+use super::image_quality::RenderCvarState;
+use super::image_quality::{TextureLoadFlags, TextureQuality, apply_picmip, build_texture_image};
 use super::lighting::{MapEntity, decode_all_map_lightmaps, spawn_map_lighting};
 use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3EnhancedMaterial, Q3MaterialAnimation, Q3MaterialAnimations,
     Q3MaterialBuildInputs, Q3StageAnimation, VertexColorEncoding, build_q3_enhanced_material,
-    generate_procedural_normal_map, generate_procedural_roughness_map,
-    plan_stage_layers, primary_diffuse_stage, repeating_linear_sampler, shader_uses_lightmap,
-    stage_texture_frames,
+    generate_procedural_normal_map, generate_procedural_roughness_map, plan_stage_layers,
+    primary_diffuse_stage, repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames,
 };
-use super::image_quality::{
-    TextureLoadFlags, TextureQuality, apply_picmip, build_texture_image,
-};
-use super::image_quality::RenderCvarState;
 use super::presets::RenderSettings;
 use super::shader_remap::ShaderRemapState;
 use super::sky::{SkyPortalCamera, SkyPortalState};
@@ -238,9 +235,8 @@ impl TextureCache {
     ) -> Image {
         let mut image = build_texture_image(rgba, format, flags.mipmaps);
         let has_mips = image.texture_descriptor.mip_level_count > 1;
-        image.sampler = ImageSampler::Descriptor(
-            self.quality.sampler_descriptor(label, clamped, has_mips),
-        );
+        image.sampler =
+            ImageSampler::Descriptor(self.quality.sampler_descriptor(label, clamped, has_mips));
         image
     }
 
@@ -286,13 +282,8 @@ impl TextureCache {
         let entry = match decode_rgba_from_vfs(vfs, texture_path) {
             Some(rgba) => {
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
-                let image = self.make_image(
-                    &rgba,
-                    TextureFormat::Rgba8UnormSrgb,
-                    &key.0,
-                    clamped,
-                    flags,
-                );
+                let image =
+                    self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, &key.0, clamped, flags);
                 CachedDiffuse {
                     handle: images.add(image),
                     rgba: Some(Arc::new(rgba)),
@@ -668,8 +659,7 @@ impl MeshBatchBuilder {
     /// instance origins / colours as `patchWidth` extra draw verts. Every instance is expanded
     /// (model translated to the origin, height scaled by `r_drawfoliage`, per-instance colour).
     fn append_foliage_face(&mut self, bsp: &BspMap, face: &BspFace) {
-        let (Some(verts), Some(indices)) = (bsp.face_vertices(face), bsp.face_indices(face))
-        else {
+        let (Some(verts), Some(indices)) = (bsp.face_vertices(face), bsp.face_indices(face)) else {
             return;
         };
         let num_verts = usize::try_from(face.patch_height).unwrap_or(0);
@@ -970,11 +960,8 @@ impl Q3DeformedSurface {
 
         let to_bevy = |v: &glam::Vec3| et_to_bevy_pos(*v).to_array();
         let positions: Vec<[f32; 3]> = positions.iter().map(to_bevy).collect();
-        let normals: Option<Vec<[f32; 3]>> = normals.map(|n| {
-            n.iter()
-                .map(|v| et_to_bevy_normal(*v).to_array())
-                .collect()
-        });
+        let normals: Option<Vec<[f32; 3]>> =
+            normals.map(|n| n.iter().map(|v| et_to_bevy_normal(*v).to_array()).collect());
         (positions, normals)
     }
 }
@@ -982,7 +969,14 @@ impl Q3DeformedSurface {
 /// Per-frame system re-evaluating CPU `deformVertexes` on deformed world batches.
 pub fn update_q3_deforms_system(
     time: Res<Time>,
-    camera_query: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    camera_query: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     surfaces: Query<(&Q3DeformedSurface, &Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -1076,8 +1070,8 @@ pub fn build_shader_material(
     let profile = settings.profile();
     let flags = TextureLoadFlags::for_shader(def);
     let diffuse_path = def.primary_diffuse_texture().unwrap_or(def.name.as_str());
-    let clamped = primary_diffuse_stage(def)
-        .is_some_and(|st| matches!(st.map, Some(MapSource::ClampMap(_))));
+    let clamped =
+        primary_diffuse_stage(def).is_some_and(|st| matches!(st.map, Some(MapSource::ClampMap(_))));
 
     let (diffuse_handle, diffuse_rgba) =
         texture_cache.load_diffuse_with(vfs, images, diffuse_path, clamped, flags);
@@ -1104,26 +1098,26 @@ pub fn build_shader_material(
         );
     }
 
-    let (normal_handle, roughness_handle) =
-        if profile.procedural_normals && !def.pbr_hint.is_water {
-            let n = texture_cache.load_or_generate_normal(
-                vfs,
-                images,
-                diffuse_path,
-                diffuse_rgba.as_deref(),
-            );
-            let r = texture_cache.load_or_generate_roughness(
-                vfs,
-                images,
-                diffuse_path,
-                diffuse_rgba.as_deref(),
-                def.pbr_hint.roughness,
-                def.pbr_hint.metallic,
-            );
-            (n, r)
-        } else {
-            (None, None)
-        };
+    let (normal_handle, roughness_handle) = if profile.procedural_normals && !def.pbr_hint.is_water
+    {
+        let n = texture_cache.load_or_generate_normal(
+            vfs,
+            images,
+            diffuse_path,
+            diffuse_rgba.as_deref(),
+        );
+        let r = texture_cache.load_or_generate_roughness(
+            vfs,
+            images,
+            diffuse_path,
+            diffuse_rgba.as_deref(),
+            def.pbr_hint.roughness,
+            def.pbr_hint.metallic,
+        );
+        (n, r)
+    } else {
+        (None, None)
+    };
 
     let mat = build_q3_enhanced_material(Q3MaterialBuildInputs {
         shader: def,
@@ -1515,13 +1509,24 @@ fn load_bsp_into_world(
 
 /// Per-frame PVS visibility system toggling [`Visibility`] of occluded [`PvsCluster`] batches
 /// based on the active 3D camera's current BSP cluster.
+#[allow(clippy::too_many_arguments)]
 pub fn pvs_visibility_system(
     loaded_map: Res<LoadedMapAssets>,
     settings: Res<RenderSettings>,
-    camera_query: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    camera_query: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     portal: Option<Res<SkyPortalState>>,
     portal_cameras: Query<(), With<SkyPortalCamera>>,
-    multiview_cameras: Query<(&Camera, &GlobalTransform), With<crate::render::multiview::MultiviewCamera>>,
+    multiview_cameras: Query<
+        (&Camera, &GlobalTransform),
+        With<crate::render::multiview::MultiviewCamera>,
+    >,
     mut batch_query: Query<(&PvsCluster, &mut Visibility)>,
     mut last_camera_cluster: Local<Option<(i32, i32, Vec<i32>)>>,
     mut last_pvs_enabled: Local<bool>,
@@ -1817,7 +1822,10 @@ mod tests {
         let make_face = |instances: usize| {
             let mut verts = model.to_vec();
             for i in 0..instances {
-                verts.push(vert([100.0 * i as f32, 50.0, 10.0], [10 * i as u8, 0, 0, 255]));
+                verts.push(vert(
+                    [100.0 * i as f32, 50.0, 10.0],
+                    [10 * i as u8, 0, 0, 255],
+                ));
             }
             verts
         };

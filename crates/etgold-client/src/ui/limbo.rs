@@ -138,23 +138,36 @@ pub fn render_limbo_menu_system(
 }
 
 /// Live command map (`CG_DrawMap` interactive) + spawn buttons. Returns the spawn to select.
-fn render_live_command_map(ui: &mut egui::Ui, map: &LiveMap<'_>, limbo: &LimboViewModel) -> Option<u32> {
+fn render_live_command_map(
+    ui: &mut egui::Ui,
+    map: &LiveMap<'_>,
+    limbo: &LimboViewModel,
+) -> Option<u32> {
     ui.label(
         egui::RichText::new("4. COMMAND MAP — CLICK SPAWNPOINT")
             .strong()
             .color(egui_colors::ACCENT_GOLD),
     );
-    let side = ui.available_width().min(400.0).max(160.0);
+    let side = ui.available_width().clamp(160.0, 400.0);
     let icons = collect_map_icons(map.state, &map.live, &map.fireteam, true, true);
     let coords = map.data.effective_coords(map.state);
-    let mut picked = limbo_command_map(ui, egui::vec2(side, side), coords.as_ref(), &map.textures, &icons)
-        .map(u32::from);
+    let mut picked = limbo_command_map(
+        ui,
+        egui::vec2(side, side),
+        coords.as_ref(),
+        &map.textures,
+        &icons,
+    )
+    .map(u32::from);
 
     ui.add_space(6.0);
     let selected = u32::from(map.state.limbo.selected_spawn_point);
     let spectator = matches!(map.live.team, CgTeam::Spectator | CgTeam::Free);
     ui.horizontal_wrapped(|ui| {
-        if ui.selectable_label(selected == 0, "Auto Spawn (0)").clicked() {
+        if ui
+            .selectable_label(selected == 0, "Auto Spawn (0)")
+            .clicked()
+        {
             picked = Some(0);
         }
         for s in map.state.spawn_points.values() {
@@ -163,7 +176,13 @@ fn render_live_command_map(ui: &mut egui::Ui, map: &LiveMap<'_>, limbo: &LimboVi
             }
             let id = u32::from(s.index);
             let label = format!("#{id} {}", etgold_cvar::strip_colors(&s.name));
-            if ui.selectable_label(selected == id || limbo.selected_spawn_id == id && selected == 0, label).clicked() {
+            if ui
+                .selectable_label(
+                    selected == id || limbo.selected_spawn_id == id && selected == 0,
+                    label,
+                )
+                .clicked()
+            {
                 picked = Some(id);
             }
         }

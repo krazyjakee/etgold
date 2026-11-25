@@ -41,25 +41,21 @@ pub use characters::{
     CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system,
     spawn_player_character,
 };
-pub use flares::{FlareBillboard, FlareFade, FlareSource};
-pub use gamemodels::{
-    MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels, spawn_md3_lod_model,
-};
-pub use fog::{FogMode, FogSpec, GlobalFogState, MapCollision};
-pub use image_quality::{
-    BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
-};
-pub use shader_remap::{RemappedSurface, ShaderRemapEvent, ShaderRemapState, ShaderRemapTable};
-pub use sky::{
-    SkyMaterial, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, SkyRenderState,
-};
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_basis_matrix, et_to_bevy_normal,
     et_to_bevy_pos, et_to_bevy_tangent,
 };
+pub use flares::{FlareBillboard, FlareFade, FlareSource};
+pub use fog::{FogMode, FogSpec, GlobalFogState, MapCollision};
 pub use freecam::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, DEFAULT_VIEWER_FOV_DEG, FreeCamController,
     freecam_movement_system, spawn_freecam_camera,
+};
+pub use gamemodels::{
+    MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels, spawn_md3_lod_model,
+};
+pub use image_quality::{
+    BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
 };
 pub use lighting::{
     DEFAULT_LIGHTMAP_OVERBRIGHT, MAX_STATIC_POINT_LIGHTS, MapEntity, MapPointLight, MapSunLight,
@@ -83,6 +79,10 @@ pub use models::{
 pub use presets::{
     PresetProfile, RenderSettings, VisualPreset, apply_brightness_to_camera,
     apply_preset_to_camera, apply_render_settings_system, make_bloom, preset_hotkey_system,
+};
+pub use shader_remap::{RemappedSurface, ShaderRemapEvent, ShaderRemapState, ShaderRemapTable};
+pub use sky::{
+    SkyMaterial, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, SkyRenderState,
 };
 
 /// Main Bevy 0.20 plugin wiring ETGold's BSP renderer, hybrid lighting, `Q3EnhancedMaterial`,
@@ -143,7 +143,8 @@ impl Plugin for EtRenderPlugin {
             Update,
             (
                 image_quality::sync_render_cvars_system,
-                image_quality::apply_brightness_system.after(image_quality::sync_render_cvars_system),
+                image_quality::apply_brightness_system
+                    .after(image_quality::sync_render_cvars_system),
                 image_quality::apply_texture_filter_system
                     .after(image_quality::sync_render_cvars_system),
             ),

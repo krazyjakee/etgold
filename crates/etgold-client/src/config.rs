@@ -156,14 +156,19 @@ pub fn persisted_base_path(home: &Path, game: &str, profile: Option<&str>) -> Op
             .iter()
             .find_map(|rel| {
                 let text = std::fs::read_to_string(game_dir.join(rel)).ok()?;
-                parse_cfg(&text).into_iter().rev().find_map(|cmd| match cmd {
-                    ConfigCommand::Set { name, value } | ConfigCommand::SetA { name, value }
-                        if name.eq_ignore_ascii_case("fs_basepath") && !value.trim().is_empty() =>
-                    {
-                        Some(PathBuf::from(value.trim()))
-                    }
-                    _ => None,
-                })
+                parse_cfg(&text)
+                    .into_iter()
+                    .rev()
+                    .find_map(|cmd| match cmd {
+                        ConfigCommand::Set { name, value }
+                        | ConfigCommand::SetA { name, value }
+                            if name.eq_ignore_ascii_case("fs_basepath")
+                                && !value.trim().is_empty() =>
+                        {
+                            Some(PathBuf::from(value.trim()))
+                        }
+                        _ => None,
+                    })
             })
     })
 }
@@ -485,7 +490,9 @@ pub fn register_profile_cvars(reg: &mut CvarRegistry) {
 fn apply_startup_variables_system(startup: Res<StartupCommands>, mut cvars: ResMut<CvarStore>) {
     let reg = &mut cvars.0;
     register_profile_cvars(reg);
-    let home_unset = reg.get_str("fs_homepath").is_none_or(|h| h.trim().is_empty());
+    let home_unset = reg
+        .get_str("fs_homepath")
+        .is_none_or(|h| h.trim().is_empty());
     if home_unset || startup.variable("fs_homepath").is_some() {
         let home = startup.home_path(crate::ui::wizard::default_etgold_home_path);
         let _ = reg.force_set("fs_homepath", &home.display().to_string());
@@ -616,12 +623,15 @@ mod tests {
 
     fn client_cvars(home: &Path, basepath: &str) -> CvarRegistry {
         let mut cv = CvarRegistry::new();
-        cv.register("name", "ETPlayer", CvarFlags::ARCHIVE | CvarFlags::USERINFO).unwrap();
-        cv.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE).unwrap();
+        cv.register("name", "ETPlayer", CvarFlags::ARCHIVE | CvarFlags::USERINFO)
+            .unwrap();
+        cv.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE)
+            .unwrap();
         cv.register_i32("cg_fov", 90, CvarFlags::ARCHIVE).unwrap();
         cv.register("fs_basepath", "", CvarFlags::ARCHIVE).unwrap();
         cv.register("fs_homepath", "", CvarFlags::ARCHIVE).unwrap();
-        cv.register("fs_game", DEFAULT_GAME, CvarFlags::INIT).unwrap();
+        cv.register("fs_game", DEFAULT_GAME, CvarFlags::INIT)
+            .unwrap();
         cv.set("fs_homepath", home.to_str().unwrap()).unwrap();
         cv.set("fs_basepath", basepath).unwrap();
         cv
@@ -667,7 +677,8 @@ mod tests {
 
         fn frames(&mut self, startup: &StartupCommands, count: usize) {
             for _ in 0..count {
-                self.state.step(true, &mut self.buffer, &mut self.cvars, startup);
+                self.state
+                    .step(true, &mut self.buffer, &mut self.cvars, startup);
                 let mut ctx = CmdContext {
                     buffer: &mut self.buffer,
                     registry: &self.registry,
@@ -721,12 +732,19 @@ mod tests {
             ]
         );
         assert_eq!(client.cvars.get_i32("cg_fov"), Some(100));
-        assert_eq!(client.cvars.get_str("name"), Some("Foo"), "+set beats the config");
+        assert_eq!(
+            client.cvars.get_str("name"),
+            Some("Foo"),
+            "+set beats the config"
+        );
         // The mounted data path wins over the stale one in etconfig.cfg.
         assert_eq!(client.cvars.get_str("fs_basepath"), Some("/mounted"));
         // `+connect` runs once, after the configs.
-        let local: Vec<(&str, &str)> =
-            client.dispatched.iter().map(|a| (a.argv(0), a.argv(1))).collect();
+        let local: Vec<(&str, &str)> = client
+            .dispatched
+            .iter()
+            .map(|a| (a.argv(0), a.argv(1)))
+            .collect();
         assert_eq!(local, vec![("connect", "127.0.0.1:27960")]);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -743,7 +761,10 @@ mod tests {
         first.binds.bind_name("k", "+attack");
         first.binds.unbind_name("w");
         assert!(first.state.write_if_changed(&first.cvars, &first.binds));
-        assert!(!first.state.write_if_changed(&first.cvars, &first.binds), "unchanged");
+        assert!(
+            !first.state.write_if_changed(&first.cvars, &first.binds),
+            "unchanged"
+        );
 
         let second = Client::launch(&home, &startup, "");
         assert_eq!(second.cvars.get_f32("sensitivity"), Some(4.5));
@@ -760,7 +781,10 @@ mod tests {
             Some(PathBuf::from("/games/et")),
             "falls back to etmain"
         );
-        assert_eq!(persisted_base_path(&home.join("nope"), DEFAULT_GAME, None), None);
+        assert_eq!(
+            persisted_base_path(&home.join("nope"), DEFAULT_GAME, None),
+            None
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -783,9 +807,15 @@ mod tests {
                 ("fs_homepath".to_owned(), "/tmp/h".to_owned()),
             ]
         );
-        assert_eq!(startup.commands(), vec!["exec my.cfg", "connect host:27960"]);
+        assert_eq!(
+            startup.commands(),
+            vec!["exec my.cfg", "connect host:27960"]
+        );
         assert_eq!(startup.fs_game(), "legacy");
-        assert_eq!(startup.home_path(|| PathBuf::from("/d")), PathBuf::from("/tmp/h"));
+        assert_eq!(
+            startup.home_path(|| PathBuf::from("/d")),
+            PathBuf::from("/tmp/h")
+        );
 
         let bad = StartupCommands {
             lines: vec!["set fs_game ../x".into()],
@@ -814,7 +844,11 @@ mod tests {
         first.quit();
 
         let mut second = Client::launch(&home, &bob, "");
-        assert_eq!(second.cvars.get_str("name"), Some("ETPlayer"), "fresh profile");
+        assert_eq!(
+            second.cvars.get_str("name"),
+            Some("ETPlayer"),
+            "fresh profile"
+        );
         second.cvars.set("name", "Bob").unwrap();
         second.binds.bind_name("k", "say bob");
         let history = second.state.history_path().unwrap();
@@ -857,15 +891,27 @@ mod tests {
             .register("r_mode", "-1", CvarFlags::ARCHIVE | CvarFlags::UNSAFE)
             .unwrap();
         client.frames(&startup, 5);
-        assert_eq!(client.state.crash_prompt(), Some("p"), "configs wait for the answer");
+        assert_eq!(
+            client.state.crash_prompt(),
+            Some("p"),
+            "configs wait for the answer"
+        );
         assert!(!client.state.is_loaded());
         let pid = std::fs::read_to_string(profile_dir.join(profile::PID_FILE)).unwrap();
-        assert_eq!(pid, std::process::id().to_string(), "our pid replaces the stale one");
+        assert_eq!(
+            pid,
+            std::process::id().to_string(),
+            "our pid replaces the stale one"
+        );
 
         client.state.answer_crash_prompt(true);
         client.frames(&startup, 5);
         assert!(client.state.is_loaded());
-        assert_eq!(client.cvars.get_i32("r_mode"), Some(-1), "unsafe cvar kept its default");
+        assert_eq!(
+            client.cvars.get_i32("r_mode"),
+            Some(-1),
+            "unsafe cvar kept its default"
+        );
         assert_eq!(client.cvars.get_i32("cg_fov"), Some(100));
         assert_eq!(client.cvars.get_bool("com_crashed"), Some(false));
         assert!(

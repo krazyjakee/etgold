@@ -103,9 +103,7 @@ pub fn active_profile_file(cvars: &CvarRegistry, file: &str) -> Option<PathBuf> 
 /// The active profile (`cl_profile`), if set and valid.
 #[must_use]
 pub fn active_profile(cvars: &CvarRegistry) -> Option<String> {
-    cvars
-        .get_str("cl_profile")
-        .and_then(sanitize_profile_name)
+    cvars.get_str("cl_profile").and_then(sanitize_profile_name)
 }
 
 /// Existing profile folders, sorted case-insensitively.
@@ -144,8 +142,7 @@ pub fn read_default_profile(game_dir: &Path) -> Option<String> {
 
 /// Writes `profiles/defaultprofile.dat`.
 pub fn write_default_profile(game_dir: &Path, name: &str) -> io::Result<()> {
-    crate::cmd::write_file_in(game_dir, DEFAULT_PROFILE_DAT, &format!("\"{name}\""))
-        .map(|_| ())
+    crate::cmd::write_file_in(game_dir, DEFAULT_PROFILE_DAT, &format!("\"{name}\"")).map(|_| ())
 }
 
 /// Picks the profile to load: `requested` (`+set cl_profile`), the default profile, the first
@@ -162,8 +159,8 @@ pub fn resolve_profile(game_dir: &Path, requested: Option<&str>) -> String {
 
 /// Creates the profile folder. Fails when it already exists.
 pub fn create_profile(game_dir: &Path, raw_name: &str) -> Result<String, ProfileError> {
-    let name =
-        sanitize_profile_name(raw_name).ok_or_else(|| ProfileError::InvalidName(raw_name.into()))?;
+    let name = sanitize_profile_name(raw_name)
+        .ok_or_else(|| ProfileError::InvalidName(raw_name.into()))?;
     if let Some(existing) = find_profile(game_dir, &name) {
         return Err(ProfileError::Exists(existing));
     }
@@ -229,7 +226,10 @@ pub fn rename_profile(
     {
         return Err(ProfileError::Exists(existing));
     }
-    std::fs::rename(profile_dir(game_dir, &from), profile_dir(game_dir, &to_name))?;
+    std::fs::rename(
+        profile_dir(game_dir, &from),
+        profile_dir(game_dir, &to_name),
+    )?;
     if read_default_profile(game_dir).is_some_and(|d| d.eq_ignore_ascii_case(&from)) {
         write_default_profile(game_dir, &to_name)?;
     }
@@ -426,22 +426,24 @@ fn render_profile_manager_system(
         .resizable(false)
         .default_size([420.0, 320.0])
         .show(ctx, |ui| {
-            egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
-                for name in &profiles {
-                    let mut label = name.clone();
-                    if active.as_deref() == Some(name.as_str()) {
-                        label.push_str("  (active)");
+            egui::ScrollArea::vertical()
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    for name in &profiles {
+                        let mut label = name.clone();
+                        if active.as_deref() == Some(name.as_str()) {
+                            label.push_str("  (active)");
+                        }
+                        if default.as_deref() == Some(name.as_str()) {
+                            label.push_str("  (default)");
+                        }
+                        let selected = state.selected.as_deref() == Some(name.as_str());
+                        if ui.selectable_label(selected, label).clicked() {
+                            state.selected = Some(name.clone());
+                            state.name_input.clone_from(name);
+                        }
                     }
-                    if default.as_deref() == Some(name.as_str()) {
-                        label.push_str("  (default)");
-                    }
-                    let selected = state.selected.as_deref() == Some(name.as_str());
-                    if ui.selectable_label(selected, label).clicked() {
-                        state.selected = Some(name.clone());
-                        state.name_input.clone_from(name);
-                    }
-                }
-            });
+                });
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label("Name:");
@@ -452,13 +454,22 @@ fn render_profile_manager_system(
                     action = Some("create");
                 }
                 let has_sel = state.selected.is_some();
-                if ui.add_enabled(has_sel, egui::Button::new("Rename")).clicked() {
+                if ui
+                    .add_enabled(has_sel, egui::Button::new("Rename"))
+                    .clicked()
+                {
                     action = Some("rename");
                 }
-                if ui.add_enabled(has_sel, egui::Button::new("Delete")).clicked() {
+                if ui
+                    .add_enabled(has_sel, egui::Button::new("Delete"))
+                    .clicked()
+                {
                     action = Some("delete");
                 }
-                if ui.add_enabled(has_sel, egui::Button::new("Set default")).clicked() {
+                if ui
+                    .add_enabled(has_sel, egui::Button::new("Set default"))
+                    .clicked()
+                {
                     action = Some("default");
                 }
             });
@@ -517,11 +528,17 @@ mod tests {
 
     #[test]
     fn names_are_sanitized() {
-        assert_eq!(sanitize_profile_name("^1Big ^7Boss").as_deref(), Some("Big_Boss"));
+        assert_eq!(
+            sanitize_profile_name("^1Big ^7Boss").as_deref(),
+            Some("Big_Boss")
+        );
         assert_eq!(sanitize_profile_name("../evil").as_deref(), Some("evil"));
         assert_eq!(sanitize_profile_name("a/b\\c").as_deref(), Some("abc"));
         assert_eq!(sanitize_profile_name("  ^3 "), None);
-        assert_eq!(profile_rel_path("x", HISTORY_FILE), "profiles/x/etl-history");
+        assert_eq!(
+            profile_rel_path("x", HISTORY_FILE),
+            "profiles/x/etl-history"
+        );
     }
 
     #[test]
@@ -531,11 +548,20 @@ mod tests {
         assert_eq!(resolve_profile(&game, None), FALLBACK_PROFILE);
         std::fs::write(game.join(CONFIG_NAME), "seta name old\n").unwrap();
         let dir = ensure_profile(&game, FALLBACK_PROFILE).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join(CONFIG_NAME)).unwrap(), "seta name old\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join(CONFIG_NAME)).unwrap(),
+            "seta name old\n"
+        );
 
         assert_eq!(create_profile(&game, "Alice").unwrap(), "Alice");
-        assert!(matches!(create_profile(&game, "alice"), Err(ProfileError::Exists(_))));
-        assert!(matches!(create_profile(&game, "^1"), Err(ProfileError::InvalidName(_))));
+        assert!(matches!(
+            create_profile(&game, "alice"),
+            Err(ProfileError::Exists(_))
+        ));
+        assert!(matches!(
+            create_profile(&game, "^1"),
+            Err(ProfileError::InvalidName(_))
+        ));
         assert_eq!(list_profiles(&game), vec!["Alice", "default"]);
         // First existing profile, then defaultprofile.dat, then +set cl_profile.
         assert_eq!(resolve_profile(&game, None), "Alice");
@@ -547,13 +573,22 @@ mod tests {
         let err = delete_profile(&game, "Alice", Some("alice")).unwrap_err();
         assert_eq!(err.to_string(), "can't delete the active profile \"Alice\"");
         assert!(rename_profile(&game, "Alice", "Bob", Some("Alice")).is_err());
-        assert_eq!(rename_profile(&game, "Alice", "Bob", Some("default")).unwrap(), "Bob");
+        assert_eq!(
+            rename_profile(&game, "Alice", "Bob", Some("default")).unwrap(),
+            "Bob"
+        );
         assert!(matches!(
             rename_profile(&game, "Bob", "default", None),
             Err(ProfileError::Exists(_))
         ));
-        assert_eq!(delete_profile(&game, "bob", Some("default")).unwrap(), "Bob");
-        assert!(matches!(delete_profile(&game, "Bob", None), Err(ProfileError::NotFound(_))));
+        assert_eq!(
+            delete_profile(&game, "bob", Some("default")).unwrap(),
+            "Bob"
+        );
+        assert!(matches!(
+            delete_profile(&game, "Bob", None),
+            Err(ProfileError::NotFound(_))
+        ));
         assert_eq!(list_profiles(&game), vec!["default"]);
         let _ = std::fs::remove_dir_all(game.parent().unwrap());
     }
@@ -565,7 +600,10 @@ mod tests {
         assert_eq!(game_dir_of_profile(&dir), Some(game.as_path()));
         let name = crate::crash::crash_log_name(1_000);
         let log = crate::crash::write_crash_log(&game, &name, "boom").unwrap();
-        assert_eq!(crate::crash::latest_crash_log(game_dir_of_profile(&dir).unwrap()), Some(log));
+        assert_eq!(
+            crate::crash::latest_crash_log(game_dir_of_profile(&dir).unwrap()),
+            Some(log)
+        );
         let _ = std::fs::remove_dir_all(game.parent().unwrap());
     }
 
@@ -581,7 +619,11 @@ mod tests {
         std::fs::write(dir.join(PID_FILE), "garbage").unwrap();
         assert_eq!(check_pid(&dir, 43), PidCheck::Crashed);
         remove_pid(&dir);
-        assert_eq!(check_pid(&dir, 43), PidCheck::Clean, "clean exit removes it");
+        assert_eq!(
+            check_pid(&dir, 43),
+            PidCheck::Clean,
+            "clean exit removes it"
+        );
         let _ = std::fs::remove_dir_all(game.parent().unwrap());
     }
 

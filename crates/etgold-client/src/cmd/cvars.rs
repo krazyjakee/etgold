@@ -291,7 +291,10 @@ fn cvarlist_line(cvar: &Cvar, raw: bool) -> String {
 fn cmd_cvarlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     let mut raw = false;
     let mut pattern = (args.argc() > 1).then(|| args.argv(1).to_owned());
-    if pattern.as_deref().is_some_and(|p| p.eq_ignore_ascii_case("-raw")) {
+    if pattern
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case("-raw"))
+    {
         raw = true;
         pattern = (args.argc() > 2).then(|| args.argv(2).to_owned());
     }
@@ -299,7 +302,10 @@ fn cmd_cvarlist(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     let mut lines = Vec::new();
     for cvar in ctx.cvars.iter() {
         total += 1;
-        if pattern.as_deref().is_some_and(|p| !com_filter(p, cvar.name())) {
+        if pattern
+            .as_deref()
+            .is_some_and(|p| !com_filter(p, cvar.name()))
+        {
             continue;
         }
         lines.push(cvarlist_line(cvar, raw));

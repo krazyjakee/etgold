@@ -178,7 +178,10 @@ impl GlobalFogState {
 /// Map fog: the first BSP shader with `fogvars`, else the global fog volume (`brushNum == -1`,
 /// written by q3map2 for the worldspawn `_fog` key) with its shader's `fogParms`.
 #[must_use]
-pub fn map_fog_sources(bsp: &BspMap, shaders: &ShaderLibrary) -> (Option<FogSpec>, Option<FogSpec>) {
+pub fn map_fog_sources(
+    bsp: &BspMap,
+    shaders: &ShaderLibrary,
+) -> (Option<FogSpec>, Option<FogSpec>) {
     let mut map = None;
     let mut water = None;
     for s in &bsp.shaders {
@@ -246,7 +249,14 @@ pub fn refresh_map_fog_system(
 /// Tracks whether the main camera is underwater (`CONTENTS_WATER`).
 pub fn update_underwater_system(
     collision: Res<MapCollision>,
-    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<super::sky::SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
+    cameras: Query<
+        &GlobalTransform,
+        (
+            With<Camera3d>,
+            Without<super::sky::SkyPortalCamera>,
+            Without<crate::render::multiview::MultiviewCamera>,
+        ),
+    >,
     mut fog: ResMut<GlobalFogState>,
 ) {
     let underwater = match (collision.clip.as_ref(), cameras.iter().next()) {
@@ -314,7 +324,9 @@ mod tests {
             depth_for_opaque: 3192.0,
         })
         .expect("global fog");
-        assert!(matches!(parms.to_distance_fog().falloff, FogFalloff::Linear { end, .. } if end == 3192.0));
+        assert!(
+            matches!(parms.to_distance_fog().falloff, FogFalloff::Linear { end, .. } if end == 3192.0)
+        );
     }
 
     #[test]
@@ -342,7 +354,10 @@ mod tests {
         assert_eq!(state.effective(), map);
 
         state.apply_cs_globalfogvars("0 500 0.2 0.3 0.4 4096");
-        assert_eq!(state.effective().map(|f| f.color), Some(Vec3::new(0.2, 0.3, 0.4)));
+        assert_eq!(
+            state.effective().map(|f| f.color),
+            Some(Vec3::new(0.2, 0.3, 0.4))
+        );
         state.apply_cs_globalfogvars("1 500");
         assert_eq!(state.effective(), map);
 

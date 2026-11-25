@@ -116,7 +116,11 @@ fn render_extras_bar_system(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
-    let current = cvars.0.get_str("cl_lang").unwrap_or(i18n::DEFAULT_LANGUAGE).to_owned();
+    let current = cvars
+        .0
+        .get_str("cl_lang")
+        .unwrap_or(i18n::DEFAULT_LANGUAGE)
+        .to_owned();
     let mut chosen: Option<String> = None;
     egui::Area::new(egui::Id::new("etgold_menu_extras"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
@@ -249,7 +253,11 @@ mod tests {
 
     #[test]
     fn changelog_lists_this_version() {
-        assert!(CHANGELOG.iter().any(|(v, _)| *v == env!("CARGO_PKG_VERSION")));
+        assert!(
+            CHANGELOG
+                .iter()
+                .any(|(v, _)| *v == env!("CARGO_PKG_VERSION"))
+        );
         assert!(CREDITS.iter().all(|(_, lines)| !lines.is_empty()));
     }
 }

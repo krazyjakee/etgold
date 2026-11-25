@@ -341,7 +341,14 @@ mod tests {
             ..GoreSettings::default()
         };
         let life = f64::from(gore.decal_lifetime_secs(DecalKind::BulletHole).unwrap());
-        pool.push_with_expiry(Vec3::ZERO, Vec3::Y, 3.0, DecalKind::BulletHole, None, Some(life));
+        pool.push_with_expiry(
+            Vec3::ZERO,
+            Vec3::Y,
+            3.0,
+            DecalKind::BulletHole,
+            None,
+            Some(life),
+        );
         pool.push(Vec3::ONE, Vec3::Y, 3.0, DecalKind::Footprint, None);
         assert!(pool.expire(4.99).is_empty());
         let removed = pool.expire(5.0);

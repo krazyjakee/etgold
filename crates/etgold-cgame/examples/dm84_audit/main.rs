@@ -56,7 +56,11 @@ fn main() -> ExitCode {
     opts.et_dir = std::env::var("ETGOLD_ET_DIR")
         .map(PathBuf::from)
         .ok()
-        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join("etlegacy")))
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|h| PathBuf::from(h).join("etlegacy"))
+        })
         .filter(|d| d.join("etmain").is_dir());
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -76,7 +80,9 @@ fn main() -> ExitCode {
                 _ => return usage(),
             },
             "--allow-missing" => {
-                let Some(file) = args.next() else { return usage() };
+                let Some(file) = args.next() else {
+                    return usage();
+                };
                 match std::fs::read_to_string(&file) {
                     Ok(text) => {
                         opts.allow_missing = text
@@ -132,8 +138,19 @@ fn main() -> ExitCode {
             println!("STRICT FAIL ({} problems)", problems.len());
             failed = true;
         } else {
-            println!("{}", if problems.is_empty() { "CLEAN" } else { "PASS (non-strict)" });
+            println!(
+                "{}",
+                if problems.is_empty() {
+                    "CLEAN"
+                } else {
+                    "PASS (non-strict)"
+                }
+            );
         }
     }
-    if failed { ExitCode::from(1) } else { ExitCode::SUCCESS }
+    if failed {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
 }

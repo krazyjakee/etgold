@@ -84,15 +84,18 @@ impl AutoRecordLatch {
                 }
             }
             // "PREPARE TO FIGHT!": warmup ended.
-            (Some(GameStateKind::Warmup | GameStateKind::WarmupCountdown), GameStateKind::Playing) => {
+            (
+                Some(GameStateKind::Warmup | GameStateKind::WarmupCountdown),
+                GameStateKind::Playing,
+            ) => {
                 if enabled && !recording {
                     action = Some(AutoRecordAction::Start);
                 }
             }
-            (Some(p), GameStateKind::Intermission) if p != GameStateKind::Intermission => {
-                if enabled {
-                    self.stop_due = Some(now + AUTO_STOP_DELAY_SECS);
-                }
+            (Some(p), GameStateKind::Intermission)
+                if p != GameStateKind::Intermission && enabled =>
+            {
+                self.stop_due = Some(now + AUTO_STOP_DELAY_SECS);
             }
             _ => {}
         }
@@ -119,7 +122,11 @@ fn unix_now() -> u64 {
 #[must_use]
 pub fn auto_name(session: &ClientGameSession, cvars: &CvarRegistry) -> String {
     let folders = cvars.get_i32("cg_autoFolders").unwrap_or(0) != 0;
-    autorecord_name(&session.cgame.state.match_info.map_name, unix_now(), folders)
+    autorecord_name(
+        &session.cgame.state.match_info.map_name,
+        unix_now(),
+        folders,
+    )
 }
 
 /// `CL_Record`: opens `demos/<name>.dm_84` (next free `demoNNNN` when `name` is `None`).
@@ -153,7 +160,11 @@ pub fn start_recording(
 
 /// `CL_StopRecord_f`.
 pub fn stop_recording(session: &mut ClientGameSession) -> String {
-    match session.net.as_mut().map(etgold_net::NetClient::stop_demo_recording) {
+    match session
+        .net
+        .as_mut()
+        .map(etgold_net::NetClient::stop_demo_recording)
+    {
         Some(Ok(Some(_))) => "Stopped demo.".to_owned(),
         Some(Err(err)) => format!("^1stoprecord: {err}"),
         _ => "Not recording a demo.".to_owned(),
@@ -219,7 +230,10 @@ pub fn demo_record_system(
         }
     }
 
-    let status = session.net.as_ref().and_then(etgold_net::NetClient::demo_status);
+    let status = session
+        .net
+        .as_ref()
+        .and_then(etgold_net::NetClient::demo_status);
     let next = status.map_or_else(DemoRecordingState::default, |s| DemoRecordingState {
         recording: true,
         name: s.name,
@@ -251,7 +265,10 @@ mod tests {
         let aa = AA_DEMORECORD;
         assert_eq!(latch.update(true, Warmup, 0.0, aa, false), None);
         assert_eq!(latch.update(true, WarmupCountdown, 1.0, aa, false), None);
-        assert_eq!(latch.update(true, Playing, 2.0, aa, false), Some(AutoRecordAction::Start));
+        assert_eq!(
+            latch.update(true, Playing, 2.0, aa, false),
+            Some(AutoRecordAction::Start)
+        );
         assert_eq!(latch.update(true, Playing, 3.0, aa, true), None);
         assert_eq!(latch.update(true, Intermission, 100.0, aa, true), None);
         assert_eq!(latch.update(true, Intermission, 104.0, aa, true), None);
@@ -262,7 +279,10 @@ mod tests {
         assert_eq!(latch.update(true, Intermission, 106.0, aa, false), None);
         // Next round: warmup again, then a new demo.
         assert_eq!(latch.update(true, Warmup, 120.0, aa, false), None);
-        assert_eq!(latch.update(true, Playing, 130.0, aa, false), Some(AutoRecordAction::Start));
+        assert_eq!(
+            latch.update(true, Playing, 130.0, aa, false),
+            Some(AutoRecordAction::Start)
+        );
     }
 
     #[test]
@@ -273,9 +293,15 @@ mod tests {
             Some(AutoRecordAction::Start)
         );
         let mut off = AutoRecordLatch::default();
-        assert_eq!(off.update(true, GameStateKind::Playing, 0.0, 2, false), None);
+        assert_eq!(
+            off.update(true, GameStateKind::Playing, 0.0, 2, false),
+            None
+        );
         // Leaving the level resets the latch.
-        assert_eq!(latch.update(false, GameStateKind::Playing, 1.0, AA_DEMORECORD, true), None);
+        assert_eq!(
+            latch.update(false, GameStateKind::Playing, 1.0, AA_DEMORECORD, true),
+            None
+        );
         assert_eq!(
             latch.update(true, GameStateKind::Playing, 2.0, AA_DEMORECORD, false),
             Some(AutoRecordAction::Start)
@@ -289,7 +315,10 @@ mod tests {
         state.recording = true;
         state.name = "2026-11-25-130405-oasis".to_owned();
         state.bytes_written = 4096;
-        assert_eq!(state.hud_text().as_deref(), Some(" demo 2026-11-25-130405-oasis: 4k "));
+        assert_eq!(
+            state.hud_text().as_deref(),
+            Some(" demo 2026-11-25-130405-oasis: 4k ")
+        );
     }
 
     #[test]
