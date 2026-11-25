@@ -19,6 +19,7 @@ use crate::engine_api::{
     VfxKind,
 };
 use crate::objectives::PlayerInfo;
+use crate::view::ViewHeightEvent;
 use crate::weapons::WeaponId;
 
 /// Bitmask separating the toggle sequence bits (`0x300`) from the raw `entity_event_t` ID.
@@ -195,6 +196,23 @@ entity_events! {
 }
 
 impl EntityEvent {
+    /// The eye-height reaction of the predicted client's own event (`CG_EntityEvent`):
+    /// `EV_STEP_*` smooth the stair step (`cg.stepChange`), `EV_FALL_SHORT` dips the view by 8
+    /// units and `EV_FALL_DMG_10/15` / `EV_FALL_DMG_25/50` by 16 / 24 (`cg.landChange`).
+    #[must_use]
+    pub const fn view_height_event(self) -> Option<ViewHeightEvent> {
+        match self {
+            EntityEvent::Step4 => Some(ViewHeightEvent::Step(4)),
+            EntityEvent::Step8 => Some(ViewHeightEvent::Step(8)),
+            EntityEvent::Step12 => Some(ViewHeightEvent::Step(12)),
+            EntityEvent::Step16 => Some(ViewHeightEvent::Step(16)),
+            EntityEvent::FallShort => Some(ViewHeightEvent::Land(-8)),
+            EntityEvent::FallDmg10 | EntityEvent::FallDmg15 => Some(ViewHeightEvent::Land(-16)),
+            EntityEvent::FallDmg25 | EntityEvent::FallDmg50 => Some(ViewHeightEvent::Land(-24)),
+            _ => None,
+        }
+    }
+
     /// `EV_MAX_EVENTS` for the given server dialect.
     ///
     /// Vanilla `etmain` and ET:Legacy share numbering up to `EV_MEDIC_CALL`; only Legacy
@@ -1779,19 +1797,8 @@ impl EventDispatcher {
                 });
             }
             EntityEvent::Step4 | EntityEvent::Step8 | EntityEvent::Step12 | EntityEvent::Step16 => {
-                let volume = match event {
-                    EntityEvent::Step4 => 0.25,
-                    EntityEvent::Step8 => 0.35,
-                    EntityEvent::Step12 => 0.45,
-                    _ => 0.55,
-                };
-                out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/player/footsteps/stone1.wav".to_owned(),
-                    origin,
-                    entity_num: Some(ent.number),
-                    volume,
-                    max_distance: 384.0,
-                });
+                // Silent: footsteps come from `EV_FOOTSTEP` with the surface; the step only
+                // smooths the predicted client's view ([`EntityEvent::view_height_event`]).
             }
             EntityEvent::Unknown(_) => {}
         }
@@ -2253,11 +2260,50 @@ mod tests {
             let mut out = CGameOutput::new();
             dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out);
             let shakes = dispatcher.take_shakes();
+            if let Some(ViewHeightEvent::Step(_)) = ev.view_height_event() {
+                // `EV_STEP_*` is silent; it only smooths the predicted client's view.
+                assert!(out.is_empty(), "EntityEvent::{ev:?} must be silent: {out:?}");
+                continue;
+            }
             assert!(
                 !out.is_empty() || !shakes.is_empty(),
                 "EntityEvent::{ev:?} produced no output or camera shake"
             );
         }
+    }
+
+    #[test]
+    fn step_events_are_silent_and_drive_view_smoothing() {
+        let sounds = BTreeMap::new();
+        let names = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &names);
+        let mut dispatcher = EventDispatcher::new();
+        let mut ps = PlayerState::default();
+        let mut out = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
+        ps.events[0] = EntityEvent::Step12.as_raw();
+        ps.event_sequence = 1;
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
+        assert!(out.audio.is_empty(), "no phantom stone footsteps: {:?}", out.audio);
+        let events = dispatcher.take_player_events();
+        assert_eq!(events, vec![(EntityEvent::Step12, 0)]);
+        assert_eq!(
+            events[0].0.view_height_event(),
+            Some(ViewHeightEvent::Step(12))
+        );
+        assert_eq!(
+            EntityEvent::FallShort.view_height_event(),
+            Some(ViewHeightEvent::Land(-8))
+        );
+        assert_eq!(
+            EntityEvent::FallDmg15.view_height_event(),
+            Some(ViewHeightEvent::Land(-16))
+        );
+        assert_eq!(
+            EntityEvent::FallDmg50.view_height_event(),
+            Some(ViewHeightEvent::Land(-24))
+        );
+        assert_eq!(EntityEvent::FallNdie.view_height_event(), None);
     }
 
     #[test]

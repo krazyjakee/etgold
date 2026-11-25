@@ -12,7 +12,7 @@ use etgold_net::{
     TrajectoryType,
 };
 use etgold_physics::{CONTENTS_BODY, DynamicEntityCollider, angle_vectors};
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::splines::SplinePaths;
@@ -955,6 +955,62 @@ impl SnapshotInterpolator {
     }
 }
 
+/// `EF_TAGCONNECT` (`= EF_MOUNTEDTANK`): the entity rides a tag of its `CS_TAGCONNECTS`
+/// parent (`CG_AddEntityToTag`).
+pub const EF_TAGCONNECT: i32 = 0x0000_8000;
+
+/// `AnglesToAxis`: `[forward, left, up]` columns for `[pitch, yaw, roll]` degrees.
+#[must_use]
+pub fn angles_to_axis(angles_deg: Vec3) -> Mat3 {
+    let (forward, right, up) = angle_vectors(angles_deg);
+    Mat3::from_cols(forward, -right, up)
+}
+
+/// `AxisToAngles`: `[pitch, yaw, roll]` degrees of an orthonormal `[forward, left, up]` basis
+/// (the inverse of [`angles_to_axis`]).
+#[must_use]
+pub fn axis_to_angles(axis: Mat3) -> Vec3 {
+    let forward = axis.x_axis;
+    let pitch = (-forward.z).atan2(forward.x.hypot(forward.y)).to_degrees();
+    let (yaw, roll) = if forward.x.hypot(forward.y) > 1e-6 {
+        (
+            forward.y.atan2(forward.x).to_degrees(),
+            axis.y_axis.z.atan2(axis.z_axis.z).to_degrees(),
+        )
+    } else {
+        // Looking straight up / down: fold the roll into the yaw.
+        ((-axis.y_axis.x).atan2(axis.y_axis.y).to_degrees(), 0.0)
+    };
+    Vec3::new(pitch, yaw, roll)
+}
+
+/// `CG_AddEntityToTag` / `CG_PositionEntityOnTag`: the world pose of an entity riding a tag of
+/// its parent.
+///
+/// `parent_origin` / `parent_axis` are the parent's render pose (`refEnt.origin` / `axis`);
+/// `tag` is the parent model's tag (`trap_R_LerpTag`: origin and `[forward, left, up]` axis in
+/// model space; pass `None` for a missing tag, which sits on the parent origin with its axis).
+/// Non-player children (`is_player == false`) turn with the tag: their own `angles` rotate
+/// about the tag axis unless `face_own_angles` (`entityState.density != 0`), when they keep
+/// their own world angles. Returns `(origin, angles)`.
+#[must_use]
+pub fn attach_to_tag(
+    parent_origin: Vec3,
+    parent_axis: Mat3,
+    tag: Option<(Vec3, Mat3)>,
+    angles: Vec3,
+    face_own_angles: bool,
+    is_player: bool,
+) -> (Vec3, Vec3) {
+    let (tag_origin, tag_axis) = tag.unwrap_or((Vec3::ZERO, Mat3::IDENTITY));
+    let origin = parent_origin + parent_axis * tag_origin;
+    if is_player || face_own_angles {
+        return (origin, angles);
+    }
+    let world_tag_axis = parent_axis * tag_axis;
+    (origin, axis_to_angles(world_tag_axis * angles_to_axis(angles)))
+}
+
 #[cfg(test)]
 mod tests {
     use std::f32::consts::FRAC_PI_2;
@@ -1632,5 +1688,46 @@ mod tests {
         );
         // Entity 7 only exists in the next snapshot: not interpolated until it is current.
         assert_eq!(ents.len(), 1);
+    }
+
+    #[test]
+    fn axis_to_angles_inverts_angles_to_axis() {
+        for angles in [
+            Vec3::new(20.0, -70.0, 35.0),
+            Vec3::new(-45.0, 170.0, -10.0),
+            Vec3::new(0.0, 90.0, 0.0),
+        ] {
+            let back = axis_to_angles(angles_to_axis(angles));
+            assert!((back - angles).abs().max_element() < 1e-3, "{angles:?} -> {back:?}");
+        }
+    }
+
+    #[test]
+    fn entities_ride_their_parent_tag() {
+        // A tank at (100, 0, 0) facing +Y; its turret tag sits 10 forward, 20 up, turned 30.
+        let parent_origin = Vec3::new(100.0, 0.0, 0.0);
+        let parent_axis = angles_to_axis(Vec3::new(0.0, 90.0, 0.0));
+        let tag = (
+            Vec3::new(10.0, 0.0, 20.0),
+            angles_to_axis(Vec3::new(0.0, 30.0, 0.0)),
+        );
+        let own = Vec3::new(0.0, 15.0, 0.0);
+        let attach = |tag, own_angles, player| {
+            attach_to_tag(parent_origin, parent_axis, tag, own, own_angles, player)
+        };
+
+        // `density == 0`: the child's angles turn about the tag axis.
+        let (origin, angles) = attach(Some(tag), false, false);
+        assert!((origin - Vec3::new(100.0, 10.0, 20.0)).length() < 1e-3, "{origin:?}");
+        assert!((angles - Vec3::new(0.0, 135.0, 0.0)).abs().max_element() < 1e-3);
+
+        // `density != 0` keeps its own world angles; players keep theirs too.
+        assert_eq!(attach(Some(tag), true, false).1, own);
+        assert_eq!(attach(Some(tag), false, true).1, own);
+
+        // A missing tag (`trap_R_LerpTag` fails) leaves the child on the parent origin and axis.
+        let (origin, angles) = attach(None, false, false);
+        assert_eq!(origin, parent_origin);
+        assert!((angles.y - 105.0).abs() < 1e-3, "{angles:?}");
     }
 }

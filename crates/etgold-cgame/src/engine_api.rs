@@ -51,7 +51,8 @@ pub enum CGameRenderEvent {
         fov_x_deg: f32,
         /// Vertical field of view in degrees (`refdef.fov_y`): use this for the projection.
         fov_y_deg: f32,
-        /// Smooth lean factor in `-1.0..=1.0`.
+        /// `ps.leanf` lean offset in units (`-28.0..=28.0`); its roll and eye offset are already
+        /// in `origin` / `angles_deg`.
         leanf: f32,
         /// Whether the sniper scope overlay is active (`cg.zoomed`).
         scoped: bool,
@@ -96,6 +97,25 @@ pub enum CGameRenderEvent {
         reload_progress: Option<f32>,
         /// Current crosshair spread radius in virtual pixels.
         crosshair_spread: f32,
+    },
+    /// A scripted `CS_DLIGHTS` light-style dlight on an entity this frame (`CG_AddLightstyle`);
+    /// entities without one this frame have no light (switched off or out of the snapshot).
+    ScriptedLight {
+        /// Entity carrying the light.
+        entity_num: i32,
+        /// Light origin (`cent->lerpOrigin`, Z-up).
+        origin: Vec3,
+        /// Linear RGB colour from `constantLight` (`0.0..=1.0`).
+        color: [f32; 3],
+        /// Style brightness (`0.0..=20.0`; style `'m'` is about `0.86`).
+        intensity: f32,
+        /// Light radius in Quake units (`256`).
+        radius: f32,
+    },
+    /// `CG_DrawFlashFade`: full-screen black fade (`CS_SCREENFADE`) at `alpha` (`0.0` = none).
+    ScreenFade {
+        /// Current fade alpha `0.0..=1.0` (`cgs.fadeAlphaCurrent`).
+        alpha: f32,
     },
 }
 

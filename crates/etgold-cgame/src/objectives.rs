@@ -1112,12 +1112,26 @@ pub enum DecodedConfigstring {
     /// (`x0..x4` / `a0..a4`).
     ChargeTimes([ClassChargeConfig; 2]),
     /// `CS_TAGCONNECTS + offset` (`CG_ParseTagConnect`): `entity_num` is attached to
-    /// `tag_parent` (e.g. a player on a tank).
+    /// `tag_name` of `tag_parent` (map script `attachtotag`, a player on a tank).
     TagConnect {
         /// Attached entity.
         entity_num: i32,
         /// Parent entity (`cg_entities[entNum].tagParent`).
         tag_parent: i32,
+        /// Parent model tag (`cg_entities[entNum].tagName`, e.g. `tag_turret`).
+        tag_name: String,
+    },
+    /// `CS_SCREENFADE` (`CG_ParseScreenFade`): fade the screen to `alpha` black.
+    ScreenFade(ScreenFade),
+    /// `CS_TARGETEFFECT`: shader (`textures/<name>`) for `EV_EFFECT` rubble; empty for none.
+    TargetEffect(String),
+    /// `CS_DLIGHTS + slot` (`CG_SetupDlightstyles`): a scripted dlight's light style (`None`
+    /// when the slot is empty).
+    Dlight {
+        /// Slot (`0..MAX_DLIGHT_CONFIGSTRINGS`; the reference reads `1..` up to the first empty).
+        slot: u16,
+        /// Decoded style.
+        style: Option<DlightStyle>,
     },
     /// `CS_FIRETEAMS + offset`.
     Fireteam {
@@ -1154,16 +1168,18 @@ pub fn parse_charge_times(value: &str) -> [ClassChargeConfig; 2] {
     })
 }
 
-/// `CG_ParseTagConnect`: `"entNum tagParent tagName"` → `(entNum, tagParent)`; empty or
-/// out-of-range strings are ignored.
+/// `CG_ParseTagConnect`: `"entNum tagParent tagName"` → `(entNum, tagParent, tagName)`;
+/// empty or out-of-range strings are ignored (the reference errors out), a missing tag name
+/// reads as empty (`trap_R_LerpTag` then finds no tag and uses the parent's origin).
 #[must_use]
-pub fn parse_tag_connect(value: &str) -> Option<(i32, i32)> {
+pub fn parse_tag_connect(value: &str) -> Option<(i32, i32, String)> {
     let mut tokens = value.split_whitespace();
     let entity_num = tokens.next()?.parse::<i32>().ok()?;
     let tag_parent = tokens.next()?.parse::<i32>().ok()?;
+    let tag_name = tokens.next().unwrap_or_default();
     let valid = |n: i32| (0..MAX_GENTITIES).contains(&n);
     if valid(entity_num) && valid(tag_parent) {
-        Some((entity_num, tag_parent))
+        Some((entity_num, tag_parent, tag_name.to_owned()))
     } else {
         None
     }
@@ -1171,6 +1187,91 @@ pub fn parse_tag_connect(value: &str) -> Option<(i32, i32)> {
 
 /// `MAX_GENTITIES`.
 const MAX_GENTITIES: i32 = 1024;
+
+/// `CS_SCREENFADE`: `"alpha startTime duration"` (`cgs.fadeAlpha`, `cgs.fadeStartTime`,
+/// `cgs.fadeDuration`); the fade colour is always black.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScreenFade {
+    /// Target alpha `0.0..=1.0` (`Q_atof`).
+    pub alpha: f32,
+    /// Server time the fade starts (ms).
+    pub start_time: i32,
+    /// Fade duration (ms).
+    pub duration: i32,
+}
+
+impl ScreenFade {
+    /// `CG_ParseScreenFade` (`COM_Parse` tokens; missing tokens read as `0`).
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        let mut tokens = value.split_whitespace();
+        let alpha = c_atof(tokens.next().unwrap_or_default());
+        let mut int = || {
+            tokens
+                .next()
+                .and_then(|t| t.parse::<i32>().ok())
+                .unwrap_or(0)
+        };
+        let start_time = int();
+        let duration = int();
+        Self {
+            alpha,
+            start_time,
+            duration,
+        }
+    }
+}
+
+/// One `CS_DLIGHTS` light style: `"entNum styleString offset soundId attenuation"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DlightStyle {
+    /// Entity carrying the light (`cg_entities[entnum].dl_stylestring`).
+    pub entity_num: i32,
+    /// Style characters (`'a'` dark .. `'z'` bright, one per 100 ms), already shifted by the
+    /// attenuation and clamped to `a..=z`.
+    pub style: String,
+    /// Starting frame in the style string (`dl_frame`).
+    pub offset: i32,
+    /// `CS_SOUNDS` index played as the style wraps (`dl_sound`, `0` = none).
+    pub sound: i32,
+    /// Attenuation / amplification added to every style character (`dl_atten`).
+    pub atten: i32,
+}
+
+impl DlightStyle {
+    /// Parse one `CS_DLIGHTS` string (`CG_SetupDlightstyles`); `None` when empty or the entity
+    /// number is out of range.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        let mut tokens = value.split_whitespace();
+        let entity_num = tokens.next()?.parse::<i32>().ok()?;
+        if !(0..MAX_GENTITIES).contains(&entity_num) {
+            return None;
+        }
+        let raw = tokens.next().unwrap_or_default();
+        let mut int = || {
+            tokens
+                .next()
+                .and_then(|t| t.parse::<i32>().ok())
+                .unwrap_or(0)
+        };
+        let offset = int();
+        let sound = int();
+        let atten = int();
+        let style = raw
+            .bytes()
+            .map(|c| (i32::from(c) + atten).clamp(i32::from(b'a'), i32::from(b'z')) as u8)
+            .map(char::from)
+            .collect();
+        Some(Self {
+            entity_num,
+            style,
+            offset,
+            sound,
+            atten,
+        })
+    }
+}
 
 /// Stateless decoder translating raw Protocol 84 `(index, value)` configstrings into typed
 /// [`DecodedConfigstring`] updates.
@@ -1256,14 +1357,23 @@ impl ConfigstringDecoder {
             CS_CHARGETIMES => DecodedConfigstring::ChargeTimes(parse_charge_times(value)),
             i if (CS_TAGCONNECTS..(CS_TAGCONNECTS + MAX_TAGCONNECTS)).contains(&i) => {
                 match parse_tag_connect(value) {
-                    Some((entity_num, tag_parent)) => DecodedConfigstring::TagConnect {
+                    Some((entity_num, tag_parent, tag_name)) => DecodedConfigstring::TagConnect {
                         entity_num,
                         tag_parent,
+                        tag_name,
                     },
                     None => DecodedConfigstring::Other {
                         index: i,
                         value: value.to_owned(),
                     },
+                }
+            }
+            CS_SCREENFADE => DecodedConfigstring::ScreenFade(ScreenFade::parse(value)),
+            CS_TARGETEFFECT => DecodedConfigstring::TargetEffect(value.trim().to_owned()),
+            i if (CS_DLIGHTS..(CS_DLIGHTS + MAX_DLIGHT_CONFIGSTRINGS)).contains(&i) => {
+                DecodedConfigstring::Dlight {
+                    slot: i - CS_DLIGHTS,
+                    style: DlightStyle::parse(value),
                 }
             }
             i if (CS_SHADERS..(CS_SHADERS + MAX_CS_SHADERS)).contains(&i) => {

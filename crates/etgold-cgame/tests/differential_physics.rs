@@ -10,16 +10,19 @@
 //! (`CG_AdjustPositionForMover`), predictable-event reconciliation under latency, and
 //! `cg_optimizePrediction`.
 //!
-//! The "server" here is the same Rust `bg_pmove` port. Bit-exact parity against captured
-//! ET:Legacy `etlded` playerstates needs a live server: see `optional_live_etlded_prediction_smoke`
-//! (`ETGOLD_TEST_SERVER`).
+//! Issue #161 closes the blind spots of a server that is the same Rust `bg_pmove` port:
+//! snapshots also travel through Protocol 84 `playerState_t` delta encoding (unsigned 16-bit
+//! `delta_angles`, server animation changes under `cg_optimizePrediction`), prediction replays
+//! after a server correction (`oldpmext` history), player-vs-player capsule contact, spline and
+//! rotating movers, unrounded `pmove_fixed` command times, grenade / rifle-grenade / scoped
+//! weapon cycles and Medic adrenaline sprint.
 //!
-//! Also includes an optional live `etlded` integration check that runs when `ETGOLD_TEST_SERVER`
-//! (e.g. `127.0.0.1:27960`) is set in the environment.
+//! Bit-exact parity against a real ET:Legacy server is the job of `tests/live_etlded.rs`
+//! (`ETGOLD_LIVE=1` / `ETGOLD_REQUIRE_LIVE=1`): it loads the real stock BSP clipmap and asserts
+//! origin, `pm_flags`, weapon state, ammo and predictable events for every compared snapshot.
 
 use std::collections::VecDeque;
-use std::net::SocketAddr;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use etgold_bsp::{
     BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspFace, BspHeader, BspLeaf, BspMap, BspModel,
@@ -29,18 +32,19 @@ use etgold_cgame::events::{PlayerEventWindow, check_playerstate_events};
 use etgold_cgame::interp::{ET_MOVER, SOLID_BMODEL, bg_evaluate_trajectory};
 use etgold_cgame::predict::{PredictionConfig, PredictionFrame};
 use etgold_cgame::{
-    CGameOutput, EF_TELEPORT_BIT, EventContext, EventDispatcher, PredictionState,
-    apply_pmove_to_player_state, player_state_to_pmove, pmove_input_to_usercmd,
-    usercmd_to_pmove_input,
+    CGameOutput, EF_TELEPORT_BIT, EventContext, EventDispatcher, PredictionState, SplinePaths,
+    apply_pmove_to_player_state, entity_angles_at, entity_origin_at, player_state_to_pmove,
+    pmove_input_to_usercmd, shortest_angle_delta, usercmd_to_pmove_input,
 };
 use etgold_net::{
-    ClientEvent, ConnectionState, EntityState, NetClient, NetClientConfig, PlayerState, Trajectory,
-    TrajectoryType, UserCmd,
+    EntityState, MsgReader, MsgWriter, PlayerState, ProtocolProfile, Trajectory, TrajectoryType,
+    UserCmd, read_delta_playerstate, write_delta_playerstate,
 };
 use etgold_physics::{
-    Buttons, CONTENTS_SOLID, ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_NONE,
-    EV_FALL_SHORT, EV_FOOTSTEP, MAX_SPRINT_TIME, PmoveConfig, PmoveInput, STAND_MAXS, STAND_MINS,
-    STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, SURF_LADDER, WButtons, WeaponState, pmove,
+    Buttons, CONTENTS_BODY, CONTENTS_SOLID, ClipMap, CompositeWorld, DynamicEntityCollider,
+    ENTITYNUM_NONE, EV_FALL_SHORT, EV_FOOTSTEP, MAX_SPRINT_TIME, PW_ADRENALINE, PmoveConfig,
+    PmoveInput, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, SURF_LADDER,
+    WButtons, WeaponState, pmove,
 };
 use glam::Vec3;
 
@@ -1080,62 +1084,572 @@ fn differential_reconciliation_handles_server_knockback_and_teleport_cleanly() {
     assert_eq!(predictor.smoothed_origin(24), teleported.origin);
 }
 
-/// Optional live `etlded` differential prediction smoke test.
-///
-/// Skips immediately unless `ETGOLD_TEST_SERVER` (e.g. `127.0.0.1:27960`) is set.
+/// Send `ps` through Protocol 84 `MSG_WriteDeltaPlayerstate` / `MSG_ReadDeltaPlayerstate`
+/// against the previous snapshot's playerstate, exactly as the client receives it.
+fn wire_round_trip(from: Option<&PlayerState>, ps: &PlayerState) -> PlayerState {
+    let profile = ProtocolProfile::EtLegacy;
+    let mut w = MsgWriter::new(16_384);
+    write_delta_playerstate(&mut w, from, ps, profile).expect("encode playerState_t");
+    let bytes = w.into_bytes();
+    let mut r = MsgReader::new(&bytes);
+    read_delta_playerstate(&mut r, from, profile).expect("decode playerState_t")
+}
+
 #[test]
-fn optional_live_etlded_prediction_smoke() {
-    let Ok(addr_str) = std::env::var("ETGOLD_TEST_SERVER") else {
-        return;
-    };
-    let server_addr: SocketAddr = addr_str
-        .parse()
-        .expect("ETGOLD_TEST_SERVER must be a valid host:port SocketAddr");
+fn wire_round_trip_snapshots_keep_optimized_prediction_in_sync() {
+    let cm = flat_floor();
+    let config = fixed_config();
+    let latency_ticks = 6;
+    // Server and client both start from what the gamestate's first snapshot carries.
+    let spawn = make_initial_player_state(Vec3::new(0.0, 0.0, 24.125));
+    let initial = wire_round_trip(None, &spawn);
+    let mut server_pm = player_state_to_pmove(&initial);
+    let mut server_ps = initial.clone();
+    let mut last_wire = Some(initial.clone());
+    let mut acked = initial;
+    let mut pipe: VecDeque<PlayerState> = VecDeque::new();
+    let mut predictor = PredictionState::new(config);
+    predictor.config.optimize_prediction = true;
+    predictor.predict_player_state(&acked, T0, &cm, &[]);
+    let mut wrapped_delta = false;
 
-    let mut client =
-        NetClient::bind_ephemeral(NetClientConfig::default()).expect("bind ephemeral UDP socket");
-    client.connect(server_addr).expect("initiate handshake");
-
-    let mut predictor = PredictionState::new(PmoveConfig {
-        pmove_fixed: true,
-        pmove_msec: 8,
-        ..PmoveConfig::default()
-    });
-    let empty_cm = ClipMap::empty();
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut snapshots_seen = 0usize;
-
-    while Instant::now() < deadline && snapshots_seen < 15 {
-        for event in client.poll().expect("poll UDP socket") {
-            if let ClientEvent::Snapshot(snap) = event
-                && snap.valid
-            {
-                snapshots_seen += 1;
-                let cmd = UserCmd {
-                    server_time: snap.server_time + 16,
-                    ..UserCmd::default()
-                };
-                predictor.record_usercmd(cmd);
-                let _ = client.push_usercmd(cmd);
-                let _ = client.send_packet(false);
-                predictor.predict_player_state(
-                    &snap.player_state,
-                    snap.server_time,
-                    &empty_cm,
-                    &[],
-                );
-            }
+    for tick in 1..=240 {
+        // Looking past straight down: `PM_UpdateViewAngles` clamps the pitch at 16000 by
+        // pushing `delta_angles[PITCH]` negative, i.e. above 32767 on the unsigned wire.
+        let input = PmoveInput {
+            forward_move: 127,
+            right_move: if tick % 60 < 30 { 64 } else { -64 },
+            angles: Vec3::new(110.0, tick as f32 * 0.5, 0.0),
+            ..PmoveInput::default()
+        };
+        let cmd = cmd_at(tick, input, 0);
+        pmove(&mut server_pm, &usercmd_to_pmove_input(&cmd), &cm, &config);
+        apply_pmove_to_player_state(&server_pm, &mut server_ps);
+        // The server's animation scripts move on; client `Pmove` does not simulate them.
+        server_ps.legs_anim = tick / 20;
+        server_ps.torso_anim = tick / 15;
+        server_ps.legs_timer = (tick * 7) % 300;
+        let wire = wire_round_trip(last_wire.as_ref(), &server_ps);
+        assert!(
+            wire.delta_angles.iter().all(|d| (0..=0xffff).contains(d)),
+            "unsigned 16-bit delta_angles on the wire: {:?}",
+            wire.delta_angles
+        );
+        wrapped_delta |= wire.delta_angles[0] > 0x7fff;
+        last_wire = Some(wire.clone());
+        pipe.push_back(wire);
+        if pipe.len() > latency_ticks
+            && let Some(arrived) = pipe.pop_front()
+        {
+            acked = arrived;
         }
-        if client.state() == ConnectionState::Disconnected {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
+
+        predictor.record_usercmd(cmd);
+        let predicted = predictor
+            .predict_player_state(&acked, cmd.server_time, &cm, &[])
+            .clone();
+        assert_ps_match("wire", cmd.server_time, &predicted, &server_ps, 0);
+        assert_eq!(
+            predictor.stats.last_mismatch, 0,
+            "tick {tick}: CG_PredictionOk rejected a correct saved state"
+        );
+        assert_eq!(
+            predictor.stats.num_predicted, 1,
+            "tick {tick}: only the newest command is simulated"
+        );
     }
+    assert!(wrapped_delta, "the pitch clamp produced a negative delta_angles[PITCH]");
+}
 
-    let _ = client.disconnect();
-    assert!(
-        snapshots_seen > 0,
-        "expected at least one valid snapshot from live etlded at {server_addr}"
+#[test]
+fn replay_after_a_server_correction_matches_the_server_again() {
+    let cm = flat_floor();
+    let config = fixed_config();
+    let latency_ticks = 10;
+    let kick_tick = 40;
+    let initial = make_initial_player_state(Vec3::new(0.0, 0.0, 24.125));
+    let mut server_pm = player_state_to_pmove(&initial);
+    let mut server_ps = initial.clone();
+    let mut acked = initial;
+    let mut pipe: VecDeque<PlayerState> = VecDeque::new();
+    let mut predictor = PredictionState::new(config);
+    predictor.predict_player_state(&acked, T0, &cm, &[]);
+    let mut jumps = 0;
+
+    for tick in 1..=420 {
+        // Tap jump every 160 ms: `PM_JUMP_DELAY` (`pmext->jumpTime`) rejects most taps, so
+        // the replay must start from the jump time the first prediction of each command saw.
+        let up_move = if tick % 20 == 5 { 127 } else { 0 };
+        let cmd = cmd_at(
+            tick,
+            PmoveInput {
+                forward_move: 127,
+                up_move,
+                ..PmoveInput::default()
+            },
+            0,
+        );
+        let before = server_pm.velocity.z;
+        pmove(&mut server_pm, &usercmd_to_pmove_input(&cmd), &cm, &config);
+        if server_pm.velocity.z > before + 100.0 {
+            jumps += 1;
+        }
+        if tick == kick_tick {
+            // Knockback the client cannot predict (`G_Damage` on the server).
+            server_pm.velocity += Vec3::new(0.0, 250.0, 300.0);
+            server_pm.ground_entity_num = ENTITYNUM_NONE;
+        }
+        apply_pmove_to_player_state(&server_pm, &mut server_ps);
+        pipe.push_back(server_ps.clone());
+        if pipe.len() > latency_ticks
+            && let Some(arrived) = pipe.pop_front()
+        {
+            acked = arrived;
+        }
+
+        predictor.record_usercmd(cmd);
+        let predicted = predictor
+            .predict_player_state(&acked, cmd.server_time, &cm, &[])
+            .clone();
+        // Until the corrected snapshot arrives the prediction cannot know about the kick.
+        if tick < kick_tick || tick >= kick_tick + latency_ticks as i32 {
+            assert_ps_match("post_miss", cmd.server_time, &predicted, &server_ps, 0);
+        }
+    }
+    assert!(jumps >= 2, "jumped again after the correction ({jumps})");
+}
+
+#[test]
+fn diagonal_player_contact_matches_and_never_overlaps() {
+    let cm = flat_floor();
+    let config = fixed_config();
+    let latency_ticks = 8;
+    // Another player stands just off the 45 degree line of the walk (`CG_ClipMoveToEntities`:
+    // capsule trace against the other player's temp box), so the walker hits a face of it and
+    // slides along.
+    let other = Vec3::new(64.0, 48.0, 24.125);
+    let others = [DynamicEntityCollider::TempBox {
+        entity_num: 5,
+        origin: other,
+        mins: STAND_MINS,
+        maxs: STAND_MAXS,
+        contents: CONTENTS_BODY,
+    }];
+    let world = CompositeWorld {
+        clipmap: &cm,
+        entities: &others,
+    };
+    let initial = make_initial_player_state(Vec3::new(0.0, 0.0, 24.125));
+    let mut server_pm = player_state_to_pmove(&initial);
+    let mut server_ps = initial.clone();
+    let mut acked = initial;
+    let mut pipe: VecDeque<PlayerState> = VecDeque::new();
+    let mut predictor = PredictionState::new(config);
+    predictor.predict_player_state(&acked, T0, &cm, &others);
+    let mut closest = f32::MAX;
+
+    for tick in 1..=150 {
+        let input = PmoveInput {
+            forward_move: 127,
+            angles: Vec3::new(0.0, 45.0, 0.0),
+            ..PmoveInput::default()
+        };
+        let cmd = cmd_at(tick, input, 0);
+        pmove(
+            &mut server_pm,
+            &usercmd_to_pmove_input(&cmd),
+            &world,
+            &config,
+        );
+        apply_pmove_to_player_state(&server_pm, &mut server_ps);
+        pipe.push_back(server_ps.clone());
+        if pipe.len() > latency_ticks
+            && let Some(arrived) = pipe.pop_front()
+        {
+            acked = arrived;
+        }
+        predictor.record_usercmd(cmd);
+        let predicted = predictor
+            .predict_player_state(&acked, cmd.server_time, &cm, &others)
+            .clone();
+        assert_ps_match("pvp", cmd.server_time, &predicted, &server_ps, 0);
+
+        // Horizontal distance from the capsule axis to the other player's box.
+        let p = server_ps.origin;
+        let dx = (other.x - 18.0 - p.x).max(p.x - other.x - 18.0).max(0.0);
+        let dy = (other.y - 18.0 - p.y).max(p.y - other.y - 18.0).max(0.0);
+        closest = closest.min(dx.hypot(dy));
+    }
+    assert!(closest < 20.0, "walked into the other player ({closest})");
+    assert!(closest > 17.5, "the 18-unit capsule never overlaps the box ({closest})");
+}
+
+/// Stand still on `mover` (inline model `model`) for 200 ticks under 96 ms latency. The server
+/// pushes the rider like `G_MoverPush` (the mover's translation, and its yaw onto
+/// `delta_angles`); the client predicts with movers at the snapshot time and carries the result
+/// to `cg.time` (`CG_AdjustPositionForMover`). Returns the last server playerstate.
+fn ride_mover(
+    label: &str,
+    cm: &ClipMap,
+    mover: &EntityState,
+    model: usize,
+    splines: &Arc<SplinePaths>,
+    start: Vec3,
+) -> PlayerState {
+    let config = fixed_config();
+    let latency_ticks = 12;
+    let pose = |t: i32| {
+        (
+            entity_origin_at(mover, t, splines),
+            entity_angles_at(mover, t, splines),
+        )
+    };
+    let mut initial = make_initial_player_state(start);
+    initial.ground_entity_num = mover.number;
+    let mut server_pm = player_state_to_pmove(&initial);
+    let mut server_ps = initial.clone();
+    let mut acked = initial;
+    let mut pipe: VecDeque<PlayerState> = VecDeque::new();
+    let entities = vec![mover.clone()];
+    let frame = |physics_time, cg_time| PredictionFrame {
+        physics_time,
+        cg_time,
+        entities: &entities,
+    };
+    let mut predictor = PredictionState::new(config);
+    predictor.splines = Arc::clone(splines);
+    predictor.predict(&acked, &frame(T0, T0), cm, &[]);
+
+    for tick in 1..=200 {
+        let cmd = cmd_at(tick, PmoveInput::default(), 0);
+        let now = cmd.server_time;
+        let (old_origin, old_angles) = pose(now - 8);
+        let (origin, angles) = pose(now);
+        if server_pm.ground_entity_num == mover.number {
+            server_pm.origin += origin - old_origin;
+            server_pm.delta_angles.y += angles.y - old_angles.y;
+        }
+        let colliders = [DynamicEntityCollider::InlineModel {
+            entity_num: mover.number,
+            model_idx: model,
+            origin,
+            angles_deg: angles,
+        }];
+        let world = CompositeWorld {
+            clipmap: cm,
+            entities: &colliders,
+        };
+        pmove(
+            &mut server_pm,
+            &usercmd_to_pmove_input(&cmd),
+            &world,
+            &config,
+        );
+        apply_pmove_to_player_state(&server_pm, &mut server_ps);
+        pipe.push_back(server_ps.clone());
+        if pipe.len() > latency_ticks
+            && let Some(arrived) = pipe.pop_front()
+        {
+            acked = arrived;
+        }
+
+        predictor.record_usercmd(cmd);
+        let predicted = predictor
+            .predict(&acked, &frame(acked.command_time, now), cm, &[])
+            .clone();
+        let err = (predicted.origin - server_ps.origin).length();
+        assert!(
+            err < MAX_DIFF_ERROR_UNITS,
+            "[{label}] tick {tick}: predicted {:?} vs server {:?}",
+            predicted.origin,
+            server_ps.origin
+        );
+        let yaw_err = shortest_angle_delta(server_ps.viewangles.y, predicted.viewangles.y).abs();
+        assert!(
+            yaw_err < 0.05,
+            "[{label}] tick {tick}: view yaw {} vs server {}",
+            predicted.viewangles.y,
+            server_ps.viewangles.y
+        );
+        assert!(
+            predictor.last_prediction_error < MAX_DIFF_ERROR_UNITS,
+            "[{label}] tick {tick}: prediction error {}",
+            predictor.last_prediction_error
+        );
+        assert_eq!(predicted.ground_entity_num, mover.number, "[{label}] tick {tick}");
+    }
+    server_ps
+}
+
+/// A 128x128 platform brush model plus a floor far below it.
+fn platform_map() -> (ClipMap, usize) {
+    let mut b = TestMapBuilder::new();
+    let solid = b.add_shader("textures/common/stone", 0, CONTENTS_SOLID);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -96.0),
+        Vec3::new(2048.0, 2048.0, -64.0),
+        solid,
     );
+    let model = b.add_inline_box(
+        Vec3::new(-64.0, -64.0, 0.0),
+        Vec3::new(64.0, 64.0, 16.0),
+        solid,
+    );
+    (b.build(), model)
+}
+
+#[test]
+fn riding_a_spline_train_has_zero_prediction_error() {
+    let (cm, model) = platform_map();
+    let lump: [&[(&str, &str)]; 2] = [
+        &[
+            ("classname", "info_train_spline_main"),
+            ("targetname", "a"),
+            ("target", "b"),
+            ("origin", "0 0 0"),
+        ],
+        &[
+            ("classname", "info_train_spline_main"),
+            ("targetname", "b"),
+            ("origin", "0 256 0"),
+        ],
+    ];
+    let paths = SplinePaths::from_map_entities(lump.iter().map(|e| e.iter().copied()));
+    let splines = Arc::new(paths);
+    // `TR_SPLINE` along `a -> b` over 2 s (`effect2Time` selects the path).
+    let train = EntityState {
+        number: 100,
+        e_type: ET_MOVER,
+        solid: SOLID_BMODEL,
+        modelindex: model as i32,
+        effect2_time: 1,
+        pos: Trajectory {
+            tr_type: TrajectoryType::Spline,
+            tr_type_raw: TrajectoryType::Spline.as_i32(),
+            tr_time: T0,
+            tr_duration: 2000,
+            tr_base: Vec3::ZERO,
+            tr_delta: Vec3::new(999.0, 0.0, 0.0),
+        },
+        ..EntityState::default()
+    };
+    let moved = entity_origin_at(&train, T0 + 1600, &splines);
+    assert!(moved.y > 100.0, "the spline path moves the train: {moved:?}");
+    let last = ride_mover(
+        "spline",
+        &cm,
+        &train,
+        model,
+        &splines,
+        Vec3::new(0.0, 0.0, 16.0 + 24.125),
+    );
+    assert!(last.origin.y > 100.0, "the train carried the rider: {:?}", last.origin);
+}
+
+#[test]
+fn riding_a_rotating_platform_turns_the_view_like_the_server() {
+    let (cm, model) = platform_map();
+    // `func_rotating`-style platform: 45 degrees a second around its origin.
+    let platform = EntityState {
+        number: 101,
+        e_type: ET_MOVER,
+        solid: SOLID_BMODEL,
+        modelindex: model as i32,
+        apos: Trajectory {
+            tr_type: TrajectoryType::Linear,
+            tr_type_raw: TrajectoryType::Linear.as_i32(),
+            tr_time: T0,
+            tr_duration: 0,
+            tr_base: Vec3::ZERO,
+            tr_delta: Vec3::new(0.0, 45.0, 0.0),
+        },
+        ..EntityState::default()
+    };
+    let splines = Arc::new(SplinePaths::default());
+    // On the rotation axis the rider only turns (`delta_angles[YAW]`).
+    let last = ride_mover(
+        "rotating",
+        &cm,
+        &platform,
+        model,
+        &splines,
+        Vec3::new(0.0, 0.0, 16.0 + 24.125),
+    );
+    assert!(
+        (last.viewangles.y - 72.0).abs() < 0.5,
+        "1.6 s at 45 degrees a second: {}",
+        last.viewangles.y
+    );
+}
+
+#[test]
+fn optimize_prediction_matches_full_prediction_with_unrounded_command_times() {
+    let cm = flat_floor();
+    // 200 fps usercmds (5 ms apart) under `pmove_fixed 1` / `pmove_msec 8`: commands are
+    // rounded up to 8 ms slices and some never run `Pmove` at all.
+    let cmds: Vec<UserCmd> = (1..=300)
+        .map(|tick| {
+            pmove_input_to_usercmd(
+                &PmoveInput {
+                    server_time: T0 + tick * 5,
+                    forward_move: 127,
+                    right_move: if tick % 80 < 40 { 127 } else { -127 },
+                    up_move: if tick % 150 == 20 { 127 } else { 0 },
+                    angles: Vec3::new(0.0, tick as f32 * 0.6, 0.0),
+                    ..PmoveInput::default()
+                },
+                0,
+            )
+        })
+        .collect();
+    let initial = make_initial_player_state(Vec3::new(0.0, 0.0, 24.125));
+    let full = run_differential(
+        "unrounded_full",
+        &cm,
+        initial.clone(),
+        &cmds,
+        9,
+        DiffOptions::default(),
+    );
+    let optimized = run_differential(
+        "unrounded_optimized",
+        &cm,
+        initial,
+        &cmds,
+        9,
+        DiffOptions {
+            optimize: true,
+            spread_tolerance: 0,
+        },
+    );
+    for (a, b) in full.predicted.iter().zip(&optimized.predicted) {
+        assert_eq!(a, b, "cg_optimizePrediction must not change the predicted state");
+    }
+    assert!(optimized.predictor.stats.num_played_back > 0);
+    assert_eq!(optimized.predictor.stats.last_mismatch, 0);
+}
+
+/// A player carrying `weapons`, holding `weapon`, with `(ammo index, clip, reserve)` ammo.
+fn armed_with(weapons: &[i32], weapon: i32, ammo: &[(usize, i16, i16)]) -> PlayerState {
+    let mut ps = make_initial_player_state(Vec3::new(0.0, 0.0, 24.125));
+    ps.weapon = weapon;
+    for &w in weapons {
+        ps.weapons[(w / 32) as usize] |= 1 << (w % 32);
+    }
+    for &(index, clip, reserve) in ammo {
+        ps.ammoclip[index] = clip;
+        ps.ammo[index] = reserve;
+    }
+    ps
+}
+
+/// `ticks` commands holding `buttons` for the first `hold` ticks of every `period` with
+/// `weapon` selected.
+fn attack_cycles(ticks: i32, period: i32, hold: i32, weapon: u8) -> Vec<UserCmd> {
+    (1..=ticks)
+        .map(|tick| {
+            let buttons = if tick % period < hold {
+                Buttons::ATTACK
+            } else {
+                Buttons::empty()
+            };
+            cmd_at(
+                tick,
+                PmoveInput {
+                    buttons,
+                    ..PmoveInput::default()
+                },
+                weapon,
+            )
+        })
+        .collect()
+}
+
+/// Weapon differentials: `aimSpreadScaleFloat` is not networked, so a full replay resumes
+/// from the integer `aimSpreadScale` exactly like the reference client; that fraction is the
+/// only tolerated difference.
+const WEAPON_DIFF: DiffOptions = DiffOptions {
+    optimize: false,
+    spread_tolerance: 2,
+};
+
+#[test]
+fn differential_multiple_grenade_throws_match() {
+    const WP_GRENADE_LAUNCHER: i32 = 4;
+    let cm = flat_floor();
+    let initial = armed_with(&[WP_GRENADE_LAUNCHER], WP_GRENADE_LAUNCHER, &[(4, 4, 0)]);
+    // Cook for 320 ms and release, three times.
+    let cmds = attack_cycles(1200, 400, 40, WP_GRENADE_LAUNCHER as u8);
+    let run = run_differential("grenades", &cm, initial, &cmds, 10, WEAPON_DIFF);
+    let last = run.server.last().expect("ran");
+    assert!(last.ammoclip[4] <= 2, "several grenades thrown: {}", last.ammoclip[4]);
+}
+
+#[test]
+fn differential_multiple_rifle_grenades_match() {
+    const WP_CARBINE: i32 = 24;
+    const WP_M7: i32 = 38;
+    let cm = flat_floor();
+    let initial = armed_with(&[WP_CARBINE, WP_M7], WP_M7, &[(24, 8, 24), (38, 4, 0)]);
+    let cmds = attack_cycles(1200, 300, 30, WP_M7 as u8);
+    let run = run_differential("rifle_grenades", &cm, initial, &cmds, 10, WEAPON_DIFF);
+    let last = run.server.last().expect("ran");
+    assert!(last.ammoclip[38] < 4, "rifle grenades fired: {}", last.ammoclip[38]);
+}
+
+#[test]
+fn differential_empty_clip_scoped_rifle_unscope_timing_matches() {
+    const WP_K43: i32 = 31;
+    const WP_K43_SCOPE: i32 = 41;
+    let cm = flat_floor();
+    // Two rounds, no reserve: the scoped rifle runs dry while scoped.
+    let initial = armed_with(&[WP_K43, WP_K43_SCOPE], WP_K43_SCOPE, &[(31, 2, 0)]);
+    let cmds = attack_cycles(600, 600, 400, WP_K43_SCOPE as u8);
+    let run = run_differential("scoped_empty", &cm, initial, &cmds, 10, WEAPON_DIFF);
+    assert_eq!(run.server.last().expect("ran").ammoclip[31], 0, "clip emptied");
+}
+
+#[test]
+fn differential_medic_adrenaline_sprint_matches() {
+    let cm = flat_floor();
+    let sprint: Vec<UserCmd> = (1..=300)
+        .map(|tick| {
+            cmd_at(
+                tick,
+                PmoveInput {
+                    buttons: Buttons::SPRINT,
+                    forward_move: 127,
+                    ..PmoveInput::default()
+                },
+                0,
+            )
+        })
+        .collect();
+    let mut adrenaline = make_initial_player_state(Vec3::new(0.0, 0.0, 24.125));
+    adrenaline.powerups[PW_ADRENALINE] = T0 + 10_000;
+    let run = run_differential(
+        "adrenaline",
+        &cm,
+        adrenaline,
+        &sprint,
+        10,
+        DiffOptions::default(),
+    );
+    let last = run.server.last().expect("ran");
+    assert_eq!(
+        i32::from(last.stats[STAT_SPRINTTIME]),
+        MAX_SPRINT_TIME,
+        "adrenaline sprint never tires"
+    );
+    // Control: the same sprint without adrenaline drains stamina.
+    let tired = run_differential(
+        "no_adrenaline",
+        &cm,
+        make_initial_player_state(Vec3::new(0.0, 0.0, 24.125)),
+        &sprint,
+        10,
+        DiffOptions::default(),
+    );
+    let last = tired.server.last().expect("ran");
+    assert!(i32::from(last.stats[STAT_SPRINTTIME]) < MAX_SPRINT_TIME);
 }

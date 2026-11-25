@@ -9,6 +9,7 @@ pub mod engine_api;
 pub mod events;
 pub mod interp;
 pub mod items;
+pub mod lightstyles;
 pub mod locations;
 pub mod multiview;
 pub mod objectives;
@@ -39,8 +40,9 @@ pub use events::{
     decode_byte_dir,
 };
 pub use interp::{
-    DEFAULT_GRAVITY, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS, SOLID_BMODEL,
-    SnapshotInterpolator, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
+    DEFAULT_GRAVITY, EF_TAGCONNECT, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS,
+    SOLID_BMODEL, SnapshotInterpolator, angles_to_axis, attach_to_tag, axis_to_angles,
+    bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
     bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_ex,
     bg_evaluate_trajectory_with_gravity, decode_packed_solid_bounds, encode_packed_solid_bounds,
     entity_angles_at, entity_origin_at, interpolate_player_state, is_snapshot_teleport, lerp_angle,
@@ -76,7 +78,7 @@ pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
     UserCmdValue, unescape_unicode,
 };
-pub use view::{ViewInput, ViewOutput, ViewSettings, ViewState, hor_plus_fov};
+pub use view::{ViewHeightEvent, ViewInput, ViewOutput, ViewSettings, ViewState, hor_plus_fov};
 pub use weapons::{
     MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, ViewModelState, WEAPON_BANKS_MP, WeaponAnimState,
     WeaponCategory, WeaponDef, WeaponId, WeaponSelectConfig, WeaponSelectContext, WeaponSelection,
