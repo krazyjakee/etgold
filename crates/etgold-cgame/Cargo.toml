@@ -19,3 +19,5 @@ tracing.workspace = true
 
 [dev-dependencies]
 etgold-bsp.workspace = true
+# Live etlded harness / dm84 audit: mount the user's ET pk3s (tests and examples only).
+etgold-vfs.workspace = true
