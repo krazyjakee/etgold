@@ -59,6 +59,9 @@ impl Plugin for EtUiPlugin {
             .init_resource::<ConsoleState>()
             .init_resource::<SettingsDraft>()
             .init_resource::<WizardState>()
+            .init_resource::<vfs_assets::UiVfsImages>()
+            .init_resource::<fonts::EtVfsFonts>()
+            .init_resource::<hud::HudViewport>()
             .add_message::<LimboActionEvent>()
             .add_message::<ServerBrowserActionEvent>()
             .add_message::<VsayEvent>()
@@ -68,7 +71,12 @@ impl Plugin for EtUiPlugin {
             .add_message::<EtDataPathConfirmedEvent>()
             .add_systems(
                 Startup,
-                (hud::spawn_hud_system, wizard::init_wizard_scan_system),
+                (
+                    fonts::install_bevy_default_font_system,
+                    hud::spawn_hud_system,
+                    menu_backdrop::spawn_menu_backdrop_system,
+                    wizard::init_wizard_scan_system,
+                ),
             )
             .add_systems(
                 Update,
@@ -76,12 +84,25 @@ impl Plugin for EtUiPlugin {
                     dispatch_ui_console_commands_system.after(CmdSystems::Execute),
                     sync_gameplay_input_capture_system,
                     hud::update_hud_visibility_system,
-                    hud::update_hud_metrics_system,
-                    hud::update_hud_crosshair_system,
-                    hud::update_hud_feeds_system,
                     hud::handle_hud_interactive_input_system,
                     settings::capture_keybind_remap_system,
                 ),
+            )
+            .add_systems(
+                Update,
+                (
+                    vfs_assets::load_ui_vfs_assets_system,
+                    hud::update_hud_metrics_system,
+                    hud::update_hud_decor_system,
+                    hud::update_hud_crosshair_system,
+                    hud::update_hud_feeds_system,
+                    hud::layout_hud_system,
+                    hud::update_hud_bitmap_text_system,
+                    vfs_assets::apply_vfs_image_slots_system,
+                    menu_backdrop::update_menu_backdrop_system,
+                )
+                    .chain()
+                    .after(hud::handle_hud_interactive_input_system),
             )
             .add_systems(
                 EguiPrimaryContextPass,
@@ -105,6 +126,7 @@ fn apply_et_theme_once_system(mut contexts: EguiContexts, mut initialized: Local
     }
     if let Ok(ctx) = contexts.ctx_mut() {
         theme::apply_et_egui_theme(ctx);
+        fonts::install_egui_fonts(ctx);
         *initialized = true;
     }
 }

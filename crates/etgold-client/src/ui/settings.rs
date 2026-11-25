@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 use etgold_cvar::{ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
 
-use crate::input::{InputKey, InputSettings, KeyBindTable};
+use crate::input::{BindKeyInput, InputKey, InputSettings, KeyBindTable, PadKeyInput};
 use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays,
 };
@@ -307,9 +307,12 @@ fn is_safe_import_cvar(name: &str) -> bool {
     ALLOWED_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
-/// Captures the next pressed physical key or mouse button while the user is remapping a keybind.
+/// Captures the next pressed bindable key, mouse button, or `PAD0_*` gamepad button while the user
+/// is remapping a keybind. Keys come from [`BindKeyInput`], so the captured key honours the
+/// `in_physicalKeys` layout mode exactly like the live bind dispatcher.
 pub fn capture_keybind_remap_system(
-    keys: Res<ButtonInput<KeyCode>>,
+    bind_keys: Res<BindKeyInput>,
+    pad_keys: Res<PadKeyInput>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut draft: ResMut<SettingsDraft>,
     mut binds: ResMut<KeyBindTable>,
@@ -318,19 +321,26 @@ pub fn capture_keybind_remap_system(
         return;
     };
 
-    if keys.just_pressed(KeyCode::Escape) {
+    if bind_keys.keys.just_pressed(KeyCode::Escape) {
         draft.listening_for_command = None;
         return;
     }
 
-    if let Some(&code) = keys.get_just_pressed().next() {
-        binds.bind(InputKey::Key(code), target_cmd);
-        draft.listening_for_command = None;
-        return;
-    }
+    let captured = bind_keys
+        .keys
+        .get_just_pressed()
+        .next()
+        .map(|&code| InputKey::Key(code))
+        .or_else(|| {
+            mouse
+                .get_just_pressed()
+                .next()
+                .map(|&btn| InputKey::Mouse(btn))
+        })
+        .or_else(|| pad_keys.0.get_just_pressed().next().map(|&pad| InputKey::Pad(pad)));
 
-    if let Some(&btn) = mouse.get_just_pressed().next() {
-        binds.bind(InputKey::Mouse(btn), target_cmd);
+    if let Some(key) = captured {
+        binds.bind(key, target_cmd);
         draft.listening_for_command = None;
     }
 }

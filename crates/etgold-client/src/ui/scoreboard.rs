@@ -1,12 +1,51 @@
-//! Match Scoreboard (`Tab`), End-of-Round Awards, and Fireteam Squad Overlay (Issue #32).
+//! Match Scoreboard (`Tab`), End-of-Round Awards, and Fireteam Squad Overlay (Issues #32, #46).
+//!
+//! Layout follows the classic W:ET scoreboard: two Axis / Allies header cards with the stock
+//! faction flags (`gfx/limbo/flag_*`) and class icons (`gfx/limbo/ic_*`) loaded from the VFS,
+//! and the fireteam overlay at its stock `fireteam` HUD rectangle (`10, 10, 350x100` virtual).
+
+use std::collections::HashMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
 
 use crate::ui::state::{
-    FireteamViewModel, ScoreboardPlayer, ScoreboardViewModel, UiOverlays, UiScreen,
+    FireteamViewModel, PlayerClass, ScoreboardPlayer, ScoreboardViewModel, Team, UiOverlays,
+    UiScreen,
 };
 use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::vfs_assets::{
+    UiVfsImages, class_icon_path, egui_texture, fireteam_icon_path, team_flag_path,
+};
+use crate::ui::virtual_screen::{VRect, VirtualScreen};
+
+/// Stock `fireteam` HUD component rectangle (640x480 virtual).
+pub const FIRETEAM_RECT: VRect = VRect::new(10.0, 10.0, 350.0, 100.0);
+
+/// egui textures for stock VFS art used by the scoreboard / fireteam overlay.
+#[derive(Default)]
+struct SbIcons {
+    images: HashMap<&'static str, egui::TextureId>,
+    fireteam: Option<egui::TextureId>,
+}
+
+impl SbIcons {
+    fn get(&self, path: &str) -> Option<egui::TextureId> {
+        self.images.get(path).copied()
+    }
+
+    fn class(&self, class: PlayerClass) -> Option<egui::TextureId> {
+        self.get(class_icon_path(class))
+    }
+
+    fn flag(&self, team: Team) -> Option<egui::TextureId> {
+        team_flag_path(team).and_then(|p| self.get(p))
+    }
+}
+
+fn icon(ui: &mut egui::Ui, tex: egui::TextureId, size: f32) {
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, egui::vec2(size, size))));
+}
 
 /// Renders the match Scoreboard (`Tab`) and always-on Fireteam squad overlay in `UiScreen::InGame`.
 pub fn render_scoreboard_and_fireteam_system(
@@ -15,25 +54,46 @@ pub fn render_scoreboard_and_fireteam_system(
     overlays: Res<UiOverlays>,
     scoreboard: Res<ScoreboardViewModel>,
     fireteam: Res<FireteamViewModel>,
+    ui_images: Res<UiVfsImages>,
 ) {
     if *screen.get() != UiScreen::InGame {
         return;
+    }
+    let show_fireteam = fireteam.in_fireteam && !overlays.show_limbo;
+    if !show_fireteam && !overlays.show_scoreboard {
+        return;
+    }
+
+    let mut icons = SbIcons::default();
+    if !ui_images.is_empty() {
+        let paths = PlayerClass::ALL
+            .iter()
+            .map(|&c| class_icon_path(c))
+            .chain([Team::Axis, Team::Allies].into_iter().filter_map(team_flag_path));
+        for path in paths {
+            if let Some((tex, _)) = egui_texture(&mut contexts, &ui_images, path) {
+                icons.images.insert(path, tex);
+            }
+        }
+        icons.fireteam = fireteam_icon_path(&fireteam.fireteam_name)
+            .and_then(|p| egui_texture(&mut contexts, &ui_images, &p))
+            .map(|(tex, _)| tex);
     }
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
 
-    if fireteam.in_fireteam && !overlays.show_limbo {
-        render_fireteam_overlay(ctx, &fireteam);
+    if show_fireteam {
+        render_fireteam_overlay(ctx, &fireteam, &icons);
     }
 
     if overlays.show_scoreboard {
-        render_scoreboard_window(ctx, &scoreboard);
+        render_scoreboard_window(ctx, &scoreboard, &icons);
     }
 }
 
-fn render_scoreboard_window(ctx: &egui::Context, sb: &ScoreboardViewModel) {
+fn render_scoreboard_window(ctx: &egui::Context, sb: &ScoreboardViewModel, icons: &SbIcons) {
     egui::Window::new("SCOREBOARD")
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
@@ -63,21 +123,27 @@ fn render_scoreboard_window(ctx: &egui::Context, sb: &ScoreboardViewModel) {
             ui.columns(2, |cols| {
                 render_team_column(
                     &mut cols[0],
-                    &format!("AXIS ({} — Score {})", sb.axis_players.len(), sb.axis_score),
-                    egui_colors::ACCENT_CRIMSON,
+                    TeamCard {
+                        team: Team::Axis,
+                        name: "AXIS",
+                        score: sb.axis_score,
+                        accent: egui_colors::ACCENT_CRIMSON,
+                    },
                     &sb.axis_players,
                     "sb_axis_grid",
+                    icons,
                 );
                 render_team_column(
                     &mut cols[1],
-                    &format!(
-                        "ALLIES ({} — Score {})",
-                        sb.allies_players.len(),
-                        sb.allies_score
-                    ),
-                    egui_colors::ACCENT_ALLIES,
+                    TeamCard {
+                        team: Team::Allies,
+                        name: "ALLIES",
+                        score: sb.allies_score,
+                        accent: egui_colors::ACCENT_ALLIES,
+                    },
                     &sb.allies_players,
                     "sb_allies_grid",
+                    icons,
                 );
             });
 
@@ -128,13 +194,22 @@ fn render_scoreboard_window(ctx: &egui::Context, sb: &ScoreboardViewModel) {
         });
 }
 
+/// Military header card contents for one team column.
+struct TeamCard {
+    team: Team,
+    name: &'static str,
+    score: i32,
+    accent: egui::Color32,
+}
+
 fn render_team_column(
     ui: &mut egui::Ui,
-    header: &str,
-    accent: egui::Color32,
+    card: TeamCard,
     players: &[ScoreboardPlayer],
     grid_id: &str,
+    icons: &SbIcons,
 ) {
+    let accent = card.accent;
     egui::Frame::default()
         .fill(egui_colors::BG_ELEVATED)
         .stroke(egui::Stroke::new(1.0, accent))
@@ -142,7 +217,30 @@ fn render_team_column(
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(header).strong().color(accent));
+            ui.horizontal(|ui| {
+                if let Some(flag) = icons.flag(card.team) {
+                    icon(ui, flag, 28.0);
+                }
+                ui.label(
+                    egui::RichText::new(card.name)
+                        .strong()
+                        .size(18.0)
+                        .color(accent),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{} players", players.len()))
+                        .size(11.0)
+                        .color(egui_colors::TEXT_MUTED),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(card.score.to_string())
+                            .strong()
+                            .size(22.0)
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                });
+            });
         });
 
     ui.add_space(4.0);
@@ -189,11 +287,15 @@ fn render_team_column(
 
                     for p in players {
                         label_quake_colored(ui, &p.name);
-                        ui.label(
-                            egui::RichText::new(p.class.short_code())
-                                .monospace()
-                                .color(egui_colors::ACCENT_GOLD),
-                        );
+                        if let Some(tex) = icons.class(p.class) {
+                            icon(ui, tex, 16.0);
+                        } else {
+                            ui.label(
+                                egui::RichText::new(p.class.short_code())
+                                    .monospace()
+                                    .color(egui_colors::ACCENT_GOLD),
+                            );
+                        }
                         ui.label(egui::RichText::new(p.xp.to_string()).monospace());
                         let (ping_label, ping_color) = if p.is_bot {
                             ("BOT".to_owned(), egui_colors::TEXT_MUTED)
@@ -225,27 +327,41 @@ fn render_team_column(
         });
 }
 
-fn render_fireteam_overlay(ctx: &egui::Context, ft: &FireteamViewModel) {
+fn render_fireteam_overlay(ctx: &egui::Context, ft: &FireteamViewModel, icons: &SbIcons) {
+    // Stock `fireteam` component rectangle, top-left anchored like the bevy_ui HUD.
+    let screen = ctx.content_rect();
+    let vs = VirtualScreen::new(screen.width(), screen.height(), 1.0);
+    let rect = vs.to_screen_auto(FIRETEAM_RECT);
+    let text_scale = (vs.scale / 2.0).clamp(0.6, 2.0);
     egui::Area::new(egui::Id::new("etgold_fireteam_overlay"))
-        .fixed_pos(egui::pos2(18.0, 18.0))
+        .fixed_pos(egui::pos2(screen.min.x + rect.x, screen.min.y + rect.y))
         .order(egui::Order::Middle)
         .show(ctx, |ui| {
+            ui.set_max_width(rect.w);
             egui::Frame::default()
-                .fill(egui::Color32::from_rgba_unmultiplied(0x16, 0x1b, 0x14, 215))
-                .stroke(egui::Stroke::new(1.0, egui_colors::BORDER_GUNMETAL))
-                .corner_radius(2.0)
-                .inner_margin(egui::Margin::same(8))
+                .fill(egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128))
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    egui::Color32::from_rgba_unmultiplied(128, 128, 128, 128),
+                ))
+                .corner_radius(0.0)
+                .inner_margin(egui::Margin::same(4))
                 .show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "FIRETEAM • {}",
-                            ft.fireteam_name.to_ascii_uppercase()
-                        ))
-                        .strong()
-                        .size(11.5)
-                        .color(egui_colors::ACCENT_GOLD),
-                    );
-                    ui.separator();
+                    ui.set_width(rect.w - 8.0);
+                    ui.horizontal(|ui| {
+                        if let Some(tex) = icons.fireteam {
+                            icon(ui, tex, 14.0 * text_scale);
+                        }
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "FIRETEAM: {}",
+                                ft.fireteam_name.to_ascii_uppercase()
+                            ))
+                            .strong()
+                            .size(11.0 * text_scale)
+                            .color(egui_colors::ACCENT_GOLD),
+                        );
+                    });
 
                     for member in &ft.members {
                         let hp_frac = (member.health as f32 / member.max_health.max(1) as f32)
@@ -261,24 +377,30 @@ fn render_fireteam_overlay(ctx: &egui::Context, ft: &FireteamViewModel) {
                         ui.horizontal(|ui| {
                             let prefix = if member.is_leader { "★" } else { " " };
                             ui.label(
-                                egui::RichText::new(format!(
-                                    "{prefix}[{}]",
-                                    member.class.short_code()
-                                ))
-                                .monospace()
-                                .size(11.0)
-                                .color(egui_colors::ACCENT_GOLD),
+                                egui::RichText::new(prefix)
+                                    .size(11.0 * text_scale)
+                                    .color(egui_colors::ACCENT_GOLD),
                             );
+                            if let Some(tex) = icons.class(member.class) {
+                                icon(ui, tex, 14.0 * text_scale);
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(member.class.short_code())
+                                        .monospace()
+                                        .size(11.0 * text_scale)
+                                        .color(egui_colors::ACCENT_GOLD),
+                                );
+                            }
                             label_quake_colored(ui, &member.name);
                             ui.label(
                                 egui::RichText::new(format!("{} HP", member.health.max(0)))
                                     .monospace()
-                                    .size(11.0)
+                                    .size(11.0 * text_scale)
                                     .color(hp_color),
                             );
                             ui.label(
                                 egui::RichText::new(format!("@ {}", member.location))
-                                    .size(11.0)
+                                    .size(11.0 * text_scale)
                                     .color(egui_colors::TEXT_MUTED),
                             );
                         });

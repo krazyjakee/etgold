@@ -1,0 +1,652 @@
+//! Runtime loading of stock W:ET HUD / menu art (`gfx/hud/*`, `gfx/2d/*`, `ui/assets/*`, ...)
+//! and `fonts/*.dat` glyph atlases straight from the user's mounted VFS (Issues #44, #46).
+//!
+//! Nothing here is bundled: every image is read from the user's own `pak0.pk3` (or a mod
+//! override) when a [`MapVfsResource`] is mounted. Missing files simply leave the slot empty
+//! and the procedural `bevy_ui` / egui fallback visible.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
+use etgold_vfs::Vfs;
+use image::{ImageFormat, RgbaImage};
+
+use crate::render::MapVfsResource;
+use crate::ui::fonts::{ET_HUD_FONT_DAT, EtVfsFonts, LoadedEtFont, parse_et_font_dat};
+use crate::ui::state::{PlayerClass, Team};
+
+/// Image extensions searched (in Q3 / W:ET priority order) for extension-less shader names.
+pub const IMAGE_EXTENSIONS: [&str; 4] = ["tga", "jpg", "jpeg", "png"];
+
+/// Every stock HUD / menu image the UI may display (extension-less, like shader names).
+pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
+    // Bottom-left / bottom-right vitals.
+    "gfx/hud/ic_health",
+    "gfx/hud/ic_stamina",
+    "gfx/hud/ic_power",
+    "ui/assets/hudsprint",
+    // Popup messages / kill feed.
+    "gfx/hud/pm_death",
+    "gfx/hud/pm_constallied",
+    "gfx/hud/pm_constaxis",
+    // Fireteam letters.
+    "gfx/hud/fireteam/fireteam1",
+    "gfx/hud/fireteam/fireteam2",
+    "gfx/hud/fireteam/fireteam3",
+    "gfx/hud/fireteam/fireteam4",
+    "gfx/hud/fireteam/fireteam5",
+    "gfx/hud/fireteam/fireteam6",
+    // Rank insignia (rank 1..=10 -> rank2..rank11).
+    "gfx/hud/ranks/rank2",
+    "gfx/hud/ranks/rank3",
+    "gfx/hud/ranks/rank4",
+    "gfx/hud/ranks/rank5",
+    "gfx/hud/ranks/rank6",
+    "gfx/hud/ranks/rank7",
+    "gfx/hud/ranks/rank8",
+    "gfx/hud/ranks/rank9",
+    "gfx/hud/ranks/rank10",
+    "gfx/hud/ranks/rank11",
+    // Compass ring + rotating dial.
+    "gfx/2d/compass",
+    "gfx/2d/compass2",
+    // `cg_drawCrosshair` 0..9 (+ `_alt` overlay layers).
+    "gfx/2d/crosshaira",
+    "gfx/2d/crosshairb",
+    "gfx/2d/crosshairc",
+    "gfx/2d/crosshaird",
+    "gfx/2d/crosshaire",
+    "gfx/2d/crosshairf",
+    "gfx/2d/crosshairg",
+    "gfx/2d/crosshairh",
+    "gfx/2d/crosshairi",
+    "gfx/2d/crosshairj",
+    "gfx/2d/crosshaira_alt",
+    "gfx/2d/crosshairb_alt",
+    "gfx/2d/crosshairf_alt",
+    "gfx/2d/crosshairg_alt",
+    "gfx/2d/crosshairh_alt",
+    "gfx/2d/crosshairi_alt",
+    "gfx/2d/crosshairj_alt",
+    // Class / team emblems.
+    "gfx/limbo/ic_soldier",
+    "gfx/limbo/ic_medic",
+    "gfx/limbo/ic_engineer",
+    "gfx/limbo/ic_fieldops",
+    "gfx/limbo/ic_covertops",
+    "gfx/limbo/flag_axis",
+    "gfx/limbo/flag_allied",
+    // Weapon silhouettes.
+    "icons/iconw_knife_1_select",
+    "icons/iconw_luger_1_select",
+    "icons/iconw_colt_1_select",
+    "icons/iconw_silencer_1_select",
+    "icons/iconw_MP40_1_select",
+    "icons/iconw_thompson_1_select",
+    "icons/iconw_sten_1_select",
+    "icons/iconw_fg42_1_select",
+    "icons/iconw_m1_garand_1_select",
+    "icons/iconw_m1_garand_gren_1_select",
+    "icons/iconw_mauser_1_select",
+    "icons/iconw_kar98_1_select",
+    "icons/iconw_kar98_gren_1_select",
+    "icons/iconw_panzerfaust_1_select",
+    "icons/iconw_flamethrower_1_select",
+    "icons/iconw_mg42_1_select",
+    "icons/iconw_browning_1_select",
+    "icons/iconw_mortar_1_select",
+    "icons/iconw_syringe_1_select",
+    "icons/iconw_syringe2_1_select",
+    "icons/iconw_medheal_select",
+    "icons/iconw_ammopack_1_select",
+    "icons/iconw_pliers_1_select",
+    "icons/iconw_dynamite_1_select",
+    "icons/iconw_landmine_1_select",
+    "icons/iconw_satchel_1_select",
+    "icons/iconw_radio_1_select",
+    "icons/iconw_smokegrenade_1_select",
+    "icons/iconw_binoculars_1_select",
+    "icons/iconw_grenade_1_select",
+    "icons/iconw_pineapple_1_select",
+    // Main menu backdrop (`ui/main.menu` / `global.menu`).
+    "ui/assets/clouds",
+    "ui/assets/background_mask",
+    "ui/assets/blackgrad",
+    "ui/assets/et_logo_huge",
+];
+
+/// Normalizes a VFS image key: forward slashes, lowercase, no extension, no leading `/`.
+#[must_use]
+pub fn image_key(path: &str) -> String {
+    let path = path.trim().replace('\\', "/");
+    let path = path.trim_start_matches('/');
+    let stem = match path.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty()
+                && !ext.contains('/')
+                && IMAGE_EXTENSIONS
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(ext)) =>
+        {
+            stem
+        }
+        _ => path,
+    };
+    stem.to_ascii_lowercase()
+}
+
+/// Candidate VFS file names for an image reference, in lookup order: the exact path first (if
+/// it already has a known extension), then the extension-less stem with each of
+/// [`IMAGE_EXTENSIONS`] (Q3 `R_FindImageFile` behaviour, so a `.jpg` mod override still loads).
+#[must_use]
+pub fn candidate_image_paths(path: &str) -> Vec<String> {
+    let clean = path.trim().replace('\\', "/");
+    let clean = clean.trim_start_matches('/');
+    if clean.is_empty() {
+        return Vec::new();
+    }
+    let has_ext = clean.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && !ext.contains('/')
+            && IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(ext))
+    });
+    let stem = if has_ext {
+        clean.rsplit_once('.').map_or(clean, |(stem, _)| stem)
+    } else {
+        clean
+    };
+
+    let mut out = Vec::with_capacity(IMAGE_EXTENSIONS.len() + 1);
+    if has_ext {
+        out.push(clean.to_owned());
+    }
+    for ext in IMAGE_EXTENSIONS {
+        let candidate = format!("{stem}.{ext}");
+        if !out.iter().any(|c| c.eq_ignore_ascii_case(&candidate)) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+/// Resolves an image reference to the first candidate that `exists` in the VFS.
+#[must_use]
+pub fn resolve_image_path(path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    candidate_image_paths(path).into_iter().find(|p| exists(p))
+}
+
+/// Stock class icon (`gfx/limbo/ic_*`) for a player class.
+#[must_use]
+pub const fn class_icon_path(class: PlayerClass) -> &'static str {
+    match class {
+        PlayerClass::Soldier => "gfx/limbo/ic_soldier",
+        PlayerClass::Medic => "gfx/limbo/ic_medic",
+        PlayerClass::Engineer => "gfx/limbo/ic_engineer",
+        PlayerClass::FieldOps => "gfx/limbo/ic_fieldops",
+        PlayerClass::CovertOps => "gfx/limbo/ic_covertops",
+    }
+}
+
+/// Stock team flag emblem (`gfx/limbo/flag_*`).
+#[must_use]
+pub const fn team_flag_path(team: Team) -> Option<&'static str> {
+    match team {
+        Team::Axis => Some("gfx/limbo/flag_axis"),
+        Team::Allies => Some("gfx/limbo/flag_allied"),
+        Team::Spectator => None,
+    }
+}
+
+/// Rank insignia for rank index `1..=10` (`gfx/hud/ranks/rank{rank+1}`); Private has none.
+#[must_use]
+pub fn rank_icon_path(rank: u8) -> Option<String> {
+    (1..=10)
+        .contains(&rank)
+        .then(|| format!("gfx/hud/ranks/rank{}", rank + 1))
+}
+
+/// Fireteam letter icon (`Alpha` -> `fireteam1` ... `Foxtrot` -> `fireteam6`).
+#[must_use]
+pub fn fireteam_icon_path(name: &str) -> Option<String> {
+    const NAMES: [&str; 6] = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"];
+    let lower = name.trim().to_ascii_lowercase();
+    NAMES
+        .iter()
+        .position(|n| lower.starts_with(n))
+        .map(|idx| format!("gfx/hud/fireteam/fireteam{}", idx + 1))
+}
+
+/// `cg_drawCrosshair` value to the stock crosshair shader (`crosshaira`..`crosshairj`).
+/// Negative values disable the crosshair.
+#[must_use]
+pub fn crosshair_path(draw_crosshair: i32) -> Option<String> {
+    (draw_crosshair >= 0).then(|| {
+        let letter = char::from(b'a' + (draw_crosshair.rem_euclid(10)) as u8);
+        format!("gfx/2d/crosshair{letter}")
+    })
+}
+
+/// Weapon silhouette (`icons/iconw_*_select`) for a HUD weapon display name.
+#[must_use]
+pub fn weapon_icon_path(weapon_name: &str) -> Option<&'static str> {
+    let n = weapon_name.to_ascii_lowercase();
+    let n = n.as_str();
+    let has = |needle: &str| n.contains(needle);
+    let path = if n.is_empty() {
+        return None;
+    } else if has("knife") {
+        "icons/iconw_knife_1_select"
+    } else if has("silenced") {
+        "icons/iconw_silencer_1_select"
+    } else if has("luger") {
+        "icons/iconw_luger_1_select"
+    } else if has("colt") {
+        "icons/iconw_colt_1_select"
+    } else if has("mp 40") || has("mp40") {
+        "icons/iconw_MP40_1_select"
+    } else if has("thompson") {
+        "icons/iconw_thompson_1_select"
+    } else if has("sten") {
+        "icons/iconw_sten_1_select"
+    } else if has("fg 42") || has("fg42") {
+        "icons/iconw_fg42_1_select"
+    } else if has("m7") {
+        "icons/iconw_m1_garand_gren_1_select"
+    } else if has("gpg40") {
+        "icons/iconw_kar98_gren_1_select"
+    } else if has("garand") {
+        "icons/iconw_m1_garand_1_select"
+    } else if has("k43") {
+        "icons/iconw_mauser_1_select"
+    } else if has("kar98") {
+        "icons/iconw_kar98_1_select"
+    } else if has("panzer") {
+        "icons/iconw_panzerfaust_1_select"
+    } else if has("flamethrower") {
+        "icons/iconw_flamethrower_1_select"
+    } else if has("mg42") {
+        "icons/iconw_mg42_1_select"
+    } else if has("browning") {
+        "icons/iconw_browning_1_select"
+    } else if has("mortar") {
+        "icons/iconw_mortar_1_select"
+    } else if has("adrenaline") {
+        "icons/iconw_syringe2_1_select"
+    } else if has("syringe") {
+        "icons/iconw_syringe_1_select"
+    } else if has("medpack") || has("medkit") {
+        "icons/iconw_medheal_select"
+    } else if has("ammo") {
+        "icons/iconw_ammopack_1_select"
+    } else if has("pliers") {
+        "icons/iconw_pliers_1_select"
+    } else if has("dynamite") {
+        "icons/iconw_dynamite_1_select"
+    } else if has("landmine") {
+        "icons/iconw_landmine_1_select"
+    } else if has("detonator") {
+        "icons/iconw_radio_1_select"
+    } else if has("satchel") {
+        "icons/iconw_satchel_1_select"
+    } else if has("smoke") || has("airstrike") {
+        "icons/iconw_smokegrenade_1_select"
+    } else if has("binoc") {
+        "icons/iconw_binoculars_1_select"
+    } else if has("allied grenade") {
+        "icons/iconw_pineapple_1_select"
+    } else if has("grenade") {
+        "icons/iconw_grenade_1_select"
+    } else {
+        return None;
+    };
+    Some(path)
+}
+
+/// One decoded VFS image uploaded as a Bevy [`Image`] asset.
+#[derive(Debug, Clone)]
+pub struct UiVfsImage {
+    /// Strong asset handle.
+    pub handle: Handle<Image>,
+    /// Source pixel size.
+    pub size: UVec2,
+}
+
+/// Stock UI images decoded from the currently mounted VFS (keyed by [`image_key`]).
+#[derive(Resource, Debug, Default)]
+pub struct UiVfsImages {
+    images: HashMap<String, UiVfsImage>,
+    /// Address of the mounted `Arc<Vfs>` the images were loaded from (remount detection).
+    source: Option<usize>,
+}
+
+impl UiVfsImages {
+    /// Returns the loaded image for `path` (any extension / case), if present in the VFS.
+    #[must_use]
+    pub fn get(&self, path: &str) -> Option<&UiVfsImage> {
+        if path.is_empty() {
+            return None;
+        }
+        self.images.get(&image_key(path))
+    }
+
+    /// `true` if `path` was found and decoded.
+    #[must_use]
+    pub fn contains(&self, path: &str) -> bool {
+        self.get(path).is_some()
+    }
+
+    /// Number of loaded images.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.images.len()
+    }
+
+    /// `true` if no VFS art is loaded (procedural fallback everywhere).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.images.is_empty()
+    }
+
+    /// Registers an image (used by the loader and tests).
+    pub fn insert(&mut self, path: &str, image: UiVfsImage) {
+        self.images.insert(image_key(path), image);
+    }
+}
+
+/// Decodes `.tga` / `.jpg` / `.png` bytes to RGBA8 (TGA has no magic, so use the extension).
+#[must_use]
+pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
+    if let Some((_, ext)) = path.rsplit_once('.')
+        && let Some(format) = ImageFormat::from_extension(ext)
+        && let Ok(img) = image::load_from_memory_with_format(bytes, format)
+    {
+        return Some(img.to_rgba8());
+    }
+    image::load_from_memory(bytes).ok().map(|img| img.to_rgba8())
+}
+
+/// Uploads decoded RGBA pixels as a linear-filtered sRGB UI image.
+fn upload_rgba(images: &mut Assets<Image>, rgba: RgbaImage) -> UiVfsImage {
+    let size = UVec2::new(rgba.width(), rgba.height());
+    let mut image = Image::new(
+        Extent3d {
+            width: size.x.max(1),
+            height: size.y.max(1),
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba.into_raw(),
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    UiVfsImage {
+        handle: images.add(image),
+        size,
+    }
+}
+
+/// Reads, decodes, and uploads one VFS image reference.
+pub fn load_vfs_image(vfs: &Vfs, path: &str, images: &mut Assets<Image>) -> Option<UiVfsImage> {
+    let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
+    let bytes = vfs.read_bytes(&resolved).ok()?;
+    let rgba = decode_rgba(&bytes, &resolved)?;
+    Some(upload_rgba(images, rgba))
+}
+
+/// Loads a Q3/W:ET `fonts/*.dat` glyph table and its `.tga` atlas pages from the VFS.
+pub fn load_vfs_font(
+    vfs: &Vfs,
+    dat_path: &str,
+    images: &mut Assets<Image>,
+) -> Option<LoadedEtFont> {
+    let bytes = vfs.read_bytes(dat_path).ok()?;
+    let info = parse_et_font_dat(&bytes)?;
+    let mut pages = Vec::new();
+    for page in info.pages() {
+        let image = load_vfs_image(vfs, &page, images)?;
+        pages.push((image.handle, image.size));
+    }
+    Some(LoadedEtFont { info, pages })
+}
+
+/// (Re)loads every stock UI image and the HUD glyph font whenever the mounted VFS changes.
+pub fn load_ui_vfs_assets_system(
+    vfs: Option<Res<MapVfsResource>>,
+    mut images: ResMut<Assets<Image>>,
+    mut ui_images: ResMut<UiVfsImages>,
+    mut fonts: ResMut<EtVfsFonts>,
+) {
+    let source = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
+    if source == ui_images.source {
+        return;
+    }
+
+    ui_images.images.clear();
+    ui_images.source = source;
+    fonts.hud = None;
+
+    let Some(vfs) = vfs else {
+        return;
+    };
+    for path in UI_VFS_IMAGE_PATHS {
+        if let Some(image) = load_vfs_image(&vfs.vfs, path, &mut images) {
+            ui_images.insert(path, image);
+        }
+    }
+    fonts.hud = load_vfs_font(&vfs.vfs, ET_HUD_FONT_DAT, &mut images);
+    info!(
+        "UI: loaded {}/{} stock HUD/menu images from VFS (HUD glyph font: {})",
+        ui_images.len(),
+        UI_VFS_IMAGE_PATHS.len(),
+        if fonts.hud.is_some() {
+            ET_HUD_FONT_DAT
+        } else {
+            "bundled fallback"
+        }
+    );
+}
+
+/// `bevy_ui` image node fed from a VFS image (hidden while the image is missing).
+#[derive(Component, Debug, Clone, PartialEq, Eq, Default)]
+pub struct VfsImageSlot {
+    /// Extension-less VFS path (empty = hidden).
+    pub path: String,
+}
+
+impl VfsImageSlot {
+    /// Creates a slot for `path`.
+    #[must_use]
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+/// Procedural fallback node shown only while the VFS image at `path` is missing.
+#[derive(Component, Debug, Clone, PartialEq, Eq, Default)]
+pub struct VfsFallback {
+    /// Extension-less VFS path whose absence reveals this node.
+    pub path: String,
+}
+
+impl VfsFallback {
+    /// Creates a fallback bound to `path`.
+    #[must_use]
+    pub fn new(path: impl Into<String>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+/// Bundle for a stretched VFS image slot (initially invisible until the image resolves).
+#[must_use]
+pub fn vfs_image_bundle(path: impl Into<String>) -> (VfsImageSlot, ImageNode, Visibility) {
+    (
+        VfsImageSlot::new(path),
+        ImageNode {
+            color: Color::WHITE,
+            image_mode: NodeImageMode::Stretch,
+            ..default()
+        },
+        Visibility::Hidden,
+    )
+}
+
+/// Binds [`VfsImageSlot`] images and toggles [`VfsFallback`] nodes.
+#[allow(clippy::type_complexity)]
+pub fn apply_vfs_image_slots_system(
+    ui_images: Res<UiVfsImages>,
+    mut slots: Query<(Ref<VfsImageSlot>, &mut ImageNode, &mut Visibility), Without<VfsFallback>>,
+    mut fallbacks: Query<(Ref<VfsFallback>, &mut Visibility), Without<VfsImageSlot>>,
+) {
+    let force = ui_images.is_changed();
+    for (slot, mut node, mut vis) in &mut slots {
+        if !force && !slot.is_changed() {
+            continue;
+        }
+        match ui_images.get(&slot.path) {
+            Some(image) => {
+                if node.image != image.handle {
+                    node.image = image.handle.clone();
+                }
+                vis.set_if_neq(Visibility::Inherited);
+            }
+            None => {
+                vis.set_if_neq(Visibility::Hidden);
+            }
+        }
+    }
+    for (fallback, mut vis) in &mut fallbacks {
+        if !force && !fallback.is_changed() {
+            continue;
+        }
+        let target = if ui_images.contains(&fallback.path) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        vis.set_if_neq(target);
+    }
+}
+
+/// Registers (once) and returns the egui texture id for a VFS image, if loaded.
+pub fn egui_texture(
+    contexts: &mut EguiContexts,
+    ui_images: &UiVfsImages,
+    path: &str,
+) -> Option<(egui::TextureId, egui::Vec2)> {
+    let image = ui_images.get(path)?;
+    let id = contexts.add_image(EguiTextureHandle::Strong(image.handle.clone()));
+    Some((id, egui::vec2(image.size.x as f32, image.size.y as f32)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_key_strips_known_extensions_and_case() {
+        assert_eq!(image_key("gfx/hud/IC_Health.TGA"), "gfx/hud/ic_health");
+        assert_eq!(image_key("\\icons\\iconw_MP40_1_select"), "icons/iconw_mp40_1_select");
+        assert_eq!(
+            image_key("ui/assets/portraits/axis_win_flag.jpg"),
+            "ui/assets/portraits/axis_win_flag"
+        );
+        // Unknown extensions / dotted directories are kept.
+        assert_eq!(image_key("models/v1.0/skin"), "models/v1.0/skin");
+        assert_eq!(image_key("fonts/ariblk_27.dat"), "fonts/ariblk_27.dat");
+    }
+
+    #[test]
+    fn candidates_try_exact_then_all_extensions() {
+        assert_eq!(
+            candidate_image_paths("gfx/2d/compass"),
+            vec![
+                "gfx/2d/compass.tga",
+                "gfx/2d/compass.jpg",
+                "gfx/2d/compass.jpeg",
+                "gfx/2d/compass.png"
+            ]
+        );
+        let with_ext = candidate_image_paths("ui/assets/clouds.jpg");
+        assert_eq!(with_ext[0], "ui/assets/clouds.jpg");
+        assert_eq!(with_ext.len(), 4);
+        assert!(with_ext.contains(&"ui/assets/clouds.tga".to_owned()));
+        assert!(candidate_image_paths("  ").is_empty());
+    }
+
+    #[test]
+    fn resolve_prefers_tga_but_accepts_jpg_override() {
+        let only_jpg = |p: &str| p == "gfx/hud/ic_health.jpg";
+        assert_eq!(
+            resolve_image_path("gfx/hud/ic_health", only_jpg).as_deref(),
+            Some("gfx/hud/ic_health.jpg")
+        );
+        let both = |p: &str| p.ends_with(".tga") || p.ends_with(".jpg");
+        assert_eq!(
+            resolve_image_path("gfx/hud/ic_health", both).as_deref(),
+            Some("gfx/hud/ic_health.tga")
+        );
+        assert_eq!(resolve_image_path("gfx/hud/missing", |_| false), None);
+    }
+
+    #[test]
+    fn hud_icon_path_helpers() {
+        assert_eq!(class_icon_path(PlayerClass::FieldOps), "gfx/limbo/ic_fieldops");
+        assert_eq!(team_flag_path(Team::Axis), Some("gfx/limbo/flag_axis"));
+        assert_eq!(team_flag_path(Team::Spectator), None);
+        assert_eq!(rank_icon_path(0), None);
+        assert_eq!(rank_icon_path(1).as_deref(), Some("gfx/hud/ranks/rank2"));
+        assert_eq!(rank_icon_path(10).as_deref(), Some("gfx/hud/ranks/rank11"));
+        assert_eq!(rank_icon_path(11), None);
+        assert_eq!(fireteam_icon_path("Charlie").as_deref(), Some("gfx/hud/fireteam/fireteam3"));
+        assert_eq!(fireteam_icon_path("Zulu"), None);
+        assert_eq!(crosshair_path(0).as_deref(), Some("gfx/2d/crosshaira"));
+        assert_eq!(crosshair_path(13).as_deref(), Some("gfx/2d/crosshaird"));
+        assert_eq!(crosshair_path(-1), None);
+    }
+
+    #[test]
+    fn weapon_names_map_to_stock_icons() {
+        assert_eq!(weapon_icon_path("MP 40"), Some("icons/iconw_MP40_1_select"));
+        assert_eq!(weapon_icon_path("Silenced Luger"), Some("icons/iconw_silencer_1_select"));
+        assert_eq!(
+            weapon_icon_path("M7 Rifle Grenade"),
+            Some("icons/iconw_m1_garand_gren_1_select")
+        );
+        assert_eq!(weapon_icon_path("M1 Garand Scoped"), Some("icons/iconw_m1_garand_1_select"));
+        assert_eq!(weapon_icon_path("K43 Scoped"), Some("icons/iconw_mauser_1_select"));
+        assert_eq!(weapon_icon_path("Mobile MG42 (Bipod)"), Some("icons/iconw_mg42_1_select"));
+        assert_eq!(weapon_icon_path("Allied Grenade"), Some("icons/iconw_pineapple_1_select"));
+        assert_eq!(weapon_icon_path("Axis Grenade"), Some("icons/iconw_grenade_1_select"));
+        assert_eq!(weapon_icon_path(""), None);
+        assert_eq!(weapon_icon_path("Railgun"), None);
+        // Every mapped icon is part of the preload list.
+        for name in ["Knife", "Thompson", "Panzerfaust", "Satchel Detonator", "Binoculars"] {
+            let path = weapon_icon_path(name).unwrap();
+            assert!(UI_VFS_IMAGE_PATHS.contains(&path), "{path} not preloaded");
+        }
+    }
+
+    #[test]
+    fn lookup_is_extension_and_case_insensitive() {
+        let mut images = UiVfsImages::default();
+        images.insert(
+            "gfx/2d/Compass.tga",
+            UiVfsImage {
+                handle: Handle::default(),
+                size: UVec2::new(256, 256),
+            },
+        );
+        assert!(images.contains("gfx/2d/compass"));
+        assert!(images.contains("GFX/2D/COMPASS.TGA"));
+        assert!(!images.contains("gfx/2d/compass2"));
+        assert!(!images.contains(""));
+    }
+}
