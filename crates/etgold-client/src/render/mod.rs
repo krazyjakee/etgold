@@ -10,6 +10,7 @@ pub mod coords;
 pub mod freecam;
 pub mod lighting;
 pub mod material;
+pub mod models;
 pub mod presets;
 
 use bevy::prelude::*;
@@ -39,6 +40,10 @@ pub use material::{
     Q3MaterialBuildInputs, build_q3_enhanced_material, extract_q3_uniform,
     generate_procedural_normal_map, generate_procedural_roughness_map, map_alpha_mode,
     map_cull_mode, update_q3_materials_system,
+};
+pub use models::{
+    SkeletalCharacter, TagAttachment, evaluated_mesh_to_bevy_mesh, tag_transform_to_bevy,
+    update_skeletal_characters_system,
 };
 pub use presets::{
     PresetProfile, RenderSettings, VisualPreset, apply_preset_to_camera,
@@ -86,6 +91,7 @@ impl Plugin for EtRenderPlugin {
                     preset_hotkey_system,
                     apply_render_settings_system.after(preset_hotkey_system),
                     update_q3_materials_system.after(apply_render_settings_system),
+                    update_skeletal_characters_system,
                     freecam_movement_system,
                     pvs_visibility_system
                         .after(freecam_movement_system)
