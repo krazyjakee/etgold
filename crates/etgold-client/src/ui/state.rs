@@ -37,8 +37,6 @@ pub struct UiOverlays {
     pub show_console: bool,
     /// Settings modal window.
     pub show_settings: bool,
-    /// `vsay` quick-chat menu (`V`).
-    pub show_vsay: bool,
     /// Live lagometer / netgraph overlay.
     pub show_netgraph: bool,
     /// BSP / shader debug switches & entity inspector.
@@ -597,10 +595,8 @@ pub struct HudViewModel {
     pub chat_draft: String,
     /// Currently active callvote, if any.
     pub active_vote: Option<ActiveVote>,
-    /// Global HUD scale multiplier (`0.75..=1.5`).
+    /// Global HUD scale multiplier (`0.5..=2.0`).
     pub hud_scale: f32,
-    /// Currently selected `vsay` category (`None` = top-level menu).
-    pub vsay_category: Option<u8>,
     /// Timers, crosshair target, popups and hit / damage feedback (#90, #92, #93, #75).
     pub feedback: HudFeedback,
 }
@@ -636,7 +632,6 @@ impl Default for HudViewModel {
             chat_draft: String::new(),
             active_vote: None,
             hud_scale: 1.0,
-            vsay_category: None,
             feedback: HudFeedback::default(),
         }
     }
@@ -1407,15 +1402,6 @@ pub enum ServerBrowserActionEvent {
     ConnectTo(String),
     /// Cancel an active `.pk3` autodownload.
     CancelDownload,
-}
-
-/// Quick-chat `vsay` selection event (`V` menu).
-#[derive(Message, Debug, Clone, PartialEq, Eq)]
-pub struct VsayEvent {
-    /// Canonical W:ET `vsay_team` token (e.g. `"Medic"`, `"NeedAmmo"`, `"PathCleared"`).
-    pub code: String,
-    /// Display text.
-    pub text: String,
 }
 
 /// Local player callvote decision (`F1` / `F2`).

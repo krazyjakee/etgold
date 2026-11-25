@@ -213,6 +213,7 @@ pub fn ingame_menu_escape_system(
     mut overlays: ResMut<UiOverlays>,
     mut menu: ResMut<IngameMenuState>,
     draft: Option<Res<SettingsDraft>>,
+    quick_message: Option<Res<crate::ui::quickmessage::QuickMessageMenu>>,
 ) {
     if *screen.get() != UiScreen::InGame {
         if menu.open {
@@ -223,10 +224,10 @@ pub fn ingame_menu_escape_system(
     if !keys.just_pressed(KeyCode::Escape) {
         return;
     }
-    // Owned by the keybind remapper, chat prompt, vsay menu and console.
+    // Owned by the keybind remapper, chat prompt, quick-message menu and console.
     if draft.is_some_and(|d| d.listening_for_command.is_some())
         || overlays.show_chat_input
-        || overlays.show_vsay
+        || quick_message.is_some_and(|qm| qm.open.is_some())
         || overlays.show_console
     {
         return;
@@ -1241,9 +1242,13 @@ mod tests {
             IngamePage::Vote
         );
 
-        // Esc with the vsay menu open belongs to the HUD.
+        // Esc with the quick-message menu open belongs to quickmessage.rs.
         app.world_mut().resource_mut::<IngameMenuState>().close();
-        app.world_mut().resource_mut::<UiOverlays>().show_vsay = true;
+        app.world_mut()
+            .insert_resource(crate::ui::quickmessage::QuickMessageMenu {
+                open: Some("wm_quickmessage".to_owned()),
+                ..Default::default()
+            });
         press_esc(&mut app);
         assert!(!app.world().resource::<IngameMenuState>().open);
     }

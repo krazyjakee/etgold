@@ -37,7 +37,7 @@ use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::state::{
     ChatChannel, ChatSubmitEvent, CvarStore, GraphicsPreset, GraphicsPresetChangedEvent,
-    HudViewModel, Team, UiOverlays, UiScreen, VsayEvent,
+    HudViewModel, Team, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{self, egui_colors, et_button, et_ingame_frame, et_primary_button};
 use crate::ui::vfs_assets::{
@@ -47,90 +47,6 @@ use crate::ui::vfs_assets::{
 use crate::ui::virtual_screen::{
     HAnchor, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
 };
-
-/// Single quick-chat `vsay` leaf entry: `(hotkey_digit, canonical_code, display_text)`.
-pub type VsayItem = (u8, &'static str, &'static str);
-/// Quick-chat `vsay` category menu: `(hotkey_digit, category_label, items)`.
-pub type VsayCategory = (u8, &'static str, &'static [VsayItem]);
-
-/// Classic W:ET `vsay` quick-chat categories (`V` menu).
-pub const VSAY_CATEGORIES: &[VsayCategory] = &[
-    (
-        1,
-        "Statements",
-        &[
-            (1, "PathCleared", "Path cleared."),
-            (2, "EnemyWeak", "The enemy is weakened!"),
-            (3, "AllClear", "All clear."),
-            (4, "Incoming", "Incoming!"),
-            (5, "FireInTheHole", "Fire in the hole!"),
-            (6, "OnDefense", "I'm on defense."),
-            (7, "OnOffense", "I'm on offense."),
-        ],
-    ),
-    (
-        2,
-        "Requests",
-        &[
-            (1, "Medic", "I need a Medic!"),
-            (2, "NeedAmmo", "I need ammo!"),
-            (3, "NeedBackup", "I need backup!"),
-            (4, "NeedEngineer", "We need an Engineer!"),
-            (5, "CoverMe", "Cover me!"),
-            (6, "HoldFire", "Hold your fire!"),
-            (7, "WhereTo", "Where to?"),
-        ],
-    ),
-    (
-        3,
-        "Commands",
-        &[
-            (1, "FollowMe", "Follow me!"),
-            (2, "LetsGo", "Let's go!"),
-            (3, "Move", "Move!"),
-            (4, "ClearPath", "Clear the path!"),
-            (5, "DefendObjective", "Defend our objective!"),
-            (6, "DisarmDynamite", "Disarm the dynamite!"),
-            (7, "ClearMines", "Clear the mines!"),
-        ],
-    ),
-    (
-        4,
-        "Talk",
-        &[
-            (1, "Affirmative", "Yes!"),
-            (2, "Negative", "No!"),
-            (3, "Thanks", "Thanks a lot!"),
-            (4, "Welcome", "You're welcome."),
-            (5, "Sorry", "Sorry!"),
-            (6, "Oops", "Oops!"),
-        ],
-    ),
-    (
-        5,
-        "Global",
-        &[
-            (1, "Affirmative", "Affirmative!"),
-            (2, "Negative", "Negative!"),
-            (3, "Cheer", "Yeah!"),
-            (4, "GreatShot", "Great shot!"),
-            (5, "GoodGame", "Good game!"),
-            (6, "Hi", "Hi!"),
-        ],
-    ),
-    (
-        6,
-        "Objectives",
-        &[
-            (1, "CommandAcknowledged", "Command acknowledged."),
-            (2, "CommandCompleted", "Objective completed!"),
-            (3, "DestroyPrimary", "Destroy primary objective!"),
-            (4, "DestroySecondary", "Destroy secondary objective!"),
-            (5, "DestroyConstruction", "Destroy construction!"),
-            (6, "RepairVehicle", "Repair the vehicle!"),
-        ],
-    ),
-];
 
 /// Stock ET:Legacy default HUD component rectangles (`CG_setDefaultHudValues`, 640x480).
 pub mod layout {
@@ -164,8 +80,6 @@ pub mod layout {
     pub const POPUPS: VRect = VRect::new(4.0, 245.0, 422.0, 96.0);
     /// `votetext`.
     pub const VOTE: VRect = VRect::new(4.0, 202.0, 278.0, 28.0);
-    /// `vsay` quick-chat menu (`wm_quickmessage`).
-    pub const VSAY: VRect = VRect::new(4.0, 104.0, 220.0, 94.0);
     /// `chat`.
     pub const CHAT: VRect = VRect::new(165.0, 406.0, 364.0, 72.0);
     /// `messagemode` input line above the chat.
@@ -264,7 +178,6 @@ pub enum HudTextRole {
     CenterPrint,
     Vote,
     ChatInput,
-    Vsay,
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -280,7 +193,6 @@ pub enum HudPanelRole {
     Vote,
     CenterPrint,
     ChatInput,
-    Vsay,
     Overheat,
 }
 
@@ -808,28 +720,6 @@ fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
             hud_text("", TS_POPUP, Color::srgb(1.0, 1.0, 0.0), Justify::Left),
         ));
     });
-
-    // `vsay` quick-chat popup (`V`).
-    root.spawn((
-        HudPanelRole::Vsay,
-        HudComponentTag::new("vsay", layout::VSAY),
-        HudAnchor::auto(layout::VSAY),
-        Node {
-            position_type: PositionType::Absolute,
-            border: UiRect::all(Val::Px(1.0)),
-            padding: UiRect::all(Val::Px(4.0)),
-            ..default()
-        },
-        BackgroundColor(HUD_BG),
-        BorderColor::all(HUD_BORDER),
-        Visibility::Hidden,
-    ))
-    .with_children(|vsay| {
-        vsay.spawn((
-            HudTextRole::Vsay,
-            hud_text("", TS_CHAT, theme::TEXT_PARCHMENT, Justify::Left),
-        ));
-    });
 }
 
 fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
@@ -1247,12 +1137,6 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
             }
             format!("{}: {}_", overlays.chat_channel.label(), hud.chat_draft)
         }
-        HudTextRole::Vsay => {
-            if !overlays.show_vsay {
-                return None;
-            }
-            format_vsay_menu(hud.vsay_category)
-        }
     })
 }
 
@@ -1431,7 +1315,6 @@ pub fn update_hud_metrics_system(
             HudPanelRole::Vote => hud.active_vote.is_some(),
             HudPanelRole::CenterPrint => hud.center_print.is_some(),
             HudPanelRole::ChatInput => overlays.show_chat_input,
-            HudPanelRole::Vsay => overlays.show_vsay,
             HudPanelRole::Overheat => hud.weapon_heat > 0.001,
         };
         vis.set_if_neq(if show {
@@ -1507,15 +1390,24 @@ pub fn update_hud_decor_system(
     }
 }
 
+/// Converts virtual crosshair units (`640x480` space) into Bevy UI logical pixels,
+/// matching [`layout_hud_system`] by scaling via [`VirtualScreen`] and dividing by [`UiScale`].
+#[must_use]
+pub fn crosshair_px_scale(vs: &VirtualScreen, ui_scale: f32) -> f32 {
+    vs.scale / ui_scale.max(0.01)
+}
+
 /// Updates the procedural crosshair: the ET:Legacy custom crosshair (`cg_customCrosshair`,
 /// outlined / rounded arms and dot, spread coefficient) or, when the stock
 /// `cg_drawCrosshair` image is missing, the fallback arms + dot. The hitmarker is driven by
 /// [`crate::ui::damage`].
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_crosshair_system(
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     ui_images: Res<UiVfsImages>,
+    viewport: Res<HudViewport>,
+    ui_scale: Res<UiScale>,
     mut arms: Query<
         (
             &HudCrosshairArm,
@@ -1546,6 +1438,7 @@ pub fn update_hud_crosshair_system(
         hud.feedback.aim_spread,
         hud.feedback.airborne,
     );
+    let px = crosshair_px_scale(&viewport.0, ui_scale.0);
     let rgba = |c: [f32; 4]| Color::srgba(c[0], c[1], c[2], c[3]);
     let show = |on: bool| {
         if on {
@@ -1557,13 +1450,13 @@ pub fn update_hud_crosshair_system(
 
     if let Some(style) = custom {
         let (w, len, o) = (
-            style.cross_width,
-            style.cross_length,
-            style.cross_outline_width,
+            style.cross_width * px,
+            style.cross_length * px,
+            style.cross_outline_width * px,
         );
-        let gap = w * 0.5 + style.cross_gap;
+        let gap = w * 0.5 + style.cross_gap * px;
         let (thick, long) = (w + 2.0 * o, len + 2.0 * o);
-        let off = style.offset;
+        let off = style.offset * px;
         for (arm, mut node, mut bg, mut border, mut vis) in &mut arms {
             vis.set_if_neq(show(drawn && style.kind.has_cross()));
             let (left, top, nw, nh) = match arm.0 {
@@ -1577,7 +1470,7 @@ pub fn update_hud_crosshair_system(
             node.width = Val::Px(nw);
             node.height = Val::Px(nh);
             node.border = UiRect::all(Val::Px(o));
-            node.border_radius = if style.cross_rounded && o > 0.0 && o <= 1.0 {
+            node.border_radius = if style.cross_rounded && style.cross_outline_width > 0.0 && style.cross_outline_width <= 1.0 {
                 BorderRadius::all(Val::Px(o))
             } else {
                 BorderRadius::ZERO
@@ -1585,16 +1478,17 @@ pub fn update_hud_crosshair_system(
             bg.0 = rgba(style.cross_color);
             border.set_all(rgba(style.cross_outline_color));
         }
-        let d = style.dot_width + 2.0 * style.dot_outline_width;
+        let dot_outline = style.dot_outline_width * px;
+        let d = style.dot_width * px + 2.0 * dot_outline;
         for (mut node, mut bg, mut border, mut vis) in &mut dot {
             vis.set_if_neq(show(drawn && style.kind.has_dot() && style.dot_width > 0.0));
             node.left = Val::Px(off.x - d * 0.5);
             node.top = Val::Px(off.y - d * 0.5);
             node.width = Val::Px(d);
             node.height = Val::Px(d);
-            node.border = UiRect::all(Val::Px(style.dot_outline_width));
+            node.border = UiRect::all(Val::Px(dot_outline));
             node.border_radius = if style.dot_rounded && style.dot_outline_width <= 1.0 {
-                BorderRadius::all(Val::Px(style.dot_outline_width))
+                BorderRadius::all(Val::Px(dot_outline))
             } else {
                 BorderRadius::ZERO
             };
@@ -1612,9 +1506,9 @@ pub fn update_hud_crosshair_system(
     } else {
         0.0
     };
-    let gap = cfg.gap + spread;
-    let arm_len = cfg.size.clamp(2.0, 96.0);
-    let thick = cfg.thickness.clamp(1.0, 8.0);
+    let gap = (cfg.gap + spread) * px;
+    let arm_len = cfg.size.clamp(2.0, 96.0) * px;
+    let thick = cfg.thickness.clamp(1.0, 8.0) * px;
     let half_t = thick * 0.5;
 
     for (arm, mut node, mut bg, mut border, mut vis) in &mut arms {
@@ -1635,13 +1529,15 @@ pub fn update_hud_crosshair_system(
         node.border_radius = BorderRadius::ZERO;
     }
 
+    let dot_sz = 3.0 * px;
+    let half_dot = dot_sz * 0.5;
     for (mut node, mut bg, mut border, mut vis) in &mut dot {
         bg.0 = cfg.color;
         border.set_all(Color::NONE);
-        node.left = Val::Px(-1.5);
-        node.top = Val::Px(-1.5);
-        node.width = Val::Px(3.0);
-        node.height = Val::Px(3.0);
+        node.left = Val::Px(-half_dot);
+        node.top = Val::Px(-half_dot);
+        node.width = Val::Px(dot_sz);
+        node.height = Val::Px(dot_sz);
         node.border = UiRect::ZERO;
         vis.set_if_neq(show(procedural && cfg.center_dot));
     }
@@ -1826,18 +1722,16 @@ pub fn update_hud_bitmap_text_system(
     }
 }
 
-/// Handles interactive `vsay` quick-chat menu (`V` -> `1..6` -> `1..7`) and chat typing.
+/// Handles interactive in-game chat typing (`messagemode` / `messagemode2` / `messagemode3`).
 ///
-/// Vote keys flow exclusively through the Quake keybind table (`bind F1 "vote yes"`,
-/// `bind F2 "vote no"`) and authoritative server `CS_VOTE_*` configstrings.
-#[allow(clippy::too_many_arguments)]
+/// Quick-voice (`vsay`) menus are handled by [`crate::ui::quickmessage`]; vote keys flow
+/// exclusively through the Quake keybind table (`bind F1 "vote yes"`, `bind F2 "vote no"`)
+/// and authoritative server `CS_VOTE_*` configstrings.
 pub fn handle_hud_interactive_input_system(
     screen: Res<State<UiScreen>>,
-    keys: Res<ButtonInput<KeyCode>>,
     mut key_messages: MessageReader<KeyboardInput>,
     mut overlays: ResMut<UiOverlays>,
     mut hud: ResMut<HudViewModel>,
-    mut vsay_writer: MessageWriter<VsayEvent>,
     mut chat_writer: MessageWriter<ChatSubmitEvent>,
 ) {
     if *screen.get() != UiScreen::InGame || overlays.show_console || overlays.show_settings {
@@ -1884,74 +1778,7 @@ pub fn handle_hud_interactive_input_system(
                 _ => {}
             }
         }
-        return;
     }
-
-    // `vsay` quick-chat digit selection when menu is open
-    if overlays.show_vsay {
-        if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::Digit0) {
-            overlays.show_vsay = false;
-            hud.vsay_category = None;
-            return;
-        }
-        if let Some(digit) = pressed_digit(&keys) {
-            if let Some(cat_id) = hud.vsay_category {
-                if let Some((_, _, phrases)) =
-                    VSAY_CATEGORIES.iter().find(|(id, _, _)| *id == cat_id)
-                    && let Some((_, code, text)) = phrases.iter().find(|(id, _, _)| *id == digit)
-                {
-                    vsay_writer.write(VsayEvent {
-                        code: (*code).to_owned(),
-                        text: (*text).to_owned(),
-                    });
-                    overlays.show_vsay = false;
-                    hud.vsay_category = None;
-                }
-            } else if VSAY_CATEGORIES.iter().any(|(id, _, _)| *id == digit) {
-                hud.vsay_category = Some(digit);
-            }
-        }
-    }
-}
-
-fn pressed_digit(keys: &ButtonInput<KeyCode>) -> Option<u8> {
-    const DIGITS: [(KeyCode, u8); 7] = [
-        (KeyCode::Digit1, 1),
-        (KeyCode::Digit2, 2),
-        (KeyCode::Digit3, 3),
-        (KeyCode::Digit4, 4),
-        (KeyCode::Digit5, 5),
-        (KeyCode::Digit6, 6),
-        (KeyCode::Digit7, 7),
-    ];
-    DIGITS
-        .iter()
-        .find_map(|&(code, num)| keys.just_pressed(code).then_some(num))
-}
-
-fn format_vsay_menu(category: Option<u8>) -> String {
-    let mut out = String::new();
-    match category {
-        None => {
-            out.push_str("QUICK VOICE CHAT (V)\n");
-            for (id, label, _) in VSAY_CATEGORIES {
-                out.push_str(&format!("  [{id}] {label}\n"));
-            }
-            out.push_str("  [0/Esc] Cancel");
-        }
-        Some(cat_id) => {
-            if let Some((_, label, phrases)) =
-                VSAY_CATEGORIES.iter().find(|(id, _, _)| *id == cat_id)
-            {
-                out.push_str(&format!("VOICE CHAT > {label}\n"));
-                for (id, _, text) in *phrases {
-                    out.push_str(&format!("  [{id}] {text}\n"));
-                }
-                out.push_str("  [0/Esc] Cancel");
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1965,6 +1792,19 @@ mod tests {
         assert_eq!(round_clock_secs(75, 0), 75);
         assert_eq!(format_clock(540), "09:00");
         assert_eq!(format_clock(75), "01:15");
+    }
+
+    #[test]
+    fn crosshair_px_scale_uses_virtual_screen_and_divides_ui_scale() {
+        let vs_4_3 = VirtualScreen::new(640.0, 480.0, 1.0);
+        let vs_1080 = VirtualScreen::new(1920.0, 1080.0, 1.0);
+        let vs_21_9 = VirtualScreen::new(2560.0, 1080.0, 1.0);
+        assert!((crosshair_px_scale(&vs_4_3, 1.0) - 1.0).abs() < 1e-4);
+        assert!((crosshair_px_scale(&vs_1080, 1.0) - 2.25).abs() < 1e-4);
+        assert!(
+            (crosshair_px_scale(&vs_21_9, 1.0) - crosshair_px_scale(&vs_1080, 1.0)).abs() < 1e-4
+        );
+        assert!((crosshair_px_scale(&vs_1080, 2.0) - 1.125).abs() < 1e-4);
     }
 
     #[test]
@@ -2077,7 +1917,6 @@ mod tests {
             .init_resource::<UiOverlays>()
             .init_resource::<HudViewModel>()
             .add_message::<KeyboardInput>()
-            .add_message::<VsayEvent>()
             .add_message::<ChatSubmitEvent>()
             .add_systems(Update, handle_hud_interactive_input_system);
 
