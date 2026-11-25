@@ -1,0 +1,64 @@
+name: Release Packaging
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+          - name: windows-x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+          - name: macos-aarch64
+            os: macos-14
+            target: aarch64-apple-darwin
+            ext: ""
+            archive: tar.gz
+          - name: macos-x86_64
+            os: macos-13
+            target: x86_64-apple-darwin
+            ext: ""
+            archive: tar.gz
+
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux audio/window dev headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
+      - name: Build release binary
+        run: cargo build --release -p etgold-client --target ${{ matrix.target }}
+      - name: Stage release bundle
+        shell: bash
+        run: |
+          STAGE="dist/etgold-${{ matrix.name }}"
+          mkdir -p "$STAGE/docs"
+          cp "target/${{ matrix.target }}/release/etgold-client${{ matrix.ext }}" "$STAGE/etgold${{ matrix.ext }}"
+          cp README.md "$STAGE/"
+          cp docs/html/index.html "$STAGE/docs/manual.html"
+          if [ "${{ matrix.archive }}" = "tar.gz" ]; then
+            tar -czf "dist/etgold-${{ matrix.name }}.tar.gz" -C dist "etgold-${{ matrix.name }}"
+          else
+            (cd dist && zip -r "etgold-${{ matrix.name }}.zip" "etgold-${{ matrix.name }}")
+          fi
