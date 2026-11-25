@@ -1,0 +1,673 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Technical Specification — ETGold Documentation</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="menu-toggle" id="menu-toggle">☰ Menu</button>
+      <a href="index.html" class="brand">
+        <div class="brand-emblem">ET</div>
+        <div class="brand-text">
+          <div class="brand-title">ET<span>GOLD</span></div>
+          <div class="brand-sub">Wolfenstein: Enemy Territory // Rust + Bevy</div>
+        </div>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <span class="hud-pill"><span class="dot"></span> Protocol 84 // Bevy 0.20.1</span>
+      <button type="button" class="console-btn" id="console-toggle">Console <kbd>~</kbd></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div>
+        <div class="sidebar-section-title">Field Dossier</div>
+        <ul class="nav-list">
+          <li><a href="index.html"><span class="nav-num">00</span> Dossier Overview</a></li>
+          <li><a href="mission-statement.html"><span class="nav-num">01</span> Mission Statement</a></li>
+          <li><a href="design-guidelines.html"><span class="nav-num">02</span> Design Guidelines</a></li>
+          <li><a href="product-spec.html"><span class="nav-num">03</span> Product Spec</a></li>
+          <li><a href="technical-spec.html" class="active"><span class="nav-num">04</span> Technical Spec</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">On This Page</div>
+        <ul class="toc-list" id="toc-list"></ul>
+      </div>
+
+      <div class="telemetry-box">
+        <div class="t-head">CLIENT TELEMETRY</div>
+        <div class="telemetry-row"><span>DOSSIER</span><strong>04 // TECHNICAL</strong></div>
+        <div class="telemetry-row"><span>BEVY</span><strong>0.20.1</strong></div>
+        <div class="telemetry-row"><span>RUSTC</span><strong>1.100.0</strong></div>
+        <div class="telemetry-row"><span>CRATES</span><strong>9 WORKSPACE</strong></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="content-wrap">
+        <section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">ENGINEERING BLUEPRINT</span>
+            <span>DOSSIER 04 // TECHNICAL SPECIFICATION</span>
+          </div>
+          <h1>Technical Specification</h1>
+          <p class="lead">
+            Workspace architecture, verified Rust / Bevy 0.20 ecosystem audit, Protocol 84 wire stack,
+            IBSP v47 &amp; Q3 shader rendering pipeline, exact <code>bg_pmove</code> prediction physics,
+            phased roadmap, and risk register.
+          </p>
+          <div class="hero-meta">
+            <span>PROTOCOL: <strong>84 (ET 2.60b / ET:Legacy)</strong></span>
+            <span>AUDIT DATE: <strong>November 2026</strong></span>
+            <span>ENGINE: <strong>Bevy 0.20.1 + wgpu</strong></span>
+          </div>
+        </section>
+
+        <!-- Section 1 & 2 -->
+        <section class="section-panel">
+          <h2 id="cgame-adr">1. Architecture Decision: The <code>cgame</code> Compatibility Fork</h2>
+          <p>
+            Unlike Quake 3 (portable QVM bytecode), Wolfenstein: Enemy Territory compiles <code>cgame</code>
+            and <code>ui</code> as <strong>native OS shared libraries</strong> (<code>.so</code> / <code>.dll</code> / <code>.dylib</code>)
+            distributed by servers inside <code>.pk3</code> packs.
+          </p>
+
+          <div class="two-col">
+            <div class="callout callout-olive">
+              <div class="callout-title">Primary v1.0 Architecture // Pure Rust</div>
+              <p>
+                Implement <code>etmain</code> and <code>ET:Legacy</code> (<code>legacy</code> mod)
+                <code>cgame</code> and <code>ui</code> natively in Rust (<code>etgold-cgame</code>).
+                Delivers full cross-platform support (Linux x86_64/ARM64, Windows, Apple Silicon),
+                memory safety, clean ECS integration, and zero 32/64-bit ABI mismatch issues.
+              </p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Future Escape Hatch // Optional FFI Host</div>
+              <p>
+                Enforce a strict <code>ClientEngineApi</code> trait separating engine services from
+                <code>CGameModule</code>. Because id Tech 3 mods talk solely through a single C
+                <code>vmMain</code> / <code>syscall</code> dispatch, an optional post-v1.0
+                <code>etgold-cgame-ffi</code> crate (via <code>libloading 0.9.1</code>) can later host
+                native legacy mod binaries without refactoring the engine.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 3: Workspace Diagram & Crates -->
+        <section class="section-panel">
+          <h2 id="workspace-architecture">2. Cargo Workspace Architecture</h2>
+          <p>
+            Core protocol, file format, and physics logic live in <strong>Bevy-independent crates</strong>
+            for fast builds and headless fuzz/integration testing against <code>etlded</code>.
+          </p>
+
+          <div class="diagram-box">
+            <svg viewBox="0 0 880 390" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ETGold Cargo Workspace Dependency Graph">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#8a6d29" />
+                </marker>
+                <linearGradient id="gradClient" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#6b1512" />
+                  <stop offset="100%" stop-color="#3c1412" />
+                </linearGradient>
+                <linearGradient id="gradCgame" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#3b3116" />
+                  <stop offset="100%" stop-color="#272112" />
+                </linearGradient>
+                <linearGradient id="gradCore" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#22281f" />
+                  <stop offset="100%" stop-color="#171c15" />
+                </linearGradient>
+              </defs>
+
+              <!-- Background grid frame -->
+              <rect x="2" y="2" width="876" height="386" fill="#0e110d" stroke="#343d30" stroke-width="1.5" />
+
+              <!-- Layer labels -->
+              <text x="18" y="34" fill="#dc332e" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">BEVY SHELL</text>
+              <text x="18" y="122" fill="#d8ae48" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">GAME LOGIC</text>
+              <text x="18" y="216" fill="#9ed97c" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">DOMAIN CRATES</text>
+              <text x="18" y="326" fill="#a5a393" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">FOUNDATION</text>
+
+              <!-- Arrows: Client -> CGame & Domain -->
+              <line x1="460" y1="68" x2="460" y2="96" stroke="#8a6d29" stroke-width="1.6" marker-end="url(#arrow)" />
+              <path d="M 320 68 L 195 190" stroke="#5f6c58" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#arrow)" />
+              <path d="M 600 68 L 765 190" stroke="#5f6c58" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#arrow)" />
+
+              <!-- Arrows: CGame -> Net, Physics, Cvar -->
+              <path d="M 380 148 L 195 190" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 445 148 L 350 190" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 520 148 L 620 296" stroke="#8a6d29" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrow)" />
+
+              <!-- Arrows: Physics -> Bsp -->
+              <line x1="425" y1="222" x2="462" y2="222" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+
+              <!-- Arrows: Domain -> VFS & Cvar -->
+              <path d="M 195 254 L 315 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 225 254 L 560 296" stroke="#8a6d29" stroke-width="1.4" marker-end="url(#arrow)" />
+              <path d="M 530 254 L 360 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 665 254 L 385 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 790 254 L 405 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+
+              <!-- Node: etgold-client -->
+              <rect x="240" y="18" width="440" height="50" fill="url(#gradClient)" stroke="#dc332e" stroke-width="1.8" />
+              <text x="460" y="39" text-anchor="middle" fill="#f2ecdc" font-family="Oswald, sans-serif" font-size="16" font-weight="700" letter-spacing="1.2">ETGOLD-CLIENT (BEVY 0.20)</text>
+              <text x="460" y="57" text-anchor="middle" fill="#e6c269" font-family="JetBrains Mono, monospace" font-size="10.5">wgpu Renderer · bevy_seedling Audio · bevy_ui HUD · bevy_egui DevTools · Input</text>
+
+              <!-- Node: etgold-cgame -->
+              <rect x="275" y="100" width="370" height="48" fill="url(#gradCgame)" stroke="#d8ae48" stroke-width="1.6" />
+              <text x="460" y="121" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="15" font-weight="700" letter-spacing="1">ETGOLD-CGAME</text>
+              <text x="460" y="138" text-anchor="middle" fill="#dedad0" font-family="JetBrains Mono, monospace" font-size="10">etmain &amp; ET:Legacy Game Logic · Prediction · Events · HUD View-Models</text>
+
+              <!-- Row 3: Domain Crates -->
+              <!-- etgold-net -->
+              <rect x="120" y="192" width="142" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="191" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-NET</text>
+              <text x="191" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Protocol 84 · OOB</text>
+              <text x="191" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Huffman · Netchan</text>
+
+              <!-- etgold-physics -->
+              <rect x="280" y="192" width="145" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="352" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-PHYSICS</text>
+              <text x="352" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">CM_BoxTrace</text>
+              <text x="352" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">bg_pmove · Fixed</text>
+
+              <!-- etgold-bsp -->
+              <rect x="466" y="192" width="126" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="529" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-BSP</text>
+              <text x="529" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">IBSP v47 · PVS</text>
+              <text x="529" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Patches · Lightmap</text>
+
+              <!-- etgold-models -->
+              <rect x="606" y="192" width="122" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="667" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-MODELS</text>
+              <text x="667" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">.md3 · .mds</text>
+              <text x="667" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">.mdm/.mdx · .tag</text>
+
+              <!-- etgold-shader -->
+              <rect x="742" y="192" width="118" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="801" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-SHADER</text>
+              <text x="801" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Q3 .shader AST</text>
+              <text x="801" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">winnow · IR</text>
+
+              <!-- Row 4: Foundation Crates -->
+              <!-- etgold-vfs -->
+              <rect x="190" y="300" width="245" height="60" fill="url(#gradCore)" stroke="#6e9b52" stroke-width="1.5" />
+              <text x="312" y="321" text-anchor="middle" fill="#9ed97c" font-family="Oswald, sans-serif" font-size="14" font-weight="600">ETGOLD-VFS</text>
+              <text x="312" y="337" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">.pk3 Overlay · Precedence</text>
+              <text x="312" y="350" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">sv_pure MD4/CRC32 · HTTP Download</text>
+
+              <!-- etgold-cvar -->
+              <rect x="500" y="300" width="245" height="60" fill="url(#gradCore)" stroke="#6e9b52" stroke-width="1.5" />
+              <text x="622" y="321" text-anchor="middle" fill="#9ed97c" font-family="Oswald, sans-serif" font-size="14" font-weight="600">ETGOLD-CVAR</text>
+              <text x="622" y="337" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">Cvars &amp; Flags · InfoStrings</text>
+              <text x="622" y="350" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">.cfg Parser · Console Commands</text>
+            </svg>
+            <div class="diagram-caption">Figure 1 — ETGold Cargo Workspace Dependency Graph (Only etgold-client depends on Bevy)</div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Crate</th>
+                  <th>Bevy Dep?</th>
+                  <th>Core Responsibility</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>etgold-cvar</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Typed cvars with idTech3 flags (<code>ARCHIVE</code>, <code>USERINFO</code>, <code>SERVERINFO</code>, <code>CHEAT</code>, <code>LATCH</code>, <code>ROM</code>), Quake <code>InfoString</code> (<code>\key\val</code>), command tokenizer, <code>etconfig.cfg</code> parser/writer, Quake color code parser (<code>^0</code>–<code>^z</code>).</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-vfs</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Layered virtual filesystem over <code>etmain/</code> + <code>fs_game/</code> and <code>.pk3</code> (ZIP) archives in reverse-alphabetical precedence; case-insensitive lookup; <code>sv_pure</code> MD4/CRC32 pak checksums; HTTP <code>.pk3</code> autodownload client.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-bsp</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>W:ET <strong>IBSP v47</strong> parser: entities, shaders, planes, nodes, leaves, leaf faces/brushes, inline models (<code>*0</code>, <code>*1</code>...), brushes, vertices, meshverts, fogs, faces, lightmaps, lightgrid, PVS visdata, and Bezier patch tessellation.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-models</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Parsers and evaluators for <code>.md3</code>, <code>.mds</code>, <code>.mdm</code> + <code>.mdx</code> (split mesh + skeletal animation), <code>.tag</code> attachments, <code>.skin</code> overrides, and <code>character.cfg</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-shader</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td><code>winnow</code> parser and semantic IR for Quake 3 / W:ET <code>.shader</code> scripts (<code>surfaceparm</code>, <code>cull</code>, <code>skyParms</code>, <code>fogParms</code>, <code>deformVertexes</code>, multi-stage <code>blendFunc</code>, <code>rgbGen</code>, <code>alphaGen</code>, <code>tcGen</code>, <code>tcMod</code>).</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-net</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Protocol 84 UDP transport, OOB queries, Netchan fragmentation + XOR scrambling, exact adaptive Huffman bitstream (<code>msg.c</code>), delta <code>entityState_t</code> / <code>playerState_t</code> snapshots, reliable commands, <code>usercmd_t</code>, and ET:Legacy extensions.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-physics</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Exact BSP <code>ClipMap</code> (<code>CM_BoxTrace</code>, <code>CM_TransformedBoxTrace</code>, <code>CM_PointContents</code>) and <code>bg_pmove</code> simulation (strafe-jump, step-slide, <code>SnapVector</code>, <code>pmove_fixed</code>, crouch/prone, ladders, swimming, stamina).</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-cgame</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td><code>etmain</code> / <code>legacy</code> client game logic: configstring decoding, snapshot interpolation, prediction &amp; error decay, entity events, weapon state machines, player bone posing, HUD/limbo/command-map view-models.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-client</code></td>
+                  <td><span class="badge badge-reject">Yes (0.20)</span></td>
+                  <td>Bevy 0.20 application shell: <code>idTech3 → Bevy</code> coordinate bridge, BSP/model mesh builders, Q3 shader-to-WGSL <code>Material</code> pipeline, PVS culling, <code>bevy_seedling</code> audio, <code>bevy_ui</code> HUD/menus, <code>bevy_egui</code> dev tools, raw mouse + Quake keybinds.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 4: Rust Ecosystem Audit -->
+        <section class="section-panel">
+          <h2 id="rust-ecosystem-audit">3. Verified Rust Ecosystem Audit (November 2026)</h2>
+          <p>
+            Every crate below was audited directly against crates.io for version currency, license compatibility,
+            and <strong>Bevy 0.20.1</strong> compatibility (local toolchain: <code>rustc 1.100.0</code>).
+            Use the filter controls below to inspect adopted vs. rejected crates.
+          </p>
+
+          <div class="filter-bar" role="group" aria-label="Filter crates by decision">
+            <button type="button" class="filter-btn active" data-filter="all">All Crates (21)</button>
+            <button type="button" class="filter-btn" data-filter="adopt">Adopted (13)</button>
+            <button type="button" class="filter-btn" data-filter="reject">Rejected (5)</button>
+            <button type="button" class="filter-btn" data-filter="optional">Fallback / Optional (3)</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Domain</th>
+                  <th>Crate</th>
+                  <th>Version</th>
+                  <th>Decision</th>
+                  <th>License</th>
+                  <th>Rationale</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-status="adopt">
+                  <td>Game Engine</td>
+                  <td><code>bevy</code></td>
+                  <td><code>0.20.1</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>ECS, <code>wgpu</code> rendering, asset loading, windowing, UI, task pools.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Math</td>
+                  <td><code>glam</code></td>
+                  <td>via Bevy</td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Fast <code>Vec3</code>/<code>Quat</code>/<code>Mat4</code> math shared across physics, models, and rendering.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>PK3 Archives</td>
+                  <td><code>zip</code></td>
+                  <td><code>9.8.2</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT</td>
+                  <td>Random-access ZIP reader exposing raw entry CRC32 headers required for <code>sv_pure</code>; prefer pure-Rust <code>deflate-flate2-zlib-rs</code>.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Compression</td>
+                  <td><code>flate2</code></td>
+                  <td><code>1.1.11</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Pure-Rust DEFLATE backend (<code>miniz_oxide</code> / <code>zlib-rs</code>) for PK3 decompression.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Pure Checksums</td>
+                  <td><code>md4</code> + <code>crc32fast</code></td>
+                  <td><code>0.11.0</code> / <code>1.5.6</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Required for id Tech 3 <code>Com_BlockChecksum</code> / <code>FS_ReferencedPakChecksums</code> (<code>sv_pure 1</code>).</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Binary Parsing</td>
+                  <td><code>bytemuck</code> + <code>binrw</code></td>
+                  <td><code>1.25.2</code> / <code>0.15.2</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Safe zero-copy struct casting (<code>bytemuck</code>) for BSP/MD3 lumps and declarative LE readers (<code>binrw</code>) for <code>.mdm</code>/<code>.mdx</code>/<code>.mds</code>.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Text Parsing</td>
+                  <td><code>winnow</code></td>
+                  <td><code>1.0.5</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT</td>
+                  <td>Fast zero-copy parser combinators for <code>.shader</code> scripts, BSP entity lumps, <code>.skin</code>, and <code>.cfg</code> files.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>UDP Networking</td>
+                  <td><code>socket2</code></td>
+                  <td><code>0.6.5</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Non-blocking UDP socket tuning (buffer sizes, dual-stack, TOS/DSCP) without pulling in a full async runtime.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>HTTP Autodownload</td>
+                  <td><code>ureq</code></td>
+                  <td><code>3.5.2</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Lightweight synchronous HTTP/HTTPS client (<code>rustls</code>, zero <code>tokio</code>) run on Bevy's <code>IoTaskPool</code> for <code>sv_wwwBaseURL</code> downloads.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Image Decoding</td>
+                  <td><code>image</code></td>
+                  <td><code>0.25.10</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Decodes <code>.tga</code>, <code>.jpg</code>, <code>.png</code>, <code>.dds</code> textures from W:ET <code>.pk3</code> archives (already in Bevy's tree).</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Spatial Audio</td>
+                  <td><code>bevy_seedling</code></td>
+                  <td><code>0.9.0</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Bevy 0.20 compatible Firewheel audio graph (updated Nov 2026); WAV/OGG via <code>symphonia 0.6.1</code>, mixing buses, optional Steam Audio HRTF.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Dev UI / Inspector</td>
+                  <td><code>bevy_egui</code></td>
+                  <td><code>0.43.1</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT</td>
+                  <td>Bevy 0.20 compatible immediate-mode UI for netgraph, packet inspector, shader debugger, and dev overlays.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Optional Mod FFI</td>
+                  <td><code>libloading</code></td>
+                  <td><code>0.9.1</code></td>
+                  <td><span class="badge badge-adopt">Reserved</span></td>
+                  <td>ISC</td>
+                  <td>Reserved strictly for the optional post-v1.0 native <code>cgame</code> shared library host.</td>
+                </tr>
+
+                <!-- Rejected -->
+                <tr data-status="reject">
+                  <td>BSP Loader</td>
+                  <td><code>qbsp</code> + <code>bevy_trenchbroom</code></td>
+                  <td><code>0.17.0</code> / <code>0.16.0</code></td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Supports <strong>Quake 1, Quake 2, and GoldSrc BSPs only</strong>—not Quake 3 / W:ET IBSP v47. Reference only for Bevy lightmap meshing patterns.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Q3 BSP Loader</td>
+                  <td><code>bsp</code> / <code>quake3_loader</code></td>
+                  <td><code>0.1.2</code> / <code>0.2.0</code></td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>MIT</td>
+                  <td>Unmaintained minimal IBSP v46 stubs; missing W:ET IBSP v47 extensions, Bezier patch tessellation, and clipmap tracing.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Cvars</td>
+                  <td><code>cvars</code></td>
+                  <td><code>0.4.2</code></td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>AGPL-3.0+</td>
+                  <td>AGPL license conflict and lacks id Tech 3 cvar flags (<code>USERINFO</code>, <code>LATCH</code>, <code>CHEAT</code>) and <code>InfoString</code> serialization.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Player Physics</td>
+                  <td><code>avian3d</code> / <code>bevy_rapier3d</code></td>
+                  <td>—</td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Cannot match id Tech 3 brush epsilon math, strafe-jump acceleration, or <code>pmove_fixed</code> integer velocity snapping—causes constant rubberbanding.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Input Manager</td>
+                  <td><code>bevy_enhanced_input</code> / <code>leafwing</code></td>
+                  <td><code>0.27.2</code> / <code>0.22.0</code></td>
+                  <td><span class="badge badge-reject">Defer</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>W:ET binds execute arbitrary console commands (<code>+attack</code>, <code>vstr</code>); a thin Quake bind table over native Bevy input fits <code>etconfig.cfg</code> better.</td>
+                </tr>
+
+                <!-- Optional / Fallback -->
+                <tr data-status="optional">
+                  <td>PK3 Parser</td>
+                  <td><code>oxipkx</code></td>
+                  <td><code>1.0.0</code></td>
+                  <td><span class="badge badge-warn">Evaluate</span></td>
+                  <td>MIT</td>
+                  <td>Zero-dependency PK3/PK4 parser; interesting reference, though <code>zip 9.8.2</code> is more battle-tested on messy community archives.</td>
+                </tr>
+                <tr data-status="optional">
+                  <td>Spatial Audio</td>
+                  <td><code>bevy_kira_audio</code></td>
+                  <td><code>0.27.1</code></td>
+                  <td><span class="badge badge-warn">Fallback</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Bevy 0.20 compatible and mature; kept as fallback if Firewheel / <code>bevy_seedling</code> hits edge cases.</td>
+                </tr>
+                <tr data-status="optional">
+                  <td>Dev Console</td>
+                  <td><code>bevy_console</code></td>
+                  <td><code>0.19.0</code></td>
+                  <td><span class="badge badge-warn">Optional</span></td>
+                  <td>MIT</td>
+                  <td>Bevy 0.20 compatible (wraps <code>bevy_egui 0.43</code>); useful early on, before final custom console with <code>^1</code>–<code>^z</code> colors and <code>vstr</code> expansion.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 5: Subsystem Deep Dives -->
+        <section class="section-panel">
+          <h2 id="subsystem-deep-dives">4. Subsystem Deep Dives</h2>
+
+          <h3 id="vfs-pure">4.1 Virtual Filesystem (<code>etgold-vfs</code>) &amp; <code>sv_pure</code></h3>
+          <ul>
+            <li><strong>Search Order:</strong> Unpacked <code>&lt;homepath&gt;/&lt;fs_game&gt;/</code> → <code>&lt;basepath&gt;/&lt;fs_game&gt;/</code> → <code>.pk3</code> archives in <code>&lt;fs_game&gt;/</code> (reverse lexicographical order) → unpacked and <code>.pk3</code> archives in <code>etmain/</code>.</li>
+            <li><strong>Pure Server Mode (<code>sv_pure 1</code>):</strong> Restricts lookups to server-listed <code>sv_paks</code> in <code>CS_SYSTEMINFO</code> and computes exact <code>cp</code> manifest checksums using MD4-over-CRC32 (<code>FS_ReferencedPakChecksums</code>).</li>
+            <li><strong>Autodownload:</strong> Supports <code>sv_wwwDownload</code> / <code>sv_wwwBaseURL</code> over HTTP/HTTPS via <code>ureq</code> on Bevy's <code>IoTaskPool</code> with strict path-traversal sanitization, plus legacy UDP <code>download</code> fallback.</li>
+          </ul>
+
+          <h3 id="network-protocol">4.2 Network Protocol (<code>etgold-net</code>) — Protocol 84 &amp; ET:Legacy</h3>
+          <ul>
+            <li><strong>OOB Layer (<code>0xFFFFFFFF</code>):</strong> Master server queries (<code>getservers 84 full empty</code>), server browser (<code>getstatus</code> / <code>getinfo</code>), and handshake (<code>getchallenge</code> → <code>challengeResponse</code> → Huffman-compressed <code>connect</code> → <code>connectResponse</code>).</li>
+            <li><strong>Netchan &amp; XOR Scramble:</strong> 32-bit sequence/ack, fragmentation (<code>FRGMNT_BIT = 1 &lt;&lt; 31</code>, 1300-byte chunks), plus ET 2.60b / ET:Legacy <strong>packet XOR scrambling</strong> (<code>CL_Netchan_Encode</code> / <code>Decode</code>) keyed on challenge, serverId, and reliable command string.</li>
+            <li><strong>Adaptive Huffman Bitstream (<code>msg.c</code>):</strong> Exact <code>Huff_Init</code> with static 256-symbol <code>msg_hData</code> table, LSB-first raw bits vs. Huffman-coded bytes, and exact Protocol 84 / ET:Legacy delta field tables for <code>entityState_t</code> and <code>playerState_t</code>.</li>
+            <li><strong>Packet Flow:</strong> Server <code>svc_gamestate</code>, <code>svc_serverCommand</code>, <code>svc_snapshot</code>, <code>svc_download</code>; Client redundant <code>clc_move</code> (<code>cl_packetdup + 1</code> frames) and reliable <code>clc_clientCommand</code>.</li>
+          </ul>
+
+          <h3 id="rendering-pipeline">4.3 Map Loading &amp; Rendering (<code>etgold-bsp</code>, <code>etgold-shader</code>, <code>etgold-client</code>)</h3>
+          <p><strong>Coordinate Basis Conversion</strong> (applied strictly at the rendering/audio boundary):</p>
+          <pre><code>Bevy.x =  ET.x    // East  → Right
+Bevy.y =  ET.z    // Up    → Up
+Bevy.z = -ET.y    // North → Forward (-Z)</code></pre>
+          <ul>
+            <li><strong>IBSP v47 Geometry:</strong> Batch planar/trisurf faces by <code>(shader_index, lightmap_index)</code> with <code>UV_0</code> (diffuse), <code>UV_1</code> (lightmap), and <code>COLOR_0</code>. Tessellate quadratic Bezier patches (<code>MST_PATCH</code>) at configurable <code>r_subdivisions</code>. Spawn inline brush models (<code>*1</code>, <code>*2</code>...) as dynamic ECS entities for doors, tanks, and constructibles.</li>
+            <li><strong>Lightmaps, Lightgrid &amp; PVS:</strong> Pack 128×128 RGB lightmaps with overbright calibration; sample 3D <code>lightgrid</code> for dynamic entities; toggle cluster visibility from <code>visdata</code> PVS alongside Bevy frustum culling.</li>
+            <li><strong>Q3 <code>.shader</code> Material Pipeline:</strong> Custom Bevy <code>Q3ShaderMaterial</code> + WGSL supporting <code>tcMod</code> (<code>scroll</code>, <code>rotate</code>, <code>scale</code>, <code>turb</code>, <code>stretch</code>), <code>tcGen</code> (<code>base</code>, <code>lightmap</code>, <code>environment</code>), <code>rgbGen</code>/<code>alphaGen</code> waveforms, <code>deformVertexes</code> (<code>wave</code>, <code>autoSprite</code>, <code>bulge</code>), blend/alpha modes, culling, and portal skyboxes.</li>
+          </ul>
+
+          <h3 id="models-animation">4.4 Models &amp; Skeletal Animation (<code>etgold-models</code>)</h3>
+          <ul>
+            <li><strong><code>.md3</code>:</strong> Vertex-morphed weapons, heads, pickups, and props with named <code>.tag</code> attachments.</li>
+            <li><strong><code>.mdm</code> + <code>.mdx</code>:</strong> W:ET split mesh + skeleton pipeline supporting independent upper-body (torso/aim/reload) and lower-body (legs/sprint/crouch) animation blending, weighted vertex skinning, and tag-attached equipment (<code>tag_weapon</code>, <code>tag_head</code>, <code>tag_torso</code>).</li>
+            <li><strong><code>.mds</code>:</strong> Legacy RTCW combined skeleton+mesh format for older/custom map assets.</li>
+          </ul>
+
+          <h3 id="collision-prediction">4.5 Exact Collision &amp; Movement Prediction (<code>etgold-physics</code>)</h3>
+          <ul>
+            <li><strong>BSP ClipMap:</strong> <code>CM_BoxTrace</code> (axial AABB swept against convex brush bevel planes with <code>SURFACE_CLIP_EPSILON = 0.125</code>), <code>CM_TransformedBoxTrace</code> for rotating brush movers (tanks/doors), and <code>CM_TempBoxModel</code> for dynamic player/crate bounding boxes.</li>
+            <li><strong>Client-Side Prediction:</strong> Ring buffer of 64 unacknowledged <code>usercmd_t</code> commands (<code>CMD_BACKUP = 64</code>). Replay all commands with <code>serverTime &gt; ps.commandTime</code> through <code>Pmove</code> using identical <code>pmove_fixed</code> / <code>pmove_msec</code> stepping, decaying minor deltas over <code>100ms</code> (<code>cg_errordecay</code>).</li>
+          </ul>
+
+          <h3 id="audio-input-ui">4.6 Audio, Input &amp; UI (<code>etgold-client</code>)</h3>
+          <ul>
+            <li><strong>Spatial Audio (<code>bevy_seedling</code>):</strong> WAV/OGG playback from VFS, Firewheel 3D spatial emitters synced to entity events and <code>loopSound</code>, with dedicated Master / Effects / Music / Voice (<code>vsay</code>) / UI buses.</li>
+            <li><strong>Input:</strong> Raw mouse deltas via <code>AccumulatedMouseMotion</code> mapped to 16-bit <code>ANGLE2SHORT</code> angles; Quake command-binding table over native Bevy keyboard/mouse input for full <code>etconfig.cfg</code> compatibility.</li>
+            <li><strong>UI:</strong> Native <code>bevy_ui</code> for HUD, Server Browser, Limbo Menu, interactive Command Map, Scoreboard, and Voting; <code>bevy_egui</code> for toggleable developer tools and netgraph.</li>
+          </ul>
+        </section>
+
+        <!-- Section 6: Roadmap -->
+        <section class="section-panel">
+          <h2 id="engineering-roadmap">5. Phased Engineering Roadmap &amp; Exit Gates</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Phase</th>
+                  <th>Focus</th>
+                  <th>Key Deliverables</th>
+                  <th>Automated Exit Gate</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="badge badge-info">Phase 0</span></td>
+                  <td><strong>Workspace &amp; Harness</strong></td>
+                  <td>Cargo workspace, <code>etgold-cvar</code>, <code>etgold-vfs</code>, CI (<code>fmt</code>, <code>clippy</code>, <code>test</code>), local <code>etlded</code> runner.</td>
+                  <td><code>cargo test --workspace</code> green; VFS checksums local <code>etmain</code> <code>.pk3</code>s identically to <code>etlded</code>.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-info">Phase 1</span></td>
+                  <td><strong>Map Viewer</strong></td>
+                  <td><code>etgold-bsp</code> (IBSP v47 + patches + lightmaps), <code>etgold-shader</code>, Bevy free-cam viewer.</td>
+                  <td>Load <code>oasis</code> &amp; <code>goldrush</code> locally at &gt; 250 FPS with lightmaps, skybox, and core shaders.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-warn">Phase 2</span></td>
+                  <td><strong>Protocol 84 Spectator</strong></td>
+                  <td><code>etgold-net</code> (OOB, Netchan+XOR, Huffman, snapshots, <code>sv_pure</code>, HTTP download), Server Browser.</td>
+                  <td>Headless test connects to local <code>etlded</code>, passes <code>sv_pure 1</code>, decodes 500 consecutive snapshots with 0 errors.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-warn">Phase 3</span></td>
+                  <td><strong>Movement &amp; Prediction</strong></td>
+                  <td><code>etgold-physics</code> (<code>CM_BoxTrace</code>, <code>bg_pmove</code>, <code>pmove_fixed</code>), <code>usercmd_t</code> streaming, reconciliation.</td>
+                  <td>Differential physics test matches <code>etlded</code> within <code>&lt; 0.01</code> Quake units across strafe-jumps, ladders, doors, prone.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-adopt">Phase 4</span></td>
+                  <td><strong>Models, Combat &amp; <code>cgame</code></strong></td>
+                  <td><code>etgold-models</code>, <code>etgold-cgame</code> (weapons, events, all 5 classes), <code>bevy_seedling</code> spatial audio.</td>
+                  <td>Playable matches on local <code>etlded</code> (<code>etmain</code> &amp; <code>legacy</code>) with all 5 classes functional.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-adopt">Phase 5</span></td>
+                  <td><strong>Full HUD, Menus &amp; Polish</strong></td>
+                  <td>Limbo menu, Command Map, Scoreboard, Fireteams, Voting, <code>vsay</code>, <code>etconfig.cfg</code> import, releases.</td>
+                  <td>Complete 3-map campaign on a public ET:Legacy server with zero crashes or disconnects.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-neutral">Phase 6</span></td>
+                  <td><strong>Native Mod FFI</strong> <em>(Opt.)</em></td>
+                  <td>Prototype <code>etgold-cgame-ffi</code> via <code>libloading</code> against native <code>cgame</code> libraries.</td>
+                  <td>Evaluate feasibility and maintenance cost before committing to binary mod support.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 7: Risks -->
+        <section class="section-panel">
+          <h2 id="risk-register">6. Key Technical Risks &amp; Mitigations</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Risk</th>
+                  <th>Severity</th>
+                  <th>Impact</th>
+                  <th>Mitigation</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Protocol / Huffman / XOR Subtlety</strong></td>
+                  <td><span class="badge badge-reject">High</span></td>
+                  <td>Server immediately drops connection or sends undecodable snapshots.</td>
+                  <td>Build deterministic golden-packet tests directly from <code>pcap</code> captures of a real ET:Legacy client talking to local <code>etlded</code>.</td>
+                </tr>
+                <tr>
+                  <td><strong>Prediction Drift (<code>bg_pmove</code>)</strong></td>
+                  <td><span class="badge badge-reject">High</span></td>
+                  <td>Subtle float/rounding mismatches cause jittery rubberbanding on stairs, slopes, or strafe-jumps.</td>
+                  <td>Keep physics in native Z-up <code>f32</code>, port <code>SnapVector</code> &amp; <code>pmove_fixed</code> faithfully, and run automated differential trajectory checks against <code>etlded</code>.</td>
+                </tr>
+                <tr>
+                  <td><strong>Shader Complexity &amp; Draw Calls</strong></td>
+                  <td><span class="badge badge-warn">Medium</span></td>
+                  <td>Hundreds of multi-pass <code>.shader</code> scripts can tank FPS or break transparency sorting.</td>
+                  <td>Batch by <code>(shader, lightmap)</code>, compile common 1–2 pass shaders into a fast uber-material, sort strictly by Q3 <code>sort</code> keys.</td>
+                </tr>
+                <tr>
+                  <td><strong>ET:Legacy vs. <code>etmain</code> Drift</strong></td>
+                  <td><span class="badge badge-warn">Medium</span></td>
+                  <td>ET:Legacy adds optional protocol/cgame extensions beyond stock 2.60b.</td>
+                  <td>Isolate netfield tables and configstring decoders behind a <code>ProtocolProfile</code> trait (<code>Et260b</code> vs. <code>EtLegacy</code>).</td>
+                </tr>
+                <tr>
+                  <td><strong>Malformed Custom Assets</strong></td>
+                  <td><span class="badge badge-warn">Medium</span></td>
+                  <td>Community servers ship broken <code>.pk3</code>/<code>.bsp</code>/<code>.shader</code> files or unsafe paths.</td>
+                  <td>Enforce bounds checks, sanitize all download paths against <code>..</code> traversal, fuzz parsers with <code>cargo-fuzz</code>, degrade gracefully.</td>
+                </tr>
+                <tr>
+                  <td><strong>Bevy Minor Version Churn</strong></td>
+                  <td><span class="badge badge-info">Low–Med</span></td>
+                  <td>Breaking Bevy API changes every ~3–4 months.</td>
+                  <td>Confine all <code>bevy</code> imports to <code>etgold-client</code>; keep 80%+ of domain logic in Bevy-free crates.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <nav class="page-nav">
+          <a href="product-spec.html">
+            <span class="dir">← Previous</span>
+            <span class="dest">03 // Product Spec</span>
+          </a>
+          <a href="index.html" class="next">
+            <span class="dir">Return to Start →</span>
+            <span class="dest">00 // Dossier Overview</span>
+          </a>
+        </nav>
+
+        <footer class="doc-footer">
+          ETGOLD DOCUMENTATION // DOSSIER 04 — TECHNICAL SPECIFICATION
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

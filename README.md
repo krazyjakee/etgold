@@ -6,12 +6,15 @@
 
 ## Documentation
 
-| Document | Purpose |
-| :--- | :--- |
-| [Mission Statement](docs/mission-statement.md) | Why ETGold exists, core values, scope boundaries, and licensing posture |
-| [Design Guidelines](docs/design-guidelines.md) | Engineering principles, Bevy ECS conventions, physics/protocol fidelity rules, and testing standards |
-| [Product Specification](docs/product-spec.md) | Non-technical product vision, user personas, player journeys, milestones, and UX quality bar |
-| [Technical Specification](docs/technical-spec.md) | System architecture, Cargo workspace layout, verified Rust crate audit (Bevy 0.20), protocol/rendering/physics design, and engineering roadmap |
+> **HTML Field Manual:** Open [`docs/html/index.html`](docs/html/index.html) in any browser for the Wolfenstein: Enemy Territory themed interactive documentation (complete with an inline SVG architecture diagram, filterable Rust crate audit, and `~` drop-down console).
+
+| Document | Markdown | HTML Edition | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Overview** | [README.md](README.md) | [docs/html/index.html](docs/html/index.html) | Dossier landing page & project summary |
+| **Mission Statement** | [docs/mission-statement.md](docs/mission-statement.md) | [docs/html/mission-statement.html](docs/html/mission-statement.html) | Why ETGold exists, core values, scope boundaries, and licensing posture |
+| **Design Guidelines** | [docs/design-guidelines.md](docs/design-guidelines.md) | [docs/html/design-guidelines.html](docs/html/design-guidelines.html) | Engineering principles, Bevy ECS conventions, physics/protocol fidelity rules, and testing standards |
+| **Product Specification** | [docs/product-spec.md](docs/product-spec.md) | [docs/html/product-spec.html](docs/html/product-spec.html) | Non-technical product vision, user personas, player journeys, milestones, and UX quality bar |
+| **Technical Specification** | [docs/technical-spec.md](docs/technical-spec.md) | [docs/html/technical-spec.html](docs/html/technical-spec.html) | System architecture, Cargo workspace layout, verified Rust crate audit (Bevy 0.20), protocol/rendering/physics design, and engineering roadmap |
 
 ## Vision in Brief
 

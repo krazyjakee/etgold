@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ETGold — Tactical Documentation Dossier</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="menu-toggle" id="menu-toggle">☰ Menu</button>
+      <a href="index.html" class="brand">
+        <div class="brand-emblem">ET</div>
+        <div class="brand-text">
+          <div class="brand-title">ET<span>GOLD</span></div>
+          <div class="brand-sub">Wolfenstein: Enemy Territory // Rust + Bevy</div>
+        </div>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <span class="hud-pill"><span class="dot"></span> Protocol 84 // Bevy 0.20.1</span>
+      <button type="button" class="console-btn" id="console-toggle">Console <kbd>~</kbd></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div>
+        <div class="sidebar-section-title">Field Dossier</div>
+        <ul class="nav-list">
+          <li><a href="index.html" class="active"><span class="nav-num">00</span> Dossier Overview</a></li>
+          <li><a href="mission-statement.html"><span class="nav-num">01</span> Mission Statement</a></li>
+          <li><a href="design-guidelines.html"><span class="nav-num">02</span> Design Guidelines</a></li>
+          <li><a href="product-spec.html"><span class="nav-num">03</span> Product Spec</a></li>
+          <li><a href="technical-spec.html"><span class="nav-num">04</span> Technical Spec</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">On This Page</div>
+        <ul class="toc-list" id="toc-list"></ul>
+      </div>
+
+      <div class="telemetry-box">
+        <div class="t-head">CLIENT TELEMETRY</div>
+        <div class="telemetry-row"><span>STATUS</span><strong>DESIGN PHASE</strong></div>
+        <div class="telemetry-row"><span>ENGINE</span><strong>BEVY 0.20.1</strong></div>
+        <div class="telemetry-row"><span>PROTOCOL</span><strong>84 (ET:LEGACY)</strong></div>
+        <div class="telemetry-row"><span>PHYSICS</span><strong>BG_PMOVE</strong></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="content-wrap">
+        <section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">FIELD MANUAL</span>
+            <span>DOSSIER 00 // PROJECT OVERVIEW</span>
+          </div>
+          <h1>ETGold — Modern Wolfenstein: Enemy Territory Client</h1>
+          <p class="lead">
+            A clean-architecture Wolfenstein: Enemy Territory game client built in <strong>Rust</strong> and
+            <strong>Bevy</strong>, engineered for wire-exact and physics-exact compatibility with real
+            Protocol 84 Enemy Territory &amp; ET:Legacy dedicated servers.
+          </p>
+          <div class="hero-meta">
+            <span>TARGET SERVERS: <strong>ET:Legacy &amp; ET 2.60b (etmain)</strong></span>
+            <span>TOOLCHAIN: <strong>Rust 1.100 / Bevy 0.20.1</strong></span>
+            <span>AUDIO: <strong>bevy_seedling (Firewheel)</strong></span>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="documentation-suite">Documentation Suite</h2>
+          <p>
+            Select a dossier below to review the project mission, engineering principles, non-technical
+            product experience, or complete technical specification. Press <code>~</code> at any time
+            to open the classic drop-down console.
+          </p>
+
+          <div class="card-grid">
+            <a class="dossier-card" href="mission-statement.html">
+              <div class="card-tag">Dossier 01 // Purpose &amp; Scope</div>
+              <h3>Mission Statement</h3>
+              <p>Why ETGold exists, our five core values, explicit v1.0 scope boundaries, and GPLv3 / asset clean-room posture.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+
+            <a class="dossier-card" href="design-guidelines.html">
+              <div class="card-tag">Dossier 02 // Engineering Rules</div>
+              <h3>Design Guidelines</h3>
+              <p>Pure-Rust crate separation, native Z-up coordinate discipline, wire &amp; physics fidelity rules, FPS targets, and automated <code>etlded</code> verification gates.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+
+            <a class="dossier-card" href="product-spec.html">
+              <div class="card-tag">Dossier 03 // Player Experience</div>
+              <h3>Product Specification</h3>
+              <p>Non-technical product vision covering user personas, end-to-end player journeys, release milestones, and v1.0 quality standards.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+
+            <a class="dossier-card" href="technical-spec.html">
+              <div class="card-tag">Dossier 04 // Architecture &amp; Crates</div>
+              <h3>Technical Specification</h3>
+              <p>Workspace architecture, verified Rust/Bevy 0.20 crate audit, Protocol 84 networking, IBSP v47 / Q3 shader rendering, <code>bg_pmove</code> physics, and risk register.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="vision-in-brief">Vision in Brief</h2>
+          <div class="two-col">
+            <div class="callout callout-olive">
+              <div class="callout-title">True Server Compatibility</div>
+              <p>Connect seamlessly to live <strong>ET:Legacy</strong> and vanilla <code>etmain</code> servers over standard UDP Protocol 84, passing <code>sv_pure 1</code> checks and matching server physics.</p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Modern Engine Foundation</div>
+              <p>Built on Rust and Bevy 0.20+ with modern <code>wgpu</code> graphics (Vulkan/DX12/Metal), crisp Firewheel spatial audio, native HiDPI UI, and Linux/Windows/Apple Silicon support.</p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Faithful Feel, Zero Compromises</div>
+              <p>Preserves W:ET's unmistakable strafe-jumping, leaning, recoil, and competitive responsiveness—never approximating movement with generic rigid-body engines.</p>
+            </div>
+            <div class="callout callout-crimson">
+              <div class="callout-title">Modular &amp; Headlessly Testable</div>
+              <p>Decoupled pure-Rust crates for VFS, IBSP v47, models, Q3 shaders, Protocol 84 netcode, and <code>bg_pmove</code> so every subsystem can be fuzzed and verified against <code>etlded</code>.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="legal-notice">Legal &amp; Asset Notice</h2>
+          <div class="callout callout-crimson">
+            <div class="callout-title">No Proprietary Game Assets Distributed</div>
+            <p>
+              ETGold is an independent open-source client implementation and <strong>does not bundle or
+              distribute any copyrighted Wolfenstein: Enemy Territory assets</strong> (such as
+              <code>pak0.pk3</code>, <code>pak1.pk3</code>, or <code>pak2.pk3</code>). Players must
+              provide their own legally obtained W:ET / ET:Legacy data files.
+            </p>
+          </div>
+        </section>
+
+        <nav class="page-nav">
+          <a href="mission-statement.html" class="next">
+            <span class="dir">Next Dossier →</span>
+            <span class="dest">01 // Mission Statement</span>
+          </a>
+        </nav>
+
+        <footer class="doc-footer">
+          ETGOLD DOCUMENTATION // PROTOCOL 84 // BUILT FOR WOLFENSTEIN: ENEMY TERRITORY
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

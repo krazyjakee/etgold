@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Product Specification — ETGold Documentation</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="menu-toggle" id="menu-toggle">☰ Menu</button>
+      <a href="index.html" class="brand">
+        <div class="brand-emblem">ET</div>
+        <div class="brand-text">
+          <div class="brand-title">ET<span>GOLD</span></div>
+          <div class="brand-sub">Wolfenstein: Enemy Territory // Rust + Bevy</div>
+        </div>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <span class="hud-pill"><span class="dot"></span> Protocol 84 // Bevy 0.20.1</span>
+      <button type="button" class="console-btn" id="console-toggle">Console <kbd>~</kbd></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div>
+        <div class="sidebar-section-title">Field Dossier</div>
+        <ul class="nav-list">
+          <li><a href="index.html"><span class="nav-num">00</span> Dossier Overview</a></li>
+          <li><a href="mission-statement.html"><span class="nav-num">01</span> Mission Statement</a></li>
+          <li><a href="design-guidelines.html"><span class="nav-num">02</span> Design Guidelines</a></li>
+          <li><a href="product-spec.html" class="active"><span class="nav-num">03</span> Product Spec</a></li>
+          <li><a href="technical-spec.html"><span class="nav-num">04</span> Technical Spec</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">On This Page</div>
+        <ul class="toc-list" id="toc-list"></ul>
+      </div>
+
+      <div class="telemetry-box">
+        <div class="t-head">CLIENT TELEMETRY</div>
+        <div class="telemetry-row"><span>DOSSIER</span><strong>03 // PRODUCT</strong></div>
+        <div class="telemetry-row"><span>AUDIENCE</span><strong>NON-TECHNICAL</strong></div>
+        <div class="telemetry-row"><span>MILESTONES</span><strong>M1 → M5 (V1.0)</strong></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="content-wrap">
+        <section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">CAMPAIGN BRIEFING</span>
+            <span>DOSSIER 03 // PRODUCT SPECIFICATION (NON-TECHNICAL)</span>
+          </div>
+          <h1>Product Specification</h1>
+          <p class="lead">
+            The player-focused vision for ETGold: who it serves, how it feels from first launch through
+            a full three-map campaign, and the quality bar required for v1.0 release.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="executive-summary">1. Executive Summary</h2>
+          <p>
+            <strong>ETGold</strong> is a modern game client for <strong>Wolfenstein: Enemy Territory (W:ET)</strong>
+            that lets players join and compete on real, existing Enemy Territory servers with the polish,
+            stability, and hardware support expected of a modern desktop game.
+          </p>
+          <p>
+            Players keep everything that makes Enemy Territory timeless—its six iconic stock maps, five
+            distinct classes, objective-driven teamplay, tight movement, and community-hosted servers—while
+            leaving behind two-decade-old installation headaches, widescreen/HiDPI bugs, audio quirks,
+            and fragile OS support.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="problem-statement">2. Problem Statement</h2>
+          <p>
+            Wolfenstein: Enemy Territory is still played daily by a dedicated global community, largely
+            kept alive by ET:Legacy. Yet playing W:ET today introduces friction for both veterans and newcomers:
+          </p>
+          <ul>
+            <li><strong>Modern Display &amp; OS Friction:</strong> Crisp scaling on 4K/ultrawide monitors, Wayland on Linux, and native Apple Silicon macOS support remain awkward in legacy C/OpenGL clients.</li>
+            <li><strong>Setup &amp; Server Discovery:</strong> Configuring custom downloads, navigating dated menus, and diagnosing why a server rejected a connection can feel opaque.</li>
+            <li><strong>Long-Term Maintainability:</strong> Maintaining a 25-year-old engine makes adding modern quality-of-life features (clean audio mixing, crisp customizable HUDs, reliable crash recovery) slow and error-prone.</li>
+          </ul>
+          <p>ETGold solves this by offering a clean, modern client that speaks the exact language of existing Enemy Territory servers.</p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="target-audience">3. Target Audience &amp; Personas</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Persona</th>
+                  <th>Profile</th>
+                  <th>Primary Needs</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Returning Veteran</strong></td>
+                  <td>Played W:ET years ago; wants to hop into <em>Oasis</em> or <em>Gold Rush</em> on a weekend without spending an hour fixing configs.</td>
+                  <td>Fast setup, familiar controls and <code>etconfig.cfg</code> feel, authentic strafe-jumping and gunplay, easy server browser.</td>
+                </tr>
+                <tr>
+                  <td><strong>Active ET:Legacy Regular</strong></td>
+                  <td>Plays regularly on public <code>etmain</code> and <code>legacy</code> servers; cares deeply about FPS, responsiveness, and readability.</td>
+                  <td>Locked high frame rate, zero rubberbanding, crisp player silhouettes, full class/HUD/limbo/fireteam support, reliable console tools.</td>
+                </tr>
+                <tr>
+                  <td><strong>Modern OS / Hardware Player</strong></td>
+                  <td>Uses modern Linux (Wayland), Windows 11 with ultrawide/HiDPI monitors, or Apple Silicon macOS.</td>
+                  <td>Native build, smooth borderless fullscreen, clean HiDPI text/HUD scaling, reliable spatial audio out of the box.</td>
+                </tr>
+                <tr>
+                  <td><strong>Community Server Admin</strong></td>
+                  <td>Runs an ET:Legacy server with custom map rotations.</td>
+                  <td>Confidence that ETGold players respect pure server rules, download custom maps smoothly over HTTP, and behave identically to standard clients.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="player-journeys">4. Core Player Journeys</h2>
+
+          <h3 id="journey-first-launch">Journey 1: First Launch &amp; Game Data Setup</h3>
+          <ol>
+            <li>Player downloads and launches ETGold.</li>
+            <li>On first run, ETGold automatically checks standard Wolfenstein: Enemy Territory / ET:Legacy install paths on the system.</li>
+            <li>If data files (<code>pak0.pk3</code>, <code>pak1.pk3</code>, <code>pak2.pk3</code>) are found, ETGold validates them and opens straight to the main menu.</li>
+            <li>If not found, ETGold displays a clear setup wizard explaining how to select an existing W:ET/ET:Legacy folder (or where to obtain the free official game assets).</li>
+          </ol>
+
+          <h3 id="journey-server-browser">Journey 2: Finding &amp; Joining a Server</h3>
+          <ol>
+            <li>Player opens the <strong>Server Browser</strong> from the main menu.</li>
+            <li>ETGold queries the master server list and displays live servers with ping, player count (bots vs. humans separated where reported), map name, mod type (<code>etmain</code>, <code>legacy</code>, etc.), and compatibility badge.</li>
+            <li>Player filters by compatible servers, sorts by ping or population, and clicks <strong>Join</strong> (or enters an IP via <strong>Direct Connect</strong> / console <code>/connect</code>).</li>
+            <li>If the server uses custom maps or asset packs, ETGold displays a clean download progress bar (speed, ETA, filename) and automatically joins once ready.</li>
+          </ol>
+
+          <h3 id="journey-full-match">Journey 3: Playing a Full Match</h3>
+          <ol>
+            <li>Player lands in the <strong>Limbo Menu</strong> to choose Axis or Allies, pick a class (Soldier, Medic, Engineer, Field Ops, Covert Ops), select primary weapons, and choose a spawn point on the interactive <strong>Command Map</strong>.</li>
+            <li>Player spawns with immediate, snappy movement, authentic weapon recoil/reloads, class abilities (medpacks, ammo packs, pliers/dynamite, artillery/airstrike, disguise/satchel), and clear objective updates.</li>
+            <li>During play, the HUD clearly presents health, stamina, ammo, charge bar, compass/minimap, kill feed, objective timers, and team chat / voice-chat (<code>vsay</code>) cues.</li>
+            <li>Player can inspect the <strong>Scoreboard (<code>Tab</code>)</strong>, vote in polls (<code>F1</code>/<code>F2</code>), join a <strong>Fireteam</strong>, or tweak settings seamlessly without restarting the client.</li>
+          </ol>
+
+          <h3 id="journey-customize">Journey 4: Customizing Controls &amp; Config</h3>
+          <ol>
+            <li>Player opens <strong>Settings</strong> to adjust mouse sensitivity, raw input, FOV, audio levels, crosshair style, HUD scale, and keybinds—with live preview.</li>
+            <li>Power users can press <code>~</code> at any time to open the classic drop-down console, inspect variables, or load familiar <code>.cfg</code> bindings.</li>
+          </ol>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="release-milestones">5. Product Feature Matrix by Release Milestone</h2>
+          <div class="milestone-list">
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 1 — Map Viewer &amp; Local Explorer</span>
+                <span class="milestone-sub">"Walk the Map"</span>
+              </div>
+              <ul>
+                <li>Point ETGold at a local W:ET data folder and load any stock or custom map offline.</li>
+                <li>Authentic lighting, skyboxes, curved surfaces, and smooth free-camera flythrough.</li>
+                <li>Basic drop-down console to switch maps and inspect performance metrics.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 2 — Live Spectator</span>
+                <span class="milestone-sub">"Watch a Real Server"</span>
+              </div>
+              <ul>
+                <li>Live Server Browser + Direct Connect to real <code>etmain</code> and <code>ET:Legacy</code> servers.</li>
+                <li>Automatic custom map/asset download with clear progress UI.</li>
+                <li>Full spectator mode: watch live matches, see players move, doors/tanks animate, chat messages appear, and kill feeds stream in real time.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 3 — Playable Core</span>
+                <span class="milestone-sub">"Drop In &amp; Move"</span>
+              </div>
+              <ul>
+                <li>Join teams, select classes via Limbo Menu, and spawn into live matches.</li>
+                <li>Authentic movement: running, sprinting, jumping, strafe-jumping, crouching, proning, leaning, ladders, and swimming with zero rubberbanding.</li>
+                <li>Basic combat: firing weapons, switching weapon banks, reloading, taking damage, dying, and respawning.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 4 — Full W:ET Gameplay Parity</span>
+                <span class="milestone-sub">"Play a Full Campaign"</span>
+              </div>
+              <ul>
+                <li>All 5 classes complete: Medic revive/medpacks, Engineer construct/defuse/dynamite/landmines, Field Ops ammo/airstrikes/artillery, Covert Ops disguise/satchel/scoped rifles, Soldier heavy weapons (MG42, Panzerfaust, Mortar, Flamethrower).</li>
+                <li>Animated character models, first-person weapon models, muzzle flashes, tracers, explosions, smoke, and debris.</li>
+                <li>Full spatial 3D audio, announcer callouts, and <code>vsay</code> quick-chat menu (<code>V</code>).</li>
+                <li>Complete HUD: compass, command map, objective tracker, scoreboard, fireteam overlay, voting UI, and end-of-round campaign summary.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 5 — Polish &amp; Ecosystem</span>
+                <span class="milestone-sub">"v1.0 Release"</span>
+              </div>
+              <ul>
+                <li>Settings UI with <code>etconfig.cfg</code> import support, crosshair/HUD customization, and favorite servers list.</li>
+                <li>Clear compatibility indicators for non-standard server mods.</li>
+                <li>Packaged native builds for Linux, Windows, and macOS (Apple Silicon &amp; Intel).</li>
+                <li>Optional post-v1.0 track: evaluate native mod compatibility bridge for legacy binary mods (Jaymod, Silent, ETPro).</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="quality-standards">6. Experience &amp; Quality Standards</h2>
+          <div class="two-col">
+            <div class="callout">
+              <div class="callout-title">Instant Visual Clarity</div>
+              <p>Every screen—server browser, limbo menu, HUD, and error dialogs—must remain sharp and legible on both 1080p and 4K displays without manual font hacks.</p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Unmistakable Audio Cues</div>
+              <p>Footsteps, distant gunshots, dynamite ticks (<em>"Dynamite planted!"</em>), revive syringes, and airstrike sirens must be spatially accurate and immediately distinguishable.</p>
+            </div>
+            <div class="callout callout-crimson">
+              <div class="callout-title">Zero-Surprise Error Handling</div>
+              <p>Full servers, unsupported closed-source mods, or broken download URLs produce plain-English guidance—never cryptic engine error codes.</p>
+            </div>
+            <div class="callout callout-olive">
+              <div class="callout-title">Competitive Fairness</div>
+              <p>Enforces server-side cheat restrictions (<code>sv_cheats 0</code>) and pure-server validation (<code>sv_pure 1</code>) identically to official clients so communities welcome ETGold players.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="success-criteria">7. v1.0 Success Criteria</h2>
+          <ol>
+            <li>A player can join a populated public <strong>ET:Legacy (<code>legacy</code> or <code>etmain</code>)</strong> server and play a complete 3-map campaign (<em>Oasis</em> → <em>Seawall Battery</em> → <em>Gold Rush</em>) from start to finish without crashes, disconnects, or missing gameplay mechanics.</li>
+            <li>Experienced W:ET players confirm movement, strafe-jumping, leaning, and weapon responsiveness feel indistinguishable from a tuned ET:Legacy client.</li>
+            <li>Frame rates stay smoothly above monitor refresh rates (250+ FPS target on mid-range hardware) with zero noticeable hitches during explosions or map transitions.</li>
+            <li>Setup takes under 2 minutes for anyone who already has W:ET or ET:Legacy installed.</li>
+          </ol>
+        </section>
+
+        <nav class="page-nav">
+          <a href="design-guidelines.html">
+            <span class="dir">← Previous</span>
+            <span class="dest">02 // Design Guidelines</span>
+          </a>
+          <a href="technical-spec.html" class="next">
+            <span class="dir">Next Dossier →</span>
+            <span class="dest">04 // Technical Spec</span>
+          </a>
+        </nav>
+
+        <footer class="doc-footer">
+          ETGOLD DOCUMENTATION // DOSSIER 03 — PRODUCT SPECIFICATION
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

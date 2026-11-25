@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Design Guidelines — ETGold Documentation</title>
+  <link rel="stylesheet" href="assets/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="menu-toggle" id="menu-toggle">☰ Menu</button>
+      <a href="index.html" class="brand">
+        <div class="brand-emblem">ET</div>
+        <div class="brand-text">
+          <div class="brand-title">ET<span>GOLD</span></div>
+          <div class="brand-sub">Wolfenstein: Enemy Territory // Rust + Bevy</div>
+        </div>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <span class="hud-pill"><span class="dot"></span> Protocol 84 // Bevy 0.20.1</span>
+      <button type="button" class="console-btn" id="console-toggle">Console <kbd>~</kbd></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div>
+        <div class="sidebar-section-title">Field Dossier</div>
+        <ul class="nav-list">
+          <li><a href="index.html"><span class="nav-num">00</span> Dossier Overview</a></li>
+          <li><a href="mission-statement.html"><span class="nav-num">01</span> Mission Statement</a></li>
+          <li><a href="design-guidelines.html" class="active"><span class="nav-num">02</span> Design Guidelines</a></li>
+          <li><a href="product-spec.html"><span class="nav-num">03</span> Product Spec</a></li>
+          <li><a href="technical-spec.html"><span class="nav-num">04</span> Technical Spec</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">On This Page</div>
+        <ul class="toc-list" id="toc-list"></ul>
+      </div>
+
+      <div class="telemetry-box">
+        <div class="t-head">CLIENT TELEMETRY</div>
+        <div class="telemetry-row"><span>DOSSIER</span><strong>02 // GUIDELINES</strong></div>
+        <div class="telemetry-row"><span>FPS TARGET</span><strong>≥ 250 FPS</strong></div>
+        <div class="telemetry-row"><span>COORDS</span><strong>Z-UP CORE</strong></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="content-wrap">
+        <section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">STANDARD OPERATING PROCEDURE</span>
+            <span>DOSSIER 02 // DESIGN GUIDELINES</span>
+          </div>
+          <h1>Design Guidelines</h1>
+          <p class="lead">
+            The engineering, architectural, rendering, performance, and verification principles
+            that govern every crate, ECS system, and pull request in ETGold.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="architectural-principles">1. Architectural Principles</h2>
+
+          <h3 id="separate-protocol-from-bevy">1.1 Separate Protocol &amp; Data Formats from Bevy</h3>
+          <p>
+            Core domain logic <strong>must live in pure-Rust, Bevy-agnostic library crates</strong>
+            (<code>etgold-vfs</code>, <code>etgold-bsp</code>, <code>etgold-models</code>,
+            <code>etgold-shader</code>, <code>etgold-net</code>, <code>etgold-physics</code>,
+            <code>etgold-cvar</code>).
+          </p>
+          <ul>
+            <li><strong>Why:</strong> Pure-Rust crates compile in seconds, run headless unit/property/fuzz tests without a GPU or window, and insulate core code from churn across Bevy minor releases (e.g., Bevy 0.20 → 0.21).</li>
+            <li><strong>Rule:</strong> Only <code>etgold-client</code> (and dedicated rendering/audio bridge crates) may depend on <code>bevy</code>.</li>
+          </ul>
+
+          <h3 id="engine-game-boundary">1.2 Preserve an Engine / Game-Logic Boundary</h3>
+          <p>
+            Even though v1.0 implements <code>cgame</code> logic in pure Rust, keep a strict trait boundary between:
+          </p>
+          <ul>
+            <li><strong>Client Engine Services:</strong> Networking, snapshots, VFS, clipmap tracing, renderer scene submission, audio, input, and cvars.</li>
+            <li><strong>Game Logic (<code>cgame</code>):</strong> Interpreting <code>entityState_t</code>, entity events, weapons, prediction tweaks, and HUD layout.</li>
+          </ul>
+          <p>
+            This cleanly separates <code>etmain</code> vs. <code>ET:Legacy</code> mod differences and keeps the door open for an optional native <code>cgame</code> FFI bridge later without rewriting the engine.
+          </p>
+
+          <h3 id="data-driven-ecs">1.3 Data-Driven ECS Over Deep Inheritance</h3>
+          <ul>
+            <li>Represent world entities (players, projectiles, constructibles, brush movers, pickups, emitters) as composable ECS entities keyed by their server <code>entity_num</code> (<code>0..1024</code>).</li>
+            <li>Keep network state (<code>SnapshotEntityState</code>), interpolated render state (<code>InterpolatedTransform</code>), and visual assets (<code>Mesh3d</code>, <code>Material</code>) as distinct components updated in deterministic Bevy schedules (<code>PreUpdate</code>, <code>FixedUpdate</code>, <code>Update</code>, <code>PostUpdate</code>).</li>
+            <li>Never mix raw socket I/O with rendering or UI systems. Network I/O runs on a dedicated non-blocking worker or <code>PreUpdate</code> polling stage communicating via typed channels/messages.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="fidelity-compatibility">2. Fidelity &amp; Compatibility Rules</h2>
+
+          <h3 id="bit-exact-wire">2.1 Bit-Exact Wire Compatibility</h3>
+          <p>When interacting with real W:ET servers, "close enough" fails immediately with disconnects or corrupt snapshots.</p>
+          <ul>
+            <li><strong>Huffman &amp; Bitstream:</strong> Bit ordering (LSB-first), NYT adaptive tree updates, and static frequency initialization must match ET:Legacy <code>msg.c</code> bit-for-bit.</li>
+            <li><strong>Netfields:</strong> <code>entityState_t</code> and <code>playerState_t</code> field tables, bit widths (including negative values for float/int special cases), and ordering must match Protocol <code>84</code> (+ ET:Legacy extensions when negotiated).</li>
+            <li><strong>Pure Server Checksums (<code>sv_pure 1</code>):</strong> PK3 search precedence (<code>fs_game</code> over <code>etmain</code>, reverse-alphabetical PK3 ordering) and MD4/CRC32 manifest generation must match <code>qcommon/files.c</code>.</li>
+          </ul>
+
+          <h3 id="exact-physics">2.2 Exact Movement Physics (<code>bg_pmove</code>)</h3>
+          <ul>
+            <li><strong>No Generic Rigid-Body Substitutes:</strong> Player movement, jumping, crouching, proning, ladder climbing, swimming, step-sliding, and knockback must execute an exact Rust port of <code>bg_pmove</code> against the BSP clipmap (<code>CM_BoxTrace</code> / <code>CM_PointContents</code>).</li>
+            <li><strong>Numeric Fidelity:</strong> Use <code>f32</code> matching C <code>float</code> precision, replicate <code>SnapVector</code> integer velocity rounding, and respect <code>pmove_fixed</code> / <code>pmove_msec</code> (<code>8ms</code> = 125 Hz default) for sub-millimeter prediction accuracy.</li>
+          </ul>
+
+          <div class="callout callout-crimson">
+            <div class="callout-title">Golden Rule // Coordinate System Discipline</div>
+            <p>
+              id Tech 3 uses <strong>right-handed Z-up</strong> (<code>+X</code> East, <code>+Y</code> North, <code>+Z</code> Up),
+              while Bevy uses <strong>right-handed Y-up</strong> (<code>+X</code> Right, <code>+Y</code> Up, <code>-Z</code> Forward).
+              Keep <strong>all</strong> networking, BSP clipmap traces, <code>bg_pmove</code> physics, and <code>cgame</code> logic
+              strictly in <strong>native id Tech 3 Z-up Quake units</strong>. Perform the single basis transform strictly
+              at the rendering and spatial-audio boundary.
+            </p>
+          </div>
+
+          <h3 id="graceful-degradation">2.3 Graceful Degradation for Unknown Assets &amp; Mods</h3>
+          <ul>
+            <li><strong>Never panic on malformed assets:</strong> Missing textures render as a clear checkerboard fallback; unknown shader keywords log a single deduplicated warning; corrupted models fall back to a debug placeholder rather than crashing mid-match.</li>
+            <li><strong>Case-Insensitive VFS Lookups:</strong> Normalize all VFS paths to lowercase forward-slash canonical keys to match W:ET's Windows-heritage asset lookups.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="rendering-visuals">3. Rendering &amp; Visual Guidelines</h2>
+          <h3 id="faithful-first">3.1 Faithful First, Enhanced Optional</h3>
+          <p>
+            Default rendering must closely honor original W:ET lighting, readability, and map silhouettes:
+            baked BSP lightmaps, vertex lighting, dynamic entity lightgrid sampling, fog volumes,
+            portal skies, and multi-stage <code>.shader</code> effects. Optional enhancements (MSAA/FXAA,
+            anisotropic filtering, optional PBR packs, high-res UI fonts) must be <strong>opt-in</strong>
+            and never obscure player visibility or alter competitive sightlines.
+          </p>
+
+          <h3 id="shader-hygiene">3.2 Shader Compilation Hygiene</h3>
+          <ul>
+            <li>Parse <code>.shader</code> scripts into an inspectable AST and compiled <code>ShaderProgram</code> IR before generating or configuring Bevy <code>Material</code> pipelines.</li>
+            <li>Batch static BSP geometry by <code>(shader, lightmap_index)</code> so draw calls stay low (target <strong>&lt; 300 draw calls</strong> on stock maps like <code>oasis</code> and <code>goldrush</code>).</li>
+            <li>Respect BSP PVS (Potentially Visible Set) cluster culling alongside Bevy's frustum culling.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="performance-standards">4. Performance &amp; Responsiveness Standards</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th>Target</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Frame Rate</strong></td>
+                  <td><span class="badge badge-adopt">≥ 250 FPS</span></td>
+                  <td>1080p, mid-range GPU; competitive FPS feel with zero GC pauses</td>
+                </tr>
+                <tr>
+                  <td><strong>Frame Time P99</strong></td>
+                  <td><span class="badge badge-adopt">&lt; 6 ms</span></td>
+                  <td>Avoid per-frame heap allocations in hot simulation &amp; render loops</td>
+                </tr>
+                <tr>
+                  <td><strong>Input-to-Photon Latency</strong></td>
+                  <td><span class="badge badge-info">Minimal</span></td>
+                  <td>Raw mouse input &amp; immediate client prediction decoupled from 20–40 Hz snapshots</td>
+                </tr>
+                <tr>
+                  <td><strong>Map Load Time</strong></td>
+                  <td><span class="badge badge-warn">&lt; 2 seconds</span></td>
+                  <td>Stock maps (<code>oasis</code>, <code>goldrush</code>); parallelize decode &amp; meshing on Bevy task pools</td>
+                </tr>
+                <tr>
+                  <td><strong>Cold Startup</strong></td>
+                  <td><span class="badge badge-adopt">&lt; 1.5 seconds</span></td>
+                  <td>To main menu; index <code>.pk3</code> headers only and lazy-load assets on demand</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="ux-configuration">5. UX &amp; Configuration Guidelines</h2>
+          <ul>
+            <li><strong>Honor Muscle Memory:</strong> Support classic W:ET keybinds (<code>WASD</code>, <code>Q</code>/<code>E</code> lean, <code>L</code> limbo menu, <code>Tab</code> scoreboard, <code>~</code> console, <code>V</code> quick-chat) and import core bindings/settings from existing <code>etconfig.cfg</code> files.</li>
+            <li><strong>First-Class Console:</strong> Drop-down console (<code>~</code>) supports cvar inspection, command history, tab-completion, and colored Quake text (<code>^1</code>–<code>^9</code>, <code>^a</code>–<code>^z</code>).</li>
+            <li><strong>Actionable Errors:</strong> Connection failures (pure server mismatch, wrong protocol, server full, missing <code>.pk3</code>, download timeout) must display plain-English diagnostics instead of opaque engine codes.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="dependency-safety-testing">6. Dependency, Safety &amp; Testing Guidelines</h2>
+
+          <h3 id="dependency-policy">6.1 Crate Dependency Policy</h3>
+          <ul>
+            <li>Prefer small, actively maintained, Bevy-0.20-compatible crates with permissive licenses (<code>MIT</code> / <code>Apache-2.0</code> / <code>BSD</code> / <code>ISC</code>).</li>
+            <li>Reject unmaintained crates with format gaps (e.g., IBSP v46-only parsers) or incompatible licenses (e.g., AGPL).</li>
+            <li>Confine <code>unsafe</code> strictly to audited boundaries (e.g., <code>bytemuck</code> casts or optional future <code>libloading</code> FFI), with mandatory <code>// SAFETY:</code> comments on every block.</li>
+          </ul>
+
+          <h3 id="testing-strategy">6.2 Testing &amp; Verification Strategy</h3>
+          <ol>
+            <li><strong>Unit &amp; Golden-Vector Tests:</strong> Huffman compress/decompress roundtrips, Netchan fragmentation/reordering, <code>InfoString</code> parsing, Q3 <code>.shader</code> edge cases, MD4 pure checksums.</li>
+            <li><strong>Fuzzing / Robustness:</strong> Fuzz binary parsers (<code>.bsp</code>, <code>.md3</code>, <code>.mdm</code>/<code>.mdx</code>, <code>.shader</code>, incoming UDP packets) so untrusted server data can never panic or trigger OOM.</li>
+            <li><strong>Differential Physics Tests:</strong> Record player inputs and positions from a real <code>etlded</code> server and verify <code>etgold-physics</code> reproduces the exact trajectory within <code>0.01</code> Quake units.</li>
+            <li><strong>Live <code>etlded</code> Integration Harness:</strong> Headless automated test that spins up a local <code>etlded</code> server, completes challenge → connect → gamestate → snapshot handshake, spawns into a team, sends <code>usercmd_t</code> inputs, and asserts zero prediction desyncs or disconnects.</li>
+          </ol>
+
+          <h3 id="code-quality-gates">6.3 Code Quality Gates</h3>
+          <pre><code>cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace</code></pre>
+          <p>Use structured logging via <code>tracing</code> (targets like <code>etgold::net</code>, <code>etgold::bsp</code>, <code>etgold::pmove</code>) rather than <code>println!</code>.</p>
+        </section>
+
+        <nav class="page-nav">
+          <a href="mission-statement.html">
+            <span class="dir">← Previous</span>
+            <span class="dest">01 // Mission Statement</span>
+          </a>
+          <a href="product-spec.html" class="next">
+            <span class="dir">Next Dossier →</span>
+            <span class="dest">03 // Product Spec</span>
+          </a>
+        </nav>
+
+        <footer class="doc-footer">
+          ETGOLD DOCUMENTATION // DOSSIER 02 — DESIGN GUIDELINES
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>
