@@ -163,9 +163,10 @@ impl GoreSettings {
             DecalKind::Blood => {
                 (self.show_blood && self.blood_time_secs > 0).then_some(self.blood_time_secs as f32)
             }
-            DecalKind::BulletHole | DecalKind::ScorchMark | DecalKind::Footprint => {
-                Some(self.mark_time_ms as f32 / 1000.0)
-            }
+            DecalKind::BulletHole
+            | DecalKind::BulletHoleMetal
+            | DecalKind::ScorchMark
+            | DecalKind::Footprint => Some(self.mark_time_ms as f32 / 1000.0),
         }
     }
 

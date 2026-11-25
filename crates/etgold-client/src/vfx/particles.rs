@@ -1,16 +1,18 @@
 //! GPU particle presets (`bevy_hanabi 0.20.0`), VFX quality settings, and combat event spawning.
 
+use std::collections::HashMap;
+
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, ExprWriter, Gradient, LinearDragModifier, OrientMode,
-    OrientModifier, ParticleEffect, RoundModifier, SetAttributeModifier, SetPositionSphereModifier,
-    SetVelocitySphereModifier, ShapeDimension, SimulationSpace, SizeOverLifetimeModifier,
-    SpawnerSettings,
+    ColorOverLifetimeModifier, EffectAsset, EffectSpawner, ExprWriter, Gradient,
+    LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, RoundModifier,
+    SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
+    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
+use crate::vfx::decals::DecalKind;
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::lights::{
     CombatLightKind, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
@@ -160,8 +162,79 @@ impl ImpactSurface {
     pub const fn decal_kind(self) -> DecalKind {
         match self {
             Self::Flesh => DecalKind::Blood,
-            Self::Metal | Self::Wood | Self::Stone | Self::Snow => DecalKind::BulletHole,
+            Self::Metal => DecalKind::BulletHoleMetal,
+            Self::Wood | Self::Stone | Self::Snow => DecalKind::BulletHole,
         }
+    }
+}
+
+/// Scales a decorative combat burst count by [`VfxQuality::particle_density_scale`], clamped to
+/// `[1.0, max_capacity]`.
+#[must_use]
+pub fn scaled_burst_count(base_count: f32, quality: VfxQuality, max_capacity: u32) -> f32 {
+    (base_count * quality.particle_density_scale())
+        .round()
+        .clamp(1.0, max_capacity.max(1) as f32)
+}
+
+/// Quantizes a tracer [`Color`] into an 8-bit linear RGBA cache key.
+#[must_use]
+pub fn quantize_tracer_color(color: Color) -> [u8; 4] {
+    let linear = color.to_linear();
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [
+        q(linear.red),
+        q(linear.green),
+        q(linear.blue),
+        q(linear.alpha),
+    ]
+}
+
+/// Cache of emissive tracer [`StandardMaterial`] handles keyed by quantized color so combat
+/// tracers reuse cached materials instead of allocating a fresh material per bullet.
+#[derive(Debug, Default, Clone)]
+pub struct TracerMaterialCache {
+    entries: HashMap<[u8; 4], Handle<StandardMaterial>>,
+}
+
+impl TracerMaterialCache {
+    /// Returns a cached emissive tracer material for `color`, creating it once on first use.
+    pub fn get_or_insert(
+        &mut self,
+        color: Color,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> Handle<StandardMaterial> {
+        let key = quantize_tracer_color(color);
+        self.entries
+            .entry(key)
+            .or_insert_with(|| {
+                let linear = color.to_linear();
+                materials.add(StandardMaterial {
+                    base_color: color,
+                    emissive: LinearRgba::new(
+                        linear.red * 4.0,
+                        linear.green * 4.0,
+                        linear.blue * 4.0,
+                        1.0,
+                    ),
+                    unlit: true,
+                    alpha_mode: AlphaMode::Add,
+                    ..default()
+                })
+            })
+            .clone()
+    }
+
+    /// Number of cached tracer material handles.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when no tracer materials have been cached yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 
@@ -192,6 +265,16 @@ pub enum SpawnVfxEvent {
         normal: Vec3,
         surface: ImpactSurface,
     },
+    BloodPuff {
+        pos: Vec3,
+        normal: Vec3,
+        scale: f32,
+    },
+    GibBurst {
+        pos: Vec3,
+        normal: Vec3,
+        scale: f32,
+    },
     FlamethrowerJet {
         pos: Vec3,
         dir: Vec3,
@@ -217,16 +300,78 @@ pub enum SpawnVfxEvent {
 #[derive(Resource, Clone)]
 pub struct VfxEffectPresets {
     pub explosion_fireball: Handle<EffectAsset>,
+    pub explosion_fireball_classic: Handle<EffectAsset>,
     pub explosion_embers: Handle<EffectAsset>,
     pub muzzle_flash: Handle<EffectAsset>,
+    pub muzzle_flash_classic: Handle<EffectAsset>,
     pub impact_sparks: Handle<EffectAsset>,
+    pub blood_puff: Handle<EffectAsset>,
+    pub blood_puff_classic: Handle<EffectAsset>,
+    pub gib_burst: Handle<EffectAsset>,
+    pub gib_burst_classic: Handle<EffectAsset>,
     pub flamethrower_jet: Handle<EffectAsset>,
+    pub flamethrower_jet_classic: Handle<EffectAsset>,
     pub smoke_covert_enhanced: Handle<EffectAsset>,
     pub smoke_covert_classic: Handle<EffectAsset>,
     pub smoke_burning_tank: Handle<EffectAsset>,
     pub shell_casing_mesh: Handle<Mesh>,
     pub shell_casing_material: Handle<StandardMaterial>,
+    pub gib_chunk_mesh: Handle<Mesh>,
+    pub gib_chunk_material: Handle<StandardMaterial>,
     pub tracer_mesh: Handle<Mesh>,
+    pub tracer_materials: TracerMaterialCache,
+}
+
+impl VfxEffectPresets {
+    /// Selects the soft or classic hard-edge fireball preset according to `quality`.
+    #[must_use]
+    pub fn fireball_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
+        if quality.soft_particles_enabled() {
+            self.explosion_fireball.clone()
+        } else {
+            self.explosion_fireball_classic.clone()
+        }
+    }
+
+    /// Selects the soft or classic hard-edge muzzle flash preset according to `quality`.
+    #[must_use]
+    pub fn muzzle_flash_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
+        if quality.soft_particles_enabled() {
+            self.muzzle_flash.clone()
+        } else {
+            self.muzzle_flash_classic.clone()
+        }
+    }
+
+    /// Selects the soft or classic hard-edge flamethrower preset according to `quality`.
+    #[must_use]
+    pub fn flamethrower_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
+        if quality.soft_particles_enabled() {
+            self.flamethrower_jet.clone()
+        } else {
+            self.flamethrower_jet_classic.clone()
+        }
+    }
+
+    /// Selects the soft or classic hard-edge crimson blood puff preset according to `quality`.
+    #[must_use]
+    pub fn blood_puff_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
+        if quality.soft_particles_enabled() {
+            self.blood_puff.clone()
+        } else {
+            self.blood_puff_classic.clone()
+        }
+    }
+
+    /// Selects the soft or classic hard-edge crimson gib burst preset according to `quality`.
+    #[must_use]
+    pub fn gib_burst_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
+        if quality.soft_particles_enabled() {
+            self.gib_burst.clone()
+        } else {
+            self.gib_burst_classic.clone()
+        }
+    }
 }
 
 /// Lifetime tracker for temporary VFX entities (burst emitters, tracers, brass casings).
@@ -259,11 +404,18 @@ pub fn init_vfx_presets(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let explosion_fireball = effects.add(build_explosion_fireball_effect());
+    let explosion_fireball = effects.add(build_explosion_fireball_effect_with_soft(true));
+    let explosion_fireball_classic = effects.add(build_explosion_fireball_effect_with_soft(false));
     let explosion_embers = effects.add(build_explosion_embers_effect());
-    let muzzle_flash = effects.add(build_muzzle_flash_effect());
+    let muzzle_flash = effects.add(build_muzzle_flash_effect_with_soft(true));
+    let muzzle_flash_classic = effects.add(build_muzzle_flash_effect_with_soft(false));
     let impact_sparks = effects.add(build_impact_sparks_effect());
-    let flamethrower_jet = effects.add(build_flamethrower_jet_effect());
+    let blood_puff = effects.add(build_blood_puff_effect(true));
+    let blood_puff_classic = effects.add(build_blood_puff_effect(false));
+    let gib_burst = effects.add(build_gib_burst_effect(true));
+    let gib_burst_classic = effects.add(build_gib_burst_effect(false));
+    let flamethrower_jet = effects.add(build_flamethrower_jet_effect_with_soft(true));
+    let flamethrower_jet_classic = effects.add(build_flamethrower_jet_effect_with_soft(false));
     let smoke_covert_enhanced = effects.add(build_covert_smoke_effect(VfxQuality::Enhanced));
     let smoke_covert_classic = effects.add(build_covert_smoke_effect(VfxQuality::Classic));
     let smoke_burning_tank = effects.add(build_burning_tank_smoke_effect());
@@ -275,30 +427,50 @@ pub fn init_vfx_presets(
         perceptual_roughness: 0.28,
         ..default()
     });
+    let gib_chunk_mesh = meshes.add(Cuboid::new(3.2, 2.4, 3.8));
+    let gib_chunk_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.38, 0.03, 0.03),
+        perceptual_roughness: 0.42,
+        ..default()
+    });
     let tracer_mesh = meshes.add(Cuboid::new(0.45, 0.45, 1.0));
 
     commands.insert_resource(VfxEffectPresets {
         explosion_fireball,
+        explosion_fireball_classic,
         explosion_embers,
         muzzle_flash,
+        muzzle_flash_classic,
         impact_sparks,
+        blood_puff,
+        blood_puff_classic,
+        gib_burst,
+        gib_burst_classic,
         flamethrower_jet,
+        flamethrower_jet_classic,
         smoke_covert_enhanced,
         smoke_covert_classic,
         smoke_burning_tank,
         shell_casing_mesh,
         shell_casing_material,
+        gib_chunk_mesh,
+        gib_chunk_material,
         tracer_mesh,
+        tracer_materials: TracerMaterialCache::default(),
     });
 }
 
 /// Builds the GPU fireball burst effect for grenades, panzerfausts, dynamite, and artillery.
 #[must_use]
 pub fn build_explosion_fireball_effect() -> EffectAsset {
+    build_explosion_fireball_effect_with_soft(true)
+}
+
+fn build_explosion_fireball_effect_with_soft(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(4.0, 3.2, 1.6, 1.0));
     color_gradient.add_key(0.22, Vec4::new(2.8, 1.1, 0.2, 0.95));
-    color_gradient.add_key(0.55, Vec4::new(0.55, 0.22, 0.08, 0.65));
+    color_gradient.add_key(0.55, Vec4::new(0.55, 0.22, 0.08, if soft { 0.65 } else { 0.8 }));
     color_gradient.add_key(1.0, Vec4::new(0.12, 0.12, 0.12, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -323,10 +495,14 @@ pub fn build_explosion_fireball_effect() -> EffectAsset {
     );
     let update_drag = LinearDragModifier::new(writer.lit(3.2).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 65.0, 0.0)).expr());
-    let roundness = writer.lit(1.0).expr();
+    let roundness = soft.then(|| writer.lit(1.0).expr());
 
-    EffectAsset::new(256, SpawnerSettings::once(72.0.into()), writer.finish())
-        .with_name("et_explosion_fireball")
+    let asset = EffectAsset::new(256, SpawnerSettings::once(72.0.into()), writer.finish())
+        .with_name(if soft {
+            "et_explosion_fireball"
+        } else {
+            "et_explosion_fireball_classic"
+        })
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Blend)
         .init(init_pos)
@@ -344,8 +520,13 @@ pub fn build_explosion_fireball_effect() -> EffectAsset {
             gradient: size_gradient,
             screen_space_size: false,
         })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
+
+    if let Some(roundness) = roundness {
+        asset.render(RoundModifier { roundness })
+    } else {
+        asset
+    }
 }
 
 /// Builds the glowing ballistic embers burst accompanying explosions.
@@ -403,9 +584,13 @@ pub fn build_explosion_embers_effect() -> EffectAsset {
 /// Builds a crisp, short-lived weapon muzzle flash burst.
 #[must_use]
 pub fn build_muzzle_flash_effect() -> EffectAsset {
+    build_muzzle_flash_effect_with_soft(true)
+}
+
+fn build_muzzle_flash_effect_with_soft(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(3.8, 2.9, 1.2, 1.0));
-    color_gradient.add_key(0.5, Vec4::new(2.2, 1.0, 0.25, 0.7));
+    color_gradient.add_key(0.5, Vec4::new(2.2, 1.0, 0.25, if soft { 0.7 } else { 0.85 }));
     color_gradient.add_key(1.0, Vec4::new(0.5, 0.18, 0.05, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -430,10 +615,14 @@ pub fn build_muzzle_flash_effect() -> EffectAsset {
         Attribute::LIFETIME,
         writer.lit(0.04).uniform(writer.lit(0.075)).expr(),
     );
-    let roundness = writer.lit(1.0).expr();
+    let roundness = soft.then(|| writer.lit(1.0).expr());
 
-    EffectAsset::new(64, SpawnerSettings::once(18.0.into()), writer.finish())
-        .with_name("et_muzzle_flash")
+    let asset = EffectAsset::new(64, SpawnerSettings::once(18.0.into()), writer.finish())
+        .with_name(if soft {
+            "et_muzzle_flash"
+        } else {
+            "et_muzzle_flash_classic"
+        })
         .with_simulation_space(SimulationSpace::Local)
         .with_alpha_mode(HanabiAlphaMode::Add)
         .init(init_pos)
@@ -449,8 +638,13 @@ pub fn build_muzzle_flash_effect() -> EffectAsset {
             gradient: size_gradient,
             screen_space_size: false,
         })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
+
+    if let Some(roundness) = roundness {
+        asset.render(RoundModifier { roundness })
+    } else {
+        asset
+    }
 }
 
 /// Builds a directional impact spark spray oriented along the emitter's local `+Y` axis.
@@ -506,13 +700,149 @@ pub fn build_impact_sparks_effect() -> EffectAsset {
         .render(OrientModifier::new(OrientMode::AlongVelocity))
 }
 
+/// Builds a deep-crimson blood puff burst for flesh impacts (alpha-blended, never additive
+/// metallic sparks).
+#[must_use]
+pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
+    let mut color_gradient = Gradient::new();
+    color_gradient.add_key(0.0, Vec4::new(0.55, 0.03, 0.03, 0.92));
+    color_gradient.add_key(0.55, Vec4::new(0.36, 0.02, 0.02, if soft { 0.68 } else { 0.82 }));
+    color_gradient.add_key(1.0, Vec4::new(0.18, 0.01, 0.01, 0.0));
+
+    let mut size_gradient = Gradient::new();
+    size_gradient.add_key(0.0, Vec3::splat(3.5));
+    size_gradient.add_key(0.4, Vec3::splat(9.5));
+    size_gradient.add_key(1.0, Vec3::splat(13.5));
+
+    let writer = ExprWriter::new();
+    let init_pos = SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: writer.lit(3.0).expr(),
+        dimension: ShapeDimension::Volume,
+    };
+    let init_vel = SetAttributeModifier::new(
+        Attribute::VELOCITY,
+        writer
+            .lit(Vec3::new(-38.0, 15.0, -38.0))
+            .uniform(writer.lit(Vec3::new(38.0, 75.0, 38.0)))
+            .expr(),
+    );
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        writer.lit(0.22).uniform(writer.lit(0.48)).expr(),
+    );
+    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -220.0, 0.0)).expr());
+    let update_drag = LinearDragModifier::new(writer.lit(2.4).expr());
+    let roundness = soft.then(|| writer.lit(1.0).expr());
+
+    let asset = EffectAsset::new(96, SpawnerSettings::once(20.0.into()), writer.finish())
+        .with_name(if soft {
+            "et_blood_puff"
+        } else {
+            "et_blood_puff_classic"
+        })
+        .with_simulation_space(SimulationSpace::Global)
+        .with_alpha_mode(HanabiAlphaMode::Blend)
+        .init(init_pos)
+        .init(init_vel)
+        .init(init_age)
+        .init(init_lifetime)
+        .update(update_gravity)
+        .update(update_drag)
+        .render(ColorOverLifetimeModifier {
+            gradient: color_gradient,
+            blend: ColorBlendMode::Overwrite,
+            mask: ColorBlendMask::RGBA,
+        })
+        .render(SizeOverLifetimeModifier {
+            gradient: size_gradient,
+            screen_space_size: false,
+        })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
+
+    if let Some(roundness) = roundness {
+        asset.render(RoundModifier { roundness })
+    } else {
+        asset
+    }
+}
+
+/// Builds a heavier crimson gore spray burst for player gibbing (`EV_GIB_PLAYER`).
+#[must_use]
+pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
+    let mut color_gradient = Gradient::new();
+    color_gradient.add_key(0.0, Vec4::new(0.58, 0.025, 0.025, 0.96));
+    color_gradient.add_key(0.5, Vec4::new(0.32, 0.015, 0.015, if soft { 0.78 } else { 0.88 }));
+    color_gradient.add_key(1.0, Vec4::new(0.14, 0.01, 0.01, 0.0));
+
+    let mut size_gradient = Gradient::new();
+    size_gradient.add_key(0.0, Vec3::splat(6.5));
+    size_gradient.add_key(0.45, Vec3::splat(16.0));
+    size_gradient.add_key(1.0, Vec3::splat(22.0));
+
+    let writer = ExprWriter::new();
+    let init_pos = SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: writer.lit(10.0).expr(),
+        dimension: ShapeDimension::Volume,
+    };
+    let init_vel = SetVelocitySphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        speed: writer.lit(55.0).uniform(writer.lit(175.0)).expr(),
+    };
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let init_lifetime = SetAttributeModifier::new(
+        Attribute::LIFETIME,
+        writer.lit(0.40).uniform(writer.lit(0.85)).expr(),
+    );
+    let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -420.0, 0.0)).expr());
+    let update_drag = LinearDragModifier::new(writer.lit(1.5).expr());
+    let roundness = soft.then(|| writer.lit(1.0).expr());
+
+    let asset = EffectAsset::new(192, SpawnerSettings::once(48.0.into()), writer.finish())
+        .with_name(if soft {
+            "et_gib_burst"
+        } else {
+            "et_gib_burst_classic"
+        })
+        .with_simulation_space(SimulationSpace::Global)
+        .with_alpha_mode(HanabiAlphaMode::Blend)
+        .init(init_pos)
+        .init(init_vel)
+        .init(init_age)
+        .init(init_lifetime)
+        .update(update_gravity)
+        .update(update_drag)
+        .render(ColorOverLifetimeModifier {
+            gradient: color_gradient,
+            blend: ColorBlendMode::Overwrite,
+            mask: ColorBlendMask::RGBA,
+        })
+        .render(SizeOverLifetimeModifier {
+            gradient: size_gradient,
+            screen_space_size: false,
+        })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
+
+    if let Some(roundness) = roundness {
+        asset.render(RoundModifier { roundness })
+    } else {
+        asset
+    }
+}
+
 /// Builds a directional flamethrower fire stream projected along the emitter's local `+Z` axis.
 #[must_use]
 pub fn build_flamethrower_jet_effect() -> EffectAsset {
+    build_flamethrower_jet_effect_with_soft(true)
+}
+
+fn build_flamethrower_jet_effect_with_soft(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(3.2, 2.4, 1.1, 0.95));
     color_gradient.add_key(0.3, Vec4::new(2.5, 0.95, 0.15, 0.85));
-    color_gradient.add_key(0.75, Vec4::new(0.9, 0.22, 0.04, 0.45));
+    color_gradient.add_key(0.75, Vec4::new(0.9, 0.22, 0.04, if soft { 0.45 } else { 0.65 }));
     color_gradient.add_key(1.0, Vec4::new(0.18, 0.14, 0.12, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -540,10 +870,14 @@ pub fn build_flamethrower_jet_effect() -> EffectAsset {
     );
     let update_drag = LinearDragModifier::new(writer.lit(1.6).expr());
     let update_lift = AccelModifier::new(writer.lit(Vec3::new(0.0, 85.0, 0.0)).expr());
-    let roundness = writer.lit(1.0).expr();
+    let roundness = soft.then(|| writer.lit(1.0).expr());
 
-    EffectAsset::new(128, SpawnerSettings::once(22.0.into()), writer.finish())
-        .with_name("et_flamethrower_jet")
+    let asset = EffectAsset::new(128, SpawnerSettings::once(22.0.into()), writer.finish())
+        .with_name(if soft {
+            "et_flamethrower_jet"
+        } else {
+            "et_flamethrower_jet_classic"
+        })
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Add)
         .init(init_pos)
@@ -561,25 +895,29 @@ pub fn build_flamethrower_jet_effect() -> EffectAsset {
             gradient: size_gradient,
             screen_space_size: false,
         })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition));
+
+    if let Some(roundness) = roundness {
+        asset.render(RoundModifier { roundness })
+    } else {
+        asset
+    }
 }
 
 /// Consumes [`SpawnVfxEvent`] messages and spawns Hanabi effects, tracers, shell casings,
-/// smoke plumes, and companion combat lights/decals.
+/// smoke plumes, and companion combat lights.
 #[allow(clippy::too_many_arguments)]
 pub fn handle_spawn_vfx_events(
     mut commands: Commands,
     mut events: MessageReader<SpawnVfxEvent>,
     quality: Res<VfxQuality>,
-    presets: Option<Res<VfxEffectPresets>>,
+    mut presets: Option<ResMut<VfxEffectPresets>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
-    mut decal_writer: MessageWriter<SpawnDecalEvent>,
     gore: Option<Res<GoreSettings>>,
 ) {
     let gore = gore.map(|g| *g).unwrap_or_default();
-    let Some(presets) = presets else {
+    let Some(presets) = presets.as_deref_mut() else {
         // Drain messages even before startup presets exist so nothing piles up.
         events.clear();
         return;
@@ -589,8 +927,10 @@ pub fn handle_spawn_vfx_events(
         match event {
             SpawnVfxEvent::Explosion { pos, radius, kind } => {
                 let scale = (*radius / 128.0).clamp(0.45, 3.0) * kind.scale_factor();
+                let fireball_count = scaled_burst_count(72.0, *quality, 256);
                 commands.spawn((
-                    ParticleEffect::new(presets.explosion_fireball.clone()),
+                    ParticleEffect::new(presets.fireball_for(*quality)),
+                    EffectSpawner::new(&SpawnerSettings::once(fireball_count.into())),
                     Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
                     EphemeralVfx { remaining_sec: 1.5 },
                 ));
@@ -602,8 +942,10 @@ pub fn handle_spawn_vfx_events(
                             | ExplosionKind::Airstrike
                     )
                 {
+                    let ember_count = scaled_burst_count(96.0, *quality, 256);
                     commands.spawn((
                         ParticleEffect::new(presets.explosion_embers.clone()),
+                        EffectSpawner::new(&SpawnerSettings::once(ember_count.into())),
                         Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
                         EphemeralVfx { remaining_sec: 1.8 },
                     ));
@@ -624,8 +966,10 @@ pub fn handle_spawn_vfx_events(
             } => {
                 let forward = dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
+                let flash_count = scaled_burst_count(18.0, *quality, 64);
                 commands.spawn((
-                    ParticleEffect::new(presets.muzzle_flash.clone()),
+                    ParticleEffect::new(presets.muzzle_flash_for(*quality)),
+                    EffectSpawner::new(&SpawnerSettings::once(flash_count.into())),
                     Transform::from_translation(*pos).with_rotation(rot),
                     EphemeralVfx {
                         remaining_sec: 0.12,
@@ -647,26 +991,98 @@ pub fn handle_spawn_vfx_events(
             } => {
                 let up = normal.normalize_or(Vec3::Y);
                 let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                if *surface == ImpactSurface::Flesh {
+                    if !gore.blood_puff_enabled() {
+                        continue;
+                    }
+                    let count = scaled_burst_count(20.0, *quality, 96);
+                    commands.spawn((
+                        ParticleEffect::new(presets.blood_puff_for(*quality)),
+                        EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                        Transform::from_translation(*pos).with_rotation(rot),
+                        EphemeralVfx { remaining_sec: 0.6 },
+                    ));
+                    continue;
+                }
+                let base_sparks = match surface {
+                    ImpactSurface::Metal => 28.0,
+                    ImpactSurface::Stone | ImpactSurface::Wood | ImpactSurface::Snow => 16.0,
+                    ImpactSurface::Flesh => unreachable!(),
+                };
+                let count = scaled_burst_count(base_sparks, *quality, 96);
                 commands.spawn((
                     ParticleEffect::new(presets.impact_sparks.clone()),
+                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
                     Transform::from_translation(*pos).with_rotation(rot),
                     EphemeralVfx { remaining_sec: 0.6 },
                 ));
-                decal_writer.write(SpawnDecalEvent {
-                    pos: *pos,
-                    normal: up,
-                    radius: match surface {
-                        ImpactSurface::Flesh => 6.0,
-                        _ => 3.5,
-                    },
-                    kind: surface.decal_kind(),
-                });
+            }
+            SpawnVfxEvent::BloodPuff { pos, normal, scale } => {
+                if !gore.blood_puff_enabled() {
+                    continue;
+                }
+                let up = normal.normalize_or(Vec3::Y);
+                let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                let count = scaled_burst_count(20.0, *quality, 96);
+                let s = scale.clamp(0.4, 2.5);
+                commands.spawn((
+                    ParticleEffect::new(presets.blood_puff_for(*quality)),
+                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                    Transform::from_translation(*pos)
+                        .with_rotation(rot)
+                        .with_scale(Vec3::splat(s)),
+                    EphemeralVfx { remaining_sec: 0.6 },
+                ));
+            }
+            SpawnVfxEvent::GibBurst { pos, normal, scale } => {
+                if !gore.gibs_enabled() {
+                    continue;
+                }
+                let up = normal.normalize_or(Vec3::Y);
+                let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                let count = scaled_burst_count(48.0, *quality, 192);
+                let s = scale.clamp(0.5, 2.5);
+                commands.spawn((
+                    ParticleEffect::new(presets.gib_burst_for(*quality)),
+                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
+                    Transform::from_translation(*pos)
+                        .with_rotation(rot)
+                        .with_scale(Vec3::splat(s)),
+                    EphemeralVfx { remaining_sec: 1.0 },
+                ));
+
+                // Spawn lightweight ballistic gib chunks scaled by quality density.
+                let chunk_count = (4.0 * quality.particle_density_scale())
+                    .round()
+                    .clamp(1.0, 6.0) as usize;
+                for i in 0..chunk_count {
+                    let angle = (i as f32) * std::f32::consts::TAU / (chunk_count as f32);
+                    let speed = 110.0 + (i as f32) * 28.0;
+                    let vel = Vec3::new(
+                        angle.cos() * speed,
+                        150.0 + (i as f32) * 22.0,
+                        angle.sin() * speed,
+                    );
+                    commands.spawn((
+                        Mesh3d(presets.gib_chunk_mesh.clone()),
+                        MeshMaterial3d(presets.gib_chunk_material.clone()),
+                        Transform::from_translation(*pos + Vec3::new(0.0, 12.0, 0.0))
+                            .with_scale(Vec3::splat(s)),
+                        ShellCasingPhysics {
+                            velocity: vel,
+                            angular_velocity: Vec3::new(9.0, 7.0 + i as f32, 11.0),
+                        },
+                        EphemeralVfx { remaining_sec: 1.4 },
+                    ));
+                }
             }
             SpawnVfxEvent::FlamethrowerJet { pos, dir } => {
                 let forward = dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
+                let count = scaled_burst_count(22.0, *quality, 128);
                 commands.spawn((
-                    ParticleEffect::new(presets.flamethrower_jet.clone()),
+                    ParticleEffect::new(presets.flamethrower_for(*quality)),
+                    EffectSpawner::new(&SpawnerSettings::once(count.into())),
                     Transform::from_translation(*pos).with_rotation(rot),
                     EphemeralVfx { remaining_sec: 0.8 },
                 ));
@@ -707,7 +1123,7 @@ pub fn handle_spawn_vfx_events(
             } => {
                 spawn_smoke_plume(
                     &mut commands,
-                    &presets,
+                    presets,
                     *quality,
                     *pos,
                     *radius,
@@ -731,19 +1147,7 @@ pub fn handle_spawn_vfx_events(
                 let midpoint = *start + dir * (streak * 0.5);
                 let width = (gore.tracer_width / 0.8).max(0.05);
                 let rot = Quat::from_rotation_arc(Vec3::Z, dir);
-                let linear = color.to_linear();
-                let mat = materials.add(StandardMaterial {
-                    base_color: *color,
-                    emissive: LinearRgba::new(
-                        linear.red * 4.0,
-                        linear.green * 4.0,
-                        linear.blue * 4.0,
-                        1.0,
-                    ),
-                    unlit: true,
-                    alpha_mode: AlphaMode::Add,
-                    ..default()
-                });
+                let mat = presets.tracer_materials.get_or_insert(*color, &mut materials);
                 commands.spawn((
                     Mesh3d(presets.tracer_mesh.clone()),
                     MeshMaterial3d(mat),
@@ -832,5 +1236,191 @@ mod tests {
         assert!(!classic.soft_edge_fade);
         assert!(enhanced.soft_edge_fade);
         assert!(classic.particle_size >= enhanced.particle_size);
+    }
+
+    fn setup_vfx_test_app(quality: VfxQuality, gore: GoreSettings) -> App {
+        let mut app = App::new();
+        app.insert_resource(quality)
+            .insert_resource(gore)
+            .init_resource::<Assets<EffectAsset>>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_message::<SpawnVfxEvent>()
+            .add_message::<SpawnCombatLightEvent>()
+            .add_systems(Startup, init_vfx_presets)
+            .add_systems(Update, handle_spawn_vfx_events);
+        app.update();
+        app
+    }
+
+    #[test]
+    fn tracer_material_cache_reuses_handles_across_many_bullets() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        let before_mats = app.world().resource::<Assets<StandardMaterial>>().len();
+
+        let gold = Color::srgba(1.0, 0.9, 0.6, 0.8);
+        let red = Color::srgba(1.0, 0.2, 0.1, 0.8);
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            for i in 0..25 {
+                msgs.write(SpawnVfxEvent::Tracer {
+                    start: Vec3::new(0.0, 0.0, i as f32),
+                    end: Vec3::new(0.0, 0.0, i as f32 + 500.0),
+                    color: gold,
+                });
+            }
+            for i in 0..10 {
+                msgs.write(SpawnVfxEvent::Tracer {
+                    start: Vec3::new(10.0, 0.0, i as f32),
+                    end: Vec3::new(10.0, 0.0, i as f32 + 500.0),
+                    color: red,
+                });
+            }
+        }
+        app.update();
+
+        let after_mats = app.world().resource::<Assets<StandardMaterial>>().len();
+        assert_eq!(
+            after_mats - before_mats,
+            2,
+            "35 tracers across 2 colors must allocate only 2 cached materials"
+        );
+        assert_eq!(
+            app.world().resource::<VfxEffectPresets>().tracer_materials.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn combat_bursts_apply_vfx_quality_density_and_soft_particles() {
+        let mut classic_app = setup_vfx_test_app(VfxQuality::Classic, GoreSettings::default());
+        let mut ultra_app = setup_vfx_test_app(VfxQuality::Ultra, GoreSettings::default());
+
+        for app in [&mut classic_app, &mut ultra_app] {
+            app.world_mut()
+                .resource_mut::<Messages<SpawnVfxEvent>>()
+                .write(SpawnVfxEvent::Explosion {
+                    pos: Vec3::ZERO,
+                    radius: 128.0,
+                    kind: ExplosionKind::Grenade,
+                });
+            app.update();
+        }
+
+        let classic_expected = classic_app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .explosion_fireball_classic
+            .clone();
+        let ultra_expected = ultra_app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .explosion_fireball
+            .clone();
+
+        let mut q_classic = classic_app
+            .world_mut()
+            .query::<(&ParticleEffect, &EffectSpawner)>();
+        let classic_effects: Vec<_> = q_classic.iter(classic_app.world()).collect();
+        assert_eq!(classic_effects.len(), 1);
+        assert_eq!(classic_effects[0].0.handle, classic_expected);
+        assert_eq!(
+            classic_effects[0].1.settings.count(),
+            scaled_burst_count(72.0, VfxQuality::Classic, 256).into()
+        );
+
+        let mut q_ultra = ultra_app
+            .world_mut()
+            .query::<(&ParticleEffect, &EffectSpawner)>();
+        let ultra_fireball = q_ultra
+            .iter(ultra_app.world())
+            .find(|(pe, _)| pe.handle == ultra_expected)
+            .expect("ultra fireball uses soft preset");
+        assert_eq!(
+            ultra_fireball.1.settings.count(),
+            scaled_burst_count(72.0, VfxQuality::Ultra, 256).into()
+        );
+    }
+
+    #[test]
+    fn blood_and_gibs_spawn_crimson_effects_respecting_gore_and_never_orange_sparks() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        let sparks_handle = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .impact_sparks
+            .clone();
+        let blood_handle = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .blood_puff
+            .clone();
+        let gib_handle = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .gib_burst
+            .clone();
+
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::BloodPuff {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                scale: 1.0,
+            });
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::GibBurst {
+                pos: Vec3::X * 20.0,
+                normal: Vec3::Y,
+                scale: 1.2,
+            });
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::ImpactSparks {
+                pos: Vec3::Z * 10.0,
+                normal: Vec3::Y,
+                surface: ImpactSurface::Flesh,
+            });
+        app.update();
+
+        let mut q = app.world_mut().query::<&ParticleEffect>();
+        let handles: Vec<_> = q.iter(app.world()).map(|e| e.handle.clone()).collect();
+        assert!(handles.contains(&blood_handle));
+        assert!(handles.contains(&gib_handle));
+        assert!(
+            !handles.contains(&sparks_handle),
+            "flesh/blood/gibs must NEVER emit orange metallic impact sparks"
+        );
+
+        // Disabling blood/gibs suppresses both BloodPuff and GibBurst.
+        let mut no_gore_app = setup_vfx_test_app(
+            VfxQuality::Enhanced,
+            GoreSettings {
+                show_blood: false,
+                gibs: false,
+                ..GoreSettings::default()
+            },
+        );
+        no_gore_app
+            .world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::BloodPuff {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                scale: 1.0,
+            });
+        no_gore_app
+            .world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::GibBurst {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                scale: 1.0,
+            });
+        no_gore_app.update();
+
+        let mut q_off = no_gore_app.world_mut().query::<&ParticleEffect>();
+        assert_eq!(q_off.iter(no_gore_app.world()).count(), 0);
     }
 }

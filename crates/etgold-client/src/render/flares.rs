@@ -18,6 +18,7 @@ use super::fog::MapCollision;
 use super::image_quality::{RenderCvarState, TextureLoadFlags};
 use super::lighting::MapEntity;
 use super::sky::SkyPortalCamera;
+use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
 
 /// Stock flare image (`flareShader` in `_unsorted.shader`).
 pub const FLARE_TEXTURE: &str = "gfx/misc/flare5";
@@ -266,6 +267,7 @@ pub fn spawn_map_flares_system(
 }
 
 /// Per-frame occlusion test, fade and billboard placement of flares.
+#[allow(clippy::too_many_arguments)]
 pub fn update_flares_system(
     time: Res<Time>,
     cvars: Res<RenderCvarState>,
@@ -278,6 +280,7 @@ pub fn update_flares_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
+    smoke_plumes: Query<&ActiveSmokePlume>,
     mut flares: Query<(&mut FlareBillboard, &mut Transform, &mut Visibility)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -296,6 +299,7 @@ pub fn update_flares_system(
     let eye = bevy_to_et_pos(eye_bevy);
     let forward = bevy_to_et_pos(eye_bevy + *cam.forward()) - eye;
     let dt = time.delta_secs();
+    let plumes: Vec<ActiveSmokePlume> = smoke_plumes.iter().copied().collect();
 
     for (mut flare, mut transform, mut visibility) in &mut flares {
         let source = flare.source;
@@ -312,12 +316,14 @@ pub fn update_flares_system(
         if !enabled || (!trace_all && (!in_cone || too_far)) {
             flare.fade.reset();
         } else {
-            let visible = collision.clip.as_ref().is_none_or(|clip| {
+            let world_visible = collision.clip.as_ref().is_none_or(|clip| {
                 clip.box_trace(eye, source.origin, Vec3::ZERO, Vec3::ZERO, 0, MASK_SOLID)
                     .fraction
                     >= 1.0
             });
-            flare.fade.step(visible, dt, cvars.flare_fade);
+            let flare_bevy = et_to_bevy_pos(source.origin);
+            let smoke_occluded = smoke_occludes_sightline(&plumes, eye_bevy, flare_bevy);
+            flare.fade.step(world_visible && !smoke_occluded, dt, cvars.flare_fade);
         }
 
         let mut intensity = flare.fade.intensity;
@@ -425,5 +431,97 @@ mod tests {
         let colors: Vec<Vec3> = ents.iter().map(corona_color).collect();
         assert!((colors[0] - Vec3::new(1.0, 128.0 / 255.0, 0.0)).length() < 0.01);
         assert_eq!(colors[2], Vec3::ONE);
+    }
+
+    #[test]
+    fn active_smoke_plume_occludes_flares_and_fades_them_out() {
+        use std::time::Duration;
+
+        use crate::vfx::{COVERT_SMOKE_CORE_OPACITY, SmokeKind};
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<MapCollision>()
+            .init_resource::<Assets<StandardMaterial>>()
+            .add_systems(Update, update_flares_system);
+
+        let mat = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+
+        // Camera at origin looking down -Z (ET +Y = (0, 1, 0), Bevy -Z = (0, 0, -1)).
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
+            Projection::Perspective(PerspectiveProjection::default()),
+        ));
+
+        // Corona directly ahead at ET (0, 400, 0) -> Bevy (0, 0, -400).
+        let flare_entity = app
+            .world_mut()
+            .spawn((
+                FlareBillboard {
+                    source: FlareSource {
+                        origin: Vec3::new(0.0, 400.0, 0.0),
+                        color: Vec3::ONE,
+                        scale: 1.0,
+                        kind: FlareKind::Corona,
+                    },
+                    fade: FlareFade {
+                        visible: true,
+                        intensity: 1.0,
+                    },
+                    material: mat,
+                    applied: 1.0,
+                },
+                Transform::default(),
+                Visibility::Inherited,
+            ))
+            .id();
+
+        // Spawn a Covert Ops smoke plume right on the sightline at Bevy (0, 0, -200).
+        let smoke_entity = app
+            .world_mut()
+            .spawn(ActiveSmokePlume {
+                kind: SmokeKind::CovertSmoke,
+                center: Vec3::new(0.0, 0.0, -200.0),
+                occlusion_radius: 100.0,
+                core_opacity: COVERT_SMOKE_CORE_OPACITY,
+                elapsed_sec: 4.0,
+                duration_sec: 15.0,
+            })
+            .id();
+
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(0.5));
+        app.update();
+
+        let flare = app
+            .world()
+            .get::<FlareBillboard>(flare_entity)
+            .expect("flare");
+        assert!(!flare.fade.visible, "smoke must occlude flare sightline");
+        assert_eq!(flare.fade.intensity, 0.0);
+        assert_eq!(
+            *app.world().get::<Visibility>(flare_entity).expect("vis"),
+            Visibility::Hidden
+        );
+
+        // Removing the smoke plume lets the flare fade back in.
+        app.world_mut().despawn(smoke_entity);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(0.5));
+        app.update();
+
+        let flare = app
+            .world()
+            .get::<FlareBillboard>(flare_entity)
+            .expect("flare");
+        assert!(flare.fade.visible);
+        assert!(flare.fade.intensity > 0.5);
     }
 }

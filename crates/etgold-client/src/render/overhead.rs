@@ -34,6 +34,7 @@ use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
 use crate::ui::vfs_assets::load_vfs_image;
+use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
 
 /// `ET_PLAYER`.
 const ET_PLAYER: i32 = 1;
@@ -553,6 +554,17 @@ fn sprite_material(
     handle
 }
 
+/// Returns `true` when an active tactical smoke plume occludes an overhead icon / nameplate
+/// along the camera-to-marker sightline (Bevy Y-up space).
+#[must_use]
+pub fn is_overhead_occluded_by_smoke(
+    plumes: &[ActiveSmokePlume],
+    eye_bevy: Vec3,
+    target_bevy: Vec3,
+) -> bool {
+    smoke_occludes_sightline(plumes, eye_bevy, target_bevy)
+}
+
 /// Places / spawns / despawns the overhead sprite billboards for the live snapshot.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_overhead_sprites_system(
@@ -581,6 +593,7 @@ pub fn update_overhead_sprites_system(
         (&mut Transform, &mut MeshMaterial3d<StandardMaterial>),
         With<OverheadSpriteBillboard>,
     >,
+    smoke_plumes: Query<&ActiveSmokePlume>,
 ) {
     let state = &mut *state;
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
@@ -610,6 +623,7 @@ pub fn update_overhead_sprites_system(
         .unwrap_or_default();
     let eye = super::coords::bevy_to_et_pos(camera.translation);
     let right = *camera.right();
+    let plumes: Vec<ActiveSmokePlume> = smoke_plumes.iter().copied().collect();
     let players: Vec<_> = cg
         .interpolated_entities()
         .iter()
@@ -635,8 +649,10 @@ pub fn update_overhead_sprites_system(
             voice.update_medic_call(ent.client_num, health, max, now);
         }
         let head = ent.origin + glam::Vec3::new(0.0, 0.0, HEAD_HEIGHT);
+        let head_bevy = et_to_bevy_pos(head);
         let carrier = ent.state.powerups & ((1 << PW_REDFLAG) | (1 << PW_BLUEFLAG)) != 0;
         let head_visible = carrier
+            && !is_overhead_occluded_by_smoke(&plumes, camera.translation, head_bevy)
             && collision
                 .as_ref()
                 .and_then(|c| c.clip.as_ref())
@@ -671,6 +687,9 @@ pub fn update_overhead_sprites_system(
                 break;
             };
             let pos = et_to_bevy_pos(ent.origin + glam::Vec3::new(0.0, 0.0, z)) + right * h;
+            if is_overhead_occluded_by_smoke(&plumes, camera.translation, pos) {
+                continue;
+            }
             let transform = Transform::from_translation(pos)
                 .with_rotation(camera.rotation)
                 .with_scale(Vec3::splat(2.0 * FLOAT_SPRITE_RADIUS * scale));
@@ -911,5 +930,27 @@ mod tests {
             ..default()
         };
         assert!((on.icon_scale(p, [near]) - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tactical_smoke_occludes_overhead_markers_on_blocked_sightline() {
+        use crate::vfx::{COVERT_SMOKE_CORE_OPACITY, SmokeKind};
+
+        let smoke = ActiveSmokePlume {
+            kind: SmokeKind::CovertSmoke,
+            center: Vec3::new(0.0, 56.0, -250.0),
+            occlusion_radius: 120.0,
+            core_opacity: COVERT_SMOKE_CORE_OPACITY,
+            elapsed_sec: 3.0,
+            duration_sec: 15.0,
+        };
+        let eye = Vec3::new(0.0, 56.0, 0.0);
+        let marker_behind = Vec3::new(0.0, 56.0, -500.0);
+        let marker_inside = Vec3::new(20.0, 56.0, -250.0);
+        let marker_clear = Vec3::new(300.0, 56.0, -500.0);
+
+        assert!(is_overhead_occluded_by_smoke(&[smoke], eye, marker_behind));
+        assert!(is_overhead_occluded_by_smoke(&[smoke], eye, marker_inside));
+        assert!(!is_overhead_occluded_by_smoke(&[smoke], eye, marker_clear));
     }
 }

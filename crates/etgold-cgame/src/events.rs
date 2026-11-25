@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use etgold_net::{EntityState, MAX_PS_EVENTS, PlayerState, ProtocolProfile};
+use etgold_physics::{SURF_METAL, SURF_NOIMPACT, SURF_NOMARKS};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -835,20 +836,48 @@ impl EventDispatcher {
                     duration_ms: 90,
                 });
                 let normal = decode_byte_dir(parm);
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BulletHole,
-                    origin: target,
-                    normal,
-                    radius: 3.0,
-                });
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::ImpactSparks,
-                    origin: target,
-                    direction_or_end: normal,
-                    scale: 0.8,
-                    color: [1.0, 0.85, 0.4, 1.0],
-                    duration_ms: 200,
-                });
+                let hit_flesh = ent.effect1_time != 0;
+                if hit_flesh {
+                    out.vfx.push(CGameVfxEvent {
+                        kind: VfxKind::BloodImpact,
+                        origin: target,
+                        direction_or_end: normal,
+                        scale: 1.0,
+                        color: [0.7, 0.05, 0.05, 0.95],
+                        duration_ms: 250,
+                    });
+                    out.decals.push(CGameDecalEvent {
+                        kind: DecalKind::BloodSplatter,
+                        origin: target,
+                        normal,
+                        radius: 8.0,
+                    });
+                } else {
+                    let surface_flags = ent.dmg_flags as u32;
+                    if (surface_flags & SURF_NOMARKS) == 0 {
+                        let decal_kind = if (surface_flags & SURF_METAL) != 0 {
+                            DecalKind::BulletHoleMetal
+                        } else {
+                            DecalKind::BulletHole
+                        };
+                        out.decals.push(CGameDecalEvent {
+                            kind: decal_kind,
+                            origin: target,
+                            normal,
+                            radius: 3.0,
+                        });
+                    }
+                    if (surface_flags & SURF_NOIMPACT) == 0 {
+                        out.vfx.push(CGameVfxEvent {
+                            kind: VfxKind::ImpactSparks,
+                            origin: target,
+                            direction_or_end: normal,
+                            scale: 0.8,
+                            color: [1.0, 0.85, 0.4, 1.0],
+                            duration_ms: 200,
+                        });
+                    }
+                }
             }
             EntityEvent::Railtrail => {
                 out.vfx.push(CGameVfxEvent {
@@ -977,6 +1006,20 @@ impl EventDispatcher {
                     volume: 0.85,
                     max_distance: 768.0,
                 });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::BloodImpact,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: if parm <= 25 { 1.15 } else { 0.85 },
+                    color: [0.68, 0.04, 0.04, 0.92],
+                    duration_ms: 240,
+                });
+                out.decals.push(CGameDecalEvent {
+                    kind: DecalKind::BloodSplatter,
+                    origin,
+                    normal: Vec3::Z,
+                    radius: if parm <= 25 { 12.0 } else { 9.0 },
+                });
             }
             EntityEvent::GibPlayer => {
                 out.vfx.push(CGameVfxEvent {
@@ -986,6 +1029,20 @@ impl EventDispatcher {
                     scale: 1.2,
                     color: [0.6, 0.04, 0.04, 1.0],
                     duration_ms: 800,
+                });
+                out.vfx.push(CGameVfxEvent {
+                    kind: VfxKind::BloodImpact,
+                    origin,
+                    direction_or_end: Vec3::Z,
+                    scale: 1.6,
+                    color: [0.62, 0.03, 0.03, 0.98],
+                    duration_ms: 450,
+                });
+                out.decals.push(CGameDecalEvent {
+                    kind: DecalKind::BloodSplatter,
+                    origin,
+                    normal: Vec3::Z,
+                    radius: 24.0,
                 });
                 out.audio.push(CGameAudioEvent::Spatial {
                     sound_path: "sound/player/gib.wav".to_owned(),
@@ -1217,14 +1274,12 @@ impl EventDispatcher {
                     volume: if headshot { 0.85 } else { 0.7 },
                     max_distance: 512.0,
                 });
-                if headshot {
-                    out.decals.push(CGameDecalEvent {
-                        kind: DecalKind::BloodSplatter,
-                        origin,
-                        normal: Vec3::Z,
-                        radius: 14.0,
-                    });
-                }
+                out.decals.push(CGameDecalEvent {
+                    kind: DecalKind::BloodSplatter,
+                    origin,
+                    normal: Vec3::Z,
+                    radius: if headshot { 14.0 } else { 9.0 },
+                });
             }
             EntityEvent::PlayerRevive => {
                 out.audio.push(CGameAudioEvent::Spatial {
@@ -2185,6 +2240,109 @@ mod tests {
         assert_eq!(
             dispatcher.take_shakes(),
             vec![(Vec3::new(1.0, 2.0, 3.0), 512)]
+        );
+    }
+
+    #[test]
+    fn bullet_pain_and_gib_emit_blood_impact_metal_bullet_hole_and_blood_splatter() {
+        let sounds = BTreeMap::new();
+        let names = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &names);
+        let mut dispatcher = EventDispatcher::new();
+
+        // 1. Bullet hitting metal wall -> BulletTracer + ImpactSparks + BulletHoleMetal.
+        let metal_bullet = EntityState {
+            number: 600,
+            event: EntityEvent::Bullet.as_raw(),
+            event_parm: 2,
+            origin2: Vec3::new(100.0, 0.0, 32.0),
+            dmg_flags: SURF_METAL as i32,
+            ..EntityState::default()
+        };
+        let mut out_metal = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&metal_bullet, Vec3::ZERO, &ctx, &mut out_metal);
+        assert!(
+            out_metal
+                .decals
+                .iter()
+                .any(|d| d.kind == DecalKind::BulletHoleMetal)
+        );
+        assert!(
+            out_metal
+                .vfx
+                .iter()
+                .any(|v| v.kind == VfxKind::ImpactSparks)
+        );
+        assert!(
+            !out_metal
+                .vfx
+                .iter()
+                .any(|v| v.kind == VfxKind::BloodImpact)
+        );
+
+        // 2. Bullet hitting flesh (`effect1_time != 0`) -> BloodImpact + BloodSplatter,
+        //    never ImpactSparks.
+        let flesh_bullet = EntityState {
+            number: 601,
+            event: EntityEvent::Bullet.as_raw(),
+            event_parm: 2,
+            origin2: Vec3::new(120.0, 10.0, 48.0),
+            effect1_time: 1,
+            ..EntityState::default()
+        };
+        let mut out_flesh = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&flesh_bullet, Vec3::ZERO, &ctx, &mut out_flesh);
+        assert!(
+            out_flesh
+                .vfx
+                .iter()
+                .any(|v| v.kind == VfxKind::BloodImpact)
+        );
+        assert!(
+            out_flesh
+                .decals
+                .iter()
+                .any(|d| d.kind == DecalKind::BloodSplatter)
+        );
+        assert!(
+            !out_flesh
+                .vfx
+                .iter()
+                .any(|v| v.kind == VfxKind::ImpactSparks)
+        );
+
+        // 3. Pain -> BloodImpact + BloodSplatter.
+        let pain = EntityState {
+            number: 602,
+            event: EntityEvent::Pain.as_raw(),
+            event_parm: 20,
+            ..EntityState::default()
+        };
+        let mut out_pain = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&pain, Vec3::new(4.0, 5.0, 6.0), &ctx, &mut out_pain);
+        assert!(out_pain.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
+        assert!(
+            out_pain
+                .decals
+                .iter()
+                .any(|d| d.kind == DecalKind::BloodSplatter)
+        );
+
+        // 4. GibPlayer -> Gibs + BloodImpact + BloodSplatter.
+        let gib = EntityState {
+            number: 603,
+            event: EntityEvent::GibPlayer.as_raw(),
+            ..EntityState::default()
+        };
+        let mut out_gib = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&gib, Vec3::new(8.0, 9.0, 10.0), &ctx, &mut out_gib);
+        assert!(out_gib.vfx.iter().any(|v| v.kind == VfxKind::Gibs));
+        assert!(out_gib.vfx.iter().any(|v| v.kind == VfxKind::BloodImpact));
+        assert!(
+            out_gib
+                .decals
+                .iter()
+                .any(|d| d.kind == DecalKind::BloodSplatter)
         );
     }
 }
