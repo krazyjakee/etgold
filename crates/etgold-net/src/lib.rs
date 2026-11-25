@@ -13,6 +13,7 @@ pub mod client;
 pub mod clock;
 pub mod cvars;
 pub mod demo;
+pub mod demo_reader;
 mod entropy;
 pub mod error;
 pub mod etkey;
@@ -51,8 +52,12 @@ pub use clock::{
 pub use cvars::{random_qport, register_net_cvars};
 pub use demo::{
     AA_DEMORECORD, DEMO_DIR, DemoStatus, DemoWriter, autorecord_name, cl_autorecord_name,
-    demo_extension, demo_relative_path, next_free_demo_name, numbered_demo_name,
+    demo_extension, demo_relative_path, list_demos, next_free_demo_name, numbered_demo_name,
     read_demo_messages,
+};
+pub use demo_reader::{
+    DEFAULT_MAX_REWIND_BACKUPS, DemoInfo, DemoReader, MIN_KEYFRAME_INTERVAL_MS, REWIND_LEAD_MS,
+    SeekPlan, plan_seek,
 };
 pub use error::NetError;
 pub use etkey::{
