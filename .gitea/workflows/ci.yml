@@ -33,6 +33,33 @@ jobs:
             fi
           done
 
+  fuzz-build:
+    name: Fuzz targets build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install nightly toolchain and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal --no-self-update
+          cargo +nightly install cargo-fuzz --locked
+      - name: Build fuzz targets
+        working-directory: fuzz
+        run: cargo +nightly fuzz build
+      - name: Replay committed seed corpus
+        working-directory: fuzz
+        run: cargo +nightly fuzz run fuzz_net_packets corpus/fuzz_net_packets -- -runs=0
+
+  live-smoke:
+    name: Live etlded protocol & download smoke
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: self-hosted
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run live protocol and autodownload tests (skip cleanly without etlded)
+        env:
+          ETGOLD_LIVE: "1"
+        run: cargo test -p etgold-net --test protocol_integration --test live_download -- --test-threads=1
+
   live-and-audit:
     name: Live etlded & Reference Demo Audit
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

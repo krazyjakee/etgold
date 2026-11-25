@@ -145,6 +145,9 @@ run_stage() {
       "$@" \
       >"$log" 2>&1 || die "etgold-client failed on E2E stage '$stage' (see $log)"
   [[ -s "$png" ]] || die "E2E stage '$stage' produced no screenshot ($png)"
+  # The client must really have joined: a gamestate from etlded, not a menu/offline screenshot.
+  grep -q "gamestate received; loading server map" "$log" \
+    || die "E2E stage '$stage' never received a gamestate from etlded (see $log)"
   "$AB_DIFF_BIN" assert-not-blank "$png" --max-clear-frac 0.80
 }
 
@@ -164,7 +167,7 @@ run_stage "03_scoreboard" "2.5" --screenshot-screen scoreboard
   "03_SCOREBOARD=$OUT/shots/03_scoreboard.png"
 
 # 4. Scan client logs for fatal engine/shader/VFS/netchan/Huffman/cgame errors.
-ERROR_PATTERN="panicked at|RUST_BACKTRACE|thread '.*' panicked|Failed to compile shader|shader validation|naga.*error|wgpu.*error|failed to load bsp|Can't find map|missing.*pak|huffman.*error|netchan.*error|corrupt.*snapshot|CGameError|unhandled cgame error"
+ERROR_PATTERN="panicked at|RUST_BACKTRACE|thread '.*' panicked|Failed to compile shader|shader validation|naga.*error|wgpu.*error|failed to load bsp|Can't find map|missing.*pak|huffman.*error|netchan.*error|corrupt.*snapshot|CGameError|unhandled cgame error|OOB disconnect from server|reliable disconnect command|timed out|InvalidNetchan|UnexpectedEof|ERR_DROP"
 LOG_FAILURES=0
 for log in "$OUT"/logs/client_*.log; do
   if grep -inE "$ERROR_PATTERN" "$log" >"$log.errors" 2>/dev/null; then
@@ -178,6 +181,10 @@ done
 if (( LOG_FAILURES > 0 )); then
   die "E2E playtest failed log verification ($LOG_FAILURES log file(s) had errors)"
 fi
+
+# 5. The server must have seen the clients enter the game (snapshots flowing, player spawned).
+BEGINS=$(grep -c "ClientBegin:" "$SERVER_LOG" || true)
+(( BEGINS >= 3 )) || die "etlded logged $BEGINS ClientBegin(s); expected one per E2E stage (see $SERVER_LOG)"
 
 echo "PASS: E2E GUI playtest against etlded (127.0.0.1:$PORT) succeeded with zero errors."
 echo "Contact sheet: $OUT/e2e_contact_sheet.png"
