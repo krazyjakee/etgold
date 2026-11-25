@@ -1,0 +1,1355 @@
+//! Shared UI screen state, overlay flags, decoupled ViewModels, and UI action messages.
+
+use std::collections::{HashSet, VecDeque};
+use std::net::SocketAddr;
+
+use bevy::prelude::*;
+use etgold_cvar::{CvarFlags, CvarRegistry, strip_colors};
+use etgold_net::ServerStatus;
+use etgold_vfs::{DownloadProgress, VfsConfig};
+
+/// Top-level client screen state machine.
+#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum UiScreen {
+    /// First-launch W:ET data directory setup wizard.
+    FirstLaunchWizard,
+    /// Tactical main menu.
+    #[default]
+    MainMenu,
+    /// Master server browser and Direct Connect screen.
+    ServerBrowser,
+    /// Active `.pk3` autodownload modal while joining a server.
+    Downloading,
+    /// Active match / spectator viewport with native HUD and tactical overlays.
+    InGame,
+}
+
+/// Active overlay visibility flags (independent of the base [`UiScreen`]).
+#[derive(Resource, Debug, Clone, Default)]
+pub struct UiOverlays {
+    /// Limbo team/class/weapon/spawn selection overlay (`L`).
+    pub show_limbo: bool,
+    /// Match scoreboard overlay (`Tab`).
+    pub show_scoreboard: bool,
+    /// Classic drop-down console (`~`).
+    pub show_console: bool,
+    /// Settings modal window.
+    pub show_settings: bool,
+    /// `vsay` quick-chat menu (`V`).
+    pub show_vsay: bool,
+    /// Live lagometer / netgraph overlay.
+    pub show_netgraph: bool,
+    /// BSP / shader debug switches & entity inspector.
+    pub show_dev_tools: bool,
+    /// Active in-game chat input prompt (`T`/`Y`/`U`).
+    pub show_chat_input: bool,
+    /// Target channel for the in-game chat input prompt.
+    pub chat_channel: ChatChannel,
+}
+
+impl UiOverlays {
+    /// Returns `true` if any modal or text-capturing overlay should suppress gameplay input.
+    #[must_use]
+    pub const fn captures_cursor_or_keys(&self) -> bool {
+        self.show_limbo
+            || self.show_console
+            || self.show_settings
+            || self.show_dev_tools
+            || self.show_chat_input
+    }
+}
+
+/// Bevy resource hosting the live client [`CvarRegistry`].
+#[derive(Resource, Debug, Clone)]
+pub struct CvarStore(pub CvarRegistry);
+
+impl Default for CvarStore {
+    fn default() -> Self {
+        let mut reg = CvarRegistry::new();
+        // Player identity & input
+        let _ = reg.register("name", "^7ETGold^3Player", CvarFlags::ARCHIVE | CvarFlags::USERINFO);
+        let _ = reg.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("m_pitch", 0.022, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("m_yaw", 0.022, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("cl_mouseAccel", 0.0, CvarFlags::ARCHIVE);
+        let _ = reg.register_bool("in_raw", true, CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("cg_fov", 95, CvarFlags::ARCHIVE);
+
+        // HUD & Crosshair
+        let _ = reg.register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("cg_drawCrosshair", 1, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("cg_crosshairSize", 24.0, CvarFlags::ARCHIVE);
+        let _ = reg.register("cg_crosshairColor", "gold", CvarFlags::ARCHIVE);
+        let _ = reg.register_bool("cg_crosshairPulse", true, CvarFlags::ARCHIVE);
+
+        // Graphics & Visual Presets
+        let _ = reg.register("r_visualPreset", "enhanced", CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("r_shadowQuality", 2, CvarFlags::ARCHIVE);
+        let _ = reg.register_bool("r_ssao", true, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("r_bloomIntensity", 0.35, CvarFlags::ARCHIVE);
+        let _ = reg.register("r_antialiasing", "fxaa", CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("r_waterQuality", 2, CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("r_particleQuality", 2, CvarFlags::ARCHIVE);
+
+        // Audio buses
+        let _ = reg.register_f32("s_masterVolume", 0.85, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("s_sfxVolume", 0.9, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("s_musicVolume", 0.45, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("s_voiceVolume", 1.0, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("s_uiVolume", 0.75, CvarFlags::ARCHIVE);
+
+        // Filesystem paths
+        let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE);
+        let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE);
+        let _ = reg.register("fs_game", "etmain", CvarFlags::INIT);
+
+        // Renderer & BSP dev debug cvars
+        let _ = reg.register_bool("r_wireframe", false, CvarFlags::CHEAT);
+        let _ = reg.register_bool("r_showtris", false, CvarFlags::CHEAT);
+        let _ = reg.register_bool("r_showbboxes", false, CvarFlags::CHEAT);
+        let _ = reg.register_bool("r_lockpvs", false, CvarFlags::CHEAT);
+        let _ = reg.register_bool("r_lightmap", false, CvarFlags::CHEAT);
+        let _ = reg.register_bool("cg_lagometer", false, CvarFlags::ARCHIVE);
+
+        Self(reg)
+    }
+}
+
+/// W:ET match team.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Team {
+    /// Axis team.
+    Axis,
+    /// Allied team.
+    Allies,
+    /// Unassigned / Spectator.
+    #[default]
+    Spectator,
+}
+
+impl Team {
+    /// Display name of the team.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Axis => "Axis",
+            Self::Allies => "Allies",
+            Self::Spectator => "Spectator",
+        }
+    }
+}
+
+/// The five classic Wolfenstein: Enemy Territory playable classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum PlayerClass {
+    /// Heavy weapons specialist.
+    #[default]
+    Soldier,
+    /// Combat healer & reviver.
+    Medic,
+    /// Demolition, construction & landmines.
+    Engineer,
+    /// Ammo resupply, artillery & airstrikes.
+    FieldOps,
+    /// Recon, disguise, satchel & silenced rifles.
+    CovertOps,
+}
+
+impl PlayerClass {
+    /// All five playable classes in canonical Limbo order.
+    pub const ALL: [Self; 5] = [
+        Self::Soldier,
+        Self::Medic,
+        Self::Engineer,
+        Self::FieldOps,
+        Self::CovertOps,
+    ];
+
+    /// Display name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Soldier => "Soldier",
+            Self::Medic => "Medic",
+            Self::Engineer => "Engineer",
+            Self::FieldOps => "Field Ops",
+            Self::CovertOps => "Covert Ops",
+        }
+    }
+
+    /// Compact 3-letter HUD / scoreboard / fireteam badge code.
+    #[must_use]
+    pub const fn short_code(self) -> &'static str {
+        match self {
+            Self::Soldier => "SOL",
+            Self::Medic => "MED",
+            Self::Engineer => "ENG",
+            Self::FieldOps => "FOP",
+            Self::CovertOps => "COV",
+        }
+    }
+
+    /// Tactical role summary shown in Limbo.
+    #[must_use]
+    pub const fn role_summary(self) -> &'static str {
+        match self {
+            Self::Soldier => "Heavy weapons: MG42, Panzerfaust, Mortar, Flamethrower.",
+            Self::Medic => "Revive fallen teammates with syringe and drop health packs.",
+            Self::Engineer => "Construct objectives, plant/defuse dynamite, arm landmines.",
+            Self::FieldOps => "Distribute ammo packs and call artillery or airstrikes.",
+            Self::CovertOps => "Steal uniforms, plant satchels, snipe & deploy smoke.",
+        }
+    }
+
+    /// Available primary weapons for this class and team.
+    #[must_use]
+    pub fn primary_weapons(self, team: Team) -> &'static [&'static str] {
+        match (self, team) {
+            (Self::Soldier, Team::Axis) => &[
+                "MP40",
+                "Mobile MG42",
+                "Flamethrower",
+                "Panzerfaust",
+                "Mortar",
+            ],
+            (Self::Soldier, _) => &[
+                "Thompson",
+                "Mobile MG42",
+                "Flamethrower",
+                "Panzerfaust",
+                "Mortar",
+            ],
+            (Self::Medic, Team::Axis) => &["MP40"],
+            (Self::Medic, _) => &["Thompson"],
+            (Self::Engineer, Team::Axis) => &["MP40", "K43 Rifle Grenade"],
+            (Self::Engineer, _) => &["Thompson", "M1 Garand Rifle Grenade"],
+            (Self::FieldOps, Team::Axis) => &["MP40"],
+            (Self::FieldOps, _) => &["Thompson"],
+            (Self::CovertOps, Team::Axis) => &["Sten", "FG42", "K43 Scoped"],
+            (Self::CovertOps, _) => &["Sten", "FG42", "M1 Garand Scoped"],
+        }
+    }
+}
+
+/// In-game chat channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ChatChannel {
+    /// All players (`say`).
+    #[default]
+    Global,
+    /// Team-only (`say_team`).
+    Team,
+    /// Fireteam-only (`say_buddy`).
+    Fireteam,
+}
+
+impl ChatChannel {
+    /// Prompt prefix label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Global => "ALL",
+            Self::Team => "TEAM",
+            Self::Fireteam => "FIRETEAM",
+        }
+    }
+}
+
+/// Customizable crosshair settings.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CrosshairConfig {
+    /// Whether the crosshair is visible.
+    pub visible: bool,
+    /// Arm length in logical pixels.
+    pub size: f32,
+    /// Arm line thickness in logical pixels.
+    pub thickness: f32,
+    /// Base center gap in logical pixels.
+    pub gap: f32,
+    /// Show a center pixel dot.
+    pub center_dot: bool,
+    /// Expand dynamically with weapon spread (`cg_crosshairPulse`).
+    pub dynamic_spread: bool,
+    /// Crosshair RGBA color.
+    pub color: Color,
+    /// Hitmarker flash alpha (`0.0..=1.0`, decays over time).
+    pub hitmarker_alpha: f32,
+}
+
+impl Default for CrosshairConfig {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            size: 10.0,
+            thickness: 2.0,
+            gap: 5.0,
+            center_dot: true,
+            dynamic_spread: true,
+            color: Color::srgba_u8(0xd8, 0xae, 0x48, 235),
+            hitmarker_alpha: 0.0,
+        }
+    }
+}
+
+/// Single entry in the top-right combat kill feed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KillFeedEntry {
+    /// Attacker name (may contain Quake `^0`–`^z` color codes).
+    pub attacker: String,
+    /// Victim name (may contain Quake `^0`–`^z` color codes).
+    pub victim: String,
+    /// Weapon / cause label (e.g. `"MP40"`, `"Headshot"`, `"Artillery"`).
+    pub weapon: String,
+    /// Remaining display lifetime in seconds.
+    pub ttl_secs: f32,
+}
+
+/// Single entry in the in-game chat log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatEntry {
+    /// Channel on which this message arrived.
+    pub channel: ChatChannel,
+    /// Sender name (may contain Quake color codes).
+    pub sender: String,
+    /// Message text (may contain Quake color codes).
+    pub message: String,
+    /// Remaining display lifetime in seconds.
+    pub ttl_secs: f32,
+}
+
+/// Active server callvote banner (`F1` Yes / `F2` No).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveVote {
+    /// Human-readable vote text (e.g. `"Change map to goldrush?"`).
+    pub description: String,
+    /// Current Yes count.
+    pub yes_votes: u32,
+    /// Current No count.
+    pub no_votes: u32,
+    /// Remaining vote duration in seconds.
+    pub time_left_secs: f32,
+    /// Whether the local player already voted (`Some(true)` = Yes, `Some(false)` = No).
+    pub local_voted: Option<bool>,
+}
+
+/// Decoupled in-game HUD view-model populated by `etgold-cgame` / `etgold-net`.
+#[derive(Resource, Debug, Clone)]
+pub struct HudViewModel {
+    /// Current health points.
+    pub health: i32,
+    /// Maximum health points (typically `100`–`156` depending on Medic bonuses).
+    pub max_health: i32,
+    /// Sprint stamina fraction (`0.0..=1.0`).
+    pub stamina: f32,
+    /// Rounds remaining in the active magazine/clip.
+    pub ammo_clip: i32,
+    /// Reserve ammunition pool.
+    pub ammo_reserve: i32,
+    /// Display name of the currently equipped weapon.
+    pub weapon_name: String,
+    /// Overheat fraction (`0.0..=1.0`) for MG42 / Sten / mounted guns.
+    pub weapon_heat: f32,
+    /// Class ability charge bar fraction (`0.0..=1.0`).
+    pub charge_fraction: f32,
+    /// Total campaign / match XP.
+    pub xp: i32,
+    /// Current military rank index (`0..=10`).
+    pub rank: u8,
+    /// Rank title (e.g. `"Private"`, `"Sergeant"`, `"General"`).
+    pub rank_name: String,
+    /// Player's active team.
+    pub team: Team,
+    /// Player's active class.
+    pub player_class: PlayerClass,
+    /// Player compass yaw in degrees (`0..360`).
+    pub yaw_deg: f32,
+    /// Seconds until next team reinforcement wave.
+    pub reinforce_secs: u32,
+    /// Elapsed match time in seconds.
+    pub round_time_secs: u32,
+    /// Match time limit in seconds.
+    pub round_limit_secs: u32,
+    /// Short active objective line shown beneath compass.
+    pub objective_summary: String,
+    /// Crosshair style and dynamic spread state.
+    pub crosshair: CrosshairConfig,
+    /// Additional dynamic spread offset in pixels.
+    pub spread_px: f32,
+    /// Recent kill feed entries (newest last).
+    pub kill_feed: Vec<KillFeedEntry>,
+    /// Center-print announcement banner text.
+    pub center_print: Option<String>,
+    /// Remaining duration for the center-print banner.
+    pub center_print_ttl: f32,
+    /// Recent chat entries.
+    pub chat_log: Vec<ChatEntry>,
+    /// Draft text in the chat input bar.
+    pub chat_draft: String,
+    /// Currently active callvote, if any.
+    pub active_vote: Option<ActiveVote>,
+    /// Global HUD scale multiplier (`0.75..=1.5`).
+    pub hud_scale: f32,
+    /// Currently selected `vsay` category (`None` = top-level menu).
+    pub vsay_category: Option<u8>,
+}
+
+impl Default for HudViewModel {
+    fn default() -> Self {
+        Self {
+            health: 100,
+            max_health: 100,
+            stamina: 1.0,
+            ammo_clip: 30,
+            ammo_reserve: 90,
+            weapon_name: "Thompson".to_owned(),
+            weapon_heat: 0.0,
+            charge_fraction: 1.0,
+            xp: 0,
+            rank: 0,
+            rank_name: "Private".to_owned(),
+            team: Team::Allies,
+            player_class: PlayerClass::Medic,
+            yaw_deg: 0.0,
+            reinforce_secs: 15,
+            round_time_secs: 0,
+            round_limit_secs: 1800,
+            objective_summary: "Escort the Tank and secure the Gold Crates".to_owned(),
+            crosshair: CrosshairConfig::default(),
+            spread_px: 0.0,
+            kill_feed: Vec::new(),
+            center_print: None,
+            center_print_ttl: 0.0,
+            chat_log: Vec::new(),
+            chat_draft: String::new(),
+            active_vote: None,
+            hud_scale: 1.0,
+            vsay_category: None,
+        }
+    }
+}
+
+/// Interactive spawn point pin rendered on the Limbo Command Map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnPointPin {
+    /// Server spawn point ID (`setspawnpt <id>`).
+    pub id: u32,
+    /// Display name (e.g. `"Allied Old City"`, `"Axis Garrison"`).
+    pub name: String,
+    /// Normalized map coordinate `(0.0..=1.0, 0.0..=1.0)`.
+    pub norm_pos: [f32; 2],
+    /// Owning team of this spawn point.
+    pub team: Team,
+}
+
+/// Kind of tactical marker drawn on the Command Map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapMarkerKind {
+    /// Primary or secondary map objective.
+    Objective,
+    /// Teammate position.
+    Teammate,
+    /// Local player position.
+    LocalPlayer,
+    /// Active dynamite / satchel / artillery alert.
+    Hazard,
+}
+
+/// Tactical marker overlaid on the Limbo Command Map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapMarker {
+    /// Marker display label / tooltip.
+    pub label: String,
+    /// Normalized map coordinate `(0.0..=1.0, 0.0..=1.0)`.
+    pub norm_pos: [f32; 2],
+    /// Marker category.
+    pub kind: MapMarkerKind,
+    /// Optional owning team.
+    pub team: Team,
+}
+
+/// Decoupled Limbo menu & Command Map view-model.
+#[derive(Resource, Debug, Clone)]
+pub struct LimboViewModel {
+    /// Currently selected team in Limbo.
+    pub selected_team: Team,
+    /// Currently selected class in Limbo.
+    pub selected_class: PlayerClass,
+    /// Currently selected primary weapon name.
+    pub selected_weapon: String,
+    /// Selected spawn point ID (`0` = default auto-spawn).
+    pub selected_spawn_id: u32,
+    /// Active map display name (e.g. `"goldrush"`, `"oasis"`).
+    pub map_name: String,
+    /// Mission briefing text shown in Limbo.
+    pub map_briefing: String,
+    /// Clickable spawn point pins on the Command Map.
+    pub spawn_points: Vec<SpawnPointPin>,
+    /// Live objectives and teammate markers on the Command Map.
+    pub markers: Vec<MapMarker>,
+}
+
+impl Default for LimboViewModel {
+    fn default() -> Self {
+        Self {
+            selected_team: Team::Allies,
+            selected_class: PlayerClass::Medic,
+            selected_weapon: "Thompson".to_owned(),
+            selected_spawn_id: 0,
+            map_name: "oasis".to_owned(),
+            map_briefing: "Allies must capture the Old City, breach the Oasis Wall, and destroy both Anti-Tank Guns.".to_owned(),
+            spawn_points: vec![
+                SpawnPointPin {
+                    id: 1,
+                    name: "Allied Camp".to_owned(),
+                    norm_pos: [0.18, 0.78],
+                    team: Team::Allies,
+                },
+                SpawnPointPin {
+                    id: 2,
+                    name: "Old City Forward Spawn".to_owned(),
+                    norm_pos: [0.48, 0.52],
+                    team: Team::Allies,
+                },
+                SpawnPointPin {
+                    id: 3,
+                    name: "Axis Garrison".to_owned(),
+                    norm_pos: [0.82, 0.24],
+                    team: Team::Axis,
+                },
+            ],
+            markers: vec![
+                MapMarker {
+                    label: "North Anti-Tank Gun".to_owned(),
+                    norm_pos: [0.74, 0.30],
+                    kind: MapMarkerKind::Objective,
+                    team: Team::Axis,
+                },
+                MapMarker {
+                    label: "South Anti-Tank Gun".to_owned(),
+                    norm_pos: [0.76, 0.54],
+                    kind: MapMarkerKind::Objective,
+                    team: Team::Axis,
+                },
+                MapMarker {
+                    label: "Old City Wall".to_owned(),
+                    norm_pos: [0.58, 0.44],
+                    kind: MapMarkerKind::Hazard,
+                    team: Team::Allies,
+                },
+            ],
+        }
+    }
+}
+
+/// Player row in the match scoreboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScoreboardPlayer {
+    /// Player name (may contain Quake `^0`–`^z` color codes).
+    pub name: String,
+    /// Active player class.
+    pub class: PlayerClass,
+    /// Match / campaign XP.
+    pub xp: i32,
+    /// Round-trip latency in milliseconds.
+    pub ping_ms: u32,
+    /// Ready status (warmup / tournament mode).
+    pub ready: bool,
+    /// Whether this entry is a server bot.
+    pub is_bot: bool,
+}
+
+/// End-of-round commendation / award banner entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoundAward {
+    /// Award title (e.g. `"Highest Fragger"`, `"Best Medic"`).
+    pub title: String,
+    /// Winner name (Quake color codes supported).
+    pub winner: String,
+    /// Stat summary (e.g. `"42 kills"`, `"18 revives"`).
+    pub detail: String,
+}
+
+/// Decoupled Scoreboard view-model.
+#[derive(Resource, Debug, Clone)]
+pub struct ScoreboardViewModel {
+    /// Server hostname (Quake color codes supported).
+    pub server_name: String,
+    /// Current map name.
+    pub map_name: String,
+    /// Campaign name & stage (e.g. `"North Africa (Map 1/3)"`).
+    pub campaign_name: String,
+    /// Gametype label (e.g. `"Campaign"`, `"Stopwatch"`, `"Objective"`).
+    pub gametype: String,
+    /// Axis team score / wins.
+    pub axis_score: i32,
+    /// Allies team score / wins.
+    pub allies_score: i32,
+    /// Axis roster.
+    pub axis_players: Vec<ScoreboardPlayer>,
+    /// Allies roster.
+    pub allies_players: Vec<ScoreboardPlayer>,
+    /// Spectator names (Quake color codes supported).
+    pub spectators: Vec<String>,
+    /// Whether to display the end-of-round awards summary.
+    pub show_end_round_awards: bool,
+    /// End-of-round awards list.
+    pub awards: Vec<RoundAward>,
+}
+
+impl Default for ScoreboardViewModel {
+    fn default() -> Self {
+        Self {
+            server_name: "^1ETGold ^7Tactical Server".to_owned(),
+            map_name: "oasis".to_owned(),
+            campaign_name: "North Africa (1/3)".to_owned(),
+            gametype: "Campaign".to_owned(),
+            axis_score: 0,
+            allies_score: 0,
+            axis_players: Vec::new(),
+            allies_players: Vec::new(),
+            spectators: Vec::new(),
+            show_end_round_awards: false,
+            awards: Vec::new(),
+        }
+    }
+}
+
+/// Single squadmate row in the Fireteam HUD overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FireteamMember {
+    /// Player name (Quake color codes supported).
+    pub name: String,
+    /// Player class.
+    pub class: PlayerClass,
+    /// Current health points (`<= 0` indicates downed/dead).
+    pub health: i32,
+    /// Maximum health points.
+    pub max_health: i32,
+    /// Named map callout / sector (e.g. `"Old City"`, `"Oasis Pump"`).
+    pub location: String,
+    /// Whether this member is the fireteam leader.
+    pub is_leader: bool,
+}
+
+/// Decoupled Fireteam squad view-model.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct FireteamViewModel {
+    /// Whether the local player currently belongs to a fireteam.
+    pub in_fireteam: bool,
+    /// Fireteam callsign (e.g. `"Alpha"`, `"Bravo"`).
+    pub fireteam_name: String,
+    /// Live squadmates in the fireteam.
+    pub members: Vec<FireteamMember>,
+}
+
+/// Mod compatibility classification for a discovered server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModCompatibility {
+    /// Supported `etmain` or `legacy` server.
+    Compatible,
+    /// Unsupported binary mod (e.g. `etpro`, `jaymod`, `silent`, `nitmod`).
+    Unsupported {
+        /// Server's reported `fs_game` / mod name.
+        mod_name: String,
+        /// Plain-English explanation shown in tooltips and connection error dialogs.
+        reason: String,
+    },
+}
+
+impl ModCompatibility {
+    /// Returns `true` if ETGold can join and play on this server mod.
+    #[must_use]
+    pub const fn is_compatible(&self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+
+    /// Classifies a server's `fs_game` / `gamename` string into [`ModCompatibility`].
+    #[must_use]
+    pub fn classify(fs_game: &str) -> Self {
+        let normalized = fs_game.trim().to_ascii_lowercase();
+        if normalized.is_empty() || normalized == "etmain" || normalized == "legacy" {
+            Self::Compatible
+        } else {
+            Self::Unsupported {
+                mod_name: fs_game.trim().to_owned(),
+                reason: format!(
+                    "This server runs the '{}' mod, which is not yet supported by ETGold. Filter by 'Compatible' in the server browser to see playable etmain/legacy servers.",
+                    fs_game.trim()
+                ),
+            }
+        }
+    }
+}
+
+/// Active sort column in the Server Browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ServerSortColumn {
+    /// Sort by round-trip ping in milliseconds.
+    #[default]
+    Ping,
+    /// Sort by active human player count.
+    Players,
+    /// Sort alphabetically by stripped server hostname.
+    Name,
+    /// Sort alphabetically by map name.
+    Map,
+}
+
+/// Single server row in [`ServerBrowserState`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEntry {
+    /// Server UDP address.
+    pub address: SocketAddr,
+    /// Raw server hostname (may contain Quake color codes).
+    pub hostname: String,
+    /// Current map name.
+    pub map_name: String,
+    /// Mod directory (`etmain`, `legacy`, `etpro`, `jaymod`, etc.).
+    pub fs_game: String,
+    /// Human player count.
+    pub human_players: u32,
+    /// Bot player count.
+    pub bot_players: u32,
+    /// Maximum client slots.
+    pub max_players: u32,
+    /// Measured ping in milliseconds.
+    pub ping_ms: u32,
+    /// Whether `sv_pure` is enabled.
+    pub pure: bool,
+    /// Whether the server requires a password.
+    pub needs_password: bool,
+    /// Computed compatibility classification.
+    pub compatibility: ModCompatibility,
+}
+
+impl ServerEntry {
+    /// Builds a [`ServerEntry`] from a live [`etgold_net::ServerStatus`] OOB response.
+    #[must_use]
+    pub fn from_server_status(status: &ServerStatus) -> Self {
+        let hostname = status
+            .info
+            .get("sv_hostname")
+            .or_else(|| status.info.get("hostname"))
+            .unwrap_or("Unnamed ET Server")
+            .to_owned();
+        let map_name = status
+            .info
+            .get("mapname")
+            .unwrap_or("unknown")
+            .to_owned();
+        let fs_game = status
+            .info
+            .get("fs_game")
+            .or_else(|| status.info.get("gamename"))
+            .unwrap_or("etmain")
+            .to_owned();
+        let max_players = status
+            .info
+            .get("sv_maxclients")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(24);
+        let pure = status
+            .info
+            .get("sv_pure")
+            .is_some_and(|v| v.trim() != "0");
+        let needs_password = status
+            .info
+            .get("g_needpass")
+            .is_some_and(|v| v.trim() != "0");
+
+        let mut humans = 0u32;
+        let mut bots = 0u32;
+        for player in &status.players {
+            if player.ping == 0 {
+                bots += 1;
+            } else {
+                humans += 1;
+            }
+        }
+
+        let compatibility = ModCompatibility::classify(&fs_game);
+        Self {
+            address: status.address,
+            hostname,
+            map_name,
+            fs_game,
+            human_players: humans,
+            bot_players: bots,
+            max_players,
+            ping_ms: status.ping_ms,
+            pure,
+            needs_password,
+            compatibility,
+        }
+    }
+
+    /// Total occupied slots (humans + bots).
+    #[must_use]
+    pub const fn total_players(&self) -> u32 {
+        self.human_players + self.bot_players
+    }
+}
+
+/// Decoupled Server Browser filter, sort, favorites, and server list state.
+#[derive(Resource, Debug, Clone)]
+pub struct ServerBrowserState {
+    /// Discovered servers.
+    pub servers: Vec<ServerEntry>,
+    /// Show only compatible (`etmain` / `legacy`) servers.
+    pub filter_compatible_only: bool,
+    /// Hide empty servers (0 total players).
+    pub filter_non_empty: bool,
+    /// Hide completely full servers.
+    pub filter_not_full: bool,
+    /// Show only favorited servers.
+    pub filter_favorites_only: bool,
+    /// Maximum acceptable ping in milliseconds (`0` = unlimited).
+    pub max_ping_ms: u32,
+    /// Free-text search filter across server name, map, and mod.
+    pub search_text: String,
+    /// Current sort column.
+    pub sort_by: ServerSortColumn,
+    /// Sort direction (`true` = ascending, `false` = descending).
+    pub sort_ascending: bool,
+    /// Currently highlighted server row.
+    pub selected: Option<SocketAddr>,
+    /// User-bookmarked favorite server addresses.
+    pub favorites: HashSet<SocketAddr>,
+    /// Direct Connect `host:port` input string.
+    pub direct_connect_addr: String,
+    /// Optional status banner (e.g. `"Querying master.etlegacy.com..."`).
+    pub status_message: String,
+}
+
+impl Default for ServerBrowserState {
+    fn default() -> Self {
+        Self {
+            servers: Vec::new(),
+            filter_compatible_only: true,
+            filter_non_empty: false,
+            filter_not_full: false,
+            filter_favorites_only: false,
+            max_ping_ms: 250,
+            search_text: String::new(),
+            sort_by: ServerSortColumn::Ping,
+            sort_ascending: true,
+            selected: None,
+            favorites: HashSet::new(),
+            direct_connect_addr: "127.0.0.1:27960".to_owned(),
+            status_message: "Click Refresh to query Protocol 84 / ET:Legacy master servers."
+                .to_owned(),
+        }
+    }
+}
+
+impl ServerBrowserState {
+    /// Toggles favorite status for `address` and returns the new favorite state.
+    pub fn toggle_favorite(&mut self, address: SocketAddr) -> bool {
+        if self.favorites.remove(&address) {
+            false
+        } else {
+            self.favorites.insert(address);
+            true
+        }
+    }
+
+    /// Returns `true` if `address` is marked as a favorite.
+    #[must_use]
+    pub fn is_favorite(&self, address: SocketAddr) -> bool {
+        self.favorites.contains(&address)
+    }
+
+    /// Cycles or switches the active sort column.
+    pub fn set_sort(&mut self, column: ServerSortColumn) {
+        if self.sort_by == column {
+            self.sort_ascending = !self.sort_ascending;
+        } else {
+            self.sort_by = column;
+            self.sort_ascending = !matches!(column, ServerSortColumn::Players);
+        }
+    }
+
+    /// Returns references to servers passing all active filters, ordered by the active sort rule.
+    #[must_use]
+    pub fn filtered_and_sorted(&self) -> Vec<&ServerEntry> {
+        let needle = self.search_text.trim().to_ascii_lowercase();
+        let mut list: Vec<&ServerEntry> = self
+            .servers
+            .iter()
+            .filter(|srv| {
+                if self.filter_compatible_only && !srv.compatibility.is_compatible() {
+                    return false;
+                }
+                if self.filter_non_empty && srv.total_players() == 0 {
+                    return false;
+                }
+                if self.filter_not_full && srv.total_players() >= srv.max_players {
+                    return false;
+                }
+                if self.filter_favorites_only && !self.favorites.contains(&srv.address) {
+                    return false;
+                }
+                if self.max_ping_ms > 0 && srv.ping_ms > self.max_ping_ms {
+                    return false;
+                }
+                if !needle.is_empty() {
+                    let clean_name = strip_colors(&srv.hostname).to_ascii_lowercase();
+                    let map = srv.map_name.to_ascii_lowercase();
+                    let fs_game = srv.fs_game.to_ascii_lowercase();
+                    if !clean_name.contains(&needle)
+                        && !map.contains(&needle)
+                        && !fs_game.contains(&needle)
+                    {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        list.sort_by(|a, b| {
+            let ord = match self.sort_by {
+                ServerSortColumn::Ping => a.ping_ms.cmp(&b.ping_ms),
+                ServerSortColumn::Players => a
+                    .human_players
+                    .cmp(&b.human_players)
+                    .then_with(|| a.total_players().cmp(&b.total_players())),
+                ServerSortColumn::Name => strip_colors(&a.hostname)
+                    .to_ascii_lowercase()
+                    .cmp(&strip_colors(&b.hostname).to_ascii_lowercase()),
+                ServerSortColumn::Map => a
+                    .map_name
+                    .to_ascii_lowercase()
+                    .cmp(&b.map_name.to_ascii_lowercase()),
+            };
+            if self.sort_ascending {
+                ord
+            } else {
+                ord.reverse()
+            }
+        });
+        list
+    }
+}
+
+/// Decoupled `.pk3` autodownload progress modal state.
+#[derive(Resource, Debug, Clone)]
+pub struct DownloadOverlayState {
+    /// Whether a download is currently active.
+    pub active: bool,
+    /// Target `.pk3` relative path (e.g. `"etmain/supplydepot2.pk3"`).
+    pub file_name: String,
+    /// Bytes received so far.
+    pub bytes_received: u64,
+    /// Total expected bytes, if reported by HTTP `Content-Length`.
+    pub total_bytes: Option<u64>,
+    /// Current transfer throughput in bytes per second.
+    pub speed_bytes_per_sec: f64,
+    /// Transport protocol label (`"HTTP"` or `"UDP"`).
+    pub transport_label: String,
+    /// Optional error message if the download failed.
+    pub error_message: Option<String>,
+    /// Set to `true` when the user clicks Cancel.
+    pub cancel_requested: bool,
+}
+
+impl Default for DownloadOverlayState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            file_name: String::new(),
+            bytes_received: 0,
+            total_bytes: None,
+            speed_bytes_per_sec: 0.0,
+            transport_label: "HTTP".to_owned(),
+            error_message: None,
+            cancel_requested: false,
+        }
+    }
+}
+
+impl DownloadOverlayState {
+    /// Updates modal fields from an [`etgold_vfs::DownloadProgress`] snapshot.
+    pub fn update_from_progress(&mut self, progress: &DownloadProgress, speed_bytes_per_sec: f64) {
+        self.active = true;
+        self.file_name.clone_from(&progress.file);
+        self.bytes_received = progress.bytes_received;
+        self.total_bytes = progress.total_bytes;
+        self.speed_bytes_per_sec = speed_bytes_per_sec.max(0.0);
+        self.error_message = None;
+    }
+
+    /// Completion fraction in `0.0..=1.0`, or `None` if total size is unknown.
+    #[must_use]
+    pub fn progress_fraction(&self) -> Option<f32> {
+        let total = self.total_bytes?;
+        if total == 0 {
+            return Some(1.0);
+        }
+        Some((self.bytes_received as f64 / total as f64).clamp(0.0, 1.0) as f32)
+    }
+
+    /// Estimated remaining time in seconds, if total size and speed are known.
+    #[must_use]
+    pub fn eta_secs(&self) -> Option<f64> {
+        let total = self.total_bytes?;
+        if self.speed_bytes_per_sec <= 1.0 || self.bytes_received >= total {
+            return None;
+        }
+        Some((total - self.bytes_received) as f64 / self.speed_bytes_per_sec)
+    }
+}
+
+/// Single telemetry sample for the Lagometer / Netgraph ring buffer.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NetGraphSample {
+    /// Snapshot arrival latency / ping in milliseconds.
+    pub snapshot_latency_ms: f32,
+    /// Instantaneous packet loss percentage (`0.0..=100.0`).
+    pub packet_loss_pct: f32,
+    /// Client-side prediction reconciliation error in Quake units.
+    pub prediction_error_units: f32,
+    /// Render frame time in milliseconds.
+    pub frame_time_ms: f32,
+}
+
+/// Fixed-capacity ring buffer powering the `bevy_egui` Lagometer / Netgraph.
+#[derive(Resource, Debug, Clone)]
+pub struct NetGraphHistory {
+    capacity: usize,
+    samples: VecDeque<NetGraphSample>,
+}
+
+impl Default for NetGraphHistory {
+    fn default() -> Self {
+        Self::with_capacity(120)
+    }
+}
+
+impl NetGraphHistory {
+    /// Creates an empty ring buffer with the specified maximum sample count.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            capacity: cap,
+            samples: VecDeque::with_capacity(cap),
+        }
+    }
+
+    /// Appends a new sample, evicting the oldest sample when full.
+    pub fn push(&mut self, sample: NetGraphSample) {
+        if self.samples.len() >= self.capacity {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(sample);
+    }
+
+    /// Returns the configured maximum sample capacity.
+    #[must_use]
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Returns the number of stored samples.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    /// Returns `true` if no samples have been recorded yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    /// Iterates over samples in chronological order (oldest to newest).
+    pub fn iter(&self) -> impl Iterator<Item = &NetGraphSample> {
+        self.samples.iter()
+    }
+
+    /// Average snapshot latency in milliseconds across stored samples.
+    #[must_use]
+    pub fn avg_latency_ms(&self) -> f32 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = self.samples.iter().map(|s| s.snapshot_latency_ms).sum();
+        sum / self.samples.len() as f32
+    }
+
+    /// Peak snapshot latency in milliseconds across stored samples.
+    #[must_use]
+    pub fn max_latency_ms(&self) -> f32 {
+        self.samples
+            .iter()
+            .map(|s| s.snapshot_latency_ms)
+            .fold(0.0_f32, f32::max)
+    }
+
+    /// Average packet loss percentage across stored samples.
+    #[must_use]
+    pub fn avg_packet_loss_pct(&self) -> f32 {
+        if self.samples.is_empty() {
+            return 0.0;
+        }
+        let sum: f32 = self.samples.iter().map(|s| s.packet_loss_pct).sum();
+        sum / self.samples.len() as f32
+    }
+
+    /// Maximum prediction error in Quake units across stored samples.
+    #[must_use]
+    pub fn max_prediction_error(&self) -> f32 {
+        self.samples
+            .iter()
+            .map(|s| s.prediction_error_units)
+            .fold(0.0_f32, f32::max)
+    }
+}
+
+/// Snapshot summary of a replicated entity for the `bevy_egui` Entity Inspector.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InspectedEntity {
+    /// Server `entity_num` (`0..1024`).
+    pub entity_num: i32,
+    /// Human-readable entity type label (e.g. `"ET_PLAYER"`, `"ET_MISSILE"`).
+    pub entity_type: String,
+    /// Quake world origin `[x, y, z]`.
+    pub origin: [f32; 3],
+    /// Quake world angles `[pitch, yaw, roll]`.
+    pub angles: [f32; 3],
+    /// Model index or shader name.
+    pub model_info: String,
+    /// Active weapon or team detail.
+    pub detail: String,
+}
+
+/// Developer debug switches and entity inspector state.
+#[derive(Resource, Debug, Clone, Default)]
+pub struct DevToolsState {
+    /// Render BSP surfaces in wireframe (`r_wireframe`).
+    pub wireframe: bool,
+    /// Show triangle outlines (`r_showtris`).
+    pub show_tris: bool,
+    /// Draw entity clip bounding boxes (`r_showbboxes`).
+    pub show_bboxes: bool,
+    /// Lock BSP PVS cluster culling at current camera position (`r_lockpvs`).
+    pub lock_pvs: bool,
+    /// Display lightmaps without diffuse albedo (`r_lightmap`).
+    pub lightmaps_only: bool,
+    /// Highlight shader names under crosshair.
+    pub show_shader_names: bool,
+    /// Filter query for the entity inspector list.
+    pub entity_filter: String,
+    /// Currently selected `entity_num` in the inspector.
+    pub selected_entity_num: Option<i32>,
+    /// Populated snapshot entity list for inspection.
+    pub inspected_entities: Vec<InspectedEntity>,
+}
+
+/// High-level visual quality presets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GraphicsPreset {
+    /// Full dynamic shadows, high SSAO, crisp bloom, high water & GPU particles.
+    Ultra,
+    /// Balanced modernized v1.0 visuals (default).
+    #[default]
+    Enhanced,
+    /// Stripped-back high-FPS competitive classic preset.
+    CompetitiveClassic,
+}
+
+impl GraphicsPreset {
+    /// Display label shown in Settings UI.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Ultra => "Ultra",
+            Self::Enhanced => "Enhanced [Default]",
+            Self::CompetitiveClassic => "Competitive / Classic",
+        }
+    }
+
+    /// Canonical cvar value for `r_visualPreset`.
+    #[must_use]
+    pub const fn cvar_value(self) -> &'static str {
+        match self {
+            Self::Ultra => "ultra",
+            Self::Enhanced => "enhanced",
+            Self::CompetitiveClassic => "classic",
+        }
+    }
+}
+
+/// Buffered Limbo Menu selection events consumed by `etgold-net` / `etgold-cgame`.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub enum LimboActionEvent {
+    /// Switch to Axis, Allies, or Spectator (`team r|b|s`).
+    JoinTeam(Team),
+    /// Select player class (`class s|m|e|f|c`).
+    SelectClass(PlayerClass),
+    /// Select primary weapon name.
+    SelectWeapon(String),
+    /// Select spawn point ID on the Command Map (`setspawnpt <id>`).
+    SelectSpawn(u32),
+    /// Confirm loadout and close Limbo.
+    ConfirmAndClose,
+}
+
+/// Buffered Server Browser & download control events.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub enum ServerBrowserActionEvent {
+    /// Request a fresh master server query (`getservers 84`).
+    RefreshMasterList,
+    /// Connect to the specified `host:port` server address.
+    ConnectTo(String),
+    /// Cancel an active `.pk3` autodownload.
+    CancelDownload,
+}
+
+/// Quick-chat `vsay` selection event (`V` menu).
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct VsayEvent {
+    /// Canonical W:ET `vsay_team` token (e.g. `"Medic"`, `"NeedAmmo"`, `"PathCleared"`).
+    pub code: String,
+    /// Display text.
+    pub text: String,
+}
+
+/// Local player callvote decision (`F1` / `F2`).
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoteActionEvent {
+    /// `vote yes` (`F1`).
+    Yes,
+    /// `vote no` (`F2`).
+    No,
+}
+
+/// Submitted in-game chat message.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct ChatSubmitEvent {
+    /// Target chat channel.
+    pub channel: ChatChannel,
+    /// Raw message text.
+    pub text: String,
+}
+
+/// Emitted when the player switches graphics presets in Settings.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphicsPresetChangedEvent(pub GraphicsPreset);
+
+/// Emitted when the first-launch wizard validates and confirms a W:ET data installation.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct EtDataPathConfirmedEvent(pub VfsConfig);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    fn sample_server(
+        octet: u8,
+        hostname: &str,
+        map: &str,
+        fs_game: &str,
+        humans: u32,
+        bots: u32,
+        max_players: u32,
+        ping_ms: u32,
+    ) -> ServerEntry {
+        ServerEntry {
+            address: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, octet)), 27960),
+            hostname: hostname.to_owned(),
+            map_name: map.to_owned(),
+            fs_game: fs_game.to_owned(),
+            human_players: humans,
+            bot_players: bots,
+            max_players,
+            ping_ms,
+            pure: true,
+            needs_password: false,
+            compatibility: ModCompatibility::classify(fs_game),
+        }
+    }
+
+    #[test]
+    fn server_browser_filtering_sorting_and_compatibility_badges() {
+        let mut browser = ServerBrowserState::default();
+        let s1 = sample_server(1, "^2Legacy ^7Oasis", "oasis", "legacy", 12, 4, 24, 35);
+        let s2 = sample_server(2, "^1ETPro Comp", "goldrush", "etpro", 10, 0, 12, 20);
+        let s3 = sample_server(3, "^4Classic Etmain", "battery", "etmain", 0, 0, 20, 60);
+        let s4 = sample_server(4, "^3High Ping EU", "fueldump", "legacy", 18, 0, 24, 320);
+
+        assert!(s1.compatibility.is_compatible());
+        assert!(!s2.compatibility.is_compatible());
+        assert!(s3.compatibility.is_compatible());
+        if let ModCompatibility::Unsupported { mod_name, reason } = &s2.compatibility {
+            assert_eq!(mod_name, "etpro");
+            assert!(reason.contains("etpro"));
+        } else {
+            panic!("expected etpro to be marked unsupported");
+        }
+
+        let fav_addr = s1.address;
+        browser.servers = vec![s1, s2, s3, s4];
+        browser.filter_compatible_only = true;
+        browser.max_ping_ms = 250;
+
+        // Default: compatible only & ping <= 250 -> s1 (35ms), s3 (60ms) sorted by ping asc.
+        let filtered = browser.filtered_and_sorted();
+        assert_eq!(filtered.len(), 2);
+        assert_eq!(filtered[0].map_name, "oasis");
+        assert_eq!(filtered[1].map_name, "battery");
+
+        // Filter non-empty excludes s3.
+        browser.filter_non_empty = true;
+        let non_empty = browser.filtered_and_sorted();
+        assert_eq!(non_empty.len(), 1);
+        assert_eq!(non_empty[0].map_name, "oasis");
+
+        // Disable compatible & ping limits and sort by players descending.
+        browser.filter_compatible_only = false;
+        browser.filter_non_empty = false;
+        browser.max_ping_ms = 0;
+        browser.set_sort(ServerSortColumn::Players);
+        let by_players = browser.filtered_and_sorted();
+        assert_eq!(by_players[0].map_name, "fueldump");
+        assert_eq!(by_players[1].map_name, "oasis");
+        assert_eq!(by_players[2].map_name, "goldrush");
+        assert_eq!(by_players[3].map_name, "battery");
+
+        // Favorites toggle filter.
+        assert!(browser.toggle_favorite(fav_addr));
+        browser.filter_favorites_only = true;
+        let favs = browser.filtered_and_sorted();
+        assert_eq!(favs.len(), 1);
+        assert_eq!(favs[0].address, fav_addr);
+        assert!(!browser.toggle_favorite(fav_addr));
+        assert!(browser.filtered_and_sorted().is_empty());
+    }
+
+    #[test]
+    fn netgraph_ring_buffer_evicts_oldest_and_computes_stats() {
+        let mut history = NetGraphHistory::with_capacity(4);
+        assert!(history.is_empty());
+        assert_eq!(history.avg_latency_ms(), 0.0);
+
+        for i in 1..=6 {
+            history.push(NetGraphSample {
+                snapshot_latency_ms: (i * 10) as f32,
+                packet_loss_pct: if i % 2 == 0 { 4.0 } else { 0.0 },
+                prediction_error_units: i as f32 * 0.5,
+                frame_time_ms: 6.9,
+            });
+        }
+
+        // Only samples 3, 4, 5, 6 remain in the 4-slot ring buffer.
+        assert_eq!(history.len(), 4);
+        let latencies: Vec<f32> = history.iter().map(|s| s.snapshot_latency_ms).collect();
+        assert_eq!(latencies, vec![30.0, 40.0, 50.0, 60.0]);
+        assert!((history.avg_latency_ms() - 45.0).abs() < 1e-4);
+        assert!((history.max_latency_ms() - 60.0).abs() < 1e-4);
+        assert!((history.avg_packet_loss_pct() - 2.0).abs() < 1e-4);
+        assert!((history.max_prediction_error() - 3.0).abs() < 1e-4);
+    }
+}
