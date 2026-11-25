@@ -8,8 +8,7 @@
 //! * bottom-left: vertical stamina + health bars with `ic_stamina` / `ic_health`, class
 //!   portrait, HP / XP readouts and rank insignia,
 //! * bottom-right: weapon silhouette with overheat gauge, `clip/reserve` ammo, class charge bar,
-//! * top-right: rotating circular compass (`gfx/2d/compass*`) with the round / reinforcement
-//!   timer beneath,
+//! * top-right: round / reinforcement timer under the compass ([`crate::ui::compass`]),
 //! * left: vote text and `vsay` menu; centre-bottom chat ([`crate::ui::chat`]),
 //! * centre: `cg_drawCrosshair` crosshairs ([`crate::ui::crosshair`]), hitmarker
 //!   ([`crate::ui::damage`]), centre-print.
@@ -27,7 +26,8 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use etgold_cvar::{EtColor, parse_color_spans};
 
-use crate::ui::fonts::{EtVfsFonts, layout_et_text};
+use crate::ui::fonts::{CustomFonts, EtVfsFonts, layout_et_text};
+use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{
     ChatChannel, ChatSubmitEvent, CvarStore, HudViewModel, Team, UiOverlays, UiScreen,
     VoteActionEvent, VsayEvent,
@@ -246,7 +246,6 @@ impl Default for HudViewport {
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HudTextRole {
-    Compass,
     Timer,
     Reinforce,
     Objective,
@@ -298,10 +297,6 @@ pub struct HudVitalsGroup;
 /// Team-coloured class portrait frame.
 #[derive(Component)]
 pub struct HudPortraitFrame;
-
-/// Rotating compass dial (`compass2`) container.
-#[derive(Component)]
-pub struct HudCompassDial;
 
 #[derive(Component)]
 pub struct HudCrosshairRoot;
@@ -387,6 +382,13 @@ fn anchored(rect: VRect) -> (HudAnchor, Node) {
     )
 }
 
+/// Absolutely positioned node authored at `rect` inside HUD component `name`
+/// ([`crate::ui::hud_layout`] moves / hides it with the active HUD profile).
+fn component(name: &'static str, rect: VRect) -> (HudComponentTag, HudAnchor, Node) {
+    let (anchor, node) = anchored(rect);
+    (HudComponentTag::new(name, rect), anchor, node)
+}
+
 /// Node filling its parent (overlay layers inside an anchored box).
 fn fill_parent() -> Node {
     Node {
@@ -414,7 +416,7 @@ pub fn spawn_hud_system(mut commands: Commands) {
             GlobalZIndex(10),
         ))
         .with_children(|root| {
-            spawn_compass_and_timers(root);
+            spawn_timers(root);
             spawn_feeds_and_messages(root);
             spawn_crosshair_and_center_print(root);
             // Own vitals, hidden while free-fly spectating (#57).
@@ -429,12 +431,13 @@ pub fn spawn_hud_system(mut commands: Commands) {
 /// Vertical `CG_FilledBar` (`BAR_LEFT | BAR_VERT | BAR_BG | BAR_DECOR | BAR_ICON`).
 fn spawn_vertical_bar(
     root: &mut ChildSpawnerCommands<'_>,
+    name: &'static str,
     rect: VRect,
     role: HudBarRole,
     icon: &'static str,
     icon_rect: VRect,
 ) {
-    root.spawn((anchored(rect), BackgroundColor(HUD_BG)))
+    root.spawn((component(name, rect), BackgroundColor(HUD_BG)))
         .with_children(|bar| {
             bar.spawn((
                 role,
@@ -459,12 +462,13 @@ fn spawn_vertical_bar(
                 VfsFallback::new("ui/assets/hudsprint"),
             ));
         });
-    root.spawn((anchored(icon_rect), vfs_image_bundle(icon)));
+    root.spawn((component(name, icon_rect), vfs_image_bundle(icon)));
 }
 
 fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
     spawn_vertical_bar(
         root,
+        "staminabar",
         layout::STAMINA_BAR,
         HudBarRole::Stamina,
         "gfx/hud/ic_stamina",
@@ -472,6 +476,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
     );
     spawn_vertical_bar(
         root,
+        "healthbar",
         layout::HEALTH_BAR,
         HudBarRole::Health,
         "gfx/hud/ic_health",
@@ -480,6 +485,7 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
 
     // Class portrait (stands in for the 3D `hudhead`): team-coloured frame + `ic_<class>`.
     root.spawn((
+        HudComponentTag::new("hudhead", layout::PORTRAIT),
         HudAnchor::auto(layout::PORTRAIT),
         Node {
             position_type: PositionType::Absolute,
@@ -521,18 +527,18 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
             });
     });
 
-    spawn_readout(root, layout::HEALTH_TEXT, HudTextRole::Health, TS_HUD, Justify::Center);
-    spawn_readout(root, layout::XP_TEXT, HudTextRole::Xp, TS_HUD, Justify::Center);
+    spawn_readout(root, "healthtext", layout::HEALTH_TEXT, HudTextRole::Health, TS_HUD, Justify::Center);
+    spawn_readout(root, "xptext", layout::XP_TEXT, HudTextRole::Xp, TS_HUD, Justify::Center);
 
     // `statsdisplay`: rank insignia, five procedural pips when the insignia is unavailable.
     let stats = layout::STATS;
     root.spawn((
-        anchored(VRect::new(stats.x + 5.0, stats.y + 24.0, 32.0, 32.0)),
+        component("statsdisplay", VRect::new(stats.x + 5.0, stats.y + 24.0, 32.0, 32.0)),
         HudDynamicIcon::Rank,
         vfs_image_bundle(""),
     ));
     root.spawn((
-        anchored(VRect::new(stats.x + 2.0, stats.y + 58.0, 38.0, 5.0)),
+        component("statsdisplay", VRect::new(stats.x + 2.0, stats.y + 58.0, 38.0, 5.0)),
         HudDynamicIcon::Rank,
         VfsFallback::new(""),
     ))
@@ -558,12 +564,14 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
 /// Readout box with a TTF [`Text`] twin and a VFS glyph-font [`HudBitmapLabel`].
 fn spawn_readout(
     root: &mut ChildSpawnerCommands<'_>,
+    name: &'static str,
     rect: VRect,
     role: HudTextRole,
     textscale: f32,
     align: Justify,
 ) {
     root.spawn((
+        HudComponentTag::new(name, rect),
         HudAnchor::auto(rect),
         Node {
             position_type: PositionType::Absolute,
@@ -595,7 +603,7 @@ fn spawn_readout(
 fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
     // `weaponheatbar` (horizontal, behind the icon) + `weaponicon`.
     root.spawn((
-        anchored(layout::WEAPON_ICON),
+        component("weaponheatbar", layout::WEAPON_ICON),
         HudPanelRole::Overheat,
         BackgroundColor(HUD_BG),
         Visibility::Hidden,
@@ -615,11 +623,12 @@ fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
         ));
     });
     root.spawn((
-        anchored(layout::WEAPON_ICON),
+        component("weaponicon", layout::WEAPON_ICON),
         HudDynamicIcon::Weapon,
         vfs_image_bundle(""),
     ));
     root.spawn((
+        HudComponentTag::new("weaponicon", layout::WEAPON_ICON),
         HudAnchor::auto(layout::WEAPON_ICON),
         Node {
             position_type: PositionType::Absolute,
@@ -636,12 +645,13 @@ fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
         ));
     });
 
-    spawn_readout(root, layout::AMMO_TEXT, HudTextRole::Ammo, TS_HUD, Justify::Right);
+    spawn_readout(root, "weaponammo", layout::AMMO_TEXT, HudTextRole::Ammo, TS_HUD, Justify::Right);
 
     // `weaponchargebar` + half-width `ic_power`.
     let icon = layout::bar_icon(layout::CHARGE_BAR);
     spawn_vertical_bar(
         root,
+        "weaponchargebar",
         layout::CHARGE_BAR,
         HudBarRole::Charge,
         "gfx/hud/ic_power",
@@ -649,53 +659,10 @@ fn spawn_bottom_right_weapon(root: &mut ChildSpawnerCommands<'_>) {
     );
 }
 
-fn spawn_compass_and_timers(root: &mut ChildSpawnerCommands<'_>) {
-    // `CG_DrawNewCompass`: ring (`compass`) + rotating dial (`compass2`), inset 4 units.
-    let c = layout::COMPASS;
-    let inner = VRect::new(c.x + 4.0, c.y + 4.0, c.w - 8.0, c.h - 8.0);
-    root.spawn(anchored(inner)).with_children(|compass| {
-        // Procedural fallback disc.
-        compass
-            .spawn((
-                Node {
-                    border: UiRect::all(Val::Px(2.0)),
-                    border_radius: BorderRadius::MAX,
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    ..fill_parent()
-                },
-                BackgroundColor(Color::srgba(0.07, 0.09, 0.07, 0.55)),
-                BorderColor::all(theme::BORDER_GUNMETAL),
-                VfsFallback::new("gfx/2d/compass"),
-            ))
-            .with_children(|disc| {
-                disc.spawn((
-                    HudTextRole::Compass,
-                    hud_text("", TS_SMALL, theme::ACCENT_GOLD, Justify::Center),
-                ));
-            });
-        compass.spawn((fill_parent(), vfs_image_bundle("gfx/2d/compass")));
-        compass
-            .spawn((HudCompassDial, fill_parent(), UiTransform::IDENTITY))
-            .with_children(|dial| {
-                dial.spawn((fill_parent(), vfs_image_bundle("gfx/2d/compass2")));
-                dial.spawn((
-                    Node {
-                        position_type: PositionType::Absolute,
-                        top: Val::Percent(4.0),
-                        width: Val::Percent(100.0),
-                        ..default()
-                    },
-                    VfsFallback::new("gfx/2d/compass2"),
-                ))
-                .with_children(|north| {
-                    north.spawn(hud_text("N", TS_SMALL, theme::ACCENT_CRIMSON, Justify::Center));
-                });
-            });
-    });
-
+fn spawn_timers(root: &mut ChildSpawnerCommands<'_>) {
     // `roundtimer`: reinforcement (team colour) + round clock.
     root.spawn((
+        HudComponentTag::new("roundtimer", layout::ROUND_TIMER),
         HudAnchor::top_right(layout::ROUND_TIMER),
         Node {
             position_type: PositionType::Absolute,
@@ -743,6 +710,7 @@ fn spawn_compass_and_timers(root: &mut ChildSpawnerCommands<'_>) {
     });
 
     root.spawn((
+        HudComponentTag::new("objectiveline", layout::OBJECTIVE),
         HudAnchor::top_right(layout::OBJECTIVE),
         Node {
             position_type: PositionType::Absolute,
@@ -761,6 +729,7 @@ fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
     // `chat`.
     root.spawn((
         HudChatLogContainer,
+        HudComponentTag::new("chat", layout::CHAT),
         HudAnchor::auto(layout::CHAT),
         Node {
             position_type: PositionType::Absolute,
@@ -773,6 +742,7 @@ fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
     // `messagemode` input line.
     root.spawn((
         HudPanelRole::ChatInput,
+        HudComponentTag::new("chat", layout::CHAT_INPUT),
         HudAnchor::auto(layout::CHAT_INPUT),
         Node {
             position_type: PositionType::Absolute,
@@ -795,7 +765,7 @@ fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
     // `votetext` (yellow, no panel in stock ET).
     root.spawn((
         HudPanelRole::Vote,
-        anchored(layout::VOTE),
+        component("votetext", layout::VOTE),
         Visibility::Hidden,
     ))
     .with_children(|vote| {
@@ -808,6 +778,7 @@ fn spawn_feeds_and_messages(root: &mut ChildSpawnerCommands<'_>) {
     // `vsay` quick-chat popup (`V`).
     root.spawn((
         HudPanelRole::Vsay,
+        HudComponentTag::new("vsay", layout::VSAY),
         HudAnchor::auto(layout::VSAY),
         Node {
             position_type: PositionType::Absolute,
@@ -841,7 +812,7 @@ fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
     ));
 
     // Procedural crosshair container (screen centre).
-    root.spawn((HudCrosshairRoot, anchored(layout::CENTER)))
+    root.spawn((HudCrosshairRoot, component("crosshair", layout::CENTER)))
         .with_children(|ch| {
             for arm in [
                 CrosshairArm::Top,
@@ -895,6 +866,7 @@ fn spawn_crosshair_and_center_print(root: &mut ChildSpawnerCommands<'_>) {
     // `centerprint` (shadowed text, no panel in stock ET).
     root.spawn((
         HudPanelRole::CenterPrint,
+        HudComponentTag::new("centerprint", layout::CENTER_PRINT),
         HudAnchor::auto(layout::CENTER_PRINT),
         Node {
             position_type: PositionType::Absolute,
@@ -958,13 +930,17 @@ pub fn layout_hud_system(
     }
 }
 
-/// Shows the native HUD exclusively in `UiScreen::InGame` when Limbo isn't covering the viewport.
+/// Shows the native HUD exclusively in `UiScreen::InGame` when Limbo isn't covering the viewport
+/// and `cg_draw2D` is on (the HUD editor always shows it).
 pub fn update_hud_visibility_system(
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
+    layout: Option<Res<HudLayout>>,
     mut root_q: Query<&mut Visibility, With<HudRoot>>,
 ) {
-    let visible = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
+    let in_game = *screen.get() == UiScreen::InGame && !overlays.show_limbo;
+    let (draw_2d, editing) = layout.map_or((true, false), |l| (l.draw_2d, l.editing));
+    let visible = crate::ui::hud_layout::draw_2d_gate(in_game, draw_2d || editing, false).0;
     for mut vis in &mut root_q {
         vis.set_if_neq(if visible {
             Visibility::Visible
@@ -972,12 +948,6 @@ pub fn update_hud_visibility_system(
             Visibility::Hidden
         });
     }
-}
-
-/// Compass heading (degrees clockwise from north) for a Q3 view yaw (counter-clockwise from +X).
-#[must_use]
-pub fn compass_heading_deg(q3_yaw_deg: f32) -> f32 {
-    (90.0 - q3_yaw_deg).rem_euclid(360.0)
 }
 
 /// `mm:ss` clock.
@@ -1032,7 +1002,6 @@ const fn team_color_code(team: Team) -> char {
 /// Text for a HUD readout role (`None` = leave unchanged).
 fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Option<String> {
     Some(match role {
-        HudTextRole::Compass => format_compass_strip(compass_heading_deg(hud.yaw_deg)),
         HudTextRole::Timer => {
             format_clock(round_clock_secs(hud.round_time_secs, hud.round_limit_secs))
         }
@@ -1279,14 +1248,13 @@ fn dynamic_icon_path(icon: HudDynamicIcon, hud: &HudViewModel, draw_crosshair: i
     }
 }
 
-/// Updates dynamic icon paths, the portrait frame colour, and the compass dial rotation.
+/// Updates dynamic icon paths and the portrait frame colour.
 #[allow(clippy::type_complexity)]
 pub fn update_hud_decor_system(
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     mut icons: Query<(&HudDynamicIcon, Option<&mut VfsImageSlot>, Option<&mut VfsFallback>)>,
     mut frames: Query<&mut BorderColor, With<HudPortraitFrame>>,
-    mut dials: Query<&mut UiTransform, With<HudCompassDial>>,
 ) {
     let draw_crosshair = cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0);
     for (icon, slot, fallback) in &mut icons {
@@ -1311,13 +1279,6 @@ pub fn update_hud_decor_system(
     for mut border in &mut frames {
         if border.top != frame_color {
             border.set_all(frame_color);
-        }
-    }
-
-    let rotation = Rot2::degrees(-compass_heading_deg(hud.yaw_deg));
-    for mut transform in &mut dials {
-        if transform.rotation != rotation {
-            transform.rotation = rotation;
         }
     }
 }
@@ -1555,12 +1516,15 @@ pub fn spawn_quake_text(
 pub fn update_hud_bitmap_text_system(
     mut commands: Commands,
     fonts: Res<EtVfsFonts>,
+    custom: Option<Res<CustomFonts>>,
     viewport: Res<HudViewport>,
     ui_scale: Res<UiScale>,
     mut labels: Query<(Entity, Ref<HudBitmapLabel>, &mut Visibility), Without<HudBitmapTwin>>,
     mut twins: Query<&mut Visibility, (With<HudBitmapTwin>, Without<HudBitmapLabel>)>,
 ) {
-    let font = fonts.hud.as_ref();
+    // A `cg_customFont1` TrueType face replaces the stock glyph font (TTF twins shown).
+    let custom_hud = custom.as_ref().is_some_and(|c| c.hud.is_some());
+    let font = fonts.hud.as_ref().filter(|_| !custom_hud);
     let (label_vis, twin_vis) = if font.is_some() {
         (Visibility::Inherited, Visibility::Hidden)
     } else {
@@ -1570,7 +1534,10 @@ pub fn update_hud_bitmap_text_system(
         vis.set_if_neq(twin_vis);
     }
 
-    let relayout_all = fonts.is_changed() || viewport.is_changed() || ui_scale.is_changed();
+    let relayout_all = fonts.is_changed()
+        || viewport.is_changed()
+        || ui_scale.is_changed()
+        || custom.as_ref().is_some_and(|c| c.is_changed());
     let k = viewport.0.scale / ui_scale.0.max(0.01);
     for (entity, label, mut vis) in &mut labels {
         vis.set_if_neq(label_vis);
@@ -1748,18 +1715,6 @@ fn pressed_digit(keys: &ButtonInput<KeyCode>) -> Option<u8> {
         .find_map(|&(code, num)| keys.just_pressed(code).then_some(num))
 }
 
-/// Formats a compact tactical compass strip for the given yaw angle in degrees (`0..360`).
-#[must_use]
-pub fn format_compass_strip(yaw_deg: f32) -> String {
-    const DIRECTIONS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-    let norm = yaw_deg.rem_euclid(360.0);
-    let idx = ((norm + 22.5) / 45.0).floor() as usize % 8;
-    let left = DIRECTIONS[(idx + 7) % 8];
-    let center = DIRECTIONS[idx];
-    let right = DIRECTIONS[(idx + 1) % 8];
-    format!("{left}   ...   [ {center} ]   ...   {right}    {norm:03.0}")
-}
-
 fn format_vsay_menu(category: Option<u8>) -> String {
     let mut out = String::new();
     match category {
@@ -1788,23 +1743,6 @@ fn format_vsay_menu(category: Option<u8>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn compass_strip_wraps_cardinals_cleanly() {
-        assert!(format_compass_strip(0.0).contains("[ N ]"));
-        assert!(format_compass_strip(90.0).contains("[ E ]"));
-        assert!(format_compass_strip(-90.0).contains("[ W ]"));
-        assert!(format_compass_strip(180.0).contains("[ S ]"));
-    }
-
-    #[test]
-    fn compass_heading_converts_q3_yaw() {
-        // Q3 yaw 90 = +Y = north; yaw 0 = +X = east; yaw 270 = south.
-        assert!((compass_heading_deg(90.0) - 0.0).abs() < 1e-4);
-        assert!((compass_heading_deg(0.0) - 90.0).abs() < 1e-4);
-        assert!((compass_heading_deg(270.0) - 180.0).abs() < 1e-4);
-        assert!((compass_heading_deg(180.0) - 270.0).abs() < 1e-4);
-    }
 
     #[test]
     fn round_clock_counts_down_with_limit() {

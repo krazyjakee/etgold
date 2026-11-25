@@ -19,6 +19,7 @@ use etgold_cvar::CvarFlags;
 use crate::audio::{AudioBus, PlaySoundEvent};
 use crate::render::MapVfsResource;
 use crate::ui::hud::{HudAnchor, HudRoot, HudSized, spawn_quake_text};
+use crate::ui::hud_layout::HudComponentTag;
 use crate::ui::state::{
     BigPopupKind, BigPopupRequest, CvarStore, HudViewModel, ObituaryInfo, PopupKind,
     PopupRequest, XpGainRequest,
@@ -699,8 +700,13 @@ fn spawn_popup_roots_system(mut commands: Commands, root: Query<Entity, With<Hud
         return;
     };
     commands.entity(root).with_children(|hud| {
-        for (rect, marker) in [(POPUPS_RECT, 0), (BIG_RECT, 1), (XP_RECT, 2)] {
+        for (rect, marker, name) in [
+            (POPUPS_RECT, 0, "popupmessages"),
+            (BIG_RECT, 1, "pmitemsbig"),
+            (XP_RECT, 2, "xpgain"),
+        ] {
             let mut e = hud.spawn((
+                HudComponentTag::new(name, rect),
                 HudAnchor::auto(rect),
                 Node {
                     position_type: PositionType::Absolute,

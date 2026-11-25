@@ -16,11 +16,14 @@ pub mod fireteam;
 pub mod fonts;
 pub mod hazards;
 pub mod hud;
+pub mod hud_editor;
+pub mod hud_layout;
 pub mod hud_timers;
 pub mod ingame_menu;
 pub mod irc;
 pub mod limbo;
 pub mod menu_backdrop;
+pub mod overlays;
 pub mod popups;
 pub mod quickmessage;
 pub mod scoreboard;
@@ -169,6 +172,17 @@ impl Plugin for EtUiPlugin {
         .add_systems(
             Update,
             debriefing::release_cursor_for_panels_system.after(sync_gameplay_input_capture_system),
+        );
+        // HUD layout registry / profiles / editor, custom fonts and context overlays (#103, #95).
+        app.add_plugins((
+            hud_layout::HudLayoutPlugin,
+            hud_editor::HudEditorPlugin,
+            fonts::CustomFontPlugin,
+            overlays::ContextOverlaysPlugin,
+        ))
+        .add_systems(
+            Update,
+            hud_editor::release_cursor_while_editing_system.after(sync_gameplay_input_capture_system),
         );
     }
 }

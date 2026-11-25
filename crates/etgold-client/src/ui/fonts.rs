@@ -6,10 +6,20 @@
 //! numerics are drawn with them (authentic look), and everything else — or everything, when
 //! no game data is mounted — uses the bundled Noto Sans Bold / Noto Sans Mono Bold faces
 //! (`assets/fonts/`, SIL Open Font License 1.1, see `assets/fonts/OFL.txt`).
+//!
+//! ET:Legacy custom TrueType fonts (Issue #103): `cg_customFont1` replaces the HUD font (all
+//! `bevy_ui` HUD text, taking precedence over the stock glyph atlas) and `cg_customFont2`
+//! the menu / console font (egui). Values are VFS paths (`fonts/myfont.ttf`, extension
+//! optional) or files under `fs_homepath/<fs_game>` / absolute paths.
 
 use bevy::prelude::*;
-use bevy_egui::egui;
-use etgold_cvar::{EtColor, parse_color_spans};
+use bevy::text::FontSource;
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use etgold_cvar::{CvarFlags, EtColor, parse_color_spans};
+
+use crate::render::MapVfsResource;
+use crate::ui::hud::HudFontPx;
+use crate::ui::state::CvarStore;
 
 /// Bundled proportional UI/HUD face (Noto Sans Bold, SIL OFL 1.1).
 pub const BUNDLED_SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Bold.ttf");
@@ -269,6 +279,57 @@ pub struct LoadedEtFont {
     pub pages: Vec<(Handle<Image>, UVec2)>,
 }
 
+/// egui font-data key of the `cg_customFont2` face.
+pub const EGUI_CUSTOM: &str = "etgold-custom-font2";
+
+/// `true` for TrueType / OpenType / collection data (`R_LoadScalableFont` accepts these).
+#[must_use]
+pub fn is_scalable_font(bytes: &[u8]) -> bool {
+    bytes.get(..4).is_some_and(|magic| {
+        [b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf"]
+            .iter()
+            .any(|m| magic == m.as_slice())
+    })
+}
+
+/// VFS lookups tried for a `cg_customFont*` value (`fonts/` prefix and `.ttf` / `.otf`
+/// extensions added when missing).
+#[must_use]
+pub fn custom_font_candidates(value: &str) -> Vec<String> {
+    let v = value.trim().replace('\\', "/");
+    if v.is_empty() {
+        return Vec::new();
+    }
+    let lower = v.to_ascii_lowercase();
+    let has_ext = [".ttf", ".otf", ".ttc"].iter().any(|e| lower.ends_with(e));
+    let mut bases = vec![v.clone()];
+    if !lower.starts_with("fonts/") {
+        bases.push(format!("fonts/{v}"));
+    }
+    let mut out = Vec::new();
+    for base in bases {
+        if has_ext {
+            out.push(base);
+        } else {
+            out.push(format!("{base}.ttf"));
+            out.push(format!("{base}.otf"));
+            out.push(base);
+        }
+    }
+    out
+}
+
+/// Loaded `cg_customFont1` / `cg_customFont2` faces.
+#[derive(Resource, Debug, Default)]
+pub struct CustomFonts {
+    /// `cg_customFont1`: HUD font.
+    pub hud: Option<Handle<Font>>,
+    /// `cg_customFont2` bytes for egui (menus / console).
+    pub ui: Option<std::sync::Arc<Vec<u8>>>,
+    /// Bumped whenever [`Self::ui`] changes.
+    pub ui_generation: u32,
+}
+
 /// W:ET glyph fonts found in the mounted VFS (`None` = use the bundled TTF).
 #[derive(Resource, Debug, Default)]
 pub struct EtVfsFonts {
@@ -276,9 +337,168 @@ pub struct EtVfsFonts {
     pub hud: Option<LoadedEtFont>,
 }
 
+fn read_custom_font(
+    value: &str,
+    vfs: Option<&MapVfsResource>,
+    cvars: &etgold_cvar::CvarRegistry,
+) -> Option<Vec<u8>> {
+    let candidates = custom_font_candidates(value);
+    let from_vfs = vfs.and_then(|v| {
+        candidates
+            .iter()
+            .find_map(|c| v.vfs.read_bytes(c).ok())
+    });
+    let from_fs = || {
+        let home = crate::cmd::home_game_dir(cvars);
+        candidates.iter().find_map(|c| {
+            let p = std::path::Path::new(c);
+            let path = if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                home.as_ref()?.join(c)
+            };
+            std::fs::read(path).ok()
+        })
+    };
+    from_vfs.or_else(from_fs).filter(|b| is_scalable_font(b))
+}
+
+/// (Re)loads `cg_customFont1/2` when the cvars or the mounted VFS change.
+fn load_custom_fonts_system(
+    cvars: Res<CvarStore>,
+    vfs: Option<Res<MapVfsResource>>,
+    fonts: Option<ResMut<Assets<Font>>>,
+    mut custom: ResMut<CustomFonts>,
+    mut last: Local<Option<(String, String, Option<usize>)>>,
+) {
+    let Some(mut fonts) = fonts else {
+        return;
+    };
+    let key = (
+        cvars.0.get_str("cg_customFont1").unwrap_or("").trim().to_owned(),
+        cvars.0.get_str("cg_customFont2").unwrap_or("").trim().to_owned(),
+        vfs.as_ref().map(|v| std::sync::Arc::as_ptr(&v.vfs) as usize),
+    );
+    if last.as_ref() == Some(&key) {
+        return;
+    }
+    let previous = last.replace(key.clone());
+    let vfs = vfs.as_deref();
+    if previous.as_ref().is_none_or(|p| p.0 != key.0 || p.2 != key.2) {
+        let hud = (!key.0.is_empty())
+            .then(|| read_custom_font(&key.0, vfs, &cvars.0))
+            .flatten()
+            .map(|bytes| fonts.add(Font::from_bytes(bytes)));
+        if !key.0.is_empty() && hud.is_none() {
+            warn!("UI: cg_customFont1 \"{}\" is not a readable TrueType font", key.0);
+        }
+        custom.hud = hud;
+    }
+    if previous.as_ref().is_none_or(|p| p.1 != key.1 || p.2 != key.2) {
+        let ui = (!key.1.is_empty())
+            .then(|| read_custom_font(&key.1, vfs, &cvars.0))
+            .flatten()
+            .map(std::sync::Arc::new);
+        if !key.1.is_empty() && ui.is_none() {
+            warn!("UI: cg_customFont2 \"{}\" is not a readable TrueType font", key.1);
+        }
+        if ui.is_some() || custom.ui.is_some() {
+            custom.ui = ui;
+            custom.ui_generation = custom.ui_generation.wrapping_add(1);
+        }
+    }
+}
+
+/// Applies the `cg_customFont1` face to every HUD text (new ones as they spawn).
+fn apply_custom_hud_font_system(
+    custom: Res<CustomFonts>,
+    mut texts: Query<(Ref<HudFontPx>, &mut TextFont)>,
+) {
+    let source = custom
+        .hud
+        .clone()
+        .map_or_else(FontSource::default, FontSource::Handle);
+    let all = custom.is_changed();
+    for (px, mut font) in &mut texts {
+        if (all || px.is_added()) && font.font != source {
+            font.font = source.clone();
+        }
+    }
+}
+
+/// Installs / removes the `cg_customFont2` face in egui (after the startup font install).
+fn apply_custom_egui_font_system(
+    mut contexts: EguiContexts,
+    custom: Res<CustomFonts>,
+    mut applied: Local<Option<u32>>,
+    mut frames: Local<u32>,
+) {
+    *frames = frames.saturating_add(1);
+    if *frames < 3 || *applied == Some(custom.ui_generation) {
+        return;
+    }
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    let mut defs = et_egui_font_definitions();
+    if let Some(bytes) = &custom.ui {
+        defs.font_data.insert(
+            EGUI_CUSTOM.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes.as_ref().clone())),
+        );
+        if let Some(family) = defs.families.get_mut(&egui::FontFamily::Proportional) {
+            family.insert(0, EGUI_CUSTOM.to_owned());
+        }
+    }
+    if custom.ui.is_some() || applied.is_some() {
+        ctx.set_fonts(defs);
+    }
+    *applied = Some(custom.ui_generation);
+}
+
+/// `cg_customFont1` / `cg_customFont2` TrueType fonts.
+pub struct CustomFontPlugin;
+
+impl Plugin for CustomFontPlugin {
+    fn build(&self, app: &mut App) {
+        if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
+            let _ = cvars.0.register("cg_customFont1", "", CvarFlags::ARCHIVE);
+            let _ = cvars.0.register("cg_customFont2", "", CvarFlags::ARCHIVE);
+        }
+        app.init_resource::<CustomFonts>()
+            .add_systems(
+                Update,
+                (load_custom_fonts_system, apply_custom_hud_font_system)
+                    .chain()
+                    .before(crate::ui::hud::layout_hud_system),
+            )
+            .add_systems(EguiPrimaryContextPass, apply_custom_egui_font_system);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_font_lookup_and_magic() {
+        assert_eq!(
+            custom_font_candidates("Roboto"),
+            vec![
+                "Roboto.ttf",
+                "Roboto.otf",
+                "Roboto",
+                "fonts/Roboto.ttf",
+                "fonts/Roboto.otf",
+                "fonts/Roboto"
+            ]
+        );
+        assert_eq!(custom_font_candidates("fonts/a.TTF"), vec!["fonts/a.TTF"]);
+        assert!(custom_font_candidates("  ").is_empty());
+        assert!(is_scalable_font(BUNDLED_SANS_BOLD));
+        assert!(is_scalable_font(b"OTTO...."));
+        assert!(!is_scalable_font(b"\x89PNG"));
+    }
 
     fn synthetic_font() -> Vec<u8> {
         let mut bytes = vec![0_u8; ET_FONT_DAT_LEN];

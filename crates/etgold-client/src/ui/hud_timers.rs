@@ -18,6 +18,7 @@ use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
 use crate::input::ConsoleCommandEvent;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud::{HudAnchor, HudRoot, spawn_quake_text};
+use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, HudViewModel, NetGraphHistory, Team};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
@@ -310,6 +311,23 @@ impl Readout {
         }
     }
 
+    /// HUD component name (`hud_layout`).
+    const fn component(self) -> &'static str {
+        match self {
+            Self::SpawnTimer => "spawntimer",
+            Self::Reinforcement => "reinforcement",
+            Self::WarmupTitle => "warmuptitle",
+            Self::WarmupText => "warmuptext",
+            Self::LocalTime => "localtime",
+            Self::Fps => "fps",
+            Self::Ping => "ping",
+            Self::Speed => "speed",
+            Self::Snapshot => "snapshot",
+            Self::LivesLeft => "livesleft",
+            Self::Demo => "demotext",
+        }
+    }
+
     const fn boxed(self) -> bool {
         !matches!(
             self,
@@ -363,6 +381,7 @@ fn spawn_timer_readouts_system(mut commands: Commands, root: Query<Entity, With<
             let mut e = hud.spawn((
                 readout,
                 ReadoutText::default(),
+                HudComponentTag::placement_only(readout.component(), readout.rect()),
                 HudAnchor::auto(readout.rect()),
                 Node {
                     position_type: PositionType::Absolute,
@@ -383,6 +402,7 @@ fn spawn_timer_readouts_system(mut commands: Commands, root: Query<Entity, With<
         }
         hud.spawn((
             LagometerRoot,
+            HudComponentTag::placement_only("lagometer", LAGOMETER_RECT),
             HudAnchor::auto(LAGOMETER_RECT),
             Node {
                 position_type: PositionType::Absolute,
@@ -422,6 +442,7 @@ fn update_timer_readouts_system(
     cvars: Res<CvarStore>,
     mut speed: ResMut<SpeedMeter>,
     demo: Option<Res<crate::net_features::DemoRecordingState>>,
+    layout: Option<Res<HudLayout>>,
     mut frame_times: Local<VecDeque<f32>>,
     mut readouts: Query<(Entity, &Readout, &mut ReadoutText, &mut Node)>,
 ) {
@@ -497,7 +518,8 @@ fn update_timer_readouts_system(
                 .and_then(|d| d.hud_text())
                 .map(|t| format!("^1{t}")),
         };
-        let display = if text.is_some() {
+        let shown = layout.as_ref().is_none_or(|l| l.draws(readout.component()));
+        let display = if text.is_some() && shown {
             Display::Flex
         } else {
             Display::None
@@ -525,12 +547,14 @@ fn update_lagometer_system(
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     netgraph: Res<NetGraphHistory>,
+    layout: Option<Res<HudLayout>>,
     mut frames: Local<VecDeque<i32>>,
     mut root: Query<&mut Node, (With<LagometerRoot>, Without<LagBar>)>,
     mut bars: Query<(&LagBar, &mut Node, &mut BackgroundColor), Without<LagometerRoot>>,
 ) {
     let visible = cvars.0.get_i32("cg_lagometer").unwrap_or(0) != 0
-        && hud.feedback.lag_frame_offset_ms.is_some();
+        && hud.feedback.lag_frame_offset_ms.is_some()
+        && layout.as_ref().is_none_or(|l| l.draws("lagometer"));
     for mut node in &mut root {
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display {
