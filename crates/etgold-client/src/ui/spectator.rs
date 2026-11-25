@@ -1,10 +1,12 @@
 //! Spectator and death-state HUD (ET:Legacy `cg_draw.c` `CG_DrawFollow`, `CG_DrawSpectator`,
 //! `CG_DrawSpectatorMessage`, `CG_DrawLimboMessage`) plus spectator nameplates
-//! (`cg_drawSpectatorNames`) and the `cg_specHelp` / `spechelp` key help.
+//! (`cg_drawSpectatorNames`) and the `cg_specHelp` / `spechelp` key help, with the multiview
+//! (`CG_ViewingDraw`, `mvactivate` help) and shoutcaster (`cg_shoutcastDrawHealth`) variants.
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use etgold_cgame::shoutcast::{health_fraction, player_health, player_max_health};
 use etgold_cgame::{CGameRenderEvent, GT_WOLF_LMS, Team as CgTeam};
 use etgold_cvar::{CvarFlags, CvarRegistry, strip_colors};
 use etgold_physics::{PERS_TEAM, PmFlags, STAT_HEALTH, TEAM_SPECTATOR};
@@ -16,6 +18,7 @@ use crate::bridge::world::ET_PLAYER;
 use crate::cmd::{CmdSystems, LocalCommandEvent};
 use crate::input::KeyBindTable;
 use crate::render::SkyPortalCamera;
+use crate::render::multiview::{MultiviewCamera, MultiviewViews};
 use crate::ui::CvarStore;
 use crate::ui::theme::quake_colored_layout_job;
 
@@ -58,6 +61,14 @@ pub struct SpectatorView {
     pub followed_reinf_secs: i32,
     /// Followed team's deployment interval in seconds (`cg_red/bluelimbotime / 1000`).
     pub followed_deploy_secs: i32,
+    /// Local client is a shoutcaster (`clientinfo.shoutcaster`).
+    pub shoutcaster: bool,
+    /// Server allows multiview (`cgs.mvAllowed`).
+    pub mv_allowed: bool,
+    /// Multiview has merged clients (`cg.mvTotalClients > 0`).
+    pub mv_active: bool,
+    /// Name of the multiview main-view player (`CG_ViewingDraw`).
+    pub mv_viewing: Option<String>,
 }
 
 impl SpectatorView {
@@ -95,6 +106,8 @@ pub struct SpectatorKeys {
     pub weapalt: String,
     /// `+moveup`.
     pub moveup: String,
+    /// `mvactivate`.
+    pub mvactivate: String,
 }
 
 impl Default for SpectatorKeys {
@@ -104,6 +117,7 @@ impl Default for SpectatorKeys {
             attack: "MOUSE1".to_owned(),
             weapalt: "MOUSE2".to_owned(),
             moveup: "SPACE".to_owned(),
+            mvactivate: "(mvactivate)".to_owned(),
         }
     }
 }
@@ -126,6 +140,7 @@ impl SpectatorKeys {
             attack: key("+attack"),
             weapalt: key("weapalt"),
             moveup: key("+moveup"),
+            mvactivate: key("mvactivate"),
         }
     }
 }
@@ -161,17 +176,28 @@ pub fn spectator_hud_text(
         text.status = Some("SPECTATOR".to_owned());
     }
 
-    // CG_DrawSpectatorMessage.
-    if show_help && (view.in_limbo() || view.is_spectator()) {
+    // CG_DrawSpectatorMessage (not for shoutcasters).
+    if show_help && !view.shoutcaster && (view.in_limbo() || view.is_spectator()) {
         text.help = vec![
             format!("Press {} to open Limbo Menu", keys.limbo),
             format!("Press {} to follow next player", keys.attack),
             format!("Press {} to follow previous player", keys.weapalt),
         ];
+        if view.local_team == CgTeam::Spectator && view.mv_allowed {
+            let action = if view.mv_active { "disable" } else { "activate" };
+            text.help.push(format!(
+                "Press {} to {action} multiview mode",
+                keys.mvactivate
+            ));
+        }
     }
 
-    // CG_DrawFollow.
-    if view.is_following() {
+    // CG_ViewingDraw replaces CG_DrawFollow while multiview is active.
+    if view.mv_active
+        && let Some(name) = &view.mv_viewing
+    {
+        text.follow.push(format!("Viewing {name}"));
+    } else if view.is_following() && !view.shoutcaster {
         if view.in_limbo() {
             if !view.lms {
                 let line = if view.respawns_left == 0 {
@@ -229,6 +255,33 @@ pub fn draw_spectator_names(view: &SpectatorView, mode: i32) -> bool {
     mode > 0 && view.is_spectator()
 }
 
+/// Whether floating player info is drawn (`CG_PlayerSprites`): spectating, or following as a
+/// shoutcaster.
+#[must_use]
+pub fn draw_float_info(view: &SpectatorView) -> bool {
+    view.is_spectator() || (view.is_following() && view.shoutcaster)
+}
+
+/// Floating text above a player: `cg_drawSpectatorNames` name plus the shoutcaster
+/// `cg_shoutcastDrawHealth 1` health (`^1` Axis / `^$` Allies); `sc_health_mode` is `0` for
+/// non-shoutcasters.
+#[must_use]
+pub fn float_text(name: &str, names_mode: i32, sc_health_mode: i32, team: CgTeam, health: i32) -> Option<String> {
+    let hp = format!("{}{health}hp", if team == CgTeam::Axis { "^1" } else { "^$" });
+    if names_mode > 0 {
+        let name = nameplate_text(name, names_mode);
+        Some(if sc_health_mode == 1 {
+            format!("{name} {hp}")
+        } else {
+            name
+        })
+    } else if sc_health_mode == 1 {
+        Some(hp)
+    } else {
+        None
+    }
+}
+
 /// Nameplate text for `cg_drawSpectatorNames` (`1` clean, `2` colored).
 #[must_use]
 pub fn nameplate_text(name: &str, mode: i32) -> String {
@@ -246,7 +299,11 @@ pub struct SpectatorHudState {
     pub help_hidden: bool,
 }
 
-fn decode_view(session: &ClientGameSession, cg_time_ms: i32) -> Option<SpectatorView> {
+fn decode_view(
+    session: &ClientGameSession,
+    cg_time_ms: i32,
+    mv: Option<&MultiviewViews>,
+) -> Option<SpectatorView> {
     let cgame = &session.cgame;
     let ps = &cgame.interpolator.snap()?.player_state;
     let state = &cgame.state;
@@ -284,6 +341,13 @@ fn decode_view(session: &ClientGameSession, cg_time_ms: i32) -> Option<Spectator
         local_reinf_secs: reinf(team_of(state.local_client_num)).0,
         followed_reinf_secs,
         followed_deploy_secs,
+        shoutcaster: state.cast.is_shoutcaster(state.local_client_num),
+        mv_allowed: state.cast.mv_allowed,
+        mv_active: mv.is_some_and(|m| m.state.total_clients() > 0),
+        mv_viewing: mv
+            .and_then(|m| m.state.main_pid())
+            .and_then(|pid| state.players.get(&pid))
+            .map(|p| p.name.clone()),
     })
 }
 
@@ -328,13 +392,17 @@ fn render_spectator_hud_system(
     cvars: Res<CvarStore>,
     binds: Res<KeyBindTable>,
     hud_state: Res<SpectatorHudState>,
+    mv: Option<Res<MultiviewViews>>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    cameras: Query<(&Camera, &GlobalTransform), (With<Camera3d>, Without<SkyPortalCamera>)>,
+    cameras: Query<
+        (&Camera, &GlobalTransform),
+        (With<Camera3d>, Without<SkyPortalCamera>, Without<MultiviewCamera>),
+    >,
 ) {
     if !frame.active {
         return;
     }
-    let Some(view) = decode_view(&session, frame.cg_time_ms) else {
+    let Some(view) = decode_view(&session, frame.cg_time_ms, mv.as_deref()) else {
         return;
     };
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -382,11 +450,18 @@ fn render_spectator_hud_system(
             });
     }
 
-    // cg_drawSpectatorNames.
+    // cg_drawSpectatorNames / cg_shoutcastDrawHealth.
     let mode = cvars.0.get_i32("cg_drawSpectatorNames").unwrap_or(2);
-    if !draw_spectator_names(&view, mode) {
+    let sc_health = if view.shoutcaster {
+        cvars.0.get_i32("cg_shoutcastDrawHealth").unwrap_or(0)
+    } else {
+        0
+    };
+    if !draw_float_info(&view) || (mode <= 0 && sc_health <= 0) {
         return;
     }
+    let state = &session.cgame.state;
+    let ps = session.cgame.interpolator.snap().map(|s| &s.player_state);
     let Some((camera, cam_xf)) = cameras.iter().find(|(c, _)| c.is_active) else {
         return;
     };
@@ -416,15 +491,36 @@ fn render_spectator_hud_system(
         let Ok(pos) = camera.world_to_viewport(cam_xf, head) else {
             continue;
         };
+        let mut anchor = egui::pos2(pos.x * to_points, pos.y * to_points);
+        let health = player_health(ps, &state.team_info, *entity_num);
+        // cg_shoutcastDrawHealth 2: team-coloured health bar (`CG_PlayerFloatBar`).
+        if sc_health == 2 {
+            let frac = health_fraction(health, player_max_health(&state.players, *entity_num));
+            let bar = egui::Rect::from_min_size(anchor - egui::vec2(20.0, 5.0), egui::vec2(40.0, 5.0));
+            painter.rect_filled(bar, 0.0, egui::Color32::BLACK);
+            let fill = if player.team == CgTeam::Axis {
+                egui::Color32::RED
+            } else {
+                egui::Color32::BLUE
+            };
+            painter.rect_filled(
+                egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * frac, bar.height())),
+                0.0,
+                fill,
+            );
+            anchor.y -= 7.0;
+        }
+        let Some(label) = float_text(&player.name, mode, sc_health, player.team, health) else {
+            continue;
+        };
         let galley = ctx.fonts_mut(|fonts| {
             fonts.layout_job(quake_colored_layout_job(
-                &nameplate_text(&player.name, mode),
+                &label,
                 egui::FontId::proportional(13.0),
                 egui::Color32::WHITE,
             ))
         });
-        let at = egui::pos2(pos.x * to_points, pos.y * to_points)
-            - egui::vec2(galley.size().x * 0.5, galley.size().y);
+        let at = anchor - egui::vec2(galley.size().x * 0.5, galley.size().y);
         painter.galley(at, galley, egui::Color32::WHITE);
     }
 }
@@ -579,6 +675,51 @@ mod tests {
             spectator_hud_text(&none, &keys(), true).follow[0],
             "No more deployments this round"
         );
+    }
+
+    #[test]
+    fn multiview_help_and_viewing_line() {
+        let free = SpectatorView {
+            ps_team: TEAM_SPECTATOR,
+            local_team: CgTeam::Spectator,
+            mv_allowed: true,
+            ..view()
+        };
+        let t = spectator_hud_text(&free, &keys(), true);
+        assert_eq!(t.help.len(), 4);
+        assert_eq!(t.help[3], "Press (mvactivate) to activate multiview mode");
+        let mv = SpectatorView {
+            mv_active: true,
+            mv_viewing: Some("^1Bob".to_owned()),
+            pm_flags: FOLLOW,
+            ..free
+        };
+        let t = spectator_hud_text(&mv, &keys(), true);
+        assert_eq!(t.help[3], "Press (mvactivate) to disable multiview mode");
+        assert_eq!(t.follow, ["Viewing ^1Bob"]);
+    }
+
+    #[test]
+    fn shoutcasters_get_no_help_but_float_health() {
+        let caster = SpectatorView {
+            ps_client_num: 4,
+            pm_flags: FOLLOW,
+            local_team: CgTeam::Spectator,
+            shoutcaster: true,
+            ..view()
+        };
+        let t = spectator_hud_text(&caster, &keys(), true);
+        assert!(t.help.is_empty());
+        assert!(t.follow.is_empty());
+        // Following as a shoutcaster still draws floating info; plain followers do not.
+        assert!(draw_float_info(&caster));
+        assert!(!draw_float_info(&SpectatorView { shoutcaster: false, ..caster }));
+
+        assert_eq!(float_text("^1Bob", 2, 0, CgTeam::Axis, 80).as_deref(), Some("^1Bob"));
+        assert_eq!(float_text("^1Bob", 1, 1, CgTeam::Axis, 80).as_deref(), Some("Bob ^180hp"));
+        assert_eq!(float_text("Al", 0, 1, CgTeam::Allies, 55).as_deref(), Some("^$55hp"));
+        assert_eq!(float_text("Al", 0, 2, CgTeam::Allies, 55), None);
+        assert_eq!(float_text("Al", 0, 0, CgTeam::Allies, 55), None);
     }
 
     #[test]

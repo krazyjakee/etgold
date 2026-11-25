@@ -223,6 +223,9 @@ pub struct CGameState {
     pub map_locations: MapLocations,
     /// Raw `CS_FIRETEAMS` strings by slot, re-parsed by [`Self::parse_fireteams`].
     pub fireteam_configstrings: BTreeMap<u8, String>,
+    /// Multiview / shoutcaster flags (`CS_MODINFO` `MV`, `CS_PLAYERS` `sc`).
+    #[serde(default)]
+    pub cast: crate::multiview::CastInfo,
 }
 
 impl CGameState {
@@ -272,6 +275,7 @@ impl CGameState {
 
     /// Decode and apply a single Protocol 84 configstring `(index, value)`.
     pub fn apply_configstring(&mut self, index: u16, value: &str) {
+        self.cast.apply_configstring(index, value);
         match ConfigstringDecoder::decode(index, value) {
             DecodedConfigstring::ServerInfo(info) => {
                 if let Some(m) = info.get("mapname") {
