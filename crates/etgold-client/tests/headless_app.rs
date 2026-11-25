@@ -1,0 +1,1212 @@
+//! Full-plugin headless Bevy `App` integration test suite for `etgold-client` (#131).
+//!
+//! Boots the real ETGold client plugin graph (`MinimalPlugins` + `StatesPlugin` + `AssetPlugin` +
+//! `InputPlugin` + `TransformPlugin` + `EtCmdPlugin` + `EtConfigPlugin` + `EtProfilePlugin` +
+//! `EtInputPlugin` + `EtBridgePlugin` + `EtNetFeaturesPlugin` + `BrowserUiPlugin` +
+//! `IngameMenuPlugin` + `ConnectionUiPlugin` + headless UI/Render/VFX/Audio state systems)
+//! without requiring a GPU, windowing server, or audio hardware device.
+//!
+//! Every test uses a unique isolated temporary `fs_homepath` cleaned up on drop and never touches
+//! the developer's home directory.
+
+use std::f32::consts::TAU;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input::mouse::{MouseButtonInput, MouseMotion};
+use bevy::prelude::*;
+use bevy::time::TimeUpdateStrategy;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowOccluded};
+use bevy_seedling::context::SampleRate;
+use bevy_seedling::firewheel::sample_resource::SampleResourceInfo;
+use bevy_seedling::prelude::{AudioSample, SamplePlayer};
+use etgold_vfs::{Vfs, VfsConfig};
+
+use etgold_client::audio::runtime::{
+    clear_sound_cache_on_vfs_change, drive_music, load_map_audio_scripts,
+};
+use etgold_client::audio::settings::{register_audio_cvars_and_commands, sync_volume_cvars};
+use etgold_client::audio::stream::StreamedWav;
+use etgold_client::audio::{
+    AnnouncerEvent, AnnouncerState, AudioBusEnergyTracker, AudioBusVolumes, AudioMixGains,
+    AudioRng, AudioVfs, ChannelSounds, ClearLoopingSoundsEvent, LoopingEntitySounds,
+    MENU_MUSIC_TRACK, MusicCommand, MusicPlayer, PendingUiAudio, PlaySoundEvent,
+    ScriptSpeakerCommand, ScriptSpeakers, SoundCache, SoundEntityOrigins, SoundScripts,
+    SpeakerScriptLoad, VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers,
+};
+use etgold_client::bridge::{ClientGameSession, EtBridgePlugin};
+use etgold_client::cmd::{CmdSystems, CommandBuffer, EtCmdPlugin};
+use etgold_client::config::{ConfigState, DEFAULT_GAME, EtConfigPlugin, StartupCommands};
+use etgold_client::input::{
+    ConsoleCommandEvent, EtInputPlugin, InputSettings, InputState, KeyBindTable,
+};
+use etgold_client::net_features::EtNetFeaturesPlugin;
+use etgold_client::profile::{
+    self, EtProfilePlugin, InitialProfileDraft, ProfileManagerState,
+    complete_initial_profile_creation,
+};
+use etgold_client::render::splash::WaterSplashEvent;
+use etgold_client::render::weapons::WeaponAssetCache;
+use etgold_client::render::{
+    CharacterCache, GlobalFogState, LoadMapRequest, LoadedMapAssets, Q3EnhancedMaterial,
+    Q3MaterialAnimations, RenderAntiAliasing, RenderSettings, ShaderRemapEvent, ShaderRemapState,
+    SkyPortalState, TextureCache, VisualPreset, animate_characters_system,
+    freecam_movement_system, preset_hotkey_system, spawn_freecam_camera,
+    sync_graphics_cvars_system,
+};
+use etgold_client::screenshot::ScreenshotRequest;
+use etgold_client::ui::browser::{BrowserUiPlugin, MapExplorerState};
+use etgold_client::ui::connection::ConnectionUiPlugin;
+use etgold_client::ui::console::ConsolePrintEvent;
+use etgold_client::ui::hud::update_hud_metrics_system;
+use etgold_client::ui::ingame_menu::{
+    IngameMenuPlugin, IngameMenuState, ingame_menu_escape_system, release_gameplay_input_system,
+};
+use etgold_client::ui::settings::{AntiAliasingMode, SettingsDraft, import_etconfig_cfg};
+use etgold_client::ui::stats::UiServerCommand;
+use etgold_client::ui::wizard::{LaunchDataDirOverride, init_wizard_scan_system};
+use etgold_client::ui::{
+    ChatSubmitEvent, ConsoleState, CvarStore, DevToolsState, DownloadOverlayState,
+    EtDataPathConfirmedEvent, FireteamViewModel, GraphicsPresetChangedEvent, HudViewModel,
+    LimboActionEvent, LimboViewModel, NetGraphHistory, ScoreboardViewModel,
+    ServerBrowserActionEvent, ServerBrowserState, UiOverlays, UiScreen, VoteActionEvent,
+    WizardState,
+};
+use etgold_client::vfx::{
+    CombatLightPool, DecalPool, GoreSettings, ParticleQualityBudget, SpawnDecalEvent,
+    SpawnVfxEvent, VfxQuality, sync_particle_quality_system,
+};
+
+// -------------------------------------------------------------------------------------------------
+// Isolated test fixtures & shared headless App builder
+// -------------------------------------------------------------------------------------------------
+
+static TEMP_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// RAII temporary directory under `std::env::temp_dir()`, removed on drop.
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "etgold-headless-{label}-{}-{seq}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Builds a valid uncompressed 16-bit PCM RIFF/WAVE sine wave buffer.
+fn pcm_wav_16bit(sample_rate: u32, channels: u16, frames: usize, hz: f32) -> Vec<u8> {
+    let data_len = frames * usize::from(channels) * 2;
+    let byte_rate = sample_rate * u32::from(channels) * 2;
+    let block_align = channels * 2;
+    let mut out = Vec::with_capacity(44 + data_len);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len as u32).to_le_bytes());
+    out.extend_from_slice(b"WAVE");
+    out.extend_from_slice(b"fmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&channels.to_le_bytes());
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for i in 0..frames {
+        let phase = TAU * hz * (i as f32) / (sample_rate as f32);
+        let sample = (phase.sin() * 16_000.0) as i16;
+        for _ in 0..channels {
+            out.extend_from_slice(&sample.to_le_bytes());
+        }
+    }
+    out
+}
+
+/// Creates a minimal VFS base directory with maps, `.sps` speaker script, and `.wav` assets.
+fn populate_fake_et_base(base: &Path) {
+    let etmain = base.join(DEFAULT_GAME);
+    std::fs::create_dir_all(etmain.join("maps")).expect("create maps dir");
+    std::fs::create_dir_all(etmain.join("sound/maps")).expect("create sound/maps dir");
+    std::fs::create_dir_all(etmain.join("sound/music")).expect("create sound/music dir");
+    std::fs::create_dir_all(etmain.join("sound/world")).expect("create sound/world dir");
+
+    // Placeholder .bsp entries discovered by MapExplorerState (`list_files("maps", Some("bsp"))`).
+    std::fs::write(etmain.join("maps/oasis.bsp"), b"IBSP").expect("write oasis.bsp");
+    std::fs::write(etmain.join("maps/goldrush.bsp"), b"IBSP").expect("write goldrush.bsp");
+
+    // `.sps` ambient speaker script for oasis.
+    std::fs::write(
+        etmain.join("sound/maps/oasis.sps"),
+        r#"speakerScript
+{
+    speakerDef {
+        noise "sound/world/wind.wav"
+        origin 10 20 30
+        looped "on"
+        broadcast "global"
+        volume 127
+    }
+}
+"#,
+    )
+    .expect("write oasis.sps");
+
+    // Genuine 22050 Hz PCM WAV tracks for menu music, server music, and map speaker.
+    let menu_wav = pcm_wav_16bit(22_050, 1, 2_205, 440.0);
+    let battle_wav = pcm_wav_16bit(22_050, 1, 2_205, 330.0);
+    let wind_wav = pcm_wav_16bit(22_050, 1, 1_102, 180.0);
+    std::fs::write(etmain.join("sound/music/menu_server.wav"), &menu_wav)
+        .expect("write menu_server.wav");
+    std::fs::write(etmain.join("sound/music/battle.wav"), &battle_wav)
+        .expect("write battle.wav");
+    std::fs::write(etmain.join("sound/world/wind.wav"), &wind_wav).expect("write wind.wav");
+}
+
+/// Mirrors `EtUiPlugin`'s private `sync_gameplay_input_capture_system` for headless runs.
+fn headless_sync_gameplay_input_capture(
+    screen: Res<State<UiScreen>>,
+    overlays: Res<UiOverlays>,
+    cvars: Res<CvarStore>,
+    mut input_state: ResMut<InputState>,
+    mut input_settings: ResMut<InputSettings>,
+) {
+    let gameplay_active = *screen.get() == UiScreen::InGame && !overlays.captures_cursor_or_keys();
+    input_state.capture_gameplay_input = gameplay_active;
+    input_state.talking = overlays.show_chat_input;
+    if cvars.is_changed() {
+        input_settings.sync_from_cvars(&cvars.0);
+    }
+}
+
+/// Builds a headless full-plugin Bevy `App` backed by an isolated temporary `fs_homepath`.
+fn build_headless_app(
+    home: &Path,
+    base_override: Option<&Path>,
+    extra_startup: &[&str],
+) -> (App, Entity) {
+    let mut lines = vec![
+        format!("set fs_homepath {}", home.display()),
+        // Uncap frame pacing so FramePacingPlugin never sleeps in CI tests.
+        "set com_maxfps 0".to_owned(),
+    ];
+    for &line in extra_startup {
+        lines.push(line.to_owned());
+    }
+
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        bevy::state::app::StatesPlugin,
+        AssetPlugin::default(),
+        bevy::input::InputPlugin,
+        bevy::transform::TransformPlugin,
+    ));
+
+    app.insert_resource(StartupCommands { lines });
+    if let Some(dir) = base_override {
+        app.insert_resource(LaunchDataDirOverride(dir.to_path_buf()));
+    }
+
+    // Assets required by bridge world sync and headless audio runtime.
+    app.init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>()
+        .init_asset::<Image>()
+        .init_asset::<Q3EnhancedMaterial>()
+        .init_asset::<AudioSample>()
+        .add_message::<WindowOccluded>();
+
+    // UI state, resources, and messages (headless counterpart of EtUiPlugin).
+    app.init_state::<UiScreen>()
+        .init_resource::<UiOverlays>()
+        .init_resource::<CvarStore>()
+        .init_resource::<HudViewModel>()
+        .init_resource::<LimboViewModel>()
+        .init_resource::<ScoreboardViewModel>()
+        .init_resource::<FireteamViewModel>()
+        .init_resource::<ServerBrowserState>()
+        .init_resource::<DownloadOverlayState>()
+        .init_resource::<NetGraphHistory>()
+        .init_resource::<DevToolsState>()
+        .init_resource::<ConsoleState>()
+        .init_resource::<SettingsDraft>()
+        .init_resource::<WizardState>()
+        .add_message::<LimboActionEvent>()
+        .add_message::<ServerBrowserActionEvent>()
+        .add_message::<VoteActionEvent>()
+        .add_message::<ChatSubmitEvent>()
+        .add_message::<GraphicsPresetChangedEvent>()
+        .add_message::<EtDataPathConfirmedEvent>()
+        .add_message::<ConsolePrintEvent>()
+        .add_message::<UiServerCommand>()
+        .add_message::<ScreenshotRequest>();
+
+    // Render & VFX state resources and messages (headless EtRenderPlugin / EtVfxPlugin).
+    app.insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .init_resource::<LoadedMapAssets>()
+        .init_resource::<TextureCache>()
+        .init_resource::<Q3MaterialAnimations>()
+        .init_resource::<GlobalFogState>()
+        .init_resource::<ShaderRemapState>()
+        .init_resource::<SkyPortalState>()
+        .init_resource::<CharacterCache>()
+        .init_resource::<WeaponAssetCache>()
+        .init_resource::<VfxQuality>()
+        .init_resource::<ParticleQualityBudget>()
+        .init_resource::<CombatLightPool>()
+        .init_resource::<DecalPool>()
+        .init_resource::<GoreSettings>()
+        .add_message::<LoadMapRequest>()
+        .add_message::<ShaderRemapEvent>()
+        .add_message::<WaterSplashEvent>()
+        .add_message::<SpawnVfxEvent>()
+        .add_message::<SpawnDecalEvent>();
+
+    // Audio runtime resources and messages (headless counterpart of EtAudioPlugin without CPAL).
+    app.init_resource::<AudioBusVolumes>()
+        .init_resource::<AudioMixGains>()
+        .init_resource::<AudioBusEnergyTracker>()
+        .init_resource::<SoundCache>()
+        .init_resource::<LoopingEntitySounds>()
+        .init_resource::<ChannelSounds>()
+        .init_resource::<SoundEntityOrigins>()
+        .init_resource::<SoundScripts>()
+        .init_resource::<ScriptSpeakers>()
+        .init_resource::<VoiceChatLists>()
+        .init_resource::<VoiceSpriteTimers>()
+        .init_resource::<MusicPlayer>()
+        .init_resource::<PendingUiAudio>()
+        .init_resource::<AnnouncerState>()
+        .init_resource::<AudioRng>()
+        .add_message::<PlaySoundEvent>()
+        .add_message::<ClearLoopingSoundsEvent>()
+        .add_message::<MusicCommand>()
+        .add_message::<VoiceChatEvent>()
+        .add_message::<AnnouncerEvent>()
+        .add_message::<SpeakerScriptLoad>()
+        .add_message::<ScriptSpeakerCommand>();
+
+    // Real ETGold plugins wired together in one App.
+    app.add_plugins((
+        EtCmdPlugin,
+        EtConfigPlugin,
+        EtProfilePlugin,
+        EtInputPlugin,
+        EtBridgePlugin,
+        EtNetFeaturesPlugin,
+        BrowserUiPlugin,
+        IngameMenuPlugin,
+        ConnectionUiPlugin,
+    ));
+
+    // Real headless systems from UI, Render, VFX, and Audio.
+    app.add_systems(
+        Startup,
+        (init_wizard_scan_system, register_audio_cvars_and_commands),
+    )
+    .add_systems(
+        Update,
+        (
+            headless_sync_gameplay_input_capture,
+            release_gameplay_input_system
+                .after(headless_sync_gameplay_input_capture)
+                .after(ingame_menu_escape_system),
+            update_hud_metrics_system,
+            sync_graphics_cvars_system,
+            preset_hotkey_system,
+            freecam_movement_system,
+            sync_particle_quality_system,
+            sync_volume_cvars,
+            clear_sound_cache_on_vfs_change,
+            load_map_audio_scripts,
+            drive_music.after(CmdSystems::Execute),
+        ),
+    )
+    .add_systems(PostUpdate, animate_characters_system);
+
+    let primary_window = app
+        .world_mut()
+        .spawn((PrimaryWindow, CursorOptions::default()))
+        .id();
+    (app, primary_window)
+}
+
+fn send_key(app: &mut App, key_code: KeyCode, logical_key: Key, pressed: bool) {
+    app.world_mut().write_message(KeyboardInput {
+        key_code,
+        logical_key,
+        state: if pressed {
+            ButtonState::Pressed
+        } else {
+            ButtonState::Released
+        },
+        text: None,
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    });
+}
+
+fn step_with_dt(app: &mut App, dt: Duration) {
+    *app.world_mut().resource_mut::<TimeUpdateStrategy>() = TimeUpdateStrategy::ManualDuration(dt);
+    app.update();
+}
+
+// -------------------------------------------------------------------------------------------------
+// Scenario 1: Cold Launch & Config/Profile Lifecycle
+// -------------------------------------------------------------------------------------------------
+
+#[test]
+fn scenario_1_cold_launch_config_and_profile_lifecycle() {
+    let home = TempDir::new("scenario1_home");
+    let base = TempDir::new("scenario1_base");
+    populate_fake_et_base(base.path());
+    let game_dir = home.path().join(DEFAULT_GAME);
+
+    {
+        let (mut app, _) = build_headless_app(home.path(), Some(base.path()), &[]);
+        app.update();
+
+        // Clean cold launch: default `name` is "ETPlayer" and initial profile onboarding triggers.
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("name"),
+            Some("ETPlayer")
+        );
+        {
+            let pm = app.world().resource::<ProfileManagerState>();
+            assert!(
+                pm.is_initial_create_open(),
+                "clean fs_homepath must trigger initial profile onboarding"
+            );
+            let draft = pm.initial_create.as_ref().expect("initial draft present");
+            assert_eq!(draft.player_name, "ETPlayer");
+            assert_eq!(draft.profile_name, "ETPlayer");
+        }
+        assert!(app.world().resource::<ConfigState>().is_awaiting_initial_profile());
+        assert!(
+            profile::list_profiles(&game_dir).is_empty(),
+            "must not silently auto-create a profile before onboarding completes"
+        );
+
+        // Complete onboarding as profile "Alpha".
+        let draft = InitialProfileDraft {
+            player_name: "^2Alpha".to_owned(),
+            profile_name: "Alpha".to_owned(),
+            profile_name_edited: true,
+            sensitivity: 3.25,
+            invert_mouse: true,
+            error: None,
+        };
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut cvars: Mut<CvarStore>| {
+                let mut cfg = world.resource_mut::<ConfigState>();
+                let created =
+                    complete_initial_profile_creation(&draft, &mut cvars.0, Some(&mut cfg))
+                        .expect("create initial profile Alpha");
+                assert_eq!(created, "Alpha");
+            });
+            world.resource_mut::<ProfileManagerState>().initial_create = None;
+        }
+
+        // Mount VFS via EtDataPathConfirmedEvent and advance until startup configs finish loading.
+        app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+            base.path(),
+            home.path(),
+            DEFAULT_GAME,
+        )));
+        for _ in 0..8 {
+            app.update();
+            if app.world().resource::<ConfigState>().is_loaded() {
+                break;
+            }
+        }
+        assert!(app.world().resource::<ConfigState>().is_loaded());
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("cl_profile"),
+            Some("Alpha")
+        );
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("name"),
+            Some("^2Alpha")
+        );
+        assert!(
+            app.world()
+                .resource::<CvarStore>()
+                .0
+                .get_f32("m_pitch")
+                .is_some_and(|p| p < 0.0)
+        );
+
+        // Create a second profile "Beta" through the real command buffer (`profile_create`).
+        app.world_mut()
+            .write_message(ConsoleCommandEvent("profile_create Beta".to_owned()));
+        app.update();
+        assert_eq!(profile::list_profiles(&game_dir), vec!["Alpha", "Beta"]);
+
+        // Switch live to "Beta", customize its cvars, and let configs finish.
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut cfg: Mut<ConfigState>| {
+                world.resource_scope(|world, mut cvars: Mut<CvarStore>| {
+                    world.resource_scope(|world, mut binds: Mut<KeyBindTable>| {
+                        let mut buf = world.resource_mut::<CommandBuffer>();
+                        let switched = cfg
+                            .switch_profile("Beta", &mut cvars.0, &mut binds, &mut buf)
+                            .expect("switch to Beta");
+                        assert_eq!(switched, "Beta");
+                    });
+                });
+            });
+        }
+        for _ in 0..6 {
+            app.update();
+            if app.world().resource::<ConfigState>().is_loaded() {
+                break;
+            }
+        }
+        app.world_mut().write_message(ConsoleCommandEvent(
+            "seta name \"Bravo\"; seta cg_fov 105".to_owned(),
+        ));
+        app.update();
+
+        // Switch back to "Alpha" (saving Beta's config) and verify Alpha kept "^2Alpha".
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut cfg: Mut<ConfigState>| {
+                world.resource_scope(|world, mut cvars: Mut<CvarStore>| {
+                    world.resource_scope(|world, mut binds: Mut<KeyBindTable>| {
+                        let mut buf = world.resource_mut::<CommandBuffer>();
+                        cfg.switch_profile("Alpha", &mut cvars.0, &mut binds, &mut buf)
+                            .expect("switch back to Alpha");
+                    });
+                });
+            });
+        }
+        for _ in 0..6 {
+            app.update();
+            if app.world().resource::<ConfigState>().is_loaded() {
+                break;
+            }
+        }
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("name"),
+            Some("^2Alpha")
+        );
+
+        // Rename inactive "Beta" -> "Gamma", then delete active "Alpha" (live fallback to "Gamma").
+        {
+            let world = app.world_mut();
+            world.resource_scope(|world, mut cfg: Mut<ConfigState>| {
+                world.resource_scope(|world, mut cvars: Mut<CvarStore>| {
+                    world.resource_scope(|world, mut binds: Mut<KeyBindTable>| {
+                        let renamed = cfg
+                            .rename_profile("Beta", "Gamma", &mut cvars.0, &binds)
+                            .expect("rename Beta -> Gamma");
+                        assert_eq!(renamed, "Gamma");
+
+                        let mut buf = world.resource_mut::<CommandBuffer>();
+                        let (deleted, switched_to) = cfg
+                            .delete_profile("Alpha", &mut cvars.0, &mut binds, &mut buf)
+                            .expect("delete active Alpha");
+                        assert_eq!(deleted, "Alpha");
+                        assert_eq!(switched_to.as_deref(), Some("Gamma"));
+                    });
+                });
+            });
+        }
+        for _ in 0..6 {
+            app.update();
+            if app.world().resource::<ConfigState>().is_loaded() {
+                break;
+            }
+        }
+        assert_eq!(profile::list_profiles(&game_dir), vec!["Gamma"]);
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("name"),
+            Some("Bravo")
+        );
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_i32("cg_fov"),
+            Some(105)
+        );
+
+        // Clean shutdown flushes config and removes profile.pid.
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+    }
+
+    // Simulated restart: fresh App against the SAME isolated fs_homepath.
+    {
+        let (mut app, _) = build_headless_app(home.path(), Some(base.path()), &[]);
+        app.update();
+
+        assert!(
+            !app.world()
+                .resource::<ProfileManagerState>()
+                .is_initial_create_open(),
+            "existing profile must skip initial profile prompt on restart"
+        );
+        assert!(!app.world().resource::<ConfigState>().is_awaiting_initial_profile());
+
+        app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+            base.path(),
+            home.path(),
+            DEFAULT_GAME,
+        )));
+        for _ in 0..8 {
+            app.update();
+            if app.world().resource::<ConfigState>().is_loaded() {
+                break;
+            }
+        }
+        assert!(app.world().resource::<ConfigState>().is_loaded());
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("cl_profile"),
+            Some("Gamma")
+        );
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("name"),
+            Some("Bravo")
+        );
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_i32("cg_fov"),
+            Some(105)
+        );
+
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// Scenario 2: Main Menu -> Explore Map -> InGame Flow & FreeCam / Esc Cursor Isolation
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Resource, Default)]
+struct RecordedMapLoads(Vec<String>);
+
+#[derive(Resource, Default)]
+struct TriggerSelectMap(bool);
+
+fn record_map_loads_system(
+    mut reader: MessageReader<LoadMapRequest>,
+    mut out: ResMut<RecordedMapLoads>,
+) {
+    for req in reader.read() {
+        out.0.push(req.map_name.clone());
+    }
+}
+
+fn trigger_map_explorer_load_system(
+    mut trigger: ResMut<TriggerSelectMap>,
+    mut explorer: ResMut<MapExplorerState>,
+    mut load_map: MessageWriter<LoadMapRequest>,
+    mut next_screen: ResMut<NextState<UiScreen>>,
+) {
+    if trigger.0 {
+        trigger.0 = false;
+        let loaded = explorer.load_selected(&mut load_map, &mut next_screen);
+        assert!(loaded, "MapExplorerState::load_selected must succeed");
+    }
+}
+
+#[test]
+fn scenario_2_main_menu_explore_map_ingame_and_freecam_isolation() {
+    let home = TempDir::new("scenario2_home");
+    let base = TempDir::new("scenario2_base");
+    populate_fake_et_base(base.path());
+    profile::create_profile(&home.path().join(DEFAULT_GAME), "Tester").expect("create profile");
+
+    let (mut app, primary_window) =
+        build_headless_app(home.path(), Some(base.path()), &["set cl_profile Tester"]);
+    app.init_resource::<RecordedMapLoads>()
+        .init_resource::<TriggerSelectMap>()
+        .add_systems(
+            Update,
+            (
+                trigger_map_explorer_load_system.before(load_map_audio_scripts),
+                record_map_loads_system.after(trigger_map_explorer_load_system),
+            ),
+        );
+
+    // Spawn a real FreeCam camera.
+    let initial_tf = Transform::from_xyz(0.0, 64.0, 128.0).looking_at(Vec3::ZERO, Vec3::Y);
+    let cam = {
+        let settings = app.world().resource::<RenderSettings>().clone();
+        let mut commands = app.world_mut().commands();
+        let entity = spawn_freecam_camera(&mut commands, initial_tf, &settings);
+        app.world_mut().flush();
+        entity
+    };
+
+    // Mount VFS on MainMenu.
+    app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+        base.path(),
+        home.path(),
+        DEFAULT_GAME,
+    )));
+    app.update();
+    assert_eq!(*app.world().resource::<State<UiScreen>>().get(), UiScreen::MainMenu);
+
+    // While in MainMenu, freecam must ignore WASD, right-click, and mouse look.
+    let menu_tf = *app.world().get::<Transform>(cam).expect("camera transform");
+    send_key(&mut app, KeyCode::KeyW, Key::Character("w".into()), true);
+    app.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Right,
+        state: ButtonState::Pressed,
+        window: Entity::PLACEHOLDER,
+    });
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::new(40.0, -15.0),
+    });
+    step_with_dt(&mut app, Duration::from_millis(50));
+    assert_eq!(
+        *app.world().get::<Transform>(cam).expect("camera transform"),
+        menu_tf,
+        "freecam must ignore WASD/right-click/mouselook in MainMenu"
+    );
+    send_key(&mut app, KeyCode::KeyW, Key::Character("w".into()), false);
+    app.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Right,
+        state: ButtonState::Released,
+        window: Entity::PLACEHOLDER,
+    });
+    app.update();
+
+    // Open Explore Map picker, scan mounted VFS, and verify maps populate with "oasis" selected.
+    {
+        let vfs = app.world().resource::<ClientGameSession>().vfs.clone();
+        let mut explorer = app.world_mut().resource_mut::<MapExplorerState>();
+        explorer.open_modal();
+        explorer.scan_if_needed(vfs.as_ref());
+        assert!(explorer.open);
+        assert!(explorer.maps.iter().any(|m| m == "oasis"));
+        assert!(explorer.maps.iter().any(|m| m == "goldrush"));
+        assert_eq!(explorer.selected_map.as_deref(), Some("oasis"));
+    }
+
+    // Selecting a map emits LoadMapRequest, loads `.sps` speakers, and transitions to InGame.
+    app.world_mut().resource_mut::<TriggerSelectMap>().0 = true;
+    app.update();
+    app.update();
+    assert_eq!(app.world().resource::<RecordedMapLoads>().0, vec!["oasis"]);
+    assert_eq!(*app.world().resource::<State<UiScreen>>().get(), UiScreen::InGame);
+    assert!(
+        !app.world().resource::<ScriptSpeakers>().speakers.is_empty(),
+        "selecting oasis must load sound/maps/oasis.sps speakers"
+    );
+    assert!(app.world().resource::<InputState>().capture_gameplay_input);
+    {
+        let cursor = app
+            .world()
+            .get::<CursorOptions>(primary_window)
+            .expect("primary window cursor");
+        assert_eq!(cursor.grab_mode, CursorGrabMode::Locked);
+        assert!(!cursor.visible);
+    }
+
+    // InGame with no menus open: freecam responds to WASD + mouse look.
+    let before_move = *app.world().get::<Transform>(cam).expect("camera transform");
+    send_key(&mut app, KeyCode::KeyW, Key::Character("w".into()), true);
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::new(25.0, 0.0),
+    });
+    step_with_dt(&mut app, Duration::from_millis(50));
+    let after_move = *app.world().get::<Transform>(cam).expect("camera transform");
+    assert!(
+        before_move.translation.distance(after_move.translation) > 1.0,
+        "freecam must move on W in InGame"
+    );
+    assert_ne!(
+        before_move.rotation, after_move.rotation,
+        "freecam must rotate on MouseMotion in InGame"
+    );
+    send_key(&mut app, KeyCode::KeyW, Key::Character("w".into()), false);
+    app.update();
+
+    // Pressing Esc opens IngameMenu and immediately releases cursor capture.
+    send_key(&mut app, KeyCode::Escape, Key::Escape, true);
+    app.update();
+    send_key(&mut app, KeyCode::Escape, Key::Escape, false);
+    assert!(app.world().resource::<IngameMenuState>().open);
+    assert!(!app.world().resource::<InputState>().capture_gameplay_input);
+    {
+        let cursor = app
+            .world()
+            .get::<CursorOptions>(primary_window)
+            .expect("primary window cursor");
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
+        assert!(cursor.visible);
+    }
+
+    // While Esc menu is open, freecam must ignore WASD/right-click/MouseMotion.
+    let paused_tf = *app.world().get::<Transform>(cam).expect("camera transform");
+    send_key(&mut app, KeyCode::KeyW, Key::Character("w".into()), true);
+    app.world_mut().write_message(MouseButtonInput {
+        button: MouseButton::Right,
+        state: ButtonState::Pressed,
+        window: Entity::PLACEHOLDER,
+    });
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::new(30.0, 10.0),
+    });
+    step_with_dt(&mut app, Duration::from_millis(50));
+    assert_eq!(
+        *app.world().get::<Transform>(cam).expect("camera transform"),
+        paused_tf,
+        "freecam must ignore input while Esc menu is open"
+    );
+
+    // Close Esc menu, open Console overlay, and verify freecam STILL ignores WASD/mouse.
+    app.world_mut().resource_mut::<IngameMenuState>().close();
+    app.world_mut().resource_mut::<UiOverlays>().show_console = true;
+    app.world_mut().write_message(MouseMotion {
+        delta: Vec2::new(-30.0, 15.0),
+    });
+    step_with_dt(&mut app, Duration::from_millis(50));
+    assert_eq!(
+        *app.world().get::<Transform>(cam).expect("camera transform"),
+        paused_tf,
+        "freecam must ignore input while Console overlay is open"
+    );
+}
+
+// -------------------------------------------------------------------------------------------------
+// Scenario 3: Server Browser Auto-Refresh & Connection Lifecycle
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Resource, Default)]
+struct RecordedBrowserActions(Vec<ServerBrowserActionEvent>);
+
+#[derive(Resource, Default)]
+struct RecordedMusicCommands(Vec<MusicCommand>);
+
+fn record_browser_actions_system(
+    mut reader: MessageReader<ServerBrowserActionEvent>,
+    mut out: ResMut<RecordedBrowserActions>,
+) {
+    for ev in reader.read() {
+        out.0.push(ev.clone());
+    }
+}
+
+fn record_music_commands_system(
+    mut reader: MessageReader<MusicCommand>,
+    mut out: ResMut<RecordedMusicCommands>,
+) {
+    for cmd in reader.read() {
+        out.0.push(cmd.clone());
+    }
+}
+
+#[test]
+fn scenario_3_server_browser_auto_refresh_and_disconnect_cleanup() {
+    let home = TempDir::new("scenario3_home");
+    let base = TempDir::new("scenario3_base");
+    populate_fake_et_base(base.path());
+    profile::create_profile(&home.path().join(DEFAULT_GAME), "Tester").expect("create profile");
+
+    let (mut app, _) =
+        build_headless_app(home.path(), Some(base.path()), &["set cl_profile Tester"]);
+    app.init_resource::<RecordedBrowserActions>()
+        .init_resource::<RecordedMusicCommands>()
+        .add_systems(
+            Update,
+            (record_browser_actions_system, record_music_commands_system),
+        );
+
+    // Mount VFS + sample rate so music and .sps speakers run.
+    let out_rate = NonZeroU32::new(48_000).expect("non-zero rate");
+    app.insert_resource(SampleRate::new(out_rate));
+    app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+        base.path(),
+        home.path(),
+        DEFAULT_GAME,
+    )));
+    app.update();
+
+    // Entering UiScreen::ServerBrowser auto-emits ServerBrowserActionEvent::RefreshMasterList.
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::ServerBrowser);
+    app.update();
+    app.update();
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::ServerBrowser
+    );
+    assert!(
+        app.world()
+            .resource::<RecordedBrowserActions>()
+            .0
+            .iter()
+            .any(|ev| matches!(ev, ServerBrowserActionEvent::RefreshMasterList)),
+        "entering ServerBrowser must auto-emit RefreshMasterList"
+    );
+
+    // Enter InGame with map `.sps` speakers and server music running.
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::InGame);
+    app.update();
+    app.world_mut()
+        .write_message(LoadMapRequest::new("oasis"));
+    app.world_mut().write_message(MusicCommand::Start {
+        intro: "sound/music/battle.wav".to_owned(),
+        loop_track: "sound/music/battle.wav".to_owned(),
+        fade_in_ms: 0,
+    });
+    app.update();
+    assert!(
+        !app.world().resource::<ScriptSpeakers>().speakers.is_empty(),
+        "expected active .sps speakers before disconnect"
+    );
+    assert_eq!(
+        app.world()
+            .resource::<MusicPlayer>()
+            .state
+            .current
+            .as_deref(),
+        Some("sound/music/battle.wav")
+    );
+
+    // Disconnect clears ScriptSpeakers, emits MusicCommand::Stop, and returns to MainMenu.
+    app.world_mut()
+        .resource_mut::<RecordedMusicCommands>()
+        .0
+        .clear();
+    app.world_mut()
+        .write_message(ConsoleCommandEvent("disconnect".to_owned()));
+    app.update();
+    app.update();
+
+    assert!(
+        app.world().resource::<ScriptSpeakers>().speakers.is_empty(),
+        "disconnect must clear ScriptSpeakers"
+    );
+    assert!(
+        app.world()
+            .resource::<RecordedMusicCommands>()
+            .0
+            .iter()
+            .any(|cmd| matches!(cmd, MusicCommand::Stop { .. })),
+        "disconnect must emit MusicCommand::Stop for server music"
+    );
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::MainMenu
+    );
+}
+
+// -------------------------------------------------------------------------------------------------
+// Scenario 4: Options Two-Way Cvar Sync & Live Engine Subsystem Mutation
+// -------------------------------------------------------------------------------------------------
+
+#[test]
+fn scenario_4_options_two_way_cvar_sync_and_live_mutation() {
+    let home = TempDir::new("scenario4_home");
+    let base = TempDir::new("scenario4_base");
+    populate_fake_et_base(base.path());
+    profile::create_profile(&home.path().join(DEFAULT_GAME), "Tester").expect("create profile");
+
+    let (mut app, _) =
+        build_headless_app(home.path(), Some(base.path()), &["set cl_profile Tester"]);
+    app.update();
+
+    // 1. Apply settings via etconfig.cfg import (simulating config load) + console command.
+    let cfg = r#"
+seta cg_fov "108"
+seta r_shadowQuality "3"
+seta r_ssao "0"
+seta r_bloomIntensity "0.65"
+seta r_antialiasing "fxaa"
+seta r_waterQuality "0"
+seta r_particleQuality "3"
+seta s_volume "0.40"
+seta s_musicvolume "0.25"
+seta m_pitch "-0.022"
+seta cg_hudScale "1.45"
+"#;
+    {
+        let world = app.world_mut();
+        world.resource_scope(|world, mut cvars: Mut<CvarStore>| {
+            let mut binds = world.resource_mut::<KeyBindTable>();
+            let report = import_etconfig_cfg(cfg, &mut cvars.0, &mut binds);
+            assert!(report.cvars_applied >= 10);
+        });
+    }
+    app.update();
+
+    // 2. Options state (`SettingsDraft`) reflects imported/console cvars accurately.
+    {
+        let reg = app.world().resource::<CvarStore>().0.clone();
+        let mut draft = app.world_mut().resource_mut::<SettingsDraft>();
+        draft.sync_from_cvars(&reg);
+        assert_eq!(draft.fov_deg, 108);
+        assert_eq!(draft.shadow_quality, 3);
+        assert!(!draft.ssao_enabled);
+        assert!((draft.bloom_intensity - 0.65).abs() < 1e-3);
+        assert_eq!(draft.anti_aliasing, AntiAliasingMode::Fxaa);
+        assert_eq!(draft.water_quality, 0);
+        assert_eq!(draft.particle_quality, 3);
+        assert!((draft.master_volume - 0.40).abs() < 1e-2);
+        assert!((draft.music_volume - 0.25).abs() < 1e-2);
+    }
+
+    // 3. Editing a single setting never clobbers unrelated cvars.
+    {
+        let world = app.world_mut();
+        world.resource_scope(|world, mut draft: Mut<SettingsDraft>| {
+            let mut cvars = world.resource_mut::<CvarStore>();
+            draft.set_bloom_intensity(0.15, &mut cvars.0);
+        });
+    }
+    app.update();
+    {
+        let reg = &app.world().resource::<CvarStore>().0;
+        assert!((reg.get_f32("r_bloomIntensity").unwrap() - 0.15).abs() < 1e-3);
+        assert_eq!(reg.get_i32("cg_fov"), Some(108));
+        assert_eq!(reg.get_i32("r_shadowQuality"), Some(3));
+        assert_eq!(reg.get_bool("r_ssao"), Some(false));
+        assert_eq!(reg.get_str("r_antialiasing"), Some("fxaa"));
+        assert_eq!(reg.get_i32("r_waterQuality"), Some(0));
+        assert_eq!(reg.get_i32("r_particleQuality"), Some(3));
+        assert!((reg.get_f32("m_pitch").unwrap() + 0.022).abs() < 1e-5);
+        assert!((reg.get_f32("cg_hudScale").unwrap() - 1.45).abs() < 1e-3);
+    }
+
+    // 4. Live engine subsystems reflect Graphics, Audio, Controls, and HUD cvars.
+    let render = app.world().resource::<RenderSettings>().clone();
+    assert_eq!(render.overrides.shadow_quality, Some(3));
+    assert_eq!(render.overrides.ssao, Some(false));
+    assert!((render.overrides.bloom_intensity.unwrap() - 0.15).abs() < 1e-3);
+    assert_eq!(
+        render.overrides.anti_aliasing,
+        Some(RenderAntiAliasing::Fxaa)
+    );
+    assert_eq!(render.overrides.water_quality, Some(0));
+    let profile = render.profile();
+    assert!(profile.directional_shadows);
+    assert_eq!(profile.shadow_map_size, 4096);
+    assert!(profile.ssao_quality.is_none());
+    assert!(profile.fxaa_enabled);
+    assert!((profile.water_quality - 0.0).abs() < 1e-5);
+
+    assert_eq!(*app.world().resource::<VfxQuality>(), VfxQuality::Ultra);
+    assert_eq!(app.world().resource::<ParticleQualityBudget>().level, 3);
+
+    let audio = *app.world().resource::<AudioBusVolumes>();
+    assert!((audio.master - 0.40).abs() < 1e-2);
+    assert!((audio.music - 0.25).abs() < 1e-2);
+
+    assert!(
+        app.world().resource::<InputSettings>().invert_y,
+        "negative m_pitch must enable InputSettings::invert_y"
+    );
+    assert!(
+        (app.world().resource::<HudViewModel>().hud_scale - 1.45).abs() < 1e-3,
+        "cg_hudScale must mutate live HudViewModel::hud_scale"
+    );
+
+    // Console edit flips m_pitch positive and lowers r_particleQuality to 0 -> live sync reacts.
+    app.world_mut().write_message(ConsoleCommandEvent(
+        "set m_pitch 0.022; set r_particleQuality 0".to_owned(),
+    ));
+    app.update();
+    app.update();
+    assert!(!app.world().resource::<InputSettings>().invert_y);
+    assert_eq!(*app.world().resource::<VfxQuality>(), VfxQuality::Classic);
+    assert_eq!(app.world().resource::<ParticleQualityBudget>().level, 0);
+}
+
+// -------------------------------------------------------------------------------------------------
+// Scenario 5: Input & Hotkey Isolation
+// -------------------------------------------------------------------------------------------------
+
+#[derive(Resource, Default)]
+struct RecordedConsoleCommands(Vec<String>);
+
+fn record_console_commands_system(
+    mut reader: MessageReader<ConsoleCommandEvent>,
+    mut out: ResMut<RecordedConsoleCommands>,
+) {
+    for ev in reader.read() {
+        out.0.push(ev.0.clone());
+    }
+}
+
+#[test]
+fn scenario_5_input_and_hotkey_isolation() {
+    let home = TempDir::new("scenario5_home");
+    let base = TempDir::new("scenario5_base");
+    populate_fake_et_base(base.path());
+    profile::create_profile(&home.path().join(DEFAULT_GAME), "Tester").expect("create profile");
+
+    let (mut app, _) =
+        build_headless_app(home.path(), Some(base.path()), &["set cl_profile Tester"]);
+    app.init_resource::<RecordedConsoleCommands>().add_systems(
+        Update,
+        record_console_commands_system.after(CmdSystems::Execute),
+    );
+
+    // Enter InGame so gameplay keybinds are active.
+    app.world_mut()
+        .resource_mut::<NextState<UiScreen>>()
+        .set(UiScreen::InGame);
+    app.update();
+    app.update();
+    assert!(app.world().resource::<InputState>().capture_gameplay_input);
+    assert_eq!(
+        app.world().resource::<RenderSettings>().preset,
+        VisualPreset::Enhanced
+    );
+
+    // Pressing F1 / F2 / F3 executes bound ET commands and NEVER alters RenderSettings.preset.
+    for (code, logical, expected_cmd) in [
+        (KeyCode::F1, Key::F1, "vote yes"),
+        (KeyCode::F2, Key::F2, "vote no"),
+        (KeyCode::F3, Key::F3, "ready"),
+    ] {
+        app.world_mut()
+            .resource_mut::<RecordedConsoleCommands>()
+            .0
+            .clear();
+        send_key(&mut app, code, logical.clone(), true);
+        app.update();
+        send_key(&mut app, code, logical, false);
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<RenderSettings>().preset,
+            VisualPreset::Enhanced,
+            "pressing {code:?} must never hijack RenderSettings.preset"
+        );
+        assert!(
+            app.world()
+                .resource::<RecordedConsoleCommands>()
+                .0
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(expected_cmd)),
+            "pressing {code:?} must dispatch bound command {expected_cmd:?}, got {:?}",
+            app.world().resource::<RecordedConsoleCommands>().0
+        );
+    }
+
+    // VoteActionEvent dispatches ConsoleCommandEvent("vote yes" / "vote no").
+    app.world_mut()
+        .resource_mut::<RecordedConsoleCommands>()
+        .0
+        .clear();
+    app.world_mut().write_message(VoteActionEvent::Yes);
+    app.world_mut().write_message(VoteActionEvent::No);
+    app.update();
+    let cmds = &app.world().resource::<RecordedConsoleCommands>().0;
+    assert!(cmds.iter().any(|c| c == "vote yes"), "got {cmds:?}");
+    assert!(cmds.iter().any(|c| c == "vote no"), "got {cmds:?}");
+}
+
+// -------------------------------------------------------------------------------------------------
+// Scenario 6: Audio Runtime Sanity
+// -------------------------------------------------------------------------------------------------
+
+#[test]
+fn scenario_6_audio_runtime_sanity() {
+    let home = TempDir::new("scenario6_home");
+    let base = TempDir::new("scenario6_base");
+    populate_fake_et_base(base.path());
+    profile::create_profile(&home.path().join(DEFAULT_GAME), "Tester").expect("create profile");
+
+    let (mut app, _) =
+        build_headless_app(home.path(), Some(base.path()), &["set cl_profile Tester"]);
+
+    // Mount AudioVfs BEFORE SampleRate is ready: menu music waits instead of guessing a rate.
+    let vfs1 = Arc::new(
+        Vfs::mount(VfsConfig::new(base.path(), home.path(), DEFAULT_GAME)).expect("mount vfs1"),
+    );
+    app.insert_resource(AudioVfs::new(Arc::clone(&vfs1)));
+    app.update();
+    assert_eq!(*app.world().resource::<State<UiScreen>>().get(), UiScreen::MainMenu);
+    assert_eq!(
+        app.world().resource::<Assets<AudioSample>>().len(),
+        0,
+        "menu music must wait until SampleRate is ready"
+    );
+
+    // Once SampleRate arrives, MainMenu starts `sound/music/menu_server.wav` at that exact rate.
+    let out_rate = NonZeroU32::new(48_000).expect("48kHz");
+    app.insert_resource(SampleRate::new(out_rate));
+    app.update();
+
+    assert_eq!(
+        app.world()
+            .resource::<MusicPlayer>()
+            .state
+            .current
+            .as_deref(),
+        Some(MENU_MUSIC_TRACK)
+    );
+    {
+        let mut q = app.world_mut().query::<&SamplePlayer>();
+        assert_eq!(
+            q.iter(app.world()).count(),
+            1,
+            "expected one active SamplePlayer entity for menu music"
+        );
+    }
+    {
+        let assets = app.world().resource::<Assets<AudioSample>>();
+        assert_eq!(assets.len(), 1);
+        let (_, sample) = assets.iter().next().expect("menu music AudioSample");
+        assert_eq!(sample.original_sample_rate(), out_rate);
+        assert_eq!(sample.get().sample_rate(), Some(out_rate));
+    }
+
+    // Direct StreamedWav sanity: 22050 Hz source resampled to 44100 Hz reports 44100 Hz everywhere.
+    let wav_22k = Arc::<[u8]>::from(pcm_wav_16bit(22_050, 1, 2_205, 440.0));
+    let rate_44k = NonZeroU32::new(44_100).expect("44.1kHz");
+    let streamed = StreamedWav::new(wav_22k, rate_44k).expect("parse 22kHz WAV");
+    assert_eq!(streamed.info().sample_rate, 22_050);
+    assert_eq!(streamed.sample_rate(), Some(rate_44k));
+    let sample_44k = AudioSample::new(streamed, rate_44k);
+    assert_eq!(sample_44k.original_sample_rate(), rate_44k);
+    assert_eq!(sample_44k.get().sample_rate(), Some(rate_44k));
+
+    // SoundCache clears automatically when AudioVfs changes (mod / fs_game remount).
+    {
+        let mut cache = app.world_mut().resource_mut::<SoundCache>();
+        cache.insert_preloaded("sound/world/wind.wav", Handle::default());
+        assert_eq!(cache.loaded_count(), 1);
+    }
+    let vfs2 = Arc::new(
+        Vfs::mount(VfsConfig::new(base.path(), home.path(), DEFAULT_GAME)).expect("mount vfs2"),
+    );
+    app.insert_resource(AudioVfs::new(vfs2));
+    app.update();
+    assert_eq!(
+        app.world().resource::<SoundCache>().loaded_count(),
+        0,
+        "SoundCache must clear when AudioVfs is replaced"
+    );
+}
