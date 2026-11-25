@@ -8,6 +8,7 @@ pub mod classes;
 pub mod engine_api;
 pub mod events;
 pub mod interp;
+pub mod locations;
 pub mod objectives;
 pub mod predict;
 pub mod state;
@@ -27,7 +28,7 @@ pub use engine_api::{
     CGameFrameInput, CGameHudAlert,
     CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent,
     CGameShaderRemap, CGameVfxEvent, CGameVoiceChat, CGameXpGain, ClientEngineApi, DecalKind,
-    HudAlertChannel, RecordingEngineApi, VfxKind, VoiceChatMode,
+    HudAlertChannel, PopupIcon, RecordingEngineApi, VfxKind, VoiceChatMode,
 };
 pub use events::{
     EV_EVENT_BITS, EV_EVENT_MASK, EntityEvent, EventContext, EventDispatcher, MeansOfDeath,
@@ -41,6 +42,11 @@ pub use interp::{
     decode_packed_solid_bounds, encode_packed_solid_bounds, lerp_angle, lerp_angles,
     normalize_angle_360, shortest_angle_delta,
 };
+pub use locations::{
+    DEFAULT_LOCATIONS_MODE, LOC_FTEAM, LOC_KEEPUNKNOWN, LOC_LANDMINES, LOC_SHOWCOORDS,
+    LOC_SHOWDISTANCE, LOC_TCHAT, LOC_VCHAT, LocationGrid, MapCoords, MapLocation, MapLocations,
+    parse_location_file,
+};
 pub use objectives::{
     ActiveVote, CS_FIRETEAMS, CS_GAME_VERSION, CS_INTERMISSION, CS_LEVEL_START_TIME,
     CS_MAIN_ALLIES_OBJECTIVE, CS_MAIN_AXIS_OBJECTIVE, CS_MESSAGE, CS_MODELS, CS_MOTD,
@@ -48,7 +54,8 @@ pub use objectives::{
     CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO, CS_SOUNDS, CS_SYSTEMINFO, CS_VOTE_NO,
     CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO, ConfigstringDecoder,
     CS_CONFIGNAME, CS_SHADERS, CS_SHADERSTATE, CS_TEAMRESTRICTIONS, CS_UPGRADERANGE,
-    CS_VERSIONINFO, DecodedConfigstring, FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS,
+    CS_VERSIONINFO, DecodedConfigstring, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo,
+    GT_WOLF_LMS, GameStateKind, MAX_CLIENTS,
     MAX_MODELS, MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS, MapEntityInfo, MatchInfo,
     ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo,
     TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, map_entity_type, parse_map_entities,

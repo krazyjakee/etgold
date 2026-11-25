@@ -17,10 +17,11 @@ use crate::classes::{
 use crate::engine_api::{
     CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert, CGameKillFeedEntry, CGameModule,
     CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap, CGameVoiceChat, CGameXpGain,
-    ClientEngineApi, HudAlertChannel, VoiceChatMode,
+    ClientEngineApi, HudAlertChannel, PopupIcon, VoiceChatMode,
 };
 use crate::events::{EventContext, EventDispatcher};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
+use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
     ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring,
     FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo,
@@ -217,6 +218,11 @@ pub struct CGameState {
     pub server_respawning: bool,
     /// Spawn point the server actually resolved (`getspawnpt`, `cgs.ccResolvedSpawnPoint`).
     pub resolved_spawn_point: i32,
+    /// Worldspawn map coordinates, location grid and named locations of the loaded map
+    /// (kept across gamestates; fed by the host at map load, see [`MapLocations`]).
+    pub map_locations: MapLocations,
+    /// Raw `CS_FIRETEAMS` strings by slot, re-parsed by [`Self::parse_fireteams`].
+    pub fireteam_configstrings: BTreeMap<u8, String>,
 }
 
 impl CGameState {
@@ -233,7 +239,9 @@ impl CGameState {
 
     /// Populate all configstrings and `local_client_num` from an initial [`Gamestate`].
     pub fn apply_gamestate(&mut self, gs: &Gamestate) {
+        let map_locations = std::mem::take(&mut self.map_locations);
         self.reset();
+        self.map_locations = map_locations;
         self.local_client_num = gs.client_num;
         for (&idx, val) in &gs.configstrings {
             self.apply_configstring(idx, val);
@@ -438,6 +446,10 @@ impl CGameState {
                 } else {
                     self.players.remove(&client_num);
                 }
+                // Fireteam names / teams follow the leader's team (`CG_ParseFireteams`).
+                if !self.fireteam_configstrings.is_empty() {
+                    self.parse_fireteams();
+                }
             }
             DecodedConfigstring::SpawnTarget { index, spawn } => {
                 if let Some(s) = spawn {
@@ -487,23 +499,13 @@ impl CGameState {
                 entry.state = state;
                 entry.constructible_stage = stage;
             }
-            DecodedConfigstring::Fireteam { id, fireteam } => {
-                if let Some(ft) = fireteam {
-                    for &member in &ft.members {
-                        if let Some(player) = self.players.get_mut(&member) {
-                            player.fireteam_id = Some(ft.id);
-                        }
-                    }
-                    self.fireteams.insert(id, ft);
-                } else if let Some(old) = self.fireteams.remove(&id) {
-                    for member in old.members {
-                        if let Some(player) = self.players.get_mut(&member)
-                            && player.fireteam_id == Some(old.id)
-                        {
-                            player.fireteam_id = None;
-                        }
-                    }
+            DecodedConfigstring::Fireteam { id, .. } => {
+                if value.is_empty() {
+                    self.fireteam_configstrings.remove(&id);
+                } else {
+                    self.fireteam_configstrings.insert(id, value.to_owned());
                 }
+                self.parse_fireteams();
             }
             DecodedConfigstring::Shader { index, name } => {
                 if name.is_empty() {
@@ -518,6 +520,29 @@ impl CGameState {
             DecodedConfigstring::ConfigName(name) => self.config_name = name,
             DecodedConfigstring::VersionInfo(v) => self.version_info = v,
             DecodedConfigstring::Other { .. } => {}
+        }
+    }
+
+    /// `CG_ParseFireteams`: rebuild [`Self::fireteams`] and every player's `fireteam_id` from
+    /// the raw `CS_FIRETEAMS` strings, resolving each fireteam's team from its leader.
+    pub fn parse_fireteams(&mut self) {
+        for p in self.players.values_mut() {
+            p.fireteam_id = None;
+        }
+        self.fireteams.clear();
+        for (&slot, raw) in &self.fireteam_configstrings {
+            let players = &self.players;
+            let team_of = |c: i32| players.get(&c).map(|p| p.team);
+            if let Some(ft) = FireteamInfo::parse_configstring_for(slot, raw, team_of) {
+                self.fireteams.insert(slot, ft);
+            }
+        }
+        for ft in self.fireteams.values() {
+            for member in &ft.members {
+                if let Some(player) = self.players.get_mut(member) {
+                    player.fireteam_id = Some(ft.id);
+                }
+            }
         }
     }
 
@@ -590,12 +615,12 @@ impl CGameState {
                     vsay_num: -1,
                     custom_message: chat.to_owned(),
                 });
-                push_chat(out, Some(client_num), chat.to_owned(), false);
+                push_chat(out, Some(client_num), chat.to_owned(), false, None, None);
             }
             "gamechat" => {
                 // `gamechat "<text>" 1`: attributed to the local client.
                 let text = clean_chat(args.argv(1));
-                push_chat(out, Some(self.local_client_num), text, false);
+                push_chat(out, Some(self.local_client_num), text, false, None, None);
             }
             "remapShader" => {
                 if args.argc() == 4 {
@@ -617,6 +642,7 @@ impl CGameState {
                     message: text,
                     team: None,
                     duration_ms: 10_000,
+                    icon: None,
                 });
             }
             "xpgain" => out.xp_gains.push(CGameXpGain {
@@ -682,6 +708,7 @@ impl CGameState {
                     message: text,
                     team: None,
                     duration_ms: 20_000,
+                    icon: None,
                 });
             }
             "scores" => {
@@ -725,14 +752,17 @@ impl CGameState {
                     message: msg,
                     team: None,
                     duration_ms: 3000,
+                    icon: None,
                 });
             }
             "cpm" => {
+                // `cpm "text" [iconType]` (`popupMessageType_t`, default `PM_MESSAGE`).
                 out.alerts.push(CGameHudAlert {
                     channel: HudAlertChannel::Popup,
                     message: args.argv(1).to_owned(),
                     team: None,
                     duration_ms: 4000,
+                    icon: Some(PopupIcon::for_cpm(args.argv(1), args.argv(2))),
                 });
             }
             "print" => {
@@ -741,15 +771,39 @@ impl CGameState {
                     message: args.argv(1).to_owned(),
                     team: None,
                     duration_ms: 5000,
+                    icon: None,
                 });
             }
-            head @ ("chat" | "tchat") => {
-                // `chat <text> [clientNum]` / `tchat <text> <clientNum> <x> <y> <z>`.
-                let team_only = head == "tchat";
-                let client_num = (team_only || args.argc() >= 3)
+            "chat" => {
+                // `chat <text> [clientNum]`.
+                let client_num = (args.argc() >= 3)
                     .then(|| atoi(args.argv(2)))
                     .filter(|&n| n >= 0);
-                push_chat(out, client_num, clean_chat(args.argv(1)), team_only);
+                push_chat(out, client_num, clean_chat(args.argv(1)), false, None, None);
+            }
+            "tchat" => {
+                // `tchat <text> <clientNum> <x> <y> <z>`: the location is built from the sender
+                // origin unless the text (after its 2-char colour) starts with `[nol]`.
+                let client_num = atoi(args.argv(2));
+                let v = |i: usize| atoi(args.argv(i)) as f32;
+                let origin = Vec3::new(v(3), v(4), v(5));
+                let text = clean_chat(args.argv(1));
+                let no_location = text.get(2..).is_some_and(|t| t.starts_with("[nol]"));
+                let local = self.local_client_num;
+                let local_origin = self
+                    .team_info
+                    .get(&local)
+                    .map_or(Vec3::ZERO, |t| t.location);
+                let location = (!no_location).then(|| {
+                    self.map_locations.build_location_string(
+                        client_num,
+                        origin,
+                        LOC_TCHAT,
+                        (local, local_origin),
+                    )
+                });
+                let client_num = Some(client_num).filter(|&n| n >= 0);
+                push_chat(out, client_num, text, true, Some(origin), location);
             }
             _ => {}
         }
@@ -893,17 +947,27 @@ impl CGameState {
 }
 
 /// Queue a chat line as both a HUD chat alert and a [`CGameChatMessage`] (`CG_AddToTeamChat`).
-fn push_chat(out: &mut CGameOutput, client_num: Option<i32>, text: String, team_only: bool) {
+fn push_chat(
+    out: &mut CGameOutput,
+    client_num: Option<i32>,
+    text: String,
+    team_only: bool,
+    origin: Option<Vec3>,
+    location: Option<String>,
+) {
     out.alerts.push(CGameHudAlert {
         channel: HudAlertChannel::Chat,
         message: text.clone(),
         team: None,
         duration_ms: 5000,
+        icon: None,
     });
     out.chat.push(CGameChatMessage {
         client_num,
         text,
         team_only,
+        origin,
+        location,
     });
 }
 
@@ -950,6 +1014,10 @@ pub struct CGameRuntime {
     last_server_count: Option<u8>,
     /// Last `cg_uinfo` value pushed to the engine.
     last_uinfo: Option<String>,
+    /// `cg.demoPlayback`: the frames come from a demo, not a live server.
+    demo_playback: bool,
+    /// `cg.identifyClientRequest`: last entity under the crosshair (`usercmd_t.identClient`).
+    identify_client_request: i32,
 }
 
 /// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
@@ -959,6 +1027,9 @@ pub struct UserCmdValue {
     pub weapon: u8,
     /// `cg.zoomSensitivity`: multiply mouse deltas by this before turning the view.
     pub sensitivity: f32,
+    /// `cg.identifyClientRequest` for `usercmd_t.identClient` (the server answers with
+    /// `ps.identifyClient` / `identifyClientHealth`).
+    pub ident_client: u8,
 }
 
 impl Default for CGameRuntime {
@@ -984,7 +1055,30 @@ impl CGameRuntime {
             last_frame_time: None,
             last_server_count: None,
             last_uinfo: None,
+            demo_playback: false,
+            identify_client_request: 0,
         }
+    }
+
+    /// `cg.demoPlayback`: set while a demo plays (`CG_DrawActiveFrame(.., demoPlayback)`) so
+    /// prediction copies the recorded moves and the view / weapons use the snapshot
+    /// playerstate as when following; clear when playback stops.
+    pub fn set_demo_playback(&mut self, demo_playback: bool) {
+        self.demo_playback = demo_playback;
+        self.prediction.config.demo_playback = demo_playback;
+    }
+
+    /// Whether a demo is playing ([`Self::set_demo_playback`]).
+    #[must_use]
+    pub const fn demo_playback(&self) -> bool {
+        self.demo_playback
+    }
+
+    /// `CG_ScanForCrosshairEntity`: record the entity under the crosshair
+    /// (`cg.identifyClientRequest`); it is kept until the next hit and sent as
+    /// `usercmd_t.identClient` through [`Self::user_cmd_value`].
+    pub fn set_identify_client_request(&mut self, entity_num: i32) {
+        self.identify_client_request = entity_num;
     }
 
     /// `usercmd_t` weapon and mouse sensitivity scale for the next command
@@ -994,6 +1088,8 @@ impl CGameRuntime {
         UserCmdValue {
             weapon: u8::try_from(self.weapon_selection.weapon_select).unwrap_or(0),
             sensitivity: self.view.zoom_sensitivity,
+            // `MSG_WriteDeltaKey(.., identClient, 8)`: the low 8 bits go on the wire.
+            ident_client: self.identify_client_request as u8,
         }
     }
 
@@ -1023,6 +1119,8 @@ impl CGameRuntime {
         vs.scoped_sensitivity_scaler =
             f("cg_scopedSensitivityScaler").unwrap_or(vs.scoped_sensitivity_scaler);
         vs.developer = b("developer", vs.developer);
+        let locs = &mut self.state.map_locations;
+        locs.mode = i("cg_locations").unwrap_or(locs.mode);
 
         let c = &mut self.weapon_selection.config;
         c.cycle_all_weaps = b("cg_cycleAllWeaps", c.cycle_all_weaps);
@@ -1218,8 +1316,8 @@ impl CGameRuntime {
             let ps = self.prediction.predicted_player_state().clone();
             (ps.clone(), ps)
         };
-        let following =
-            PmFlags::from_bits_truncate(snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+        let following = self.demo_playback
+            || PmFlags::from_bits_truncate(snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
 
         // Advance viewmodel bob/sway/recoil/overheat/FOV/crosshair spread.
         self.viewmodel.update(
@@ -1306,7 +1404,7 @@ impl CGameRuntime {
             frametime_ms,
             origin: self.prediction.smoothed_origin(time),
             weapon_select: self.weapon_selection.weapon_select,
-            demo_playback: false,
+            demo_playback: self.demo_playback,
             viewlock_target,
         };
         let view = self.view.calc_view(&view_input, Some(clipmap));
@@ -1422,6 +1520,8 @@ impl CGameModule for CGameRuntime {
         self.latest_entities.clear();
         self.last_frame_time = None;
         self.last_server_count = None;
+        self.identify_client_request = 0;
+        self.set_demo_playback(false);
         self.initialized = false;
     }
 
@@ -1633,5 +1733,99 @@ mod tests {
         let cmds = limbo.build_commit_commands();
         assert_eq!(cmds[0], format!("team r 2 {}", WeaponId::Kar98.as_i32()));
         assert_eq!(cmds[1], "setspawnpt 2");
+    }
+
+    #[test]
+    fn cpm_parses_the_popup_icon_type() {
+        let mut state = CGameState::new();
+        let mut out = CGameOutput::new();
+        state.apply_server_command(r#"cpm "Axis captured the flag" 5"#, &mut out);
+        state.apply_server_command(r#"cpm "plain""#, &mut out);
+        state.apply_server_command(r#"cpm "bad" 99"#, &mut out);
+        state.apply_server_command(r#"cpm "Bob disconnected" 0"#, &mut out);
+        let icons: Vec<_> = out.alerts.iter().map(|a| a.icon).collect();
+        assert_eq!(
+            icons,
+            vec![
+                Some(PopupIcon::Objective),
+                Some(PopupIcon::Message),
+                Some(PopupIcon::Message),
+                Some(PopupIcon::Disconnect),
+            ]
+        );
+        assert!(out.alerts.iter().all(|a| a.channel == HudAlertChannel::Popup));
+    }
+
+    #[test]
+    fn tchat_carries_origin_and_location() {
+        let mut state = CGameState::new();
+        state.map_locations.load_map_entities(vec![
+            vec![
+                ("classname", "worldspawn"),
+                ("mapcoordsmins", "-4200 4200"),
+                ("mapcoordsmaxs", "4200 -4200"),
+            ],
+            vec![
+                ("classname", "target_location"),
+                ("message", "Water Pump"),
+                ("origin", "100 200 30"),
+            ],
+        ]);
+        let mut out = CGameOutput::new();
+        state.apply_server_command(r#"tchat "^5go" 7 110 190 30"#, &mut out);
+        state.apply_server_command(r#"tchat "^3[nol]wait" 7 110 190 30"#, &mut out);
+        state.apply_server_command(r#"chat "^7foo: hi" 3"#, &mut out);
+        assert_eq!(out.chat[0].origin, Some(Vec3::new(110.0, 190.0, 30.0)));
+        assert_eq!(out.chat[0].location.as_deref(), Some("^3Water Pump"));
+        assert!(out.chat[0].team_only);
+        assert_eq!(out.chat[1].location, None);
+        assert!(out.chat[1].origin.is_some());
+        assert_eq!((out.chat[2].origin, out.chat[2].location.as_deref()), (None, None));
+
+        // Map locations survive a new gamestate (they come from the map load).
+        state.apply_gamestate(&Gamestate::default());
+        assert!(state.map_locations.coords.is_some());
+        assert_eq!(state.map_locations.locations.len(), 1);
+    }
+
+    #[test]
+    fn legacy_fireteam_configstrings_resolve_team_and_members() {
+        use crate::objectives::{CS_FIRETEAMS, CS_PLAYERS};
+        let mut state = CGameState::new();
+        state.apply_configstring(CS_PLAYERS + 2, r"\n\Leader\t\1\c\0");
+        state.apply_configstring(CS_PLAYERS + 5, r"\n\Member\t\1\c\1");
+        state.apply_configstring(CS_FIRETEAMS + 4, r"\id\1\l\2\p\0\c\0000000000000024");
+        let ft = &state.fireteams[&4];
+        assert_eq!((ft.id, ft.name.as_str(), ft.team), (1, "Bruno", Team::Axis));
+        assert_eq!(ft.members, vec![2, 5]);
+        assert_eq!(state.players[&5].fireteam_id, Some(1));
+
+        // Leader switches team: the fireteam follows (`CG_ParseFireteams` uses clientinfo).
+        state.apply_configstring(CS_PLAYERS + 2, r"\n\Leader\t\2\c\0");
+        assert_eq!(state.fireteams[&4].team, Team::Allies);
+        assert_eq!(state.fireteams[&4].name, "Baker");
+
+        // Member leaves, then the fireteam disbands (`id -1`).
+        state.apply_configstring(CS_FIRETEAMS + 4, r"\id\1\l\2\p\0\c\0000000000000004");
+        assert_eq!(state.players[&5].fireteam_id, None);
+        assert_eq!(state.players[&2].fireteam_id, Some(1));
+        state.apply_configstring(CS_FIRETEAMS + 4, r"\id\-1");
+        assert!(state.fireteams.is_empty());
+        assert_eq!(state.players[&2].fireteam_id, None);
+    }
+
+    #[test]
+    fn ident_client_and_demo_playback_reach_usercmd_and_prediction() {
+        let mut rt = CGameRuntime::default();
+        assert_eq!(rt.user_cmd_value().ident_client, 0);
+        rt.set_identify_client_request(17);
+        assert_eq!(rt.user_cmd_value().ident_client, 17);
+
+        assert!(!rt.demo_playback());
+        rt.set_demo_playback(true);
+        assert!(rt.demo_playback());
+        assert!(rt.prediction.config.demo_playback);
+        rt.set_demo_playback(false);
+        assert!(!rt.prediction.config.demo_playback);
     }
 }
