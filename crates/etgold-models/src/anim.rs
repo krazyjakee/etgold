@@ -27,6 +27,10 @@ pub struct AnimationDef {
     pub transition_frames: u32,
     /// Optional W:ET reversed playback flag (`false` if omitted).
     pub reversed: bool,
+    /// Optional W:ET `BG_PlayAnim` priority (`0` if omitted).
+    pub priority: i32,
+    /// `true` when the looping column was `-1` (`CG_CalcLoopFrames`: loop every frame).
+    pub loops_all_frames: bool,
 }
 
 impl AnimationDef {
@@ -423,7 +427,7 @@ fn parse_animation_lines(
                 });
             }
             let num_frames = parse_u32(tokens[1], "num_frames", line_no)?;
-            let looping_frames = parse_u32(tokens[2], "looping_frames", line_no)?;
+            let (looping_frames, loops_all_frames) = parse_looping(tokens[2], num_frames, line_no)?;
             let fps = parse_f32(tokens[3], "fps", line_no)?;
             let name = comment
                 .split_whitespace()
@@ -440,6 +444,8 @@ fn parse_animation_lines(
                 move_speed: 0.0,
                 transition_frames: 0,
                 reversed: false,
+                priority: 0,
+                loops_all_frames,
             });
             continue;
         }
@@ -449,7 +455,7 @@ fn parse_animation_lines(
             let name = strip_quotes(tokens[0]).to_owned();
             let first_frame = parse_u32(tokens[1], "first_frame", line_no)?;
             let num_frames = parse_u32(tokens[2], "num_frames", line_no)?;
-            let looping_frames = parse_u32(tokens[3], "looping_frames", line_no)?;
+            let (looping_frames, loops_all_frames) = parse_looping(tokens[3], num_frames, line_no)?;
             let fps = parse_f32(tokens[4], "fps", line_no)?;
             let move_speed = if let Some(&tok) = tokens.get(5) {
                 parse_f32(tok, "move_speed", line_no)?
@@ -466,6 +472,15 @@ fn parse_animation_lines(
             } else {
                 false
             };
+            let priority = if let Some(&tok) = tokens.get(8) {
+                tok.parse::<i32>().map_err(|err| ModelError::ParseText {
+                    format: "animation.cfg",
+                    line: line_no,
+                    message: format!("invalid priority '{tok}': {err}"),
+                })?
+            } else {
+                0
+            };
 
             table.animations.push(AnimationDef {
                 name,
@@ -476,6 +491,8 @@ fn parse_animation_lines(
                 move_speed,
                 transition_frames,
                 reversed,
+                priority,
+                loops_all_frames,
             });
             continue;
         }
@@ -496,6 +513,14 @@ fn parse_u32(tok: &str, field: &'static str, line: usize) -> Result<u32, ModelEr
         line,
         message: format!("invalid {field} '{tok}': {err}"),
     })
+}
+
+/// Parse the looping column; ET:Legacy uses `-1` to mean "loop every frame" (`CG_CalcLoopFrames`).
+fn parse_looping(tok: &str, num_frames: u32, line: usize) -> Result<(u32, bool), ModelError> {
+    if tok.trim() == "-1" {
+        return Ok((num_frames, true));
+    }
+    Ok((parse_u32(tok, "looping_frames", line)?, false))
 }
 
 fn parse_f32(tok: &str, field: &'static str, line: usize) -> Result<f32, ModelError> {
