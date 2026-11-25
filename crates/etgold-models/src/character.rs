@@ -142,10 +142,66 @@ pub struct LoadedCharacter {
     pub warnings: Vec<String>,
 }
 
+/// Parsed `.mdx` skeletons shared between every [`LoadedCharacter`] loaded through it, keyed by
+/// lower-cased VFS path (`None` = failed to load, not retried), so the stock classes reuse one
+/// copy of each `human_base` skeleton instead of re-reading and re-parsing it per `.char`.
+#[derive(Debug, Clone, Default)]
+pub struct SkeletonCache {
+    skeletons: HashMap<String, Option<Arc<MdxSkeleton>>>,
+}
+
+impl SkeletonCache {
+    /// Return the shared skeleton for `path`, loading and parsing it on first use. A load error
+    /// is appended to `warnings` the first time only; later lookups return the cached `None`.
+    pub fn get_or_load(
+        &mut self,
+        vfs: &Vfs,
+        path: &str,
+        warnings: &mut Vec<String>,
+    ) -> Option<Arc<MdxSkeleton>> {
+        self.skeletons
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                MdxSkeleton::load_from_vfs(vfs, path)
+                    .map(Arc::new)
+                    .map_err(|e| warnings.push(format!("{path}: {e}")))
+                    .ok()
+            })
+            .clone()
+    }
+
+    /// Number of cached skeleton paths (including failed loads).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.skeletons.len()
+    }
+
+    /// `true` when no skeleton path has been looked up yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.skeletons.is_empty()
+    }
+
+    /// Forget every cached skeleton (e.g. after a VFS / mod change).
+    pub fn clear(&mut self) {
+        self.skeletons.clear();
+    }
+}
+
 impl LoadedCharacter {
     /// Load a character the way `CG_RegisterCharacter` + `CG_ParseAnimationFiles` do.
     /// Only the `.char`, `.mdm` and `.anim` are mandatory; everything else degrades gracefully.
     pub fn load_from_vfs(vfs: &Vfs, char_path: &str) -> Result<Self, ModelError> {
+        Self::load_from_vfs_with_skeletons(vfs, char_path, &mut SkeletonCache::default())
+    }
+
+    /// [`Self::load_from_vfs`] resolving `.mdx` skeletons through a shared [`SkeletonCache`], so
+    /// characters sharing an animation group share one parsed skeleton per `.mdx` (`Arc`).
+    pub fn load_from_vfs_with_skeletons(
+        vfs: &Vfs,
+        char_path: &str,
+        skeleton_cache: &mut SkeletonCache,
+    ) -> Result<Self, ModelError> {
         let def = CharacterDef::load_from_vfs(vfs, char_path)?;
         let mut warnings = Vec::new();
         let mesh_path = def.mesh.clone().ok_or_else(|| ModelError::ParseText {
@@ -204,21 +260,10 @@ impl LoadedCharacter {
             })?;
         let group = AnimGroup::load_from_vfs(vfs, &group_path)?;
         let mut animations = CharacterAnimations::from_group(&group);
-        let mut cache: HashMap<String, Option<Arc<MdxSkeleton>>> = HashMap::new();
         let skeletons: Vec<Option<Arc<MdxSkeleton>>> = animations
             .mdx_paths
             .iter()
-            .map(|path| {
-                cache
-                    .entry(path.to_ascii_lowercase())
-                    .or_insert_with(|| {
-                        MdxSkeleton::load_from_vfs(vfs, path)
-                            .map(Arc::new)
-                            .map_err(|e| warnings.push(format!("{path}: {e}")))
-                            .ok()
-                    })
-                    .clone()
-            })
+            .map(|path| skeleton_cache.get_or_load(vfs, path, &mut warnings))
             .collect();
 
         let script = match def.animation_script.as_deref() {
@@ -333,6 +378,19 @@ impl LoadedCharacter {
     #[must_use]
     pub fn reference_skeleton(&self) -> Option<&MdxSkeleton> {
         self.skeletons.iter().flatten().next().map(Arc::as_ref)
+    }
+
+    /// Bounding sphere `(local_origin, radius)` of the current legs `.mdx` frame (`R_MDM` LOD
+    /// input: `refent->origin + frame->localOrigin`, `frame->radius`), in model space.
+    #[must_use]
+    pub fn frame_bounds(&self, legs: &LerpFrame) -> Option<(Vec3, f32)> {
+        let skel = self
+            .skeletons
+            .get(legs.frame_model)
+            .and_then(Option::as_deref)
+            .or_else(|| self.reference_skeleton())?;
+        let frame = skel.frames.get(usize::try_from(legs.frame).ok()?)?;
+        Some((frame.local_origin, frame.radius))
     }
 
     /// Evaluate the body pose for the current legs/torso lerp frames directly into a

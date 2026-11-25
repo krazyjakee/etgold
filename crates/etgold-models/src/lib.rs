@@ -30,7 +30,7 @@ pub use animscript::{
 };
 pub use character::{
     AccessoryKind, CharacterAccessory, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput,
-    PlayerAngles, Swing, character_file,
+    PlayerAngles, SkeletonCache, Swing, character_file,
 };
 pub use error::ModelError;
 pub use lod::{Md3LodSet, compute_lod, lod_path, project_radius, radius_from_bounds};
@@ -41,7 +41,8 @@ pub use md3::{
 pub use mdc::{MDC_MAGIC, MDC_VERSION, MdcModel, MdcSurface, MdcTag, decode_mdc_offset};
 pub use mdm::{
     MDM_MAGIC, MDM_VERSION, MdmModel, MdmSurface, MdmTag, MdmVertex, MdmWeight, evaluate_tag,
-    evaluate_tag_pose, skin_surface, skin_surface_into, skin_surface_lod, top_four_weights,
+    evaluate_tag_pose, lod_indices_into, skin_surface, skin_surface_into, skin_surface_lod,
+    top_four_weights,
 };
 pub use mds::{MDS_MAGIC, MDS_VERSION, MdsModel, MdsSurface, MdsTag, MdsVertex};
 pub use mdx::{

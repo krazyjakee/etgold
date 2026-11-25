@@ -5,25 +5,38 @@
 //! `Transform` carries only the entity origin (rotation identity), then write the entity state
 //! into [`CharacterAnimState`] every frame. [`animate_characters_system`] runs the lerp frames,
 //! CPU-skins the `.mdm`, yaws the body and places the head and `md3_*` accessories on their tags.
+//!
+//! Skinning budget (#205): the pose is only re-evaluated and re-uploaded when its quantized key
+//! changes. `backlerp` is bucketed per animation frame with a step count chosen from the main
+//! camera (full rate up close, coarser far away or when only a shadow cascade sees the rig), and
+//! distant characters skin a continuous-LOD vertex prefix (`RB_CalcMDMLod` / `collapse_map`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy::camera::primitives::{Frustum, Sphere as BoundingSphere};
+use bevy::math::Vec3A;
+use bevy::mesh::Indices;
 use bevy::prelude::*;
 use etgold_models::animscript::{cond, movetype};
 use etgold_models::character::angle_subtract;
 use etgold_models::{
-    AccessoryKind, AnimConditions, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput,
-    PlayerAngles, SkeletonPose, Swing, TagPose, angles_to_axis, skin_surface, skin_surface_into,
+    AccessoryKind, AnimConditions, LerpFrame, LerpPart, LoadedCharacter, MdmModel,
+    PlayerAngleInput, PlayerAngles, SkeletonCache, SkeletonPose, Swing, TagPose, angles_to_axis,
+    lod_indices_into, project_radius, skin_surface, skin_surface_into,
 };
 use etgold_vfs::Vfs;
 use tracing::{debug, warn};
 
+use super::coords::et_to_bevy_pos;
+use super::gamemodels::ModelLodSettings;
 use super::lighting::LightgridLit;
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
-    model_material_q3, tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
+    model_material_q3, tag_pose_to_bevy, update_bevy_mesh_skinned_prefix_in_place,
 };
+use super::multiview::MultiviewCamera;
+use super::sky::SkyPortalCamera;
 use crate::ui::vfs_assets::rank_icon_path;
 
 /// `EF_DEAD`.
@@ -37,32 +50,40 @@ pub const EF_ZOOMING: i32 = 0x0004_0000;
 /// `EF_PRONE`.
 pub const EF_PRONE: i32 = 0x0008_0000;
 
-/// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), plus
-/// shared frame-0 GPU mesh buffers for static MD3 heads/helmets/backpacks/rank badges.
+/// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), the
+/// `.mdx` skeletons they share (one parsed copy per path across every class), plus shared
+/// frame-0 GPU mesh buffers for static MD3 heads/helmets/backpacks/rank badges.
 #[derive(Resource, Default)]
 pub struct CharacterCache {
     characters: HashMap<String, Option<Arc<LoadedCharacter>>>,
+    skeletons: SkeletonCache,
     static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
 }
 
 impl CharacterCache {
-    /// Load (once) and return the character for `char_path`.
+    /// Load (once) and return the character for `char_path`, sharing `.mdx` skeletons with every
+    /// previously loaded character.
     pub fn get_or_load(&mut self, vfs: &Vfs, char_path: &str) -> Option<Arc<LoadedCharacter>> {
-        self.characters
-            .entry(char_path.to_ascii_lowercase())
-            .or_insert_with(|| match LoadedCharacter::load_from_vfs(vfs, char_path) {
-                Ok(character) => {
-                    for w in &character.warnings {
-                        debug!(char_path, warning = %w, "character load warning");
-                    }
-                    Some(Arc::new(character))
+        let key = char_path.to_ascii_lowercase();
+        if let Some(cached) = self.characters.get(&key) {
+            return cached.clone();
+        }
+        let result =
+            LoadedCharacter::load_from_vfs_with_skeletons(vfs, char_path, &mut self.skeletons);
+        let loaded = match result {
+            Ok(character) => {
+                for w in &character.warnings {
+                    debug!(char_path, warning = %w, "character load warning");
                 }
-                Err(err) => {
-                    warn!(char_path, %err, "failed to load character");
-                    None
-                }
-            })
-            .clone()
+                Some(Arc::new(character))
+            }
+            Err(err) => {
+                warn!(char_path, %err, "failed to load character");
+                None
+            }
+        };
+        self.characters.insert(key, loaded.clone());
+        loaded
     }
 
     /// Returns (building once) shared frame-0 GPU mesh handles for a static MD3 model owned by a
@@ -87,6 +108,7 @@ impl CharacterCache {
     /// Forget every cached character and static accessory mesh (e.g. after a VFS / mod change).
     pub fn clear(&mut self) {
         self.characters.clear();
+        self.skeletons.clear();
         self.static_md3_meshes.clear();
     }
 }
@@ -195,12 +217,14 @@ struct CharacterPoseKey {
     legs_old: i32,
     legs_model: usize,
     legs_frame: i32,
-    legs_backlerp: u32,
+    legs_backlerp_q: u16,
     torso_old_model: usize,
     torso_old: i32,
     torso_model: usize,
     torso_frame: i32,
-    torso_backlerp: u32,
+    torso_backlerp_q: u16,
+    backlerp_steps: u16,
+    lod_q: u8,
     torso_pitch_q: i16,
     torso_yaw_q: i16,
 }
@@ -210,6 +234,174 @@ fn quantize_angle(deg: f32) -> i16 {
     (deg * 16.0)
         .round()
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
+}
+
+/// `backlerp` buckets per animation frame for characters drawn at full rate (sub-frame steps:
+/// effectively every rendered frame, but identical poses are still skipped).
+const FULL_RATE_BACKLERP_STEPS: u16 = 32;
+/// `backlerp` buckets per animation frame for mid-distance characters.
+const MID_RATE_BACKLERP_STEPS: u16 = 4;
+/// `backlerp` buckets per animation frame for distant characters and for characters only seen
+/// by shadow cascades (outside the main camera frustum).
+const LOW_RATE_BACKLERP_STEPS: u16 = 2;
+/// Projected bounding radius (fraction of the half view height) at or above which a character
+/// animates at full rate.
+const FULL_RATE_MIN_PROJECTED_RADIUS: f32 = 0.05;
+/// Projected bounding radius at or above which a character animates at mid rate.
+const MID_RATE_MIN_PROJECTED_RADIUS: f32 = 0.025;
+/// Continuous-LOD fraction quantization, so index buffers only rebuild on visible budget changes.
+const LOD_FRACTION_STEPS: f32 = 32.0;
+/// Extra main-camera culling radius (Quake units) covering accessories past the `.mdx` bounds.
+const VIEW_CULL_MARGIN: f32 = 16.0;
+
+/// How the main camera sees a character this frame: the skinning budget inputs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RigView {
+    /// Bounding sphere intersects the main camera frustum (not merely a shadow cascade).
+    in_main_view: bool,
+    /// `RB_ProjectRadius` of the `.mdx` frame bounds (`0.0` = near plane / behind the view).
+    projected_radius: f32,
+    /// `RB_CalcMDMLod` continuous-LOD fraction (`1.0` = full detail).
+    lod_fraction: f32,
+}
+
+impl RigView {
+    /// No main camera (or no bounds): full rate, full detail.
+    const FULL: Self = Self {
+        in_main_view: true,
+        projected_radius: 0.0,
+        lod_fraction: 1.0,
+    };
+
+    /// `RB_CalcMDMLod` from a projected radius with `r_lodscale` / `r_lodbias`.
+    fn from_projection(
+        in_main_view: bool,
+        projected_radius: f32,
+        mesh: &MdmModel,
+        lod: &ModelLodSettings,
+    ) -> Self {
+        Self {
+            in_main_view,
+            projected_radius,
+            lod_fraction: mesh.lod_fraction(projected_radius, lod.lod_scale, lod.lod_bias as f32),
+        }
+    }
+
+    /// `backlerp` buckets per animation frame: full rate when large on screen, coarser when
+    /// small or only casting a shadow into view.
+    fn backlerp_steps(self) -> u16 {
+        if !self.in_main_view {
+            LOW_RATE_BACKLERP_STEPS
+        } else if self.projected_radius == 0.0
+            || self.projected_radius >= FULL_RATE_MIN_PROJECTED_RADIUS
+        {
+            FULL_RATE_BACKLERP_STEPS
+        } else if self.projected_radius >= MID_RATE_MIN_PROJECTED_RADIUS {
+            MID_RATE_BACKLERP_STEPS
+        } else {
+            LOW_RATE_BACKLERP_STEPS
+        }
+    }
+
+    /// Quantized continuous-LOD fraction (`0..=LOD_FRACTION_STEPS`).
+    fn lod_q(self) -> u8 {
+        (self.lod_fraction.clamp(0.0, 1.0) * LOD_FRACTION_STEPS).round() as u8
+    }
+}
+
+/// The main (non-portal, non-multiview) camera used for character culling and LOD.
+struct MainCameraView<'a> {
+    position: Vec3,
+    forward: Vec3,
+    /// Projection `[5]` (`1 / tan(fov_y / 2)`).
+    proj_y: f32,
+    frustum: &'a Frustum,
+}
+
+impl<'a> MainCameraView<'a> {
+    fn new((gt, projection, frustum): (&GlobalTransform, &Projection, &'a Frustum)) -> Self {
+        Self {
+            position: gt.translation(),
+            forward: *gt.forward(),
+            proj_y: match projection {
+                Projection::Perspective(p) => 1.0 / (p.fov * 0.5).tan().max(1e-4),
+                _ => 1.0,
+            },
+            frustum,
+        }
+    }
+
+    /// Rig view for a Bevy-space bounding sphere.
+    fn rig_view(
+        &self,
+        center: Vec3,
+        radius: f32,
+        mesh: &MdmModel,
+        lod: &ModelLodSettings,
+    ) -> RigView {
+        let sphere = BoundingSphere {
+            center: Vec3A::from(center),
+            radius: radius + VIEW_CULL_MARGIN,
+        };
+        let in_main_view = self.frustum.intersects_sphere(&sphere, true);
+        let depth = self.forward.dot(center - self.position);
+        let projected_radius = project_radius(radius, depth, self.proj_y);
+        RigView::from_projection(in_main_view, projected_radius, mesh, lod)
+    }
+}
+
+/// `backlerp` bucket (`0..steps`) within the current animation frame.
+#[inline]
+fn quantize_backlerp(backlerp: f32, steps: u16) -> u16 {
+    let bucket = (backlerp.clamp(0.0, 1.0) * f32::from(steps)).floor() as u16;
+    bucket.min(steps.saturating_sub(1))
+}
+
+/// Pose key for the current lerp frames: identical keys skip pose evaluation, CPU skinning and
+/// the GPU vertex re-upload.
+fn character_pose_key(
+    legs: &LerpFrame,
+    torso: &LerpFrame,
+    torso_offset: glam::Vec3,
+    view: RigView,
+) -> CharacterPoseKey {
+    let steps = view.backlerp_steps();
+    // Reduced-rate rigs aim in whole degrees instead of 1/16 degree steps.
+    let angle_div = if steps == FULL_RATE_BACKLERP_STEPS {
+        1
+    } else {
+        16
+    };
+    let angle_q = |deg: f32| quantize_angle(deg) / angle_div;
+    CharacterPoseKey {
+        legs_old_model: legs.old_frame_model,
+        legs_old: legs.old_frame,
+        legs_model: legs.frame_model,
+        legs_frame: legs.frame,
+        legs_backlerp_q: quantize_backlerp(legs.backlerp, steps),
+        torso_old_model: torso.old_frame_model,
+        torso_old: torso.old_frame,
+        torso_model: torso.frame_model,
+        torso_frame: torso.frame,
+        torso_backlerp_q: quantize_backlerp(torso.backlerp, steps),
+        backlerp_steps: steps,
+        lod_q: view.lod_q(),
+        torso_pitch_q: angle_q(torso_offset.x),
+        torso_yaw_q: angle_q(torso_offset.y),
+    }
+}
+
+/// One CPU-skinned `.mdm` surface of a rig.
+#[derive(Debug, Clone)]
+struct RigSurface {
+    /// Surface index in the character `.mdm`.
+    index: usize,
+    /// Spawned mesh entity.
+    entity: Entity,
+    /// Per-rig skinned mesh.
+    mesh: Handle<Mesh>,
+    /// Continuous-LOD vertex count currently encoded in the mesh's index buffer.
+    lod_verts: usize,
 }
 
 /// The spawned render pieces of a character (on the live-entity root).
@@ -223,7 +415,7 @@ pub struct CharacterRig {
     pub weapon_slot: Entity,
     /// Node placed on `tag_weapon2` every frame (left hand: akimbo, mortars).
     pub weapon_slot2: Entity,
-    surfaces: Vec<(usize, Entity, Handle<Mesh>)>,
+    surfaces: Vec<RigSurface>,
     attachments: Vec<RigAttachment>,
     head_mouth: Option<TagPose>,
     head_tag_idx: Option<usize>,
@@ -366,7 +558,12 @@ pub fn spawn_player_character(
             true,
             lit,
         );
-        surfaces.push((idx, surface_entity, mesh));
+        surfaces.push(RigSurface {
+            index: idx,
+            entity: surface_entity,
+            mesh,
+            lod_verts: surface.vertices.len(),
+        });
     }
     if surfaces.is_empty() {
         commands.entity(pivot).despawn();
@@ -479,14 +676,29 @@ impl Default for CharacterSkinScratch {
 }
 
 /// Advance animations, skin meshes and place attachments for every visible [`CharacterRig`].
+///
+/// Pose evaluation, CPU skinning and the mesh re-upload only run when the rig's
+/// [`CharacterPoseKey`] changes; the key's `backlerp` resolution and the skinned continuous-LOD
+/// vertex prefix come from the main camera (shadow-cascade-only rigs update at reduced rate).
+#[allow(clippy::too_many_arguments)]
 pub fn animate_characters_system(
     time: Res<Time>,
+    lod_settings: Option<Res<ModelLodSettings>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut rigs: Query<(
         &mut CharacterAnimState,
         &mut CharacterRig,
         Option<&InheritedVisibility>,
+        Option<&GlobalTransform>,
     )>,
+    cameras: Query<
+        (&GlobalTransform, &Projection, &Frustum),
+        (
+            With<Camera3d>,
+            Without<SkyPortalCamera>,
+            Without<MultiviewCamera>,
+        ),
+    >,
     view_vis: Query<&ViewVisibility>,
     mut transforms: Query<&mut Transform, Without<CharacterRig>>,
     mut scratch: Local<CharacterSkinScratch>,
@@ -494,18 +706,21 @@ pub fn animate_characters_system(
     let now_ms = (time.elapsed_secs_f64() * 1000.0) as i32;
     let frametime_ms = time.delta_secs() * 1000.0;
     let scratch = &mut *scratch;
+    let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
+    let camera = cameras.iter().next().map(MainCameraView::new);
 
-    for (mut state, mut rig, inh_vis) in &mut rigs {
+    for (mut state, mut rig, inh_vis, root_transform) in &mut rigs {
         if inh_vis.is_some_and(|v| !v.get()) {
             continue;
         }
-        // Skip frustum-culled characters after their initial pose has been evaluated at least once.
+        // Skip characters no view (main camera or shadow cascade) sees after their initial pose
+        // has been evaluated at least once.
         if rig.last_pose.is_some()
             && !rig.surfaces.is_empty()
             && rig
                 .surfaces
                 .iter()
-                .all(|(_, entity, _)| view_vis.get(*entity).is_ok_and(|v| !v.get()))
+                .all(|surface| view_vis.get(surface.entity).is_ok_and(|v| !v.get()))
         {
             continue;
         }
@@ -584,20 +799,17 @@ pub fn animate_characters_system(
             angle_subtract(torso_angles.y, legs_angles.y),
             0.0,
         );
-        let pose_key = CharacterPoseKey {
-            legs_old_model: state.legs.old_frame_model,
-            legs_old: state.legs.old_frame,
-            legs_model: state.legs.frame_model,
-            legs_frame: state.legs.frame,
-            legs_backlerp: state.legs.backlerp.to_bits(),
-            torso_old_model: state.torso.old_frame_model,
-            torso_old: state.torso.old_frame,
-            torso_model: state.torso.frame_model,
-            torso_frame: state.torso.frame,
-            torso_backlerp: state.torso.backlerp.to_bits(),
-            torso_pitch_q: quantize_angle(torso_offset.x),
-            torso_yaw_q: quantize_angle(torso_offset.y),
+        // `R_MDM`: LOD and culling from `refent->origin + frame->localOrigin`, `frame->radius`.
+        let view = match (&camera, root_transform, ch.frame_bounds(&state.legs)) {
+            (Some(camera), Some(root), Some((local_origin, radius))) => camera.rig_view(
+                root.translation() + et_to_bevy_pos(local_origin),
+                radius,
+                &ch.mesh,
+                &lod_settings,
+            ),
+            _ => RigView::FULL,
         };
+        let pose_key = character_pose_key(&state.legs, &state.torso, torso_offset, view);
 
         let legs_yaw_q = quantize_angle(legs_angles.y);
         if rig.last_legs_yaw_q != Some(legs_yaw_q)
@@ -621,19 +833,32 @@ pub fn animate_characters_system(
             {
                 continue;
             }
-            for &(idx, _, ref handle) in &rig.surfaces {
-                if let Some(surface) = ch.mesh.surfaces.get(idx)
-                    && skin_surface_into(
-                        surface,
-                        &scratch.pose,
-                        None,
-                        &mut scratch.positions,
-                        &mut scratch.normals,
-                    )
-                    .is_ok()
-                    && let Some(mut mesh) = meshes.get_mut(handle)
+            let lod_fraction = f32::from(pose_key.lod_q) / LOD_FRACTION_STEPS;
+            for rig_surface in &mut rig.surfaces {
+                let Some(surface) = ch.mesh.surfaces.get(rig_surface.index) else {
+                    continue;
+                };
+                let Some(mut mesh) = meshes.get_mut(&rig_surface.mesh) else {
+                    continue;
+                };
+                // `R_MDM` collapse pass: rebuild the index buffer only when the budget moves.
+                let lod_verts = surface.lod_vertex_count(lod_fraction);
+                if lod_verts != rig_surface.lod_verts
+                    && let Some(Indices::U32(indices)) = mesh.indices_mut()
                 {
-                    update_bevy_mesh_positions_normals_in_place(
+                    lod_indices_into(surface, lod_verts, indices);
+                    rig_surface.lod_verts = lod_verts;
+                }
+                if skin_surface_into(
+                    surface,
+                    &scratch.pose,
+                    Some(rig_surface.lod_verts),
+                    &mut scratch.positions,
+                    &mut scratch.normals,
+                )
+                .is_ok()
+                {
+                    update_bevy_mesh_skinned_prefix_in_place(
                         &mut mesh,
                         &scratch.positions,
                         &scratch.normals,
@@ -650,7 +875,7 @@ pub fn animate_characters_system(
                     && let Some(tag) = ch.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
                     && let Ok(mut transform) = transforms.get_mut(attachment.entity)
                 {
-                    *transform = tag_pose_to_bevy(&tag);
+                    transform.set_if_neq(tag_pose_to_bevy(&tag));
                 }
             }
             for (slot, tag_idx) in [
@@ -661,7 +886,7 @@ pub fn animate_characters_system(
                     && let Some(tag) = ch.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
                     && let Ok(mut transform) = transforms.get_mut(slot)
                 {
-                    *transform = tag_pose_to_bevy(&tag);
+                    transform.set_if_neq(tag_pose_to_bevy(&tag));
                 }
             }
             rig.last_pose = Some(pose_key);
@@ -697,7 +922,7 @@ pub fn animate_characters_system(
                 };
                 if let (Some(tag), Ok(mut transform)) = (tag, transforms.get_mut(attachment.entity))
                 {
-                    *transform = tag_pose_to_bevy(&tag);
+                    transform.set_if_neq(tag_pose_to_bevy(&tag));
                 }
             }
         }
@@ -734,6 +959,189 @@ mod tests {
         let mut cache = CharacterCache::default();
         assert!(cache.get_or_load(&vfs, "characters/none.char").is_none());
         assert!(cache.characters.contains_key("characters/none.char"));
+    }
+
+    /// A one-surface `.mdm` with `num_verts` vertices and `min_lod`, for LOD budget tests.
+    fn lod_test_mesh(num_verts: usize, min_lod: usize) -> MdmModel {
+        let vertex = etgold_models::MdmVertex {
+            normal: glam::Vec3::Z,
+            uv: [0.0, 0.0],
+            first_weight: 0,
+            num_weights: 0,
+        };
+        MdmModel {
+            name: "test.mdm".to_owned(),
+            lod_scale: 1.0,
+            lod_bias: 0.0,
+            surfaces: vec![etgold_models::MdmSurface {
+                name: "body".to_owned(),
+                shader: String::new(),
+                shader_index: 0,
+                min_lod,
+                vertices: vec![vertex; num_verts],
+                weights: Vec::new(),
+                triangles: Vec::new(),
+                collapse_map: Vec::new(),
+                bone_references: Vec::new(),
+            }],
+            tags: Vec::new(),
+        }
+    }
+
+    /// Lerp frames of a looping 20 fps animation at `t_ms` (`backlerp` 1 -> 0 every 50 ms).
+    fn lerp_at(t_ms: i32) -> LerpFrame {
+        let frame = t_ms / 50;
+        LerpFrame {
+            frame,
+            old_frame: frame - 1,
+            backlerp: 1.0 - (t_ms % 50) as f32 / 50.0,
+            ..LerpFrame::default()
+        }
+    }
+
+    #[test]
+    fn pose_key_bounds_per_frame_reskins_across_32_characters() {
+        const CHARACTERS: usize = 32;
+        const FRAMES: u32 = 288; // 2 s at 144 Hz.
+        let mesh = lod_test_mesh(1000, 200);
+        let lod = ModelLodSettings::default();
+        // 8 close-up, 8 mid-distance and 8 distant characters in view, 8 only in a shadow cascade.
+        let views: Vec<RigView> = (0..CHARACTERS)
+            .map(|i| match i / 8 {
+                0 => RigView::from_projection(true, 0.2, &mesh, &lod),
+                1 => RigView::from_projection(true, 0.03, &mesh, &lod),
+                2 => RigView::from_projection(true, 0.01, &mesh, &lod),
+                _ => RigView::from_projection(false, 0.2, &mesh, &lod),
+            })
+            .collect();
+        let mut last_keys = [None; CHARACTERS];
+        let mut last_exact = [None; CHARACTERS];
+        let mut reskins = [0u32; CHARACTERS];
+        let mut exact_reskins = 0u32;
+        for frame in 0..FRAMES {
+            for (i, view) in views.iter().enumerate() {
+                // Staggered animation phase per character.
+                let t_ms = (frame * 1000 / 144) as i32 + i as i32 * 7;
+                let lerp = lerp_at(t_ms);
+                let key = character_pose_key(&lerp, &lerp, glam::Vec3::ZERO, *view);
+                if last_keys[i] != Some(key) {
+                    last_keys[i] = Some(key);
+                    reskins[i] += 1;
+                }
+                let exact = (lerp.frame, lerp.backlerp.to_bits());
+                if last_exact[i] != Some(exact) {
+                    last_exact[i] = Some(exact);
+                    exact_reskins += 1;
+                }
+            }
+        }
+        // An unquantized `backlerp` key re-skins and re-uploads every character every frame.
+        assert!(exact_reskins >= 31 * FRAMES, "{exact_reskins}");
+        // Close-up characters still animate every rendered frame...
+        for &n in &reskins[..8] {
+            assert!(n >= FRAMES * 9 / 10, "near: {n}");
+        }
+        // ...mid-distance ones at ~80 Hz, distant and shadow-only ones at ~40 Hz (20 fps anim).
+        for &n in &reskins[8..16] {
+            assert!(n <= FRAMES * 2 / 3, "mid: {n}");
+        }
+        for &n in &reskins[16..] {
+            assert!(n <= FRAMES / 3, "far / shadow-only: {n}");
+        }
+        let total: u32 = reskins.iter().sum();
+        assert!(total <= 20 * FRAMES, "{total} mesh updates in {FRAMES} frames");
+    }
+
+    #[test]
+    fn continuous_lod_and_update_rate_follow_projected_radius() {
+        let mesh = lod_test_mesh(1000, 200);
+        let surface = &mesh.surfaces[0];
+        let lod = ModelLodSettings::default();
+        let mut prev_verts = usize::MAX;
+        let mut prev_steps = u16::MAX;
+        for dist in [64.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0] {
+            let pr = project_radius(36.0, dist, 1.7);
+            let view = RigView::from_projection(true, pr, &mesh, &lod);
+            let verts = surface.lod_vertex_count(f32::from(view.lod_q()) / LOD_FRACTION_STEPS);
+            let steps = view.backlerp_steps();
+            assert!((200..=1000).contains(&verts), "{dist}: {verts}");
+            assert!(verts <= prev_verts, "LOD must not increase with distance");
+            assert!(steps <= prev_steps, "update rate must not increase with distance");
+            prev_verts = verts;
+            prev_steps = steps;
+        }
+        let pr = project_radius(36.0, 64.0, 1.7);
+        let near = RigView::from_projection(true, pr, &mesh, &lod);
+        assert_eq!(near.lod_q(), 32);
+        assert_eq!(near.backlerp_steps(), FULL_RATE_BACKLERP_STEPS);
+        // Distant characters bottom out at the surface's `min_lod` and the lowest rate.
+        assert_eq!(prev_verts, 200);
+        assert_eq!(prev_steps, LOW_RATE_BACKLERP_STEPS);
+        // Near-plane intersection (projected radius 0) and no camera are full detail.
+        assert_eq!(RigView::from_projection(true, 0.0, &mesh, &lod).lod_q(), 32);
+        assert_eq!(RigView::FULL.lod_q(), 32);
+        assert_eq!(RigView::FULL.backlerp_steps(), FULL_RATE_BACKLERP_STEPS);
+        // Shadow-cascade-only rigs keep updating, at the low rate.
+        let shadow = RigView::from_projection(false, 0.5, &mesh, &lod);
+        assert_eq!(shadow.backlerp_steps(), LOW_RATE_BACKLERP_STEPS);
+        // `r_lodbias` lowers detail.
+        let mut biased = lod;
+        biased.lod_bias = 2;
+        let unbiased_lod = RigView::from_projection(true, 0.1, &mesh, &lod).lod_fraction;
+        let biased_lod = RigView::from_projection(true, 0.1, &mesh, &biased).lod_fraction;
+        assert!(biased_lod < unbiased_lod);
+    }
+
+    #[test]
+    fn pose_key_skips_unchanged_and_sub_step_poses() {
+        let mesh = lod_test_mesh(100, 50);
+        let lod = ModelLodSettings::default();
+        let near = RigView::FULL;
+        let far = RigView::from_projection(true, 0.01, &mesh, &lod);
+        let zero = glam::Vec3::ZERO;
+        let a = lerp_at(1010);
+        let b = lerp_at(1011);
+        // Paused / unchanged inputs never re-skin.
+        let first = character_pose_key(&a, &a, zero, near);
+        let again = character_pose_key(&a, &a, zero, near);
+        assert_eq!(first, again);
+        // 1 ms of animation progress re-skins a close-up rig but not a distant one.
+        assert_ne!(
+            character_pose_key(&a, &a, zero, near),
+            character_pose_key(&b, &b, zero, near)
+        );
+        assert_eq!(
+            character_pose_key(&a, &a, zero, far),
+            character_pose_key(&b, &b, zero, far)
+        );
+        // Sub-quantum aim jitter is ignored; half a degree only matters at full rate.
+        let jitter = glam::Vec3::new(0.01, 0.01, 0.0);
+        assert_eq!(
+            character_pose_key(&a, &a, zero, near),
+            character_pose_key(&a, &a, jitter, near)
+        );
+        let half_degree = glam::Vec3::new(0.5, 0.0, 0.0);
+        assert_ne!(
+            character_pose_key(&a, &a, zero, near),
+            character_pose_key(&a, &a, half_degree, near)
+        );
+        assert_eq!(
+            character_pose_key(&a, &a, zero, far),
+            character_pose_key(&a, &a, half_degree, far)
+        );
+        // Entering the main view from a shadow-only state re-skins immediately.
+        let shadow = RigView {
+            in_main_view: false,
+            ..near
+        };
+        assert_ne!(
+            character_pose_key(&a, &a, zero, shadow),
+            character_pose_key(&a, &a, zero, near)
+        );
+        // `backlerp` buckets stay in `0..steps`, including the exact frame start (1.0).
+        assert_eq!(quantize_backlerp(1.0, 2), 1);
+        assert_eq!(quantize_backlerp(0.0, 2), 0);
+        assert_eq!(quantize_backlerp(f32::NAN, 4), 0);
     }
 
     #[test]
