@@ -1,0 +1,484 @@
+//! Engine trait boundary (`ClientEngineApi` / `CGameModule`) per Technical Specification ADR #2.
+//!
+//! Keeps `etgold-cgame` 100% Bevy-free and decoupled from rendering, audio, and OS I/O so game
+//! logic can be tested headlessly and optionally swapped with a future native FFI host layer.
+
+use std::collections::BTreeMap;
+
+use etgold_net::{Gamestate, Snapshot, UserCmd};
+use etgold_physics::{ClipMap, TraceResult};
+use glam::{Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::classes::Team;
+use crate::events::MeansOfDeath;
+use crate::interp::InterpolatedEntity;
+use crate::weapons::WeaponId;
+
+/// Errors returned by [`CGameModule`] lifecycle or frame operations.
+#[derive(Debug, Error)]
+pub enum CGameError {
+    /// Module was ticked or updated before [`CGameModule::init`].
+    #[error("cgame module is not initialized")]
+    NotInitialized,
+    /// Invalid or malformed server configstring payload.
+    #[error("invalid configstring {index}: {reason}")]
+    InvalidConfigstring {
+        /// Configstring index (`0..1024`).
+        index: u16,
+        /// Human-readable reason.
+        reason: String,
+    },
+    /// Invalid entity or snapshot payload.
+    #[error("invalid snapshot data: {0}")]
+    InvalidSnapshot(String),
+}
+
+/// High-level render command emitted by `cgame` for the engine renderer (native Z-up space).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CGameRenderEvent {
+    /// Update the active first-person or spectator camera pose and field of view.
+    CameraUpdate {
+        /// Camera world origin in native id Tech 3 Z-up Quake units.
+        origin: Vec3,
+        /// Camera view angles `[pitch, yaw, roll]` in degrees.
+        angles_deg: Vec3,
+        /// Horizontal field of view in degrees.
+        fov_x_deg: f32,
+        /// Smooth lean factor in `-1.0..=1.0`.
+        leanf: f32,
+        /// Whether first-person scope overlay is active.
+        scoped: bool,
+    },
+    /// Sync interpolated world entity transform and model state.
+    EntitySync {
+        /// Networked entity index.
+        entity_num: i32,
+        /// Interpolated world origin (Z-up).
+        origin: Vec3,
+        /// Interpolated world angles `[pitch, yaw, roll]` in degrees.
+        angles_deg: Vec3,
+        /// Inline BSP brush model index (`*1`, `*2`, ...) if this entity is a brush mover.
+        inline_model: Option<usize>,
+        /// Resolved model path from `CS_MODELS`, if any.
+        model_path: Option<String>,
+        /// Active weapon ID on this entity, if applicable.
+        weapon: Option<WeaponId>,
+        /// Entity type (`entityType_t`).
+        e_type: i32,
+    },
+    /// Update first-person weapon viewmodel transform and visual meters.
+    ViewModelUpdate {
+        /// Active weapon.
+        weapon: WeaponId,
+        /// Model path for the active weapon viewmodel.
+        model_path: String,
+        /// Local position offset (bob + recoil) in view space.
+        offset: Vec3,
+        /// Local angular offset `[pitch, yaw, roll]` (sway + recoil) in degrees.
+        angles_deg: Vec3,
+        /// Normalized overheat bar in `0.0..=1.0`.
+        overheat: f32,
+        /// Normalized reload progress in `0.0..=1.0` (`None` when not reloading).
+        reload_progress: Option<f32>,
+        /// Current crosshair spread radius in virtual pixels.
+        crosshair_spread: f32,
+    },
+}
+
+/// Spatial audio playback command emitted by `cgame`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CGameAudioEvent {
+    /// Positional 3D sound effect emitted in world space.
+    Spatial {
+        /// Sound asset path (e.g. `"sound/weapons/mp40/mp40_fire.wav"`).
+        sound_path: String,
+        /// Source world origin (Z-up).
+        origin: Vec3,
+        /// Associated entity index, if attached to a moving entity.
+        entity_num: Option<i32>,
+        /// Normalized volume (`0.0..=1.0`).
+        volume: f32,
+        /// Attenuation radius in Quake units.
+        max_distance: f32,
+    },
+    /// Non-positional 2D sound (announcer, UI click, global pickup, global team alert).
+    Global {
+        /// Sound asset path.
+        sound_path: String,
+        /// Normalized volume (`0.0..=1.0`).
+        volume: f32,
+    },
+    /// Looping ambient or entity sound update (e.g. flamethrower, tank engine, dynamite beep).
+    Looping {
+        /// Source entity index.
+        entity_num: i32,
+        /// Sound asset path.
+        sound_path: String,
+        /// Source world origin (Z-up).
+        origin: Vec3,
+    },
+    /// Stop active streaming or looping sound on an entity.
+    StopEntity {
+        /// Target entity index.
+        entity_num: i32,
+    },
+}
+
+/// Visual effect category emitted for the particle / shader VFX backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VfxKind {
+    /// Weapon muzzle flash burst.
+    MuzzleFlash,
+    /// Bullet tracer line from muzzle to impact.
+    BulletTracer,
+    /// High-energy rail / sniper trail.
+    RailTrail,
+    /// Impact sparks against metal or stone.
+    ImpactSparks,
+    /// Blood puff on flesh impact.
+    BloodImpact,
+    /// Explosive fireball + shockwave (grenade, panzerfaust, dynamite, satchel, mortar).
+    Explosion,
+    /// Mortar shell earth/debris plume.
+    MortarBlast,
+    /// Smoke cloud (Covert Ops smoke grenade, airstrike marker, or explosion smoke).
+    SmokePlume,
+    /// Flamethrower jet burst.
+    FlameStream,
+    /// Water splash ring.
+    WaterSplash,
+    /// Player gibs burst.
+    Gibs,
+    /// Ejected brass shell casing.
+    BrassEject,
+}
+
+/// Particle / VFX spawn command emitted by `cgame` (native Z-up space).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameVfxEvent {
+    /// Effect classification.
+    pub kind: VfxKind,
+    /// Primary world origin (Z-up).
+    pub origin: Vec3,
+    /// Surface normal, direction vector, or secondary target endpoint (e.g. tracer end).
+    pub direction_or_end: Vec3,
+    /// Effect radius or scale multiplier.
+    pub scale: f32,
+    /// Optional RGBA tint color (`0.0..=1.0`).
+    pub color: [f32; 4],
+    /// Optional effect duration in milliseconds (`0` = one-shot).
+    pub duration_ms: i32,
+}
+
+/// Persistent world surface decal kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DecalKind {
+    /// Standard bullet hole on stone/wood/concrete.
+    BulletHole,
+    /// Metallic bullet scorch / dent.
+    BulletHoleMetal,
+    /// Explosive blast scorch mark.
+    BlastScorch,
+    /// Blood splatter decal.
+    BloodSplatter,
+    /// Footstep print (snow/mud).
+    Footprint,
+}
+
+/// World-projected decal command emitted by `cgame`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameDecalEvent {
+    /// Decal type.
+    pub kind: DecalKind,
+    /// Impact point in native Z-up world coordinates.
+    pub origin: Vec3,
+    /// Outward surface normal.
+    pub normal: Vec3,
+    /// Decal radius in Quake units.
+    pub radius: f32,
+}
+
+/// Transient dynamic combat light command emitted by `cgame`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CGameLightEvent {
+    /// Light world origin (Z-up).
+    pub origin: Vec3,
+    /// Linear RGB color (`0.0..=1.0`).
+    pub color: [f32; 3],
+    /// Light radius in Quake units.
+    pub radius: f32,
+    /// Lifetime in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Killfeed / obituary record emitted on `EV_OBITUARY`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CGameKillFeedEntry {
+    /// Server timestamp when the kill occurred.
+    pub timestamp_ms: i32,
+    /// Attacker client slot (`None` for world / environment deaths).
+    pub attacker_client_num: Option<i32>,
+    /// Attacker display name (`None` for world deaths).
+    pub attacker_name: Option<String>,
+    /// Victim client slot.
+    pub victim_client_num: i32,
+    /// Victim display name.
+    pub victim_name: String,
+    /// Means of death (`MOD_*`).
+    pub means_of_death: MeansOfDeath,
+    /// Whether attacker and victim are the same client.
+    pub is_suicide: bool,
+}
+
+/// HUD alert / centerprint / objective notification emitted by `cgame`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CGameHudAlert {
+    /// Alert priority / display slot.
+    pub channel: HudAlertChannel,
+    /// Alert text (may contain Quake color codes).
+    pub message: String,
+    /// Associated team, if team-colored.
+    pub team: Option<Team>,
+    /// Display duration in milliseconds.
+    pub duration_ms: i32,
+}
+
+/// Target HUD channel for [`CGameHudAlert`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum HudAlertChannel {
+    /// Center-screen banner (`cp`).
+    CenterPrint,
+    /// Top-left popup notification (`cpm`).
+    Popup,
+    /// Objective status announcement (dynamite planted/defused, spawn captured).
+    Objective,
+    /// Chat / console print line.
+    Chat,
+}
+
+/// Aggregated typed output produced by a single `cgame` frame or event batch.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CGameOutput {
+    /// Render scene updates (camera, entities, viewmodel).
+    pub render: Vec<CGameRenderEvent>,
+    /// Spatial and global audio commands.
+    pub audio: Vec<CGameAudioEvent>,
+    /// Particle / VFX spawn commands.
+    pub vfx: Vec<CGameVfxEvent>,
+    /// Surface decal projection commands.
+    pub decals: Vec<CGameDecalEvent>,
+    /// Transient dynamic combat lights.
+    pub lights: Vec<CGameLightEvent>,
+    /// Newly recorded obituary / killfeed entries.
+    pub kill_feed: Vec<CGameKillFeedEntry>,
+    /// HUD notifications and alerts.
+    pub alerts: Vec<CGameHudAlert>,
+    /// Reliable client commands to queue to the server (e.g. `team`, `class`, `vote`).
+    pub client_commands: Vec<String>,
+}
+
+impl CGameOutput {
+    /// Create an empty [`CGameOutput`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` if no events or commands were emitted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.render.is_empty()
+            && self.audio.is_empty()
+            && self.vfx.is_empty()
+            && self.decals.is_empty()
+            && self.lights.is_empty()
+            && self.kill_feed.is_empty()
+            && self.alerts.is_empty()
+            && self.client_commands.is_empty()
+    }
+
+    /// Append all events from `other` into `self`.
+    pub fn extend(&mut self, mut other: Self) {
+        self.render.append(&mut other.render);
+        self.audio.append(&mut other.audio);
+        self.vfx.append(&mut other.vfx);
+        self.decals.append(&mut other.decals);
+        self.lights.append(&mut other.lights);
+        self.kill_feed.append(&mut other.kill_feed);
+        self.alerts.append(&mut other.alerts);
+        self.client_commands.append(&mut other.client_commands);
+    }
+}
+
+/// Engine services exposed to [`CGameModule`] (ADR #2 syscall boundary).
+///
+/// Implemented by `etgold-client` (or headless test harnesses like [`RecordingEngineApi`]).
+pub trait ClientEngineApi {
+    /// Current client simulation timestamp in milliseconds.
+    fn server_time_ms(&self) -> i32;
+
+    /// Read a cvar value by name, if present.
+    fn get_cvar(&self, name: &str) -> Option<String>;
+
+    /// Set a cvar value by name.
+    fn set_cvar(&mut self, name: &str, value: &str);
+
+    /// Read a server configstring by index (`0..1024`).
+    fn get_configstring(&self, index: u16) -> Option<&str>;
+
+    /// Access the loaded world BSP [`ClipMap`] for movement prediction and traces.
+    fn clipmap(&self) -> &ClipMap;
+
+    /// Sweep a box trace against static world geometry.
+    fn box_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+    ) -> TraceResult {
+        self.clipmap()
+            .box_trace(start, end, mins, maxs, 0, content_mask)
+    }
+
+    /// Query combined `CONTENTS_*` flags at a Z-up world point.
+    fn point_contents(&self, point: Vec3) -> u32 {
+        self.clipmap().point_contents(point, 0)
+    }
+
+    /// Queue a reliable client command to send to the server (`clc_clientCommand`).
+    fn send_client_command(&mut self, command: &str);
+
+    /// Submit a frame's typed [`CGameOutput`] to engine subsystems (renderer, audio, VFX, UI).
+    fn submit_output(&mut self, output: CGameOutput);
+}
+
+/// Input bundle passed into [`CGameModule::frame`] each render/simulation frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CGameFrameInput {
+    /// Target client render/interpolation time in server milliseconds (`cg.time`).
+    pub cg_time_ms: i32,
+    /// Frame delta time in seconds for viewmodel springs and animations.
+    pub dt_sec: f32,
+    /// Raw look angular delta `[delta_pitch, delta_yaw]` in degrees for weapon sway.
+    pub look_delta_deg: Vec2,
+    /// Base player FOV (`cg_fov`, default `90.0`).
+    pub base_fov_deg: f32,
+}
+
+impl Default for CGameFrameInput {
+    fn default() -> Self {
+        Self {
+            cg_time_ms: 0,
+            dt_sec: 1.0 / 60.0,
+            look_delta_deg: Vec2::ZERO,
+            base_fov_deg: 90.0,
+        }
+    }
+}
+
+/// Core `cgame` module trait separating game rules from engine host (`vmMain` analogue).
+pub trait CGameModule {
+    /// Initialize module state for a new level / connection.
+    fn init(&mut self, engine: &mut dyn ClientEngineApi) -> Result<(), CGameError>;
+
+    /// Reset and release level-scoped module state.
+    fn shutdown(&mut self);
+
+    /// Apply an initial `svc_gamestate` (configstrings, client number, baselines).
+    fn on_gamestate(&mut self, gamestate: &Gamestate) -> Result<(), CGameError>;
+
+    /// Apply a single updated configstring (`cs <index> <value>`).
+    fn on_configstring(&mut self, index: u16, value: &str) -> Result<(), CGameError>;
+
+    /// Process a reliable server command string (`svc_serverCommand`).
+    fn on_server_command(&mut self, command: &str) -> Result<CGameOutput, CGameError>;
+
+    /// Ingest a newly decoded world snapshot (`svc_snapshot`).
+    fn on_snapshot(&mut self, snapshot: Snapshot) -> Result<(), CGameError>;
+
+    /// Record a newly sampled local `UserCmd` into the prediction ring buffer.
+    fn push_usercmd(&mut self, cmd: UserCmd) -> i32;
+
+    /// Advance interpolation, client-side prediction, weapon viewmodel, class HUD state,
+    /// and event dispatch for a single frame, returning all emitted engine outputs.
+    fn frame(
+        &mut self,
+        engine: &mut dyn ClientEngineApi,
+        input: CGameFrameInput,
+    ) -> Result<CGameOutput, CGameError>;
+
+    /// Borrow the latest interpolated visible entities from the most recent frame.
+    fn interpolated_entities(&self) -> &[InterpolatedEntity];
+}
+
+/// Headless in-memory [`ClientEngineApi`] implementation for unit/integration tests and tools.
+#[derive(Debug, Clone)]
+pub struct RecordingEngineApi {
+    /// Simulated server time in milliseconds.
+    pub time_ms: i32,
+    /// World collision map.
+    pub clipmap: ClipMap,
+    /// Cvar key/value table.
+    pub cvars: BTreeMap<String, String>,
+    /// Configstring table.
+    pub configstrings: BTreeMap<u16, String>,
+    /// Captured reliable client commands.
+    pub sent_commands: Vec<String>,
+    /// Captured frame outputs submitted via [`ClientEngineApi::submit_output`].
+    pub submitted_outputs: Vec<CGameOutput>,
+}
+
+impl Default for RecordingEngineApi {
+    fn default() -> Self {
+        Self::new(ClipMap::empty())
+    }
+}
+
+impl RecordingEngineApi {
+    /// Construct a new [`RecordingEngineApi`] wrapping `clipmap`.
+    #[must_use]
+    pub fn new(clipmap: ClipMap) -> Self {
+        Self {
+            time_ms: 0,
+            clipmap,
+            cvars: BTreeMap::new(),
+            configstrings: BTreeMap::new(),
+            sent_commands: Vec::new(),
+            submitted_outputs: Vec::new(),
+        }
+    }
+}
+
+impl ClientEngineApi for RecordingEngineApi {
+    fn server_time_ms(&self) -> i32 {
+        self.time_ms
+    }
+
+    fn get_cvar(&self, name: &str) -> Option<String> {
+        self.cvars.get(name).cloned()
+    }
+
+    fn set_cvar(&mut self, name: &str, value: &str) {
+        self.cvars.insert(name.to_owned(), value.to_owned());
+    }
+
+    fn get_configstring(&self, index: u16) -> Option<&str> {
+        self.configstrings.get(&index).map(String::as_str)
+    }
+
+    fn clipmap(&self) -> &ClipMap {
+        &self.clipmap
+    }
+
+    fn send_client_command(&mut self, command: &str) {
+        self.sent_commands.push(command.to_owned());
+    }
+
+    fn submit_output(&mut self, output: CGameOutput) {
+        self.submitted_outputs.push(output);
+    }
+}
