@@ -5,7 +5,9 @@
 pub mod browser;
 pub mod connection;
 pub mod console;
+pub mod credits;
 pub mod hud;
+pub mod irc;
 pub mod limbo;
 pub mod quickmessage;
 pub mod scoreboard;
@@ -45,6 +47,7 @@ impl Plugin for EtUiPlugin {
             app.add_plugins(EguiPlugin::default());
         }
         app.add_plugins(connection::ConnectionUiPlugin);
+        app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
         app.add_plugins(quickmessage::QuickMessagePlugin);
 
         app.init_state::<UiScreen>()

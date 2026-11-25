@@ -1,0 +1,107 @@
+# ETGold client UI - German (cl_lang de).
+msgid ""
+msgstr ""
+"Project-Id-Version: ETGold\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "PLAY ONLINE — SERVER BROWSER"
+msgstr "ONLINE SPIELEN — SERVERBROWSER"
+
+msgid "LOCAL MAP EXPLORER (IN-GAME)"
+msgstr "LOKALER KARTEN-EXPLORER (IM SPIEL)"
+
+msgid "SETTINGS & ETCONFIG.CFG IMPORT"
+msgstr "EINSTELLUNGEN & ETCONFIG.CFG-IMPORT"
+
+msgid "GAME DATA FOLDER WIZARD"
+msgstr "ASSISTENT FÜR SPIELDATEN-ORDNER"
+
+msgid "DROP-DOWN CONSOLE (~)"
+msgstr "KONSOLE (~)"
+
+msgid "QUIT TO DESKTOP"
+msgstr "ZUM DESKTOP BEENDEN"
+
+msgid "CREDITS"
+msgstr "MITWIRKENDE"
+
+msgid "CHANGELOG"
+msgstr "ÄNDERUNGEN"
+
+msgid "IRC CHAT"
+msgstr "IRC-CHAT"
+
+msgid "Language"
+msgstr "Sprache"
+
+msgid "Close"
+msgstr "Schließen"
+
+msgid "Connect"
+msgstr "Verbinden"
+
+msgid "Disconnect"
+msgstr "Trennen"
+
+msgid "Send"
+msgstr "Senden"
+
+msgid "Not connected."
+msgstr "Nicht verbunden."
+
+msgid "Server"
+msgstr "Server"
+
+msgid "Channel"
+msgstr "Kanal"
+
+msgid "Nickname"
+msgstr "Spitzname"
+
+msgid "%d new message"
+msgid_plural "%d new messages"
+msgstr[0] "%d neue Nachricht"
+msgstr[1] "%d neue Nachrichten"
+
+msgid "UPDATE AVAILABLE"
+msgstr "UPDATE VERFÜGBAR"
+
+msgid "ETGold %s is available (you are running %s)."
+msgstr "ETGold %s ist verfügbar (installiert ist %s)."
+
+msgid "Open release page"
+msgstr "Release-Seite öffnen"
+
+msgid "Dismiss"
+msgstr "Ausblenden"
+
+msgid "Message of the day"
+msgstr "Nachricht des Tages"
+
+msgid "ETGOLD CRASHED LAST TIME"
+msgstr "ETGOLD IST ZULETZT ABGESTÜRZT"
+
+msgid "Use safe settings"
+msgstr "Sichere Einstellungen verwenden"
+
+msgid "Keep my settings"
+msgstr "Meine Einstellungen behalten"
+
+msgid "A crash report was saved to:"
+msgstr "Ein Absturzbericht wurde gespeichert unter:"
+
+msgid "Open folder"
+msgstr "Ordner öffnen"
+
+msgid "Programming"
+msgstr "Programmierung"
+
+msgid "Based on"
+msgstr "Basiert auf"
+
+msgid "Special thanks"
+msgstr "Besonderer Dank"
