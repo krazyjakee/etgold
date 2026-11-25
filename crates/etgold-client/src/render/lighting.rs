@@ -1,0 +1,512 @@
+//! Hybrid Lighting Pipeline: baked IBSP v47 HDR lightmaps, volumetric lightgrid sampling,
+//! real-time directional sun with Cascaded Shadow Maps, and budgeted static point lights.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use etgold_bsp::{BspEntity, BspLightmap, BspMap, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH};
+use etgold_shader::{ShaderLibrary, SunLightDef};
+
+use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
+use super::presets::RenderSettings;
+
+/// Default overbright calibration scale when converting Quake 3 RGB8 lightmaps to linear HDR.
+pub const DEFAULT_LIGHTMAP_OVERBRIGHT: f32 = 1.8;
+
+/// Maximum number of static world point lights spawned from BSP entities at Ultra quality.
+pub const MAX_STATIC_POINT_LIGHTS: usize = 32;
+
+/// Marker component for all entities spawned as part of the currently loaded map so they can
+/// be cleanly despawned on map change.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct MapEntity;
+
+/// Component attached to the map's primary directional sun light storing its calibrated base
+/// illuminance for live preset scaling.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct MapSunLight {
+    /// Calibrated base illuminance in lux before preset multiplier.
+    pub base_illuminance: f32,
+}
+
+/// Component attached to static world atmospheric point lights with their priority budget rank.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct MapPointLight {
+    /// Priority rank (`0` = highest priority); hidden when `budget_rank >= preset.max_point_lights`.
+    pub budget_rank: usize,
+}
+
+/// Convert a single sRGB/gamma-encoded Quake 3 lightmap RGB8 texel into linear HDR RGB.
+///
+/// Preserves bounced global illumination hue while applying `overbright_scale` so baked GI
+/// meshes integrate cleanly with Bevy's HDR pipeline and tonemapping.
+#[inline]
+#[must_use]
+pub fn lightmap_texel_to_linear_hdr(rgb: [u8; 3], overbright_scale: f32) -> [f32; 3] {
+    let scale = overbright_scale.max(0.0);
+    [
+        (f32::from(rgb[0]) / 255.0).powf(2.2) * scale,
+        (f32::from(rgb[1]) / 255.0).powf(2.2) * scale,
+        (f32::from(rgb[2]) / 255.0).powf(2.2) * scale,
+    ]
+}
+
+/// Encode an IEEE 754 `f32` into an IEEE 754 binary16 (`f16`) bit pattern for `Rgba16Float`
+/// GPU textures without requiring an external crate.
+#[must_use]
+pub fn f32_to_f16_bits(value: f32) -> u16 {
+    let bits = value.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mantissa = bits & 0x007F_FFFF;
+
+    if exp == 255 {
+        // Inf or NaN
+        return if mantissa == 0 {
+            sign | 0x7C00
+        } else {
+            sign | 0x7E00 | ((mantissa >> 13) as u16).max(1)
+        };
+    }
+
+    let unbiased = exp - 127;
+    if unbiased > 15 {
+        // Overflow -> clamp to max finite f16 (65504.0) to avoid HDR infinities in lightmaps.
+        return sign | 0x7BFF;
+    }
+    if unbiased < -14 {
+        // Subnormal or underflow to zero.
+        if unbiased < -24 {
+            return sign;
+        }
+        let full_mantissa = mantissa | 0x0080_0000;
+        let shift = (-14 - unbiased) as u32 + 13;
+        let sub = (full_mantissa >> shift) as u16;
+        return sign | sub;
+    }
+
+    let half_exp = ((unbiased + 15) as u16) << 10;
+    let half_mantissa = (mantissa >> 13) as u16;
+    // Round-to-nearest-even for the truncated lower 13 bits.
+    let round_bit = (mantissa >> 12) & 1;
+    let sticky = mantissa & 0x0FFF;
+    let rounded = if round_bit == 1 && (sticky != 0 || (half_mantissa & 1) == 1) {
+        (half_exp | half_mantissa).wrapping_add(1)
+    } else {
+        half_exp | half_mantissa
+    };
+    sign | rounded
+}
+
+/// Decode a single 128×128 IBSP v47 RGB8 [`BspLightmap`] slab into a filterable linear HDR
+/// `Rgba16Float` Bevy [`Image`] with linear clamp-to-edge sampling.
+#[must_use]
+pub fn decode_bsp_lightmap(lightmap: &BspLightmap, overbright_scale: f32) -> Image {
+    let pixel_count = LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT;
+    let mut bytes = Vec::with_capacity(pixel_count * 8);
+    let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
+
+    for idx in 0..pixel_count {
+        let base = idx * 3;
+        let rgb = if base + 3 <= lightmap.data.len() {
+            [
+                lightmap.data[base],
+                lightmap.data[base + 1],
+                lightmap.data[base + 2],
+            ]
+        } else {
+            [255, 255, 255]
+        };
+
+        let linear = lightmap_texel_to_linear_hdr(rgb, overbright_scale);
+        bytes.extend_from_slice(&f32_to_f16_bits(linear[0]).to_le_bytes());
+        bytes.extend_from_slice(&f32_to_f16_bits(linear[1]).to_le_bytes());
+        bytes.extend_from_slice(&f32_to_f16_bits(linear[2]).to_le_bytes());
+        bytes.extend_from_slice(&one_f16);
+    }
+
+    let mut image = Image::new(
+        Extent3d {
+            width: LIGHTMAP_WIDTH as u32,
+            height: LIGHTMAP_HEIGHT as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: Some("bsp_lightmap_sampler".to_owned()),
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..Default::default()
+    });
+    image
+}
+
+/// Decode all internal 128×128 lightmap slabs from a [`BspMap`] into GPU-ready Bevy [`Image`] handles.
+pub fn decode_all_bsp_lightmaps(
+    bsp: &BspMap,
+    images: &mut Assets<Image>,
+    overbright_scale: f32,
+) -> Vec<Handle<Image>> {
+    bsp.lightmaps
+        .iter()
+        .map(|lm| images.add(decode_bsp_lightmap(lm, overbright_scale)))
+        .collect()
+}
+
+/// Sample the BSP volumetric lightgrid at a native id Tech 3 Z-up position (`et_pos`)
+/// and return a Bevy [`Color`] for lighting dynamic entities, weapons, and player models.
+#[must_use]
+pub fn sample_lightgrid_color(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
+    if bsp.light_grid.is_empty() {
+        return Color::srgb(0.65, 0.65, 0.65);
+    }
+
+    let sample = bsp.sample_lightgrid(et_pos);
+    let combined = sample.ambient + sample.directed * 0.5;
+    if combined.length_squared() <= 1e-6 {
+        return Color::srgb(0.35, 0.35, 0.35);
+    }
+
+    Color::srgb(
+        combined.x.clamp(0.0, 1.0),
+        combined.y.clamp(0.0, 1.0),
+        combined.z.clamp(0.0, 1.0),
+    )
+}
+
+/// Sample the BSP volumetric lightgrid at a Bevy Y-up world position, returning both the
+/// combined tint [`Color`] and primary incoming light direction in Bevy Y-up space.
+#[must_use]
+pub fn sample_lightgrid_bevy(bsp: &BspMap, bevy_pos: Vec3) -> (Color, Vec3) {
+    let et_pos = bevy_to_et_pos(bevy_pos);
+    let sample = bsp.sample_lightgrid(et_pos);
+    let color = sample_lightgrid_color(bsp, et_pos);
+    let dir_bevy = et_to_bevy_normal(sample.direction);
+    let safe_dir = if dir_bevy.length_squared() > 1e-6 {
+        dir_bevy
+    } else {
+        Vec3::Y
+    };
+    (color, safe_dir)
+}
+
+/// Locate the directional sun definition (`q3map_sun` / `q3map_sunExt`) for a [`BspMap`]
+/// by inspecting sky shaders referenced by the map in [`ShaderLibrary`].
+#[must_use]
+pub fn find_map_sun_light(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<SunLightDef> {
+    // First pass: check shaders actually referenced by this BSP.
+    for bsp_shader in &bsp.shaders {
+        if let Some(def) = shaders.get(&bsp_shader.name)
+            && def.is_sky()
+            && let Some(sun) = def.sun_light
+        {
+            return Some(sun);
+        }
+    }
+
+    // Second pass: check any referenced shader with a sun definition even if missing surfaceparm sky.
+    for bsp_shader in &bsp.shaders {
+        if let Some(def) = shaders.get(&bsp_shader.name)
+            && let Some(sun) = def.sun_light
+        {
+            return Some(sun);
+        }
+    }
+
+    None
+}
+
+/// Build a Bevy [`Transform`] whose forward direction (`-Z`) points along incoming sun rays
+/// originating from `sun_dir_zup` (id Tech 3 vector pointing *toward* the sun).
+#[must_use]
+pub fn sun_transform_from_zup_dir(sun_dir_zup: glam::Vec3) -> Transform {
+    let toward_sun = et_to_bevy_normal(sun_dir_zup);
+    let dir = if toward_sun.length_squared() > 1e-6 {
+        toward_sun
+    } else {
+        Vec3::new(0.4, 0.85, 0.35).normalize()
+    };
+    let up = if dir.y.abs() > 0.98 { Vec3::X } else { Vec3::Y };
+    Transform::from_translation(dir * 100.0).looking_at(Vec3::ZERO, up)
+}
+
+/// Candidate static point light extracted from BSP entity definitions.
+#[derive(Debug, Clone, Copy)]
+struct StaticLightCandidate {
+    origin_et: glam::Vec3,
+    color_rgb: [f32; 3],
+    radius_et: f32,
+    priority: f32,
+}
+
+/// Scan `bsp.entities` for static world light emitters (`light`, `corona`, torches/fires)
+/// and return up to `max_lights` prioritized candidates.
+fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLightCandidate> {
+    let mut candidates = Vec::new();
+
+    for ent in &bsp.entities {
+        let Some(classname) = ent.classname() else {
+            continue;
+        };
+        let Some(origin_et) = ent.origin() else {
+            continue;
+        };
+
+        let lower = classname.to_ascii_lowercase();
+        let is_explicit_light =
+            lower == "light" || lower == "corona" || lower == "dlight" || lower == "lightjunior";
+        let is_fire_or_lamp = lower.contains("fire")
+            || lower.contains("flame")
+            || lower.contains("torch")
+            || lower.contains("campfire")
+            || lower.contains("lamp");
+
+        if !is_explicit_light && !is_fire_or_lamp {
+            continue;
+        }
+
+        let raw_intensity = ent
+            .get_f32("light")
+            .or_else(|| ent.get_f32("_light"))
+            .unwrap_or(if is_fire_or_lamp { 240.0 } else { 200.0 });
+        if raw_intensity <= 1.0 {
+            continue;
+        }
+
+        let color = parse_entity_light_color(ent, is_fire_or_lamp);
+        let radius_et = (raw_intensity * 1.35).clamp(160.0, 768.0);
+        // Prefer fire/coronas and brighter lights within our fixed pool budget.
+        let bonus = if is_fire_or_lamp || lower == "corona" {
+            1.5
+        } else {
+            1.0
+        };
+
+        candidates.push(StaticLightCandidate {
+            origin_et,
+            color_rgb: color,
+            radius_et,
+            priority: raw_intensity * bonus,
+        });
+    }
+
+    candidates.sort_by(|a, b| b.priority.total_cmp(&a.priority));
+    candidates.truncate(max_lights);
+    candidates
+}
+
+fn parse_entity_light_color(ent: &BspEntity, warm_default: bool) -> [f32; 3] {
+    if let Some(c) = ent.get_vec3("_color").or_else(|| ent.get_vec3("color")) {
+        let max_c = c.x.max(c.y).max(c.z);
+        if max_c > 1.0 {
+            return [
+                (c.x / max_c).clamp(0.0, 1.0),
+                (c.y / max_c).clamp(0.0, 1.0),
+                (c.z / max_c).clamp(0.0, 1.0),
+            ];
+        }
+        return [c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0)];
+    }
+
+    if warm_default {
+        [1.0, 0.68, 0.34]
+    } else {
+        [1.0, 0.93, 0.82]
+    }
+}
+
+/// Spawn the complete hybrid lighting setup for a loaded [`BspMap`]:
+/// - Calibrated real-time [`DirectionalLight`] with Cascaded Shadow Maps derived from `q3map_sun`
+/// - Budgeted pool of subtle atmospheric [`PointLight`]s from BSP entities
+/// - Updated [`GlobalAmbientLight`] and [`DirectionalLightShadowMap`]
+///
+/// Returns the list of spawned light entity IDs.
+pub fn spawn_map_lighting(
+    commands: &mut Commands,
+    bsp: &BspMap,
+    shaders: &ShaderLibrary,
+    settings: &RenderSettings,
+    ambient: &mut GlobalAmbientLight,
+    shadow_map: &mut DirectionalLightShadowMap,
+) -> Vec<Entity> {
+    let profile = settings.profile();
+    let mut spawned = Vec::new();
+
+    ambient.color = Color::srgb(0.86, 0.90, 1.0);
+    ambient.brightness = profile.ambient_brightness;
+    ambient.affects_lightmapped_meshes = false;
+    shadow_map.size = profile.shadow_map_size;
+
+    // 1. Directional Sun Light with Cascaded Shadow Maps tuned for Quake-unit world scale.
+    let (sun_color, base_illuminance, sun_transform) = match find_map_sun_light(bsp, shaders) {
+        Some(sun) => {
+            let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);
+            let norm_c = if max_c > 1.0 {
+                sun.color / max_c
+            } else {
+                sun.color
+            };
+            let color = Color::srgb(
+                norm_c.x.clamp(0.0, 1.0),
+                norm_c.y.clamp(0.0, 1.0),
+                norm_c.z.clamp(0.0, 1.0),
+            );
+            // Calibrate hybrid illuminance gently around q3map_sun intensity so dynamic shadows
+            // and PBR specular highlights pop without crushing baked lightmap shadow areas.
+            let intensity_factor = (sun.intensity / 150.0).clamp(0.5, 2.0);
+            let base_lux = 11_000.0 * intensity_factor;
+            let transform = sun_transform_from_zup_dir(sun.sun_direction_zup());
+            tracing::info!(
+                yaw = sun.yaw_deg,
+                pitch = sun.pitch_deg,
+                intensity = sun.intensity,
+                base_lux,
+                "spawned map directional sun from q3map_sun"
+            );
+            (color, base_lux, transform)
+        }
+        None => {
+            let default_dir = glam::Vec3::new(0.45, 0.35, 0.82).normalize();
+            (
+                Color::srgb(1.0, 0.96, 0.88),
+                9_000.0,
+                sun_transform_from_zup_dir(default_dir),
+            )
+        }
+    };
+
+    let cascade_config = CascadeShadowConfigBuilder {
+        num_cascades: 4,
+        minimum_distance: 4.0,
+        first_cascade_far_bound: 384.0,
+        maximum_distance: 4096.0,
+        overlap_proportion: 0.2,
+    }
+    .build();
+
+    let sun_entity = commands
+        .spawn((
+            Name::new("MapSunLight"),
+            MapEntity,
+            MapSunLight { base_illuminance },
+            DirectionalLight {
+                color: sun_color,
+                illuminance: base_illuminance * profile.sun_illuminance_scale,
+                shadow_maps_enabled: profile.directional_shadows,
+                // Baked BSP lightmaps supply diffuse GI & baked shadows; keep real-time sun
+                // driving specular highlights, dynamic models, and crisp CSM shadows without
+                // double-darkening lightmapped worldspawn geometry.
+                affects_lightmapped_mesh_diffuse: false,
+                shadow_depth_bias: 0.4,
+                shadow_normal_bias: 2.5,
+                ..default()
+            },
+            cascade_config,
+            sun_transform,
+        ))
+        .id();
+    spawned.push(sun_entity);
+
+    // 2. Budgeted pool of subtle atmospheric PointLights from BSP entities.
+    let candidates = extract_static_point_lights(bsp, MAX_STATIC_POINT_LIGHTS);
+    for (rank, light) in candidates.into_iter().enumerate() {
+        let vis = if rank < profile.max_point_lights {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        let pos_bevy = et_to_bevy_pos(light.origin_et);
+        // Scale luminous power to Quake units (1m ≈ 36 Quake units -> distance^2 is ~1300x larger).
+        let lumens = (light.radius_et * light.radius_et * 18.0).clamp(150_000.0, 4_500_000.0);
+
+        let entity = commands
+            .spawn((
+                Name::new(format!("MapPointLight_{rank}")),
+                MapEntity,
+                MapPointLight { budget_rank: rank },
+                PointLight {
+                    color: Color::srgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]),
+                    intensity: lumens,
+                    range: light.radius_et,
+                    radius: 8.0,
+                    shadow_maps_enabled: false,
+                    affects_lightmapped_mesh_diffuse: false,
+                    ..default()
+                },
+                Transform::from_translation(pos_bevy),
+                vis,
+            ))
+            .id();
+        spawned.push(entity);
+    }
+
+    spawned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_bsp::LIGHTMAP_BYTES;
+
+    #[test]
+    fn f32_to_f16_bits_encodes_key_values_accurately() {
+        assert_eq!(f32_to_f16_bits(0.0), 0x0000);
+        assert_eq!(f32_to_f16_bits(1.0), 0x3C00);
+        assert_eq!(f32_to_f16_bits(2.0), 0x4000);
+        assert_eq!(f32_to_f16_bits(0.5), 0x3800);
+        assert_eq!(f32_to_f16_bits(-1.0), 0xBC00);
+        // Clamps overflow cleanly instead of emitting +Inf.
+        assert_eq!(f32_to_f16_bits(100_000.0), 0x7BFF);
+    }
+
+    #[test]
+    fn lightmap_hdr_conversion_preserves_monotonicity_and_overbright() {
+        let black = lightmap_texel_to_linear_hdr([0, 0, 0], DEFAULT_LIGHTMAP_OVERBRIGHT);
+        let mid = lightmap_texel_to_linear_hdr([128, 128, 128], DEFAULT_LIGHTMAP_OVERBRIGHT);
+        let white = lightmap_texel_to_linear_hdr([255, 255, 255], DEFAULT_LIGHTMAP_OVERBRIGHT);
+
+        assert_eq!(black, [0.0, 0.0, 0.0]);
+        assert!(mid[0] > 0.0 && mid[0] < white[0]);
+        assert!((white[0] - DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-5);
+        // Gamma 2.2 linearization means 128/255 maps below 0.5 * overbright.
+        assert!(mid[0] < DEFAULT_LIGHTMAP_OVERBRIGHT * 0.5);
+    }
+
+    #[test]
+    fn decode_bsp_lightmap_produces_128x128_rgba16float_image() {
+        let lm = BspLightmap {
+            data: vec![128; LIGHTMAP_BYTES],
+        };
+        let img = decode_bsp_lightmap(&lm, 2.0);
+        assert_eq!(img.texture_descriptor.size.width, LIGHTMAP_WIDTH as u32);
+        assert_eq!(img.texture_descriptor.size.height, LIGHTMAP_HEIGHT as u32);
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(
+            img.data.as_ref().map(Vec::len),
+            Some(LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT * 8)
+        );
+    }
+
+    #[test]
+    fn sun_transform_points_incoming_rays_from_sun_toward_origin() {
+        // Sun directly overhead (+Z in ET -> +Y in Bevy) shines straight down (-Y in Bevy).
+        let t = sun_transform_from_zup_dir(glam::Vec3::Z);
+        let light_ray_dir = t.forward().as_vec3();
+        assert!((light_ray_dir - Vec3::NEG_Y).length() < 1e-4);
+
+        // Sun in East (+X in ET -> +X in Bevy) shines West (-X in Bevy).
+        let t_east = sun_transform_from_zup_dir(glam::Vec3::X);
+        let ray_east = t_east.forward().as_vec3();
+        assert!((ray_east - Vec3::NEG_X).length() < 1e-4);
+    }
+}
