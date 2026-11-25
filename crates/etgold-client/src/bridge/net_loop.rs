@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
+    CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
     DecalKind as CgDecalKind, VfxKind, events::et_events_base,
 };
 use etgold_cvar::{CmdArgs, CvarRegistry};
@@ -34,7 +34,7 @@ use super::ClientGameSession;
 use super::download::{missing_downloads, missing_pak_names, referenced_paks};
 use super::viewmodels;
 use crate::ui::connection::{ConnectionUiState, classify_drop};
-use crate::audio::{AudioBus, PlaySoundEvent, et_pos_to_bevy};
+use crate::audio::{PlaySoundEvent, et_pos_to_bevy};
 use crate::input::InputState;
 use crate::render::{LoadMapRequest, LoadedMapAssets};
 use crate::ui::console::ConsolePrintEvent;
@@ -208,38 +208,6 @@ pub fn normalize_map_name(name: &str) -> String {
     base.strip_suffix(".bsp").unwrap_or(base).to_owned()
 }
 
-/// Turns a `vchat` / `vtchat` / `vbchat` server command (`CG_VoiceChat`) into a voice sound.
-///
-/// Layout: `<cmd> <voiceOnly> <clientNum> <id> [x y z] <random> <vsayNum> <custom>`, where the
-/// origin is only present for team / buddy chat (`mode != SAY_ALL`).
-#[must_use]
-pub fn parse_voice_chat(command: &str) -> Option<PlaySoundEvent> {
-    let args = CmdArgs::tokenize(command);
-    let team_only = match args.argv(0) {
-        "vchat" => false,
-        "vtchat" | "vbchat" => true,
-        _ => return None,
-    };
-    let voice_id = args.argv(3);
-    if voice_id.is_empty() {
-        return None;
-    }
-    let sender_pos = if team_only {
-        let coord = |n: usize| args.argv(n).parse::<f32>().ok();
-        match (coord(4), coord(5), coord(6)) {
-            (Some(x), Some(y), Some(z)) => Some(et_pos_to_bevy(glam::Vec3::new(x, y, z))),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    Some(PlaySoundEvent::Vsay {
-        voice_id: voice_id.to_owned(),
-        sender_pos,
-        team_only,
-    })
-}
-
 /// Splits `[-4|-6] <target>` console arguments.
 fn family_and_target(args: &CmdArgs) -> (AddressFamily, Option<String>) {
     let first = args.argv(1);
@@ -409,7 +377,7 @@ pub fn net_receive_system(
     mut netgraph: ResMut<NetGraphHistory>,
     mut browser: ResMut<ServerBrowserState>,
     mut load_map: MessageWriter<LoadMapRequest>,
-    mut sounds: MessageWriter<PlaySoundEvent>,
+    mut music: MessageWriter<crate::audio::MusicCommand>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut connection_ui: ResMut<ConnectionUiState>,
 ) {
@@ -448,6 +416,9 @@ pub fn net_receive_system(
                     info!(?profile, "server protocol dialect detected");
                 }
                 ClientEvent::Gamestate(gs) => {
+                    for m in crate::audio::music_from_configstrings(&gs.configstrings) {
+                        music.write(m);
+                    }
                     let mut engine = CvarEngine {
                         cvars: &cvars.0,
                         clipmap: ClipMap::empty(),
@@ -506,8 +477,8 @@ pub fn net_receive_system(
                     load_map.write(LoadMapRequest { map_name: map });
                 }
                 ClientEvent::ServerCommand { command, .. } => {
-                    if let Some(voice) = parse_voice_chat(&command) {
-                        sounds.write(voice);
+                    if let Some(m) = crate::audio::parse_music_server_command(&command) {
+                        music.write(m);
                     }
                     match session.cgame.on_server_command(&command) {
                         Ok(out) => session.link.pending_output.extend(out),
@@ -776,6 +747,8 @@ pub fn net_frame_system(
 /// `PostUpdate`: routes cgame audio / VFX / decal output and HUD feeds (alerts, chat, kill feed).
 pub fn route_cgame_output_system(
     frame: Res<LiveFrame>,
+    session: Res<ClientGameSession>,
+    mut voice: MessageWriter<crate::audio::VoiceChatEvent>,
     mut hud: ResMut<HudViewModel>,
     mut console: MessageWriter<ConsolePrintEvent>,
     mut sounds: MessageWriter<PlaySoundEvent>,
@@ -792,42 +765,10 @@ pub fn route_cgame_output_system(
     }
 
     for ev in &out.audio {
-        sounds.write(match ev {
-            CGameAudioEvent::Spatial {
-                sound_path,
-                origin,
-                volume,
-                max_distance,
-                ..
-            } => PlaySoundEvent::Spatial {
-                path: sound_path.clone(),
-                pos: et_pos_to_bevy(*origin),
-                volume: *volume,
-                max_distance: *max_distance,
-                bus: AudioBus::Effects,
-            },
-            CGameAudioEvent::Global { sound_path, volume } => PlaySoundEvent::Global {
-                path: sound_path.clone(),
-                volume: *volume,
-                bus: AudioBus::Effects,
-            },
-            CGameAudioEvent::Looping {
-                entity_num,
-                sound_path,
-                origin,
-            } => PlaySoundEvent::LoopingEntity {
-                entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
-                path: sound_path.clone(),
-                pos: et_pos_to_bevy(*origin),
-                active: true,
-            },
-            CGameAudioEvent::StopEntity { entity_num } => PlaySoundEvent::LoopingEntity {
-                entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
-                path: String::new(),
-                pos: Vec3::ZERO,
-                active: false,
-            },
-        });
+        sounds.write(crate::audio::play_sound_from_cgame(ev));
+    }
+    for chat in &out.voice_chat {
+        voice.write(crate::audio::VoiceChatEvent::from_cgame(chat, &session.cgame.state));
     }
 
     for ev in &out.vfx {
@@ -932,31 +873,6 @@ mod tests {
         assert!(!is_lan_address(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
         assert_eq!(normalize_map_name("maps/Oasis.bsp"), "oasis");
         assert_eq!(normalize_map_name(" goldrush "), "goldrush");
-    }
-
-    #[test]
-    fn voice_chat_commands_become_vsay_sounds() {
-        let Some(PlaySoundEvent::Vsay {
-            voice_id,
-            sender_pos,
-            team_only,
-        }) = parse_voice_chat("vtchat 0 3 Medic 100 200 300 0.5 12 \"\"")
-        else {
-            panic!("vtchat should map to a vsay sound");
-        };
-        assert_eq!(voice_id, "Medic");
-        assert!(team_only);
-        assert_eq!(sender_pos, Some(Vec3::new(100.0, 300.0, -200.0)));
-
-        assert!(matches!(
-            parse_voice_chat("vchat 0 3 Affirmative 0.5 4 \"\""),
-            Some(PlaySoundEvent::Vsay {
-                team_only: false,
-                sender_pos: None,
-                ..
-            })
-        ));
-        assert!(parse_voice_chat("chat \"hello\"").is_none());
     }
 
     #[test]
