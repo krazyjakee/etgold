@@ -24,6 +24,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{IoTaskPool, Task};
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use bevy_seedling::context::SampleRate;
 use bevy_seedling::firewheel::sample_resource::{SampleResource, SampleResourceInfo};
@@ -1064,13 +1066,37 @@ pub struct CinematicPlayerState {
     intro_checked: bool,
     active: Option<ActiveCinematic>,
     paused_menu_music: bool,
+    /// Cinematic being read / decoded off the main thread (#211).
+    pending: Option<PendingCinematic>,
+    /// Error of a `cinematic` command's background load, reported on the console.
+    load_error: Option<String>,
+    /// A `cinematic` command's playback started (closes the console).
+    command_started: bool,
+    /// The startup intro started playing (`com_introplayed 1`).
+    intro_played: bool,
+}
+
+/// `.roq` read, all audio decoded and the first video frame decoded (#211).
+struct PreparedCinematic {
+    name: String,
+    decoder: RoqDecoder,
+    audio_pcm: Option<(u16, Arc<[i16]>)>,
+}
+
+type CinematicLoadResult = Result<PreparedCinematic, String>;
+
+/// Background start of a cinematic.
+struct PendingCinematic {
+    task: Option<Task<CinematicLoadResult>>,
+    ready: Option<CinematicLoadResult>,
+    from_startup_intro: bool,
 }
 
 impl CinematicPlayerState {
-    /// Returns `true` while a full-screen cinematic is currently playing.
+    /// Returns `true` while a full-screen cinematic is currently playing (or starting).
     #[must_use]
     pub fn is_playing(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || self.pending.is_some()
     }
 
     /// Name of the currently playing cinematic, if any.
@@ -1086,6 +1112,11 @@ struct VideoMapStream {
     image: Handle<Image>,
     elapsed_secs: f32,
     next_frame_time: f32,
+}
+
+/// Normalized [`VideoMapStreams`] key of a `videoMap` path.
+fn video_stream_key(path: &str) -> String {
+    path.trim().replace('\\', "/").to_ascii_lowercase()
 }
 
 /// Registry of active `videoMap` shader stage streams updating dynamic Bevy [`Image`] assets.
@@ -1105,7 +1136,7 @@ impl VideoMapStreams {
         cvars: &CvarRegistry,
         images: &mut Assets<Image>,
     ) -> Option<Handle<Image>> {
-        let key = path.trim().replace('\\', "/").to_ascii_lowercase();
+        let key = video_stream_key(path);
         if key.is_empty() {
             return None;
         }
@@ -1289,18 +1320,12 @@ fn register_cinematic_commands_system(registry: Option<ResMut<CommandRegistry>>)
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_cinematic(
+/// Reads `raw_name`, decodes all of its audio and its first video frame (worker side, #211).
+fn prepare_cinematic(
     raw_name: &str,
-    from_startup_intro: bool,
-    commands: &mut Commands,
-    state: &mut CinematicPlayerState,
     vfs: Option<&Vfs>,
     cvars: &CvarRegistry,
-    images: &mut Assets<Image>,
-    music_writer: &mut MessageWriter<MusicCommand>,
-    screen: Option<UiScreen>,
-) -> Result<(), String> {
+) -> CinematicLoadResult {
     let (resolved, bytes) = load_roq_bytes(raw_name, vfs, cvars)
         .ok_or_else(|| format!("Couldn't find cinematic \"{raw_name}\""))?;
     let data: Arc<[u8]> = Arc::from(bytes);
@@ -1310,6 +1335,52 @@ fn start_cinematic(
     if !decoder.advance_to_next_video_frame() || decoder.width() == 0 || decoder.height() == 0 {
         return Err(format!("Cinematic \"{resolved}\" contains no video frames"));
     }
+    Ok(PreparedCinematic {
+        name: resolved,
+        decoder,
+        audio_pcm,
+    })
+}
+
+/// Starts reading / decoding `raw_name` on the [`IoTaskPool`] (inline without one); playback
+/// begins in [`update_cinematic_playback_system`] once it is ready, so multi-megabyte `.roq`
+/// files never stall the main thread.
+fn start_cinematic(
+    raw_name: &str,
+    from_startup_intro: bool,
+    state: &mut CinematicPlayerState,
+    vfs: Option<Arc<Vfs>>,
+    cvars: &CvarRegistry,
+) {
+    let name = raw_name.to_owned();
+    let cvars = cvars.clone();
+    let job = move || prepare_cinematic(&name, vfs.as_deref(), &cvars);
+    let (task, ready) = match IoTaskPool::try_get() {
+        Some(pool) => (Some(pool.spawn(async move { job() })), None),
+        None => (None, Some(job())),
+    };
+    state.pending = Some(PendingCinematic {
+        task,
+        ready,
+        from_startup_intro,
+    });
+}
+
+/// Begins playback of a [`PreparedCinematic`].
+fn begin_cinematic(
+    prepared: PreparedCinematic,
+    from_startup_intro: bool,
+    commands: &mut Commands,
+    state: &mut CinematicPlayerState,
+    images: &mut Assets<Image>,
+    music_writer: &mut MessageWriter<MusicCommand>,
+    screen: Option<UiScreen>,
+) {
+    let PreparedCinematic {
+        name: resolved,
+        decoder,
+        audio_pcm,
+    } = prepared;
 
     stop_active_cinematic(commands, state, music_writer, screen, false, None);
 
@@ -1346,7 +1417,50 @@ fn start_cinematic(
         audio_entity: None,
         from_startup_intro,
     });
-    Ok(())
+}
+
+/// Polls the background cinematic load and starts playback (or reports the error).
+fn poll_pending_cinematic(
+    commands: &mut Commands,
+    state: &mut CinematicPlayerState,
+    images: &mut Assets<Image>,
+    music_writer: &mut MessageWriter<MusicCommand>,
+    screen: Option<UiScreen>,
+) {
+    let Some(pending) = state.pending.as_mut() else {
+        return;
+    };
+    let result = match pending.ready.take() {
+        Some(result) => result,
+        None => match pending.task.as_mut().and_then(check_ready) {
+            Some(result) => result,
+            None => return,
+        },
+    };
+    let from_startup_intro = pending.from_startup_intro;
+    state.pending = None;
+    match result {
+        Ok(prepared) => {
+            begin_cinematic(
+                prepared,
+                from_startup_intro,
+                commands,
+                state,
+                images,
+                music_writer,
+                screen,
+            );
+            if from_startup_intro {
+                state.intro_played = true;
+            } else {
+                state.command_started = true;
+            }
+        }
+        Err(err) if from_startup_intro => {
+            debug!(reason = %err, "Startup intro cinematic unavailable; proceeding to menu");
+        }
+        Err(err) => state.load_error = Some(err),
+    }
 }
 
 fn stop_active_cinematic(
@@ -1357,6 +1471,10 @@ fn stop_active_cinematic(
     trigger_fade: bool,
     fade_trigger: Option<&mut MenuFadeTrigger>,
 ) {
+    // Stopping also abandons a cinematic still loading in the background.
+    if trigger_fade {
+        state.pending = None;
+    }
     let Some(active) = state.active.take() else {
         return;
     };
@@ -1393,7 +1511,6 @@ fn handle_cinematic_commands_system(
     mut state: ResMut<CinematicPlayerState>,
     vfs: Option<Res<MapVfsResource>>,
     cvars: Res<CvarStore>,
-    mut images: ResMut<Assets<Image>>,
     mut overlays: ResMut<UiOverlays>,
     mut console: ResMut<ConsoleState>,
     screen: Option<Res<State<UiScreen>>>,
@@ -1401,6 +1518,15 @@ fn handle_cinematic_commands_system(
     mut fade_trigger: Option<ResMut<MenuFadeTrigger>>,
 ) {
     let cur_screen = screen.as_deref().map(|s| *s.get());
+    if state.command_started {
+        state.command_started = false;
+        overlays.show_console = false;
+    }
+    if state.load_error.is_some()
+        && let Some(err) = state.load_error.take()
+    {
+        console.push_line(format!("^1{err}"));
+    }
     for ev in local_cmds.read() {
         match ev.name().as_str() {
             "cinematic" => {
@@ -1409,24 +1535,13 @@ fn handle_cinematic_commands_system(
                     continue;
                 }
                 let file = ev.0.argv(1);
-                match start_cinematic(
+                start_cinematic(
                     file,
                     false,
-                    &mut commands,
                     &mut state,
-                    vfs.as_deref().map(|v| v.vfs.as_ref()),
+                    vfs.as_deref().map(|v| Arc::clone(&v.vfs)),
                     &cvars.0,
-                    &mut images,
-                    &mut music_writer,
-                    cur_screen,
-                ) {
-                    Ok(()) => {
-                        overlays.show_console = false;
-                    }
-                    Err(err) => {
-                        console.push_line(format!("^1{err}"));
-                    }
-                }
+                );
             }
             "stopcinematic" => {
                 stop_active_cinematic(
@@ -1445,16 +1560,16 @@ fn handle_cinematic_commands_system(
 
 #[allow(clippy::too_many_arguments)]
 fn startup_intro_cinematic_system(
-    mut commands: Commands,
     launch_cfg: Res<CinematicLaunchConfig>,
     mut state: ResMut<CinematicPlayerState>,
     mut cvars: ResMut<CvarStore>,
     vfs: Option<Res<MapVfsResource>>,
     config_state: Option<Res<ConfigState>>,
-    mut images: ResMut<Assets<Image>>,
-    screen: Option<Res<State<UiScreen>>>,
-    mut music_writer: MessageWriter<MusicCommand>,
 ) {
+    if state.intro_played {
+        state.intro_played = false;
+        let _ = cvars.0.set("com_introplayed", "1");
+    }
     if state.intro_checked || state.is_playing() {
         return;
     }
@@ -1486,25 +1601,13 @@ fn startup_intro_cinematic_system(
         return;
     }
 
-    let cur_screen = screen.as_deref().map(|s| *s.get());
-    match start_cinematic(
+    start_cinematic(
         DEFAULT_INTRO_CINEMATIC,
         true,
-        &mut commands,
         &mut state,
-        vfs.as_deref().map(|v| v.vfs.as_ref()),
+        vfs.as_deref().map(|v| Arc::clone(&v.vfs)),
         &cvars.0,
-        &mut images,
-        &mut music_writer,
-        cur_screen,
-    ) {
-        Ok(()) => {
-            let _ = cvars.0.set("com_introplayed", "1");
-        }
-        Err(err) => {
-            debug!(reason = %err, "Startup intro cinematic unavailable; proceeding to menu");
-        }
-    }
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1528,6 +1631,16 @@ fn update_cinematic_playback_system(
     let any_mouse = mouse
         .as_deref()
         .is_some_and(|m| m.get_just_pressed().next().is_some());
+
+    if state.pending.is_some() {
+        poll_pending_cinematic(
+            &mut commands,
+            &mut state,
+            &mut images,
+            &mut music_writer,
+            cur_screen,
+        );
+    }
 
     let mut finish = false;
     if let Some(active) = state.active.as_mut() {
@@ -1683,6 +1796,8 @@ fn update_video_map_streams_system(
     if vfs_changed {
         streams.vfs_ptr = vfs_ptr;
         streams.missing.clear();
+        // Streams decoded from the previous mount are stale (#204).
+        streams.streams.clear();
     }
 
     if should_scan
@@ -1690,12 +1805,25 @@ fn update_video_map_streams_system(
     {
         *scanned_once = true;
         let vfs_ref = vfs.as_deref().map(|v| v.vfs.as_ref());
+        // Streams still referenced by a live material; the rest (previous map, unload) are
+        // dropped below instead of decoding and uploading frames forever (#204).
+        let mut referenced: HashSet<String> = HashSet::new();
         for (&id, anim) in &anims.entries {
             let has_base = anim.base.video_map.is_some();
             let has_layers = anim.layers.iter().any(|l| l.video_map.is_some());
             if !has_base && !has_layers {
                 continue;
             }
+            if mats.get(id).is_none() {
+                continue;
+            }
+            referenced.extend(
+                anim.base
+                    .video_map
+                    .iter()
+                    .chain(anim.layers.iter().filter_map(|l| l.video_map.as_ref()))
+                    .map(|path| video_stream_key(path)),
+            );
             let base_handle = anim
                 .base
                 .video_map
@@ -1747,6 +1875,9 @@ fn update_video_map_streams_system(
                     *slot = Some(handle);
                 }
             }
+        }
+        if streams.streams.keys().any(|key| !referenced.contains(key)) {
+            streams.streams.retain(|key, _| referenced.contains(key));
         }
     }
 

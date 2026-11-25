@@ -234,7 +234,13 @@ pub fn refresh_map_fog_system(
     }
     *last_bsp = Some(ptr);
 
-    collision.clip = Some(Arc::new(ClipMap::from_bsp(bsp)));
+    // The background map load already built the clip map off the main thread (#211).
+    collision.clip = Some(
+        loaded_map
+            .clip
+            .clone()
+            .unwrap_or_else(|| Arc::new(ClipMap::from_bsp(bsp))),
+    );
     let (map, water) = vfs_res
         .as_ref()
         .map_or((None, None), |res| map_fog_sources(bsp, &res.shaders));

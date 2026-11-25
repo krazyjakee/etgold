@@ -186,6 +186,14 @@ impl SkeletonCache {
     pub fn clear(&mut self) {
         self.skeletons.clear();
     }
+
+    /// Adopts every path of `other` this cache does not hold yet (merging a copy that loaded
+    /// characters on another thread, so the shared `Arc`s stay unique per path).
+    pub fn absorb(&mut self, other: Self) {
+        for (path, skeleton) in other.skeletons {
+            self.skeletons.entry(path).or_insert(skeleton);
+        }
+    }
 }
 
 impl LoadedCharacter {

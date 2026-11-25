@@ -11,7 +11,7 @@ use etgold_shader::{ShaderLibrary, SunLightDef};
 use etgold_vfs::Vfs;
 use image::{ImageFormat, RgbaImage};
 
-use super::bsp_loader::{LoadedMapAssets, PvsCluster, PvsCullByLayers, all_scene_layers};
+use super::bsp_loader::{ImageSink, LoadedMapAssets, PvsCluster, PvsCullByLayers, all_scene_layers};
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
 use super::material::{
     LightgridVariantKey, ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations,
@@ -178,10 +178,11 @@ fn bsp_lightmap_srgb_bytes(lightmap: &BspLightmap, overbright_scale: f32) -> Vec
     bytes
 }
 
-/// Linear clamp-to-edge sampler shared by every lightmap image / atlas page.
-fn lightmap_sampler(label: &str) -> ImageSampler {
+/// Linear clamp-to-edge sampler shared by every lightmap image / atlas page (canonical, no
+/// per-image label, so the backend shares one sampler object, #204).
+fn lightmap_sampler(_label: &str) -> ImageSampler {
     ImageSampler::Descriptor(ImageSamplerDescriptor {
-        label: Some(label.to_owned()),
+        label: None,
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
         address_mode_w: ImageAddressMode::ClampToEdge,
@@ -203,7 +204,8 @@ fn lightmap_image(width: u32, height: u32, bytes: Vec<u8>, label: &str) -> Image
         TextureDimension::D2,
         bytes,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        // Lightmaps are never read back on the CPU: drop the main-world copy after upload (#204).
+        RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = lightmap_sampler(label);
     image
@@ -343,11 +345,11 @@ pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<Li
 
 /// Decodes the map's lightmaps into [`MapLightmaps`]: embedded IBSP slabs are packed into
 /// atlas pages; W:ET external lightmaps (`maps/<map>/lm_0000.tga`…) keep one page each.
-pub fn build_map_lightmaps(
+pub fn build_map_lightmaps<S: ImageSink + ?Sized>(
     bsp: &BspMap,
     vfs: &Vfs,
     map_name: &str,
-    images: &mut Assets<Image>,
+    images: &mut S,
     overbright_scale: f32,
 ) -> MapLightmaps {
     if !bsp.lightmaps.is_empty() {
@@ -359,7 +361,9 @@ pub fn build_map_lightmaps(
         let (pages, tiles) = pack_lightmap_atlas(&slabs);
         let pages = pages
             .into_iter()
-            .map(|(w, h, pixels)| images.add(lightmap_image(w, h, pixels, "bsp_lightmap_atlas")))
+            .map(|(w, h, pixels)| {
+                images.add_image(lightmap_image(w, h, pixels, "bsp_lightmap_atlas"))
+            })
             .collect();
         return MapLightmaps { pages, tiles };
     }
@@ -374,23 +378,23 @@ pub fn build_map_lightmaps(
 }
 
 /// Decode all internal 128×128 lightmap slabs from a [`BspMap`] into GPU-ready Bevy [`Image`] handles.
-pub fn decode_all_bsp_lightmaps(
+pub fn decode_all_bsp_lightmaps<S: ImageSink + ?Sized>(
     bsp: &BspMap,
-    images: &mut Assets<Image>,
+    images: &mut S,
     overbright_scale: f32,
 ) -> Vec<Handle<Image>> {
     bsp.lightmaps
         .iter()
-        .map(|lm| images.add(decode_bsp_lightmap(lm, overbright_scale)))
+        .map(|lm| images.add_image(decode_bsp_lightmap(lm, overbright_scale)))
         .collect()
 }
 
 /// Decode either embedded IBSP lightmap slabs or W:ET external lightmaps (`maps/<map>/lm_0000.tga`…).
-pub fn decode_all_map_lightmaps(
+pub fn decode_all_map_lightmaps<S: ImageSink + ?Sized>(
     bsp: &BspMap,
     vfs: &Vfs,
     map_name: &str,
-    images: &mut Assets<Image>,
+    images: &mut S,
     overbright_scale: f32,
 ) -> Vec<Handle<Image>> {
     if !bsp.lightmaps.is_empty() {
@@ -431,7 +435,7 @@ pub fn decode_all_map_lightmaps(
             }
         }
         if let Some(rgba) = decoded {
-            handles.push(images.add(decode_rgba_lightmap(&rgba, overbright_scale)));
+            handles.push(images.add_image(decode_rgba_lightmap(&rgba, overbright_scale)));
         } else {
             break;
         }

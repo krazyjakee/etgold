@@ -34,6 +34,7 @@ use etgold_shader::{
     ShaderStage, SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 
+use super::image_quality::mip_chain_total_bytes;
 use super::presets::{RenderSettings, VisualPreset};
 
 /// Stable UUID handle for the embedded `q3_enhanced.wgsl` WESL/WGSL material extension shader.
@@ -1365,6 +1366,56 @@ pub struct Q3MaterialBuildInputs<'a> {
     pub layer_textures: [Option<Handle<Image>>; Q3_MAX_STAGE_LAYERS],
 }
 
+/// `true` when Bevy draws a surface of `shader` unlit (`StandardMaterial::unlit`): fullbright
+/// and vertex-lit stages and framebuffer multipliers. Unlit materials never sample their
+/// normal / metallic-roughness maps, so none are generated for them (#204).
+#[must_use]
+pub fn material_is_unlit(shader: &ShaderDef, has_lightmap: bool) -> bool {
+    matches!(
+        lighting_model(shader, has_lightmap),
+        Q3LightingModel::Fullbright | Q3LightingModel::VertexLight
+    ) || is_multiplicative_surface(shader)
+}
+
+/// Final `(perceptual_roughness, metallic)` scalars of a [`Q3EnhancedMaterial`] for `shader`,
+/// with (`roughness_textured`) or without a metallic-roughness map.
+#[must_use]
+pub fn standard_pbr_scalars(
+    shader: &ShaderDef,
+    has_lightmap: bool,
+    settings: &RenderSettings,
+    roughness_textured: bool,
+) -> (f32, f32) {
+    let hint = shader.pbr_hint;
+    // When a roughness/metallic texture is attached, Bevy multiplies scalar * texel.
+    // Set scalar roughness/metallic to 1.0 when the procedural map already bakes them,
+    // or use the direct hint values when no roughness map is present.
+    let (perceptual_roughness, metallic) = if roughness_textured {
+        (1.0, if hint.metallic > 0.01 { 1.0 } else { 0.0 })
+    } else {
+        (
+            hint.roughness.clamp(0.089, 1.0),
+            hint.metallic.clamp(0.0, 1.0),
+        )
+    };
+
+    // Classic reproduces ET's `texture * light` exactly: PBR hints would darken lightmapped
+    // "metal" surfaces (Bevy scales lightmap diffuse by `1 - metallic`) and add sun specular.
+    // Enhanced / Ultra keep a hint of metalness on baked-lit surfaces only: with no environment
+    // map, a 0.8-metallic lightmapped prop (fueldump fuel tanks) would otherwise render black.
+    if settings.preset == VisualPreset::Classic {
+        return (perceptual_roughness, 0.0);
+    }
+    let baked = matches!(
+        lighting_model(shader, has_lightmap),
+        Q3LightingModel::Lightmap | Q3LightingModel::VertexLight
+    );
+    (
+        perceptual_roughness,
+        if baked { metallic * 0.3 } else { metallic },
+    )
+}
+
 /// Assemble a complete [`Q3EnhancedMaterial`] combining Bevy [`StandardMaterial`] PBR properties
 /// derived from [`etgold_shader::PbrSurfaceHint`] with [`Q3EnhancedExtension`].
 #[must_use]
@@ -1379,10 +1430,7 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
     // ET draws vertex-lit surfaces as `texture * vertex light` only: no dynamic sun / ambient
     // (which washed foliage out to white), so they are composited unlit in the shader just
     // like fullbright stages. Framebuffer multipliers (filters) are never lit either.
-    let unlit = matches!(
-        lighting_model(inputs.shader, inputs.has_lightmap),
-        Q3LightingModel::Fullbright | Q3LightingModel::VertexLight
-    ) || is_multiplicative_surface(inputs.shader);
+    let unlit = material_is_unlit(inputs.shader, inputs.has_lightmap);
     let alpha_mode = map_alpha_mode(inputs.shader);
     let depth_bias = depth_bias_from_shader(inputs.shader);
 
@@ -1411,35 +1459,17 @@ pub fn build_q3_enhanced_material(inputs: Q3MaterialBuildInputs<'_>) -> Q3Enhanc
             (LinearRgba::BLACK, None)
         };
 
-    // When a roughness/metallic texture is attached, Bevy multiplies scalar * texel.
-    // Set scalar roughness/metallic to 1.0 when the procedural map already bakes them,
-    // or use the direct hint values when no roughness map is present.
-    let (perceptual_roughness, metallic) = if inputs.roughness_texture.is_some() {
-        (1.0, if hint.metallic > 0.01 { 1.0 } else { 0.0 })
-    } else {
-        (
-            hint.roughness.clamp(0.089, 1.0),
-            hint.metallic.clamp(0.0, 1.0),
-        )
-    };
-
-    // Classic reproduces ET's `texture * light` exactly: PBR hints would darken lightmapped
-    // "metal" surfaces (Bevy scales lightmap diffuse by `1 - metallic`) and add sun specular.
-    // Enhanced / Ultra keep a hint of metalness on baked-lit surfaces only: with no environment
-    // map, a 0.8-metallic lightmapped prop (fueldump fuel tanks) would otherwise render black.
-    let classic = inputs.settings.preset == VisualPreset::Classic;
-    let baked = matches!(
-        lighting_model(inputs.shader, inputs.has_lightmap),
-        Q3LightingModel::Lightmap | Q3LightingModel::VertexLight
+    let (perceptual_roughness, metallic) = standard_pbr_scalars(
+        inputs.shader,
+        inputs.has_lightmap,
+        inputs.settings,
+        inputs.roughness_texture.is_some(),
     );
-    let (metallic, reflectance, metallic_roughness_texture) = if classic {
-        (0.0, 0.0, None)
+    let classic = inputs.settings.preset == VisualPreset::Classic;
+    let (reflectance, metallic_roughness_texture) = if classic {
+        (0.0, None)
     } else {
-        (
-            if baked { metallic * 0.3 } else { metallic },
-            hint.reflectance.clamp(0.0, 1.0),
-            inputs.roughness_texture,
-        )
+        (hint.reflectance.clamp(0.0, 1.0), inputs.roughness_texture)
     };
 
     let base = StandardMaterial {
@@ -1649,6 +1679,14 @@ pub fn generate_multiscale_normal_and_height_map(diffuse: &image::RgbaImage) -> 
 /// with repeating linear filtering.
 #[must_use]
 pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
+    let (width, height, out) = procedural_normal_rgba(diffuse);
+    rgba8_unorm_image(width, height, out, "q3_procedural_normal")
+}
+
+/// Pixels of [`generate_procedural_normal_map`]: `(width, height, RGBA8 level 0)`, allocated with
+/// room for the full mip chain so it can be appended in place (#211).
+#[must_use]
+pub fn procedural_normal_rgba(diffuse: &image::RgbaImage) -> (u32, u32, Vec<u8>) {
     let width = diffuse.width().max(1);
     let height = diffuse.height().max(1);
     let w = width as usize;
@@ -1662,29 +1700,31 @@ pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
                 / 255.0;
     }
 
-    let sample = |x: isize, y: isize| -> f32 {
-        let sx = x.rem_euclid(w as isize) as usize;
-        let sy = y.rem_euclid(h as isize) as usize;
-        luma[sy * w + sx]
-    };
+    // Seamless wrap without per-tap divisions (#211): neighbour column / row indices.
+    let wrap_prev = |i: usize, n: usize| if i == 0 { n - 1 } else { i - 1 };
+    let wrap_next = |i: usize, n: usize| if i + 1 == n { 0 } else { i + 1 };
 
     // Tuned Sobel strength giving subtle brick/stone/metal relief without specular fireflies.
     const STRENGTH: f32 = 0.65;
-    let mut out = vec![0_u8; w * h * 4];
+    let mut out = Vec::with_capacity(mip_chain_total_bytes(width, height));
+    out.resize(w * h * 4, 0);
 
     for y in 0..h {
-        let yi = y as isize;
+        let row_t = wrap_prev(y, h) * w;
+        let row_m = y * w;
+        let row_b = wrap_next(y, h) * w;
         for x in 0..w {
-            let xi = x as isize;
+            let xl = wrap_prev(x, w);
+            let xr = wrap_next(x, w);
 
-            let tl = sample(xi - 1, yi - 1);
-            let tc = sample(xi, yi - 1);
-            let tr = sample(xi + 1, yi - 1);
-            let ml = sample(xi - 1, yi);
-            let mr = sample(xi + 1, yi);
-            let bl = sample(xi - 1, yi + 1);
-            let bc = sample(xi, yi + 1);
-            let br = sample(xi + 1, yi + 1);
+            let tl = luma[row_t + xl];
+            let tc = luma[row_t + x];
+            let tr = luma[row_t + xr];
+            let ml = luma[row_m + xl];
+            let mr = luma[row_m + xr];
+            let bl = luma[row_b + xl];
+            let bc = luma[row_b + x];
+            let br = luma[row_b + xr];
 
             let gx = (tr + 2.0 * mr + br) - (tl + 2.0 * ml + bl);
             let gy = (bl + 2.0 * bc + br) - (tl + 2.0 * tc + tr);
@@ -1694,7 +1734,7 @@ pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
             let nz = 1.0_f32;
             let inv_len = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
 
-            let base = (y * w + x) * 4;
+            let base = (row_m + x) * 4;
             out[base] = ((nx * inv_len * 0.5 + 0.5) * 255.0)
                 .round()
                 .clamp(0.0, 255.0) as u8;
@@ -1707,20 +1747,7 @@ pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
             out[base + 3] = 255;
         }
     }
-
-    let mut image = Image::new(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        out,
-        TextureFormat::Rgba8Unorm,
-        RenderAssetUsages::default(),
-    );
-    image.sampler = repeating_linear_sampler("q3_procedural_normal");
-    image
+    (width, height, out)
 }
 
 /// Generate a procedural glTF/Bevy-compatible metallic-roughness map (`G = roughness`, `B = metallic`)
@@ -1731,11 +1758,24 @@ pub fn generate_procedural_roughness_map(
     base_roughness: f32,
     metallic: f32,
 ) -> Image {
+    let (width, height, out) = procedural_roughness_rgba(diffuse, base_roughness, metallic);
+    rgba8_unorm_image(width, height, out, "q3_procedural_roughness")
+}
+
+/// Pixels of [`generate_procedural_roughness_map`]: `(width, height, RGBA8 level 0)`, allocated
+/// with room for the full mip chain (#211).
+#[must_use]
+pub fn procedural_roughness_rgba(
+    diffuse: &image::RgbaImage,
+    base_roughness: f32,
+    metallic: f32,
+) -> (u32, u32, Vec<u8>) {
     let width = diffuse.width().max(1);
     let height = diffuse.height().max(1);
     let w = width as usize;
     let h = height as usize;
-    let mut out = vec![0_u8; w * h * 4];
+    let mut out = Vec::with_capacity(mip_chain_total_bytes(width, height));
+    out.resize(w * h * 4, 0);
     let metal_byte = (metallic.clamp(0.0, 1.0) * 255.0).round() as u8;
 
     for (idx, px) in diffuse.pixels().enumerate() {
@@ -1753,7 +1793,11 @@ pub fn generate_procedural_roughness_map(
         out[base + 2] = metal_byte;
         out[base + 3] = 255;
     }
+    (width, height, out)
+}
 
+/// Single-level linear `Rgba8Unorm` image with a repeating sampler.
+fn rgba8_unorm_image(width: u32, height: u32, data: Vec<u8>, label: &str) -> Image {
     let mut image = Image::new(
         Extent3d {
             width,
@@ -1761,11 +1805,11 @@ pub fn generate_procedural_roughness_map(
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        out,
+        data,
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::default(),
     );
-    image.sampler = repeating_linear_sampler("q3_procedural_roughness");
+    image.sampler = repeating_linear_sampler(label);
     image
 }
 

@@ -37,7 +37,9 @@ use etgold_shader::{AlphaGen, MapSource, RgbGen, ShaderDef, ShaderLibrary, Shade
 use etgold_vfs::Vfs;
 use image::RgbaImage;
 
-use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache, decode_rgba_from_vfs};
+use super::bsp_loader::{
+    LoadedMapAssets, MapVfsResource, StagedImages, TextureCache, decode_rgba_from_vfs,
+};
 use super::coords::et_to_bevy_pos;
 use super::image_quality::{RenderCvarState, TextureLoadFlags, build_texture_image};
 use super::lighting::MapEntity;
@@ -204,13 +206,16 @@ pub fn select_sky_shader(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<Shader
             *counts.entry(idx).or_default() += 1;
         }
     }
-    let mut best: Option<(usize, ShaderDef)> = None;
+    // Only scripted shaders can be skies (a synthesized default never has `skyParms`, sky
+    // stages or a library entry), so look them up without building defaults (#211).
+    let mut best: Option<(usize, &ShaderDef)> = None;
     for (idx, bsp_shader) in bsp.shaders.iter().enumerate() {
-        let def = shaders.get_or_default(&bsp_shader.name);
+        let Some(def) = shaders.get(&bsp_shader.name) else {
+            continue;
+        };
         let is_sky = def.sky_parms.is_some()
             || (def.is_sky() && !def.stages.is_empty())
-            || ((bsp_shader.surface_flags & SURF_SKY) != 0
-                && shaders.get(&bsp_shader.name).is_some());
+            || (bsp_shader.surface_flags & SURF_SKY) != 0;
         if !is_sky || (def.is_nodraw() && def.sky_parms.is_none()) {
             continue;
         }
@@ -219,7 +224,42 @@ pub fn select_sky_shader(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<Shader
             best = Some((n, def));
         }
     }
-    best.map(|(_, def)| def)
+    best.map(|(_, def)| def.clone())
+}
+
+/// Farbox atlas of a map's sky, decoded by the background map load (#211) and consumed by
+/// [`spawn_map_sky_system`] instead of decoding the six faces on the main thread.
+#[derive(Resource, Debug, Default)]
+pub struct PrefetchedSkyFarbox {
+    /// `skyParms` farbox base the atlas was built from.
+    pub base: String,
+    /// 3×2 atlas (`None` when every face is missing).
+    pub atlas: Option<RgbaImage>,
+}
+
+/// Decodes the farbox atlas and cloud-layer textures of `bsp`'s sky shader (worker side of
+/// [`PrefetchedSkyFarbox`], #211); the cloud textures land in `textures`.
+pub fn prefetch_sky_farbox(
+    bsp: &BspMap,
+    shaders: &ShaderLibrary,
+    vfs: &Vfs,
+    textures: &mut TextureCache,
+    images: &mut StagedImages,
+) -> Option<PrefetchedSkyFarbox> {
+    let def = select_sky_shader(bsp, shaders)?;
+    let flags = TextureLoadFlags {
+        allow_picmip: !def.no_picmip,
+        mipmaps: !def.no_mipmaps,
+    };
+    for stage in sky_cloud_stages(&def) {
+        let clamped = matches!(stage.map, Some(MapSource::ClampMap(_)));
+        if let Some(path) = stage.map.as_ref().and_then(MapSource::primary_texture) {
+            textures.load_diffuse_if_present(vfs, images, path, clamped, flags);
+        }
+    }
+    let base = def.sky_parms.as_ref()?.farbox.clone()?;
+    let atlas = load_farbox(vfs, &base);
+    Some(PrefetchedSkyFarbox { base, atlas })
 }
 
 /// Visible cloud-dome stages of a sky shader (texture stages, in draw order).
@@ -511,6 +551,7 @@ pub fn spawn_map_sky_system(
     mut texture_cache: ResMut<TextureCache>,
     mut sky_state: ResMut<SkyRenderState>,
     mut portal_state: ResMut<SkyPortalState>,
+    mut prefetched: Option<ResMut<PrefetchedSkyFarbox>>,
     mut last_bsp: Local<Option<usize>>,
 ) {
     if !loaded_map.is_changed() {
@@ -545,12 +586,20 @@ pub fn spawn_map_sky_system(
         .sky_parms
         .as_ref()
         .and_then(|p| p.farbox.as_deref())
-        .and_then(|base| load_farbox(&vfs_res.vfs, base))
+        .and_then(|base| {
+            // Prefer the atlas the background map load decoded (#211).
+            match prefetched.as_deref_mut() {
+                Some(pre) if pre.base == base => pre.atlas.take(),
+                _ => load_farbox(&vfs_res.vfs, base),
+            }
+        })
         .map(|atlas| {
             let cell = (atlas.width() / 3).max(1);
             let mut image = build_texture_image(&atlas, TextureFormat::Rgba8UnormSrgb, false);
+            // Never read back on the CPU: GPU-only after upload (#204).
+            image.asset_usage = RenderAssetUsages::RENDER_WORLD;
             image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                label: Some("sky_farbox_atlas".into()),
+                label: None,
                 address_mode_u: ImageAddressMode::ClampToEdge,
                 address_mode_v: ImageAddressMode::ClampToEdge,
                 mag_filter: ImageFilterMode::Linear,
@@ -698,6 +747,12 @@ pub fn update_sky_portal_camera_system(
     let Some(portal) = portal else {
         if let Some(entity) = state.portal_camera.take() {
             commands.entity(entity).despawn();
+        }
+        // Release the (up to 64 MiB) portal render target when leaving a sky-portal map or
+        // disabling the portal (#204); it is recreated on demand.
+        if state.portal_target.is_some() {
+            state.portal_target = None;
+            state.portal_target_size = UVec2::ZERO;
         }
         return;
     };

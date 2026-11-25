@@ -26,7 +26,7 @@ use bevy::render::render_resource::BlendState;
 use bevy_egui::PrimaryEguiContext;
 use etgold_bsp::BspMap;
 
-use super::bsp_loader::LoadedMapAssets;
+use super::bsp_loader::{LoadedMapAssets, MapLoadState, TextureCache};
 use super::fog::MapCollision;
 use super::lighting::MapEntity;
 use super::shader_remap::ShaderRemapState;
@@ -214,6 +214,8 @@ pub struct WorldUnloadState<'w, 's> {
     ceiling: Option<ResMut<'w, SkyCeilingMap>>,
     collision: Option<ResMut<'w, MapCollision>>,
     remaps: Option<ResMut<'w, ShaderRemapState>>,
+    textures: Option<ResMut<'w, TextureCache>>,
+    map_load: Option<ResMut<'w, MapLoadState>>,
     map_entities: Query<'w, 's, Entity, With<MapEntity>>,
     vfx: Query<'w, 's, Entity, Or<(With<WeatherEmitter>, With<ActiveSmokePlume>)>>,
 }
@@ -255,6 +257,15 @@ impl WorldUnloadState<'_, '_> {
         }
         if let Some(remaps) = self.remaps.as_deref_mut() {
             remaps.reset_map_materials();
+        }
+        // A background load would otherwise commit a level behind the menus (#211).
+        if let Some(map_load) = self.map_load.as_deref_mut() {
+            map_load.cancel();
+        }
+        // Release the level's textures once its materials are gone (#204).
+        if let Some(textures) = self.textures.as_deref_mut() {
+            textures.begin_map_generation();
+            textures.schedule_eviction();
         }
         // An unloaded BSP also resets the pooled bursts, transient VFX rings and decals.
         let mut bsp = None;

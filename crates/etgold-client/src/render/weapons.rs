@@ -15,12 +15,15 @@ use tracing::debug;
 
 use super::bsp_loader::MapVfsResource;
 use super::characters::{CharacterAnimState, CharacterRig, EF_DEAD};
-use super::models::{ModelAssetCtx, md3_parts, tag_pose_to_bevy};
+use super::material::{ModelMaterialCache, Q3EnhancedMaterial, Q3MaterialAnimations};
+use super::models::{ModelMaterial, Q3ModelAssetCtx, md3_parts_q3, tag_pose_to_bevy};
+use super::presets::RenderSettings;
 use super::{TextureCache, et_to_bevy_normal, et_to_bevy_pos};
 use crate::bridge::net_loop::LiveFrame;
 
-/// Static meshes + materials of a model at frame 0.
-pub type ModelParts = Arc<Vec<(Handle<Mesh>, Handle<StandardMaterial>)>>;
+/// Static meshes + materials of a model at frame 0 ([`Q3EnhancedMaterial`] for scripted and
+/// bare-texture surfaces alike, so held weapons get the Classic in-shader grading, #208).
+pub type ModelParts = Arc<Vec<(Handle<Mesh>, ModelMaterial)>>;
 
 /// `MUZZLE_FLASH_TIME` (ms).
 pub const MUZZLE_FLASH_TIME_MS: i32 = 30;
@@ -185,6 +188,67 @@ impl WeaponAssetCache {
         }
     }
 
+    /// CPU-only copy (definitions, models, skins; no GPU parts) for a background map load.
+    #[must_use]
+    pub fn staging_copy(&self) -> Self {
+        Self {
+            vfs_id: self.vfs_id,
+            weapons: self.weapons.clone(),
+            models: self.models.clone(),
+            skins: self.skins.clone(),
+            parts: HashMap::new(),
+        }
+    }
+
+    /// Loads the definition, third-person model and skin of every stock weapon not cached yet
+    /// (worker side, #211) and returns their surface shaders, so the first held weapon of each
+    /// kind does not parse models / decode textures on the main thread mid-combat.
+    pub fn prewarm_stock(&mut self, vfs: &Vfs) -> Vec<String> {
+        let mut shaders = Vec::new();
+        for weapon in 1..64 {
+            if weap_file_name(weapon).is_none() {
+                continue;
+            }
+            let assets = self.weapon(vfs, weapon);
+            let Some(model_path) = assets.third_person_model().map(str::to_owned) else {
+                continue;
+            };
+            let skin = assets
+                .file
+                .third_person
+                .skin
+                .as_deref()
+                .and_then(|path| self.skin(vfs, path));
+            let Some(model) = self.model(vfs, &model_path) else {
+                continue;
+            };
+            for idx in 0..model.surfaces.len() {
+                if let Some(shader) = model.resolve_shader(idx, skin.as_deref()) {
+                    shaders.push(shader.to_owned());
+                }
+            }
+        }
+        shaders.sort_unstable();
+        shaders.dedup();
+        shaders
+    }
+
+    /// Adopts what a background map load pre-warmed in its [`Self::staging_copy`].
+    pub fn absorb_staged(&mut self, staged: Self) {
+        if staged.vfs_id != self.vfs_id {
+            return;
+        }
+        for (key, value) in staged.weapons {
+            self.weapons.entry(key).or_insert(value);
+        }
+        for (key, value) in staged.models {
+            self.models.entry(key).or_insert(value);
+        }
+        for (key, value) in staged.skins {
+            self.skins.entry(key).or_insert(value);
+        }
+    }
+
     /// Weapon definition for `weapon` (loaded once).
     pub fn weapon(&mut self, vfs: &Vfs, weapon: i32) -> Arc<WeaponAssets> {
         if let Some(w) = self.weapons.get(&weapon) {
@@ -249,7 +313,7 @@ impl WeaponAssetCache {
         &mut self,
         path: &str,
         skin: Option<&str>,
-        ctx: &mut ModelAssetCtx<'_>,
+        ctx: &mut Q3ModelAssetCtx<'_>,
     ) -> Option<ModelParts> {
         let key = (
             path.to_ascii_lowercase(),
@@ -262,7 +326,7 @@ impl WeaponAssetCache {
         let model = self.model(vfs, path);
         let skin = skin.and_then(|s| self.skin(vfs, s));
         let parts = model.and_then(|m| {
-            let parts = md3_parts(&m, 0, skin.as_deref(), ctx);
+            let parts = md3_parts_q3(&m, 0, skin.as_deref(), ctx);
             (!parts.is_empty()).then(|| Arc::new(parts))
         });
         self.parts.insert(key, parts.clone());
@@ -412,7 +476,7 @@ pub const fn held_weapon_sockets(weapon: i32) -> (bool, bool) {
 pub fn spawn_weapon_model(
     commands: &mut Commands,
     cache: &mut WeaponAssetCache,
-    ctx: &mut ModelAssetCtx<'_>,
+    ctx: &mut Q3ModelAssetCtx<'_>,
     parent: Entity,
     model_path: &str,
     skin: Option<&str>,
@@ -431,13 +495,9 @@ pub fn spawn_weapon_model(
         .id();
     for (mesh, material) in parts.iter() {
         // Held weapons vanish inside the character's own shadow (#213).
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::IDENTITY,
-            NotShadowCaster,
-            ChildOf(holder),
-        ));
+        material
+            .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, holder)
+            .insert(NotShadowCaster);
     }
     let model = cache.model(vfs, model_path);
     let tag = model.and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
@@ -455,18 +515,27 @@ pub fn spawn_weapon_model(
         }
         if let Some(parts) = flash_path.and_then(|p| cache.static_parts(p, None, ctx)) {
             for (mesh, material) in parts.iter() {
-                commands.spawn((
-                    Mesh3d(mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::IDENTITY,
-                    NotShadowCaster,
-                    ChildOf(node),
-                ));
+                material
+                    .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, node)
+                    .insert(NotShadowCaster);
             }
         }
         node
     });
     Some((holder, flash))
+}
+
+/// Asset resources for [`update_held_weapons_system`].
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct HeldWeaponAssetParams<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    q3_materials: ResMut<'w, Assets<Q3EnhancedMaterial>>,
+    material_animations: ResMut<'w, Q3MaterialAnimations>,
+    images: ResMut<'w, Assets<Image>>,
+    textures: ResMut<'w, TextureCache>,
+    settings: Res<'w, RenderSettings>,
+    material_cache: Option<ResMut<'w, ModelMaterialCache>>,
 }
 
 /// Reusable scratch collections for [`update_held_weapons_system`].
@@ -485,10 +554,7 @@ pub fn update_held_weapons_system(
     frame: Option<Res<LiveFrame>>,
     vfs: Option<Res<MapVfsResource>>,
     mut cache: ResMut<WeaponAssetCache>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
-    mut textures: ResMut<TextureCache>,
+    mut asset_params: HeldWeaponAssetParams,
     mut rigs: Query<(
         Entity,
         &CharacterAnimState,
@@ -502,13 +568,18 @@ pub fn update_held_weapons_system(
         return;
     };
     cache.sync_vfs(&vfs.vfs);
-    let mut ctx = ModelAssetCtx {
-        meshes: &mut meshes,
-        materials: &mut materials,
-        images: &mut images,
-        textures: &mut textures,
+    let p = &mut asset_params;
+    let mut ctx = Q3ModelAssetCtx {
+        meshes: &mut p.meshes,
+        materials: &mut p.materials,
+        q3_materials: &mut p.q3_materials,
+        material_animations: &mut p.material_animations,
+        images: &mut p.images,
+        textures: &mut p.textures,
         vfs: Some(&*vfs.vfs),
         shaders: Some(&*vfs.shaders),
+        settings: &p.settings,
+        material_cache: p.material_cache.as_deref_mut(),
     };
     let scratch = &mut *scratch;
     let now_ms = if let Some(f) = frame.as_ref().filter(|f| f.active) {
