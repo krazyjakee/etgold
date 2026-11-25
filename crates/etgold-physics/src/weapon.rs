@@ -5,8 +5,8 @@
 //! heat / overheat, `aimSpreadScale`, grenade cooking and mounted-MG fire, raising the same
 //! predictable events as the reference.
 //!
-//! Not modelled (no data on the client side of this boundary): skill-dependent modifiers
-//! (`BG_IsSkillAvailable` is treated as "level 0"), animation-script events, and libc `rand()`
+//! Skill-dependent modifiers read [`PmoveConfig::skills`] (`pm->skill`). Not modelled:
+//! animation-script events and libc `rand()`
 //! (replaced by the deterministic [`crate::pmove::PmoveExt::rand`]; the reference's recoil and
 //! SMG spread jitter differ between client and server anyway).
 
@@ -139,8 +139,45 @@ pub const WEAP_ALTSWITCHFROM: i32 = 10;
 /// `WEAP_ALTSWITCHTO`.
 pub const WEAP_ALTSWITCHTO: i32 = 11;
 
+/// `PC_SOLDIER`.
+const PC_SOLDIER: i32 = 0;
 /// `PC_FIELDOPS`.
 const PC_FIELDOPS: i32 = 3;
+/// `PC_COVERTOPS`.
+const PC_COVERTOPS: i32 = 4;
+
+/// `SK_LIGHT_WEAPONS`.
+const SK_LIGHT_WEAPONS: i32 = 4;
+/// `SK_HEAVY_WEAPONS`.
+const SK_HEAVY_WEAPONS: i32 = 5;
+/// `SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS`.
+const SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS: i32 = 6;
+/// `SK_LIGHT_WEAPONS_FASTER_RELOAD`.
+const SK_LIGHT_WEAPONS_FASTER_RELOAD: i32 = 2;
+/// `SK_LIGHT_WEAPONS_HANDLING`.
+const SK_LIGHT_WEAPONS_HANDLING: i32 = 3;
+/// `SK_SOLDIER_OVERHEATING_COOLDOWN`.
+const SK_SOLDIER_OVERHEATING_COOLDOWN: i32 = 2;
+/// `SK_COVERTOPS_BREATH_CONTROL`.
+const SK_COVERTOPS_BREATH_CONTROL: i32 = 3;
+
+/// `BG_IsSkillAvailable(pm->skill, skill, level)` (assumes the level is enabled in the server's
+/// skill table). Out-of-range skill types (`SK_NUM_SKILLS`) are never available.
+#[inline]
+#[must_use]
+pub fn bg_is_skill_available(config: &PmoveConfig, skill: i32, level: i32) -> bool {
+    usize::try_from(skill)
+        .ok()
+        .and_then(|s| config.skills.get(s))
+        .is_some_and(|&l| l >= level)
+}
+
+/// Light Weapons fast reload applies to this weapon (`SK_LIGHT_WEAPONS_FASTER_RELOAD` and
+/// `WEAPON_ATTRIBUT_FAST_RELOAD`).
+fn fast_reload(config: &PmoveConfig, weapon: i32) -> bool {
+    bg_is_skill_available(config, SK_LIGHT_WEAPONS, SK_LIGHT_WEAPONS_FASTER_RELOAD)
+        && weapon_entry(weapon).attributes & ATTRIBUT_FAST_RELOAD != 0
+}
 
 /// Weapon state machine (`weaponstate_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -183,6 +220,8 @@ pub struct WeaponTableEntry {
     pub skill_based: i32,
     /// `chargeTimeCoeff[2]`.
     pub charge_time_coeff: [f32; 2],
+    /// `chargeTimeSkill`: skill level (of `skillBased`) that selects `chargeTimeCoeff[1]`.
+    pub charge_time_skill: i32,
     /// `weapAlts`.
     pub weap_alts: i32,
     /// `akimboSideArm`.
@@ -358,8 +397,11 @@ fn idle_anim_for_weapon(weapon: i32) -> i32 {
     }
 }
 
-fn reload_anim_for_weapon(weapon: i32) -> i32 {
-    if weapon_has_type(weapon, WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE) {
+/// `PM_ReloadAnimForWeapon`.
+fn reload_anim_for_weapon(config: &PmoveConfig, weapon: i32) -> i32 {
+    if fast_reload(config, weapon)
+        || weapon_has_type(weapon, WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE)
+    {
         WEAP_RELOAD2
     } else {
         WEAP_RELOAD1
@@ -387,7 +429,12 @@ fn continue_weapon_anim(ps: &mut PmovePlayerState, cmd: &PmoveInput, anim: i32) 
 }
 
 /// `PM_BeginWeaponReload`.
-fn pm_begin_weapon_reload(ps: &mut PmovePlayerState, cmd: &PmoveInput, weapon: i32) {
+fn pm_begin_weapon_reload(
+    ps: &mut PmovePlayerState,
+    cmd: &PmoveInput,
+    config: &PmoveConfig,
+    weapon: i32,
+) {
     // Only allow reload if the weapon isn't already occupied (firing is okay).
     if ps.weaponstate != READY && ps.weaponstate != FIRING {
         return;
@@ -416,13 +463,17 @@ fn pm_begin_weapon_reload(ps: &mut PmovePlayerState, cmd: &PmoveInput, weapon: i
         return;
     }
     if wd.kind & WEAPON_TYPE_MORTAR == 0 {
-        let anim = reload_anim_for_weapon(ps.weapon);
+        let anim = reload_anim_for_weapon(config, ps.weapon);
         continue_weapon_anim(ps, cmd, anim);
     }
 
     // Okay to reload while overheating without tacking the reload time onto the end of the
     // current weaponTime.
-    let reload_time = wd.reload_time;
+    let mut reload_time = wd.reload_time;
+    if fast_reload(config, weapon) {
+        // `reloadTime *= .65f` (int * float, truncated).
+        reload_time = (reload_time as f32 * 0.65) as i32;
+    }
     if ps.weaponstate == READY {
         ps.weapon_time += reload_time;
     } else if ps.weapon_time < reload_time {
@@ -627,7 +678,7 @@ fn pm_check_for_reload(
         if wd.kind & WEAPON_TYPE_SCOPED != 0 {
             pm_begin_weapon_change(ps, cmd, weapon, wd.weap_alts, true);
         }
-        pm_begin_weapon_reload(ps, cmd, weapon);
+        pm_begin_weapon_reload(ps, cmd, config, weapon);
     }
 }
 
@@ -640,11 +691,17 @@ fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
     {
         return;
     }
+    // In multiplayer one-shot weapons (panzerfaust/bazooka, rifle grenades, satchel, landmine,
+    // adrenaline) always switch away after firing, exactly like the reference.
     if wd.firing_mode & FIRING_MODE_ONE_SHOT == 0 {
         if !wd.use_ammo {
             return;
         }
-        if wd.use_clip && ps.ammoclip[ammo_slot(wd.clip_index)] != 0 {
+        // Still got rounds in the clip. W:ET 2.60b checks the clip unconditionally: throwables
+        // (`useClip == qfalse`) keep their grenade count in `ammoclip` on etmain servers
+        // (`ammoclip = 4, ammo = 0`), so gating this on `use_clip` stripped grenades on the
+        // first throw. ET:Legacy keeps at most one grenade in the clip, so it is unaffected.
+        if ps.ammoclip[ammo_slot(wd.clip_index)] != 0 {
             return;
         }
         if ps.ammo[ammo_slot(wd.ammo_index)] != 0 {
@@ -666,8 +723,12 @@ fn pm_switch_if_empty(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
 }
 
 /// Cool every owned weapon and publish `curWeapHeat` (`PM_CoolWeapons`).
-pub fn pm_cool_weapons(ps: &mut PmovePlayerState, pml: &PmoveLocals) {
+pub fn pm_cool_weapons(ps: &mut PmovePlayerState, config: &PmoveConfig, pml: &PmoveLocals) {
     let dummy = WP_DUMMY_MG42 as usize;
+    // Soldiers with Heavy Weapons level 2 cool their weapons twice as fast.
+    let fast_cooling = ps.stats[STAT_PLAYER_CLASS] == PC_SOLDIER
+        && bg_is_skill_available(config, SK_HEAVY_WEAPONS, SK_SOLDIER_OVERHEATING_COOLDOWN);
+    let cool_scale = if fast_cooling { 2.0 } else { 1.0 };
     ps.ext.weap_heat[dummy] = ps.ammo[dummy] as f32 + ps.ext.weap_heat[dummy] % 1.0;
 
     for wp in 1..WP_NUM_WEAPONS as i32 {
@@ -675,7 +736,7 @@ pub fn pm_cool_weapons(ps: &mut PmovePlayerState, pml: &PmoveLocals) {
         if wd.max_heat != 0 && (owns_weapon(ps.weapons, wp) || wp == WP_DUMMY_MG42) {
             let heat = &mut ps.ext.weap_heat[wp as usize];
             if *heat != 0.0 {
-                *heat -= wd.cool_rate as f32 * pml.frametime;
+                *heat -= wd.cool_rate as f32 * cool_scale * pml.frametime;
                 if *heat < 0.0 {
                     *heat = 0.0;
                 }
@@ -734,6 +795,15 @@ pub fn pm_adjust_aim_spread_scale(
     let wd = weapon_entry(ps.weapon);
     let mut wpn_scale = wd.spread_scale;
     let (increase, decrease) = if wpn_scale != 0.0 {
+        if wd.kind & WEAPON_TYPE_SCOPED != 0
+            && bg_is_skill_available(
+                config,
+                SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS,
+                SK_COVERTOPS_BREATH_CONTROL,
+            )
+        {
+            wpn_scale *= 0.5;
+        }
         // Crouched players recover faster (mostly useful for snipers).
         if ps
             .eflags
@@ -951,12 +1021,12 @@ pub fn pm_weapon(
     // Check for dead player.
     if ps.health() <= 0 {
         if !ps.pm_flags.contains(PmFlags::LIMBO) {
-            pm_cool_weapons(ps, pml);
+            pm_cool_weapons(ps, config, pml);
         }
         return;
     }
 
-    pm_cool_weapons(ps, pml);
+    pm_cool_weapons(ps, config, pml);
 
     if pm_mounted_fire(ps, cmd, pml) {
         return;
@@ -1038,7 +1108,7 @@ pub fn pm_weapon(
         }
         RAISING_TORELOAD => {
             ps.weaponstate = READY;
-            pm_begin_weapon_reload(ps, cmd, current);
+            pm_begin_weapon_reload(ps, cmd, config, current);
             return;
         }
         _ => {}
@@ -1104,7 +1174,8 @@ pub fn pm_weapon(
             _ => -1,
         };
         if charge_time != -1 {
-            let coeff = wd.charge_time_coeff[0];
+            let skilled = bg_is_skill_available(config, wd.skill_based, wd.charge_time_skill);
+            let coeff = wd.charge_time_coeff[usize::from(skilled)];
             if ((cmd.server_time - ps.class_weapon_time) as f32) < charge_time as f32 * coeff {
                 return;
             }
@@ -1227,20 +1298,44 @@ pub fn pm_weapon(
     ps.ext.weap_recoil_duration = wd.weap_recoil_duration;
     ps.ext.weap_recoil_yaw = wd.weap_recoil_yaw[0] * ps.ext.crandom() * wd.weap_recoil_yaw[1];
     ps.ext.weap_recoil_pitch = wd.weap_recoil_pitch[0] * ps.ext.random() * wd.weap_recoil_pitch[1];
+    let breath_control = bg_is_skill_available(
+        config,
+        SK_MILITARY_INTELLIGENCE_AND_SCOPED_WEAPONS,
+        SK_COVERTOPS_BREATH_CONTROL,
+    );
     if wd.kind & WEAPON_TYPE_SCOPED != 0 {
-        if ps.weapon != WP_FG42_SCOPE {
+        if ps.weapon == WP_FG42_SCOPE {
+            if breath_control {
+                ps.ext.weap_recoil_pitch *= 0.75;
+            }
+        } else if breath_control {
+            ps.ext.weap_recoil_pitch = 0.25;
+        } else {
             ps.ext.weap_recoil_pitch = 0.5;
         }
-    } else if weapon_has_all_types(ps.weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SETTABLE)
-        && (ps.pm_flags.contains(PmFlags::DUCKED) || ps.eflags.contains(EntityFlags::PRONE))
+    } else if weapon_has_all_types(ps.weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SETTABLE) {
+        if ps.pm_flags.contains(PmFlags::DUCKED) || ps.eflags.contains(EntityFlags::PRONE) {
+            ps.ext.weap_recoil_yaw = ps.ext.crandom() * 0.5;
+            ps.ext.weap_recoil_pitch = 0.45 * ps.ext.random() * 0.15;
+        }
+    } else if wd.kind & WEAPON_TYPE_PISTOL != 0
+        && bg_is_skill_available(config, SK_LIGHT_WEAPONS, SK_LIGHT_WEAPONS_HANDLING)
     {
-        ps.ext.weap_recoil_yaw = ps.ext.crandom() * 0.5;
-        ps.ext.weap_recoil_pitch = 0.45 * ps.ext.random() * 0.15;
+        ps.ext.weap_recoil_duration = 70;
+        ps.ext.weap_recoil_pitch = 0.25 * ps.ext.random() * 0.15;
     }
 
     // Add the recoil amount to the aimSpreadScale.
     if wd.kind & WEAPON_TYPE_SMG != 0 {
         aim_spread_scale_add += ps.ext.rand() % 10;
+    }
+    // Covert ops with Breath Control halve recoil jump and sway on scoped weapons only.
+    if wd.kind & WEAPON_TYPE_SCOPED != 0
+        && breath_control
+        && ps.stats[STAT_PLAYER_CLASS] == PC_COVERTOPS
+    {
+        // `aimSpreadScaleAdd *= .5f` (int * float, truncated).
+        aim_spread_scale_add = (aim_spread_scale_add as f32 * 0.5) as i32;
     }
     ps.aim_spread_scale_float = (ps.aim_spread_scale_float + 3.0 * aim_spread_scale_add as f32)
         .min(AIMSPREAD_MAXSPREAD as f32);
@@ -1298,6 +1393,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 7,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 0,
@@ -1332,6 +1428,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 1,
@@ -1366,6 +1463,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 14,
         akimbo_side_arm: 0,
         ammo_index: 2,
@@ -1400,6 +1498,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 3,
@@ -1434,6 +1533,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 1,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 4,
@@ -1468,6 +1568,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 1,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 5,
@@ -1502,6 +1603,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 6,
@@ -1536,6 +1638,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 39,
         akimbo_side_arm: 0,
         ammo_index: 7,
@@ -1570,6 +1673,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 8,
@@ -1604,6 +1708,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 1,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 9,
@@ -1638,6 +1743,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 10,
@@ -1672,6 +1778,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 2,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 11,
@@ -1706,6 +1813,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 3,
         charge_time_coeff: [0.25, 0.15],
+        charge_time_skill: 1,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 12,
@@ -1740,6 +1848,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 3,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 2,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 13,
@@ -1774,6 +1883,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 2,
         akimbo_side_arm: 0,
         ammo_index: 2,
@@ -1808,6 +1918,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 1,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 3,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 15,
@@ -1842,6 +1953,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 3,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 16,
@@ -1876,6 +1988,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 17,
@@ -1910,6 +2023,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 7,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 0,
@@ -1944,6 +2058,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 2,
         charge_time_coeff: [0.25, 0.15],
+        charge_time_skill: 2,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 19,
@@ -1978,6 +2093,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 7,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 20,
@@ -2012,6 +2128,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 1,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 21,
@@ -2046,6 +2163,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 3,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 2,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 22,
@@ -2080,6 +2198,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 37,
         akimbo_side_arm: 0,
         ammo_index: 23,
@@ -2114,6 +2233,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 38,
         akimbo_side_arm: 0,
         ammo_index: 24,
@@ -2148,6 +2268,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 40,
         akimbo_side_arm: 0,
         ammo_index: 25,
@@ -2182,6 +2303,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 1,
         charge_time_coeff: [0.5, 0.33],
+        charge_time_skill: 3,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 26,
@@ -2216,6 +2338,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 6,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 2,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 27,
@@ -2250,6 +2373,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 7,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 28,
@@ -2284,6 +2408,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 6,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 2,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 29,
@@ -2318,6 +2443,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 47,
         akimbo_side_arm: 0,
         ammo_index: 30,
@@ -2352,6 +2478,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 41,
         akimbo_side_arm: 0,
         ammo_index: 31,
@@ -2386,6 +2513,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 42,
         akimbo_side_arm: 0,
         ammo_index: 32,
@@ -2420,6 +2548,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 7,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 33,
@@ -2454,6 +2583,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 43,
         akimbo_side_arm: 0,
         ammo_index: 34,
@@ -2488,6 +2618,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 7,
         ammo_index: 7,
@@ -2522,6 +2653,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 2,
         ammo_index: 2,
@@ -2556,6 +2688,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 1,
         charge_time_coeff: [0.5, 0.5],
+        charge_time_skill: 0,
         weap_alts: 23,
         akimbo_side_arm: 0,
         ammo_index: 37,
@@ -2590,6 +2723,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 1,
         charge_time_coeff: [0.5, 0.5],
+        charge_time_skill: 0,
         weap_alts: 24,
         akimbo_side_arm: 0,
         ammo_index: 38,
@@ -2624,6 +2758,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 7,
         akimbo_side_arm: 0,
         ammo_index: 7,
@@ -2658,6 +2793,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 6,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 25,
         akimbo_side_arm: 0,
         ammo_index: 25,
@@ -2692,6 +2828,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 6,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 31,
         akimbo_side_arm: 0,
         ammo_index: 31,
@@ -2726,6 +2863,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 6,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 32,
         akimbo_side_arm: 0,
         ammo_index: 32,
@@ -2760,6 +2898,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [0.5, 0.33],
+        charge_time_skill: 1,
         weap_alts: 34,
         akimbo_side_arm: 0,
         ammo_index: 34,
@@ -2794,6 +2933,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 2,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 11,
@@ -2828,6 +2968,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 7,
         ammo_index: 7,
@@ -2862,6 +3003,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 2,
         ammo_index: 2,
@@ -2896,6 +3038,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 30,
         akimbo_side_arm: 0,
         ammo_index: 30,
@@ -2930,6 +3073,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 48,
@@ -2964,6 +3108,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 50,
         akimbo_side_arm: 0,
         ammo_index: 49,
@@ -2998,6 +3143,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 49,
         akimbo_side_arm: 0,
         ammo_index: 49,
@@ -3032,6 +3178,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 52,
         akimbo_side_arm: 0,
         ammo_index: 51,
@@ -3066,6 +3213,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [0.5, 0.33],
+        charge_time_skill: 1,
         weap_alts: 51,
         akimbo_side_arm: 0,
         ammo_index: 51,
@@ -3100,6 +3248,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 5,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 1,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 53,
@@ -3134,6 +3283,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 4,
         charge_time_coeff: [1.0, 1.0],
+        charge_time_skill: 0,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 54,
@@ -3168,6 +3318,7 @@ pub static WEAPON_TABLE: [WeaponTableEntry; WP_NUM_WEAPONS] = [
     WeaponTableEntry {
         skill_based: 3,
         charge_time_coeff: [1.0, 0.66],
+        charge_time_skill: 2,
         weap_alts: 0,
         akimbo_side_arm: 0,
         ammo_index: 55,

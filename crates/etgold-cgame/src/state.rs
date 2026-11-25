@@ -3,16 +3,18 @@
 //! events, and objectives for Issues #18, #23, #26, and #27.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, UserCmd};
-use etgold_physics::{ClipMap, DynamicEntityCollider, PmFlags, PmoveConfig};
+use etgold_physics::{ChargeTimes, ClipMap, DynamicEntityCollider, PERS_TEAM, PmFlags, PmoveConfig};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::classes::{
-    ClassSpecificState, ClassStateUpdate, PlayerClass, Team, primary_weapons_for,
+    ClassChargeConfig, ClassSpecificState, ClassStateUpdate, PlayerClass, Team,
+    primary_weapons_for,
 };
 use crate::engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
@@ -30,6 +32,7 @@ use crate::objectives::{
     TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities, parse_shader_state,
 };
 use crate::predict::{PredictionFrame, PredictionState};
+use crate::splines::SplinePaths;
 use crate::view::{ViewInput, ViewState};
 use crate::weapons::{
     ViewModelState, WeaponCategory, WeaponId, WeaponSelectContext, WeaponSelection,
@@ -232,6 +235,12 @@ pub struct CGameState {
     /// Multiview / shoutcaster flags (`CS_MODINFO` `MV`, `CS_PLAYERS` `sc`).
     #[serde(default)]
     pub cast: crate::multiview::CastInfo,
+    /// `CS_CHARGETIMES` per-team class charge times `[Axis, Allies]`, once received.
+    #[serde(default)]
+    pub team_charge_times: Option<[ClassChargeConfig; 2]>,
+    /// `CS_TAGCONNECTS`: `tagParent` by attached entity number (`cg_entities[n].tagParent`).
+    #[serde(default)]
+    pub tag_parents: BTreeMap<i32, i32>,
 }
 
 impl CGameState {
@@ -543,6 +552,13 @@ impl CGameState {
             DecodedConfigstring::UpgradeRange(table) => self.skill_levels = Some(table),
             DecodedConfigstring::ConfigName(name) => self.config_name = name,
             DecodedConfigstring::VersionInfo(v) => self.version_info = v,
+            DecodedConfigstring::ChargeTimes(times) => self.team_charge_times = Some(times),
+            DecodedConfigstring::TagConnect {
+                entity_num,
+                tag_parent,
+            } => {
+                self.tag_parents.insert(entity_num, tag_parent);
+            }
             DecodedConfigstring::Other { .. } => {}
         }
     }
@@ -1062,6 +1078,36 @@ pub struct CGameRuntime {
     prev_weapons: [i32; 2],
 }
 
+/// `CG_PredictPlayerState` per-frame `cg_pmove` inputs for the snapshot's client `ps`: its
+/// skills (`cgs.clientinfo[].skill`), its team's class charge times (only on a playing team;
+/// `CS_CHARGETIMES`, or the `CS_SERVERINFO` / default times until it arrives) and the entity it
+/// is tagged to (`EF_MOUNTEDTANK`).
+fn sync_prediction_inputs(state: &CGameState, prediction: &mut PredictionState, ps: &PlayerState) {
+    let cfg = &mut prediction.pmove_config;
+    cfg.skills = state
+        .players
+        .get(&ps.client_num)
+        .map_or([0; 7], |info| info.skill_levels.map(i32::from));
+    let team = match i32::from(ps.persistant[PERS_TEAM]) {
+        1 => Some(0),
+        2 => Some(1),
+        _ => None,
+    };
+    if let Some(team) = team {
+        let times = state
+            .team_charge_times
+            .map_or(state.match_info.charge_config, |t| t[team]);
+        cfg.charge_times = ChargeTimes {
+            soldier: times.soldier_ms,
+            medic: times.medic_ms,
+            engineer: times.engineer_ms,
+            fieldops: times.fieldops_ms,
+            covertops: times.covertops_ms,
+        };
+    }
+    prediction.local_tag_parent = state.tag_parents.get(&ps.client_num).copied();
+}
+
 /// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UserCmdValue {
@@ -1105,6 +1151,20 @@ impl CGameRuntime {
             auto_switch: 1,
             prev_weapons: [0; 2],
         }
+    }
+
+    /// Read the map's spline paths from the BSP entity lump (one key / value iterator per
+    /// entity, lump order; `CG_ParseEntitiesFromString` + `BG_BuildSplinePaths`) so
+    /// `TR_SPLINE` / `TR_LINEAR_PATH` movers render, collide and carry riders along them. Call
+    /// on every map load, like [`MapLocations::load_map_entities`].
+    pub fn load_map_splines<'a, E, P>(&mut self, entities: E)
+    where
+        E: IntoIterator<Item = P>,
+        P: IntoIterator<Item = (&'a str, &'a str)>,
+    {
+        let splines = Arc::new(SplinePaths::from_map_entities(entities));
+        self.interpolator.set_splines(Arc::clone(&splines));
+        self.prediction.splines = splines;
     }
 
     /// `cg.demoPlayback`: set while a demo plays (`CG_DrawActiveFrame(.., demoPlayback)`) so
@@ -1188,6 +1248,8 @@ impl CGameRuntime {
             self.auto_switch = v.clamp(0, 4);
         }
         self.prediction.pmove_config.auto_reload = c.auto_reload;
+        // `cg_pmove.activateLean = cg_activateLean.integer ? qtrue : qfalse`.
+        self.prediction.pmove_config.activate_lean = c.activate_lean;
 
         let timenudge = i("cl_timenudge").unwrap_or(0);
         let maxpackets = i("cl_maxpackets").unwrap_or(125);
@@ -1358,6 +1420,7 @@ impl CGameRuntime {
                     .next_snap()
                     .map(|n| (&n.player_state, n.server_time))
             };
+            sync_prediction_inputs(&self.state, &mut self.prediction, auth_ps);
             let frame = PredictionFrame {
                 physics_time: snap.server_time,
                 cg_time: time,
@@ -2397,5 +2460,81 @@ mod tests {
             ),
             WeaponId::Mp40.as_i32() as u8
         );
+    }
+
+    #[test]
+    fn prediction_inputs_follow_skills_charge_times_tag_connects_and_activate_lean() {
+        use crate::objectives::{CS_CHARGETIMES, CS_TAGCONNECTS};
+
+        let mut rt = CGameRuntime::default();
+        rt.state
+            .apply_configstring(CS_PLAYERS + 3, "n\\Medic\\t\\2\\c\\1\\s\\0123401");
+        let mut ps = PlayerState {
+            client_num: 3,
+            ..PlayerState::default()
+        };
+        ps.persistant[PERS_TEAM] = 2;
+
+        // Until `CS_CHARGETIMES` arrives the server-info / stock charge times apply.
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        let cfg = rt.prediction.pmove_config;
+        assert_eq!(cfg.skills, [0, 1, 2, 3, 4, 0, 1]);
+        assert_eq!(cfg.charge_times.soldier, 20_000);
+        assert_eq!(rt.prediction.local_tag_parent, None);
+
+        let times = concat!(
+            "x0\\10000\\a0\\25000\\x1\\45000\\a1\\60000\\x2\\30000\\a2\\35000\\",
+            "x3\\40000\\a3\\45000\\x4\\30000\\a4\\33000",
+        );
+        rt.state.apply_configstring(CS_CHARGETIMES, times);
+        rt.state
+            .apply_configstring(CS_TAGCONNECTS + 2, "3 120 tag_player");
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        let charge = rt.prediction.pmove_config.charge_times;
+        assert_eq!(
+            (charge.soldier, charge.medic, charge.engineer),
+            (25_000, 60_000, 35_000)
+        );
+        assert_eq!((charge.fieldops, charge.covertops), (45_000, 33_000));
+        assert_eq!(rt.prediction.local_tag_parent, Some(120));
+
+        // Axis uses the `x` keys; spectators keep the last playing team's times.
+        ps.persistant[PERS_TEAM] = 1;
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        assert_eq!(rt.prediction.pmove_config.charge_times.soldier, 10_000);
+        ps.persistant[PERS_TEAM] = 3;
+        sync_prediction_inputs(&rt.state, &mut rt.prediction, &ps);
+        assert_eq!(rt.prediction.pmove_config.charge_times.soldier, 10_000);
+
+        // `cg_activateLean` reaches `pm->activateLean`.
+        assert!(!rt.prediction.pmove_config.activate_lean);
+        rt.update_cvars(&|name| (name == "cg_activateLean").then(|| "1".to_owned()));
+        assert!(rt.prediction.pmove_config.activate_lean);
+    }
+
+    #[test]
+    fn map_splines_reach_interpolation_and_prediction() {
+        let mut rt = CGameRuntime::default();
+        let lump: [&[(&str, &str)]; 3] = [
+            &[("classname", "worldspawn")],
+            &[
+                ("classname", "info_train_spline_main"),
+                ("targetname", "a"),
+                ("target", "b"),
+                ("origin", "0 0 0"),
+            ],
+            &[
+                ("classname", "info_train_spline_main"),
+                ("targetname", "b"),
+                ("origin", "0 256 0"),
+            ],
+        ];
+        rt.load_map_splines(lump.iter().map(|e| e.iter().copied()));
+        assert_eq!(rt.interpolator.splines().len(), 2);
+        let shared = Arc::ptr_eq(rt.interpolator.splines(), &rt.prediction.splines);
+        assert!(shared);
+        // Prediction resets (map restart) keep the map's splines.
+        rt.prediction.reset();
+        assert_eq!(rt.prediction.splines.len(), 2);
     }
 }

@@ -497,6 +497,9 @@ pub fn net_receive_system(
                                     session.link.phase = LinkPhase::Downloading;
                                     session.link.phase_started_secs = now_secs;
                                     let server = net.server_addr();
+                                    session.download.set_mirror_settings(
+                                        super::download::MirrorSettings::from_cvars(&cvars.0),
+                                    );
                                     for cmd in session.download.start(files, home, server) {
                                         let _ = net.queue_reliable_command(cmd);
                                     }
@@ -705,6 +708,12 @@ pub fn finish_loading_system(
     session.link.clipmap = Some(reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp(bsp))));
     // `SP_worldspawn` map coordinates and `CG_LoadLocations` named locations (falling back to
     // `target_location` entities).
+    // `BG_BuildSplinePaths`: spline / linear-path movers (`TR_SPLINE`, `TR_LINEAR_PATH`).
+    session.cgame.load_map_splines(
+        bsp.entities
+            .iter()
+            .map(|e| e.properties.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+    );
     let locations = &mut session.cgame.state.map_locations;
     locations.load_map_entities(
         bsp.entities

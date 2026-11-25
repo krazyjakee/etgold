@@ -166,8 +166,9 @@ fn angle_norm_180(angle: f32) -> f32 {
     if a > 180.0 { a - 360.0 } else { a }
 }
 
-/// `vectoangles` (`vec3_to_angles`).
-fn vectoangles(v: Vec3) -> Vec3 {
+/// `vectoangles` (`vec3_to_angles`): `[pitch, yaw, 0]` degrees with pitch negated like q_math.
+#[must_use]
+pub fn vectoangles(v: Vec3) -> Vec3 {
     let (yaw, pitch);
     if v.y == 0.0 && v.x == 0.0 {
         yaw = 0.0_f32;
@@ -1388,6 +1389,9 @@ pub fn update_view_angles<W: PmoveWorld + ?Sized>(
             let a = angle_norm_180(ps.ext.centerangles.y - ps.view_angles.y);
             let angle = (f64::from(a) * f64::from(std::f32::consts::PI) / 180.0).cos() as f32;
             let angle = -angle_norm_360(angle * angle_norm_180(0.0 - ps.ext.centerangles.x));
+            // The reference writes the slope-adjusted centre back into `pmext` (so further
+            // slices of the same command compound it); the server re-seeds `centerangles` from
+            // the tank before every command (`ClientThink_real`) and so does prediction.
             ps.ext.centerangles.x = angle;
         } else {
             arc_min = ps.ext.varc / 2.0;

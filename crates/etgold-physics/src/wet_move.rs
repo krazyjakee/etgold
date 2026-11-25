@@ -54,7 +54,7 @@ pub const DEAD_VIEWHEIGHT: i32 = -16;
 pub const STAT_SPRINTTIME: usize = 8;
 
 /// Index of adrenaline timer inside `PmovePlayerState::powerups` (`PW_ADRENALINE`).
-pub const PW_ADRENALINE: usize = 12;
+pub const PW_ADRENALINE: usize = 11;
 
 /// Maximum sprint stamina bar duration in milliseconds (`20_000` ms).
 pub const MAX_SPRINT_TIME: i32 = 20_000;
@@ -760,6 +760,10 @@ pub fn pm_freeze_move(ps: &mut PmovePlayerState) {
 
 /// `PM_UpdateViewAngles` against `world`, including the prone legs/head wall trace check that
 /// nudges or reverts yaw next to walls.
+///
+/// Like `PmoveSingle`, frozen (`PM_FREEZE`) and limbo (`PMF_LIMBO`) players keep their view
+/// angles. `frametime` (seconds) bounds the mounted MG42 / set mortar turn rate, so pass the
+/// time the command covers rather than `0`.
 pub fn pm_update_view_angles_with_world<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
@@ -767,6 +771,9 @@ pub fn pm_update_view_angles_with_world<W: PmoveWorld + ?Sized>(
     world: &W,
     tracemask: u32,
 ) {
+    if ps.pm_type == PmType::Freeze || ps.pm_flags.contains(PmFlags::LIMBO) {
+        return;
+    }
     crate::bg_move::update_view_angles(ps, input, frametime, world, tracemask);
 }
 

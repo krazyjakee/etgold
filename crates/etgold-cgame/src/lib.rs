@@ -14,6 +14,7 @@ pub mod multiview;
 pub mod objectives;
 pub mod predict;
 pub mod shoutcast;
+pub mod splines;
 pub mod state;
 pub mod view;
 pub mod weapons;
@@ -40,10 +41,10 @@ pub use events::{
 pub use interp::{
     DEFAULT_GRAVITY, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS, SOLID_BMODEL,
     SnapshotInterpolator, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
-    bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_with_gravity,
-    decode_packed_solid_bounds, encode_packed_solid_bounds, interpolate_player_state,
-    is_snapshot_teleport, lerp_angle, lerp_angles, normalize_angle_360, server_count_changed,
-    shortest_angle_delta,
+    bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_ex,
+    bg_evaluate_trajectory_with_gravity, decode_packed_solid_bounds, encode_packed_solid_bounds,
+    entity_angles_at, entity_origin_at, interpolate_player_state, is_snapshot_teleport, lerp_angle,
+    lerp_angles, normalize_angle_360, server_count_changed, shortest_angle_delta,
 };
 pub use items::{BG_ITEMLIST, ITEM_MAX_ITEMS, ItemDef, ItemType, item_by_classname, item_by_index};
 pub use locations::{
@@ -70,6 +71,7 @@ pub use predict::{
     apply_pmove_to_player_state, net_pm_type_to_physics, physics_pm_type_to_net,
     player_state_to_pmove, pmove_input_to_usercmd, usercmd_to_pmove_input,
 };
+pub use splines::{SplinePath, SplinePaths};
 pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
     UserCmdValue, unescape_unicode,
