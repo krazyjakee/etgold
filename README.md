@@ -55,6 +55,7 @@ cargo test --workspace
 | [Technical Specification](docs/technical-spec.md) | System architecture, Cargo workspace layout, protocol/rendering/physics design |
 | [Design Guidelines](docs/design-guidelines.md) | Engineering conventions, Bevy ECS rules, and testing standards |
 | [Release Signing & Verification](docs/release-signing.md) | Fail-closed macOS notarization, Windows Authenticode, and GPG checksum verification |
+| [Hosting a `.pk3` Mirror](docs/mirror-hosting.md) | `etgold-mirror-pack`, mirror index format, Caddy/nginx/R2/B2/S3 setup, and `cl_mirrorURLs` testing |
 | [Contributing](CONTRIBUTING.md) & [Security](SECURITY.md) | Contributor guidelines and vulnerability reporting |
 
 ---

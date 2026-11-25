@@ -124,6 +124,8 @@ impl Default for CvarStore {
         let _ = etgold_net::register_browser_cvars(&mut reg);
         // `cl_allowDownload` (ET:Legacy default 1): fetch missing server `.pk3`s.
         let _ = reg.register_i32("cl_allowDownload", 1, CvarFlags::ARCHIVE);
+        // `cl_mirrorFallback` / `cl_mirrorURLs`: community `.pk3` mirror fallback (#221).
+        crate::bridge::download::register_mirror_cvars(&mut reg);
         let _ = reg.register_i32("rate", 25000, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
         let _ = reg.register_i32("snaps", 20, CvarFlags::ARCHIVE | CvarFlags::USERINFO);
 

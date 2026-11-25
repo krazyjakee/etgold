@@ -1,0 +1,19 @@
+[package]
+name = "etgold-mirror-pack"
+description = "Builds flat content-addressed .pk3 community mirrors (<sha256>.pk3 + index.tsv.gz) for ETGold"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+etgold-vfs.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+zip.workspace = true

@@ -125,6 +125,31 @@ pub enum VfsError {
     /// Protocol state error during a download session.
     #[error("download protocol error: {0}")]
     DownloadProtocol(String),
+
+    /// A mirrored `.pk3` does not match the SHA-256 digest listed in the mirror index.
+    #[error("downloaded '{path}' has SHA-256 {actual}, but the mirror index lists {expected}")]
+    Sha256Mismatch {
+        /// Download path (`<mod>/<file>.pk3`).
+        path: String,
+        /// Lowercase hex digest from the mirror index.
+        expected: String,
+        /// Lowercase hex digest of the received file.
+        actual: String,
+    },
+
+    /// A mirror `index.tsv` / `index.tsv.gz` is malformed.
+    #[error("invalid mirror index: {0}")]
+    MirrorIndex(String),
+
+    /// A `.pk3` is structurally broken (truncated entries, sizes that do not match the
+    /// central directory, ...).
+    #[error("corrupt PK3 archive '{path}': {reason}")]
+    CorruptArchive {
+        /// Path to the `.pk3` archive.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
 }
 
 impl From<ureq::Error> for VfsError {
