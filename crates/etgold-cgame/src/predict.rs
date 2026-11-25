@@ -30,6 +30,7 @@ use tracing::info;
 
 use crate::interp::{
     EF_TELEPORT_BIT, ET_MOVER, SOLID_BMODEL, adjust_position_for_mover_num,
+    interpolate_player_state,
     bg_evaluate_trajectory,
 };
 
@@ -630,6 +631,13 @@ impl PredictionState {
         &self.predicted_ps
     }
 
+    /// `cg.pmext.silencedSideArm` from the latest prediction (bit 0 silenced pistol, bit 1
+    /// rifle grenade attached), used to keep weapon selection in sync with attachments.
+    #[must_use]
+    pub const fn silenced_side_arm(&self) -> i32 {
+        self.latest_ext.silenced_side_arm
+    }
+
     /// Borrow the latest [`PmovePlayerState`] produced by `etgold_physics::pmove`.
     #[must_use]
     pub const fn predicted_pmove_state(&self) -> &PmovePlayerState {
@@ -672,10 +680,26 @@ impl PredictionState {
     /// Full `CG_PredictPlayerState`: replay unacknowledged commands from `authoritative_ps`,
     /// reuse saved states with `cg_optimizePrediction`, measure and decay prediction errors, and
     /// carry the result along with the ground mover to `frame.cg_time`.
-    #[allow(clippy::too_many_lines)]
     pub fn predict(
         &mut self,
         authoritative_ps: &PlayerState,
+        frame: &PredictionFrame<'_>,
+        clipmap: &ClipMap,
+        dynamic_colliders: &[DynamicEntityCollider],
+    ) -> &PlayerState {
+        self.predict_interpolated(authoritative_ps, None, frame, clipmap, dynamic_colliders)
+    }
+
+    /// [`Self::predict`] with the next snapshot's playerstate (`(next_ps, next_server_time)`,
+    /// `cg.nextSnap`) so following (`PMF_FOLLOW`), `cg_nopredict` and intermission blend the
+    /// two snapshots (`CG_InterpolatePlayerState`) instead of showing `authoritative_ps` as is.
+    /// Pass `None` across a hard cut (`cg.nextFrameTeleport`: follow switch, server restart or
+    /// teleport). Following never replays usercmds.
+    #[allow(clippy::too_many_lines)]
+    pub fn predict_interpolated(
+        &mut self,
+        authoritative_ps: &PlayerState,
+        next: Option<(&PlayerState, i32)>,
         frame: &PredictionFrame<'_>,
         clipmap: &ClipMap,
         dynamic_colliders: &[DynamicEntityCollider],
@@ -713,12 +737,25 @@ impl PredictionState {
 
         // Following another player just shows the snapshot; `cg_nopredict` and intermission
         // use the snapshot with the latest command's view angles.
-        if pm_flags.contains(PmFlags::FOLLOW)
+        let following = pm_flags.contains(PmFlags::FOLLOW);
+        if following
             || self.config.no_predict
             || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Intermission)
         {
-            let mut ps = authoritative_ps.clone();
-            if !pm_flags.contains(PmFlags::FOLLOW) && self.cmd_number > 0 {
+            let mut ps = match next {
+                Some((next_ps, next_time)) if next_time > frame.physics_time => {
+                    let frac = (cg_time - frame.physics_time) as f32
+                        / (next_time - frame.physics_time) as f32;
+                    interpolate_player_state(authoritative_ps, next_ps, frac, !following)
+                }
+                _ => authoritative_ps.clone(),
+            };
+            if following {
+                // The followed player's view is the server's; no local error to smooth.
+                self.predicted_error = Vec3::ZERO;
+                self.predicted_error_time = cg_time;
+            }
+            if !following && self.cmd_number > 0 {
                 let cmd = self.cmd_buffer[(self.cmd_number as usize) & CMD_MASK];
                 let input = usercmd_to_pmove_input(&cmd);
                 let mut pm = player_state_to_pmove(&ps);

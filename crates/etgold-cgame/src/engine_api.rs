@@ -38,18 +38,30 @@ pub enum CGameError {
 /// High-level render command emitted by `cgame` for the engine renderer (native Z-up space).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CGameRenderEvent {
-    /// Update the active first-person or spectator camera pose and field of view.
+    /// Update the active first-person, third-person or spectator camera pose and field of view
+    /// (`cg.refdef` from `CG_CalcViewValues`).
     CameraUpdate {
-        /// Camera world origin in native id Tech 3 Z-up Quake units.
+        /// Camera world origin in native id Tech 3 Z-up Quake units (bob, kicks, shake and the
+        /// third-person offset already applied).
         origin: Vec3,
         /// Camera view angles `[pitch, yaw, roll]` in degrees.
         angles_deg: Vec3,
-        /// Horizontal field of view in degrees.
+        /// Horizontal field of view in degrees after the ET:Legacy Hor+ widescreen correction
+        /// for the viewport given to `CGameRuntime::set_viewport`.
         fov_x_deg: f32,
+        /// Vertical field of view in degrees (`refdef.fov_y`): use this for the projection.
+        fov_y_deg: f32,
         /// Smooth lean factor in `-1.0..=1.0`.
         leanf: f32,
-        /// Whether first-person scope overlay is active.
+        /// Whether the sniper scope overlay is active (`cg.zoomed`).
         scoped: bool,
+        /// Whether the binocular overlay is active (`cg.zoomedBinoc`).
+        binoculars: bool,
+        /// Mouse sensitivity multiplier (`cg.zoomSensitivity`; `1.0` unzoomed, `0.0` frozen).
+        zoom_sensitivity: f32,
+        /// Third-person or death camera (`cg.renderingThirdPerson`): hide the viewmodel, draw
+        /// the local body.
+        third_person: bool,
     },
     /// Sync interpolated world entity transform and model state.
     EntitySync {
@@ -383,6 +395,9 @@ pub struct CGameOutput {
     pub xp_gains: Vec<CGameXpGain>,
     /// Server-requested prompts (`complaint`, `reqforcespawn`).
     pub prompts: Vec<CGamePrompt>,
+    /// Local console commands for the host command buffer (`trap_SendConsoleCommand`), e.g.
+    /// `+reload` / `-reload` from `weapalt`, `-zoom`, `+prone`, `followprev`.
+    pub console_commands: Vec<String>,
 }
 
 impl CGameOutput {
@@ -408,6 +423,7 @@ impl CGameOutput {
             && self.shader_remaps.is_empty()
             && self.xp_gains.is_empty()
             && self.prompts.is_empty()
+            && self.console_commands.is_empty()
     }
 
     /// Append all events from `other` into `self`.
@@ -425,8 +441,79 @@ impl CGameOutput {
         self.shader_remaps.append(&mut other.shader_remaps);
         self.xp_gains.append(&mut other.xp_gains);
         self.prompts.append(&mut other.prompts);
+        self.console_commands.append(&mut other.console_commands);
     }
 }
+
+/// A cvar the cgame reads (`cg_cvars.c` registration table subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CGameCvarDef {
+    /// Cvar name.
+    pub name: &'static str,
+    /// ET:Legacy default value.
+    pub default: &'static str,
+    /// `CVAR_ARCHIVE`.
+    pub archive: bool,
+    /// `CVAR_USERINFO` (sent to the server in the userinfo string).
+    pub userinfo: bool,
+    /// `CVAR_CHEAT`.
+    pub cheat: bool,
+}
+
+const fn cvar(name: &'static str, default: &'static str) -> CGameCvarDef {
+    CGameCvarDef {
+        name,
+        default,
+        archive: true,
+        userinfo: false,
+        cheat: false,
+    }
+}
+
+const fn cheat_cvar(name: &'static str, default: &'static str) -> CGameCvarDef {
+    CGameCvarDef {
+        name,
+        default,
+        archive: false,
+        userinfo: false,
+        cheat: true,
+    }
+}
+
+/// View, zoom and weapon-switching cvars read by `CGameRuntime::update_cvars`, with their
+/// ET:Legacy defaults; hosts register any that are missing. `cg_uinfo` is written by the
+/// cgame (`CVAR_ROM | CVAR_USERINFO`).
+pub const CGAME_CVARS: &[CGameCvarDef] = &[
+    cvar("cg_fov", "90"),
+    cvar("cg_bobbing", "0.0"),
+    cheat_cvar("cg_thirdPerson", "0"),
+    cheat_cvar("cg_thirdPersonRange", "80"),
+    cheat_cvar("cg_thirdPersonAngle", "0"),
+    cvar("cg_zoomDefaultSniper", "20"),
+    cvar("cg_zoomStepSniper", "2"),
+    cvar("cg_scopedSensitivityScaler", "0.6"),
+    cvar("cg_useWeapsForZoom", "1"),
+    cvar("cg_cycleAllWeaps", "1"),
+    cvar("cg_weapBankCollisions", "0"),
+    cvar("cg_weapaltReloads", "0"),
+    cvar("cg_weapaltSwitches", "1"),
+    cvar("cg_weapaltMgAutoProne", "1"),
+    cvar("cg_noAmmoAutoSwitch", "1"),
+    cvar("cg_weaponCycleDelay", "150"),
+    cvar("cg_weapSwitchNoAmmoSounds", "1"),
+    cvar("cg_autoReload", "1"),
+    cvar("cg_autoAction", "4"),
+    cvar("cg_autoactivate", "1"),
+    cvar("cg_predictItems", "1"),
+    cvar("cg_activateLean", "0"),
+    CGameCvarDef {
+        name: "cg_uinfo",
+        default: "0",
+        archive: false,
+        userinfo: true,
+        cheat: false,
+    },
+];
 
 /// Engine services exposed to [`CGameModule`] (ADR #2 syscall boundary).
 ///

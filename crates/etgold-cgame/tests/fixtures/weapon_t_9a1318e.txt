@@ -1,0 +1,111 @@
+# Vendored reference dump of ET:Legacy weapon numbering and weapon banks.
+#
+# Source: etlegacy/etlegacy @ 9a1318e
+#   src/game/bg_public.h      weapon_t (~L846-911)
+#   src/cgame/cg_weapons.c    weapBanksMultiPlayer[MAX_WEAP_BANKS_MP][MAX_WEAPS_IN_BANK_MP] (~L44)
+#
+# Values were produced by compiling the reference blocks verbatim with a C compiler and printing
+# each symbol. Format: `<SYMBOL> <decimal value>`; bank rows are
+# `weapBanksMultiPlayer_<bank>_<cycle> <weapon_t>` (empty slots omitted). `#` starts a comment.
+# Do not edit by hand: regenerate from the reference when bumping the revision.
+
+WP_NONE 0
+WP_KNIFE 1
+WP_LUGER 2
+WP_MP40 3
+WP_GRENADE_LAUNCHER 4
+WP_PANZERFAUST 5
+WP_FLAMETHROWER 6
+WP_COLT 7
+WP_THOMPSON 8
+WP_GRENADE_PINEAPPLE 9
+WP_STEN 10
+WP_MEDIC_SYRINGE 11
+WP_AMMO 12
+WP_ARTY 13
+WP_SILENCER 14
+WP_DYNAMITE 15
+WP_SMOKETRAIL 16
+WP_MAPMORTAR 17
+VERYBIGEXPLOSION 18
+WP_MEDKIT 19
+WP_BINOCULARS 20
+WP_PLIERS 21
+WP_SMOKE_MARKER 22
+WP_KAR98 23
+WP_CARBINE 24
+WP_GARAND 25
+WP_LANDMINE 26
+WP_SATCHEL 27
+WP_SATCHEL_DET 28
+WP_SMOKE_BOMB 29
+WP_MOBILE_MG42 30
+WP_K43 31
+WP_FG42 32
+WP_DUMMY_MG42 33
+WP_MORTAR 34
+WP_AKIMBO_COLT 35
+WP_AKIMBO_LUGER 36
+WP_GPG40 37
+WP_M7 38
+WP_SILENCED_COLT 39
+WP_GARAND_SCOPE 40
+WP_K43_SCOPE 41
+WP_FG42_SCOPE 42
+WP_MORTAR_SET 43
+WP_MEDIC_ADRENALINE 44
+WP_AKIMBO_SILENCEDCOLT 45
+WP_AKIMBO_SILENCEDLUGER 46
+WP_MOBILE_MG42_SET 47
+WP_KNIFE_KABAR 48
+WP_MOBILE_BROWNING 49
+WP_MOBILE_BROWNING_SET 50
+WP_MORTAR2 51
+WP_MORTAR2_SET 52
+WP_BAZOOKA 53
+WP_MP34 54
+WP_AIRSTRIKE 55
+WP_NUM_WEAPONS 56
+
+weapBanksMultiPlayer_1_0 1
+weapBanksMultiPlayer_1_1 48
+weapBanksMultiPlayer_2_0 2
+weapBanksMultiPlayer_2_1 7
+weapBanksMultiPlayer_2_2 35
+weapBanksMultiPlayer_2_3 36
+weapBanksMultiPlayer_2_4 14
+weapBanksMultiPlayer_2_5 39
+weapBanksMultiPlayer_2_6 45
+weapBanksMultiPlayer_2_7 46
+weapBanksMultiPlayer_3_0 3
+weapBanksMultiPlayer_3_1 8
+weapBanksMultiPlayer_3_2 10
+weapBanksMultiPlayer_3_3 25
+weapBanksMultiPlayer_3_4 5
+weapBanksMultiPlayer_3_5 6
+weapBanksMultiPlayer_3_6 23
+weapBanksMultiPlayer_3_7 24
+weapBanksMultiPlayer_3_8 32
+weapBanksMultiPlayer_3_9 31
+weapBanksMultiPlayer_3_10 30
+weapBanksMultiPlayer_3_11 49
+weapBanksMultiPlayer_3_12 34
+weapBanksMultiPlayer_3_13 51
+weapBanksMultiPlayer_3_14 53
+weapBanksMultiPlayer_3_15 37
+weapBanksMultiPlayer_3_16 38
+weapBanksMultiPlayer_3_17 54
+weapBanksMultiPlayer_4_0 4
+weapBanksMultiPlayer_4_1 9
+weapBanksMultiPlayer_5_0 11
+weapBanksMultiPlayer_5_1 21
+weapBanksMultiPlayer_5_2 22
+weapBanksMultiPlayer_5_3 29
+weapBanksMultiPlayer_6_0 15
+weapBanksMultiPlayer_6_1 19
+weapBanksMultiPlayer_6_2 12
+weapBanksMultiPlayer_6_3 27
+weapBanksMultiPlayer_6_4 28
+weapBanksMultiPlayer_7_0 26
+weapBanksMultiPlayer_7_1 44
+weapBanksMultiPlayer_8_0 20

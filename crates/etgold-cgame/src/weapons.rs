@@ -2,11 +2,24 @@
 //! first-person viewmodel animation/recoil/overheat/spread state (`ViewModelState`) for Issue #26.
 
 use etgold_net::PlayerState;
-use etgold_physics::{EntityFlags, PmFlags};
+use etgold_physics::contents::ENTITYNUM_NONE;
+use etgold_physics::weapon::{
+    ANIM_TOGGLEBIT, ATTRIBUT_AKIMBO, ATTRIBUT_SILENCED, FIRING_MODE_ONE_SHOT,
+    FIRING_MODE_THROWABLE, WEAP_ALTSWITCHFROM, WEAP_ALTSWITCHTO, WEAPON_TYPE_MELEE,
+    WEAPON_TYPE_MG, WEAPON_TYPE_PANZER, WEAPON_TYPE_PISTOL, WEAPON_TYPE_RIFLE,
+    WEAPON_TYPE_RIFLENADE, WEAPON_TYPE_SCOPABLE, WEAPON_TYPE_SCOPED, WEAPON_TYPE_SET,
+    WEAPON_TYPE_SETTABLE,
+};
+use etgold_physics::{
+    EntityFlags, HOLDBREATHTIME, PERS_TEAM, PmFlags, STAT_AIRLEFT, TEAM_SPECTATOR, owns_weapon,
+    weapon_entry,
+};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-/// Exact Wolfenstein: Enemy Territory / ET:Legacy `weapon_t` enumeration.
+/// Exact ET:Legacy `weapon_t` enumeration (`bg_public.h`), every value in `0..WP_NUM_WEAPONS`.
+///
+/// Pinned against the reference by `tests/weapon_table.rs`.
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
@@ -23,7 +36,7 @@ pub enum WeaponId {
     Mp40 = 3,
     /// Axis stick hand grenade (`WP_GRENADE_LAUNCHER = 4`).
     GrenadeLauncher = 4,
-    /// Panzerfaust anti-tank rocket launcher (`WP_PANZERFAUST = 5`).
+    /// Axis Panzerfaust anti-tank rocket launcher (`WP_PANZERFAUST = 5`).
     Panzerfaust = 5,
     /// Flamethrower (`WP_FLAMETHROWER = 6`).
     Flamethrower = 6,
@@ -45,6 +58,12 @@ pub enum WeaponId {
     SilencedLuger = 14,
     /// Engineer dynamite (`WP_DYNAMITE = 15`).
     Dynamite = 15,
+    /// Smoke trail effect (not a player weapon) (`WP_SMOKETRAIL = 16`).
+    SmokeTrail = 16,
+    /// Map-placed mortar (not a player weapon) (`WP_MAPMORTAR = 17`).
+    MapMortar = 17,
+    /// Airplane explosion effect (not a player weapon) (`VERYBIGEXPLOSION = 18`).
+    VeryBigExplosion = 18,
     /// Medic health pack (`WP_MEDKIT = 19`).
     Medpack = 19,
     /// Binoculars (`WP_BINOCULARS = 20`).
@@ -55,9 +74,9 @@ pub enum WeaponId {
     SmokeMarker = 22,
     /// Axis Engineer Kar98k rifle (`WP_KAR98 = 23`).
     Kar98 = 23,
-    /// Allied Engineer M1 Garand carbine (`WP_CARBINE = 24`).
+    /// Allied Engineer M1 Garand rifle (`WP_CARBINE = 24`).
     Carbine = 24,
-    /// Allied Covert Ops M1 Garand sniper rifle (`WP_GARAND = 25`).
+    /// Allied Covert Ops M1 Garand (unscoped) (`WP_GARAND = 25`).
     Garand = 25,
     /// Engineer landmine (`WP_LANDMINE = 26`).
     Landmine = 26,
@@ -65,46 +84,64 @@ pub enum WeaponId {
     Satchel = 27,
     /// Covert Ops satchel radio detonator (`WP_SATCHEL_DET = 28`).
     SatchelDet = 28,
-    /// Covert Ops smoke grenade (`WP_SMOKE_BOMB = 30`).
-    SmokeGrenade = 30,
-    /// Soldier Mobile MG42 (`WP_MOBILE_MG42 = 31`).
-    MobileMg42 = 31,
-    /// Axis Covert Ops K43 rifle (`WP_K43 = 32`).
-    K43 = 32,
-    /// Covert Ops FG42 paratroop rifle (`WP_FG42 = 33`).
-    Fg42 = 33,
-    /// Soldier 81mm Mortar (undeployed) (`WP_MORTAR = 35`).
-    Mortar = 35,
-    /// Dual Akimbo Colt pistols (`WP_AKIMBO_COLT = 37`).
-    AkimboColt = 37,
-    /// Dual Akimbo Luger pistols (`WP_AKIMBO_LUGER = 38`).
-    AkimboLuger = 38,
-    /// Axis Kar98k GPG40 rifle grenade (`WP_GPG40 = 39`).
-    Gpg40 = 39,
-    /// Allied Garand M7 rifle grenade (`WP_M7 = 40`).
-    M7 = 40,
-    /// Covert Ops silenced Colt (`WP_SILENCED_COLT = 41`).
-    SilencedColt = 41,
-    /// Allied Covert Ops scoped Garand (`WP_GARAND_SCOPE = 42`).
-    GarandScope = 42,
-    /// Axis Covert Ops scoped K43 (`WP_K43_SCOPE = 43`).
-    K43Scope = 43,
-    /// Covert Ops scoped FG42 (`WP_FG42_SCOPE = 44`).
-    Fg42Scope = 44,
-    /// Soldier Mortar deployed firing mode (`WP_MORTAR_SET = 45`).
-    MortarSet = 45,
-    /// Medic self-adrenaline needle (`WP_MEDIC_ADRENALINE = 46`).
-    Adrenaline = 46,
-    /// Dual Akimbo silenced Colts (`WP_AKIMBO_SILENCEDCOLT = 47`).
-    AkimboSilencedColt = 47,
-    /// Dual Akimbo silenced Lugers (`WP_AKIMBO_SILENCEDLUGER = 48`).
-    AkimboSilencedLuger = 48,
-    /// Soldier Mobile MG42 bipod deployed (`WP_MOBILE_MG42_SET = 49`).
-    MobileMg42Set = 49,
+    /// Covert Ops smoke grenade (`WP_SMOKE_BOMB = 29`).
+    SmokeGrenade = 29,
+    /// Axis Soldier mobile MG42 (`WP_MOBILE_MG42 = 30`).
+    MobileMg42 = 30,
+    /// Axis Covert Ops K43 rifle (unscoped) (`WP_K43 = 31`).
+    K43 = 31,
+    /// Covert Ops FG42 paratroop rifle (`WP_FG42 = 32`).
+    Fg42 = 32,
+    /// Heat storage for mounted MG42s (not a player weapon) (`WP_DUMMY_MG42 = 33`).
+    DummyMg42 = 33,
+    /// Allied Soldier mortar (undeployed) (`WP_MORTAR = 34`).
+    Mortar = 34,
+    /// Dual Akimbo Colt pistols (`WP_AKIMBO_COLT = 35`).
+    AkimboColt = 35,
+    /// Dual Akimbo Luger pistols (`WP_AKIMBO_LUGER = 36`).
+    AkimboLuger = 36,
+    /// Axis Kar98k GPG40 rifle grenade (`WP_GPG40 = 37`).
+    Gpg40 = 37,
+    /// Allied M1 Garand M7 rifle grenade (`WP_M7 = 38`).
+    M7 = 38,
+    /// Covert Ops silenced Colt (`WP_SILENCED_COLT = 39`).
+    SilencedColt = 39,
+    /// Allied Covert Ops scoped Garand (`WP_GARAND_SCOPE = 40`).
+    GarandScope = 40,
+    /// Axis Covert Ops scoped K43 (`WP_K43_SCOPE = 41`).
+    K43Scope = 41,
+    /// Covert Ops scoped FG42 (`WP_FG42_SCOPE = 42`).
+    Fg42Scope = 42,
+    /// Allied mortar deployed firing mode (`WP_MORTAR_SET = 43`).
+    MortarSet = 43,
+    /// Medic self-adrenaline needle (`WP_MEDIC_ADRENALINE = 44`).
+    Adrenaline = 44,
+    /// Dual Akimbo silenced Colts (`WP_AKIMBO_SILENCEDCOLT = 45`).
+    AkimboSilencedColt = 45,
+    /// Dual Akimbo silenced Lugers (`WP_AKIMBO_SILENCEDLUGER = 46`).
+    AkimboSilencedLuger = 46,
+    /// Axis Soldier MG42 bipod deployed (`WP_MOBILE_MG42_SET = 47`).
+    MobileMg42Set = 47,
+    /// Allied Ka-Bar knife (ET:Legacy) (`WP_KNIFE_KABAR = 48`).
+    KnifeKabar = 48,
+    /// Allied Soldier mobile Browning (ET:Legacy) (`WP_MOBILE_BROWNING = 49`).
+    MobileBrowning = 49,
+    /// Allied Soldier Browning bipod deployed (ET:Legacy) (`WP_MOBILE_BROWNING_SET = 50`).
+    MobileBrowningSet = 50,
+    /// Axis Soldier mortar (ET:Legacy) (`WP_MORTAR2 = 51`).
+    Mortar2 = 51,
+    /// Axis mortar deployed firing mode (ET:Legacy) (`WP_MORTAR2_SET = 52`).
+    Mortar2Set = 52,
+    /// Allied bazooka (ET:Legacy) (`WP_BAZOOKA = 53`).
+    Bazooka = 53,
+    /// Axis MP34 SMG, Sten alternative (ET:Legacy) (`WP_MP34 = 54`).
+    Mp34 = 54,
+    /// Airstrike bomb (ET:Legacy, not a player weapon) (`WP_AIRSTRIKE = 55`).
+    Airstrike = 55,
 }
 
 impl WeaponId {
-    /// Complete list of all supported W:ET player weapons.
+    /// Every `weapon_t` value, indexed by its wire number.
     pub const ALL: &'static [Self] = &[
         Self::None,
         Self::Knife,
@@ -122,6 +159,9 @@ impl WeaponId {
         Self::Artillery,
         Self::SilencedLuger,
         Self::Dynamite,
+        Self::SmokeTrail,
+        Self::MapMortar,
+        Self::VeryBigExplosion,
         Self::Medpack,
         Self::Binoculars,
         Self::Pliers,
@@ -136,6 +176,7 @@ impl WeaponId {
         Self::MobileMg42,
         Self::K43,
         Self::Fg42,
+        Self::DummyMg42,
         Self::Mortar,
         Self::AkimboColt,
         Self::AkimboLuger,
@@ -150,57 +191,86 @@ impl WeaponId {
         Self::AkimboSilencedColt,
         Self::AkimboSilencedLuger,
         Self::MobileMg42Set,
+        Self::KnifeKabar,
+        Self::MobileBrowning,
+        Self::MobileBrowningSet,
+        Self::Mortar2,
+        Self::Mortar2Set,
+        Self::Bazooka,
+        Self::Mp34,
+        Self::Airstrike,
     ];
 
-    /// Decode a Protocol 84 wire weapon integer into [`WeaponId`].
+    /// Reference `weapon_t` symbol name (`WP_*` / `VERYBIGEXPLOSION`).
+    #[must_use]
+    pub const fn reference_name(self) -> &'static str {
+        match self {
+            Self::None => "WP_NONE",
+            Self::Knife => "WP_KNIFE",
+            Self::Luger => "WP_LUGER",
+            Self::Mp40 => "WP_MP40",
+            Self::GrenadeLauncher => "WP_GRENADE_LAUNCHER",
+            Self::Panzerfaust => "WP_PANZERFAUST",
+            Self::Flamethrower => "WP_FLAMETHROWER",
+            Self::Colt => "WP_COLT",
+            Self::Thompson => "WP_THOMPSON",
+            Self::GrenadePineapple => "WP_GRENADE_PINEAPPLE",
+            Self::Sten => "WP_STEN",
+            Self::MedicSyringe => "WP_MEDIC_SYRINGE",
+            Self::AmmoPack => "WP_AMMO",
+            Self::Artillery => "WP_ARTY",
+            Self::SilencedLuger => "WP_SILENCER",
+            Self::Dynamite => "WP_DYNAMITE",
+            Self::SmokeTrail => "WP_SMOKETRAIL",
+            Self::MapMortar => "WP_MAPMORTAR",
+            Self::VeryBigExplosion => "VERYBIGEXPLOSION",
+            Self::Medpack => "WP_MEDKIT",
+            Self::Binoculars => "WP_BINOCULARS",
+            Self::Pliers => "WP_PLIERS",
+            Self::SmokeMarker => "WP_SMOKE_MARKER",
+            Self::Kar98 => "WP_KAR98",
+            Self::Carbine => "WP_CARBINE",
+            Self::Garand => "WP_GARAND",
+            Self::Landmine => "WP_LANDMINE",
+            Self::Satchel => "WP_SATCHEL",
+            Self::SatchelDet => "WP_SATCHEL_DET",
+            Self::SmokeGrenade => "WP_SMOKE_BOMB",
+            Self::MobileMg42 => "WP_MOBILE_MG42",
+            Self::K43 => "WP_K43",
+            Self::Fg42 => "WP_FG42",
+            Self::DummyMg42 => "WP_DUMMY_MG42",
+            Self::Mortar => "WP_MORTAR",
+            Self::AkimboColt => "WP_AKIMBO_COLT",
+            Self::AkimboLuger => "WP_AKIMBO_LUGER",
+            Self::Gpg40 => "WP_GPG40",
+            Self::M7 => "WP_M7",
+            Self::SilencedColt => "WP_SILENCED_COLT",
+            Self::GarandScope => "WP_GARAND_SCOPE",
+            Self::K43Scope => "WP_K43_SCOPE",
+            Self::Fg42Scope => "WP_FG42_SCOPE",
+            Self::MortarSet => "WP_MORTAR_SET",
+            Self::Adrenaline => "WP_MEDIC_ADRENALINE",
+            Self::AkimboSilencedColt => "WP_AKIMBO_SILENCEDCOLT",
+            Self::AkimboSilencedLuger => "WP_AKIMBO_SILENCEDLUGER",
+            Self::MobileMg42Set => "WP_MOBILE_MG42_SET",
+            Self::KnifeKabar => "WP_KNIFE_KABAR",
+            Self::MobileBrowning => "WP_MOBILE_BROWNING",
+            Self::MobileBrowningSet => "WP_MOBILE_BROWNING_SET",
+            Self::Mortar2 => "WP_MORTAR2",
+            Self::Mortar2Set => "WP_MORTAR2_SET",
+            Self::Bazooka => "WP_BAZOOKA",
+            Self::Mp34 => "WP_MP34",
+            Self::Airstrike => "WP_AIRSTRIKE",
+        }
+    }
+
+    /// Decode a wire weapon integer into [`WeaponId`] (`None` outside `0..WP_NUM_WEAPONS`).
     #[must_use]
     pub const fn from_i32(v: i32) -> Option<Self> {
-        match v {
-            0 => Some(Self::None),
-            1 => Some(Self::Knife),
-            2 => Some(Self::Luger),
-            3 => Some(Self::Mp40),
-            4 => Some(Self::GrenadeLauncher),
-            5 => Some(Self::Panzerfaust),
-            6 => Some(Self::Flamethrower),
-            7 => Some(Self::Colt),
-            8 => Some(Self::Thompson),
-            9 => Some(Self::GrenadePineapple),
-            10 => Some(Self::Sten),
-            11 => Some(Self::MedicSyringe),
-            12 => Some(Self::AmmoPack),
-            13 => Some(Self::Artillery),
-            14 => Some(Self::SilencedLuger),
-            15 => Some(Self::Dynamite),
-            19 => Some(Self::Medpack),
-            20 => Some(Self::Binoculars),
-            21 => Some(Self::Pliers),
-            22 => Some(Self::SmokeMarker),
-            23 => Some(Self::Kar98),
-            24 => Some(Self::Carbine),
-            25 => Some(Self::Garand),
-            26 => Some(Self::Landmine),
-            27 => Some(Self::Satchel),
-            28 => Some(Self::SatchelDet),
-            30 => Some(Self::SmokeGrenade),
-            31 => Some(Self::MobileMg42),
-            32 => Some(Self::K43),
-            33 => Some(Self::Fg42),
-            35 => Some(Self::Mortar),
-            37 => Some(Self::AkimboColt),
-            38 => Some(Self::AkimboLuger),
-            39 => Some(Self::Gpg40),
-            40 => Some(Self::M7),
-            41 => Some(Self::SilencedColt),
-            42 => Some(Self::GarandScope),
-            43 => Some(Self::K43Scope),
-            44 => Some(Self::Fg42Scope),
-            45 => Some(Self::MortarSet),
-            46 => Some(Self::Adrenaline),
-            47 => Some(Self::AkimboSilencedColt),
-            48 => Some(Self::AkimboSilencedLuger),
-            49 => Some(Self::MobileMg42Set),
-            _ => None,
+        if v >= 0 && (v as usize) < Self::ALL.len() {
+            Some(Self::ALL[v as usize])
+        } else {
+            None
         }
     }
 
@@ -369,6 +439,18 @@ macro_rules! def_weapon {
     };
 }
 
+def_weapon!(DEF_SMOKETRAIL, id: WeaponId::SmokeTrail, name: "Smoke Trail", cat: WeaponCategory::None, clip: 0, max_ammo: 0, fire_ms: 0, reload_ms: 0, draw_ms: 0, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.0, 0.0), dmg: 0, scope: None, vmodel: "", wmodel: "", fire_snd: "", reload_snd: "", overheat_snd: None, charge: false);
+def_weapon!(DEF_MAPMORTAR, id: WeaponId::MapMortar, name: "Map Mortar", cat: WeaponCategory::None, clip: 0, max_ammo: 0, fire_ms: 0, reload_ms: 0, draw_ms: 0, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.0, 0.0), dmg: 0, scope: None, vmodel: "", wmodel: "", fire_snd: "", reload_snd: "", overheat_snd: None, charge: false);
+def_weapon!(DEF_VERYBIGEXPLOSION, id: WeaponId::VeryBigExplosion, name: "Very Big Explosion", cat: WeaponCategory::None, clip: 0, max_ammo: 0, fire_ms: 0, reload_ms: 0, draw_ms: 0, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.0, 0.0), dmg: 0, scope: None, vmodel: "", wmodel: "", fire_snd: "", reload_snd: "", overheat_snd: None, charge: false);
+def_weapon!(DEF_DUMMY_MG42, id: WeaponId::DummyMg42, name: "Mounted MG42 Heat", cat: WeaponCategory::None, clip: 0, max_ammo: 0, fire_ms: 0, reload_ms: 0, draw_ms: 0, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.0, 0.0), dmg: 0, scope: None, vmodel: "", wmodel: "", fire_snd: "", reload_snd: "", overheat_snd: None, charge: false);
+def_weapon!(DEF_AIRSTRIKE, id: WeaponId::Airstrike, name: "Airstrike", cat: WeaponCategory::Explosive, clip: 0, max_ammo: 0, fire_ms: 0, reload_ms: 0, draw_ms: 0, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.0, 0.0), dmg: 400, scope: None, vmodel: "", wmodel: "models/mapobjects/etl_plane/bomb.md3", fire_snd: "", reload_snd: "", overheat_snd: None, charge: false);
+def_weapon!(DEF_KNIFE_KABAR, id: WeaponId::KnifeKabar, name: "Ka-Bar Knife", cat: WeaponCategory::Melee, clip: 0, max_ammo: 0, fire_ms: 400, reload_ms: 0, draw_ms: 250, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.4, 0.2), dmg: 10, scope: None, vmodel: "models/multiplayer/knife_kbar/v_knife_kbar.md3", wmodel: "models/multiplayer/knife_kbar/knife.md3", fire_snd: "sound/weapons/knife/knife_slash1.wav", reload_snd: "", overheat_snd: None, charge: false);
+def_weapon!(DEF_MOBILE_BROWNING, id: WeaponId::MobileBrowning, name: "Mobile Browning", cat: WeaponCategory::Heavy, clip: 150, max_ammo: 300, fire_ms: 60, reload_ms: 3500, draw_ms: 800, overheat: (1500, 60, 400.0), spread: 2500.0, recoil: (2.2, 1.4), dmg: 18, scope: None, vmodel: "models/weapons2/browning/v_brown30cal_hand.md3", wmodel: "models/weapons2/browning/brown30cal_pickup.md3", fire_snd: "sound/weapons/browning/browning_fire.wav", reload_snd: "sound/weapons/mg42/mg42_reload.wav", overheat_snd: Some("sound/weapons/mg42/mg42_heat.wav"), charge: false);
+def_weapon!(DEF_MOBILE_BROWNING_SET, id: WeaponId::MobileBrowningSet, name: "Mobile Browning (Bipod)", cat: WeaponCategory::Heavy, clip: 150, max_ammo: 300, fire_ms: 60, reload_ms: 3500, draw_ms: 400, overheat: (1500, 60, 400.0), spread: 400.0, recoil: (0.45, 0.25), dmg: 18, scope: None, vmodel: "models/weapons2/browning/v_brown30cal_hand.md3", wmodel: "models/weapons2/browning/brown30cal_3rd_bipod.md3", fire_snd: "sound/weapons/browning/browning_fire.wav", reload_snd: "sound/weapons/mg42/mg42_reload.wav", overheat_snd: Some("sound/weapons/mg42/mg42_heat.wav"), charge: false);
+def_weapon!(DEF_MORTAR2, id: WeaponId::Mortar2, name: "Granatwerfer", cat: WeaponCategory::Heavy, clip: 1, max_ammo: 12, fire_ms: 2500, reload_ms: 0, draw_ms: 800, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.0, 0.0), dmg: 250, scope: None, vmodel: "models/multiplayer/mortar/v_mortar_hand.md3", wmodel: "models/multiplayer/mortar/mortar_pickup_ax.md3", fire_snd: "sound/weapons/mortar/mortar_fire.wav", reload_snd: "", overheat_snd: None, charge: true);
+def_weapon!(DEF_MORTAR2_SET, id: WeaponId::Mortar2Set, name: "Granatwerfer (Deployed)", cat: WeaponCategory::Heavy, clip: 1, max_ammo: 12, fire_ms: 2500, reload_ms: 0, draw_ms: 400, overheat: (0, 0, 0.0), spread: 50.0, recoil: (3.0, 0.2), dmg: 250, scope: None, vmodel: "models/multiplayer/mortar/v_mortar_hand.md3", wmodel: "models/multiplayer/mortar/mortar_pickup_ax.md3", fire_snd: "sound/weapons/mortar/mortar_fire.wav", reload_snd: "", overheat_snd: None, charge: true);
+def_weapon!(DEF_BAZOOKA, id: WeaponId::Bazooka, name: "Bazooka", cat: WeaponCategory::Heavy, clip: 1, max_ammo: 4, fire_ms: 2000, reload_ms: 2000, draw_ms: 750, overheat: (0, 0, 0.0), spread: 0.0, recoil: (4.5, 0.6), dmg: 400, scope: None, vmodel: "models/weapons2/bazooka/v_bazooka_hand.md3", wmodel: "models/weapons2/bazooka/bazooka_pickup.md3", fire_snd: "sound/weapons/rocket/rocket_fire.wav", reload_snd: "", overheat_snd: None, charge: true);
+def_weapon!(DEF_MP34, id: WeaponId::Mp34, name: "MP 34", cat: WeaponCategory::Smg, clip: 30, max_ammo: 90, fire_ms: 112, reload_ms: 2600, draw_ms: 450, overheat: (0, 0, 0.0), spread: 400.0, recoil: (0.85, 0.35), dmg: 14, scope: None, vmodel: "models/weapons2/mp34/v_mp34_hand.md3", wmodel: "models/weapons2/mp34/mp34_pickup.md3", fire_snd: "sound/weapons/mp34/mp34_fire.wav", reload_snd: "sound/weapons/sten/sten_reload.wav", overheat_snd: None, charge: false);
 def_weapon!(DEF_NONE, id: WeaponId::None, name: "None", cat: WeaponCategory::None, clip: 0, max_ammo: 0, fire_ms: 0, reload_ms: 0, draw_ms: 0, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.0, 0.0), dmg: 0, scope: None, vmodel: "", wmodel: "", fire_snd: "", reload_snd: "", overheat_snd: None, charge: false);
 def_weapon!(DEF_KNIFE, id: WeaponId::Knife, name: "Knife", cat: WeaponCategory::Melee, clip: 0, max_ammo: 0, fire_ms: 400, reload_ms: 0, draw_ms: 250, overheat: (0, 0, 0.0), spread: 0.0, recoil: (0.4, 0.2), dmg: 10, scope: None, vmodel: "models/weapons2/knife/v_knife.md3", wmodel: "models/weapons2/knife/knife.md3", fire_snd: "sound/weapons/knife/knife_slash1.wav", reload_snd: "", overheat_snd: None, charge: false);
 def_weapon!(DEF_LUGER, id: WeaponId::Luger, name: "Luger 9mm", cat: WeaponCategory::Pistol, clip: 8, max_ammo: 24, fire_ms: 175, reload_ms: 1500, draw_ms: 350, overheat: (0, 0, 0.0), spread: 600.0, recoil: (1.2, 0.3), dmg: 18, scope: None, vmodel: "models/weapons2/luger/v_luger.md3", wmodel: "models/weapons2/luger/luger.md3", fire_snd: "sound/weapons/luger/luger_fire.wav", reload_snd: "sound/weapons/luger/luger_reload.wav", overheat_snd: None, charge: false);
@@ -462,7 +544,29 @@ pub const fn weapon_def(id: WeaponId) -> &'static WeaponDef {
         WeaponId::AkimboSilencedColt => &DEF_AKIMBO_SILENCED_COLT,
         WeaponId::AkimboSilencedLuger => &DEF_AKIMBO_SILENCED_LUGER,
         WeaponId::MobileMg42Set => &DEF_MOBILE_MG42_SET,
+        WeaponId::SmokeTrail => &DEF_SMOKETRAIL,
+        WeaponId::MapMortar => &DEF_MAPMORTAR,
+        WeaponId::VeryBigExplosion => &DEF_VERYBIGEXPLOSION,
+        WeaponId::DummyMg42 => &DEF_DUMMY_MG42,
+        WeaponId::KnifeKabar => &DEF_KNIFE_KABAR,
+        WeaponId::MobileBrowning => &DEF_MOBILE_BROWNING,
+        WeaponId::MobileBrowningSet => &DEF_MOBILE_BROWNING_SET,
+        WeaponId::Mortar2 => &DEF_MORTAR2,
+        WeaponId::Mortar2Set => &DEF_MORTAR2_SET,
+        WeaponId::Bazooka => &DEF_BAZOOKA,
+        WeaponId::Mp34 => &DEF_MP34,
+        WeaponId::Airstrike => &DEF_AIRSTRIKE,
     }
+}
+
+/// Whether the optics of `weapon` are in use: scoped rifles always, binoculars only while the
+/// server reports `EF_ZOOMING` (`+zoom` held).
+#[must_use]
+pub fn optics_active(weapon: WeaponId, e_flags: i32) -> bool {
+    if weapon == WeaponId::Binoculars {
+        return EntityFlags::from_bits_truncate(e_flags as u32).contains(EntityFlags::ZOOMING);
+    }
+    weapon.is_scoped()
 }
 
 /// First-person viewmodel animation state.
@@ -557,8 +661,12 @@ impl ViewModelState {
             heat_units: 0.0,
             overheat: 0.0,
             is_overheated: false,
-            is_scoped: def.scoped_fov_deg.is_some(),
-            current_fov_deg: def.scoped_fov_deg.unwrap_or(base_fov_deg),
+            is_scoped: optics_active(weapon, 0),
+            current_fov_deg: if optics_active(weapon, 0) {
+                def.scoped_fov_deg.unwrap_or(base_fov_deg)
+            } else {
+                base_fov_deg
+            },
             crosshair_spread_radius: 4.0,
             recoil_side_sign: 1.0,
         }
@@ -579,7 +687,7 @@ impl ViewModelState {
         self.heat_units = 0.0;
         self.overheat = 0.0;
         self.is_overheated = false;
-        self.is_scoped = def.scoped_fov_deg.is_some();
+        self.is_scoped = optics_active(new_weapon, 0);
         self.anim_state = if self.draw_timer_ms > 0 {
             WeaponAnimState::Raising
         } else {
@@ -746,11 +854,13 @@ impl ViewModelState {
         let angle_decay = (-dt * 14.0).exp();
         self.recoil_angles *= angle_decay;
 
-        // Scoped FOV.
-        self.is_scoped = def.scoped_fov_deg.is_some();
-        let target_fov = def
-            .scoped_fov_deg
-            .unwrap_or(base_fov_deg.clamp(60.0, 120.0));
+        // Scoped FOV: binoculars only zoom while `EF_ZOOMING` (`+zoom` held).
+        self.is_scoped = optics_active(self.active_weapon, ps.e_flags);
+        let target_fov = if self.is_scoped {
+            def.scoped_fov_deg.unwrap_or(base_fov_deg)
+        } else {
+            base_fov_deg.clamp(60.0, 120.0)
+        };
         let fov_blend = 1.0 - (-dt * 20.0).exp();
         self.current_fov_deg += (target_fov - self.current_fov_deg) * fov_blend;
 
@@ -771,6 +881,1048 @@ impl ViewModelState {
         let recoil_px = self.recoil_angles.x.abs() * 1.5;
         self.crosshair_spread_radius =
             ((base_px + move_spread + server_spread + recoil_px) * stance_mult).clamp(2.0, 64.0);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Weapon selection (`cg_weapons.c` WEAPON SELECTION, Issue #73)
+// ---------------------------------------------------------------------------------------------
+
+/// `MAX_WEAP_BANKS_MP`.
+pub const MAX_WEAP_BANKS_MP: usize = 10;
+/// `MAX_WEAPS_IN_BANK_MP`.
+pub const MAX_WEAPS_IN_BANK_MP: usize = 18;
+/// `weapBankSwitchOrder`: rifle, pistol, grenade, knife.
+pub const WEAP_BANK_SWITCH_ORDER: [usize; 4] = [3, 2, 4, 1];
+
+const fn bank_row(list: &[WeaponId]) -> [WeaponId; MAX_WEAPS_IN_BANK_MP] {
+    let mut out = [WeaponId::None; MAX_WEAPS_IN_BANK_MP];
+    let mut i = 0;
+    while i < list.len() {
+        out[i] = list[i];
+        i += 1;
+    }
+    out
+}
+
+/// `weapBanksMultiPlayer` (`cg_weapons.c`); `WeaponId::None` marks an empty slot.
+pub const WEAPON_BANKS_MP: [[WeaponId; MAX_WEAPS_IN_BANK_MP]; MAX_WEAP_BANKS_MP] = {
+    use WeaponId as W;
+    [
+        bank_row(&[]),
+        bank_row(&[W::Knife, W::KnifeKabar]),
+        bank_row(&[
+            W::Luger,
+            W::Colt,
+            W::AkimboColt,
+            W::AkimboLuger,
+            W::SilencedLuger,
+            W::SilencedColt,
+            W::AkimboSilencedColt,
+            W::AkimboSilencedLuger,
+        ]),
+        bank_row(&[
+            W::Mp40,
+            W::Thompson,
+            W::Sten,
+            W::Garand,
+            W::Panzerfaust,
+            W::Flamethrower,
+            W::Kar98,
+            W::Carbine,
+            W::Fg42,
+            W::K43,
+            W::MobileMg42,
+            W::MobileBrowning,
+            W::Mortar,
+            W::Mortar2,
+            W::Bazooka,
+            W::Gpg40,
+            W::M7,
+            W::Mp34,
+        ]),
+        bank_row(&[W::GrenadeLauncher, W::GrenadePineapple]),
+        bank_row(&[W::MedicSyringe, W::Pliers, W::SmokeMarker, W::SmokeGrenade]),
+        bank_row(&[W::Dynamite, W::Medpack, W::AmmoPack, W::Satchel, W::SatchelDet]),
+        bank_row(&[W::Landmine, W::Adrenaline]),
+        bank_row(&[W::Binoculars]),
+        bank_row(&[]),
+    ]
+};
+
+/// `weaponTable[w].weapEquiv`: the opposite team's equivalent weapon (`bg_misc.c`).
+#[must_use]
+pub const fn weapon_equiv(weapon: WeaponId) -> WeaponId {
+    use WeaponId as W;
+    match weapon {
+        W::Knife => W::KnifeKabar,
+        W::KnifeKabar => W::Knife,
+        W::Luger => W::Colt,
+        W::Colt => W::Luger,
+        W::Mp40 => W::Thompson,
+        W::Thompson => W::Mp40,
+        W::GrenadeLauncher => W::GrenadePineapple,
+        W::GrenadePineapple => W::GrenadeLauncher,
+        W::Panzerfaust => W::Bazooka,
+        W::Bazooka => W::Panzerfaust,
+        W::Sten => W::Mp34,
+        W::Mp34 => W::Sten,
+        W::SilencedLuger => W::SilencedColt,
+        W::SilencedColt => W::SilencedLuger,
+        W::Kar98 => W::Carbine,
+        W::Carbine => W::Kar98,
+        W::Garand => W::K43,
+        W::K43 => W::Garand,
+        W::MobileMg42 => W::MobileBrowning,
+        W::MobileBrowning => W::MobileMg42,
+        W::MobileMg42Set => W::MobileBrowningSet,
+        W::MobileBrowningSet => W::MobileMg42Set,
+        W::Mortar => W::Mortar2,
+        W::Mortar2 => W::Mortar,
+        W::MortarSet => W::Mortar2Set,
+        W::Mortar2Set => W::MortarSet,
+        W::AkimboColt => W::AkimboLuger,
+        W::AkimboLuger => W::AkimboColt,
+        W::AkimboSilencedColt => W::AkimboSilencedLuger,
+        W::AkimboSilencedLuger => W::AkimboSilencedColt,
+        W::GarandScope => W::K43Scope,
+        W::K43Scope => W::GarandScope,
+        _ => W::None,
+    }
+}
+
+/// `weaponTable[w].zoomOut` / `zoomIn` (`bg_misc.c`): widest and narrowest zoom FOV in degrees,
+/// `(0, 0)` for weapons without optics.
+#[must_use]
+pub const fn zoom_limits(weapon: WeaponId) -> (f32, f32) {
+    match weapon {
+        WeaponId::Binoculars
+        | WeaponId::GarandScope
+        | WeaponId::K43Scope
+        | WeaponId::Fg42Scope => (32.0, 4.0),
+        WeaponId::MobileMg42Set | WeaponId::MobileBrowningSet => (55.0, 55.0),
+        _ => (0.0, 0.0),
+    }
+}
+
+/// `CG_WeaponIndex`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (`None` for alternates).
+#[must_use]
+pub fn weapon_bank_index(weapon: i32) -> Option<(usize, usize)> {
+    if !(1..WeaponId::ALL.len() as i32).contains(&weapon) {
+        return None;
+    }
+    for (bank, row) in WEAPON_BANKS_MP.iter().enumerate() {
+        for (cycle, w) in row.iter().enumerate() {
+            if *w == WeaponId::None {
+                break;
+            }
+            if w.as_i32() == weapon {
+                return Some((bank, cycle));
+            }
+        }
+    }
+    None
+}
+
+fn bank_slot(bank: usize, cycle: usize) -> i32 {
+    WEAPON_BANKS_MP[bank % MAX_WEAP_BANKS_MP][cycle % MAX_WEAPS_IN_BANK_MP].as_i32()
+}
+
+/// `getNextWeapInBank`.
+fn next_weap_in_bank(bank: usize, cycle: i32) -> i32 {
+    let cycle = (cycle + 1).rem_euclid(MAX_WEAPS_IN_BANK_MP as i32) as usize;
+    match bank_slot(bank, cycle) {
+        0 => bank_slot(bank, 0),
+        w => w,
+    }
+}
+
+/// `getNextWeapInBankBynum`.
+fn next_weap_in_bank_bynum(weapon: i32) -> i32 {
+    weapon_bank_index(weapon).map_or(weapon, |(b, c)| next_weap_in_bank(b, c as i32))
+}
+
+/// `getPrevWeapInBank` (empty banks yield `WP_NONE` instead of spinning forever).
+fn prev_weap_in_bank(bank: usize, cycle: i32) -> i32 {
+    if bank_slot(bank, 0) == 0 {
+        return 0;
+    }
+    let max = MAX_WEAPS_IN_BANK_MP as i32;
+    let mut cycle = cycle - 1;
+    if cycle < 0 {
+        cycle = max - 1;
+    }
+    while bank_slot(bank, cycle as usize) == 0 {
+        cycle -= 1;
+        if cycle < 0 {
+            cycle = max - 1;
+        }
+    }
+    bank_slot(bank, cycle as usize)
+}
+
+/// `getPrevWeapInBankBynum`.
+fn prev_weap_in_bank_bynum(weapon: i32) -> i32 {
+    weapon_bank_index(weapon).map_or(weapon, |(b, c)| prev_weap_in_bank(b, c as i32))
+}
+
+/// `getNextBankWeap`.
+fn next_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) -> i32 {
+    let bank = (bank + 1).rem_euclid(MAX_WEAP_BANKS_MP as i32) as usize;
+    if same_bank_position && bank_slot(bank, cycle) != 0 {
+        return bank_slot(bank, cycle);
+    }
+    bank_slot(bank, 0)
+}
+
+/// `getPrevBankWeap`.
+fn prev_bank_weap(bank: i32, cycle: usize, same_bank_position: bool) -> i32 {
+    let mut bank = bank;
+    for _ in 0..MAX_WEAP_BANKS_MP {
+        bank = (bank - 1).rem_euclid(MAX_WEAP_BANKS_MP as i32);
+        let b = bank as usize;
+        if same_bank_position && bank_slot(b, cycle) != 0 {
+            return bank_slot(b, cycle);
+        }
+        if let Some(w) = (0..MAX_WEAPS_IN_BANK_MP)
+            .rev()
+            .map(|i| bank_slot(b, i))
+            .find(|w| *w != 0)
+        {
+            return w;
+        }
+    }
+    0
+}
+
+/// `BG_PlayerMounted`.
+#[must_use]
+pub fn player_mounted(e_flags: i32) -> bool {
+    EntityFlags::from_bits_truncate(e_flags as u32).intersects(
+        EntityFlags::MG42_ACTIVE | EntityFlags::MOUNTEDTANK | EntityFlags::AAGUN_ACTIVE,
+    )
+}
+
+fn ammo_at(values: &[i16], index: i32) -> i32 {
+    i32::from(values[index.clamp(0, values.len() as i32 - 1) as usize])
+}
+
+/// `CG_WeaponHasAmmo`: melee weapons and pliers never run dry.
+#[must_use]
+pub fn weapon_has_ammo(ps: &PlayerState, weapon: i32) -> bool {
+    let e = weapon_entry(weapon);
+    if e.kind & WEAPON_TYPE_MELEE != 0 || weapon == WeaponId::Pliers.as_i32() {
+        return true;
+    }
+    ammo_at(&ps.ammo, e.ammo_index) != 0 || ammo_at(&ps.ammoclip, e.clip_index) != 0
+}
+
+/// `CG_WeaponSelectable` (without the no-ammo click sound).
+#[must_use]
+pub fn weapon_selectable(ps: &PlayerState, weapon: i32) -> bool {
+    !player_mounted(ps.e_flags) && owns_weapon(ps.weapons, weapon) && weapon_has_ammo(ps, weapon)
+}
+
+fn is_rifle(weapon: i32) -> bool {
+    weapon_entry(weapon).kind & WEAPON_TYPE_RIFLE != 0
+}
+
+fn alt_of(weapon: i32) -> i32 {
+    weapon_entry(weapon).weap_alts
+}
+
+/// `CGF_AUTORELOAD`.
+pub const CGF_AUTORELOAD: i32 = 0x01;
+/// `CGF_STATSDUMP`.
+pub const CGF_STATSDUMP: i32 = 0x02;
+/// `CGF_AUTOACTIVATE`.
+pub const CGF_AUTOACTIVATE: i32 = 0x04;
+/// `CGF_PREDICTITEMS`.
+pub const CGF_PREDICTITEMS: i32 = 0x08;
+/// `CGF_ACTIVATELEAN`.
+pub const CGF_ACTIVATELEAN: i32 = 0x10;
+/// `AA_STATSDUMP` bit of `cg_autoAction`.
+pub const AA_STATSDUMP: i32 = 0x04;
+
+/// ET:Legacy weapon-switching cvars (`cg_cvars.c` defaults).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WeaponSelectConfig {
+    /// `cg_cycleAllWeaps` (default `1`).
+    pub cycle_all_weaps: bool,
+    /// `cg_weapBankCollisions` (default `0`).
+    pub weap_bank_collisions: bool,
+    /// `cg_weapaltReloads` (default `0`).
+    pub weapalt_reloads: bool,
+    /// `cg_weapaltSwitches` (default `1`).
+    pub weapalt_switches: bool,
+    /// `cg_weapaltMgAutoProne` (default `1`).
+    pub weapalt_mg_auto_prone: bool,
+    /// `cg_noAmmoAutoSwitch` (default `1`).
+    pub no_ammo_auto_switch: bool,
+    /// `cg_weaponCycleDelay` in ms (default `150`).
+    pub weapon_cycle_delay_ms: i32,
+    /// `cg_weapSwitchNoAmmoSounds` (default `1`).
+    pub weap_switch_no_ammo_sounds: bool,
+    /// `cg_useWeapsForZoom` (default `1`): `1` weapnext zooms in, `2` reversed, `0` off.
+    pub use_weaps_for_zoom: i32,
+    /// `cg_autoReload` (default `1`).
+    pub auto_reload: bool,
+    /// `cg_autoAction` (default `4`).
+    pub auto_action: i32,
+    /// `cg_autoactivate` (default `1`).
+    pub autoactivate: bool,
+    /// `cg_predictItems` (default `1`).
+    pub predict_items: bool,
+    /// `cg_activateLean` (default `0`).
+    pub activate_lean: bool,
+}
+
+impl Default for WeaponSelectConfig {
+    fn default() -> Self {
+        Self {
+            cycle_all_weaps: true,
+            weap_bank_collisions: false,
+            weapalt_reloads: false,
+            weapalt_switches: true,
+            weapalt_mg_auto_prone: true,
+            no_ammo_auto_switch: true,
+            weapon_cycle_delay_ms: 150,
+            weap_switch_no_ammo_sounds: true,
+            use_weaps_for_zoom: 1,
+            auto_reload: true,
+            auto_action: 4,
+            autoactivate: true,
+            predict_items: true,
+            activate_lean: false,
+        }
+    }
+}
+
+impl WeaponSelectConfig {
+    /// Client flag bits sent in `cg_uinfo` (`CG_setClientFlags`).
+    #[must_use]
+    pub const fn client_flags(&self) -> i32 {
+        (if self.auto_reload { CGF_AUTORELOAD } else { 0 })
+            | (if self.auto_action & AA_STATSDUMP != 0 { CGF_STATSDUMP } else { 0 })
+            | (if self.autoactivate { CGF_AUTOACTIVATE } else { 0 })
+            | (if self.predict_items { CGF_PREDICTITEMS } else { 0 })
+            | (if self.activate_lean { CGF_ACTIVATELEAN } else { 0 })
+    }
+
+    /// `cg_uinfo` value: `"<client flags> <cl_timenudge> <cl_maxpackets>"`.
+    #[must_use]
+    pub fn cg_uinfo(&self, timenudge: i32, maxpackets: i32) -> String {
+        format!("{} {} {}", self.client_flags(), timenudge, maxpackets)
+    }
+}
+
+/// Snapshot of the game state a weapon-selection decision reads.
+#[derive(Debug, Clone, Copy)]
+pub struct WeaponSelectContext<'a> {
+    /// `cg.predictedPlayerState`.
+    pub ps: &'a PlayerState,
+    /// `cg.snap->ps`.
+    pub snap_ps: &'a PlayerState,
+    /// `cg.time`.
+    pub time: i32,
+    /// `cg.pmext.silencedSideArm` (bit 0 silenced pistol, bit 1 rifle grenade attached).
+    pub silenced_side_arm: i32,
+    /// `cg.zoomedBinoc`.
+    pub zoomed_binoc: bool,
+}
+
+const TEAM_AXIS: i32 = 1;
+const PM_DEAD: i32 = 3;
+const PM_FREEZE: i32 = 4;
+const PERS_SPAWN_COUNT: usize = 4;
+const STATE_FIRING: i32 = 7;
+const STATE_RELOADING: i32 = 9;
+
+/// Local weapon selection state (`cg.weaponSelect`, `cg.switchbackWeapon`,
+/// `cg.lastWeapSelInBank`, ...) driving `usercmd_t.weapon`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeaponSelection {
+    /// `cg.weaponSelect`: weapon requested in every usercmd.
+    pub weapon_select: i32,
+    /// `cg.weaponSelectTime` (last change, for `cg_weaponCycleDelay` and the HUD flash).
+    pub weapon_select_time: i32,
+    /// `cg.weaponSelectDuringFiring`.
+    pub weapon_select_during_firing: i32,
+    /// `cg.switchbackWeapon` (`weaplastused`).
+    pub switchback_weapon: i32,
+    /// `cg.lastFiredWeapon`.
+    pub last_fired_weapon: i32,
+    /// `cg.lastWeapSelInBank`.
+    pub last_weap_sel_in_bank: [i32; MAX_WEAP_BANKS_MP],
+    /// `cg.binocZoomTime`: `> 0` pending `+zoom`, `< 0` unzoom cooldown.
+    pub binoc_zoom_time: i32,
+    /// Switching cvars.
+    pub config: WeaponSelectConfig,
+    last_spawn_count: Option<i16>,
+}
+
+impl Default for WeaponSelection {
+    fn default() -> Self {
+        Self {
+            weapon_select: 0,
+            weapon_select_time: 0,
+            weapon_select_during_firing: 0,
+            switchback_weapon: 0,
+            last_fired_weapon: 0,
+            last_weap_sel_in_bank: [0; MAX_WEAP_BANKS_MP],
+            binoc_zoom_time: 0,
+            config: WeaponSelectConfig::default(),
+            last_spawn_count: None,
+        }
+    }
+}
+
+impl WeaponSelection {
+    /// Selected weapon as a [`WeaponId`].
+    #[must_use]
+    pub fn selected(&self) -> WeaponId {
+        WeaponId::from_i32(self.weapon_select).unwrap_or(WeaponId::None)
+    }
+
+    /// Forget level state, keeping the cvar configuration.
+    pub fn reset(&mut self) {
+        *self = Self {
+            config: self.config,
+            ..Self::default()
+        };
+    }
+
+    /// Per-frame bookkeeping: adopt the server weapon on the first snapshot, on respawn
+    /// (`CG_Respawn`) and with `PMF_RESPAWNED`, and fire the delayed binocular `+zoom`.
+    pub fn update(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        let snap = ctx.snap_ps;
+        let spawn_count = snap.persistant[PERS_SPAWN_COUNT];
+        if self.last_spawn_count.is_some_and(|c| c != spawn_count) {
+            self.weapon_select = snap.weapon;
+            self.weapon_select_time = ctx.time;
+            self.binoc_zoom_time = 0;
+        }
+        self.last_spawn_count = Some(spawn_count);
+
+        let pm_flags = PmFlags::from_bits_truncate(ctx.ps.pm_flags as u32);
+        if pm_flags.contains(PmFlags::RESPAWNED) && self.weapon_select != ctx.ps.weapon {
+            self.weapon_select = ctx.ps.weapon;
+            self.weapon_select_during_firing =
+                if ctx.ps.weaponstate == STATE_FIRING { ctx.time } else { 0 };
+        }
+        if self.weapon_select == 0 && snap.weapon != 0 {
+            self.weapon_select = snap.weapon;
+            self.weapon_select_time = ctx.time;
+        }
+
+        if self.binoc_zoom_time < 0 {
+            if -self.binoc_zoom_time + 700 < ctx.time {
+                self.binoc_zoom_time = 0;
+            }
+        } else if self.binoc_zoom_time > 0 && self.binoc_zoom_time + 500 < ctx.time {
+            console.push("+zoom".to_owned());
+            self.binoc_zoom_time = 0;
+        }
+    }
+
+    fn selectable(ctx: &WeaponSelectContext<'_>, weapon: i32) -> bool {
+        weapon_selectable(ctx.ps, weapon)
+    }
+
+    /// `CG_CheckCanSwitch`.
+    #[must_use]
+    pub fn can_switch(&self, ctx: &WeaponSelectContext<'_>) -> bool {
+        let snap = ctx.snap_ps;
+        let pm_flags = PmFlags::from_bits_truncate(snap.pm_flags as u32);
+        if pm_flags.contains(PmFlags::RESPAWNED)
+            || snap.pm_type == PM_FREEZE
+            || snap.pm_type == PM_DEAD
+            || pm_flags.contains(PmFlags::FOLLOW)
+            || i32::from(snap.persistant[PERS_TEAM]) == TEAM_SPECTATOR
+        {
+            return false;
+        }
+        if ctx.zoomed_binoc && self.weapon_select != WeaponId::Binoculars.as_i32() {
+            return false;
+        }
+        if player_mounted(snap.e_flags) {
+            return false;
+        }
+        if ctx.time - self.weapon_select_time < self.config.weapon_cycle_delay_ms {
+            return false;
+        }
+        if weapon_entry(snap.weapon).kind & WEAPON_TYPE_SET != 0 {
+            return false;
+        }
+        snap.weaponstate != STATE_RELOADING
+    }
+
+    /// `CG_FinishWeaponChange`.
+    pub fn finish_weapon_change(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        last_weapon: i32,
+        new_weapon: i32,
+        console: &mut Vec<String>,
+    ) {
+        if self.binoc_zoom_time != 0 {
+            return;
+        }
+        let mut new_weapon = new_weapon;
+        let ne = weapon_entry(new_weapon);
+        if last_weapon != ne.weap_alts {
+            let ssa = ctx.silenced_side_arm;
+            let single_pistol = ne.kind & WEAPON_TYPE_PISTOL != 0 && ne.attributes & ATTRIBUT_AKIMBO == 0;
+            let silenced = ne.attributes & ATTRIBUT_SILENCED != 0;
+            if (single_pistol && ((!silenced && ssa & 1 != 0) || (silenced && ssa & 1 == 0)))
+                || (ne.kind & WEAPON_TYPE_RIFLE != 0 && ssa & 2 != 0)
+                || (ne.kind & WEAPON_TYPE_RIFLENADE != 0 && ssa & 2 == 0)
+            {
+                new_weapon = ne.weap_alts;
+                self.weapon_select = new_weapon;
+            }
+        }
+
+        if last_weapon == WeaponId::Binoculars.as_i32()
+            && EntityFlags::from_bits_truncate(ctx.snap_ps.e_flags as u32)
+                .contains(EntityFlags::ZOOMING)
+        {
+            console.push("-zoom".to_owned());
+        }
+
+        self.weapon_select_time = ctx.time;
+        if let Some((bank, _)) = weapon_bank_index(new_weapon) {
+            self.last_weap_sel_in_bank[bank] = new_weapon;
+        }
+        if last_weapon == new_weapon {
+            return;
+        }
+
+        let unscoped = |w: i32| {
+            if weapon_entry(w).kind & WEAPON_TYPE_SCOPED == 0 {
+                w
+            } else {
+                alt_of(w)
+            }
+        };
+        if last_weapon == self.last_fired_weapon
+            || self.switchback_weapon == new_weapon
+            || (self.switchback_weapon == 0 && Self::selectable(ctx, last_weapon))
+        {
+            self.switchback_weapon = unscoped(last_weapon);
+        }
+
+        self.weapon_select = new_weapon;
+        self.weapon_select_during_firing =
+            if ctx.ps.weaponstate == STATE_FIRING { ctx.time } else { 0 };
+    }
+
+    /// `CG_NextWeap`.
+    fn next_weap(&mut self, ctx: &WeaponSelectContext<'_>, switch_banks: bool, console: &mut Vec<String>) {
+        let curweap = self.weapon_select;
+        let mut num = curweap;
+        let ce = weapon_entry(curweap);
+        if ce.kind & (WEAPON_TYPE_PISTOL | WEAPON_TYPE_RIFLE) != 0 && ce.attributes & ATTRIBUT_AKIMBO == 0 {
+            num = ce.weap_alts;
+        }
+        let (bank, cycle) = weapon_bank_index(curweap).unwrap_or((0, 0));
+        let mut nextbank = false;
+
+        if self.config.cycle_all_weaps || !switch_banks {
+            let mut newcycle = 0usize;
+            for _ in 0..MAX_WEAPS_IN_BANK_MP {
+                num = next_weap_in_bank_bynum(num);
+                if let Some((_, c)) = weapon_bank_index(num) {
+                    newcycle = c;
+                }
+                if switch_banks {
+                    if newcycle <= cycle {
+                        nextbank = true;
+                        break;
+                    }
+                } else if num == curweap {
+                    return;
+                }
+                if Self::selectable(ctx, num) {
+                    break;
+                }
+                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
+                    num = alt_of(num);
+                    break;
+                }
+            }
+        } else {
+            nextbank = true;
+        }
+
+        if nextbank {
+            let (mut newbank, mut newcycle) = (0usize, 0usize);
+            for i in 0..MAX_WEAP_BANKS_MP {
+                let b = (bank + i) as i32;
+                num = if self.config.cycle_all_weaps {
+                    next_bank_weap(b, cycle, false)
+                } else {
+                    match self.last_weap_sel_in_bank.get(bank + i + 1).copied() {
+                        Some(w) if w != 0 => w,
+                        _ => next_bank_weap(b, cycle, true),
+                    }
+                };
+                if num == 0 {
+                    continue;
+                }
+                if Self::selectable(ctx, num) {
+                    break;
+                }
+                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
+                    num = alt_of(num);
+                    break;
+                }
+                if let Some((nb, nc)) = weapon_bank_index(num) {
+                    (newbank, newcycle) = (nb, nc);
+                }
+                for j in newcycle..MAX_WEAPS_IN_BANK_MP {
+                    num = next_weap_in_bank(newbank, j as i32);
+                    if Self::selectable(ctx, num) {
+                        break;
+                    }
+                    if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
+                        num = alt_of(num);
+                        break;
+                    }
+                    num = 0;
+                }
+                if num != 0 {
+                    break;
+                }
+            }
+        }
+
+        self.finish_weapon_change(ctx, curweap, num, console);
+    }
+
+    /// `CG_PrevWeap`.
+    fn prev_weap(&mut self, ctx: &WeaponSelectContext<'_>, switch_banks: bool, console: &mut Vec<String>) {
+        let curweap = self.weapon_select;
+        let mut num = curweap;
+        let ce = weapon_entry(curweap);
+        if (ce.kind & WEAPON_TYPE_PISTOL != 0
+            && ce.attributes & ATTRIBUT_SILENCED != 0
+            && ce.attributes & ATTRIBUT_AKIMBO == 0)
+            || ce.kind & WEAPON_TYPE_RIFLENADE != 0
+        {
+            num = ce.weap_alts;
+        }
+        let (bank, cycle) = weapon_bank_index(curweap).unwrap_or((0, 0));
+        let mut prevbank = false;
+
+        if self.config.cycle_all_weaps || !switch_banks {
+            let mut newcycle = 0usize;
+            for _ in 0..=MAX_WEAPS_IN_BANK_MP {
+                num = prev_weap_in_bank_bynum(num);
+                if let Some((_, c)) = weapon_bank_index(num) {
+                    newcycle = c;
+                }
+                if switch_banks {
+                    if newcycle as i32 > cycle as i32 - 1 {
+                        prevbank = true;
+                        break;
+                    }
+                } else if num == curweap {
+                    return;
+                }
+                if Self::selectable(ctx, num) {
+                    break;
+                }
+                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
+                    num = alt_of(num);
+                    break;
+                }
+            }
+        } else {
+            prevbank = true;
+        }
+
+        if prevbank {
+            let mut newbank = 0usize;
+            for i in 0..MAX_WEAP_BANKS_MP {
+                num = prev_bank_weap(bank as i32 - i as i32, cycle, !self.config.cycle_all_weaps);
+                if num == 0 {
+                    continue;
+                }
+                if Self::selectable(ctx, num) {
+                    break;
+                }
+                if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
+                    num = alt_of(num);
+                    break;
+                }
+                if let Some((nb, _)) = weapon_bank_index(num) {
+                    newbank = nb;
+                }
+                for j in (1..=MAX_WEAPS_IN_BANK_MP as i32).rev() {
+                    num = prev_weap_in_bank(newbank, j);
+                    if Self::selectable(ctx, num) {
+                        break;
+                    }
+                    if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
+                        num = alt_of(num);
+                        break;
+                    }
+                    num = 0;
+                }
+                if num != 0 {
+                    break;
+                }
+            }
+        }
+
+        self.finish_weapon_change(ctx, curweap, num, console);
+    }
+
+    /// `weapnext` (`CG_NextWeapon_f`, after the zoom overload).
+    pub fn next_weapon(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        let follow = PmFlags::from_bits_truncate(ctx.snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+        if follow || !self.can_switch(ctx) {
+            return;
+        }
+        self.next_weap(ctx, true, console);
+    }
+
+    /// `weapprev` (`CG_PrevWeapon_f`, after the zoom overload).
+    pub fn prev_weapon(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        let follow = PmFlags::from_bits_truncate(ctx.snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+        if follow || !self.can_switch(ctx) {
+            return;
+        }
+        self.prev_weap(ctx, true, console);
+    }
+
+    /// `weapnextinbank` (`CG_NextWeaponInBank_f`).
+    pub fn next_weapon_in_bank(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        if self.can_switch(ctx) {
+            self.next_weap(ctx, false, console);
+        }
+    }
+
+    /// `weapprevinbank` (`CG_PrevWeaponInBank_f`).
+    pub fn prev_weapon_in_bank(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        if self.can_switch(ctx) {
+            self.prev_weap(ctx, false, console);
+        }
+    }
+
+    /// `weaplastused` (`CG_LastWeaponUsed_f`).
+    pub fn last_weapon_used(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        if !self.can_switch(ctx) {
+            return;
+        }
+        if self.switchback_weapon == 0 {
+            self.switchback_weapon = self.weapon_select;
+            return;
+        }
+        if Self::selectable(ctx, self.switchback_weapon) {
+            self.finish_weapon_change(ctx, self.weapon_select, self.switchback_weapon, console);
+        } else {
+            self.switchback_weapon = 0;
+        }
+    }
+
+    /// `weaponbank <n>` (`CG_WeaponBank_f`).
+    pub fn weapon_bank(&mut self, ctx: &WeaponSelectContext<'_>, bank: i32, console: &mut Vec<String>) {
+        if !self.can_switch(ctx) || !(1..MAX_WEAP_BANKS_MP as i32).contains(&bank) {
+            return;
+        }
+        let snap = ctx.snap_ps;
+        let ws = self.weapon_select;
+        let (curbank, _) = weapon_bank_index(ws).unwrap_or((0, 0));
+        let mut bank = bank as usize;
+
+        if bank == curbank {
+            let anim = snap.weap_anim & !ANIM_TOGGLEBIT;
+            if snap.weapon != ws
+                || (snap.next_weapon != 0 && snap.weapon != snap.next_weapon)
+                || anim == WEAP_ALTSWITCHFROM
+                || anim == WEAP_ALTSWITCHTO
+            {
+                return;
+            }
+        }
+
+        // Disambiguate weapon bank collisions by unrolling the possibilities.
+        let owns = |w: WeaponId| owns_weapon(snap.weapons, w.as_i32());
+        if !self.config.weap_bank_collisions
+            && (bank == 2 || bank == 3)
+            && (owns(WeaponId::Mp40) || owns(WeaponId::Thompson))
+        {
+            use WeaponId as W;
+            if owns(W::Mp40) && owns(W::Thompson) {
+                let axis = i32::from(snap.persistant[PERS_TEAM]) == TEAM_AXIS;
+                let own_smg = if axis { W::Mp40 } else { W::Thompson };
+                let other_smg = if axis { W::Thompson } else { W::Mp40 };
+                let pick = if bank == 2 { own_smg } else { other_smg };
+                self.finish_weapon_change(ctx, ws, pick.as_i32(), console);
+                return;
+            }
+            let heavy = [
+                W::MobileMg42,
+                W::MobileBrowning,
+                W::Flamethrower,
+                W::Panzerfaust,
+                W::Bazooka,
+                W::Mortar2,
+                W::Mortar,
+            ];
+            if heavy.iter().any(|w| owns(*w)) {
+                let order: &[WeaponId] = if bank == 2 { &[W::Mp40, W::Thompson] } else { &heavy };
+                if let Some(w) = order.iter().find(|w| Self::selectable(ctx, w.as_i32())) {
+                    self.finish_weapon_change(ctx, ws, w.as_i32(), console);
+                    return;
+                }
+            }
+        }
+
+        // Start one before the first weapon of the bank, or after the last one used in it.
+        let mut cycle: i32 = -1;
+        let last = self.last_weap_sel_in_bank[bank];
+        if last != 0 {
+            cycle = 0;
+            if let Some((b, c)) = weapon_bank_index(last) {
+                bank = b;
+                cycle = c as i32;
+            }
+            if bank != curbank {
+                cycle -= 1;
+            } else if cycle + 1 >= MAX_WEAPS_IN_BANK_MP as i32 {
+                cycle = 0;
+            } else {
+                cycle += 1;
+            }
+        }
+
+        let mut found = None;
+        for i in 0..MAX_WEAPS_IN_BANK_MP as i32 {
+            let mut new_weapon = next_weap_in_bank(bank, cycle + i);
+            if !self.config.weapalt_switches && bank == curbank {
+                let cur_alt = alt_of(ws);
+                let new_alt = alt_of(new_weapon);
+                if (cur_alt != 0 && new_weapon == cur_alt) || (new_alt != 0 && new_alt == ws) {
+                    continue;
+                }
+            }
+            if Self::selectable(ctx, new_weapon) {
+                found = Some(new_weapon);
+                break;
+            }
+            if is_rifle(new_weapon)
+                && self.config.weapalt_switches
+                && Self::selectable(ctx, alt_of(new_weapon))
+            {
+                new_weapon = alt_of(new_weapon);
+                found = Some(new_weapon);
+                break;
+            }
+        }
+        if let Some(new_weapon) = found {
+            self.finish_weapon_change(ctx, ws, new_weapon, console);
+        }
+    }
+
+    /// `weapalt` (`CG_AltWeapon_f`; `cg_quickchat` voice chats are not modelled).
+    pub fn alt_weapon(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        let snap = ctx.snap_ps;
+        let snap_pm = PmFlags::from_bits_truncate(snap.pm_flags as u32);
+        if snap_pm.contains(PmFlags::FOLLOW) || i32::from(snap.persistant[PERS_TEAM]) == TEAM_SPECTATOR {
+            console.push("followprev".to_owned());
+            return;
+        }
+        if snap_pm.contains(PmFlags::RESPAWNED)
+            || player_mounted(snap.e_flags)
+            || snap.pm_type == PM_FREEZE
+            || snap.pm_type == PM_DEAD
+        {
+            return;
+        }
+        let eflags = EntityFlags::from_bits_truncate(ctx.ps.e_flags as u32);
+        let ws = self.weapon_select;
+        if eflags.contains(EntityFlags::ZOOMING) && ws != WeaponId::Binoculars.as_i32() {
+            return;
+        }
+        if ws == WeaponId::Binoculars.as_i32() {
+            if eflags.contains(EntityFlags::PRONE_MOVING) {
+                return;
+            }
+            if eflags.contains(EntityFlags::ZOOMING) {
+                console.push("-zoom".to_owned());
+                self.binoc_zoom_time = -ctx.time;
+            } else if self.binoc_zoom_time == 0 {
+                self.binoc_zoom_time = ctx.time;
+            }
+            return;
+        }
+
+        let we = weapon_entry(ws);
+        if we.weap_alts == 0 {
+            if self.config.weapalt_reloads && we.use_clip {
+                console.push("+reload".to_owned());
+                console.push("-reload".to_owned());
+            }
+            return;
+        }
+        if ctx.time - self.weapon_select_time < self.config.weapon_cycle_delay_ms
+            || snap.weaponstate == STATE_RELOADING
+        {
+            return;
+        }
+        let anim = snap.weap_anim & !ANIM_TOGGLEBIT;
+        if anim == WEAP_ALTSWITCHFROM || anim == WEAP_ALTSWITCHTO {
+            return;
+        }
+        if snap.weapon != ws || (snap.next_weapon != 0 && snap.weapon != snap.next_weapon) {
+            return;
+        }
+
+        if we.kind & WEAPON_TYPE_SETTABLE != 0 {
+            if we.kind & WEAPON_TYPE_MG != 0 {
+                if !eflags.contains(EntityFlags::PRONE) {
+                    let pm = PmFlags::from_bits_truncate(ctx.ps.pm_flags as u32);
+                    if self.config.weapalt_mg_auto_prone
+                        && !pm.contains(PmFlags::LADDER)
+                        && i32::from(ctx.ps.stats[STAT_AIRLEFT]) >= HOLDBREATHTIME
+                    {
+                        console.push("+prone".to_owned());
+                        console.push("-prone".to_owned());
+                    } else {
+                        return;
+                    }
+                }
+            } else if ctx.ps.ground_entity_num == ENTITYNUM_NONE
+                || ammo_at(&ctx.ps.ammoclip, ws) == 0
+                || eflags.contains(EntityFlags::PRONE)
+                || snap.velocity.length_squared() != 0.0
+            {
+                return;
+            }
+        } else if we.kind & WEAPON_TYPE_SCOPABLE != 0 && eflags.contains(EntityFlags::PRONE_MOVING) {
+            return;
+        }
+
+        let alt = we.weap_alts;
+        if (weapon_entry(alt).kind & WEAPON_TYPE_RIFLENADE == 0 && owns_weapon(ctx.ps.weapons, alt))
+            || Self::selectable(ctx, alt)
+        {
+            self.finish_weapon_change(ctx, ws, alt, console);
+        } else if self.config.weapalt_reloads {
+            console.push("+reload".to_owned());
+            console.push("-reload".to_owned());
+        }
+    }
+
+    /// `CG_OutOfAmmoChange`: the current weapon ran dry, switch to something useful.
+    pub fn out_of_ammo_change(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        allow_force_switch: bool,
+        console: &mut Vec<String>,
+    ) {
+        use WeaponId as W;
+        let ws = self.weapon_select;
+        let current = ctx.ps.weapon;
+        if ws == W::Pliers.as_i32()
+            || (ws == W::SatchelDet.as_i32() && ammo_at(&ctx.ps.ammoclip, ws) != 0)
+        {
+            return;
+        }
+        let we = weapon_entry(ws);
+
+        if allow_force_switch {
+            if (ws == W::Landmine.as_i32() || ws == W::Dynamite.as_i32())
+                && Self::selectable(ctx, W::Pliers.as_i32())
+            {
+                self.finish_weapon_change(ctx, current, W::Pliers.as_i32(), console);
+                return;
+            }
+            if ws == W::Satchel.as_i32() && Self::selectable(ctx, W::SatchelDet.as_i32()) {
+                self.finish_weapon_change(ctx, current, W::SatchelDet.as_i32(), console);
+                return;
+            }
+            if we.kind & (WEAPON_TYPE_SET | WEAPON_TYPE_RIFLENADE) != 0 {
+                self.finish_weapon_change(ctx, current, we.weap_alts, console);
+                return;
+            }
+            if we.kind & WEAPON_TYPE_PANZER != 0
+                || ws == W::SmokeGrenade.as_i32()
+                || ws == W::Adrenaline.as_i32()
+            {
+                for &bank in &WEAP_BANK_SWITCH_ORDER {
+                    for w in WEAPON_BANKS_MP[bank].iter().take_while(|w| **w != W::None) {
+                        let w = w.as_i32();
+                        if !Self::selectable(ctx, w) {
+                            continue;
+                        }
+                        if we.kind & WEAPON_TYPE_PANZER != 0
+                            && weapon_entry(w).kind & WEAPON_TYPE_PANZER != 0
+                        {
+                            continue;
+                        }
+                        self.finish_weapon_change(ctx, current, w, console);
+                        return;
+                    }
+                }
+            }
+            let equiv = WeaponId::from_i32(ws).map_or(0, |w| weapon_equiv(w).as_i32());
+            if Self::selectable(ctx, equiv) {
+                self.finish_weapon_change(ctx, current, equiv, console);
+                return;
+            }
+        }
+
+        for &bank in &WEAP_BANK_SWITCH_ORDER {
+            for w in WEAPON_BANKS_MP[bank].iter().take_while(|w| **w != W::None) {
+                let w = w.as_i32();
+                if weapon_entry(w).kind & WEAPON_TYPE_RIFLENADE != 0 {
+                    continue;
+                }
+                if Self::selectable(ctx, w) {
+                    self.finish_weapon_change(ctx, current, w, console);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Local playerstate event hook (`CG_EntityEvent` for `es->number == cg.snap->ps.clientNum`):
+    /// no-ammo auto-switch, scoped-reload revert and `cg.lastFiredWeapon`.
+    pub fn on_player_event(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        event: crate::events::EntityEvent,
+        weapon: i32,
+        console: &mut Vec<String>,
+    ) {
+        use crate::events::EntityEvent as E;
+        match event {
+            E::NoAmmo | E::WeaponSwitched => {
+                let firing_mode = weapon_entry(weapon).firing_mode;
+                if (self.config.no_ammo_auto_switch && !Self::selectable(ctx, self.weapon_select))
+                    || firing_mode & (FIRING_MODE_ONE_SHOT | FIRING_MODE_THROWABLE) != 0
+                {
+                    self.out_of_ammo_change(ctx, event == E::NoAmmo, console);
+                }
+            }
+            E::ChangeWeapon2 => {
+                if weapon_entry(weapon).kind & WEAPON_TYPE_SCOPED != 0 {
+                    self.finish_weapon_change(ctx, weapon, alt_of(weapon), console);
+                }
+            }
+            E::FireWeapon
+            | E::FireWeaponB
+            | E::FireWeaponLastShot
+            | E::Mg42Fire
+            | E::MountedMg42Fire => {
+                self.last_fired_weapon = weapon;
+            }
+            _ => {}
+        }
     }
 }
 

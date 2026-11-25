@@ -6,7 +6,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::TAU;
 
-use etgold_net::{EntityState, Snapshot, Trajectory, TrajectoryType};
+use etgold_net::{
+    EntityState, PlayerState, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_SERVERCOUNT, Snapshot, Trajectory,
+    TrajectoryType,
+};
 use etgold_physics::{CONTENTS_BODY, DynamicEntityCollider, angle_vectors};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -31,6 +34,56 @@ pub const EF_PATH_LINK: i32 = 0x0002_0000;
 
 /// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
 pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
+
+/// Client entity slots (`MAX_CLIENTS`): only these get the `TR_LINEAR_STOP` snapshot lerp.
+const MAX_CLIENT_ENTITIES: i32 = 64;
+
+/// `CG_InterpolatePlayerState`: blend two snapshot playerstates at `frac` (`0.0..=1.0` from
+/// `prev` to `next`). Origin, velocity, `leanf` and the `bobCycle` (with 8-bit wrap-around) are
+/// lerped; view angles are lerped along the shortest arc unless `grab_angles` (local input still
+/// owns the angles, `cg_nopredict` / intermission), in which case `prev`'s angles are kept for
+/// the caller to overwrite. Every other field comes from `prev`.
+#[must_use]
+pub fn interpolate_player_state(
+    prev: &PlayerState,
+    next: &PlayerState,
+    frac: f32,
+    grab_angles: bool,
+) -> PlayerState {
+    let mut out = prev.clone();
+    let mut next_bob = next.bob_cycle;
+    if next_bob < prev.bob_cycle {
+        next_bob += 256; // handle wraparound
+    }
+    out.bob_cycle = prev.bob_cycle + (frac * (next_bob - prev.bob_cycle) as f32) as i32;
+    out.origin = prev.origin + (next.origin - prev.origin) * frac;
+    if !grab_angles {
+        out.viewangles = Vec3::new(
+            prev.viewangles.x + shortest_angle_delta(prev.viewangles.x, next.viewangles.x) * frac,
+            prev.viewangles.y + shortest_angle_delta(prev.viewangles.y, next.viewangles.y) * frac,
+            prev.viewangles.z + shortest_angle_delta(prev.viewangles.z, next.viewangles.z) * frac,
+        );
+    }
+    out.velocity = prev.velocity + (next.velocity - prev.velocity) * frac;
+    out.leanf = prev.leanf + frac * (next.leanf - prev.leanf);
+    out
+}
+
+/// Whether the playerstate cannot be lerped from `prev` to `next` (`CG_SetNextSnap`
+/// `cg.nextFrameTeleport`): a playerstate `EF_TELEPORT_BIT` flip, a follow-target change
+/// (`ps.clientNum`) or a server restart (`SNAPFLAG_SERVERCOUNT` flip).
+#[must_use]
+pub fn is_snapshot_teleport(prev: &Snapshot, next: &Snapshot) -> bool {
+    ((prev.player_state.e_flags ^ next.player_state.e_flags) & EF_TELEPORT_BIT) != 0
+        || prev.player_state.client_num != next.player_state.client_num
+        || server_count_changed(prev, next)
+}
+
+/// `(a.snapFlags ^ b.snapFlags) & SNAPFLAG_SERVERCOUNT`.
+#[must_use]
+pub fn server_count_changed(a: &Snapshot, b: &Snapshot) -> bool {
+    (a.snap_flags ^ b.snap_flags) & SNAPFLAG_SERVERCOUNT != 0
+}
 
 /// Carry a point riding `mover` from `from_time` to `to_time` (`CG_AdjustPositionForMover`).
 ///
@@ -467,12 +520,57 @@ impl SnapshotInterpolator {
         self.next_snap.as_ref()
     }
 
+    /// `cg.nextFrameTeleport`: the playerstate must hard-cut from `snap` to `next_snap`
+    /// (see [`is_snapshot_teleport`]). `false` without a `next_snap`.
+    #[must_use]
+    pub fn next_frame_teleport(&self) -> bool {
+        match (&self.snap, &self.next_snap) {
+            (Some(a), Some(b)) => is_snapshot_teleport(a, b),
+            _ => false,
+        }
+    }
+
+    /// Blend `snap.ps` toward `next_snap.ps` at the current `cg_time`
+    /// (`CG_InterpolatePlayerState`); `None` before the first snapshot. Returns the snapshot
+    /// playerstate unchanged across a [`Self::next_frame_teleport`] or without a `next_snap`.
+    #[must_use]
+    pub fn interpolated_player_state(&self, grab_angles: bool) -> Option<PlayerState> {
+        let prev = self.snap.as_ref()?;
+        match &self.next_snap {
+            Some(next)
+                if next.server_time > prev.server_time && !is_snapshot_teleport(prev, next) =>
+            {
+                let frac = (self.cg_time - prev.server_time) as f32
+                    / (next.server_time - prev.server_time) as f32;
+                Some(interpolate_player_state(
+                    &prev.player_state,
+                    &next.player_state,
+                    frac,
+                    grab_angles,
+                ))
+            }
+            _ => Some(prev.player_state.clone()),
+        }
+    }
+
     /// Push a newly decoded server [`Snapshot`] into the interpolation buffer.
     ///
-    /// Invalid snapshots or snapshots older than the newest queued `server_time` are ignored.
+    /// Invalid and `SNAPFLAG_NOT_ACTIVE` snapshots (the server is still loading or the client
+    /// is not yet in the game) are dropped. Snapshots older than the newest queued `server_time`
+    /// are ignored, except across a `SNAPFLAG_SERVERCOUNT` flip (server restart) where the
+    /// buffer restarts from the new snapshot.
     pub fn push_snapshot(&mut self, snap: Snapshot) {
-        if !snap.valid {
+        if !snap.valid || snap.snap_flags & SNAPFLAG_NOT_ACTIVE != 0 {
             return;
+        }
+
+        if let Some(latest) = self.queue.back().or(self.next_snap.as_ref()).or(self.snap.as_ref())
+            && server_count_changed(latest, &snap)
+            && snap.server_time <= latest.server_time
+        {
+            self.snap = None;
+            self.next_snap = None;
+            self.queue.clear();
         }
 
         if self.snap.is_none() {
@@ -567,19 +665,37 @@ impl SnapshotInterpolator {
 
         let frac = self.frame_interpolation;
         let cg_time = self.cg_time;
+        let next_time = self.next_snap.as_ref().map_or(snap.server_time, |ns| ns.server_time);
+        // A server restart invalidates every entity's history: hard-cut everything.
+        let restarted = self
+            .next_snap
+            .as_ref()
+            .is_some_and(|ns| server_count_changed(snap, ns));
         let mut out = Vec::with_capacity(snap.entities.len());
 
         for ent in &snap.entities {
-            let next_ent = next_map.get(&ent.number).copied();
+            // Only entities present in both `snap` and `next_snap` interpolate
+            // (`CG_SetNextSnap` `cent->currentValid`).
+            let next_ent = if restarted {
+                None
+            } else {
+                next_map.get(&ent.number).copied()
+            };
             let teleported =
                 next_ent.is_some_and(|n| ((ent.e_flags ^ n.e_flags) & EF_TELEPORT_BIT) != 0);
 
             let can_lerp = !teleported && next_ent.is_some();
+            // `CG_CalcEntityLerpPositions`: `TR_INTERPOLATE`, plus the ET:Legacy jitter fix that
+            // also lerps linearly extrapolated (`TR_LINEAR_STOP`) clients between snapshots.
+            let lerp_pos = can_lerp
+                && (ent.pos.tr_type == TrajectoryType::Interpolate
+                    || (ent.pos.tr_type == TrajectoryType::LinearStop
+                        && (0..MAX_CLIENT_ENTITIES).contains(&ent.number)));
 
-            let (origin, velocity) = if can_lerp && ent.pos.tr_type == TrajectoryType::Interpolate {
+            let (origin, velocity) = if lerp_pos {
                 let next = next_ent.expect("checked is_some above");
-                let a = ent.pos.tr_base;
-                let b = next.pos.tr_base;
+                let a = bg_evaluate_trajectory_with_gravity(&ent.pos, snap.server_time, self.gravity);
+                let b = bg_evaluate_trajectory_with_gravity(&next.pos, next_time, self.gravity);
                 (a.lerp(b, frac), (b - a) / snap_dt_sec)
             } else {
                 let mut origin =
@@ -602,9 +718,13 @@ impl SnapshotInterpolator {
                 )
             };
 
-            let angles = if can_lerp && ent.apos.tr_type == TrajectoryType::Interpolate {
+            let angles = if lerp_pos {
                 let next = next_ent.expect("checked is_some above");
-                lerp_angles(ent.apos.tr_base, next.apos.tr_base, frac)
+                lerp_angles(
+                    bg_evaluate_trajectory_with_gravity(&ent.apos, snap.server_time, self.gravity),
+                    bg_evaluate_trajectory_with_gravity(&next.apos, next_time, self.gravity),
+                    frac,
+                )
             } else {
                 let raw = bg_evaluate_trajectory_with_gravity(&ent.apos, cg_time, self.gravity);
                 Vec3::new(
@@ -1023,5 +1143,153 @@ mod tests {
         let ents = interp.interpolate_entities();
         let rider = ents.iter().find(|e| e.number == 5).expect("rider");
         assert!((rider.origin.z - 50.0).abs() < 1e-4, "{:?}", rider.origin);
+    }
+
+    fn ps_snapshot(server_time: i32, client_num: i32, x: f32, flags: u8) -> Snapshot {
+        Snapshot {
+            server_time,
+            message_num: server_time / 50,
+            snap_flags: flags,
+            valid: true,
+            player_state: PlayerState {
+                client_num,
+                origin: Vec3::new(x, 0.0, 0.0),
+                ..PlayerState::default()
+            },
+            entities: vec![EntityState {
+                number: 3,
+                pos: make_tr(TrajectoryType::Interpolate, 0, 0, Vec3::new(x, 0.0, 0.0), Vec3::ZERO),
+                ..EntityState::default()
+            }],
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn interpolate_player_state_lerps_origin_angles_bob_and_lean() {
+        let prev = PlayerState {
+            origin: Vec3::new(0.0, 0.0, 10.0),
+            velocity: Vec3::new(100.0, 0.0, 0.0),
+            viewangles: Vec3::new(0.0, 350.0, 0.0),
+            bob_cycle: 250,
+            leanf: 0.0,
+            weapon: 3,
+            ..PlayerState::default()
+        };
+        let next = PlayerState {
+            origin: Vec3::new(40.0, 0.0, 10.0),
+            velocity: Vec3::new(200.0, 0.0, 0.0),
+            viewangles: Vec3::new(10.0, 10.0, 0.0),
+            bob_cycle: 6,
+            leanf: 1.0,
+            weapon: 8,
+            ..PlayerState::default()
+        };
+        let out = interpolate_player_state(&prev, &next, 0.25, false);
+        assert!((out.origin.x - 10.0).abs() < 1e-5);
+        assert!((out.velocity.x - 125.0).abs() < 1e-4);
+        assert!((out.viewangles.x - 2.5).abs() < 1e-5);
+        // Shortest arc 350 -> 10 (+20 degrees), not -340.
+        assert!((out.viewangles.y - 355.0).abs() < 1e-4, "{}", out.viewangles.y);
+        // bobCycle 250 -> 6 wraps through 256: 250 + 0.25 * 12 = 253.
+        assert_eq!(out.bob_cycle, 253);
+        assert!((out.leanf - 0.25).abs() < 1e-6);
+        assert_eq!(out.weapon, 3, "non-lerped fields come from prev");
+
+        let grabbed = interpolate_player_state(&prev, &next, 0.5, true);
+        assert_eq!(grabbed.viewangles, prev.viewangles);
+    }
+
+    #[test]
+    fn follow_switch_hard_cuts_the_playerstate() {
+        let mut interp = SnapshotInterpolator::new();
+        interp.push_snapshot(ps_snapshot(1000, 4, 0.0, 0));
+        interp.push_snapshot(ps_snapshot(1050, 4, 100.0, 0));
+        interp.advance_time(1025);
+        assert!(!interp.next_frame_teleport());
+        let ps = interp.interpolated_player_state(false).expect("ps");
+        assert!((ps.origin.x - 50.0).abs() < 1e-4, "same target lerps");
+
+        // Follow target changes from client 4 to client 9 on the other side of the map.
+        interp.push_snapshot(ps_snapshot(1100, 9, 5000.0, 0));
+        interp.advance_time(1075);
+        assert!(interp.next_frame_teleport());
+        let ps = interp.interpolated_player_state(false).expect("ps");
+        assert_eq!(ps.origin.x, 100.0, "no lerp across the map before the switch");
+        interp.advance_time(1100);
+        let ps = interp.interpolated_player_state(false).expect("ps");
+        assert_eq!((ps.client_num, ps.origin.x), (9, 5000.0));
+    }
+
+    #[test]
+    fn playerstate_teleport_bit_hard_cuts() {
+        let mut interp = SnapshotInterpolator::new();
+        interp.push_snapshot(ps_snapshot(1000, 1, 0.0, 0));
+        let mut next = ps_snapshot(1050, 1, 800.0, 0);
+        next.player_state.e_flags ^= EF_TELEPORT_BIT;
+        interp.push_snapshot(next);
+        interp.advance_time(1025);
+        assert!(interp.next_frame_teleport());
+        let ps = interp.interpolated_player_state(false).expect("ps");
+        assert_eq!(ps.origin.x, 0.0);
+    }
+
+    #[test]
+    fn servercount_flip_resets_interpolation() {
+        let mut interp = SnapshotInterpolator::new();
+        interp.push_snapshot(ps_snapshot(1000, 1, 0.0, 0));
+        interp.push_snapshot(ps_snapshot(1050, 1, 100.0, SNAPFLAG_SERVERCOUNT));
+        interp.advance_time(1025);
+        assert!(interp.next_frame_teleport());
+        // Neither the playerstate nor the entities blend across the restart.
+        let ps = interp.interpolated_player_state(false).expect("ps");
+        assert_eq!(ps.origin.x, 0.0);
+        let ents = interp.interpolate_entities();
+        assert_eq!(ents[0].origin.x, 0.0);
+
+        // Once past the flip, snapshots with the same server count interpolate again.
+        interp.push_snapshot(ps_snapshot(1100, 1, 200.0, SNAPFLAG_SERVERCOUNT));
+        interp.advance_time(1075);
+        assert!(!interp.next_frame_teleport());
+        assert!((interp.interpolate_entities()[0].origin.x - 150.0).abs() < 1e-4);
+
+        // A restart whose clock went backwards restarts the buffer instead of being dropped.
+        interp.push_snapshot(ps_snapshot(500, 1, -10.0, 0));
+        assert_eq!(interp.snap().map(|s| s.server_time), Some(500));
+        assert!(interp.next_snap().is_none());
+    }
+
+    #[test]
+    fn not_active_snapshots_are_dropped() {
+        let mut interp = SnapshotInterpolator::new();
+        interp.push_snapshot(ps_snapshot(1000, 1, 0.0, SNAPFLAG_NOT_ACTIVE));
+        assert!(interp.snap().is_none());
+        interp.push_snapshot(ps_snapshot(1050, 1, 0.0, 0));
+        interp.push_snapshot(ps_snapshot(1100, 1, 0.0, SNAPFLAG_NOT_ACTIVE));
+        assert_eq!(interp.snap().map(|s| s.server_time), Some(1050));
+        assert!(interp.next_snap().is_none());
+    }
+
+    #[test]
+    fn linear_stop_clients_lerp_between_snapshots_and_new_entities_do_not() {
+        let mut interp = SnapshotInterpolator::new();
+        let client = |x: f32, t: i32| EntityState {
+            number: 2,
+            pos: make_tr(TrajectoryType::LinearStop, t, 50, Vec3::new(x, 0.0, 0.0), Vec3::new(1000.0, 0.0, 0.0)),
+            ..EntityState::default()
+        };
+        let mut a = ps_snapshot(1000, 0, 0.0, 0);
+        a.entities = vec![client(0.0, 1000)];
+        let mut b = ps_snapshot(1050, 0, 0.0, 0);
+        // Server corrected the client back to x=20 in the next snapshot.
+        b.entities = vec![client(20.0, 1050), EntityState { number: 7, ..EntityState::default() }];
+        interp.push_snapshot(a);
+        interp.push_snapshot(b);
+        interp.advance_time(1025);
+        let ents = interp.interpolate_entities();
+        // Lerp between eval(a, 1000) = 0 and eval(b, 1050) = 20, not extrapolation (25).
+        assert!((ents[0].origin.x - 10.0).abs() < 1e-4, "{:?}", ents[0].origin);
+        // Entity 7 only exists in the next snapshot: not interpolated until it is current.
+        assert_eq!(ents.len(), 1);
     }
 }

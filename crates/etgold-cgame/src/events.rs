@@ -369,6 +369,10 @@ pub struct EventDispatcher {
     predictable_events: [i32; MAX_PREDICTED_EVENTS],
     /// Number of local playerstate events issued (`cg.eventSequence`).
     issued_event_sequence: i32,
+    /// Local playerstate events issued since the last [`EventDispatcher::take_player_events`].
+    player_event_log: Vec<(EntityEvent, i32)>,
+    /// `EV_SHAKE` `(origin, radius)` seen since the last [`EventDispatcher::take_shakes`].
+    shake_log: Vec<(Vec3, i32)>,
 }
 
 /// Remembered predicted events (`MAX_PREDICTED_EVENTS`).
@@ -459,6 +463,26 @@ impl EventDispatcher {
         self.last_ps = None;
         self.predictable_events = [0; MAX_PREDICTED_EVENTS];
         self.issued_event_sequence = 0;
+        self.player_event_log.clear();
+        self.shake_log.clear();
+    }
+
+    /// Drain the local playerstate events issued by [`Self::dispatch_player_events`]
+    /// (`(event, eventParm)`), for weapon auto-switching and view reactions.
+    pub fn take_player_events(&mut self) -> Vec<(EntityEvent, i32)> {
+        std::mem::take(&mut self.player_event_log)
+    }
+
+    /// Drain the `EV_SHAKE` events (`(origin, onFireStart radius)`) seen by
+    /// [`Self::dispatch_entity_events`].
+    pub fn take_shakes(&mut self) -> Vec<(Vec3, i32)> {
+        std::mem::take(&mut self.shake_log)
+    }
+
+    fn note_entity_event(&mut self, ev: EntityEvent, ent: &EntityState, origin: Vec3) {
+        if ev == EntityEvent::Shake {
+            self.shake_log.push((origin, ent.on_fire_start));
+        }
     }
 
     /// Decode and dispatch any new single-shot or ring-buffered events on `ent`.
@@ -482,6 +506,7 @@ impl EventDispatcher {
             if self.last_temp_event.get(&ent.number) != Some(&key) {
                 self.last_temp_event.insert(ent.number, key);
                 let ev = self.decode(ent.e_type - et_events);
+                self.note_entity_event(ev, ent, origin);
                 self.emit_event(ev, ent.event_parm, ent, origin, ctx, out);
             }
             return;
@@ -494,6 +519,7 @@ impl EventDispatcher {
             if prev != Some(ent.event) {
                 self.last_entity_single_event.insert(ent.number, ent.event);
                 let ev = self.decode(ent.event);
+                self.note_entity_event(ev, ent, origin);
                 self.emit_event(ev, ent.event_parm, ent, origin, ctx, out);
             }
         } else {
@@ -519,6 +545,7 @@ impl EventDispatcher {
                 let raw = ent.events[slot];
                 if raw != 0 {
                     let ev = self.decode(raw);
+                    self.note_entity_event(ev, ent, origin);
                     self.emit_event(ev, ent.event_parms[slot], ent, origin, ctx, out);
                 }
             }
@@ -562,6 +589,7 @@ impl EventDispatcher {
             self.issued_event_sequence = self.issued_event_sequence.wrapping_add(1);
             if raw != 0 {
                 let ev = self.decode(raw);
+                self.player_event_log.push((ev, parm));
                 self.emit_event(ev, parm, &synthetic_ent, ps.origin, ctx, out);
             }
         }
