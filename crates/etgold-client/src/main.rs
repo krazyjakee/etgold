@@ -6,7 +6,9 @@ pub mod cmd;
 pub mod config;
 pub mod input;
 pub mod logging;
+pub mod profile;
 pub mod render;
+pub mod screenshot;
 pub mod ui;
 pub mod vfx;
 
@@ -26,11 +28,13 @@ use crate::cmd::EtCmdPlugin;
 use crate::config::{ConfigState, EtConfigPlugin, StartupCommands};
 use crate::input::{ConsoleCommandEvent, EtInputPlugin};
 use crate::logging::EtConsoleIoPlugin;
+use crate::profile::EtProfilePlugin;
 use crate::render::{
     EtRenderPlugin, FreeCamController, LoadedMapAssets, RenderSettings, VisualPreset,
     spawn_freecam_camera,
 };
-use crate::ui::{EtUiPlugin, HudViewModel, PlayerClass, Team};
+use crate::screenshot::EtScreenshotPlugin;
+use crate::ui::EtUiPlugin;
 use crate::vfx::{EtVfxPlugin, VfxQuality};
 
 /// Startup CLI options for launching directly into a map or capturing a rendered frame.
@@ -88,8 +92,14 @@ fn parse_launch_args() -> LaunchArgs {
 /// arguments, and `--` flags are handled separately wherever they appear.
 fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs {
     let mut args = LaunchArgs::default();
+    let argv: Vec<String> = argv.into_iter().collect();
+    // `et://host[:port]` arguments (URL handler launches) become `connect` lines.
+    let et_urls = bridge::lifecycle::launch_connect_commands(&argv);
+    let mut prev = String::new();
     let mut it = argv.into_iter();
     while let Some(arg) = it.next() {
+        let after_connect = prev.eq_ignore_ascii_case("+connect");
+        prev.clone_from(&arg);
         if let Some(cmd) = arg.strip_prefix('+').filter(|c| !c.is_empty()) {
             args.console_lines.push(cmd.to_owned());
             continue;
@@ -130,6 +140,8 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                 }
             }
             flag if flag.starts_with("--") => {}
+            url if !after_connect
+                && url.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("et://")) => {}
             word => {
                 if let Some(line) = args.console_lines.last_mut() {
                     line.push(' ');
@@ -138,6 +150,7 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
             }
         }
     }
+    args.console_lines.extend(et_urls);
     args
 }
 
@@ -149,13 +162,20 @@ fn default_log_filter() -> String {
 
 fn main() {
     let mut launch = parse_launch_args();
-    let startup = StartupCommands {
-        lines: launch.console_lines.clone(),
-    };
+    let mut lines = launch.console_lines.clone();
+    if launch.screenshot_path.is_some() {
+        // Automated captures must never wait on the crash safe-mode prompt.
+        lines.insert(0, "set com_ignorecrash 1".to_owned());
+    }
+    let startup = StartupCommands { lines };
     launch.home_path = startup.home_path(crate::ui::wizard::default_etgold_home_path);
     launch.fs_game = startup.fs_game();
     if launch.et_dir.is_none()
-        && let Some(base) = config::persisted_base_path(&launch.home_path, &launch.fs_game)
+        && let Some(base) = config::persisted_base_path(
+            &launch.home_path,
+            &launch.fs_game,
+            startup.variable("cl_profile").as_deref(),
+        )
         && crate::ui::validate_et_data_dir(&base).is_valid()
     {
         // Setup was completed on an earlier launch: mount it directly, no wizard.
@@ -207,6 +227,8 @@ fn main() {
             EtBridgePlugin,
             EtConfigPlugin,
             EtConsoleIoPlugin,
+            EtProfilePlugin,
+            EtScreenshotPlugin,
         ))
         .insert_resource(initial_vfx)
         .add_systems(
@@ -234,7 +256,6 @@ fn apply_launch_args_system(
     mut session: ResMut<ClientGameSession>,
     mut config_state: ResMut<ConfigState>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
-    mut hud: ResMut<HudViewModel>,
 ) {
     if let Some(et_dir) = &launch.et_dir {
         // `--et-dir`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
@@ -247,19 +268,6 @@ fn apply_launch_args_system(
         info!(map = %map_name, "Auto-loading map from --map");
         // Launch commands flow through the command buffer like console input.
         cmd_writer.write(ConsoleCommandEvent(format!("map \"{map_name}\"")));
-        hud.team = Team::Allies;
-        hud.player_class = PlayerClass::Medic;
-        hud.health = 112;
-        hud.max_health = 112;
-        hud.stamina = 1.0;
-        hud.weapon_name = "Thompson".to_owned();
-        hud.ammo_clip = 30;
-        hud.ammo_reserve = 90;
-        hud.charge_fraction = 0.85;
-        hud.objective_summary = format!(
-            "Map: {} - Capture the Old City & Destroy Anti-Tank Guns",
-            map_name
-        );
     }
 }
 
@@ -355,6 +363,14 @@ mod tests {
         };
         assert_eq!(startup.variable("cl_note").as_deref(), Some("two words"));
         assert_eq!(startup.commands(), vec!["exec my.cfg", "connect host:27960"]);
+    }
+
+    #[test]
+    fn et_urls_become_connect_lines() {
+        let args = parse(&["+set", "name", "Foo", "et://example.org:27961"]);
+        assert_eq!(args.console_lines, vec!["set name Foo", "connect et://example.org:27961"]);
+        let args = parse(&["+connect", "et://example.org"]);
+        assert_eq!(args.console_lines, vec!["connect et://example.org"]);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! First-Launch W:ET Game Data Discovery & Setup Wizard (Issue #34), including the optional
-//! import of an existing ET / ET:Legacy `etkey` player identity (Issue #58).
+//! import of an existing ET / ET:Legacy `etkey` player identity (Issue #58) and the player
+//! profile step (Issue #85): profile name, player name with a live colour-code preview, and
+//! mouse settings, saved as the first profile (`profiles/<name>/etconfig.cfg`).
 
 use std::path::{Path, PathBuf};
 
@@ -10,8 +12,10 @@ use etgold_net::NetError;
 use etgold_net::etkey::{ETKEY_GAME_DIR, ensure_cl_guid, etkey_path, import_etkey, read_etkey_guid};
 use etgold_vfs::VfsConfig;
 
+use crate::cmd::home_game_dir;
+use crate::profile;
 use crate::ui::state::{CvarStore, EtDataPathConfirmedEvent, UiScreen};
-use crate::ui::theme::egui_colors;
+use crate::ui::theme::{egui_colors, monospace_quake_colored};
 
 /// Official Wolfenstein: Enemy Territory base game archives required inside `etmain/`.
 pub const REQUIRED_ET_PAKS: [&str; 3] = ["pak0.pk3", "pak1.pk3", "pak2.pk3"];
@@ -252,6 +256,69 @@ pub struct WizardState {
     pub etkey_candidates: Vec<EtKeyCandidate>,
     /// Index into [`Self::etkey_candidates`] to import; `None` generates a new identity.
     pub etkey_import: Option<usize>,
+    /// Player profile step (#85), filled from the cvars when the wizard first shows.
+    pub identity: Option<WizardIdentity>,
+}
+
+/// Profile, player name and mouse settings chosen in the wizard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WizardIdentity {
+    /// Profile folder name (sanitized on save).
+    pub profile_name: String,
+    /// `name` with Quake colour codes.
+    pub player_name: String,
+    /// `sensitivity`.
+    pub sensitivity: f32,
+    /// Negative `m_pitch`.
+    pub invert_mouse: bool,
+}
+
+impl WizardIdentity {
+    /// Defaults from the current cvars.
+    #[must_use]
+    pub fn from_cvars(cvars: &CvarRegistry) -> Self {
+        let player_name = cvars
+            .get_str("name")
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("ETPlayer")
+            .to_owned();
+        Self {
+            profile_name: profile::sanitize_profile_name(&player_name)
+                .unwrap_or_else(|| profile::FALLBACK_PROFILE.to_owned()),
+            player_name,
+            sensitivity: cvars.get_f32("sensitivity").unwrap_or(2.5),
+            invert_mouse: cvars.get_f32("m_pitch").is_some_and(|p| p < 0.0),
+        }
+    }
+}
+
+/// `true` when no player profile exists yet in `home_path` for `game` (a first launch).
+#[must_use]
+pub fn needs_first_profile(home_path: &Path, game: &str) -> bool {
+    profile::list_profiles(&home_path.join(game)).is_empty()
+}
+
+/// Creates the wizard's profile in `fs_homepath/<fs_game>/` and applies its cvars.
+fn apply_wizard_profile(cvars: &mut CvarRegistry, identity: &WizardIdentity) {
+    let game_dir =
+        home_game_dir(cvars).unwrap_or_else(|| default_etgold_home_path().join("etmain"));
+    match profile::create_profile_with_settings(
+        &game_dir,
+        &identity.profile_name,
+        &identity.player_name,
+        identity.sensitivity,
+        identity.invert_mouse,
+    ) {
+        Ok(name) => {
+            info!(profile = %name, "Created player profile");
+            let _ = cvars.force_set("cl_profile", &name);
+            let _ = cvars.set("name", &identity.player_name);
+            let _ = cvars.set_f32("sensitivity", identity.sensitivity);
+            let pitch = if identity.invert_mouse { -0.022 } else { 0.022 };
+            let _ = cvars.set_f32("m_pitch", pitch);
+        }
+        Err(err) => warn!("Couldn't create the player profile: {err}"),
+    }
 }
 
 impl WizardState {
@@ -320,8 +387,10 @@ pub fn init_wizard_scan_system(
 
     wizard.rescan();
 
-    // First launch with an importable identity: show the wizard so the player can choose.
-    if wizard.offers_etkey_import() {
+    // First launch with an importable identity or without a player profile: show the wizard
+    // so the player can choose.
+    if wizard.offers_etkey_import() || needs_first_profile(&default_etgold_home_path(), "etmain")
+    {
         next_screen.set(UiScreen::FirstLaunchWizard);
         return;
     }
@@ -369,6 +438,9 @@ pub fn render_first_launch_wizard_system(
 
     let mut chosen_valid: Option<PathBuf> = None;
     let mut skipped = false;
+    if wizard.identity.is_none() {
+        wizard.identity = Some(WizardIdentity::from_cvars(&cvars.0));
+    }
 
     egui::Window::new("ETGOLD SETUP WIZARD — GAME DATA FOLDER")
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -515,6 +587,11 @@ pub fn render_first_launch_wizard_system(
                 }
             }
 
+            if let Some(identity) = wizard.identity.as_mut() {
+                ui.separator();
+                render_identity_step(ui, identity);
+            }
+
             ui.add_space(12.0);
             ui.separator();
             ui.horizontal(|ui| {
@@ -554,12 +631,59 @@ pub fn render_first_launch_wizard_system(
         let home_path = default_etgold_home_path();
         let _ = cvars.0.set("fs_basepath", &base_path.display().to_string());
         let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
+        if let Some(identity) = &wizard.identity {
+            apply_wizard_profile(&mut cvars.0, identity);
+        }
         confirmed_writer.write(EtDataPathConfirmedEvent(VfsConfig::new(
             base_path, home_path, "etmain",
         )));
         next_screen.set(UiScreen::MainMenu);
     } else if skipped {
+        if let Some(identity) = &wizard.identity {
+            apply_wizard_profile(&mut cvars.0, identity);
+        }
         next_screen.set(UiScreen::MainMenu);
+    }
+}
+
+/// The #85 first-launch step: profile, player name (with colour preview) and mouse.
+fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdentity) {
+    ui.label(
+        egui::RichText::new("PLAYER PROFILE")
+            .strong()
+            .color(egui_colors::ACCENT_GOLD),
+    );
+    egui::Grid::new("wizard_identity").num_columns(2).show(ui, |ui| {
+        ui.label("Profile:");
+        ui.add(
+            egui::TextEdit::singleline(&mut identity.profile_name)
+                .desired_width(220.0)
+                .hint_text("profile folder name"),
+        );
+        ui.end_row();
+        ui.label("Player name:");
+        ui.add(
+            egui::TextEdit::singleline(&mut identity.player_name)
+                .desired_width(220.0)
+                .hint_text("^1E^7T^4Player (Quake colour codes)"),
+        );
+        ui.end_row();
+        ui.label("Preview:");
+        monospace_quake_colored(ui, &identity.player_name, 16.0);
+        ui.end_row();
+        ui.label("Mouse sensitivity:");
+        ui.add(egui::Slider::new(&mut identity.sensitivity, 0.1..=20.0));
+        ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut identity.invert_mouse, "Invert mouse");
+        ui.end_row();
+    });
+    if profile::sanitize_profile_name(&identity.profile_name).is_none() {
+        ui.label(
+            egui::RichText::new("Enter a profile name (letters, digits, _ - .).")
+                .size(12.0)
+                .color(egui_colors::ACCENT_CRIMSON),
+        );
     }
 }
 
@@ -669,5 +793,31 @@ mod tests {
         assert!(candidates.contains(&PathBuf::from(
             r"C:\Program Files (x86)\Wolfenstein - Enemy Territory"
         )));
+    }
+
+    #[test]
+    fn identity_step_creates_first_profile() {
+        use etgold_cvar::CvarFlags;
+        let home = unique_temp_dir("identity");
+        assert!(needs_first_profile(&home, "etmain"));
+
+        let mut cvars = CvarRegistry::new();
+        cvars.register("name", "^1Rambo", CvarFlags::ARCHIVE).unwrap();
+        cvars.register_f32("sensitivity", 3.0, CvarFlags::ARCHIVE).unwrap();
+        cvars.register_f32("m_pitch", 0.022, CvarFlags::ARCHIVE).unwrap();
+        cvars.register("fs_homepath", home.to_str().unwrap(), CvarFlags::ARCHIVE).unwrap();
+        let mut identity = WizardIdentity::from_cvars(&cvars);
+        assert_eq!(identity.profile_name, "Rambo");
+        assert_eq!(identity.player_name, "^1Rambo");
+        assert!(!identity.invert_mouse);
+
+        identity.player_name = "^4Blue^7Fox".to_owned();
+        identity.invert_mouse = true;
+        apply_wizard_profile(&mut cvars, &identity);
+        assert!(!needs_first_profile(&home, "etmain"));
+        assert_eq!(cvars.get_str("cl_profile"), Some("Rambo"));
+        assert_eq!(cvars.get_str("name"), Some("^4Blue^7Fox"));
+        assert!(cvars.get_f32("m_pitch").unwrap() < 0.0);
+        let _ = fs::remove_dir_all(&home);
     }
 }

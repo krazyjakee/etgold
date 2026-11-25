@@ -11,12 +11,16 @@
 //!   and on exit (`Com_WriteConfiguration`). The persisted `fs_basepath` is read back before
 //!   the app starts so the setup wizard is skipped ([`persisted_base_path`]).
 //! - Changing `fs_game` remounts the VFS and re-executes the configs (`FS_ConditionalRestart`).
+//! - Player profiles (#85, [`crate::profile`]): before the configs run, the active profile is
+//!   resolved and its `profile.pid` checked; `etconfig.cfg` and the console history live in
+//!   `profiles/<cl_profile>/`. After a crash the configs wait for the safe-mode prompt
+//!   ([`ConfigState::crash_prompt`]); safe mode runs them with `com_crashed 1`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use etgold_cvar::{CmdArgs, ConfigCommand, CvarRegistry, parse_cfg};
+use etgold_cvar::{CmdArgs, ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::{Vfs, VfsConfig};
 
@@ -24,8 +28,9 @@ use crate::audio::AudioVfs;
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdSystems, CommandBuffer, config_text, home_game_dir, write_file_in};
 use crate::input::KeyBindTable;
+use crate::profile::{self, PidCheck};
 use crate::render::MapVfsResource;
-use crate::ui::{CvarStore, EtDataPathConfirmedEvent, UiScreen};
+use crate::ui::{ConsoleState, CvarStore, EtDataPathConfirmedEvent, UiScreen};
 
 /// User config file (`CONFIG_NAME`).
 pub const CONFIG_NAME: &str = "etconfig.cfg";
@@ -33,12 +38,24 @@ pub const CONFIG_NAME: &str = "etconfig.cfg";
 /// Default mod directory.
 pub const DEFAULT_GAME: &str = "etmain";
 
-/// Startup scripts in `Com_Init` order.
-pub const STARTUP_EXECS: &[&str] = &[
-    "exec default.cfg",
-    "exec etconfig.cfg",
-    "exec autoexec.cfg",
-];
+/// Startup scripts in `Com_Init` order; the user config is the profile's when one is active.
+#[must_use]
+pub fn startup_execs(profile: Option<&str>) -> Vec<String> {
+    vec![
+        "exec default.cfg".to_owned(),
+        format!("exec {}", config_rel_path(profile)),
+        "exec autoexec.cfg".to_owned(),
+    ]
+}
+
+/// `etconfig.cfg` relative to `<fs_game>/`: `profiles/<name>/etconfig.cfg` with a profile.
+#[must_use]
+pub fn config_rel_path(profile: Option<&str>) -> String {
+    profile.map_or_else(
+        || CONFIG_NAME.to_owned(),
+        |p| profile::profile_rel_path(p, CONFIG_NAME),
+    )
+}
 
 /// Seconds between checks for changed binds / archived cvars.
 pub const WRITE_INTERVAL_SECS: f64 = 1.0;
@@ -124,23 +141,30 @@ pub fn quote_arg(arg: &str) -> String {
     }
 }
 
-/// Reads the `fs_basepath` saved in `<home>/<game>/etconfig.cfg` (falling back to `etmain`).
+/// Reads the `fs_basepath` saved in the profile's (`+set cl_profile` or the default profile)
+/// or the pre-profile `<home>/<game>/etconfig.cfg`, falling back to `etmain`.
 #[must_use]
-pub fn persisted_base_path(home: &Path, game: &str) -> Option<PathBuf> {
+pub fn persisted_base_path(home: &Path, game: &str, profile: Option<&str>) -> Option<PathBuf> {
     let mut games = vec![game];
     if !game.eq_ignore_ascii_case(DEFAULT_GAME) {
         games.push(DEFAULT_GAME);
     }
     games.into_iter().find_map(|g| {
-        let text = std::fs::read_to_string(home.join(g).join(CONFIG_NAME)).ok()?;
-        parse_cfg(&text).into_iter().rev().find_map(|cmd| match cmd {
-            ConfigCommand::Set { name, value } | ConfigCommand::SetA { name, value }
-                if name.eq_ignore_ascii_case("fs_basepath") && !value.trim().is_empty() =>
-            {
-                Some(PathBuf::from(value.trim()))
-            }
-            _ => None,
-        })
+        let game_dir = home.join(g);
+        let name = profile::resolve_profile(&game_dir, profile);
+        [config_rel_path(Some(&name)), CONFIG_NAME.to_owned()]
+            .iter()
+            .find_map(|rel| {
+                let text = std::fs::read_to_string(game_dir.join(rel)).ok()?;
+                parse_cfg(&text).into_iter().rev().find_map(|cmd| match cmd {
+                    ConfigCommand::Set { name, value } | ConfigCommand::SetA { name, value }
+                        if name.eq_ignore_ascii_case("fs_basepath") && !value.trim().is_empty() =>
+                    {
+                        Some(PathBuf::from(value.trim()))
+                    }
+                    _ => None,
+                })
+            })
     })
 }
 
@@ -196,11 +220,24 @@ pub enum ConfigPhase {
     Loaded,
 }
 
+/// The profile loaded by this session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveProfile {
+    /// Folder name (`cl_profile`).
+    pub name: String,
+    /// `fs_homepath/<fs_game>/profiles/<name>`.
+    pub dir: PathBuf,
+}
+
 /// Startup execution and config persistence state.
 #[derive(Resource, Debug, Default)]
 pub struct ConfigState {
     /// Current phase.
     pub phase: ConfigPhase,
+    profile: Option<ActiveProfile>,
+    profile_ready: bool,
+    crash_prompt: Option<String>,
+    safe_mode: bool,
     frames_waiting: u32,
     mounted: Option<VfsConfig>,
     mount_values: Vec<(String, String)>,
@@ -227,6 +264,96 @@ impl ConfigState {
         self.phase = ConfigPhase::WaitingForData;
         self.frames_waiting = 0;
         self.last_written = None;
+        self.profile_ready = false;
+    }
+
+    /// The profile loaded by this session, once resolved.
+    #[must_use]
+    pub fn profile(&self) -> Option<&ActiveProfile> {
+        self.profile.as_ref()
+    }
+
+    /// The active profile's console history file (`etl-history`).
+    #[must_use]
+    pub fn history_path(&self) -> Option<PathBuf> {
+        self.profile
+            .as_ref()
+            .map(|p| p.dir.join(profile::HISTORY_FILE))
+    }
+
+    /// Profile whose `profile.pid` shows the last session crashed, while waiting for the player
+    /// to choose safe mode or not (the configs run after the answer).
+    #[must_use]
+    pub fn crash_prompt(&self) -> Option<&str> {
+        self.crash_prompt.as_deref()
+    }
+
+    /// Answers [`Self::crash_prompt`]: `safe` runs the configs with `com_crashed 1`.
+    pub fn answer_crash_prompt(&mut self, safe: bool) {
+        if self.crash_prompt.take().is_some() {
+            self.safe_mode = safe;
+            if safe {
+                warn!("profile.pid found - unsafe settings will revert to defaults");
+            }
+        }
+    }
+
+    fn config_rel_path(&self) -> String {
+        config_rel_path(self.profile.as_ref().map(|p| p.name.as_str()))
+    }
+
+    /// Resolves `cl_profile`, checks and writes its `profile.pid` (`Com_Init`).
+    fn activate_profile(&mut self, cvars: &mut CvarRegistry) {
+        self.profile_ready = true;
+        let previous = self.profile.take();
+        let Some(game_dir) = home_game_dir(cvars) else {
+            return;
+        };
+        let requested = cvars
+            .get_str("cl_profile")
+            .filter(|p| !p.trim().is_empty())
+            .map(str::to_owned);
+        let name = profile::resolve_profile(&game_dir, requested.as_deref());
+        let dir = match profile::ensure_profile(&game_dir, &name) {
+            Ok(dir) => dir,
+            Err(err) => {
+                warn!(profile = %name, "Couldn't create profile: {err}");
+                return;
+            }
+        };
+        // `Com_TrackProfile`: the old profile's pid file goes when the profile path changes.
+        if let Some(old) = previous
+            && old.dir != dir
+        {
+            profile::remove_pid(&old.dir);
+        }
+        let _ = cvars.force_set("cl_profile", &name);
+        if profile::read_default_profile(&game_dir).is_none()
+            && let Err(err) = profile::write_default_profile(&game_dir, &name)
+        {
+            warn!("Couldn't write {}: {err}", profile::DEFAULT_PROFILE_DAT);
+        }
+        if let Some(default) = profile::read_default_profile(&game_dir) {
+            let _ = cvars.force_set("cl_defaultProfile", &default);
+        }
+        let pid = std::process::id();
+        if !cvars.get_bool("com_ignorecrash").unwrap_or(false)
+            && profile::check_pid(&dir, pid) == PidCheck::Crashed
+        {
+            warn!(profile = %name, "profile.pid found: the last session did not exit cleanly");
+            self.crash_prompt = Some(name.clone());
+        }
+        if let Err(err) = profile::write_pid(&dir, pid) {
+            warn!("couldn't write {}: {err}", profile::PID_FILE);
+        }
+        self.profile = Some(ActiveProfile { name, dir });
+    }
+
+    /// Removes the `profile.pid` on a clean exit (`Sys_RemovePIDFile`).
+    pub fn remove_pid(&self) {
+        if let Some(active) = &self.profile {
+            profile::remove_pid(&active.dir);
+        }
     }
 
     /// Advances startup by one frame. Returns `true` on the frame the configs finished.
@@ -239,7 +366,10 @@ impl ConfigState {
     ) -> bool {
         match self.phase {
             ConfigPhase::WaitingForData => {
-                if data_ready {
+                if data_ready && !self.profile_ready {
+                    self.activate_profile(cvars);
+                }
+                if data_ready && self.crash_prompt.is_none() {
                     self.mount_values = MOUNT_CVARS
                         .iter()
                         .filter_map(|&n| {
@@ -247,8 +377,17 @@ impl ConfigState {
                             Some((n.to_owned(), value.to_owned()))
                         })
                         .collect();
-                    for line in STARTUP_EXECS {
-                        buffer.add_line(line);
+                    if self.safe_mode {
+                        buffer.add_line("set com_crashed 1");
+                    }
+                    let name = self.profile.as_ref().map(|p| p.name.clone());
+                    for line in startup_execs(name.as_deref()) {
+                        buffer.add_line(&line);
+                    }
+                    if self.safe_mode {
+                        // Reset the crashed state once the configs ran.
+                        buffer.add_line("set com_crashed 0");
+                        self.safe_mode = false;
                     }
                     self.phase = ConfigPhase::Executing;
                 }
@@ -278,8 +417,9 @@ impl ConfigState {
 
     /// Marks the on-disk config as the last written text, so only real changes are written.
     fn sync_with_disk(&mut self, cvars: &CvarRegistry) {
-        self.last_written = home_game_dir(cvars)
-            .and_then(|dir| std::fs::read_to_string(dir.join(CONFIG_NAME)).ok());
+        let rel = self.config_rel_path();
+        self.last_written =
+            home_game_dir(cvars).and_then(|dir| std::fs::read_to_string(dir.join(rel)).ok());
     }
 
     /// Writes `etconfig.cfg` when binds or archived cvars differ from the last write.
@@ -289,14 +429,15 @@ impl ConfigState {
         if self.last_written.as_deref() == Some(text.as_str()) {
             return false;
         }
+        let rel = self.config_rel_path();
         let written = match home_game_dir(cvars) {
-            Some(dir) => match write_file_in(&dir, CONFIG_NAME, &text) {
+            Some(dir) => match write_file_in(&dir, &rel, &text) {
                 Ok(path) => {
                     debug!(path = %path.display(), "Wrote config");
                     true
                 }
                 Err(err) => {
-                    warn!("Couldn't write {CONFIG_NAME}: {err}");
+                    warn!("Couldn't write {rel}: {err}");
                     false
                 }
             },
@@ -331,8 +472,19 @@ impl Plugin for EtConfigPlugin {
 }
 
 /// First `Com_StartupVariable(NULL)`: before any config, and after the wizard's path cvars.
+/// Registers the profile and crash-detection cvars (`Com_Init`).
+pub fn register_profile_cvars(reg: &mut CvarRegistry) {
+    let _ = reg.register("cl_profile", "", CvarFlags::TEMP);
+    let _ = reg.register("cl_defaultProfile", "", CvarFlags::TEMP);
+    let _ = reg.register("com_crashed", "0", CvarFlags::TEMP);
+    let _ = reg.register("com_ignorecrash", "0", CvarFlags::empty());
+    let pid = std::process::id().to_string();
+    let _ = reg.register("com_pid", &pid, CvarFlags::ROM);
+}
+
 fn apply_startup_variables_system(startup: Res<StartupCommands>, mut cvars: ResMut<CvarStore>) {
     let reg = &mut cvars.0;
+    register_profile_cvars(reg);
     let home_unset = reg.get_str("fs_homepath").is_none_or(|h| h.trim().is_empty());
     if home_unset || startup.variable("fs_homepath").is_some() {
         let home = startup.home_path(crate::ui::wizard::default_etgold_home_path);
@@ -361,6 +513,7 @@ fn config_startup_system(
     mut buffer: ResMut<CommandBuffer>,
     mut cvars: ResMut<CvarStore>,
     binds: Res<KeyBindTable>,
+    mut console: ResMut<ConsoleState>,
 ) {
     for ev in confirmed.read() {
         // The bridge mounts it; persist the chosen path as soon as configs are loaded.
@@ -376,8 +529,9 @@ fn config_startup_system(
         if state.is_loaded() {
             let old_dir = mounted.home_path.join(&mounted.fs_game);
             let text = config_text(&cvars.0, &binds, false);
-            if let Err(err) = write_file_in(&old_dir, CONFIG_NAME, &text) {
-                warn!("Couldn't write {CONFIG_NAME}: {err}");
+            let rel = state.config_rel_path();
+            if let Err(err) = write_file_in(&old_dir, &rel, &text) {
+                warn!("Couldn't write {rel}: {err}");
             }
         }
         info!(from = %mounted.fs_game, to = %game, "fs_game changed; restarting filesystem");
@@ -401,6 +555,12 @@ fn config_startup_system(
     if data_ready && state.step(true, &mut buffer, &mut cvars.0, &startup) {
         state.sync_with_disk(&cvars.0);
         state.write_now = true;
+    }
+
+    // Per-profile console history (`etl-history`).
+    let history = state.history_path();
+    if console.history_path != history {
+        console.set_history_file(history);
     }
 }
 
@@ -435,6 +595,7 @@ fn write_config_on_exit_system(
     if state.is_loaded() {
         state.write_if_changed(&cvars.0, &binds);
     }
+    state.remove_pid();
 }
 
 #[cfg(test)]
@@ -481,6 +642,13 @@ mod tests {
     impl Client {
         /// `basepath` is the directory the launcher mounted (`""` when none).
         fn launch(home: &Path, startup: &StartupCommands, basepath: &str) -> Self {
+            let mut client = Self::start(home, startup, basepath);
+            client.frames(startup, 10);
+            assert!(client.state.is_loaded());
+            client
+        }
+
+        fn start(home: &Path, startup: &StartupCommands, basepath: &str) -> Self {
             let mut client = Self {
                 state: ConfigState::default(),
                 buffer: CommandBuffer::new(),
@@ -492,26 +660,35 @@ mod tests {
                 dispatched: Vec::new(),
             };
             client.console.scrollback.clear();
+            register_profile_cvars(&mut client.cvars);
             apply_startup_variables(&mut client.cvars, startup);
-            for _ in 0..10 {
-                client.state.step(true, &mut client.buffer, &mut client.cvars, startup);
+            client
+        }
+
+        fn frames(&mut self, startup: &StartupCommands, count: usize) {
+            for _ in 0..count {
+                self.state.step(true, &mut self.buffer, &mut self.cvars, startup);
                 let mut ctx = CmdContext {
-                    buffer: &mut client.buffer,
-                    registry: &client.registry,
-                    cvars: &mut client.cvars,
-                    binds: &mut client.binds,
-                    buttons: &mut client.buttons,
-                    console: &mut client.console,
+                    buffer: &mut self.buffer,
+                    registry: &self.registry,
+                    cvars: &mut self.cvars,
+                    binds: &mut self.binds,
+                    buttons: &mut self.buttons,
+                    console: &mut self.console,
                     vfs: None,
                     connected: false,
                     dispatched: Vec::new(),
                     forwarded: Vec::new(),
                 };
                 execute_frame(&mut ctx);
-                client.dispatched.extend(ctx.dispatched);
+                self.dispatched.extend(ctx.dispatched);
             }
-            assert!(client.state.is_loaded());
-            client
+        }
+
+        /// Clean shutdown: persist and drop the pid file.
+        fn quit(mut self) {
+            self.state.write_if_changed(&self.cvars, &self.binds);
+            self.state.remove_pid();
         }
     }
 
@@ -537,7 +714,7 @@ mod tests {
             vec![
                 "execing default.cfg",
                 "default",
-                "execing etconfig.cfg",
+                "execing profiles/default/etconfig.cfg",
                 "etconfig",
                 "execing autoexec.cfg",
                 "autoexec",
@@ -574,13 +751,16 @@ mod tests {
         assert_eq!(second.binds.get_by_name("w"), None);
         assert_eq!(second.binds, first.binds);
 
-        assert_eq!(persisted_base_path(&home, DEFAULT_GAME), Some(PathBuf::from("/games/et")));
         assert_eq!(
-            persisted_base_path(&home, "legacy"),
+            persisted_base_path(&home, DEFAULT_GAME, None),
+            Some(PathBuf::from("/games/et"))
+        );
+        assert_eq!(
+            persisted_base_path(&home, "legacy", None),
             Some(PathBuf::from("/games/et")),
             "falls back to etmain"
         );
-        assert_eq!(persisted_base_path(&home.join("nope"), DEFAULT_GAME), None);
+        assert_eq!(persisted_base_path(&home.join("nope"), DEFAULT_GAME, None), None);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -614,5 +794,93 @@ mod tests {
         assert_eq!(bad.home_path(|| PathBuf::from("/d")), PathBuf::from("/d"));
         assert_eq!(quote_arg("a b"), "\"a b\"");
         assert_eq!(quote_arg("host:27960"), "host:27960");
+    }
+
+    #[test]
+    fn two_profiles_keep_separate_names_binds_and_history() {
+        let home = temp_home("profiles");
+        let game = home.join(DEFAULT_GAME);
+        let alice = StartupCommands {
+            lines: vec!["set cl_profile alice".into()],
+        };
+        let bob = StartupCommands {
+            lines: vec!["set cl_profile bob".into()],
+        };
+
+        let mut first = Client::launch(&home, &alice, "");
+        assert_eq!(first.cvars.get_str("cl_profile"), Some("alice"));
+        first.cvars.set("name", "^1Alice").unwrap();
+        first.binds.bind_name("k", "say alice");
+        first.quit();
+
+        let mut second = Client::launch(&home, &bob, "");
+        assert_eq!(second.cvars.get_str("name"), Some("ETPlayer"), "fresh profile");
+        second.cvars.set("name", "Bob").unwrap();
+        second.binds.bind_name("k", "say bob");
+        let history = second.state.history_path().unwrap();
+        assert_eq!(history, game.join("profiles/bob/etl-history"));
+        second.quit();
+
+        // The first profile became the default; it loads without `+set cl_profile`.
+        let again = Client::launch(&home, &StartupCommands::default(), "");
+        assert_eq!(again.state.profile().unwrap().name, "alice");
+        assert_eq!(again.cvars.get_str("cl_defaultProfile"), Some("alice"));
+        assert_eq!(again.cvars.get_str("name"), Some("^1Alice"));
+        assert_eq!(again.binds.get_by_name("k"), Some("say alice"));
+        again.quit();
+        let again = Client::launch(&home, &bob, "");
+        assert_eq!(again.cvars.get_str("name"), Some("Bob"));
+        assert_eq!(again.binds.get_by_name("k"), Some("say bob"));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn crashed_session_offers_safe_mode() {
+        let home = temp_home("crash");
+        let profile_dir = home.join(DEFAULT_GAME).join("profiles").join("p");
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(
+            profile_dir.join(CONFIG_NAME),
+            "seta r_mode \"4\" unsafe\nseta cg_fov 100\n",
+        )
+        .unwrap();
+        // A killed process left its pid behind.
+        let stale = std::process::id().wrapping_add(1);
+        std::fs::write(profile_dir.join(profile::PID_FILE), stale.to_string()).unwrap();
+
+        let startup = StartupCommands {
+            lines: vec!["set cl_profile p".into()],
+        };
+        let mut client = Client::start(&home, &startup, "");
+        client
+            .cvars
+            .register("r_mode", "-1", CvarFlags::ARCHIVE | CvarFlags::UNSAFE)
+            .unwrap();
+        client.frames(&startup, 5);
+        assert_eq!(client.state.crash_prompt(), Some("p"), "configs wait for the answer");
+        assert!(!client.state.is_loaded());
+        let pid = std::fs::read_to_string(profile_dir.join(profile::PID_FILE)).unwrap();
+        assert_eq!(pid, std::process::id().to_string(), "our pid replaces the stale one");
+
+        client.state.answer_crash_prompt(true);
+        client.frames(&startup, 5);
+        assert!(client.state.is_loaded());
+        assert_eq!(client.cvars.get_i32("r_mode"), Some(-1), "unsafe cvar kept its default");
+        assert_eq!(client.cvars.get_i32("cg_fov"), Some(100));
+        assert_eq!(client.cvars.get_bool("com_crashed"), Some(false));
+        assert!(
+            client
+                .console
+                .scrollback
+                .iter()
+                .any(|l| l.contains("r_mode is unsafe"))
+        );
+
+        // A clean exit removes the pid file: no prompt next time.
+        client.quit();
+        assert!(!profile_dir.join(profile::PID_FILE).exists());
+        let next = Client::launch(&home, &startup, "");
+        assert_eq!(next.state.crash_prompt(), None);
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

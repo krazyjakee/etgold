@@ -20,10 +20,11 @@ pub fn register(reg: &mut CommandRegistry) {
         "Writes binds and archived cvars to a file: writeconfig [-nd] <file[.cfg]>",
         cmd_writeconfig,
     );
-    reg.add(
+    reg.add_with_completion(
         "condump",
         "Writes the console text to a file: condump <file[.txt]>",
         cmd_condump,
+        Some(super::complete::complete_txt_name),
     );
 }
 
