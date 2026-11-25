@@ -8,13 +8,21 @@
 //! - Every picture-in-picture window renders through its own [`MultiviewCamera`] into an
 //!   image target that is composited by egui with the `CG_mvWindowOverlay` text and border.
 //!   Single-camera queries elsewhere must exclude [`MultiviewCamera`] (like `SkyPortalCamera`).
+//! - Secondary views (#207): PIP cameras render [`MULTIVIEW_SCENE_LAYER`] and the sky portal
+//!   camera [`SKY_PORTAL_SCENE_LAYER`], never layer `0`, so the shadow-casting map sun (layer
+//!   `0`) builds CSM cascades for the main view only; an unshadowed mirror of the sun lights
+//!   the secondary layers. While a secondary camera exists, untagged renderables get every
+//!   scene layer, and `pvs_visibility_system` narrows PVS-culled entities per view. PIPs are
+//!   capped ([`MAX_PIP_CAMERAS`], 512×384), untonemapped, rendered round-robin
+//!   ([`PIP_RENDERS_PER_FRAME`]) and resized in place after a debounce.
 
 use std::collections::HashMap;
 
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::{Extent3d, TextureFormat};
 use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, EguiTextureHandle, egui};
 use etgold_cgame::multiview::{
@@ -34,6 +42,9 @@ use crate::bridge::world::{ET_PLAYER, FirstPersonViewModel, LiveEntity};
 use crate::cmd::{
     CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent,
 };
+use crate::render::bsp_loader::all_scene_layers;
+use crate::render::lighting::{MapEntity, MapSunLight};
+use crate::render::sky::SKY_PORTAL_SCENE_LAYER;
 use crate::render::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, SkyPortalCamera, et_angles_to_bevy_quat,
     et_to_bevy_pos,
@@ -53,6 +64,21 @@ pub struct MultiviewCamera {
 
 /// Render order of PIP cameras (before the sky portal at `-1` and the main view at `0`).
 pub const MULTIVIEW_CAMERA_ORDER: isize = -2;
+
+/// Render layer of world content inside the PIP cameras' PVS (#207).
+pub const MULTIVIEW_SCENE_LAYER: usize = 24;
+/// Most PIP windows rendered through a camera at once (further windows show a black frame).
+pub const MAX_PIP_CAMERAS: usize = 4;
+/// Largest PIP render target (physical pixels).
+pub const PIP_MAX_SIZE: UVec2 = UVec2::new(512, 384);
+/// PIP cameras rendered per frame (round-robin; 4 PIPs at 144 FPS refresh at 72 Hz each).
+pub const PIP_RENDERS_PER_FRAME: usize = 2;
+/// Seconds a new window size must stay stable before PIP targets are resized.
+pub const PIP_RESIZE_DEBOUNCE_SECS: f64 = 0.25;
+
+/// Unshadowed mirror of the map sun lighting the secondary-view layers (#207).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SecondaryViewSunLight;
 
 /// Server-side multiview commands forwarded verbatim (`G_smvAdd*_cmd`, `G_smvDisable_cmd`).
 pub const MV_SERVER_COMMANDS: &[(&str, &str)] = &[
@@ -125,9 +151,21 @@ pub fn pip_pixel_size(width: f32, height: f32, scale_factor: f32) -> UVec2 {
     let vs = VirtualScreen::new(width, height, 1.0);
     let px = vs.scale * scale_factor.max(0.1);
     UVec2::new(
-        ((MV_PIP_WIDTH * px).round() as u32).clamp(32, 2048),
-        ((MV_PIP_HEIGHT * px).round() as u32).clamp(24, 1536),
+        ((MV_PIP_WIDTH * px).round() as u32).clamp(32, PIP_MAX_SIZE.x),
+        ((MV_PIP_HEIGHT * px).round() as u32).clamp(24, PIP_MAX_SIZE.y),
     )
+}
+
+/// Indices (into `0..count`) of the PIP cameras rendered on `frame` (round-robin, at most
+/// `budget` per frame).
+#[must_use]
+pub fn pip_round_robin_active(frame: u64, count: usize, budget: usize, index: usize) -> bool {
+    if count == 0 || index >= count {
+        return false;
+    }
+    let budget = budget.clamp(1, count);
+    let start = ((frame % count as u64) as usize * budget) % count;
+    (index + count - start) % count < budget
 }
 
 /// Screen rectangle (egui points, relative to the content origin) of a window rect: PIPs keep
@@ -314,27 +352,80 @@ pub fn player_pose(
     cg_fov: f32,
     binoc_zoom: f32,
 ) -> Option<MvPose> {
-    let (origin, angles) = frame.output.render.iter().find_map(|ev| match ev {
-        CGameRenderEvent::EntitySync {
-            entity_num,
-            origin,
-            angles_deg,
-            e_type,
-            ..
-        } if *entity_num == pid && *e_type == ET_PLAYER => Some((*origin, *angles_deg)),
-        _ => None,
-    })?;
-    let e_flags = snap
-        .and_then(|s| s.entities.iter().find(|e| e.number == pid))
-        .map_or(0, |e| e.e_flags);
-    let info = snap
-        .and_then(|s| MvClientInfo::decode(&s.player_state, pid))
-        .unwrap_or_default();
-    Some(MvPose {
-        origin: mv_view_origin(origin, e_flags),
-        angles,
-        fov_x: mv_fov_x(e_flags, &info, cg_fov, binoc_zoom),
-    })
+    let mut index = MvPoseIndex::default();
+    index.rebuild(frame, snap);
+    index.pose(snap, pid, cg_fov, binoc_zoom)
+}
+
+/// Per-frame index of merged players' entity sync poses and `eFlags`, built once per frame
+/// instead of scanning the render events / snapshot entities for every PIP (#207).
+#[derive(Debug, Default)]
+pub struct MvPoseIndex {
+    poses: HashMap<i32, (glam::Vec3, glam::Vec3)>,
+    e_flags: HashMap<i32, i32>,
+}
+
+impl MvPoseIndex {
+    /// Re-indexes `frame`'s player entity syncs and `snap`'s entity flags (reusing storage).
+    pub fn rebuild(&mut self, frame: &LiveFrame, snap: Option<&Snapshot>) {
+        self.poses.clear();
+        self.e_flags.clear();
+        for ev in &frame.output.render {
+            if let CGameRenderEvent::EntitySync {
+                entity_num,
+                origin,
+                angles_deg,
+                e_type,
+                ..
+            } = ev
+                && *e_type == ET_PLAYER
+            {
+                self.poses
+                    .entry(*entity_num)
+                    .or_insert((*origin, *angles_deg));
+            }
+        }
+        if let Some(snap) = snap {
+            for e in &snap.entities {
+                self.e_flags.entry(e.number).or_insert(e.e_flags);
+            }
+        }
+    }
+
+    /// Pose of merged player `pid` (see [`player_pose`]).
+    #[must_use]
+    pub fn pose(
+        &self,
+        snap: Option<&Snapshot>,
+        pid: i32,
+        cg_fov: f32,
+        binoc_zoom: f32,
+    ) -> Option<MvPose> {
+        let &(origin, angles) = self.poses.get(&pid)?;
+        let e_flags = self.e_flags.get(&pid).copied().unwrap_or(0);
+        let info = snap
+            .and_then(|s| MvClientInfo::decode(&s.player_state, pid))
+            .unwrap_or_default();
+        Some(MvPose {
+            origin: mv_view_origin(origin, e_flags),
+            angles,
+            fov_x: mv_fov_x(e_flags, &info, cg_fov, binoc_zoom),
+        })
+    }
+}
+
+/// Reusable per-frame state of [`sync_multiview_cameras_system`].
+#[derive(Debug, Default)]
+struct MultiviewScratch {
+    poses: MvPoseIndex,
+    wanted: Vec<i32>,
+    stale: Vec<i32>,
+    posed: Vec<Entity>,
+    frame: u64,
+    /// Applied PIP target size (`ZERO` until first measured).
+    size: UVec2,
+    /// Pending window-driven size and the time it was first seen.
+    pending: Option<(UVec2, f64)>,
 }
 
 fn perspective(fov_x: f32, aspect: f32) -> Projection {
@@ -354,6 +445,7 @@ fn sync_multiview_cameras_system(
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
+    time: Res<Time<Real>>,
     mut views: ResMut<MultiviewViews>,
     mut images: ResMut<Assets<Image>>,
     windows: Query<&Window, With<PrimaryWindow>>,
@@ -369,8 +461,10 @@ fn sync_multiview_cameras_system(
         ),
     >,
     mut viewmodels: Query<&mut Visibility, With<FirstPersonViewModel>>,
+    mut scratch: Local<MultiviewScratch>,
 ) {
     let views = &mut *views;
+    let scratch = &mut *scratch;
     if !views.state.is_active() && views.targets.is_empty() {
         return;
     }
@@ -385,11 +479,12 @@ fn sync_multiview_cameras_system(
         .get_f32("cg_zoomDefaultSniper")
         .unwrap_or(20.0)
         .clamp(4.0, 20.0);
+    scratch.poses.rebuild(&frame, snap);
 
     // Main view: the merged player's eyes drive the main camera.
     if frame.active
         && let Some(pid) = views.state.main_pid()
-        && let Some(pose) = player_pose(&frame, snap, pid, cg_fov, binoc)
+        && let Some(pose) = scratch.poses.pose(snap, pid, cg_fov, binoc)
     {
         for (mut transform, mut projection) in &mut main_cameras {
             transform.translation = et_to_bevy_pos(pose.origin);
@@ -409,47 +504,76 @@ fn sync_multiview_cameras_system(
         }
     }
 
-    // PIP cameras.
-    let wanted: Vec<i32> = if frame.active {
-        views.state.pips.iter().map(|w| w.pid).collect()
-    } else {
-        Vec::new()
-    };
-    let stale: Vec<i32> = views
-        .targets
-        .keys()
-        .copied()
-        .filter(|pid| !wanted.contains(pid))
-        .collect();
-    for pid in stale {
-        if let Some(t) = views.targets.remove(&pid) {
+    // PIP cameras (at most `MAX_PIP_CAMERAS`).
+    scratch.wanted.clear();
+    if frame.active {
+        scratch.wanted.extend(
+            views
+                .state
+                .pips
+                .iter()
+                .map(|w| w.pid)
+                .take(MAX_PIP_CAMERAS),
+        );
+    }
+    scratch.stale.clear();
+    scratch.stale.extend(
+        views
+            .targets
+            .keys()
+            .copied()
+            .filter(|pid| !scratch.wanted.contains(pid)),
+    );
+    for pid in &scratch.stale {
+        if let Some(t) = views.targets.remove(pid) {
             commands.entity(t.camera).despawn();
             images.remove(&t.image);
         }
     }
-    if wanted.is_empty() {
+    if scratch.wanted.is_empty() {
         return;
     }
-    let size = windows.single().map_or(UVec2::new(256, 192), |w| {
+
+    // Debounced window-driven target size: resizes reuse the cameras and images in place.
+    let measured = windows.single().map_or(UVec2::new(256, 192), |w| {
         pip_pixel_size(w.width(), w.height(), w.scale_factor())
     });
-    let aspect = size.x as f32 / size.y.max(1) as f32;
-    for pid in wanted {
-        let pose = player_pose(&frame, snap, pid, cg_fov, binoc);
-        if let Some(t) = views.targets.get(&pid)
-            && t.size != size
-        {
-            commands.entity(t.camera).despawn();
-            images.remove(&t.image);
-            views.targets.remove(&pid);
-        }
-        if let Some(t) = views.targets.get(&pid) {
-            if let Ok((mut transform, mut projection, mut camera)) = pip_cameras.get_mut(t.camera) {
-                let want_active = pose.is_some();
-                if camera.is_active != want_active {
-                    camera.is_active = want_active;
+    let now = time.elapsed_secs_f64();
+    if scratch.size == UVec2::ZERO {
+        scratch.size = measured;
+    } else if measured == scratch.size {
+        scratch.pending = None;
+    } else {
+        match scratch.pending {
+            Some((pending, since)) if pending == measured => {
+                if now - since >= PIP_RESIZE_DEBOUNCE_SECS {
+                    scratch.size = measured;
+                    scratch.pending = None;
                 }
+            }
+            _ => scratch.pending = Some((measured, now)),
+        }
+    }
+    let size = scratch.size;
+    let aspect = size.x as f32 / size.y.max(1) as f32;
+
+    scratch.posed.clear();
+    for &pid in &scratch.wanted {
+        let pose = scratch.poses.pose(snap, pid, cg_fov, binoc);
+        if let Some(t) = views.targets.get_mut(&pid) {
+            if t.size != size {
+                if let Some(mut image) = images.get_mut(&t.image) {
+                    image.resize(Extent3d {
+                        width: size.x,
+                        height: size.y,
+                        depth_or_array_layers: 1,
+                    });
+                }
+                t.size = size;
+            }
+            if let Ok((mut transform, mut projection, mut camera)) = pip_cameras.get_mut(t.camera) {
                 if let Some(pose) = pose {
+                    scratch.posed.push(t.camera);
                     let next_pos = et_to_bevy_pos(pose.origin);
                     let next_rot = et_angles_to_bevy_quat(pose.angles);
                     if transform.translation != next_pos || transform.rotation != next_rot {
@@ -467,6 +591,8 @@ fn sync_multiview_cameras_system(
                     if proj_needs_update {
                         *projection = perspective(pose.fov_x, aspect);
                     }
+                } else if camera.is_active {
+                    camera.is_active = false;
                 }
             }
             continue;
@@ -485,22 +611,12 @@ fn sync_multiview_cameras_system(
             )
         });
         let camera = commands
-            .spawn((
-                Name::new(format!("MultiviewCamera {pid}")),
-                MultiviewCamera { pid },
-                Camera3d::default(),
-                Camera {
-                    order: MULTIVIEW_CAMERA_ORDER,
-                    is_active: pose.is_some(),
-                    clear_color: ClearColorConfig::Custom(Color::BLACK),
-                    ..default()
-                },
-                RenderTarget::Image(image.clone().into()),
-                Msaa::Off,
-                perspective(fov_x, aspect),
+            .spawn(pip_camera_bundle(
+                pid,
+                image.clone(),
                 transform,
-                // World only: the main view's sky cube follows the main camera.
-                RenderLayers::layer(0),
+                perspective(fov_x, aspect),
+                pose.is_some(),
             ))
             .id();
         views.targets.insert(
@@ -513,6 +629,131 @@ fn sync_multiview_cameras_system(
             },
         );
     }
+
+    // Round-robin: only `PIP_RENDERS_PER_FRAME` posed PIPs render each frame; the others keep
+    // their last image.
+    let count = scratch.posed.len();
+    for (index, &entity) in scratch.posed.iter().enumerate() {
+        let active = pip_round_robin_active(scratch.frame, count, PIP_RENDERS_PER_FRAME, index);
+        if let Ok((_, _, mut camera)) = pip_cameras.get_mut(entity)
+            && camera.is_active != active
+        {
+            camera.is_active = active;
+        }
+    }
+    scratch.frame = scratch.frame.wrapping_add(1);
+}
+
+/// Components of a PIP camera rendering client `pid` into `image`.
+fn pip_camera_bundle(
+    pid: i32,
+    image: Handle<Image>,
+    transform: Transform,
+    projection: Projection,
+    is_active: bool,
+) -> impl Bundle {
+    (
+        Name::new(format!("MultiviewCamera {pid}")),
+        MultiviewCamera { pid },
+        Camera3d::default(),
+        Camera {
+            order: MULTIVIEW_CAMERA_ORDER,
+            is_active,
+            clear_color: ClearColorConfig::Custom(Color::BLACK),
+            ..default()
+        },
+        RenderTarget::Image(image.into()),
+        Msaa::Off,
+        // Small SDR PIPs skip the tonemapping LUT and debanding passes (#207).
+        Tonemapping::None,
+        DebandDither::Disabled,
+        projection,
+        transform,
+        // World only (the main view's sky cube follows the main camera), seen through the PIP
+        // scene layer so the shadow-casting map sun stays main-view only.
+        RenderLayers::layer(MULTIVIEW_SCENE_LAYER),
+    )
+}
+
+/// Gives every untagged renderable all scene layers while a secondary (PIP / sky portal)
+/// camera exists, so secondary views (which never render layer `0`) still see dynamic
+/// entities, lights and particles (#207).
+#[allow(clippy::type_complexity)]
+fn tag_secondary_view_layers_system(
+    mut commands: Commands,
+    secondary: Query<(), Or<(With<MultiviewCamera>, With<SkyPortalCamera>)>>,
+    untagged: Query<
+        Entity,
+        (
+            Without<RenderLayers>,
+            Without<Camera>,
+            Without<DirectionalLight>,
+            Or<(
+                With<Mesh3d>,
+                With<PointLight>,
+                With<SpotLight>,
+                With<bevy_hanabi::ParticleEffect>,
+            )>,
+        ),
+    >,
+) {
+    if secondary.is_empty() {
+        return;
+    }
+    for entity in &untagged {
+        commands.entity(entity).try_insert(all_scene_layers());
+    }
+}
+
+/// Keeps an unshadowed copy of the map sun on the secondary-view layers while a secondary
+/// camera exists: they render without the main view's CSM cascades but with the same sun
+/// direction, colour and illuminance (#207).
+#[allow(clippy::type_complexity)]
+fn sync_secondary_view_sun_system(
+    mut commands: Commands,
+    secondary: Query<(), Or<(With<MultiviewCamera>, With<SkyPortalCamera>)>>,
+    suns: Query<(&DirectionalLight, &Transform), (With<MapSunLight>, Without<SecondaryViewSunLight>)>,
+    mut mirrors: Query<
+        (Entity, &mut DirectionalLight, &mut Transform),
+        (With<SecondaryViewSunLight>, Without<MapSunLight>),
+    >,
+) {
+    let sun = suns.iter().next().filter(|_| !secondary.is_empty());
+    let Some((sun_light, sun_transform)) = sun else {
+        for (entity, ..) in &mirrors {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+    let mirrored = DirectionalLight {
+        shadow_maps_enabled: false,
+        ..*sun_light
+    };
+    let mut existing = mirrors.iter_mut();
+    if let Some((_, mut light, mut transform)) = existing.next() {
+        if light.color != mirrored.color
+            || light.illuminance != mirrored.illuminance
+            || light.affects_lightmapped_mesh_diffuse != mirrored.affects_lightmapped_mesh_diffuse
+            || light.shadow_maps_enabled
+        {
+            *light = mirrored;
+        }
+        if *transform != *sun_transform {
+            *transform = *sun_transform;
+        }
+        for (extra, ..) in existing {
+            commands.entity(extra).despawn();
+        }
+        return;
+    }
+    commands.spawn((
+        Name::new("SecondaryViewSunLight"),
+        SecondaryViewSunLight,
+        MapEntity,
+        mirrored,
+        *sun_transform,
+        RenderLayers::from_layers(&[SKY_PORTAL_SCENE_LAYER, MULTIVIEW_SCENE_LAYER]),
+    ));
 }
 
 fn class_border(class: PlayerClass) -> egui::Color32 {
@@ -728,9 +969,15 @@ impl Plugin for MultiviewPlugin {
             )
             .add_systems(
                 PostUpdate,
-                sync_multiview_cameras_system
-                    .after(crate::bridge::world::sync_live_camera_system)
-                    .before(TransformSystems::Propagate),
+                (
+                    sync_multiview_cameras_system
+                        .after(crate::bridge::world::sync_live_camera_system)
+                        .before(TransformSystems::Propagate),
+                    tag_secondary_view_layers_system.after(sync_multiview_cameras_system),
+                    sync_secondary_view_sun_system
+                        .after(sync_multiview_cameras_system)
+                        .before(TransformSystems::Propagate),
+                ),
             )
             .add_systems(EguiPrimaryContextPass, render_multiview_overlay_system);
     }
@@ -748,6 +995,84 @@ mod tests {
         assert_eq!(pip_pixel_size(1920.0, 1080.0, 1.0), UVec2::new(288, 216));
         // HiDPI doubles the physical pixels.
         assert_eq!(pip_pixel_size(640.0, 480.0, 2.0), UVec2::new(256, 192));
+    }
+
+    #[test]
+    fn pip_size_is_capped_and_round_robin_spreads_renders() {
+        // A 4K HiDPI window would ask for 1152x864; PIPs stay within 512x384.
+        assert_eq!(pip_pixel_size(1920.0, 1080.0, 2.0), PIP_MAX_SIZE);
+        // 4 PIPs, 2 per frame: every PIP renders every other frame, two at a time.
+        for frame in 0..8_u64 {
+            let active: Vec<usize> = (0..4)
+                .filter(|&i| pip_round_robin_active(frame, 4, PIP_RENDERS_PER_FRAME, i))
+                .collect();
+            assert_eq!(active.len(), 2, "frame {frame}");
+        }
+        let renders: usize = (0..4_u64)
+            .map(|frame| usize::from(pip_round_robin_active(frame, 4, 2, 3)))
+            .sum();
+        assert_eq!(renders, 2);
+        // Fewer PIPs than the budget all render; nothing renders without PIPs.
+        assert!((0..1).all(|i| pip_round_robin_active(7, 1, 2, i)));
+        assert!(!pip_round_robin_active(0, 0, 2, 0));
+    }
+
+    #[test]
+    fn secondary_cameras_get_no_shadowed_sun_and_untonemapped_pips() {
+        let mut app = App::new();
+        app.add_systems(
+            Update,
+            (tag_secondary_view_layers_system, sync_secondary_view_sun_system).chain(),
+        );
+        let sun = app
+            .world_mut()
+            .spawn((
+                MapSunLight {
+                    base_illuminance: 1000.0,
+                },
+                DirectionalLight {
+                    illuminance: 1000.0,
+                    shadow_maps_enabled: true,
+                    ..default()
+                },
+                Transform::from_xyz(0.0, 100.0, 0.0),
+            ))
+            .id();
+        let mesh = app.world_mut().spawn(Mesh3d::default()).id();
+        // No secondary camera: nothing is tagged or mirrored.
+        app.update();
+        assert!(app.world().get::<RenderLayers>(mesh).is_none());
+
+        let pip = app
+            .world_mut()
+            .spawn(pip_camera_bundle(
+                1,
+                Handle::default(),
+                Transform::default(),
+                perspective(90.0, 4.0 / 3.0),
+                true,
+            ))
+            .id();
+        app.update();
+        app.update();
+        assert_eq!(app.world().get::<Tonemapping>(pip), Some(&Tonemapping::None));
+        assert_eq!(app.world().get::<DebandDither>(pip), Some(&DebandDither::Disabled));
+        let pip_layers = app.world().get::<RenderLayers>(pip).expect("pip layers");
+        assert!(!pip_layers.intersects(&RenderLayers::layer(0)));
+        assert_eq!(app.world().get::<RenderLayers>(mesh), Some(&all_scene_layers()));
+        // The shadow-casting sun stays on layer 0 (main view only).
+        assert!(app.world().get::<RenderLayers>(sun).is_none());
+        let mut mirrors = app
+            .world_mut()
+            .query_filtered::<(&DirectionalLight, &RenderLayers), With<SecondaryViewSunLight>>();
+        let mirrors: Vec<_> = mirrors.iter(app.world()).collect();
+        assert_eq!(mirrors.len(), 1);
+        let (light, layers) = mirrors[0];
+        assert!(!light.shadow_maps_enabled);
+        assert_eq!(light.illuminance, 1000.0);
+        assert!(!layers.intersects(&RenderLayers::layer(0)));
+        assert!(layers.intersects(&RenderLayers::layer(MULTIVIEW_SCENE_LAYER)));
+        assert!(layers.intersects(&RenderLayers::layer(SKY_PORTAL_SCENE_LAYER)));
     }
 
     #[test]

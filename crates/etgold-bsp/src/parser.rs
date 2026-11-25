@@ -5,7 +5,7 @@ use glam::{Vec2, Vec3};
 
 use crate::entity::{BspEntity, parse_entities};
 use crate::error::BspError;
-use crate::patch::{TessellatedPatch, tessellate_patch};
+use crate::patch::{TessellatedPatch, tessellate_patch, tessellate_patch_adaptive};
 use crate::types::{
     BSP_HEADER_SIZE, BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspDrawVert, BspFace, BspFog,
     BspHeader, BspLeaf, BspLightmap, BspModel, BspNode, BspPlane, BspShader, BspVisData,
@@ -295,6 +295,27 @@ impl BspMap {
         face_index: usize,
         subdivisions: usize,
     ) -> Result<TessellatedPatch, BspError> {
+        let (verts, width, height) = self.patch_control_grid(face_index)?;
+        tessellate_patch(verts, width, height, subdivisions)
+    }
+
+    /// Curvature-adaptive [`Self::tessellate_face`] (see [`tessellate_patch_adaptive`]): flat
+    /// or extruded sub-patch directions collapse to a single subdivision, curved directions keep
+    /// `subdivisions`.
+    pub fn tessellate_face_adaptive(
+        &self,
+        face_index: usize,
+        subdivisions: usize,
+    ) -> Result<TessellatedPatch, BspError> {
+        let (verts, width, height) = self.patch_control_grid(face_index)?;
+        tessellate_patch_adaptive(verts, width, height, subdivisions)
+    }
+
+    /// Control points and `(width, height)` of the `FaceType::Patch` face `face_index`.
+    fn patch_control_grid(
+        &self,
+        face_index: usize,
+    ) -> Result<(&[BspDrawVert], usize, usize), BspError> {
         let face = self
             .faces
             .get(face_index)
@@ -323,7 +344,65 @@ impl BspMap {
             .ok_or_else(|| BspError::InvalidPatch {
                 reason: format!("face {face_index} vertex range out of bounds"),
             })?;
-        tessellate_patch(verts, width, height, subdivisions)
+        Ok((verts, width, height))
+    }
+
+    /// Returns the sorted, de-duplicated PVS clusters (`>= 0`) of every leaf touched by the
+    /// Z-up box `mins..=maxs` (`CM_BoxLeafnums`). Solid / outside leaves (`cluster < 0`) are
+    /// skipped; an empty result means the box lies entirely outside the clustered world (or the
+    /// map has no BSP tree), which callers must treat as "always potentially visible".
+    ///
+    /// Guards against cyclic / corrupt trees without panicking or looping forever.
+    #[must_use]
+    pub fn box_clusters(&self, mins: Vec3, maxs: Vec3) -> Vec<i32> {
+        let mut clusters = Vec::new();
+        if self.nodes.is_empty() || self.leaves.is_empty() {
+            return clusters;
+        }
+        let mut stack: Vec<i32> = vec![0];
+        let mut budget = (self.nodes.len() + self.leaves.len()).saturating_mul(2);
+        while let Some(index) = stack.pop() {
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            if index < 0 {
+                if let Some(leaf) = self.leaves.get((!index) as usize)
+                    && leaf.cluster >= 0
+                {
+                    clusters.push(leaf.cluster);
+                }
+                continue;
+            }
+            let Some(node) = self.nodes.get(index as usize) else {
+                continue;
+            };
+            let plane_idx = usize::try_from(node.plane).ok();
+            let Some(plane) = plane_idx.and_then(|p| self.planes.get(p)) else {
+                continue;
+            };
+            // Box corners nearest / farthest along the plane normal.
+            let far = Vec3::new(
+                if plane.normal.x >= 0.0 { maxs.x } else { mins.x },
+                if plane.normal.y >= 0.0 { maxs.y } else { mins.y },
+                if plane.normal.z >= 0.0 { maxs.z } else { mins.z },
+            );
+            let near = Vec3::new(
+                if plane.normal.x >= 0.0 { mins.x } else { maxs.x },
+                if plane.normal.y >= 0.0 { mins.y } else { maxs.y },
+                if plane.normal.z >= 0.0 { mins.z } else { maxs.z },
+            );
+            // Same side convention as `find_leaf` (`dist >= 0` -> front child).
+            if plane.signed_distance(far) >= 0.0 {
+                stack.push(node.children[0]);
+            }
+            if plane.signed_distance(near) < 0.0 {
+                stack.push(node.children[1]);
+            }
+        }
+        clusters.sort_unstable();
+        clusters.dedup();
+        clusters
     }
 
     /// Traverse the BSP tree from root node `0` and return the leaf index containing `point`.
@@ -790,4 +869,85 @@ fn parse_vis_data(bytes: &[u8]) -> Result<BspVisData, BspError> {
         vec_size,
         vecs: bytes[8..required_len].to_vec(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two leaves split by the `x = 0` plane: `+X` = cluster 0, `-X` = cluster 1.
+    fn split_map(neg_cluster: i32) -> BspMap {
+        let leaf = |cluster: i32| BspLeaf {
+            cluster,
+            area: 0,
+            mins: [-128, -128, -128],
+            maxs: [128, 128, 128],
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 0,
+        };
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: vec![BspPlane {
+                normal: Vec3::X,
+                dist: 0.0,
+            }],
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-128, -128, -128],
+                maxs: [128, 128, 128],
+            }],
+            leaves: vec![leaf(0), leaf(neg_cluster)],
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: Vec3::ZERO,
+                cell_size: DEFAULT_LIGHTGRID_SIZE,
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData::default(),
+        }
+    }
+
+    #[test]
+    fn box_clusters_collects_every_touched_cluster() {
+        let bsp = split_map(1);
+        let only_pos = bsp.box_clusters(Vec3::new(8.0, -8.0, -8.0), Vec3::new(32.0, 8.0, 8.0));
+        assert_eq!(only_pos, vec![0]);
+        let only_neg = bsp.box_clusters(Vec3::new(-32.0, -8.0, -8.0), Vec3::new(-8.0, 8.0, 8.0));
+        assert_eq!(only_neg, vec![1]);
+        let straddle = bsp.box_clusters(Vec3::splat(-16.0), Vec3::splat(16.0));
+        assert_eq!(straddle, vec![0, 1]);
+    }
+
+    #[test]
+    fn box_clusters_skips_solid_leaves_and_empty_trees() {
+        let bsp = split_map(-1);
+        assert_eq!(bsp.box_clusters(Vec3::splat(-16.0), Vec3::splat(16.0)), vec![0]);
+        let solid_only = bsp.box_clusters(Vec3::new(-32.0, -8.0, -8.0), Vec3::new(-8.0, 8.0, 8.0));
+        assert!(solid_only.is_empty());
+        let mut empty = split_map(1);
+        empty.nodes.clear();
+        assert!(empty.box_clusters(Vec3::ZERO, Vec3::ONE).is_empty());
+    }
 }

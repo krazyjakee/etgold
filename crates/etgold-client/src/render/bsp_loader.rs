@@ -1,14 +1,16 @@
 //! IBSP v47 Bevy scene loader: VFS texture decoding with magenta/charcoal checkerboard fallback,
-//! worldspawn batching by `(cluster, shader, lightmap)`, Bezier patch tessellation (`r_subdivisions = 6`),
-//! inline brush submodel extraction (`*1`, `*2`, ...), PVS visibility culling, live map loading,
-//! shader-driven vertex colour encoding (`rgbGen`/`alphaGen vertex`, vertex-lit faces), multi-stage
-//! layer texture loading (`animMap`), and CPU `deformVertexes` (`wave`/`move`/`bulge`/`autosprite`).
+//! worldspawn batching by `(cell, shader, lightmap atlas page)`, curvature-adaptive Bezier patch
+//! tessellation (`r_subdivisions = 6` on curved directions), inline brush submodel extraction
+//! (`*1`, `*2`, ...), per-view PVS visibility culling, live map loading, shader-driven vertex
+//! colour encoding (`rgbGen`/`alphaGen vertex`, vertex-lit faces), multi-stage layer texture
+//! loading (`animMap`), and CPU `deformVertexes` (`wave`/`move`/`bulge`/`autosprite`).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{NoAutoAabb, RenderLayers};
 use bevy::ecs::system::SystemParam;
 use bevy::image::ImageSampler;
 use bevy::light::{DirectionalLightShadowMap, NotShadowCaster};
@@ -24,7 +26,7 @@ use etgold_shader::eval::{
     has_positional_deform,
 };
 use etgold_shader::{
-    DeformVertexes, MapSource, ShaderDef, ShaderLibrary, ShaderStage, normalize_shader_name,
+    DeformVertexes, MapSource, ShaderDef, ShaderLibrary, ShaderStage, TcGen, normalize_shader_name,
 };
 use etgold_vfs::{Vfs, VfsConfig, VfsError};
 use image::{ImageFormat, RgbaImage};
@@ -38,7 +40,9 @@ use super::image_quality::{
     DEFAULT_MAP_OVERBRIGHT_BITS, MAX_ANISOTROPY, RenderCvarState, TextureLoadFlags, TextureQuality,
     apply_picmip, build_texture_image, build_texture_image_from_raw, lightmap_overbright_from_bits,
 };
-use super::lighting::{MapEntity, decode_all_map_lightmaps, spawn_map_lighting};
+use super::lighting::{
+    LightmapTile, MapEntity, MapLightmaps, build_map_lightmaps, spawn_map_lighting,
+};
 use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation,
@@ -49,7 +53,8 @@ use super::material::{
 };
 use super::presets::RenderSettings;
 use super::shader_remap::ShaderRemapState;
-use super::sky::{SkyPortalCamera, SkyPortalState};
+use super::multiview::MULTIVIEW_SCENE_LAYER;
+use super::sky::{SKY_PORTAL_SCENE_LAYER, SkyPortalCamera, SkyPortalState, SkyRenderState};
 use super::visual_lab::{
     VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
     resolve_cosmetic_sidecar_image,
@@ -127,6 +132,16 @@ impl PvsCluster {
         }
     }
 
+    /// Creates a [`PvsCluster`] from a sorted cluster list (e.g. [`BspMap::box_clusters`]).
+    /// An empty list (outside the clustered world) stays potentially visible from everywhere.
+    #[must_use]
+    pub fn from_clusters(clusters: Vec<i32>) -> Self {
+        Self {
+            primary: clusters.first().copied().unwrap_or(-1),
+            clusters,
+        }
+    }
+
     /// Returns `true` if any cluster in this batch is potentially visible from `camera_cluster`.
     #[must_use]
     pub fn is_visible_from(&self, bsp: &BspMap, camera_cluster: i32) -> bool {
@@ -137,6 +152,38 @@ impl PvsCluster {
             .iter()
             .any(|&c| bsp.is_cluster_visible(camera_cluster, c))
     }
+}
+
+/// Marks [`PvsCluster`] entities whose [`Visibility`] is owned by another system (static map
+/// lights' preset budget, inline brush models' server state): [`pvs_visibility_system`] culls
+/// them through their per-view [`RenderLayers`] only (`RenderLayers::none()` when no view's
+/// PVS reaches them) and never writes their [`Visibility`].
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct PvsCullByLayers;
+
+/// Render layers of world content seen by every scene view: the main view (`0`), the sky
+/// portal camera ([`SKY_PORTAL_SCENE_LAYER`]) and the multiview PIP cameras
+/// ([`MULTIVIEW_SCENE_LAYER`]).
+#[must_use]
+pub fn all_scene_layers() -> RenderLayers {
+    scene_layers(true, true, true)
+}
+
+/// Per-view scene layers (#207): `main` = layer `0`, `portal` = [`SKY_PORTAL_SCENE_LAYER`],
+/// `multiview` = [`MULTIVIEW_SCENE_LAYER`]. All `false` yields `RenderLayers::none()`.
+#[must_use]
+pub fn scene_layers(main: bool, portal: bool, multiview: bool) -> RenderLayers {
+    let mut layers = RenderLayers::none();
+    if main {
+        layers = layers.with(0);
+    }
+    if portal {
+        layers = layers.with(SKY_PORTAL_SCENE_LAYER);
+    }
+    if multiview {
+        layers = layers.with(MULTIVIEW_SCENE_LAYER);
+    }
+    layers
 }
 
 /// Component tagging a spawned inline brush submodel entity (`*1`, `*2`, ...) so gameplay
@@ -152,8 +199,15 @@ pub struct SubmodelMeshPart {
     pub mesh: Handle<Mesh>,
     pub material: Handle<Q3EnhancedMaterial>,
     pub lightmap: Option<Handle<Image>>,
+    /// [`Lightmap::uv_rect`] of [`Self::lightmap`] (full page unless the part keeps its own
+    /// lightmap coordinates for `tcGen lightmap` stages).
+    pub lightmap_uv_rect: Rect,
     /// Optional CPU `deformVertexes` capture for deformed inline brush submodel surfaces.
     pub deform: Option<Q3DeformedSurface>,
+    /// Conservative mesh-space bounds of [`Self::deform`] (max deform amplitude / sprite radius).
+    pub deform_aabb: Option<Aabb>,
+    /// `false` for glass / water / blended / decal / fullbright / foliage parts (#213).
+    pub casts_shadows: bool,
 }
 
 /// Center-ray BSP surface readout populated while Dev Tools' Shader Overlay is enabled (#124).
@@ -183,14 +237,17 @@ pub struct LoadedMapAssets {
     pub map_name: Option<String>,
     /// Shared parsed [`BspMap`] used for PVS culling, lightgrid sampling, and collision sync.
     pub bsp: Option<Arc<BspMap>>,
-    /// Decoded 128×128 linear HDR lightmap [`Image`] handles indexed by BSP `lightmap_num`.
-    pub lightmaps: Vec<Handle<Image>>,
+    /// Lightmap atlas pages and per-`lightmap_num` placements (`Rgba8UnormSrgb`, #213).
+    pub lightmaps: MapLightmaps,
     /// Inline brush submodel parts keyed by model index (`1` = `*1`, `2` = `*2`, ...).
     pub inline_models: HashMap<usize, Vec<SubmodelMeshPart>>,
     /// Recommended initial camera / viewer spawn transform in Bevy Y-up space.
     pub spawn_transform: Transform,
     /// Number of foliage instances expanded from BSP foliage surfaces (sum of `patchWidth`).
     pub foliage_instances: usize,
+    /// Sorted PVS clusters containing sky surfaces; the sky portal camera idles while none of
+    /// them is potentially visible from the main view (#207).
+    pub sky_clusters: Vec<i32>,
 }
 
 #[derive(Clone)]
@@ -779,8 +836,10 @@ struct MeshBatchBuilder {
     uv0s: Vec<[f32; 2]>,
     uv1s: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
+    /// Per-vertex tangents: explicit analytic patch tangents (`w = ±1`), `[0; 4]` elsewhere.
     tangents: Vec<[f32; 4]>,
-    has_explicit_tangents: bool,
+    /// Number of vertices carrying explicit patch tangents.
+    explicit_tangents: usize,
     indices: Vec<u32>,
     clusters: BTreeSet<i32>,
     /// Shader-driven vertex colour encoding shared by every face in the batch.
@@ -793,6 +852,14 @@ struct MeshBatchBuilder {
     foliage_instances: usize,
     /// Visual-only Bezier patch subdivision level (`#199`, defaults to `DEFAULT_PATCH_SUBDIVISIONS`).
     patch_subdivisions: usize,
+    /// Atlas placement applied to `UV_1` of the faces appended next (`None` = keep as is).
+    uv1_tile: Option<LightmapTile>,
+    /// Keep `UV_1` (lightmapped, `tcGen lightmap` / `distanceCull` shaders or foliage radix).
+    keep_uv1: bool,
+    /// Emit `TANGENT` (only when normal / height maps can be bound, i.e. procedural PBR maps).
+    want_tangents: bool,
+    /// Number of appended non-foliage faces (foliage-only batches cast no shadows, #213).
+    solid_faces: usize,
 }
 
 /// ET `RB_SurfaceFoliage` "radix" distance multiplier thinning out every other instance
@@ -809,12 +876,70 @@ pub fn foliage_radix(instance: usize) -> f32 {
     }
 }
 
+/// Returns `true` when `q3_enhanced.wgsl` reads `UV_1` for `shader` without a bound lightmap:
+/// `tcGen lightmap` texture stages and the `distanceCull` radix.
+fn shader_reads_lightmap_uv(shader: &ShaderDef) -> bool {
+    shader.distance_cull.is_some() || shader_has_lightmap_tcgen_texture(shader)
+}
+
+/// Returns `true` when a texture stage samples with lightmap coordinates (`tcGen lightmap` on a
+/// non-`$lightmap` image). Such batches keep their per-lightmap `UV_1` and use
+/// [`Lightmap::uv_rect`] instead of atlas-remapped coordinates.
+fn shader_has_lightmap_tcgen_texture(shader: &ShaderDef) -> bool {
+    shader
+        .stages
+        .iter()
+        .any(|st| st.tc_gen == TcGen::Lightmap && !matches!(st.map, Some(MapSource::Lightmap)))
+}
+
+/// Lightmap binding of a world / inline batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum BatchLightmap {
+    /// No lightmap.
+    None,
+    /// Shared atlas page with `UV_1` remapped into page space.
+    Page(usize),
+    /// Single BSP lightmap addressed through [`Lightmap::uv_rect`] (`tcGen lightmap` shaders).
+    Single(i32),
+}
+
+impl BatchLightmap {
+    fn has_lightmap(self) -> bool {
+        self != Self::None
+    }
+
+    /// `(page image, Lightmap::uv_rect)` of this binding.
+    fn resolve(self, lightmaps: &MapLightmaps) -> Option<(Handle<Image>, Rect)> {
+        let full = Rect::new(0.0, 0.0, 1.0, 1.0);
+        match self {
+            Self::None => None,
+            Self::Page(page) => lightmaps.pages.get(page).map(|h| (h.clone(), full)),
+            Self::Single(num) => {
+                let tile = lightmaps.tile(num)?;
+                lightmaps
+                    .pages
+                    .get(tile.page)
+                    .map(|h| (h.clone(), tile.uv_rect))
+            }
+        }
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::None => "-1".to_owned(),
+            Self::Page(page) => format!("p{page}"),
+            Self::Single(num) => num.to_string(),
+        }
+    }
+}
+
 impl MeshBatchBuilder {
     /// Creates a batch for faces using `shader` with/without an attached lightmap.
     fn for_shader(shader: &ShaderDef, has_lightmap: bool, overbright: f32) -> Self {
         let autosprite = has_autosprite(&shader.deform_vertexes);
         let deformed = autosprite || has_positional_deform(&shader.deform_vertexes);
         Self {
+            keep_uv1: has_lightmap || shader_reads_lightmap_uv(shader),
             color_encoding: VertexColorEncoding::for_shader(shader, has_lightmap, overbright),
             deform: deformed.then(|| DeformCapture {
                 autosprite: shader
@@ -825,6 +950,16 @@ impl MeshBatchBuilder {
             }),
             ..Self::default()
         }
+    }
+
+    /// Lightmap coordinate of a face vertex in batch (atlas page) space.
+    fn lightmap_uv(&self, uv1: glam::Vec2) -> [f32; 2] {
+        self.uv1_tile
+            .map_or(uv1, |tile| {
+                let mapped = tile.remap(Vec2::new(uv1.x, uv1.y));
+                glam::Vec2::new(mapped.x, mapped.y)
+            })
+            .to_array()
     }
 
     fn capture_deform_vertex(&mut self, position: glam::Vec3, normal: glam::Vec3, uv: glam::Vec2) {
@@ -840,6 +975,9 @@ impl MeshBatchBuilder {
     }
 
     fn append_face(&mut self, bsp: &BspMap, face_idx: usize, face: &BspFace) {
+        if face.face_type != FaceType::Foliage {
+            self.solid_faces += 1;
+        }
         match face.face_type {
             FaceType::Planar | FaceType::Mesh => {
                 self.append_indexed_face(bsp, face);
@@ -874,7 +1012,8 @@ impl MeshBatchBuilder {
                 [0.0, 1.0, 0.0]
             });
             self.uv0s.push(v.uv0.to_array());
-            self.uv1s.push(v.uv1.to_array());
+            self.uv1s.push(self.lightmap_uv(v.uv1));
+            self.tangents.push([0.0; 4]);
             // Vertex colours are encoded per shader (issue #39): neutral white for
             // `rgbGen identity` surfaces, calibrated baked light for vertex-lit surfaces, and raw
             // vertex alpha for `alphaGen vertex` terrain blends. `q3_enhanced.wgsl` consumes
@@ -988,6 +1127,8 @@ impl MeshBatchBuilder {
         if tris.is_empty() {
             return;
         }
+        // The `distanceCull` radix thinning factor rides in `UV_1.x`.
+        self.keep_uv1 = true;
 
         for (i, instance) in instances.iter().enumerate() {
             let base_vertex = self.positions.len() as u32;
@@ -1004,6 +1145,7 @@ impl MeshBatchBuilder {
                 });
                 self.uv0s.push(v.uv0.to_array());
                 self.uv1s.push([radix, 0.0]);
+                self.tangents.push([0.0; 4]);
                 self.colors.push(color);
                 self.capture_deform_vertex(p, v.normal, v.uv0);
             }
@@ -1020,7 +1162,9 @@ impl MeshBatchBuilder {
         } else {
             DEFAULT_PATCH_SUBDIVISIONS
         };
-        let Ok(patch) = bsp.tessellate_face(face_idx, subdiv) else {
+        // Flat / extruded sub-patch directions collapse to one subdivision without changing
+        // the rasterised surface (#213); curved directions keep `subdiv`.
+        let Ok(patch) = bsp.tessellate_face_adaptive(face_idx, subdiv) else {
             return;
         };
         if patch.vertices.is_empty() || patch.indices.is_empty() {
@@ -1028,9 +1172,7 @@ impl MeshBatchBuilder {
         }
 
         let base_vertex = self.positions.len() as u32;
-        if self.positions.is_empty() {
-            self.has_explicit_tangents = true;
-        }
+        self.explicit_tangents += patch.vertices.len();
 
         for v in &patch.vertices {
             let p = et_to_bevy_pos(v.position);
@@ -1042,12 +1184,10 @@ impl MeshBatchBuilder {
                 [0.0, 1.0, 0.0]
             });
             self.uv0s.push(v.uv0.to_array());
-            self.uv1s.push(v.uv1.to_array());
+            self.uv1s.push(self.lightmap_uv(v.uv1));
             self.colors.push(self.color_encoding.encode(v.color));
             self.capture_deform_vertex(v.position, v.normal, v.uv0);
-            if self.has_explicit_tangents {
-                self.tangents.push(et_to_bevy_tangent(v.tangent));
-            }
+            self.tangents.push(et_to_bevy_tangent(v.tangent));
         }
 
         for tri in patch.indices.as_chunks::<3>().0 {
@@ -1057,9 +1197,32 @@ impl MeshBatchBuilder {
         }
     }
 
+    /// Conservative mesh-space bounds of the batch for CPU `deformVertexes` (#212): the rest
+    /// geometry padded by the largest displacement any deform can apply (wave / move / bulge
+    /// amplitude, autosprite stamp radius), so the batch can be frustum culled instead of
+    /// carrying `NoFrustumCulling`. `None` when the batch has no deforms.
+    fn deform_aabb(&self, deforms: &[DeformVertexes]) -> Option<Aabb> {
+        let capture = self.deform.as_ref()?;
+        let first = self.positions.first()?;
+        let (mut min, mut max) = (Vec3::from_array(*first), Vec3::from_array(*first));
+        for p in &self.positions {
+            let p = Vec3::from_array(*p);
+            min = min.min(p);
+            max = max.max(p);
+        }
+        let pad = deform_padding(deforms, capture);
+        Some(Aabb::from_min_max(min - pad, max + pad))
+    }
+
     fn build_mesh(self) -> Mesh {
-        let use_explicit_tangents =
-            self.has_explicit_tangents && self.tangents.len() == self.positions.len();
+        let vertex_count = self.positions.len();
+        // Only analytic patch tangents are reused; planar / mesh / foliage faces (and mixed
+        // batches) get MikkTSpace, then patch vertices get their analytic tangents back.
+        let all_explicit = self.explicit_tangents == vertex_count && vertex_count > 0;
+        let any_explicit = self.explicit_tangents > 0 && self.tangents.len() == vertex_count;
+        // `COLOR` is only uploaded when some vertex differs from neutral white (the shader
+        // treats a missing attribute as `vec4(1.0)`).
+        let neutral_colors = self.colors.iter().all(|c| *c == [1.0; 4]);
 
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -1067,20 +1230,112 @@ impl MeshBatchBuilder {
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv0s)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_1, self.uv1s)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_indices(Indices::U32(self.indices));
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, self.uv0s);
+        if self.keep_uv1 {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, self.uv1s);
+        }
+        if !neutral_colors {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, self.colors);
+        }
+        mesh.insert_indices(compact_indices(self.indices, vertex_count));
 
-        if use_explicit_tangents {
-            mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents);
-        } else {
-            // Generate MikkTSpace tangents for procedural/drop-in normal mapping; tolerate
-            // degenerate triangles without panicking.
-            let _ = mesh.generate_tangents();
+        if self.want_tangents {
+            if all_explicit {
+                mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, self.tangents);
+            } else {
+                // Generate MikkTSpace tangents for procedural/drop-in normal mapping; tolerate
+                // degenerate triangles without panicking.
+                let _ = mesh.generate_tangents();
+                if any_explicit
+                    && let Some(VertexAttributeValues::Float32x4(generated)) =
+                        mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
+                    && generated.len() == self.tangents.len()
+                {
+                    for (dst, src) in generated.iter_mut().zip(&self.tangents) {
+                        if src[3] != 0.0 {
+                            *dst = *src;
+                        }
+                    }
+                }
+            }
         }
 
         mesh
+    }
+}
+
+/// Emits `Indices::U16` when every index fits (`vertex_count <= 65536`), halving the index
+/// buffer of ~99% of world batches; `Indices::U32` otherwise.
+fn compact_indices(indices: Vec<u32>, vertex_count: usize) -> Indices {
+    if vertex_count <= usize::from(u16::MAX) + 1 {
+        Indices::U16(indices.into_iter().map(|i| i as u16).collect())
+    } else {
+        Indices::U32(indices)
+    }
+}
+
+/// Largest distance any vertex of `capture` can move under `deforms` (see
+/// [`MeshBatchBuilder::deform_aabb`]); always finite.
+fn deform_padding(deforms: &[DeformVertexes], capture: &DeformCapture) -> f32 {
+    const MAX_PAD: f32 = 16_384.0;
+    let max_normal = capture
+        .et_normals
+        .iter()
+        .map(|n| n.length())
+        .fold(1.0_f32, f32::max);
+    let wave_peak = |w: &etgold_shader::WaveForm| w.base.abs() + w.amplitude.abs();
+    let mut pad = 0.0_f32;
+    let mut sprite = false;
+    for deform in deforms {
+        match deform {
+            DeformVertexes::Wave { wave, .. } => pad += wave_peak(wave) * max_normal,
+            DeformVertexes::Move { offset, wave } => pad += offset.length() * wave_peak(wave),
+            DeformVertexes::Bulge { height, .. } => pad += height.abs() * max_normal,
+            DeformVertexes::AutoSprite | DeformVertexes::AutoSprite2 => sprite = true,
+            DeformVertexes::Normal { .. } | DeformVertexes::ProjectionShadow => {}
+        }
+    }
+    if sprite {
+        // Stamps are rebuilt around each quad's centroid within its corner radius.
+        let radius = capture
+            .quads
+            .iter()
+            .filter_map(|&first| {
+                let i = first as usize;
+                let corners = capture.et_positions.get(i..i + 4)?;
+                let mid = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
+                corners.iter().map(|c| (*c - mid).length()).reduce(f32::max)
+            })
+            .fold(0.0_f32, f32::max);
+        pad += radius * 1.5;
+    }
+    // Small safety margin for float rounding; clamp absurd shader values.
+    if pad.is_finite() {
+        (pad + 1.0).min(MAX_PAD)
+    } else {
+        MAX_PAD
+    }
+}
+
+/// Lightmap binding of `face`: only shaders that ET modulates by a lightmap get one attached;
+/// other faces fall back to vertex lighting / fullbright / real-time lighting (see
+/// `lighting_model`). Lightmapped faces share their atlas page (`UV_1` remapped by the returned
+/// tile) unless a texture stage reads `tcGen lightmap` coordinates, which keep per-lightmap
+/// batches addressed through [`Lightmap::uv_rect`].
+fn face_lightmap_key(
+    lightmaps: &MapLightmaps,
+    face: &BspFace,
+    shader_def: &ShaderDef,
+) -> (BatchLightmap, Option<LightmapTile>) {
+    let tile = lightmaps
+        .tile(face.lightmap_num)
+        .filter(|_| shader_uses_lightmap(shader_def));
+    match tile {
+        None => (BatchLightmap::None, None),
+        Some(_) if shader_has_lightmap_tcgen_texture(shader_def) => {
+            (BatchLightmap::Single(face.lightmap_num), None)
+        }
+        Some(tile) => (BatchLightmap::Page(tile.page), Some(tile)),
     }
 }
 
@@ -1131,6 +1386,52 @@ fn should_skip_face(bsp: &BspMap, face: &BspFace, shader_def: &ShaderDef) -> boo
         return true;
     }
     false
+}
+
+/// Returns `true` for faces drawn by the sky (`surfaceparm sky` / `SURF_SKY`).
+fn is_sky_face(bsp: &BspMap, face: &BspFace, shader_def: &ShaderDef) -> bool {
+    shader_def.is_sky()
+        || usize::try_from(face.shader_num)
+            .ok()
+            .and_then(|idx| bsp.shaders.get(idx))
+            .is_some_and(|sh| (sh.surface_flags & SURF_SKY) != 0)
+}
+
+/// Inline brush classes the server never moves (only shows / hides), so their placed bounds
+/// give stable PVS clusters (#214).
+fn is_static_brush_class(classname: &str) -> bool {
+    const STATIC_CLASSES: [&str; 5] = [
+        "func_static",
+        "func_explosive",
+        "func_constructible",
+        "func_fakebrush",
+        "func_brushmodel",
+    ];
+    STATIC_CLASSES
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case(classname))
+}
+
+/// Z-up world bounds of a submodel's local `mins..maxs` placed with `transform` (Bevy space),
+/// padded by one unit.
+fn placed_bounds_et(
+    mins: glam::Vec3,
+    maxs: glam::Vec3,
+    transform: &Transform,
+) -> (glam::Vec3, glam::Vec3) {
+    let mut lo = glam::Vec3::splat(f32::INFINITY);
+    let mut hi = glam::Vec3::splat(f32::NEG_INFINITY);
+    for i in 0..8 {
+        let corner = glam::Vec3::new(
+            if i & 1 == 0 { mins.x } else { maxs.x },
+            if i & 2 == 0 { mins.y } else { maxs.y },
+            if i & 4 == 0 { mins.z } else { maxs.z },
+        );
+        let placed = bevy_to_et_pos(transform.transform_point(et_to_bevy_pos(corner)));
+        lo = lo.min(placed);
+        hi = hi.max(placed);
+    }
+    (lo - glam::Vec3::ONE, hi + glam::Vec3::ONE)
 }
 
 /// Loads every texture frame of `stage` (all `animMap` frames, or its single image).
@@ -1718,7 +2019,7 @@ pub fn handle_load_map_requests_system(
 
 fn load_bsp_into_world(
     map_name: &str,
-    bsp: Arc<BspMap>,
+    mut bsp: Arc<BspMap>,
     vfs: &Vfs,
     shaders: &ShaderLibrary,
     params: &mut MapLoaderParams,
@@ -1748,13 +2049,19 @@ fn load_bsp_into_world(
         .texture_cache
         .set_quality(cvars.texture, &mut params.images);
     params.shader_remaps.reset_map_materials();
-    let lightmaps = decode_all_map_lightmaps(
+    let lightmaps = build_map_lightmaps(
         &bsp,
         vfs,
         map_name,
         &mut params.images,
         settings_snapshot.lightmap_overbright,
     );
+    // The decoded pages own the lightmap texels now; drop the raw RGB8 lump (#214).
+    if let Some(map) = Arc::get_mut(&mut bsp) {
+        map.lightmaps = Vec::new();
+    }
+    // Tangents only feed normal / height maps, which exist only with procedural PBR maps.
+    let want_tangents = settings_snapshot.profile().procedural_normals;
 
     // Resolve and cache one ShaderDef + Q3EnhancedMaterial per `(shader_index, has_lightmap)`.
     let shader_defs: Vec<ShaderDef> = bsp
@@ -1800,18 +2107,8 @@ fn load_bsp_into_world(
         handle
     };
 
-    // Only shaders that ET modulates by a lightmap get one attached; other faces fall back to
-    // vertex lighting / fullbright / real-time lighting (see `lighting_model`).
-    let lightmap_key = |face: &BspFace, shader_def: &ShaderDef| -> i32 {
-        if face.lightmap_num >= 0
-            && (face.lightmap_num as usize) < lightmaps.len()
-            && shader_uses_lightmap(shader_def)
-        {
-            face.lightmap_num
-        } else {
-            -1
-        }
-    };
+    let lightmap_key =
+        |face: &BspFace, shader_def: &ShaderDef| face_lightmap_key(&lightmaps, face, shader_def);
     let overbright = settings_snapshot.lightmap_overbright;
 
     // 1. Batch worldspawn (*0) faces by `(spatial_cell, shader_idx, lightmap_num)`, unioning
@@ -1863,7 +2160,12 @@ fn load_bsp_into_world(
     };
 
     let face_clusters = build_face_cluster_map(&bsp);
-    let mut world_batches: HashMap<([i32; 3], usize, i32), MeshBatchBuilder> = HashMap::new();
+    // Key: `(cell, shader, lightmap binding, unclustered)`. Faces referenced by no clustered
+    // leaf get their own always-visible batch instead of poisoning a clustered batch with `-1`
+    // (which `BspVisData` treats as visible from everywhere, #214).
+    let mut world_batches: HashMap<([i32; 3], usize, BatchLightmap, bool), MeshBatchBuilder> =
+        HashMap::new();
+    let mut sky_clusters: BTreeSet<i32> = BTreeSet::new();
 
     if let Some(ws_model) = bsp.worldspawn_model() {
         for face_idx in ws_model.face_range {
@@ -1874,6 +2176,9 @@ fn load_bsp_into_world(
             let Some(shader_def) = shader_defs.get(shader_idx) else {
                 continue;
             };
+            if is_sky_face(&bsp, face, shader_def) {
+                sky_clusters.extend(face_clusters[face_idx].iter().copied());
+            }
             if should_skip_face(&bsp, face, shader_def) {
                 continue;
             }
@@ -1884,43 +2189,36 @@ fn load_bsp_into_world(
 
             let clusters_for_face = &face_clusters[face_idx];
             let cell = face_spatial_cell(face);
-            let lm_key = lightmap_key(face, shader_def);
+            let (lm_key, lm_tile) = lightmap_key(face, shader_def);
+            let unclustered = clusters_for_face.is_empty();
 
             let batch = world_batches
-                .entry((cell, shader_idx, lm_key))
+                .entry((cell, shader_idx, lm_key, unclustered))
                 .or_insert_with(|| {
                     let mut builder =
-                        MeshBatchBuilder::for_shader(shader_def, lm_key >= 0, overbright);
+                        MeshBatchBuilder::for_shader(shader_def, lm_key.has_lightmap(), overbright);
                     builder.foliage_height_scale = Some(cvars.draw_foliage);
                     builder.patch_subdivisions = patch_subdiv;
+                    builder.want_tangents = want_tangents;
                     builder
                 });
-            if clusters_for_face.is_empty() {
-                batch.clusters.insert(-1);
-            } else {
-                batch.clusters.extend(clusters_for_face.iter().copied());
-            }
+            batch.clusters.extend(clusters_for_face.iter().copied());
+            batch.uv1_tile = lm_tile;
             batch.append_face(&bsp, face_idx, face);
         }
     }
 
     let mut world_batch_count = 0usize;
     let mut foliage_instances = 0usize;
-    for ((cell, shader_idx, lm_key), mut builder) in world_batches {
+    for ((cell, shader_idx, lm_key, _), mut builder) in world_batches {
         foliage_instances += builder.foliage_instances;
         if builder.is_empty() {
             continue;
         }
-        let clusters: Vec<i32> = if builder.clusters.is_empty() {
-            vec![-1]
-        } else {
-            builder.clusters.iter().copied().collect()
-        };
-        let primary_cluster = clusters.first().copied().unwrap_or(-1);
-        let lm_handle = usize::try_from(lm_key)
-            .ok()
-            .and_then(|idx| lightmaps.get(idx).cloned());
-        let has_lightmap = lm_handle.is_some();
+        // Empty = unclustered batch: potentially visible from every cluster.
+        let pvs = PvsCluster::from_clusters(builder.clusters.iter().copied().collect());
+        let lm_binding = lm_key.resolve(&lightmaps);
+        let has_lightmap = lm_binding.is_some();
         let material = get_or_build_material(
             shader_idx,
             has_lightmap,
@@ -1930,6 +2228,10 @@ fn load_bsp_into_world(
             &mut params.material_animations,
             &mut params.shader_remaps,
         );
+        let deform_def = shader_defs
+            .get(shader_idx)
+            .filter(|_| builder.deform.is_some());
+        let deform_aabb = deform_def.and_then(|def| builder.deform_aabb(&def.deform_vertexes));
         let deform = builder.deform.take();
         // #195 Capture rest positions ONLY for explicitly non-solid / alpha-masked / distanceCull
         // foliage and banner batches (never solid brushwork, never competing with Q3DeformedSurface).
@@ -1944,45 +2246,54 @@ fn load_bsp_into_world(
         } else {
             None
         };
+        let deform = deform.zip(deform_def).map(|(capture, def)| {
+            Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture)
+        });
+        // Foliage-only batches (grass / bushes) skip the alpha-tested CSM passes (#213).
+        let foliage_only = builder.solid_faces == 0;
         let mesh = params.meshes.add(builder.build_mesh());
 
         let mut ec = params.commands.spawn((
             Name::new(format!(
-                "WorldBatch_{}_{}_{}_s{shader_idx}_lm{lm_key}",
-                cell[0], cell[1], cell[2]
+                "WorldBatch_{}_{}_{}_s{shader_idx}_lm{}",
+                cell[0],
+                cell[1],
+                cell[2],
+                lm_key.label()
             )),
             MapEntity,
-            PvsCluster {
-                primary: primary_cluster,
-                clusters,
-            },
+            pvs,
             Mesh3d(mesh),
             MeshMaterial3d(material),
             Transform::IDENTITY,
             Visibility::Inherited,
+            all_scene_layers(),
         ));
         if let Some(sway) = sway_capture {
             ec.insert(sway);
         }
-        if shader_defs
-            .get(shader_idx)
-            .is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap))
+        if foliage_only
+            || shader_defs
+                .get(shader_idx)
+                .is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap))
         {
             ec.insert(NotShadowCaster);
         }
-        if let Some(lm_image) = lm_handle {
+        if let Some((lm_image, uv_rect)) = lm_binding {
             ec.insert(Lightmap {
                 image: lm_image,
+                uv_rect,
                 ..default()
             });
         }
-        if let Some(capture) = deform
-            && let Some(def) = shader_defs.get(shader_idx)
-        {
-            ec.insert((
-                Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture),
-                NoFrustumCulling,
-            ));
+        if let Some(surface) = deform {
+            // Conservative padded bounds instead of `NoFrustumCulling` (#212): off-screen
+            // deformed batches are culled from the main and shadow passes and skipped by
+            // `update_q3_deforms_system`.
+            ec.insert(surface);
+            if let Some(aabb) = deform_aabb {
+                ec.insert((aabb, NoAutoAabb));
+            }
         }
         world_batch_count += 1;
     }
@@ -1990,7 +2301,7 @@ fn load_bsp_into_world(
     // 2. Build inline brush submodels (*1, *2, ...) as separate mesh parts stored in LoadedMapAssets.
     let mut inline_models: HashMap<usize, Vec<SubmodelMeshPart>> = HashMap::new();
     for sub in bsp.inline_models() {
-        let mut sub_batches: HashMap<(usize, i32), MeshBatchBuilder> = HashMap::new();
+        let mut sub_batches: HashMap<(usize, BatchLightmap), MeshBatchBuilder> = HashMap::new();
         for face_idx in sub.face_range {
             let face = &bsp.faces[face_idx];
             let Ok(shader_idx) = usize::try_from(face.shader_num) else {
@@ -2002,15 +2313,16 @@ fn load_bsp_into_world(
             if should_skip_face(&bsp, face, shader_def) {
                 continue;
             }
-            let lm_key = lightmap_key(face, shader_def);
-            sub_batches
-                .entry((shader_idx, lm_key))
-                .or_insert_with(|| {
-                    let mut b = MeshBatchBuilder::for_shader(shader_def, lm_key >= 0, overbright);
-                    b.patch_subdivisions = patch_subdiv;
-                    b
-                })
-                .append_face(&bsp, face_idx, face);
+            let (lm_key, lm_tile) = lightmap_key(face, shader_def);
+            let batch = sub_batches.entry((shader_idx, lm_key)).or_insert_with(|| {
+                let mut b =
+                    MeshBatchBuilder::for_shader(shader_def, lm_key.has_lightmap(), overbright);
+                b.patch_subdivisions = patch_subdiv;
+                b.want_tangents = want_tangents;
+                b
+            });
+            batch.uv1_tile = lm_tile;
+            batch.append_face(&bsp, face_idx, face);
         }
 
         let mut parts = Vec::new();
@@ -2018,29 +2330,37 @@ fn load_bsp_into_world(
             if builder.is_empty() {
                 continue;
             }
-            let lm_handle = usize::try_from(lm_key)
-                .ok()
-                .and_then(|idx| lightmaps.get(idx).cloned());
+            let lm_binding = lm_key.resolve(&lightmaps);
+            let has_lightmap = lm_binding.is_some();
             let material = get_or_build_material(
                 shader_idx,
-                lm_handle.is_some(),
+                has_lightmap,
                 &mut params.texture_cache,
                 &mut params.images,
                 &mut params.materials,
                 &mut params.material_animations,
                 &mut params.shader_remaps,
             );
+            let def = shader_defs.get(shader_idx);
+            let deform_aabb = def.and_then(|def| builder.deform_aabb(&def.deform_vertexes));
             let deform = builder.deform.take().and_then(|capture| {
-                shader_defs.get(shader_idx).map(|def| {
-                    Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture)
-                })
+                def.map(|def| Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture))
             });
+            let casts_shadows = builder.solid_faces > 0
+                && !def.is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap));
             let mesh = params.meshes.add(builder.build_mesh());
+            let (lightmap, lightmap_uv_rect) = match lm_binding {
+                Some((image, rect)) => (Some(image), rect),
+                None => (None, Rect::new(0.0, 0.0, 1.0, 1.0)),
+            };
             parts.push(SubmodelMeshPart {
                 mesh,
                 material,
-                lightmap: lm_handle,
+                lightmap,
+                lightmap_uv_rect,
                 deform,
+                deform_aabb,
+                casts_shadows,
             });
         }
         if !parts.is_empty() {
@@ -2071,6 +2391,16 @@ fn load_bsp_into_world(
             .map(et_angles_to_bevy_quat)
             .unwrap_or(Quat::IDENTITY);
         let transform = Transform::from_translation(origin_bevy).with_rotation(rot_bevy);
+        // Static brush models (never moved by the server) get PVS clusters from their placed
+        // bounds (#214); movers keep being drawn from everywhere.
+        let static_pvs = ent
+            .classname()
+            .filter(|c| is_static_brush_class(c))
+            .and_then(|_| bsp.submodel_info(model_idx))
+            .map(|info| {
+                let (mins, maxs) = placed_bounds_et(info.mins, info.maxs, &transform);
+                PvsCluster::from_clusters(bsp.box_clusters(mins, maxs))
+            });
 
         for (part_idx, part) in parts.iter().enumerate() {
             let mesh_handle = if part.deform.is_some() {
@@ -2092,15 +2422,27 @@ fn load_bsp_into_world(
                 MeshMaterial3d(part.material.clone()),
                 transform,
                 Visibility::Inherited,
+                all_scene_layers(),
             ));
+            if let Some(pvs) = &static_pvs {
+                // `Visibility` stays owned by the live entity sync (destroyed / hidden brushes).
+                ec.insert((pvs.clone(), PvsCullByLayers));
+            }
+            if !part.casts_shadows {
+                ec.insert(NotShadowCaster);
+            }
             if let Some(lm_image) = &part.lightmap {
                 ec.insert(Lightmap {
                     image: lm_image.clone(),
+                    uv_rect: part.lightmap_uv_rect,
                     ..default()
                 });
             }
             if let Some(deform) = &part.deform {
-                ec.insert((deform.clone(), NoFrustumCulling));
+                ec.insert(deform.clone());
+                if let Some(aabb) = part.deform_aabb {
+                    ec.insert((aabb, NoAutoAabb));
+                }
             }
         }
     }
@@ -2128,6 +2470,7 @@ fn load_bsp_into_world(
         foliage_instances,
         inline_models = inline_models.len(),
         lightmaps = lightmaps.len(),
+        lightmap_pages = lightmaps.pages.len(),
         lights = light_entities.len(),
         "loaded IBSP v47 scene"
     );
@@ -2142,6 +2485,7 @@ fn load_bsp_into_world(
     params.loaded_map.inline_models = inline_models;
     params.loaded_map.spawn_transform = spawn_transform;
     params.loaded_map.foliage_instances = foliage_instances;
+    params.loaded_map.sky_clusters = sky_clusters.into_iter().collect();
 }
 
 /// Resolves the active camera PVS cluster, freezing it at the cluster captured when `r_lockpvs`
@@ -2161,13 +2505,90 @@ pub fn resolve_pvs_cluster(
     }
 }
 
-/// Per-frame PVS visibility system toggling [`Visibility`] of occluded [`PvsCluster`] batches
-/// based on the active 3D camera's current (or `r_lockpvs`-frozen) BSP cluster.
+/// Per-view PVS state reused across [`pvs_visibility_system`] runs (no per-frame allocation).
+#[derive(Debug, Default)]
+pub struct PvsScratch {
+    /// `(main cluster, portal cluster or i32::MIN)` of the last evaluation.
+    last_key: Option<(i32, i32)>,
+    /// Sorted unique multiview PIP clusters of the last evaluation.
+    last_multiview: Vec<i32>,
+    /// Multiview clusters gathered this frame.
+    multiview: Vec<i32>,
+    /// Whether PVS culling was applied last frame.
+    enabled: bool,
+    /// `r_lockpvs` frozen cluster.
+    locked_cluster: Option<i32>,
+    /// Cached `(portal origin, portal cluster)`.
+    portal_cache: Option<(Vec3, i32)>,
+}
+
+/// PVS clusters of every scene view (#207): each view only renders what its own PVS reaches.
+struct PvsViews<'a> {
+    bsp: &'a BspMap,
+    main: i32,
+    portal: Option<i32>,
+    multiview: &'a [i32],
+}
+
+impl PvsViews<'_> {
+    /// `(main, sky portal, multiview)` potential visibility of `cluster`.
+    fn visible(&self, cluster: &PvsCluster) -> (bool, bool, bool) {
+        (
+            cluster.is_visible_from(self.bsp, self.main),
+            self.portal
+                .is_some_and(|c| cluster.is_visible_from(self.bsp, c)),
+            self.multiview
+                .iter()
+                .any(|&c| cluster.is_visible_from(self.bsp, c)),
+        )
+    }
+}
+
+/// Query data of entities culled by [`pvs_visibility_system`].
+type PvsTargetData = (
+    &'static PvsCluster,
+    &'static mut Visibility,
+    Option<&'static mut RenderLayers>,
+    Has<PvsCullByLayers>,
+);
+
+/// Applies the per-view PVS result to one entity: per-view [`RenderLayers`] (when present) and,
+/// unless [`PvsCullByLayers`], `Visibility::Hidden` when no view's PVS reaches it.
+fn apply_pvs_views(
+    views: &PvsViews<'_>,
+    (cluster, mut vis, layers, layers_only): (
+        &PvsCluster,
+        Mut<Visibility>,
+        Option<Mut<RenderLayers>>,
+        bool,
+    ),
+) {
+    let (main, portal, multiview) = views.visible(cluster);
+    if let Some(mut layers) = layers {
+        layers.set_if_neq(scene_layers(main, portal, multiview));
+    }
+    if !layers_only {
+        vis.set_if_neq(if main || portal || multiview {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// Per-frame PVS culling of [`PvsCluster`] entities from the active 3D camera's current (or
+/// `r_lockpvs`-frozen) BSP cluster.
+///
+/// Secondary views no longer union their PVS into the shared [`Visibility`] (#207): every
+/// entity's [`RenderLayers`] carry layer `0` only when the main view's PVS reaches it,
+/// [`SKY_PORTAL_SCENE_LAYER`] for the sky portal camera's PVS and [`MULTIVIEW_SCENE_LAYER`] for
+/// the PIP cameras' PVS; `Visibility::Hidden` is used only when no view reaches it. Also flags
+/// [`SkyRenderState::sky_pvs_culled`] when no sky surface is potentially visible from the main
+/// view, so the sky portal camera can idle.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn pvs_visibility_system(
     loaded_map: Res<LoadedMapAssets>,
     settings: Res<RenderSettings>,
-    cvars: Option<Res<CvarStore>>,
     devtools: Option<Res<crate::ui::DevToolsState>>,
     camera_query: Query<
         &GlobalTransform,
@@ -2178,33 +2599,47 @@ pub fn pvs_visibility_system(
         ),
     >,
     portal: Option<Res<SkyPortalState>>,
-    portal_cameras: Query<(), With<SkyPortalCamera>>,
-    multiview_cameras: Query<
-        (&Camera, &GlobalTransform),
-        With<crate::render::multiview::MultiviewCamera>,
+    portal_cameras: Query<&Camera, With<SkyPortalCamera>>,
+    multiview_cameras: Query<&GlobalTransform, With<crate::render::multiview::MultiviewCamera>>,
+    mut batch_query: Query<PvsTargetData, Without<super::flares::FlareBillboard>>,
+    changed_pvs: Query<
+        Entity,
+        (
+            Or<(Changed<PvsCluster>, Added<RenderLayers>)>,
+            Without<super::flares::FlareBillboard>,
+        ),
     >,
-    mut batch_query: Query<(&PvsCluster, &mut Visibility), Without<super::flares::FlareBillboard>>,
-    added_pvs: Query<(), (Added<PvsCluster>, Without<super::flares::FlareBillboard>)>,
-    mut last_camera_cluster: Local<Option<(i32, i32, Vec<i32>)>>,
-    mut last_pvs_enabled: Local<bool>,
-    mut locked_cluster: Local<Option<i32>>,
+    sky_state: Option<ResMut<SkyRenderState>>,
+    mut scratch: Local<PvsScratch>,
 ) {
+    let scratch = &mut *scratch;
     let Some(bsp) = loaded_map.bsp.as_deref() else {
-        *last_camera_cluster = None;
-        *locked_cluster = None;
+        scratch.last_key = None;
+        scratch.locked_cluster = None;
         return;
     };
     if loaded_map.is_changed() {
-        *locked_cluster = None;
+        scratch.locked_cluster = None;
+        scratch.portal_cache = None;
     }
 
     if !settings.pvs_culling_enabled {
-        if *last_pvs_enabled {
-            for (_, mut vis) in &mut batch_query {
-                vis.set_if_neq(Visibility::Inherited);
+        if scratch.enabled {
+            for (_, mut vis, layers, layers_only) in &mut batch_query {
+                if let Some(mut layers) = layers {
+                    layers.set_if_neq(all_scene_layers());
+                }
+                if !layers_only {
+                    vis.set_if_neq(Visibility::Inherited);
+                }
             }
-            *last_pvs_enabled = false;
-            *last_camera_cluster = None;
+            scratch.enabled = false;
+            scratch.last_key = None;
+        }
+        if let Some(mut sky) = sky_state
+            && sky.sky_pvs_culled
+        {
+            sky.sky_pvs_culled = false;
         }
         return;
     }
@@ -2213,54 +2648,76 @@ pub fn pvs_visibility_system(
         return;
     };
 
-    let lock_pvs = cvars
-        .as_ref()
-        .and_then(|c| c.0.get_bool("r_lockpvs"))
-        .or_else(|| devtools.as_ref().map(|d| d.lock_pvs))
-        .unwrap_or(false);
+    let lock_pvs = devtools.as_ref().is_some_and(|d| d.lock_pvs);
     let cam_et = bevy_to_et_pos(cam_transform.translation());
-    let current_cluster = resolve_pvs_cluster(bsp, cam_et, lock_pvs, &mut locked_cluster);
-    // While a sky-portal camera renders, the portal scene's PVS is visible too (#66).
+    let current_cluster = resolve_pvs_cluster(bsp, cam_et, lock_pvs, &mut scratch.locked_cluster);
+
+    // The main view only needs the sky portal while a sky surface is in its PVS (#207).
+    if let Some(mut sky) = sky_state {
+        let sky_in_pvs = current_cluster < 0
+            || loaded_map.sky_clusters.is_empty()
+            || loaded_map
+                .sky_clusters
+                .iter()
+                .any(|&c| bsp.is_cluster_visible(current_cluster, c));
+        if sky.sky_pvs_culled == sky_in_pvs {
+            sky.sky_pvs_culled = !sky_in_pvs;
+        }
+    }
+
+    // While the sky-portal camera renders, its own PVS feeds the portal scene layer (#66).
+    let portal_active = portal_cameras.iter().any(|camera| camera.is_active);
     let portal_cluster = portal
         .as_ref()
         .and_then(|p| p.effective())
-        .filter(|_| !portal_cameras.is_empty())
-        .map_or(i32::MIN, |p| bsp.point_cluster(p.origin));
-    // Active multiview window cameras (#106) see their own PVS as well.
-    let mut extra_clusters: Vec<i32> = multiview_cameras
-        .iter()
-        .filter(|(camera, _)| camera.is_active)
-        .map(|(_, tf)| bsp.point_cluster(bevy_to_et_pos(tf.translation())))
-        .collect();
-    extra_clusters.sort_unstable();
-    extra_clusters.dedup();
-    let key = (current_cluster, portal_cluster, extra_clusters);
-
-    if *last_pvs_enabled
-        && last_camera_cluster.as_ref() == Some(&key)
-        && !loaded_map.is_changed()
-        && added_pvs.is_empty()
-    {
-        return;
-    }
-
-    *last_pvs_enabled = true;
-    *last_camera_cluster = Some(key);
-    let extra_clusters = last_camera_cluster
-        .as_ref()
-        .map_or(&[][..], |(_, _, extra)| extra.as_slice());
-
-    for (cluster, mut vis) in &mut batch_query {
-        let visible = cluster.is_visible_from(bsp, current_cluster)
-            || (portal_cluster != i32::MIN && cluster.is_visible_from(bsp, portal_cluster))
-            || extra_clusters
-                .iter()
-                .any(|&c| cluster.is_visible_from(bsp, c));
-        vis.set_if_neq(if visible {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
+        .filter(|_| portal_active)
+        .map(|p| match scratch.portal_cache {
+            Some((origin, cluster)) if origin == p.origin => cluster,
+            _ => {
+                let cluster = bsp.point_cluster(p.origin);
+                scratch.portal_cache = Some((p.origin, cluster));
+                cluster
+            }
         });
+    // Multiview PIP cameras (#106) see their own PVS through the multiview scene layer.
+    scratch.multiview.clear();
+    scratch.multiview.extend(
+        multiview_cameras
+            .iter()
+            .map(|tf| bsp.point_cluster(bevy_to_et_pos(tf.translation()))),
+    );
+    scratch.multiview.sort_unstable();
+    scratch.multiview.dedup();
+    let key = (current_cluster, portal_cluster.unwrap_or(i32::MIN));
+
+    let views_changed = !scratch.enabled
+        || scratch.last_key != Some(key)
+        || scratch.multiview != scratch.last_multiview
+        || loaded_map.is_changed();
+    if views_changed {
+        scratch.enabled = true;
+        scratch.last_key = Some(key);
+        std::mem::swap(&mut scratch.multiview, &mut scratch.last_multiview);
+    }
+    let views = PvsViews {
+        bsp,
+        main: current_cluster,
+        portal: portal_cluster,
+        multiview: &scratch.last_multiview,
+    };
+
+    if views_changed {
+        for item in &mut batch_query {
+            apply_pvs_views(&views, item);
+        }
+    } else {
+        // Same views: only re-check entities whose clusters changed (new batches, pooled
+        // decals re-placed in place) or that just received scene layers.
+        for entity in &changed_pvs {
+            if let Ok(item) = batch_query.get_mut(entity) {
+                apply_pvs_views(&views, item);
+            }
+        }
     }
 }
 
@@ -2732,18 +3189,43 @@ mod tests {
 
         let bsp = BspMap::parse(&raw).expect("synthetic BSP parses");
 
-        let mut builder = MeshBatchBuilder::default();
+        let mut builder = MeshBatchBuilder {
+            keep_uv1: true,
+            want_tangents: true,
+            ..MeshBatchBuilder::default()
+        };
         builder.append_face(&bsp, 0, &bsp.faces[0]);
         builder.append_face(&bsp, 1, &bsp.faces[1]);
+        assert_eq!(builder.solid_faces, 2);
+        let patch_tangents: Vec<[f32; 4]> = builder.tangents[3..].to_vec();
 
         let mesh = builder.build_mesh();
         assert!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).is_some());
         assert!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).is_some());
         assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_0).is_some());
         assert!(mesh.attribute(Mesh::ATTRIBUTE_UV_1).is_some());
-        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
-        // 3 planar verts + 7*7 (49) tessellated patch verts = 52 verts.
-        assert_eq!(mesh.count_vertices(), 52);
+        // Neutral white vertex colours are not uploaded (#213).
+        assert!(mesh.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
+        // 3 planar verts + adaptive patch: curved along U (7 columns), extruded along V
+        // (2 rows) = 14 verts (instead of the fixed 7*7 = 49).
+        assert_eq!(mesh.count_vertices(), 17);
+        assert!(matches!(mesh.indices(), Some(Indices::U16(_))));
+        // Mixed planar + patch batch: patch vertices keep their analytic tangents (#213).
+        let Some(VertexAttributeValues::Float32x4(tangents)) =
+            mesh.attribute(Mesh::ATTRIBUTE_TANGENT)
+        else {
+            panic!("tangents");
+        };
+        assert_eq!(&tangents[3..], patch_tangents.as_slice());
+        assert!(tangents[..3].iter().all(|t| t[3] != 0.0));
+
+        // Classic (no normal maps) batches skip TANGENT / MikkTSpace; unlit batches drop UV_1.
+        let mut lean = MeshBatchBuilder::default();
+        lean.append_face(&bsp, 0, &bsp.faces[0]);
+        let lean = lean.build_mesh();
+        assert!(lean.attribute(Mesh::ATTRIBUTE_TANGENT).is_none());
+        assert!(lean.attribute(Mesh::ATTRIBUTE_UV_1).is_none());
+        assert!(lean.attribute(Mesh::ATTRIBUTE_COLOR).is_none());
 
         // Verify PvsCluster visibility queries.
         let c0 = PvsCluster::single(0);
@@ -3077,6 +3559,288 @@ mod tests {
 
         let miss = raycast_bsp_shader(&bsp, None, glam::Vec3::ZERO, glam::Vec3::NEG_X, 1024.0);
         assert!(miss.shader_name.is_none());
+    }
+
+    #[test]
+    fn compact_indices_switches_to_u32_only_past_u16_range() {
+        assert!(matches!(
+            compact_indices(vec![0, 1, 65_535], 65_536),
+            Indices::U16(v) if v == vec![0, 1, 65_535]
+        ));
+        assert!(matches!(compact_indices(vec![0, 1, 65_536], 65_537), Indices::U32(_)));
+    }
+
+    #[test]
+    fn atlas_tile_remaps_lightmap_uvs_and_tcgen_lightmap_shaders_opt_out() {
+        let tile = LightmapTile {
+            page: 0,
+            uv_rect: Rect::new(0.5, 0.25, 0.625, 0.5),
+        };
+        let builder = MeshBatchBuilder {
+            uv1_tile: Some(tile),
+            ..MeshBatchBuilder::default()
+        };
+        assert_eq!(builder.lightmap_uv(glam::Vec2::new(0.5, 1.0)), [0.5625, 0.5]);
+        let lib = ShaderLibrary::default();
+        let plain = lib.get_or_default("textures/test/brick");
+        assert!(!shader_has_lightmap_tcgen_texture(&plain));
+        let mut detail = plain.clone();
+        detail.stages.push(ShaderStage {
+            map: Some(MapSource::Map("textures/test/detail".to_owned())),
+            tc_gen: TcGen::Lightmap,
+            ..ShaderStage::default()
+        });
+        assert!(shader_has_lightmap_tcgen_texture(&detail));
+        assert!(shader_reads_lightmap_uv(&detail));
+    }
+
+    #[test]
+    fn deformed_batches_get_padded_bounds_instead_of_no_frustum_culling() {
+        let wave = etgold_shader::WaveForm {
+            func: etgold_shader::WaveFunc::Sin,
+            base: 2.0,
+            amplitude: 6.0,
+            phase: 0.0,
+            freq: 1.0,
+        };
+        let deforms = vec![DeformVertexes::Wave { div: 64.0, wave }];
+        let mut builder = MeshBatchBuilder {
+            deform: Some(DeformCapture::default()),
+            ..MeshBatchBuilder::default()
+        };
+        for p in [[0.0, 0.0, 0.0], [32.0, 0.0, 0.0], [0.0, 0.0, 32.0]] {
+            let et = glam::Vec3::from_array(p);
+            builder.positions.push(et_to_bevy_pos(et).to_array());
+            builder.capture_deform_vertex(et, glam::Vec3::Z, glam::Vec2::ZERO);
+        }
+        let aabb = builder.deform_aabb(&deforms).expect("deformed batch has bounds");
+        let surface = Q3DeformedSurface::from_capture(
+            deforms.clone(),
+            builder.deform.clone().expect("capture"),
+        );
+        // Every evaluated position over a full period stays inside the padded bounds.
+        for step in 0..64 {
+            let (positions, _) = surface.evaluate(step as f32 / 64.0, None);
+            let (min, max) = (Vec3::from(aabb.min()), Vec3::from(aabb.max()));
+            for p in positions {
+                let p = Vec3::from_array(p);
+                assert!(p.cmpge(min).all() && p.cmple(max).all(), "{p:?} outside {aabb:?}");
+            }
+        }
+        // Static batches carry no deform bounds (Bevy computes their Aabb).
+        assert!(MeshBatchBuilder::default().deform_aabb(&deforms).is_none());
+    }
+
+    #[test]
+    fn deform_system_skips_mesh_upload_for_culled_batches() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<Assets<Mesh>>()
+            .add_systems(Update, update_q3_deforms_system);
+        let rest = [0.0_f32, 0.0, 0.0];
+        let mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![rest]);
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        let surface = Q3DeformedSurface {
+            deforms: vec![DeformVertexes::Move {
+                offset: glam::Vec3::new(0.0, 0.0, 8.0),
+                wave: etgold_shader::WaveForm {
+                    func: etgold_shader::WaveFunc::Sin,
+                    base: 1.0,
+                    amplitude: 0.0,
+                    phase: 0.0,
+                    freq: 1.0,
+                },
+            }],
+            et_positions: vec![glam::Vec3::ZERO],
+            et_normals: vec![glam::Vec3::Z],
+            uvs: vec![glam::Vec2::ZERO],
+            quads: Vec::new(),
+        };
+        let entity = app
+            .world_mut()
+            .spawn((surface, Mesh3d(handle.clone()), ViewVisibility::HIDDEN))
+            .id();
+        let position = |app: &App| -> [f32; 3] {
+            let meshes = app.world().resource::<Assets<Mesh>>();
+            match meshes
+                .get(&handle)
+                .and_then(|m| m.attribute(Mesh::ATTRIBUTE_POSITION))
+            {
+                Some(VertexAttributeValues::Float32x3(p)) => p[0],
+                _ => panic!("positions"),
+            }
+        };
+        let ticks_before = app
+            .world()
+            .get_resource_change_ticks::<Assets<Mesh>>()
+            .expect("ticks")
+            .changed;
+        app.update();
+        // Off-screen (culled) deformed batch: no CPU deform and no `Assets<Mesh>` mutation.
+        assert_eq!(position(&app), rest);
+        let ticks_after = app
+            .world()
+            .get_resource_change_ticks::<Assets<Mesh>>()
+            .expect("ticks")
+            .changed;
+        assert_eq!(ticks_before, ticks_after);
+
+        app.world_mut()
+            .entity_mut(entity)
+            .insert(ViewVisibility::VISIBLE);
+        app.update();
+        assert_eq!(position(&app), [0.0, 8.0, 0.0]);
+    }
+
+    /// Two-cluster map split at `x = 0`: `+X` = cluster 0 (sees only itself), `-X` = cluster 1
+    /// (sees both).
+    fn two_cluster_map() -> BspMap {
+        use etgold_bsp::{
+            BspHeader, BspLeaf, BspNode, BspPlane, BspVisData, LightGrid, LumpDirEntry,
+        };
+        let leaf = |cluster: i32, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
+            cluster,
+            area: 0,
+            mins,
+            maxs,
+            first_leaf_face: 0,
+            num_leaf_faces: 0,
+            first_leaf_brush: 0,
+            num_leaf_brushes: 0,
+        };
+        BspMap {
+            header: BspHeader {
+                magic: BSP_MAGIC,
+                version: BSP_VERSION,
+                lumps: [LumpDirEntry {
+                    offset: 0,
+                    length: 0,
+                }; LUMP_COUNT],
+            },
+            entities: Vec::new(),
+            shaders: Vec::new(),
+            planes: vec![BspPlane {
+                normal: glam::Vec3::X,
+                dist: 0.0,
+            }],
+            nodes: vec![BspNode {
+                plane: 0,
+                children: [-1, -2],
+                mins: [-128, -128, -128],
+                maxs: [128, 128, 128],
+            }],
+            leaves: vec![
+                leaf(0, [0, -128, -128], [128, 128, 128]),
+                leaf(1, [-128, -128, -128], [0, 128, 128]),
+            ],
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            draw_verts: Vec::new(),
+            draw_indexes: Vec::new(),
+            fogs: Vec::new(),
+            faces: Vec::new(),
+            lightmaps: Vec::new(),
+            light_grid: LightGrid {
+                origin: glam::Vec3::ZERO,
+                cell_size: glam::Vec3::new(64.0, 64.0, 128.0),
+                bounds: [0, 0, 0],
+                cells: Vec::new(),
+            },
+            vis_data: BspVisData {
+                num_vecs: 2,
+                vec_size: 1,
+                vecs: vec![0b01, 0b11],
+            },
+        }
+    }
+
+    #[test]
+    fn pvs_system_culls_per_view_without_minus_one_poisoning() {
+        let mut app = App::new();
+        app.init_resource::<LoadedMapAssets>()
+            .init_resource::<RenderSettings>()
+            .init_resource::<SkyRenderState>()
+            .add_systems(Update, pvs_visibility_system);
+        {
+            let mut loaded = app.world_mut().resource_mut::<LoadedMapAssets>();
+            loaded.bsp = Some(Arc::new(two_cluster_map()));
+            // Sky only in cluster 1, which cluster 0 cannot see.
+            loaded.sky_clusters = vec![1];
+        }
+        // Main camera inside cluster 0 (ET +X).
+        app.world_mut().spawn((
+            Camera3d::default(),
+            GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(32.0, 0.0, 0.0))),
+        ));
+        let spawn = |app: &mut App, clusters: Vec<i32>, layers_only: bool| -> Entity {
+            let mut e = app.world_mut().spawn((
+                PvsCluster::from_clusters(clusters),
+                Visibility::Inherited,
+                all_scene_layers(),
+            ));
+            if layers_only {
+                e.insert(PvsCullByLayers);
+            }
+            e.id()
+        };
+        let far = spawn(&mut app, vec![1], false);
+        let near = spawn(&mut app, vec![0], false);
+        // Unclustered batch (kept apart from clustered ones): visible from everywhere.
+        let unclustered = spawn(&mut app, Vec::new(), false);
+        let far_light = spawn(&mut app, vec![1], true);
+        app.update();
+
+        let vis = |app: &App, e: Entity| *app.world().get::<Visibility>(e).expect("vis");
+        let layers = |app: &App, e: Entity| app.world().get::<RenderLayers>(e).expect("l").clone();
+        assert_eq!(vis(&app, far), Visibility::Hidden);
+        assert_eq!(vis(&app, near), Visibility::Inherited);
+        assert_eq!(vis(&app, unclustered), Visibility::Inherited);
+        assert_eq!(layers(&app, near), RenderLayers::layer(0));
+        // Layer-culled entities keep their externally owned `Visibility`.
+        assert_eq!(vis(&app, far_light), Visibility::Inherited);
+        assert_eq!(layers(&app, far_light), RenderLayers::none());
+        assert!(app.world().resource::<SkyRenderState>().sky_pvs_culled);
+
+        // A multiview PIP camera in cluster 1 sees `far` through its own layer only; the main
+        // view keeps culling it.
+        app.world_mut().spawn((
+            crate::render::multiview::MultiviewCamera { pid: 3 },
+            GlobalTransform::from_translation(et_to_bevy_pos(glam::Vec3::new(-32.0, 0.0, 0.0))),
+        ));
+        app.update();
+        assert_eq!(vis(&app, far), Visibility::Inherited);
+        assert_eq!(layers(&app, far), RenderLayers::layer(MULTIVIEW_SCENE_LAYER));
+        assert_eq!(layers(&app, near), RenderLayers::from_layers(&[0, MULTIVIEW_SCENE_LAYER]));
+        assert_eq!(layers(&app, far_light), RenderLayers::layer(MULTIVIEW_SCENE_LAYER));
+
+        // In-place cluster edits (pooled decals) are re-checked without a view change.
+        app.world_mut()
+            .get_mut::<PvsCluster>(near)
+            .expect("pvs")
+            .clusters = vec![1];
+        app.update();
+        assert_eq!(layers(&app, near), RenderLayers::layer(MULTIVIEW_SCENE_LAYER));
+    }
+
+    #[test]
+    fn static_brush_classes_and_placed_bounds() {
+        assert!(is_static_brush_class("func_explosive"));
+        assert!(is_static_brush_class("FUNC_STATIC"));
+        assert!(!is_static_brush_class("script_mover"));
+        assert!(!is_static_brush_class("func_door"));
+        let origin = et_to_bevy_pos(glam::Vec3::new(100.0, 0.0, 0.0));
+        let transform = Transform::from_translation(origin);
+        let half = glam::Vec3::splat(8.0);
+        let (lo, hi) = placed_bounds_et(-half, half, &transform);
+        assert!((lo - glam::Vec3::new(91.0, -9.0, -9.0)).length() < 1e-3, "{lo:?}");
+        assert!((hi - glam::Vec3::new(109.0, 9.0, 9.0)).length() < 1e-3, "{hi:?}");
     }
 
     #[test]

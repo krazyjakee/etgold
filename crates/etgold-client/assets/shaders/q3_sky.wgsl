@@ -205,36 +205,57 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             color = vec4<f32>(farbox.rgb, 1.0);
         }
 
-        if sky.params.w > 0.5 {
-            let cloud = sky_cloud_tc(dir, sky.params.y);
+        let any_cloud_layer = ((sky.layers[0].modes.z | sky.layers[1].modes.z | sky.layers[2].modes.z)
+            & Q3_LAYER_ACTIVE) != 0u;
+        if sky.params.w > 0.5 && any_cloud_layer {
+            // The cloud dome never covers the bottom face (`side == 5`). Texture coordinates
+            // and their screen derivatives are evaluated in uniform control flow; the
+            // explicit-gradient samples (identical filtering to `textureSample`) then only run
+            // where clouds are drawn (#213).
             let draw_clouds = u32(side_st.x + 0.5) != 5u;
+            let cloud = sky_cloud_tc(dir, sky.params.y);
             if (sky.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
-                let t0 = textureSample(
-                    sky_layer0_texture,
-                    sky_layer0_sampler,
-                    sky_layer_uv(sky.layers[0], cloud, time_sec),
-                );
+                let uv0 = sky_layer_uv(sky.layers[0], cloud, time_sec);
+                let ddx0 = dpdx(uv0);
+                let ddy0 = dpdy(uv0);
                 if draw_clouds {
+                    let t0 = textureSampleGrad(
+                        sky_layer0_texture,
+                        sky_layer0_sampler,
+                        uv0,
+                        ddx0,
+                        ddy0,
+                    );
                     color = sky_apply_layer(sky.layers[0], t0, color);
                 }
             }
             if (sky.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
-                let t1 = textureSample(
-                    sky_layer1_texture,
-                    sky_layer1_sampler,
-                    sky_layer_uv(sky.layers[1], cloud, time_sec),
-                );
+                let uv1 = sky_layer_uv(sky.layers[1], cloud, time_sec);
+                let ddx1 = dpdx(uv1);
+                let ddy1 = dpdy(uv1);
                 if draw_clouds {
+                    let t1 = textureSampleGrad(
+                        sky_layer1_texture,
+                        sky_layer1_sampler,
+                        uv1,
+                        ddx1,
+                        ddy1,
+                    );
                     color = sky_apply_layer(sky.layers[1], t1, color);
                 }
             }
             if (sky.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
-                let t2 = textureSample(
-                    sky_layer2_texture,
-                    sky_layer2_sampler,
-                    sky_layer_uv(sky.layers[2], cloud, time_sec),
-                );
+                let uv2 = sky_layer_uv(sky.layers[2], cloud, time_sec);
+                let ddx2 = dpdx(uv2);
+                let ddy2 = dpdy(uv2);
                 if draw_clouds {
+                    let t2 = textureSampleGrad(
+                        sky_layer2_texture,
+                        sky_layer2_sampler,
+                        uv2,
+                        ddx2,
+                        ddy2,
+                    );
                     color = sky_apply_layer(sky.layers[2], t2, color);
                 }
             }

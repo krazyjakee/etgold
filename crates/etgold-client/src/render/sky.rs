@@ -7,7 +7,10 @@
 //!   occludes it; sky BSP faces stay skipped exactly like ET's sky-clipped polygons.
 //! - Sky portals: a `props_skyportal` entity (offline) or `CS_SKYBOXORG` (server) enables a
 //!   [`SkyPortalCamera`] rendering the portal scene from the portal origin with the main view's
-//!   rotation into an HDR image, which the main sky samples in screen space.
+//!   rotation into a half-resolution image (HDR unless the preset is SDR), which the main sky
+//!   samples in screen space. The portal camera only renders [`SKY_PORTAL_SCENE_LAYER`] (the
+//!   world content its own PVS reaches, see `pvs_visibility_system`), casts no sun shadow
+//!   cascades and idles while no sky surface is in the main view's PVS (#207).
 //!
 //! Bridge API (#41): the [`SkyPortalState`] resource —
 //! [`SkyPortalState::set_from_configstring`] for `CS_SKYBOXORG` (= 19), and
@@ -19,7 +22,7 @@ use std::sync::Arc;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{Hdr, RenderTarget};
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
@@ -64,6 +67,13 @@ pub const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1 << 4;
 pub const SKY_MAIN_LAYER: usize = 21;
 /// Render layer of the portal scene's sky (seen only by the portal camera).
 pub const SKY_PORTAL_LAYER: usize = 22;
+/// Render layer of world content inside the sky portal camera's PVS (#207).
+pub const SKY_PORTAL_SCENE_LAYER: usize = 23;
+
+/// Portal render target scale relative to the window's physical size (#207).
+pub const SKY_PORTAL_TARGET_SCALE: f32 = 0.5;
+/// Largest portal render target (`1920×1080`, i.e. a 4K window renders the portal at 1080p).
+pub const SKY_PORTAL_TARGET_MAX: UVec2 = UVec2::new(1920, 1080);
 
 /// Half extent of the camera-following sky cube (inside the infinite reverse-Z frustum and
 /// beyond any stock map's playable distance).
@@ -145,6 +155,14 @@ pub struct SkyMaterial {
 impl Material for SkyMaterial {
     fn fragment_shader() -> ShaderRef {
         Q3_SKY_SHADER_HANDLE.into()
+    }
+
+    // `Mask` moves the sky into the `AlphaMask3d` phase, which Bevy draws after every
+    // `Opaque3d` item in the main opaque pass: world geometry is already in the depth buffer,
+    // so occluded sky pixels fail early-Z instead of being shaded (#213). The sky shader never
+    // discards, so the output is unchanged.
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Mask(0.0)
     }
 
     // The sky must never write depth in a prepass (it would occlude the world) nor cast
@@ -426,6 +444,26 @@ pub struct SkyRenderState {
     pub portal_camera: Option<Entity>,
     /// Portal fog last applied to the portal camera.
     portal_fog_applied: Option<Option<SkyPortalFog>>,
+    /// Whether [`Self::portal_target`] is an HDR (`Rgba16Float`) target.
+    portal_target_hdr: bool,
+    /// Set by `pvs_visibility_system` while no sky surface is potentially visible from the main
+    /// view; the portal camera idles (`Camera::is_active = false`) meanwhile (#207).
+    pub sky_pvs_culled: bool,
+}
+
+/// Physical size of the sky-portal render target for a `window` of physical size `window`:
+/// [`SKY_PORTAL_TARGET_SCALE`] of it, aspect-preserving, capped at [`SKY_PORTAL_TARGET_MAX`].
+#[must_use]
+pub fn portal_target_size(window: UVec2) -> UVec2 {
+    let w = window.x.max(1) as f32;
+    let h = window.y.max(1) as f32;
+    let scale = SKY_PORTAL_TARGET_SCALE
+        .min(SKY_PORTAL_TARGET_MAX.x as f32 / w)
+        .min(SKY_PORTAL_TARGET_MAX.y as f32 / h);
+    UVec2::new(
+        ((w * scale).round() as u32).max(1),
+        ((h * scale).round() as u32).max(1),
+    )
 }
 
 fn load_farbox(vfs: &Vfs, base: &str) -> Option<RgbaImage> {
@@ -607,6 +645,7 @@ pub fn update_sky_portal_camera_system(
     mut commands: Commands,
     portal_state: Res<SkyPortalState>,
     cvars: Res<RenderCvarState>,
+    settings: Option<Res<super::presets::RenderSettings>>,
     map_fog: Option<Res<crate::vfx::MapFogSettings>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     main_cameras: Query<
@@ -617,7 +656,10 @@ pub fn update_sky_portal_camera_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut portal_cameras: Query<(&mut Transform, &mut Projection), With<SkyPortalCamera>>,
+    mut portal_cameras: Query<
+        (&mut Transform, &mut Projection, &mut Camera),
+        With<SkyPortalCamera>,
+    >,
     mut images: ResMut<Assets<Image>>,
     mut state: ResMut<SkyRenderState>,
 ) {
@@ -634,12 +676,24 @@ pub fn update_sky_portal_camera_system(
         return;
     };
 
-    // (Re)create the render target at the window's physical size.
-    let size = windows.iter().next().map_or(UVec2::new(1280, 720), |w| {
+    // (Re)create the render target at half the window's physical size (#207). SDR presets
+    // (Classic, no colour grading) render the portal straight into an sRGB target.
+    let window = windows.iter().next().map_or(UVec2::new(1280, 720), |w| {
         UVec2::new(w.physical_width().max(1), w.physical_height().max(1))
     });
-    if state.portal_target.is_none() || state.portal_target_size != size {
-        let mut image = Image::new_target_texture(size.x, size.y, TextureFormat::Rgba16Float, None);
+    let size = portal_target_size(window);
+    let hdr = settings.as_deref().is_none_or(|s| s.profile().hdr_enabled)
+        || !cvars.brightness.is_neutral_grading();
+    if state.portal_target.is_none()
+        || state.portal_target_size != size
+        || state.portal_target_hdr != hdr
+    {
+        let format = if hdr {
+            TextureFormat::Rgba16Float
+        } else {
+            TextureFormat::Rgba8UnormSrgb
+        };
+        let mut image = Image::new_target_texture(size.x, size.y, format, None);
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
             label: Some("sky_portal_target".into()),
             mag_filter: ImageFilterMode::Linear,
@@ -649,6 +703,7 @@ pub fn update_sky_portal_camera_system(
         let handle = images.add(image);
         state.portal_target = Some(handle.clone());
         state.portal_target_size = size;
+        state.portal_target_hdr = hdr;
         if let Some(entity) = state.portal_camera.take() {
             commands.entity(entity).despawn();
         }
@@ -669,14 +724,26 @@ pub fn update_sky_portal_camera_system(
         },
     });
 
+    let wanted_active = !state.sky_pvs_culled;
     if let Some(entity) = state.portal_camera
-        && let Ok((mut cam_transform, mut projection)) = portal_cameras.get_mut(entity)
+        && let Ok((mut cam_tf, mut projection, mut camera)) = portal_cameras.get_mut(entity)
     {
-        if *cam_transform != transform {
-            *cam_transform = transform;
+        if camera.is_active != wanted_active {
+            camera.is_active = wanted_active;
         }
-        if !projections_equal(&projection, main_projection) {
-            *projection = main_projection.clone();
+        if *cam_tf != transform {
+            *cam_tf = transform;
+        }
+        // Follow the main view's FOV / clip planes; the aspect ratio is the portal target's own
+        // (Bevy derives it from the scaled target).
+        let mut wanted = main_projection.clone();
+        if let (Projection::Perspective(w), Projection::Perspective(current)) =
+            (&mut wanted, &*projection)
+        {
+            w.aspect_ratio = current.aspect_ratio;
+        }
+        if !projections_equal(&projection, &wanted) {
+            *projection = wanted;
         }
         // Keep the portal's own fog (`FOG_PORTALVIEW`), re-applying it after the map fog sync
         // (which targets every camera) changed.
@@ -701,17 +768,23 @@ pub fn update_sky_portal_camera_system(
         Camera3d::default(),
         Camera {
             order: -1,
+            is_active: wanted_active,
             clear_color: ClearColorConfig::Custom(Color::BLACK),
             ..default()
         },
         RenderTarget::Image(target.into()),
-        Hdr,
         Tonemapping::None,
+        DebandDither::Disabled,
         Msaa::Off,
         main_projection.clone(),
         transform,
-        RenderLayers::from_layers(&[0, SKY_PORTAL_LAYER]),
+        // Only the portal PVS' world content + the portal sky: no layer 0, so the main map sun
+        // (and its CSM cascades) never runs for this view; `multiview` mirrors it unshadowed.
+        RenderLayers::from_layers(&[SKY_PORTAL_SCENE_LAYER, SKY_PORTAL_LAYER]),
     ));
+    if hdr {
+        ec.insert(Hdr);
+    }
     if let Some(fog) = fog {
         ec.insert(fog);
     }
@@ -1033,6 +1106,24 @@ textures/skies/sd_goldrush
             // CCW normal points at the viewer inside the cube (towards the origin).
             assert!(n.dot(-centroid) > 0.0, "triangle {tri:?} faces outwards");
         }
+    }
+
+    #[test]
+    fn sky_portal_target_is_half_resolution_and_capped() {
+        assert_eq!(portal_target_size(UVec2::new(1920, 1080)), UVec2::new(960, 540));
+        assert_eq!(portal_target_size(UVec2::new(2560, 1440)), UVec2::new(1280, 720));
+        // 4K and beyond cap at 1080p while keeping the aspect ratio.
+        assert_eq!(portal_target_size(UVec2::new(3840, 2160)), UVec2::new(1920, 1080));
+        assert_eq!(portal_target_size(UVec2::new(7680, 4320)), UVec2::new(1920, 1080));
+        assert_eq!(portal_target_size(UVec2::new(1, 1)), UVec2::new(1, 1));
+        assert_eq!(portal_target_size(UVec2::ZERO), UVec2::new(1, 1));
+    }
+
+    #[test]
+    fn sky_draws_after_opaque_world_geometry() {
+        assert!(matches!(SkyMaterial::default().alpha_mode(), AlphaMode::Mask(_)));
+        assert!(!SkyMaterial::enable_prepass());
+        assert!(!SkyMaterial::enable_shadows());
     }
 
     #[test]
