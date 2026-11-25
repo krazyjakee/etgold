@@ -22,7 +22,7 @@ use crate::render::MapVfsResource;
 use crate::render::overhead::{
     OverheadVoiceSprites, SpriteViewer, VOICE_AMMO_SHADER, VOICE_MEDIC_SHADER, sprite_image_path,
 };
-use crate::ui::state::{CvarStore, UiScreen};
+use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
 use crate::ui::vfs_assets::{UiVfsImage, load_vfs_image};
 use crate::ui::virtual_screen::VirtualScreen;
 
@@ -424,6 +424,25 @@ fn track_env_view_system(frame: Res<LiveFrame>, mut view: ResMut<EnvAwarenessVie
     }
 }
 
+/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so
+/// environmental awareness icons scale consistently with the rest of the HUD.
+#[must_use]
+pub fn hazards_hud_scale(cvars: &CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
+    let cvar = cvars
+        .get_f32("cg_hudScale")
+        .filter(|s| s.is_finite() && *s > 0.0);
+    let vm = hud
+        .map(|h| h.hud_scale)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    match (cvar, vm) {
+        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
+        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
+        (Some(c), _) => c,
+        (None, Some(v)) => v,
+        (None, None) => 1.0,
+    }
+}
+
 /// Draws the environmental awareness icons.
 #[allow(clippy::too_many_arguments)]
 pub fn render_env_awareness_system(
@@ -432,6 +451,7 @@ pub fn render_env_awareness_system(
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
+    hud: Option<Res<HudViewModel>>,
     view: Res<EnvAwarenessView>,
     voice: Res<OverheadVoiceSprites>,
     time: Res<Time<Real>>,
@@ -534,7 +554,8 @@ pub fn render_env_awareness_system(
         return;
     };
     let content = ctx.content_rect();
-    let vs = VirtualScreen::new(content.width(), content.height(), 1.0);
+    let hud_scale = hazards_hud_scale(&cvars.0, hud.as_deref());
+    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let (w, h) = (vs.virtual_width, vs.virtual_height);
     let center = GVec2::new(w * 0.5, h * 0.5);
     let painter = ctx.layer_painter(egui::LayerId::new(
@@ -828,5 +849,15 @@ mod tests {
             &viewer(Team::Spectator, PlayerClass::Soldier),
             0
         ));
+    }
+
+    #[test]
+    fn hazards_honors_cg_hud_scale() {
+        let mut reg = CvarRegistry::new();
+        let _ = reg.register_f32("cg_hudScale", 1.4, CvarFlags::ARCHIVE);
+        assert!((hazards_hud_scale(&reg, None) - 1.4).abs() < 1e-4);
+        let vs = VirtualScreen::new(1920.0, 1080.0, hazards_hud_scale(&reg, None));
+        let base = VirtualScreen::new(1920.0, 1080.0, 1.0);
+        assert!((vs.scale - base.scale * 1.4).abs() < 1e-3);
     }
 }

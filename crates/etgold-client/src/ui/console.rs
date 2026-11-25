@@ -24,7 +24,10 @@ use crate::bridge::ClientGameSession;
 use crate::cmd::{CommandRegistry, CompletionContext, complete_line};
 use crate::input::{ConsoleCommandEvent, InputKey};
 use crate::ui::state::{CvarStore, DevToolsState, NetGraphHistory, UiOverlays, UiScreen};
-use crate::ui::theme::{egui_colors, monospace_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_subwindow, et_tab_button,
+    et_titlebar, monospace_quake_colored,
+};
 
 /// Default scrollback length in lines (`con_scrollback`).
 pub const DEFAULT_SCROLLBACK_LINES: usize = 4096;
@@ -852,26 +855,34 @@ fn render_dropdown_console(
                                 .color(egui_colors::ACCENT_GOLD),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close (~)").clicked() {
+                            if et_cancel_button(ui, "CLOSE (~)", egui::vec2(78.0, 20.0)).clicked() {
                                 overlays.show_console = false;
                             }
-                            if ui
-                                .small_button(if overlays.show_dev_tools {
-                                    "Dev Tools: ON"
+                            if et_tab_button(
+                                ui,
+                                if overlays.show_dev_tools {
+                                    "DEV TOOLS: ON"
                                 } else {
-                                    "Dev Tools"
-                                })
-                                .clicked()
+                                    "DEV TOOLS"
+                                },
+                                overlays.show_dev_tools,
+                                egui::vec2(104.0, 20.0),
+                            )
+                            .clicked()
                             {
                                 overlays.show_dev_tools = !overlays.show_dev_tools;
                             }
-                            if ui
-                                .small_button(if overlays.show_netgraph {
-                                    "Netgraph: ON"
+                            if et_tab_button(
+                                ui,
+                                if overlays.show_netgraph {
+                                    "NETGRAPH: ON"
                                 } else {
-                                    "Netgraph"
-                                })
-                                .clicked()
+                                    "NETGRAPH"
+                                },
+                                overlays.show_netgraph,
+                                egui::vec2(98.0, 20.0),
+                            )
+                            .clicked()
                             {
                                 overlays.show_netgraph = !overlays.show_netgraph;
                             }
@@ -1010,7 +1021,7 @@ fn render_dropdown_console(
 
                         let submit_enter =
                             resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if submit_enter || ui.button("Run").clicked() {
+                        if submit_enter || et_button(ui, "RUN", egui::vec2(54.0, 20.0)).clicked() {
                             let line = std::mem::take(&mut console.input_line);
                             if let Some(text) = console.submit_line(&line, view.chat) {
                                 cmd_writer.write(ConsoleCommandEvent(text));
@@ -1034,11 +1045,21 @@ fn set_cursor_to_end(ui: &egui::Ui, id: egui::Id, text: &str) {
 }
 
 fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: &mut bool) {
+    let mut close = false;
     egui::Window::new("LAGOMETER / NETGRAPH")
-        .open(open)
+        .id(egui::Id::new("etgold_netgraph"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .collapsible(false)
         .resizable(true)
-        .default_size([340.0, 210.0])
+        .default_size([360.0, 220.0])
         .show(ctx, |ui| {
+            et_titlebar(ui, "LAGOMETER / NETGRAPH", |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    close = true;
+                }
+            });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!("Avg Ping: {:.1} ms", history.avg_latency_ms()))
@@ -1062,16 +1083,17 @@ fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: 
                         .color(egui_colors::ACCENT_ALLIES),
                 );
             });
+            ui.add_space(4.0);
 
             let graph_size = egui::vec2(ui.available_width().max(260.0), 120.0);
             let (rect, _) = ui.allocate_exact_size(graph_size, egui::Sense::hover());
             let painter = ui.painter_at(rect);
 
-            painter.rect_filled(rect, 2.0, egui_colors::BG_DARK);
+            painter.rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
             painter.rect_stroke(
                 rect,
-                2.0,
-                egui::Stroke::new(1.0, egui_colors::BORDER_GUNMETAL),
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(1.0, egui_colors::ET_BORDER),
                 egui::StrokeKind::Inside,
             );
 
@@ -1145,6 +1167,9 @@ fn render_netgraph_window(ctx: &egui::Context, history: &NetGraphHistory, open: 
                 );
             });
         });
+    if close {
+        *open = false;
+    }
 }
 
 fn render_dev_tools_window(
@@ -1153,51 +1178,65 @@ fn render_dev_tools_window(
     cvars: &mut CvarRegistry,
     open: &mut bool,
 ) {
+    let mut close = false;
     egui::Window::new("DEV TOOLS — BSP / SHADER & ENTITY INSPECTOR")
-        .open(open)
+        .id(egui::Id::new("etgold_dev_tools"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .collapsible(false)
         .resizable(true)
-        .default_size([440.0, 420.0])
+        .default_size([460.0, 440.0])
         .show(ctx, |ui| {
-            ui.label(
-                egui::RichText::new("BSP & SHADER DEBUG SWITCHES")
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-            );
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .checkbox(&mut devtools.wireframe, "r_wireframe")
-                    .changed()
-                {
-                    let _ =
-                        cvars.force_set("r_wireframe", if devtools.wireframe { "1" } else { "0" });
+            et_titlebar(ui, "DEV TOOLS — BSP / SHADER & ENTITY INSPECTOR", |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    close = true;
                 }
-                if ui.checkbox(&mut devtools.show_tris, "r_showtris").changed() {
-                    let _ =
-                        cvars.force_set("r_showtris", if devtools.show_tris { "1" } else { "0" });
-                }
-                if ui
-                    .checkbox(&mut devtools.show_bboxes, "r_showbboxes")
-                    .changed()
-                {
-                    let _ = cvars
-                        .force_set("r_showbboxes", if devtools.show_bboxes { "1" } else { "0" });
-                }
-                if ui.checkbox(&mut devtools.lock_pvs, "r_lockpvs").changed() {
-                    let _ = cvars.force_set("r_lockpvs", if devtools.lock_pvs { "1" } else { "0" });
-                }
-                if ui
-                    .checkbox(&mut devtools.lightmaps_only, "r_lightmap")
-                    .changed()
-                {
-                    let _ = cvars.force_set(
-                        "r_lightmap",
-                        if devtools.lightmaps_only { "1" } else { "0" },
-                    );
-                }
-                ui.checkbox(&mut devtools.show_shader_names, "Shader Overlay");
+            });
+            ui.add_space(6.0);
+            et_subwindow(ui, "BSP & SHADER DEBUG SWITCHES", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .checkbox(&mut devtools.wireframe, "r_wireframe")
+                        .changed()
+                    {
+                        let _ = cvars.force_set(
+                            "r_wireframe",
+                            if devtools.wireframe { "1" } else { "0" },
+                        );
+                    }
+                    if ui.checkbox(&mut devtools.show_tris, "r_showtris").changed() {
+                        let _ = cvars.force_set(
+                            "r_showtris",
+                            if devtools.show_tris { "1" } else { "0" },
+                        );
+                    }
+                    if ui
+                        .checkbox(&mut devtools.show_bboxes, "r_showbboxes")
+                        .changed()
+                    {
+                        let _ = cvars.force_set(
+                            "r_showbboxes",
+                            if devtools.show_bboxes { "1" } else { "0" },
+                        );
+                    }
+                    if ui.checkbox(&mut devtools.lock_pvs, "r_lockpvs").changed() {
+                        let _ =
+                            cvars.force_set("r_lockpvs", if devtools.lock_pvs { "1" } else { "0" });
+                    }
+                    if ui
+                        .checkbox(&mut devtools.lightmaps_only, "r_lightmap")
+                        .changed()
+                    {
+                        let _ = cvars.force_set(
+                            "r_lightmap",
+                            if devtools.lightmaps_only { "1" } else { "0" },
+                        );
+                    }
+                    ui.checkbox(&mut devtools.show_shader_names, "Shader Overlay");
+                });
             });
 
-            ui.separator();
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(format!(
@@ -1279,6 +1318,9 @@ fn render_dev_tools_window(
                 );
             }
         });
+    if close {
+        *open = false;
+    }
 }
 
 #[cfg(test)]

@@ -30,7 +30,7 @@ use crate::render::SkyPortalCamera;
 use crate::render::multiview::MultiviewCamera;
 use crate::ui::command_map::register_local_command;
 use crate::ui::hud_layout::HudLayout;
-use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
+use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::quake_colored_layout_job;
 use crate::ui::virtual_screen::{VRect, VirtualScreen};
 
@@ -218,12 +218,32 @@ pub fn player_row_text(
     )
 }
 
+/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
+/// shoutcaster overlay matches `hud_editor` when `cg_hudScale != 1.0`.
+#[must_use]
+pub fn shoutcaster_hud_scale(cvars: &CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
+    let cvar = cvars
+        .get_f32("cg_hudScale")
+        .filter(|s| s.is_finite() && *s > 0.0);
+    let vm = hud
+        .map(|h| h.hud_scale)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    match (cvar, vm) {
+        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
+        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
+        (Some(c), _) => c,
+        (None, Some(v)) => v,
+        (None, None) => 1.0,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_shoutcaster_overlay_system(
     mut contexts: EguiContexts,
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
+    hud: Option<Res<HudViewModel>>,
     overlays: Res<UiOverlays>,
     layout: Option<Res<HudLayout>>,
     time: Res<Time<Real>>,
@@ -261,7 +281,8 @@ fn render_shoutcaster_overlay_system(
         return;
     };
     let content = ctx.content_rect();
-    let vs = VirtualScreen::new(content.width(), content.height(), 1.0);
+    let hud_scale = shoutcaster_hud_scale(&cvars.0, hud.as_deref());
+    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
         egui::Id::new("etgold_shoutcaster"),
@@ -327,10 +348,10 @@ fn render_shoutcaster_overlay_system(
         let Some(r) = place(name, rect) else {
             continue;
         };
-        painter.rect_filled(r, 2.0, egui::Color32::from_black_alpha(180));
+        painter.rect_filled(r, 0.0, egui::Color32::from_black_alpha(180));
         painter.rect_stroke(
             r,
-            2.0,
+            0.0,
             egui::Stroke::new(2.0, team_bar_color(team, 255)),
             egui::StrokeKind::Inside,
         );
@@ -525,5 +546,18 @@ mod tests {
             player_row_text(7, etgold_cgame::PlayerClass::Soldier, "x", 0).2,
             "^1DEAD"
         );
+    }
+
+    #[test]
+    fn shoutcaster_honors_cg_hud_scale() {
+        let mut reg = reg();
+        let _ = reg.register_f32("cg_hudScale", 0.75, CvarFlags::ARCHIVE);
+        assert!((shoutcaster_hud_scale(&reg, None) - 0.75).abs() < 1e-4);
+        let vm = HudViewModel {
+            hud_scale: 1.5,
+            ..HudViewModel::default()
+        };
+        let empty = CvarRegistry::new();
+        assert!((shoutcaster_hud_scale(&empty, Some(&vm)) - 1.5).abs() < 1e-4);
     }
 }

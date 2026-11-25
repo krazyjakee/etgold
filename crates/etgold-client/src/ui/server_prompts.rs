@@ -9,8 +9,11 @@ use etgold_cgame::CGamePrompt;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::cmd::ForwardToServerCommand;
-use crate::ui::state::UiScreen;
-use crate::ui::theme::egui_colors;
+use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
+use crate::ui::theme::{
+    egui_colors, et_cancel_button, et_compact_titlebar, et_ingame_frame, et_primary_button,
+};
+use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
 
 /// How long a complaint result banner stays up (seconds).
 const STATUS_SECS: f64 = 5.0;
@@ -113,10 +116,23 @@ pub fn collect_server_prompts_system(
     state.expire(now, frame.cg_time_ms);
 }
 
+/// Virtual-screen anchor rectangle for server prompts (`640x480` virtual space).
+pub const SERVER_PROMPT_RECT: VRect = VRect::new(160.0, 96.0, 320.0, 72.0);
+
+/// Computes the top screen-space Y offset for server prompts via [`VirtualScreen`] instead of a
+/// hardcoded pixel value.
+#[must_use]
+pub fn server_prompt_top_offset(vs: &VirtualScreen) -> f32 {
+    vs.to_screen(SERVER_PROMPT_RECT, HAnchor::Center, VAnchor::Top)
+        .y
+}
+
 /// Draws the active prompt with accept/decline buttons (the vote keys also answer).
 pub fn render_server_prompts_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
+    cvars: Option<Res<CvarStore>>,
+    hud: Option<Res<HudViewModel>>,
     mut state: ResMut<ServerPromptState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
 ) {
@@ -129,6 +145,20 @@ pub fn render_server_prompts_system(
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    let content = ctx.content_rect();
+    let hud_scale = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_f32("cg_hudScale"))
+        .filter(|s| s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > f32::EPSILON)
+        .or_else(|| {
+            hud.as_deref()
+                .map(|h| h.hud_scale)
+                .filter(|s| s.is_finite() && *s > 0.0)
+        })
+        .unwrap_or(1.0);
+    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
+    let top_offset = server_prompt_top_offset(&vs);
+
     let (title, body) = match &prompt {
         ActivePrompt::Complaint { name, .. } => (
             "TEAMKILL",
@@ -147,21 +177,26 @@ pub fn render_server_prompts_system(
     let mut answer = None;
     egui::Window::new(title)
         .id(egui::Id::new("etgold_server_prompt"))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 96.0))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top_offset))
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
+            et_compact_titlebar(ui, title, |_| {});
+            ui.add_space(6.0);
             ui.label(crate::ui::theme::quake_colored_layout_job(
                 &body,
                 egui::FontId::proportional(14.0),
                 egui_colors::ACCENT_GOLD,
             ));
             if !matches!(prompt, ActivePrompt::Status { .. }) {
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Yes (F1)").clicked() {
+                    if et_primary_button(ui, "YES (F1)", egui::vec2(88.0, 22.0)).clicked() {
                         answer = Some(true);
                     }
-                    if ui.button("No (F2)").clicked() {
+                    if et_cancel_button(ui, "NO (F2)", egui::vec2(88.0, 22.0)).clicked() {
                         answer = Some(false);
                     }
                 });
@@ -257,5 +292,15 @@ mod tests {
         };
         assert_eq!(answer_command(&tap, true), Some("forcetapout"));
         assert_eq!(answer_command(&tap, false), None);
+    }
+
+    #[test]
+    fn server_prompt_offset_scales_with_virtual_screen() {
+        let vs_4_3 = VirtualScreen::new(640.0, 480.0, 1.0);
+        let vs_1080 = VirtualScreen::new(1920.0, 1080.0, 1.0);
+        let vs_scaled = VirtualScreen::new(1920.0, 1080.0, 1.25);
+        assert!((server_prompt_top_offset(&vs_4_3) - 96.0).abs() < 1e-3);
+        assert!((server_prompt_top_offset(&vs_1080) - 96.0 * 2.25).abs() < 1e-2);
+        assert!((server_prompt_top_offset(&vs_scaled) - 96.0 * 2.25 * 1.25).abs() < 1e-2);
     }
 }

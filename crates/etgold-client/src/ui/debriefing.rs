@@ -20,7 +20,10 @@ use crate::input::InputState;
 use crate::ui::fireteam::FireteamUiState;
 use crate::ui::state::{CvarStore, UiScreen};
 use crate::ui::stats::{StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump};
-use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
+    label_quake_colored,
+};
 
 /// `CS_ENDGAME_STATS`.
 pub const CS_ENDGAME_STATS: u16 = 37;
@@ -520,15 +523,30 @@ pub fn render_debriefing_system(
     };
     let state = &session.cgame.state;
     let mut sends: Vec<String> = Vec::new();
-    let mut open = true;
+    let mut close = false;
     let db = &mut *db;
     egui::Window::new("DEBRIEFING")
-        .open(&mut open)
+        .id(egui::Id::new("etgold_debriefing"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .default_size([860.0, 560.0])
         .show(ctx, |ui| {
+            et_titlebar(
+                ui,
+                &format!(
+                    "DEBRIEFING — {}",
+                    state.match_info.map_name.to_ascii_uppercase()
+                ),
+                |ui| {
+                    if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                        close = true;
+                    }
+                },
+            );
+            ui.add_space(6.0);
             // Result & campaign.
             ui.horizontal(|ui| {
                 let (text, color) = match state.match_info.winner {
@@ -539,42 +557,51 @@ pub fn render_debriefing_system(
                     _ => ("ROUND OVER".to_owned(), egui_colors::ACCENT_GOLD),
                 };
                 ui.label(egui::RichText::new(text).strong().size(20.0).color(color));
-                ui.label(
-                    egui::RichText::new(format!(
-                        "  {}",
-                        state.match_info.map_name.to_ascii_uppercase()
-                    ))
-                    .color(egui_colors::TEXT_MUTED),
-                );
+                if state.match_info.gametype == GT_WOLF_CAMPAIGN {
+                    let campaign = InfoString::parse(&db.serverinfo);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "  •  Campaign {}  -  map {}",
+                            campaign.get("g_currentCampaign").unwrap_or("?"),
+                            campaign.get("g_currentCampaignMap").map_or(0, atoi) + 1
+                        ))
+                        .color(egui_colors::TEXT_PARCHMENT),
+                    );
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Ready").clicked() {
+                    if et_primary_button(ui, "READY", egui::vec2(88.0, 24.0)).clicked() {
                         sends.push("imready".to_owned());
                     }
                 });
             });
-            if state.match_info.gametype == GT_WOLF_CAMPAIGN {
-                let campaign = InfoString::parse(&db.serverinfo);
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Campaign {}  -  map {}",
-                        campaign.get("g_currentCampaign").unwrap_or("?"),
-                        campaign.get("g_currentCampaignMap").map_or(0, atoi) + 1
-                    ))
-                    .color(egui_colors::TEXT_PARCHMENT),
-                );
-            }
-            ui.separator();
+            ui.add_space(6.0);
 
             ui.columns(2, |cols| {
-                player_list(&mut cols[0], state, db, &mut sends);
-                awards_panel(&mut cols[1], state, db);
+                et_subwindow(&mut cols[0], "PLAYERS", |ui| {
+                    player_list(ui, state, db, &mut sends);
+                });
+                et_subwindow(&mut cols[1], "AWARDS", |ui| {
+                    awards_panel(ui, state, db);
+                });
                 if !db.map_vote.maps.is_empty() {
-                    cols[1].separator();
-                    map_vote_panel(&mut cols[1], db, &mut sends);
+                    cols[1].add_space(6.0);
+                    let mv_title = format!(
+                        "MAP VOTE ({}/{} VOTED){}",
+                        db.map_vote.voters.0,
+                        db.map_vote.voters.1,
+                        if db.map_vote.multi {
+                            " - PICK UP TO 3"
+                        } else {
+                            ""
+                        }
+                    );
+                    et_subwindow(&mut cols[1], &mv_title, |ui| {
+                        map_vote_panel(ui, db, &mut sends);
+                    });
                 }
             });
         });
-    if !open {
+    if close {
         db.show = false;
     }
     for s in sends {
@@ -588,11 +615,6 @@ fn player_list(
     db: &mut DebriefingState,
     sends: &mut Vec<String>,
 ) {
-    ui.label(
-        egui::RichText::new("PLAYERS")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
     let mut players: Vec<_> = state
         .players
         .values()
@@ -689,11 +711,6 @@ fn player_list(
 }
 
 fn awards_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
-    ui.label(
-        egui::RichText::new("AWARDS")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
     let rows = select_awards(&parse_endgame_awards(&db.endgame), state);
     if rows.is_empty() {
         ui.label(egui::RichText::new("Awards pending...").color(egui_colors::TEXT_MUTED));
@@ -727,16 +744,6 @@ fn awards_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
 
 fn map_vote_panel(ui: &mut egui::Ui, db: &mut DebriefingState, sends: &mut Vec<String>) {
     let mv = &mut db.map_vote;
-    ui.label(
-        egui::RichText::new(format!(
-            "MAP VOTE  ({}/{} voted){}",
-            mv.voters.0,
-            mv.voters.1,
-            if mv.multi { "  - pick up to 3" } else { "" }
-        ))
-        .strong()
-        .color(egui_colors::ACCENT_GOLD),
-    );
     let mut clicked = None;
     for (i, m) in mv.maps.iter().enumerate() {
         let votes = mv.votes.get(i).copied().unwrap_or(0);
@@ -774,7 +781,10 @@ fn map_vote_panel(ui: &mut egui::Ui, db: &mut DebriefingState, sends: &mut Vec<S
     }
     if mv.multi
         && ui
-            .add_enabled(!mv.picks.is_empty(), egui::Button::new("Submit vote"))
+            .add_enabled_ui(!mv.picks.is_empty(), |ui| {
+                et_primary_button(ui, "SUBMIT VOTE", egui::vec2(120.0, 24.0))
+            })
+            .inner
             .clicked()
         && let Some(cmd) = mapvote_command(true, &mv.picks)
     {

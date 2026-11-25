@@ -9,11 +9,13 @@
 //! * a pulsing red vignette while at low health.
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use etgold_cvar::CvarFlags;
 
 use crate::audio::{AudioBus, PlaySoundEvent};
 use crate::ui::hud::{HudHitmarker, HudRoot};
 use crate::ui::state::{CvarStore, HitKind, HudViewModel, Team};
+use crate::ui::virtual_screen::{HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen};
 
 /// `HITSOUNDS_ON`.
 pub const HITSOUNDS_ON: i32 = 1 << 0;
@@ -139,18 +141,55 @@ impl DamageSector {
         }
     }
 
-    /// Region in screen percent `(left, top, width, height)`.
-    const fn rect(self) -> (f32, f32, f32, f32) {
+    /// Virtual rectangle and screen anchor in classic `640x480` coordinates so widescreen
+    /// viewports preserve each indicator's aspect ratio instead of stretching horizontally.
+    #[must_use]
+    pub const fn virtual_rect(self) -> (VRect, HAnchor, VAnchor) {
         match self {
-            Self::Top => (12.5, 0.0, 75.0, 12.5),
-            Self::TopRight => (80.0, 0.0, 20.0, 22.0),
-            Self::Right => (87.5, 0.0, 12.5, 100.0),
-            Self::BottomRight => (80.0, 78.0, 20.0, 22.0),
-            Self::Bottom => (12.5, 87.5, 75.0, 12.5),
-            Self::BottomLeft => (0.0, 78.0, 20.0, 22.0),
-            Self::Left => (0.0, 0.0, 12.5, 100.0),
-            Self::TopLeft => (0.0, 0.0, 20.0, 22.0),
+            Self::Top => (VRect::new(80.0, 0.0, 480.0, 60.0), HAnchor::Center, VAnchor::Top),
+            Self::TopRight => (
+                VRect::new(512.0, 0.0, 128.0, 105.6),
+                HAnchor::Right,
+                VAnchor::Top,
+            ),
+            Self::Right => (
+                VRect::new(560.0, 0.0, 80.0, 480.0),
+                HAnchor::Right,
+                VAnchor::Middle,
+            ),
+            Self::BottomRight => (
+                VRect::new(512.0, 374.4, 128.0, 105.6),
+                HAnchor::Right,
+                VAnchor::Bottom,
+            ),
+            Self::Bottom => (
+                VRect::new(80.0, 420.0, 480.0, 60.0),
+                HAnchor::Center,
+                VAnchor::Bottom,
+            ),
+            Self::BottomLeft => (
+                VRect::new(0.0, 374.4, 128.0, 105.6),
+                HAnchor::Left,
+                VAnchor::Bottom,
+            ),
+            Self::Left => (
+                VRect::new(0.0, 0.0, 80.0, 480.0),
+                HAnchor::Left,
+                VAnchor::Middle,
+            ),
+            Self::TopLeft => (
+                VRect::new(0.0, 0.0, 128.0, 105.6),
+                HAnchor::Left,
+                VAnchor::Top,
+            ),
         }
+    }
+
+    /// Screen-space rectangle computed via [`VirtualScreen`] (uniform scale, aspect preserved).
+    #[must_use]
+    pub fn screen_rect(self, vs: &VirtualScreen) -> ScreenRect {
+        let (rect, h, v) = self.virtual_rect();
+        vs.to_screen(rect, h, v)
     }
 }
 
@@ -220,22 +259,23 @@ fn spawn_damage_overlay_system(mut commands: Commands, root: Query<Entity, With<
         hud.spawn((
             LowHealthVignette,
             Node {
-                border: UiRect::all(Val::Percent(6.0)),
+                border: UiRect::all(Val::Px(28.0)),
                 ..full()
             },
             BorderColor::all(Color::NONE),
             ZIndex(-1),
         ));
+        let default_vs = VirtualScreen::new(640.0, 480.0, 1.0);
         for sector in DamageSector::ALL {
-            let (l, t, w, h) = sector.rect();
+            let r = sector.screen_rect(&default_vs);
             hud.spawn((
                 sector,
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Percent(l),
-                    top: Val::Percent(t),
-                    width: Val::Percent(w),
-                    height: Val::Percent(h),
+                    left: Val::Px(r.x),
+                    top: Val::Px(r.y),
+                    width: Val::Px(r.w),
+                    height: Val::Px(r.h),
                     border_radius: BorderRadius::all(Val::Percent(50.0)),
                     ..default()
                 },
@@ -250,18 +290,32 @@ fn spawn_damage_overlay_system(mut commands: Commands, root: Query<Entity, With<
 fn update_damage_feedback_system(
     time: Res<Time>,
     cvars: Res<CvarStore>,
+    ui_scale: Res<UiScale>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     mut hud: ResMut<HudViewModel>,
     mut state: ResMut<DamageFeedbackState>,
     mut sounds: MessageWriter<PlaySoundEvent>,
     mut hitmarker: Query<(&mut BorderColor, &mut Visibility), With<HudHitmarker>>,
     mut sectors: Query<
-        (&DamageSector, &mut BackgroundColor),
+        (&DamageSector, &mut Node, &mut BackgroundColor),
         (Without<DamageBlend>, Without<LowHealthVignette>),
     >,
     mut blend: Query<&mut BackgroundColor, (With<DamageBlend>, Without<DamageSector>)>,
-    mut vignette: Query<&mut BorderColor, (With<LowHealthVignette>, Without<HudHitmarker>)>,
+    mut vignette: Query<
+        (&mut Node, &mut BorderColor),
+        (
+            With<LowHealthVignette>,
+            Without<HudHitmarker>,
+            Without<DamageSector>,
+        ),
+    >,
 ) {
     let reg = &cvars.0;
+    let inv = 1.0 / ui_scale.0.max(0.01);
+    let vs = windows
+        .single()
+        .ok()
+        .map(|w| VirtualScreen::new(w.width(), w.height(), 1.0));
     let now = time.elapsed_secs_f64() * 1000.0;
     let bits = reg.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
     for kind in std::mem::take(&mut hud.feedback.hits) {
@@ -308,7 +362,23 @@ fn update_damage_feedback_system(
         0.0
     };
     let active = state.flash_angle.map(DamageSector::from_angle);
-    for (sector, mut bg) in &mut sectors {
+    for (sector, mut node, mut bg) in &mut sectors {
+        if let Some(vs) = &vs {
+            let r = sector.screen_rect(vs);
+            let (left, top, width, height) = (
+                Val::Px(r.x * inv),
+                Val::Px(r.y * inv),
+                Val::Px(r.w * inv),
+                Val::Px(r.h * inv),
+            );
+            if node.left != left || node.top != top || node.width != width || node.height != height
+            {
+                node.left = left;
+                node.top = top;
+                node.width = width;
+                node.height = height;
+            }
+        }
         let a = if active.is_none_or(|s| s == *sector) {
             flash_alpha * 0.6
         } else {
@@ -345,7 +415,13 @@ fn update_damage_feedback_system(
     } else {
         0.0
     };
-    for mut border in &mut vignette {
+    let vignette_border = vs.map(|vs| UiRect::all(Val::Px(vs.px(28.0) * inv)));
+    for (mut node, mut border) in &mut vignette {
+        if let Some(desired) = vignette_border
+            && node.border != desired
+        {
+            node.border = desired;
+        }
         let color = Color::srgba(0.55, 0.0, 0.0, pulse);
         if border.top != color {
             border.set_all(color);
@@ -409,5 +485,26 @@ mod tests {
         assert_eq!(damage_kick(20, 100), 8.0);
         assert_eq!(damage_kick(2, 100), 5.0);
         assert_eq!(damage_kick(50, 20), 10.0);
+    }
+
+    #[test]
+    fn damage_sectors_preserve_aspect_ratio_across_widescreen_viewports() {
+        let vs_4_3 = VirtualScreen::new(1024.0, 768.0, 1.0);
+        let vs_16_9 = VirtualScreen::new(1920.0, 1080.0, 1.0);
+        let vs_21_9 = VirtualScreen::new(2560.0, 1080.0, 1.0);
+
+        for sector in DamageSector::ALL {
+            let r43 = sector.screen_rect(&vs_4_3);
+            let r169 = sector.screen_rect(&vs_16_9);
+            let r219 = sector.screen_rect(&vs_21_9);
+            let expected_aspect = r43.w / r43.h;
+            assert!((r169.w / r169.h - expected_aspect).abs() < 1e-3);
+            assert!((r219.w / r219.h - expected_aspect).abs() < 1e-3);
+        }
+        // Top stays centered on ultrawide, Right stays anchored to the right viewport edge.
+        let top = DamageSector::Top.screen_rect(&vs_21_9);
+        assert!((top.x + top.w * 0.5 - 1280.0).abs() < 1e-2);
+        let right = DamageSector::Right.screen_rect(&vs_21_9);
+        assert!((right.x + right.w - 2560.0).abs() < 1e-2);
     }
 }

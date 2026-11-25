@@ -541,19 +541,26 @@ pub fn scope_reticle_quads(
     q
 }
 
-/// `CG_DrawBinocReticle`.
+/// `CG_DrawBinocReticle` — pillar-boxes the 4:3 `gfx/misc/binocsimple` overlay with black side
+/// masks so the binocular circles stay circular on 16:9 / 21:9 widescreen displays.
 #[must_use]
 pub fn binocular_reticle_quads(w: f32, h: f32, has_image: bool) -> Vec<ReticleQuad> {
     let vs = VirtualScreen::new(w, h, 1.0);
+    let frame = vs.safe_frame();
     let mut q = Vec::new();
     if has_image {
+        if frame.x > 0.0 {
+            q.push(fill(0.0, 0.0, frame.x, h, BLACK));
+            let right = frame.x + frame.w;
+            q.push(fill(right, 0.0, (w - right).max(0.0), h, BLACK));
+        }
+        if frame.y > 0.0 {
+            q.push(fill(frame.x, 0.0, frame.w, frame.y, BLACK));
+            let bottom = frame.y + frame.h;
+            q.push(fill(frame.x, bottom, frame.w, (h - bottom).max(0.0), BLACK));
+        }
         q.push(ReticleQuad {
-            rect: ScreenRect {
-                x: 0.0,
-                y: 0.0,
-                w,
-                h,
-            },
+            rect: frame,
             color: [1.0; 4],
             kind: QuadKind::Image(RETICLE_BINOC),
         });
@@ -1382,17 +1389,33 @@ mod tests {
             false,
         );
         assert!(ring.iter().any(|q| q.kind == QuadKind::Ring));
-        let binoc = binocular_reticle_quads(1280.0, 720.0, true);
-        assert_eq!(
-            binoc[0].rect,
-            ScreenRect {
-                x: 0.0,
-                y: 0.0,
-                w: 1280.0,
-                h: 720.0
+        // Binocular reticle preserves 4:3 aspect with black pillar-box side masks on widescreen.
+        for (vw, vh, expect_masks) in [
+            (1024.0, 768.0, false),
+            (1280.0, 720.0, true),
+            (1920.0, 1080.0, true),
+            (2560.0, 1080.0, true),
+        ] {
+            let binoc = binocular_reticle_quads(vw, vh, true);
+            let img = binoc
+                .iter()
+                .find(|q| q.kind == QuadKind::Image(RETICLE_BINOC))
+                .expect("binoc image quad");
+            assert!((img.rect.w / img.rect.h - 4.0 / 3.0).abs() < 1e-3);
+            assert!((img.rect.h - vh).abs() < 1e-3);
+            assert!((img.rect.x + img.rect.w * 0.5 - vw * 0.5).abs() < 1e-2);
+            if expect_masks {
+                let left = &binoc[0];
+                let right = &binoc[1];
+                assert!((left.rect.w - img.rect.x).abs() < 1e-2);
+                assert!((right.rect.x - (img.rect.x + img.rect.w)).abs() < 1e-2);
+                assert!((right.rect.x + right.rect.w - vw).abs() < 1e-2);
+                assert_eq!(binoc.len(), 11);
+            } else {
+                assert!((img.rect.x).abs() < 1e-3);
+                assert_eq!(binoc.len(), 9);
             }
-        );
-        assert_eq!(binoc.len(), 9);
+        }
         let mortar = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0);
         assert!(mortar.iter().any(|q| matches!(q.kind, QuadKind::Text(..))));
     }

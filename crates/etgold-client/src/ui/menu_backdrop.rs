@@ -120,6 +120,28 @@ pub enum BackdropLayer {
     LogoId,
 }
 
+/// Fits an image with `aspect` (`w / h`) inside `bounds` without distortion, aligned to `(h, v)`.
+#[must_use]
+fn fit_vrect_aspect(bounds: VRect, aspect: f32, h: HAnchor, v: VAnchor) -> VRect {
+    let box_aspect = bounds.w / bounds.h.max(1e-4);
+    let (w, h_dim) = if aspect >= box_aspect {
+        (bounds.w, bounds.w / aspect)
+    } else {
+        (bounds.h * aspect, bounds.h)
+    };
+    let x = match h {
+        HAnchor::Left => bounds.x,
+        HAnchor::Center => bounds.x + (bounds.w - w) * 0.5,
+        HAnchor::Right => bounds.x + (bounds.w - w),
+    };
+    let y = match v {
+        VAnchor::Top => bounds.y,
+        VAnchor::Middle => bounds.y + (bounds.h - h_dim) * 0.5,
+        VAnchor::Bottom => bounds.y + (bounds.h - h_dim),
+    };
+    VRect::new(x, y, w, h_dim)
+}
+
 /// Computes a backdrop layer rectangle (screen units) for an image of `aspect` (w/h).
 #[must_use]
 pub fn backdrop_layer_rect(layer: BackdropLayer, vs: &VirtualScreen, aspect: f32) -> ScreenRect {
@@ -153,10 +175,32 @@ pub fn backdrop_layer_rect(layer: BackdropLayer, vs: &VirtualScreen, aspect: f32
                 h,
             }
         }
-        BackdropLayer::Logo => base.to_screen(LOGO_RECT, HAnchor::Center, VAnchor::Middle),
-        BackdropLayer::LogoSd => base.to_screen(LOGO_SD_RECT, HAnchor::Left, VAnchor::Bottom),
-        BackdropLayer::LogoAtvi => base.to_screen(LOGO_ATVI_RECT, HAnchor::Right, VAnchor::Bottom),
-        BackdropLayer::LogoId => base.to_screen(LOGO_ID_RECT, HAnchor::Right, VAnchor::Bottom),
+        BackdropLayer::Logo => {
+            // Preserve the loaded logo's natural aspect ratio (2:1 stock `et_logo_huge` ->
+            // 400x200 virtual units; 1:1 `etl_logo_huge` -> 200x200 virtual units), centered.
+            const MAX_LOGO_VIRTUAL_WIDTH: f32 = 600.0;
+            let (w, h) = if LOGO_RECT.h * aspect <= MAX_LOGO_VIRTUAL_WIDTH {
+                (LOGO_RECT.h * aspect, LOGO_RECT.h)
+            } else {
+                (MAX_LOGO_VIRTUAL_WIDTH, MAX_LOGO_VIRTUAL_WIDTH / aspect)
+            };
+            let cx = LOGO_RECT.x + LOGO_RECT.w * 0.5;
+            let cy = LOGO_RECT.y + LOGO_RECT.h * 0.5;
+            let rect = VRect::new(cx - w * 0.5, cy - h * 0.5, w, h);
+            base.to_screen(rect, HAnchor::Center, VAnchor::Middle)
+        }
+        BackdropLayer::LogoSd => {
+            let rect = fit_vrect_aspect(LOGO_SD_RECT, aspect, HAnchor::Left, VAnchor::Bottom);
+            base.to_screen(rect, HAnchor::Left, VAnchor::Bottom)
+        }
+        BackdropLayer::LogoAtvi => {
+            let rect = fit_vrect_aspect(LOGO_ATVI_RECT, aspect, HAnchor::Right, VAnchor::Bottom);
+            base.to_screen(rect, HAnchor::Right, VAnchor::Bottom)
+        }
+        BackdropLayer::LogoId => {
+            let rect = fit_vrect_aspect(LOGO_ID_RECT, aspect, HAnchor::Right, VAnchor::Bottom);
+            base.to_screen(rect, HAnchor::Right, VAnchor::Bottom)
+        }
     }
 }
 
@@ -847,6 +891,36 @@ mod tests {
     }
 
     #[test]
+    fn logo_respects_natural_aspect_ratio_across_4_3_16_9_and_21_9() {
+        let viewports = [
+            (1024.0, 768.0),  // 4:3
+            (1280.0, 720.0),  // 16:9
+            (1920.0, 1080.0), // 16:9
+            (2560.0, 1080.0), // 21:9
+        ];
+        for (w, h) in viewports {
+            let vs = VirtualScreen::new(w, h, 1.0);
+            let scale = (w / 640.0).min(h / 480.0);
+
+            // Stock 2:1 `et_logo_huge.tga` (1024x512) -> 400x200 virtual units, centered.
+            let et = backdrop_layer_rect(BackdropLayer::Logo, &vs, 1024.0 / 512.0);
+            assert!((et.w / et.h - 2.0).abs() < 1e-3, "2:1 logo distorted at {w}x{h}");
+            assert!((et.w - 400.0 * scale).abs() < 1e-2);
+            assert!((et.h - 200.0 * scale).abs() < 1e-2);
+            assert!((et.x + et.w * 0.5 - w * 0.5).abs() < 1e-2);
+            assert!((et.y + et.h * 0.5 - h * 0.5).abs() < 1e-2);
+
+            // ET:Legacy 1:1 `etl_logo_huge.tga` (512x512) -> 200x200 virtual units, centered.
+            let etl = backdrop_layer_rect(BackdropLayer::Logo, &vs, 1.0);
+            assert!((etl.w / etl.h - 1.0).abs() < 1e-3, "1:1 logo distorted at {w}x{h}");
+            assert!((etl.w - 200.0 * scale).abs() < 1e-2);
+            assert!((etl.h - 200.0 * scale).abs() < 1e-2);
+            assert!((etl.x + etl.w * 0.5 - w * 0.5).abs() < 1e-2);
+            assert!((etl.y + etl.h * 0.5 - h * 0.5).abs() < 1e-2);
+        }
+    }
+
+    #[test]
     fn corner_company_logos_anchor_to_bottom_edges() {
         let vs = VirtualScreen::new(1920.0, 1080.0, 1.0);
         let sd = backdrop_layer_rect(BackdropLayer::LogoSd, &vs, 1.0);
@@ -855,6 +929,15 @@ mod tests {
         assert!(sd.x < 100.0 && sd.y + sd.h < 1080.0);
         assert!(id.x + id.w > 1820.0);
         assert!(atvi.x + atvi.w <= id.x + 1.0);
+
+        // Non-default aspects on corner logos stay undistorted and within their bounds.
+        let sd_wide = backdrop_layer_rect(BackdropLayer::LogoSd, &vs, 2.0);
+        assert!((sd_wide.w / sd_wide.h - 2.0).abs() < 1e-3);
+        let atvi_2_1 = backdrop_layer_rect(BackdropLayer::LogoAtvi, &vs, 2.0);
+        assert!((atvi_2_1.w / atvi_2_1.h - 2.0).abs() < 1e-3);
+        assert!(atvi_2_1.x + atvi_2_1.w <= id.x + 1.0);
+        let id_wide = backdrop_layer_rect(BackdropLayer::LogoId, &vs, 2.0);
+        assert!((id_wide.w / id_wide.h - 2.0).abs() < 1e-3);
     }
 
     #[test]

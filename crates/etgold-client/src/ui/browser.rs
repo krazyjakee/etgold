@@ -575,10 +575,11 @@ fn render_map_explorer_modal(
                                 egui::CornerRadius::ZERO,
                                 egui_colors::BG_DARK,
                             );
-                            if let Some((tex_id, _)) = levelshot {
+                            if let Some((tex_id, nat_size)) = levelshot {
+                                let dst = fit_rect_preserving_aspect(rect.shrink(1.0), nat_size);
                                 ui.painter().image(
                                     tex_id,
-                                    rect.shrink(1.0),
+                                    dst,
                                     egui::Rect::from_min_max(
                                         egui::pos2(0.0, 0.0),
                                         egui::pos2(1.0, 1.0),
@@ -1582,6 +1583,25 @@ fn trigger_source_refresh(
     }
 }
 
+/// Fits a texture of `natural_size` inside `bounds` while preserving its exact natural aspect
+/// ratio (letterbox / pillar-box `contain` fit) so 4:3, 16:9, and square `_cc` levelshots never
+/// stretch or distort.
+#[must_use]
+pub fn fit_rect_preserving_aspect(bounds: egui::Rect, natural_size: egui::Vec2) -> egui::Rect {
+    if !natural_size.x.is_finite()
+        || !natural_size.y.is_finite()
+        || natural_size.x <= 0.0
+        || natural_size.y <= 0.0
+        || bounds.width() <= 0.0
+        || bounds.height() <= 0.0
+    {
+        return bounds;
+    }
+    let scale = (bounds.width() / natural_size.x).min(bounds.height() / natural_size.y);
+    let size = egui::vec2(natural_size.x * scale, natural_size.y * scale);
+    egui::Rect::from_center_size(bounds.center(), size)
+}
+
 fn render_preview_pane(
     ui: &mut egui::Ui,
     textures: &BrowserTextures,
@@ -1597,10 +1617,11 @@ fn render_preview_pane(
             egui::CornerRadius::ZERO,
             egui_colors::ET_WINDOW_INGAME_BG,
         );
-        if let Some((tex_id, _)) = textures.preview_levelshot {
+        if let Some((tex_id, nat_size)) = textures.preview_levelshot {
+            let dst = fit_rect_preserving_aspect(rect.shrink(1.0), nat_size);
             ui.painter().image(
                 tex_id,
-                rect.shrink(1.0),
+                dst,
                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
@@ -3332,5 +3353,28 @@ mod tests {
             UiScreen::InGame
         );
         assert!(!app.world().resource::<MapExplorerState>().open);
+    }
+
+    #[test]
+    fn levelshot_preview_preserves_4_3_16_9_and_square_cc_aspect_ratios() {
+        let bounds = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(200.0, 124.0));
+
+        // 4:3 levelshot (512x384) fits height and pillar-boxes cleanly.
+        let r43 = fit_rect_preserving_aspect(bounds, egui::vec2(512.0, 384.0));
+        assert!((r43.width() / r43.height() - 4.0 / 3.0).abs() < 1e-3);
+        assert!(r43.width() <= bounds.width() + 1e-3 && r43.height() <= bounds.height() + 1e-3);
+        assert!((r43.center() - bounds.center()).length() < 1e-3);
+
+        // 16:9 levelshot (1280x720) fits width and letter-boxes cleanly.
+        let r169 = fit_rect_preserving_aspect(bounds, egui::vec2(1280.0, 720.0));
+        assert!((r169.width() / r169.height() - 16.0 / 9.0).abs() < 1e-3);
+        assert!(r169.width() <= bounds.width() + 1e-3 && r169.height() <= bounds.height() + 1e-3);
+        assert!((r169.center() - bounds.center()).length() < 1e-3);
+
+        // Square 1:1 `_cc` command-map fallback stays exact square instead of stretching.
+        let r_cc = fit_rect_preserving_aspect(bounds, egui::vec2(512.0, 512.0));
+        assert!((r_cc.width() - r_cc.height()).abs() < 1e-3);
+        assert!((r_cc.height() - 124.0).abs() < 1e-3);
+        assert!((r_cc.center() - bounds.center()).length() < 1e-3);
     }
 }

@@ -6,8 +6,14 @@
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 
+use crate::render::MapVfsResource;
+use crate::ui::browser::fit_rect_preserving_aspect;
 use crate::ui::state::UiScreen;
-use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
+    label_quake_colored,
+};
+use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded};
 
 /// Handshake / loading stage shown on the connecting screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -197,14 +203,43 @@ impl Plugin for ConnectionUiPlugin {
     }
 }
 
+/// Normalized loading progress `[0.0, 1.0]` for the ET:Legacy connecting progress bar.
+#[must_use]
+pub fn stage_progress(stage: Option<ConnectStage>) -> f32 {
+    let Some(cur) = stage else {
+        return 0.0;
+    };
+    let idx = ConnectStage::ALL
+        .iter()
+        .position(|s| *s == cur)
+        .unwrap_or(0);
+    (idx + 1) as f32 / ConnectStage::ALL.len() as f32
+}
+
 /// Draws the connecting / loading screen and the connection dialogs.
+#[allow(clippy::too_many_arguments)]
 pub fn render_connection_ui_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     mut state: ResMut<ConnectionUiState>,
+    vfs: Option<Res<MapVfsResource>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    mut ui_images: Option<ResMut<UiVfsImages>>,
     mut actions: MessageWriter<ConnectionUiAction>,
     mut levelshot: Local<Option<(String, egui::TextureHandle)>>,
 ) {
+    // Resolve VFS map levelshot before borrowing `ctx_mut()` so we can register its egui texture.
+    let mut vfs_levelshot: Option<(egui::TextureId, egui::Vec2)> = None;
+    if *screen.get() == UiScreen::Connecting
+        && state.levelshot.is_none()
+        && !state.map.is_empty()
+        && let (Some(vfs), Some(images), Some(ui_images)) =
+            (vfs.as_deref(), images.as_deref_mut(), ui_images.as_deref_mut())
+        && let Some(key) = ensure_levelshot_loaded(&vfs.vfs, &state.map, images, ui_images)
+    {
+        vfs_levelshot = egui_texture(&mut contexts, ui_images, &key);
+    }
+
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -221,11 +256,12 @@ pub fn render_connection_ui_system(
             );
             *levelshot = Some((img.map.clone(), handle));
         }
-        let texture = levelshot
+        let preview_tex: Option<(egui::TextureId, egui::Vec2)> = levelshot
             .as_ref()
             .filter(|(map, _)| *map == state.map)
-            .map(|(_, h)| h.clone());
-        if render_connecting_screen(ctx, &state, texture.as_ref()) {
+            .map(|(_, h)| (h.id(), h.size_vec2()))
+            .or(vfs_levelshot);
+        if render_connecting_screen(ctx, &state, preview_tex) {
             actions.write(ConnectionUiAction::Abort);
         }
     }
@@ -245,61 +281,118 @@ pub fn render_connection_ui_system(
 fn render_connecting_screen(
     ctx: &egui::Context,
     state: &ConnectionUiState,
-    levelshot: Option<&egui::TextureHandle>,
+    levelshot: Option<(egui::TextureId, egui::Vec2)>,
 ) -> bool {
     let mut abort = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    // Full-screen backdrop (egui 0.36 panels only nest inside a `Ui`).
     let screen = ctx.content_rect();
-    egui::Area::new(egui::Id::new("etgold_connecting_screen"))
+    egui::Area::new(egui::Id::new("etgold_connecting_backdrop"))
         .fixed_pos(screen.min)
         .order(egui::Order::Background)
+        .interactable(false)
         .show(ctx, |ui| {
-            ui.painter().rect_filled(screen, 0.0, egui_colors::BG_DARK);
+            ui.painter()
+                .rect_filled(screen, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
             ui.set_min_size(screen.size());
-            ui.set_max_width(screen.width());
-            ui.add_space(24.0);
-            ui.vertical_centered(|ui| {
+        });
+
+    let panel_w = (screen.width() - 48.0).clamp(480.0, 780.0);
+    egui::Window::new("CONNECTING")
+        .id(egui::Id::new("etgold_connecting_screen"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .fixed_width(panel_w)
+        .show(ctx, |ui| {
+            et_titlebar(ui, "CONNECTING", |ui| {
                 ui.label(
-                    egui::RichText::new("CONNECTING")
-                        .size(26.0)
-                        .strong()
+                    egui::RichText::new(format!("{:.0}s", state.elapsed_secs))
+                        .monospace()
+                        .size(12.0)
                         .color(egui_colors::ACCENT_GOLD),
                 );
+            });
+            ui.add_space(6.0);
+
+            et_subwindow(ui, "SERVER", |ui| {
                 if state.hostname.is_empty() {
-                    ui.label(egui::RichText::new(&state.server).strong());
+                    ui.label(
+                        egui::RichText::new(&state.server)
+                            .strong()
+                            .color(egui_colors::TEXT_PARCHMENT),
+                    );
                 } else {
                     label_quake_colored(ui, &state.hostname);
                     ui.label(
                         egui::RichText::new(&state.server)
                             .monospace()
+                            .size(11.5)
                             .color(egui_colors::TEXT_MUTED),
                     );
                 }
             });
-            ui.add_space(12.0);
-            ui.horizontal_top(|ui| {
-                if let Some(tex) = levelshot {
-                    let width = 384.0_f32.min(ui.available_width() * 0.5);
-                    let size = tex.size_vec2();
-                    let height = width * size.y / size.x.max(1.0);
-                    ui.image((tex.id(), egui::vec2(width, height)));
-                    ui.add_space(16.0);
-                }
-                ui.vertical(|ui| {
-                    if !state.map.is_empty() {
-                        let title = if state.map_title.is_empty() {
-                            state.map.clone()
+            ui.add_space(6.0);
+
+            ui.columns(2, |cols| {
+                // Left: ET:Legacy map levelshot preview box (aspect preserved).
+                let map_header = if state.map.is_empty() {
+                    "MAP PREVIEW".to_owned()
+                } else {
+                    format!("MAP — {}", state.map.to_ascii_uppercase())
+                };
+                et_subwindow(&mut cols[0], &map_header, |ui| {
+                    let preview_w = ui.available_width().max(180.0);
+                    let preview_h = (preview_w * 0.72).clamp(140.0, 240.0);
+                    let (rect, _) = ui.allocate_exact_size(
+                        egui::vec2(preview_w, preview_h),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::ZERO,
+                        egui_colors::BG_DARK,
+                    );
+                    if let Some((tex_id, nat_size)) = levelshot {
+                        let dst = fit_rect_preserving_aspect(rect.shrink(1.0), nat_size);
+                        ui.painter().image(
+                            tex_id,
+                            dst,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                    } else {
+                        let label = if state.map.is_empty() {
+                            "AWAITING MAP INFO"
                         } else {
-                            format!("{} ({})", state.map_title, state.map)
+                            state.map.as_str()
                         };
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            label,
+                            egui::FontId::monospace(12.5),
+                            egui_colors::TEXT_MUTED,
+                        );
+                    }
+                    ui.painter().rect_stroke(
+                        rect,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+                        egui::StrokeKind::Inside,
+                    );
+                    if !state.map_title.is_empty() {
+                        ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new(title)
-                                .size(18.0)
+                            egui::RichText::new(&state.map_title)
                                 .strong()
                                 .color(egui_colors::TEXT_PARCHMENT),
                         );
-                        ui.add_space(6.0);
                     }
+                });
+
+                // Right: Connection stages + ET:Legacy loading progress bar + briefing.
+                et_subwindow(&mut cols[1], "LOADING STATUS", |ui| {
                     for stage in ConnectStage::ALL {
                         let (mark, color) = match state.stage {
                             Some(cur) if cur == stage => ("▶", egui_colors::ACCENT_GOLD),
@@ -309,31 +402,71 @@ fn render_connecting_screen(
                         ui.label(
                             egui::RichText::new(format!("{mark} {}", stage.label()))
                                 .monospace()
+                                .size(12.0)
                                 .color(color),
                         );
                     }
-                    ui.label(
-                        egui::RichText::new(format!("{:.0}s", state.elapsed_secs))
-                            .monospace()
-                            .color(egui_colors::TEXT_MUTED),
+                    ui.add_space(8.0);
+                    let frac = stage_progress(state.stage);
+                    let bar_w = ui.available_width().max(120.0);
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(bar_w, 16.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        bar_rect,
+                        egui::CornerRadius::ZERO,
+                        egui_colors::BG_DARK,
                     );
-                    if !state.briefing.is_empty() {
-                        ui.add_space(10.0);
-                        ui.label(egui::RichText::new("BRIEFING").strong());
+                    let fill_rect = egui::Rect::from_min_size(
+                        bar_rect.min,
+                        egui::vec2(bar_rect.width() * frac, bar_rect.height()),
+                    );
+                    ui.painter().rect_filled(
+                        fill_rect,
+                        egui::CornerRadius::ZERO,
+                        egui_colors::ET_HEADER_OLIVE,
+                    );
+                    let accent_bar = egui::Rect::from_min_size(
+                        egui::pos2(bar_rect.min.x, bar_rect.max.y - 2.0),
+                        egui::vec2(bar_rect.width() * frac, 2.0),
+                    );
+                    ui.painter().rect_filled(
+                        accent_bar,
+                        egui::CornerRadius::ZERO,
+                        egui_colors::ACCENT_GOLD,
+                    );
+                    ui.painter().rect_stroke(
+                        bar_rect,
+                        egui::CornerRadius::ZERO,
+                        egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+                        egui::StrokeKind::Inside,
+                    );
+                    let status_text = state
+                        .stage
+                        .map_or("Initializing...", ConnectStage::label);
+                    ui.painter().text(
+                        bar_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        format!("{} ({:.0}%)", status_text, frac * 100.0),
+                        egui::FontId::monospace(10.5),
+                        egui_colors::TEXT_PARCHMENT,
+                    );
+                });
+
+                if !state.briefing.is_empty() {
+                    cols[1].add_space(6.0);
+                    et_subwindow(&mut cols[1], "BRIEFING", |ui| {
                         egui::ScrollArea::vertical()
-                            .max_height(220.0)
+                            .max_height(140.0)
                             .show(ui, |ui| {
                                 label_quake_colored(ui, &state.briefing);
                             });
-                    }
-                });
+                    });
+                }
             });
-            ui.add_space(16.0);
+
+            ui.add_space(10.0);
             ui.vertical_centered(|ui| {
-                if ui
-                    .add(egui::Button::new("ABORT (ESC)").fill(egui_colors::ACCENT_CRIMSON))
-                    .clicked()
-                {
+                if et_cancel_button(ui, "ABORT (ESC)", egui::vec2(160.0, 26.0)).clicked() {
                     abort = true;
                 }
             });
@@ -353,69 +486,90 @@ fn render_dialog(
         ConnectionDialog::Password { .. } => "PASSWORD REQUIRED".to_owned(),
         ConnectionDialog::Redirect { .. } => "SERVER FULL".to_owned(),
     };
-    egui::Window::new(title)
+    egui::Window::new(title.as_str())
         .id(egui::Id::new("connection_dialog"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
         .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_width(420.0)
-        .show(ctx, |ui| match dialog {
-            ConnectionDialog::Error { message, .. } => {
-                label_quake_colored(ui, message);
-                ui.add_space(10.0);
-                if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        .default_width(440.0)
+        .show(ctx, |ui| {
+            et_titlebar(ui, &title, |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
                     close = true;
                 }
-            }
-            ConnectionDialog::Password {
-                server,
-                message,
-                input,
-            } => {
-                if !message.is_empty() {
-                    ui.label(egui::RichText::new(&*message).color(egui_colors::ACCENT_CRIMSON));
+            });
+            ui.add_space(8.0);
+            match dialog {
+                ConnectionDialog::Error { message, .. } => {
+                    label_quake_colored(ui, message);
+                    ui.add_space(10.0);
+                    if et_primary_button(ui, "OK", egui::vec2(96.0, 24.0)).clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        close = true;
+                    }
                 }
-                ui.label(format!("Enter the password for {server}:"));
-                let resp = ui.add(
-                    egui::TextEdit::singleline(input)
-                        .password(true)
-                        .desired_width(260.0),
-                );
-                resp.request_focus();
-                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.horizontal(|ui| {
-                    if ui.button("Connect").clicked() || enter {
-                        action = Some(ConnectionUiAction::Connect {
-                            server: server.clone(),
-                            password: Some(input.clone()),
-                        });
-                        close = true;
+                ConnectionDialog::Password {
+                    server,
+                    message,
+                    input,
+                } => {
+                    if !message.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&*message).color(egui_colors::ACCENT_CRIMSON),
+                        );
                     }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
-            }
-            ConnectionDialog::Redirect { target } => {
-                ui.label("The server is full and redirects you to:");
-                ui.label(egui::RichText::new(&*target).monospace().strong());
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Connect").clicked() {
-                        let (server, password) = target
-                            .split_once('/')
-                            .map_or((target.as_str(), None), |(s, p)| (s, Some(p.to_owned())));
-                        action = Some(ConnectionUiAction::Connect {
-                            server: server.to_owned(),
-                            password,
-                        });
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close = true;
-                    }
-                });
+                    ui.label(format!("Enter the password for {server}:"));
+                    ui.add_space(4.0);
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(input)
+                            .password(true)
+                            .desired_width(280.0),
+                    );
+                    resp.request_focus();
+                    let enter =
+                        resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked()
+                            || enter
+                        {
+                            action = Some(ConnectionUiAction::Connect {
+                                server: server.clone(),
+                                password: Some(input.clone()),
+                            });
+                            close = true;
+                        }
+                        if et_cancel_button(ui, "CANCEL", egui::vec2(92.0, 24.0)).clicked() {
+                            close = true;
+                        }
+                    });
+                }
+                ConnectionDialog::Redirect { target } => {
+                    ui.label("The server is full and redirects you to:");
+                    ui.label(egui::RichText::new(&*target).monospace().strong());
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if et_primary_button(ui, "CONNECT", egui::vec2(104.0, 24.0)).clicked() {
+                            let (server, password) = target
+                                .split_once('/')
+                                .map_or((target.as_str(), None), |(s, p)| {
+                                    (s, Some(p.to_owned()))
+                                });
+                            action = Some(ConnectionUiAction::Connect {
+                                server: server.to_owned(),
+                                password,
+                            });
+                            close = true;
+                        }
+                        if et_cancel_button(ui, "CANCEL", egui::vec2(92.0, 24.0)).clicked() {
+                            close = true;
+                        }
+                    });
+                }
             }
         });
     (close, action)
@@ -475,5 +629,17 @@ mod tests {
             connect_target("et://[::1]:27960/old", Some("new")),
             "et://[::1]:27960/new"
         );
+    }
+
+    #[test]
+    fn stage_progress_advances_monotonically_to_one() {
+        assert_eq!(stage_progress(None), 0.0);
+        let mut prev = 0.0;
+        for stage in ConnectStage::ALL {
+            let p = stage_progress(Some(stage));
+            assert!(p > prev && p <= 1.0);
+            prev = p;
+        }
+        assert!((prev - 1.0).abs() < 1e-4);
     }
 }

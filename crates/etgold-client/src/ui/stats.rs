@@ -21,7 +21,10 @@ use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
 use crate::ui::command_map::register_local_command;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::state::{UiOverlays, UiScreen};
-use crate::ui::theme::{egui_colors, label_quake_colored, monospace_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_compact_titlebar, et_ingame_frame, label_quake_colored,
+    monospace_quake_colored,
+};
 
 /// A reliable server command line as received (`CL_GetServerCommand`), for UI-side parsers.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
@@ -661,13 +664,6 @@ pub fn parse_stats_server_commands_system(
     }
 }
 
-fn overlay_frame() -> egui::Frame {
-    egui::Frame::default()
-        .fill(egui::Color32::from_rgba_unmultiplied(0x16, 0x1b, 0x15, 225))
-        .stroke(egui::Stroke::new(1.0, egui_colors::BORDER_GUNMETAL))
-        .inner_margin(egui::Margin::same(8))
-}
-
 /// Draws the `+stats`, `+topshots` and `+objectives` hold-to-show windows.
 pub fn render_stats_overlays_system(
     mut contexts: EguiContexts,
@@ -694,8 +690,10 @@ pub fn render_stats_overlays_system(
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
-                overlay_frame().show(ui, |ui| match &stats.gamestats {
+                et_ingame_frame().show(ui, |ui| match &stats.gamestats {
                     None => {
+                        et_compact_titlebar(ui, "STATS", |_| {});
+                        ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new("Waiting for stats...")
                                 .color(egui_colors::TEXT_MUTED),
@@ -712,12 +710,9 @@ pub fn render_stats_overlays_system(
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
-                overlay_frame().show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("TOPSHOTS")
-                            .strong()
-                            .color(egui_colors::ACCENT_GOLD),
-                    );
+                et_ingame_frame().show(ui, |ui| {
+                    et_compact_titlebar(ui, "TOPSHOTS", |_| {});
+                    ui.add_space(4.0);
                     egui::Grid::new("topshots_grid")
                         .striped(true)
                         .show(ui, |ui| {
@@ -760,12 +755,9 @@ pub fn render_stats_overlays_system(
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
-                overlay_frame().show(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new("OBJECTIVES")
-                            .strong()
-                            .color(egui_colors::ACCENT_GOLD),
-                    );
+                et_ingame_frame().show(ui, |ui| {
+                    et_compact_titlebar(ui, "OBJECTIVES", |_| {});
+                    ui.add_space(4.0);
                     if !state.match_info.map_message.is_empty() {
                         label_quake_colored(ui, &state.match_info.map_message);
                     }
@@ -790,26 +782,29 @@ pub fn render_stats_overlays_system(
 }
 
 fn render_player_stats(ui: &mut egui::Ui, state: &CGameState, gs: &PlayerStats) {
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("STATS:")
-                .strong()
-                .color(egui_colors::ACCENT_GOLD),
-        );
-        label_quake_colored(ui, &player_name(state, gs.client));
+    et_compact_titlebar(ui, "PLAYER STATS", |ui| {
         ui.label(
             egui::RichText::new(format!(
-                "({} round{})",
+                "{} round{}",
                 gs.rounds,
                 if gs.rounds == 1 { "" } else { "s" }
             ))
+            .size(11.0)
             .color(egui_colors::TEXT_MUTED),
         );
     });
-    ui.label(
-        egui::RichText::new(format!("{}  {} XP", player_rank(state, gs.client), gs.xp()))
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        label_quake_colored(ui, &player_name(state, gs.client));
+        ui.label(
+            egui::RichText::new(format!(
+                "•  {}  •  {} XP",
+                player_rank(state, gs.client),
+                gs.xp()
+            ))
             .color(egui_colors::TEXT_PARCHMENT),
-    );
+        );
+    });
     ui.separator();
     egui::Grid::new("stats_weapons")
         .striped(true)
