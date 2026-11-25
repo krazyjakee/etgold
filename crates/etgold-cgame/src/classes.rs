@@ -548,16 +548,16 @@ pub mod entity_types {
     pub const ET_SMOKER: i32 = 42;
     /// Entity flag: player downed waiting for Medic (`EF_DEAD = 0x1`).
     pub const EF_DEAD: i32 = 0x0000_0001;
-    /// Powerup slot: Covert Ops disguised uniform (`PW_OPS_DISGUISED = 1`).
-    pub const PW_OPS_DISGUISED: usize = 1;
-    /// Cursor hint: pliers disarm (`HINT_DISARM = 7`).
-    pub const HINT_DISARM: i32 = 7;
-    /// Cursor hint: build/repair (`HINT_BUILD = 8`).
-    pub const HINT_BUILD: i32 = 8;
-    /// Cursor hint: constructible (`HINT_CONSTRUCTIBLE = 9`).
-    pub const HINT_CONSTRUCTIBLE: i32 = 9;
-    /// Cursor hint: dynamite (`HINT_DYNAMITE = 10`).
-    pub const HINT_DYNAMITE: i32 = 10;
+    /// Powerup slot: Covert Ops disguised uniform (`PW_OPS_DISGUISED = 7`).
+    pub const PW_OPS_DISGUISED: usize = 7;
+    /// Cursor hint: pliers disarm (`HINT_DISARM = 39`).
+    pub const HINT_DISARM: i32 = 39;
+    /// Cursor hint: build/repair (`HINT_BUILD = 38`).
+    pub const HINT_BUILD: i32 = 38;
+    /// Cursor hint: constructible (`HINT_CONSTRUCTIBLE = 42`).
+    pub const HINT_CONSTRUCTIBLE: i32 = 42;
+    /// Cursor hint: dynamite (`HINT_DYNAMITE = 41`).
+    pub const HINT_DYNAMITE: i32 = 41;
 }
 
 /// Parameters for refreshing [`ClassSpecificState`] from the current frame's snapshot.
