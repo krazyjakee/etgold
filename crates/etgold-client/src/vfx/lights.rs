@@ -4,6 +4,7 @@
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::render::SkyPortalCamera;
 use crate::vfx::particles::VfxQuality;
 
 /// Smooth exponential decay constant (`exp(-4.60517) ≈ 0.01` at `elapsed == duration`).
@@ -315,7 +316,7 @@ pub fn sync_light_budget_from_quality(
     mut commands: Commands,
     quality: Res<VfxQuality>,
     mut pool: ResMut<CombatLightPool>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>)>,
 ) {
     if !quality.is_changed() {
         return;
@@ -336,7 +337,7 @@ pub fn handle_combat_light_events(
     mut commands: Commands,
     mut events: MessageReader<SpawnCombatLightEvent>,
     mut pool: ResMut<CombatLightPool>,
-    cameras: Query<&GlobalTransform, With<Camera3d>>,
+    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>)>,
 ) {
     let viewer_pos = cameras
         .iter()
