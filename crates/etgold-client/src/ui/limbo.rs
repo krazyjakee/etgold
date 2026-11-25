@@ -1,28 +1,72 @@
-//! Limbo Menu & Interactive Tactical Command Map (`L` key — Issue #32).
+//! Limbo Menu & Interactive Tactical Command Map (`L` key — Issues #32, #94).
+//!
+//! While connected the command map is the real `levelshots/<map>_cc` image projected with the
+//! worldspawn mapcoords ([`crate::ui::command_map`]), with live objectives, teammates and this
+//! team's spawn flags; clicking a flag (or a spawn button) runs `setspawnpt N`. Offline (no
+//! live cgame) the procedural mock map from the view-model is shown.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
+use etgold_cgame::{CGameState, Team as CgTeam};
 
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::input::ConsoleCommandEvent;
+use crate::ui::command_map::{
+    CommandMapData, LiveMapView, MapTextures, collect_map_icons, limbo_command_map,
+};
+use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::state::{
     LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, Team, UiOverlays, UiScreen,
 };
 use crate::ui::theme::egui_colors;
 
+/// Live command map inputs for one frame.
+struct LiveMap<'a> {
+    state: &'a CGameState,
+    live: LiveMapView,
+    fireteam: Vec<i32>,
+    data: &'a CommandMapData,
+    textures: MapTextures,
+}
+
 /// Renders the Limbo Menu overlay (`L`) with Team, Class, Weapon, and interactive Command Map.
+#[allow(clippy::too_many_arguments)]
 pub fn render_limbo_menu_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     mut overlays: ResMut<UiOverlays>,
     mut limbo: ResMut<LimboViewModel>,
     mut actions: MessageWriter<LimboActionEvent>,
+    session: Res<ClientGameSession>,
+    frame: Res<LiveFrame>,
+    map: Res<CommandMapData>,
+    fireteams: Res<FireteamTable>,
+    mut console_cmds: MessageWriter<ConsoleCommandEvent>,
 ) {
     if *screen.get() != UiScreen::InGame || !overlays.show_limbo {
         return;
     }
 
+    let live_map = frame.active.then(|| {
+        let state = &session.cgame.state;
+        let live = LiveMapView::from_session(&session);
+        let fireteam = fireteam_of(&fireteams.fireteams(state), live.local_client)
+            .map(|f| f.members.clone())
+            .unwrap_or_default();
+        LiveMap {
+            state,
+            live,
+            fireteam,
+            data: &map,
+            textures: MapTextures::register(&mut contexts, &map),
+        }
+    });
+
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    let mut spawn_cmd: Option<u32> = None;
 
     let mut close_limbo = false;
 
@@ -75,13 +119,56 @@ pub fn render_limbo_menu_system(
                 render_loadout_column(&mut cols[0], &mut limbo, &mut actions);
 
                 // RIGHT COLUMN: Interactive Command Map with clickable spawn pins
-                render_command_map_column(&mut cols[1], &mut limbo, &mut actions);
+                match &live_map {
+                    Some(live) => spawn_cmd = render_live_command_map(&mut cols[1], live, &limbo),
+                    None => render_command_map_column(&mut cols[1], &mut limbo, &mut actions),
+                }
             });
         });
+
+    if let Some(id) = spawn_cmd {
+        limbo.selected_spawn_id = id;
+        actions.write(LimboActionEvent::SelectSpawn(id));
+        console_cmds.write(ConsoleCommandEvent(format!("setspawnpt {id}")));
+    }
 
     if close_limbo {
         overlays.show_limbo = false;
     }
+}
+
+/// Live command map (`CG_DrawMap` interactive) + spawn buttons. Returns the spawn to select.
+fn render_live_command_map(ui: &mut egui::Ui, map: &LiveMap<'_>, limbo: &LimboViewModel) -> Option<u32> {
+    ui.label(
+        egui::RichText::new("4. COMMAND MAP — CLICK SPAWNPOINT")
+            .strong()
+            .color(egui_colors::ACCENT_GOLD),
+    );
+    let side = ui.available_width().min(400.0).max(160.0);
+    let icons = collect_map_icons(map.state, &map.live, &map.fireteam, true, true);
+    let coords = map.data.effective_coords(map.state);
+    let mut picked = limbo_command_map(ui, egui::vec2(side, side), coords.as_ref(), &map.textures, &icons)
+        .map(u32::from);
+
+    ui.add_space(6.0);
+    let selected = u32::from(map.state.limbo.selected_spawn_point);
+    let spectator = matches!(map.live.team, CgTeam::Spectator | CgTeam::Free);
+    ui.horizontal_wrapped(|ui| {
+        if ui.selectable_label(selected == 0, "Auto Spawn (0)").clicked() {
+            picked = Some(0);
+        }
+        for s in map.state.spawn_points.values() {
+            if !s.active || (!spectator && s.team != map.live.team) {
+                continue;
+            }
+            let id = u32::from(s.index);
+            let label = format!("#{id} {}", etgold_cvar::strip_colors(&s.name));
+            if ui.selectable_label(selected == id || limbo.selected_spawn_id == id && selected == 0, label).clicked() {
+                picked = Some(id);
+            }
+        }
+    });
+    picked
 }
 
 fn render_loadout_column(

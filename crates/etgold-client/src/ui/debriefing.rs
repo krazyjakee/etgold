@@ -1,0 +1,799 @@
+//! End-of-round debriefing & map vote (#97, ET:Legacy `cg_debriefing.c`).
+//!
+//! At intermission the client requests `impt`, `impkd`, `imwa`, `imws <cid>` (and on map-vote
+//! servers `immaplist`, `immaphistory`, `imvotetally`) one per second like
+//! `CG_Debriefing_InfoRequests`, parses the replies and `CS_ENDGAME_STATS` awards, and shows a
+//! debriefing window: team result & campaign progress, the player list (XP, kills, deaths,
+//! accuracy, time), per-player weapon stats, awards, and the map vote (`mapvote <id>` /
+//! `mapvote <a> <b> <c>`). `cg_autoAction & 4` requests a `statsdump` once per intermission.
+
+use std::collections::BTreeMap;
+
+use bevy::prelude::*;
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
+use etgold_cgame::{CGameState, CS_SERVERINFO, GameStateKind, Team as CgTeam, rank_title};
+use etgold_cvar::{CmdArgs, InfoString};
+
+use crate::bridge::ClientGameSession;
+use crate::cmd::ForwardToServerCommand;
+use crate::input::InputState;
+use crate::ui::fireteam::FireteamUiState;
+use crate::ui::state::{CvarStore, UiScreen};
+use crate::ui::stats::{StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump};
+use crate::ui::theme::{egui_colors, label_quake_colored};
+
+/// `CS_ENDGAME_STATS`.
+pub const CS_ENDGAME_STATS: u16 = 37;
+/// `GT_WOLF_CAMPAIGN`.
+pub const GT_WOLF_CAMPAIGN: i32 = 4;
+/// `GT_WOLF_MAPVOTE`.
+pub const GT_WOLF_MAPVOTE: i32 = 6;
+/// `cg_autoAction` bit: dump stats at intermission (`AA_STATSDUMP`).
+pub const AA_STATSDUMP: i32 = 4;
+
+/// `awardNames[]` (ET:Legacy, `FEATURE_RATING` build: 22 entries).
+pub const AWARD_NAMES: [&str; 22] = [
+    "Highest Ranking Officer",
+    "Highest Skill Rating",
+    "Highest Experience Points",
+    "Most Highly Decorated",
+    "Highest Fragger",
+    "Most Assists",
+    "Highest Battle Sense",
+    "Best Engineer",
+    "Best Medic",
+    "Best Field Ops",
+    "Highest Light Weapons",
+    "Best Soldier",
+    "Best Covert Ops",
+    "Highest Accuracy",
+    "Highest Headshots Percentage",
+    "Best Survivor",
+    "Most Damage Given",
+    "Most Gibs",
+    "Most Selfkills",
+    "Most Deaths",
+    "I Ain't Got No Friends Award",
+    "Welcome Newbie! Award",
+];
+
+fn atoi(s: &str) -> i32 {
+    etgold_cgame::objectives::c_atoi(s)
+}
+
+fn atof(s: &str) -> f32 {
+    s.trim().parse().unwrap_or_else(|_| atoi(s) as f32)
+}
+
+/// One `CS_ENDGAME_STATS` award: `<client> <value> <team>`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AwardEntry {
+    /// Award title.
+    pub title: &'static str,
+    /// Winner slot (`-1` = nobody).
+    pub client: i32,
+    /// Award value.
+    pub value: f32,
+    /// Winner team.
+    pub team: CgTeam,
+}
+
+/// `CG_Debriefing_ParseAwards`: triples in award order. 22 triples = rating build, else the
+/// "Highest Skill Rating" award is absent.
+#[must_use]
+pub fn parse_endgame_awards(cs: &str) -> Vec<AwardEntry> {
+    let toks: Vec<&str> = cs.split_whitespace().collect();
+    let count = toks.len() / 3;
+    let names: Vec<&'static str> = if count >= AWARD_NAMES.len() {
+        AWARD_NAMES.to_vec()
+    } else {
+        AWARD_NAMES.iter().copied().filter(|n| *n != "Highest Skill Rating").collect()
+    };
+    toks.chunks_exact(3)
+        .zip(names)
+        .map(|(t, title)| AwardEntry {
+            title,
+            client: atoi(t[0]),
+            value: atof(t[1]),
+            team: CgTeam::from_i32(atoi(t[2])),
+        })
+        .collect()
+}
+
+/// Award row ready for display.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AwardRow {
+    /// Award title.
+    pub title: &'static str,
+    /// Winner name (color codes).
+    pub winner: String,
+    /// `(value)` text, empty when the value is not positive.
+    pub detail: String,
+    /// Winner team.
+    pub team: CgTeam,
+}
+
+/// Awards that have a winner, with `CG_Debriefing_ParseAwards` value formatting.
+#[must_use]
+pub fn select_awards(entries: &[AwardEntry], state: &CGameState) -> Vec<AwardRow> {
+    entries
+        .iter()
+        .filter(|a| a.client >= 0)
+        .filter_map(|a| {
+            let winner = state.players.get(&a.client)?.name.clone();
+            let detail = if a.value <= 0.0 {
+                String::new()
+            } else if a.value.fract() == 0.0 {
+                format!("({})", a.value as i64)
+            } else {
+                format!("({:.2})", a.value)
+            };
+            Some(AwardRow {
+                title: a.title,
+                winner,
+                detail,
+                team: a.team,
+            })
+        })
+        .collect()
+}
+
+/// `impkd0` / `impkd1` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct KillStats {
+    /// Kills.
+    pub kills: i32,
+    /// Kill assists.
+    pub assists: i32,
+    /// Deaths.
+    pub deaths: i32,
+    /// Gibs.
+    pub gibs: i32,
+    /// Self kills.
+    pub self_kills: i32,
+    /// Team kills.
+    pub team_kills: i32,
+    /// Team gibs.
+    pub team_gibs: i32,
+}
+
+/// `imwa`: `(accuracy, headshot %)` per client slot.
+#[must_use]
+pub fn parse_imwa(args: &CmdArgs) -> Vec<(i32, (f32, f32))> {
+    let n = args.argc().saturating_sub(1) / 2;
+    (0..n)
+        .map(|i| (i as i32, (atof(args.argv(i * 2 + 1)), atof(args.argv(i * 2 + 2)))))
+        .collect()
+}
+
+/// `impt`: `(time axis, time allies, time played)` per client slot.
+#[must_use]
+pub fn parse_impt(args: &CmdArgs) -> Vec<(i32, (i32, i32, i32))> {
+    let n = args.argc().saturating_sub(1) / 3;
+    (0..n)
+        .map(|i| {
+            let v = |k: usize| atoi(args.argv(i * 3 + k));
+            (i as i32, (v(1), v(2), v(3)))
+        })
+        .collect()
+}
+
+/// `impkd0` (first half of the slots) / `impkd1` (second half): 7 values per slot.
+#[must_use]
+pub fn parse_impkd(args: &CmdArgs, second_half: bool) -> Vec<(i32, KillStats)> {
+    let n = args.argc().saturating_sub(1) / 7;
+    let base = if second_half { n } else { 0 };
+    (0..n)
+        .map(|j| {
+            let v = |k: usize| atoi(args.argv(j * 7 + k));
+            (
+                (base + j) as i32,
+                KillStats {
+                    kills: v(1),
+                    assists: v(2),
+                    deaths: v(3),
+                    gibs: v(4),
+                    self_kills: v(5),
+                    team_kills: v(6),
+                    team_gibs: v(7),
+                },
+            )
+        })
+        .collect()
+}
+
+/// `imws`: hit regions and per-weapon `(shots, hits, kills)` for the selected player.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DbWeaponStats {
+    /// Head, arms, body, legs hits.
+    pub hit_regions: [i32; 4],
+    /// `(weapon index, shots, hits, kills)` for weapons with activity.
+    pub weapons: Vec<(usize, i32, i32, i32)>,
+}
+
+/// Parses `imws`.
+#[must_use]
+pub fn parse_imws(args: &CmdArgs) -> DbWeaponStats {
+    let v = |i: usize| atoi(args.argv(i));
+    DbWeaponStats {
+        hit_regions: [v(1), v(2), v(3), v(4)],
+        weapons: (0..WEAPON_STATS_INFO.len())
+            .map(|w| (w, v(w * 3 + 5), v(w * 3 + 6), v(w * 3 + 7)))
+            .filter(|&(_, s, h, k)| s != 0 || h != 0 || k != 0)
+            .collect(),
+    }
+}
+
+/// One `immaplist` map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapVoteEntry {
+    /// BSP name.
+    pub bsp: String,
+    /// Server map id for `mapvote`.
+    pub id: i32,
+    /// Maps since last played (`0` = never).
+    pub last_played: i32,
+    /// Times played.
+    pub times_played: i32,
+}
+
+/// `CG_parseMapVoteListInfo`: `immaplist <multi> (<bsp> <id> <last> <times> [<bias>])*`.
+#[must_use]
+pub fn parse_immaplist(args: &CmdArgs, rating: bool) -> (bool, Vec<MapVoteEntry>) {
+    let per = if rating { 5 } else { 4 };
+    let n = args.argc().saturating_sub(2) / per;
+    let maps = (0..n)
+        .map(|i| MapVoteEntry {
+            bsp: args.argv(i * per + 2).to_owned(),
+            id: atoi(args.argv(i * per + 3)),
+            last_played: atoi(args.argv(i * per + 4)),
+            times_played: atoi(args.argv(i * per + 5)),
+        })
+        .collect();
+    (atoi(args.argv(1)) != 0, maps)
+}
+
+/// `CG_parseMapVoteTally`: `imvotetally <voters> <players> <minage> <votes per map...>`.
+#[must_use]
+pub fn parse_imvotetally(args: &CmdArgs) -> (i32, i32, Vec<i32>) {
+    let votes = (4..args.argc()).map(|i| atoi(args.argv(i))).collect();
+    (atoi(args.argv(1)), atoi(args.argv(2)), votes)
+}
+
+/// `CG_MapVote_VoteSend_KeyDown`: `mapvote <id>` or, in multi-vote mode, three ids (`-1` pad).
+#[must_use]
+pub fn mapvote_command(multi: bool, picks: &[i32]) -> Option<String> {
+    let first = *picks.first()?;
+    if !multi {
+        return Some(format!("mapvote {first}"));
+    }
+    let ids: Vec<String> = (0..3)
+        .map(|i| picks.get(i).copied().unwrap_or(-1).to_string())
+        .collect();
+    Some(format!("mapvote {}", ids.join(" ")))
+}
+
+/// Map vote state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MapVoteState {
+    /// Multi-vote (up to three picks).
+    pub multi: bool,
+    /// Candidate maps.
+    pub maps: Vec<MapVoteEntry>,
+    /// Votes per map (same order).
+    pub votes: Vec<i32>,
+    /// Voters / players.
+    pub voters: (i32, i32),
+    /// Picked map ids (in order).
+    pub picks: Vec<i32>,
+    /// Last vote sent.
+    pub sent: Option<String>,
+}
+
+/// Debriefing data for the current intermission.
+#[derive(Resource, Debug, Default)]
+pub struct DebriefingState {
+    /// Intermission active.
+    pub intermission: bool,
+    /// Window shown (re-opened at each intermission).
+    pub show: bool,
+    /// `imwa` per client.
+    pub accuracies: BTreeMap<i32, (f32, f32)>,
+    /// `impt` per client.
+    pub times: BTreeMap<i32, (i32, i32, i32)>,
+    /// `impkd` per client.
+    pub kills: BTreeMap<i32, KillStats>,
+    /// `imws` for [`Self::selected_client`].
+    pub weapon_stats: Option<DbWeaponStats>,
+    /// Player whose weapon stats are shown.
+    pub selected_client: i32,
+    /// Raw `CS_ENDGAME_STATS`.
+    pub endgame: String,
+    /// Raw `CS_SERVERINFO` (campaign / map vote / rating flags).
+    pub serverinfo: String,
+    /// Map vote.
+    pub map_vote: MapVoteState,
+    got_maplist: bool,
+    got_history: bool,
+    got_tally: bool,
+    got_times: bool,
+    got_kd: bool,
+    got_acc: bool,
+    got_ws: bool,
+    next_request: f64,
+    gamestate_key: Option<(i32, i32)>,
+}
+
+impl DebriefingState {
+    fn reset_round(&mut self, local: i32) {
+        let (endgame, serverinfo, key) = (
+            std::mem::take(&mut self.endgame),
+            std::mem::take(&mut self.serverinfo),
+            self.gamestate_key,
+        );
+        *self = Self {
+            endgame,
+            serverinfo,
+            gamestate_key: key,
+            selected_client: local,
+            ..Self::default()
+        };
+    }
+
+    fn serverinfo_i32(&self, key: &str) -> i32 {
+        InfoString::parse(&self.serverinfo).get(key).map_or(0, atoi)
+    }
+
+    /// Next `CG_Debriefing_InfoRequests` command, if any data is still missing.
+    #[must_use]
+    pub fn next_info_request(&self, gametype: i32) -> Option<String> {
+        let mapvote = gametype == GT_WOLF_MAPVOTE;
+        Some(if mapvote && !self.got_maplist {
+            "immaplist".to_owned()
+        } else if mapvote && !self.got_history {
+            "immaphistory".to_owned()
+        } else if mapvote && !self.got_tally {
+            "imvotetally".to_owned()
+        } else if !self.got_times {
+            "impt".to_owned()
+        } else if !self.got_kd {
+            "impkd".to_owned()
+        } else if !self.got_acc {
+            "imwa".to_owned()
+        } else if !self.got_ws {
+            format!("imws {}", self.selected_client)
+        } else {
+            return None;
+        })
+    }
+
+    /// Applies one server command.
+    pub fn apply_server_command(&mut self, args: &CmdArgs) {
+        match args.argv(0) {
+            "cs" => match args.argv(1).parse::<u16>() {
+                Ok(CS_ENDGAME_STATS) => self.endgame = args.args_from(2),
+                Ok(CS_SERVERINFO) => self.serverinfo = args.args_from(2),
+                _ => {}
+            },
+            "imwa" => {
+                self.accuracies.extend(parse_imwa(args));
+                self.got_acc = true;
+            }
+            "impt" => {
+                self.times.extend(parse_impt(args));
+                self.got_times = true;
+            }
+            "impkd0" => self.kills.extend(parse_impkd(args, false)),
+            "impkd1" => {
+                self.kills.extend(parse_impkd(args, true));
+                self.got_kd = true;
+            }
+            "imws" => {
+                self.weapon_stats = Some(parse_imws(args));
+                self.got_ws = true;
+            }
+            "immaplist" => {
+                let rating = self.serverinfo_i32("g_skillRating") > 0;
+                let (multi, maps) = parse_immaplist(args, rating);
+                self.map_vote.multi = multi;
+                self.map_vote.votes = vec![0; maps.len()];
+                self.map_vote.maps = maps;
+                self.got_maplist = true;
+            }
+            "immaphistory" => self.got_history = true,
+            "imvotetally" => {
+                let (voters, players, votes) = parse_imvotetally(args);
+                self.map_vote.voters = (voters, players);
+                self.map_vote.votes = votes;
+                self.got_tally = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Tracks intermission, issues info requests, parses replies and runs `cg_autoAction & 4`.
+#[allow(clippy::too_many_arguments)]
+pub fn update_debriefing_system(
+    mut reader: MessageReader<UiServerCommand>,
+    time: Res<Time<Real>>,
+    session: Res<ClientGameSession>,
+    cvars: Res<CvarStore>,
+    mut db: ResMut<DebriefingState>,
+    mut stats: ResMut<StatsState>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+) {
+    let now = time.elapsed_secs_f64();
+    let state = &session.cgame.state;
+    let gs = session.net.as_ref().and_then(|n| n.gamestate());
+    let key = gs.map(|g| (g.checksum_feed, g.server_command_sequence));
+    if key != db.gamestate_key {
+        db.gamestate_key = key;
+        if let Some(gs) = gs {
+            db.endgame = gs.configstrings.get(&CS_ENDGAME_STATS).cloned().unwrap_or_default();
+            db.serverinfo = gs.configstrings.get(&CS_SERVERINFO).cloned().unwrap_or_default();
+        }
+    }
+    for UiServerCommand(text) in reader.read() {
+        db.apply_server_command(&CmdArgs::tokenize(text));
+    }
+
+    let intermission = session.is_connected() && state.match_info.game_state == GameStateKind::Intermission;
+    if intermission && !db.intermission {
+        db.reset_round(state.local_client_num);
+        db.intermission = true;
+        db.show = true;
+        if cvars.0.get_i32("cg_autoAction").unwrap_or(0) & AA_STATSDUMP != 0 {
+            request_statsdump(&mut stats, now, &mut forward);
+        }
+    } else if !intermission && db.intermission {
+        db.intermission = false;
+        db.show = false;
+    }
+    if db.intermission && now >= db.next_request {
+        db.next_request = now + 1.0;
+        if let Some(cmd) = db.next_info_request(state.match_info.gametype) {
+            forward.write(ForwardToServerCommand(cmd));
+        }
+    }
+}
+
+/// Releases the mouse for the debriefing and the fireteam menu (runs after the UI's
+/// `sync_gameplay_input_capture_system`).
+pub fn release_cursor_for_panels_system(
+    screen: Res<State<UiScreen>>,
+    db: Res<DebriefingState>,
+    ft: Res<FireteamUiState>,
+    mut input: ResMut<InputState>,
+) {
+    let panel = (db.intermission && db.show) || ft.show_menu;
+    if panel && *screen.get() == UiScreen::InGame && input.capture_gameplay_input {
+        input.capture_gameplay_input = false;
+    }
+}
+
+fn team_label(team: CgTeam) -> (&'static str, egui::Color32) {
+    (team.display_name(), crate::ui::command_map::team_color(team))
+}
+
+fn fmt_time(secs: i32) -> String {
+    let s = secs.max(0);
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Draws the debriefing window at intermission.
+pub fn render_debriefing_system(
+    mut contexts: EguiContexts,
+    screen: Res<State<UiScreen>>,
+    session: Res<ClientGameSession>,
+    mut db: ResMut<DebriefingState>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+) {
+    if *screen.get() != UiScreen::InGame || !db.intermission || !db.show {
+        return;
+    }
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    let state = &session.cgame.state;
+    let mut sends: Vec<String> = Vec::new();
+    let mut open = true;
+    let db = &mut *db;
+    egui::Window::new("DEBRIEFING")
+        .open(&mut open)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .default_size([860.0, 560.0])
+        .show(ctx, |ui| {
+            // Result & campaign.
+            ui.horizontal(|ui| {
+                let (text, color) = match state.match_info.winner {
+                    Some(t @ (CgTeam::Axis | CgTeam::Allies)) => (format!("{} WIN!", t.display_name().to_ascii_uppercase()), team_label(t).1),
+                    _ => ("ROUND OVER".to_owned(), egui_colors::ACCENT_GOLD),
+                };
+                ui.label(egui::RichText::new(text).strong().size(20.0).color(color));
+                ui.label(
+                    egui::RichText::new(format!("  {}", state.match_info.map_name.to_ascii_uppercase()))
+                        .color(egui_colors::TEXT_MUTED),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Ready").clicked() {
+                        sends.push("imready".to_owned());
+                    }
+                });
+            });
+            if state.match_info.gametype == GT_WOLF_CAMPAIGN {
+                let campaign = InfoString::parse(&db.serverinfo);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Campaign {}  -  map {}",
+                        campaign.get("g_currentCampaign").unwrap_or("?"),
+                        campaign.get("g_currentCampaignMap").map_or(0, atoi) + 1
+                    ))
+                    .color(egui_colors::TEXT_PARCHMENT),
+                );
+            }
+            ui.separator();
+
+            ui.columns(2, |cols| {
+                player_list(&mut cols[0], state, db, &mut sends);
+                awards_panel(&mut cols[1], state, db);
+                if !db.map_vote.maps.is_empty() {
+                    cols[1].separator();
+                    map_vote_panel(&mut cols[1], db, &mut sends);
+                }
+            });
+        });
+    if !open {
+        db.show = false;
+    }
+    for s in sends {
+        forward.write(ForwardToServerCommand(s));
+    }
+}
+
+fn player_list(ui: &mut egui::Ui, state: &CGameState, db: &mut DebriefingState, sends: &mut Vec<String>) {
+    ui.label(egui::RichText::new("PLAYERS").strong().color(egui_colors::ACCENT_GOLD));
+    let mut players: Vec<_> = state
+        .players
+        .values()
+        .filter(|p| matches!(p.team, CgTeam::Axis | CgTeam::Allies))
+        .collect();
+    players.sort_by(|a, b| b.score.cmp(&a.score).then(a.client_num.cmp(&b.client_num)));
+    egui::ScrollArea::vertical().id_salt("db_players").max_height(300.0).show(ui, |ui| {
+        egui::Grid::new("db_players_grid").striped(true).spacing([8.0, 3.0]).show(ui, |ui| {
+            for h in ["Name", "Rank", "XP", "K", "D", "Acc", "Time"] {
+                ui.label(egui::RichText::new(h).size(11.0).color(egui_colors::TEXT_MUTED));
+            }
+            ui.end_row();
+            for p in players {
+                let selected = db.selected_client == p.client_num;
+                let name = if selected { format!("> {}", p.name) } else { p.name.clone() };
+                if label_quake_colored(ui, &name).interact(egui::Sense::click()).clicked() && !selected {
+                    db.selected_client = p.client_num;
+                    db.weapon_stats = None;
+                    sends.push(format!("imws {}", p.client_num));
+                }
+                ui.label(egui::RichText::new(rank_title(p.team, p.rank)).size(11.0).color(team_label(p.team).1));
+                ui.label(p.score.to_string());
+                let kd = db.kills.get(&p.client_num).copied().unwrap_or_default();
+                ui.label(kd.kills.to_string());
+                ui.label(kd.deaths.to_string());
+                ui.label(db.accuracies.get(&p.client_num).map_or_else(|| "-".to_owned(), |(a, _)| format!("{a:.1}")));
+                ui.label(db.times.get(&p.client_num).map_or_else(|| "-".to_owned(), |t| fmt_time(t.2)));
+                ui.end_row();
+            }
+        });
+    });
+    if let Some(ws) = &db.weapon_stats {
+        ui.separator();
+        ui.label(
+            egui::RichText::new(format!(
+                "Hits: head {}  arms {}  body {}  legs {}",
+                ws.hit_regions[0], ws.hit_regions[1], ws.hit_regions[2], ws.hit_regions[3]
+            ))
+            .size(11.5),
+        );
+        egui::Grid::new("db_weapons").striped(true).show(ui, |ui| {
+            for h in ["Weapon", "Shots", "Hits", "Acc", "Kills"] {
+                ui.label(egui::RichText::new(h).size(11.0).color(egui_colors::TEXT_MUTED));
+            }
+            ui.end_row();
+            for &(w, shots, hits, kills) in &ws.weapons {
+                ui.label(WEAPON_STATS_INFO[w].1);
+                ui.label(shots.to_string());
+                ui.label(hits.to_string());
+                ui.label(if shots > 0 { format!("{:.1}", hits as f32 * 100.0 / shots as f32) } else { "-".to_owned() });
+                ui.label(kills.to_string());
+                ui.end_row();
+            }
+        });
+    }
+}
+
+fn awards_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
+    ui.label(egui::RichText::new("AWARDS").strong().color(egui_colors::ACCENT_GOLD));
+    let rows = select_awards(&parse_endgame_awards(&db.endgame), state);
+    if rows.is_empty() {
+        ui.label(egui::RichText::new("Awards pending...").color(egui_colors::TEXT_MUTED));
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt("db_awards").max_height(220.0).show(ui, |ui| {
+        egui::Grid::new("db_awards_grid").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
+            for row in rows {
+                ui.label(egui::RichText::new(row.title).size(11.5).color(team_label(row.team).1));
+                ui.horizontal(|ui| {
+                    label_quake_colored(ui, &row.winner);
+                    ui.label(egui::RichText::new(row.detail).color(egui_colors::TEXT_MUTED));
+                });
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn map_vote_panel(ui: &mut egui::Ui, db: &mut DebriefingState, sends: &mut Vec<String>) {
+    let mv = &mut db.map_vote;
+    ui.label(
+        egui::RichText::new(format!(
+            "MAP VOTE  ({}/{} voted){}",
+            mv.voters.0,
+            mv.voters.1,
+            if mv.multi { "  - pick up to 3" } else { "" }
+        ))
+        .strong()
+        .color(egui_colors::ACCENT_GOLD),
+    );
+    let mut clicked = None;
+    for (i, m) in mv.maps.iter().enumerate() {
+        let votes = mv.votes.get(i).copied().unwrap_or(0);
+        let rank = mv.picks.iter().position(|&p| p == m.id);
+        let label = format!(
+            "{}{}  ({} vote{}){}",
+            rank.map_or(String::new(), |r| format!("[{}] ", r + 1)),
+            m.bsp,
+            votes,
+            if votes == 1 { "" } else { "s" },
+            if m.last_played > 0 { format!("  - played {} maps ago", m.last_played) } else { String::new() }
+        );
+        if ui.selectable_label(rank.is_some(), label).clicked() {
+            clicked = Some(m.id);
+        }
+    }
+    if let Some(id) = clicked {
+        if mv.multi {
+            if let Some(pos) = mv.picks.iter().position(|&p| p == id) {
+                mv.picks.remove(pos);
+            } else if mv.picks.len() < 3 {
+                mv.picks.push(id);
+            }
+        } else {
+            mv.picks = vec![id];
+            if let Some(cmd) = mapvote_command(false, &mv.picks) {
+                mv.sent = Some(cmd.clone());
+                sends.push(cmd);
+            }
+        }
+    }
+    if mv.multi
+        && ui.add_enabled(!mv.picks.is_empty(), egui::Button::new("Submit vote")).clicked()
+        && let Some(cmd) = mapvote_command(true, &mv.picks)
+    {
+        mv.sent = Some(cmd.clone());
+        sends.push(cmd);
+    }
+    if let Some(sent) = &mv.sent {
+        ui.label(egui::RichText::new(format!("Sent: {sent}")).size(11.0).color(egui_colors::TEXT_MUTED));
+    }
+}
+
+/// Bevy plugin for the debriefing.
+pub struct DebriefingPlugin;
+
+impl Plugin for DebriefingPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<DebriefingState>()
+            .add_systems(Update, update_debriefing_system)
+            .add_systems(EguiPrimaryContextPass, render_debriefing_system);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use etgold_cgame::CS_PLAYERS;
+
+    use super::*;
+
+    fn tok(s: &str) -> CmdArgs {
+        CmdArgs::tokenize(s)
+    }
+
+    #[test]
+    fn endgame_awards_parse_and_select_winners() {
+        let mut state = CGameState::new();
+        state.apply_configstring(CS_PLAYERS + 3, "n\\^1Bob\\t\\1\\c\\0");
+        state.apply_configstring(CS_PLAYERS + 4, "n\\Alice\\t\\2\\c\\1");
+        // 21 triples: non-rating build.
+        let mut cs = String::from("3 5 1 4 1234 2 3 0 1 4 42 2");
+        for _ in 4..21 {
+            cs.push_str(" -1 0 0");
+        }
+        let awards = parse_endgame_awards(&cs);
+        assert_eq!(awards.len(), 21);
+        assert_eq!(awards[0].title, "Highest Ranking Officer");
+        assert_eq!(awards[1].title, "Highest Experience Points");
+        assert_eq!(awards[3].title, "Highest Fragger");
+        let rows = select_awards(&awards, &state);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].winner, "^1Bob");
+        assert_eq!(rows[0].detail, "(5)");
+        assert_eq!(rows[1].detail, "(1234)");
+        assert_eq!(rows[2].detail, "", "zero value shows no detail");
+        assert_eq!(rows[3].title, "Highest Fragger");
+        assert_eq!(rows[3].team, CgTeam::Allies);
+        // Rating build: 22 triples, fractional values.
+        let mut cs = String::from("3 5 1 4 23.456 2");
+        for _ in 2..22 {
+            cs.push_str(" -1 0 0");
+        }
+        let awards = parse_endgame_awards(&cs);
+        assert_eq!(awards[1].title, "Highest Skill Rating");
+        assert_eq!(select_awards(&awards, &state)[1].detail, "(23.46)");
+    }
+
+    #[test]
+    fn debriefing_stat_commands_parse() {
+        let acc = parse_imwa(&tok("imwa 25.5 10 0 0 33.3 50"));
+        assert_eq!(acc, vec![(0, (25.5, 10.0)), (1, (0.0, 0.0)), (2, (33.3, 50.0))]);
+        let t = parse_impt(&tok("impt 100 0 95 0 200 180"));
+        assert_eq!(t, vec![(0, (100, 0, 95)), (1, (0, 200, 180))]);
+        let kd = parse_impkd(&tok("impkd1 5 1 3 2 0 0 0 9 0 8 1 1 1 0"), true);
+        assert_eq!(kd[0].0, 2, "second half starts after the first half's count");
+        assert_eq!(kd[0].1.kills, 5);
+        assert_eq!(kd[1].1.deaths, 8);
+        let mut line = String::from("imws 4 3 10 2");
+        for w in 0..WEAPON_STATS_INFO.len() {
+            line.push_str(if w == 4 { " 100 25 3" } else { " 0 0 0" });
+        }
+        let ws = parse_imws(&tok(&line));
+        assert_eq!(ws.hit_regions, [4, 3, 10, 2]);
+        assert_eq!(ws.weapons, vec![(4, 100, 25, 3)]);
+    }
+
+    #[test]
+    fn map_vote_lists_tally_and_command() {
+        let (multi, maps) = parse_immaplist(&tok("immaplist 0 oasis 3 2 5 goldrush 7 0 1"), false);
+        assert!(!multi);
+        assert_eq!(maps.len(), 2);
+        assert_eq!(maps[1].bsp, "goldrush");
+        assert_eq!(maps[1].id, 7);
+        let (_, rated) = parse_immaplist(&tok("immaplist 1 oasis 3 2 5 0.5"), true);
+        assert_eq!(rated.len(), 1);
+        let (voters, players, votes) = parse_imvotetally(&tok("imvotetally 3 8 2 1 2"));
+        assert_eq!((voters, players, votes), (3, 8, vec![1, 2]));
+        assert_eq!(mapvote_command(false, &[7]), Some("mapvote 7".into()));
+        assert_eq!(mapvote_command(true, &[7, 3]), Some("mapvote 7 3 -1".into()));
+        assert_eq!(mapvote_command(true, &[]), None);
+    }
+
+    #[test]
+    fn info_requests_follow_cg_debriefing_order() {
+        let mut db = DebriefingState {
+            selected_client: 2,
+            ..Default::default()
+        };
+        assert_eq!(db.next_info_request(GT_WOLF_MAPVOTE).as_deref(), Some("immaplist"));
+        assert_eq!(db.next_info_request(2).as_deref(), Some("impt"));
+        db.apply_server_command(&tok("impt 1 2 3"));
+        db.apply_server_command(&tok("impkd0 1 2 3 4 5 6 7"));
+        assert_eq!(db.next_info_request(2).as_deref(), Some("impkd"));
+        db.apply_server_command(&tok("impkd1 1 2 3 4 5 6 7"));
+        db.apply_server_command(&tok("imwa 10 5"));
+        assert_eq!(db.next_info_request(2).as_deref(), Some("imws 2"));
+        db.apply_server_command(&tok("imws 0 0 0 0"));
+        assert_eq!(db.next_info_request(2), None);
+        db.apply_server_command(&tok("cs 37 1 2 3"));
+        assert_eq!(db.endgame, "1 2 3");
+    }
+}

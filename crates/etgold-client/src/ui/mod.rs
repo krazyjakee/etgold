@@ -4,11 +4,15 @@
 
 pub mod browser;
 pub mod chat;
+pub mod command_map;
+pub mod compass;
 pub mod connection;
 pub mod console;
 pub mod credits;
 pub mod crosshair;
 pub mod damage;
+pub mod debriefing;
+pub mod fireteam;
 pub mod fonts;
 pub mod hud;
 pub mod hud_timers;
@@ -22,6 +26,7 @@ pub mod scoreboard;
 pub mod settings;
 pub mod spectator;
 pub mod state;
+pub mod stats;
 pub mod theme;
 pub mod vfs_assets;
 pub mod video;
@@ -151,6 +156,18 @@ impl Plugin for EtUiPlugin {
             hud_timers::HudTimersPlugin,
             popups::PopupsPlugin,
         ));
+        // Compass / command map, fireteams, stats & debriefing (#94, #96, #97).
+        app.add_plugins((
+            command_map::CommandMapPlugin,
+            compass::CompassPlugin,
+            fireteam::FireteamPlugin,
+            stats::StatsPlugin,
+            debriefing::DebriefingPlugin,
+        ))
+        .add_systems(
+            Update,
+            debriefing::release_cursor_for_panels_system.after(sync_gameplay_input_capture_system),
+        );
     }
 }
 
