@@ -306,16 +306,29 @@ fn update_damage_feedback_system(
     mut last_viewport: Local<(f32, f32, f32)>,
     mut hitmarker: Query<(&mut BorderColor, &mut Visibility), With<HudHitmarker>>,
     mut sectors: Query<
-        (&DamageSector, &mut Node, &mut BackgroundColor),
-        (Without<DamageBlend>, Without<LowHealthVignette>),
+        (&DamageSector, &mut Node, &mut BackgroundColor, &mut Visibility),
+        (
+            Without<DamageBlend>,
+            Without<LowHealthVignette>,
+            Without<HudHitmarker>,
+        ),
     >,
-    mut blend: Query<&mut BackgroundColor, (With<DamageBlend>, Without<DamageSector>)>,
+    mut blend: Query<
+        (&mut BackgroundColor, &mut Visibility),
+        (
+            With<DamageBlend>,
+            Without<DamageSector>,
+            Without<HudHitmarker>,
+            Without<LowHealthVignette>,
+        ),
+    >,
     mut vignette: Query<
-        (&mut Node, &mut BorderColor),
+        (&mut Node, &mut BorderColor, &mut Visibility),
         (
             With<LowHealthVignette>,
             Without<HudHitmarker>,
             Without<DamageSector>,
+            Without<DamageBlend>,
         ),
     >,
 ) {
@@ -389,7 +402,7 @@ fn update_damage_feedback_system(
         0.0
     };
     let active = state.flash_angle.map(DamageSector::from_angle);
-    for (sector, mut node, mut bg) in &mut sectors {
+    for (sector, mut node, mut bg, mut vis) in &mut sectors {
         if viewport_changed && let Some(vs) = &vs {
             let r = sector.screen_rect(vs);
             let (left, top, width, height) = (
@@ -415,6 +428,7 @@ fn update_damage_feedback_system(
         if bg.0 != color {
             bg.0 = color;
         }
+        vis.set_if_neq(visible_if(a));
     }
 
     // `CG_DamageBlendBlob` (screen-space approximation).
@@ -427,11 +441,12 @@ fn update_damage_feedback_system(
     } else {
         0.0
     };
-    for mut bg in &mut blend {
+    for (mut bg, mut vis) in &mut blend {
         let color = Color::srgba(0.5, 0.0, 0.0, blend_alpha);
         if bg.0 != color {
             bg.0 = color;
         }
+        vis.set_if_neq(visible_if(blend_alpha));
     }
 
     // Low-health pulse (<= 25 % health, alive players only).
@@ -443,7 +458,7 @@ fn update_damage_feedback_system(
         0.0
     };
     let vignette_border = vs.map(|vs| UiRect::all(Val::Px(vs.px(28.0) * inv)));
-    for (mut node, mut border) in &mut vignette {
+    for (mut node, mut border, mut vis) in &mut vignette {
         if let Some(desired) = vignette_border
             && node.border != desired
         {
@@ -453,6 +468,16 @@ fn update_damage_feedback_system(
         if border.top != color {
             border.set_all(color);
         }
+        vis.set_if_neq(visible_if(pulse));
+    }
+}
+
+/// Fully transparent overlays are hidden so the UI renderer skips them.
+fn visible_if(alpha: f32) -> Visibility {
+    if alpha > 0.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
     }
 }
 

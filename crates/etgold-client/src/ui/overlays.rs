@@ -25,7 +25,7 @@ use crate::ui::crosshair::parse_et_color;
 use crate::ui::hud::{HudAnchor, HudDynamicIcon, HudRoot};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
-use crate::ui::vfs_assets::{UiVfsImages, load_vfs_image};
+use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image};
 use crate::ui::virtual_screen::{
     HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
 };
@@ -591,6 +591,10 @@ fn angle_normalize_180(a: f32) -> f32 {
     if a > 180.0 { a - 360.0 } else { a }
 }
 
+/// Label slots of [`mortar_reticle_quads`]: every third of the 36 yaw ticks and every fourth
+/// of the 20 pitch ticks.
+const MORTAR_LABELS: usize = 12 + 5;
+
 /// `CG_DrawMortarReticle` scales (yaw / pitch ticks with labels). The traverse extremes and
 /// last-fire / fire-request markers need `pmext.mountedWeaponAngles` and are not drawn.
 #[must_use]
@@ -626,6 +630,9 @@ pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec
             if i % 3 == major {
                 val += 1;
             }
+            // Transparent placeholder: the quad list keeps a fixed topology across yaw so the
+            // reticle nodes are updated in place instead of respawned mid-aim.
+            rect(0.0, 0.0, 0.0, 0.0, [0.0; 4]);
             continue;
         }
         if i % 3 == major {
@@ -668,6 +675,8 @@ pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec
             rect(337.0, 164.0 + local, 8.0, 1.0, color);
         }
     }
+    // Pad to every label slot (empty, zero-size) for the same fixed topology.
+    labels.resize(MORTAR_LABELS, (VRect::new(0.0, 0.0, 0.0, 0.0), String::new()));
     for (r, text) in labels {
         q.push(ReticleQuad {
             rect: centred(&vs, r),
@@ -847,10 +856,9 @@ fn load_overlay_images_system(
     let Some(vfs) = vfs else {
         return;
     };
+    // Shared with the popups / hazards / stock UI loads: each VFS image is decoded once.
     for path in overlay_image_paths() {
-        if let Some(image) = load_vfs_image(&vfs.vfs, path, &mut images) {
-            ui_images.insert(path, image);
-        }
+        let _ = ensure_ui_image(&vfs, path, &mut images, &mut ui_images);
     }
 }
 
@@ -1132,6 +1140,15 @@ fn same_reticle_topology(a: &[ReticleQuad], b: &[ReticleQuad]) -> bool {
             })
 }
 
+/// Inputs of the last reticle build in [`update_reticle_system`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReticleKey {
+    kind: Reticle,
+    size: (u32, u32),
+    cvar_generation: u64,
+    aim: (u32, u32),
+}
+
 /// Rebuilds the reticle layer when the reticle (or the window) changes.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_reticle_system(
@@ -1158,6 +1175,7 @@ fn update_reticle_system(
         Without<ReticleRoot>,
     >,
     mut last: Local<Vec<ReticleQuad>>,
+    mut last_key: Local<Option<ReticleKey>>,
 ) {
     let Ok((root, mut vis)) = root.single_mut() else {
         return;
@@ -1187,6 +1205,26 @@ fn update_reticle_system(
         _ => Reticle::None,
     };
     let (w, h) = (window.width(), window.height());
+    // Skip rebuilding (cvar colour parsing + quad allocation) while nothing feeding the reticle
+    // changed; the mortar scales also follow the view angles.
+    let aim = match (kind, ps) {
+        (Reticle::Mortar, Some(p)) => (p.yaw.to_bits(), p.pitch.to_bits()),
+        _ => (0, 0),
+    };
+    let key = ReticleKey {
+        kind,
+        size: (w.to_bits(), h.to_bits()),
+        cvar_generation: reg.generation(),
+        aim,
+    };
+    if *last_key == Some(key)
+        && !ui_images.is_changed()
+        && !ui_scale.is_changed()
+        && !cvars.is_added()
+    {
+        return;
+    }
+    *last_key = Some(key);
     let quads = match kind {
         Reticle::None => Vec::new(),
         Reticle::Scope(style) => {

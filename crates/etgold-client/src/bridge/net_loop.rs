@@ -1025,8 +1025,11 @@ pub fn route_cgame_output_system(
     let gore = gore.map(|g| *g).unwrap_or_default();
     let clip = session.link.clipmap.clone();
 
-    for line in viewmodels::apply_cgame_feeds(&mut hud, out) {
-        print_console(&mut console, &line);
+    // Only touch the HUD when there are alerts, so change detection is not tripped every frame.
+    if !out.alerts.is_empty() {
+        for line in viewmodels::apply_cgame_feeds(&mut hud, out) {
+            print_console(&mut console, &line);
+        }
     }
 
     for ev in &out.audio {

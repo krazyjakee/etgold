@@ -28,7 +28,7 @@ use etgold_net::{UserCmd, buttons};
 
 use crate::cmd::CmdSystems;
 use crate::ui::CvarStore;
-use crate::ui::console::{DEFAULT_CONSOLE_KEYS, parse_console_keys};
+use crate::ui::console::ConsoleKeysCache;
 
 pub use binds::{InputKey, KeyBindTable, PadKey};
 pub use controller::{
@@ -1085,22 +1085,19 @@ fn sync_input_settings_system(cvars: Option<Res<CvarStore>>, mut settings: ResMu
 
 /// UI state consulted by the console keys in [`poll_input_system`].
 #[derive(SystemParam)]
-struct ConsoleKeyContext<'w> {
+struct ConsoleKeyContext<'w, 's> {
     /// `cl_consoleKeys`.
     cvars: Option<Res<'w, CvarStore>>,
     /// Console keys never toggle while the keybind remapper is listening.
     settings_draft: Option<Res<'w, crate::ui::settings::SettingsDraft>>,
+    /// `cl_consoleKeys` parsed once per cvar generation.
+    keys_cache: Local<'s, ConsoleKeysCache>,
 }
 
-impl ConsoleKeyContext<'_> {
+impl ConsoleKeyContext<'_, '_> {
     /// Extra keys from `cl_consoleKeys` (Backquote is always a console key).
-    fn console_keys(&self) -> Vec<KeyCode> {
-        let value = self
-            .cvars
-            .as_deref()
-            .and_then(|c| c.0.get_str("cl_consoleKeys"))
-            .unwrap_or(DEFAULT_CONSOLE_KEYS);
-        parse_console_keys(value)
+    fn console_keys(&mut self) -> &[KeyCode] {
+        self.keys_cache.get(self.cvars.as_deref().map(|c| &c.0))
     }
 
     fn remapping(&self) -> bool {
@@ -1163,7 +1160,7 @@ fn poll_input_system(
     mut telemetry: ResMut<GamepadTelemetry>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     shoutcaster: Option<Res<crate::ui::shoutcaster::ShoutcasterState>>,
-    console_ctx: ConsoleKeyContext<'_>,
+    mut console_ctx: ConsoleKeyContext<'_, '_>,
 ) {
     state.advance_frame_time(real_time.elapsed().as_millis() as u64);
 
@@ -1252,9 +1249,9 @@ fn poll_input_system(
         let shift = bind_keys
             .keys
             .any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        let console_keys = console_ctx.console_keys();
         let remapping = console_ctx.remapping();
-        if take_console_toggle(&mut pressed, &console_keys, shift, remapping) {
+        let console_keys = console_ctx.console_keys();
+        if take_console_toggle(&mut pressed, console_keys, shift, remapping) {
             cmd_writer.write(ConsoleCommandEvent("toggleconsole".to_owned()));
         }
     }

@@ -132,10 +132,10 @@ pub fn apply_player_state(
     hud.team = ui_team(team);
     hud.player_class = ui_class(class);
 
-    hud.weapon_name = WeaponId::from_i32(ps.weapon)
+    let weapon_name = WeaponId::from_i32(ps.weapon)
         .filter(|w| *w != WeaponId::None)
-        .map(|w| w.def().name.to_owned())
-        .unwrap_or_default();
+        .map_or("", |w| w.def().name);
+    set_str(&mut hud.weapon_name, weapon_name);
     hud.ammo_clip = ps
         .ammoclip
         .get(clip_index(ps.weapon))
@@ -156,7 +156,7 @@ pub fn apply_player_state(
 
     hud.xp = stat(STAT_XP).max(0);
     hud.rank = local.map_or_else(|| rank_for_xp(hud.xp), |p| p.rank);
-    hud.rank_name = rank_title(team, hud.rank).to_owned();
+    set_str(&mut hud.rank_name, rank_title(team, hud.rank));
     hud.yaw_deg = ps.viewangles.y.rem_euclid(360.0);
 }
 
@@ -170,27 +170,50 @@ pub fn apply_match_state(hud: &mut HudViewModel, state: &CGameState, server_time
     };
     hud.round_time_secs = floor_secs(server_time_ms - info.level_start_time_ms);
     hud.round_limit_secs = (info.time_limit_min.max(0.0) * 60.0).round() as u32;
-    hud.objective_summary = if info.map_message.trim().is_empty() {
-        info.map_name.clone()
+    let objective = if info.map_message.trim().is_empty() {
+        &info.map_name
     } else {
-        info.map_message.clone()
+        &info.map_message
     };
+    set_str(&mut hud.objective_summary, objective);
 
-    let previous = hud.active_vote.take();
-    hud.active_vote = state
+    let vote = state
         .active_vote
         .as_ref()
-        .filter(|v| v.is_active(server_time_ms))
-        .map(|v| ActiveVote {
-            description: v.vote_string.clone(),
-            yes_votes: v.yes_votes.max(0).unsigned_abs(),
-            no_votes: v.no_votes.max(0).unsigned_abs(),
-            time_left_secs: v.remaining_ms(server_time_ms).max(0) as f32 / 1000.0,
-            local_voted: previous
-                .as_ref()
-                .filter(|p| p.description == v.vote_string)
-                .and_then(|p| p.local_voted),
-        });
+        .filter(|v| v.is_active(server_time_ms));
+    match (vote, &mut hud.active_vote) {
+        (None, slot) => *slot = None,
+        // Same vote: refresh in place, keeping the local ballot (no per-frame clone).
+        (Some(v), Some(current)) if current.description == v.vote_string => {
+            current.yes_votes = v.yes_votes.max(0).unsigned_abs();
+            current.no_votes = v.no_votes.max(0).unsigned_abs();
+            current.time_left_secs = v.remaining_ms(server_time_ms).max(0) as f32 / 1000.0;
+        }
+        (Some(v), slot) => {
+            *slot = Some(ActiveVote {
+                description: v.vote_string.clone(),
+                yes_votes: v.yes_votes.max(0).unsigned_abs(),
+                no_votes: v.no_votes.max(0).unsigned_abs(),
+                time_left_secs: v.remaining_ms(server_time_ms).max(0) as f32 / 1000.0,
+                local_voted: None,
+            });
+        }
+    }
+}
+
+/// Assigns `value` only when it differs (no per-frame `String` allocation).
+fn set_str(dst: &mut String, value: &str) {
+    if dst.as_str() != value {
+        value.clone_into(dst);
+    }
+}
+
+/// Drops the oldest chat lines beyond [`MAX_CHAT_LINES`] in place.
+fn trim_chat_log(chat_log: &mut Vec<ChatEntry>) {
+    let excess = chat_log.len().saturating_sub(MAX_CHAT_LINES);
+    if excess > 0 {
+        chat_log.drain(..excess);
+    }
 }
 
 /// Rebuilds the scoreboard roster from `CS_PLAYERS` and `scores`.
@@ -363,8 +386,7 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
             }
         }
     }
-    let excess = hud.chat_log.len().saturating_sub(MAX_CHAT_LINES);
-    hud.chat_log = hud.chat_log.split_off(excess);
+    trim_chat_log(&mut hud.chat_log);
     console
 }
 
@@ -460,8 +482,7 @@ pub fn apply_cgame_hud_feeds(
             ttl_secs: ctx.chat_ttl_secs,
         });
     }
-    let excess = hud.chat_log.len().saturating_sub(MAX_CHAT_LINES);
-    hud.chat_log = hud.chat_log.split_off(excess);
+    trim_chat_log(&mut hud.chat_log);
 
     for kill in &out.kill_feed {
         let player = |c: i32| state.players.get(&c);
@@ -589,18 +610,22 @@ pub fn detect_new_player_hits(
     local_client: i32,
     previous: &mut Vec<i32>,
 ) -> Vec<HitKind> {
-    let current: Vec<(i32, Option<HitKind>)> = snap
+    let event = et_events_base + EV_PLAYER_HIT;
+    let is_hit = |e_type: i32, client: i32| e_type == event && client == local_client;
+    let hits = snap
         .entities
         .iter()
-        .filter(|e| e.e_type == et_events_base + EV_PLAYER_HIT && e.client_num == local_client)
-        .map(|e| (e.number, HitKind::from_event_parm(e.event_parm)))
+        .filter(|e| is_hit(e.e_type, e.client_num) && !previous.contains(&e.number))
+        .filter_map(|e| HitKind::from_event_parm(e.event_parm))
         .collect();
-    let hits = current
-        .iter()
-        .filter(|(n, _)| !previous.contains(n))
-        .filter_map(|(_, k)| *k)
-        .collect();
-    *previous = current.into_iter().map(|(n, _)| n).collect();
+    // Reuse the previous-number buffer instead of collecting fresh `Vec`s.
+    previous.clear();
+    previous.extend(
+        snap.entities
+            .iter()
+            .filter(|e| is_hit(e.e_type, e.client_num))
+            .map(|e| e.number),
+    );
     hits
 }
 
@@ -619,6 +644,8 @@ const PLAYER_MINS: glam::Vec3 = glam::Vec3::new(-18.0, -18.0, -24.0);
 const PLAYER_MAXS: glam::Vec3 = glam::Vec3::new(18.0, 18.0, 48.0);
 /// `CG_ScanForCrosshairEntity` trace length.
 const CROSSHAIR_RANGE: f32 = 8192.0;
+/// Crosshair-target re-trace period (~30 Hz) instead of every render frame.
+const CROSSHAIR_SCAN_INTERVAL_MS: i32 = 33;
 
 /// Ray / AABB slab test: distance along `dir` to the box, if hit within `max_dist`.
 fn ray_box(
@@ -727,6 +754,10 @@ pub fn apply_feedback_state(
 #[derive(Default)]
 pub struct FeedbackTracker {
     last_hits: Vec<i32>,
+    /// `(server_time, message_num, client_num)` of the snapshot last scanned for hits.
+    last_hit_snap: Option<(i32, i32, i32)>,
+    /// `cg.time` of the last crosshair-target trace.
+    last_target_scan_ms: Option<i32>,
     last_damage_event: Option<i32>,
     last_levels: Option<(i32, u8, [u8; 7])>,
     last_scoreboard_hash: Option<u64>,
@@ -845,48 +876,14 @@ pub fn sync_view_models_system(
     }
     *was_live = true;
 
-    let cgame = &session.cgame;
-    let t = frame.cg_time_ms;
-    let predicted = cgame.prediction.predicted_player_state();
-    if let Some(snap) = cgame.interpolator.snap() {
-        apply_player_state(&mut hud, &snap.player_state, &cgame.state, t);
-        // The compass follows the predicted view, not the last snapshot.
-        hud.yaw_deg = predicted.viewangles.y.rem_euclid(360.0);
-        hud.spread_px = cgame.viewmodel.crosshair_spread_radius;
-        apply_feedback_state(&mut hud, &snap.player_state, predicted, &cgame.state, t);
-        let latest = cgame.interpolator.next_snap().unwrap_or(snap);
-        hud.feedback.snapshot_time_ms = latest.server_time;
-        hud.feedback.lag_frame_offset_ms = Some(t - latest.server_time);
-        apply_hit_and_damage(&mut hud, &mut tracker, snap, predicted, &session);
-        hud.feedback.crosshair_target = crosshair_target(&hud, snap, predicted, &session);
-    } else {
-        hud.feedback.lag_frame_offset_ms = None;
-        hud.feedback.crosshair_target = None;
+    // Write through `bypass_change_detection` and flag the HUD changed only when a value
+    // drawn behind the `hud.is_changed()` guards differs (`hud_signature`), so those guards
+    // hold between snapshots instead of firing every frame.
+    let before = hud_signature(&hud);
+    let feeds = sync_hud(hud.bypass_change_detection(), &mut tracker, &frame, &session, &cvars);
+    if hud_signature(&hud) != before {
+        hud.set_changed();
     }
-    hud.feedback.ping_ms = session.net.as_ref().and_then(|n| n.estimated_ping_ms());
-    apply_match_state(&mut hud, &cgame.state, t);
-
-    let ctx = if frame.output.chat.is_empty() {
-        FeedContext::default()
-    } else {
-        let reg = &cvars.0;
-        FeedContext {
-            team_chats_only: reg.get_i32("cg_teamChatsOnly").unwrap_or(0) != 0,
-            mention: reg.get_i32("cg_teamChatMention").unwrap_or(1) != 0,
-            chat_ttl_secs: reg
-                .get_i32("cg_teamChatTime")
-                .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_TIME_MS)
-                .max(0) as f32
-                / 1000.0,
-            grid: session
-                .link
-                .clipmap
-                .as_ref()
-                .and_then(|c| c.model_bounds(0))
-                .map(|(mins, maxs)| LocationGrid::from_bounds([mins.x, mins.y], [maxs.x, maxs.y])),
-        }
-    };
-    let feeds = apply_cgame_hud_feeds(&mut hud, &frame.output, &cgame.state, &ctx);
     for line in feeds.console {
         console.write(ConsolePrintEvent(line));
     }
@@ -897,14 +894,8 @@ pub fn sync_view_models_system(
             bus: AudioBus::Ui,
         });
     }
-    let level_ups = detect_level_ups(&mut tracker.last_levels, &cgame.state);
-    hud.feedback.big_popups.extend(level_ups);
 
-    if frame.interrupted {
-        hud.center_print = Some("Connection Interrupted".to_owned());
-        hud.center_print_ttl = hud.center_print_ttl.max(0.25);
-    }
-
+    let cgame = &session.cgame;
     if overlays.as_deref().is_none_or(|o| o.show_scoreboard) {
         let sig = scoreboard_signature(&cgame.state);
         if tracker.last_scoreboard_hash != Some(sig) {
@@ -952,6 +943,141 @@ pub fn sync_view_models_system(
     }
 }
 
+/// Per-frame HUD writes of [`sync_view_models_system`] (vitals, feedback, timers, feeds).
+fn sync_hud(
+    hud: &mut HudViewModel,
+    tracker: &mut FeedbackTracker,
+    frame: &LiveFrame,
+    session: &ClientGameSession,
+    cvars: &CvarStore,
+) -> HudFeedOutput {
+    let cgame = &session.cgame;
+    let t = frame.cg_time_ms;
+    let predicted = cgame.prediction.predicted_player_state();
+    if let Some(snap) = cgame.interpolator.snap() {
+        apply_player_state(hud, &snap.player_state, &cgame.state, t);
+        // The compass follows the predicted view, not the last snapshot.
+        hud.yaw_deg = predicted.viewangles.y.rem_euclid(360.0);
+        hud.spread_px = cgame.viewmodel.crosshair_spread_radius;
+        apply_feedback_state(hud, &snap.player_state, predicted, &cgame.state, t);
+        let latest = cgame.interpolator.next_snap().unwrap_or(snap);
+        hud.feedback.snapshot_time_ms = latest.server_time;
+        hud.feedback.lag_frame_offset_ms = Some(t - latest.server_time);
+        apply_hit_and_damage(hud, tracker, snap, predicted, session);
+        // `CG_ScanForCrosshairEntity`: the 8192-unit trace + player scan runs at ~30 Hz.
+        let due = tracker
+            .last_target_scan_ms
+            .is_none_or(|last| t < last || t - last >= CROSSHAIR_SCAN_INTERVAL_MS);
+        if due {
+            tracker.last_target_scan_ms = Some(t);
+            let target = crosshair_target(hud, snap, predicted, session);
+            if hud.feedback.crosshair_target != target {
+                hud.feedback.crosshair_target = target;
+            }
+        }
+    } else {
+        hud.feedback.lag_frame_offset_ms = None;
+        hud.feedback.crosshair_target = None;
+        tracker.last_target_scan_ms = None;
+    }
+    hud.feedback.ping_ms = session.net.as_ref().and_then(|n| n.estimated_ping_ms());
+    apply_match_state(hud, &cgame.state, t);
+
+    let ctx = if frame.output.chat.is_empty() {
+        FeedContext::default()
+    } else {
+        let reg = &cvars.0;
+        FeedContext {
+            team_chats_only: reg.get_i32("cg_teamChatsOnly").unwrap_or(0) != 0,
+            mention: reg.get_i32("cg_teamChatMention").unwrap_or(1) != 0,
+            chat_ttl_secs: reg
+                .get_i32("cg_teamChatTime")
+                .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_TIME_MS)
+                .max(0) as f32
+                / 1000.0,
+            grid: session
+                .link
+                .clipmap
+                .as_ref()
+                .and_then(|c| c.model_bounds(0))
+                .map(|(mins, maxs)| LocationGrid::from_bounds([mins.x, mins.y], [maxs.x, maxs.y])),
+        }
+    };
+    let feeds = apply_cgame_hud_feeds(hud, &frame.output, &cgame.state, &ctx);
+    let level_ups = detect_level_ups(&mut tracker.last_levels, &cgame.state);
+    hud.feedback.big_popups.extend(level_ups);
+
+    if frame.interrupted {
+        const INTERRUPTED: &str = "Connection Interrupted";
+        if hud.center_print.as_deref() != Some(INTERRUPTED) {
+            hud.center_print = Some(INTERRUPTED.to_owned());
+        }
+        hud.center_print_ttl = hud.center_print_ttl.max(0.25);
+    }
+    feeds
+}
+
+/// Signature of the HUD values drawn behind the `hud.is_changed()` guards in [`crate::ui::hud`]
+/// (and everything else that only changes on game events). Per-frame readouts polled every
+/// frame by their consumers — compass yaw, speed, ping, lagometer / level timers and the
+/// centre-print TTL — are left out so they don't defeat those guards.
+fn hud_signature(hud: &HudViewModel) -> u64 {
+    use std::mem::discriminant;
+    let mut h = DefaultHasher::new();
+    (hud.health, hud.max_health, hud.ammo_clip, hud.ammo_reserve, hud.xp).hash(&mut h);
+    for v in [
+        hud.stamina,
+        hud.weapon_heat,
+        hud.charge_fraction,
+        hud.spread_px,
+        hud.hud_scale,
+        hud.feedback.aim_spread,
+    ] {
+        v.to_bits().hash(&mut h);
+    }
+    hud.weapon_name.hash(&mut h);
+    hud.rank.hash(&mut h);
+    hud.rank_name.hash(&mut h);
+    discriminant(&hud.team).hash(&mut h);
+    discriminant(&hud.player_class).hash(&mut h);
+    (hud.reinforce_secs, hud.round_time_secs, hud.round_limit_secs).hash(&mut h);
+    hud.objective_summary.hash(&mut h);
+    hud.center_print.hash(&mut h);
+    hud.chat_draft.hash(&mut h);
+    hud.kill_feed.len().hash(&mut h);
+    for k in &hud.kill_feed {
+        (&k.attacker, &k.victim, &k.weapon).hash(&mut h);
+    }
+    hud.chat_log.len().hash(&mut h);
+    for c in &hud.chat_log {
+        discriminant(&c.channel).hash(&mut h);
+        (&c.sender, &c.message).hash(&mut h);
+    }
+    if let Some(v) = &hud.active_vote {
+        v.description.hash(&mut h);
+        (v.yes_votes, v.no_votes, v.local_voted).hash(&mut h);
+        (v.time_left_secs.max(0.0).round() as u32).hash(&mut h);
+    }
+    let fb = &hud.feedback;
+    (fb.free_spectating, fb.airborne, fb.playing, fb.warmup).hash(&mut h);
+    (fb.warmup_countdown_secs, fb.time_limit_ms, fb.lives_left).hash(&mut h);
+    (fb.enemy_reinforce_secs, fb.enemy_limbo_secs, fb.own_limbo_secs).hash(&mut h);
+    if let Some(t) = &fb.crosshair_target {
+        (t.client_num, &t.name, t.health, t.max_health, t.rank).hash(&mut h);
+        discriminant(&t.class).hash(&mut h);
+        discriminant(&t.team).hash(&mut h);
+    }
+    (
+        fb.popups.len(),
+        fb.big_popups.len(),
+        fb.xp_gains.len(),
+        fb.hits.len(),
+        fb.damage.len(),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
 /// `EV_PLAYER_HIT` for the viewed player (`CG_PlayHitSound` skips while following someone
 /// else as a non-spectator) and `CG_DamageFeedback` on `damageEvent` changes.
 fn apply_hit_and_damage(
@@ -962,7 +1088,12 @@ fn apply_hit_and_damage(
     session: &ClientGameSession,
 ) {
     let ps = &snap.player_state;
-    if let Some(net) = session.net.as_ref() {
+    // Temp entities only change with the snapshot: scan once per snapshot, not per frame.
+    let snap_key = (snap.server_time, snap.message_num, ps.client_num);
+    if let Some(net) = session.net.as_ref()
+        && tracker.last_hit_snap != Some(snap_key)
+    {
+        tracker.last_hit_snap = Some(snap_key);
         let base = etgold_cgame::events::et_events_base(net.config().profile);
         let hits = detect_new_player_hits(snap, base, ps.client_num, &mut tracker.last_hits);
         let following_as_player =
@@ -1377,5 +1508,79 @@ mod tests {
         assert_eq!(clip_index(45), 35); // AKIMBO_SILENCEDCOLT keeps the akimbo clip
         assert_eq!(ammo_index(45), 7);
         assert_eq!(ammo_index(8), 8);
+    }
+
+    fn chat(message: &str) -> ChatEntry {
+        ChatEntry {
+            channel: ChatChannel::Global,
+            sender: String::new(),
+            message: message.to_owned(),
+            ttl_secs: 10.0,
+        }
+    }
+
+    #[test]
+    fn chat_log_trim_keeps_buffer_when_under_cap_and_drops_oldest_over_it() {
+        let mut log: Vec<ChatEntry> = (0..4).map(|i| chat(&i.to_string())).collect();
+        let ptr = log.as_ptr();
+        trim_chat_log(&mut log);
+        assert_eq!(log.len(), 4);
+        assert_eq!(log.as_ptr(), ptr, "no reallocation when nothing is trimmed");
+
+        let mut log: Vec<ChatEntry> = (0..MAX_CHAT_LINES + 3)
+            .map(|i| chat(&i.to_string()))
+            .collect();
+        let ptr = log.as_ptr();
+        trim_chat_log(&mut log);
+        assert_eq!(log.len(), MAX_CHAT_LINES);
+        assert_eq!(log[0].message, "3");
+        assert_eq!(log.as_ptr(), ptr, "trimmed in place");
+    }
+
+    #[test]
+    fn hud_signature_ignores_per_frame_readouts() {
+        let mut hud = HudViewModel::default();
+        let base = hud_signature(&hud);
+        hud.yaw_deg = 123.0;
+        hud.feedback.lag_frame_offset_ms = Some(12);
+        hud.feedback.speed_ups = 300.0;
+        hud.feedback.ping_ms = Some(40);
+        hud.center_print_ttl = 2.5;
+        assert_eq!(hud_signature(&hud), base);
+        hud.health = 42;
+        assert_ne!(hud_signature(&hud), base);
+        let changed = hud_signature(&hud);
+        hud.chat_log.push(chat("hi"));
+        assert_ne!(hud_signature(&hud), changed);
+    }
+
+    #[test]
+    fn set_str_reuses_the_buffer_when_unchanged() {
+        let mut hud = HudViewModel::default();
+        set_str(&mut hud.weapon_name, "MP40");
+        let ptr = hud.weapon_name.as_ptr();
+        set_str(&mut hud.weapon_name, "MP40");
+        assert_eq!(hud.weapon_name.as_ptr(), ptr);
+        set_str(&mut hud.weapon_name, "Thompson");
+        assert_eq!(hud.weapon_name, "Thompson");
+    }
+
+    #[test]
+    fn repeated_snapshot_reports_hits_once_and_reuses_buffer() {
+        let base = 100;
+        let mut snap = recorded_snapshot();
+        snap.entities.push(EntityState {
+            number: 701,
+            e_type: base + EV_PLAYER_HIT,
+            client_num: 1,
+            event_parm: 2,
+            ..EntityState::default()
+        });
+        let mut seen = Vec::with_capacity(8);
+        let ptr = seen.as_ptr();
+        assert_eq!(detect_new_player_hits(&snap, base, 1, &mut seen).len(), 1);
+        assert!(detect_new_player_hits(&snap, base, 1, &mut seen).is_empty());
+        assert_eq!(seen, vec![701]);
+        assert_eq!(seen.as_ptr(), ptr);
     }
 }

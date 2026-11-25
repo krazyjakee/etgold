@@ -12,7 +12,9 @@
 //! * `selectbuddy <0..7|-1|-2>` selection and overhead fireteam sprites (`cg_fireteamSprites`,
 //!   `cg_fireteamSpritesColor`, `cg_fireteamSpritesColorSelected`).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
@@ -158,32 +160,93 @@ pub fn parse_fireteam_cs(
 }
 
 /// Raw `CS_FIRETEAMS` strings tracked from the gamestate and `cs` commands, so member lists
-/// follow the ET:Legacy bitmask format.
+/// follow the ET:Legacy bitmask format. The decoded table is cached and re-parsed only when a
+/// fireteam configstring or a leader's team changes.
 #[derive(Resource, Debug, Default)]
 pub struct FireteamTable {
     raw: BTreeMap<u8, String>,
     gamestate_key: Option<(i32, i32)>,
+    parsed: BTreeMap<u8, FireteamInfo>,
+    dirty: bool,
+    parse_count: u64,
 }
 
 impl FireteamTable {
     /// Stores slot `index - CS_FIRETEAMS` when `index` is a fireteam configstring.
     pub fn set_configstring(&mut self, index: u16, value: &str) {
         if (CS_FIRETEAMS..CS_FIRETEAMS + MAX_FIRETEAMS).contains(&index) {
-            self.raw
-                .insert((index - CS_FIRETEAMS) as u8, value.to_owned());
+            let slot = (index - CS_FIRETEAMS) as u8;
+            if self.raw.get(&slot).is_some_and(|v| v == value) {
+                return;
+            }
+            self.raw.insert(slot, value.to_owned());
+            self.dirty = true;
         }
     }
 
-    /// Decoded fireteams; falls back to the cgame's table when nothing was tracked.
-    #[must_use]
-    pub fn fireteams(&self, state: &CGameState) -> BTreeMap<u8, FireteamInfo> {
-        if self.raw.is_empty() {
-            return state.fireteams.clone();
+    /// Forgets every tracked slot (new gamestate).
+    fn clear_raw(&mut self) {
+        if !self.raw.is_empty() {
+            self.raw.clear();
+            self.dirty = true;
         }
+    }
+
+    /// Whether the cached decode still matches the raw strings and the leaders' teams (the
+    /// only player data [`parse_fireteam_cs`] reads).
+    fn cache_valid(&self, state: &CGameState) -> bool {
+        !self.dirty
+            && self.parsed.values().all(|f| {
+                state
+                    .players
+                    .get(&f.leader_client_num)
+                    .map_or(CgTeam::Allies, |p| p.team)
+                    == f.team
+            })
+    }
+
+    fn parse_all(&self, state: &CGameState) -> BTreeMap<u8, FireteamInfo> {
         self.raw
             .iter()
             .filter_map(|(slot, raw)| Some((*slot, parse_fireteam_cs(*slot, raw, &state.players)?)))
             .collect()
+    }
+
+    /// Re-decodes the cached table when it is stale (once per configstring / team change).
+    pub fn refresh(&mut self, state: &CGameState) {
+        if self.raw.is_empty() {
+            if !self.parsed.is_empty() {
+                self.parsed.clear();
+            }
+            self.dirty = false;
+            return;
+        }
+        if self.cache_valid(state) {
+            return;
+        }
+        self.parsed = self.parse_all(state);
+        self.dirty = false;
+        self.parse_count += 1;
+    }
+
+    /// How many times the cached table was re-decoded (diagnostics / tests).
+    #[must_use]
+    pub const fn parse_count(&self) -> u64 {
+        self.parse_count
+    }
+
+    /// Decoded fireteams; falls back to the cgame's table when nothing was tracked. Borrows the
+    /// cache refreshed by [`track_fireteam_configstrings_system`]; decodes on the fly only if it
+    /// is stale.
+    #[must_use]
+    pub fn fireteams<'a>(&'a self, state: &'a CGameState) -> Cow<'a, BTreeMap<u8, FireteamInfo>> {
+        if self.raw.is_empty() {
+            return Cow::Borrowed(&state.fireteams);
+        }
+        if self.cache_valid(state) {
+            return Cow::Borrowed(&self.parsed);
+        }
+        Cow::Owned(self.parse_all(state))
     }
 }
 
@@ -197,7 +260,7 @@ pub fn track_fireteam_configstrings_system(
     let key = gs.map(|g| (g.checksum_feed, g.server_command_sequence));
     if key != table.gamestate_key {
         table.gamestate_key = key;
-        table.raw.clear();
+        table.clear_raw();
         if let Some(gs) = gs {
             for (&idx, value) in gs
                 .configstrings
@@ -214,6 +277,10 @@ pub fn track_fireteam_configstrings_system(
         {
             table.set_configstring(idx, &args.args_from(2));
         }
+    }
+    let state = &session.cgame.state;
+    if !table.cache_valid(state) {
+        table.refresh(state);
     }
 }
 
@@ -601,14 +668,23 @@ pub fn handle_fireteam_system(
     time: Res<Time<Real>>,
     session: Res<ClientGameSession>,
     table: Res<FireteamTable>,
+    screen: Option<Res<State<UiScreen>>>,
     mut ui: ResMut<FireteamUiState>,
 ) {
+    // Fireteams only exist in a live match (`MainMenu` / `ServerBrowser` skip the work).
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let now = time.elapsed_secs_f64();
     let state = &session.cgame.state;
-    let fireteams = table.fireteams(state);
-    let members = fireteam_of(&fireteams, state.local_client_num)
-        .map(sorted_members)
-        .unwrap_or_default();
+    let need_members = !commands.is_empty() || !ui.selected.is_empty();
+    let members = if need_members {
+        fireteam_of(&table.fireteams(state), state.local_client_num)
+            .map(sorted_members)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     for ev in commands.read() {
         match ev.name().as_str() {
             "selectbuddy" if !members.is_empty() => {
@@ -668,6 +744,68 @@ pub fn fireteam_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudVie
     }
 }
 
+/// `gfx/hud/fireteam/fireteam{id + 1}` without a per-frame `format!`.
+const FIRETEAM_ICON_PATHS: [&str; MAX_FIRETEAMS as usize] = [
+    "gfx/hud/fireteam/fireteam1",
+    "gfx/hud/fireteam/fireteam2",
+    "gfx/hud/fireteam/fireteam3",
+    "gfx/hud/fireteam/fireteam4",
+    "gfx/hud/fireteam/fireteam5",
+    "gfx/hud/fireteam/fireteam6",
+    "gfx/hud/fireteam/fireteam7",
+    "gfx/hud/fireteam/fireteam8",
+    "gfx/hud/fireteam/fireteam9",
+    "gfx/hud/fireteam/fireteam10",
+    "gfx/hud/fireteam/fireteam11",
+    "gfx/hud/fireteam/fireteam12",
+];
+
+/// Signature of every [`build_rows`] input, so the live rows (location lookups, name clones)
+/// are rebuilt only when something they show changes.
+#[must_use]
+pub fn rows_signature(
+    state: &CGameState,
+    fireteams: &BTreeMap<u8, FireteamInfo>,
+    loc_flags: i32,
+    loc_max_chars: usize,
+    selected: &BTreeSet<i32>,
+    local_health: Option<i32>,
+) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let local = state.local_client_num;
+    local.hash(&mut h);
+    loc_flags.hash(&mut h);
+    loc_max_chars.hash(&mut h);
+    local_health.hash(&mut h);
+    selected.hash(&mut h);
+    if let Some(ft) = fireteam_of(fireteams, local) {
+        ft.leader_client_num.hash(&mut h);
+        ft.members.hash(&mut h);
+        for cid in &ft.members {
+            if let Some(p) = state.players.get(cid) {
+                p.name.hash(&mut h);
+                (p.class as u8).hash(&mut h);
+                (p.latched_class as u8).hash(&mut h);
+            }
+            if let Some(t) = state.team_info.get(cid) {
+                t.health.hash(&mut h);
+                t.location.to_array().map(f32::to_bits).hash(&mut h);
+            }
+        }
+    } else {
+        u64::MAX.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Cached overlay rows and sprite colours for [`render_fireteam_system`].
+#[derive(Default)]
+pub struct FireteamRenderCache {
+    rows_key: Option<u64>,
+    rows: Vec<FireteamRow>,
+    sprite_colors: Option<(u64, [u8; 4], [u8; 4])>,
+}
+
 /// Draws the fireteam overlay, prompts, the admin / message menu and overhead sprites.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_fireteam_system(
@@ -683,7 +821,8 @@ pub fn render_fireteam_system(
     map: Res<CommandMapData>,
     images: Res<UiVfsImages>,
     fallback: Res<FireteamViewModel>,
-    table: Res<FireteamTable>,
+    // Paired to stay within Bevy's 16 system-parameter limit.
+    (table, mut cache): (Res<FireteamTable>, Local<FireteamRenderCache>),
     mut ui_state: ResMut<FireteamUiState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     cameras: Query<
@@ -729,22 +868,39 @@ pub fn render_fireteam_system(
     }
 
     let style = cv_i("cg_fireteamOverlayStyle", FT_HEALTH_TEXT);
-    let ft_name = ft.map_or_else(|| fallback.fireteam_name.clone(), |f| f.name.clone());
-    let rows = if draw_overlay {
+    let ft_name: &str = ft.map_or(fallback.fireteam_name.as_str(), |f| f.name.as_str());
+    let cache = &mut *cache;
+    let fallback_rows: Vec<FireteamRow>;
+    let rows: &[FireteamRow] = if draw_overlay {
         if frame.active {
             let ps = session.cgame.prediction.predicted_player_state();
             let local_health = Some(ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from));
-            build_rows(
+            let loc_flags = cv_i("cg_locations", 3);
+            let loc_max = cv_i("cg_locationMaxChars", 0).max(0) as usize;
+            let key = rows_signature(
                 state,
                 &fireteams,
-                &map.locations,
-                cv_i("cg_locations", 3),
-                cv_i("cg_locationMaxChars", 0).max(0) as usize,
+                loc_flags,
+                loc_max,
                 &ui_state.selected,
                 local_health,
-            )
+            );
+            // Location table reloads (new map / VFS) also invalidate the cached area names.
+            if map.is_changed() || cache.rows_key != Some(key) {
+                cache.rows = build_rows(
+                    state,
+                    &fireteams,
+                    &map.locations,
+                    loc_flags,
+                    loc_max,
+                    &ui_state.selected,
+                    local_health,
+                );
+                cache.rows_key = Some(key);
+            }
+            &cache.rows
         } else {
-            fallback
+            fallback_rows = fallback
                 .members
                 .iter()
                 .enumerate()
@@ -759,10 +915,11 @@ pub fn render_fireteam_system(
                     selected: false,
                     is_local: false,
                 })
-                .collect()
+                .collect();
+            &fallback_rows
         }
     } else {
-        Vec::new()
+        &[]
     };
 
     // Textures (stack-allocated array, zero HashMap allocation).
@@ -779,11 +936,14 @@ pub fn render_fireteam_system(
             *slot = egui_texture(&mut contexts, &images, class_icon_path(ui_class(class)))
                 .map(|(tex, _)| tex);
         }
-        ft_tex = ft
-            .map(|f| format!("gfx/hud/fireteam/fireteam{}", f.id + 1))
-            .or_else(|| fireteam_icon_path(&ft_name))
-            .and_then(|p| egui_texture(&mut contexts, &images, &p))
-            .map(|(t, _)| t);
+        ft_tex = match ft.and_then(|f| FIRETEAM_ICON_PATHS.get(usize::from(f.id))) {
+            Some(path) => egui_texture(&mut contexts, &images, path),
+            None => ft
+                .map(|f| format!("gfx/hud/fireteam/fireteam{}", u32::from(f.id) + 1))
+                .or_else(|| fireteam_icon_path(ft_name))
+                .and_then(|p| egui_texture(&mut contexts, &images, &p)),
+        }
+        .map(|(t, _)| t);
     }
     let sprite_tex = if draw_sprites {
         map.icons
@@ -845,7 +1005,7 @@ pub fn render_fireteam_system(
                                 }
                             });
                         }
-                        for row in &rows {
+                        for row in rows {
                             fireteam_row(
                                 ui, row, style, ts, name_max, name_align, &class_tex, state,
                             );
@@ -963,17 +1123,25 @@ pub fn render_fireteam_system(
         else {
             return;
         };
-        let normal = cvars
-            .0
-            .get_str("cg_fireteamSpritesColor")
-            .and_then(parse_color)
-            .unwrap_or([0, 255, 0, 255]);
-        let picked = cvars
-            .0
-            .get_str("cg_fireteamSpritesColorSelected")
-            .and_then(parse_color)
-            .unwrap_or([255, 0, 0, 255]);
-        let members = ft.map(|f| f.members.clone()).unwrap_or_default();
+        let generation = cvars.0.generation();
+        let (normal, picked) = match cache.sprite_colors {
+            Some((g, normal, picked)) if g == generation => (normal, picked),
+            _ => {
+                let normal = cvars
+                    .0
+                    .get_str("cg_fireteamSpritesColor")
+                    .and_then(parse_color)
+                    .unwrap_or([0, 255, 0, 255]);
+                let picked = cvars
+                    .0
+                    .get_str("cg_fireteamSpritesColorSelected")
+                    .and_then(parse_color)
+                    .unwrap_or([255, 0, 0, 255]);
+                cache.sprite_colors = Some((generation, normal, picked));
+                (normal, picked)
+            }
+        };
+        let members = ft.map_or(&[][..], |f| f.members.as_slice());
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Background,
             egui::Id::new("etgold_ft_sprites"),
@@ -1548,5 +1716,60 @@ mod tests {
             comp.visible = false;
         }
         assert!(layout.place("fireteam", FIRETEAM_RECT).is_none());
+    }
+
+    #[test]
+    fn fireteam_table_parses_once_per_change() {
+        let (mut s, mut table) = state_with_fireteam();
+        // Stale until refreshed: decoded on the fly, nothing cached yet.
+        assert!(matches!(table.fireteams(&s), Cow::Owned(_)));
+        table.refresh(&s);
+        assert_eq!(table.parse_count(), 1);
+        for _ in 0..3 {
+            table.refresh(&s);
+            assert!(matches!(table.fireteams(&s), Cow::Borrowed(_)));
+        }
+        assert_eq!(table.parse_count(), 1, "unchanged slots are not re-parsed");
+
+        // Re-sent identical configstring: still cached.
+        table.set_configstring(CS_FIRETEAMS, FT_CS);
+        table.refresh(&s);
+        assert_eq!(table.parse_count(), 1);
+
+        // A changed slot re-parses exactly once.
+        table.set_configstring(CS_FIRETEAMS, "\\id\\0\\l\\7\\p\\1\\c\\00000000000000a4");
+        table.refresh(&s);
+        table.refresh(&s);
+        assert_eq!(table.parse_count(), 2);
+        assert!(table.fireteams(&s)[&0].private);
+
+        // The leader switching team renames the fireteam: the cache is invalidated.
+        s.apply_configstring(CS_PLAYERS + 7, "n\\Bob\\t\\1\\c\\1");
+        assert!(matches!(table.fireteams(&s), Cow::Owned(_)));
+        table.refresh(&s);
+        assert_eq!(table.parse_count(), 3);
+        assert_eq!(table.fireteams(&s)[&0].name, "Anton");
+
+        // Without tracked slots the cgame table is borrowed as-is.
+        let empty = FireteamTable::default();
+        assert!(matches!(empty.fireteams(&s), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn rows_signature_tracks_visible_inputs() {
+        let (mut s, table) = state_with_fireteam();
+        let fts = table.fireteams(&s).into_owned();
+        let none = BTreeSet::new();
+        let base = rows_signature(&s, &fts, 3, 0, &none, Some(55));
+        assert_eq!(base, rows_signature(&s, &fts, 3, 0, &none, Some(55)));
+        assert_ne!(base, rows_signature(&s, &fts, 3, 0, &none, Some(54)));
+        assert_ne!(base, rows_signature(&s, &fts, 1, 0, &none, Some(55)));
+        let picked = BTreeSet::from([5]);
+        assert_ne!(base, rows_signature(&s, &fts, 3, 0, &picked, Some(55)));
+        s.apply_server_command(
+            "tinfo 1 5 3000 3000 0 80 0 40",
+            &mut etgold_cgame::CGameOutput::new(),
+        );
+        assert_ne!(base, rows_signature(&s, &fts, 3, 0, &none, Some(55)));
     }
 }

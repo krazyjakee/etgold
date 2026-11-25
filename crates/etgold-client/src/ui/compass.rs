@@ -17,8 +17,9 @@ use glam::Vec2;
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::command_map::{
-    AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapProjection, MapShape,
-    MapTextures, collect_map_icons, paint_map_background, paint_map_icons,
+    AUTOMAP_ZOOM_DEFAULT, AutomapState, CommandMapData, LiveMapView, MapIcon, MapIconKind,
+    MapPaintScratch, MapProjection, MapShape, MapTextures, collect_map_icons_into,
+    paint_map_background_with, paint_map_icons_with,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
 use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
@@ -106,8 +107,18 @@ pub fn compass_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudView
     }
 }
 
+/// Per-frame state reused by [`render_compass_system`] (egui texture ids synced only when the
+/// command map art changes, plus scratch buffers so steady-state frames do not allocate).
+#[derive(Default)]
+pub struct CompassCache {
+    textures: MapTextures,
+    live: LiveMapView,
+    icons: Vec<MapIcon>,
+    scratch: MapPaintScratch,
+}
+
 /// Draws the compass minimap and, while `+mapexpand` is held, the expanded automap.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_compass_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
@@ -120,7 +131,7 @@ pub fn render_compass_system(
     data: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
     layout: Res<crate::ui::hud_layout::HudLayout>,
-    mut textures: Local<MapTextures>,
+    mut cache: Local<CompassCache>,
 ) {
     let state = &session.cgame.state;
     if *screen.get() != UiScreen::InGame
@@ -138,6 +149,12 @@ pub fn render_compass_system(
     if !draw_compass && !automap.expanded {
         return;
     }
+    let CompassCache {
+        textures,
+        live,
+        icons,
+        scratch,
+    } = &mut *cache;
     textures.sync(&mut contexts, &data);
     let textures = &*textures;
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -150,7 +167,8 @@ pub fn render_compass_system(
         egui::Order::Background,
         egui::Id::new("etgold_compass"),
     ));
-    let live = LiveMapView::from_session(&session);
+    live.refresh(&session);
+    let live = &*live;
     let coords = data.effective_coords(state);
     let style = cvars
         .0
@@ -163,10 +181,11 @@ pub fn render_compass_system(
         .unwrap_or(AUTOMAP_ZOOM_DEFAULT);
     let spawns = cvars.0.get_i32("cg_drawSpawnpoints").unwrap_or(1) != 0;
     let edge_scale = cvars.0.get_f32("cg_compassIconsEdgeScale").unwrap_or(0.75);
-    let fireteam: Vec<i32> = fireteam_of(&fireteams.fireteams(state), live.local_client)
-        .map(|f| f.members.clone())
-        .unwrap_or_default();
-    let icons = collect_map_icons(state, &live, &fireteam, spawns, false);
+    let fireteams = fireteams.fireteams(state);
+    let fireteam =
+        fireteam_of(&fireteams, live.local_client).map_or(&[][..], |f| f.members.as_slice());
+    collect_map_icons_into(icons, state, live, fireteam, spawns, false);
+    let icons = &*icons;
     let icon_px = vs.px(AUTOMAP_ICON_SIZE).max(4.0);
 
     if draw_compass {
@@ -229,16 +248,17 @@ pub fn render_compass_system(
             )
         });
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
-            paint_map_background(&painter, shape, proj, Some(c), textures, 1.0);
-            paint_map_icons(
+            paint_map_background_with(&painter, shape, proj, Some(c), textures, 1.0, scratch);
+            paint_map_icons_with(
                 &painter,
                 shape,
                 proj,
                 textures,
-                &icons,
+                icons,
                 icon_px,
                 Some(edge_scale),
                 false,
+                scratch,
             );
         } else {
             // No map data at all: dark disc + local arrow.
@@ -252,14 +272,14 @@ pub fn render_compass_system(
                     crate::ui::command_map::compass_rotation_deg(live.yaw).to_radians()
                 },
             };
-            paint_map_background(&painter, shape, &fallback, None, textures, 1.0);
-            let me: Vec<_> = icons
+            paint_map_background_with(&painter, shape, &fallback, None, textures, 1.0, scratch);
+            // `collect_map_icons` emits exactly one local-player icon.
+            let me = icons
                 .iter()
-                .filter(|i| i.kind == crate::ui::command_map::MapIconKind::LocalPlayer)
-                .cloned()
-                .collect();
-            paint_map_icons(
-                &painter, shape, &fallback, textures, &me, icon_px, None, false,
+                .find(|i| i.kind == MapIconKind::LocalPlayer)
+                .map_or(&[][..], std::slice::from_ref);
+            paint_map_icons_with(
+                &painter, shape, &fallback, textures, me, icon_px, None, false, scratch,
             );
         }
 
@@ -321,16 +341,17 @@ pub fn render_compass_system(
             egui::Id::new("etgold_expanded_automap"),
         ));
         let shape = MapShape::Rect(rect);
-        paint_map_background(&painter, shape, &proj, Some(c), textures, 0.7);
-        paint_map_icons(
+        paint_map_background_with(&painter, shape, &proj, Some(c), textures, 0.7, scratch);
+        paint_map_icons_with(
             &painter,
             shape,
             &proj,
             textures,
-            &icons,
+            icons,
             vs.px(6.0).max(5.0),
             None,
             false,
+            scratch,
         );
         painter.rect_stroke(
             rect,

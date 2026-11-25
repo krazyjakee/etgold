@@ -159,6 +159,30 @@ pub fn parse_console_keys(value: &str) -> Vec<KeyCode> {
     out
 }
 
+/// `cl_consoleKeys` parsed once per cvar generation instead of on every key press.
+#[derive(Debug, Default)]
+pub struct ConsoleKeysCache {
+    /// Registry generation the keys were parsed for (`Some(None)`: no registry).
+    parsed_for: Option<Option<u64>>,
+    keys: Vec<KeyCode>,
+}
+
+impl ConsoleKeysCache {
+    /// The `cl_consoleKeys` keys ([`DEFAULT_CONSOLE_KEYS`] without a registry), re-parsed only
+    /// when the cvar registry changed.
+    pub fn get(&mut self, reg: Option<&CvarRegistry>) -> &[KeyCode] {
+        let generation = reg.map(CvarRegistry::generation);
+        if self.parsed_for != Some(generation) {
+            let value = reg
+                .and_then(|r| r.get_str("cl_consoleKeys"))
+                .unwrap_or(DEFAULT_CONSOLE_KEYS);
+            self.keys = parse_console_keys(value);
+            self.parsed_for = Some(generation);
+        }
+        &self.keys
+    }
+}
+
 /// History lines from an `etl-history` file: trailing spaces trimmed, blank lines and
 /// repeated lines dropped, the newest [`MAX_HISTORY_LINES`] kept (`Con_LoadConsoleHistory`).
 #[must_use]
@@ -335,6 +359,21 @@ impl ConsoleState {
             text,
             time: self.now,
         });
+    }
+
+    /// Drops notify lines at least `notify_time` seconds old at `now` (oldest first), so an
+    /// idle notify queue empties and the console overlay can early-out. Returns whether any
+    /// line was dropped; [`Self::notify_lines`] output is unchanged.
+    pub fn prune_notify(&mut self, now: f64, notify_time: f32) -> bool {
+        let expired = |n: &NotifyLine| now - n.time >= f64::from(notify_time);
+        if !self.notify.front().is_some_and(expired) {
+            return false;
+        }
+        while self.notify.front().is_some_and(expired) {
+            self.notify.pop_front();
+        }
+        self.generation = self.generation.wrapping_add(1);
+        true
     }
 
     /// `Con_ClearNotify`.
@@ -641,6 +680,20 @@ pub fn render_console_and_devtools_system(
             None => overlays.show_console = false,
         }
         console.was_open = overlays.show_console;
+    }
+
+    // Expired notify lines are popped so the early-out below holds once they fade.
+    let now = time.elapsed_secs_f64();
+    let notify_time = cvars
+        .0
+        .get_f32("con_notifytime")
+        .unwrap_or(DEFAULT_NOTIFY_TIME);
+    if console
+        .notify
+        .front()
+        .is_some_and(|n| now - n.time >= f64::from(notify_time))
+    {
+        console.prune_notify(now, notify_time);
     }
 
     let console_active = overlays.show_console || console.open_fraction > 0.01;
@@ -1708,6 +1761,41 @@ mod tests {
 
         console.clear_notify();
         assert!(console.notify_lines(12.5, 3.0, 4).is_empty());
+    }
+
+    #[test]
+    fn expired_notify_lines_are_popped() {
+        let mut console = ConsoleState::default();
+        console.now = 10.0;
+        console.push_line("first");
+        console.now = 12.0;
+        console.push_line("second");
+        assert!(!console.prune_notify(12.5, 3.0));
+        assert_eq!(console.notify.len(), 2);
+        let generation = console.generation();
+        assert!(console.prune_notify(13.0, 3.0));
+        assert_eq!(console.notify_lines(13.0, 3.0, 4), vec!["second"]);
+        assert_eq!(console.notify.len(), 1);
+        assert_ne!(console.generation(), generation);
+        assert!(console.prune_notify(15.0, 3.0));
+        assert!(console.notify.is_empty(), "idle queue empties (overlay early-out)");
+    }
+
+    #[test]
+    fn console_keys_parse_once_per_cvar_generation() {
+        let mut reg = CvarRegistry::new();
+        let _ = reg.register("cl_consoleKeys", "F12", etgold_cvar::CvarFlags::ARCHIVE);
+        let mut cache = ConsoleKeysCache::default();
+        assert_eq!(cache.get(Some(&reg)), [KeyCode::F12]);
+        let parsed_ptr = cache.keys.as_ptr();
+        assert_eq!(cache.get(Some(&reg)), [KeyCode::F12]);
+        assert_eq!(cache.keys.as_ptr(), parsed_ptr, "not re-parsed");
+        let _ = reg.set("cl_consoleKeys", "F11");
+        assert_eq!(cache.get(Some(&reg)), [KeyCode::F11]);
+        assert_eq!(
+            cache.get(None),
+            parse_console_keys(DEFAULT_CONSOLE_KEYS).as_slice()
+        );
     }
 
     #[test]
