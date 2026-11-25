@@ -62,7 +62,42 @@ fn civil_time(unix_secs: u64) -> (i32, u32, u32, u64, u64, u64) {
     (y, m, d, secs / 3600, secs / 60 % 60, secs % 60)
 }
 
-/// `CG_generateFilename` (`cg_autoAction` / `autoRecord`): `[YYYY-MM/]YYYY-MM-DD-HHMMSS-<map>`.
+/// Longest map label used in generated demo names.
+const MAX_DEMO_MAP_LABEL: usize = 64;
+
+/// Reduces a server-controlled map name or `maps/<name>.bsp` path to a safe single file name
+/// component: the basename without a `.bsp` suffix, characters outside `[A-Za-z0-9_.+-]`
+/// replaced by `_`, no leading dots, at most [`MAX_DEMO_MAP_LABEL`] bytes (`unknown` if empty).
+#[must_use]
+pub fn demo_map_label(map: &str) -> String {
+    let base = map.rsplit(['/', '\\']).next().unwrap_or_default();
+    let base = match base.len().checked_sub(4) {
+        Some(cut) if base.is_char_boundary(cut) && base[cut..].eq_ignore_ascii_case(".bsp") => {
+            &base[..cut]
+        }
+        _ => base,
+    };
+    let label: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .skip_while(|&c| c == '.')
+        .take(MAX_DEMO_MAP_LABEL)
+        .collect();
+    if label.is_empty() {
+        "unknown".to_owned()
+    } else {
+        label
+    }
+}
+
+/// `CG_generateFilename` (`cg_autoAction` / `autoRecord`): `[YYYY-MM/]YYYY-MM-DD-HHMMSS-<map>`,
+/// with `map` reduced by [`demo_map_label`].
 #[must_use]
 pub fn autorecord_name(map: &str, unix_secs: u64, auto_folders: bool) -> String {
     let (y, mo, d, h, mi, s) = civil_time(unix_secs);
@@ -71,16 +106,15 @@ pub fn autorecord_name(map: &str, unix_secs: u64, auto_folders: bool) -> String 
     } else {
         String::new()
     };
+    let map = demo_map_label(map);
     format!("{prefix}{y}-{mo:02}-{d:02}-{h:02}{mi:02}{s:02}-{map}")
 }
 
 /// `cl_autorecord` (`CL_ParseSnapshot`): `YYYY-MM-DD-HHMMSS-<map>` where `map` is the
-/// `maps/<name>.bsp` path reduced to `<name>`.
+/// `maps/<name>.bsp` path reduced to `<name>` (basename, `.bsp` stripped, sanitized).
 #[must_use]
 pub fn cl_autorecord_name(map_path: &str, unix_secs: u64) -> String {
-    let stem = map_path.split('.').next().unwrap_or_default();
-    let map = stem.split_once('/').map_or(stem, |(_, rest)| rest);
-    autorecord_name(map, unix_secs, false)
+    autorecord_name(map_path, unix_secs, false)
 }
 
 /// Demo names (relative to `demo_dir`, `/`-separated, without the extension) of every
@@ -121,11 +155,30 @@ pub fn list_demos(demo_dir: &Path) -> Vec<String> {
     out
 }
 
-/// Validates a user demo name (`record <name>`) as a relative path below `demos/`.
+/// Validates a user demo name (`record <name>`) and returns the normalized relative path
+/// `demos/<name>.dm_84`: `\` becomes `/`, empty and `.` segments are dropped, and `..`,
+/// absolute paths, colons (drive letters, NTFS streams), control characters and an empty or
+/// dot-leading file name are rejected. Case is preserved (host file systems may be
+/// case-sensitive).
 pub fn demo_relative_path(name: &str) -> Result<PathBuf, NetError> {
-    let rel = format!("{DEMO_DIR}/{name}.{}", demo_extension());
-    etgold_vfs::normalize_vfs_path(&rel)
-        .map_err(|_| NetError::Command(format!("invalid demo name: {name}")))?;
+    let invalid = || NetError::Command(format!("invalid demo name: {name}"));
+    if name.starts_with(['/', '\\']) || name.chars().any(|c| c == ':' || c.is_control()) {
+        return Err(invalid());
+    }
+    let stem = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    if stem.is_empty() || stem.starts_with('.') {
+        return Err(invalid());
+    }
+    let mut segments = Vec::new();
+    for segment in name.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => return Err(invalid()),
+            s => segments.push(s),
+        }
+    }
+    let rel = format!("{DEMO_DIR}/{}.{}", segments.join("/"), demo_extension());
+    etgold_vfs::normalize_vfs_path(&rel).map_err(|_| invalid())?;
     Ok(PathBuf::from(rel))
 }
 
@@ -167,10 +220,18 @@ impl<W: Write> DemoWriter<W> {
         }
     }
 
-    /// Appends one `(sequence, length, bytes)` record (`CL_WriteDemoMessage`).
+    /// Appends one `(sequence, length, bytes)` record (`CL_WriteDemoMessage`). Messages longer
+    /// than `MAX_MSGLEN` are refused (players and [`read_demo_messages`] reject them).
     pub fn write_message(&mut self, sequence: i32, data: &[u8]) -> io::Result<()> {
         let len = i32::try_from(data.len())
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "demo message too large"))?;
+            .ok()
+            .filter(|_| data.len() <= MAX_MSGLEN)
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("demo message of {} bytes exceeds MAX_MSGLEN", data.len()),
+                )
+            })?;
         self.out.write_all(&sequence.to_le_bytes())?;
         self.out.write_all(&len.to_le_bytes())?;
         self.out.write_all(data)?;
@@ -187,7 +248,7 @@ impl<W: Write> DemoWriter<W> {
         profile: ProtocolProfile,
     ) -> Result<(), NetError> {
         let msg = gamestate_message(gamestate, reliable_sequence, profile)?;
-        self.write_message(server_message_sequence - 1, &msg)?;
+        self.write_message(server_message_sequence.wrapping_sub(1), &msg)?;
         Ok(())
     }
 
@@ -471,5 +532,74 @@ mod tests {
             cl_autorecord_name("maps/fueldump.bsp", t),
             "2026-11-25-130405-fueldump"
         );
+    }
+
+    #[test]
+    fn map_labels_are_basenames_without_bsp() {
+        let t = 1_795_611_845;
+        // Dotted map names keep their version suffix.
+        assert_eq!(
+            cl_autorecord_name("maps/tc_base_b1.2.bsp", t),
+            "2026-11-25-130405-tc_base_b1.2"
+        );
+        assert_eq!(demo_map_label("maps/sub/../../etkey.BSP"), "etkey");
+        assert_eq!(demo_map_label("..\\..\\x"), "x");
+        assert_eq!(demo_map_label("a b:c\u{7}"), "a_b_c_");
+        assert_eq!(demo_map_label("...hidden"), "hidden");
+        assert_eq!(demo_map_label("maps/"), "unknown");
+        assert_eq!(demo_map_label(&"x".repeat(500)).len(), MAX_DEMO_MAP_LABEL);
+        // Server-controlled map names cannot escape `demos/` through `cg_autoAction`.
+        let name = autorecord_name("../../../etc/passwd", t, true);
+        assert_eq!(name, "2026-11/2026-11-25-130405-passwd");
+        assert!(demo_relative_path(&name).is_ok());
+    }
+
+    #[test]
+    fn demo_paths_are_normalized_and_validated() {
+        assert_eq!(
+            demo_relative_path("sub\\clip").unwrap(),
+            PathBuf::from("demos/sub/clip.dm_84")
+        );
+        assert_eq!(
+            demo_relative_path("a//./B").unwrap(),
+            PathBuf::from("demos/a/B.dm_84"),
+            "case is preserved"
+        );
+        for bad in [
+            "",
+            ".",
+            "sub/",
+            "sub\\",
+            ".hidden",
+            "sub/.x",
+            "C:foo",
+            "clip:ads",
+            "/abs",
+            "\\abs",
+            "a/../b",
+            "..",
+            "tab\tname",
+            "nul\0",
+        ] {
+            assert!(demo_relative_path(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn oversized_messages_are_refused() {
+        let mut writer = DemoWriter::new(Vec::new());
+        assert!(writer.write_message(1, &vec![0; MAX_MSGLEN]).is_ok());
+        let err = writer.write_message(2, &vec![0; MAX_MSGLEN + 1]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let bytes = writer.finish().unwrap();
+        assert_eq!(read_demo_messages(&bytes).len(), 1);
+
+        // `sequence - 1` of the header wraps instead of overflowing.
+        let mut writer = DemoWriter::new(Vec::new());
+        writer
+            .write_header(&Gamestate::default(), 0, i32::MIN, ProtocolProfile::EtLegacy)
+            .unwrap();
+        let records = read_demo_messages(&writer.finish().unwrap());
+        assert_eq!(records[0].0, i32::MAX);
     }
 }

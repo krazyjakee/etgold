@@ -50,21 +50,26 @@ impl MasterRefresh {
         self.service.as_mut().and_then(|m| m.get_mut().ok())
     }
 
-    /// `globalservers`: query every configured master.
-    pub fn start(&mut self, cvars: &CvarStore) -> Result<(), String> {
+    /// The service with its [`BrowserConfig`] re-read from the cvars (`sv_master1..5`,
+    /// `com_masterServer`, `cl_maxPing`), as `CL_GlobalServers_f` / `CL_LocalServers_f` do on
+    /// every refresh.
+    fn synced_service(&mut self, cvars: &CvarStore) -> Result<&mut BrowserService, String> {
         let svc = self
             .service(cvars)
             .ok_or_else(|| "network sockets unavailable".to_owned())?;
-        svc.refresh_global();
+        svc.set_config(BrowserConfig::from_cvars(&cvars.0));
+        Ok(svc)
+    }
+
+    /// `globalservers`: query every configured master.
+    pub fn start(&mut self, cvars: &CvarStore) -> Result<(), String> {
+        self.synced_service(cvars)?.refresh_global();
         Ok(())
     }
 
     /// `localservers`: broadcast to the LAN ports.
     pub fn start_lan(&mut self, cvars: &CvarStore) -> Result<(), String> {
-        let svc = self
-            .service(cvars)
-            .ok_or_else(|| "network sockets unavailable".to_owned())?;
-        svc.refresh_lan(Instant::now());
+        self.synced_service(cvars)?.refresh_lan(Instant::now());
         Ok(())
     }
 
@@ -141,6 +146,10 @@ pub fn apply_browser_event(
         }
         BrowserEvent::ServerBlocked(address) => {
             browser.servers.retain(|s| s.address != address);
+            if browser.selected == Some(address) {
+                browser.selected = None;
+                browser.selected_players.clear();
+            }
         }
         BrowserEvent::Status(status) => {
             if browser.selected == Some(status.address) {
@@ -191,6 +200,7 @@ pub fn record_browser_extras(
         BrowserEvent::ServerBlocked(address) => {
             extras.infos.remove(address);
             extras.status_infos.remove(address);
+            extras.row_sources.remove(address);
         }
         BrowserEvent::RefreshComplete => extras.last_refresh = Some(Instant::now()),
         _ => {}
@@ -304,8 +314,16 @@ mod tests {
 
         apply_browser_event(&mut browser, &rows, BrowserEvent::PingTimedOut(address));
         assert_eq!(browser.servers[0].ping_ms, UNREACHABLE_PING_MS);
+        browser.selected = Some(address);
+        browser.selected_players = vec![StatusPlayer {
+            score: 1,
+            ping: 2,
+            name: "x".to_owned(),
+        }];
         apply_browser_event(&mut browser, &rows, BrowserEvent::ServerBlocked(address));
         assert!(browser.servers.is_empty());
+        assert_eq!(browser.selected, None, "a blocked server cannot stay selected");
+        assert!(browser.selected_players.is_empty());
     }
 
     #[test]
@@ -363,5 +381,9 @@ mod tests {
         assert!(extras.last_refresh.is_none());
         record_browser_extras(&mut extras, &rows, &BrowserEvent::RefreshComplete);
         assert!(extras.last_refresh.is_some());
+        record_browser_extras(&mut extras, &rows, &BrowserEvent::ServerBlocked(address));
+        assert!(!extras.row_sources.contains_key(&address));
+        assert!(!extras.infos.contains_key(&address));
+        assert!(!extras.status_infos.contains_key(&address));
     }
 }

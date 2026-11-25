@@ -280,3 +280,241 @@ fn demo_listing_finds_nested_demos() {
     assert_eq!(list_demos(&dir), vec!["2026-11/c", "A", "b"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One server message: `commands`, then `snap` delta-encoded from `old`.
+fn message(
+    snap: &Snapshot,
+    old: Option<&Snapshot>,
+    gs: &Gamestate,
+    commands: &[(i32, &str)],
+) -> Vec<u8> {
+    let mut w = MsgWriter::new(MAX_MSGLEN);
+    w.set_bitstream();
+    w.write_long(0).unwrap();
+    for (seq, cmd) in commands {
+        w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+        w.write_long(*seq).unwrap();
+        w.write_string(cmd).unwrap();
+    }
+    write_snapshot(&mut w, snap, old, &gs.baselines, PROFILE).unwrap();
+    w.write_byte(SvcOp::Eof as u8).unwrap();
+    w.into_bytes()
+}
+
+fn second_map() -> Gamestate {
+    let mut gs = gamestate();
+    gs.configstrings
+        .insert(0, r"\mapname\goldrush\sv_hostname\Gold".to_owned());
+    gs.server_command_sequence = 10;
+    gs
+}
+
+/// `first` snapshots of oasis from [`FIRST_TIME`], then a map change to goldrush whose server
+/// time restarts at `second_start` for `second` snapshots.
+fn build_multi_map_demo(first: i32, second: i32, second_start: i32) -> Vec<u8> {
+    let gs = gamestate();
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, FIRST_SEQ, PROFILE).unwrap();
+    let snaps: Vec<Snapshot> = (0..first).map(snapshot).collect();
+    for (i, snap) in snaps.iter().enumerate() {
+        let old = (i >= DELTA_LAG as usize).then(|| &snaps[i - DELTA_LAG as usize]);
+        writer
+            .write_message(snap.message_num, &message(snap, old, &gs, &[]))
+            .unwrap();
+    }
+    let gs2 = second_map();
+    let seq = FIRST_SEQ + first;
+    let gs_msg = etgold_net::demo::gamestate_message(&gs2, 0, PROFILE).unwrap();
+    writer.write_message(seq, &gs_msg).unwrap();
+    for i in 0..second {
+        let mut snap = snapshot(i);
+        snap.server_time = second_start + i * FRAME_MS;
+        snap.player_state.command_time = snap.server_time;
+        snap.message_num = seq + 1 + i;
+        snap.delta_num = -1;
+        writer
+            .write_message(snap.message_num, &message(&snap, None, &gs2, &[]))
+            .unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+fn mapname(events: &[ClientEvent]) -> Option<String> {
+    events.iter().rev().find_map(|e| match e {
+        ClientEvent::Gamestate(gs) => gs.server_info().get("mapname").map(str::to_owned),
+        _ => None,
+    })
+}
+
+#[test]
+fn multi_map_demo_has_one_timeline_per_map() {
+    // Regression for #178 / #185: the second map's server time restarts below the first's.
+    let second_start = 5_000;
+    let bytes = build_multi_map_demo(300, 300, second_start);
+    let mut reader = DemoReader::from_bytes(&bytes, PROFILE).unwrap();
+    let info = reader.info().clone();
+    assert_eq!(info.segments, 2);
+    assert_eq!(info.map, "oasis");
+    assert_eq!(info.first_server_time, FIRST_TIME);
+    assert_eq!(info.last_server_time, FIRST_TIME + 299 * FRAME_MS);
+    assert_eq!(
+        reader.segment_range(1),
+        Some((second_start, second_start + 299 * FRAME_MS))
+    );
+
+    // Seeking anywhere never panics (`clamp` with min > max).
+    for target in [i32::MIN, 0, second_start, FIRST_TIME + 1_000, i32::MAX] {
+        reader.seek(target).unwrap();
+    }
+
+    // Playing through the map change stops at the new map's first snapshot instead of
+    // consuming the rest of the demo with the old, higher target time.
+    reader.restart();
+    let events = reader.read_until(FIRST_TIME + 298 * FRAME_MS).unwrap();
+    assert_eq!(mapname(&events).as_deref(), Some("oasis"));
+    let events = reader.read_until(FIRST_TIME + 299 * FRAME_MS).unwrap();
+    assert_eq!(mapname(&events).as_deref(), Some("goldrush"));
+    assert_eq!(reader.snap_server_time(), Some(second_start));
+    assert_eq!(reader.current_segment(), 1);
+    assert_eq!(
+        reader.current_range(),
+        (second_start, second_start + 299 * FRAME_MS)
+    );
+    assert!(!reader.is_finished());
+
+    // The second map has its own keyframes, and seeks stay inside its timeline.
+    let keyframes = reader.keyframe_times();
+    assert!(!keyframes.is_empty());
+    assert!(
+        keyframes
+            .iter()
+            .all(|&t| (second_start..second_start + 300 * FRAME_MS).contains(&t))
+    );
+    let target = second_start + 12_000;
+    reader.seek(target).unwrap();
+    assert_within_one_snapshot(&reader, target);
+    let target = second_start + 1_000;
+    let events = reader.seek(target).unwrap();
+    assert_within_one_snapshot(&reader, target);
+    assert_eq!(mapname(&events).as_deref(), Some("goldrush"));
+    assert_eq!(reader.current_segment(), 1);
+}
+
+#[test]
+fn seek_inside_the_interpolation_window_does_not_rewind() {
+    let bytes = build_demo(400);
+    let mut reader = DemoReader::from_bytes(&bytes, PROFILE).unwrap();
+    reader.seek(FIRST_TIME + 10_020).unwrap();
+    let snap = reader.snap_server_time().unwrap();
+    assert_eq!(snap, FIRST_TIME + 10_050);
+    let position = reader.position();
+    // Forward and backward within `[previous snapshot, newest snapshot)`.
+    for target in [FIRST_TIME + 10_040, FIRST_TIME + 10_000] {
+        assert!(reader.seek(target).unwrap().is_empty());
+        assert_eq!(reader.position(), position, "no rewind for {target}");
+    }
+}
+
+#[test]
+fn reversed_and_extreme_server_times_do_not_panic() {
+    let gs = gamestate();
+    let times = [i32::MAX, i32::MAX, 50, i32::MIN, i32::MAX, 10];
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, i32::MIN, PROFILE).unwrap();
+    let nums = [i32::MIN, i32::MIN + 1, i32::MAX - 1, i32::MAX, 0, 1];
+    for (time, num) in times.into_iter().zip(nums) {
+        let mut snap = snapshot(0);
+        snap.server_time = time;
+        snap.message_num = num;
+        writer
+            .write_message(num, &message(&snap, None, &gs, &[]))
+            .unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+    let mut reader = DemoReader::from_bytes(&bytes, PROFILE).unwrap();
+    let info = reader.info().clone();
+    assert_eq!(info.first_server_time, i32::MIN);
+    assert_eq!(info.last_server_time, i32::MAX);
+    assert_eq!(info.duration_ms(), i32::MAX);
+    // Snapshots at `i32::MAX` capture a single keyframe instead of one per record.
+    assert_eq!(reader.keyframe_times(), vec![i32::MAX]);
+    for target in [i32::MIN, -1, 0, 50, i32::MAX] {
+        reader.seek(target).unwrap();
+    }
+    assert!(reader.clip(0, i32::MAX).is_ok());
+}
+
+#[test]
+fn records_after_a_disconnect_are_not_counted() {
+    let gs = gamestate();
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, FIRST_SEQ, PROFILE).unwrap();
+    for i in 0..20 {
+        let mut snap = snapshot(i);
+        snap.delta_num = -1;
+        let commands: &[(i32, &str)] = if i == 9 { &[(4, "disconnect")] } else { &[] };
+        writer
+            .write_message(snap.message_num, &message(&snap, None, &gs, commands))
+            .unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+    let mut reader = DemoReader::from_bytes(&bytes, PROFILE).unwrap();
+    // Header + 10 messages, the last one carrying the `disconnect`.
+    assert_eq!(reader.info().messages, 11);
+    let mut count = 0;
+    while reader.read_message().unwrap().is_some() {
+        count += 1;
+    }
+    assert_eq!(count, 11);
+}
+
+#[test]
+fn clip_header_and_bcs_reassembly_stay_consistent() {
+    let gs = gamestate();
+    let mut writer = DemoWriter::new(Vec::new());
+    writer.write_header(&gs, 0, FIRST_SEQ, PROFILE).unwrap();
+    for i in 0..200 {
+        let mut snap = snapshot(i);
+        snap.delta_num = -1;
+        let commands: &[(i32, &str)] = match i {
+            // A big configstring started before the clip and completed inside it.
+            80 => &[(4, r#"bcs0 22 "abc""#), (5, "print \"before\"")],
+            90 => &[(6, r#"bcs1 22 "def""#)],
+            // The first clip message changes a configstring.
+            100 => &[(7, r#"cs 21 "new""#)],
+            101 => &[(8, r#"bcs2 22 "ghi""#)],
+            _ => &[],
+        };
+        writer
+            .write_message(snap.message_num, &message(&snap, None, &gs, commands))
+            .unwrap();
+    }
+    let bytes = writer.finish().unwrap();
+    let reader = DemoReader::from_bytes(&bytes, PROFILE).unwrap();
+    let start = FIRST_TIME + 100 * FRAME_MS;
+    let clip = reader.clip(start, start + 2_000).unwrap();
+
+    let mut clipped = DemoReader::from_bytes(&clip, PROFILE).unwrap();
+    let mut events = Vec::new();
+    while let Some(evs) = clipped.read_message().unwrap() {
+        events.extend(evs);
+    }
+    let Some(ClientEvent::Gamestate(header)) = events.first() else {
+        panic!("clip starts with a gamestate");
+    };
+    assert!(
+        !header.configstrings.contains_key(&21),
+        "commands of the first clip message are not baked into the header"
+    );
+    let commands: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            ClientEvent::ServerCommand { command, .. } => Some(command.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, vec![r#"cs 21 "new""#, r#"cs 22 "abcdefghi""#]);
+    let configstrings = &clipped.gamestate().unwrap().configstrings;
+    assert_eq!(configstrings[&21], "new");
+    assert_eq!(configstrings[&22], "abcdefghi");
+}

@@ -17,9 +17,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use bevy_seedling::prelude::RegisterNode;
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
-use etgold_net::{
-    DemoReader, ProtocolProfile, demo_extension, demo_relative_path, read_demo_messages,
-};
+use etgold_net::{DemoReader, demo_extension, demo_relative_path, read_demo_messages};
 
 use crate::audio::{ClearLoopingSoundsEvent, MusicCommand};
 use crate::bridge::cgame_cmds::register_cgame_commands_system;
@@ -228,16 +226,23 @@ pub fn open_demo(
             .and_then(|vfs| vfs.read_bytes(&rel_str).ok())
             .ok_or_else(|| format!("^1Can't find {rel_str}"))?,
     };
-    let backups = cvars
+    let records = read_demo_messages(&bytes);
+    // Vanilla 2.60b and ET:Legacy demos differ in high-ASCII string handling.
+    let profile = DemoReader::detect_profile(&records);
+    DemoReader::from_records(records, profile, rewind_backups(cvars))
+        .map_err(|e| format!("^1demo: {rel_str}: {e}"))
+}
+
+/// `cl_maxRewindBackups`: `<= 0` means the default (`CL_PlayDemo_f`), capped at
+/// [`etgold_net::MAX_REWIND_BACKUPS`].
+#[must_use]
+pub fn rewind_backups(cvars: &CvarRegistry) -> usize {
+    cvars
         .get_i32("cl_maxRewindBackups")
         .and_then(|v| usize::try_from(v).ok())
-        .unwrap_or(etgold_net::DEFAULT_MAX_REWIND_BACKUPS);
-    DemoReader::from_records(
-        read_demo_messages(&bytes),
-        ProtocolProfile::EtLegacy,
-        backups,
-    )
-    .map_err(|e| format!("^1demo: {rel_str}: {e}"))
+        .filter(|&v| v > 0)
+        .unwrap_or(etgold_net::DEFAULT_MAX_REWIND_BACKUPS)
+        .min(etgold_net::MAX_REWIND_BACKUPS)
 }
 
 /// Writers and resources the command handlers need.
@@ -314,14 +319,13 @@ fn democlip_command(
     ) else {
         return vec!["^1democlip: bad start or length".to_owned()];
     };
-    if start_ms < 0 || length_ms <= 0 || info.first_server_time + start_ms >= info.last_server_time
-    {
+    let start = info.first_server_time.saturating_add(start_ms);
+    if start_ms < 0 || length_ms <= 0 || start >= info.last_server_time {
         return vec![format!(
             "^1democlip: the clip must start inside the demo ({:.1} s long) and have a length",
             f64::from(info.duration_ms()) / 1000.0
         )];
     }
-    let start = info.first_server_time + start_ms;
     if export {
         let Some(game_dir) = home_game_dir(cvars) else {
             return vec!["^1democlip: fs_homepath is not set".to_owned()];
@@ -443,17 +447,18 @@ fn demo_command_system(
                     not_playing()
                 } else if args.argc() < 2 {
                     vec![format!("usage: {name} <time in seconds>")]
-                } else if let (Some(v), Some(info)) =
-                    (parse_seconds(args.argv(1), &cvars.0), demo.info().cloned())
+                } else if let (Some(v), Some((first, last))) =
+                    (parse_seconds(args.argv(1), &cvars.0), demo.timeline())
                 {
+                    // Relative to the map being played; each map change restarts the time.
                     let ms = (v * 1000.0).round() as i32;
                     let now_t = demo.clock.server_time();
                     let target = match name.as_str() {
                         "seekservertime" => v.round() as i32,
-                        "seekend" => info.last_server_time - ms,
-                        "rewind" => now_t - ms,
-                        "fastforward" | "ffwd" => now_t + ms,
-                        _ => info.first_server_time + ms,
+                        "seekend" => last.saturating_sub(ms),
+                        "rewind" => now_t.saturating_sub(ms),
+                        "fastforward" | "ffwd" => now_t.saturating_add(ms),
+                        _ => first.saturating_add(ms),
                     };
                     seek_to(demo, session, &cvars.0, target, &mut out)
                         .into_iter()
@@ -471,9 +476,9 @@ fn demo_command_system(
                             .as_ref()
                             .and_then(DemoReader::snap_server_time)
                             .filter(|&t| t > now_t)
-                            .unwrap_or(now_t + 1000 / fps)
+                            .unwrap_or(now_t.saturating_add(1000 / fps))
                     } else {
-                        now_t - 1000 / fps
+                        now_t.saturating_sub(1000 / fps)
                     };
                     seek_to(demo, session, &cvars.0, target, &mut out)
                         .into_iter()
@@ -551,7 +556,10 @@ fn demo_command_system(
         .filter(|c| !c.recording && demo.phase == DemoPhase::Playing)
         .cloned();
     if let Some(clip) = pending {
-        let target = demo.info().map_or(0, |i| i.first_server_time) + clip.start_ms;
+        let target = demo
+            .info()
+            .map_or(0, |i| i.first_server_time)
+            .saturating_add(clip.start_ms);
         if let Some(line) = seek_to(demo, session, &cvars.0, target, &mut out) {
             console.push_line(line);
         }
@@ -625,5 +633,10 @@ mod tests {
         assert_eq!(reg.get_i32("cl_aviFrameRate"), Some(25));
         assert_eq!(reg.get_str("cl_aviPipeExtension"), Some("mp4"));
         assert_eq!(reg.get_i32("cl_maxRewindBackups"), Some(12));
+        assert_eq!(rewind_backups(&reg), 12);
+        let _ = reg.set("cl_maxRewindBackups", "0");
+        assert_eq!(rewind_backups(&reg), etgold_net::DEFAULT_MAX_REWIND_BACKUPS);
+        let _ = reg.set("cl_maxRewindBackups", "1000000");
+        assert_eq!(rewind_backups(&reg), etgold_net::MAX_REWIND_BACKUPS);
     }
 }

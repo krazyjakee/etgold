@@ -267,11 +267,13 @@ impl SnapshotHistory {
         if !snap.valid {
             return;
         }
-        let mut old_msg = self.latest_message_num + 1;
-        if snap.message_num - old_msg >= PACKET_BACKUP as i32 {
-            old_msg = snap.message_num - (PACKET_BACKUP as i32 - 1);
+        // `i64` so untrusted message numbers near `i32::MIN` / `i32::MAX` cannot overflow.
+        let new_msg = i64::from(snap.message_num);
+        let mut old_msg = i64::from(self.latest_message_num) + 1;
+        if new_msg - old_msg >= PACKET_BACKUP as i64 {
+            old_msg = new_msg - (PACKET_BACKUP as i64 - 1);
         }
-        while old_msg < snap.message_num {
+        while old_msg < new_msg {
             if old_msg >= 0 {
                 let idx = (old_msg as usize) & PACKET_MASK;
                 if let Some(existing) = &mut self.snapshots[idx] {
@@ -299,7 +301,8 @@ impl SnapshotHistory {
         let delta_num = if delta_byte == 0 {
             -1
         } else {
-            message_num - delta_byte
+            // Saturates to a non-positive (uncompressed) delta near `i32::MIN`.
+            message_num.saturating_sub(delta_byte)
         };
         let snap_flags = reader.read_byte()?;
 
@@ -687,8 +690,8 @@ pub fn write_snapshot(
 
     let delta_byte: u8 = match old_snap {
         Some(old) if snap.message_num > old.message_num => {
-            let diff = snap.message_num - old.message_num;
-            if diff <= 255 { diff as u8 } else { 0 }
+            let diff = i64::from(snap.message_num) - i64::from(old.message_num);
+            u8::try_from(diff).unwrap_or(0)
         }
         _ => 0,
     };
@@ -789,5 +792,46 @@ mod tests {
             parse(&entity_stream(&[7, 3])),
             Err(NetError::Protocol(_))
         ));
+    }
+
+    #[test]
+    fn history_survives_extreme_message_numbers() {
+        // Regression for #178: `latest + 1` / `new - old` overflowed on crafted demos.
+        let mut history = SnapshotHistory::new();
+        for message_num in [i32::MAX, i32::MIN, -5, i32::MAX - 1, i32::MAX, 0] {
+            history.record(Snapshot {
+                message_num,
+                valid: true,
+                ..Snapshot::default()
+            });
+        }
+        assert!(history.get(0).is_some());
+
+        // `message_num - delta_byte` near `i32::MIN` saturates to an uncompressed snapshot.
+        let profile = ProtocolProfile::EtLegacy;
+        let old = Snapshot {
+            message_num: 0,
+            valid: true,
+            ..Snapshot::default()
+        };
+        let snap = Snapshot {
+            server_time: i32::MAX,
+            message_num: 3,
+            valid: true,
+            ..Snapshot::default()
+        };
+        let mut w = MsgWriter::new(MAX_MSGLEN);
+        w.set_bitstream();
+        write_snapshot(&mut w, &snap, Some(&old), &BTreeMap::new(), profile).unwrap();
+        w.write_byte(SvcOp::Eof as u8).unwrap();
+        let bytes = w.into_bytes();
+        let mut r = MsgReader::new(&bytes);
+        r.set_bitstream();
+        assert_eq!(r.read_byte().unwrap(), SvcOp::Snapshot as u8);
+        let parsed = SnapshotHistory::new()
+            .parse_snapshot(&mut r, i32::MIN + 1, 0, profile)
+            .unwrap();
+        assert_eq!(parsed.delta_num, i32::MIN);
+        assert!(parsed.valid);
     }
 }

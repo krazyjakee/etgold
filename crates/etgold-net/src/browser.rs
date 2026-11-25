@@ -25,9 +25,9 @@ use tracing::{debug, trace};
 use crate::address::{PORT_SERVER, ServerTarget};
 use crate::error::NetError;
 use crate::oob::{
-    ServerListKind, ServerStatus, build_get_blocked_servers, build_getservers_ext_query,
-    build_getservers_query, build_getstatus, is_oob_packet, parse_info_response, parse_server_list,
-    parse_status_response,
+    ServerListKind, ServerStatus, build_get_blocked_servers, build_getinfo,
+    build_getservers_ext_query, build_getservers_query, build_getstatus, is_oob_packet,
+    parse_info_response, parse_server_list, parse_status_response,
 };
 use crate::protocol::PROTOCOL_VERSION;
 use crate::transport::{UdpTransport, UdpTransportConfig};
@@ -51,10 +51,16 @@ pub const NUM_LAN_PORTS: u16 = 4;
 /// IPv6 LAN discovery multicast group (`NET_MULTICAST_IP6`).
 pub const NET_MULTICAST_IP6: Ipv6Addr =
     Ipv6Addr::new(0xff04, 0, 0, 0, 0x696f, 0x7175, 0x616b, 0x6533);
-/// Challenge echoed by servers in browser `getinfo` / `getstatus` replies.
-pub const BROWSER_CHALLENGE: &str = "xxx";
-/// Prebuilt static OOB `getinfo xxx` query payload reused across pings and LAN discovery.
-const GETINFO_QUERY: &[u8] = b"\xff\xff\xff\xffgetinfo xxx";
+/// Global (master list) rows kept per refresh (`MAX_GLOBAL_SERVERS`); also caps the master
+/// block list.
+pub const MAX_GLOBAL_SERVERS: usize = 4096;
+/// LAN and manual rows kept per source (`MAX_OTHER_SERVERS`); also caps pending `getstatus`
+/// requests.
+pub const MAX_OTHER_SERVERS: usize = 2048;
+/// Undrained [`BrowserEvent`]s kept before new ones are dropped.
+const MAX_PENDING_EVENTS: usize = 4 * (MAX_GLOBAL_SERVERS + 2 * MAX_OTHER_SERVERS);
+/// Unsent [`Datagram`]s kept before new ones are dropped.
+const MAX_PENDING_DATAGRAMS: usize = 2 * (MAX_GLOBAL_SERVERS + 2 * MAX_OTHER_SERVERS);
 
 /// `net_enabled` bit: IPv4 enabled.
 pub const NET_ENABLEV4: i32 = 0x01;
@@ -199,6 +205,7 @@ pub fn resolve_master(s: &str, ipv4: bool, ipv6: bool) -> Result<Vec<SocketAddr>
             .map_err(|err| NetError::BadAddress(format!("{}: {err}", target.host)))?
             .collect()
     };
+    let candidates: Vec<SocketAddr> = candidates.into_iter().map(canonical).collect();
     let mut out = Vec::with_capacity(2);
     if ipv4 && let Some(a) = candidates.iter().find(|a| a.is_ipv4()) {
         out.push(*a);
@@ -317,12 +324,59 @@ pub enum BrowserEvent {
     RefreshComplete,
 }
 
+/// One master's outstanding list streams. An IPv4 master in dual-stack mode answers both a
+/// `getservers` and a `getserversExt … ipv6` query, each terminated by its own `EOT`.
 #[derive(Debug, Clone)]
 struct MasterQuery {
     addr: SocketAddr,
     sent_at: Instant,
     received: usize,
-    done: bool,
+    /// `getserversResponse` stream still open (queried, no `EOT` yet).
+    standard_pending: bool,
+    /// `getserversExtResponse` stream still open.
+    extended_pending: bool,
+}
+
+impl MasterQuery {
+    fn done(&self) -> bool {
+        !self.standard_pending && !self.extended_pending
+    }
+
+    fn stream_pending(&mut self, kind: ServerListKind) -> Option<&mut bool> {
+        match kind {
+            ServerListKind::Standard => Some(&mut self.standard_pending),
+            ServerListKind::Extended => Some(&mut self.extended_pending),
+            ServerListKind::Blocked => None,
+        }
+    }
+}
+
+fn source_slot(source: ServerSource) -> usize {
+    match source {
+        ServerSource::Global => 0,
+        ServerSource::Lan => 1,
+        ServerSource::Manual => 2,
+    }
+}
+
+fn source_cap(source: ServerSource) -> usize {
+    match source {
+        ServerSource::Global => MAX_GLOBAL_SERVERS,
+        ServerSource::Lan | ServerSource::Manual => MAX_OTHER_SERVERS,
+    }
+}
+
+/// Pushes `item` unless `queue` already holds `cap` undrained entries.
+fn push_capped<T>(queue: &mut Vec<T>, item: T, cap: usize) {
+    if queue.len() < cap {
+        queue.push(item);
+    } else {
+        trace!(cap, "browser queue full; dropping entry");
+    }
+}
+
+fn new_challenge() -> String {
+    format!("{:08x}", crate::entropy::random_u32())
 }
 
 /// Sans-I/O server browser state machine.
@@ -331,6 +385,10 @@ pub struct ServerBrowser {
     config: BrowserConfig,
     servers: Vec<BrowserServer>,
     index: HashMap<SocketAddr, usize>,
+    /// Rows per [`ServerSource`] (indexed by `source_slot`).
+    source_counts: [usize; 3],
+    /// Random challenge sent with `getinfo` / `getstatus` and required in the replies.
+    challenge: String,
     outgoing: Vec<Datagram>,
     events: Vec<BrowserEvent>,
     masters: Vec<MasterQuery>,
@@ -351,6 +409,8 @@ impl ServerBrowser {
             config,
             servers: Vec::new(),
             index: HashMap::new(),
+            source_counts: [0; 3],
+            challenge: new_challenge(),
             outgoing: Vec::new(),
             events: Vec::new(),
             masters: Vec::new(),
@@ -373,6 +433,12 @@ impl ServerBrowser {
     /// Mutable configuration (takes effect on the next refresh / poll).
     pub fn config_mut(&mut self) -> &mut BrowserConfig {
         &mut self.config
+    }
+
+    /// Challenge sent with `getinfo` / `getstatus`; replies must echo it as `\challenge\`.
+    #[must_use]
+    pub fn challenge(&self) -> &str {
+        &self.challenge
     }
 
     /// All rows in discovery order.
@@ -409,7 +475,8 @@ impl ServerBrowser {
     /// [`ServerSource::Global`] rows, sends `getservers` to IPv4 masters, `getserversExt` to IPv6
     /// masters (and additionally `getserversExt … ipv6` to IPv4 masters when IPv6 is enabled, so
     /// IPv6-only servers are listed even when a master has no IPv6 address), and
-    /// `getBlockedServers` to `block_list_master`. A master is finished at its first `EOT`.
+    /// `getBlockedServers` to `block_list_master`. A master is finished once every queried
+    /// list stream ended with `EOT` (or timed out); later lists from it are ignored.
     pub fn refresh_global(
         &mut self,
         masters: &[SocketAddr],
@@ -422,13 +489,15 @@ impl ServerBrowser {
 
         let cfg = &self.config;
         let mut seen = HashSet::new();
-        for &master in masters {
+        for master in masters.iter().copied().map(canonical) {
             if !seen.insert(master) || !self.family_enabled(&master) {
                 continue;
             }
             let mut queries = Vec::with_capacity(2);
+            let (mut standard_pending, mut extended_pending) = (false, false);
             if master.is_ipv4() {
                 queries.push(build_getservers_query(cfg.protocol, &cfg.keywords));
+                standard_pending = true;
                 if cfg.ipv6 {
                     queries.push(build_getservers_ext_query(
                         &cfg.game_name,
@@ -436,6 +505,7 @@ impl ServerBrowser {
                         true,
                         &cfg.keywords,
                     ));
+                    extended_pending = true;
                 }
             } else {
                 // `CL_GlobalServers_f`: both families unless IPv4 is disabled.
@@ -445,50 +515,72 @@ impl ServerBrowser {
                     !cfg.ipv4,
                     &cfg.keywords,
                 ));
+                extended_pending = true;
             }
             for payload in queries {
-                self.outgoing.push(Datagram {
-                    to: master,
-                    payload,
-                });
+                push_capped(
+                    &mut self.outgoing,
+                    Datagram {
+                        to: master,
+                        payload,
+                    },
+                    MAX_PENDING_DATAGRAMS,
+                );
             }
             self.masters.push(MasterQuery {
                 addr: master,
                 sent_at: now,
                 received: 0,
-                done: false,
+                standard_pending,
+                extended_pending,
             });
         }
 
         self.block_master = None;
-        if let Some(m) = block_list_master.filter(|m| self.family_enabled(m)) {
-            self.outgoing.push(Datagram {
-                to: m,
-                payload: build_get_blocked_servers(self.config.protocol),
-            });
+        if let Some(m) = block_list_master
+            .map(canonical)
+            .filter(|m| self.family_enabled(m))
+        {
+            push_capped(
+                &mut self.outgoing,
+                Datagram {
+                    to: m,
+                    payload: build_get_blocked_servers(self.config.protocol),
+                },
+                MAX_PENDING_DATAGRAMS,
+            );
             self.block_master = Some((m, now));
         }
         self.refreshing = true;
     }
 
     /// Start LAN discovery (`localservers`): drops all [`ServerSource::Lan`] rows and sends
-    /// `getinfo xxx` twice to every LAN port by IPv4 broadcast and IPv6 multicast.
+    /// `getinfo <challenge>` twice to every LAN port by IPv4 broadcast and IPv6 multicast.
     pub fn refresh_lan(&mut self, now: Instant) {
         self.retain_rows(|s| s.source != ServerSource::Lan);
+        let query = self.getinfo_query();
         let cfg = &self.config;
         for _ in 0..2 {
             for port in (0..cfg.lan_port_count).map(|j| cfg.lan_base_port.wrapping_add(j)) {
                 if cfg.ipv4 {
-                    self.outgoing.push(Datagram {
-                        to: SocketAddr::from(([255, 255, 255, 255], port)),
-                        payload: GETINFO_QUERY.to_vec(),
-                    });
+                    push_capped(
+                        &mut self.outgoing,
+                        Datagram {
+                            to: SocketAddr::from(([255, 255, 255, 255], port)),
+                            payload: query.clone(),
+                        },
+                        MAX_PENDING_DATAGRAMS,
+                    );
                 }
                 if cfg.ipv6 && cfg.multicast6 {
-                    self.outgoing.push(Datagram {
-                        to: SocketAddr::V6(SocketAddrV6::new(NET_MULTICAST_IP6, port, 0, 0)),
-                        payload: GETINFO_QUERY.to_vec(),
-                    });
+                    push_capped(
+                        &mut self.outgoing,
+                        Datagram {
+                            to: SocketAddr::V6(SocketAddrV6::new(NET_MULTICAST_IP6, port, 0, 0)),
+                            payload: query.clone(),
+                        },
+                        MAX_PENDING_DATAGRAMS,
+                    );
                 }
             }
         }
@@ -501,11 +593,14 @@ impl ServerBrowser {
         self.insert(canonical(addr), source)
     }
 
-    /// Re-ping an existing row (or add it as [`ServerSource::Manual`]).
+    /// Re-ping an existing row (or add it as [`ServerSource::Manual`]). Blocked rows and rows
+    /// of a disabled address family stay [`PingState::Skipped`].
     pub fn ping_server(&mut self, addr: SocketAddr) {
         let addr = canonical(addr);
         if !self.insert(addr, ServerSource::Manual)
+            && self.family_enabled(&addr)
             && let Some(&i) = self.index.get(&addr)
+            && !self.servers[i].blocked
             && self.servers[i].ping_finished()
         {
             self.servers[i].ping = PingState::Queued;
@@ -520,10 +615,20 @@ impl ServerBrowser {
         if !self.family_enabled(&addr) {
             return;
         }
-        self.outgoing.push(Datagram {
-            to: addr,
-            payload: build_getstatus(Some(BROWSER_CHALLENGE)),
-        });
+        if !self.status_pending.contains_key(&addr)
+            && self.status_pending.len() >= MAX_OTHER_SERVERS
+        {
+            trace!(%addr, "too many pending getstatus requests");
+            return;
+        }
+        push_capped(
+            &mut self.outgoing,
+            Datagram {
+                to: addr,
+                payload: build_getstatus(Some(&self.challenge)),
+            },
+            MAX_PENDING_DATAGRAMS,
+        );
         self.status_pending.insert(addr, now);
     }
 
@@ -541,10 +646,10 @@ impl ServerBrowser {
             self.handle_server_list(from, data);
             return true;
         }
-        if starts_with_ci(body, b"infoResponse") {
+        if starts_with_token_ci(body, b"infoResponse") {
             return self.handle_info(from, data, now);
         }
-        if starts_with_ci(body, b"statusResponse") {
+        if starts_with_token_ci(body, b"statusResponse") {
             return self.handle_status(from, data, now);
         }
         false
@@ -561,7 +666,11 @@ impl ServerBrowser {
                 {
                     s.ping = PingState::TimedOut;
                     self.in_flight -= 1;
-                    self.events.push(BrowserEvent::PingTimedOut(s.address));
+                    push_capped(
+                        &mut self.events,
+                        BrowserEvent::PingTimedOut(s.address),
+                        MAX_PENDING_EVENTS,
+                    );
                     if self.in_flight == 0 {
                         break;
                     }
@@ -571,13 +680,19 @@ impl ServerBrowser {
 
         // Master timeouts.
         for m in &mut self.masters {
-            if !m.done && now.saturating_duration_since(m.sent_at) >= self.config.master_timeout {
-                m.done = true;
-                self.events.push(BrowserEvent::MasterFinished {
-                    master: m.addr,
-                    servers: m.received,
-                    timed_out: true,
-                });
+            if !m.done() && now.saturating_duration_since(m.sent_at) >= self.config.master_timeout
+            {
+                m.standard_pending = false;
+                m.extended_pending = false;
+                push_capped(
+                    &mut self.events,
+                    BrowserEvent::MasterFinished {
+                        master: m.addr,
+                        servers: m.received,
+                        timed_out: true,
+                    },
+                    MAX_PENDING_EVENTS,
+                );
             }
         }
         if let Some((_, sent)) = self.block_master
@@ -602,12 +717,18 @@ impl ServerBrowser {
                 }
                 keep
             });
-            self.events
-                .extend(expired.into_iter().map(BrowserEvent::StatusTimedOut));
+            for addr in expired {
+                push_capped(
+                    &mut self.events,
+                    BrowserEvent::StatusTimedOut(addr),
+                    MAX_PENDING_EVENTS,
+                );
+            }
         }
 
         // Fill free ping slots.
         let mut budget = self.config.max_pings_per_poll;
+        let query = self.getinfo_query();
         while budget > 0 && self.in_flight < self.config.max_in_flight.max(1) {
             let Some(addr) = self.ping_queue.pop_front() else {
                 break;
@@ -615,30 +736,41 @@ impl ServerBrowser {
             let Some(&i) = self.index.get(&addr) else {
                 continue;
             };
+            let sendable = self.family_enabled(&addr);
             let row = &mut self.servers[i];
             if row.ping != PingState::Queued {
                 continue;
             }
-            if row.blocked {
+            if row.blocked || !sendable {
                 row.ping = PingState::Skipped;
                 continue;
             }
             row.ping = PingState::InFlight(now);
             self.in_flight += 1;
             budget -= 1;
-            self.outgoing.push(Datagram {
-                to: addr,
-                payload: GETINFO_QUERY.to_vec(),
-            });
+            push_capped(
+                &mut self.outgoing,
+                Datagram {
+                    to: addr,
+                    payload: query.clone(),
+                },
+                MAX_PENDING_DATAGRAMS,
+            );
         }
 
         if self.refreshing
-            && self.masters.iter().all(|m| m.done)
+            && self.masters.iter().all(MasterQuery::done)
             && self.lan_sent_at.is_none()
             && self.pending_pings() == 0
         {
             self.refreshing = false;
-            self.events.push(BrowserEvent::RefreshComplete);
+            // Finished refresh: later master lists are unsolicited.
+            self.masters.clear();
+            push_capped(
+                &mut self.events,
+                BrowserEvent::RefreshComplete,
+                MAX_PENDING_EVENTS,
+            );
         }
     }
 
@@ -650,6 +782,16 @@ impl ServerBrowser {
     /// Take accumulated events.
     pub fn take_events(&mut self) -> Vec<BrowserEvent> {
         std::mem::take(&mut self.events)
+    }
+
+    /// `getinfo <challenge>` OOB query.
+    fn getinfo_query(&self) -> Vec<u8> {
+        build_getinfo(Some(&self.challenge))
+    }
+
+    /// The reply echoes this browser's challenge (`\challenge\` info key).
+    fn challenge_matches(&self, info: &InfoString) -> bool {
+        info.get("challenge") == Some(self.challenge.as_str())
     }
 
     fn family_enabled(&self, addr: &SocketAddr) -> bool {
@@ -664,8 +806,10 @@ impl ServerBrowser {
         let mut in_flight = 0;
         self.servers.retain(keep);
         self.index.clear();
+        self.source_counts = [0; 3];
         for (i, s) in self.servers.iter().enumerate() {
             self.index.insert(s.address, i);
+            self.source_counts[source_slot(s.source)] += 1;
             if matches!(s.ping, PingState::InFlight(_)) {
                 in_flight += 1;
             }
@@ -679,6 +823,12 @@ impl ServerBrowser {
         if self.index.contains_key(&addr) || addr.port() == 0 || addr.ip().is_unspecified() {
             return false;
         }
+        let slot = source_slot(source);
+        if self.source_counts[slot] >= source_cap(source) {
+            trace!(%addr, ?source, "server list full; dropping row");
+            return false;
+        }
+        self.source_counts[slot] += 1;
         let blocked = self.blocked.contains(&addr);
         let pingable = !blocked && self.family_enabled(&addr);
         self.index.insert(addr, self.servers.len());
@@ -697,7 +847,11 @@ impl ServerBrowser {
         if pingable {
             self.ping_queue.push_back(addr);
         }
-        self.events.push(BrowserEvent::ServerAdded(addr));
+        push_capped(
+            &mut self.events,
+            BrowserEvent::ServerAdded(addr),
+            MAX_PENDING_EVENTS,
+        );
         self.refreshing = true;
         true
     }
@@ -717,6 +871,10 @@ impl ServerBrowser {
                 return;
             }
             for addr in list.servers.into_iter().map(canonical) {
+                if self.blocked.len() >= MAX_GLOBAL_SERVERS && !self.blocked.contains(&addr) {
+                    trace!(%from, "block list full");
+                    break;
+                }
                 self.blocked.insert(addr);
                 if let Some(&i) = self.index.get(&addr) {
                     let row = &mut self.servers[i];
@@ -725,7 +883,11 @@ impl ServerBrowser {
                         if row.ping == PingState::Queued {
                             row.ping = PingState::Skipped;
                         }
-                        self.events.push(BrowserEvent::ServerBlocked(addr));
+                        push_capped(
+                            &mut self.events,
+                            BrowserEvent::ServerBlocked(addr),
+                            MAX_PENDING_EVENTS,
+                        );
                     }
                 }
             }
@@ -735,32 +897,60 @@ impl ServerBrowser {
             return;
         }
 
-        let Some(mi) = self.masters.iter().position(|m| m.addr == from) else {
+        let Some(m) = self.masters.iter_mut().find(|m| m.addr == from) else {
             trace!(%from, "ignoring server list from an unqueried address");
             return;
         };
-        self.masters[mi].received += list.servers.len();
+        // Only a stream this master was asked for and that has not seen its `EOT` (or timed
+        // out) is accepted; anything later is a duplicate or spoofed datagram.
+        let Some(pending) = m.stream_pending(list.kind).filter(|open| **open) else {
+            trace!(%from, kind = ?list.kind, "ignoring server list for a finished stream");
+            return;
+        };
+        if list.complete {
+            *pending = false;
+        }
+        m.received = m.received.saturating_add(list.servers.len());
+        let finished = (list.complete && m.done()).then_some((m.addr, m.received));
         for addr in list.servers {
             self.insert(canonical(addr), ServerSource::Global);
         }
-        let m = &mut self.masters[mi];
-        if list.complete && !m.done {
-            m.done = true;
-            self.events.push(BrowserEvent::MasterFinished {
-                master: m.addr,
-                servers: m.received,
-                timed_out: false,
-            });
+        if let Some((master, servers)) = finished {
+            push_capped(
+                &mut self.events,
+                BrowserEvent::MasterFinished {
+                    master,
+                    servers,
+                    timed_out: false,
+                },
+                MAX_PENDING_EVENTS,
+            );
         }
     }
 
     fn handle_info(&mut self, from: SocketAddr, data: &[u8], now: Instant) -> bool {
-        let existing = self.index.get(&from).copied();
-        let row = match existing {
+        // Parse and authenticate before touching any state (`CL_ServerInfoPacket`).
+        let info = match parse_info_response(data, from, 0) {
+            Ok(info) => info.info,
+            Err(err) => {
+                debug!(%from, %err, "malformed infoResponse");
+                return false;
+            }
+        };
+        if !self.challenge_matches(&info) {
+            trace!(%from, "infoResponse with a wrong challenge");
+            return false;
+        }
+        let row = match self.index.get(&from).copied() {
             Some(i) => i,
             None => {
-                // `CL_ServerInfoPacket`: unsolicited replies only count during a LAN scan.
-                if self.lan_sent_at.is_none() || !self.insert(from, ServerSource::Lan) {
+                // Unsolicited replies only count during a LAN scan, and never for blocked
+                // servers or a disabled address family.
+                if self.lan_sent_at.is_none()
+                    || self.blocked.contains(&from)
+                    || !self.family_enabled(&from)
+                    || !self.insert(from, ServerSource::Lan)
+                {
                     return false;
                 }
                 let i = self.index[&from];
@@ -770,56 +960,58 @@ impl ServerBrowser {
                 i
             }
         };
-        let state = self.servers[row].ping;
-        let sent = match state {
-            PingState::InFlight(sent) => {
-                self.in_flight -= 1;
-                sent
-            }
-            // Late or duplicate reply: refresh info, keep the measured ping.
-            PingState::Replied(_)
-            | PingState::TimedOut
-            | PingState::Queued
-            | PingState::Skipped => {
-                if let Ok(info) = parse_info_response(data, from, 0) {
-                    self.servers[row].info = Some(info.info);
-                }
-                return true;
-            }
+        // Only an outstanding `getinfo` is answered; late, duplicate or unsolicited replies
+        // for queued / finished / skipped rows are ignored.
+        let PingState::InFlight(sent) = self.servers[row].ping else {
+            trace!(%from, "ignoring infoResponse without a ping in flight");
+            return false;
         };
-        let ping_ms = elapsed_ms(sent, now);
-        match parse_info_response(data, from, ping_ms) {
-            Ok(info) => {
-                let s = &mut self.servers[row];
-                s.info = Some(info.info);
-                s.ping = PingState::Replied(ping_ms);
-                self.events.push(BrowserEvent::ServerInfo {
-                    address: from,
-                    ping_ms,
-                });
-            }
-            Err(err) => {
-                debug!(%from, %err, "malformed infoResponse");
-                self.servers[row].ping = PingState::TimedOut;
-            }
+        self.in_flight -= 1;
+        let s = &mut self.servers[row];
+        if s.blocked {
+            // Blocked after the ping went out: complete the slot, keep no info.
+            s.ping = PingState::Skipped;
+            return true;
         }
+        let ping_ms = elapsed_ms(sent, now);
+        s.info = Some(info);
+        s.ping = PingState::Replied(ping_ms);
+        push_capped(
+            &mut self.events,
+            BrowserEvent::ServerInfo {
+                address: from,
+                ping_ms,
+            },
+            MAX_PENDING_EVENTS,
+        );
         true
     }
 
     fn handle_status(&mut self, from: SocketAddr, data: &[u8], now: Instant) -> bool {
-        let Some(sent) = self.status_pending.remove(&from) else {
+        let Some(&sent) = self.status_pending.get(&from) else {
             return false;
         };
         let ping_ms = elapsed_ms(sent, now);
-        match parse_status_response(data, from, ping_ms) {
-            Ok(status) => {
-                if let Some(&i) = self.index.get(&from) {
-                    self.servers[i].status = Some(status.clone());
-                }
-                self.events.push(BrowserEvent::Status(status));
+        let status = match parse_status_response(data, from, ping_ms) {
+            Ok(status) => status,
+            Err(err) => {
+                debug!(%from, %err, "malformed statusResponse");
+                return false;
             }
-            Err(err) => debug!(%from, %err, "malformed statusResponse"),
+        };
+        if !self.challenge_matches(&status.info) {
+            trace!(%from, "statusResponse with a wrong challenge");
+            return false;
         }
+        self.status_pending.remove(&from);
+        if let Some(&i) = self.index.get(&from) {
+            self.servers[i].status = Some(status.clone());
+        }
+        push_capped(
+            &mut self.events,
+            BrowserEvent::Status(status),
+            MAX_PENDING_EVENTS,
+        );
         true
     }
 }
@@ -847,8 +1039,14 @@ fn elapsed_ms(sent: Instant, now: Instant) -> u32 {
     u32::try_from(now.saturating_duration_since(sent).as_millis()).unwrap_or(u32::MAX)
 }
 
-fn starts_with_ci(body: &[u8], prefix: &[u8]) -> bool {
-    body.len() >= prefix.len() && body[..prefix.len()].eq_ignore_ascii_case(prefix)
+/// `prefix` (ASCII case-insensitive) followed by the end of the packet or a line / token
+/// delimiter, so `infoResponseX` does not match `infoResponse`.
+fn starts_with_token_ci(body: &[u8], prefix: &[u8]) -> bool {
+    body.len() >= prefix.len()
+        && body[..prefix.len()].eq_ignore_ascii_case(prefix)
+        && body
+            .get(prefix.len())
+            .is_none_or(|&b| matches!(b, b'\n' | b'\r' | b'\0' | b' ' | b'\t'))
 }
 
 type Resolved = (Vec<SocketAddr>, Option<SocketAddr>);
@@ -932,6 +1130,14 @@ impl BrowserService {
         &mut self.browser
     }
 
+    /// Replaces the browser configuration (e.g. re-read from the cvars before a refresh). An
+    /// address family whose socket was not bound stays disabled (`net_enabled` is latched).
+    pub fn set_config(&mut self, mut config: BrowserConfig) {
+        config.ipv4 &= self.v4.is_some();
+        config.ipv6 &= self.v6.is_some();
+        *self.browser.config_mut() = config;
+    }
+
     /// `true` while master DNS resolution or any browser query is outstanding.
     #[must_use]
     pub fn is_refreshing(&self) -> bool {
@@ -939,8 +1145,12 @@ impl BrowserService {
     }
 
     /// Resolve the configured masters in the background, then query them on a later
-    /// [`BrowserService::poll`].
+    /// [`BrowserService::poll`]. Ignored while a resolution is already running.
     pub fn refresh_global(&mut self) {
+        if self.resolving.is_some() {
+            trace!("master resolution already in progress");
+            return;
+        }
         let cfg = self.browser.config().clone();
         let (tx, rx) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -1056,10 +1266,11 @@ mod tests {
         pkt
     }
 
-    fn info(host: &str) -> Vec<u8> {
+    fn info(challenge: &str, host: &str) -> Vec<u8> {
         let mut v = b"\xff\xff\xff\xff".to_vec();
         v.extend_from_slice(
-            format!("infoResponse\n\\challenge\\xxx\\hostname\\{host}\\mapname\\oasis").as_bytes(),
+            format!("infoResponse\n\\challenge\\{challenge}\\hostname\\{host}\\mapname\\oasis")
+                .as_bytes(),
         );
         v
     }
@@ -1116,6 +1327,16 @@ mod tests {
             &master_list("getserversExtResponse", &[s1], &[s6], true),
             t0
         ));
+        // Dual-stack: m2 also owes the `getservers` stream before it is finished.
+        assert!(!b.take_events().iter().any(|e| matches!(
+            e,
+            BrowserEvent::MasterFinished { master, .. } if *master == m2
+        )));
+        assert!(b.handle_packet(
+            m2,
+            &master_list("getserversResponse", &[], &[], true),
+            t0
+        ));
         // Spoofed list from a non-master is ignored.
         b.handle_packet(
             v4([6, 6, 6, 6], 1),
@@ -1149,11 +1370,13 @@ mod tests {
         b.poll(t0);
         let sent = b.take_outgoing();
         assert_eq!(sent.len(), 2, "concurrency limit");
-        assert!(sent.iter().all(|d| d.payload.ends_with(b"getinfo xxx")));
+        let query = format!("getinfo {}", b.challenge());
+        assert!(sent.iter().all(|d| d.payload.ends_with(query.as_bytes())));
 
         // First server answers after 42 ms, freeing a slot for the third.
         let t1 = t0 + Duration::from_millis(42);
-        assert!(b.handle_packet(addrs[0], &info("one"), t1));
+        let ch = b.challenge().to_owned();
+        assert!(b.handle_packet(addrs[0], &info(&ch, "one"), t1));
         b.poll(t1);
         let sent = b.take_outgoing();
         assert_eq!(sent.len(), 1);
@@ -1171,7 +1394,7 @@ mod tests {
 
         // Second times out at cl_maxPing (800 ms); third replies just in time.
         let t2 = t0 + Duration::from_millis(800);
-        b.handle_packet(addrs[2], &info("three"), t1 + Duration::from_millis(700));
+        b.handle_packet(addrs[2], &info(&ch, "three"), t1 + Duration::from_millis(700));
         b.poll(t2);
         assert_eq!(b.server(addrs[1]).unwrap().ping, PingState::TimedOut);
         assert_eq!(b.server(addrs[2]).unwrap().ping_ms(), Some(700));
@@ -1249,8 +1472,9 @@ mod tests {
                 .any(|d| d.to.ip() == IpAddr::V6(NET_MULTICAST_IP6))
         );
 
+        let ch = b.challenge().to_owned();
         let lan = v4([192, 168, 1, 20], 27960);
-        assert!(b.handle_packet(lan, &info("lan box"), t0 + Duration::from_millis(3)));
+        assert!(b.handle_packet(lan, &info(&ch, "lan box"), t0 + Duration::from_millis(3)));
         let row = b.server(lan).unwrap();
         assert_eq!(row.source, ServerSource::Lan);
         assert_eq!(row.ping_ms(), Some(3));
@@ -1261,7 +1485,7 @@ mod tests {
         b.poll(t0 + Duration::from_secs(1));
         assert!(!b.handle_packet(
             v4([192, 168, 1, 21], 27960),
-            &info("x"),
+            &info(&ch, "x"),
             t0 + Duration::from_secs(1)
         ));
     }
@@ -1273,13 +1497,26 @@ mod tests {
         let t0 = Instant::now();
         b.add_server(s, ServerSource::Manual);
         b.request_status(s, t0);
+        let query = format!("getstatus {}", b.challenge());
         assert!(
             b.take_outgoing()
                 .iter()
-                .any(|d| d.to == s && d.payload.ends_with(b"getstatus xxx"))
+                .any(|d| d.to == s && d.payload.ends_with(query.as_bytes()))
         );
-        let raw = b"\xff\xff\xff\xffstatusResponse\n\\sv_hostname\\X\n5 20 \"^1A\"\n";
-        assert!(b.handle_packet(s, raw, t0 + Duration::from_millis(25)));
+        let status = |ch: &str| {
+            let mut v = b"\xff\xff\xff\xff".to_vec();
+            v.extend_from_slice(
+                format!("statusResponse\n\\challenge\\{ch}\\sv_hostname\\X\n5 20 \"^1A\"\n")
+                    .as_bytes(),
+            );
+            v
+        };
+        // A spoofed reply (wrong challenge) or a malformed one keeps the request pending.
+        assert!(!b.handle_packet(s, &status("nope"), t0));
+        assert!(!b.handle_packet(s, b"\xff\xff\xff\xffstatusResponseX\n", t0));
+        assert!(b.server(s).unwrap().status.is_none());
+        let ch = b.challenge().to_owned();
+        assert!(b.handle_packet(s, &status(&ch), t0 + Duration::from_millis(25)));
         let st = b.server(s).unwrap().status.as_ref().unwrap();
         assert_eq!(st.players.len(), 1);
         assert_eq!(st.ping_ms, 25);
@@ -1304,6 +1541,189 @@ mod tests {
 
         let mapped: SocketAddr = "[::ffff:10.0.0.1]:27960".parse().unwrap();
         assert_eq!(canonical(mapped), v4([10, 0, 0, 1], 27960));
+    }
+
+    #[test]
+    fn finished_master_streams_reject_spoofed_lists() {
+        let mut b = ServerBrowser::default();
+        let m = v4([1, 1, 1, 1], PORT_MASTER);
+        let t0 = Instant::now();
+        b.refresh_global(&[m], None, t0);
+        b.take_outgoing();
+        let s1 = v4([10, 0, 0, 1], 27960);
+        b.handle_packet(m, &master_list("getserversResponse", &[s1], &[], true), t0);
+        // Duplicate `getservers` stream after its EOT is ignored.
+        b.handle_packet(
+            m,
+            &master_list("getserversResponse", &[v4([10, 0, 0, 2], 1)], &[], true),
+            t0,
+        );
+        assert_eq!(b.servers().len(), 1);
+        b.handle_packet(m, &master_list("getserversExtResponse", &[], &[], true), t0);
+        let ch = b.challenge().to_owned();
+        b.poll(t0);
+        b.take_outgoing();
+        b.handle_packet(s1, &info(&ch, "one"), t0);
+        b.poll(t0);
+        assert!(b.take_events().contains(&BrowserEvent::RefreshComplete));
+        assert!(!b.is_refreshing());
+
+        // Long after the refresh, a datagram spoofing the master's address is ignored: no row,
+        // no refresh and no `getinfo` sent to the attacker's targets.
+        let victim = v4([203, 0, 113, 9], 27960);
+        for header in ["getserversResponse", "getserversExtResponse"] {
+            b.handle_packet(m, &master_list(header, &[victim], &[], true), t0);
+        }
+        b.poll(t0 + Duration::from_secs(60));
+        assert!(b.server(victim).is_none());
+        assert!(!b.is_refreshing());
+        assert!(b.take_outgoing().is_empty());
+    }
+
+    #[test]
+    fn dual_stack_master_finishes_after_both_eots() {
+        let mut b = ServerBrowser::default();
+        let m = v4([1, 1, 1, 1], PORT_MASTER);
+        let t0 = Instant::now();
+        b.refresh_global(&[m], None, t0);
+        b.take_outgoing();
+        b.handle_packet(m, &master_list("getserversResponse", &[], &[], true), t0);
+        b.poll(t0);
+        assert!(b.is_refreshing(), "the ipv6 getserversExt stream is still open");
+        assert!(!b.take_events().iter().any(|e| matches!(
+            e,
+            BrowserEvent::MasterFinished { .. } | BrowserEvent::RefreshComplete
+        )));
+        let s6: SocketAddr = "[2001:db8::42]:27960".parse().unwrap();
+        b.handle_packet(m, &master_list("getserversExtResponse", &[], &[s6], true), t0);
+        assert!(b.server(s6).is_some());
+        assert!(b.take_events().contains(&BrowserEvent::MasterFinished {
+            master: m,
+            servers: 1,
+            timed_out: false
+        }));
+    }
+
+    #[test]
+    fn rows_and_block_list_are_capped() {
+        let mut b = ServerBrowser::new(BrowserConfig {
+            ipv6: false,
+            ..BrowserConfig::default()
+        });
+        let m = v4([1, 1, 1, 1], PORT_MASTER);
+        let t0 = Instant::now();
+        b.refresh_global(&[m], Some(m), t0);
+        b.take_outgoing();
+        let addrs: Vec<SocketAddr> = (0..MAX_GLOBAL_SERVERS + 100)
+            .map(|i| {
+                let i = u32::try_from(i).unwrap();
+                SocketAddr::from(((0x0a00_0000 + i).to_be_bytes(), 27960))
+            })
+            .collect();
+        for chunk in addrs.chunks(100) {
+            b.handle_packet(m, &master_list("getserversResponse", chunk, &[], false), t0);
+            b.handle_packet(
+                m,
+                &master_list("getBlockedServersResponse", chunk, &[], false),
+                t0,
+            );
+        }
+        assert_eq!(b.servers().len(), MAX_GLOBAL_SERVERS);
+        assert!(b.pending_pings() <= MAX_GLOBAL_SERVERS);
+        assert!(b.blocked.len() <= MAX_GLOBAL_SERVERS);
+        // Manual rows have their own budget.
+        assert!(b.add_server(v4([192, 0, 2, 1], 27960), ServerSource::Manual));
+    }
+
+    #[test]
+    fn info_replies_are_validated_before_mutating_state() {
+        let mut b = ServerBrowser::default();
+        let t0 = Instant::now();
+        let s = v4([10, 0, 0, 5], 27960);
+        b.add_server(s, ServerSource::Manual);
+        b.poll(t0);
+        b.take_outgoing();
+        let ch = b.challenge().to_owned();
+        // Wrong challenge, missing delimiter and malformed packets are not consumed.
+        assert!(!b.handle_packet(s, &info("spoofed", "evil"), t0));
+        let mut glued = b"\xff\xff\xff\xffinfoResponseX\n".to_vec();
+        glued.extend_from_slice(format!("\\challenge\\{ch}").as_bytes());
+        assert!(!b.handle_packet(s, &glued, t0));
+        assert!(matches!(b.server(s).unwrap().ping, PingState::InFlight(_)));
+        assert!(b.server(s).unwrap().info.is_none());
+        // The in-flight ping then times out with an event.
+        b.poll(t0 + Duration::from_secs(1));
+        assert!(b.take_events().contains(&BrowserEvent::PingTimedOut(s)));
+        assert_eq!(b.pending_pings(), 0);
+        // A late reply for a timed-out row does not overwrite anything.
+        assert!(!b.handle_packet(s, &info(&ch, "late"), t0 + Duration::from_secs(2)));
+        assert!(b.server(s).unwrap().info.is_none());
+        assert_eq!(b.server(s).unwrap().ping, PingState::TimedOut);
+    }
+
+    #[test]
+    fn lan_scan_ignores_malformed_blocked_and_spoofed_replies() {
+        let mut b = ServerBrowser::default();
+        let m = v4([1, 1, 1, 1], PORT_MASTER);
+        let t0 = Instant::now();
+        b.refresh_global(&[], Some(m), t0);
+        let bad = v4([192, 168, 1, 66], 27960);
+        b.handle_packet(
+            m,
+            &master_list("getBlockedServersResponse", &[bad], &[], true),
+            t0,
+        );
+        b.refresh_lan(t0);
+        b.take_outgoing();
+        let ch = b.challenge().to_owned();
+        let phantom = v4([192, 168, 1, 30], 27960);
+        assert!(!b.handle_packet(phantom, b"\xff\xff\xff\xffinfoResponse", t0));
+        assert!(!b.handle_packet(phantom, &info("wrong", "x"), t0));
+        assert!(b.server(phantom).is_none(), "no phantom rows");
+        assert!(!b.handle_packet(bad, &info(&ch, "blocked"), t0));
+        assert!(b.server(bad).is_none(), "blocked servers stay out of the LAN list");
+        assert_eq!(b.pending_pings(), 0);
+    }
+
+    #[test]
+    fn disabled_family_rows_are_never_pinged() {
+        let mut b = ServerBrowser::new(BrowserConfig {
+            ipv6: false,
+            ..BrowserConfig::default()
+        });
+        let s6: SocketAddr = "[2001:db8::7]:27960".parse().unwrap();
+        b.add_server(s6, ServerSource::Manual);
+        b.ping_server(s6);
+        b.poll(Instant::now());
+        assert!(b.take_outgoing().is_empty());
+        assert_eq!(b.server(s6).unwrap().ping, PingState::Skipped);
+        assert_eq!(b.pending_pings(), 0);
+
+        // A row queued before IPv6 was disabled is skipped instead of taking a slot.
+        let mut b = ServerBrowser::default();
+        b.add_server(s6, ServerSource::Manual);
+        b.config_mut().ipv6 = false;
+        b.poll(Instant::now());
+        assert!(b.take_outgoing().is_empty());
+        assert_eq!(b.server(s6).unwrap().ping, PingState::Skipped);
+    }
+
+    #[test]
+    fn mapped_master_addresses_are_canonical() {
+        let mut b = ServerBrowser::default();
+        let mapped: SocketAddr = "[::ffff:1.1.1.1]:27950".parse().unwrap();
+        let m = v4([1, 1, 1, 1], PORT_MASTER);
+        let t0 = Instant::now();
+        b.refresh_global(&[mapped], Some(mapped), t0);
+        let out = b.take_outgoing();
+        assert!(out.iter().all(|d| d.to == m), "{out:?}");
+        let s1 = v4([10, 0, 0, 1], 27960);
+        b.handle_packet(mapped, &master_list("getserversResponse", &[s1], &[], true), t0);
+        assert!(b.server(s1).is_some());
+        assert_eq!(
+            resolve_master("[::ffff:1.1.1.1]:27950", true, false).unwrap(),
+            vec![m]
+        );
     }
 
     #[test]

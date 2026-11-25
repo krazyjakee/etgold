@@ -52,11 +52,13 @@ pub enum AutoRecordAction {
 }
 
 /// `cg_autoAction & AA_DEMORECORD` latch (`CG_DrawIntermission`, warmup end and late join in
-/// `cg_view.c`).
+/// `cg_view.c`) and the once-per-level `cl_autorecord` latch.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct AutoRecordLatch {
     prev: Option<GameStateKind>,
     stop_due: Option<f64>,
+    /// Level (`sv_serverid`) for which `cl_autorecord` already fired.
+    autorecord_level: Option<i32>,
 }
 
 impl AutoRecordLatch {
@@ -109,6 +111,28 @@ impl AutoRecordLatch {
             }
         }
         action
+    }
+
+    /// `cl_autorecord` (`CL_ParseSnapshot`): fires once when entering a level (`level` is the
+    /// server id of the current gamestate), not on every frame, so a failed start is not
+    /// retried each frame and `stoprecord` is not undone (and its file overwritten) on the
+    /// next frame.
+    pub fn autorecord_due(
+        &mut self,
+        in_game: bool,
+        level: i32,
+        enabled: bool,
+        recording: bool,
+    ) -> bool {
+        if !in_game {
+            self.autorecord_level = None;
+            return false;
+        }
+        if self.autorecord_level == Some(level) {
+            return false;
+        }
+        self.autorecord_level = Some(level);
+        enabled && !recording
     }
 }
 
@@ -217,14 +241,18 @@ pub fn demo_record_system(
         None => {}
     }
 
-    // `cl_autorecord` (`CL_ParseSnapshot`): record whenever in a level and not recording.
+    // `cl_autorecord` (`CL_ParseSnapshot`): record once per level entry when not recording.
     let recording = session
         .net
         .as_ref()
         .is_some_and(|n| n.demo_status().is_some());
-    if in_game && !recording && cvars.0.get_i32("cl_autorecord").unwrap_or(0) != 0 {
-        let map = format!("maps/{}.bsp", session.cgame.state.match_info.map_name);
-        let name = cl_autorecord_name(&map, unix_now());
+    let level = session
+        .net
+        .as_ref()
+        .map_or(0, etgold_net::NetClient::server_id);
+    let autorecord = cvars.0.get_i32("cl_autorecord").unwrap_or(0) != 0;
+    if latch.autorecord_due(in_game, level, autorecord, recording) {
+        let name = cl_autorecord_name(&session.cgame.state.match_info.map_name, unix_now());
         for line in start_recording(&mut session, &cvars.0, Some(name)) {
             console.push_line(line);
         }
@@ -306,6 +334,22 @@ mod tests {
             latch.update(true, GameStateKind::Playing, 2.0, AA_DEMORECORD, false),
             Some(AutoRecordAction::Start)
         );
+    }
+
+    #[test]
+    fn cl_autorecord_fires_once_per_level() {
+        let mut latch = AutoRecordLatch::default();
+        assert!(latch.autorecord_due(true, 7, true, false));
+        // Recording failed or was stopped with `stoprecord`: no restart in the same level.
+        assert!(!latch.autorecord_due(true, 7, true, false));
+        assert!(!latch.autorecord_due(true, 7, true, false));
+        // Next map (new server id) records again.
+        assert!(latch.autorecord_due(true, 8, true, false));
+        // Leaving the level re-arms it; disabled or already recording does nothing.
+        assert!(!latch.autorecord_due(false, 8, true, false));
+        assert!(latch.autorecord_due(true, 8, true, false));
+        assert!(!latch.autorecord_due(true, 9, false, false));
+        assert!(!latch.autorecord_due(true, 10, true, true));
     }
 
     #[test]
