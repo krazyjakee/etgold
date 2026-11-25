@@ -54,7 +54,16 @@ fn remount_vfs(
     fs_game: &str,
     gamestate: &etgold_net::Gamestate,
 ) -> Result<(), String> {
-    let Some(current) = session.vfs.as_deref() else {
+    remount_vfs_slot(commands, &mut session.vfs, fs_game, gamestate)
+}
+
+fn remount_vfs_slot(
+    commands: &mut Commands,
+    vfs_slot: &mut Option<Arc<Vfs>>,
+    fs_game: &str,
+    gamestate: &etgold_net::Gamestate,
+) -> Result<(), String> {
+    let Some(current) = vfs_slot.as_deref() else {
         return Ok(());
     };
     let mut config = current.config().clone();
@@ -62,10 +71,49 @@ fn remount_vfs(
     let mut vfs = Vfs::mount(config).map_err(|e| e.to_string())?;
     gamestate.apply_to_vfs(&mut vfs);
     let resource = MapVfsResource::new(vfs);
-    session.vfs = Some(Arc::clone(&resource.vfs));
+    *vfs_slot = Some(Arc::clone(&resource.vfs));
     commands.insert_resource(AudioVfs(Arc::clone(&resource.vfs)));
     commands.insert_resource(resource);
     Ok(())
+}
+
+/// Mounts the server's `fs_game` and pure manifest as soon as a gamestate arrives, before the
+/// referenced-pak comparison (`CL_SystemInfoChanged` + `FS_ConditionalRestart` run before
+/// `Com_InitDownloads` in ET). Without this the download check runs against the previously
+/// mounted game folder and fetches paks the install already has.
+pub(crate) fn mount_for_gamestate(
+    commands: &mut Commands,
+    vfs_slot: &mut Option<Arc<Vfs>>,
+    state: &mut SystemInfoState,
+    gamestate: &etgold_net::Gamestate,
+) {
+    let sysinfo = gamestate
+        .configstrings
+        .get(&CS_SYSTEMINFO)
+        .map_or("", String::as_str);
+    let info = etgold_cvar::InfoString::parse(sysinfo);
+    let game = target_game_dir(info.get("fs_game").unwrap_or_default());
+    let pure = info
+        .get("sv_pure")
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .unwrap_or(0)
+        != 0;
+    let manifest = pure.then(|| {
+        (
+            gamestate.checksum_feed,
+            info.get("sv_paks").unwrap_or_default().to_owned(),
+        )
+    });
+    let game_changed = vfs_slot
+        .as_deref()
+        .is_some_and(|v| !v.config().fs_game.eq_ignore_ascii_case(game));
+    if game_changed || manifest != state.pure_manifest {
+        match remount_vfs_slot(commands, vfs_slot, game, gamestate) {
+            Ok(()) => info!(fs_game = game, pure, "mounted VFS for server gamestate"),
+            Err(err) => warn!(%err, fs_game = game, "VFS mount for server gamestate failed"),
+        }
+        state.pure_manifest = manifest;
+    }
 }
 
 /// `Update`: systeminfo, `sv_cvar` enforcement, `cg_uinfo`, restore on disconnect.

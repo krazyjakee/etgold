@@ -383,6 +383,8 @@ pub fn net_receive_system(
     mut ui_cmds: MessageWriter<crate::ui::stats::UiServerCommand>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut connection_ui: ResMut<ConnectionUiState>,
+    mut commands: Commands,
+    mut sysinfo: ResMut<crate::net_features::sysinfo::SystemInfoState>,
 ) {
     let now_secs = time.elapsed_secs_f64();
     let session = &mut *session;
@@ -439,6 +441,14 @@ pub fn net_receive_system(
                         break;
                     }
 
+                    // `CL_SystemInfoChanged` / `FS_ConditionalRestart` first, so the pak
+                    // comparison sees the server's game folder and pure manifest.
+                    crate::net_features::sysinfo::mount_for_gamestate(
+                        &mut commands,
+                        &mut session.vfs,
+                        &mut sysinfo,
+                        &gs,
+                    );
                     // `Com_InitDownloads`: fetch referenced paks we do not have.
                     if let Some(vfs) = session.vfs.as_deref() {
                         let referenced = referenced_paks(&gs.system_info());

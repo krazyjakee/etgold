@@ -125,6 +125,13 @@ impl Default for NetClientConfig {
         let _ = userinfo.set("cl_anonymous", "0");
         let _ = userinfo.set("cl_wwwDownload", "1");
         let _ = userinfo.set("cg_uinfo", "13 0 30");
+        // Like an ET:Legacy client without a stored etkey: derive the GUID from a freshly
+        // generated key so `g_guidCheck` servers accept the connection. The game client
+        // replaces this with the persisted `etkey` GUID via `NetClientConfig::from_cvars`.
+        if let Some(guid) = crate::etkey::guid_from_etkey(crate::etkey::generate_etkey().as_bytes())
+        {
+            let _ = userinfo.set("cl_guid", &guid);
+        }
 
         Self {
             profile: ProtocolProfile::EtLegacy,

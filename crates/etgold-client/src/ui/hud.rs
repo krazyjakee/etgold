@@ -1033,7 +1033,7 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
             format_clock(round_clock_secs(hud.round_time_secs, hud.round_limit_secs))
         }
         HudTextRole::Reinforce => hud.reinforce_secs.to_string(),
-        HudTextRole::Objective => hud.objective_summary.clone(),
+        HudTextRole::Objective => etgold_cvar::strip_colors(&hud.objective_summary),
         HudTextRole::Health => format!("{} HP", hud.health.max(0)),
         HudTextRole::ClassBadge => hud.player_class.short_code().to_owned(),
         HudTextRole::Xp => format!("{} XP", hud.xp),
@@ -1045,7 +1045,8 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
                 format!("{}/{}", hud.ammo_clip.max(0), hud.ammo_reserve.max(0))
             }
         }
-        HudTextRole::CenterPrint => hud.center_print.clone()?,
+        // Plain text nodes: drop `^N` colour codes rather than printing them raw.
+        HudTextRole::CenterPrint => etgold_cvar::strip_colors(hud.center_print.as_deref()?),
         HudTextRole::Vote => {
             let vote = hud.active_vote.as_ref()?;
             let status = match vote.local_voted {
@@ -1056,7 +1057,7 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
             format!(
                 "VOTE({:.0}): {}\nYes(F1): {}, No(F2): {}{}",
                 vote.time_left_secs.max(0.0),
-                vote.description,
+                etgold_cvar::strip_colors(&vote.description),
                 vote.yes_votes,
                 vote.no_votes,
                 status
