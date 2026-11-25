@@ -15,6 +15,7 @@ pub mod weather;
 
 use std::sync::Arc;
 
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
 use bevy_hanabi::HanabiPlugin;
 
@@ -272,12 +273,21 @@ impl Plugin for EtVfxPlugin {
                         .after(gore::sync_gore_settings_system)
                         .after(particles::handle_spawn_vfx_events),
                     decals::expire_decals,
-                    decals::hide_inactive_decals
-                        .after(decals::handle_spawn_decal_events)
-                        .after(decals::expire_decals)
-                        .after(crate::render::pvs_visibility_system),
                     weather::tick_weather_particles,
-                    weather::sync_map_fog_to_cameras,
+                ),
+            )
+            .add_systems(
+                PostUpdate,
+                (
+                    // Re-hides idle pooled decals right after the PVS pass re-shows their
+                    // cluster, before visibility propagation (#214 / #215).
+                    decals::hide_inactive_decals
+                        .after(crate::render::pvs_visibility_system)
+                        .before(VisibilitySystems::VisibilityPropagate),
+                    // Same frame as the underwater / map fog resolution.
+                    weather::sync_map_fog_to_cameras
+                        .after(crate::render::fog::sync_global_fog_system)
+                        .before(crate::render::sky::update_sky_portal_camera_system),
                 ),
             );
     }

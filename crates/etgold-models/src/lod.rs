@@ -60,6 +60,35 @@ pub fn compute_lod(projected_radius: f32, num_lods: usize, lod_scale: f32, lod_b
     lod as usize
 }
 
+/// `R_ComputeLOD` for a bounding sphere of `radius` whose centre lies `view_depth` units along
+/// the view axis (`proj_y = 1 / tan(fov_y / 2)`).
+///
+/// A sphere entirely behind the view (`view_depth < -radius`) can only be seen by shadow or
+/// secondary views and takes the coarsest LOD (`num_lods - 1`); ET's `ProjectRadius` would
+/// report `0` there and force full detail. Spheres crossing the near plane keep full detail.
+#[must_use]
+pub fn compute_lod_at_depth(
+    radius: f32,
+    view_depth: f32,
+    proj_y: f32,
+    num_lods: usize,
+    lod_scale: f32,
+    lod_bias: i32,
+) -> usize {
+    if num_lods == 0 {
+        return 0;
+    }
+    if view_depth < -radius.abs() {
+        return num_lods - 1;
+    }
+    compute_lod(
+        project_radius(radius, view_depth, proj_y),
+        num_lods,
+        lod_scale,
+        lod_bias,
+    )
+}
+
 /// A model with its contiguous LOD chain (`lods[0]` = full detail).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Md3LodSet {
@@ -89,7 +118,8 @@ impl Md3LodSet {
             .map_or(0.0, |f| radius_from_bounds(f.mins * scale, f.maxs * scale))
     }
 
-    /// Select the LOD for a model whose origin lies `view_depth` units along the view axis.
+    /// Select the LOD for a model whose origin lies `view_depth` units along the view axis
+    /// (see [`compute_lod_at_depth`]).
     #[must_use]
     pub fn select(
         &self,
@@ -99,8 +129,10 @@ impl Md3LodSet {
         lod_scale: f32,
         lod_bias: i32,
     ) -> usize {
-        compute_lod(
-            project_radius(radius, view_depth, proj_y),
+        compute_lod_at_depth(
+            radius,
+            view_depth,
+            proj_y,
             self.lods.len(),
             lod_scale,
             lod_bias,
@@ -154,6 +186,23 @@ mod tests {
         assert_eq!(
             compute_lod(0.04, 2, 100.0, 0),
             compute_lod(0.04, 2, 20.0, 0)
+        );
+    }
+
+    #[test]
+    fn models_behind_the_view_take_the_coarsest_lod() {
+        // Entirely behind the camera: coarsest LOD regardless of bias.
+        assert_eq!(compute_lod_at_depth(10.0, -10.5, 1.0, 3, 5.0, 0), 2);
+        assert_eq!(compute_lod_at_depth(10.0, -500.0, 1.0, 3, 5.0, -5), 2);
+        assert_eq!(compute_lod_at_depth(10.0, -500.0, 1.0, 1, 5.0, 0), 0);
+        assert_eq!(compute_lod_at_depth(10.0, -500.0, 1.0, 0, 5.0, 0), 0);
+        // Crossing the near plane (`ProjectRadius` = 0): full detail, as in `R_ComputeLOD`.
+        assert_eq!(compute_lod_at_depth(10.0, -9.0, 1.0, 3, 5.0, 0), 0);
+        assert_eq!(compute_lod_at_depth(10.0, 0.0, 1.0, 3, 5.0, 0), 0);
+        // In front: identical to `compute_lod(project_radius(..))`.
+        assert_eq!(
+            compute_lod_at_depth(10.0, 125.0, 1.0, 3, 5.0, 0),
+            compute_lod(project_radius(10.0, 125.0, 1.0), 3, 5.0, 0)
         );
     }
 }

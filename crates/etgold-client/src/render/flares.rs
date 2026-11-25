@@ -267,6 +267,9 @@ pub fn spawn_map_flares_system(
 }
 
 /// Per-frame occlusion test, fade and billboard placement of flares.
+///
+/// `PostUpdate`, after `TransformSystems::Propagate` and before visibility propagation (#214):
+/// reads the propagated main-camera pose of this frame.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_flares_system(
     time: Res<Time>,
@@ -282,12 +285,16 @@ pub fn update_flares_system(
         ),
     >,
     smoke_plumes: Query<&ActiveSmokePlume>,
-    mut flares: Query<(
-        &mut FlareBillboard,
-        &mut Transform,
-        &mut Visibility,
-        Option<&PvsCluster>,
-    )>,
+    mut flares: Query<
+        (
+            &mut FlareBillboard,
+            &mut Transform,
+            Option<&mut GlobalTransform>,
+            &mut Visibility,
+            Option<&PvsCluster>,
+        ),
+        Without<Camera3d>,
+    >,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut plumes: Local<Vec<ActiveSmokePlume>>,
 ) {
@@ -311,7 +318,7 @@ pub fn update_flares_system(
     plumes.clear();
     plumes.extend(smoke_plumes.iter().copied());
 
-    for (mut flare, mut transform, mut visibility, pvs) in &mut flares {
+    for (mut flare, mut transform, global, mut visibility, pvs) in &mut flares {
         let source = flare.source;
         let enabled = match source.kind {
             FlareKind::Corona => cvars.coronas > 0,
@@ -376,6 +383,11 @@ pub fn update_flares_system(
         transform.translation = et_to_bevy_pos(pos);
         transform.rotation = cam.rotation();
         transform.scale = Vec3::splat(half);
+        // Runs after transform propagation (#214): flares are root entities, so mirror the
+        // billboard into its `GlobalTransform` for this frame's culling and draw.
+        if let Some(mut global) = global {
+            *global = GlobalTransform::from(*transform);
+        }
     }
 }
 

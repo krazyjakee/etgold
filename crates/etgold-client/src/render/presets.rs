@@ -96,7 +96,8 @@ pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPrese
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 pub enum VisualPreset {
     /// Maximum fidelity: HDR, TonyMcMapface tonemapping, Bloom, SSAO (`Msaa::Off` required by
-    /// Bevy SSAO), 4096px CSM directional shadows, dual-octave reflective water, full point-light pool.
+    /// Bevy SSAO), tight 3 x 2048px CSM directional shadows (3072 units), dual-octave reflective
+    /// water, full point-light pool.
     Ultra,
     /// Balanced default: HDR, ACES Fitted tonemapping, subtle Bloom, 4x MSAA, 2048px CSM shadows,
     /// enhanced water ripples, and budgeted atmospheric point lights.
@@ -142,8 +143,11 @@ impl VisualPreset {
                 msaa: Msaa::Off,
                 fxaa_enabled: true,
                 directional_shadows: true,
-                shadow_map_size: 4096,
-                cascade_count: 4,
+                // Three 2048px cascades over a tighter range beat four 4096px ones on texel
+                // density near the player at a fraction of the shadow-pass cost (#213).
+                shadow_map_size: 2048,
+                cascade_count: 3,
+                shadow_max_distance: ULTRA_SHADOW_MAX_DISTANCE,
                 sun_illuminance_scale: 1.15,
                 lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 1900.0,
@@ -162,6 +166,7 @@ impl VisualPreset {
                 directional_shadows: true,
                 shadow_map_size: 2048,
                 cascade_count: 3,
+                shadow_max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
                 sun_illuminance_scale: 1.0,
                 lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 1800.0,
@@ -181,6 +186,7 @@ impl VisualPreset {
                 directional_shadows: false,
                 shadow_map_size: 1024,
                 cascade_count: 1,
+                shadow_max_distance: DEFAULT_SHADOW_MAX_DISTANCE,
                 sun_illuminance_scale: 0.35,
                 lightmap_exposure: ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 2200.0,
@@ -215,6 +221,8 @@ pub struct PresetProfile {
     pub shadow_map_size: usize,
     /// Number of CSM cascades (`1..=4`).
     pub cascade_count: usize,
+    /// Far bound of the last CSM cascade (Quake units).
+    pub shadow_max_distance: f32,
     /// Multiplier applied to the map sun's calibrated base illuminance.
     pub sun_illuminance_scale: f32,
     /// Multiplier applied to baked BSP lightmaps and vertex light in `Q3EnhancedMaterial`
@@ -289,16 +297,20 @@ impl RenderSettings {
                     profile.directional_shadows = true;
                     profile.shadow_map_size = 1024;
                     profile.cascade_count = 2;
+                    profile.shadow_max_distance = DEFAULT_SHADOW_MAX_DISTANCE;
                 }
                 2 => {
                     profile.directional_shadows = true;
                     profile.shadow_map_size = 2048;
                     profile.cascade_count = 3;
+                    profile.shadow_max_distance = DEFAULT_SHADOW_MAX_DISTANCE;
                 }
                 _ => {
+                    // Ultra shadows (#213).
                     profile.directional_shadows = true;
-                    profile.shadow_map_size = 4096;
-                    profile.cascade_count = 4;
+                    profile.shadow_map_size = 2048;
+                    profile.cascade_count = 3;
+                    profile.shadow_max_distance = ULTRA_SHADOW_MAX_DISTANCE;
                 }
             }
         }
@@ -398,6 +410,25 @@ impl RenderSettings {
     pub fn sdr_shader_grading(&self) -> bool {
         self.brightness_graded && !self.profile().hdr_enabled
     }
+}
+
+/// Far bound of the last CSM cascade for the Classic / Enhanced presets (Quake units).
+pub const DEFAULT_SHADOW_MAX_DISTANCE: f32 = 4096.0;
+/// Far bound of the last CSM cascade for Ultra / `r_shadowQuality 3` (#213).
+pub const ULTRA_SHADOW_MAX_DISTANCE: f32 = 3072.0;
+
+/// Map sun [`CascadeShadowConfig`] for `profile` (cascade count and far bound), tuned for
+/// Quake-unit world scale.
+#[must_use]
+pub fn sun_cascade_config(profile: &PresetProfile) -> CascadeShadowConfig {
+    CascadeShadowConfigBuilder {
+        num_cascades: profile.cascade_count.max(1),
+        minimum_distance: 4.0,
+        first_cascade_far_bound: 384.0,
+        maximum_distance: profile.shadow_max_distance,
+        overlap_proportion: 0.2,
+    }
+    .build()
 }
 
 /// Construct a calibrated [`Bloom`] component for the given intensity.
@@ -526,16 +557,11 @@ pub fn apply_render_settings_system(
             dir_light.shadow_maps_enabled = profile.directional_shadows;
             dir_light.illuminance = sun_meta.base_illuminance * profile.sun_illuminance_scale;
             if let Some(mut cfg) = cascade_cfg {
-                let target_cascades = profile.cascade_count.max(1);
-                if cfg.bounds.len() != target_cascades {
-                    *cfg = CascadeShadowConfigBuilder {
-                        num_cascades: target_cascades,
-                        minimum_distance: 4.0,
-                        first_cascade_far_bound: 384.0,
-                        maximum_distance: 4096.0,
-                        overlap_proportion: 0.2,
-                    }
-                    .build();
+                let far = cfg.bounds.last().copied().unwrap_or(0.0);
+                if cfg.bounds.len() != profile.cascade_count.max(1)
+                    || (far - profile.shadow_max_distance).abs() > 1.0
+                {
+                    *cfg = sun_cascade_config(&profile);
                 }
             }
         }
@@ -735,7 +761,13 @@ mod tests {
         assert_eq!(ultra.msaa, Msaa::Off);
         assert!(ultra.bloom_intensity.is_some());
         assert!(ultra.directional_shadows);
-        assert_eq!(ultra.shadow_map_size, 4096);
+        assert_eq!(ultra.shadow_map_size, 2048);
+        assert_eq!(ultra.cascade_count, 3);
+        assert_eq!(ultra.shadow_max_distance, ULTRA_SHADOW_MAX_DISTANCE);
+        assert!((ULTRA_SHADOW_MAX_DISTANCE - 3072.0).abs() < 1e-3);
+        let cfg = sun_cascade_config(&ultra);
+        assert_eq!(cfg.bounds.len(), 3);
+        assert!((cfg.bounds[2] - ULTRA_SHADOW_MAX_DISTANCE).abs() < 1e-3);
         assert_eq!(ultra.water_quality, 1.0);
     }
 
@@ -884,7 +916,8 @@ mod tests {
             .id();
         app.update();
 
-        // 1. r_shadowQuality 0 disables shadows; 3 enables 4096px 4-cascade shadows.
+        // 1. r_shadowQuality 0 disables shadows; 3 enables Ultra 2048px 3-cascade shadows over
+        //    3072 units.
         app.world_mut()
             .resource_mut::<CvarStore>()
             .0
@@ -920,16 +953,11 @@ mod tests {
         );
         assert_eq!(
             app.world().resource::<DirectionalLightShadowMap>().size,
-            4096
+            2048
         );
-        assert_eq!(
-            app.world()
-                .get::<CascadeShadowConfig>(sun)
-                .unwrap()
-                .bounds
-                .len(),
-            4
-        );
+        let bounds = &app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds;
+        assert_eq!(bounds.len(), 3);
+        assert!((bounds[2] - ULTRA_SHADOW_MAX_DISTANCE).abs() < 1e-3);
 
         // 2. r_ssao 1 attaches SSAO and forces Msaa::Off (with FXAA fallback) for Bevy safety.
         app.world_mut()

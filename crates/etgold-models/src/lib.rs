@@ -33,7 +33,9 @@ pub use character::{
     PlayerAngles, SkeletonCache, Swing, character_file,
 };
 pub use error::ModelError;
-pub use lod::{Md3LodSet, compute_lod, lod_path, project_radius, radius_from_bounds};
+pub use lod::{
+    Md3LodSet, compute_lod, compute_lod_at_depth, lod_path, project_radius, radius_from_bounds,
+};
 pub use md3::{
     MD3_MAGIC, MD3_VERSION, Md3Frame, Md3Model, Md3Shader, Md3Surface, Md3Vertex,
     mesh_path_candidates,

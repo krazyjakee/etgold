@@ -37,11 +37,11 @@ use etgold_client::render::lighting::{
     update_dynamic_lightgrid_system,
 };
 use etgold_client::render::material::{
-    Q3_EXP_DIR_LIGHTGRID, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_IBL, Q3_EXP_MICRO_DETAIL, Q3_EXP_POM,
-    Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH, Q3_EXP_WEATHER_RAIN,
-    Q3_META_ALLOW_FOLIAGE_SWAY, Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM, Q3EnhancedMaterial,
-    Q3MaterialBuildInputs, build_q3_enhanced_material, compute_exp_meta_flags,
-    generate_multiscale_normal_and_height_map,
+    ModelMaterialCache, Q3_EXP_DIR_LIGHTGRID, Q3_EXP_FOLIAGE_BACKLIGHT, Q3_EXP_IBL,
+    Q3_EXP_MICRO_DETAIL, Q3_EXP_POM, Q3_EXP_UNDERWATER_CAUSTICS, Q3_EXP_WATER_DEPTH,
+    Q3_EXP_WEATHER_RAIN, Q3_META_ALLOW_FOLIAGE_SWAY, Q3_META_ALLOW_MICRO_DETAIL, Q3_META_ALLOW_POM,
+    Q3EnhancedMaterial, Q3MaterialAnimations, Q3MaterialBuildInputs, build_q3_enhanced_material,
+    compute_exp_meta_flags, generate_multiscale_normal_and_height_map,
 };
 use etgold_client::render::presets::{RenderSettings, VisualPreset};
 use etgold_client::render::sky::{
@@ -273,6 +273,8 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
         .init_resource::<VisualLabConfig>()
         .init_resource::<VisualLabDiagnostics>()
         .init_resource::<VisualLabRuntimeAssets>()
+        .init_resource::<ModelMaterialCache>()
+        .init_resource::<Q3MaterialAnimations>()
         .add_systems(Startup, register_visual_lab_cvars_system)
         .add_systems(
             Update,
@@ -440,11 +442,14 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
         }));
         (stone, water, bush, model)
     };
-    app.world_mut().spawn((
-        MeshMaterial3d(model_mat.clone()),
-        LightgridLit::default(),
-        GlobalTransform::from(Transform::from_xyz(16.0, 16.0, 16.0)),
-    ));
+    let model_entity = app
+        .world_mut()
+        .spawn((
+            MeshMaterial3d(model_mat.clone()),
+            LightgridLit::default(),
+            GlobalTransform::from(Transform::from_xyz(16.0, 16.0, 16.0)),
+        ))
+        .id();
 
     // Turn ON every Visual Lab feature simultaneously!
     app.update();
@@ -504,7 +509,13 @@ fn camera_components_lights_and_materials_react_safely_on_custom_maps() {
     assert_ne!(bush_flags & Q3_EXP_FOLIAGE_BACKLIGHT, 0);
     assert_eq!(bush_flags & Q3_EXP_POM, 0);
 
-    let model_flags = mats.get(&model_mat).unwrap().extension.params.exp_info.x;
+    // Lit models point at a shared directional lightgrid variant of their template (#206).
+    let model_variant = &w
+        .get::<MeshMaterial3d<Q3EnhancedMaterial>>(model_entity)
+        .unwrap()
+        .0;
+    assert_ne!(*model_variant, model_mat);
+    let model_flags = mats.get(model_variant).unwrap().extension.params.exp_info.x;
     assert_ne!(model_flags & Q3_EXP_DIR_LIGHTGRID, 0);
 
     // Switch to TAA and verify SMAA -> TAA swap.
