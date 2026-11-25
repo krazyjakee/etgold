@@ -7,10 +7,12 @@
 
 pub mod address;
 pub mod agent;
+pub mod auth;
 pub mod browser;
 pub mod client;
 pub mod clock;
 pub mod cvars;
+pub mod demo;
 mod entropy;
 pub mod error;
 pub mod etkey;
@@ -23,10 +25,15 @@ pub mod oob;
 pub mod protocol;
 pub mod server_cmd;
 pub mod snapshot;
+pub mod systeminfo;
 pub mod transport;
 
 pub use address::{AddressFamily, PORT_SERVER, ServerTarget, resolve_server_address};
 pub use agent::{PRODUCT_LABEL, UserAgent};
+pub use auth::{
+    AUTH_DEFAULT_SERVER, AUTH_TOKEN_FILE, AuthAction, AuthHttp, AuthState, clear_token,
+    login_command, login_response_command, read_token, write_token,
+};
 pub use browser::{
     BrowserConfig, BrowserEvent, BrowserServer, BrowserService, Datagram, MASTER_SERVER_NAME,
     PORT_MASTER, PingState, ServerBrowser, ServerSource, register_browser_cvars, resolve_master,
@@ -42,6 +49,11 @@ pub use clock::{
     ServerClock, ServerClockConfig, TimeDeltaAdjustment,
 };
 pub use cvars::{random_qport, register_net_cvars};
+pub use demo::{
+    AA_DEMORECORD, DEMO_DIR, DemoStatus, DemoWriter, autorecord_name, cl_autorecord_name,
+    demo_extension, demo_relative_path, next_free_demo_name, numbered_demo_name,
+    read_demo_messages,
+};
 pub use error::NetError;
 pub use etkey::{
     ETKEY_FILE, ETKEY_SIZE, ensure_cl_guid, etkey_path, guid_from_etkey, import_etkey,
@@ -88,6 +100,10 @@ pub use snapshot::{
     ServerEvent, ServerMessage, Snapshot, SnapshotHistory, parse_download, parse_gamestate,
     parse_packet_entities, parse_server_message, write_download_block, write_gamestate,
     write_snapshot,
+};
+pub use systeminfo::{
+    CS_SVCVAR, CS_SYSTEMINFO, ET_VERSION, SystemInfoChange, apply_system_info, client_uinfo,
+    invalid_game_dir, sync_userinfo_cvars,
 };
 pub use transport::{
     DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,

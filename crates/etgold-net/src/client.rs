@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use etgold_cvar::{CmdArgs, InfoString};
@@ -21,6 +22,7 @@ use crate::clock::{
     ClockFrame, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_RATE_DELAYED, ServerClock, ServerClockConfig,
 };
 use crate::cvars::random_qport;
+use crate::demo::{DemoRecorder, DemoStatus};
 use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter, msg_hash_key};
 use crate::netchan::{Netchan, netchan_decode_from_header, netchan_encode_from_header};
@@ -275,6 +277,10 @@ pub struct NetClient {
     out_packets: Vec<OutPacket>,
 
     net_sim: PacketSimulator,
+    /// Active `.dm_84` recording (`clc.demo`).
+    demo: Option<DemoRecorder>,
+    /// `//auth-srv ...` commands (without the `//`) awaiting the auth handler.
+    auth_commands: Vec<String>,
     last_handshake_send: Instant,
     last_packet_sent: Instant,
     last_packet_recv: Instant,
@@ -322,6 +328,8 @@ impl NetClient {
             cmd_number: 0,
             out_packets: vec![OutPacket::default(); PACKET_BACKUP],
             net_sim,
+            demo: None,
+            auth_commands: Vec::new(),
             last_handshake_send: now,
             last_packet_sent: now,
             last_packet_recv: now,
@@ -745,6 +753,95 @@ impl NetClient {
     pub fn cmd_number(&self) -> i32 {
         self.cmd_number
     }
+    /// `CL_CheckUserinfo`: replaces the userinfo and, when connected and it changed, queues a
+    /// reliable `userinfo "<info>"` so the server (scoreboard, name) updates without a
+    /// reconnect. Returns `true` when the userinfo changed.
+    pub fn update_userinfo(&mut self, info: InfoString) -> Result<bool, NetError> {
+        let wire = info.to_wire_string();
+        if wire == self.config.userinfo.to_wire_string() {
+            return Ok(false);
+        }
+        self.config.userinfo = info;
+        if self.state >= ConnectionState::Connected {
+            self.queue_reliable_command(format!("userinfo \"{wire}\""))?;
+        }
+        Ok(true)
+    }
+
+    /// `CL_Record`: starts recording to `path` (`<fs_game>/demos/<name>.dm_84`). The header is
+    /// synthesised from the current configstrings and baselines; server messages are appended
+    /// from the next uncompressed snapshot on (`clc.demo.waiting`), while usercmds are sent
+    /// without delta to request one.
+    pub fn start_demo_recording(&mut self, path: &Path, name: &str) -> Result<(), NetError> {
+        if self.demo.is_some() {
+            return Err(NetError::Command("Already recording.".to_owned()));
+        }
+        if self.state != ConnectionState::Active {
+            return Err(NetError::Command(
+                "You must be in a level to record.".to_owned(),
+            ));
+        }
+        let mut gs = self
+            .latest_gamestate
+            .clone()
+            .ok_or(NetError::InvalidState("no gamestate"))?;
+        gs.server_command_sequence = self.server_command_sequence;
+        gs.client_num = self.client_num;
+        gs.checksum_feed = self.checksum_feed;
+        self.demo = Some(DemoRecorder::create(
+            path,
+            name,
+            &gs,
+            self.reliable_sequence,
+            self.server_message_sequence,
+            self.config.profile,
+        )?);
+        Ok(())
+    }
+
+    /// `CL_StopRecord_f`: writes the end marker and closes the file. Returns the finished
+    /// recording, or `None` when not recording.
+    pub fn stop_demo_recording(&mut self) -> Result<Option<DemoStatus>, NetError> {
+        let Some(demo) = self.demo.take() else {
+            return Ok(None);
+        };
+        let status = demo.status();
+        demo.writer.finish()?;
+        Ok(Some(status))
+    }
+
+    /// Active recording (`cl_demorecording`, `cl_demofilename`, `cl_demooffset`).
+    #[must_use]
+    pub fn demo_status(&self) -> Option<DemoStatus> {
+        self.demo.as_ref().map(DemoRecorder::status)
+    }
+
+    /// Drains received `//auth-srv` commands (text after `//`, e.g. `auth-srv challenge abc`).
+    pub fn take_auth_commands(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.auth_commands)
+    }
+
+    /// Saves one parsed server message to the active demo.
+    fn record_demo_message(&mut self, sequence: i32, payload: &[u8], events: &[ServerEvent]) {
+        let Some(demo) = self.demo.as_mut() else {
+            return;
+        };
+        if demo.waiting
+            && events
+                .iter()
+                .any(|ev| matches!(ev, ServerEvent::Snapshot(snap) if snap.delta_num <= 0))
+        {
+            demo.waiting = false;
+        }
+        if demo.waiting {
+            return;
+        }
+        if let Err(err) = demo.writer.write_message(sequence, payload) {
+            warn!(%err, path = %demo.path.display(), "demo write failed; recording stopped");
+            self.demo = None;
+        }
+    }
+
     /// Build a complete XOR-encoded client message payload (`CL_WritePacket` + `CL_Netchan_Encode`),
     /// ready to be framed by [`Netchan::transmit_all`].
     pub fn build_client_packet(&mut self, force_no_delta: bool) -> Result<Vec<u8>, NetError> {
@@ -780,7 +877,9 @@ impl NetClient {
 
         let mut last_cmd_server_time = 0;
         if count >= 1 {
+            let demo_waiting = self.demo.as_ref().is_some_and(|d| d.waiting);
             let need_no_delta = force_no_delta
+                || demo_waiting
                 || self
                     .snapshot_history
                     .latest()
@@ -1056,6 +1155,9 @@ impl NetClient {
         if self.reliable_acknowledge < self.reliable_sequence - MAX_RELIABLE_COMMANDS as i32 {
             self.reliable_acknowledge = self.reliable_sequence;
         }
+
+        // `CL_PacketEvent` → `CL_WriteDemoMessage` once the message has been parsed.
+        self.record_demo_message(packet.sequence, &payload, &parsed.events);
 
         for ev in parsed.events {
             match ev {
@@ -1376,8 +1478,17 @@ impl NetClient {
         command: &str,
         events: &mut Vec<ClientEvent>,
     ) -> bool {
+        let fresh = sequence > self.server_command_filter.last_executed();
         match self.server_command_filter.process(sequence, command) {
-            ServerCommandAction::Ignore => {}
+            ServerCommandAction::Ignore => {
+                // `//auth-srv` comment commands go to the auth handler (`Auth_Server_Command_f`).
+                if fresh
+                    && let Some(rest) = command.strip_prefix("//")
+                    && CmdArgs::tokenize(rest).argv(0) == "auth-srv"
+                {
+                    self.auth_commands.push(rest.to_owned());
+                }
+            }
             ServerCommandAction::Forward { command } => {
                 events.push(ClientEvent::ServerCommand { sequence, command });
             }
@@ -1469,6 +1580,11 @@ impl NetClient {
     /// Clear per-connection state. Keeps `server_name` (for `reconnect`), `server_message`,
     /// `rcon_addr` and pending `ping`/`serverstatus` queries.
     fn reset_session(&mut self) {
+        // `CL_Disconnect` stops an active recording.
+        if let Err(err) = self.stop_demo_recording() {
+            warn!(%err, "failed to finish demo");
+        }
+        self.auth_commands.clear();
         self.state = ConnectionState::Disconnected;
         self.server_addr = None;
         self.netchan = None;
@@ -1613,6 +1729,80 @@ mod tests {
         let mut events = Vec::new();
         assert!(client.execute_server_command(1, "//auth-srv challenge 123", &mut events));
         assert!(events.is_empty());
+        // ...but `//auth-srv` reaches the auth handler, once.
+        assert!(client.execute_server_command(1, "//auth-srv challenge 123", &mut events));
+        assert!(client.execute_server_command(2, "//other 1", &mut events));
+        assert_eq!(client.take_auth_commands(), vec!["auth-srv challenge 123".to_owned()]);
+        assert!(client.take_auth_commands().is_empty());
+    }
+
+    #[test]
+    fn userinfo_changes_queue_a_reliable_userinfo_command() {
+        let mut client = test_client();
+        let mut info = client.config().userinfo.clone();
+        info.set("name", "Renamed").unwrap();
+        // Disconnected: stored for the next `connect` only.
+        assert!(client.update_userinfo(info.clone()).unwrap());
+        assert_eq!(client.reliable_sequence, 0);
+
+        client.state = ConnectionState::Active;
+        assert!(!client.update_userinfo(info.clone()).unwrap(), "unchanged");
+        info.set("name", "Renamed^1Again").unwrap();
+        assert!(client.update_userinfo(info.clone()).unwrap());
+        assert_eq!(client.reliable_sequence, 1);
+        assert_eq!(
+            client.reliable_commands[1],
+            format!("userinfo \"{}\"", info.to_wire_string())
+        );
+        assert!(client.reliable_commands[1].contains(r"\name\Renamed^1Again"));
+    }
+
+    #[test]
+    fn demo_recording_waits_for_uncompressed_snapshot_and_frames_messages() {
+        use crate::demo::read_demo_messages;
+
+        let mut client = test_client();
+        let path = std::env::temp_dir()
+            .join(format!("etgold-netclient-demo-{}", std::process::id()))
+            .join("demos/test.dm_84");
+        assert!(client.start_demo_recording(&path, "test").is_err(), "not in a level");
+
+        let mut gs = Gamestate::default();
+        gs.configstrings.insert(0, r"\mapname\oasis".to_owned());
+        client.latest_gamestate = Some(gs);
+        client.state = ConnectionState::Active;
+        client.server_message_sequence = 50;
+        client.server_command_sequence = 7;
+        client.start_demo_recording(&path, "test").unwrap();
+        assert!(client.start_demo_recording(&path, "again").is_err());
+        assert!(client.demo_status().is_some_and(|s| s.waiting && s.name == "test"));
+
+        let delta = ServerEvent::Snapshot(Snapshot {
+            delta_num: 49,
+            valid: true,
+            ..Snapshot::default()
+        });
+        let full = ServerEvent::Snapshot(Snapshot {
+            delta_num: -1,
+            valid: true,
+            ..Snapshot::default()
+        });
+        client.record_demo_message(51, &[1, 2, 3], std::slice::from_ref(&delta));
+        client.record_demo_message(52, &[4, 5], std::slice::from_ref(&full));
+        client.record_demo_message(53, &[6], std::slice::from_ref(&delta));
+        assert!(client.demo_status().is_some_and(|s| !s.waiting));
+
+        // Disconnecting finishes the file.
+        client.disconnect().unwrap();
+        assert!(client.demo_status().is_none());
+        let records = read_demo_messages(&std::fs::read(&path).unwrap());
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].0, 49, "header is stamped serverMessageSequence - 1");
+        assert_eq!(records[1], (52, vec![4, 5]));
+        assert_eq!(records[2], (53, vec![6]));
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(&bytes[bytes.len() - 8..], &[0xff; 8]);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
     }
 
     #[test]

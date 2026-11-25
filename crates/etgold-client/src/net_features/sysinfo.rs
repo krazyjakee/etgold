@@ -1,0 +1,202 @@
+//! `CS_SYSTEMINFO` / `CS_SVCVAR` on the live connection (#59).
+//!
+//! Every frame while connected: re-apply systeminfo when configstring `1` changed
+//! (`CL_SystemInfoChanged`: cheat lock, allowlisted cvars, `pmove_fixed` / `pmove_msec` into
+//! prediction, `FS_ConditionalRestart` / `CL_PurgeCache` VFS remount), re-parse `CS_SVCVAR`
+//! and force restricted cvars into range (`CG_ProcessCvars`), and refresh `cg_uinfo`. The
+//! existing userinfo check in the net loop then sends `userinfo "<info>"`. On disconnect the
+//! user's restricted cvars are restored (`CG_RestoreProfile`).
+
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use etgold_cvar::SvCvarEnforcer;
+use etgold_net::{
+    CS_SVCVAR, CS_SYSTEMINFO, ConnectionState, apply_system_info, client_uinfo,
+    sync_userinfo_cvars,
+};
+use etgold_vfs::Vfs;
+
+use crate::audio::AudioVfs;
+use crate::bridge::ClientGameSession;
+use crate::render::MapVfsResource;
+use crate::ui::{ConsoleState, CvarStore};
+
+/// Base game folder used when the server sets no `fs_game`.
+pub const BASE_GAME: &str = "etmain";
+
+/// Per-connection systeminfo / `sv_cvar` state.
+#[derive(Resource, Debug, Default)]
+pub struct SystemInfoState {
+    /// Last applied `CS_SYSTEMINFO` string.
+    last_systeminfo: Option<String>,
+    /// Pure manifest the mounted VFS was last set up for: `(checksum_feed, sv_paks)` while
+    /// connected to a pure server (`cl_connectedToPureServer`), `None` otherwise.
+    pure_manifest: Option<(i32, String)>,
+    /// `sv_cvar` rules and the user's backed-up values.
+    pub sv_cvars: SvCvarEnforcer,
+}
+
+/// The game folder the VFS must mount for a server `fs_game` (`""` = base game).
+#[must_use]
+pub fn target_game_dir(server_fs_game: &str) -> &str {
+    if server_fs_game.is_empty() {
+        BASE_GAME
+    } else {
+        server_fs_game
+    }
+}
+
+/// Remounts the VFS for `fs_game` with the gamestate's pure manifest and publishes it to the
+/// session, renderer and audio (`FS_ConditionalRestart` + `FS_PureServerSetLoadedPaks`).
+fn remount_vfs(
+    commands: &mut Commands,
+    session: &mut ClientGameSession,
+    fs_game: &str,
+    gamestate: &etgold_net::Gamestate,
+) -> Result<(), String> {
+    let Some(current) = session.vfs.as_deref() else {
+        return Ok(());
+    };
+    let mut config = current.config().clone();
+    fs_game.clone_into(&mut config.fs_game);
+    let mut vfs = Vfs::mount(config).map_err(|e| e.to_string())?;
+    gamestate.apply_to_vfs(&mut vfs);
+    let resource = MapVfsResource::new(vfs);
+    session.vfs = Some(Arc::clone(&resource.vfs));
+    commands.insert_resource(AudioVfs(Arc::clone(&resource.vfs)));
+    commands.insert_resource(resource);
+    Ok(())
+}
+
+/// `Update`: systeminfo, `sv_cvar` enforcement, `cg_uinfo`, restore on disconnect.
+pub fn systeminfo_system(
+    mut commands: Commands,
+    mut session: ResMut<ClientGameSession>,
+    mut cvars: ResMut<CvarStore>,
+    mut console: ResMut<ConsoleState>,
+    mut state: ResMut<SystemInfoState>,
+) {
+    let connected = session
+        .net
+        .as_ref()
+        .is_some_and(|n| n.state() >= ConnectionState::Connected && n.gamestate().is_some());
+
+    if !connected {
+        if state.last_systeminfo.is_some() || !state.sv_cvars.backups().is_empty() {
+            let restored = state.sv_cvars.restore(&mut cvars.0);
+            if !restored.is_empty() {
+                console.push_line("^2Restoring CVARS forced by server");
+                for (name, value) in restored {
+                    console.push_line(format!("^3cvar: {name} {value}"));
+                }
+            }
+            state.last_systeminfo = None;
+            // Leaving a pure server unrestricts the filesystem again.
+            if state.pure_manifest.take().is_some() {
+                let game = session
+                    .vfs
+                    .as_deref()
+                    .map(|v| v.config().fs_game.clone())
+                    .unwrap_or_else(|| BASE_GAME.to_owned());
+                let unpure = etgold_net::Gamestate::default();
+                if let Err(err) = remount_vfs(&mut commands, &mut session, &game, &unpure) {
+                    warn!(%err, "VFS remount after disconnect failed");
+                }
+            }
+        }
+    } else {
+        let Some(gs) = session.net.as_ref().and_then(|n| n.gamestate()) else {
+            return;
+        };
+        // CG_UpdateSvCvars (re-parsed only when `CS_SVCVAR` changed).
+        let svcvar = gs.configstrings.get(&CS_SVCVAR).map_or("", String::as_str);
+        state.sv_cvars.update(svcvar, &cvars.0);
+
+        // CL_SystemInfoChanged.
+        let sysinfo = gs.configstrings.get(&CS_SYSTEMINFO).map_or("", String::as_str);
+        if state.last_systeminfo.as_deref() != Some(sysinfo) {
+            let sysinfo = sysinfo.to_owned();
+            let change = apply_system_info(&mut cvars.0, &sysinfo);
+            let pmove = &mut session.cgame.prediction.pmove_config;
+            if let Some(fixed) = change.pmove_fixed {
+                pmove.pmove_fixed = fixed;
+            }
+            if let Some(msec) = change.pmove_msec {
+                pmove.pmove_msec = msec;
+            }
+
+            let game = target_game_dir(&change.fs_game);
+            let mounted = session.vfs.as_deref().map(|v| v.config().fs_game.clone());
+            let game_changed = mounted.as_deref().is_some_and(|m| !m.eq_ignore_ascii_case(game));
+            // `CL_PurgeCache` on a pure change; a new pure map also brings a new checksum feed.
+            let checksum_feed = session
+                .net
+                .as_ref()
+                .and_then(|n| n.gamestate())
+                .map_or(0, |g| g.checksum_feed);
+            let manifest = change.pure.then(|| {
+                let paks = etgold_cvar::InfoString::parse(&sysinfo)
+                    .get("sv_paks")
+                    .unwrap_or_default()
+                    .to_owned();
+                (checksum_feed, paks)
+            });
+            let pure_changed = manifest != state.pure_manifest;
+            state.pure_manifest = manifest;
+            if game_changed || pure_changed {
+                let gs = session.net.as_ref().and_then(|n| n.gamestate()).cloned();
+                let gs = gs.unwrap_or_default();
+                match remount_vfs(&mut commands, &mut session, game, &gs) {
+                    Ok(()) => info!(fs_game = game, pure = change.pure, "remounted VFS for server"),
+                    Err(err) => warn!(%err, fs_game = game, "VFS remount for server failed"),
+                }
+            }
+            state.last_systeminfo = Some(sysinfo);
+        }
+
+        // CG_ProcessCvars (only borrow the registry mutably when something must change).
+        let state = &mut *state;
+        if !state.sv_cvars.violations(&cvars.0).is_empty() {
+            for (name, value) in state.sv_cvars.apply(&mut cvars.0) {
+                debug!(cvar = %name, %value, "sv_cvar restriction enforced");
+            }
+        }
+    }
+
+    // CG_setClientFlags.
+    if cvars.0.get_str("cg_uinfo") != Some(client_uinfo(&cvars.0).as_str()) {
+        sync_userinfo_cvars(&mut cvars.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use etgold_cvar::{CvarFlags, CvarRegistry};
+
+    #[test]
+    fn server_fs_game_selects_mount_folder() {
+        assert_eq!(target_game_dir(""), "etmain");
+        assert_eq!(target_game_dir("legacy"), "legacy");
+    }
+
+    #[test]
+    fn forced_maxpackets_is_restored_after_disconnect() {
+        let mut cvars = CvarRegistry::new();
+        cvars.register("cl_maxpackets", "125", CvarFlags::ARCHIVE).unwrap();
+        cvars.set("cl_maxpackets", "100").unwrap();
+        sync_userinfo_cvars(&mut cvars);
+        assert_eq!(cvars.get_str("cg_uinfo"), Some("13 0 100"));
+
+        let mut state = SystemInfoState::default();
+        state.sv_cvars.update(r"\N\1\V0\4 cl_maxpackets 60", &cvars);
+        state.sv_cvars.apply(&mut cvars);
+        assert_eq!(cvars.get_str("cl_maxpackets"), Some("60"));
+        assert!(sync_userinfo_cvars(&mut cvars));
+        assert_eq!(cvars.get_str("cg_uinfo"), Some("13 0 60"), "userinfo reflects the limit");
+
+        state.sv_cvars.restore(&mut cvars);
+        assert_eq!(cvars.get_str("cl_maxpackets"), Some("100"));
+    }
+}
