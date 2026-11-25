@@ -197,7 +197,58 @@ pub fn player_state_to_pmove(ps: &PlayerState) -> PmovePlayerState {
 
     let unset_bounds = ps.mins == Vec3::ZERO && ps.maxs == Vec3::ZERO;
     let mins = if unset_bounds { STAND_MINS } else { ps.mins };
-    let maxs = if unset_bounds { STAND_MAXS } else { ps.maxs };
+    // `ps->maxs` is the server's standing (or death) box; the active `pm->maxs` of a living
+    // player follows the stance (`PM_CheckProne` / `PM_CheckDuck` recompute it every slice, but
+    // `PM_UpdateViewAngles` traces with the previous box before that).
+    let ps_maxs = if unset_bounds { STAND_MAXS } else { ps.maxs };
+    let mut maxs = ps_maxs;
+    // Networked stance parameters; synthetic states that never carried them get spawn values.
+    let unset_scales = ps.run_speed_scale == 0.0
+        && ps.sprint_speed_scale == 0.0
+        && ps.crouch_speed_scale == 0.0
+        && ps.friction == 0.0;
+    let defaults = PmovePlayerState::default();
+    let (run_speed_scale, sprint_speed_scale, crouch_speed_scale, friction) = if unset_scales {
+        (
+            defaults.run_speed_scale,
+            defaults.sprint_speed_scale,
+            defaults.crouch_speed_scale,
+            defaults.friction,
+        )
+    } else {
+        (
+            ps.run_speed_scale,
+            ps.sprint_speed_scale,
+            ps.crouch_speed_scale,
+            ps.friction,
+        )
+    };
+    let unset_heights = ps.crouch_max_z == 0.0
+        && ps.stand_view_height == 0.0
+        && ps.crouch_view_height == 0.0
+        && ps.dead_view_height == 0.0;
+    let (crouch_max_z, stand_view_height, crouch_view_height, dead_view_height) = if unset_heights {
+        (
+            defaults.crouch_max_z,
+            defaults.stand_view_height,
+            defaults.crouch_view_height,
+            defaults.dead_view_height,
+        )
+    } else {
+        (
+            ps.crouch_max_z,
+            ps.stand_view_height,
+            ps.crouch_view_height,
+            ps.dead_view_height,
+        )
+    };
+    if ps.pm_type == 0 {
+        if ps.e_flags as u32 & EntityFlags::PRONE.bits() != 0 {
+            maxs.z = 16.0;
+        } else if ps.pm_flags as u32 & PmFlags::DUCKED.bits() != 0 {
+            maxs.z = crouch_max_z;
+        }
+    }
     let view_height = if ps.viewheight == 0 && unset_bounds {
         STAND_VIEWHEIGHT
     } else {
@@ -261,7 +312,33 @@ pub fn player_state_to_pmove(ps: &PlayerState) -> PmovePlayerState {
         persistant,
         old_cmd: None,
         ext: PmoveExt::default(),
+        run_speed_scale,
+        sprint_speed_scale,
+        crouch_speed_scale,
+        friction,
+        crouch_max_z,
+        stand_view_height,
+        crouch_view_height,
+        dead_view_height,
+        stand_maxs_z: ps_maxs.z,
+        jump_time: 0,
+        sprint_exert_time: 0,
     }
+}
+
+/// `Q_atoi` / `atoi`: leading optional sign and digits, `0` otherwise.
+fn atoi(s: &str) -> i32 {
+    let s = s.trim_start();
+    let (neg, digits) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let mut v: i64 = 0;
+    for b in digits.bytes().take_while(u8::is_ascii_digit) {
+        v = (v * 10 + i64::from(b - b'0')).min(i64::from(i32::MAX));
+    }
+    (if neg { -v } else { v }) as i32
 }
 
 #[inline]
@@ -606,6 +683,24 @@ impl PredictionState {
         self.error_decay_ms = error_decay_ms;
     }
 
+    /// Apply the `CS_MODINFO` configstring (`CG_ParseModInfo`): `fp` (`g_fixedphysics`),
+    /// `fpv` (`g_fixedphysicsfps`) and `pd` (`g_pronedelay`) feed `Pmove`. Absent keys (e.g.
+    /// vanilla `etmain`) mean `0`, like `Q_atoi("")`.
+    pub fn apply_modinfo(&mut self, info: &str) {
+        let get = |key: &str| -> i32 {
+            let mut it = info.trim_start_matches('\\').split('\\');
+            while let (Some(k), Some(v)) = (it.next(), it.next()) {
+                if k.eq_ignore_ascii_case(key) {
+                    return atoi(v);
+                }
+            }
+            0
+        };
+        self.pmove_config.fixed_physics = get("fp") != 0;
+        self.pmove_config.fixed_physics_fps = get("fpv");
+        self.pmove_config.pronedelay = get("pd");
+    }
+
     /// Record a locally generated [`UserCmd`] into the 64-slot ring buffer, returning its
     /// monotonic command number (`1..`).
     pub fn record_usercmd(&mut self, cmd: UserCmd) -> i32 {
@@ -790,8 +885,13 @@ impl PredictionState {
         }
 
         // Movers collide at the snapshot time (`CG_ClipMoveToEntities` uses `cg.physicsTime`).
+        // `cg_pmove.trace` is `CG_TraceCapsule` (world + entities, capsule), except spectators
+        // use `CG_TraceCapsule_World` (world only); `CompositeWorld` sweeps capsules.
+        let spectator = authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Spectator);
         let mover_colliders;
-        let colliders: &[DynamicEntityCollider] = if frame.entities.is_empty() {
+        let colliders: &[DynamicEntityCollider] = if spectator {
+            &[]
+        } else if frame.entities.is_empty() {
             dynamic_colliders
         } else {
             mover_colliders = colliders_with_movers_at(
@@ -1156,6 +1256,8 @@ mod tests {
             ..PlayerState::default()
         };
         ps.stats[STAT_SPRINTTIME] = MAX_SPRINT_TIME as i16;
+        // A living player: the engine locks view angles and movement at `health <= 0`.
+        ps.stats[STAT_HEALTH] = 100;
         ps
     }
 

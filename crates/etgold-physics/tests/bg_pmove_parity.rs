@@ -343,25 +343,41 @@ fn go_prone(ps: &mut PmovePlayerState, cm: &ClipMap, cfg: &PmoveConfig) {
     });
 }
 
+/// ET traces the prone body parts through `pm->trace` (`trap_TraceCapsule`), so the legs box
+/// `[-13.5, -13.5, -24]..[13.5, 13.5, -14.4]` is swept as a capsule of radius
+/// `min(13.5, 4.8) = 4.8` (a sphere) and the head box as a sphere of radius 6.
+const LEGS_CAPSULE_RADIUS: f32 = 4.8;
+
 #[test]
 fn prone_legs_against_a_wall_push_forward_or_are_refused() {
     let cfg = fixed_config();
 
-    // Wall 40 units behind: the legs box (32 back, 13.5 wide) would clip, so the player is
-    // pushed forward just clear of the wall and goes prone.
+    // A wall 40 units behind does not touch the legs sphere (32 back, radius 4.8): prone is
+    // entered in place.
     let cm = corridor(-40.0, None);
     let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
     go_prone(&mut ps, &cm, &cfg);
     assert!(ps.is_prone());
+    assert!(ps.origin.x.abs() < 1e-3, "not pushed, got {:?}", ps.origin);
+
+    // Wall 34 units behind: the legs sphere would clip, so the player is pushed forward just
+    // clear of the wall (by 34 - 32 - 4.8 + SURFACE_CLIP_EPSILON = ~2.925) and goes prone.
+    let cm = corridor(-34.0, None);
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    go_prone(&mut ps, &cm, &cfg);
+    assert!(ps.is_prone());
     assert!(
-        ps.origin.x > 5.0,
+        ps.origin.x > 2.5,
         "pushed off the wall, got {:?}",
         ps.origin
     );
-    assert!(ps.origin.x - 32.0 - 13.5 > -40.0, "legs clear of the wall");
+    assert!(
+        ps.origin.x - 32.0 - LEGS_CAPSULE_RADIUS > -34.0,
+        "legs clear of the wall"
+    );
 
-    // Front wall too: the pushed head box (24 ahead, 6 wide) no longer fits -> refused.
-    let cm = corridor(-40.0, Some(28.0));
+    // Front wall too: the pushed head sphere (24 ahead, radius 6) no longer fits -> refused.
+    let cm = corridor(-34.0, Some(32.0));
     let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
     go_prone(&mut ps, &cm, &cfg);
     assert!(
@@ -386,12 +402,12 @@ fn prone_legs_against_a_wall_push_forward_or_are_refused() {
     assert!(prone_moving);
     assert!(ps.is_prone());
     assert!(
-        ps.origin.x - 32.0 - 13.5 >= -150.0 - 0.01,
+        ps.origin.x - 32.0 - LEGS_CAPSULE_RADIUS >= -150.0 - 0.01,
         "legs must stop at the wall, got {:?}",
         ps.origin
     );
     assert!(
-        ps.origin.x < -90.0,
+        ps.origin.x < -100.0,
         "player crawled back, got {:?}",
         ps.origin
     );

@@ -13,10 +13,8 @@ use crate::slide::{OVERCLIP, pm_clip_velocity, pm_step_slide_move};
 use crate::weapon::weapon_has_type;
 use crate::wet_move::{
     FLY_FRICTION, MAX_SPRINT_TIME, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
-    STAT_SPRINTTIME, WATER_FRICTION, compute_flat_wish, effective_gravity, pm_check_duck,
-    pm_check_ladder, pm_consume_jump_stamina, pm_dead_move, pm_freeze_move, pm_ladder_move,
-    pm_movement_speed_scale, pm_noclip_move, pm_set_water_level, pm_spectator_move, pm_update_lean,
-    pm_update_sprint, pm_update_view_angles, pm_water_jump_move, pm_water_move,
+    STAT_SPRINTTIME, WATER_FRICTION, compute_flat_wish, effective_gravity, pm_consume_jump_stamina,
+    pm_movement_speed_scale, pm_water_move,
 };
 
 /// Number of integer entries in `PmovePlayerState::stats` (`MAX_STATS` in W:ET).
@@ -139,6 +137,15 @@ pub struct PmoveExt {
     pub switch_to_scope_time: i32,
     /// Deterministic PRNG state replacing libc `rand()` for recoil/spread jitter.
     pub rng_state: u32,
+    /// Mounted weapon vertical arc (`varc`).
+    #[serde(default)]
+    pub varc: f32,
+    /// Mounted weapon horizontal arc (`harc`).
+    #[serde(default)]
+    pub harc: f32,
+    /// Mounted weapon centre angles (`centerangles`).
+    #[serde(default)]
+    pub centerangles: Vec3,
 }
 
 impl Default for PmoveExt {
@@ -162,6 +169,9 @@ impl Default for PmoveExt {
             air_time: 0,
             switch_to_scope_time: 0,
             rng_state: 0x1234_5678,
+            varc: 0.0,
+            harc: 0.0,
+            centerangles: Vec3::ZERO,
         }
     }
 }
@@ -454,12 +464,77 @@ pub struct PmovePlayerState {
     /// Non-networked movement extension (`pmoveExt_t`).
     #[serde(default)]
     pub ext: PmoveExt,
+    /// `ps->runSpeedScale` (networked; `0.8` on spawn).
+    #[serde(default = "default_run_speed_scale")]
+    pub run_speed_scale: f32,
+    /// `ps->sprintSpeedScale` (networked; `1.1` on spawn).
+    #[serde(default = "default_sprint_speed_scale")]
+    pub sprint_speed_scale: f32,
+    /// `ps->crouchSpeedScale` (networked; `0.25` on spawn).
+    #[serde(default = "default_crouch_speed_scale")]
+    pub crouch_speed_scale: f32,
+    /// `ps->friction` (networked; `1.0` on spawn), divides ground acceleration.
+    #[serde(default = "default_friction")]
+    pub friction: f32,
+    /// `ps->crouchMaxZ` (networked; `24`).
+    #[serde(default = "default_crouch_max_z")]
+    pub crouch_max_z: f32,
+    /// `ps->standViewHeight` (networked; `40`).
+    #[serde(default = "default_stand_view_height")]
+    pub stand_view_height: f32,
+    /// `ps->crouchViewHeight` (networked; `16`).
+    #[serde(default = "default_crouch_view_height")]
+    pub crouch_view_height: f32,
+    /// `ps->deadViewHeight` (networked; `-16`).
+    #[serde(default = "default_dead_view_height")]
+    pub dead_view_height: f32,
+    /// The server's `ps->maxs[2]` (`48` alive, the death box when dead). `maxs` above is the
+    /// active `pm->maxs`; `PM_CheckDuck` stands up to this height.
+    #[serde(default = "default_stand_maxs_z")]
+    pub stand_maxs_z: f32,
+    /// `ps->jumpTime` (not networked).
+    #[serde(default)]
+    pub jump_time: i32,
+    /// `ps->sprintExertTime` (not networked).
+    #[serde(default)]
+    pub sprint_exert_time: i32,
+}
+
+fn default_run_speed_scale() -> f32 {
+    0.8
+}
+fn default_sprint_speed_scale() -> f32 {
+    1.1
+}
+fn default_crouch_speed_scale() -> f32 {
+    0.25
+}
+fn default_friction() -> f32 {
+    1.0
+}
+fn default_crouch_max_z() -> f32 {
+    24.0
+}
+fn default_stand_view_height() -> f32 {
+    40.0
+}
+fn default_crouch_view_height() -> f32 {
+    16.0
+}
+fn default_dead_view_height() -> f32 {
+    -16.0
+}
+fn default_stand_maxs_z() -> f32 {
+    48.0
 }
 
 impl Default for PmovePlayerState {
     fn default() -> Self {
         let mut stats = [0_i32; MAX_STATS];
         stats[STAT_SPRINTTIME] = MAX_SPRINT_TIME;
+        // A freshly spawned, living player (`PM_UpdateViewAngles` / `PM_CheckLadderMove` treat
+        // `health <= 0` as dead).
+        stats[STAT_HEALTH] = 100;
         Self {
             origin: Vec3::ZERO,
             velocity: Vec3::ZERO,
@@ -509,6 +584,17 @@ impl Default for PmovePlayerState {
             persistant: [0; MAX_PERSISTANT],
             old_cmd: None,
             ext: PmoveExt::default(),
+            run_speed_scale: default_run_speed_scale(),
+            sprint_speed_scale: default_sprint_speed_scale(),
+            crouch_speed_scale: default_crouch_speed_scale(),
+            friction: default_friction(),
+            crouch_max_z: default_crouch_max_z(),
+            stand_view_height: default_stand_view_height(),
+            crouch_view_height: default_crouch_view_height(),
+            dead_view_height: default_dead_view_height(),
+            stand_maxs_z: default_stand_maxs_z(),
+            jump_time: 0,
+            sprint_exert_time: 0,
         }
     }
 }
@@ -625,6 +711,23 @@ pub struct PmoveConfig {
     /// Running as client-side prediction (`CGAMEDLL` code paths, e.g. grenade fuse reset).
     #[serde(default)]
     pub client_prediction: bool,
+    /// `g_fixedphysics` / `cgs.fixedphysics` (`CS_MODINFO` `fp`): no `SnapVector`, gravity
+    /// fraction compensation instead (ET:Legacy default `1`).
+    #[serde(default)]
+    pub fixed_physics: bool,
+    /// `g_fixedphysicsfps` / `cgs.fixedphysicsfps` (`CS_MODINFO` `fpv`, default `125`).
+    #[serde(default = "default_fixed_physics_fps")]
+    pub fixed_physics_fps: i32,
+    /// `pm->skill[SK_NUM_SKILLS]` (battle sense stamina recharge, heavy weapons dexterity).
+    #[serde(default)]
+    pub skills: [i32; 7],
+    /// `pm->activateLean` (`cg_activateLean` / `CGF_ACTIVATELEAN`).
+    #[serde(default)]
+    pub activate_lean: bool,
+}
+
+fn default_fixed_physics_fps() -> i32 {
+    125
 }
 
 fn default_true() -> bool {
@@ -677,6 +780,10 @@ impl Default for PmoveConfig {
             auto_reload: true,
             charge_times: ChargeTimes::default(),
             client_prediction: false,
+            fixed_physics: false,
+            fixed_physics_fps: default_fixed_physics_fps(),
+            skills: [0; 7],
+            activate_lean: false,
         }
     }
 }
@@ -713,7 +820,14 @@ impl GroundState {
 
 /// Collision query interface required by `bg_pmove` (implemented by [`ClipMap`] and dynamic worlds).
 pub trait PmoveWorld {
-    /// Sweep an axial box `[mins, maxs]` from `start` to `end` against world & dynamic colliders.
+    /// `pm->trace`: sweep the player volume `[mins, maxs]` from `start` to `end` against world &
+    /// dynamic colliders.
+    ///
+    /// ET always installs capsule traces here (`g_active.c`: `pm.trace = trap_TraceCapsule`,
+    /// `cg_predict.c`: `cg_pmove.trace = CG_TraceCapsule`), and every `bg_pmove` trace —
+    /// including the prone `PM_TraceLegs` / `PM_TraceHead` body traces, which are handed
+    /// `pm->trace` — goes through it, so the provided implementations sweep the capsule fitted
+    /// to `[mins, maxs]` ([`ClipMap::capsule_trace`]).
     fn trace(
         &self,
         start: Vec3,
@@ -736,7 +850,7 @@ impl PmoveWorld for ClipMap {
         maxs: Vec3,
         content_mask: u32,
     ) -> TraceResult {
-        self.box_trace(start, end, mins, maxs, 0, content_mask)
+        self.capsule_trace(start, end, mins, maxs, 0, content_mask)
     }
 
     fn point_contents(&self, point: Vec3) -> u32 {
@@ -753,7 +867,7 @@ impl PmoveWorld for &ClipMap {
         maxs: Vec3,
         content_mask: u32,
     ) -> TraceResult {
-        (*self).box_trace(start, end, mins, maxs, 0, content_mask)
+        (*self).capsule_trace(start, end, mins, maxs, 0, content_mask)
     }
 
     fn point_contents(&self, point: Vec3) -> u32 {
@@ -782,6 +896,12 @@ pub enum DynamicEntityCollider {
 }
 
 /// World adapter combining a static [`ClipMap`] with a slice of dynamic entity colliders.
+///
+/// Its [`PmoveWorld::trace`] is ET's `CG_TraceCapsule` / `trap_TraceCapsule`: a world capsule
+/// trace followed by `CG_ClipMoveToEntities(capsule = qtrue)` — capsule vs. temp box
+/// ([`ClipMap::trace_temp_box_capsule`]) and capsule vs. inline model
+/// ([`ClipMap::transformed_capsule_trace`]). An empty `entities` slice gives
+/// `CG_TraceCapsule_World` (spectators).
 pub struct CompositeWorld<'a> {
     pub clipmap: &'a ClipMap,
     pub entities: &'a [DynamicEntityCollider],
@@ -798,7 +918,7 @@ impl PmoveWorld for CompositeWorld<'_> {
     ) -> TraceResult {
         let mut best = self
             .clipmap
-            .box_trace(start, end, mins, maxs, 0, content_mask);
+            .capsule_trace(start, end, mins, maxs, 0, content_mask);
         if best.all_solid {
             return best;
         }
@@ -815,7 +935,7 @@ impl PmoveWorld for CompositeWorld<'_> {
                     if (contents & content_mask) == 0 {
                         continue;
                     }
-                    let mut tr = ClipMap::trace_temp_box(
+                    let mut tr = ClipMap::trace_temp_box_capsule(
                         start, end, mins, maxs, origin, box_mins, box_maxs, contents,
                     );
                     if tr.fraction < 1.0 || tr.start_solid {
@@ -829,7 +949,7 @@ impl PmoveWorld for CompositeWorld<'_> {
                     origin,
                     angles_deg,
                 } => {
-                    let mut tr = self.clipmap.transformed_box_trace(
+                    let mut tr = self.clipmap.transformed_capsule_trace(
                         start,
                         end,
                         mins,
@@ -903,9 +1023,10 @@ impl PmoveWorld for CompositeWorld<'_> {
 /// Round each component of `v` to the nearest integer, matching id Tech 3 / ET:Legacy `SnapVector`.
 #[inline]
 pub fn snap_vector(v: &mut Vec3) {
-    v.x = normalize_zero(v.x.round());
-    v.y = normalize_zero(v.y.round());
-    v.z = normalize_zero(v.z.round());
+    // `Sys_SnapVector` uses `rint` (round half to even).
+    v.x = normalize_zero(v.x.round_ties_even());
+    v.y = normalize_zero(v.y.round_ties_even());
+    v.z = normalize_zero(v.z.round_ties_even());
 }
 
 #[inline]
@@ -1309,250 +1430,7 @@ pub fn pmove_single<W: PmoveWorld + ?Sized>(
     world: &W,
     config: &PmoveConfig,
 ) {
-    let msec = input.server_time - ps.command_time;
-    if msec < 1 {
-        return;
-    }
-    let msec = msec.min(200);
-    let mut cmd = *input;
-
-    if ps.health() <= 0 {
-        ps.eflags.remove(EntityFlags::ZOOMING);
-    }
-    if cmd.forward_move.unsigned_abs() > 64 || cmd.right_move.unsigned_abs() > 64 {
-        cmd.buttons.remove(Buttons::WALKING);
-    }
-    ps.eflags
-        .set(EntityFlags::TALK, cmd.buttons.contains(Buttons::TALK));
-
-    // Zooming and firing flags for the third-person model.
-    ps.eflags.remove(EntityFlags::FIRING | EntityFlags::ZOOMING);
-    if cmd.wbuttons.contains(WButtons::ZOOM)
-        && ps.health() >= 0
-        && ps.weapon_delay == 0
-        && ps.weaponstate == crate::weapon::WeaponState::Ready as i32
-        && (ps.stats[STAT_KEYS] & (1 << INV_BINOCS)) != 0
-        && !weapon_has_type(
-            ps.weapon,
-            crate::weapon::WEAPON_TYPE_SCOPED | crate::weapon::WEAPON_TYPE_SET,
-        )
-        && !ps.is_mounted()
-        && !ps.eflags.contains(EntityFlags::PRONE_MOVING)
-        && ps.grenade_time_left == 0
-    {
-        ps.eflags.insert(EntityFlags::ZOOMING);
-    }
-    if !ps.pm_flags.contains(PmFlags::RESPAWNED)
-        && ps.pm_type != PmType::Intermission
-        && ps.pm_type != PmType::Noclip
-        && crate::weapon::pm_weapon_ammo_available(ps, config, ps.weapon) != 0
-        && !ps.eflags.contains(EntityFlags::ZOOMING)
-        && ps.leanf == 0.0
-        && (ps.weaponstate == crate::weapon::WeaponState::Ready as i32
-            || ps.weaponstate == crate::weapon::WeaponState::Firing as i32)
-        && cmd.buttons.contains(Buttons::ATTACK)
-        && !cmd.buttons.contains(Buttons::TALK)
-    {
-        ps.eflags.insert(EntityFlags::FIRING);
-    }
-
-    // Clear the respawned flag once attack and reload are up and the weapon is in sync.
-    if ps.pm_flags.contains(PmFlags::RESPAWNED) {
-        if ps.health() > 0
-            && !cmd.wbuttons.contains(WButtons::RELOAD)
-            && !cmd.buttons.contains(Buttons::ATTACK)
-            && ps.weapon == cmd.weapon
-        {
-            ps.pm_flags.remove(PmFlags::RESPAWNED);
-        }
-        ps.ext.extend_prone_time = EXTENDEDPRONE_TIME;
-    }
-
-    if cmd.buttons.contains(Buttons::TALK) {
-        cmd.buttons = Buttons::TALK;
-        cmd.wbuttons = WButtons::empty();
-        cmd.forward_move = 0;
-        cmd.right_move = 0;
-        cmd.up_move = 0;
-        cmd.double_tap = 0;
-    }
-    if ps.persistant[PERS_HWEAPON_USE] != 0 {
-        cmd.forward_move = 0;
-        cmd.right_move = 0;
-        cmd.up_move = 0;
-    }
-
-    ps.command_time = input.server_time;
-    let frametime = msec as f32 * 0.001;
-    let mut pml = PmoveLocals {
-        msec,
-        frametime,
-        previous_origin: ps.origin,
-        previous_velocity: ps.velocity,
-        previous_waterlevel: 0,
-    };
-
-    // Update view angles (including prone turn-rate and pitch clamping).
-    if ps.pm_type != PmType::Freeze && !ps.pm_flags.contains(PmFlags::LIMBO) {
-        pm_update_view_angles(ps, &cmd, frametime);
-    }
-
-    if cmd.up_move < 10 {
-        // Not holding jump.
-        ps.pm_flags.remove(PmFlags::JUMP_HELD);
-    }
-
-    // Decide if backpedaling animations should be used.
-    if cmd.forward_move < 0 {
-        ps.pm_flags.insert(PmFlags::BACKWARDS_RUN);
-    } else if cmd.forward_move > 0 || cmd.right_move != 0 {
-        ps.pm_flags.remove(PmFlags::BACKWARDS_RUN);
-    }
-
-    if matches!(
-        ps.pm_type,
-        PmType::Dead | PmType::Freeze | PmType::Intermission
-    ) || ps
-        .pm_flags
-        .intersects(PmFlags::LIMBO | PmFlags::TIME_LOCKPLAYER)
-    {
-        cmd.forward_move = 0;
-        cmd.right_move = 0;
-        cmd.up_move = 0;
-    }
-
-    // Handle non-standard movement modes first.
-    match ps.pm_type {
-        PmType::Noclip => {
-            pm_noclip_move(ps, &cmd, config, frametime);
-            pm_drop_timers(ps, msec);
-            snap_vector(&mut ps.velocity);
-            finish_single(ps, &cmd);
-            return;
-        }
-        PmType::Spectator => {
-            pm_spectator_move(ps, &cmd, world, config, frametime);
-            pm_drop_timers(ps, msec);
-            snap_vector(&mut ps.velocity);
-            finish_single(ps, &cmd);
-            return;
-        }
-        PmType::Freeze | PmType::Intermission => {
-            pm_freeze_move(ps);
-            finish_single(ps, &cmd);
-            return;
-        }
-        PmType::Dead => {
-            pm_set_water_level(ps, world);
-            pml.previous_waterlevel = ps.water_level;
-            pm_check_duck(ps, &cmd, world, msec);
-            let ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
-            pm_drop_timers(ps, msec);
-            pm_dead_move(ps, world, config, &ground, frametime);
-            let ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
-            pm_set_water_level(ps, world);
-            crate::pm_events::pm_footsteps(ps, &cmd, &pml, &ground, config);
-            crate::weapon::pm_weapon(ps, &cmd, config, &pml, &ground);
-            crate::pm_events::pm_water_events(ps, &pml);
-            snap_vector(&mut ps.velocity);
-            sync_mounted_heat(ps);
-            finish_single(ps, &cmd);
-            return;
-        }
-        PmType::Normal => {
-            if crate::weapon::weapon_has_all_types(
-                ps.weapon,
-                crate::weapon::WEAPON_TYPE_MORTAR | crate::weapon::WEAPON_TYPE_SET,
-            ) {
-                cmd.forward_move = 0;
-                cmd.right_move = 0;
-                cmd.up_move = 0;
-            }
-        }
-    }
-
-    // Mounted MG42 locks player translation while leaving view angles and the gun active.
-    if ps.eflags.contains(EntityFlags::MG42_ACTIVE) {
-        pm_freeze_move(ps);
-        pm_drop_timers(ps, msec);
-        let ground = GroundState::default();
-        crate::weapon::pm_weapon(ps, &cmd, config, &pml, &ground);
-        sync_mounted_heat(ps);
-        finish_single(ps, &cmd);
-        return;
-    }
-
-    // Water level, stance (prone first, then duck) and ground contact.
-    pm_set_water_level(ps, world);
-    pml.previous_waterlevel = ps.water_level;
-    if !crate::body::pm_check_prone(ps, &cmd, world, config, &pml) {
-        pm_check_duck(ps, &cmd, world, msec);
-    }
-    let mut ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
-
-    // Weapons that force an alt-mode switch (set MG without prone, scoped in the air, ...).
-    crate::weapon::pm_forced_weapon_switches(ps, &cmd, config);
-
-    // Ladder detection, timers, sprint stamina, and lean interpolation.
-    let ladder = pm_check_ladder(ps, world);
-    pm_drop_timers(ps, msec);
-    let sprinting = pm_update_sprint(ps, &cmd, msec, ladder.on_ladder);
-    if !ps.pm_flags.contains(PmFlags::LIMBO) {
-        pm_update_lean(ps, &cmd, frametime, ladder.on_ladder);
-    }
-
-    // Dispatch core movement mode.
-    let mut set_movement_dir = false;
-    if ladder.on_ladder {
-        let jumped_off = pm_ladder_move(ps, &cmd, world, config, &ladder, frametime);
-        if jumped_off {
-            ground.ground_plane = false;
-            ground.walking = false;
-            set_movement_dir = pm_air_move(ps, &cmd, world, config, &ground, frametime);
-        }
-    } else {
-        ps.pm_flags.remove(PmFlags::LADDER);
-        if ps.pm_flags.contains(PmFlags::TIME_WATERJUMP) {
-            pm_water_jump_move(ps, world, config, frametime);
-        } else if ps.water_level > 1 {
-            pm_water_move(ps, &cmd, world, config, frametime);
-        } else if ps.eflags.contains(EntityFlags::MOUNTEDTANK) {
-            ps.velocity = Vec3::ZERO;
-            ps.view_height = STAND_VIEWHEIGHT;
-        } else if ground.walking {
-            set_movement_dir =
-                pm_walk_move(ps, &cmd, world, config, &mut ground, frametime, sprinting);
-        } else {
-            set_movement_dir = pm_air_move(ps, &cmd, world, config, &ground, frametime);
-        }
-    }
-    if set_movement_dir {
-        crate::pm_events::pm_set_movement_dir(ps, &cmd, pml.previous_origin, frametime);
-    }
-
-    // Refresh ground & water status after movement (landing events), then the per-frame
-    // footstep, weapon and water-transition logic.
-    let ground = pm_ground_trace_full(ps, Some((&cmd, &pml)), world, config);
-    pm_set_water_level(ps, world);
-    crate::pm_events::pm_footsteps(ps, &cmd, &pml, &ground, config);
-    crate::weapon::pm_weapon(ps, &cmd, config, &pml, &ground);
-    crate::pm_events::pm_water_events(ps, &pml);
-    snap_vector(&mut ps.velocity);
-
-    sync_mounted_heat(ps);
-    finish_single(ps, &cmd);
-}
-
-/// `ps->ammo[WP_DUMMY_MG42]` mirrors the mounted-MG heat after `PM_Weapon` ran.
-fn sync_mounted_heat(ps: &mut PmovePlayerState) {
-    let dummy = crate::weapon::WP_DUMMY_MG42 as usize;
-    ps.ammo[dummy] = ps.ext.weap_heat[dummy] as i32;
-}
-
-/// Bookkeeping shared by every `pmove_single` exit path.
-fn finish_single(ps: &mut PmovePlayerState, cmd: &PmoveInput) {
-    ps.old_buttons = cmd.buttons;
-    ps.old_wbuttons = cmd.wbuttons;
+    crate::bg_move::pmove_single_exact(ps, input, world, config);
 }
 
 /// Count down `pm_time`, clearing the `PMF_ALL_TIMES` flags on expiry (`PM_DropTimers`).
@@ -1615,7 +1493,7 @@ pub fn pmove<W: PmoveWorld + ?Sized>(
 
         step_input.server_time = ps.command_time + msec;
         crate::weapon::pm_adjust_aim_spread_scale(ps, &step_input, config);
-        pmove_single(ps, &step_input, world, config);
+        crate::bg_move::pmove_single_cmd(ps, &mut step_input, world, config);
 
         if ps.pm_flags.contains(PmFlags::JUMP_HELD) {
             step_input.up_move = 20;
