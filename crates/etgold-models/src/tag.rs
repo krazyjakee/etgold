@@ -56,7 +56,12 @@ impl TagFile {
         }
 
         let num_tags = non_negative_count(reader.read_i32("tag.num_tags")?, "tag.num_tags")?;
-        let ofs_end = checked_offset(0, reader.read_i32("tag.ofs_end")?, bytes.len(), "tag.ofs_end")?;
+        let ofs_end = checked_offset(
+            0,
+            reader.read_i32("tag.ofs_end")?,
+            bytes.len(),
+            "tag.ofs_end",
+        )?;
 
         checked_span(
             TAG_HEADER_SIZE,

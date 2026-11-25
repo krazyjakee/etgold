@@ -67,7 +67,11 @@ impl Default for CvarStore {
     fn default() -> Self {
         let mut reg = CvarRegistry::new();
         // Player identity & input
-        let _ = reg.register("name", "^7ETGold^3Player", CvarFlags::ARCHIVE | CvarFlags::USERINFO);
+        let _ = reg.register(
+            "name",
+            "^7ETGold^3Player",
+            CvarFlags::ARCHIVE | CvarFlags::USERINFO,
+        );
         let _ = reg.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("m_pitch", 0.022, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("m_yaw", 0.022, CvarFlags::ARCHIVE);
@@ -732,11 +736,7 @@ impl ServerEntry {
             .or_else(|| status.info.get("hostname"))
             .unwrap_or("Unnamed ET Server")
             .to_owned();
-        let map_name = status
-            .info
-            .get("mapname")
-            .unwrap_or("unknown")
-            .to_owned();
+        let map_name = status.info.get("mapname").unwrap_or("unknown").to_owned();
         let fs_game = status
             .info
             .get("fs_game")
@@ -748,10 +748,7 @@ impl ServerEntry {
             .get("sv_maxclients")
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(24);
-        let pure = status
-            .info
-            .get("sv_pure")
-            .is_some_and(|v| v.trim() != "0");
+        let pure = status.info.get("sv_pure").is_some_and(|v| v.trim() != "0");
         let needs_password = status
             .info
             .get("g_needpass")
@@ -1247,6 +1244,7 @@ mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr};
 
+    #[allow(clippy::too_many_arguments)]
     fn sample_server(
         octet: u8,
         hostname: &str,

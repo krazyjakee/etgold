@@ -99,11 +99,12 @@ pub fn tessellate_patch(
             reason: "tessellated grid height overflow".to_owned(),
         })?;
 
-    let total_verts = grid_width
-        .checked_mul(grid_height)
-        .ok_or_else(|| BspError::InvalidPatch {
-            reason: "tessellated vertex count overflow".to_owned(),
-        })?;
+    let total_verts =
+        grid_width
+            .checked_mul(grid_height)
+            .ok_or_else(|| BspError::InvalidPatch {
+                reason: "tessellated vertex count overflow".to_owned(),
+            })?;
     if total_verts > u32::MAX as usize {
         return Err(BspError::InvalidPatch {
             reason: format!("tessellated vertex count {total_verts} exceeds u32::MAX"),

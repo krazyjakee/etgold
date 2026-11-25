@@ -7,7 +7,9 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Exact Wolfenstein: Enemy Territory / ET:Legacy `weapon_t` enumeration.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[repr(u8)]
 pub enum WeaponId {
     /// No weapon (`WP_NONE = 0`).
@@ -595,15 +597,14 @@ impl ViewModelState {
         self.recoil_velocity.x -= 18.0 + def.recoil_pitch_deg * 4.5;
         self.recoil_velocity.z += def.recoil_pitch_deg * 1.4;
         self.recoil_angles.x = (self.recoil_angles.x - def.recoil_pitch_deg).clamp(-15.0, 15.0);
-        self.recoil_angles.y = (self.recoil_angles.y + def.recoil_yaw_deg * self.recoil_side_sign)
-            .clamp(-10.0, 10.0);
+        self.recoil_angles.y =
+            (self.recoil_angles.y + def.recoil_yaw_deg * self.recoil_side_sign).clamp(-10.0, 10.0);
         self.recoil_side_sign = -self.recoil_side_sign;
 
         if def.can_overheat() {
             self.heat_units = (self.heat_units + f32::from(def.heat_per_shot))
                 .min(f32::from(def.overheat_threshold));
-            self.overheat =
-                (self.heat_units / f32::from(def.overheat_threshold)).clamp(0.0, 1.0);
+            self.overheat = (self.heat_units / f32::from(def.overheat_threshold)).clamp(0.0, 1.0);
             if self.heat_units >= f32::from(def.overheat_threshold) {
                 self.is_overheated = true;
                 self.anim_state = WeaponAnimState::Overheated;
@@ -716,7 +717,8 @@ impl ViewModelState {
         let horiz_speed = ps.velocity.x.hypot(ps.velocity.y);
         let bob_scale = (horiz_speed / 320.0).clamp(0.0, 1.2);
         if bob_scale > 0.05 {
-            self.bob_phase = (self.bob_phase + dt * (8.0 + bob_scale * 4.0)) % std::f32::consts::TAU;
+            self.bob_phase =
+                (self.bob_phase + dt * (8.0 + bob_scale * 4.0)) % std::f32::consts::TAU;
             let bob_x = self.bob_phase.cos() * 0.45 * bob_scale;
             let bob_y = (self.bob_phase * 0.5).sin() * 0.65 * bob_scale;
             let bob_z = (self.bob_phase.sin().abs() - 0.5) * 0.8 * bob_scale;
@@ -746,7 +748,9 @@ impl ViewModelState {
 
         // Scoped FOV.
         self.is_scoped = def.scoped_fov_deg.is_some();
-        let target_fov = def.scoped_fov_deg.unwrap_or(base_fov_deg.clamp(60.0, 120.0));
+        let target_fov = def
+            .scoped_fov_deg
+            .unwrap_or(base_fov_deg.clamp(60.0, 120.0));
         let fov_blend = 1.0 - (-dt * 20.0).exp();
         self.current_fov_deg += (target_fov - self.current_fov_deg) * fov_blend;
 

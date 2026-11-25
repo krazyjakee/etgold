@@ -75,6 +75,7 @@ impl Default for NetClientConfig {
         let _ = userinfo.set("cl_punkbuster", "0");
         let _ = userinfo.set("cl_anonymous", "0");
         let _ = userinfo.set("cl_wwwDownload", "1");
+        let _ = userinfo.set("cl_guid", "E7601D00000000000000000000000001");
         let _ = userinfo.set("cg_uinfo", "13 0 30");
 
         Self {
@@ -404,8 +405,7 @@ impl NetClient {
 
         // Bundle redundant usercmds (`cl_packetdup + 1` frames back, up to MAX_PACKET_USERCMDS).
         let packet_dup = self.config.packet_dup.min(5) as i32;
-        let old_packet_idx =
-            ((netchan.outgoing_sequence - 1 - packet_dup) as usize) & PACKET_MASK;
+        let old_packet_idx = ((netchan.outgoing_sequence - 1 - packet_dup) as usize) & PACKET_MASK;
         let mut count = self.cmd_number - self.out_packets[old_packet_idx].cmd_number;
         if count > MAX_PACKET_USERCMDS as i32 {
             count = MAX_PACKET_USERCMDS as i32;
@@ -562,7 +562,8 @@ impl NetClient {
         timeout: Duration,
     ) -> Result<Option<ServerStatus>, NetError> {
         let start = Instant::now();
-        self.transport.send_to(&build_getstatus(None), server_addr)?;
+        self.transport
+            .send_to(&build_getstatus(None), server_addr)?;
         let mut buf = vec![0u8; MAX_MSGLEN];
         let deadline = start + timeout;
         while Instant::now() < deadline {
@@ -688,7 +689,7 @@ impl NetClient {
                     events.push(ClientEvent::Gamestate(gs));
 
                     if self.config.auto_send_cp {
-                        let cp = format!("cp {}", self.server_id);
+                        let cp = format!("cp {} @ {}", self.server_id, self.checksum_feed);
                         let _ = self.queue_reliable_command(cp);
                         let _ = self.send_packet(true);
                     }
@@ -903,9 +904,8 @@ pub fn build_move_message(
         })?;
         writer.write_byte(count as u8)?;
 
-        let key = checksum_feed
-            ^ message_acknowledge
-            ^ msg_hash_key(last_server_command, 32, false);
+        let key =
+            checksum_feed ^ message_acknowledge ^ msg_hash_key(last_server_command, 32, false);
         let mut prev = UserCmd::default();
         for &cmd in &usercmds[..count] {
             write_delta_usercmd_key(&mut writer, key, &prev, &cmd)?;

@@ -11,8 +11,8 @@ use crate::mdx::{
 };
 use crate::skin::SkinMapping;
 use crate::types::{
-    BinReader, EvaluatedMesh, MAX_QPATH, SkeletonPose, TagTransform, checked_offset,
-    checked_span, checked_vert_index, non_negative_count,
+    BinReader, EvaluatedMesh, MAX_QPATH, SkeletonPose, TagTransform, checked_offset, checked_span,
+    checked_vert_index, non_negative_count,
 };
 
 /// `.mds` magic identifier (`"MDSW"`).
@@ -141,7 +141,12 @@ impl MdsModel {
         let ofs_surfaces_raw = reader.read_i32("mds.ofs_surfaces")?;
         let num_tags = non_negative_count(reader.read_i32("mds.num_tags")?, "mds.num_tags")?;
         let ofs_tags_raw = reader.read_i32("mds.ofs_tags")?;
-        let ofs_end = checked_offset(0, reader.read_i32("mds.ofs_end")?, bytes.len(), "mds.ofs_end")?;
+        let ofs_end = checked_offset(
+            0,
+            reader.read_i32("mds.ofs_end")?,
+            bytes.len(),
+            "mds.ofs_end",
+        )?;
 
         if torso_parent < -1 || (torso_parent >= 0 && (torso_parent as usize) >= num_bones) {
             return Err(ModelError::InvalidBoneIndex {
@@ -371,10 +376,15 @@ fn parse_mds_surface(
     let name = reader.read_cstr(MAX_QPATH, "mds.surface.name")?;
     let shader = reader.read_cstr(MAX_QPATH, "mds.surface.shader")?;
     let shader_index = reader.read_i32("mds.surface.shader_index")?;
-    let min_lod = non_negative_count(reader.read_i32("mds.surface.min_lod")?, "mds.surface.min_lod")?;
+    let min_lod = non_negative_count(
+        reader.read_i32("mds.surface.min_lod")?,
+        "mds.surface.min_lod",
+    )?;
     let _ofs_header = reader.read_i32("mds.surface.ofs_header")?;
-    let num_verts =
-        non_negative_count(reader.read_i32("mds.surface.num_verts")?, "mds.surface.num_verts")?;
+    let num_verts = non_negative_count(
+        reader.read_i32("mds.surface.num_verts")?,
+        "mds.surface.num_verts",
+    )?;
     let ofs_verts_rel = reader.read_i32("mds.surface.ofs_verts")?;
     let num_triangles = non_negative_count(
         reader.read_i32("mds.surface.num_triangles")?,
@@ -454,8 +464,12 @@ fn parse_mds_surface(
     }
 
     // Triangles
-    let ofs_triangles =
-        checked_offset(surf_start, ofs_triangles_rel, surf_end, "mds.surface.ofs_triangles")?;
+    let ofs_triangles = checked_offset(
+        surf_start,
+        ofs_triangles_rel,
+        surf_end,
+        "mds.surface.ofs_triangles",
+    )?;
     checked_span(
         ofs_triangles,
         num_triangles,
@@ -473,9 +487,19 @@ fn parse_mds_surface(
     }
 
     // Collapse map
-    let ofs_collapse =
-        checked_offset(surf_start, ofs_collapse_rel, surf_end, "mds.surface.ofs_collapse_map")?;
-    checked_span(ofs_collapse, num_verts, 4, surf_end, "mds.surface.collapse_map")?;
+    let ofs_collapse = checked_offset(
+        surf_start,
+        ofs_collapse_rel,
+        surf_end,
+        "mds.surface.ofs_collapse_map",
+    )?;
+    checked_span(
+        ofs_collapse,
+        num_verts,
+        4,
+        surf_end,
+        "mds.surface.collapse_map",
+    )?;
     let mut collapse_reader = BinReader::at(bytes, ofs_collapse, "mds.surface.collapse_map")?;
     let mut collapse_map = Vec::with_capacity(num_verts);
     for _ in 0..num_verts {
@@ -498,8 +522,7 @@ fn parse_mds_surface(
         surf_end,
         "mds.surface.bone_references",
     )?;
-    let mut bone_ref_reader =
-        BinReader::at(bytes, ofs_bone_refs, "mds.surface.bone_references")?;
+    let mut bone_ref_reader = BinReader::at(bytes, ofs_bone_refs, "mds.surface.bone_references")?;
     let mut bone_references = Vec::with_capacity(num_bone_refs);
     for _ in 0..num_bone_refs {
         let raw = bone_ref_reader.read_i32("mds.bone_ref")?;

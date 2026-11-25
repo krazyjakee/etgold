@@ -201,7 +201,10 @@ impl TextureCache {
                 }
             }
             None => {
-                tracing::debug!(texture = texture_path, "texture missing in VFS; using fallback checkerboard");
+                tracing::debug!(
+                    texture = texture_path,
+                    "texture missing in VFS; using fallback checkerboard"
+                );
                 CachedDiffuse {
                     handle: self.missing_fallback(images),
                     rgba: None,
@@ -412,7 +415,7 @@ impl MeshBatchBuilder {
         }
 
         // Convert triangle indices and normalize winding to CCW matching outward vertex normals.
-        for tri in face_indices.chunks_exact(3) {
+        for tri in face_indices.as_chunks::<3>().0 {
             let (Ok(i0), Ok(i1), Ok(i2)) = (
                 usize::try_from(tri[0]),
                 usize::try_from(tri[1]),
@@ -473,7 +476,7 @@ impl MeshBatchBuilder {
             }
         }
 
-        for tri in patch.indices.chunks_exact(3) {
+        for tri in patch.indices.as_chunks::<3>().0 {
             self.indices.push(base_vertex + tri[0]);
             self.indices.push(base_vertex + tri[1]);
             self.indices.push(base_vertex + tri[2]);
@@ -578,11 +581,10 @@ pub fn find_map_spawn_transform(bsp: &BspMap) -> Transform {
     ];
 
     for preferred in PREFERRED_CLASSES {
-        if let Some(ent) = bsp
-            .entities
-            .iter()
-            .find(|e| e.classname().is_some_and(|c| c.eq_ignore_ascii_case(preferred)))
-            && let Some(origin_et) = ent.origin()
+        if let Some(ent) = bsp.entities.iter().find(|e| {
+            e.classname()
+                .is_some_and(|c| c.eq_ignore_ascii_case(preferred))
+        }) && let Some(origin_et) = ent.origin()
         {
             // Raise eye height slightly above player spawn feet (+48 Quake units).
             let eye_et = origin_et + glam::Vec3::new(0.0, 0.0, 48.0);
@@ -618,7 +620,8 @@ pub struct MapLoaderParams<'w, 's> {
     pub ambient: ResMut<'w, GlobalAmbientLight>,
     pub shadow_map: ResMut<'w, DirectionalLightShadowMap>,
     pub existing_map_entities: Query<'w, 's, Entity, With<MapEntity>>,
-    pub freecam_query: Query<'w, 's, (&'static mut Transform, &'static mut FreeCamController), With<Camera3d>>,
+    pub freecam_query:
+        Query<'w, 's, (&'static mut Transform, &'static mut FreeCamController), With<Camera3d>>,
 }
 
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.
@@ -693,34 +696,33 @@ fn load_bsp_into_world(
             .cloned()
             .unwrap_or_else(|| ShaderLibrary::default_for_texture("missing"));
 
-        let diffuse_path = def
-            .primary_diffuse_texture()
-            .unwrap_or(def.name.as_str());
+        let diffuse_path = def.primary_diffuse_texture().unwrap_or(def.name.as_str());
         let clamped = primary_diffuse_stage(&def)
             .is_some_and(|st| matches!(st.map, Some(MapSource::ClampMap(_))));
 
         let (diffuse_handle, diffuse_rgba) =
             texture_cache.load_diffuse(vfs, images, diffuse_path, clamped);
 
-        let (normal_handle, roughness_handle) = if profile.procedural_normals && !def.pbr_hint.is_water {
-            let n = texture_cache.load_or_generate_normal(
-                vfs,
-                images,
-                diffuse_path,
-                diffuse_rgba.as_deref(),
-            );
-            let r = texture_cache.load_or_generate_roughness(
-                vfs,
-                images,
-                diffuse_path,
-                diffuse_rgba.as_deref(),
-                def.pbr_hint.roughness,
-                def.pbr_hint.metallic,
-            );
-            (n, r)
-        } else {
-            (None, None)
-        };
+        let (normal_handle, roughness_handle) =
+            if profile.procedural_normals && !def.pbr_hint.is_water {
+                let n = texture_cache.load_or_generate_normal(
+                    vfs,
+                    images,
+                    diffuse_path,
+                    diffuse_rgba.as_deref(),
+                );
+                let r = texture_cache.load_or_generate_roughness(
+                    vfs,
+                    images,
+                    diffuse_path,
+                    diffuse_rgba.as_deref(),
+                    def.pbr_hint.roughness,
+                    def.pbr_hint.metallic,
+                );
+                (n, r)
+            } else {
+                (None, None)
+            };
 
         let mat = build_q3_enhanced_material(Q3MaterialBuildInputs {
             shader: &def,
@@ -754,7 +756,8 @@ fn load_bsp_into_world(
 
             let clusters_for_face = &face_clusters[face_idx];
             let primary_cluster = clusters_for_face.first().copied().unwrap_or(-1);
-            let lm_key = if face.lightmap_num >= 0 && (face.lightmap_num as usize) < lightmaps.len() {
+            let lm_key = if face.lightmap_num >= 0 && (face.lightmap_num as usize) < lightmaps.len()
+            {
                 face.lightmap_num
             } else {
                 -1
@@ -791,7 +794,9 @@ fn load_bsp_into_world(
         let mesh = params.meshes.add(builder.build_mesh());
 
         let mut ec = params.commands.spawn((
-            Name::new(format!("WorldBatch_c{primary_cluster}_s{shader_idx}_lm{lm_key}")),
+            Name::new(format!(
+                "WorldBatch_c{primary_cluster}_s{shader_idx}_lm{lm_key}"
+            )),
             MapEntity,
             PvsCluster {
                 primary: primary_cluster,
@@ -826,7 +831,8 @@ fn load_bsp_into_world(
             if should_skip_face(&bsp, face, shader_def) {
                 continue;
             }
-            let lm_key = if face.lightmap_num >= 0 && (face.lightmap_num as usize) < lightmaps.len() {
+            let lm_key = if face.lightmap_num >= 0 && (face.lightmap_num as usize) < lightmaps.len()
+            {
                 face.lightmap_num
             } else {
                 -1
@@ -881,10 +887,7 @@ fn load_bsp_into_world(
         let Some(parts) = inline_models.get(&model_idx) else {
             continue;
         };
-        let origin_bevy = ent
-            .origin()
-            .map(et_to_bevy_pos)
-            .unwrap_or(Vec3::ZERO);
+        let origin_bevy = ent.origin().map(et_to_bevy_pos).unwrap_or(Vec3::ZERO);
         let rot_bevy = ent
             .angles()
             .map(et_angles_to_bevy_quat)
@@ -978,7 +981,9 @@ pub fn pvs_visibility_system(
     let cam_et = bevy_to_et_pos(cam_transform.translation());
     let current_cluster = bsp.point_cluster(cam_et);
 
-    if *last_pvs_enabled && *last_camera_cluster == Some(current_cluster) && !loaded_map.is_changed()
+    if *last_pvs_enabled
+        && *last_camera_cluster == Some(current_cluster)
+        && !loaded_map.is_changed()
     {
         return;
     }
@@ -999,7 +1004,7 @@ pub fn pvs_visibility_system(
 mod tests {
     use super::*;
     use etgold_bsp::{
-        BSP_MAGIC, BSP_VERSION, LUMP_COUNT, LIGHTMAP_BYTES, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH,
+        BSP_MAGIC, BSP_VERSION, LIGHTMAP_BYTES, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH, LUMP_COUNT,
         LumpKind,
     };
 
@@ -1058,7 +1063,11 @@ mod tests {
             for c in 0..3 {
                 push_v(
                     &mut verts,
-                    [c as f32 * 32.0, r as f32 * 32.0, if c == 1 { 8.0 } else { 0.0 }],
+                    [
+                        c as f32 * 32.0,
+                        r as f32 * 32.0,
+                        if c == 1 { 8.0 } else { 0.0 },
+                    ],
                     [c as f32 * 0.5, r as f32 * 0.5],
                 );
             }

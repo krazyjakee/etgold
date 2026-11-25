@@ -307,10 +307,7 @@ pub fn apply_render_settings_system(
 }
 
 /// Optional Map Viewer keyboard shortcuts for live preset switching (`F1` Classic, `F2` Enhanced, `F3` Ultra).
-pub fn preset_hotkey_system(
-    keys: Res<ButtonInput<KeyCode>>,
-    mut settings: ResMut<RenderSettings>,
-) {
+pub fn preset_hotkey_system(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<RenderSettings>) {
     if keys.just_pressed(KeyCode::F1) {
         settings.set_preset(VisualPreset::Classic);
     } else if keys.just_pressed(KeyCode::F2) {

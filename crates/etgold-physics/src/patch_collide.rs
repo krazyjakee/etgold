@@ -72,7 +72,7 @@ impl PatchCollide {
         let mut maxs = Vec3::splat(f32::NEG_INFINITY);
         let mut facets = Vec::with_capacity(indices.len() / 3);
 
-        for tri in indices.chunks_exact(3) {
+        for tri in indices.as_chunks::<3>().0 {
             let Some(&a) = positions.get(tri[0] as usize) else {
                 continue;
             };
@@ -220,14 +220,16 @@ fn aabb_overlaps(a_mins: Vec3, a_maxs: Vec3, b_mins: Vec3, b_maxs: Vec3) -> bool
 
 /// Test whether the static box at `tw.start` overlaps a zero-thickness triangle facet.
 fn point_or_box_in_facet(facet: &PatchFacet, tw: &TraceWork) -> bool {
-    let front_dist =
-        facet.surface_plane.dist - tw.offset_for_plane(&facet.surface_plane).dot(facet.surface_plane.normal);
+    let front_dist = facet.surface_plane.dist
+        - tw.offset_for_plane(&facet.surface_plane)
+            .dot(facet.surface_plane.normal);
     if tw.start.dot(facet.surface_plane.normal) - front_dist > 0.0 {
         return false;
     }
 
-    let back_dist =
-        facet.back_plane.dist - tw.offset_for_plane(&facet.back_plane).dot(facet.back_plane.normal);
+    let back_dist = facet.back_plane.dist
+        - tw.offset_for_plane(&facet.back_plane)
+            .dot(facet.back_plane.normal);
     if tw.start.dot(facet.back_plane.normal) - back_dist > 0.0 {
         return false;
     }

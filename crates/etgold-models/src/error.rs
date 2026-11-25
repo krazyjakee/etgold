@@ -26,7 +26,9 @@ pub enum ModelError {
     },
 
     /// Input buffer ended before the required bytes could be read.
-    #[error("unexpected EOF while reading {context}: needed {required} bytes, only {available} available")]
+    #[error(
+        "unexpected EOF while reading {context}: needed {required} bytes, only {available} available"
+    )]
     UnexpectedEof {
         /// Description of the structure being read.
         context: &'static str,

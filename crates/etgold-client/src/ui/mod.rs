@@ -20,13 +20,13 @@ use crate::input::{ConsoleCommandEvent, InputSettings, InputState};
 pub use console::ConsoleState;
 pub use settings::{EtConfigImportReport, SettingsDraft, import_etconfig_cfg};
 pub use state::{
-    ActiveVote, ChatChannel, ChatEntry, ChatSubmitEvent, CrosshairConfig, CvarStore,
-    DevToolsState, DownloadOverlayState, EtDataPathConfirmedEvent, FireteamMember,
-    FireteamViewModel, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, InspectedEntity,
-    KillFeedEntry, LimboActionEvent, LimboViewModel, MapMarker, MapMarkerKind, ModCompatibility,
-    NetGraphHistory, NetGraphSample, PlayerClass, RoundAward, ScoreboardPlayer,
-    ScoreboardViewModel, ServerBrowserActionEvent, ServerBrowserState, ServerEntry,
-    ServerSortColumn, SpawnPointPin, Team, UiOverlays, UiScreen, VoteActionEvent, VsayEvent,
+    ActiveVote, ChatChannel, ChatEntry, ChatSubmitEvent, CrosshairConfig, CvarStore, DevToolsState,
+    DownloadOverlayState, EtDataPathConfirmedEvent, FireteamMember, FireteamViewModel,
+    GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, InspectedEntity, KillFeedEntry,
+    LimboActionEvent, LimboViewModel, MapMarker, MapMarkerKind, ModCompatibility, NetGraphHistory,
+    NetGraphSample, PlayerClass, RoundAward, ScoreboardPlayer, ScoreboardViewModel,
+    ServerBrowserActionEvent, ServerBrowserState, ServerEntry, ServerSortColumn, SpawnPointPin,
+    Team, UiOverlays, UiScreen, VoteActionEvent, VsayEvent,
 };
 pub use wizard::{
     EtDataValidation, REQUIRED_ET_PAKS, WizardState, candidate_et_data_dirs, detect_et_data_dirs,
@@ -214,9 +214,8 @@ fn dispatch_ui_console_commands_system(
                 {
                     let target = addr.trim();
                     if !target.is_empty() {
-                        browser_writer.write(ServerBrowserActionEvent::ConnectTo(
-                            target.to_owned(),
-                        ));
+                        browser_writer
+                            .write(ServerBrowserActionEvent::ConnectTo(target.to_owned()));
                     }
                 }
             }
@@ -232,8 +231,7 @@ fn sync_gameplay_input_capture_system(
     mut input_state: ResMut<InputState>,
     mut input_settings: ResMut<InputSettings>,
 ) {
-    let gameplay_active =
-        *screen.get() == UiScreen::InGame && !overlays.captures_cursor_or_keys();
+    let gameplay_active = *screen.get() == UiScreen::InGame && !overlays.captures_cursor_or_keys();
     input_state.capture_gameplay_input = gameplay_active;
     input_state.talking = overlays.show_chat_input;
 

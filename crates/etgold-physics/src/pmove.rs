@@ -13,8 +13,8 @@ use crate::wet_move::{
     FLY_FRICTION, MAX_SPRINT_TIME, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
     STAT_SPRINTTIME, WATER_FRICTION, compute_flat_wish, effective_gravity, pm_check_duck,
     pm_check_ladder, pm_consume_jump_stamina, pm_dead_move, pm_freeze_move, pm_ladder_move,
-    pm_movement_speed_scale, pm_noclip_move, pm_set_water_level, pm_spectator_move,
-    pm_update_lean, pm_update_sprint, pm_update_view_angles, pm_water_jump_move, pm_water_move,
+    pm_movement_speed_scale, pm_noclip_move, pm_set_water_level, pm_spectator_move, pm_update_lean,
+    pm_update_sprint, pm_update_view_angles, pm_water_jump_move, pm_water_move,
 };
 
 /// Number of integer entries in `PmovePlayerState::stats` (`MAX_STATS` in W:ET).
@@ -410,7 +410,9 @@ impl PmoveWorld for CompositeWorld<'_> {
         maxs: Vec3,
         content_mask: u32,
     ) -> TraceResult {
-        let mut best = self.clipmap.box_trace(start, end, mins, maxs, 0, content_mask);
+        let mut best = self
+            .clipmap
+            .box_trace(start, end, mins, maxs, 0, content_mask);
         if best.all_solid {
             return best;
         }
@@ -502,9 +504,9 @@ impl PmoveWorld for CompositeWorld<'_> {
                     angles_deg,
                     ..
                 } => {
-                    contents |=
-                        self.clipmap
-                            .transformed_point_contents(point, model_idx, origin, angles_deg);
+                    contents |= self
+                        .clipmap
+                        .transformed_point_contents(point, model_idx, origin, angles_deg);
                 }
             }
         }
@@ -568,11 +570,7 @@ pub fn pm_friction(
     let mut drop = 0.0_f32;
 
     // Ground friction.
-    if ps.water_level <= 1
-        && walking
-        && !slick
-        && !ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK)
-    {
+    if ps.water_level <= 1 && walking && !slick && !ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK) {
         let control = speed.max(config.stopspeed);
         drop += control * config.friction * frametime;
     }
@@ -748,7 +746,8 @@ pub fn pm_walk_move<W: PmoveWorld + ?Sized>(
     pm_friction(ps, config, frametime, true, slick);
 
     let speed_scale = pm_movement_speed_scale(ps, input, sprinting);
-    let (wishdir, wishspeed) = compute_flat_wish(ps.view_angles, input, ps.speed as f32 * speed_scale);
+    let (wishdir, wishspeed) =
+        compute_flat_wish(ps.view_angles, input, ps.speed as f32 * speed_scale);
 
     // Update prone-moving flag.
     if ps.eflags.contains(EntityFlags::PRONE) && wishspeed > 0.0 {

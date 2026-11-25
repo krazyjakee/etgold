@@ -136,7 +136,9 @@ pub fn apply_pmove_to_player_state(pm: &PmovePlayerState, ps: &mut PlayerState) 
     let preserved = (ps.e_flags as u32) & !pmove_owned_mask;
     ps.e_flags = (preserved | (pm.eflags.bits() & pmove_owned_mask)) as i32;
 
-    ps.stats[STAT_SPRINTTIME] = pm.sprint_time.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    ps.stats[STAT_SPRINTTIME] = pm
+        .sprint_time
+        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
 }
 
 /// Convert a wire [`UserCmd`] into an [`etgold_physics::PmoveInput`].
@@ -493,12 +495,14 @@ mod tests {
         let mut mid_ps = initial_ps.clone();
         apply_pmove_to_player_state(&mid_pm, &mut mid_ps);
 
-        let predicted = predictor.predict_player_state(&mid_ps, 70 * 8, &cm, &[]);
+        let predicted_origin = predictor
+            .predict_player_state(&mid_ps, 70 * 8, &cm, &[])
+            .origin;
         assert_eq!(predictor.last_replayed_count(), 30);
         assert!(
-            (predicted.origin - server_pm.origin).length() < 1e-4,
+            (predicted_origin - server_pm.origin).length() < 1e-4,
             "predicted={:?} server={:?}",
-            predicted.origin,
+            predicted_origin,
             server_pm.origin
         );
     }

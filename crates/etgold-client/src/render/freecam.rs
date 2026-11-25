@@ -144,8 +144,8 @@ pub fn freecam_movement_system(
         let looking = controller.cursor_locked || mouse_buttons.pressed(MouseButton::Right);
         if looking && look_delta.length_squared() > 0.0 {
             controller.yaw -= look_delta.x * controller.sensitivity;
-            controller.pitch =
-                (controller.pitch - look_delta.y * controller.sensitivity).clamp(-max_pitch, max_pitch);
+            controller.pitch = (controller.pitch - look_delta.y * controller.sensitivity)
+                .clamp(-max_pitch, max_pitch);
             transform.rotation = controller.rotation();
         }
 

@@ -6,9 +6,7 @@ use thiserror::Error;
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CvarError {
     /// Cvar name is empty or contains forbidden characters (`\`, `"`, `;`, or whitespace).
-    #[error(
-        "invalid cvar name '{0}': cannot be empty or contain whitespace, '\\', '\"', or ';'"
-    )]
+    #[error("invalid cvar name '{0}': cannot be empty or contain whitespace, '\\', '\"', or ';'")]
     InvalidName(String),
 
     /// Attempted to modify a `CvarFlags::ROM` cvar without forcing.

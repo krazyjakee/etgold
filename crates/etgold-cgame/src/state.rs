@@ -155,7 +155,10 @@ impl CGameState {
                 if let Some(tl) = info.get("timelimit").and_then(|v| v.parse::<f32>().ok()) {
                     self.match_info.time_limit_min = tl;
                 }
-                if let Some(v) = info.get("g_redlimbotime").and_then(|s| s.parse::<i32>().ok()) {
+                if let Some(v) = info
+                    .get("g_redlimbotime")
+                    .and_then(|s| s.parse::<i32>().ok())
+                {
                     self.match_info.axis_reinforce_interval_ms = v;
                 }
                 if let Some(v) = info
@@ -324,14 +327,17 @@ impl CGameState {
                 if name.is_empty() {
                     self.objectives.remove(&index);
                 } else {
-                    let entry = self.objectives.entry(index).or_insert_with(|| ObjectiveMarker {
-                        index,
-                        name: String::new(),
-                        owner: Team::Free,
-                        origin: Vec3::ZERO,
-                        state: ObjectiveState::Active,
-                        constructible_stage: 0,
-                    });
+                    let entry = self
+                        .objectives
+                        .entry(index)
+                        .or_insert_with(|| ObjectiveMarker {
+                            index,
+                            name: String::new(),
+                            owner: Team::Free,
+                            origin: Vec3::ZERO,
+                            state: ObjectiveState::Active,
+                            constructible_stage: 0,
+                        });
                     entry.name = name;
                 }
             }
@@ -342,14 +348,17 @@ impl CGameState {
                 state,
                 stage,
             } => {
-                let entry = self.objectives.entry(index).or_insert_with(|| ObjectiveMarker {
-                    index,
-                    name: format!("Objective {}", index + 1),
-                    owner,
-                    origin,
-                    state,
-                    constructible_stage: stage,
-                });
+                let entry = self
+                    .objectives
+                    .entry(index)
+                    .or_insert_with(|| ObjectiveMarker {
+                        index,
+                        name: format!("Objective {}", index + 1),
+                        owner,
+                        origin,
+                        state,
+                        constructible_stage: stage,
+                    });
                 entry.owner = owner;
                 entry.origin = origin;
                 entry.state = state;
@@ -614,8 +623,12 @@ impl CGameRuntime {
         };
 
         // Advance viewmodel bob/sway/recoil/overheat/FOV/crosshair spread.
-        self.viewmodel
-            .update(&predicted_ps, input.dt_sec, input.look_delta_deg, input.base_fov_deg);
+        self.viewmodel.update(
+            &predicted_ps,
+            input.dt_sec,
+            input.look_delta_deg,
+            input.base_fov_deg,
+        );
 
         // Refresh class-specific HUD state (Medic/Engineer/FieldOps/CovertOps/Soldier).
         self.state.update_class_state(&predicted_ps, &interpolated);
@@ -812,8 +825,10 @@ mod tests {
             client_num: 1,
             ..Gamestate::default()
         };
-        gs.configstrings
-            .insert(CS_SERVERINFO, r"\mapname\oasis\sv_hostname\ETGold Test\timelimit\20".to_owned());
+        gs.configstrings.insert(
+            CS_SERVERINFO,
+            r"\mapname\oasis\sv_hostname\ETGold Test\timelimit\20".to_owned(),
+        );
         gs.configstrings
             .insert(CS_LEVEL_START_TIME, "1000".to_owned());
         gs.configstrings
@@ -845,10 +860,7 @@ mod tests {
         assert_eq!(rt.state.players.len(), 2);
         assert_eq!(rt.state.fireteams.len(), 1);
         assert_eq!(rt.state.objectives.len(), 1);
-        assert_eq!(
-            rt.state.active_vote.as_ref().map(|v| v.yes_votes),
-            Some(4)
-        );
+        assert_eq!(rt.state.active_vote.as_ref().map(|v| v.yes_votes), Some(4));
 
         let cmd_out = rt
             .on_server_command(r#"cp "Defend the Old City!""#)
@@ -900,9 +912,24 @@ mod tests {
             )
             .expect("frame ok");
 
-        assert!(frame_out.render.iter().any(|r| matches!(r, CGameRenderEvent::CameraUpdate { .. })));
-        assert!(frame_out.render.iter().any(|r| matches!(r, CGameRenderEvent::ViewModelUpdate { .. })));
-        assert!(frame_out.render.iter().any(|r| matches!(r, CGameRenderEvent::EntitySync { entity_num: 2, .. })));
+        assert!(
+            frame_out
+                .render
+                .iter()
+                .any(|r| matches!(r, CGameRenderEvent::CameraUpdate { .. }))
+        );
+        assert!(
+            frame_out
+                .render
+                .iter()
+                .any(|r| matches!(r, CGameRenderEvent::ViewModelUpdate { .. }))
+        );
+        assert!(
+            frame_out
+                .render
+                .iter()
+                .any(|r| matches!(r, CGameRenderEvent::EntitySync { entity_num: 2, .. }))
+        );
         assert!(!frame_out.audio.is_empty());
         assert_eq!(engine.submitted_outputs.len(), 1);
 

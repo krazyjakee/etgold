@@ -5,7 +5,7 @@ set -euo pipefail
 
 ET_DIR="${ETGOLD_ET_DIR:-$HOME/etlegacy}"
 ETLDED="${ETGOLD_ETLDED:-$ET_DIR/etlded.x86_64}"
-MOD="${ETGOLD_MOD:-etmain}"
+MOD="${ETGOLD_MOD:-legacy}"
 MAP="${ETGOLD_MAP:-oasis}"
 PORT="${ETGOLD_PORT:-27969}"
 SV_PURE="${ETGOLD_SV_PURE:-1}"

@@ -180,9 +180,21 @@ impl TraceWork {
         let mut offsets = [Vec3::ZERO; 8];
         for (bits, slot) in offsets.iter_mut().enumerate() {
             *slot = Vec3::new(
-                if (bits & 1) != 0 { size_maxs.x } else { size_mins.x },
-                if (bits & 2) != 0 { size_maxs.y } else { size_mins.y },
-                if (bits & 4) != 0 { size_maxs.z } else { size_mins.z },
+                if (bits & 1) != 0 {
+                    size_maxs.x
+                } else {
+                    size_mins.x
+                },
+                if (bits & 2) != 0 {
+                    size_maxs.y
+                } else {
+                    size_mins.y
+                },
+                if (bits & 4) != 0 {
+                    size_maxs.z
+                } else {
+                    size_mins.z
+                },
             );
         }
 
@@ -329,8 +341,10 @@ impl ClipMap {
                     .unwrap_or(0)
                     .min(brush_sides.len().saturating_sub(first_side));
 
-                let (mins, maxs) =
-                    compute_brush_axial_bounds(&brush_sides[first_side..first_side + num_sides], &planes);
+                let (mins, maxs) = compute_brush_axial_bounds(
+                    &brush_sides[first_side..first_side + num_sides],
+                    &planes,
+                );
 
                 ClipBrush {
                     contents,
@@ -365,9 +379,12 @@ impl ClipMap {
 
             if let Ok(mesh) = bsp.tessellate_face(face_idx, subdivisions) {
                 let positions: Vec<Vec3> = mesh.vertices.iter().map(|v| v.position).collect();
-                if let Some(patch) =
-                    PatchCollide::from_indexed_triangles(&positions, &mesh.indices, contents, surface_flags)
-                {
+                if let Some(patch) = PatchCollide::from_indexed_triangles(
+                    &positions,
+                    &mesh.indices,
+                    contents,
+                    surface_flags,
+                ) {
                     let patch_idx = patches.len();
                     patches.push(patch);
                     face_to_patch[face_idx] = Some(patch_idx);
@@ -425,9 +442,10 @@ impl ClipMap {
             .iter()
             .map(|m| {
                 let mut model_brushes = Vec::new();
-                if let (Ok(first), Ok(count)) =
-                    (usize::try_from(m.first_brush), usize::try_from(m.num_brushes))
-                {
+                if let (Ok(first), Ok(count)) = (
+                    usize::try_from(m.first_brush),
+                    usize::try_from(m.num_brushes),
+                ) {
                     let end = first.saturating_add(count).min(brushes.len());
                     model_brushes.extend(first..end);
                 }
@@ -652,7 +670,11 @@ impl ClipMap {
 
         let (start_l, end_l) = if rotated {
             (
-                Vec3::new(rel_start.dot(forward), rel_start.dot(left), rel_start.dot(up)),
+                Vec3::new(
+                    rel_start.dot(forward),
+                    rel_start.dot(left),
+                    rel_start.dot(up),
+                ),
                 Vec3::new(rel_end.dot(forward), rel_end.dot(left), rel_end.dot(up)),
             )
         } else {
@@ -937,7 +959,11 @@ impl ClipMap {
 
         let (t1, t2, offset) = if plane.plane_type < 3 {
             let axis = plane.plane_type as usize;
-            (p1[axis] - plane.dist, p2[axis] - plane.dist, tw.extents[axis])
+            (
+                p1[axis] - plane.dist,
+                p2[axis] - plane.dist,
+                tw.extents[axis],
+            )
         } else {
             let d1 = plane.normal.dot(p1) - plane.dist;
             let d2 = plane.normal.dot(p2) - plane.dist;

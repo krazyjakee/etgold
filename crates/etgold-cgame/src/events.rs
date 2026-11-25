@@ -501,7 +501,14 @@ impl EventDispatcher {
             let raw = ps.events[slot];
             if raw != 0 {
                 let ev = EntityEvent::from_raw(raw);
-                self.emit_event(ev, ps.event_parms[slot], &synthetic_ent, ps.origin, ctx, out);
+                self.emit_event(
+                    ev,
+                    ps.event_parms[slot],
+                    &synthetic_ent,
+                    ps.origin,
+                    ctx,
+                    out,
+                );
             }
         }
 
@@ -646,12 +653,12 @@ impl EventDispatcher {
             | EntityEvent::FireWeaponLastShot
             | EntityEvent::Mg42Fire
             | EntityEvent::MountedMg42Fire => {
-                let weapon = if matches!(event, EntityEvent::Mg42Fire | EntityEvent::MountedMg42Fire)
-                {
-                    WeaponId::MobileMg42
-                } else {
-                    WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::Mp40)
-                };
+                let weapon =
+                    if matches!(event, EntityEvent::Mg42Fire | EntityEvent::MountedMg42Fire) {
+                        WeaponId::MobileMg42
+                    } else {
+                        WeaponId::from_i32(ent.weapon).unwrap_or(WeaponId::Mp40)
+                    };
                 let def = weapon.def();
                 if !def.fire_sound_path.is_empty() {
                     out.audio.push(CGameAudioEvent::Spatial {

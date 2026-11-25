@@ -359,11 +359,7 @@ impl ShaderBuilder {
     }
 }
 
-fn parse_shader_body(
-    name: String,
-    input: &mut &str,
-    warned: &mut HashSet<String>,
-) -> ShaderDef {
+fn parse_shader_body(name: String, input: &mut &str, warned: &mut HashSet<String>) -> ShaderDef {
     let mut builder = ShaderBuilder::new(name);
 
     loop {
@@ -429,7 +425,7 @@ impl StageBuilder {
         let depth_write = self
             .explicit_depth_write
             .unwrap_or_else(|| self.blend_func.is_none());
-        let tc_gen = self.explicit_tc_gen.unwrap_or_else(|| {
+        let tc_gen = self.explicit_tc_gen.unwrap_or({
             if matches!(self.map, Some(MapSource::Lightmap)) {
                 TcGen::Lightmap
             } else {
@@ -506,7 +502,8 @@ fn apply_surface_directive(
             if let Some(&mode) = args.first() {
                 if mode.eq_ignore_ascii_case("front") || mode.eq_ignore_ascii_case("frontsided") {
                     builder.cull = CullMode::Front;
-                } else if mode.eq_ignore_ascii_case("back") || mode.eq_ignore_ascii_case("backsided")
+                } else if mode.eq_ignore_ascii_case("back")
+                    || mode.eq_ignore_ascii_case("backsided")
                 {
                     builder.cull = CullMode::Back;
                 } else if mode.eq_ignore_ascii_case("none")
@@ -580,9 +577,9 @@ fn apply_surface_directive(
                 args.get(5).and_then(|s| parse_f32(s)),
             ) {
                 let deviance = args.get(6).and_then(|s| parse_f32(s));
-                let samples = args.get(7).and_then(|s| {
-                    parse_u32(s).or_else(|| parse_f32(s).map(|v| v.max(0.0) as u32))
-                });
+                let samples = args
+                    .get(7)
+                    .and_then(|s| parse_u32(s).or_else(|| parse_f32(s).map(|v| v.max(0.0) as u32)));
                 builder.sun_light = Some(SunLightDef {
                     color: Vec3::new(r, g, b),
                     intensity,
@@ -644,22 +641,9 @@ fn apply_surface_directive(
             }
         }
         // Recognized Q3/W:ET compiler, editor, and engine-hint directives without IR fields.
-        "nocompress"
-        | "tesssize"
-        | "entitymergable"
-        | "distancecull"
-        | "sunshader"
-        | "waterfogvars"
-        | "fogvars"
-        | "foggen"
-        | "fogonly"
-        | "light"
-        | "sky"
-        | "backsided"
-        | "cloudparms"
-        | "allowcompress"
-        | "nodynamiclight"
-        | "lightmap" => {}
+        "nocompress" | "tesssize" | "entitymergable" | "distancecull" | "sunshader"
+        | "waterfogvars" | "fogvars" | "foggen" | "fogonly" | "light" | "sky" | "backsided"
+        | "cloudparms" | "allowcompress" | "nodynamiclight" | "lightmap" => {}
         other if other.starts_with("q3map_") || other.starts_with("qer_") => {}
         _ => {
             warn_once(
@@ -710,30 +694,11 @@ fn apply_surfaceparm(parms: &mut SurfaceParms, flag_name: &str, warned: &mut Has
         "nomarks" => Some(SurfaceParms::NOMARKS),
         "nonsolid" => Some(SurfaceParms::NONSOLID),
         // Known W:ET / Q3Map2 compiler-only surfaceparms
-        "landmine"
-        | "monsterslick"
-        | "monsterslicknorth"
-        | "monsterslicksouth"
-        | "monsterslickeast"
-        | "monsterslickwest"
-        | "clipmissile"
-        | "clipshot"
-        | "splash"
-        | "lightfilter"
-        | "ai_nosight"
-        | "ai_nopass"
-        | "ai_nopasslarge"
-        | "antiportal"
-        | "clusterportal"
-        | "hint"
-        | "lightgrid"
-        | "skip"
-        | "donotenter"
-        | "botclip"
-        | "dust"
-        | "flesh"
-        | "forcefield"
-        | "nonopaque" => None,
+        "landmine" | "monsterslick" | "monsterslicknorth" | "monsterslicksouth"
+        | "monsterslickeast" | "monsterslickwest" | "clipmissile" | "clipshot" | "splash"
+        | "lightfilter" | "ai_nosight" | "ai_nopass" | "ai_nopasslarge" | "antiportal"
+        | "clusterportal" | "hint" | "lightgrid" | "skip" | "donotenter" | "botclip" | "dust"
+        | "flesh" | "forcefield" | "nonopaque" => None,
         _ => {
             warn_once(
                 warned,
@@ -1056,7 +1021,10 @@ fn parse_tc_mod(args: &[&str], warned: &mut HashSet<String>) -> Option<TcMod> {
         "turb" => {
             // Standard: `tcMod turb <base> <amp> <phase> <freq>`,
             // also accept occasional `tcMod turb sin <base> <amp> <phase> <freq>`.
-            let nums = if rest.first().is_some_and(|tok| parse_wave_func(tok).is_some()) {
+            let nums = if rest
+                .first()
+                .is_some_and(|tok| parse_wave_func(tok).is_some())
+            {
                 &rest[1..]
             } else {
                 rest
@@ -1210,15 +1178,14 @@ fn parse_u32(tok: &str) -> Option<u32> {
     let mut input = tok;
     let res: ModalResult<u32> = dec_uint.parse_next(&mut input);
     let value = res.ok()?;
-    if input.is_empty() {
-        Some(value)
-    } else {
-        None
-    }
+    if input.is_empty() { Some(value) } else { None }
 }
 
 fn normalize_texture_path(raw: &str) -> String {
-    raw.trim().replace('\\', "/").trim_start_matches('/').to_owned()
+    raw.trim()
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_owned()
 }
 
 fn warn_once(warned: &mut HashSet<String>, key: &str, message: &str) {

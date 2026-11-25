@@ -189,27 +189,31 @@ pub fn build_covert_smoke_effect(quality: VfxQuality) -> EffectAsset {
         "et_covert_smoke_classic"
     };
 
-    EffectAsset::new(256, SpawnerSettings::rate(spec.spawn_rate.into()), writer.finish())
-        .with_name(name)
-        .with_simulation_space(SimulationSpace::Global)
-        .with_alpha_mode(HanabiAlphaMode::Blend)
-        .init(init_pos)
-        .init(init_vel)
-        .init(init_age)
-        .init(init_lifetime)
-        .update(update_drag)
-        .update(update_buoyancy)
-        .render(ColorOverLifetimeModifier {
-            gradient: color_gradient,
-            blend: ColorBlendMode::Overwrite,
-            mask: ColorBlendMask::RGBA,
-        })
-        .render(SizeOverLifetimeModifier {
-            gradient: size_gradient,
-            screen_space_size: false,
-        })
-        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness })
+    EffectAsset::new(
+        256,
+        SpawnerSettings::rate(spec.spawn_rate.into()),
+        writer.finish(),
+    )
+    .with_name(name)
+    .with_simulation_space(SimulationSpace::Global)
+    .with_alpha_mode(HanabiAlphaMode::Blend)
+    .init(init_pos)
+    .init(init_vel)
+    .init(init_age)
+    .init(init_lifetime)
+    .update(update_drag)
+    .update(update_buoyancy)
+    .render(ColorOverLifetimeModifier {
+        gradient: color_gradient,
+        blend: ColorBlendMode::Overwrite,
+        mask: ColorBlendMask::RGBA,
+    })
+    .render(SizeOverLifetimeModifier {
+        gradient: size_gradient,
+        screen_space_size: false,
+    })
+    .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+    .render(RoundModifier { roundness })
 }
 
 /// Builds a dark billowing smoke column for damaged/destroyed tanks and objectives.
@@ -218,7 +222,10 @@ pub fn build_burning_tank_smoke_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(0.24, 0.16, 0.10, 0.0));
     color_gradient.add_key(0.15, Vec4::new(0.12, 0.11, 0.11, BURNING_TANK_CORE_OPACITY));
-    color_gradient.add_key(0.75, Vec4::new(0.08, 0.08, 0.09, BURNING_TANK_CORE_OPACITY * 0.65));
+    color_gradient.add_key(
+        0.75,
+        Vec4::new(0.08, 0.08, 0.09, BURNING_TANK_CORE_OPACITY * 0.65),
+    );
     color_gradient.add_key(1.0, Vec4::new(0.06, 0.06, 0.07, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -286,7 +293,8 @@ pub fn spawn_smoke_plume(
         SmokeKind::CovertSmoke => COVERT_SMOKE_DEFAULT_RADIUS,
         SmokeKind::BurningTank => BURNING_TANK_DEFAULT_RADIUS,
     };
-    let effective_radius = if radius > 0.0 { radius } else { base_radius } * spec.occlusion_radius_scale;
+    let effective_radius =
+        if radius > 0.0 { radius } else { base_radius } * spec.occlusion_radius_scale;
     let scale = (effective_radius / base_radius).clamp(0.25, 4.0);
 
     let handle = match kind {

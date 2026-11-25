@@ -253,7 +253,11 @@ pub fn sync_bus_volumes(
     mut effects_bus: Query<&mut VolumeNode, (With<EffectsBusNode>, Without<MainBus>)>,
     mut music_bus: Query<
         &mut VolumeNode,
-        (With<MusicBusNode>, Without<MainBus>, Without<EffectsBusNode>),
+        (
+            With<MusicBusNode>,
+            Without<MainBus>,
+            Without<EffectsBusNode>,
+        ),
     >,
     mut voice_bus: Query<
         &mut VolumeNode,
@@ -326,7 +330,10 @@ mod tests {
         // Silent bus -> -inf dB and zero linear SeedlingVolume.
         assert!(vols.effective_db(AudioBus::Voice).is_infinite());
         assert!(vols.effective_db(AudioBus::Voice).is_sign_negative());
-        assert_eq!(vols.effective_seedling_volume(AudioBus::Voice).linear(), 0.0);
+        assert_eq!(
+            vols.effective_seedling_volume(AudioBus::Voice).linear(),
+            0.0
+        );
 
         // Unity gain: 1.0 -> 0.0 dB.
         vols.set(AudioBus::Master, 1.0);

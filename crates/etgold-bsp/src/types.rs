@@ -527,10 +527,7 @@ impl LightGrid {
     /// Returns `true` if the lightgrid has no cells or any zero dimension.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty()
-            || self.bounds[0] == 0
-            || self.bounds[1] == 0
-            || self.bounds[2] == 0
+        self.cells.is_empty() || self.bounds[0] == 0 || self.bounds[1] == 0 || self.bounds[2] == 0
     }
 
     /// Fetch the cell at integer grid coordinates `(x, y, z)`.

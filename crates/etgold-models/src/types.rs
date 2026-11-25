@@ -221,16 +221,8 @@ pub fn angles_to_axis(angles_deg: Vec3) -> Mat3 {
     let (sr, cr) = angles_deg.z.to_radians().sin_cos();
 
     let forward = Vec3::new(cp * cy, cp * sy, -sp);
-    let left = Vec3::new(
-        sr * sp * cy - cr * sy,
-        sr * sp * sy + cr * cy,
-        sr * cp,
-    );
-    let up = Vec3::new(
-        cr * sp * cy + sr * sy,
-        cr * sp * sy - sr * cy,
-        cr * cp,
-    );
+    let left = Vec3::new(sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp);
+    let up = Vec3::new(cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp);
 
     Mat3::from_cols(forward, left, up)
 }
@@ -295,14 +287,11 @@ impl<'a> BinReader<'a> {
         len: usize,
         context: &'static str,
     ) -> Result<&'a [u8], ModelError> {
-        let end = self
-            .pos
-            .checked_add(len)
-            .ok_or(ModelError::UnexpectedEof {
-                context,
-                required: len,
-                available: self.remaining(),
-            })?;
+        let end = self.pos.checked_add(len).ok_or(ModelError::UnexpectedEof {
+            context,
+            required: len,
+            available: self.remaining(),
+        })?;
         if end > self.data.len() {
             return Err(ModelError::UnexpectedEof {
                 context,
@@ -384,10 +373,7 @@ impl<'a> BinReader<'a> {
 
 /// Validate a non-negative `i32` count and convert it to `usize`.
 #[inline]
-pub(crate) fn non_negative_count(
-    count: i32,
-    context: &'static str,
-) -> Result<usize, ModelError> {
+pub(crate) fn non_negative_count(count: i32, context: &'static str) -> Result<usize, ModelError> {
     if count < 0 {
         return Err(ModelError::InvalidCount { context, count });
     }

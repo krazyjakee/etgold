@@ -17,8 +17,13 @@ use crate::ui::state::{
 };
 use crate::ui::theme;
 
+/// Single quick-chat `vsay` leaf entry: `(hotkey_digit, canonical_code, display_text)`.
+pub type VsayItem = (u8, &'static str, &'static str);
+/// Quick-chat `vsay` category menu: `(hotkey_digit, category_label, items)`.
+pub type VsayCategory = (u8, &'static str, &'static [VsayItem]);
+
 /// Classic W:ET `vsay` quick-chat categories (`V` menu).
-pub const VSAY_CATEGORIES: &[(u8, &str, &[(u8, &str, &str)])] = &[
+pub const VSAY_CATEGORIES: &[VsayCategory] = &[
     (
         1,
         "Statements",
@@ -101,7 +106,7 @@ pub const VSAY_CATEGORIES: &[(u8, &str, &[(u8, &str, &str)])] = &[
 pub struct HudRoot;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum HudTextRole {
+pub enum HudTextRole {
     Compass,
     Timer,
     Objective,
@@ -117,7 +122,7 @@ enum HudTextRole {
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum HudBarRole {
+pub enum HudBarRole {
     Health,
     Stamina,
     Overheat,
@@ -125,7 +130,7 @@ enum HudBarRole {
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum HudPanelRole {
+pub enum HudPanelRole {
     Vote,
     CenterPrint,
     ChatInput,
@@ -133,22 +138,22 @@ enum HudPanelRole {
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-struct HudRankPip(u8);
+pub struct HudRankPip(u8);
 
 #[derive(Component)]
-struct HudCrosshairRoot;
+pub struct HudCrosshairRoot;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-struct HudCrosshairArm(CrosshairArm);
+pub struct HudCrosshairArm(pub CrosshairArm);
 
 #[derive(Component)]
-struct HudCrosshairDot;
+pub struct HudCrosshairDot;
 
 #[derive(Component)]
-struct HudHitmarker;
+pub struct HudHitmarker;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum CrosshairArm {
+pub enum CrosshairArm {
     Top,
     Bottom,
     Left,
@@ -156,10 +161,10 @@ enum CrosshairArm {
 }
 
 #[derive(Component)]
-struct HudKillFeedContainer;
+pub struct HudKillFeedContainer;
 
 #[derive(Component)]
-struct HudChatLogContainer;
+pub struct HudChatLogContainer;
 
 /// Spawns the complete native `bevy_ui` HUD tree at startup (initially hidden until `InGame`).
 pub fn spawn_hud_system(mut commands: Commands) {
@@ -779,7 +784,12 @@ pub fn update_hud_metrics_system(
 pub fn update_hud_crosshair_system(
     hud: Res<HudViewModel>,
     mut arms: Query<
-        (&HudCrosshairArm, &mut Node, &mut BackgroundColor, &mut Visibility),
+        (
+            &HudCrosshairArm,
+            &mut Node,
+            &mut BackgroundColor,
+            &mut Visibility,
+        ),
         (Without<HudCrosshairDot>, Without<HudHitmarker>),
     >,
     mut dot: Query<
@@ -883,10 +893,8 @@ pub fn update_hud_feeds_system(
         commands.entity(kf_entity).with_children(|parent| {
             let start = hud.kill_feed.len().saturating_sub(6);
             for entry in &hud.kill_feed[start..] {
-                let formatted = format!(
-                    "{} ^9[{}]^7 {}",
-                    entry.attacker, entry.weapon, entry.victim
-                );
+                let formatted =
+                    format!("{} ^9[{}]^7 {}", entry.attacker, entry.weapon, entry.victim);
                 spawn_quake_colored_row(parent, &formatted, 12.0);
             }
         });
@@ -996,11 +1004,9 @@ pub fn handle_hud_interactive_input_system(
                         hud.chat_draft.push(' ');
                     }
                 }
-                Key::Character(s) => {
-                    if hud.chat_draft.len() < 160 {
-                        for ch in s.chars().filter(|c| !c.is_control()) {
-                            hud.chat_draft.push(ch);
-                        }
+                Key::Character(s) if hud.chat_draft.len() < 160 => {
+                    for ch in s.chars().filter(|c| !c.is_control()) {
+                        hud.chat_draft.push(ch);
                     }
                 }
                 _ => {}

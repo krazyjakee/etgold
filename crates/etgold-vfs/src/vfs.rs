@@ -317,10 +317,7 @@ impl Vfs {
     /// Snapshot of the current [`PureState`].
     #[must_use]
     pub fn pure_state(&self) -> PureState {
-        self.pure
-            .read()
-            .map(|p| p.clone())
-            .unwrap_or_default()
+        self.pure.read().map(|p| p.clone()).unwrap_or_default()
     }
 
     /// Unkeyed checksums of paks referenced so far.
@@ -341,13 +338,56 @@ impl Vfs {
             .unwrap_or_default()
     }
 
-    /// Format the client `cp <server_id> <pure_checksums>` command from referenced paks.
+    /// Return the keyed `pure_checksum` of the highest-precedence pure-authorized pak that ships
+    /// a `cgame` module (`cgame.mp.*` / `cgame_mp_*`), used before `@` in `cp` pure responses.
+    #[must_use]
+    pub fn cgame_pak_pure_checksum(&self) -> Option<i32> {
+        let pure = self.pure.read().ok()?;
+        if !pure.is_pure() {
+            return None;
+        }
+        self.pk3_layers
+            .iter()
+            .find(|pk3| {
+                pure.is_pak_allowed(pk3.info.checksum)
+                    && pk3.entries.keys().any(|k| {
+                        let base = k.rsplit('/').next().unwrap_or(k);
+                        base.starts_with("cgame.mp.") || base.starts_with("cgame_mp_")
+                    })
+            })
+            .map(|pk3| pk3.info.pure_checksum)
+    }
+
+    /// Return the keyed `pure_checksum` of the highest-precedence pure-authorized pak that ships
+    /// a `ui` module (`ui.mp.*` / `ui_mp_*`), used as the second token before `@` in `cp`.
+    #[must_use]
+    pub fn ui_pak_pure_checksum(&self) -> Option<i32> {
+        let pure = self.pure.read().ok()?;
+        if !pure.is_pure() {
+            return None;
+        }
+        self.pk3_layers
+            .iter()
+            .find(|pk3| {
+                pure.is_pak_allowed(pk3.info.checksum)
+                    && pk3.entries.keys().any(|k| {
+                        let base = k.rsplit('/').next().unwrap_or(k);
+                        base.starts_with("ui.mp.") || base.starts_with("ui_mp_")
+                    })
+            })
+            .map(|pk3| pk3.info.pure_checksum)
+    }
+
+    /// Format the client `cp` pure-checksum command from referenced paks, including `cgame` and
+    /// `ui` pak pure checksums before `@` when pure mod paks ship them.
     #[must_use]
     pub fn build_cp_command(&self, server_id: i32) -> String {
+        let cgame_pure = self.cgame_pak_pure_checksum();
+        let ui_pure = self.ui_pak_pure_checksum();
         self.pure
             .read()
-            .map(|p| p.build_cp_command(server_id))
-            .unwrap_or_else(|_| format!("cp {server_id}"))
+            .map(|p| p.build_cp_command_with_modules(server_id, cgame_pure, ui_pure))
+            .unwrap_or_else(|_| format!("cp {server_id} @ 0"))
     }
 
     /// Return `(pak_name, checksum)` for any `sv_paks` not currently mounted locally.
@@ -696,10 +736,12 @@ fn read_pk3_entry(pk3: &Pk3Layer, zip_index: usize) -> Result<Vec<u8>, VfsError>
         .archive
         .lock()
         .map_err(|_| VfsError::DownloadProtocol("PK3 archive lock poisoned".into()))?;
-    let mut file = archive.by_index(zip_index).map_err(|source| VfsError::Zip {
-        path: pk3.info.path.clone(),
-        source,
-    })?;
+    let mut file = archive
+        .by_index(zip_index)
+        .map_err(|source| VfsError::Zip {
+            path: pk3.info.path.clone(),
+            source,
+        })?;
     let capacity = usize::try_from(file.size()).unwrap_or(0);
     let mut buf = Vec::with_capacity(capacity);
     file.read_to_end(&mut buf)?;
@@ -712,14 +754,8 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
 
 fn sort_pk3_paths_desc(paths: &mut [PathBuf]) {
     paths.sort_by(|a, b| {
-        let a_name = a
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        let b_name = b
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
+        let a_name = a.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        let b_name = b.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         b_name
             .to_ascii_lowercase()
             .cmp(&a_name.to_ascii_lowercase())
@@ -870,7 +906,7 @@ fn walk_loose_dir(
             }
         } else if path.is_file() {
             if vfs_prefix.is_empty()
-                && (lower_name.ends_with(".pk3") || lower_name.ends_with(".pk3.tmp"))
+                && (vfs_path.ends_with(".pk3") || vfs_path.ends_with(".pk3.tmp"))
             {
                 continue;
             }

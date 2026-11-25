@@ -324,7 +324,11 @@ mod tests {
         assert!(!tr.all_solid);
         assert!(tr.fraction < 1.0);
         // Expected resting origin: 0.0 + 24.0 + 0.125 = 24.125
-        assert!((tr.end_pos.z - 24.125).abs() < 1e-4, "end_pos={:?}", tr.end_pos);
+        assert!(
+            (tr.end_pos.z - 24.125).abs() < 1e-4,
+            "end_pos={:?}",
+            tr.end_pos
+        );
         assert!((tr.plane_normal - Vec3::Z).length() < 1e-5);
         assert!(tr.plane_dist.abs() < 1e-5);
         assert_eq!(tr.surface_flags, SURF_METAL);
@@ -332,7 +336,10 @@ mod tests {
         assert_eq!(tr.entity_num, ENTITYNUM_WORLD);
 
         // Point contents check
-        assert_eq!(cm.point_contents(Vec3::new(0.0, 0.0, -10.0), 0), CONTENTS_SOLID);
+        assert_eq!(
+            cm.point_contents(Vec3::new(0.0, 0.0, -10.0), 0),
+            CONTENTS_SOLID
+        );
         assert_eq!(cm.point_contents(Vec3::new(0.0, 0.0, 10.0), 0), 0);
     }
 
@@ -372,8 +379,16 @@ mod tests {
         assert!(tr.fraction < 1.0);
         assert!((tr.plane_normal - bevel_normal).length() < 1e-4);
         // Intersection with x + y = 32 along x == y is at (16, 16, 32), offset back by epsilon.
-        assert!((tr.end_pos.x - 16.0).abs() < 0.2, "end_pos={:?}", tr.end_pos);
-        assert!((tr.end_pos.y - 16.0).abs() < 0.2, "end_pos={:?}", tr.end_pos);
+        assert!(
+            (tr.end_pos.x - 16.0).abs() < 0.2,
+            "end_pos={:?}",
+            tr.end_pos
+        );
+        assert!(
+            (tr.end_pos.y - 16.0).abs() < 0.2,
+            "end_pos={:?}",
+            tr.end_pos
+        );
     }
 
     #[test]
@@ -427,11 +442,8 @@ mod tests {
         let mut b = TestBspBuilder::new();
         let solid = b.add_shader("textures/door", SURF_METAL, CONTENTS_SOLID);
         // Inline model *1: local bounds [0..32, -8..8, 0..64].
-        let door_model = b.add_inline_box_model(
-            Vec3::new(0.0, -8.0, 0.0),
-            Vec3::new(32.0, 8.0, 64.0),
-            solid,
-        );
+        let door_model =
+            b.add_inline_box_model(Vec3::new(0.0, -8.0, 0.0), Vec3::new(32.0, 8.0, 64.0), solid);
         let cm = b.build();
 
         // Place door at world origin (100, 50, 0) rotated 90° CCW around +Z:
@@ -449,8 +461,16 @@ mod tests {
         assert!(!tr.start_solid);
         assert!(tr.fraction < 1.0);
         // Should hit the rotated +Y face at y = 82 + 4 + 0.125 = 86.125 with normal +Y.
-        assert!((tr.end_pos.y - 86.125).abs() < 1e-3, "end_pos={:?}", tr.end_pos);
-        assert!((tr.plane_normal - Vec3::Y).length() < 1e-4, "normal={:?}", tr.plane_normal);
+        assert!(
+            (tr.end_pos.y - 86.125).abs() < 1e-3,
+            "end_pos={:?}",
+            tr.end_pos
+        );
+        assert!(
+            (tr.plane_normal - Vec3::Y).length() < 1e-4,
+            "normal={:?}",
+            tr.plane_normal
+        );
         assert_eq!(tr.surface_flags, SURF_METAL);
     }
 
@@ -469,7 +489,11 @@ mod tests {
         assert!(!tr.start_solid);
         assert!(tr.fraction < 1.0);
         // Swept maxs.x = +18 hits target mins.x = 60 - 18 = 42 -> stops at 24 - 0.125 = 23.875.
-        assert!((tr.end_pos.x - 23.875).abs() < 1e-3, "end_pos={:?}", tr.end_pos);
+        assert!(
+            (tr.end_pos.x - 23.875).abs() < 1e-3,
+            "end_pos={:?}",
+            tr.end_pos
+        );
         assert!((tr.plane_normal - (-Vec3::X)).length() < 1e-5);
         assert_eq!(tr.contents, CONTENTS_BODY);
     }
@@ -614,7 +638,11 @@ mod tests {
             };
             pmove(&mut ps, &input, &cm, &config);
         }
-        assert!(ps.origin.x > 40.0, "expected to cross stair x=40, got {:?}", ps.origin);
+        assert!(
+            ps.origin.x > 40.0,
+            "expected to cross stair x=40, got {:?}",
+            ps.origin
+        );
         assert!(
             (ps.origin.z - 40.125).abs() < 0.25,
             "expected player standing on 16u step at z=40.125, got {:?}",
@@ -656,13 +684,13 @@ mod tests {
             ..PmovePlayerState::default()
         };
 
-        // Simulate 400ms at 125 Hz (8ms steps).
+        // Simulate 400ms at 125 Hz (8ms steps): sprint/run 160ms then jump.
         let mut ps_125hz = initial.clone();
         for t in (8..=400).step_by(8) {
             let input = PmoveInput {
                 server_time: t,
                 forward_move: 127,
-                up_move: 127,
+                up_move: if t > 160 { 127 } else { 0 },
                 ..PmoveInput::default()
             };
             pmove(&mut ps_125hz, &input, &cm, &config);
@@ -674,7 +702,7 @@ mod tests {
             let input = PmoveInput {
                 server_time: t,
                 forward_move: 127,
-                up_move: 127,
+                up_move: if t > 160 { 127 } else { 0 },
                 ..PmoveInput::default()
             };
             pmove(&mut ps_50hz, &input, &cm, &config);
@@ -770,7 +798,11 @@ mod tests {
             &cm,
             &config,
         );
-        assert!(ps.view_angles.y < 3.5, "prone yaw turn must be clamped, got {}", ps.view_angles.y);
+        assert!(
+            ps.view_angles.y < 3.5,
+            "prone yaw turn must be clamped, got {}",
+            ps.view_angles.y
+        );
         assert!(
             (ps.view_angles.x - PRONE_MAX_PITCH_DEG).abs() < 1e-4,
             "prone pitch must be clamped to 45 deg, got {}",
@@ -811,7 +843,10 @@ mod tests {
             &cm,
             &config,
         );
-        assert!(ps.is_prone(), "44u ceiling must prevent crouching or standing from prone");
+        assert!(
+            ps.is_prone(),
+            "44u ceiling must prevent crouching or standing from prone"
+        );
         assert_eq!(ps.maxs, PRONE_MAXS);
     }
 
@@ -1039,8 +1074,16 @@ mod tests {
             &config,
         );
         assert!(!ps.pm_flags.contains(PmFlags::LADDER));
-        assert!(ps.velocity.x < -100.0, "expected push-off in -X, got {:?}", ps.velocity);
-        assert!(ps.velocity.z > 200.0, "expected upward jump boost, got {:?}", ps.velocity);
+        assert!(
+            ps.velocity.x < -100.0,
+            "expected push-off in -X, got {:?}",
+            ps.velocity
+        );
+        assert!(
+            ps.velocity.z > 200.0,
+            "expected upward jump boost, got {:?}",
+            ps.velocity
+        );
     }
 
     #[test]
@@ -1154,7 +1197,11 @@ mod tests {
                 &config,
             );
         }
-        assert!(noclip.origin.x > 60.0, "noclip must pass through solid wall, got {:?}", noclip.origin);
+        assert!(
+            noclip.origin.x > 60.0,
+            "noclip must pass through solid wall, got {:?}",
+            noclip.origin
+        );
 
         // PM_SPECTATOR flies freely in 3D but is stopped by the wall.
         let mut spec = PmovePlayerState {
@@ -1174,7 +1221,11 @@ mod tests {
                 &config,
             );
         }
-        assert!(spec.origin.x <= 12.1, "spectator must collide with wall at x=30, got {:?}", spec.origin);
+        assert!(
+            spec.origin.x <= 12.1,
+            "spectator must collide with wall at x=30, got {:?}",
+            spec.origin
+        );
 
         // Mounted MG42 locks player translation completely.
         let mut mg42 = PmovePlayerState {

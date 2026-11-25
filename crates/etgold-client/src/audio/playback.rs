@@ -249,8 +249,9 @@ pub fn handle_play_sound_events(
                         AudioBus::Voice,
                     );
                 } else if let Some(pos) = *sender_pos {
-                    let scale =
-                        SpatialScale(Vec3::splat(compute_spatial_scale(DEFAULT_VSAY_MAX_DISTANCE)));
+                    let scale = SpatialScale(Vec3::splat(compute_spatial_scale(
+                        DEFAULT_VSAY_MAX_DISTANCE,
+                    )));
                     spawn_spatial_player(
                         &mut commands,
                         handle,
@@ -287,7 +288,8 @@ pub fn handle_play_sound_events(
                     commands.entity(old_entity).despawn();
                 }
 
-                let Some(handle) = cache.load_or_get(&normalized, vfs_ref, embedded_ref, server_ref)
+                let Some(handle) =
+                    cache.load_or_get(&normalized, vfs_ref, embedded_ref, server_ref)
                 else {
                     continue;
                 };

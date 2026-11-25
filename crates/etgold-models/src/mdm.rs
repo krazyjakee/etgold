@@ -6,8 +6,8 @@ use glam::{Mat3, Vec2, Vec3};
 use crate::error::ModelError;
 use crate::skin::SkinMapping;
 use crate::types::{
-    BinReader, EvaluatedMesh, MAX_QPATH, SkeletonPose, TagTransform, checked_offset,
-    checked_span, checked_vert_index, non_negative_count,
+    BinReader, EvaluatedMesh, MAX_QPATH, SkeletonPose, TagTransform, checked_offset, checked_span,
+    checked_vert_index, non_negative_count,
 };
 
 /// `.mdm` magic identifier (`"MDMW"`).
@@ -164,7 +164,12 @@ impl MdmModel {
         let ofs_surfaces_raw = reader.read_i32("mdm.ofs_surfaces")?;
         let num_tags = non_negative_count(reader.read_i32("mdm.num_tags")?, "mdm.num_tags")?;
         let ofs_tags_raw = reader.read_i32("mdm.ofs_tags")?;
-        let ofs_end = checked_offset(0, reader.read_i32("mdm.ofs_end")?, bytes.len(), "mdm.ofs_end")?;
+        let ofs_end = checked_offset(
+            0,
+            reader.read_i32("mdm.ofs_end")?,
+            bytes.len(),
+            "mdm.ofs_end",
+        )?;
 
         let ofs_surfaces = checked_offset(0, ofs_surfaces_raw, ofs_end, "mdm.ofs_surfaces")?;
         let ofs_tags = checked_offset(0, ofs_tags_raw, ofs_end, "mdm.ofs_tags")?;
@@ -211,9 +216,7 @@ impl MdmModel {
     /// Find a skeletal tag by name (case-insensitive).
     #[must_use]
     pub fn find_tag(&self, name: &str) -> Option<&MdmTag> {
-        self.tags
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(name))
+        self.tags.iter().find(|t| t.name.eq_ignore_ascii_case(name))
     }
 
     /// Resolve the active shader path for `surface_idx`, applying an optional `.skin` override.
@@ -321,11 +324,14 @@ pub fn skin_surface_lod(
 
         for w in &vert.weights {
             let bone_idx = w.bone_index as usize;
-            let bone_mat = pose.bone_matrices.get(bone_idx).ok_or(ModelError::InvalidBoneIndex {
-                context: "mdm.skin_surface.weight",
-                index: w.bone_index as i32,
-                num_bones,
-            })?;
+            let bone_mat =
+                pose.bone_matrices
+                    .get(bone_idx)
+                    .ok_or(ModelError::InvalidBoneIndex {
+                        context: "mdm.skin_surface.weight",
+                        index: w.bone_index as i32,
+                        num_bones,
+                    })?;
             pos += bone_mat.transform_point3(w.offset) * w.weight;
             let bone_rot = Mat3::from_mat4(*bone_mat);
             normal += (bone_rot * vert.normal) * w.weight;
@@ -396,11 +402,14 @@ fn collapse_vertex(mut idx: u32, max_verts: usize, collapse_map: &[u32]) -> u32 
 /// Evaluate a bone-attached [`MdmTag`] into a model-space [`TagTransform`] using `pose`.
 pub fn evaluate_tag(tag: &MdmTag, pose: &SkeletonPose) -> Result<TagTransform, ModelError> {
     let bone_idx = tag.bone_index as usize;
-    let bone_mat = pose.bone_matrices.get(bone_idx).ok_or(ModelError::InvalidBoneIndex {
-        context: "mdm.evaluate_tag",
-        index: tag.bone_index as i32,
-        num_bones: pose.bone_matrices.len(),
-    })?;
+    let bone_mat = pose
+        .bone_matrices
+        .get(bone_idx)
+        .ok_or(ModelError::InvalidBoneIndex {
+            context: "mdm.evaluate_tag",
+            index: tag.bone_index as i32,
+            num_bones: pose.bone_matrices.len(),
+        })?;
 
     let bone_rot = Mat3::from_mat4(*bone_mat);
     let origin = bone_mat.transform_point3(tag.offset);
@@ -434,10 +443,15 @@ fn parse_mdm_surface(
     let name = reader.read_cstr(MAX_QPATH, "mdm.surface.name")?;
     let shader = reader.read_cstr(MAX_QPATH, "mdm.surface.shader")?;
     let shader_index = reader.read_i32("mdm.surface.shader_index")?;
-    let min_lod = non_negative_count(reader.read_i32("mdm.surface.min_lod")?, "mdm.surface.min_lod")?;
+    let min_lod = non_negative_count(
+        reader.read_i32("mdm.surface.min_lod")?,
+        "mdm.surface.min_lod",
+    )?;
     let _ofs_header = reader.read_i32("mdm.surface.ofs_header")?;
-    let num_verts =
-        non_negative_count(reader.read_i32("mdm.surface.num_verts")?, "mdm.surface.num_verts")?;
+    let num_verts = non_negative_count(
+        reader.read_i32("mdm.surface.num_verts")?,
+        "mdm.surface.num_verts",
+    )?;
     let ofs_verts_rel = reader.read_i32("mdm.surface.ofs_verts")?;
     let num_triangles = non_negative_count(
         reader.read_i32("mdm.surface.num_triangles")?,
@@ -487,9 +501,10 @@ fn parse_mdm_surface(
 
         let mut weights = Vec::with_capacity(num_weights);
         for _ in 0..num_weights {
-            let bone_index =
-                non_negative_count(vert_reader.read_i32("mdm.weight.bone_index")?, "mdm.weight.bone_index")?
-                    as u32;
+            let bone_index = non_negative_count(
+                vert_reader.read_i32("mdm.weight.bone_index")?,
+                "mdm.weight.bone_index",
+            )? as u32;
             let weight = vert_reader.read_f32("mdm.weight.weight")?;
             let offset = vert_reader.read_vec3("mdm.weight.offset")?;
             weights.push(MdmWeight {
@@ -507,8 +522,12 @@ fn parse_mdm_surface(
     }
 
     // Triangles
-    let ofs_triangles =
-        checked_offset(surf_start, ofs_triangles_rel, surf_end, "mdm.surface.ofs_triangles")?;
+    let ofs_triangles = checked_offset(
+        surf_start,
+        ofs_triangles_rel,
+        surf_end,
+        "mdm.surface.ofs_triangles",
+    )?;
     checked_span(
         ofs_triangles,
         num_triangles,
@@ -526,9 +545,19 @@ fn parse_mdm_surface(
     }
 
     // Collapse map (1 i32 per vertex)
-    let ofs_collapse =
-        checked_offset(surf_start, ofs_collapse_rel, surf_end, "mdm.surface.ofs_collapse_map")?;
-    checked_span(ofs_collapse, num_verts, 4, surf_end, "mdm.surface.collapse_map")?;
+    let ofs_collapse = checked_offset(
+        surf_start,
+        ofs_collapse_rel,
+        surf_end,
+        "mdm.surface.ofs_collapse_map",
+    )?;
+    checked_span(
+        ofs_collapse,
+        num_verts,
+        4,
+        surf_end,
+        "mdm.surface.collapse_map",
+    )?;
     let mut collapse_reader = BinReader::at(bytes, ofs_collapse, "mdm.surface.collapse_map")?;
     let mut collapse_map = Vec::with_capacity(num_verts);
     for _ in 0..num_verts {
@@ -551,14 +580,11 @@ fn parse_mdm_surface(
         surf_end,
         "mdm.surface.bone_references",
     )?;
-    let mut bone_ref_reader =
-        BinReader::at(bytes, ofs_bone_refs, "mdm.surface.bone_references")?;
+    let mut bone_ref_reader = BinReader::at(bytes, ofs_bone_refs, "mdm.surface.bone_references")?;
     let mut bone_references = Vec::with_capacity(num_bone_refs);
     for _ in 0..num_bone_refs {
-        let idx = non_negative_count(
-            bone_ref_reader.read_i32("mdm.bone_ref")?,
-            "mdm.bone_ref",
-        )? as u32;
+        let idx =
+            non_negative_count(bone_ref_reader.read_i32("mdm.bone_ref")?, "mdm.bone_ref")? as u32;
         bone_references.push(idx);
     }
 
@@ -615,14 +641,26 @@ fn parse_mdm_tag(
     }
     let tag_end = checked_offset(tag_start, ofs_end_rel, file_end, "mdm.tag.ofs_end")?;
 
-    let ofs_bone_list =
-        checked_offset(tag_start, ofs_bone_list_rel, tag_end, "mdm.tag.ofs_bone_list")?;
-    checked_span(ofs_bone_list, num_bone_list, 4, tag_end, "mdm.tag.bone_list")?;
+    let ofs_bone_list = checked_offset(
+        tag_start,
+        ofs_bone_list_rel,
+        tag_end,
+        "mdm.tag.ofs_bone_list",
+    )?;
+    checked_span(
+        ofs_bone_list,
+        num_bone_list,
+        4,
+        tag_end,
+        "mdm.tag.bone_list",
+    )?;
     let mut list_reader = BinReader::at(bytes, ofs_bone_list, "mdm.tag.bone_list")?;
     let mut bone_list = Vec::with_capacity(num_bone_list);
     for _ in 0..num_bone_list {
-        let b = non_negative_count(list_reader.read_i32("mdm.tag.bone_list.entry")?, "mdm.tag.bone_list.entry")?
-            as u32;
+        let b = non_negative_count(
+            list_reader.read_i32("mdm.tag.bone_list.entry")?,
+            "mdm.tag.bone_list.entry",
+        )? as u32;
         bone_list.push(b);
     }
 

@@ -98,7 +98,9 @@ fn parses_comments_and_multistage_shader() {
     let st2 = &s.stages[2];
     assert_eq!(
         st2.map,
-        Some(MapSource::ClampMap("textures/test/wall_glow.tga".to_owned()))
+        Some(MapSource::ClampMap(
+            "textures/test/wall_glow.tga".to_owned()
+        ))
     );
     assert_eq!(
         st2.blend_func,
@@ -193,7 +195,11 @@ fn parses_skyparms_q3map_sunext_and_sun_direction() {
     );
 
     let dir = sun.sun_direction_zup();
-    let expected = Vec3::new(0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
+    let expected = Vec3::new(
+        0.0,
+        std::f32::consts::FRAC_1_SQRT_2,
+        std::f32::consts::FRAC_1_SQRT_2,
+    );
     assert!(approx_eq(dir.x, expected.x, 1e-5));
     assert!(approx_eq(dir.y, expected.y, 1e-5));
     assert!(approx_eq(dir.z, expected.z, 1e-5));
@@ -401,7 +407,9 @@ fn parses_implicit_directives_and_all_surfaceparms_and_sorts() {
     assert_eq!(shaders[1].sort, SortKey(12.0));
     assert_eq!(
         shaders[1].stages[0].map,
-        Some(MapSource::ImplicitMap("textures/test/custom.tga".to_owned()))
+        Some(MapSource::ImplicitMap(
+            "textures/test/custom.tga".to_owned()
+        ))
     );
 
     assert_eq!(shaders[2].sort, SortKey::UNDERWATER);
@@ -564,8 +572,8 @@ fn derives_pbr_surface_hints_for_distinct_materials() {
 fn resilient_against_malformed_scripts_and_unknown_directives() {
     let messy = r#"
         }}}
-        stray_orphan_token
         { unnamed_block_should_be_skipped }
+        stray_orphan_token
         textures/messy/broken_script
         {
             totallyUnknownDirective foo bar

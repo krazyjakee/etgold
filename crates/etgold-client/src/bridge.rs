@@ -1,10 +1,11 @@
 //! Integration bridge wiring `etgold-vfs`, `etgold-net`, `etgold-cgame`, `render`, `vfx`,
 //! `audio`, `input`, and `ui` into a cohesive Bevy 0.20 client runtime.
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_cgame::CGameRuntime;
+use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
 use tracing::{info, warn};
 
@@ -24,7 +25,7 @@ pub struct ClientGameSession {
     /// Pure-Rust `etmain`/`legacy` cgame state machine.
     pub cgame: CGameRuntime,
     /// Shared mounted virtual filesystem (once configured).
-    pub vfs: Option<Arc<RwLock<Vfs>>>,
+    pub vfs: Option<Arc<Vfs>>,
     /// Last requested server address.
     pub target_server: Option<String>,
 }
@@ -61,9 +62,13 @@ fn handle_vfs_path_confirmed_system(
                     game = %ev.0.fs_game,
                     "Mounted ETGold VFS from confirmed data directory"
                 );
-                let shared = Arc::new(RwLock::new(vfs));
+                let shaders = Arc::new(ShaderLibrary::load_from_vfs(&vfs));
+                let shared = Arc::new(vfs);
                 session.vfs = Some(Arc::clone(&shared));
-                commands.insert_resource(MapVfsResource(Arc::clone(&shared)));
+                commands.insert_resource(MapVfsResource {
+                    vfs: Arc::clone(&shared),
+                    shaders,
+                });
                 commands.insert_resource(AudioVfs(shared));
             }
             Err(err) => {
@@ -84,7 +89,7 @@ fn sync_graphics_preset_system(
             GraphicsPreset::Enhanced => (VisualPreset::Enhanced, VfxQuality::Enhanced),
             GraphicsPreset::CompetitiveClassic => (VisualPreset::Classic, VfxQuality::Classic),
         };
-        render_settings.apply_preset(vp);
+        render_settings.set_preset(vp);
         *vfx_quality = vq;
     }
 }

@@ -10,7 +10,9 @@ use crate::interp::InterpolatedEntity;
 use crate::weapons::WeaponId;
 
 /// Player team affiliation matching W:ET `team_t`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[repr(u8)]
 pub enum Team {
     /// Unassigned / free (`TEAM_FREE = 0`).
@@ -59,7 +61,9 @@ impl Team {
 }
 
 /// All 5 Wolfenstein: Enemy Territory player classes (`PC_*` in `bg_public.h`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[repr(u8)]
 pub enum PlayerClass {
     /// Heavy weapons specialist (`PC_SOLDIER = 0`).
@@ -172,9 +176,7 @@ pub const NUM_RANKS: usize = 11;
 ///
 /// Ranks 0..=10: Private -> Corporal -> Sergeant -> Lieutenant -> Captain -> Major ->
 /// Colonel -> Brigadier General -> Major General -> Lieutenant General -> General.
-pub const RANK_XP_THRESHOLDS: [i32; NUM_RANKS] = [
-    0, 20, 50, 90, 140, 200, 270, 350, 440, 540, 650,
-];
+pub const RANK_XP_THRESHOLDS: [i32; NUM_RANKS] = [0, 20, 50, 90, 140, 200, 270, 350, 440, 540, 650];
 
 /// Compute military rank (`0..=10`) from total XP and earned skill stars.
 #[must_use]
@@ -592,8 +594,8 @@ impl ClassSpecificState {
         match ctx.class {
             PlayerClass::Soldier => {
                 let active_weapon = WeaponId::from_i32(ctx.ps.weapon).unwrap_or(WeaponId::None);
-                let mg42_deployed = active_weapon == WeaponId::MobileMg42Set
-                    || (ctx.ps.e_flags & 0x0000_0080) != 0;
+                let mg42_deployed =
+                    active_weapon == WeaponId::MobileMg42Set || (ctx.ps.e_flags & 0x0000_0080) != 0;
                 let mortar_deployed = active_weapon == WeaponId::MortarSet;
                 let mortar_pitch_deg = (-ctx.ps.viewangles.x).clamp(0.0, 90.0);
                 let mortar_yaw_deg = ctx.ps.viewangles.y.rem_euclid(360.0);
@@ -651,8 +653,8 @@ impl ClassSpecificState {
                 let action_progress_pct = if action_kind == EngineerActionKind::None {
                     0
                 } else {
-                    (((ctx.ps.server_cursor_hint_val.clamp(0, 255) as f32) / 255.0) * 100.0)
-                        .round() as u8
+                    (((ctx.ps.server_cursor_hint_val.clamp(0, 255) as f32) / 255.0) * 100.0).round()
+                        as u8
                 };
 
                 let mut planted_dynamites = Vec::new();
@@ -775,11 +777,17 @@ mod tests {
     #[test]
     fn class_weapon_availability_ranks_and_charge_rates_match_wet_rules() {
         // Primary weapons per team & class.
-        assert!(primary_weapons_for(Team::Axis, PlayerClass::Soldier).contains(&WeaponId::Panzerfaust));
+        assert!(
+            primary_weapons_for(Team::Axis, PlayerClass::Soldier).contains(&WeaponId::Panzerfaust)
+        );
         assert!(primary_weapons_for(Team::Axis, PlayerClass::Soldier).contains(&WeaponId::Mortar));
-        assert!(primary_weapons_for(Team::Allies, PlayerClass::Medic).contains(&WeaponId::Thompson));
+        assert!(
+            primary_weapons_for(Team::Allies, PlayerClass::Medic).contains(&WeaponId::Thompson)
+        );
         assert!(primary_weapons_for(Team::Axis, PlayerClass::Engineer).contains(&WeaponId::Kar98));
-        assert!(primary_weapons_for(Team::Allies, PlayerClass::CovertOps).contains(&WeaponId::Garand));
+        assert!(
+            primary_weapons_for(Team::Allies, PlayerClass::CovertOps).contains(&WeaponId::Garand)
+        );
         assert!(primary_weapons_for(Team::Axis, PlayerClass::CovertOps).contains(&WeaponId::K43));
         assert_eq!(
             sidearm_for(Team::Axis, PlayerClass::CovertOps, false),
@@ -800,11 +808,15 @@ mod tests {
 
         // Class recharge times & skill reduction.
         let cfg = ClassChargeConfig::default();
-        assert_eq!(class_recharge_time_ms(PlayerClass::Engineer, 0, &cfg), 30_000);
-        assert_eq!(class_recharge_time_ms(PlayerClass::Engineer, 3, &cfg), 20_100);
-        assert!(
-            (calculate_charge_fraction(10_000, 25_000, 30_000) - 0.5).abs() < 1e-5
+        assert_eq!(
+            class_recharge_time_ms(PlayerClass::Engineer, 0, &cfg),
+            30_000
         );
+        assert_eq!(
+            class_recharge_time_ms(PlayerClass::Engineer, 3, &cfg),
+            20_100
+        );
+        assert!((calculate_charge_fraction(10_000, 25_000, 30_000) - 0.5).abs() < 1e-5);
     }
 
     #[test]

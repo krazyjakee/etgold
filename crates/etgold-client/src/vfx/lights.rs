@@ -226,11 +226,7 @@ impl CombatLightPool {
 
     /// Attempts to insert a new combat light, evicting the lowest-priority active light
     /// if the pool is full and the incoming light outranks it.
-    pub fn try_allocate(
-        &mut self,
-        req: CombatLightRequest,
-        viewer_pos: Vec3,
-    ) -> AllocationOutcome {
+    pub fn try_allocate(&mut self, req: CombatLightRequest, viewer_pos: Vec3) -> AllocationOutcome {
         if self.max_lights == 0 || req.intensity <= 0.0 || req.duration_sec <= 0.0 {
             return AllocationOutcome::Rejected;
         }
@@ -404,7 +400,12 @@ pub fn tick_combat_light_pool(
 mod tests {
     use super::*;
 
-    fn req(pos: Vec3, intensity: f32, duration_sec: f32, kind: CombatLightKind) -> CombatLightRequest {
+    fn req(
+        pos: Vec3,
+        intensity: f32,
+        duration_sec: f32,
+        kind: CombatLightKind,
+    ) -> CombatLightRequest {
         CombatLightRequest {
             pos,
             color: Color::WHITE,
@@ -422,7 +423,12 @@ mod tests {
 
         // Fill pool with a distant weak muzzle flash and a close medium rocket light.
         let r1 = pool.try_allocate(
-            req(Vec3::new(1000.0, 0.0, 0.0), 20_000.0, MUZZLE_FLASH_DECAY_SEC, CombatLightKind::MuzzleFlash),
+            req(
+                Vec3::new(1000.0, 0.0, 0.0),
+                20_000.0,
+                MUZZLE_FLASH_DECAY_SEC,
+                CombatLightKind::MuzzleFlash,
+            ),
             viewer,
         );
         let id1 = match r1 {
@@ -434,15 +440,28 @@ mod tests {
         };
 
         let r2 = pool.try_allocate(
-            req(Vec3::new(50.0, 0.0, 0.0), 80_000.0, ROCKET_DECAY_SEC, CombatLightKind::Rocket),
+            req(
+                Vec3::new(50.0, 0.0, 0.0),
+                80_000.0,
+                ROCKET_DECAY_SEC,
+                CombatLightKind::Rocket,
+            ),
             viewer,
         );
-        assert!(matches!(r2, AllocationOutcome::Allocated { evicted: None, .. }));
+        assert!(matches!(
+            r2,
+            AllocationOutcome::Allocated { evicted: None, .. }
+        ));
         assert_eq!(pool.active_count(), 2);
 
         // Even weaker distant flash should be rejected when pool is full.
         let r_reject = pool.try_allocate(
-            req(Vec3::new(2000.0, 0.0, 0.0), 10_000.0, MUZZLE_FLASH_DECAY_SEC, CombatLightKind::MuzzleFlash),
+            req(
+                Vec3::new(2000.0, 0.0, 0.0),
+                10_000.0,
+                MUZZLE_FLASH_DECAY_SEC,
+                CombatLightKind::MuzzleFlash,
+            ),
             viewer,
         );
         assert!(matches!(r_reject, AllocationOutcome::Rejected));
@@ -450,7 +469,12 @@ mod tests {
 
         // Close high-intensity explosion must evict the distant weak flash (id1).
         let r3 = pool.try_allocate(
-            req(Vec3::new(40.0, 0.0, 0.0), 300_000.0, EXPLOSION_DECAY_SEC, CombatLightKind::Explosion),
+            req(
+                Vec3::new(40.0, 0.0, 0.0),
+                300_000.0,
+                EXPLOSION_DECAY_SEC,
+                CombatLightKind::Explosion,
+            ),
             viewer,
         );
         match r3 {
@@ -458,7 +482,9 @@ mod tests {
                 let evicted = evicted.expect("must evict lowest-priority light");
                 assert_eq!(evicted.id, id1);
             }
-            AllocationOutcome::Rejected => panic!("close explosion must outrank distant muzzle flash"),
+            AllocationOutcome::Rejected => {
+                panic!("close explosion must outrank distant muzzle flash")
+            }
         }
         assert_eq!(pool.active_count(), 2);
     }
@@ -467,11 +493,21 @@ mod tests {
     fn combat_light_pool_decays_exponentially_and_expires() {
         let mut pool = CombatLightPool::new(4);
         let _ = pool.try_allocate(
-            req(Vec3::ZERO, 100_000.0, MUZZLE_FLASH_DECAY_SEC, CombatLightKind::MuzzleFlash),
+            req(
+                Vec3::ZERO,
+                100_000.0,
+                MUZZLE_FLASH_DECAY_SEC,
+                CombatLightKind::MuzzleFlash,
+            ),
             Vec3::ZERO,
         );
         let _ = pool.try_allocate(
-            req(Vec3::ZERO, 200_000.0, EXPLOSION_DECAY_SEC, CombatLightKind::Explosion),
+            req(
+                Vec3::ZERO,
+                200_000.0,
+                EXPLOSION_DECAY_SEC,
+                CombatLightKind::Explosion,
+            ),
             Vec3::ZERO,
         );
 

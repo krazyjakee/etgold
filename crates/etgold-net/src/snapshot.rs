@@ -203,9 +203,7 @@ impl SnapshotHistory {
 
     /// Clear all stored snapshots and entity baselines.
     pub fn clear(&mut self) {
-        for slot in &mut self.snapshots {
-            *slot = None;
-        }
+        self.snapshots.fill(None);
         self.baselines.clear();
         self.latest_message_num = 0;
     }
@@ -303,11 +301,8 @@ impl SnapshotHistory {
         }
         let area_mask = reader.read_data(area_len)?;
 
-        let player_state = read_delta_playerstate(
-            reader,
-            old_snap.as_ref().map(|s| &s.player_state),
-            profile,
-        )?;
+        let player_state =
+            read_delta_playerstate(reader, old_snap.as_ref().map(|s| &s.player_state), profile)?;
 
         let entities = parse_packet_entities(
             reader,
@@ -414,8 +409,12 @@ pub fn parse_server_message(
                 events.push(ServerEvent::Download(dl));
             }
             SvcOp::Snapshot => {
-                let snap =
-                    history.parse_snapshot(reader, message_num, *server_command_sequence, profile)?;
+                let snap = history.parse_snapshot(
+                    reader,
+                    message_num,
+                    *server_command_sequence,
+                    profile,
+                )?;
                 events.push(ServerEvent::Snapshot(snap));
             }
             SvcOp::Bad | SvcOp::Configstring | SvcOp::Baseline => {
@@ -444,9 +443,8 @@ pub fn parse_gamestate(
 
     loop {
         let cmd_byte = reader.read_byte()?;
-        let op = SvcOp::from_u8(cmd_byte).ok_or_else(|| {
-            NetError::Protocol(format!("bad gamestate sub-opcode {cmd_byte}"))
-        })?;
+        let op = SvcOp::from_u8(cmd_byte)
+            .ok_or_else(|| NetError::Protocol(format!("bad gamestate sub-opcode {cmd_byte}")))?;
 
         match op {
             SvcOp::Eof => break,
@@ -627,10 +625,7 @@ pub fn write_gamestate(
 }
 
 /// Write an `svc_download` block (including the leading `SvcOp::Download` opcode).
-pub fn write_download_block(
-    writer: &mut MsgWriter,
-    block: &DownloadBlock,
-) -> Result<(), NetError> {
+pub fn write_download_block(writer: &mut MsgWriter, block: &DownloadBlock) -> Result<(), NetError> {
     writer.write_byte(SvcOp::Download as u8)?;
     writer.write_short(block.block as i16)?;
     if block.block == 0 {
