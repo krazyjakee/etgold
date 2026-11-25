@@ -1,0 +1,500 @@
+//! Budgeted dynamic combat [`PointLight`] pool with distance/intensity priority eviction
+//! and smooth exponential decay.
+
+use bevy::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::vfx::particles::VfxQuality;
+
+/// Smooth exponential decay constant (`exp(-4.60517) ≈ 0.01` at `elapsed == duration`).
+const EXP_DECAY_LAMBDA: f32 = 4.605_170_2;
+
+/// Default muzzle flash dynamic light lifetime in seconds.
+pub const MUZZLE_FLASH_DECAY_SEC: f32 = 0.06;
+
+/// Default explosion dynamic light lifetime in seconds.
+pub const EXPLOSION_DECAY_SEC: f32 = 0.45;
+
+/// Default flying panzerfaust/rocket dynamic light refresh lifetime in seconds.
+pub const ROCKET_DECAY_SEC: f32 = 0.12;
+
+/// Default flamethrower plume dynamic light lifetime in seconds.
+pub const FLAMETHROWER_DECAY_SEC: f32 = 0.18;
+
+/// Default burning tank firelight refresh lifetime in seconds.
+pub const BURNING_TANK_DECAY_SEC: f32 = 0.75;
+
+/// Combat light categories with distinct default durations and eviction priority weights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CombatLightKind {
+    MuzzleFlash,
+    Explosion,
+    Rocket,
+    Flamethrower,
+    BurningTank,
+}
+
+impl CombatLightKind {
+    /// Default smooth-decay duration in seconds for this light category.
+    #[must_use]
+    pub const fn default_duration_sec(self) -> f32 {
+        match self {
+            Self::MuzzleFlash => MUZZLE_FLASH_DECAY_SEC,
+            Self::Explosion => EXPLOSION_DECAY_SEC,
+            Self::Rocket => ROCKET_DECAY_SEC,
+            Self::Flamethrower => FLAMETHROWER_DECAY_SEC,
+            Self::BurningTank => BURNING_TANK_DECAY_SEC,
+        }
+    }
+
+    /// Relative gameplay/visual importance weight during pool contention.
+    #[must_use]
+    pub const fn priority_weight(self) -> f32 {
+        match self {
+            Self::Explosion => 2.5,
+            Self::Rocket => 1.6,
+            Self::Flamethrower => 1.35,
+            Self::BurningTank => 1.15,
+            Self::MuzzleFlash => 1.0,
+        }
+    }
+}
+
+/// Buffered Bevy message requesting a pooled dynamic combat [`PointLight`].
+#[derive(Message, Debug, Clone)]
+pub struct SpawnCombatLightEvent {
+    pub pos: Vec3,
+    pub color: Color,
+    pub intensity: f32,
+    pub range: f32,
+    pub duration_sec: f32,
+    pub kind: CombatLightKind,
+}
+
+/// Pure request descriptor for [`CombatLightPool::try_allocate`].
+#[derive(Debug, Clone, Copy)]
+pub struct CombatLightRequest {
+    pub pos: Vec3,
+    pub color: Color,
+    pub intensity: f32,
+    pub range: f32,
+    pub duration_sec: f32,
+    pub kind: CombatLightKind,
+}
+
+impl From<&SpawnCombatLightEvent> for CombatLightRequest {
+    fn from(ev: &SpawnCombatLightEvent) -> Self {
+        Self {
+            pos: ev.pos,
+            color: ev.color,
+            intensity: ev.intensity,
+            range: ev.range,
+            duration_sec: if ev.duration_sec > 0.0 {
+                ev.duration_sec
+            } else {
+                ev.kind.default_duration_sec()
+            },
+            kind: ev.kind,
+        }
+    }
+}
+
+/// Active pooled dynamic combat light entry tracked by [`CombatLightPool`].
+#[derive(Debug, Clone)]
+pub struct ActiveCombatLight {
+    pub id: u64,
+    pub entity: Option<Entity>,
+    pub pos: Vec3,
+    pub color: Color,
+    pub initial_intensity: f32,
+    pub current_intensity: f32,
+    pub range: f32,
+    pub elapsed_sec: f32,
+    pub duration_sec: f32,
+    pub kind: CombatLightKind,
+}
+
+impl ActiveCombatLight {
+    /// Computes the smooth exponentially decayed intensity at `elapsed_sec`.
+    #[must_use]
+    pub fn evaluate_intensity(initial_intensity: f32, elapsed_sec: f32, duration_sec: f32) -> f32 {
+        if duration_sec <= 0.0 || elapsed_sec >= duration_sec {
+            return 0.0;
+        }
+        let t = (elapsed_sec / duration_sec).clamp(0.0, 1.0);
+        initial_intensity * (-EXP_DECAY_LAMBDA * t).exp()
+    }
+
+    /// Computes distance- and intensity-weighted eviction priority relative to `viewer_pos`.
+    #[must_use]
+    pub fn priority_score(&self, viewer_pos: Vec3) -> f32 {
+        compute_priority(
+            self.pos,
+            self.current_intensity,
+            self.range,
+            self.kind,
+            viewer_pos,
+        )
+    }
+}
+
+/// Computes priority score for a candidate or active combat light relative to `viewer_pos`.
+#[inline]
+#[must_use]
+fn compute_priority(
+    pos: Vec3,
+    intensity: f32,
+    range: f32,
+    kind: CombatLightKind,
+    viewer_pos: Vec3,
+) -> f32 {
+    let dist_sq = pos.distance_squared(viewer_pos);
+    let range_sq = (range * range).max(1.0);
+    let attenuation = 1.0 / (1.0 + dist_sq / range_sq);
+    intensity.max(0.0) * attenuation * kind.priority_weight()
+}
+
+/// Result of attempting to allocate a light in [`CombatLightPool`].
+#[derive(Debug, Clone)]
+pub enum AllocationOutcome {
+    /// Light accepted into the pool, optionally evicting a lower-priority active light.
+    Allocated {
+        id: u64,
+        evicted: Option<ActiveCombatLight>,
+    },
+    /// Pool is at capacity and every active light has higher priority than the request.
+    Rejected,
+}
+
+/// Budgeted pool managing dynamic combat [`PointLight`]s with priority eviction and
+/// smooth exponential decay.
+#[derive(Resource, Debug, Clone)]
+pub struct CombatLightPool {
+    max_lights: usize,
+    active: Vec<ActiveCombatLight>,
+    next_id: u64,
+}
+
+impl Default for CombatLightPool {
+    fn default() -> Self {
+        Self::new(VfxQuality::default().max_combat_lights())
+    }
+}
+
+impl CombatLightPool {
+    /// Creates a new pool capped at `max_lights` concurrent dynamic lights.
+    #[must_use]
+    pub fn new(max_lights: usize) -> Self {
+        Self {
+            max_lights,
+            active: Vec::with_capacity(max_lights),
+            next_id: 1,
+        }
+    }
+
+    /// Configured maximum number of active dynamic combat lights.
+    #[must_use]
+    pub const fn max_lights(&self) -> usize {
+        self.max_lights
+    }
+
+    /// Number of currently active dynamic combat lights.
+    #[must_use]
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
+    /// Read-only view of active lights.
+    #[must_use]
+    pub fn active_lights(&self) -> &[ActiveCombatLight] {
+        &self.active
+    }
+
+    /// Updates the maximum light budget, evicting lowest-priority lights if the cap shrunk.
+    pub fn set_budget(&mut self, max_lights: usize, viewer_pos: Vec3) -> Vec<ActiveCombatLight> {
+        self.max_lights = max_lights;
+        let mut evicted = Vec::new();
+        while self.active.len() > self.max_lights {
+            if let Some(idx) = self.lowest_priority_index(viewer_pos) {
+                evicted.push(self.active.swap_remove(idx));
+            } else {
+                break;
+            }
+        }
+        evicted
+    }
+
+    /// Attempts to insert a new combat light, evicting the lowest-priority active light
+    /// if the pool is full and the incoming light outranks it.
+    pub fn try_allocate(
+        &mut self,
+        req: CombatLightRequest,
+        viewer_pos: Vec3,
+    ) -> AllocationOutcome {
+        if self.max_lights == 0 || req.intensity <= 0.0 || req.duration_sec <= 0.0 {
+            return AllocationOutcome::Rejected;
+        }
+
+        let incoming_priority =
+            compute_priority(req.pos, req.intensity, req.range, req.kind, viewer_pos);
+
+        let evicted = if self.active.len() >= self.max_lights {
+            let Some(victim_idx) = self.lowest_priority_index(viewer_pos) else {
+                return AllocationOutcome::Rejected;
+            };
+            let victim_priority = self.active[victim_idx].priority_score(viewer_pos);
+            if incoming_priority <= victim_priority {
+                return AllocationOutcome::Rejected;
+            }
+            Some(self.active.swap_remove(victim_idx))
+        } else {
+            None
+        };
+
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+
+        self.active.push(ActiveCombatLight {
+            id,
+            entity: None,
+            pos: req.pos,
+            color: req.color,
+            initial_intensity: req.intensity,
+            current_intensity: req.intensity,
+            range: req.range.max(1.0),
+            elapsed_sec: 0.0,
+            duration_sec: req.duration_sec,
+            kind: req.kind,
+        });
+
+        AllocationOutcome::Allocated { id, evicted }
+    }
+
+    /// Binds a spawned Bevy [`Entity`] to an active light slot by `id`.
+    pub fn attach_entity(&mut self, id: u64, entity: Entity) {
+        if let Some(slot) = self.active.iter_mut().find(|l| l.id == id) {
+            slot.entity = Some(entity);
+        }
+    }
+
+    /// Advances all active lights by `dt_sec`, applying smooth exponential intensity decay
+    /// and returning any expired lights so their ECS entities can be despawned.
+    pub fn tick(&mut self, dt_sec: f32) -> Vec<ActiveCombatLight> {
+        let mut expired = Vec::new();
+        let dt = dt_sec.max(0.0);
+
+        let mut i = 0;
+        while i < self.active.len() {
+            let light = &mut self.active[i];
+            light.elapsed_sec += dt;
+            light.current_intensity = ActiveCombatLight::evaluate_intensity(
+                light.initial_intensity,
+                light.elapsed_sec,
+                light.duration_sec,
+            );
+            if light.elapsed_sec >= light.duration_sec || light.current_intensity <= 1e-2 {
+                expired.push(self.active.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+
+        expired
+    }
+
+    fn lowest_priority_index(&self, viewer_pos: Vec3) -> Option<usize> {
+        self.active
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                a.priority_score(viewer_pos)
+                    .total_cmp(&b.priority_score(viewer_pos))
+            })
+            .map(|(idx, _)| idx)
+    }
+}
+
+/// Synchronizes [`CombatLightPool`] cap whenever [`VfxQuality`] changes.
+pub fn sync_light_budget_from_quality(
+    mut commands: Commands,
+    quality: Res<VfxQuality>,
+    mut pool: ResMut<CombatLightPool>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+) {
+    if !quality.is_changed() {
+        return;
+    }
+    let viewer_pos = cameras
+        .iter()
+        .next()
+        .map_or(Vec3::ZERO, GlobalTransform::translation);
+    for evicted in pool.set_budget(quality.max_combat_lights(), viewer_pos) {
+        if let Some(entity) = evicted.entity {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+/// Allocates pooled dynamic [`PointLight`]s in response to [`SpawnCombatLightEvent`]s.
+pub fn handle_combat_light_events(
+    mut commands: Commands,
+    mut events: MessageReader<SpawnCombatLightEvent>,
+    mut pool: ResMut<CombatLightPool>,
+    cameras: Query<&GlobalTransform, With<Camera3d>>,
+) {
+    let viewer_pos = cameras
+        .iter()
+        .next()
+        .map_or(Vec3::ZERO, GlobalTransform::translation);
+
+    for event in events.read() {
+        let req = CombatLightRequest::from(event);
+        match pool.try_allocate(req, viewer_pos) {
+            AllocationOutcome::Allocated { id, evicted } => {
+                if let Some(evicted_light) = evicted
+                    && let Some(entity) = evicted_light.entity
+                {
+                    commands.entity(entity).despawn();
+                }
+
+                let entity = commands
+                    .spawn((
+                        PointLight {
+                            color: req.color,
+                            intensity: req.intensity,
+                            range: req.range.max(1.0),
+                            shadow_maps_enabled: false,
+                            ..default()
+                        },
+                        Transform::from_translation(req.pos),
+                    ))
+                    .id();
+                pool.attach_entity(id, entity);
+            }
+            AllocationOutcome::Rejected => {}
+        }
+    }
+}
+
+/// Updates active [`PointLight`] intensities with smooth exponential decay and despawns
+/// expired lights.
+pub fn tick_combat_light_pool(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut pool: ResMut<CombatLightPool>,
+    mut lights: Query<&mut PointLight>,
+) {
+    let expired = pool.tick(time.delta_secs());
+    for light in expired {
+        if let Some(entity) = light.entity {
+            commands.entity(entity).despawn();
+        }
+    }
+
+    for slot in pool.active_lights() {
+        if let Some(entity) = slot.entity
+            && let Ok(mut point_light) = lights.get_mut(entity)
+        {
+            point_light.intensity = slot.current_intensity;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(pos: Vec3, intensity: f32, duration_sec: f32, kind: CombatLightKind) -> CombatLightRequest {
+        CombatLightRequest {
+            pos,
+            color: Color::WHITE,
+            intensity,
+            range: 200.0,
+            duration_sec,
+            kind,
+        }
+    }
+
+    #[test]
+    fn combat_light_pool_enforces_budget_and_evicts_lowest_priority() {
+        let mut pool = CombatLightPool::new(2);
+        let viewer = Vec3::ZERO;
+
+        // Fill pool with a distant weak muzzle flash and a close medium rocket light.
+        let r1 = pool.try_allocate(
+            req(Vec3::new(1000.0, 0.0, 0.0), 20_000.0, MUZZLE_FLASH_DECAY_SEC, CombatLightKind::MuzzleFlash),
+            viewer,
+        );
+        let id1 = match r1 {
+            AllocationOutcome::Allocated { id, evicted } => {
+                assert!(evicted.is_none());
+                id
+            }
+            AllocationOutcome::Rejected => panic!("expected first allocation to succeed"),
+        };
+
+        let r2 = pool.try_allocate(
+            req(Vec3::new(50.0, 0.0, 0.0), 80_000.0, ROCKET_DECAY_SEC, CombatLightKind::Rocket),
+            viewer,
+        );
+        assert!(matches!(r2, AllocationOutcome::Allocated { evicted: None, .. }));
+        assert_eq!(pool.active_count(), 2);
+
+        // Even weaker distant flash should be rejected when pool is full.
+        let r_reject = pool.try_allocate(
+            req(Vec3::new(2000.0, 0.0, 0.0), 10_000.0, MUZZLE_FLASH_DECAY_SEC, CombatLightKind::MuzzleFlash),
+            viewer,
+        );
+        assert!(matches!(r_reject, AllocationOutcome::Rejected));
+        assert_eq!(pool.active_count(), 2);
+
+        // Close high-intensity explosion must evict the distant weak flash (id1).
+        let r3 = pool.try_allocate(
+            req(Vec3::new(40.0, 0.0, 0.0), 300_000.0, EXPLOSION_DECAY_SEC, CombatLightKind::Explosion),
+            viewer,
+        );
+        match r3 {
+            AllocationOutcome::Allocated { evicted, .. } => {
+                let evicted = evicted.expect("must evict lowest-priority light");
+                assert_eq!(evicted.id, id1);
+            }
+            AllocationOutcome::Rejected => panic!("close explosion must outrank distant muzzle flash"),
+        }
+        assert_eq!(pool.active_count(), 2);
+    }
+
+    #[test]
+    fn combat_light_pool_decays_exponentially_and_expires() {
+        let mut pool = CombatLightPool::new(4);
+        let _ = pool.try_allocate(
+            req(Vec3::ZERO, 100_000.0, MUZZLE_FLASH_DECAY_SEC, CombatLightKind::MuzzleFlash),
+            Vec3::ZERO,
+        );
+        let _ = pool.try_allocate(
+            req(Vec3::ZERO, 200_000.0, EXPLOSION_DECAY_SEC, CombatLightKind::Explosion),
+            Vec3::ZERO,
+        );
+
+        // Step halfway through muzzle flash (0.03s): intensity decays monotonically.
+        let expired_early = pool.tick(0.03);
+        assert!(expired_early.is_empty());
+        let muzzle = pool
+            .active_lights()
+            .iter()
+            .find(|l| l.kind == CombatLightKind::MuzzleFlash)
+            .expect("muzzle flash still active at 0.03s");
+        assert!(muzzle.current_intensity > 0.0 && muzzle.current_intensity < 20_000.0);
+
+        // Step past muzzle flash (total 0.07s): muzzle flash expires while explosion remains.
+        let expired_mid = pool.tick(0.04);
+        assert_eq!(expired_mid.len(), 1);
+        assert_eq!(expired_mid[0].kind, CombatLightKind::MuzzleFlash);
+        assert_eq!(pool.active_count(), 1);
+
+        // Step past explosion (total > 0.45s): explosion expires too.
+        let expired_end = pool.tick(0.42);
+        assert_eq!(expired_end.len(), 1);
+        assert_eq!(expired_end[0].kind, CombatLightKind::Explosion);
+        assert_eq!(pool.active_count(), 0);
+    }
+}
