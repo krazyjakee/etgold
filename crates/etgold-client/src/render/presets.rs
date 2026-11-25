@@ -830,7 +830,7 @@ mod tests {
         app.world_mut().resource_mut::<UiOverlays>().show_console = false;
         {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            keys.clear();
+            keys.reset_all();
             keys.press(KeyCode::ControlLeft);
             keys.press(KeyCode::ShiftLeft);
             keys.press(KeyCode::F9);
@@ -877,9 +877,18 @@ mod tests {
             .set_i32("r_shadowQuality", 0)
             .unwrap();
         app.update();
-        assert!(!app.world().get::<DirectionalLight>(sun).unwrap().shadow_maps_enabled);
+        assert!(
+            !app.world()
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        );
         assert_eq!(
-            app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.len(),
+            app.world()
+                .get::<CascadeShadowConfig>(sun)
+                .unwrap()
+                .bounds
+                .len(),
             1
         );
 
@@ -889,10 +898,22 @@ mod tests {
             .set_i32("r_shadowQuality", 3)
             .unwrap();
         app.update();
-        assert!(app.world().get::<DirectionalLight>(sun).unwrap().shadow_maps_enabled);
-        assert_eq!(app.world().resource::<DirectionalLightShadowMap>().size, 4096);
+        assert!(
+            app.world()
+                .get::<DirectionalLight>(sun)
+                .unwrap()
+                .shadow_maps_enabled
+        );
         assert_eq!(
-            app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.len(),
+            app.world().resource::<DirectionalLightShadowMap>().size,
+            4096
+        );
+        assert_eq!(
+            app.world()
+                .get::<CascadeShadowConfig>(sun)
+                .unwrap()
+                .bounds
+                .len(),
             4
         );
 
@@ -951,9 +972,7 @@ mod tests {
             .set_f32("r_bloomIntensity", 0.65)
             .unwrap();
         app.update();
-        assert!(
-            (app.world().get::<Bloom>(cam).unwrap().intensity - 0.65).abs() < 1e-4
-        );
+        assert!((app.world().get::<Bloom>(cam).unwrap().intensity - 0.65).abs() < 1e-4);
 
         app.world_mut()
             .resource_mut::<CvarStore>()
@@ -970,7 +989,10 @@ mod tests {
             .set_i32("r_waterQuality", 0)
             .unwrap();
         app.update();
-        assert_eq!(app.world().resource::<RenderSettings>().water_quality(), 0.0);
+        assert_eq!(
+            app.world().resource::<RenderSettings>().water_quality(),
+            0.0
+        );
 
         app.world_mut()
             .resource_mut::<CvarStore>()
@@ -978,7 +1000,10 @@ mod tests {
             .set_i32("r_waterQuality", 2)
             .unwrap();
         app.update();
-        assert_eq!(app.world().resource::<RenderSettings>().water_quality(), 1.0);
+        assert_eq!(
+            app.world().resource::<RenderSettings>().water_quality(),
+            1.0
+        );
 
         // Preset remained Enhanced throughout granular tweaks.
         assert_eq!(

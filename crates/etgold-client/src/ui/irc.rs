@@ -87,9 +87,7 @@ fn render_irc_pane_system(
                             action = Some("irc_quit");
                         }
                         let status = irc.channel.clone().unwrap_or_else(|| "...".to_owned());
-                        ui.label(
-                            egui::RichText::new(status).color(egui_colors::ACCENT_COMPATIBLE),
-                        );
+                        ui.label(egui::RichText::new(status).color(egui_colors::ACCENT_COMPATIBLE));
                     } else {
                         if et_primary_button(ui, &tr("CONNECT"), egui::vec2(96.0, 22.0)).clicked() {
                             action = Some("irc_connect");

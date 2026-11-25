@@ -460,9 +460,7 @@ fn assert_diff_cmd(args: &[String]) -> ExitCode {
         .iter()
         .enumerate()
         .filter_map(|(i, a)| {
-            if a.starts_with("--") {
-                None
-            } else if i > 0 && args[i - 1].starts_with("--") {
+            if a.starts_with("--") || (i > 0 && args[i - 1].starts_with("--")) {
                 None
             } else {
                 Some(a.as_str())
@@ -860,7 +858,10 @@ mod tests {
         let a = RgbImage::from_pixel(160, 90, Rgb([180, 60, 40]));
         let b = RgbImage::from_pixel(256, 108, Rgb([40, 140, 200]));
         let sheet = build_contact_sheet(
-            &[("MAIN_1280X720".to_owned(), a), ("MAIN_2560X1080".to_owned(), b)],
+            &[
+                ("MAIN_1280X720".to_owned(), a),
+                ("MAIN_2560X1080".to_owned(), b),
+            ],
             2,
             120,
         );

@@ -558,9 +558,7 @@ fn is_const_boundary(compact: &str, i: usize) -> bool {
     if i == 0 || !is_ident(b[i - 1]) {
         return true;
     }
-    i >= 3
-        && &compact[i - 3..i] == "pub"
-        && (i == 3 || !is_ident(b[i - 4]))
+    i >= 3 && &compact[i - 3..i] == "pub" && (i == 3 || !is_ident(b[i - 4]))
 }
 
 /// Returns the byte ranges of `const ...CVARS... = &[...];` (or `[...]`) tables in `compact`.
@@ -686,9 +684,7 @@ fn is_cvar_mutation_arg(compact: &str, pos: usize) -> bool {
         return false;
     }
     let method = &before_paren[method_start..];
-    method.starts_with("register")
-        || method.starts_with("set")
-        || method == "force_set"
+    method.starts_with("register") || method.starts_with("set") || method == "force_set"
 }
 
 /// Harvests ONLY real command names backed by `CommandRegistry` registrations, `KBUTTON_NAMES`
@@ -801,10 +797,7 @@ fn harvest_real_commands(client: &[SourceFile]) -> BTreeSet<String> {
                     continue;
                 };
                 let after = &f.compact[k + consumed..];
-                if after.starts_with("=>")
-                    || after.starts_with('|')
-                    || after.starts_with("if")
-                {
+                if after.starts_with("=>") || after.starts_with('|') || after.starts_with("if") {
                     let cmd = &f.strings[idx];
                     if !cmd.is_empty()
                         && cmd
@@ -876,10 +869,7 @@ fn every_cgame_event_variant_has_a_cgame_producer() {
             let has_producer = producers_files
                 .iter()
                 .any(|f| names_variant(f, enum_name, &v));
-            if !has_producer
-                && !allowed(&item)
-                && !allowed(&format!("CGameProducer::{item}"))
-            {
+            if !has_producer && !allowed(&item) && !allowed(&format!("CGameProducer::{item}")) {
                 missing.push(item);
             }
         }
@@ -1009,9 +999,7 @@ fn every_client_message_type_has_a_reader_and_producer() {
     let unwritten: Vec<&String> = messages
         .keys()
         .filter(|m| {
-            !writers.contains(*m)
-                && !allowed(m)
-                && !allowed(&format!("MessageProducer::{m}"))
+            !writers.contains(*m) && !allowed(m) && !allowed(&format!("MessageProducer::{m}"))
         })
         .collect();
     assert!(
@@ -1053,8 +1041,8 @@ fn every_registered_client_cvar_has_an_engine_reader() {
         if !file_reads_cvars(&f.compact) {
             continue;
         }
-        let registers_from_var = f.compact.contains(".register(name,")
-            || f.compact.contains(".register(*name,");
+        let registers_from_var =
+            f.compact.contains(".register(name,") || f.compact.contains(".register(*name,");
         let skip_ranges = if registers_from_var {
             cvar_table_ranges(&f.compact)
         } else {
@@ -1110,7 +1098,7 @@ fn default_binds_resolve_to_registered_commands() {
             let low = head.to_ascii_lowercase();
             checked += 1;
             if !known.contains(&low) && !allowed(&format!("Bind::{low}")) {
-                missing.insert(format!("{head} (bind {key})"));
+                missing.insert(format!("{head} (bind {key:?})"));
             }
         }
     }
@@ -1165,10 +1153,7 @@ fn stock_default_cfg_binds_resolve_to_known_commands() {
             };
             let low = head.to_ascii_lowercase();
             checked += 1;
-            if !known.contains(&low)
-                && !allowed(head)
-                && !allowed(&format!("Bind::{low}"))
-            {
+            if !known.contains(&low) && !allowed(head) && !allowed(&format!("Bind::{low}")) {
                 missing.insert(format!("{head} (bind {})", args.argv(1)));
             }
         }

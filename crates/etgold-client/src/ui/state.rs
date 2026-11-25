@@ -67,11 +67,7 @@ impl Default for CvarStore {
     fn default() -> Self {
         let mut reg = CvarRegistry::new();
         // Player identity & input
-        let _ = reg.register(
-            "name",
-            "ETPlayer",
-            CvarFlags::ARCHIVE | CvarFlags::USERINFO,
-        );
+        let _ = reg.register("name", "ETPlayer", CvarFlags::ARCHIVE | CvarFlags::USERINFO);
         let _ = reg.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("m_pitch", 0.022, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("m_yaw", 0.022, CvarFlags::ARCHIVE);
@@ -86,13 +82,13 @@ impl Default for CvarStore {
         let _ = reg.register("cg_crosshairColor", "White", CvarFlags::ARCHIVE);
         let _ = reg.register_bool("cg_crosshairPulse", true, CvarFlags::ARCHIVE);
 
-        // Graphics & Visual Presets
+        // Graphics & Visual Presets (defaults match VisualPreset::Enhanced)
         let _ = reg.register("r_visualPreset", "enhanced", CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_shadowQuality", 2, CvarFlags::ARCHIVE);
-        let _ = reg.register_bool("r_ssao", true, CvarFlags::ARCHIVE);
-        let _ = reg.register_f32("r_bloomIntensity", 0.35, CvarFlags::ARCHIVE);
-        let _ = reg.register("r_antialiasing", "fxaa", CvarFlags::ARCHIVE);
-        let _ = reg.register_i32("r_waterQuality", 2, CvarFlags::ARCHIVE);
+        let _ = reg.register_bool("r_ssao", false, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32("r_bloomIntensity", 0.10, CvarFlags::ARCHIVE);
+        let _ = reg.register("r_antialiasing", "msaa4x", CvarFlags::ARCHIVE);
+        let _ = reg.register_i32("r_waterQuality", 1, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("r_particleQuality", 2, CvarFlags::ARCHIVE);
 
         // Audio buses

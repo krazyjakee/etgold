@@ -1215,7 +1215,10 @@ mod tests {
 
         let mut settings = InputSettings::default();
         settings.sync_from_cvars(&cvars);
-        assert!(settings.invert_y, "negative m_pitch must sync invert_y=true");
+        assert!(
+            settings.invert_y,
+            "negative m_pitch must sync invert_y=true"
+        );
         assert!((settings.m_pitch + 0.025).abs() < 1e-6);
 
         // Moving mouse downward (+Y) with negative m_pitch must pitch negative (up) ONCE,

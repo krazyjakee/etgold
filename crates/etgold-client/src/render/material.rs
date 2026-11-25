@@ -1262,15 +1262,18 @@ pub fn apply_lightmap_debug_mode(
             let Some(mut mat) = materials.get_mut(id) else {
                 continue;
             };
-            state.saved.entry(id).or_insert_with(|| SavedLightmapAlbedo {
-                base_color: mat.base.base_color,
-                base_color_texture: mat.base.base_color_texture.clone(),
-                layer_modes_z: [
-                    mat.extension.params.layers[0].modes.z,
-                    mat.extension.params.layers[1].modes.z,
-                    mat.extension.params.layers[2].modes.z,
-                ],
-            });
+            state
+                .saved
+                .entry(id)
+                .or_insert_with(|| SavedLightmapAlbedo {
+                    base_color: mat.base.base_color,
+                    base_color_texture: mat.base.base_color_texture.clone(),
+                    layer_modes_z: [
+                        mat.extension.params.layers[0].modes.z,
+                        mat.extension.params.layers[1].modes.z,
+                        mat.extension.params.layers[2].modes.z,
+                    ],
+                });
             if mat.base.base_color_texture.is_some() {
                 mat.base.base_color_texture = None;
             }

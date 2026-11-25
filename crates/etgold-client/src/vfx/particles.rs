@@ -470,7 +470,10 @@ fn build_explosion_fireball_effect_with_soft(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(4.0, 3.2, 1.6, 1.0));
     color_gradient.add_key(0.22, Vec4::new(2.8, 1.1, 0.2, 0.95));
-    color_gradient.add_key(0.55, Vec4::new(0.55, 0.22, 0.08, if soft { 0.65 } else { 0.8 }));
+    color_gradient.add_key(
+        0.55,
+        Vec4::new(0.55, 0.22, 0.08, if soft { 0.65 } else { 0.8 }),
+    );
     color_gradient.add_key(1.0, Vec4::new(0.12, 0.12, 0.12, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -590,7 +593,10 @@ pub fn build_muzzle_flash_effect() -> EffectAsset {
 fn build_muzzle_flash_effect_with_soft(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(3.8, 2.9, 1.2, 1.0));
-    color_gradient.add_key(0.5, Vec4::new(2.2, 1.0, 0.25, if soft { 0.7 } else { 0.85 }));
+    color_gradient.add_key(
+        0.5,
+        Vec4::new(2.2, 1.0, 0.25, if soft { 0.7 } else { 0.85 }),
+    );
     color_gradient.add_key(1.0, Vec4::new(0.5, 0.18, 0.05, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -706,7 +712,10 @@ pub fn build_impact_sparks_effect() -> EffectAsset {
 pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(0.55, 0.03, 0.03, 0.92));
-    color_gradient.add_key(0.55, Vec4::new(0.36, 0.02, 0.02, if soft { 0.68 } else { 0.82 }));
+    color_gradient.add_key(
+        0.55,
+        Vec4::new(0.36, 0.02, 0.02, if soft { 0.68 } else { 0.82 }),
+    );
     color_gradient.add_key(1.0, Vec4::new(0.18, 0.01, 0.01, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -773,7 +782,10 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
 pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(0.58, 0.025, 0.025, 0.96));
-    color_gradient.add_key(0.5, Vec4::new(0.32, 0.015, 0.015, if soft { 0.78 } else { 0.88 }));
+    color_gradient.add_key(
+        0.5,
+        Vec4::new(0.32, 0.015, 0.015, if soft { 0.78 } else { 0.88 }),
+    );
     color_gradient.add_key(1.0, Vec4::new(0.14, 0.01, 0.01, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -842,7 +854,10 @@ fn build_flamethrower_jet_effect_with_soft(soft: bool) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(3.2, 2.4, 1.1, 0.95));
     color_gradient.add_key(0.3, Vec4::new(2.5, 0.95, 0.15, 0.85));
-    color_gradient.add_key(0.75, Vec4::new(0.9, 0.22, 0.04, if soft { 0.45 } else { 0.65 }));
+    color_gradient.add_key(
+        0.75,
+        Vec4::new(0.9, 0.22, 0.04, if soft { 0.45 } else { 0.65 }),
+    );
     color_gradient.add_key(1.0, Vec4::new(0.18, 0.14, 0.12, 0.0));
 
     let mut size_gradient = Gradient::new();
@@ -1147,7 +1162,9 @@ pub fn handle_spawn_vfx_events(
                 let midpoint = *start + dir * (streak * 0.5);
                 let width = (gore.tracer_width / 0.8).max(0.05);
                 let rot = Quat::from_rotation_arc(Vec3::Z, dir);
-                let mat = presets.tracer_materials.get_or_insert(*color, &mut materials);
+                let mat = presets
+                    .tracer_materials
+                    .get_or_insert(*color, &mut materials);
                 commands.spawn((
                     Mesh3d(presets.tracer_mesh.clone()),
                     MeshMaterial3d(mat),
@@ -1286,7 +1303,10 @@ mod tests {
             "35 tracers across 2 colors must allocate only 2 cached materials"
         );
         assert_eq!(
-            app.world().resource::<VfxEffectPresets>().tracer_materials.len(),
+            app.world()
+                .resource::<VfxEffectPresets>()
+                .tracer_materials
+                .len(),
             2
         );
     }
@@ -1355,11 +1375,7 @@ mod tests {
             .resource::<VfxEffectPresets>()
             .blood_puff
             .clone();
-        let gib_handle = app
-            .world()
-            .resource::<VfxEffectPresets>()
-            .gib_burst
-            .clone();
+        let gib_handle = app.world().resource::<VfxEffectPresets>().gib_burst.clone();
 
         app.world_mut()
             .resource_mut::<Messages<SpawnVfxEvent>>()

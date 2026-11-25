@@ -41,8 +41,8 @@ pub use bsp_loader::{
     update_crosshair_shader_system, update_q3_deforms_system,
 };
 pub use characters::{
-    CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system,
-    rank_badge_shader, spawn_player_character,
+    CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system, rank_badge_shader,
+    spawn_player_character,
 };
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_basis_matrix, et_to_bevy_normal,
@@ -239,7 +239,11 @@ impl Plugin for EtRenderPlugin {
 ///
 /// - `r_wireframe` enables depth-tested wireframe lines (`xray_mode = false`).
 /// - `r_showtris` enables x-ray triangle outline overlay (`xray_mode = true`).
-pub fn apply_wireframe_debug_config(wireframe: bool, show_tris: bool, config: &mut WireframeConfig) {
+pub fn apply_wireframe_debug_config(
+    wireframe: bool,
+    show_tris: bool,
+    config: &mut WireframeConfig,
+) {
     let want_global = wireframe || show_tris;
     let want_xray = show_tris;
     let want_color = if show_tris {

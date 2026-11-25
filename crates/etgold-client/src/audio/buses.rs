@@ -574,7 +574,10 @@ mod tests {
             let energy = tracker
                 .tap_wav_bytes(bus, Arc::clone(&wav), out_rate, 1.0, &vols, &gains)
                 .expect("valid sine wav should decode");
-            assert!(energy.is_audible(), "bus {bus:?} should have non-zero energy");
+            assert!(
+                energy.is_audible(),
+                "bus {bus:?} should have non-zero energy"
+            );
             assert!(energy.peak > 0.1 && energy.rms > 0.05);
         }
         assert!(tracker.all_sub_buses_audible());

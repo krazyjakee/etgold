@@ -323,7 +323,9 @@ pub fn update_flares_system(
             });
             let flare_bevy = et_to_bevy_pos(source.origin);
             let smoke_occluded = smoke_occludes_sightline(&plumes, eye_bevy, flare_bevy);
-            flare.fade.step(world_visible && !smoke_occluded, dt, cvars.flare_fade);
+            flare
+                .fade
+                .step(world_visible && !smoke_occluded, dt, cvars.flare_fade);
         }
 
         let mut intensity = flare.fade.intensity;

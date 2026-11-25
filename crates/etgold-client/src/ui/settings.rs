@@ -326,9 +326,7 @@ pub fn effective_master_volume(cvars: &CvarRegistry) -> f32 {
         (Some(v), Some(m)) => {
             let v_changed = v.value() != v.reset_value();
             let m_changed = m.value() != m.reset_value();
-            if v.modification_count() > m.modification_count()
-                || (v_changed && !m_changed)
-            {
+            if v.modification_count() > m.modification_count() || (v_changed && !m_changed) {
                 v.as_f32()
             } else {
                 m.as_f32()
@@ -1274,16 +1272,13 @@ fn render_controls_tab(
                                                         .map_or("---", |k| k.to_quake_name())
                                                         .to_owned()
                                                 };
-                                                let resp = et_button(
-                                                    ui,
-                                                    &text,
-                                                    egui::vec2(92.0, 20.0),
-                                                )
-                                                .on_hover_text(if slot == 0 {
-                                                    "Primary key: click, then press a key"
-                                                } else {
-                                                    "Secondary key: click, then press a key"
-                                                });
+                                                let resp =
+                                                    et_button(ui, &text, egui::vec2(92.0, 20.0))
+                                                        .on_hover_text(if slot == 0 {
+                                                            "Primary key: click, then press a key"
+                                                        } else {
+                                                            "Secondary key: click, then press a key"
+                                                        });
                                                 if resp.clicked() {
                                                     draft.listening_for_command =
                                                         Some(command.to_owned());
@@ -1416,9 +1411,7 @@ fn render_hud_tab(ui: &mut egui::Ui, hud: &mut HudViewModel, cvars: &mut CvarReg
 
                 ui.label("Crosshair Thickness (cg_customCrosshairCrossWidth)");
                 if ui
-                    .add(
-                        egui::Slider::new(&mut hud.crosshair.thickness, 1.0..=8.0).suffix(" px"),
-                    )
+                    .add(egui::Slider::new(&mut hud.crosshair.thickness, 1.0..=8.0).suffix(" px"))
                     .changed()
                 {
                     let _ = cvars.set(
@@ -2028,7 +2021,7 @@ fn render_display_tab(
                 }
             });
             if et_button(ui, "VID_RESTART", egui::vec2(110.0, 24.0)).clicked()
-                && let Some(video) = video.as_deref_mut()
+                && let Some(video) = video
             {
                 video.restart_requested = true;
             }
@@ -2202,8 +2195,7 @@ fn render_game_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
                 ui.horizontal(|ui| {
                     let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
                     let mut changed = false;
-                    for (bit, label) in [(1, "Record demo"), (2, "Screenshot"), (4, "Save stats")]
-                    {
+                    for (bit, label) in [(1, "Record demo"), (2, "Screenshot"), (4, "Save stats")] {
                         let mut on = flags & bit != 0;
                         if ui.checkbox(&mut on, label).changed() {
                             flags = if on { flags | bit } else { flags & !bit };
@@ -2362,9 +2354,7 @@ seta com_hunkmegs "56"
             );
         }
         assert!(
-            !all_cmds
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case("spawnmenu")),
+            !all_cmds.iter().any(|c| c.eq_ignore_ascii_case("spawnmenu")),
             "broken 'spawnmenu' target must be removed"
         );
         assert!(
@@ -2378,7 +2368,11 @@ seta com_hunkmegs "56"
                 .iter()
                 .any(|c| c.eq_ignore_ascii_case("openlimbomenu"))
         );
-        assert!(all_cmds.iter().any(|c| c.eq_ignore_ascii_case("autoRecord")));
+        assert!(
+            all_cmds
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("autoRecord"))
+        );
     }
 
     #[test]

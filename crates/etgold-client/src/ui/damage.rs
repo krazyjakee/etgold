@@ -146,7 +146,11 @@ impl DamageSector {
     #[must_use]
     pub const fn virtual_rect(self) -> (VRect, HAnchor, VAnchor) {
         match self {
-            Self::Top => (VRect::new(80.0, 0.0, 480.0, 60.0), HAnchor::Center, VAnchor::Top),
+            Self::Top => (
+                VRect::new(80.0, 0.0, 480.0, 60.0),
+                HAnchor::Center,
+                VAnchor::Top,
+            ),
             Self::TopRight => (
                 VRect::new(512.0, 0.0, 128.0, 105.6),
                 HAnchor::Right,

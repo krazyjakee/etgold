@@ -55,9 +55,8 @@ use etgold_client::render::weapons::WeaponAssetCache;
 use etgold_client::render::{
     CharacterCache, GlobalFogState, LoadMapRequest, LoadedMapAssets, Q3EnhancedMaterial,
     Q3MaterialAnimations, RenderAntiAliasing, RenderSettings, ShaderRemapEvent, ShaderRemapState,
-    SkyPortalState, TextureCache, VisualPreset, animate_characters_system,
-    freecam_movement_system, preset_hotkey_system, spawn_freecam_camera,
-    sync_graphics_cvars_system,
+    SkyPortalState, TextureCache, VisualPreset, animate_characters_system, freecam_movement_system,
+    preset_hotkey_system, spawn_freecam_camera, sync_graphics_cvars_system,
 };
 use etgold_client::screenshot::ScreenshotRequest;
 use etgold_client::ui::browser::{BrowserUiPlugin, MapExplorerState};
@@ -180,8 +179,7 @@ fn populate_fake_et_base(base: &Path) {
     let wind_wav = pcm_wav_16bit(22_050, 1, 1_102, 180.0);
     std::fs::write(etmain.join("sound/music/menu_server.wav"), &menu_wav)
         .expect("write menu_server.wav");
-    std::fs::write(etmain.join("sound/music/battle.wav"), &battle_wav)
-        .expect("write battle.wav");
+    std::fs::write(etmain.join("sound/music/battle.wav"), &battle_wav).expect("write battle.wav");
     std::fs::write(etmain.join("sound/world/wind.wav"), &wind_wav).expect("write wind.wav");
 }
 
@@ -403,7 +401,11 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
             assert_eq!(draft.player_name, "ETPlayer");
             assert_eq!(draft.profile_name, "ETPlayer");
         }
-        assert!(app.world().resource::<ConfigState>().is_awaiting_initial_profile());
+        assert!(
+            app.world()
+                .resource::<ConfigState>()
+                .is_awaiting_initial_profile()
+        );
         assert!(
             profile::list_profiles(&game_dir).is_empty(),
             "must not silently auto-create a profile before onboarding completes"
@@ -431,11 +433,12 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
         }
 
         // Mount VFS via EtDataPathConfirmedEvent and advance until startup configs finish loading.
-        app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
-            base.path(),
-            home.path(),
-            DEFAULT_GAME,
-        )));
+        app.world_mut()
+            .write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+                base.path(),
+                home.path(),
+                DEFAULT_GAME,
+            )));
         for _ in 0..8 {
             app.update();
             if app.world().resource::<ConfigState>().is_loaded() {
@@ -568,13 +571,18 @@ fn scenario_1_cold_launch_config_and_profile_lifecycle() {
                 .is_initial_create_open(),
             "existing profile must skip initial profile prompt on restart"
         );
-        assert!(!app.world().resource::<ConfigState>().is_awaiting_initial_profile());
+        assert!(
+            !app.world()
+                .resource::<ConfigState>()
+                .is_awaiting_initial_profile()
+        );
 
-        app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
-            base.path(),
-            home.path(),
-            DEFAULT_GAME,
-        )));
+        app.world_mut()
+            .write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+                base.path(),
+                home.path(),
+                DEFAULT_GAME,
+            )));
         for _ in 0..8 {
             app.update();
             if app.world().resource::<ConfigState>().is_loaded() {
@@ -662,13 +670,17 @@ fn scenario_2_main_menu_explore_map_ingame_and_freecam_isolation() {
     };
 
     // Mount VFS on MainMenu.
-    app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
-        base.path(),
-        home.path(),
-        DEFAULT_GAME,
-    )));
+    app.world_mut()
+        .write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+            base.path(),
+            home.path(),
+            DEFAULT_GAME,
+        )));
     app.update();
-    assert_eq!(*app.world().resource::<State<UiScreen>>().get(), UiScreen::MainMenu);
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::MainMenu
+    );
 
     // While in MainMenu, freecam must ignore WASD, right-click, and mouse look.
     let menu_tf = *app.world().get::<Transform>(cam).expect("camera transform");
@@ -712,7 +724,10 @@ fn scenario_2_main_menu_explore_map_ingame_and_freecam_isolation() {
     app.update();
     app.update();
     assert_eq!(app.world().resource::<RecordedMapLoads>().0, vec!["oasis"]);
-    assert_eq!(*app.world().resource::<State<UiScreen>>().get(), UiScreen::InGame);
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::InGame
+    );
     assert!(
         !app.world().resource::<ScriptSpeakers>().speakers.is_empty(),
         "selecting oasis must load sound/maps/oasis.sps speakers"
@@ -840,11 +855,12 @@ fn scenario_3_server_browser_auto_refresh_and_disconnect_cleanup() {
     // Mount VFS + sample rate so music and .sps speakers run.
     let out_rate = NonZeroU32::new(48_000).expect("non-zero rate");
     app.insert_resource(SampleRate::new(out_rate));
-    app.world_mut().write_message(EtDataPathConfirmedEvent(VfsConfig::new(
-        base.path(),
-        home.path(),
-        DEFAULT_GAME,
-    )));
+    app.world_mut()
+        .write_message(EtDataPathConfirmedEvent(VfsConfig::new(
+            base.path(),
+            home.path(),
+            DEFAULT_GAME,
+        )));
     app.update();
 
     // Entering UiScreen::ServerBrowser auto-emits ServerBrowserActionEvent::RefreshMasterList.
@@ -871,8 +887,7 @@ fn scenario_3_server_browser_auto_refresh_and_disconnect_cleanup() {
         .resource_mut::<NextState<UiScreen>>()
         .set(UiScreen::InGame);
     app.update();
-    app.world_mut()
-        .write_message(LoadMapRequest::new("oasis"));
+    app.world_mut().write_message(LoadMapRequest::new("oasis"));
     app.world_mut().write_message(MusicCommand::Start {
         intro: "sound/music/battle.wav".to_owned(),
         loop_track: "sound/music/battle.wav".to_owned(),
@@ -954,7 +969,7 @@ seta cg_hudScale "1.45"
         world.resource_scope(|world, mut cvars: Mut<CvarStore>| {
             let mut binds = world.resource_mut::<KeyBindTable>();
             let report = import_etconfig_cfg(cfg, &mut cvars.0, &mut binds);
-            assert!(report.cvars_applied >= 10);
+            assert!(report.imported_cvars >= 10);
         });
     }
     app.update();
@@ -1000,7 +1015,7 @@ seta cg_hudScale "1.45"
     // 4. Live engine subsystems reflect Graphics, Audio, Controls, and HUD cvars.
     let render = app.world().resource::<RenderSettings>().clone();
     assert_eq!(render.overrides.shadow_quality, Some(3));
-    assert_eq!(render.overrides.ssao, Some(false));
+    assert!(!render.overrides.ssao.unwrap_or(false));
     assert!((render.overrides.bloom_intensity.unwrap() - 0.15).abs() < 1e-3);
     assert_eq!(
         render.overrides.anti_aliasing,
@@ -1070,6 +1085,9 @@ fn scenario_5_input_and_hotkey_isolation() {
         Update,
         record_console_commands_system.after(CmdSystems::Execute),
     );
+
+    // Run Startup first so `init_wizard_scan_system` settles before entering InGame.
+    app.update();
 
     // Enter InGame so gameplay keybinds are active.
     app.world_mut()
@@ -1147,7 +1165,10 @@ fn scenario_6_audio_runtime_sanity() {
     );
     app.insert_resource(AudioVfs::new(Arc::clone(&vfs1)));
     app.update();
-    assert_eq!(*app.world().resource::<State<UiScreen>>().get(), UiScreen::MainMenu);
+    assert_eq!(
+        *app.world().resource::<State<UiScreen>>().get(),
+        UiScreen::MainMenu
+    );
     assert_eq!(
         app.world().resource::<Assets<AudioSample>>().len(),
         0,

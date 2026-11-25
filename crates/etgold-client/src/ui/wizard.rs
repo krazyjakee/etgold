@@ -421,8 +421,8 @@ pub fn init_wizard_scan_system(
     mut confirmed_writer: MessageWriter<EtDataPathConfirmedEvent>,
     launch_override: Option<Res<LaunchDataDirOverride>>,
     startup: Option<Res<StartupCommands>>,
-    mut profile_manager: Option<ResMut<profile::ProfileManagerState>>,
-    mut config_state: Option<ResMut<ConfigState>>,
+    profile_manager: Option<ResMut<profile::ProfileManagerState>>,
+    config_state: Option<ResMut<ConfigState>>,
 ) {
     let home_path = startup
         .as_deref()
@@ -440,12 +440,7 @@ pub fn init_wizard_scan_system(
         let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
         apply_player_identity(&mut cvars.0, &home_path, None);
         next_screen.set(UiScreen::MainMenu);
-        if should_prompt_initial_profile(
-            &home_path,
-            &fs_game,
-            startup.as_deref(),
-            is_screenshot,
-        ) {
+        if should_prompt_initial_profile(&home_path, &fs_game, startup.as_deref(), is_screenshot) {
             if let Some(mut pm) = profile_manager {
                 pm.open_initial_create(&cvars.0);
             }

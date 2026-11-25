@@ -461,8 +461,8 @@ impl ConfigState {
         cvars: &mut CvarRegistry,
         binds: &KeyBindTable,
     ) -> Result<String, profile::ProfileError> {
-        let game_dir = home_game_dir(cvars)
-            .ok_or_else(|| profile::ProfileError::NotFound(from.to_owned()))?;
+        let game_dir =
+            home_game_dir(cvars).ok_or_else(|| profile::ProfileError::NotFound(from.to_owned()))?;
         let canonical_from = profile::find_profile(&game_dir, from)
             .ok_or_else(|| profile::ProfileError::NotFound(from.to_owned()))?;
         let is_active = self
@@ -531,16 +531,15 @@ impl ConfigState {
         binds: &mut KeyBindTable,
         buffer: &mut CommandBuffer,
     ) -> Result<(String, Option<String>), profile::ProfileError> {
-        let game_dir = home_game_dir(cvars)
-            .ok_or_else(|| profile::ProfileError::NotFound(name.to_owned()))?;
+        let game_dir =
+            home_game_dir(cvars).ok_or_else(|| profile::ProfileError::NotFound(name.to_owned()))?;
         let canonical = profile::find_profile(&game_dir, name)
             .ok_or_else(|| profile::ProfileError::NotFound(name.to_owned()))?;
         let is_active = self
             .profile
             .as_ref()
             .is_some_and(|p| p.name.eq_ignore_ascii_case(&canonical))
-            || profile::active_profile(cvars)
-                .is_some_and(|a| a.eq_ignore_ascii_case(&canonical));
+            || profile::active_profile(cvars).is_some_and(|a| a.eq_ignore_ascii_case(&canonical));
 
         if !is_active {
             let deleted = profile::delete_profile(&game_dir, &canonical, None)?;
@@ -1157,7 +1156,10 @@ mod tests {
         profile::create_profile_with_settings(&game, "Bob", "^4Bob", 1.8, true).unwrap();
 
         let startup = StartupCommands {
-            lines: vec!["set cl_profile Alice".into(), "set name StartupOverride".into()],
+            lines: vec![
+                "set cl_profile Alice".into(),
+                "set name StartupOverride".into(),
+            ],
         };
         let mut client = Client::launch(&home, &startup, "/mounted");
         assert_eq!(client.cvars.get_str("cl_profile"), Some("Alice"));

@@ -885,9 +885,8 @@ pub fn update_hud_visibility_system(
 ) {
     let offline_explorer = is_offline_map_explorer(session.as_deref(), frame.as_deref());
     let (draw_2d, editing) = layout.map_or((true, false), |l| (l.draw_2d, l.editing));
-    let in_game = *screen.get() == UiScreen::InGame
-        && !overlays.show_limbo
-        && (!offline_explorer || editing);
+    let in_game =
+        *screen.get() == UiScreen::InGame && !overlays.show_limbo && (!offline_explorer || editing);
     let visible = crate::ui::hud_layout::draw_2d_gate(in_game, draw_2d || editing, false).0;
     for mut vis in &mut root_q {
         vis.set_if_neq(if visible {
@@ -1470,7 +1469,10 @@ pub fn update_hud_crosshair_system(
             node.width = Val::Px(nw);
             node.height = Val::Px(nh);
             node.border = UiRect::all(Val::Px(o));
-            node.border_radius = if style.cross_rounded && style.cross_outline_width > 0.0 && style.cross_outline_width <= 1.0 {
+            node.border_radius = if style.cross_rounded
+                && style.cross_outline_width > 0.0
+                && style.cross_outline_width <= 1.0
+            {
                 BorderRadius::all(Val::Px(o))
             } else {
                 BorderRadius::ZERO

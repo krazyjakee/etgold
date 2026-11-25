@@ -768,10 +768,11 @@ pub fn render_fireteam_system(
     let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
 
     // Overlay (honors `HudLayout` edits from `edithud` for `"fireteam"` and `cg_hudScale`).
-    let ft_placement = layout.as_ref().map_or(
-        Some(crate::ui::hud::HudAnchor::auto(FIRETEAM_RECT)),
-        |l| l.place("fireteam", FIRETEAM_RECT),
-    );
+    let ft_placement = layout
+        .as_ref()
+        .map_or(Some(crate::ui::hud::HudAnchor::auto(FIRETEAM_RECT)), |l| {
+            l.place("fireteam", FIRETEAM_RECT)
+        });
     if !rows.is_empty()
         && !overlays.show_limbo
         && let Some(anchor) = ft_placement

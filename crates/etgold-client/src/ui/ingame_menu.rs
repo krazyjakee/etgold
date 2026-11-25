@@ -103,7 +103,7 @@ pub struct IngameMenuState {
 }
 
 impl IngameMenuState {
-    fn close(&mut self) {
+    pub fn close(&mut self) {
         self.open = false;
         self.page = IngamePage::Main;
         self.lists_loaded = false;
@@ -1112,10 +1112,7 @@ fn render_subpage_window(
                                     egui::Color32::WHITE,
                                 );
                             } else {
-                                let label = menu
-                                    .selected_map
-                                    .as_deref()
-                                    .unwrap_or("NO LEVELSHOT");
+                                let label = menu.selected_map.as_deref().unwrap_or("NO LEVELSHOT");
                                 ui.painter().text(
                                     rect.center(),
                                     egui::Align2::CENTER_CENTER,

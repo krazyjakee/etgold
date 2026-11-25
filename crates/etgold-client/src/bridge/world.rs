@@ -42,8 +42,8 @@ use crate::render::{
     MapVfsResource, SkyPortalCamera, TextureCache, et_angles_to_bevy_quat, et_to_bevy_pos,
     spawn_player_character, tag_transform_to_bevy,
 };
-use crate::ui::state::{DevToolsState, InspectedEntity, UiOverlays};
 use crate::ui::CvarStore;
+use crate::ui::state::{DevToolsState, InspectedEntity, UiOverlays};
 
 /// `entityType_t::ET_GENERAL`.
 pub const ET_GENERAL: i32 = 0;
@@ -720,7 +720,14 @@ fn spawn_visual(
                         .then(|| {
                             LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials))
                         });
-                    material.spawn_child(commands, mesh.clone(), Transform::IDENTITY, root, true, lit);
+                    material.spawn_child(
+                        commands,
+                        mesh.clone(),
+                        Transform::IDENTITY,
+                        root,
+                        true,
+                        lit,
+                    );
                     surfaces.push((surf_idx, mesh));
                 }
                 if !surfaces.is_empty() {
@@ -1244,10 +1251,8 @@ pub fn sync_live_entities_system(
                     .filter(|&r| r > 0.1)
                     .unwrap_or(2.0)
                     .clamp(0.5, 32.0);
-                let color_rgb = unpack_packed_rgb(
-                    state.map_or(0, |s| s.constant_light),
-                    [180, 225, 255],
-                );
+                let color_rgb =
+                    unpack_packed_rgb(state.map_or(0, |s| s.constant_light), [180, 225, 255]);
                 pending_translation = Some((start_bevy + end_bevy) * 0.5);
                 scale = Vec3::new(radius, len, radius);
                 let dir = delta / len;
@@ -1299,16 +1304,15 @@ pub fn sync_live_entities_system(
                 )
             }
             EntityVisualKind::Smoke => {
-                let color_rgb = unpack_packed_rgb(
-                    state.map_or(0, |s| s.constant_light),
-                    [130, 130, 136],
-                );
+                let color_rgb =
+                    unpack_packed_rgb(state.map_or(0, |s| s.constant_light), [130, 130, 136]);
                 let density_scale = state
                     .map(|s| s.density as f32 / 100.0)
                     .filter(|&d| d > 0.1)
                     .unwrap_or(1.0)
                     .clamp(0.4, 3.0);
-                let pulse = 1.0 + 0.08 * ((frame.cg_time_ms as f32 * 0.002) + *entity_num as f32).sin();
+                let pulse =
+                    1.0 + 0.08 * ((frame.cg_time_ms as f32 * 0.002) + *entity_num as f32).sin();
                 scale = Vec3::splat(density_scale * pulse);
                 (LiveVisual::Smoke { color_rgb }, Quat::IDENTITY)
             }
@@ -1319,10 +1323,8 @@ pub fn sync_live_entities_system(
                 } else {
                     ((raw_scale & 0x3FF) as f32 / 255.0).clamp(0.15, 4.0)
                 };
-                let color_rgb = unpack_packed_rgb(
-                    state.map_or(0, |s| s.dl_intensity),
-                    [255, 240, 210],
-                );
+                let color_rgb =
+                    unpack_packed_rgb(state.map_or(0, |s| s.dl_intensity), [255, 240, 210]);
                 scale = Vec3::splat(corona_scale);
                 (LiveVisual::Corona { color_rgb }, Quat::IDENTITY)
             }
@@ -1392,8 +1394,8 @@ pub fn sync_live_entities_system(
             && let Some(s) = state
             && let Ok(mut inst) = mds_instances.get_mut(*entity)
         {
-            let target_frame = (s.frame.max(0) as usize)
-                .min(inst.model.frames.len().saturating_sub(1));
+            let target_frame =
+                (s.frame.max(0) as usize).min(inst.model.frames.len().saturating_sub(1));
             if target_frame != inst.last_frame
                 && let Ok(pose) = inst.model.evaluate_pose(
                     target_frame,
@@ -1826,7 +1828,10 @@ mod tests {
         assert_eq!(entity_visual_kind(ET_CABINET_A), K::Cabinet(false));
         assert_eq!(entity_visual_kind(ET_BEAM), K::Beam);
         assert_eq!(entity_visual_kind(ET_BEAM_2), K::Beam);
-        assert_eq!(entity_visual_kind(ET_FLAMETHROWER_CHUNK), K::FlamethrowerChunk);
+        assert_eq!(
+            entity_visual_kind(ET_FLAMETHROWER_CHUNK),
+            K::FlamethrowerChunk
+        );
         assert_eq!(entity_visual_kind(ET_EF_SPOTLIGHT), K::Spotlight);
         assert_eq!(entity_visual_kind(ET_SMOKER), K::Smoke);
         assert_eq!(entity_visual_kind(ET_FIRE_COLUMN_SMOKE), K::Smoke);

@@ -35,8 +35,8 @@ use super::coords::{
 };
 use super::freecam::FreeCamController;
 use super::image_quality::{
-    DEFAULT_MAP_OVERBRIGHT_BITS, MAX_ANISOTROPY, RenderCvarState, TextureLoadFlags,
-    TextureQuality, apply_picmip, build_texture_image, lightmap_overbright_from_bits,
+    DEFAULT_MAP_OVERBRIGHT_BITS, MAX_ANISOTROPY, RenderCvarState, TextureLoadFlags, TextureQuality,
+    apply_picmip, build_texture_image, lightmap_overbright_from_bits,
 };
 use super::lighting::{MapEntity, decode_all_map_lightmaps, spawn_map_lighting};
 use super::material::{
@@ -1579,9 +1579,9 @@ fn load_bsp_into_world(
                 &mut params.shader_remaps,
             );
             let deform = builder.deform.take().and_then(|capture| {
-                shader_defs
-                    .get(shader_idx)
-                    .map(|def| Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture))
+                shader_defs.get(shader_idx).map(|def| {
+                    Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture)
+                })
             });
             let mesh = params.meshes.add(builder.build_mesh());
             parts.push(SubmodelMeshPart {
@@ -1930,9 +1930,13 @@ pub fn raycast_bsp_shader(
                     else {
                         continue;
                     };
-                    if let Some(t) =
-                        ray_triangle_intersect(origin_et, dir, v0.position, v1.position, v2.position)
-                        && t < best_t
+                    if let Some(t) = ray_triangle_intersect(
+                        origin_et,
+                        dir,
+                        v0.position,
+                        v1.position,
+                        v2.position,
+                    ) && t < best_t
                     {
                         best_t = t;
                         best_face = Some((face_idx, face));
@@ -2002,7 +2006,8 @@ pub fn raycast_bsp_shader(
             FaceType::Foliage => "Foliage",
             FaceType::Flare => "Flare",
         });
-        let (surface_flags, contents) = match (clip_hit.filter(|tr| tr.fraction < 1.0), bsp_shader) {
+        let (surface_flags, contents) = match (clip_hit.filter(|tr| tr.fraction < 1.0), bsp_shader)
+        {
             (Some(tr), _) if (tr.fraction * max_dist - best_t).abs() < 8.0 => {
                 (tr.surface_flags, tr.contents)
             }
@@ -2399,9 +2404,7 @@ mod tests {
         assert!(app.world().resource::<CapturedLoads>().0.is_empty());
 
         // With an active map loaded, vid_restart updates overbright and triggers LoadMapRequest.
-        app.world_mut()
-            .resource_mut::<LoadedMapAssets>()
-            .map_name = Some("goldrush".to_owned());
+        app.world_mut().resource_mut::<LoadedMapAssets>().map_name = Some("goldrush".to_owned());
         app.world_mut()
             .resource_mut::<CvarStore>()
             .0
