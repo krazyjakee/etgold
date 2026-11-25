@@ -585,7 +585,11 @@ fn apply_launch_args_system(
     mut config_state: ResMut<ConfigState>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
+    mut offline: ResMut<crate::bridge::offline::OfflinePlayer>,
 ) {
+    // Screenshot / benchmark `--map` runs keep the fixed free-cam viewpoint instead of spawning
+    // a local player that falls to the floor.
+    offline.viewer_only = launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
     if let Some(et_dir) = &launch.et_dir {
         // `--et-dir`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
         let vfs_config = VfsConfig::new(et_dir, &launch.home_path, &launch.fs_game);

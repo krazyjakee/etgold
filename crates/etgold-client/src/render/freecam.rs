@@ -1,13 +1,17 @@
-//! Offline Free-Cam Map Viewer controller (`WASD` + `Space`/`Ctrl` + `Shift` boost + mouse look).
+//! Offline Free-Cam Map Viewer controller: flies with the player's movement binds
+//! (`+forward`, `+moveleft`, `+moveup`, `+sprint`, ...) and looks with the same mouse /
+//! joystick view angles as gameplay (`sensitivity`, `m_yaw`, `m_pitch`, `cl_mouseAccel`,
+//! `m_filter`, `j_*`), both read from the [`InputState`] usercmd pipeline.
 
 use std::f32::consts::FRAC_PI_2;
 
-use bevy::input::mouse::MouseMotion;
 use bevy::prelude::*;
+use etgold_net::buttons::{BUTTON_SPRINT, BUTTON_WALKING};
 
 use super::presets::{RenderSettings, apply_preset_to_camera};
 use crate::bridge::ClientGameSession;
-use crate::input::{GamepadTelemetry, InputSettings, InputState, PadKey};
+use crate::bridge::offline::OfflinePlayer;
+use crate::input::{InputSettings, InputState};
 use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::{UiOverlays, UiScreen};
 
@@ -26,12 +30,10 @@ pub const DEFAULT_CAMERA_FAR: f32 = 32_768.0;
 pub struct FreeCamController {
     /// Base flight speed in Quake world units per second.
     pub base_speed: f32,
-    /// Speed multiplier while holding `Shift`.
+    /// Speed multiplier while `+sprint` is held.
     pub boost_multiplier: f32,
-    /// Speed multiplier while holding `Alt` for fine inspection.
+    /// Speed multiplier while walking (`+speed` with `cl_run 1`) for fine inspection.
     pub slow_multiplier: f32,
-    /// Mouse look sensitivity in radians per pixel.
-    pub sensitivity: f32,
     /// Current yaw angle in radians (counter-clockwise around `+Y`).
     pub yaw: f32,
     /// Current pitch angle in radians (clamped within `[-89°, +89°]`).
@@ -48,7 +50,6 @@ impl Default for FreeCamController {
             base_speed: 420.0,
             boost_multiplier: 3.0,
             slow_multiplier: 0.35,
-            sensitivity: 0.0022,
             yaw: 0.0,
             pitch: 0.0,
             cursor_locked: false,
@@ -121,30 +122,31 @@ pub fn freecam_input_active(
     capture_gameplay_input.unwrap_or(true)
 }
 
-/// System driving offline free-cam flight movement (`WASD`, `Space`/`E`/`Ctrl`/`C` vertical,
-/// `Shift` boost, `Alt` slow) and mouselook unified with [`InputState::capture_gameplay_input`]
-/// and [`crate::input::cursor::CursorGrabPlugin`].
+/// Wraps an angle difference in degrees into `[-180, 180)`.
+fn wrap_delta_deg(delta: f32) -> f32 {
+    (delta + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// System driving offline free-cam flight and look from the frame's usercmd
+/// ([`InputState::last_user_cmd`], built from the player's binds) and the gameplay view
+/// angles ([`InputState::view_angles_deg`], scaled by the mouse / joystick cvars), gated by
+/// [`freecam_input_active`] and unified with [`crate::input::cursor::CursorGrabPlugin`].
+///
+/// While [`OfflinePlayer`] runs local `pmove` (`/map`, `/devmap`) the camera belongs to it and
+/// this system only keeps the cursor state.
 #[allow(clippy::too_many_arguments)]
 pub fn freecam_movement_system(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
-    mut mouse_motion: MessageReader<MouseMotion>,
     screen: Option<Res<State<UiScreen>>>,
     session: Option<Res<ClientGameSession>>,
     overlays: Option<Res<UiOverlays>>,
     ingame_menu: Option<Res<IngameMenuState>>,
     input_state: Option<Res<InputState>>,
     input_settings: Option<Res<InputSettings>>,
-    gamepad_telemetry: Option<Res<GamepadTelemetry>>,
+    offline: Option<Res<OfflinePlayer>>,
+    mut last_view_angles: Local<Option<[f32; 2]>>,
     mut cam_query: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
 ) {
-    // Always drain mouse motion so deltas accumulated in menus/console never snap the camera
-    // on the frame focus returns to the 3D viewport.
-    let mut look_delta = Vec2::ZERO;
-    for ev in mouse_motion.read() {
-        look_delta += ev.delta;
-    }
-
     let active = freecam_input_active(
         screen.as_deref().map(|s| *s.get()),
         session
@@ -156,22 +158,36 @@ pub fn freecam_movement_system(
         ingame_menu.as_deref().is_some_and(|m| m.open),
         input_state.as_deref().map(|s| s.capture_gameplay_input),
     );
-    if !active {
+    let input = input_state.as_deref().filter(|_| active);
+    let Some(input) = input else {
+        // Forget the reference angles so view changes made elsewhere (live play, menus)
+        // never snap the camera on the frame free-cam resumes.
+        *last_view_angles = None;
         for (_, mut controller) in &mut cam_query {
             if controller.cursor_locked {
                 controller.cursor_locked = false;
             }
         }
         return;
-    }
+    };
+
+    // Per-frame look change from the gameplay view angles `[pitch, yaw]` (degrees).
+    let view = [input.view_angles_deg[0], input.view_angles_deg[1]];
+    let look_delta = last_view_angles
+        .replace(view)
+        .map_or([0.0, 0.0], |last| {
+            [view[0] - last[0], wrap_delta_deg(view[1] - last[1])]
+        });
 
     let dt = time.delta_secs();
     let mouse_enabled = input_settings
         .as_deref()
         .is_none_or(InputSettings::mouse_enabled);
-    let invert_y = input_settings.as_deref().is_some_and(|s| s.invert_y);
-    let joy_settings = input_settings.as_deref().map(|s| s.joy);
+    let pmove_owns_camera = offline
+        .as_deref()
+        .is_some_and(OfflinePlayer::drives_camera);
     let max_pitch = FRAC_PI_2 - 0.02;
+    let cmd = &input.last_user_cmd;
 
     for (mut transform, mut controller) in &mut cam_query {
         // Only write on change so `FreeCamController` isn't marked changed every frame.
@@ -185,53 +201,16 @@ pub fn freecam_movement_system(
         if controller.cursor_locked != mouse_enabled {
             controller.cursor_locked = mouse_enabled;
         }
-        let mut rotated = false;
-        if mouse_enabled && look_delta.length_squared() > 0.0 {
-            let dy = if invert_y {
-                -look_delta.y
-            } else {
-                look_delta.y
-            };
-            controller.yaw -= look_delta.x * controller.sensitivity;
-            controller.pitch =
-                (controller.pitch - dy * controller.sensitivity).clamp(-max_pitch, max_pitch);
-            rotated = true;
+        if pmove_owns_camera {
+            continue;
         }
 
-        // Gamepad look (right stick by default, honoring j_yaw / j_pitch signs & sensitivity).
-        if dt > 0.0
-            && let (Some(telemetry), Some(joy)) = (gamepad_telemetry.as_deref(), joy_settings)
-            && joy.enabled
-            && joy.use_analog
-            && telemetry.active_entity.is_some()
-        {
-            let sticks = [
-                telemetry.processed_left_stick[0],
-                telemetry.processed_left_stick[1],
-                telemetry.processed_right_stick[0],
-                telemetry.processed_right_stick[1],
-            ];
-            let axis = |idx: i32| {
-                usize::try_from(idx)
-                    .ok()
-                    .and_then(|i| sticks.get(i))
-                    .copied()
-                    .unwrap_or(0.0)
-            };
-            let yaw_in = axis(joy.yaw_axis);
-            let pitch_in = axis(joy.pitch_axis);
-            if yaw_in.abs() > 1e-4 || pitch_in.abs() > 1e-4 {
-                // Convert `j_yaw` / `j_pitch` (deg/s per 32767) into radians/sec cleanly.
-                let yaw_deg_per_sec = joy.yaw * crate::input::movement::JOY_AXIS_MAX;
-                let pitch_deg_per_sec = joy.pitch * crate::input::movement::JOY_AXIS_MAX;
-                controller.yaw += (yaw_in * yaw_deg_per_sec * dt).to_radians();
-                controller.pitch = (controller.pitch
-                    - (pitch_in * pitch_deg_per_sec * dt).to_radians())
-                .clamp(-max_pitch, max_pitch);
-                rotated = true;
-            }
-        }
-        if rotated {
+        // Quake yaw grows counter-clockwise (like Bevy yaw around `+Y`); Quake pitch grows
+        // downward while Bevy pitch grows upward.
+        if look_delta[0].abs() > 1e-6 || look_delta[1].abs() > 1e-6 {
+            controller.yaw += look_delta[1].to_radians();
+            controller.pitch =
+                (controller.pitch - look_delta[0].to_radians()).clamp(-max_pitch, max_pitch);
             transform.rotation = controller.rotation();
         }
 
@@ -239,71 +218,22 @@ pub fn freecam_movement_system(
             continue;
         }
 
-        let mut move_dir = Vec3::ZERO;
+        // `CL_KeyMove` scales moves to 127 while running and 64 while walking; undo that so
+        // walking is selected by the slow multiplier alone, keeping analog stick magnitudes.
+        let walking = cmd.buttons & BUTTON_WALKING != 0;
+        let full_scale = if walking { 64.0 } else { 127.0 };
         let forward = transform.forward().as_vec3();
         let right = transform.right().as_vec3();
-
-        if keys.pressed(KeyCode::KeyW) {
-            move_dir += forward;
-        }
-        if keys.pressed(KeyCode::KeyS) {
-            move_dir -= forward;
-        }
-        if keys.pressed(KeyCode::KeyD) {
-            move_dir += right;
-        }
-        if keys.pressed(KeyCode::KeyA) {
-            move_dir -= right;
-        }
-        if keys.pressed(KeyCode::Space) || keys.pressed(KeyCode::KeyE) {
-            move_dir += Vec3::Y;
-        }
-        if keys.pressed(KeyCode::ControlLeft)
-            || keys.pressed(KeyCode::ControlRight)
-            || keys.pressed(KeyCode::KeyC)
-        {
-            move_dir -= Vec3::Y;
-        }
-
-        let mut pad_boost = false;
-        let mut pad_slow = false;
-        if let (Some(telemetry), Some(joy)) = (gamepad_telemetry.as_deref(), joy_settings)
-            && joy.enabled
-            && joy.use_analog
-            && telemetry.active_entity.is_some()
-        {
-            let sticks = [
-                telemetry.processed_left_stick[0],
-                telemetry.processed_left_stick[1],
-                telemetry.processed_right_stick[0],
-                telemetry.processed_right_stick[1],
-            ];
-            let axis = |idx: i32| {
-                usize::try_from(idx)
-                    .ok()
-                    .and_then(|i| sticks.get(i))
-                    .copied()
-                    .unwrap_or(0.0)
-            };
-            let fwd_sign = if joy.forward < 0.0 { -1.0 } else { 1.0 };
-            let side_sign = if joy.side < 0.0 { -1.0 } else { 1.0 };
-            let pad_fwd = axis(joy.forward_axis) * fwd_sign;
-            let pad_side = axis(joy.side_axis) * side_sign;
-            let trig_dz = joy.trigger_threshold.clamp(0.02, 0.95);
-            let pad_up = ((telemetry.raw_triggers[1] - trig_dz) / (1.0 - trig_dz)).max(0.0)
-                - ((telemetry.raw_triggers[0] - trig_dz) / (1.0 - trig_dz)).max(0.0);
-            move_dir += forward * pad_fwd + right * pad_side + Vec3::Y * pad_up;
-            pad_boost = telemetry.is_pressed(PadKey::RightShoulder)
-                || telemetry.is_pressed(PadKey::LeftStickClick);
-            pad_slow = telemetry.is_pressed(PadKey::LeftShoulder);
-        }
+        let move_dir = (forward * f32::from(cmd.forward_move)
+            + right * f32::from(cmd.right_move)
+            + Vec3::Y * f32::from(cmd.up_move))
+            / full_scale;
 
         if move_dir.length_squared() > 1e-6 {
             let mut speed = controller.base_speed;
-            if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) || pad_boost {
+            if cmd.buttons & BUTTON_SPRINT != 0 {
                 speed *= controller.boost_multiplier;
-            } else if keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight) || pad_slow
-            {
+            } else if walking {
                 speed *= controller.slow_multiplier;
             }
             let clamped = if move_dir.length() > 1.0 {
@@ -322,19 +252,26 @@ mod tests {
 
     use super::*;
 
+    /// Stand-in for the input plugin's usercmd assembly (`CL_CreateCmd` each frame).
+    fn build_test_usercmd(mut state: ResMut<InputState>, settings: Res<InputSettings>) {
+        state.last_user_cmd = state.create_cmd(&settings, 100);
+        state.buttons.clear_was_pressed();
+    }
+
     fn freecam_test_app() -> (App, Entity) {
         let mut app = App::new();
         app.add_plugins(bevy::state::app::StatesPlugin)
             .init_state::<UiScreen>()
             .init_resource::<Time>()
-            .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<ClientGameSession>()
             .init_resource::<UiOverlays>()
             .init_resource::<IngameMenuState>()
             .init_resource::<InputState>()
             .init_resource::<InputSettings>()
-            .add_message::<MouseMotion>()
-            .add_systems(Update, freecam_movement_system);
+            .add_systems(
+                Update,
+                (build_test_usercmd, freecam_movement_system).chain(),
+            );
 
         let cam = app
             .world_mut()
@@ -347,16 +284,29 @@ mod tests {
         (app, cam)
     }
 
-    fn step_with_input(app: &mut App, key: KeyCode, motion: Vec2) {
+    /// One 100 ms frame holding only `action` (a bound `+command`) with `motion` mouse counts.
+    fn step_with_input(app: &mut App, action: Option<&str>, motion: Vec2) {
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(Duration::from_millis(100));
         {
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            keys.clear();
-            keys.press(key);
+            let mut state = app.world_mut().resource_mut::<InputState>();
+            state.clear_held_actions();
+            if let Some(action) = action {
+                state.buttons.key_down(action, Some("k"));
+            }
+            state.pending_mouse += motion;
         }
-        app.world_mut().write_message(MouseMotion { delta: motion });
+        app.update();
+    }
+
+    fn enter_game(app: &mut App) {
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
         app.update();
     }
 
@@ -369,7 +319,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<InputState>()
             .capture_gameplay_input = true;
-        step_with_input(&mut app, KeyCode::KeyW, Vec2::new(50.0, 20.0));
+        step_with_input(&mut app, Some("+forward"), Vec2::new(50.0, 20.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
         assert!(
             !app.world()
@@ -383,7 +333,7 @@ mod tests {
             .resource_mut::<NextState<UiScreen>>()
             .set(UiScreen::InGame);
         app.world_mut().resource_mut::<UiOverlays>().show_console = true;
-        step_with_input(&mut app, KeyCode::Space, Vec2::new(30.0, -15.0));
+        step_with_input(&mut app, Some("+moveup"), Vec2::new(30.0, -15.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
         assert!(
             !app.world()
@@ -395,7 +345,7 @@ mod tests {
         // Close console, open Esc menu: still blocked.
         app.world_mut().resource_mut::<UiOverlays>().show_console = false;
         app.world_mut().resource_mut::<IngameMenuState>().open = true;
-        step_with_input(&mut app, KeyCode::KeyE, Vec2::new(25.0, 10.0));
+        step_with_input(&mut app, Some("+moveup"), Vec2::new(25.0, 10.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
         assert!(
             !app.world()
@@ -409,7 +359,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<InputState>()
             .capture_gameplay_input = false;
-        step_with_input(&mut app, KeyCode::KeyC, Vec2::new(25.0, 10.0));
+        step_with_input(&mut app, Some("+movedown"), Vec2::new(25.0, 10.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
     }
 
@@ -417,24 +367,16 @@ mod tests {
     fn freecam_works_offline_ingame_without_right_click() {
         let (mut app, cam) = freecam_test_app();
         let initial_tf = *app.world().get::<Transform>(cam).unwrap();
+        enter_game(&mut app);
 
-        app.world_mut()
-            .resource_mut::<NextState<UiScreen>>()
-            .set(UiScreen::InGame);
-        app.world_mut()
-            .resource_mut::<InputState>()
-            .capture_gameplay_input = true;
-        // Apply state transition first.
-        app.update();
-
-        step_with_input(&mut app, KeyCode::KeyW, Vec2::new(40.0, -20.0));
+        step_with_input(&mut app, Some("+forward"), Vec2::new(40.0, -20.0));
         let tf = *app.world().get::<Transform>(cam).unwrap();
         let ctrl = app.world().get::<FreeCamController>(cam).unwrap();
 
         assert!(ctrl.cursor_locked);
         assert!(
             (tf.translation - initial_tf.translation).length() > 1.0,
-            "WASD must move camera offline in-game"
+            "+forward must move camera offline in-game"
         );
         assert!(
             ctrl.yaw.abs() > 1e-4,
@@ -444,6 +386,70 @@ mod tests {
             ctrl.pitch.abs() > 1e-4,
             "mouselook pitch must work without right-click"
         );
+    }
+
+    #[test]
+    fn freecam_follows_bound_actions_not_hardcoded_keys() {
+        let (mut app, cam) = freecam_test_app();
+        enter_game(&mut app);
+        let start = app.world().get::<Transform>(cam).unwrap().translation;
+
+        // `+moveright` strafes along the camera's right axis (+X at yaw 0).
+        step_with_input(&mut app, Some("+moveright"), Vec2::ZERO);
+        let after_strafe = app.world().get::<Transform>(cam).unwrap().translation;
+        assert!(after_strafe.x - start.x > 30.0, "{after_strafe:?}");
+        assert!((after_strafe.y - start.y).abs() < 1e-3);
+
+        // `+moveup` rises.
+        step_with_input(&mut app, Some("+moveup"), Vec2::ZERO);
+        let after_up = app.world().get::<Transform>(cam).unwrap().translation;
+        assert!(after_up.y - after_strafe.y > 30.0, "{after_up:?}");
+
+        // `+sprint` boosts and `+speed` (walk with `cl_run 1`) slows the same move.
+        let travel = |app: &mut App, extra: &str| {
+            let before = app.world().get::<Transform>(cam).unwrap().translation;
+            {
+                let mut state = app.world_mut().resource_mut::<InputState>();
+                state.clear_held_actions();
+                state.buttons.key_down("+forward", Some("k"));
+                state.buttons.key_down(extra, Some("j"));
+            }
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_millis(100));
+            app.update();
+            (app.world().get::<Transform>(cam).unwrap().translation - before).length()
+        };
+        let base = {
+            let before = app.world().get::<Transform>(cam).unwrap().translation;
+            step_with_input(&mut app, Some("+forward"), Vec2::ZERO);
+            (app.world().get::<Transform>(cam).unwrap().translation - before).length()
+        };
+        let sprint = travel(&mut app, "+sprint");
+        let walk = travel(&mut app, "+speed");
+        assert!(sprint > base * 2.0, "sprint {sprint} vs base {base}");
+        assert!(walk < base * 0.5, "walk {walk} vs base {base}");
+    }
+
+    #[test]
+    fn freecam_look_scales_with_sensitivity_and_m_yaw() {
+        let yaw_after = |sensitivity: f32, m_yaw: f32| {
+            let (mut app, cam) = freecam_test_app();
+            {
+                let mut settings = app.world_mut().resource_mut::<InputSettings>();
+                settings.sensitivity = sensitivity;
+                settings.m_yaw = m_yaw;
+                settings.cl_mouse_accel = 0.0;
+            }
+            enter_game(&mut app);
+            step_with_input(&mut app, None, Vec2::new(-100.0, 0.0));
+            app.world().get::<FreeCamController>(cam).unwrap().yaw
+        };
+        let base = yaw_after(1.0, 0.022);
+        // 100 counts left at `sensitivity 1`, `m_yaw 0.022` turn 2.2 degrees left.
+        assert!((base - 2.2_f32.to_radians()).abs() < 1e-4, "{base}");
+        assert!((yaw_after(3.0, 0.022) - base * 3.0).abs() < 1e-4);
+        assert!((yaw_after(1.0, 0.044) - base * 2.0).abs() < 1e-4);
     }
 
     #[test]
@@ -463,13 +469,7 @@ mod tests {
         let (mut app, cam) = freecam_test_app();
         app.init_resource::<ChangedFrames>()
             .add_systems(Update, record_changes.after(freecam_movement_system));
-        app.world_mut()
-            .resource_mut::<NextState<UiScreen>>()
-            .set(UiScreen::InGame);
-        app.world_mut()
-            .resource_mut::<InputState>()
-            .capture_gameplay_input = true;
-        app.update();
+        enter_game(&mut app);
         app.update();
         assert!(
             app.world()
@@ -478,10 +478,10 @@ mod tests {
                 .cursor_locked
         );
 
-        // Idle frames (no keys, no mouse motion) leave the controller untouched.
+        // Idle frames (no actions, no mouse motion) leave the controller untouched.
         app.world_mut().resource_mut::<ChangedFrames>().0 = 0;
         for _ in 0..3 {
-            step_with_input(&mut app, KeyCode::F24, Vec2::ZERO);
+            step_with_input(&mut app, None, Vec2::ZERO);
         }
         assert_eq!(app.world().resource::<ChangedFrames>().0, 0);
     }
@@ -505,40 +505,52 @@ mod tests {
     }
 
     #[test]
-    fn freecam_moves_and_rotates_with_gamepad_telemetry() {
+    fn freecam_moves_and_rotates_with_gamepad_axes() {
         let (mut app, cam) = freecam_test_app();
-        app.init_resource::<GamepadTelemetry>();
         let initial_tf = *app.world().get::<Transform>(cam).unwrap();
-
-        app.world_mut()
-            .resource_mut::<NextState<UiScreen>>()
-            .set(UiScreen::InGame);
-        app.world_mut()
-            .resource_mut::<InputState>()
-            .capture_gameplay_input = true;
-        app.update();
+        enter_game(&mut app);
 
         {
-            let mut tel = app.world_mut().resource_mut::<GamepadTelemetry>();
-            tel.active_entity = Some(Entity::PLACEHOLDER);
-            tel.processed_left_stick = [0.0, -1.0]; // push left stick up (SDL -Y = forward)
-            tel.processed_right_stick = [0.8, 0.0]; // push right stick right
-            tel.raw_triggers = [0.0, 0.9]; // right trigger ascends
+            let threshold = app.world().resource::<InputSettings>().joy.threshold;
+            let mut state = app.world_mut().resource_mut::<InputState>();
+            // Left stick up (SDL -Y = forward), right stick right (`j_yaw`).
+            state.joystick_axes[1] = crate::input::movement::apply_deadzone(-1.0, threshold);
+            state.joystick_axes[2] = crate::input::movement::apply_deadzone(0.8, threshold);
         }
-        app.world_mut()
-            .resource_mut::<Time>()
-            .advance_by(Duration::from_millis(100));
-        app.update();
+        step_with_input(&mut app, None, Vec2::ZERO);
 
         let tf = *app.world().get::<Transform>(cam).unwrap();
         let ctrl = app.world().get::<FreeCamController>(cam).unwrap();
         assert!(
             (tf.translation - initial_tf.translation).length() > 1.0,
-            "gamepad left stick & triggers must move freecam"
+            "gamepad left stick must move freecam"
         );
         assert!(
             ctrl.yaw.abs() > 1e-3,
             "gamepad right stick must rotate freecam yaw"
         );
+    }
+
+    #[test]
+    fn freecam_yields_camera_to_offline_pmove() {
+        let (mut app, cam) = freecam_test_app();
+        app.insert_resource(OfflinePlayer::driving_for_tests());
+        let initial_tf = *app.world().get::<Transform>(cam).unwrap();
+        enter_game(&mut app);
+        step_with_input(&mut app, Some("+forward"), Vec2::new(40.0, 10.0));
+        assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
+        assert!(
+            app.world()
+                .get::<FreeCamController>(cam)
+                .unwrap()
+                .cursor_locked
+        );
+    }
+
+    #[test]
+    fn wrap_delta_handles_yaw_wraparound() {
+        assert!((wrap_delta_deg(-179.0 - 179.0) - 2.0).abs() < 1e-4);
+        assert!((wrap_delta_deg(179.0 + 179.0) + 2.0).abs() < 1e-4);
+        assert!((wrap_delta_deg(10.0) - 10.0).abs() < 1e-6);
     }
 }
