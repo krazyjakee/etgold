@@ -369,15 +369,16 @@ pub fn calc_lean_view_origin<W: PmoveWorld + ?Sized>(
     leanf: f32,
     world: &W,
 ) -> Vec3 {
+    // `leanf` is the networked `ps->leanf` offset in units (`PM_UpdateLean`, `LEAN_MAX = 28`).
     let base_eye = origin + Vec3::new(0.0, 0.0, view_height as f32);
-    let clamped_lean = leanf.clamp(-1.0, 1.0);
+    let clamped_lean = leanf.clamp(-28.0, 28.0);
     if clamped_lean.abs() < 1e-4 {
         return base_eye;
     }
 
     let (_, right, _) = angle_vectors(view_angles);
     let flat_right = Vec3::new(right.x, right.y, 0.0).normalize_or_zero();
-    let desired_eye = base_eye + flat_right * (clamped_lean * LEAN_MAX_OFFSET);
+    let desired_eye = base_eye + flat_right * clamped_lean;
 
     let cam_mins = Vec3::splat(-4.0);
     let cam_maxs = Vec3::splat(4.0);
@@ -757,26 +758,11 @@ pub fn pm_freeze_move(ps: &mut PmovePlayerState) {
     ps.velocity = Vec3::ZERO;
 }
 
-/// Clamp `desired_angles` for pitch limits and prone yaw turn-rate clamping.
+/// `PM_UpdateViewAngles` without world collision (the prone wall check is skipped): used where
+/// only the view angles are refreshed (`cg_nopredict`, intermission).
 pub fn pm_update_view_angles(ps: &mut PmovePlayerState, input: &PmoveInput, frametime: f32) {
-    if ps.pm_type == PmType::Dead || ps.pm_type == PmType::Intermission {
-        return;
-    }
-
-    let desired = input.angles + ps.delta_angles;
-
-    if ps.eflags.contains(EntityFlags::PRONE) {
-        let max_turn = PRONE_MAX_TURN_RATE_DEG * frametime;
-        let yaw_delta = shortest_angle_delta_deg(desired.y, ps.view_angles.y);
-        let clamped_yaw_delta = yaw_delta.clamp(-max_turn, max_turn);
-        ps.view_angles.y = wrap_angle_deg(ps.view_angles.y + clamped_yaw_delta);
-        ps.view_angles.x = desired.x.clamp(-PRONE_MAX_PITCH_DEG, PRONE_MAX_PITCH_DEG);
-        ps.view_angles.z = desired.z;
-    } else {
-        ps.view_angles.x = desired.x.clamp(-89.0, 89.0);
-        ps.view_angles.y = wrap_angle_deg(desired.y);
-        ps.view_angles.z = desired.z;
-    }
+    let world = crate::clipmap::ClipMap::empty();
+    crate::bg_move::update_view_angles(ps, input, frametime, &world, MASK_PLAYERSOLID);
 }
 
 /// Shortest signed angular difference `target - current` in degrees, normalized to `(-180, 180]`.

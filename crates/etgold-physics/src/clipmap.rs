@@ -1,11 +1,12 @@
 //! Exact native Z-up id Tech 3 / W:ET BSP ClipMap (`CM_BoxTrace`, `CM_TransformedBoxTrace`,
-//! `CM_PointContents`, `CM_TempBoxModel`).
+//! `CM_PointContents`, `CM_TempBoxModel`), including ET's capsule traces (`capsule = qtrue`:
+//! `trap_TraceCapsule`, `trap_CM_CapsuleTrace`, `trap_CM_TransformedCapsuleTrace`).
 
 use etgold_bsp::{BspMap, FaceType};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::contents::{ENTITYNUM_NONE, ENTITYNUM_WORLD, SURF_NONSOLID, SURFACE_CLIP_EPSILON};
+use crate::contents::{CONTENTS_BODY, ENTITYNUM_NONE, ENTITYNUM_WORLD, SURFACE_CLIP_EPSILON};
 use crate::patch_collide::{DEFAULT_COLLISION_PATCH_SUBDIVISIONS, PatchCollide};
 
 /// Result of a swept box/ray trace matching id Tech 3 `trace_t`.
@@ -155,6 +156,52 @@ struct ClipModel {
     leaf: ClipLeaf,
 }
 
+/// `RADIUS_EPSILON` from `cm_trace.c`: extra radius used when solving capsule/sphere and
+/// capsule/cylinder intersections.
+pub const RADIUS_EPSILON: f32 = 1.0;
+
+/// Oriented capsule description matching id Tech 3 / ET `sphere_t` (`cm_local.h`).
+///
+/// The capsule is the set of points within `radius` of the segment
+/// `[center - offset, center + offset]`; for an upright capsule
+/// `offset = (0, 0, halfheight - radius)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TraceSphere {
+    /// Sphere radius (`min(halfwidth, halfheight)` of the symmetric box).
+    pub radius: f32,
+    /// Half height of the capsule (`size[1][2]` of the symmetric box).
+    pub half_height: f32,
+    /// Offset from the capsule centre to the centre of the top sphere (bottom sphere is `-offset`).
+    pub offset: Vec3,
+}
+
+impl TraceSphere {
+    /// Upright capsule for a symmetric box with half sizes `size_maxs` (`CM_Trace` default sphere):
+    /// `radius = min(size[1][0], size[1][2])`, `offset = (0, 0, size[1][2] - radius)`.
+    #[must_use]
+    pub fn from_symmetric_size(size_maxs: Vec3) -> Self {
+        let radius = if size_maxs.x > size_maxs.z {
+            size_maxs.z
+        } else {
+            size_maxs.x
+        };
+        Self {
+            radius,
+            half_height: size_maxs.z,
+            offset: Vec3::new(0.0, 0.0, size_maxs.z - radius),
+        }
+    }
+}
+
+/// How `CM_Trace` sweeps the volume: plain box, default upright capsule, or an explicit
+/// (possibly rotated) sphere from `CM_TransformedBoxTrace`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SphereMode {
+    Box,
+    Capsule,
+    Explicit(TraceSphere),
+}
+
 /// Per-trace working state (stack-allocated, zero heap allocations in common cases).
 pub(crate) struct TraceWork {
     pub(crate) start: Vec3,
@@ -166,12 +213,28 @@ pub(crate) struct TraceWork {
     offsets: [Vec3; 8],
     pub(crate) is_point: bool,
     brush_mask: u32,
+    /// Capsule used instead of the box when set (`tw->sphere.use`).
+    pub(crate) sphere: Option<TraceSphere>,
+    /// `tw->maxOffset = size[1][0] + size[1][1] + size[1][2]`: `CM_TraceThroughTree` expands
+    /// every non-axial node plane by this (not by the projected extents).
+    pub(crate) max_offset: f32,
 }
 
 impl TraceWork {
     fn new(start: Vec3, end: Vec3, size_mins: Vec3, size_maxs: Vec3, brush_mask: u32) -> Self {
+        Self::with_sphere(start, end, size_mins, size_maxs, brush_mask, None)
+    }
+
+    fn with_sphere(
+        start: Vec3,
+        end: Vec3,
+        size_mins: Vec3,
+        size_maxs: Vec3,
+        brush_mask: u32,
+        sphere: Option<TraceSphere>,
+    ) -> Self {
         let is_point = size_mins == Vec3::ZERO && size_maxs == Vec3::ZERO;
-        let extents = Vec3::new(
+        let mut extents = Vec3::new(
             (-size_mins.x).max(size_maxs.x),
             (-size_mins.y).max(size_maxs.y),
             (-size_mins.z).max(size_maxs.z),
@@ -198,8 +261,21 @@ impl TraceWork {
             );
         }
 
-        let bounds_mins = start.min(end) + size_mins - Vec3::splat(1.0);
-        let bounds_maxs = start.max(end) + size_maxs + Vec3::splat(1.0);
+        let (bounds_mins, bounds_maxs) = if let Some(s) = sphere {
+            // `CM_CalcTraceBounds` capsule branch (conservative: whole sweep, +1 epsilon).
+            let half = s.offset.abs() + Vec3::splat(s.radius);
+            // Tree traversal / broadphase must enclose both the box and the capsule.
+            extents = extents.max(half);
+            (
+                start.min(end) - half - Vec3::splat(1.0),
+                start.max(end) + half + Vec3::splat(1.0),
+            )
+        } else {
+            (
+                start.min(end) + size_mins - Vec3::splat(1.0),
+                start.max(end) + size_maxs + Vec3::splat(1.0),
+            )
+        };
 
         Self {
             start,
@@ -210,12 +286,47 @@ impl TraceWork {
             offsets,
             is_point,
             brush_mask,
+            sphere,
+            max_offset: size_maxs.x + size_maxs.y + size_maxs.z,
         }
     }
 
     #[inline]
     pub(crate) fn offset_for_plane(&self, plane: &ClipPlane) -> Vec3 {
         self.offsets[(plane.signbits & 7) as usize]
+    }
+
+    /// Expanded plane distance and the (possibly capsule-offset) start/end points to test against
+    /// `plane`, exactly as `CM_TraceThroughBrush` / `CM_TestBoxInBrush` / patch facets do:
+    ///
+    /// - box: `dist = plane.dist - offsets[signbits]·normal`, points are `tw.start`/`tw.end`;
+    /// - capsule: `dist = plane.dist + sphere.radius`, points are shifted by `∓sphere.offset`
+    ///   (the capsule end closest to the plane, chosen by `sign(normal·offset)`).
+    #[inline]
+    pub(crate) fn plane_clip(
+        &self,
+        normal: Vec3,
+        plane_dist: f32,
+        signbits: u8,
+    ) -> (f32, Vec3, Vec3) {
+        if let Some(s) = self.sphere {
+            let dist = plane_dist + s.radius;
+            let t = normal.dot(s.offset);
+            if t > 0.0 {
+                (dist, self.start - s.offset, self.end - s.offset)
+            } else {
+                (dist, self.start + s.offset, self.end + s.offset)
+            }
+        } else {
+            let dist = plane_dist - self.offsets[(signbits & 7) as usize].dot(normal);
+            (dist, self.start, self.end)
+        }
+    }
+
+    /// [`Self::plane_clip`] for a [`ClipPlane`].
+    #[inline]
+    pub(crate) fn clip_plane(&self, plane: &ClipPlane) -> (f32, Vec3, Vec3) {
+        self.plane_clip(plane.normal, plane.dist, plane.signbits)
     }
 }
 
@@ -356,10 +467,15 @@ impl ClipMap {
             })
             .collect();
 
-        // Generate PatchCollide facets for every solid FaceType::Patch surface and map face -> patch index.
+        // `CMod_LoadPatches`: build a `CM_GeneratePatchCollide` structure for every
+        // FaceType::Patch surface from its raw control points (`firstVert`, `patchWidth x
+        // patchHeight`) and map face -> patch index. The engine uses adaptive subdivision, so
+        // `patch_subdivisions` is ignored. SURF_NONSOLID patches are NOT skipped (the engine
+        // only filters on `patch->contents & tw->contents` at trace time); contents == 0
+        // patches can never pass that filter, so they are skipped here as a pure optimisation.
+        let _ = patch_subdivisions;
         let mut patches = Vec::new();
         let mut face_to_patch: Vec<Option<usize>> = vec![None; bsp.faces.len()];
-        let subdivisions = patch_subdivisions.max(1);
 
         for (face_idx, face) in bsp.faces.iter().enumerate() {
             if face.face_type != FaceType::Patch {
@@ -373,22 +489,32 @@ impl ClipMap {
             };
             let surface_flags = shader.surface_flags as u32;
             let contents = shader.content_flags as u32;
-            if contents == 0 || (surface_flags & SURF_NONSOLID) != 0 {
+            if contents == 0 {
                 continue;
             }
 
-            if let Ok(mesh) = bsp.tessellate_face(face_idx, subdivisions) {
-                let positions: Vec<Vec3> = mesh.vertices.iter().map(|v| v.position).collect();
-                if let Some(patch) = PatchCollide::from_indexed_triangles(
-                    &positions,
-                    &mesh.indices,
-                    contents,
-                    surface_flags,
-                ) {
-                    let patch_idx = patches.len();
-                    patches.push(patch);
-                    face_to_patch[face_idx] = Some(patch_idx);
-                }
+            let (Ok(width), Ok(height), Ok(first_vert)) = (
+                usize::try_from(face.patch_width),
+                usize::try_from(face.patch_height),
+                usize::try_from(face.first_vert),
+            ) else {
+                continue;
+            };
+            let Some(control_verts) = width
+                .checked_mul(height)
+                .and_then(|count| first_vert.checked_add(count))
+                .and_then(|end| bsp.draw_verts.get(first_vert..end))
+            else {
+                continue;
+            };
+            let points: Vec<Vec3> = control_verts.iter().map(|v| v.position).collect();
+
+            if let Some(patch) =
+                PatchCollide::from_control_points(&points, width, height, contents, surface_flags)
+            {
+                let patch_idx = patches.len();
+                patches.push(patch);
+                face_to_patch[face_idx] = Some(patch_idx);
             }
         }
 
@@ -542,6 +668,56 @@ impl ClipMap {
         model_idx: usize,
         brush_mask: u32,
     ) -> TraceResult {
+        self.trace_internal(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            brush_mask,
+            SphereMode::Box,
+        )
+    }
+
+    /// Sweep the capsule fitted to `[mins, maxs]` from `start` to `end` against `model_idx`
+    /// (`0` = worldspawn BSP tree, `1..` = inline brush submodels) filtering by `brush_mask`.
+    ///
+    /// Exact native Z-up port of ET `CM_BoxTrace(..., capsule = qtrue)` (`trap_CM_CapsuleTrace`):
+    /// the box is symmetrized around its centre and replaced by an upright capsule with
+    /// `radius = min(halfwidth, halfheight)` and sphere centres at `±(halfheight - radius)`.
+    #[must_use]
+    pub fn capsule_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+    ) -> TraceResult {
+        self.trace_internal(
+            start,
+            end,
+            mins,
+            maxs,
+            model_idx,
+            brush_mask,
+            SphereMode::Capsule,
+        )
+    }
+
+    /// Shared `CM_Trace` body for box, capsule and explicit-sphere (transformed) traces.
+    #[allow(clippy::too_many_arguments)]
+    fn trace_internal(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+        sphere_mode: SphereMode,
+    ) -> TraceResult {
         let mut trace = TraceResult::clear(end);
         if brush_mask == 0 {
             return trace;
@@ -553,7 +729,12 @@ impl ClipMap {
         let size_maxs = maxs - offset;
         let tw_start = start + offset;
         let tw_end = end + offset;
-        let tw = TraceWork::new(tw_start, tw_end, size_mins, size_maxs, brush_mask);
+        let sphere = match sphere_mode {
+            SphereMode::Box => None,
+            SphereMode::Capsule => Some(TraceSphere::from_symmetric_size(size_maxs)),
+            SphereMode::Explicit(s) => Some(s),
+        };
+        let tw = TraceWork::with_sphere(tw_start, tw_end, size_mins, size_maxs, brush_mask, sphere);
 
         let mut visited_brushes = VisitedSet::new();
         let mut visited_patches = VisitedSet::new();
@@ -652,6 +833,48 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> TraceResult {
+        self.transformed_trace_internal(
+            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, false,
+        )
+    }
+
+    /// Sweep the capsule fitted to `[mins, maxs]` against a translated and rotated inline brush
+    /// model (`*1`, `*2`, ...).
+    ///
+    /// Exact native Z-up port of ET `CM_TransformedBoxTrace(..., capsule = qtrue)`
+    /// (`trap_CM_TransformedCapsuleTrace`): the capsule's sphere offset is rotated into the
+    /// model frame together with the trace line.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn transformed_capsule_trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> TraceResult {
+        self.transformed_trace_internal(
+            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transformed_trace_internal(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        capsule: bool,
+    ) -> TraceResult {
         // Shift into symmetric box space around the model's world origin.
         let offset = (mins + maxs) * 0.5;
         let sym_mins = mins - offset;
@@ -681,7 +904,31 @@ impl ClipMap {
             (rel_start, rel_end)
         };
 
-        let mut trace = self.box_trace(start_l, end_l, sym_mins, sym_maxs, model_idx, brush_mask);
+        let sphere_mode = if capsule {
+            // `sphere.radius = min(halfwidth, halfheight)`, `t = halfheight - radius`; the
+            // offset is rotated with `CreateRotationMatrix` rows (forward, left, up):
+            // `offset = (matrix[0][2] * t, -matrix[1][2] * t, matrix[2][2] * t)`.
+            let mut sphere = TraceSphere::from_symmetric_size(sym_maxs);
+            let t = sphere.half_height - sphere.radius;
+            sphere.offset = if rotated {
+                Vec3::new(forward.z * t, -left.z * t, up.z * t)
+            } else {
+                Vec3::new(0.0, 0.0, t)
+            };
+            SphereMode::Explicit(sphere)
+        } else {
+            SphereMode::Box
+        };
+
+        let mut trace = self.trace_internal(
+            start_l,
+            end_l,
+            sym_mins,
+            sym_maxs,
+            model_idx,
+            brush_mask,
+            sphere_mode,
+        );
 
         if trace.fraction == 1.0 {
             trace.end_pos = end;
@@ -859,6 +1106,170 @@ impl ClipMap {
         trace
     }
 
+    /// Sweep the capsule fitted to `[mins, maxs]` from `start` to `end` against a dynamic
+    /// axis-aligned temp box at `box_origin` with local bounds `[box_mins, box_maxs]`.
+    ///
+    /// Exact native Z-up port of ET `CM_TransformedBoxTrace(BOX_MODEL_HANDLE, capsule = qtrue)`
+    /// as used by `trap_TraceCapsule` / `CG_ClipMoveToEntities(capsule)` against players and
+    /// other box entities: the trace runs in box-local space through the 6-sided temp box brush
+    /// using the capsule branch of `CM_TraceThroughBrush`; position tests use
+    /// `CM_TestBoxInBrush`, whose only test for the all-axial box brush is the capsule's trace
+    /// bounds against the brush bounds.
+    ///
+    /// `plane_dist` is returned in world space (like [`Self::trace_temp_box`]).
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn trace_temp_box_capsule(
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        box_origin: Vec3,
+        box_mins: Vec3,
+        box_maxs: Vec3,
+        contents: u32,
+    ) -> TraceResult {
+        let mut trace = TraceResult::clear(end);
+        if contents == 0 {
+            return trace;
+        }
+
+        let offset = (mins + maxs) * 0.5;
+        let size_mins = mins - offset;
+        let size_maxs = maxs - offset;
+        let start_l = start + offset - box_origin;
+        let end_l = end + offset - box_origin;
+        let sphere = TraceSphere::from_symmetric_size(size_maxs);
+
+        if start_l == end_l {
+            // `CM_CalcTraceBounds(tw, qfalse)` capsule branch, then the axial bounds rejection of
+            // `CM_TestBoxInBrush` (the temp box brush has no non-axial sides).
+            let (lo, hi) =
+                et_calc_trace_bounds(start_l, end_l, size_mins, size_maxs, Some(sphere), false);
+            if lo.x > box_maxs.x
+                || lo.y > box_maxs.y
+                || lo.z > box_maxs.z
+                || hi.x < box_mins.x
+                || hi.y < box_mins.y
+                || hi.z < box_mins.z
+            {
+                return trace;
+            }
+            trace.start_solid = true;
+            trace.all_solid = true;
+            trace.fraction = 0.0;
+            trace.contents = contents;
+            trace.end_pos = start;
+            return trace;
+        }
+
+        let tw =
+            TraceWork::with_sphere(start_l, end_l, size_mins, size_maxs, contents, Some(sphere));
+        let planes = temp_box_planes(box_mins, box_maxs);
+        if let Some(plane) = sweep_convex_planes(&tw, &planes, contents, &mut trace) {
+            trace.plane_normal = plane.normal;
+            trace.plane_dist = plane.dist + plane.normal.dot(box_origin);
+        }
+
+        trace.end_pos = if trace.fraction == 1.0 {
+            end
+        } else {
+            start + (end - start) * trace.fraction
+        };
+        trace
+    }
+
+    /// Sweep `[mins, maxs]` (as a capsule when `trace_capsule`, else as a box) from `start` to
+    /// `end` against a temp *capsule* model (`CM_TempBoxModel(mins, maxs, qtrue)`, i.e. an
+    /// `SVF_CAPSULE` entity) at `capsule_origin` with local bounds `[capsule_mins, capsule_maxs]`.
+    ///
+    /// Exact native Z-up port of the `CAPSULE_MODEL_HANDLE` paths of ET `CM_Trace`:
+    /// `CM_TraceCapsuleThroughCapsule` / `CM_TestCapsuleInCapsule` for capsule traces and
+    /// `CM_TraceBoundingBoxThroughCapsule` / `CM_TestBoundingBoxInCapsule` for box traces
+    /// (including the reference's culling quirks). `box_contents` is the temp box brush
+    /// contents used by the box-vs-capsule path (`CONTENTS_BODY` in the engine).
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn trace_temp_capsule(
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        capsule_origin: Vec3,
+        capsule_mins: Vec3,
+        capsule_maxs: Vec3,
+        brush_mask: u32,
+        box_contents: u32,
+        trace_capsule: bool,
+    ) -> TraceResult {
+        let mut trace = TraceResult::clear(end);
+
+        let offset = (mins + maxs) * 0.5;
+        let size_mins = mins - offset;
+        let size_maxs = maxs - offset;
+        let start_l = start + offset - capsule_origin;
+        let end_l = end + offset - capsule_origin;
+        let position_test = start_l == end_l;
+        let tracer = TraceSphere::from_symmetric_size(size_maxs);
+
+        if trace_capsule {
+            if position_test {
+                test_capsule_in_capsule(start_l, &tracer, capsule_mins, capsule_maxs, &mut trace);
+            } else {
+                let (lo, hi) =
+                    et_calc_trace_bounds(start_l, end_l, size_mins, size_maxs, Some(tracer), true);
+                trace_capsule_through_capsule(
+                    start_l,
+                    end_l,
+                    &tracer,
+                    (lo, hi),
+                    capsule_mins,
+                    capsule_maxs,
+                    capsule_origin,
+                    &mut trace,
+                );
+            }
+        } else if (box_contents & brush_mask) != 0 {
+            if position_test {
+                // `CM_TestBoundingBoxInCapsule`: the trace bounds (box branch, computed before
+                // the start is shifted) are tested against a temp box of the tracer's own size;
+                // the box brush has only axial sides, so nothing else is tested.
+                let (lo, hi) =
+                    et_calc_trace_bounds(start_l, end_l, size_mins, size_maxs, None, false);
+                let outside = lo.x > size_maxs.x
+                    || lo.y > size_maxs.y
+                    || lo.z > size_maxs.z
+                    || hi.x < size_mins.x
+                    || hi.y < size_mins.y
+                    || hi.z < size_mins.z;
+                if !outside {
+                    trace.start_solid = true;
+                    trace.all_solid = true;
+                    trace.fraction = 0.0;
+                    trace.contents = box_contents;
+                }
+            } else {
+                trace_bounding_box_through_capsule(
+                    start_l,
+                    end_l,
+                    size_mins,
+                    size_maxs,
+                    capsule_mins,
+                    capsule_maxs,
+                    box_contents,
+                    &mut trace,
+                );
+            }
+        }
+
+        trace.end_pos = if trace.fraction == 1.0 {
+            end
+        } else {
+            start + (end - start) * trace.fraction
+        };
+        trace
+    }
+
     // -----------------------------------------------------------------------
     // Internal BSP tree traversal & convex brush tests
     // -----------------------------------------------------------------------
@@ -967,11 +1378,7 @@ impl ClipMap {
         } else {
             let d1 = plane.normal.dot(p1) - plane.dist;
             let d2 = plane.normal.dot(p2) - plane.dist;
-            let off = if tw.is_point {
-                0.0
-            } else {
-                tw.extents.dot(plane.normal.abs())
-            };
+            let off = if tw.is_point { 0.0 } else { tw.max_offset };
             (d1, d2, off)
         };
 
@@ -1005,27 +1412,34 @@ impl ClipMap {
             return;
         }
 
-        // Segment straddles the splitting plane: visit the near side first, then far side.
+        // Put the crosspoint SURFACE_CLIP_EPSILON on the near side (`CM_TraceThroughTree`):
+        // `frac` bounds the near-side recursion, `frac2` starts the far-side one.
         let (side, frac, frac2) = if t1 < t2 {
             let idist = 1.0 / (t1 - t2);
             (
                 1_usize,
-                ((t1 + offset + SURFACE_CLIP_EPSILON) * idist).clamp(0.0, 1.0),
-                ((t1 - offset - SURFACE_CLIP_EPSILON) * idist).clamp(0.0, 1.0),
+                (t1 - offset + SURFACE_CLIP_EPSILON) * idist,
+                (t1 + offset + SURFACE_CLIP_EPSILON) * idist,
             )
         } else if t1 > t2 {
             let idist = 1.0 / (t1 - t2);
             (
                 0_usize,
-                ((t1 - offset - SURFACE_CLIP_EPSILON) * idist).clamp(0.0, 1.0),
-                ((t1 + offset + SURFACE_CLIP_EPSILON) * idist).clamp(0.0, 1.0),
+                (t1 + offset + SURFACE_CLIP_EPSILON) * idist,
+                (t1 - offset - SURFACE_CLIP_EPSILON) * idist,
             )
         } else {
-            (0_usize, 0.0, 1.0)
+            (0_usize, 1.0, 0.0)
         };
+        let frac = frac.clamp(0.0, 1.0);
+        let frac2 = frac2.clamp(0.0, 1.0);
 
-        let midf = p1f + (p2f - p1f) * frac2;
-        let mid = p1 + (p2 - p1) * frac2;
+        let midf = p1f + (p2f - p1f) * frac;
+        let mid = Vec3::new(
+            p1.x + frac * (p2.x - p1.x),
+            p1.y + frac * (p2.y - p1.y),
+            p1.z + frac * (p2.z - p1.z),
+        );
         self.trace_through_tree(
             node.children[side],
             p1f,
@@ -1038,8 +1452,12 @@ impl ClipMap {
             visited_patches,
         );
 
-        let midf2 = p1f + (p2f - p1f) * frac;
-        let mid2 = p1 + (p2 - p1) * frac;
+        let midf2 = p1f + (p2f - p1f) * frac2;
+        let mid2 = Vec3::new(
+            p1.x + frac2 * (p2.x - p1.x),
+            p1.y + frac2 * (p2.y - p1.y),
+            p1.z + frac2 * (p2.z - p1.z),
+        );
         self.trace_through_tree(
             node.children[side ^ 1],
             midf2,
@@ -1080,11 +1498,13 @@ impl ClipMap {
             return;
         };
 
+        // `CM_PositionTest` gathers leaves with `BoxOnPlaneSide` on the box grown by 1 unit
+        // per axis, i.e. a half-extent of `(extents + 1)·|n|` along the plane normal.
         let dist = plane.signed_distance(tw.start);
         let offset = if plane.plane_type < 3 {
             tw.extents[plane.plane_type as usize]
         } else {
-            tw.extents.dot(plane.normal.abs())
+            (tw.extents + Vec3::ONE).dot(plane.normal.abs()) - 1.0
         };
 
         if dist >= -offset - 1.0 {
@@ -1208,8 +1628,10 @@ impl ClipMap {
             let Some(plane) = self.planes.get(side.plane_num) else {
                 return;
             };
-            let dist = plane.dist - tw.offset_for_plane(plane).dot(plane.normal);
-            let d1 = tw.start.dot(plane.normal) - dist;
+            // Box: expand by the corner offset; capsule: expand by the radius and test the
+            // capsule end closest to the plane (`CM_TestBoxInBrush` sphere branch).
+            let (dist, startp, _) = tw.clip_plane(plane);
+            let d1 = startp.dot(plane.normal) - dist;
             if d1 > 0.0 {
                 return;
             }
@@ -1248,10 +1670,11 @@ impl ClipMap {
                 return;
             };
 
-            // Expand brush plane outward by the box's half-extents along this normal.
-            let dist = plane.dist - tw.offset_for_plane(plane).dot(plane.normal);
-            let d1 = tw.start.dot(plane.normal) - dist;
-            let d2 = tw.end.dot(plane.normal) - dist;
+            // Expand brush plane outward by the box's half-extents along this normal, or by the
+            // capsule radius with the closest capsule end (`CM_TraceThroughBrush` sphere branch).
+            let (dist, startp, endp) = tw.clip_plane(plane);
+            let d1 = startp.dot(plane.normal) - dist;
+            let d2 = endp.dot(plane.normal) - dist;
 
             if d2 > 0.0 {
                 getout = true;
@@ -1339,6 +1762,539 @@ fn compute_brush_axial_bounds(sides: &[ClipBrushSide], planes: &[ClipPlane]) -> 
     (mins, maxs)
 }
 
+// ---------------------------------------------------------------------------
+// Capsule helpers (ET `cm_trace.c`)
+// ---------------------------------------------------------------------------
+
+/// The 6 sides of the temp box brush in `CM_InitBoxHull` order (`+X, -X, +Y, -Y, +Z, -Z`).
+fn temp_box_planes(mins: Vec3, maxs: Vec3) -> [ClipPlane; 6] {
+    [
+        ClipPlane::new(Vec3::X, maxs.x),
+        ClipPlane::new(-Vec3::X, -mins.x),
+        ClipPlane::new(Vec3::Y, maxs.y),
+        ClipPlane::new(-Vec3::Y, -mins.y),
+        ClipPlane::new(Vec3::Z, maxs.z),
+        ClipPlane::new(-Vec3::Z, -mins.z),
+    ]
+}
+
+/// `CM_TraceThroughBrush` against an explicit convex plane set (box or capsule per `tw`).
+///
+/// Returns the clip plane when the trace fraction was lowered.
+fn sweep_convex_planes(
+    tw: &TraceWork,
+    planes: &[ClipPlane],
+    contents: u32,
+    trace: &mut TraceResult,
+) -> Option<ClipPlane> {
+    let mut enter_frac = -1.0_f32;
+    let mut leave_frac = 1.0_f32;
+    let mut clip_plane: Option<ClipPlane> = None;
+    let mut getout = false;
+    let mut startout = false;
+
+    for plane in planes {
+        let (dist, startp, endp) = tw.clip_plane(plane);
+        let d1 = startp.dot(plane.normal) - dist;
+        let d2 = endp.dot(plane.normal) - dist;
+
+        if d2 > 0.0 {
+            getout = true;
+        }
+        if d1 > 0.0 {
+            startout = true;
+        }
+        if d1 > 0.0 && (d2 >= SURFACE_CLIP_EPSILON || d2 >= d1) {
+            return None;
+        }
+        if d1 <= 0.0 && d2 <= 0.0 {
+            continue;
+        }
+        if d1 > d2 {
+            let f = ((d1 - SURFACE_CLIP_EPSILON) / (d1 - d2)).max(0.0);
+            if f > enter_frac {
+                enter_frac = f;
+                clip_plane = Some(*plane);
+            }
+        } else {
+            let f = ((d1 + SURFACE_CLIP_EPSILON) / (d1 - d2)).min(1.0);
+            if f < leave_frac {
+                leave_frac = f;
+            }
+        }
+    }
+
+    if !startout {
+        trace.start_solid = true;
+        if !getout {
+            trace.all_solid = true;
+            trace.fraction = 0.0;
+            trace.contents = contents;
+        }
+        return None;
+    }
+
+    if enter_frac < leave_frac && enter_frac > -1.0 && enter_frac < trace.fraction {
+        trace.fraction = enter_frac.max(0.0);
+        trace.surface_flags = 0;
+        trace.contents = contents;
+        return clip_plane;
+    }
+    None
+}
+
+/// `CM_CalcTraceBounds` at `trace.fraction == 1` (`tw->dir = end - start`; zero for position
+/// tests, where `tw->dir` stays cleared).
+fn et_calc_trace_bounds(
+    start: Vec3,
+    end: Vec3,
+    size_mins: Vec3,
+    size_maxs: Vec3,
+    sphere: Option<TraceSphere>,
+    expand: bool,
+) -> (Vec3, Vec3) {
+    let dir = if start == end {
+        Vec3::ZERO
+    } else {
+        end - start
+    };
+    let axis = |s: f32, e: f32, d: f32, smin: f32, smax: f32, off: f32| -> (f32, f32) {
+        // `start + trace.fraction * dir` with `fraction == 1`.
+        let moved = s + d;
+        if let Some(sp) = sphere {
+            let off = off.abs();
+            if s < e {
+                (s - off - sp.radius, moved + off + sp.radius)
+            } else {
+                (moved - off - sp.radius, s + off + sp.radius)
+            }
+        } else if s < e {
+            (s + smin, moved + smax)
+        } else {
+            (moved + smin, s + smax)
+        }
+    };
+    let off = sphere.map_or(Vec3::ZERO, |sp| sp.offset);
+    let (lx, hx) = axis(start.x, end.x, dir.x, size_mins.x, size_maxs.x, off.x);
+    let (ly, hy) = axis(start.y, end.y, dir.y, size_mins.y, size_maxs.y, off.y);
+    let (lz, hz) = axis(start.z, end.z, dir.z, size_mins.z, size_maxs.z, off.z);
+    let mut lo = Vec3::new(lx, ly, lz);
+    let mut hi = Vec3::new(hx, hy, hz);
+    if expand {
+        lo -= Vec3::splat(1.0);
+        hi += Vec3::splat(1.0);
+    }
+    (lo, hi)
+}
+
+/// `vec3_norm`: normalize in place (unless zero length) and return the original length.
+fn vec3_norm(v: &mut Vec3) -> f32 {
+    let length = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+    if length != 0.0 {
+        let ilength = 1.0 / length;
+        *v *= ilength;
+    }
+    length
+}
+
+/// `SquareRootFloat`: `number * Q_rsqrt(number)` with two Newton iterations.
+fn square_root_float(number: f32) -> f32 {
+    const F: f32 = 1.5;
+    let x = number * 0.5;
+    let i = 0x5f37_59df_i32.wrapping_sub((number.to_bits() as i32) >> 1);
+    let mut y = f32::from_bits(i as u32);
+    y *= F - (x * y * y);
+    y *= F - (x * y * y);
+    number * y
+}
+
+/// `CM_DistanceFromLineSquared`: squared distance from `p` to the segment `[lp1, lp2]`
+/// (`dir` is the normalized segment direction).
+fn distance_from_line_squared(p: Vec3, lp1: Vec3, lp2: Vec3, dir: Vec3) -> f32 {
+    // CM_ProjectPointOntoVector
+    let proj = lp1 + dir * (p - lp1).dot(dir);
+    let axes = [
+        (proj.x, lp1.x, lp2.x),
+        (proj.y, lp1.y, lp2.y),
+        (proj.z, lp1.z, lp2.z),
+    ];
+    for (pj, a, b) in axes {
+        // The projection lies outside the segment on this axis: use the nearest end point.
+        if (pj > a && pj > b) || (pj < a && pj < b) {
+            let t = if (pj - a).abs() < (pj - b).abs() {
+                p - lp1
+            } else {
+                p - lp2
+            };
+            return t.length_squared();
+        }
+    }
+    (p - proj).length_squared()
+}
+
+/// `CM_TraceThroughSphere`: first intersection of the segment `start -> end` with the sphere at
+/// `origin` (model-local); the hit plane distance is converted with `model_origin`.
+fn trace_through_sphere(
+    trace: &mut TraceResult,
+    model_origin: Vec3,
+    origin: Vec3,
+    radius: f32,
+    start: Vec3,
+    end: Vec3,
+) {
+    let r2 = radius * radius;
+
+    // If inside the sphere.
+    if (start - origin).length_squared() < r2 {
+        trace.fraction = 0.0;
+        trace.start_solid = true;
+        if (end - origin).length_squared() < r2 {
+            trace.all_solid = true;
+        }
+        return;
+    }
+
+    let mut dir = end - start;
+    let length = vec3_norm(&mut dir);
+
+    let l1 = distance_from_line_squared(origin, start, end, dir);
+    let l2 = (end - origin).length_squared();
+    // No intersection with the sphere and the end point is at least an epsilon away.
+    let re = radius + SURFACE_CLIP_EPSILON;
+    if l1 >= r2 && l2 > re * re {
+        return;
+    }
+
+    let v1 = start - origin;
+    let b = 2.0 * (dir.x * v1.x + dir.y * v1.y + dir.z * v1.z);
+    let rr = radius + RADIUS_EPSILON;
+    let c = v1.x * v1.x + v1.y * v1.y + v1.z * v1.z - rr * rr;
+
+    let d = b * b - 4.0 * c;
+    if d > 0.0 {
+        let sqrtd = square_root_float(d);
+        let mut fraction = (-b - sqrtd) * 0.5;
+        if fraction < 0.0 {
+            fraction = 0.0;
+        } else {
+            fraction /= length;
+        }
+        if fraction < trace.fraction {
+            trace.fraction = fraction;
+            let mut intersection = start + (end - start) * fraction;
+            let scale = 1.0 / rr;
+            let normal = (intersection - origin) * scale;
+            trace.plane_normal = normal;
+            intersection += model_origin;
+            trace.plane_dist = normal.dot(intersection);
+            trace.contents = CONTENTS_BODY;
+        }
+    }
+}
+
+/// `CM_TraceThroughVerticalCylinder`: first intersection of the segment with the vertical
+/// cylinder at `origin` extending `half_height` above and below it (model-local).
+#[allow(clippy::too_many_arguments)]
+fn trace_through_vertical_cylinder(
+    trace: &mut TraceResult,
+    model_origin: Vec3,
+    origin: Vec3,
+    radius: f32,
+    half_height: f32,
+    start: Vec3,
+    end: Vec3,
+) {
+    let r2 = radius * radius;
+    let start2d = Vec3::new(start.x, start.y, 0.0);
+    let end2d = Vec3::new(end.x, end.y, 0.0);
+    let org2d = Vec3::new(origin.x, origin.y, 0.0);
+
+    // If between lower and upper cylinder bounds.
+    if start.z <= origin.z + half_height && start.z >= origin.z - half_height {
+        // If inside the cylinder.
+        if (start2d - org2d).length_squared() < r2 {
+            trace.fraction = 0.0;
+            trace.start_solid = true;
+            if (end2d - org2d).length_squared() < r2 {
+                trace.all_solid = true;
+            }
+            return;
+        }
+    }
+
+    let mut dir = end2d - start2d;
+    let length = vec3_norm(&mut dir);
+
+    let l1 = distance_from_line_squared(org2d, start2d, end2d, dir);
+    let l2 = (end2d - org2d).length_squared();
+    let re = radius + SURFACE_CLIP_EPSILON;
+    if l1 >= r2 && l2 > re * re {
+        return;
+    }
+
+    let v1 = start - origin;
+    let b = 2.0 * (v1.x * dir.x + v1.y * dir.y);
+    let rr = radius + RADIUS_EPSILON;
+    let c = v1.x * v1.x + v1.y * v1.y - rr * rr;
+
+    let d = b * b - 4.0 * c;
+    if d > 0.0 {
+        let sqrtd = square_root_float(d);
+        let mut fraction = (-b - sqrtd) * 0.5;
+        if fraction < 0.0 {
+            fraction = 0.0;
+        } else {
+            fraction /= length;
+        }
+        if fraction < trace.fraction {
+            let mut intersection = start + (end - start) * fraction;
+            // If the intersection is between the cylinder lower and upper bound.
+            if intersection.z <= origin.z + half_height && intersection.z >= origin.z - half_height
+            {
+                trace.fraction = fraction;
+                let mut radial = intersection - origin;
+                radial.z = 0.0;
+                let scale = 1.0 / rr;
+                let normal = radial * scale;
+                trace.plane_normal = normal;
+                intersection += model_origin;
+                trace.plane_dist = normal.dot(intersection);
+                trace.contents = CONTENTS_BODY;
+            }
+        }
+    }
+}
+
+/// Upright capsule `(centre, radius, half_height, offs)` fitted to the temp capsule model bounds
+/// (`radius = min(halfwidth, halfheight)`, sphere centres at `centre.z ± offs`).
+fn capsule_model_shape(mins: Vec3, maxs: Vec3) -> (Vec3, f32, f32, f32) {
+    let offset = (mins + maxs) * 0.5;
+    let sym_maxs = maxs - offset;
+    let half_width = sym_maxs.x;
+    let half_height = sym_maxs.z;
+    let radius = if half_width > half_height {
+        half_height
+    } else {
+        half_width
+    };
+    (offset, radius, half_height, half_height - radius)
+}
+
+/// `CM_TraceCapsuleThroughCapsule` (not rotated). `bounds` are the expanded capsule trace bounds.
+#[allow(clippy::too_many_arguments)]
+fn trace_capsule_through_capsule(
+    start: Vec3,
+    end: Vec3,
+    sphere: &TraceSphere,
+    bounds: (Vec3, Vec3),
+    mins: Vec3,
+    maxs: Vec3,
+    model_origin: Vec3,
+    trace: &mut TraceResult,
+) {
+    let (lo, hi) = bounds;
+    // Test trace bounds vs. capsule bounds.
+    if lo.x > maxs.x + RADIUS_EPSILON
+        || lo.y > maxs.y + RADIUS_EPSILON
+        || lo.z > maxs.z + RADIUS_EPSILON
+        || hi.x < mins.x - RADIUS_EPSILON
+        || hi.y < mins.y - RADIUS_EPSILON
+        || hi.z < mins.z - RADIUS_EPSILON
+    {
+        return;
+    }
+
+    // Top and bottom origin of each sphere at start and end of the trace.
+    let starttop = start + sphere.offset;
+    let startbottom = start - sphere.offset;
+    let endtop = end + sphere.offset;
+    let endbottom = end - sphere.offset;
+
+    // Top and bottom of the capsule spheres to collide with.
+    let (offset, model_radius, half_height, offs) = capsule_model_shape(mins, maxs);
+    let mut top = offset;
+    top.z += offs;
+    let mut bottom = offset;
+    bottom.z -= offs;
+    // Expand radius of spheres.
+    let radius = model_radius + sphere.radius;
+
+    // If there is horizontal movement.
+    if start.x != end.x || start.y != end.y {
+        // Height of the expanded cylinder is the height of both cylinders minus the radius of
+        // both spheres.
+        let h = half_height + sphere.half_height - radius;
+        if h > 0.0 {
+            trace_through_vertical_cylinder(trace, model_origin, offset, radius, h, start, end);
+        }
+    }
+    // Test for collision between the spheres.
+    trace_through_sphere(trace, model_origin, top, radius, startbottom, endbottom);
+    trace_through_sphere(trace, model_origin, bottom, radius, starttop, endtop);
+}
+
+/// `CM_TestCapsuleInCapsule`.
+fn test_capsule_in_capsule(
+    start: Vec3,
+    sphere: &TraceSphere,
+    mins: Vec3,
+    maxs: Vec3,
+    trace: &mut TraceResult,
+) {
+    let mut top = start + sphere.offset;
+    let bottom = start - sphere.offset;
+    let (offset, radius, _half_height, offs) = capsule_model_shape(mins, maxs);
+
+    let sum = sphere.radius + radius;
+    let r = sum * sum;
+    let mut solid = false;
+
+    // Check if any of the spheres overlap.
+    let mut p1 = offset;
+    p1.z += offs;
+    if (p1 - top).length_squared() < r {
+        solid = true;
+    }
+    if (p1 - bottom).length_squared() < r {
+        solid = true;
+    }
+    let mut p2 = offset;
+    p2.z -= offs;
+    if (p2 - top).length_squared() < r {
+        solid = true;
+    }
+    if (p2 - bottom).length_squared() < r {
+        solid = true;
+    }
+    // If between cylinder up and lower bounds (reference condition kept verbatim).
+    if (top.z >= p1.z && top.z <= p2.z) || (bottom.z >= p1.z && bottom.z <= p2.z) {
+        // 2d coordinates
+        top.z = 0.0;
+        p1.z = 0.0;
+        // If the cylinders overlap.
+        if (top - p1).length_squared() < r {
+            solid = true;
+        }
+    }
+
+    if solid {
+        trace.start_solid = true;
+        trace.all_solid = true;
+        trace.fraction = 0.0;
+    }
+}
+
+/// `MakeNormalVectors`: two unit vectors perpendicular to `forward` (and each other).
+fn make_normal_vectors(forward: Vec3) -> (Vec3, Vec3) {
+    // This rotate and negate guarantees a vector not colinear with the original.
+    let mut right = Vec3::new(forward.z, -forward.x, forward.y);
+    let d = right.dot(forward);
+    right += forward * -d;
+    vec3_norm(&mut right);
+    let up = right.cross(forward);
+    (right, up)
+}
+
+/// `CM_BoxDistanceFromPlane`.
+fn box_distance_from_plane(center: Vec3, extents: Vec3, normal: Vec3, dist: f32) -> f32 {
+    let d1 = center.dot(normal) - dist;
+    let d2 =
+        (extents.x * normal.x).abs() + (extents.y * normal.y).abs() + (extents.z * normal.z).abs();
+    if d1 - d2 > 0.0 {
+        return d1 - d2;
+    }
+    if d1 + d2 < 0.0 {
+        return d1 + d2;
+    }
+    0.0
+}
+
+/// `CM_TraceBoundingBoxThroughCapsule`, including `CM_TraceThroughLeaf`'s `cm_optimize`
+/// culling (`CM_TraceThroughBounds`) which uses the trace bounds/planes computed *before* the
+/// start/end are shifted to the capsule centre, exactly as the reference does.
+#[allow(clippy::too_many_arguments)]
+fn trace_bounding_box_through_capsule(
+    start: Vec3,
+    end: Vec3,
+    size_mins: Vec3,
+    size_maxs: Vec3,
+    capsule_mins: Vec3,
+    capsule_maxs: Vec3,
+    box_contents: u32,
+    trace: &mut TraceResult,
+) {
+    // Trace work state as set up by `CM_Trace` for the (box) tracer.
+    let (lo, hi) = et_calc_trace_bounds(start, end, size_mins, size_maxs, None, true);
+    let mut dir = end - start;
+    vec3_norm(&mut dir);
+    let (n1, n2) = make_normal_vectors(dir);
+    let dist1 = n1.dot(start);
+    let dist2 = n2.dot(start);
+    let (trace_dist1, trace_dist2) = if size_mins == Vec3::ZERO {
+        (1.0_f32, 1.0_f32)
+    } else {
+        let mut t1 = 0.0_f32;
+        let mut t2 = 0.0_f32;
+        for bits in 0..8_usize {
+            let corner = Vec3::new(
+                if (bits & 1) != 0 {
+                    size_maxs.x
+                } else {
+                    size_mins.x
+                },
+                if (bits & 2) != 0 {
+                    size_maxs.y
+                } else {
+                    size_mins.y
+                },
+                if (bits & 4) != 0 {
+                    size_maxs.z
+                } else {
+                    size_mins.z
+                },
+            );
+            t1 = t1.max((n1.dot(corner) - dist1).abs());
+            t2 = t2.max((n2.dot(corner) - dist2).abs());
+        }
+        (t1 + 1.0, t2 + 1.0)
+    };
+
+    // Replace the bounding box with the capsule (centred) and the capsule with a temp box of
+    // the tracer's size.
+    let offset = (capsule_mins + capsule_maxs) * 0.5;
+    let sphere = TraceSphere::from_symmetric_size(capsule_maxs - offset);
+    let s = start - offset;
+    let e = end - offset;
+
+    // `CM_TraceThroughBounds(tw, box_brush->bounds)`.
+    let (bmins, bmaxs) = (size_mins, size_maxs);
+    if bmins.x > hi.x
+        || bmaxs.x < lo.x
+        || bmins.y > hi.y
+        || bmaxs.y < lo.y
+        || bmins.z > hi.z
+        || bmaxs.z < lo.z
+    {
+        return;
+    }
+    let center = (bmins + bmaxs) * 0.5;
+    let extents = bmaxs - center;
+    if box_distance_from_plane(center, extents, n1, dist1).abs() > trace_dist1 {
+        return;
+    }
+    if box_distance_from_plane(center, extents, n2, dist2).abs() > trace_dist2 {
+        return;
+    }
+
+    let tw = TraceWork::with_sphere(s, e, size_mins, size_maxs, box_contents, Some(sphere));
+    let planes = temp_box_planes(size_mins, size_maxs);
+    if let Some(plane) = sweep_convex_planes(&tw, &planes, box_contents, trace) {
+        // The reference keeps the temp box plane in its local frame.
+        trace.plane_normal = plane.normal;
+        trace.plane_dist = plane.dist;
+    }
+}
+
 /// Compute id Tech 3 `(forward, right, up)` unit basis vectors from Euler `angles_deg`
 /// (`[pitch, yaw, roll]` in degrees) in native right-handed Z-up coordinates.
 ///
@@ -1348,9 +2304,15 @@ fn compute_brush_axial_bounds(sides: &[ClipBrushSide], planes: &[ClipPlane]) -> 
 /// - `angles_deg.z` = roll (positive rolls clockwise around `+X`, tilting right `-Y` toward `-Z`)
 #[must_use]
 pub fn angle_vectors(angles_deg: Vec3) -> (Vec3, Vec3, Vec3) {
-    let (sp, cp) = angles_deg.x.to_radians().sin_cos();
-    let (sy, cy) = angles_deg.y.to_radians().sin_cos();
-    let (sr, cr) = angles_deg.z.to_radians().sin_cos();
+    // `angle = (float)((double)a * (M_TAU_F / 360)); s = (float)sin((double)angle)`.
+    const K: f32 = std::f32::consts::TAU / 360.0;
+    let sc = |a: f32| {
+        let angle = f64::from(a * K);
+        (angle.sin() as f32, angle.cos() as f32)
+    };
+    let (sp, cp) = sc(angles_deg.x);
+    let (sy, cy) = sc(angles_deg.y);
+    let (sr, cr) = sc(angles_deg.z);
 
     let forward = Vec3::new(cp * cy, cp * sy, -sp);
     let right = Vec3::new(-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp);

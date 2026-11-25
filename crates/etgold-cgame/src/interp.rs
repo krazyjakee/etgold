@@ -32,6 +32,10 @@ pub const ET_MOVER: i32 = 4;
 /// Entity flag linking trains together (`EF_PATH_LINK`).
 pub const EF_PATH_LINK: i32 = 0x0002_0000;
 
+/// Entity flag for etpro `func_fakebrush` entities (`EF_FAKEBMODEL`): `origin2`/`angles2`
+/// carry the brush mins/maxs used by capsule (player) traces in `CG_ClipMoveToEntities`.
+pub const EF_FAKEBMODEL: i32 = 0x0001_0000;
+
 /// Highest regular entity number (`ENTITYNUM_MAX_NORMAL = MAX_GENTITIES - 2`).
 pub const ENTITYNUM_MAX_NORMAL: i32 = 1022;
 
@@ -771,6 +775,9 @@ impl SnapshotInterpolator {
     /// Build [`DynamicEntityCollider`] descriptors from the current interpolated entities for use
     /// with `etgold_physics::CompositeWorld` during client-side prediction.
     ///
+    /// Prediction always traces capsules (`CG_TraceCapsule`), so `EF_FAKEBMODEL` boxes take
+    /// their bounds from `origin2`/`angles2` as `CG_ClipMoveToEntities(capsule = qtrue)` does.
+    ///
     /// Skips the local player's own entity (`local_client_num`).
     #[must_use]
     pub fn build_dynamic_colliders(
@@ -790,7 +797,11 @@ impl SnapshotInterpolator {
                     origin: ent.origin,
                     angles_deg: ent.angles,
                 });
-            } else if let Some((mins, maxs)) = decode_packed_solid_bounds(ent.state.solid) {
+            } else if let Some((mut mins, mut maxs)) = decode_packed_solid_bounds(ent.state.solid) {
+                if (ent.state.e_flags & EF_FAKEBMODEL) != 0 {
+                    mins = ent.state.origin2;
+                    maxs = ent.state.angles2;
+                }
                 colliders.push(DynamicEntityCollider::TempBox {
                     entity_num: ent.number,
                     origin: ent.origin,

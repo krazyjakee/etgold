@@ -574,8 +574,9 @@ fn differential_crouch_and_prone_clearance_match_within_0_01_units() {
 
 #[test]
 fn differential_prone_legs_against_wall_match() {
-    // Back wall 100 units behind the player: crawling backwards stops when the legs box (32
-    // units behind the origin, 13.5 wide) reaches the wall, long before the body would.
+    // Back wall 100 units behind the player: crawling backwards stops when the legs (32 units
+    // behind the origin; ET's capsule trace turns the 13.5-wide, 4.8-high legs box into a sphere
+    // of radius 4.8) reach the wall, long before the body would.
     let mut b = TestMapBuilder::new();
     let solid = b.add_shader("textures/common/stone", 0, CONTENTS_SOLID);
     b.add_box(
@@ -619,7 +620,7 @@ fn differential_prone_legs_against_wall_match() {
     let prone = etgold_physics::EntityFlags::PRONE.bits() as i32;
     assert_ne!(final_srv.e_flags & prone, 0, "player is prone");
     assert!(
-        final_srv.origin.x - 32.0 - 13.5 >= -100.0 - 0.01,
+        final_srv.origin.x - 32.0 - 4.8 >= -100.0 - 0.01,
         "legs stay out of the wall, got {:?}",
         final_srv.origin
     );

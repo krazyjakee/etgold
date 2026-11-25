@@ -1546,11 +1546,18 @@ impl CGameModule for CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.last_server_count = None;
+        // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction.
+        if let Some(info) = gamestate.configstrings.get(&crate::objectives::CS_MODINFO) {
+            self.prediction.apply_modinfo(info);
+        }
         Ok(())
     }
 
     fn on_configstring(&mut self, index: u16, value: &str) -> Result<(), CGameError> {
         self.state.apply_configstring(index, value);
+        if index == crate::objectives::CS_MODINFO {
+            self.prediction.apply_modinfo(value);
+        }
         Ok(())
     }
 
@@ -1561,6 +1568,11 @@ impl CGameModule for CGameRuntime {
             self.map_restart();
         } else {
             self.state.apply_server_args(&args, &mut out);
+            if args.argv(0) == "cs"
+                && args.argv(1).parse::<u16>().ok() == Some(crate::objectives::CS_MODINFO)
+            {
+                self.prediction.apply_modinfo(&args.args_from(2));
+            }
         }
         Ok(out)
     }

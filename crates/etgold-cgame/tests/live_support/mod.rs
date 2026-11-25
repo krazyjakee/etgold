@@ -37,6 +37,8 @@ use etgold_physics::{
 use etgold_vfs::{Vfs, VfsConfig};
 use glam::Vec3;
 
+/// `CS_MODINFO`.
+const CS_MODINFO: u16 = 40;
 /// Differential prediction threshold from #111 (Quake units).
 pub const MAX_PREDICTION_ERROR: f32 = 0.01;
 /// Required fraction of frames with `cg_time` inside the received snapshot window (#50).
@@ -563,6 +565,7 @@ pub fn full_scenarios() -> Vec<Scenario> {
 #[derive(Debug, Clone)]
 struct PredSample {
     origin: Vec3,
+    velocity: Vec3,
     pm_flags: i32,
     weaponstate: i32,
     weapon: i32,
@@ -575,6 +578,7 @@ impl PredSample {
     fn of(ps: &PlayerState) -> Self {
         Self {
             origin: ps.origin,
+            velocity: ps.velocity,
             pm_flags: ps.pm_flags,
             weaponstate: ps.weaponstate,
             weapon: ps.weapon,
@@ -609,9 +613,16 @@ pub struct ParityStats {
 impl ParityStats {
     fn mismatch(&mut self, field: &'static str, scenario: &str, detail: String) {
         *self.mismatches_by_field.entry(field).or_default() += 1;
-        if self.mismatch_samples.len() < 25 {
+        // Keep the first few samples of every scenario (the first divergence is the useful one).
+        let prefix = format!("[{scenario}] ");
+        let per_scenario = self
+            .mismatch_samples
+            .iter()
+            .filter(|m| m.starts_with(&prefix))
+            .count();
+        if per_scenario < 6 && self.mismatch_samples.len() < 80 {
             self.mismatch_samples
-                .push(format!("[{scenario}] {field}: {detail}"));
+                .push(format!("{prefix}{field}: {detail}"));
         }
     }
 
@@ -731,6 +742,10 @@ pub struct LiveSession {
     pub cgame_errors: Vec<String>,
     pub prints: Vec<String>,
     last_teleport_bit: Option<i32>,
+    last_compared_time: Option<i32>,
+    /// Deadline of the next client frame (fixed `FRAME` pacing independent of frame cost).
+    next_frame: Option<Instant>,
+    last_connected_send: Option<Instant>,
 }
 
 impl LiveSession {
@@ -781,6 +796,9 @@ impl LiveSession {
             cgame_errors: Vec::new(),
             prints: Vec::new(),
             last_teleport_bit: None,
+            last_compared_time: None,
+            next_frame: None,
+            last_connected_send: None,
         }
     }
 
@@ -791,7 +809,23 @@ impl LiveSession {
 
     /// One client frame: poll, `CL_SetCGameTime`, `CL_CreateCmd`, send, `CG_DrawActiveFrame`.
     pub fn frame(&mut self) {
-        std::thread::sleep(FRAME);
+        // Pace frames on a fixed `FRAME` schedule (`com_maxfps 125`) instead of sleeping `FRAME`
+        // after the frame's own work: a slow (debug build) prediction pass otherwise stretches
+        // every usercmd interval to ~20 ms, which starves the clock oracle and makes etlded's
+        // antiwarp (`DoClientThinks`, `LAG_MAX_DELTA 25`) split commands at server-chosen times
+        // that no client prediction exists for ("unmatched").
+        let now = Instant::now();
+        if let Some(next) = self.next_frame
+            && next > now
+        {
+            std::thread::sleep(next - now);
+        }
+        let now = Instant::now();
+        let base = self
+            .next_frame
+            .filter(|n| now.saturating_duration_since(*n) < FRAME)
+            .unwrap_or(now);
+        self.next_frame = Some(base + FRAME);
         let realtime = i32::try_from(self.start.elapsed().as_millis()).unwrap_or(i32::MAX);
         let frame_msec = (realtime - self.last_realtime).max(1);
         self.last_realtime = realtime;
@@ -825,6 +859,19 @@ impl LiveSession {
                 self.engine.submitted_outputs.clear();
                 self.engine.sent_commands.clear();
                 self.record_prediction();
+            }
+            _ if state == ConnectionState::Connected => {
+                // CA_CONNECTED: `CL_WritePacket` keeps acknowledging server messages (Q3 sends a
+                // packet at least once a second). The server only re-sends a lost gamestate
+                // when such a packet acknowledges a message past `gamestateMessageNum`, so
+                // staying silent here deadlocks the handshake under packet loss (netsim test).
+                if self
+                    .last_connected_send
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+                {
+                    self.send();
+                    self.last_connected_send = Some(Instant::now());
+                }
             }
             _ if state >= ConnectionState::Primed => {
                 // CA_PRIMED: keep sending moves so the server lets us enter the world.
@@ -893,6 +940,10 @@ impl LiveSession {
                         self.cgame_errors
                             .push(format!("server command {command:?}: {err}"));
                     }
+                    if let Some(rest) = command.strip_prefix(&format!("cs {CS_MODINFO} ")) {
+                        let info = rest.trim().trim_matches('"');
+                        self.runtime.prediction.apply_modinfo(info);
+                    }
                 }
                 ClientEvent::Snapshot(snap) => self.on_snapshot(snap),
                 ClientEvent::Print { message, .. } => self.prints.push(message),
@@ -945,10 +996,19 @@ impl LiveSession {
         self.engine.configstrings = gs.configstrings.clone();
         self.runtime.init(&mut self.engine).expect("cgame init");
         self.runtime.on_gamestate(gs).expect("cgame gamestate");
+        // `CG_ParseModInfo`: `g_fixedphysics` / `g_fixedphysicsfps` / `g_pronedelay` change
+        // `Pmove` (ET:Legacy defaults to fixed physics: no `SnapVector` of the velocity).
+        let modinfo = gs
+            .configstrings
+            .get(&CS_MODINFO)
+            .cloned()
+            .unwrap_or_default();
+        self.runtime.prediction.apply_modinfo(&modinfo);
         self.predictions.clear();
         self.latest = None;
         self.first_snap_time = None;
         self.last_teleport_bit = None;
+        self.last_compared_time = None;
         self.settle_until = i32::MAX;
         self.clock_warmup_until = None;
     }
@@ -987,6 +1047,12 @@ impl LiveSession {
         if !self.comparing() || !is_spawned(ps) {
             return;
         }
+        // Several snapshots can carry the same `commandTime` (no new usercmd processed between
+        // them); compare each server command time once.
+        if self.last_compared_time == Some(ps.command_time) {
+            return;
+        }
+        self.last_compared_time = Some(ps.command_time);
         let Some(pred) = self.predictions.get(&ps.command_time).cloned() else {
             self.parity.unmatched += 1;
             return;
@@ -996,7 +1062,12 @@ impl LiveSession {
             self.parity.skipped_mover += 1;
             return;
         }
-        let scenario = self.scenario.clone();
+        // Key by phase too (map, gamestate count, map_restart count) so divergence after a
+        // map_restart / map change / reconnect is told apart from the first run.
+        let scenario = format!(
+            "{}@{}/gs{}/mr{}",
+            self.scenario, self.map, self.gamestates, self.map_restarts
+        );
         let err = pred.origin.distance(ps.origin);
         self.parity.compared += 1;
         self.parity.max_origin_error = self.parity.max_origin_error.max(err);
@@ -1013,8 +1084,17 @@ impl LiveSession {
                 "origin",
                 &scenario,
                 format!(
-                    "t={t} predicted={:?} server={:?} err={err:.5}",
-                    pred.origin, ps.origin
+                    "t={t} predicted={:?} server={:?} err={err:.5} vel predicted={:?} \
+                     server={:?} pm_flags predicted={:#x} server={:#x} ground predicted={} \
+                     server={}",
+                    pred.origin,
+                    ps.origin,
+                    pred.velocity,
+                    ps.velocity,
+                    pred.pm_flags,
+                    ps.pm_flags,
+                    pred.ground,
+                    ps.ground_entity_num
                 ),
             );
         }
@@ -1120,13 +1200,23 @@ impl LiveSession {
             assert!(
                 Instant::now() < deadline,
                 "[{}] timed out after {timeout:?} waiting for {what} (state={:?}, map={}, \
-                 gamestates={}, snapshots={}, prints={:?})",
+                 gamestates={}, snapshots={}, invalid_snapshots={}, prints={:?}, \
+                 protocol_errors={} first={:?} last={:?}, cgame_errors={:?})",
                 self.opts.name,
                 self.client.state(),
                 self.map,
                 self.gamestates,
                 self.snapshots,
-                self.prints.iter().rev().take(8).collect::<Vec<_>>()
+                self.invalid_snapshots,
+                self.prints.iter().rev().take(8).collect::<Vec<_>>(),
+                self.protocol_errors.len(),
+                self.protocol_errors.iter().take(5).collect::<Vec<_>>(),
+                self.protocol_errors
+                    .iter()
+                    .rev()
+                    .take(5)
+                    .collect::<Vec<_>>(),
+                self.cgame_errors.iter().take(5).collect::<Vec<_>>()
             );
             self.frame();
         }
@@ -1581,13 +1671,20 @@ impl NetsimProxy {
             let mut buf = vec![0u8; 65_536];
             while !stop_flag.load(Ordering::Relaxed) {
                 let now = Instant::now();
+                // One jitter draw per direction per poll: datagrams that arrive back to back
+                // (the fragments of one large netchan message such as the gamestate) keep
+                // their order. Q3 netchan cannot reassemble reordered fragments, so per-datagram
+                // jitter made the gamestate undeliverable (stuck in CA_CONNECTED while ~1000
+                // single-datagram snapshots got through); separate messages still reorder.
+                let up_jitter = Duration::from_millis(jitter_ms());
+                let down_jitter = Duration::from_millis(jitter_ms());
                 while let Ok((n, from)) = front.recv_from(&mut buf) {
                     client = Some(from);
                     if up.submit(&buf[..n], server, now) == SimVerdict::Drop {
                         stats.dropped += 1;
                     } else {
                         seq += 1;
-                        let due = now + base + Duration::from_millis(jitter_ms());
+                        let due = now + base + up_jitter;
                         to_server.push(Reverse((due, seq, buf[..n].to_vec())));
                     }
                 }
@@ -1597,7 +1694,7 @@ impl NetsimProxy {
                         stats.dropped += 1;
                     } else {
                         seq += 1;
-                        let due = now + base + Duration::from_millis(jitter_ms());
+                        let due = now + base + down_jitter;
                         to_client.push(Reverse((due, seq, buf[..n].to_vec())));
                     }
                 }

@@ -34,8 +34,9 @@ const STEPSIZE: f32 = 18.0;
 
 #[inline]
 fn flat_forward(view_angles: Vec3) -> Vec3 {
-    let angle = view_angles.y.to_radians();
-    Vec3::new(angle.cos(), angle.sin(), 0.0)
+    // `angle = DEG2RAD(yaw)` = `(float)((yaw * M_PI) / 180.0)`; `cos` / `sin` in double.
+    let angle = f64::from((f64::from(view_angles.y * std::f32::consts::PI) / 180.0) as f32);
+    Vec3::new(angle.cos() as f32, angle.sin() as f32, 0.0)
 }
 
 /// Offset of the head box from the origin (`BG_HeadCollisionBoxOffset`).
