@@ -195,17 +195,81 @@ pub struct RemapBuildParams<'w> {
     texture_cache: ResMut<'w, TextureCache>,
 }
 
+fn apply_remap_to_surface(
+    commands: &mut Commands,
+    state: &mut ShaderRemapState,
+    build: &mut RemapBuildParams,
+    shaders: Option<&Arc<ShaderLibrary>>,
+    entity: Entity,
+    material: &mut MeshMaterial3d<Q3EnhancedMaterial>,
+    remapped: Option<&RemappedSurface>,
+) {
+    let original = remapped.map_or_else(|| material.0.clone(), |r| r.original.clone());
+    let Some((shader, has_lightmap)) = state.material_shaders.get(&original.id()).cloned() else {
+        return;
+    };
+    let target = state.table.resolve(&shader).to_owned();
+    if target == shader {
+        if remapped.is_some() {
+            material.0 = original;
+            commands.entity(entity).remove::<RemappedSurface>();
+        }
+        return;
+    }
+
+    let key = (target.clone(), has_lightmap);
+    let handle = if let Some(handle) = state.remap_materials.get(&key) {
+        handle.clone()
+    } else {
+        let (Some(vfs_res), Some(shaders)) = (build.vfs_res.as_ref(), shaders) else {
+            return;
+        };
+        let vfs = Arc::clone(&vfs_res.vfs);
+        let def = shaders.get_or_default(&target);
+        let settings = build.settings.clone();
+        let handle = build_shader_material(
+            &def,
+            has_lightmap,
+            &vfs,
+            &settings,
+            &mut build.texture_cache,
+            &mut build.images,
+            &mut build.materials,
+            &mut build.animations,
+        );
+        state.remap_materials.insert(key, handle.clone());
+        handle
+    };
+    if material.0 != handle {
+        material.0 = handle;
+    }
+    if remapped.is_none() {
+        commands.entity(entity).insert(RemappedSurface { original });
+    }
+}
+
 /// Applies queued [`ShaderRemapEvent`]s and swaps the materials of affected surfaces (also
 /// handles surfaces spawned while remaps are active, e.g. brush models placed by the bridge).
+#[allow(clippy::type_complexity)]
 pub fn apply_shader_remaps_system(
     mut commands: Commands,
     mut events: MessageReader<ShaderRemapEvent>,
     mut state: ResMut<ShaderRemapState>,
     mut build: RemapBuildParams,
-    mut surfaces: Query<(
-        Entity,
-        &mut MeshMaterial3d<Q3EnhancedMaterial>,
-        Option<&RemappedSurface>,
+    mut surfaces: ParamSet<(
+        Query<
+            (
+                Entity,
+                &mut MeshMaterial3d<Q3EnhancedMaterial>,
+                Option<&RemappedSurface>,
+            ),
+            Added<MeshMaterial3d<Q3EnhancedMaterial>>,
+        >,
+        Query<(
+            Entity,
+            &mut MeshMaterial3d<Q3EnhancedMaterial>,
+            Option<&RemappedSurface>,
+        )>,
     )>,
 ) {
     for event in events.read() {
@@ -219,54 +283,35 @@ pub fn apply_shader_remaps_system(
     }
     state.dirty = false;
 
+    if !full_pass && surfaces.p0().is_empty() {
+        return;
+    }
+
     let shaders: Option<Arc<ShaderLibrary>> =
         build.vfs_res.as_ref().map(|r| Arc::clone(&r.shaders));
-    for (entity, mut material, remapped) in &mut surfaces {
-        if !full_pass && !material.is_added() {
-            continue;
-        }
-        let original = remapped.map_or_else(|| material.0.clone(), |r| r.original.clone());
-        let Some((shader, has_lightmap)) = state.material_shaders.get(&original.id()).cloned()
-        else {
-            continue;
-        };
-        let target = state.table.resolve(&shader).to_owned();
-        if target == shader {
-            if remapped.is_some() {
-                material.0 = original;
-                commands.entity(entity).remove::<RemappedSurface>();
-            }
-            continue;
-        }
-
-        let key = (target.clone(), has_lightmap);
-        let handle = if let Some(handle) = state.remap_materials.get(&key) {
-            handle.clone()
-        } else {
-            let (Some(vfs_res), Some(shaders)) = (build.vfs_res.as_ref(), shaders.as_ref()) else {
-                continue;
-            };
-            let vfs = Arc::clone(&vfs_res.vfs);
-            let def = shaders.get_or_default(&target);
-            let settings = build.settings.clone();
-            let handle = build_shader_material(
-                &def,
-                has_lightmap,
-                &vfs,
-                &settings,
-                &mut build.texture_cache,
-                &mut build.images,
-                &mut build.materials,
-                &mut build.animations,
+    if full_pass {
+        for (entity, mut material, remapped) in &mut surfaces.p1() {
+            apply_remap_to_surface(
+                &mut commands,
+                &mut state,
+                &mut build,
+                shaders.as_ref(),
+                entity,
+                &mut material,
+                remapped,
             );
-            state.remap_materials.insert(key, handle.clone());
-            handle
-        };
-        if material.0 != handle {
-            material.0 = handle;
         }
-        if remapped.is_none() {
-            commands.entity(entity).insert(RemappedSurface { original });
+    } else {
+        for (entity, mut material, remapped) in &mut surfaces.p0() {
+            apply_remap_to_surface(
+                &mut commands,
+                &mut state,
+                &mut build,
+                shaders.as_ref(),
+                entity,
+                &mut material,
+                remapped,
+            );
         }
     }
 }

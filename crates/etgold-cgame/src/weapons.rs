@@ -1011,23 +1011,33 @@ pub const fn zoom_limits(weapon: WeaponId) -> (f32, f32) {
     }
 }
 
-/// `CG_WeaponIndex`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (`None` for alternates).
-#[must_use]
-pub fn weapon_bank_index(weapon: i32) -> Option<(usize, usize)> {
-    if !(1..WeaponId::ALL.len() as i32).contains(&weapon) {
-        return None;
-    }
-    for (bank, row) in WEAPON_BANKS_MP.iter().enumerate() {
-        for (cycle, w) in row.iter().enumerate() {
-            if *w == WeaponId::None {
+const WEAPON_BANK_INDEX_LUT: [Option<(usize, usize)>; 64] = {
+    let mut lut = [None; 64];
+    let mut bank = 0;
+    while bank < MAX_WEAP_BANKS_MP {
+        let mut cycle = 0;
+        while cycle < MAX_WEAPS_IN_BANK_MP {
+            let id = WEAPON_BANKS_MP[bank][cycle] as usize;
+            if id == 0 {
                 break;
             }
-            if w.as_i32() == weapon {
-                return Some((bank, cycle));
+            if id < lut.len() && lut[id].is_none() {
+                lut[id] = Some((bank, cycle));
             }
+            cycle += 1;
         }
+        bank += 1;
     }
-    None
+    lut
+};
+
+/// `CG_WeaponIndex`: `(bank, cycle)` of a weapon in [`WEAPON_BANKS_MP`] (`None` for alternates).
+#[must_use]
+pub const fn weapon_bank_index(weapon: i32) -> Option<(usize, usize)> {
+    if weapon <= 0 || (weapon as usize) >= WeaponId::ALL.len() {
+        return None;
+    }
+    WEAPON_BANK_INDEX_LUT[weapon as usize]
 }
 
 fn bank_slot(bank: usize, cycle: usize) -> i32 {

@@ -2,11 +2,14 @@
 //! HUD vitals (`cg_draw_hud.c`, which reads `cg.snap->ps`), scoreboard, fireteam, limbo, the
 //! active vote, and the cgame alert / chat / kill-feed feeds (`cg_servercmds.c`).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use bevy::prelude::*;
 use etgold_cgame::{
-    CGameOutput, CGameState, GameStateKind, HudAlertChannel, MeansOfDeath, PlayerClass as CgClass,
-    PopupIcon, Team as CgTeam, WeaponId, calculate_charge_fraction, class_recharge_time_ms,
-    rank_for_xp, rank_title,
+    CGameModule, CGameOutput, CGameState, FireteamInfo, GameStateKind, HudAlertChannel,
+    MeansOfDeath, PlayerClass as CgClass, PopupIcon, Team as CgTeam, WeaponId,
+    calculate_charge_fraction, class_recharge_time_ms, rank_for_xp, rank_title,
 };
 use etgold_net::{ENTITYNUM_NONE, PlayerState, Snapshot};
 use etgold_physics::contents::CONTENTS_SOLID;
@@ -24,7 +27,7 @@ use crate::ui::state::{
 use crate::ui::{
     ActiveVote, ChatChannel, ChatEntry, CvarStore, FireteamMember, FireteamViewModel, HudViewModel,
     LimboViewModel, MapMarker, MapMarkerKind, PlayerClass, ScoreboardPlayer, ScoreboardViewModel,
-    SpawnPointPin, Team,
+    SpawnPointPin, Team, UiOverlays,
 };
 
 /// `statIndex_t` (`bg_public.h`).
@@ -726,6 +729,73 @@ pub struct FeedbackTracker {
     last_hits: Vec<i32>,
     last_damage_event: Option<i32>,
     last_levels: Option<(i32, u8, [u8; 7])>,
+    last_scoreboard_hash: Option<u64>,
+    last_limbo_hash: Option<u64>,
+    last_fireteam_hash: Option<u64>,
+}
+
+fn scoreboard_signature(state: &CGameState) -> u64 {
+    let mut h = DefaultHasher::new();
+    state.match_info.hostname.hash(&mut h);
+    state.match_info.map_name.hash(&mut h);
+    state.team_scores.hash(&mut h);
+    state.players.len().hash(&mut h);
+    for (cid, p) in &state.players {
+        cid.hash(&mut h);
+        p.name.hash(&mut h);
+        (p.team as i32).hash(&mut h);
+        (p.class as i32).hash(&mut h);
+        p.score.hash(&mut h);
+        p.ping.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn limbo_signature(state: &CGameState) -> u64 {
+    let mut h = DefaultHasher::new();
+    state.match_info.map_name.hash(&mut h);
+    state.match_info.map_message.hash(&mut h);
+    state.spawn_points.len().hash(&mut h);
+    for (k, s) in &state.spawn_points {
+        k.hash(&mut h);
+        s.index.hash(&mut h);
+        s.active.hash(&mut h);
+        s.name.hash(&mut h);
+        (s.team as i32).hash(&mut h);
+        s.origin
+            .map(|o| [o.x.to_bits(), o.y.to_bits(), o.z.to_bits()])
+            .hash(&mut h);
+    }
+    state.objectives.len().hash(&mut h);
+    for (k, o) in &state.objectives {
+        k.hash(&mut h);
+        o.name.hash(&mut h);
+        (o.owner as i32).hash(&mut h);
+        [
+            o.origin.x.to_bits(),
+            o.origin.y.to_bits(),
+            o.origin.z.to_bits(),
+        ]
+        .hash(&mut h);
+    }
+    h.finish()
+}
+
+fn fireteam_signature(team: &FireteamInfo, state: &CGameState, local_health: (i32, i32)) -> u64 {
+    let mut h = DefaultHasher::new();
+    team.name.hash(&mut h);
+    team.leader_client_num.hash(&mut h);
+    local_health.hash(&mut h);
+    team.members.len().hash(&mut h);
+    for cid in &team.members {
+        cid.hash(&mut h);
+        if let Some(p) = state.players.get(cid) {
+            p.name.hash(&mut h);
+            (p.class as i32).hash(&mut h);
+        }
+    }
+    // Reserve `0` for "not in a fireteam".
+    h.finish().max(1)
 }
 
 /// Clears live data from the view-models after a disconnect, keeping user HUD settings.
@@ -755,6 +825,7 @@ pub fn sync_view_models_system(
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
+    overlays: Option<Res<UiOverlays>>,
     mut hud: ResMut<HudViewModel>,
     mut scoreboard: ResMut<ScoreboardViewModel>,
     mut fireteam: ResMut<FireteamViewModel>,
@@ -795,21 +866,25 @@ pub fn sync_view_models_system(
     hud.feedback.ping_ms = session.net.as_ref().and_then(|n| n.estimated_ping_ms());
     apply_match_state(&mut hud, &cgame.state, t);
 
-    let reg = &cvars.0;
-    let ctx = FeedContext {
-        team_chats_only: reg.get_i32("cg_teamChatsOnly").unwrap_or(0) != 0,
-        mention: reg.get_i32("cg_teamChatMention").unwrap_or(1) != 0,
-        chat_ttl_secs: reg
-            .get_i32("cg_teamChatTime")
-            .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_TIME_MS)
-            .max(0) as f32
-            / 1000.0,
-        grid: session
-            .link
-            .clipmap
-            .as_ref()
-            .and_then(|c| c.model_bounds(0))
-            .map(|(mins, maxs)| LocationGrid::from_bounds([mins.x, mins.y], [maxs.x, maxs.y])),
+    let ctx = if frame.output.chat.is_empty() {
+        FeedContext::default()
+    } else {
+        let reg = &cvars.0;
+        FeedContext {
+            team_chats_only: reg.get_i32("cg_teamChatsOnly").unwrap_or(0) != 0,
+            mention: reg.get_i32("cg_teamChatMention").unwrap_or(1) != 0,
+            chat_ttl_secs: reg
+                .get_i32("cg_teamChatTime")
+                .unwrap_or(crate::ui::chat::DEFAULT_TEAM_CHAT_TIME_MS)
+                .max(0) as f32
+                / 1000.0,
+            grid: session
+                .link
+                .clipmap
+                .as_ref()
+                .and_then(|c| c.model_bounds(0))
+                .map(|(mins, maxs)| LocationGrid::from_bounds([mins.x, mins.y], [maxs.x, maxs.y])),
+        }
     };
     let feeds = apply_cgame_hud_feeds(&mut hud, &frame.output, &cgame.state, &ctx);
     for line in feeds.console {
@@ -829,9 +904,52 @@ pub fn sync_view_models_system(
         hud.center_print = Some("Connection Interrupted".to_owned());
         hud.center_print_ttl = hud.center_print_ttl.max(0.25);
     }
-    build_scoreboard(&mut scoreboard, &cgame.state);
-    build_fireteam(&mut fireteam, &cgame.state, (hud.health, hud.max_health));
-    apply_limbo(&mut limbo, &cgame.state);
+
+    if overlays.as_deref().is_none_or(|o| o.show_scoreboard) {
+        let sig = scoreboard_signature(&cgame.state);
+        if tracker.last_scoreboard_hash != Some(sig) {
+            build_scoreboard(&mut scoreboard, &cgame.state);
+            tracker.last_scoreboard_hash = Some(sig);
+        }
+    }
+
+    let local = cgame.state.local_client_num;
+    match cgame
+        .state
+        .fireteams
+        .values()
+        .find(|f| f.members.contains(&local))
+    {
+        None => {
+            if tracker.last_fireteam_hash != Some(0) {
+                if fireteam.in_fireteam
+                    || !fireteam.fireteam_name.is_empty()
+                    || !fireteam.members.is_empty()
+                {
+                    fireteam.in_fireteam = false;
+                    fireteam.fireteam_name.clear();
+                    fireteam.members.clear();
+                }
+                tracker.last_fireteam_hash = Some(0);
+            }
+        }
+        Some(team) => {
+            let local_health = (hud.health, hud.max_health);
+            let sig = fireteam_signature(team, &cgame.state, local_health);
+            if tracker.last_fireteam_hash != Some(sig) {
+                build_fireteam(&mut fireteam, &cgame.state, local_health);
+                tracker.last_fireteam_hash = Some(sig);
+            }
+        }
+    }
+
+    if overlays.as_deref().is_none_or(|o| o.show_limbo) {
+        let sig = limbo_signature(&cgame.state);
+        if tracker.last_limbo_hash != Some(sig) {
+            apply_limbo(&mut limbo, &cgame.state);
+            tracker.last_limbo_hash = Some(sig);
+        }
+    }
 }
 
 /// `EV_PLAYER_HIT` for the viewed player (`CG_PlayHitSound` skips while following someone
@@ -894,9 +1012,8 @@ fn crosshair_target(
     });
     let players = session
         .cgame
-        .interpolator
-        .interpolate_entities()
-        .into_iter()
+        .interpolated_entities()
+        .iter()
         .filter(|e| e.e_type == ET_PLAYER && e.client_num != ps.client_num)
         .map(|e| (e.client_num, e.origin));
     let client = scan_crosshair_client(eye, predicted.viewangles, players, world_dist)?;

@@ -42,6 +42,14 @@ pub struct MapSunLight {
 pub struct MapPointLight {
     /// Priority rank (`0` = highest priority); hidden when `budget_rank >= preset.max_point_lights`.
     pub budget_rank: usize,
+    /// True when sourced from a fire/flame/torch/campfire entity (eligible for Visual Lab flicker, `#191`).
+    pub is_fire: bool,
+    /// Unmodulated base luminous power in lumens.
+    pub base_intensity: f32,
+    /// Unmodulated base light colour.
+    pub base_color: Color,
+    /// Deterministic per-entity phase offset for organic flame flicker.
+    pub flicker_phase: f32,
 }
 
 /// Convert a single gamma-encoded Quake 3 lightmap / vertex-light RGB8 texel into linear RGB.
@@ -277,16 +285,9 @@ pub fn decode_all_map_lightmaps(
     handles
 }
 
-/// Sample the BSP volumetric lightgrid at a native id Tech 3 Z-up position (`et_pos`)
-/// and return a Bevy [`Color`] for lighting dynamic entities, weapons, and player models.
-#[must_use]
-pub fn sample_lightgrid_color(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
-    if bsp.light_grid.is_empty() {
-        return Color::srgb(0.65, 0.65, 0.65);
-    }
-
-    let sample = bsp.sample_lightgrid(et_pos);
-    let combined = sample.ambient + sample.directed * 0.5;
+#[inline]
+fn lightgrid_sample_to_color(ambient: glam::Vec3, directed: glam::Vec3) -> Color {
+    let combined = ambient + directed * 0.5;
     if combined.length_squared() <= 1e-6 {
         return Color::srgb(0.35, 0.35, 0.35);
     }
@@ -298,13 +299,28 @@ pub fn sample_lightgrid_color(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
     )
 }
 
+/// Sample the BSP volumetric lightgrid at a native id Tech 3 Z-up position (`et_pos`)
+/// and return a Bevy [`Color`] for lighting dynamic entities, weapons, and player models.
+#[must_use]
+pub fn sample_lightgrid_color(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
+    if bsp.light_grid.is_empty() {
+        return Color::srgb(0.65, 0.65, 0.65);
+    }
+
+    let sample = bsp.sample_lightgrid(et_pos);
+    lightgrid_sample_to_color(sample.ambient, sample.directed)
+}
+
 /// Sample the BSP volumetric lightgrid at a Bevy Y-up world position, returning both the
 /// combined tint [`Color`] and primary incoming light direction in Bevy Y-up space.
 #[must_use]
 pub fn sample_lightgrid_bevy(bsp: &BspMap, bevy_pos: Vec3) -> (Color, Vec3) {
+    if bsp.light_grid.is_empty() {
+        return (Color::srgb(0.65, 0.65, 0.65), Vec3::Y);
+    }
     let et_pos = bevy_to_et_pos(bevy_pos);
     let sample = bsp.sample_lightgrid(et_pos);
-    let color = sample_lightgrid_color(bsp, et_pos);
+    let color = lightgrid_sample_to_color(sample.ambient, sample.directed);
     let dir_bevy = et_to_bevy_normal(sample.direction);
     let safe_dir = if dir_bevy.length_squared() > 1e-6 {
         dir_bevy
@@ -335,13 +351,7 @@ pub fn lightgrid_et_tint(bsp: &BspMap, et_pos: glam::Vec3) -> Color {
 /// multiplicative tint [`Color`] for dynamic entities, characters, weapons, and viewmodels.
 #[must_use]
 pub fn lightgrid_entity_tint(bsp: &BspMap, bevy_pos: Vec3) -> Color {
-    let (raw, _) = sample_lightgrid_bevy(bsp, bevy_pos);
-    let s = raw.to_srgba();
-    Color::srgb(
-        s.red.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
-        s.green.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
-        s.blue.clamp(LIGHTGRID_MIN_FLOOR, 1.0),
-    )
+    lightgrid_et_tint(bsp, bevy_to_et_pos(bevy_pos))
 }
 
 /// Multiply two colors channel-wise in sRGB space (preserving `base`'s alpha).
@@ -396,48 +406,98 @@ impl Default for LightgridLit {
     }
 }
 
+fn apply_lightgrid_to_entity(
+    bsp: &BspMap,
+    global_tf: &GlobalTransform,
+    lit: &mut LightgridLit,
+    std_mat: Option<&MeshMaterial3d<StandardMaterial>>,
+    q3_mat: Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
+    std_materials: &mut Assets<StandardMaterial>,
+    q3_materials: &mut Assets<Q3EnhancedMaterial>,
+) {
+    let tint = lightgrid_entity_tint(bsp, global_tf.translation());
+    let quantized = quantize_lightgrid_color(tint);
+    if lit.initialized && lit.last_quantized == quantized {
+        return;
+    }
+    lit.last_quantized = quantized;
+    lit.initialized = true;
+
+    let final_color = multiply_srgb_colors(lit.base_tint, tint);
+    if let Some(handle) = std_mat
+        && let Some(mat_ref) = std_materials.get(&handle.0)
+        && !mat_ref.unlit
+        && mat_ref.alpha_mode != AlphaMode::Add
+        && mat_ref.base_color != final_color
+        && let Some(mut mat) = std_materials.get_mut(&handle.0)
+    {
+        mat.base_color = final_color;
+    }
+    if let Some(handle) = q3_mat
+        && let Some(mat_ref) = q3_materials.get(&handle.0)
+        && !mat_ref.base.unlit
+        && mat_ref.base.alpha_mode != AlphaMode::Add
+        && (mat_ref.extension.params.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_IS_EMISSIVE)) == 0
+        && mat_ref.base.base_color != final_color
+        && let Some(mut mat) = q3_materials.get_mut(&handle.0)
+    {
+        mat.base.base_color = final_color;
+    }
+}
+
 /// `PostUpdate` (after `TransformSystems::Propagate`): samples the loaded BSP volumetric
-/// lightgrid at each [`LightgridLit`] entity's world position and modulates its owned
-/// [`StandardMaterial`] or [`Q3EnhancedMaterial`] base color.
+/// lightgrid at each moved or newly spawned [`LightgridLit`] entity's world position and
+/// modulates its owned [`StandardMaterial`] or [`Q3EnhancedMaterial`] base color.
+#[allow(clippy::type_complexity)]
 pub fn update_dynamic_lightgrid_system(
     loaded_map: Res<LoadedMapAssets>,
     mut std_materials: ResMut<Assets<StandardMaterial>>,
     mut q3_materials: ResMut<Assets<Q3EnhancedMaterial>>,
-    mut query: Query<(
-        &GlobalTransform,
-        &mut LightgridLit,
-        Option<&MeshMaterial3d<StandardMaterial>>,
-        Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
+    mut queries: ParamSet<(
+        Query<
+            (
+                &GlobalTransform,
+                &mut LightgridLit,
+                Option<&MeshMaterial3d<StandardMaterial>>,
+                Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
+            ),
+            Or<(Changed<GlobalTransform>, Added<LightgridLit>)>,
+        >,
+        Query<(
+            &GlobalTransform,
+            &mut LightgridLit,
+            Option<&MeshMaterial3d<StandardMaterial>>,
+            Option<&MeshMaterial3d<Q3EnhancedMaterial>>,
+        )>,
     )>,
 ) {
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         return;
     };
 
-    for (global_tf, mut lit, std_mat, q3_mat) in &mut query {
-        let tint = lightgrid_entity_tint(bsp, global_tf.translation());
-        let quantized = quantize_lightgrid_color(tint);
-        if lit.initialized && lit.last_quantized == quantized {
-            continue;
+    if loaded_map.is_changed() {
+        for (global_tf, mut lit, std_mat, q3_mat) in &mut queries.p1() {
+            apply_lightgrid_to_entity(
+                bsp,
+                global_tf,
+                &mut lit,
+                std_mat,
+                q3_mat,
+                &mut std_materials,
+                &mut q3_materials,
+            );
         }
-        lit.last_quantized = quantized;
-        lit.initialized = true;
-
-        let final_color = multiply_srgb_colors(lit.base_tint, tint);
-        if let Some(handle) = std_mat
-            && let Some(mut mat) = std_materials.get_mut(&handle.0)
-            && !mat.unlit
-            && mat.alpha_mode != AlphaMode::Add
-        {
-            mat.base_color = final_color;
-        }
-        if let Some(handle) = q3_mat
-            && let Some(mut mat) = q3_materials.get_mut(&handle.0)
-            && !mat.base.unlit
-            && mat.base.alpha_mode != AlphaMode::Add
-            && (mat.extension.params.flags & (Q3_FLAG_FULLBRIGHT | Q3_FLAG_IS_EMISSIVE)) == 0
-        {
-            mat.base.base_color = final_color;
+    } else {
+        for (global_tf, mut lit, std_mat, q3_mat) in &mut queries.p0() {
+            apply_lightgrid_to_entity(
+                bsp,
+                global_tf,
+                &mut lit,
+                std_mat,
+                q3_mat,
+                &mut std_materials,
+                &mut q3_materials,
+            );
         }
     }
 }
@@ -489,6 +549,7 @@ struct StaticLightCandidate {
     color_rgb: [f32; 3],
     radius_et: f32,
     priority: f32,
+    is_fire: bool,
 }
 
 /// Scan `bsp.entities` for static world light emitters (`light`, `corona`, torches/fires)
@@ -534,11 +595,16 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
             1.0
         };
 
+        let is_fire_only = lower.contains("fire")
+            || lower.contains("flame")
+            || lower.contains("torch")
+            || lower.contains("campfire");
         candidates.push(StaticLightCandidate {
             origin_et,
             color_rgb: color,
             radius_et,
             priority: raw_intensity * bonus,
+            is_fire: is_fire_only,
         });
     }
 
@@ -632,7 +698,7 @@ pub fn spawn_map_lighting(
     };
 
     let cascade_config = CascadeShadowConfigBuilder {
-        num_cascades: 4,
+        num_cascades: profile.cascade_count.max(1),
         minimum_distance: 4.0,
         first_cascade_far_bound: 384.0,
         maximum_distance: 4096.0,
@@ -675,13 +741,22 @@ pub fn spawn_map_lighting(
         // Scale luminous power to Quake units (1m ≈ 36 Quake units -> distance^2 is ~1300x larger).
         let lumens = (light.radius_et * light.radius_et * 18.0).clamp(150_000.0, 4_500_000.0);
 
+        let base_color = Color::srgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]);
+        let phase = (light.origin_et.x * 0.13 + light.origin_et.y * 0.29 + rank as f32 * 1.7)
+            .rem_euclid(std::f32::consts::TAU);
         let entity = commands
             .spawn((
                 Name::new(format!("MapPointLight_{rank}")),
                 MapEntity,
-                MapPointLight { budget_rank: rank },
+                MapPointLight {
+                    budget_rank: rank,
+                    is_fire: light.is_fire,
+                    base_intensity: lumens,
+                    base_color,
+                    flicker_phase: phase,
+                },
                 PointLight {
-                    color: Color::srgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]),
+                    color: base_color,
                     intensity: lumens,
                     range: light.radius_et,
                     radius: 8.0,

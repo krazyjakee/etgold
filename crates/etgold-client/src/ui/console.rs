@@ -223,6 +223,7 @@ pub struct ConsoleState {
     completion_head: String,
     completion_applied: Option<String>,
     was_open: bool,
+    generation: u64,
 }
 
 impl Default for ConsoleState {
@@ -255,11 +256,18 @@ impl Default for ConsoleState {
             completion_head: String::new(),
             completion_applied: None,
             was_open: false,
+            generation: 0,
         }
     }
 }
 
 impl ConsoleState {
+    /// Monotonic counter incremented when console output or notify lines change.
+    #[must_use]
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Appends a colored line to the scrollback, the notify overlay and the `logfile`.
     pub fn push_line(&mut self, line: impl Into<String>) {
         let line = line.into();
@@ -279,6 +287,7 @@ impl ConsoleState {
             self.scrollback.pop_front();
         }
         self.scrollback.push_back(line);
+        self.generation = self.generation.wrapping_add(1);
         if self.scroll_offset > 0 {
             // Keep the lines being read in place while new output arrives.
             self.scroll_up(1);
@@ -607,6 +616,16 @@ pub fn console_keys_system(
     }
 }
 
+/// Optional UI/gameplay resources inspected by the console notify overlay to suppress or offset
+/// top-left notify lines cleanly when modal menus or the Map Explorer badge are active.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct ConsoleOverlayContext<'w> {
+    ingame_menu: Option<Res<'w, crate::ui::ingame_menu::IngameMenuState>>,
+    debriefing: Option<Res<'w, crate::ui::debriefing::DebriefingState>>,
+    live_frame: Option<Res<'w, crate::bridge::net_loop::LiveFrame>>,
+    hud: Option<Res<'w, crate::ui::HudViewModel>>,
+}
+
 /// Renders the drop-down console (`~`), Lagometer / Netgraph, and BSP/Entity Dev Tools.
 #[allow(clippy::too_many_arguments)]
 pub fn render_console_and_devtools_system(
@@ -614,7 +633,7 @@ pub fn render_console_and_devtools_system(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     screen: Res<State<UiScreen>>,
-    ingame_menu: Option<Res<crate::ui::ingame_menu::IngameMenuState>>,
+    overlay_ctx: ConsoleOverlayContext<'_>,
     mut overlays: ResMut<UiOverlays>,
     mut console: ResMut<ConsoleState>,
     mut cvars: ResMut<CvarStore>,
@@ -626,10 +645,6 @@ pub fn render_console_and_devtools_system(
     mut clipboard: Option<ResMut<EguiClipboard>>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
 ) {
-    let Ok(ctx) = contexts.ctx_mut() else {
-        return;
-    };
-
     // `Con_ToggleConsole_f`: Ctrl opens a short console, Alt a full one, and toggling an
     // open console with a modifier resizes it instead of closing it.
     if overlays.show_console != console.was_open {
@@ -651,53 +666,89 @@ pub fn render_console_and_devtools_system(
         console.was_open = overlays.show_console;
     }
 
-    let scale = cvars.0.get_f32("con_scale").unwrap_or(1.0).clamp(0.5, 4.0);
-    let font_size = BASE_FONT_SIZE * scale;
-    let row_height = ctx.fonts_mut(|f| f.row_height(&egui::FontId::monospace(font_size)));
-    let viewport_height = ctx.viewport_rect().height();
-
-    // Slide toward the target height at `con_openspeed` screens per second.
-    let target = if overlays.show_console {
-        let default_height = cvars
-            .0
-            .get_f32("con_defaultHeight")
-            .unwrap_or(DEFAULT_CONSOLE_HEIGHT);
-        console
-            .size
-            .fraction(default_height, viewport_height, row_height)
-    } else {
-        0.0
-    };
-    let speed = cvars
-        .0
-        .get_f32("con_openspeed")
-        .unwrap_or(DEFAULT_OPEN_SPEED)
-        .max(0.1)
-        * time.delta_secs();
-    if console.open_fraction < target {
-        console.open_fraction = (console.open_fraction + speed).min(target);
-    } else if console.open_fraction > target {
-        console.open_fraction = (console.open_fraction - speed).max(target);
+    let console_active = overlays.show_console || console.open_fraction > 0.01;
+    let shader_hud_active = devtools.show_shader_names && crosshair_shader.is_some();
+    if !console_active
+        && console.notify.is_empty()
+        && !overlays.show_netgraph
+        && !overlays.show_dev_tools
+        && !shader_hud_active
+    {
+        if console.open_fraction > 0.0 {
+            console.open_fraction = 0.0;
+        }
+        return;
     }
 
-    let ui_menu_open = *screen.get() != UiScreen::InGame
-        || overlays.show_limbo
-        || overlays.show_settings
-        || ingame_menu.as_deref().is_some_and(|m| m.open);
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+
+    let mut console_font_size = BASE_FONT_SIZE;
+    let mut console_row_height = BASE_FONT_SIZE;
+    if console_active {
+        let scale = cvars.0.get_f32("con_scale").unwrap_or(1.0).clamp(0.5, 4.0);
+        console_font_size = BASE_FONT_SIZE * scale;
+        console_row_height =
+            ctx.fonts_mut(|f| f.row_height(&egui::FontId::monospace(console_font_size)));
+        let viewport_height = ctx.viewport_rect().height();
+
+        // Slide toward the target height at `con_openspeed` screens per second.
+        let target = if overlays.show_console {
+            let default_height = cvars
+                .0
+                .get_f32("con_defaultHeight")
+                .unwrap_or(DEFAULT_CONSOLE_HEIGHT);
+            console
+                .size
+                .fraction(default_height, viewport_height, console_row_height)
+        } else {
+            0.0
+        };
+        let speed = cvars
+            .0
+            .get_f32("con_openspeed")
+            .unwrap_or(DEFAULT_OPEN_SPEED)
+            .max(0.1)
+            * time.delta_secs();
+        if console.open_fraction < target {
+            console.open_fraction = (console.open_fraction + speed).min(target);
+        } else if console.open_fraction > target {
+            console.open_fraction = (console.open_fraction - speed).max(target);
+        }
+    }
+
     if overlays.show_console {
         // `Con_ToggleConsole_f` clears the notify lines.
         if !console.notify.is_empty() {
             console.clear_notify();
         }
-    } else if console.open_fraction <= 0.01 && !ui_menu_open {
-        // `Con_DrawNotify` suppresses notify text while a menu catches input (`KEYCATCH_UI`).
-        render_notify_lines(ctx, &console, &cvars.0, time.elapsed_secs_f64());
+    } else if console.open_fraction <= 0.01 && !console.notify.is_empty() {
+        let ui_menu_open = *screen.get() != UiScreen::InGame
+            || overlays.show_limbo
+            || overlays.show_scoreboard
+            || overlays.show_settings
+            || overlay_ctx.ingame_menu.as_deref().is_some_and(|m| m.open)
+            || overlay_ctx.debriefing.as_deref().is_some_and(|d| d.show);
+        if !ui_menu_open {
+            let offline_explorer = crate::ui::hud::is_offline_map_explorer(
+                Some(&session),
+                overlay_ctx.live_frame.as_deref(),
+            ) && !overlay_ctx
+                .hud
+                .as_deref()
+                .is_some_and(|h| h.feedback.playing);
+            // `Con_DrawNotify` suppresses notify text while a menu catches input (`KEYCATCH_UI`),
+            // and shifts cleanly below the Map Explorer HUD badge during offline map exploration.
+            let top_y = if offline_explorer { 104.0 } else { 4.0 };
+            render_notify_lines(ctx, &console, &cvars.0, time.elapsed_secs_f64(), top_y);
+        }
     }
 
     if console.open_fraction > 0.01 {
         let view = ConsoleView {
-            font_size,
-            row_height,
+            font_size: console_font_size,
+            row_height: console_row_height,
             background: cvars
                 .0
                 .get_str("con_background")
@@ -727,18 +778,20 @@ pub fn render_console_and_devtools_system(
     }
 
     if overlays.show_dev_tools {
+        let gen_before = cvars.0.generation();
         render_dev_tools_window(
             ctx,
             &mut devtools,
-            &mut cvars.0,
+            &mut cvars.bypass_change_detection().0,
             crosshair_shader.as_deref(),
             &mut overlays.show_dev_tools,
         );
+        if cvars.0.generation() != gen_before {
+            cvars.set_changed();
+        }
     }
 
-    if devtools.show_shader_names
-        && let Some(shader_info) = crosshair_shader.as_deref()
-    {
+    if shader_hud_active && let Some(shader_info) = crosshair_shader.as_deref() {
         render_shader_overlay_hud(ctx, shader_info);
     }
 }
@@ -750,6 +803,7 @@ fn render_notify_lines(
     console: &ConsoleState,
     cvars: &CvarRegistry,
     now: f64,
+    top_y: f32,
 ) {
     let notify_time = cvars
         .get_f32("con_notifytime")
@@ -763,13 +817,18 @@ fn render_notify_lines(
         return;
     }
     egui::Area::new(egui::Id::new("etgold_console_notify"))
-        .fixed_pos(egui::pos2(8.0, 4.0))
+        .fixed_pos(egui::pos2(14.0, top_y))
         .order(egui::Order::Foreground)
         .interactable(false)
         .show(ctx, |ui| {
-            for line in lines {
-                monospace_quake_colored(ui, line, 12.5);
-            }
+            egui::Frame::new()
+                .fill(egui::Color32::from_black_alpha(145))
+                .inner_margin(egui::Margin::symmetric(6, 3))
+                .show(ui, |ui| {
+                    for line in lines {
+                        monospace_quake_colored(ui, line, 12.0);
+                    }
+                });
         });
 }
 

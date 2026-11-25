@@ -98,10 +98,30 @@ pub fn tokenize(text: &str) -> Vec<String> {
     tokenize_with(text, TokenizeOptions::default())
 }
 
+/// Zero-copy tokenizer like `Cmd_TokenizeString`, returning slices into `text`.
+#[must_use]
+pub fn tokenize_slices(text: &str) -> Vec<&str> {
+    tokenize_slices_with(text, TokenizeOptions::default())
+}
+
+/// Zero-copy tokenizer with explicit [`TokenizeOptions`], returning slices into `text`.
+#[must_use]
+pub fn tokenize_slices_with(text: &str, opts: TokenizeOptions) -> Vec<&str> {
+    let mut out = Vec::new();
+    tokenize_each(text, opts, |tok| out.push(tok));
+    out
+}
+
 /// Tokenize with explicit [`TokenizeOptions`].
 pub fn tokenize_with(text: &str, opts: TokenizeOptions) -> Vec<String> {
+    let mut out = Vec::new();
+    tokenize_each(text, opts, |tok| out.push(tok.to_owned()));
+    out
+}
+
+fn tokenize_each<'a>(text: &'a str, opts: TokenizeOptions, mut push: impl FnMut(&'a str)) {
     let b = text.as_bytes();
-    let mut out: Vec<String> = Vec::new();
+    let mut count = 0usize;
     let mut i = 0usize;
     // `//` is a comment unless it is directly preceded by ':' (http://).
     let is_line_comment = |i: usize| -> bool {
@@ -114,8 +134,8 @@ pub fn tokenize_with(text: &str, opts: TokenizeOptions) -> Vec<String> {
         |i: usize| opts.check_comments && b.get(i) == Some(&b'/') && b.get(i + 1) == Some(&b'*');
 
     loop {
-        if out.len() == MAX_STRING_TOKENS {
-            return out;
+        if count == MAX_STRING_TOKENS {
+            return;
         }
 
         // Skip whitespace and comments.
@@ -124,14 +144,14 @@ pub fn tokenize_with(text: &str, opts: TokenizeOptions) -> Vec<String> {
                 i += 1;
             }
             if i >= b.len() || is_line_comment(i) {
-                return out;
+                return;
             }
             if is_block_comment(i) {
                 while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
                     i += 1;
                 }
                 if i >= b.len() {
-                    return out;
+                    return;
                 }
                 i += 2;
             } else {
@@ -146,9 +166,12 @@ pub fn tokenize_with(text: &str, opts: TokenizeOptions) -> Vec<String> {
             while i < b.len() && b[i] != b'"' {
                 i += 1;
             }
-            out.push(String::from_utf8_lossy(&b[start..i]).into_owned());
+            // All delimiters checked above are ASCII (`< 0x80`), so `start` and `i`
+            // are guaranteed UTF-8 character boundaries in `text`.
+            push(&text[start..i]);
+            count += 1;
             if i >= b.len() {
-                return out;
+                return;
             }
             i += 1;
             continue;
@@ -167,9 +190,10 @@ pub fn tokenize_with(text: &str, opts: TokenizeOptions) -> Vec<String> {
             }
             i += 1;
         }
-        out.push(String::from_utf8_lossy(&b[start..i]).into_owned());
+        push(&text[start..i]);
+        count += 1;
         if i >= b.len() {
-            return out;
+            return;
         }
     }
 }
@@ -235,6 +259,7 @@ mod tests {
     #[test]
     fn control_chars_are_whitespace_and_utf8_survives() {
         assert_eq!(tokenize("\tcs\x01 12  é"), vec!["cs", "12", "é"]);
+        assert_eq!(tokenize_slices("\tcs\x01 12  é"), vec!["cs", "12", "é"]);
     }
 
     #[test]

@@ -1,5 +1,7 @@
 //! Shared geometry, transform, skeletal pose, math, and bounds-checked binary reading utilities.
 
+use std::sync::OnceLock;
+
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 
 use crate::error::ModelError;
@@ -40,22 +42,28 @@ impl EvaluatedMesh {
     }
 }
 
-/// Named attachment transform (origin + orthonormal 3x3 basis) used by `.md3`, `.tag`, `.mdm`, and `.mds`.
+/// Allocation-free attachment pose (origin + orthonormal 3x3 basis) used by `.md3`, `.mdm`,
+/// `.mds`, and `.mdc`.
 ///
 /// The columns of `axis` correspond to id Tech 3's `axis[0]` (forward/+X), `axis[1]` (left/+Y),
 /// and `axis[2]` (up/+Z), so transforming a local point `p` into parent space is `origin + axis * p`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TagTransform {
-    /// Tag identifier (e.g. `"tag_weapon"`, `"tag_head"`, `"tag_wback"`).
-    pub name: String,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TagPose {
     /// Tag position in model space.
     pub origin: Vec3,
     /// Tag orientation basis (columns are forward, left, up).
     pub axis: Mat3,
 }
 
-impl TagTransform {
-    /// Convert this tag transform into a 4x4 affine matrix.
+impl TagPose {
+    /// Identity tag pose at the origin with axis-aligned orientation.
+    pub const IDENTITY: Self = Self {
+        origin: Vec3::ZERO,
+        axis: Mat3::IDENTITY,
+    };
+
+    /// Convert this tag pose into a 4x4 affine matrix.
+    #[inline]
     #[must_use]
     pub fn to_mat4(&self) -> Mat4 {
         Mat4::from_cols(
@@ -67,16 +75,17 @@ impl TagTransform {
     }
 
     /// Transform a point from tag-local space into model space.
+    #[inline]
     #[must_use]
     pub fn transform_point(&self, point: Vec3) -> Vec3 {
         self.origin + self.axis * point
     }
 
-    /// Compose a child transform onto this parent tag transform.
+    /// Compose a child pose onto this parent tag pose.
+    #[inline]
     #[must_use]
     pub fn compose(&self, child: &Self) -> Self {
         Self {
-            name: child.name.clone(),
             origin: self.origin + self.axis * child.origin,
             axis: self.axis * child.axis,
         }
@@ -89,6 +98,12 @@ impl TagTransform {
     #[must_use]
     pub fn lerp(&self, other: &Self, t: f32) -> Self {
         let t = t.clamp(0.0, 1.0);
+        if t == 0.0 {
+            return *self;
+        }
+        if t == 1.0 {
+            return *other;
+        }
         let origin = self.origin.lerp(other.origin, t);
 
         let axis = if self.axis.determinant().abs() > 1e-4 && other.axis.determinant().abs() > 1e-4
@@ -104,11 +119,75 @@ impl TagTransform {
             lerp_mat3_cols(self.axis, other.axis, t)
         };
 
-        Self {
-            name: other.name.clone(),
-            origin,
-            axis,
+        Self { origin, axis }
+    }
+
+    /// Attach a tag name, producing a [`TagTransform`].
+    #[inline]
+    #[must_use]
+    pub fn with_name(self, name: impl Into<String>) -> TagTransform {
+        TagTransform {
+            name: name.into(),
+            origin: self.origin,
+            axis: self.axis,
         }
+    }
+}
+
+/// Named attachment transform (origin + orthonormal 3x3 basis) used by `.md3`, `.tag`, `.mdm`, and `.mds`.
+///
+/// The columns of `axis` correspond to id Tech 3's `axis[0]` (forward/+X), `axis[1]` (left/+Y),
+/// and `axis[2]` (up/+Z), so transforming a local point `p` into parent space is `origin + axis * p`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TagTransform {
+    /// Tag identifier (e.g. `"tag_weapon"`, `"tag_head"`, `"tag_wback"`).
+    pub name: String,
+    /// Tag position in model space.
+    pub origin: Vec3,
+    /// Tag orientation basis (columns are forward, left, up).
+    pub axis: Mat3,
+}
+
+impl TagTransform {
+    /// Extract the unnamed [`TagPose`] without allocating.
+    #[inline]
+    #[must_use]
+    pub fn pose(&self) -> TagPose {
+        TagPose {
+            origin: self.origin,
+            axis: self.axis,
+        }
+    }
+
+    /// Convert this tag transform into a 4x4 affine matrix.
+    #[must_use]
+    pub fn to_mat4(&self) -> Mat4 {
+        self.pose().to_mat4()
+    }
+
+    /// Transform a point from tag-local space into model space.
+    #[must_use]
+    pub fn transform_point(&self, point: Vec3) -> Vec3 {
+        self.origin + self.axis * point
+    }
+
+    /// Compose a child transform onto this parent tag transform.
+    #[must_use]
+    pub fn compose(&self, child: &Self) -> Self {
+        self.pose()
+            .compose(&child.pose())
+            .with_name(child.name.clone())
+    }
+
+    /// Interpolate smoothly from `self` (`t = 0.0`) to `other` (`t = 1.0`).
+    ///
+    /// Uses linear interpolation for `origin` and quaternion SLERP for `axis`, falling back to
+    /// linear basis interpolation if either rotation matrix is non-orthonormal/degenerate.
+    #[must_use]
+    pub fn lerp(&self, other: &Self, t: f32) -> Self {
+        self.pose()
+            .lerp(&other.pose(), t)
+            .with_name(other.name.clone())
     }
 }
 
@@ -153,20 +232,30 @@ impl SkeletonPose {
     pub fn transform_normal(&self, bone_index: usize, normal: Vec3) -> Option<Vec3> {
         self.bone_matrices
             .get(bone_index)
-            .map(|m| Mat3::from_mat4(*m) * normal)
+            .map(|m| m.transform_vector3(normal))
     }
+}
+
+fn md3_normal_lut() -> &'static [(f32, f32); 256] {
+    static LUT: OnceLock<[(f32, f32); 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let angle = (i as f32) * (std::f32::consts::TAU / 256.0);
+            angle.sin_cos()
+        })
+    })
 }
 
 /// Decode an id Tech 3 `.md3` spherical 16-bit normal into a unit [`Vec3`].
 ///
 /// Low byte is the polar angle (`lng`, zenith from `+Z`); high byte is the azimuthal angle
 /// (`lat` in the `XY` plane), matching `R_LoadMD3` / `RB_SurfaceMesh`.
+#[inline]
 #[must_use]
 pub fn decode_md3_normal(encoded: u16) -> Vec3 {
-    let lng = f32::from((encoded & 0xff) as u8) * (std::f32::consts::TAU / 256.0);
-    let lat = f32::from(((encoded >> 8) & 0xff) as u8) * (std::f32::consts::TAU / 256.0);
-    let (sin_lat, cos_lat) = lat.sin_cos();
-    let (sin_lng, cos_lng) = lng.sin_cos();
+    let lut = md3_normal_lut();
+    let (sin_lng, cos_lng) = lut[(encoded & 0xff) as usize];
+    let (sin_lat, cos_lat) = lut[((encoded >> 8) & 0xff) as usize];
     Vec3::new(cos_lat * sin_lng, sin_lat * sin_lng, cos_lng)
 }
 

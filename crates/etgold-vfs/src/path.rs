@@ -14,62 +14,50 @@ use crate::error::VfsError;
 /// - Collapses redundant internal `/` and `.` segments.
 /// - Lowercases ASCII characters for case-insensitive lookups.
 pub fn normalize_vfs_path(path: &str) -> Result<String, VfsError> {
-    if path.is_empty() {
+    let bytes = path.as_bytes();
+    if bytes.is_empty() {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
             reason: "path is empty",
         });
     }
-    if path.as_bytes().contains(&0) {
+    if bytes.contains(&0) {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
             reason: "path contains null byte",
         });
     }
-
-    let replaced = path.replace('\\', "/");
-
-    if replaced.starts_with('/') {
+    if matches!(bytes[0], b'/' | b'\\') {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
             reason: "leading slash is not allowed",
         });
     }
-    if replaced.ends_with('/') {
+    if matches!(bytes[bytes.len() - 1], b'/' | b'\\') {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
             reason: "trailing slash is not allowed for file paths",
         });
     }
-    if has_drive_prefix(&replaced) {
+    if has_drive_prefix(path) {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
             reason: "drive letter prefix is not allowed",
         });
     }
 
-    let mut normalized = Vec::new();
-    for segment in replaced.split('/') {
-        if segment.is_empty() || segment == "." {
-            continue;
-        }
-        if segment == ".." {
-            return Err(VfsError::InvalidPath {
-                path: path.to_owned(),
-                reason: "parent directory traversal ('..') is not allowed",
-            });
-        }
-        normalized.push(segment.to_ascii_lowercase());
-    }
+    let mut out = String::with_capacity(path.len());
+    normalize_vfs_segments(path, &mut out)?;
 
-    if normalized.is_empty() {
+    if out.is_empty() {
         return Err(VfsError::InvalidPath {
             path: path.to_owned(),
             reason: "path resolves to empty",
         });
     }
 
-    Ok(normalized.join("/"))
+    out.make_ascii_lowercase();
+    Ok(out)
 }
 
 /// Normalize a virtual filesystem directory path for listing operations.
@@ -78,46 +66,52 @@ pub fn normalize_vfs_path(path: &str) -> Result<String, VfsError> {
 /// `""` (meaning the VFS root), and a trailing slash such as `"maps/"` is permitted and stripped.
 /// Leading slashes, null bytes, drive prefixes, and `..` components are still strictly rejected.
 pub fn normalize_vfs_dir(dir: &str) -> Result<String, VfsError> {
-    if dir.is_empty() {
+    let bytes = dir.as_bytes();
+    if bytes.is_empty() {
         return Ok(String::new());
     }
-    if dir.as_bytes().contains(&0) {
+    if bytes.contains(&0) {
         return Err(VfsError::InvalidPath {
             path: dir.to_owned(),
             reason: "directory path contains null byte",
         });
     }
-
-    let replaced = dir.replace('\\', "/");
-
-    if replaced.starts_with('/') {
+    if matches!(bytes[0], b'/' | b'\\') {
         return Err(VfsError::InvalidPath {
             path: dir.to_owned(),
             reason: "leading slash is not allowed",
         });
     }
-    if has_drive_prefix(&replaced) {
+    if has_drive_prefix(dir) {
         return Err(VfsError::InvalidPath {
             path: dir.to_owned(),
             reason: "drive letter prefix is not allowed",
         });
     }
 
-    let mut normalized = Vec::new();
-    for segment in replaced.split('/') {
+    let mut out = String::with_capacity(dir.len());
+    normalize_vfs_segments(dir, &mut out)?;
+    out.make_ascii_lowercase();
+    Ok(out)
+}
+
+fn normalize_vfs_segments(input: &str, out: &mut String) -> Result<(), VfsError> {
+    for segment in input.split(['/', '\\']) {
         if segment.is_empty() || segment == "." {
             continue;
         }
         if segment == ".." {
             return Err(VfsError::InvalidPath {
-                path: dir.to_owned(),
+                path: input.to_owned(),
                 reason: "parent directory traversal ('..') is not allowed",
             });
         }
-        normalized.push(segment.to_ascii_lowercase());
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(segment);
     }
-
-    Ok(normalized.join("/"))
+    Ok(())
 }
 
 /// Validate a game directory name (e.g. `fs_game` such as `"etmain"` or `"legacy"`).

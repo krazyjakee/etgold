@@ -2,11 +2,11 @@
 //! and [`CGameRuntime`] implementing [`CGameModule`] across interpolation, prediction, weapons,
 //! events, and objectives for Issues #18, #23, #26, and #27.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, UserCmd};
-use etgold_physics::{ClipMap, PmFlags, PmoveConfig};
+use etgold_physics::{ClipMap, DynamicEntityCollider, PmFlags, PmoveConfig};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -253,7 +253,10 @@ impl CGameState {
         self.map_locations = map_locations;
         self.local_client_num = gs.client_num;
         for (&idx, val) in &gs.configstrings {
-            self.apply_configstring(idx, val);
+            self.apply_configstring_inner(idx, val, false);
+        }
+        if !self.fireteam_configstrings.is_empty() {
+            self.parse_fireteams();
         }
         // `CS_SHADERSTATE` indexes `CS_SHADERS`; resolve once the whole table is known.
         self.refresh_shader_state();
@@ -281,6 +284,10 @@ impl CGameState {
 
     /// Decode and apply a single Protocol 84 configstring `(index, value)`.
     pub fn apply_configstring(&mut self, index: u16, value: &str) {
+        self.apply_configstring_inner(index, value, true);
+    }
+
+    fn apply_configstring_inner(&mut self, index: u16, value: &str, update_fireteams: bool) {
         self.cast.apply_configstring(index, value);
         match ConfigstringDecoder::decode(index, value) {
             DecodedConfigstring::ServerInfo(info) => {
@@ -446,6 +453,8 @@ impl CGameState {
                 }
             }
             DecodedConfigstring::Player { client_num, info } => {
+                let prev_team = self.players.get(&client_num).map(|p| p.team);
+                let new_team = info.as_ref().map(|p| p.team);
                 if let Some(mut p) = info {
                     if let Some(prev) = self.players.get(&client_num) {
                         p.score = prev.score;
@@ -457,7 +466,10 @@ impl CGameState {
                     self.players.remove(&client_num);
                 }
                 // Fireteam names / teams follow the leader's team (`CG_ParseFireteams`).
-                if !self.fireteam_configstrings.is_empty() {
+                if update_fireteams
+                    && prev_team != new_team
+                    && !self.fireteam_configstrings.is_empty()
+                {
                     self.parse_fireteams();
                 }
             }
@@ -515,7 +527,9 @@ impl CGameState {
                 } else {
                     self.fireteam_configstrings.insert(id, value.to_owned());
                 }
-                self.parse_fireteams();
+                if update_fireteams {
+                    self.parse_fireteams();
+                }
             }
             DecodedConfigstring::Shader { index, name } => {
                 if name.is_empty() {
@@ -727,7 +741,7 @@ impl CGameState {
             }
             "scores" => {
                 // W:ET format: `scores <num_players> <team1_score> <team2_score> (<client> <score> <ping> ...)`
-                let toks: Vec<&str> = args.tokens()[1..].iter().map(String::as_str).collect();
+                let toks = &args.tokens()[1..];
                 if let Some(count) = toks.first().and_then(|s| s.parse::<usize>().ok()) {
                     let mut i = 3usize;
                     for _ in 0..count {
@@ -928,25 +942,26 @@ impl CGameState {
         predicted_ps: &PlayerState,
         entities: &[InterpolatedEntity],
     ) {
-        let (class, team, skill, disguised_name, disguised_rank) = match self.local_player() {
-            Some(p) => (
-                p.class,
-                p.team,
-                p.active_class_skill_level(),
-                p.disguised_name.as_deref(),
-                p.disguised_rank,
-            ),
-            None => (
-                PlayerClass::from_i32(i32::from(predicted_ps.stats[5]))
-                    .unwrap_or(PlayerClass::Soldier),
-                Team::from_i32(predicted_ps.team_num),
-                0,
-                None,
-                0,
-            ),
-        };
+        let (class, team, skill, disguised_name, disguised_rank) =
+            match self.players.get(&self.local_client_num) {
+                Some(p) => (
+                    p.class,
+                    p.team,
+                    p.active_class_skill_level(),
+                    p.disguised_name.as_deref(),
+                    p.disguised_rank,
+                ),
+                None => (
+                    PlayerClass::from_i32(i32::from(predicted_ps.stats[5]))
+                        .unwrap_or(PlayerClass::Soldier),
+                    Team::from_i32(predicted_ps.team_num),
+                    0,
+                    None,
+                    0,
+                ),
+            };
 
-        self.class_state = ClassSpecificState::build_from_frame(&ClassStateUpdate {
+        self.class_state.update_from_frame(&ClassStateUpdate {
             class,
             team,
             primary_skill_level: skill,
@@ -1026,15 +1041,19 @@ pub struct CGameRuntime {
     last_frame_time: Option<i32>,
     /// `SNAPFLAG_SERVERCOUNT` bit of the previous frame's snapshot.
     last_server_count: Option<u8>,
-    /// Last `cg_uinfo` value pushed to the engine.
-    last_uinfo: Option<String>,
+    /// Last `cg_uinfo` `(client_flags, cl_timenudge, cl_maxpackets)` tuple pushed to the engine.
+    last_uinfo: Option<(i32, i32, i32)>,
     /// `cg.demoPlayback`: the frames come from a demo, not a live server.
     demo_playback: bool,
     /// `cg.identifyClientRequest`: last entity under the crosshair (`usercmd_t.identClient`).
     identify_client_request: i32,
     /// Entity indices that emitted `CGameAudioEvent::Looping` on the previous frame so
     /// entities whose `loop_sound` clears or that leave the snapshot emit `StopEntity`.
-    active_looping_entities: BTreeSet<i32>,
+    active_looping_entities: Vec<i32>,
+    /// Reusable per-frame scratch buffer swapped with [`Self::active_looping_entities`].
+    frame_looping: Vec<i32>,
+    /// Reusable per-frame scratch buffer for [`SnapshotInterpolator::build_dynamic_colliders_into`].
+    dynamic_colliders_scratch: Vec<DynamicEntityCollider>,
     /// `cg_autoswitch` mode: `0` = Off, `1` = Always, `2` = If new, `3` = If better,
     /// `4` = New or better.
     pub auto_switch: i32,
@@ -1080,7 +1099,9 @@ impl CGameRuntime {
             last_uinfo: None,
             demo_playback: false,
             identify_client_request: 0,
-            active_looping_entities: BTreeSet::new(),
+            active_looping_entities: Vec::new(),
+            frame_looping: Vec::new(),
+            dynamic_colliders_scratch: Vec::new(),
             auto_switch: 1,
             prev_weapons: [0; 2],
         }
@@ -1168,15 +1189,14 @@ impl CGameRuntime {
         }
         self.prediction.pmove_config.auto_reload = c.auto_reload;
 
-        let uinfo = c.cg_uinfo(
-            i("cl_timenudge").unwrap_or(0),
-            i("cl_maxpackets").unwrap_or(125),
-        );
-        if self.last_uinfo.as_deref() == Some(uinfo.as_str()) {
+        let timenudge = i("cl_timenudge").unwrap_or(0);
+        let maxpackets = i("cl_maxpackets").unwrap_or(125);
+        let key = (c.client_flags(), timenudge, maxpackets);
+        if self.last_uinfo == Some(key) {
             return None;
         }
-        self.last_uinfo = Some(uinfo.clone());
-        Some(uinfo)
+        self.last_uinfo = Some(key);
+        Some(c.cg_uinfo(timenudge, maxpackets))
     }
 
     /// [`Self::update_cvars`] through a [`ClientEngineApi`], writing `cg_uinfo` back with
@@ -1219,11 +1239,11 @@ impl CGameRuntime {
         let Some(snap) = self.interpolator.snap() else {
             return Some(out);
         };
-        let snap_ps = snap.player_state.clone();
-        let ps = self.prediction.predicted_player_state().clone();
+        let snap_ps = &snap.player_state;
+        let ps = self.prediction.predicted_player_state();
         let ctx = WeaponSelectContext {
-            ps: &ps,
-            snap_ps: &snap_ps,
+            ps,
+            snap_ps,
             time: self.state.server_time_ms,
             silenced_side_arm: self.prediction.silenced_side_arm(),
             zoomed_binoc: self.view.zoomed_binoc,
@@ -1278,6 +1298,8 @@ impl CGameRuntime {
         self.view.reset();
         self.latest_entities.clear();
         self.active_looping_entities.clear();
+        self.frame_looping.clear();
+        self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
@@ -1310,15 +1332,19 @@ impl CGameRuntime {
             self.last_server_count = Some(count);
         }
 
-        let interpolated = self.interpolator.interpolate_entities();
-        let dynamic_colliders = self
-            .interpolator
-            .build_dynamic_colliders(&interpolated, self.state.local_client_num);
+        let mut interpolated = std::mem::take(&mut self.latest_entities);
+        self.interpolator
+            .interpolate_entities_into(&mut interpolated);
+        self.interpolator.build_dynamic_colliders_into(
+            &interpolated,
+            self.state.local_client_num,
+            &mut self.dynamic_colliders_scratch,
+        );
 
         // Predict the local player from the latest snapshot; following, `cg_nopredict` and
         // intermission interpolate the two snapshot playerstates instead (hard cut on a follow
         // switch, server restart or teleport).
-        let (predicted_ps, snap_ps) = if let Some(snap) = self.interpolator.snap() {
+        if let Some(snap) = self.interpolator.snap() {
             let auth_ps = &snap.player_state;
             let following =
                 PmFlags::from_bits_truncate(auth_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
@@ -1337,40 +1363,44 @@ impl CGameRuntime {
                 cg_time: time,
                 entities: &snap.entities,
             };
-            let predicted = self
-                .prediction
-                .predict_interpolated(auth_ps, next, &frame, clipmap, &dynamic_colliders)
-                .clone();
-            (predicted, auth_ps.clone())
-        } else {
-            let ps = self.prediction.predicted_player_state().clone();
-            (ps.clone(), ps)
-        };
+            self.prediction.predict_interpolated(
+                auth_ps,
+                next,
+                &frame,
+                clipmap,
+                &self.dynamic_colliders_scratch,
+            );
+        }
+
+        let predicted_ps = self.prediction.predicted_player_state();
+        let snap_ps = self
+            .interpolator
+            .snap()
+            .map_or(predicted_ps, |s| &s.player_state);
         let following = self.demo_playback
             || PmFlags::from_bits_truncate(snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
 
         // Advance viewmodel bob/sway/recoil/overheat/FOV/crosshair spread.
         self.viewmodel.update(
-            &predicted_ps,
+            predicted_ps,
             input.dt_sec,
             input.look_delta_deg,
             input.base_fov_deg,
         );
 
         // Refresh class-specific HUD state (Medic/Engineer/FieldOps/CovertOps/Soldier).
-        self.state.update_class_state(&predicted_ps, &interpolated);
+        self.state.update_class_state(predicted_ps, &interpolated);
 
         // Dispatch entity & local player events, and emit entity render sync commands.
-        let player_names = self.state.player_name_map();
         let ev_ctx = EventContext {
             sound_table: &self.state.sounds,
-            player_names: &player_names,
+            players: &self.state.players,
             server_time_ms: time,
         };
         self.events
-            .dispatch_player_events(&predicted_ps, &ev_ctx, &mut out);
+            .dispatch_player_events(predicted_ps, &ev_ctx, &mut out);
         let et_events = et_events_base(self.events.profile());
-        let mut frame_looping = BTreeSet::new();
+        self.frame_looping.clear();
         let mut entity_renders = Vec::with_capacity(interpolated.len());
         for ent in &interpolated {
             self.events
@@ -1383,7 +1413,7 @@ impl CGameRuntime {
                 && let Some(sound_path) = self.state.sounds.get(&(ent.state.loop_sound as usize))
                 && !sound_path.is_empty()
             {
-                frame_looping.insert(ent.number);
+                self.frame_looping.push(ent.number);
                 out.audio.push(CGameAudioEvent::Looping {
                     entity_num: ent.number,
                     sound_path: sound_path.clone(),
@@ -1406,17 +1436,21 @@ impl CGameRuntime {
                 e_type: ent.e_type,
             });
         }
-        for stale_entity_num in self.active_looping_entities.difference(&frame_looping) {
-            out.audio.push(CGameAudioEvent::StopEntity {
-                entity_num: *stale_entity_num,
-            });
+        if !self.active_looping_entities.is_empty() {
+            for &stale_entity_num in &self.active_looping_entities {
+                if !self.frame_looping.contains(&stale_entity_num) {
+                    out.audio.push(CGameAudioEvent::StopEntity {
+                        entity_num: stale_entity_num,
+                    });
+                }
+            }
         }
-        self.active_looping_entities = frame_looping;
+        std::mem::swap(&mut self.active_looping_entities, &mut self.frame_looping);
 
         // Weapon selection bookkeeping and event-driven auto-switching.
         let ctx = WeaponSelectContext {
-            ps: &predicted_ps,
-            snap_ps: &snap_ps,
+            ps: predicted_ps,
+            snap_ps,
             time,
             silenced_side_arm: self.prediction.silenced_side_arm(),
             zoomed_binoc: self.view.zoomed_binoc,
@@ -1431,7 +1465,15 @@ impl CGameRuntime {
                     predicted_ps.weapon,
                     &mut out.console_commands,
                 );
-                self.handle_pickup_autoswitch(&ctx, event, parm, &mut out.console_commands);
+                handle_pickup_autoswitch(
+                    self.auto_switch,
+                    self.prev_weapons,
+                    &mut self.weapon_selection,
+                    &ctx,
+                    event,
+                    parm,
+                    &mut out.console_commands,
+                );
             }
         }
         self.prev_weapons = predicted_ps.weapons;
@@ -1442,7 +1484,7 @@ impl CGameRuntime {
                 .on_shake_event(snap_ps.origin, origin, radius, time);
         }
         self.view
-            .check_damage(&predicted_ps, predicted_ps.viewangles, time);
+            .check_damage(predicted_ps, predicted_ps.viewangles, time);
 
         // `CG_CalcViewValues`: camera pose, FOV, zoom and mouse sensitivity.
         let viewlock_target = (predicted_ps.viewlocked != 0)
@@ -1454,8 +1496,8 @@ impl CGameRuntime {
             })
             .flatten();
         let view_input = ViewInput {
-            ps: &predicted_ps,
-            snap_ps: &snap_ps,
+            ps: predicted_ps,
+            snap_ps,
             time,
             frametime_ms,
             origin: self.prediction.smoothed_origin(time),
@@ -1525,63 +1567,64 @@ impl CGameRuntime {
         self.latest_entities = interpolated;
         Ok(out)
     }
+}
 
-    /// Evaluates `cg_autoswitch` (`0` = Off, `1` = Always, `2` = If new, `3` = If better,
-    /// `4` = New or better) on local `EV_ITEM_PICKUP*` weapon / ammo pickup events.
-    fn handle_pickup_autoswitch(
-        &mut self,
-        ctx: &WeaponSelectContext<'_>,
-        event: EntityEvent,
-        item_index: i32,
-        console: &mut Vec<String>,
+/// Evaluates `cg_autoswitch` (`0` = Off, `1` = Always, `2` = If new, `3` = If better,
+/// `4` = New or better) on local `EV_ITEM_PICKUP*` weapon / ammo pickup events.
+fn handle_pickup_autoswitch(
+    auto_switch: i32,
+    prev_weapons: [i32; 2],
+    weapon_selection: &mut WeaponSelection,
+    ctx: &WeaponSelectContext<'_>,
+    event: EntityEvent,
+    item_index: i32,
+    console: &mut Vec<String>,
+) {
+    if auto_switch <= 0 {
+        return;
+    }
+    if !matches!(
+        event,
+        EntityEvent::ItemPickup | EntityEvent::ItemPickupQuiet | EntityEvent::GlobalItemPickup
     ) {
-        if self.auto_switch <= 0 {
-            return;
-        }
-        if !matches!(
-            event,
-            EntityEvent::ItemPickup | EntityEvent::ItemPickupQuiet | EntityEvent::GlobalItemPickup
-        ) {
-            return;
-        }
-        // Do not auto-switch while dead (`PM_DEAD = 3`) or frozen (`PM_FREEZE = 4`).
-        if matches!(ctx.snap_ps.pm_type, 3 | 4) {
-            return;
-        }
-        let Some(item) = item_by_index(item_index) else {
-            return;
-        };
-        if !matches!(item.item_type, ItemType::Weapon | ItemType::Ammo) {
-            return;
-        }
-        let picked = item.weapon;
-        if !is_autoswitch_combat_weapon(picked) {
-            return;
-        }
-        let picked_id = picked.as_i32();
-        let current_id = if self.weapon_selection.weapon_select != 0 {
-            self.weapon_selection.weapon_select
-        } else {
-            ctx.ps.weapon
-        };
-        if picked_id == current_id || !weapon_selectable(ctx.ps, picked_id) {
-            return;
-        }
-        let current = WeaponId::from_i32(current_id).unwrap_or(WeaponId::None);
-        let is_new = !picked.is_owned_in_mask(self.prev_weapons);
-        let is_better = weapon_autoswitch_priority(picked) > weapon_autoswitch_priority(current);
+        return;
+    }
+    // Do not auto-switch while dead (`PM_DEAD = 3`) or frozen (`PM_FREEZE = 4`).
+    if matches!(ctx.snap_ps.pm_type, 3 | 4) {
+        return;
+    }
+    let Some(item) = item_by_index(item_index) else {
+        return;
+    };
+    if !matches!(item.item_type, ItemType::Weapon | ItemType::Ammo) {
+        return;
+    }
+    let picked = item.weapon;
+    if !is_autoswitch_combat_weapon(picked) {
+        return;
+    }
+    let picked_id = picked.as_i32();
+    let current_id = if weapon_selection.weapon_select != 0 {
+        weapon_selection.weapon_select
+    } else {
+        ctx.ps.weapon
+    };
+    if picked_id == current_id || !weapon_selectable(ctx.ps, picked_id) {
+        return;
+    }
+    let current = WeaponId::from_i32(current_id).unwrap_or(WeaponId::None);
+    let is_new = !picked.is_owned_in_mask(prev_weapons);
+    let is_better = weapon_autoswitch_priority(picked) > weapon_autoswitch_priority(current);
 
-        let should_switch = match self.auto_switch {
-            1 => true,
-            2 => is_new,
-            3 => is_better,
-            4 => is_new || is_better,
-            _ => false,
-        };
-        if should_switch {
-            self.weapon_selection
-                .finish_weapon_change(ctx, current_id, picked_id, console);
-        }
+    let should_switch = match auto_switch {
+        1 => true,
+        2 => is_new,
+        3 => is_better,
+        4 => is_new || is_better,
+        _ => false,
+    };
+    if should_switch {
+        weapon_selection.finish_weapon_change(ctx, current_id, picked_id, console);
     }
 }
 
@@ -1669,6 +1712,8 @@ impl CGameModule for CGameRuntime {
         self.view.reset();
         self.latest_entities.clear();
         self.active_looping_entities.clear();
+        self.frame_looping.clear();
+        self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
         self.last_frame_time = None;
         self.last_server_count = None;
@@ -1685,6 +1730,8 @@ impl CGameModule for CGameRuntime {
         self.weapon_selection.reset();
         self.view.reset();
         self.active_looping_entities.clear();
+        self.frame_looping.clear();
+        self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
         self.last_server_count = None;
         // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction.

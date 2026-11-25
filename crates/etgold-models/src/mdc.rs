@@ -6,6 +6,8 @@
 //! the model into an [`Md3Model`] so it can use the shared `.md3` mesh path; the exact float
 //! decode is available through [`MdcSurface::decode_vertex`] / [`MdcModel::evaluate_surface`].
 
+use std::sync::OnceLock;
+
 use etgold_vfs::Vfs;
 use glam::{Vec2, Vec3};
 
@@ -13,7 +15,7 @@ use crate::anorms::MDC_ANORMALS;
 use crate::error::ModelError;
 use crate::md3::{Md3Frame, Md3Model, Md3Shader, Md3Surface, Md3Vertex};
 use crate::types::{
-    BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagTransform, angles_to_axis,
+    BinReader, EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, TagPose, TagTransform, angles_to_axis,
     checked_offset, checked_span, checked_vert_index, decode_md3_normal, encode_md3_normal,
     non_negative_count,
 };
@@ -38,8 +40,19 @@ const MD3_TRIANGLE_SIZE: usize = 12;
 const MD3_UV_SIZE: usize = 8;
 const MD3_VERTEX_SIZE: usize = 8;
 
+fn mdc_anormal_encoded_lut() -> &'static [u16; 256] {
+    static LUT: OnceLock<[u16; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let n = MDC_ANORMALS[i];
+            encode_md3_normal(Vec3::new(n[0], n[1], n[2]))
+        })
+    })
+}
+
 /// Decode a packed `mdcXyzCompressed_t::ofsVec` into `(offset, normal)`
 /// (`R_MDC_DecodeXyzCompressed`).
+#[inline]
 #[must_use]
 pub fn decode_mdc_offset(ofs_vec: u32) -> (Vec3, Vec3) {
     let axis = |shift: u32| (((ofs_vec >> shift) & 255) as f32 - MDC_MAX_OFS) * MDC_DIST_SCALE;
@@ -60,9 +73,9 @@ pub struct MdcTag {
 }
 
 impl MdcTag {
-    /// Decompress into a named [`TagTransform`] (`R_GetTag` MDC branch).
+    /// Decompress into an allocation-free [`TagPose`] (`R_GetTag` MDC branch).
     #[must_use]
-    pub fn to_transform(&self, name: &str) -> TagTransform {
+    pub fn to_pose(&self) -> TagPose {
         let origin = Vec3::new(
             f32::from(self.xyz[0]),
             f32::from(self.xyz[1]),
@@ -73,11 +86,16 @@ impl MdcTag {
             f32::from(self.angles[1]),
             f32::from(self.angles[2]),
         ) * MDC_TAG_ANGLE_SCALE;
-        TagTransform {
-            name: name.to_owned(),
+        TagPose {
             origin,
             axis: angles_to_axis(angles),
         }
+    }
+
+    /// Decompress into a named [`TagTransform`] (`R_GetTag` MDC branch).
+    #[must_use]
+    pub fn to_transform(&self, name: &str) -> TagTransform {
+        self.to_pose().with_name(name)
     }
 }
 
@@ -136,12 +154,44 @@ impl MdcSurface {
         }
     }
 
+    fn frame_slices(&self, frame: usize) -> Option<(&[Md3Vertex], Option<&[u32]>)> {
+        let base = usize::from(*self.frame_base_frames.get(frame)?);
+        let base_start = base.checked_mul(self.num_verts)?;
+        let base_slice = self
+            .base_vertices
+            .get(base_start..base_start.checked_add(self.num_verts)?)?;
+        let comp_slice = match self.frame_comp_frames.get(frame).copied().flatten() {
+            Some(comp) => {
+                let comp_start = usize::from(comp).checked_mul(self.num_verts)?;
+                Some(
+                    self.comp_vertices
+                        .get(comp_start..comp_start.checked_add(self.num_verts)?)?,
+                )
+            }
+            None => None,
+        };
+        Some((base_slice, comp_slice))
+    }
+
     /// Decode every vertex of `frame`.
     #[must_use]
     pub fn decode_frame(&self, frame: usize) -> Option<Vec<(Vec3, Vec3)>> {
-        (0..self.num_verts)
-            .map(|v| self.decode_vertex(frame, v))
-            .collect()
+        let (base_verts, comp_verts) = self.frame_slices(frame)?;
+        let mut out = Vec::with_capacity(self.num_verts);
+        match comp_verts {
+            Some(comp) => {
+                for (bv, &packed) in base_verts.iter().zip(comp) {
+                    let (ofs, normal) = decode_mdc_offset(packed);
+                    out.push((bv.position() + ofs, normal));
+                }
+            }
+            None => {
+                for bv in base_verts {
+                    out.push((bv.position(), decode_md3_normal(bv.normal_encoded)));
+                }
+            }
+        }
+        Some(out)
     }
 }
 
@@ -289,15 +339,128 @@ impl MdcModel {
         self.frames.len()
     }
 
+    /// Find a tag index by name (case-insensitive).
+    #[must_use]
+    pub fn find_tag_index(&self, name: &str) -> Option<usize> {
+        self.tag_names
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case(name))
+    }
+
+    /// Decompressed tag pose by index at `frame` (zero allocation).
+    #[must_use]
+    pub fn tag_pose_by_index(&self, idx: usize, frame: usize) -> Option<TagPose> {
+        if idx >= self.tag_names.len() {
+            return None;
+        }
+        let slot = frame.checked_mul(self.tag_names.len())?.checked_add(idx)?;
+        self.tags.get(slot).map(MdcTag::to_pose)
+    }
+
+    /// Decompressed tag pose `name` at `frame` (case-insensitive, zero allocation).
+    #[must_use]
+    pub fn tag_pose(&self, name: &str, frame: usize) -> Option<TagPose> {
+        let idx = self.find_tag_index(name)?;
+        self.tag_pose_by_index(idx, frame)
+    }
+
     /// Decompressed tag `name` at `frame` (case-insensitive).
     #[must_use]
     pub fn tag(&self, name: &str, frame: usize) -> Option<TagTransform> {
-        let idx = self
-            .tag_names
-            .iter()
-            .position(|t| t.eq_ignore_ascii_case(name))?;
-        let tag = self.tags.get(frame * self.tag_names.len() + idx)?;
-        Some(tag.to_transform(&self.tag_names[idx]))
+        let idx = self.find_tag_index(name)?;
+        let pose = self.tag_pose_by_index(idx, frame)?;
+        Some(pose.with_name(self.tag_names[idx].clone()))
+    }
+
+    /// Exact float evaluation of `surface_idx` into caller-provided `positions` and `normals`
+    /// buffers without allocating UVs/indices or intermediate frame buffers
+    /// (`backlerp = 0` -> 100% `frame`, `1` -> 100% `old_frame`).
+    pub fn evaluate_surface_into(
+        &self,
+        surface_idx: usize,
+        old_frame: usize,
+        frame: usize,
+        backlerp: f32,
+        positions: &mut Vec<Vec3>,
+        normals: &mut Vec<Vec3>,
+    ) -> Result<(), ModelError> {
+        let surface = self
+            .surfaces
+            .get(surface_idx)
+            .ok_or(ModelError::InvalidSurfaceIndex {
+                surface: surface_idx,
+                num_surfaces: self.surfaces.len(),
+            })?;
+        let num_frames = surface.num_frames();
+        let bad = |f| ModelError::InvalidFrameIndex {
+            frame: f,
+            num_frames,
+        };
+        if old_frame >= num_frames {
+            return Err(bad(old_frame));
+        }
+        if frame >= num_frames {
+            return Err(bad(frame));
+        }
+
+        let back = backlerp.clamp(0.0, 1.0);
+        positions.clear();
+        normals.clear();
+        positions.reserve(surface.num_verts);
+        normals.reserve(surface.num_verts);
+
+        if old_frame == frame || back == 0.0 || back == 1.0 {
+            let target_frame = if back == 1.0 { old_frame } else { frame };
+            let (base_verts, comp_verts) = surface
+                .frame_slices(target_frame)
+                .ok_or_else(|| bad(target_frame))?;
+            match comp_verts {
+                Some(comp) => {
+                    for (bv, &packed) in base_verts.iter().zip(comp) {
+                        let (ofs, normal) = decode_mdc_offset(packed);
+                        positions.push(bv.position() + ofs);
+                        normals.push(normal);
+                    }
+                }
+                None => {
+                    for bv in base_verts {
+                        positions.push(bv.position());
+                        normals.push(bv.normal());
+                    }
+                }
+            }
+            return Ok(());
+        }
+
+        let (old_base, old_comp) = surface
+            .frame_slices(old_frame)
+            .ok_or_else(|| bad(old_frame))?;
+        let (new_base, new_comp) = surface.frame_slices(frame).ok_or_else(|| bad(frame))?;
+        let front = 1.0 - back;
+
+        for v in 0..surface.num_verts {
+            let old_bv = &old_base[v];
+            let (op, on) = match old_comp {
+                Some(comp) => {
+                    let (ofs, n) = decode_mdc_offset(comp[v]);
+                    (old_bv.position() + ofs, n)
+                }
+                None => (old_bv.position(), old_bv.normal()),
+            };
+            let new_bv = &new_base[v];
+            let (np, nn) = match new_comp {
+                Some(comp) => {
+                    let (ofs, n) = decode_mdc_offset(comp[v]);
+                    (new_bv.position() + ofs, n)
+                }
+                None => (new_bv.position(), new_bv.normal()),
+            };
+            let n = (on * back + nn * front).normalize_or_zero();
+            positions.push(op * back + np * front);
+            normals.push(if n == Vec3::ZERO { nn } else { n });
+        }
+
+        Ok(())
     }
 
     /// Exact float evaluation of `surface_idx` between `old_frame` and `frame`
@@ -316,25 +479,16 @@ impl MdcModel {
                 surface: surface_idx,
                 num_surfaces: self.surfaces.len(),
             })?;
-        let num_frames = surface.num_frames();
-        let bad = |f| ModelError::InvalidFrameIndex {
-            frame: f,
-            num_frames,
-        };
-        let old = surface
-            .decode_frame(old_frame)
-            .ok_or_else(|| bad(old_frame))?;
-        let new = surface.decode_frame(frame).ok_or_else(|| bad(frame))?;
-        let back = backlerp.clamp(0.0, 1.0);
-        let front = 1.0 - back;
-        let (positions, normals): (Vec<Vec3>, Vec<Vec3>) = old
-            .iter()
-            .zip(&new)
-            .map(|(&(op, on), &(np, nn))| {
-                let n = (on * back + nn * front).normalize_or_zero();
-                (op * back + np * front, if n == Vec3::ZERO { nn } else { n })
-            })
-            .unzip();
+        let mut positions = Vec::with_capacity(surface.num_verts);
+        let mut normals = Vec::with_capacity(surface.num_verts);
+        self.evaluate_surface_into(
+            surface_idx,
+            old_frame,
+            frame,
+            backlerp,
+            &mut positions,
+            &mut normals,
+        )?;
         Ok(EvaluatedMesh {
             positions,
             normals,
@@ -349,20 +503,18 @@ impl MdcModel {
     pub fn to_md3(&self) -> Md3Model {
         let num_frames = self.frames.len();
         let num_tags = self.tag_names.len();
-        let mut tags = Vec::with_capacity(num_frames * num_tags);
+        let mut tag_poses = Vec::with_capacity(num_frames * num_tags);
         for frame in 0..num_frames {
-            for (idx, name) in self.tag_names.iter().enumerate() {
-                let tag = self.tags.get(frame * num_tags + idx).map_or_else(
-                    || TagTransform {
-                        name: name.clone(),
-                        origin: Vec3::ZERO,
-                        axis: glam::Mat3::IDENTITY,
-                    },
-                    |t| t.to_transform(name),
-                );
-                tags.push(tag);
+            for idx in 0..num_tags {
+                let pose = self
+                    .tags
+                    .get(frame * num_tags + idx)
+                    .map_or(TagPose::IDENTITY, MdcTag::to_pose);
+                tag_poses.push(pose);
             }
         }
+        let anorm_lut = mdc_anormal_encoded_lut();
+        const INV_MD3_XYZ_SCALE: f32 = 1.0 / MD3_XYZ_SCALE;
         let surfaces = self
             .surfaces
             .iter()
@@ -370,14 +522,39 @@ impl MdcModel {
                 let frames = s.num_frames();
                 let mut vertices = Vec::with_capacity(frames * s.num_verts);
                 for f in 0..frames {
-                    for v in 0..s.num_verts {
-                        let (p, n) = s.decode_vertex(f, v).unwrap_or((Vec3::ZERO, Vec3::Z));
-                        let q =
-                            |x: f32| (x / MD3_XYZ_SCALE).round().clamp(-32768.0, 32767.0) as i16;
-                        vertices.push(Md3Vertex {
-                            xyz: [q(p.x), q(p.y), q(p.z)],
-                            normal_encoded: encode_md3_normal(n),
-                        });
+                    let Some((base_verts, comp_verts)) = s.frame_slices(f) else {
+                        vertices.resize(
+                            vertices.len() + s.num_verts,
+                            Md3Vertex {
+                                xyz: [0; 3],
+                                normal_encoded: 0,
+                            },
+                        );
+                        continue;
+                    };
+                    match comp_verts {
+                        None => {
+                            vertices.extend_from_slice(base_verts);
+                        }
+                        Some(comp) => {
+                            for (bv, &packed) in base_verts.iter().zip(comp) {
+                                let dx = (((packed & 255) as f32) - MDC_MAX_OFS) * MDC_DIST_SCALE;
+                                let dy =
+                                    ((((packed >> 8) & 255) as f32) - MDC_MAX_OFS) * MDC_DIST_SCALE;
+                                let dz = ((((packed >> 16) & 255) as f32) - MDC_MAX_OFS)
+                                    * MDC_DIST_SCALE;
+                                let q = |base: i16, ofs: f32| {
+                                    (f32::from(base) + ofs * INV_MD3_XYZ_SCALE)
+                                        .round()
+                                        .clamp(-32768.0, 32767.0)
+                                        as i16
+                                };
+                                vertices.push(Md3Vertex {
+                                    xyz: [q(bv.xyz[0], dx), q(bv.xyz[1], dy), q(bv.xyz[2], dz)],
+                                    normal_encoded: anorm_lut[(packed >> 24) as usize],
+                                });
+                            }
+                        }
                     }
                 }
                 Md3Surface {
@@ -397,7 +574,8 @@ impl MdcModel {
             flags: self.flags,
             num_tags,
             frames: self.frames.clone(),
-            tags,
+            tag_names: self.tag_names.clone(),
+            tag_poses,
             surfaces,
         }
     }

@@ -7,7 +7,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::body::{pm_correct_all_solid, pm_trace_all_parts};
-use crate::clipmap::{ClipMap, TraceResult, angle_vectors};
+use crate::clipmap::{ClipMap, TraceResult, angle_vectors, conservative_model_world_bounds};
 use crate::contents::{ENTITYNUM_NONE, MASK_PLAYERSOLID, SURF_SLICK};
 use crate::slide::{OVERCLIP, pm_clip_velocity, pm_step_slide_move};
 use crate::weapon::weapon_has_type;
@@ -919,9 +919,23 @@ impl PmoveWorld for CompositeWorld<'_> {
         let mut best = self
             .clipmap
             .capsule_trace(start, end, mins, maxs, 0, content_mask);
-        if best.all_solid {
+        if best.all_solid || self.entities.is_empty() || content_mask == 0 {
             return best;
         }
+
+        // Conservative world-space sweep AABB enclosing the traced box/capsule plus padding.
+        let offset = (mins + maxs) * 0.5;
+        let sym_maxs = maxs - offset;
+        let sym_mins = mins - offset;
+        let radius = sym_maxs.x.min(sym_maxs.z);
+        let half_ext = sym_mins
+            .abs()
+            .max(sym_maxs.abs())
+            .max(Vec3::new(radius, radius, sym_maxs.z));
+        let start_c = start + offset;
+        let end_c = end + offset;
+        let trace_mins = start_c.min(end_c) - half_ext - Vec3::splat(2.0);
+        let trace_maxs = start_c.max(end_c) + half_ext + Vec3::splat(2.0);
 
         for entity in self.entities {
             let mut candidate = match *entity {
@@ -933,6 +947,17 @@ impl PmoveWorld for CompositeWorld<'_> {
                     contents,
                 } => {
                     if (contents & content_mask) == 0 {
+                        continue;
+                    }
+                    let wmin = origin + box_mins;
+                    let wmax = origin + box_maxs;
+                    if trace_maxs.x < wmin.x
+                        || trace_mins.x > wmax.x
+                        || trace_maxs.y < wmin.y
+                        || trace_mins.y > wmax.y
+                        || trace_maxs.z < wmin.z
+                        || trace_mins.z > wmax.z
+                    {
                         continue;
                     }
                     let mut tr = ClipMap::trace_temp_box_capsule(
@@ -949,6 +974,24 @@ impl PmoveWorld for CompositeWorld<'_> {
                     origin,
                     angles_deg,
                 } => {
+                    match self.clipmap.model_bounds(model_idx) {
+                        Some((model_mins, model_maxs)) if model_mins.cmple(model_maxs).all() => {
+                            let (wmin, wmax) = conservative_model_world_bounds(
+                                model_mins, model_maxs, origin, angles_deg,
+                            );
+                            if trace_maxs.x < wmin.x - 2.0
+                                || trace_mins.x > wmax.x + 2.0
+                                || trace_maxs.y < wmin.y - 2.0
+                                || trace_mins.y > wmax.y + 2.0
+                                || trace_maxs.z < wmin.z - 2.0
+                                || trace_mins.z > wmax.z + 2.0
+                            {
+                                continue;
+                            }
+                        }
+                        None if model_idx > 0 => continue,
+                        _ => {}
+                    }
                     let mut tr = self.clipmap.transformed_capsule_trace(
                         start,
                         end,
@@ -994,6 +1037,9 @@ impl PmoveWorld for CompositeWorld<'_> {
                     contents: box_contents,
                     ..
                 } => {
+                    if box_contents == 0 {
+                        continue;
+                    }
                     let wmin = origin + mins;
                     let wmax = origin + maxs;
                     if point.x >= wmin.x
@@ -1012,6 +1058,24 @@ impl PmoveWorld for CompositeWorld<'_> {
                     angles_deg,
                     ..
                 } => {
+                    match self.clipmap.model_bounds(model_idx) {
+                        Some((model_mins, model_maxs)) if model_mins.cmple(model_maxs).all() => {
+                            let (wmin, wmax) = conservative_model_world_bounds(
+                                model_mins, model_maxs, origin, angles_deg,
+                            );
+                            if point.x < wmin.x - 2.0
+                                || point.x > wmax.x + 2.0
+                                || point.y < wmin.y - 2.0
+                                || point.y > wmax.y + 2.0
+                                || point.z < wmin.z - 2.0
+                                || point.z > wmax.z + 2.0
+                            {
+                                continue;
+                            }
+                        }
+                        None if model_idx > 0 => continue,
+                        _ => {}
+                    }
                     contents |= self
                         .clipmap
                         .transformed_point_contents(point, model_idx, origin, angles_deg);

@@ -60,8 +60,8 @@ const BACKDROP_TAN_RGB: [f32; 3] = [0.70, 0.63, 0.49];
 const CLOUDS_TINT: Color = Color::srgba(0.88, 0.84, 0.76, 0.85);
 /// Subtle top/bottom gradient alpha.
 const BAND_TINT: Color = Color::srgba(1.0, 1.0, 1.0, 0.45);
-/// Darkened watermark alpha (`*_dark` shaders: `alphaGen const 0.25`).
-const WATERMARK_ALPHA: f32 = 0.25;
+/// Darkened watermark alpha behind secondary front-end screens and center modals.
+const WATERMARK_ALPHA: f32 = 0.14;
 
 /// Dynamic CPU-composited `ui/assets/et_clouds` width in texels.
 pub const ANIMATED_BACKDROP_WIDTH: u32 = 512;
@@ -209,7 +209,11 @@ pub fn backdrop_layer_rect(layer: BackdropLayer, vs: &VirtualScreen, aspect: f32
 struct SampleTex {
     width: usize,
     height: usize,
-    rgba: Vec<u8>,
+    w_mask: usize,
+    h_mask: usize,
+    w_f32: f32,
+    h_f32: f32,
+    pixels: Vec<[f32; 4]>,
 }
 
 impl SampleTex {
@@ -219,88 +223,185 @@ impl SampleTex {
         if width == 0 || height == 0 {
             return None;
         }
+        let raw = image.into_raw();
+        let inv_255 = 1.0 / 255.0;
+        let mut pixels = Vec::with_capacity(width * height);
+        for px in raw.as_chunks::<4>().0 {
+            pixels.push([
+                f32::from(px[0]) * inv_255,
+                f32::from(px[1]) * inv_255,
+                f32::from(px[2]) * inv_255,
+                f32::from(px[3]) * inv_255,
+            ]);
+        }
         Some(Self {
             width,
             height,
-            rgba: image.into_raw(),
+            w_mask: if width.is_power_of_two() {
+                width - 1
+            } else {
+                0
+            },
+            h_mask: if height.is_power_of_two() {
+                height - 1
+            } else {
+                0
+            },
+            w_f32: width as f32,
+            h_f32: height as f32,
+            pixels,
         })
     }
 
     #[inline]
-    fn texel(&self, x: usize, y: usize) -> [f32; 4] {
-        let base = (y * self.width + x) * 4;
+    fn wrap_y(&self, yi: usize) -> usize {
+        if self.h_mask != 0 {
+            yi & self.h_mask
+        } else {
+            yi % self.height
+        }
+    }
+
+    /// Precomputes the two adjacent rows and vertical interpolation weights for a repeating `v`.
+    #[inline]
+    fn row_repeat(&self, v: f32) -> (&[[f32; 4]], &[[f32; 4]], f32, f32) {
+        let fy = v.rem_euclid(1.0) * self.h_f32;
+        let yi = fy as usize;
+        let y0 = self.wrap_y(yi);
+        let y1 = self.wrap_y(y0 + 1);
+        let ty = fy - yi as f32;
+        let row0 = &self.pixels[y0 * self.width..(y0 + 1) * self.width];
+        let row1 = &self.pixels[y1 * self.width..(y1 + 1) * self.width];
+        (row0, row1, 1.0 - ty, ty)
+    }
+
+    /// Precomputes the two adjacent rows and vertical interpolation weights for a clamped `v`.
+    #[inline]
+    fn row_clamp(&self, v: f32) -> (&[[f32; 4]], &[[f32; 4]], f32, f32) {
+        let max_y = self.height - 1;
+        let fy = v.clamp(0.0, 1.0) * max_y as f32;
+        let y0 = (fy as usize).min(max_y);
+        let y1 = (y0 + 1).min(max_y);
+        let ty = fy - y0 as f32;
+        let row0 = &self.pixels[y0 * self.width..(y0 + 1) * self.width];
+        let row1 = &self.pixels[y1 * self.width..(y1 + 1) * self.width];
+        (row0, row1, 1.0 - ty, ty)
+    }
+
+    #[inline]
+    fn sample_row_repeat_rgb(
+        &self,
+        row0: &[[f32; 4]],
+        row1: &[[f32; 4]],
+        ity: f32,
+        ty: f32,
+        fx: f32,
+    ) -> [f32; 3] {
+        let xi = fx as usize;
+        let tx = fx - xi as f32;
+        let (x0, x1) = if self.w_mask != 0 {
+            (xi & self.w_mask, (xi + 1) & self.w_mask)
+        } else {
+            let x0 = xi % self.width;
+            (x0, (x0 + 1) % self.width)
+        };
+        let itx = 1.0 - tx;
+        let w00 = itx * ity;
+        let w10 = tx * ity;
+        let w01 = itx * ty;
+        let w11 = tx * ty;
+        let c00 = row0[x0];
+        let c10 = row0[x1];
+        let c01 = row1[x0];
+        let c11 = row1[x1];
         [
-            f32::from(self.rgba[base]) * (1.0 / 255.0),
-            f32::from(self.rgba[base + 1]) * (1.0 / 255.0),
-            f32::from(self.rgba[base + 2]) * (1.0 / 255.0),
-            f32::from(self.rgba[base + 3]) * (1.0 / 255.0),
+            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
+            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
+            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
         ]
     }
 
-    /// Bilinear repeating sample (`map`).
     #[inline]
-    fn sample_repeat(&self, u: f32, v: f32) -> [f32; 4] {
-        let fx = u.rem_euclid(1.0) * self.width as f32;
-        let fy = v.rem_euclid(1.0) * self.height as f32;
-        let x0 = (fx.floor() as usize) % self.width;
-        let y0 = (fy.floor() as usize) % self.height;
-        let x1 = (x0 + 1) % self.width;
-        let y1 = (y0 + 1) % self.height;
-        let tx = fx - fx.floor();
-        let ty = fy - fy.floor();
-        bilerp(
-            self.texel(x0, y0),
-            self.texel(x1, y0),
-            self.texel(x0, y1),
-            self.texel(x1, y1),
-            tx,
-            ty,
-        )
+    fn sample_row_repeat_rgba(
+        &self,
+        row0: &[[f32; 4]],
+        row1: &[[f32; 4]],
+        ity: f32,
+        ty: f32,
+        fx: f32,
+    ) -> [f32; 4] {
+        let xi = fx as usize;
+        let tx = fx - xi as f32;
+        let (x0, x1) = if self.w_mask != 0 {
+            (xi & self.w_mask, (xi + 1) & self.w_mask)
+        } else {
+            let x0 = xi % self.width;
+            (x0, (x0 + 1) % self.width)
+        };
+        let itx = 1.0 - tx;
+        let w00 = itx * ity;
+        let w10 = tx * ity;
+        let w01 = itx * ty;
+        let w11 = tx * ty;
+        let c00 = row0[x0];
+        let c10 = row0[x1];
+        let c01 = row1[x0];
+        let c11 = row1[x1];
+        [
+            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
+            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
+            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
+            c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11,
+        ]
     }
 
-    /// Bilinear clamped sample (`clampMap`).
     #[inline]
-    fn sample_clamp(&self, u: f32, v: f32) -> [f32; 4] {
-        let fx = u.clamp(0.0, 1.0) * (self.width.saturating_sub(1)) as f32;
-        let fy = v.clamp(0.0, 1.0) * (self.height.saturating_sub(1)) as f32;
-        let x0 = (fx.floor() as usize).min(self.width - 1);
-        let y0 = (fy.floor() as usize).min(self.height - 1);
-        let x1 = (x0 + 1).min(self.width - 1);
-        let y1 = (y0 + 1).min(self.height - 1);
-        let tx = fx - fx.floor();
-        let ty = fy - fy.floor();
-        bilerp(
-            self.texel(x0, y0),
-            self.texel(x1, y0),
-            self.texel(x0, y1),
-            self.texel(x1, y1),
-            tx,
-            ty,
-        )
+    fn sample_row_clamp_rgba(
+        &self,
+        row0: &[[f32; 4]],
+        row1: &[[f32; 4]],
+        ity: f32,
+        ty: f32,
+        fx: f32,
+    ) -> [f32; 4] {
+        let max_x = self.width - 1;
+        let c = fx.clamp(0.0, max_x as f32);
+        let x0 = (c as usize).min(max_x);
+        let x1 = (x0 + 1).min(max_x);
+        let tx = c - x0 as f32;
+        let itx = 1.0 - tx;
+        let w00 = itx * ity;
+        let w10 = tx * ity;
+        let w01 = itx * ty;
+        let w11 = tx * ty;
+        let c00 = row0[x0];
+        let c10 = row0[x1];
+        let c01 = row1[x0];
+        let c11 = row1[x1];
+        [
+            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
+            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
+            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
+            c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11,
+        ]
     }
 }
 
 #[inline]
-fn bilerp(
-    c00: [f32; 4],
-    c10: [f32; 4],
-    c01: [f32; 4],
-    c11: [f32; 4],
-    tx: f32,
-    ty: f32,
-) -> [f32; 4] {
-    let itx = 1.0 - tx;
-    let ity = 1.0 - ty;
-    let w00 = itx * ity;
-    let w10 = tx * ity;
-    let w01 = itx * ty;
-    let w11 = tx * ty;
-    [
-        c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
-        c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
-        c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
-        c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11,
-    ]
+fn wrap_step(mut fx: f32, step: f32, limit: f32) -> f32 {
+    fx += step;
+    if fx >= limit {
+        fx -= limit;
+        if fx >= limit {
+            fx = fx.rem_euclid(limit);
+        }
+    } else if fx < 0.0 {
+        fx += limit;
+        if fx < 0.0 {
+            fx = fx.rem_euclid(limit);
+        }
+    }
+    fx
 }
 
 /// Waveforms matching `scripts/ui_assets.shader :: ui/assets/et_clouds`.
@@ -451,42 +552,88 @@ impl EtCloudsCompositor {
         let active_l1 = l1_weight > 1e-3 && self.lightning.is_some();
         let active_l2 = l2_weight > 1e-3 && self.lightning.is_some();
 
-        for y in 0..h {
+        let u0 = 0.5 * inv_w;
+        let clouds_ref = self.clouds.as_ref();
+        let lightning_ref = self.lightning.as_ref();
+        let mask_ref = self.mask.as_ref();
+
+        let s0_dx = clouds_ref.map_or(0.0, |c| 0.65 * inv_w * c.w_f32);
+        let s1_dx = clouds_ref.map_or(0.0, |c| 1.35 * inv_w * c.w_f32);
+        let s0_fx0 = clouds_ref.map_or(0.0, |c| (u0 * 0.65 + s0_u_off).rem_euclid(1.0) * c.w_f32);
+        let s1_fx0 = clouds_ref.map_or(0.0, |c| (u0 * 1.35 + s1_u_off).rem_euclid(1.0) * c.w_f32);
+
+        let l1_dx = lightning_ref.map_or(0.0, |l| 1.275 * inv_w * l.w_f32);
+        let l2_dx = lightning_ref.map_or(0.0, |l| inv_w * l.w_f32);
+        let l1_fx0 =
+            lightning_ref.map_or(0.0, |l| (u0 * 1.275 + l1_u_off).rem_euclid(1.0) * l.w_f32);
+        let l2_fx0 = lightning_ref.map_or(0.0, |l| (u0 + l2_u_off).rem_euclid(1.0) * l.w_f32);
+
+        let mask_max_x = mask_ref.map_or(0.0, |m| (m.width - 1) as f32);
+        let mask_dx = mask_inv_scale * inv_w * mask_max_x;
+        let mask_fx0 = ((u0 - 0.5) * mask_inv_scale + 0.5) * mask_max_x;
+
+        const CLOUD_OPACITY: f32 = 0.85;
+        const TAN_BLEED: f32 = 1.0 - CLOUD_OPACITY;
+        const TAN_R_BLEED: f32 = BACKDROP_TAN_RGB[0] * TAN_BLEED;
+        const TAN_G_BLEED: f32 = BACKDROP_TAN_RGB[1] * TAN_BLEED;
+        const TAN_B_BLEED: f32 = BACKDROP_TAN_RGB[2] * TAN_BLEED;
+
+        for (y, row_out) in out_rgba[..expected].chunks_exact_mut(w * 4).enumerate() {
             let v = (y as f32 + 0.5) * inv_h;
             let v0 = v * 0.75 + s0_v_off;
             let v1 = v * 0.96 + s1_v_off;
             let v2 = v * -1.2 + l1_v_off;
             let v3 = v * 0.85 + l2_v_off;
             let vm = (v - 0.5) * mask_inv_scale + 0.5;
-            let row_offset = y * w * 4;
 
-            for x in 0..w {
-                let u = (x as f32 + 0.5) * inv_w;
+            let c0_rows = clouds_ref.map(|c| c.row_repeat(v0));
+            let c1_rows = clouds_ref.map(|c| c.row_repeat(v1));
+            let l1_rows = if active_l1 {
+                lightning_ref.map(|l| l.row_repeat(v2))
+            } else {
+                None
+            };
+            let l2_rows = if active_l2 {
+                lightning_ref.map(|l| l.row_repeat(v3))
+            } else {
+                None
+            };
+            let mask_rows = mask_ref.map(|m| m.row_clamp(vm));
 
+            let mut fx0 = s0_fx0;
+            let mut fx1 = s1_fx0;
+            let mut fxl1 = l1_fx0;
+            let mut fxl2 = l2_fx0;
+            let mut fxm = mask_fx0;
+
+            for px in row_out.as_chunks_mut::<4>().0 {
                 // Base parchment tan (.70 .63 .49) with Stage 0 + Stage 1 dual scrolling clouds.
                 let mut r = BACKDROP_TAN_RGB[0];
                 let mut g = BACKDROP_TAN_RGB[1];
                 let mut b = BACKDROP_TAN_RGB[2];
 
-                if let Some(clouds) = &self.clouds {
-                    let c0 = clouds.sample_repeat(u * 0.65 + s0_u_off, v0);
+                if let (Some(clouds), Some((r0a, r0b, ity0, ty0)), Some((r1a, r1b, ity1, ty1))) =
+                    (clouds_ref, c0_rows, c1_rows)
+                {
+                    let c0 = clouds.sample_row_repeat_rgb(r0a, r0b, ity0, ty0, fx0);
+                    fx0 = wrap_step(fx0, s0_dx, clouds.w_f32);
                     // Blend Stage 0 over warm parchment base (85% storm clouds / 15% tan warmth).
-                    const CLOUD_OPACITY: f32 = 0.85;
-                    const TAN_BLEED: f32 = 1.0 - CLOUD_OPACITY;
-                    r = c0[0] * CLOUD_OPACITY + BACKDROP_TAN_RGB[0] * TAN_BLEED;
-                    g = c0[1] * CLOUD_OPACITY + BACKDROP_TAN_RGB[1] * TAN_BLEED;
-                    b = c0[2] * CLOUD_OPACITY + BACKDROP_TAN_RGB[2] * TAN_BLEED;
+                    r = c0[0] * CLOUD_OPACITY + TAN_R_BLEED;
+                    g = c0[1] * CLOUD_OPACITY + TAN_G_BLEED;
+                    b = c0[2] * CLOUD_OPACITY + TAN_B_BLEED;
 
                     // Stage 1: blendFunc GL_DST_COLOR GL_ONE -> dst * c1 + dst.
-                    let c1 = clouds.sample_repeat(u * 1.35 + s1_u_off, v1);
+                    let c1 = clouds.sample_row_repeat_rgb(r1a, r1b, ity1, ty1, fx1);
+                    fx1 = wrap_step(fx1, s1_dx, clouds.w_f32);
                     r = (r * (1.0 + c1[0])).min(1.0);
                     g = (g * (1.0 + c1[1])).min(1.0);
                     b = (b * (1.0 + c1[2])).min(1.0);
                 }
 
                 // Stage 2: flashing lightning layer 1 (blendFunc GL_SRC_ALPHA GL_ONE).
-                if active_l1 && let Some(lightning) = &self.lightning {
-                    let c2 = lightning.sample_repeat(u * 1.275 + l1_u_off, v2);
+                if let (Some(lightning), Some((la, lb, ityl, tyl))) = (lightning_ref, l1_rows) {
+                    let c2 = lightning.sample_row_repeat_rgba(la, lb, ityl, tyl, fxl1);
+                    fxl1 = wrap_step(fxl1, l1_dx, lightning.w_f32);
                     let w2 = c2[3] * l1_weight;
                     r = (r + c2[0] * w2).min(1.0);
                     g = (g + c2[1] * w2).min(1.0);
@@ -494,8 +641,9 @@ impl EtCloudsCompositor {
                 }
 
                 // Stage 3: flashing lightning layer 2 (blendFunc GL_SRC_ALPHA GL_ONE).
-                if active_l2 && let Some(lightning) = &self.lightning {
-                    let c3 = lightning.sample_repeat(u + l2_u_off, v3);
+                if let (Some(lightning), Some((la, lb, ityl, tyl))) = (lightning_ref, l2_rows) {
+                    let c3 = lightning.sample_row_repeat_rgba(la, lb, ityl, tyl, fxl2);
+                    fxl2 = wrap_step(fxl2, l2_dx, lightning.w_f32);
                     let w3 = c3[3] * l2_weight;
                     r = (r + c3[0] * w3).min(1.0);
                     g = (g + c3[1] * w3).min(1.0);
@@ -503,9 +651,9 @@ impl EtCloudsCompositor {
                 }
 
                 // Stage 4: pulsing vignette mask (clampmap, GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA).
-                if let Some(mask) = &self.mask {
-                    let um = (u - 0.5) * mask_inv_scale + 0.5;
-                    let m = mask.sample_clamp(um, vm);
+                if let (Some(mask), Some((ma, mb, itym, tym))) = (mask_ref, mask_rows) {
+                    let m = mask.sample_row_clamp_rgba(ma, mb, itym, tym, fxm);
+                    fxm += mask_dx;
                     let a = m[3];
                     let inv_a = 1.0 - a;
                     r = m[0] * a + r * inv_a;
@@ -513,11 +661,10 @@ impl EtCloudsCompositor {
                     b = m[2] * a + b * inv_a;
                 }
 
-                let idx = row_offset + x * 4;
-                out_rgba[idx] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out_rgba[idx + 1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out_rgba[idx + 2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-                out_rgba[idx + 3] = 255;
+                px[0] = (r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                px[1] = (g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                px[2] = (b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                px[3] = 255;
             }
         }
     }
@@ -621,6 +768,34 @@ pub fn spawn_menu_backdrop_system(mut commands: Commands) {
         });
 }
 
+/// Grouped optional modal resources inspected to dim the centre logo behind front-end dialogs.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct BackdropModalState<'w> {
+    overlays: Option<Res<'w, crate::ui::UiOverlays>>,
+    map_explorer: Option<Res<'w, crate::ui::MapExplorerState>>,
+    profile_manager: Option<Res<'w, crate::profile::ProfileManagerState>>,
+    credits: Option<Res<'w, crate::ui::credits::CreditsUiState>>,
+    demo_ui: Option<Res<'w, crate::demo_play::DemoUiState>>,
+    irc: Option<Res<'w, crate::irc::IrcClient>>,
+}
+
+impl BackdropModalState<'_> {
+    fn any_center_modal_open(&self) -> bool {
+        self.overlays.as_deref().is_some_and(|o| o.show_settings)
+            || self.map_explorer.as_deref().is_some_and(|m| m.open)
+            || self
+                .profile_manager
+                .as_deref()
+                .is_some_and(|p| p.open || p.initial_create.is_some())
+            || self
+                .credits
+                .as_deref()
+                .is_some_and(|c| c.show_credits || c.show_changelog)
+            || self.demo_ui.as_deref().is_some_and(|d| d.show_browser)
+            || self.irc.as_deref().is_some_and(|i| i.show_pane)
+    }
+}
+
 /// Shows the backdrop on the main menu / server browser when VFS art exists, animates the
 /// 5-stage `ui/assets/et_clouds` composite texture, drives the `fadebox_black` fade-in, and
 /// lays out all backdrop layers.
@@ -632,10 +807,8 @@ pub fn update_menu_backdrop_system(
     mut images: ResMut<Assets<Image>>,
     ui_images: Res<UiVfsImages>,
     ui_scale: Res<UiScale>,
-    mut fade_trigger: Option<ResMut<MenuFadeTrigger>>,
-    overlays: Option<Res<crate::ui::UiOverlays>>,
-    map_explorer: Option<Res<crate::ui::MapExplorerState>>,
-    profile_manager: Option<Res<crate::profile::ProfileManagerState>>,
+    fade_trigger: Option<ResMut<MenuFadeTrigger>>,
+    modals: BackdropModalState<'_>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut roots: Query<&mut Visibility, With<MenuBackdropRoot>>,
     mut layers: Query<
@@ -658,6 +831,22 @@ pub fn update_menu_backdrop_system(
     >,
     mut anim: Local<AnimatedBackdropState>,
 ) {
+    let on_main = *screen.get() == UiScreen::MainMenu;
+    let on_menu = matches!(screen.get(), UiScreen::MainMenu | UiScreen::ServerBrowser);
+    if !on_menu {
+        for mut vis in &mut roots {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        if let Some(mut trigger) = fade_trigger
+            && trigger.pending
+        {
+            trigger.pending = false;
+        }
+        anim.was_visible = false;
+        anim.fade_elapsed = None;
+        return;
+    }
+
     // Reload source images whenever the mounted VFS changes.
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
     if vfs_ptr != anim.vfs_ptr {
@@ -700,9 +889,7 @@ pub fn update_menu_backdrop_system(
         || ui_images.contains(CLOUDS)
         || ui_images.contains(ETL_LOGO)
         || ui_images.contains(LOGO);
-    let on_main = *screen.get() == UiScreen::MainMenu;
-    let on_menu = matches!(screen.get(), UiScreen::MainMenu | UiScreen::ServerBrowser);
-    let visible = has_art && on_menu;
+    let visible = has_art;
     for mut vis in &mut roots {
         vis.set_if_neq(if visible {
             Visibility::Visible
@@ -711,11 +898,10 @@ pub fn update_menu_backdrop_system(
         });
     }
 
-    let external_fade = fade_trigger.as_deref_mut().is_some_and(|t| {
-        let p = t.pending;
-        t.pending = false;
-        p
-    });
+    let external_fade = fade_trigger.as_deref().is_some_and(|t| t.pending);
+    if external_fade && let Some(mut trigger) = fade_trigger {
+        trigger.pending = false;
+    }
     if !visible {
         anim.was_visible = false;
         anim.fade_elapsed = None;
@@ -818,14 +1004,10 @@ pub fn update_menu_backdrop_system(
             vis.set_if_neq(Visibility::Hidden);
         }
 
-        // Logo is full-strength on the unobstructed Main Menu and a 25% watermark behind the
-        // Server Browser or front-end center modals (Options, Map Explorer, Profile Manager).
+        // Logo is full-strength on the unobstructed Main Menu and a subtle watermark behind the
+        // Server Browser or any front-end center modal.
         if *layer == BackdropLayer::Logo {
-            let center_modal_open = overlays.as_deref().is_some_and(|o| o.show_settings)
-                || map_explorer.as_deref().is_some_and(|m| m.open)
-                || profile_manager
-                    .as_deref()
-                    .is_some_and(|p| p.open || p.initial_create.is_some());
+            let center_modal_open = modals.any_center_modal_open();
             let alpha = if on_main && !center_modal_open {
                 1.0
             } else {

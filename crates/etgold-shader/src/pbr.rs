@@ -45,19 +45,17 @@ impl PbrSurfaceHint {
 #[must_use]
 pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     let parms = shader.surface_parms;
-    let name_lower = shader.name.to_ascii_lowercase();
+    let name = shader.name.as_str();
     let is_sky = parms.contains(SurfaceParms::SKY) || shader.sky_parms.is_some();
 
-    let is_lava =
-        parms.contains(SurfaceParms::LAVA) || contains_any(&name_lower, &["lava", "magma"]);
-    let is_slime =
-        parms.contains(SurfaceParms::SLIME) || contains_any(&name_lower, &["slime", "acid"]);
+    let is_lava = parms.contains(SurfaceParms::LAVA) || contains_any(name, &["lava", "magma"]);
+    let is_slime = parms.contains(SurfaceParms::SLIME) || contains_any(name, &["slime", "acid"]);
 
     let is_water = parms.contains(SurfaceParms::WATER)
         || (!is_lava
             && !is_slime
             && contains_any(
-                &name_lower,
+                name,
                 &[
                     "water", "liquids/", "ocean", "river", "lake", "pond", "puddle",
                 ],
@@ -69,8 +67,8 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     });
 
     let is_glass = parms.contains(SurfaceParms::GLASS)
-        || contains_any(&name_lower, &["glass", "windshield"])
-        || (contains_any(&name_lower, &["window"])
+        || contains_any(name, &["glass", "windshield"])
+        || (contains_any(name, &["window"])
             && (parms.contains(SurfaceParms::TRANSLUCENT) || has_translucent_stage));
 
     let has_env_map = shader
@@ -88,13 +86,13 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
             || shader.surface_light.is_some_and(|v| v > 0.0)
             || (!is_water && !is_glass && has_additive_glow_stage)
             || contains_any(
-                &name_lower,
+                name,
                 &["lights/", "flame", "fire", "glow", "neon", "lamp", "bulb"],
             ));
 
     let is_metal = parms.contains(SurfaceParms::METALSTEPS)
         || contains_any(
-            &name_lower,
+            name,
             &[
                 "metal", "steel", "iron", "chrome", "copper", "brass", "alu", "tank", "pipe",
                 "grate", "girder", "rail", "barrel", "weapon",
@@ -110,29 +108,29 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     } else if is_lava {
         (0.45, 0.0, 0.35)
     } else if is_metal {
-        if has_env_map || contains_any(&name_lower, &["chrome", "mirror", "polish", "shine"]) {
+        if has_env_map || contains_any(name, &["chrome", "mirror", "polish", "shine"]) {
             (0.22, 0.90, 0.70)
         } else {
             (0.38, 0.80, 0.60)
         }
-    } else if parms.contains(SurfaceParms::SLICK) || contains_any(&name_lower, &["ice"]) {
+    } else if parms.contains(SurfaceParms::SLICK) || contains_any(name, &["ice"]) {
         (0.14, 0.0, 0.60)
-    } else if parms.contains(SurfaceParms::SNOWSTEPS) || contains_any(&name_lower, &["snow"]) {
+    } else if parms.contains(SurfaceParms::SNOWSTEPS) || contains_any(name, &["snow"]) {
         (0.82, 0.0, 0.35)
     } else if parms.contains(SurfaceParms::WOODSTEPS)
-        || contains_any(&name_lower, &["wood", "plank", "crate", "timber", "door"])
+        || contains_any(name, &["wood", "plank", "crate", "timber", "door"])
     {
         (0.74, 0.0, 0.35)
     } else if parms.contains(SurfaceParms::GRASSSTEPS)
         || contains_any(
-            &name_lower,
+            name,
             &["grass", "foliage", "leaf", "leaves", "tree", "bush"],
         )
     {
         (0.88, 0.0, 0.25)
     } else if parms.intersects(SurfaceParms::GRAVELSTEPS | SurfaceParms::RUBBLESTEPS)
         || contains_any(
-            &name_lower,
+            name,
             &[
                 "gravel", "rubble", "dirt", "sand", "mud", "terrain", "ground", "earth",
             ],
@@ -141,14 +139,14 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         (0.90, 0.0, 0.25)
     } else if parms.contains(SurfaceParms::CARPETSTEPS)
         || contains_any(
-            &name_lower,
+            name,
             &["carpet", "cloth", "fabric", "flag", "banner", "rug"],
         )
     {
         (0.92, 0.0, 0.20)
     } else if parms.intersects(SurfaceParms::ROOFSTEPS | SurfaceParms::STONESTEPS)
         || contains_any(
-            &name_lower,
+            name,
             &[
                 "roof", "tile", "stone", "brick", "concrete", "rock", "bunker", "castle", "wall",
             ],
@@ -171,6 +169,21 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     }
 }
 
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| haystack.contains(needle))
+    needles
+        .iter()
+        .any(|needle| contains_ascii_ci(haystack, needle))
 }

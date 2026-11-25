@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiTextureHandle, egui};
+use bevy_egui::{EguiContexts, egui};
 use etgold_cgame::{CGameModule, CGameState, MapEntityInfo, Team as CgTeam, map_entity_type};
 use etgold_cvar::{CmdArgs, CvarFlags};
 use glam::{Vec2, Vec3};
@@ -946,23 +946,27 @@ pub struct MapTextures {
 }
 
 impl MapTextures {
-    /// Registers the loaded images with egui.
-    pub fn register(contexts: &mut EguiContexts, data: &CommandMapData) -> Self {
-        let levelshot = data
+    /// Updates this cache in place without reallocating the icon map, using read-only
+    /// `image_id` lookups and weak handles on first registration.
+    pub fn sync(&mut self, contexts: &mut EguiContexts, data: &CommandMapData) {
+        self.levelshot = data
             .coords
             .and(data.levelshot.as_ref())
-            .map(|img| contexts.add_image(EguiTextureHandle::Strong(img.handle.clone())));
-        let icons = data
-            .icons
-            .iter()
-            .map(|(path, img)| {
-                (
-                    *path,
-                    contexts.add_image(EguiTextureHandle::Strong(img.handle.clone())),
-                )
-            })
-            .collect();
-        Self { levelshot, icons }
+            .map(|img| crate::ui::vfs_assets::register_egui_image(contexts, &img.egui_handle));
+        self.icons.clear();
+        for (&path, img) in &data.icons {
+            self.icons.insert(
+                path,
+                crate::ui::vfs_assets::register_egui_image(contexts, &img.egui_handle),
+            );
+        }
+    }
+
+    /// Registers the loaded images with egui.
+    pub fn register(contexts: &mut EguiContexts, data: &CommandMapData) -> Self {
+        let mut out = Self::default();
+        out.sync(contexts, data);
+        out
     }
 }
 

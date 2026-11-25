@@ -1,7 +1,9 @@
 //! Typed cvar registry with idTech3 flag enforcement, latching, cheats, and `.cfg` execution.
 
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::ops::Bound;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,12 +12,122 @@ use crate::flags::CvarFlags;
 use crate::info_string::InfoString;
 use crate::parser::{ConfigCommand, MAX_VSTR_DEPTH, ParsedCommand, parse_cfg};
 
+#[inline]
+fn cmp_ascii_ci(a: &str, b: &str) -> Ordering {
+    for (&ab, &bb) in a.as_bytes().iter().zip(b.as_bytes().iter()) {
+        match ab.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase()) {
+            Ordering::Equal => {}
+            ord => return ord,
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+#[repr(transparent)]
+struct AsciiCiStr(str);
+
+impl AsciiCiStr {
+    #[inline]
+    fn new(s: &str) -> &Self {
+        // SAFETY: `AsciiCiStr` is `#[repr(transparent)]` over `str`.
+        unsafe { &*(std::ptr::from_ref::<str>(s) as *const Self) }
+    }
+
+    #[inline]
+    fn starts_with_ignore_ascii_case(&self, prefix: &str) -> bool {
+        let a = self.0.as_bytes();
+        let b = prefix.as_bytes();
+        a.len() >= b.len() && a[..b.len()].eq_ignore_ascii_case(b)
+    }
+}
+
+impl PartialEq for AsciiCiStr {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl Eq for AsciiCiStr {}
+
+impl PartialOrd for AsciiCiStr {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AsciiCiStr {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_ascii_ci(&self.0, &other.0)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct AsciiCiString(String);
+
+impl AsciiCiString {
+    fn new_lower(s: &str) -> Self {
+        Self(s.to_ascii_lowercase())
+    }
+}
+
+impl Borrow<AsciiCiStr> for AsciiCiString {
+    #[inline]
+    fn borrow(&self) -> &AsciiCiStr {
+        AsciiCiStr::new(&self.0)
+    }
+}
+
+impl PartialEq for AsciiCiString {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl Eq for AsciiCiString {}
+
+impl PartialOrd for AsciiCiString {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for AsciiCiString {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_ascii_ci(&self.0, &other.0)
+    }
+}
+
 /// A single console variable (cvar) in the idTech3 / Wolfenstein: Enemy Territory model.
 ///
 /// Every cvar stores its canonical string representation alongside its default (`reset_value`),
 /// optional pending `latched_value`, idTech3 [`CvarFlags`], and modification tracking state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "CvarSerde")]
 pub struct Cvar {
+    name: String,
+    value: String,
+    reset_value: String,
+    latched_value: Option<String>,
+    flags: CvarFlags,
+    modified: bool,
+    modification_count: u64,
+    #[serde(skip_serializing)]
+    cached_i32: i32,
+    #[serde(skip_serializing)]
+    cached_f32: f32,
+    #[serde(skip_serializing)]
+    cached_bool: bool,
+}
+
+#[derive(Deserialize)]
+struct CvarSerde {
     name: String,
     value: String,
     reset_value: String,
@@ -25,7 +137,78 @@ pub struct Cvar {
     modification_count: u64,
 }
 
+impl From<CvarSerde> for Cvar {
+    fn from(raw: CvarSerde) -> Self {
+        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(&raw.value);
+        Self {
+            name: raw.name,
+            value: raw.value,
+            reset_value: raw.reset_value,
+            latched_value: raw.latched_value,
+            flags: raw.flags,
+            modified: raw.modified,
+            modification_count: raw.modification_count,
+            cached_i32,
+            cached_f32,
+            cached_bool,
+        }
+    }
+}
+
+impl PartialEq for Cvar {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.value == other.value
+            && self.reset_value == other.reset_value
+            && self.latched_value == other.latched_value
+            && self.flags == other.flags
+            && self.modified == other.modified
+            && self.modification_count == other.modification_count
+    }
+}
+
+impl Eq for Cvar {}
+
 impl Cvar {
+    fn new_inner(
+        name: String,
+        value: String,
+        reset_value: String,
+        flags: CvarFlags,
+        modified: bool,
+        modification_count: u64,
+    ) -> Self {
+        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(&value);
+        Self {
+            name,
+            value,
+            reset_value,
+            latched_value: None,
+            flags,
+            modified,
+            modification_count,
+            cached_i32,
+            cached_f32,
+            cached_bool,
+        }
+    }
+
+    fn set_value(&mut self, value: String) {
+        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(&value);
+        self.value = value;
+        self.cached_i32 = cached_i32;
+        self.cached_f32 = cached_f32;
+        self.cached_bool = cached_bool;
+    }
+
+    fn set_value_str(&mut self, value: &str) {
+        let (cached_i32, cached_f32, cached_bool) = parse_cached_values(value);
+        value.clone_into(&mut self.value);
+        self.cached_i32 = cached_i32;
+        self.cached_f32 = cached_f32;
+        self.cached_bool = cached_bool;
+    }
+
     /// Returns the cvar's canonical name.
     #[must_use]
     pub fn name(&self) -> &str {
@@ -48,20 +231,20 @@ impl Cvar {
     /// matching idTech3 numeric cvar semantics).
     #[must_use]
     pub fn as_i32(&self) -> i32 {
-        parse_quake_i32(&self.value)
+        self.cached_i32
     }
 
     /// Parses the current value as an `f32` (defaulting to `0.0` if non-numeric).
     #[must_use]
     pub fn as_f32(&self) -> f32 {
-        self.value.trim().parse::<f32>().unwrap_or(0.0)
+        self.cached_f32
     }
 
     /// Interprets the current value as a boolean (`"0"`, `""`, `"false"` -> `false`;
     /// `"true"` or any non-zero number -> `true`).
     #[must_use]
     pub fn as_bool(&self) -> bool {
-        parse_quake_bool(&self.value)
+        self.cached_bool
     }
 
     /// Returns the default/reset string value.
@@ -98,8 +281,10 @@ impl Cvar {
 /// Case-insensitive registry of typed Wolfenstein: Enemy Territory cvars.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CvarRegistry {
-    cvars: BTreeMap<String, Cvar>,
+    cvars: BTreeMap<AsciiCiString, Cvar>,
     cheats_enabled: bool,
+    #[serde(default)]
+    generation: u64,
 }
 
 impl CvarRegistry {
@@ -107,6 +292,13 @@ impl CvarRegistry {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Monotonically increasing counter incremented whenever any cvar is registered,
+    /// modified, reset, or removed.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Returns whether `CvarFlags::CHEAT` cvars may currently be modified.
@@ -123,15 +315,21 @@ impl CvarRegistry {
     pub fn set_cheats_enabled(&mut self, enabled: bool) {
         self.cheats_enabled = enabled;
         if !enabled {
+            let mut changed = false;
             for cvar in self.cvars.values_mut() {
                 if cvar.flags.contains(CvarFlags::CHEAT) {
                     cvar.latched_value = None;
                     if cvar.value != cvar.reset_value {
-                        cvar.value = cvar.reset_value.clone();
+                        let reset = cvar.reset_value.clone();
+                        cvar.set_value(reset);
                         cvar.modified = true;
                         cvar.modification_count += 1;
+                        changed = true;
                     }
                 }
+            }
+            if changed {
+                self.generation = self.generation.wrapping_add(1);
             }
         }
     }
@@ -156,65 +354,74 @@ impl CvarRegistry {
         }
 
         let cheats_enabled = self.cheats_enabled;
-        let key = name.to_ascii_lowercase();
-        match self.cvars.entry(key) {
-            Entry::Occupied(mut occupied) => {
-                let cvar = occupied.get_mut();
-                if cvar.flags.contains(CvarFlags::USER_CREATED)
-                    && !flags.contains(CvarFlags::USER_CREATED)
-                {
-                    cvar.flags.remove(CvarFlags::USER_CREATED);
-                    cvar.name = name.to_string();
+        let key_ref = AsciiCiStr::new(name);
+        if self.cvars.contains_key(key_ref) {
+            let generation = &mut self.generation;
+            let cvar = self.cvars.get_mut(key_ref).expect("key checked above");
+            if cvar.flags.contains(CvarFlags::USER_CREATED)
+                && !flags.contains(CvarFlags::USER_CREATED)
+            {
+                cvar.flags.remove(CvarFlags::USER_CREATED);
+                name.clone_into(&mut cvar.name);
+            }
+            // Servers cannot mark engine-registered cvars as SERVER_CREATED, and an
+            // engine registration clears the mark (`Cvar_Get`).
+            let mut flags = flags;
+            if cvar.flags.contains(CvarFlags::SERVER_CREATED) {
+                if !flags.contains(CvarFlags::SERVER_CREATED) {
+                    cvar.flags.remove(CvarFlags::SERVER_CREATED);
                 }
-                // Servers cannot mark engine-registered cvars as SERVER_CREATED, and an
-                // engine registration clears the mark (`Cvar_Get`).
-                let mut flags = flags;
-                if cvar.flags.contains(CvarFlags::SERVER_CREATED) {
-                    if !flags.contains(CvarFlags::SERVER_CREATED) {
-                        cvar.flags.remove(CvarFlags::SERVER_CREATED);
-                    }
-                } else {
-                    flags.remove(CvarFlags::SERVER_CREATED);
-                }
-                cvar.flags |= flags;
-                cvar.reset_value = default_value.to_string();
+            } else {
+                flags.remove(CvarFlags::SERVER_CREATED);
+            }
+            cvar.flags |= flags;
+            default_value.clone_into(&mut cvar.reset_value);
 
-                if let Some(latched) = cvar.latched_value.take()
-                    && latched != cvar.value
-                {
-                    cvar.value = latched;
+            let mut changed = false;
+            if let Some(latched) = cvar.latched_value.take()
+                && latched != cvar.value
+            {
+                cvar.set_value(latched);
+                cvar.modified = true;
+                cvar.modification_count += 1;
+                changed = true;
+            }
+
+            let must_reset = cvar.flags.contains(CvarFlags::ROM)
+                || (cvar.flags.contains(CvarFlags::CHEAT) && !cheats_enabled)
+                || (cvar.flags.intersects(CvarFlags::INFO_MASK)
+                    && !InfoString::is_valid_value(&cvar.value));
+
+            if must_reset {
+                cvar.latched_value = None;
+                if cvar.value != cvar.reset_value {
+                    let reset = cvar.reset_value.clone();
+                    cvar.set_value(reset);
                     cvar.modified = true;
                     cvar.modification_count += 1;
+                    changed = true;
                 }
-
-                let must_reset = cvar.flags.contains(CvarFlags::ROM)
-                    || (cvar.flags.contains(CvarFlags::CHEAT) && !cheats_enabled)
-                    || (cvar.flags.intersects(CvarFlags::INFO_MASK)
-                        && !InfoString::is_valid_value(&cvar.value));
-
-                if must_reset {
-                    cvar.latched_value = None;
-                    if cvar.value != cvar.reset_value {
-                        cvar.value = cvar.reset_value.clone();
-                        cvar.modified = true;
-                        cvar.modification_count += 1;
-                    }
-                }
-
-                Ok(occupied.into_mut())
             }
-            Entry::Vacant(vacant) => {
-                let cvar = vacant.insert(Cvar {
-                    name: name.to_string(),
-                    value: default_value.to_string(),
-                    reset_value: default_value.to_string(),
-                    latched_value: None,
+
+            if changed {
+                *generation = generation.wrapping_add(1);
+            }
+
+            Ok(cvar)
+        } else {
+            self.generation = self.generation.wrapping_add(1);
+            let key = AsciiCiString::new_lower(name);
+            let cvar = self.cvars.entry(key).or_insert_with(|| {
+                Cvar::new_inner(
+                    name.to_string(),
+                    default_value.to_string(),
+                    default_value.to_string(),
                     flags,
-                    modified: false,
-                    modification_count: 0,
-                });
-                Ok(cvar)
-            }
+                    false,
+                    0,
+                )
+            });
+            Ok(cvar)
         }
     }
 
@@ -251,7 +458,7 @@ impl CvarRegistry {
     /// Looks up a cvar by name (ASCII case-insensitive).
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Cvar> {
-        self.cvars.get(&name.to_ascii_lowercase())
+        self.cvars.get(AsciiCiStr::new(name))
     }
 
     /// Returns a cvar's current string value (ASCII case-insensitive).
@@ -325,70 +532,71 @@ impl CvarRegistry {
     ) -> Result<&Cvar, CvarError> {
         validate_cvar_name(name)?;
         let cheats_enabled = self.cheats_enabled;
-        let key = name.to_ascii_lowercase();
+        let key_ref = AsciiCiStr::new(name);
 
-        match self.cvars.entry(key) {
-            Entry::Vacant(vacant) => {
-                let flags = extra_flags | CvarFlags::USER_CREATED;
-                if flags.intersects(CvarFlags::INFO_MASK) && !InfoString::is_valid_value(value) {
-                    return Err(CvarError::InvalidInfoValue {
-                        key: name.to_string(),
-                        value: value.to_string(),
-                    });
+        if self.cvars.contains_key(key_ref) {
+            let generation = &mut self.generation;
+            let cvar = self.cvars.get_mut(key_ref).expect("key checked above");
+            if !force {
+                if cvar.flags.contains(CvarFlags::ROM) {
+                    return Err(CvarError::ReadOnly(cvar.name.clone()));
                 }
-                let cvar = vacant.insert(Cvar {
-                    name: name.to_string(),
+                if cvar.flags.contains(CvarFlags::INIT) {
+                    return Err(CvarError::WriteProtected(cvar.name.clone()));
+                }
+                if cvar.flags.contains(CvarFlags::CHEAT) && !cheats_enabled {
+                    return Err(CvarError::CheatProtected(cvar.name.clone()));
+                }
+            }
+
+            let combined_flags = cvar.flags | extra_flags;
+            if combined_flags.intersects(CvarFlags::INFO_MASK) && !InfoString::is_valid_value(value)
+            {
+                return Err(CvarError::InvalidInfoValue {
+                    key: cvar.name.clone(),
                     value: value.to_string(),
-                    reset_value: value.to_string(),
-                    latched_value: None,
-                    flags,
-                    modified: true,
-                    modification_count: 1,
                 });
-                Ok(cvar)
             }
-            Entry::Occupied(mut occupied) => {
-                let cvar = occupied.get_mut();
-                if !force {
-                    if cvar.flags.contains(CvarFlags::ROM) {
-                        return Err(CvarError::ReadOnly(cvar.name.clone()));
-                    }
-                    if cvar.flags.contains(CvarFlags::INIT) {
-                        return Err(CvarError::WriteProtected(cvar.name.clone()));
-                    }
-                    if cvar.flags.contains(CvarFlags::CHEAT) && !cheats_enabled {
-                        return Err(CvarError::CheatProtected(cvar.name.clone()));
-                    }
-                }
+            cvar.flags = combined_flags;
 
-                let combined_flags = cvar.flags | extra_flags;
-                if combined_flags.intersects(CvarFlags::INFO_MASK)
-                    && !InfoString::is_valid_value(value)
-                {
-                    return Err(CvarError::InvalidInfoValue {
-                        key: cvar.name.clone(),
-                        value: value.to_string(),
-                    });
+            if !force && cvar.flags.contains(CvarFlags::LATCH) {
+                if cvar.value == value {
+                    cvar.latched_value = None;
+                } else {
+                    cvar.latched_value = Some(value.to_string());
                 }
-                cvar.flags = combined_flags;
-
-                if !force && cvar.flags.contains(CvarFlags::LATCH) {
-                    if cvar.value == value {
-                        cvar.latched_value = None;
-                    } else {
-                        cvar.latched_value = Some(value.to_string());
-                    }
-                    return Ok(occupied.into_mut());
-                }
-
-                cvar.latched_value = None;
-                if cvar.value != value {
-                    cvar.value = value.to_string();
-                    cvar.modified = true;
-                    cvar.modification_count += 1;
-                }
-                Ok(occupied.into_mut())
+                return Ok(cvar);
             }
+
+            cvar.latched_value = None;
+            if cvar.value != value {
+                cvar.set_value_str(value);
+                cvar.modified = true;
+                cvar.modification_count += 1;
+                *generation = generation.wrapping_add(1);
+            }
+            Ok(cvar)
+        } else {
+            let flags = extra_flags | CvarFlags::USER_CREATED;
+            if flags.intersects(CvarFlags::INFO_MASK) && !InfoString::is_valid_value(value) {
+                return Err(CvarError::InvalidInfoValue {
+                    key: name.to_string(),
+                    value: value.to_string(),
+                });
+            }
+            self.generation = self.generation.wrapping_add(1);
+            let key = AsciiCiString::new_lower(name);
+            let cvar = self.cvars.entry(key).or_insert_with(|| {
+                Cvar::new_inner(
+                    name.to_string(),
+                    value.to_string(),
+                    value.to_string(),
+                    flags,
+                    true,
+                    1,
+                )
+            });
+            Ok(cvar)
         }
     }
 
@@ -397,8 +605,8 @@ impl CvarRegistry {
     /// Respects `ROM` and `INIT` protection; latched cvars latch the reset value if
     /// it differs from the currently active value.
     pub fn reset(&mut self, name: &str) -> Result<&Cvar, CvarError> {
-        let key = name.to_ascii_lowercase();
-        let Some(cvar) = self.cvars.get_mut(&key) else {
+        let generation = &mut self.generation;
+        let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
             return Err(CvarError::NotFound(name.to_string()));
         };
 
@@ -420,9 +628,11 @@ impl CvarRegistry {
 
         cvar.latched_value = None;
         if cvar.value != cvar.reset_value {
-            cvar.value = cvar.reset_value.clone();
+            let reset = cvar.reset_value.clone();
+            cvar.set_value(reset);
             cvar.modified = true;
             cvar.modification_count += 1;
+            *generation = generation.wrapping_add(1);
         }
         Ok(cvar)
     }
@@ -462,7 +672,9 @@ impl CvarRegistry {
 
     /// Removes a cvar from the registry, returning it.
     pub fn remove(&mut self, name: &str) -> Option<Cvar> {
-        self.cvars.remove(&name.to_ascii_lowercase())
+        let removed = self.cvars.remove(AsciiCiStr::new(name))?;
+        self.generation = self.generation.wrapping_add(1);
+        Some(removed)
     }
 
     /// `unset`: removes a `USER_CREATED` cvar (`Cvar_Unset_f`).
@@ -488,6 +700,9 @@ impl CvarRegistry {
             }
             !user
         });
+        if !removed.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
+        }
         removed
     }
 
@@ -503,16 +718,22 @@ impl CvarRegistry {
     /// `ROM`, `INIT`, and `NORESTART` cvars.
     pub fn reset_all(&mut self) {
         let protected = CvarFlags::ROM | CvarFlags::INIT | CvarFlags::NORESTART;
+        let mut changed = false;
         for cvar in self.cvars.values_mut() {
             if cvar.flags.intersects(protected) {
                 continue;
             }
             cvar.latched_value = None;
             if cvar.value != cvar.reset_value {
-                cvar.value = cvar.reset_value.clone();
+                let reset = cvar.reset_value.clone();
+                cvar.set_value(reset);
                 cvar.modified = true;
                 cvar.modification_count += 1;
+                changed = true;
             }
+        }
+        if changed {
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 
@@ -524,11 +745,14 @@ impl CvarRegistry {
             if let Some(latched) = cvar.latched_value.take()
                 && latched != cvar.value
             {
-                cvar.value = latched;
+                cvar.set_value(latched);
                 cvar.modified = true;
                 cvar.modification_count += 1;
                 applied.push(cvar.name.clone());
             }
+        }
+        if !applied.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
         }
         applied
     }
@@ -536,15 +760,17 @@ impl CvarRegistry {
     /// Applies the pending latched value for a single named cvar, returning `true` if
     /// its active value changed.
     pub fn apply_latched_cvar(&mut self, name: &str) -> bool {
-        let Some(cvar) = self.cvars.get_mut(&name.to_ascii_lowercase()) else {
+        let generation = &mut self.generation;
+        let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
             return false;
         };
         if let Some(latched) = cvar.latched_value.take()
             && latched != cvar.value
         {
-            cvar.value = latched;
+            cvar.set_value(latched);
             cvar.modified = true;
             cvar.modification_count += 1;
+            *generation = generation.wrapping_add(1);
             return true;
         }
         false
@@ -552,7 +778,7 @@ impl CvarRegistry {
 
     /// Clears the `modified` flag on a named cvar, returning `true` if the cvar existed.
     pub fn clear_modified(&mut self, name: &str) -> bool {
-        let Some(cvar) = self.cvars.get_mut(&name.to_ascii_lowercase()) else {
+        let Some(cvar) = self.cvars.get_mut(AsciiCiStr::new(name)) else {
             return false;
         };
         cvar.modified = false;
@@ -569,7 +795,7 @@ impl CvarRegistry {
     /// Returns `true` if a cvar with the given name exists (ASCII case-insensitive).
     #[must_use]
     pub fn contains(&self, name: &str) -> bool {
-        self.cvars.contains_key(&name.to_ascii_lowercase())
+        self.cvars.contains_key(AsciiCiStr::new(name))
     }
 
     /// Returns the total number of registered cvars.
@@ -673,12 +899,11 @@ impl CvarRegistry {
     /// for interactive console tab-completion. `NOTABCOMPLETE` cvars are skipped.
     #[must_use]
     pub fn complete_prefix(&self, prefix: &str) -> Vec<&str> {
-        let lower = prefix.to_ascii_lowercase();
+        let start = AsciiCiStr::new(prefix);
         self.cvars
-            .iter()
-            .filter(|(key, cvar)| {
-                key.starts_with(&lower) && !cvar.flags.contains(CvarFlags::NOTABCOMPLETE)
-            })
+            .range::<AsciiCiStr, _>((Bound::Included(start), Bound::Unbounded))
+            .take_while(|(key, _)| AsciiCiStr::new(&key.0).starts_with_ignore_ascii_case(prefix))
+            .filter(|(_, cvar)| !cvar.flags.contains(CvarFlags::NOTABCOMPLETE))
             .map(|(_, cvar)| cvar.name.as_str())
             .collect()
     }
@@ -709,18 +934,17 @@ impl CvarRegistry {
         active: &mut Vec<String>,
         out: &mut Vec<ConfigCommand>,
     ) -> Result<(), CvarError> {
-        let lower = name.to_ascii_lowercase();
-        if depth >= max_depth || active.contains(&lower) {
+        if depth >= max_depth || active.iter().any(|a| a.eq_ignore_ascii_case(name)) {
             return Err(CvarError::VstrRecursionLimit {
                 name: name.to_string(),
                 max_depth,
             });
         }
-        let Some(cvar) = self.cvars.get(&lower) else {
+        let Some(cvar) = self.cvars.get(AsciiCiStr::new(name)) else {
             return Err(CvarError::NotFound(name.to_string()));
         };
         let script = cvar.value.clone();
-        active.push(lower);
+        active.push(name.to_owned());
         for cmd in parse_cfg(&script) {
             match cmd {
                 ConfigCommand::Vstr { name: nested } => {
@@ -793,8 +1017,9 @@ impl CvarRegistry {
                     }
                 }
                 ConfigCommand::Vstr { name } => {
-                    let lower = name.to_ascii_lowercase();
-                    if depth >= MAX_VSTR_DEPTH || active_vstrs.contains(&lower) {
+                    if depth >= MAX_VSTR_DEPTH
+                        || active_vstrs.iter().any(|a| a.eq_ignore_ascii_case(&name))
+                    {
                         tracing::warn!(
                             cvar = %name,
                             max_depth = MAX_VSTR_DEPTH,
@@ -802,11 +1027,15 @@ impl CvarRegistry {
                         );
                         continue;
                     }
-                    let Some(script) = self.cvars.get(&lower).map(|c| c.value.clone()) else {
+                    let Some(script) = self
+                        .cvars
+                        .get(AsciiCiStr::new(&name))
+                        .map(|c| c.value.clone())
+                    else {
                         tracing::warn!(cvar = %name, "unknown cvar referenced by `vstr`");
                         continue;
                     };
-                    active_vstrs.push(lower);
+                    active_vstrs.push(name);
                     self.apply_commands(parse_cfg(&script), depth + 1, active_vstrs, on_command);
                     active_vstrs.pop();
                 }
@@ -831,32 +1060,26 @@ fn bool_to_quake_str(v: bool) -> &'static str {
     if v { "1" } else { "0" }
 }
 
-fn parse_quake_i32(s: &str) -> i32 {
-    let trimmed = s.trim();
-    if let Ok(i) = trimmed.parse::<i32>() {
-        i
-    } else if let Ok(f) = trimmed.parse::<f32>() {
-        f as i32
-    } else {
-        0
-    }
-}
-
-fn parse_quake_bool(s: &str) -> bool {
+fn parse_cached_values(s: &str) -> (i32, f32, bool) {
     let trimmed = s.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("false") {
-        return false;
+        return (0, 0.0, false);
     }
     if trimmed.eq_ignore_ascii_case("true") {
-        return true;
+        return (0, 0.0, true);
     }
-    if let Ok(i) = trimmed.parse::<i32>() {
-        return i != 0;
-    }
-    if let Ok(f) = trimmed.parse::<f32>() {
-        return f != 0.0;
-    }
-    false
+    let parsed_i32 = trimmed.parse::<i32>().ok();
+    let parsed_f32 = trimmed.parse::<f32>().ok();
+    let cached_i32 = parsed_i32.unwrap_or_else(|| parsed_f32.map_or(0, |f| f as i32));
+    let cached_f32 = parsed_f32.unwrap_or(0.0);
+    let cached_bool = if let Some(i) = parsed_i32 {
+        i != 0
+    } else if let Some(f) = parsed_f32 {
+        f != 0.0
+    } else {
+        false
+    };
+    (cached_i32, cached_f32, cached_bool)
 }
 
 #[cfg(test)]
@@ -1266,5 +1489,43 @@ exec autoexec.cfg
         assert_eq!(reg.get_str("fs_game"), Some("legacy"));
         reg.set("tmp", "1").unwrap();
         assert_eq!(reg.trim_user_created(), vec!["tmp".to_owned()]);
+    }
+
+    #[test]
+    fn generation_and_cached_values_stay_in_sync() {
+        let mut reg = CvarRegistry::new();
+        assert_eq!(reg.generation(), 0);
+
+        reg.register_f32("cg_fov", 90.5, CvarFlags::ARCHIVE)
+            .unwrap();
+        let g1 = reg.generation();
+        assert!(g1 > 0);
+        assert_eq!(reg.get_i32("CG_FOV"), Some(90));
+        assert!((reg.get_f32("cg_fov").unwrap() - 90.5).abs() < 1e-6);
+        assert_eq!(reg.get_bool("cg_fov"), Some(true));
+
+        // Setting the same value does not bump generation.
+        reg.set("cg_fov", "90.5").unwrap();
+        assert_eq!(reg.generation(), g1);
+
+        // Changing value bumps generation and refreshes cached values.
+        reg.set("CG_FOV", "0").unwrap();
+        let g2 = reg.generation();
+        assert!(g2 > g1);
+        assert_eq!(reg.get_i32("cg_fov"), Some(0));
+        assert_eq!(reg.get_f32("cg_fov"), Some(0.0));
+        assert_eq!(reg.get_bool("cg_fov"), Some(false));
+
+        // Reset bumps generation and restores cached values.
+        reg.reset("cg_fov").unwrap();
+        let g3 = reg.generation();
+        assert!(g3 > g2);
+        assert_eq!(reg.get_i32("cg_fov"), Some(90));
+        assert_eq!(reg.get_bool("cg_fov"), Some(true));
+
+        // Remove bumps generation.
+        assert!(reg.remove("CG_FOV").is_some());
+        assert!(reg.generation() > g3);
+        assert!(reg.complete_prefix("").is_empty());
     }
 }

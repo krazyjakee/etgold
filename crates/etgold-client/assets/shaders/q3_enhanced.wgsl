@@ -16,7 +16,7 @@ import bevy_pbr::{
         pbr_types,
         pbr_functions::alpha_discard,
         pbr_fragment::pbr_input_from_standard_material,
-        mesh_view_bindings::view,
+        mesh_view_bindings::{view, globals},
     },
     decal::clustered::apply_decals,
 };
@@ -87,6 +87,7 @@ const Q3_FLAG_BASE_INVERT_FILTER: u32 = 1u << 13u;
 const Q3_FLAG_BASE_OPAQUE_ALPHA: u32 = 1u << 14u;
 const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1u << 15u;
 const Q3_FLAG_BAKED_LIGHT: u32 = 1u << 16u;
+const Q3_FLAG_NEEDS_ENV_UV: u32 = 1u << 17u;
 
 const Q3_LAYER_ACTIVE: u32 = 1u << 0u;
 const Q3_LAYER_RGB_VERTEX: u32 = 1u << 1u;
@@ -300,7 +301,7 @@ fn fragment(
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var in = vertex_output;
-    let time_sec = q3.runtime.x;
+    let time_sec = select(globals.time, q3.runtime.x, q3.runtime.x >= 0.0);
 
     // BSP vertex colours are consumed here according to the Q3 stage semantics instead of
     // StandardMaterial's unconditional albedo multiply.
@@ -310,7 +311,10 @@ fn fragment(
     in.color = vec4<f32>(1.0);
 }
 
-    let env_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
+    var env_uv = vec2<f32>(0.0);
+    if (q3.flags & Q3_FLAG_NEEDS_ENV_UV) != 0u {
+        env_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
+    }
     var uv0 = vec2<f32>(0.0);
     var uv_lm = vec2<f32>(0.0);
 @if(VERTEX_UVS_B) {
@@ -324,23 +328,34 @@ fn fragment(
     in.uv = apply_q3_tcmod(in.uv, time_sec);
 }
 
-    // Sample every layer unconditionally (uniform control flow); unused slots bind Bevy's
-    // white fallback image.
-    let texel0 = textureSample(
-        q3_layer0_texture,
-        q3_layer0_sampler,
-        q3_layer_uv(q3.layers[0], uv0, uv_lm, env_uv, time_sec),
-    );
-    let texel1 = textureSample(
-        q3_layer1_texture,
-        q3_layer1_sampler,
-        q3_layer_uv(q3.layers[1], uv0, uv_lm, env_uv, time_sec),
-    );
-    let texel2 = textureSample(
-        q3_layer2_texture,
-        q3_layer2_sampler,
-        q3_layer_uv(q3.layers[2], uv0, uv_lm, env_uv, time_sec),
-    );
+    // Sample only active layers under uniform control flow (q3 is var<uniform>) before any
+    // non-uniform discard.
+    var texel0 = vec4<f32>(1.0);
+    var texel1 = vec4<f32>(1.0);
+    var texel2 = vec4<f32>(1.0);
+    if q3.light_params.y > 0.5 {
+        if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            texel0 = textureSample(
+                q3_layer0_texture,
+                q3_layer0_sampler,
+                q3_layer_uv(q3.layers[0], uv0, uv_lm, env_uv, time_sec),
+            );
+        }
+        if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            texel1 = textureSample(
+                q3_layer1_texture,
+                q3_layer1_sampler,
+                q3_layer_uv(q3.layers[1], uv0, uv_lm, env_uv, time_sec),
+            );
+        }
+        if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            texel2 = textureSample(
+                q3_layer2_texture,
+                q3_layer2_sampler,
+                q3_layer_uv(q3.layers[2], uv0, uv_lm, env_uv, time_sec),
+            );
+        }
+    }
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
@@ -379,11 +394,21 @@ fn fragment(
 
     // Composite the extra stage layers in draw order with their own blendFunc.
     var post_light = vec3<f32>(0.0);
-    var composite = base;
-    composite = q3_apply_layer(q3.layers[0], q3_layer_src(q3.layers[0], texel0, vcol), composite, &post_light);
-    composite = q3_apply_layer(q3.layers[1], q3_layer_src(q3.layers[1], texel1, vcol), composite, &post_light);
-    composite = q3_apply_layer(q3.layers[2], q3_layer_src(q3.layers[2], texel2, vcol), composite, &post_light);
-    pbr_input.material.base_color = composite;
+    if q3.light_params.y > 0.5 {
+        var composite = base;
+        if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            composite = q3_apply_layer(q3.layers[0], q3_layer_src(q3.layers[0], texel0, vcol), composite, &post_light);
+        }
+        if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            composite = q3_apply_layer(q3.layers[1], q3_layer_src(q3.layers[1], texel1, vcol), composite, &post_light);
+        }
+        if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
+            composite = q3_apply_layer(q3.layers[2], q3_layer_src(q3.layers[2], texel2, vcol), composite, &post_light);
+        }
+        pbr_input.material.base_color = composite;
+    } else {
+        pbr_input.material.base_color = base;
+    }
 
     // Animated dual-normal reflective Fresnel water (`surfaceparm water`).
     if (q3.flags & Q3_FLAG_IS_WATER) != 0u {
@@ -431,8 +456,10 @@ fn fragment(
             light_lin = pbr_input.lightmap_light * view.exposure;
         }
         let light_g = pow(clamp(light_lin, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
-        let lit_g = q3_srgb_encode(pbr_input.material.base_color.rgb) * light_g
-            + q3_srgb_encode(post_light);
+        var lit_g = q3_srgb_encode(pbr_input.material.base_color.rgb) * light_g;
+        if q3.light_params.y > 0.5 {
+            lit_g += q3_srgb_encode(post_light);
+        }
         pbr_input.material.base_color = vec4<f32>(
             q3_srgb_decode(clamp(lit_g, vec3<f32>(0.0), vec3<f32>(1.0))),
             pbr_input.material.base_color.a,

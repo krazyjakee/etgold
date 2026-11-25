@@ -738,6 +738,261 @@ pub fn msg_huffman() -> &'static HuffTree {
     MSG_HUFF.get_or_init(HuffTree::from_msg_hdata)
 }
 
+/// Root lookup table bit width for [`StaticHuffCodec`] decoding (`9` bits = 512 entries).
+const DECODE_LUT_BITS: usize = 9;
+const DECODE_LUT_SIZE: usize = 1 << DECODE_LUT_BITS;
+const DECODE_LUT_MASK: u16 = (DECODE_LUT_SIZE as u16) - 1;
+/// High bit marking a leaf symbol inside [`StaticHuffCodec::children`].
+const LEAF_FLAG: u16 = 0x8000;
+/// Sentinel marking a missing/illegal child link in [`StaticHuffCodec`].
+const INVALID_NODE: u16 = 0xFFFF;
+
+/// Pre-baked static Huffman encoder/decoder tables compiled from a fixed [`HuffTree`] (such as
+/// [`msg_huffman`]).
+///
+/// - Encoding uses a direct 256-entry `(lsb_first_bits, bit_len)` table (zero stack array, zero
+///   parent-pointer chasing).
+/// - Decoding uses a 9-bit root lookup table (`512` entries, resolving >95% of symbols in a
+///   single table hit) with a compact `[u16; 2]` child-table fallback (~2 KiB total, L1-resident)
+///   for codes longer than 9 bits.
+#[derive(Debug, Clone)]
+pub struct StaticHuffCodec {
+    encode: [(u32, u8); HMAX],
+    /// `(value, bit_len)`:
+    /// - `bit_len > 0`: decoded leaf symbol `value` (0..=255, or `NYT = 256`) of length `bit_len`.
+    /// - `bit_len == 0`: internal node index `value` in [`Self::children`] after consuming 9 bits
+    ///   (or [`INVALID_NODE`] on an illegal prefix).
+    decode_lut: [(u16, u8); DECODE_LUT_SIZE],
+    /// Compact internal-node child links `[left, right]`:
+    /// - `entry & LEAF_FLAG != 0` => leaf symbol `entry & !LEAF_FLAG`.
+    /// - `entry == INVALID_NODE` => missing child.
+    /// - otherwise => child internal node index in `self.children`.
+    children: Box<[[u16; 2]]>,
+}
+
+impl StaticHuffCodec {
+    /// Bake static lookup tables from a pre-seeded [`HuffTree`].
+    #[must_use]
+    pub fn from_tree(tree: &HuffTree) -> Self {
+        let mut encode = [(0u32, 0u8); HMAX];
+        for (sym, slot) in encode.iter_mut().enumerate() {
+            if let Some(code) = tree.symbol_code(sym as u8) {
+                assert!(
+                    code.len() <= 32,
+                    "static Huffman code length {} exceeds 32 bits for symbol {sym}",
+                    code.len()
+                );
+                let mut bits = 0u32;
+                for (i, &bit) in code.iter().enumerate() {
+                    bits |= u32::from(bit & 1) << i;
+                }
+                *slot = (bits, code.len() as u8);
+            }
+        }
+
+        // Assign compact indices `0..num_internal` to every internal node in `tree`.
+        let mut remap = vec![INVALID_NODE; tree.nodes.len()];
+        let mut internal_orig = Vec::new();
+        for (idx, node) in tree.nodes.iter().enumerate() {
+            if node.symbol == INTERNAL_NODE {
+                let compact = internal_orig.len();
+                assert!(compact < usize::from(LEAF_FLAG));
+                remap[idx] = compact as u16;
+                internal_orig.push(idx);
+            }
+        }
+
+        let mut children = Vec::with_capacity(internal_orig.len());
+        for &orig_idx in &internal_orig {
+            let node = &tree.nodes[orig_idx];
+            let map_child = |child: Option<usize>| -> u16 {
+                let Some(c) = child else {
+                    return INVALID_NODE;
+                };
+                let sym = tree.nodes[c].symbol;
+                if sym == INTERNAL_NODE {
+                    remap[c]
+                } else {
+                    LEAF_FLAG | (sym as u16)
+                }
+            };
+            children.push([map_child(node.left), map_child(node.right)]);
+        }
+
+        // Populate the 9-bit root lookup table.
+        let mut decode_lut = [(INVALID_NODE, 0u8); DECODE_LUT_SIZE];
+        for (pattern, entry) in decode_lut.iter_mut().enumerate() {
+            let mut cur = tree.tree;
+            let mut resolved = false;
+            for step in 0..DECODE_LUT_BITS {
+                let sym = tree.nodes[cur].symbol;
+                if sym != INTERNAL_NODE {
+                    *entry = (sym as u16, step as u8);
+                    resolved = true;
+                    break;
+                }
+                let bit = (pattern >> step) & 1;
+                let next = if bit != 0 {
+                    tree.nodes[cur].right
+                } else {
+                    tree.nodes[cur].left
+                };
+                match next {
+                    Some(child) => cur = child,
+                    None => {
+                        *entry = (INVALID_NODE, 0);
+                        resolved = true;
+                        break;
+                    }
+                }
+            }
+            if !resolved {
+                let sym = tree.nodes[cur].symbol;
+                if sym != INTERNAL_NODE {
+                    *entry = (sym as u16, DECODE_LUT_BITS as u8);
+                } else {
+                    *entry = (remap[cur], 0);
+                }
+            }
+        }
+
+        Self {
+            encode,
+            decode_lut,
+            children: children.into_boxed_slice(),
+        }
+    }
+
+    /// Transmit symbol `ch` into `out` at bit cursor `*offset`, producing bit-for-bit identical
+    /// output to [`HuffTree::offset_transmit`].
+    #[inline]
+    pub fn offset_transmit(
+        &self,
+        ch: u8,
+        out: &mut [u8],
+        offset: &mut usize,
+        max_bits: usize,
+    ) -> Result<(), NetError> {
+        let (code_bits, bit_len) = self.encode[usize::from(ch)];
+        let len = usize::from(bit_len);
+        if len == 0 {
+            return Err(NetError::Huffman("symbol missing from Huffman tree"));
+        }
+
+        let pos = *offset;
+        let end = pos + len;
+        if end > max_bits {
+            *offset = max_bits + 1;
+            return Err(NetError::BufferOverflow { max: max_bits >> 3 });
+        }
+
+        let byte_idx = pos >> 3;
+        let bit_idx = pos & 7;
+        let shifted = u64::from(code_bits) << bit_idx;
+        let total_bits = bit_idx + len;
+
+        // First byte: overwrite if starting at bit 0 (zeroing stale upper bits), else OR.
+        if bit_idx == 0 {
+            out[byte_idx] = shifted as u8;
+        } else {
+            out[byte_idx] |= shifted as u8;
+        }
+
+        // Subsequent bytes always begin at bit 0, so overwrite cleanly.
+        let mut shift = 8usize;
+        let mut idx = byte_idx + 1;
+        while shift < total_bits {
+            out[idx] = (shifted >> shift) as u8;
+            shift += 8;
+            idx += 1;
+        }
+
+        *offset = end;
+        Ok(())
+    }
+
+    /// Decode a symbol from `input` at bit cursor `*offset`, producing bit-for-bit identical
+    /// results and overflow signaling to [`HuffTree::offset_receive`].
+    #[inline]
+    pub fn offset_receive(
+        &self,
+        input: &[u8],
+        offset: &mut usize,
+        max_bits: usize,
+    ) -> Result<Option<u8>, NetError> {
+        let pos = *offset;
+        if pos >= max_bits {
+            *offset = max_bits + 1;
+            return Ok(None);
+        }
+        let rem = max_bits - pos;
+
+        // 9 bits starting at any `bit_idx` in `0..=7` always fit within 2 consecutive bytes.
+        let byte_idx = pos >> 3;
+        let bit_idx = pos & 7;
+        let b0 = u16::from(input[byte_idx]);
+        let b1 = if byte_idx + 1 < input.len() {
+            u16::from(input[byte_idx + 1])
+        } else {
+            0
+        };
+        let peek = ((b0 | (b1 << 8)) >> bit_idx) & DECODE_LUT_MASK;
+        let (val, len) = self.decode_lut[usize::from(peek)];
+
+        if len > 0 {
+            let bit_len = usize::from(len);
+            if bit_len > rem {
+                *offset = max_bits + 1;
+                return Ok(None);
+            }
+            *offset = pos + bit_len;
+            let sym = usize::from(val);
+            if sym >= HMAX {
+                return Err(NetError::Huffman("unexpected NYT symbol in static receive"));
+            }
+            return Ok(Some(sym as u8));
+        }
+
+        if val == INVALID_NODE {
+            return Err(NetError::Huffman("illegal Huffman tree traversal"));
+        }
+        if rem <= DECODE_LUT_BITS {
+            *offset = max_bits + 1;
+            return Ok(None);
+        }
+
+        *offset = pos + DECODE_LUT_BITS;
+        let mut cur = usize::from(val);
+        loop {
+            if *offset >= max_bits {
+                *offset = max_bits + 1;
+                return Ok(None);
+            }
+            let bit = usize::from(get_bit(input, offset));
+            let next = self.children[cur][bit];
+            if next == INVALID_NODE {
+                return Err(NetError::Huffman("illegal Huffman tree traversal"));
+            }
+            if (next & LEAF_FLAG) != 0 {
+                let sym = usize::from(next & !LEAF_FLAG);
+                if sym >= HMAX {
+                    return Err(NetError::Huffman("unexpected NYT symbol in static receive"));
+                }
+                return Ok(Some(sym as u8));
+            }
+            cur = usize::from(next);
+        }
+    }
+}
+
+/// Shared lazily-initialized baked static Protocol 84 [`StaticHuffCodec`] built from
+/// [`msg_huffman`].
+#[must_use]
+pub fn msg_huffman_codec() -> &'static StaticHuffCodec {
+    static MSG_HUFF_CODEC: OnceLock<StaticHuffCodec> = OnceLock::new();
+    MSG_HUFF_CODEC.get_or_init(|| StaticHuffCodec::from_tree(msg_huffman()))
+}
+
 /// Dynamically compress a byte slice using id Tech 3 `Huff_Compress` framing (2-byte big-endian
 /// uncompressed length followed by adaptive Huffman bitstream starting at bit 16).
 ///
@@ -903,5 +1158,107 @@ mod tests {
         assert_eq!(&compressed[..12], b"\xff\xff\xff\xffconnect ");
         let restored = decompress_at_offset(&compressed, 12, 4096).unwrap();
         assert_eq!(restored, packet);
+    }
+
+    #[test]
+    fn static_huff_codec_is_bit_exact_with_huff_tree_for_all_256_symbols() {
+        let tree = HuffTree::from_msg_hdata();
+        let codec = msg_huffman_codec();
+
+        // 1. Verify every single symbol `0..=255` at every starting bit alignment `0..8`.
+        for align in 0..8usize {
+            for sym in 0u8..=255 {
+                // Pre-fill buffers with 0xFF so stale-bit bugs would surface immediately.
+                let mut tree_buf = [0xFFu8; 8];
+                let mut codec_buf = [0xFFu8; 8];
+                let mut tree_off = 0usize;
+                let mut codec_off = 0usize;
+                let max_bits = tree_buf.len() << 3;
+                for i in 0..align {
+                    let b = (i & 1) as u8;
+                    put_bit(b, &mut tree_buf, &mut tree_off);
+                    put_bit(b, &mut codec_buf, &mut codec_off);
+                }
+                tree.offset_transmit(sym, &mut tree_buf, &mut tree_off, max_bits)
+                    .unwrap();
+                codec
+                    .offset_transmit(sym, &mut codec_buf, &mut codec_off, max_bits)
+                    .unwrap();
+                assert_eq!(
+                    codec_off, tree_off,
+                    "bit len mismatch for sym={sym} align={align}"
+                );
+                let used_bytes = codec_off.div_ceil(8);
+                assert_eq!(
+                    &codec_buf[..used_bytes],
+                    &tree_buf[..used_bytes],
+                    "encoded bytes mismatch for sym={sym} align={align}"
+                );
+
+                // Decode back from the encoded stream and compare cursor + symbol.
+                let mut tree_read = align;
+                let mut codec_read = align;
+                let got_tree = tree
+                    .offset_receive(&tree_buf, &mut tree_read, tree_off)
+                    .unwrap();
+                let got_codec = codec
+                    .offset_receive(&codec_buf, &mut codec_read, codec_off)
+                    .unwrap();
+                assert_eq!(got_codec, Some(sym));
+                assert_eq!(got_codec, got_tree);
+                assert_eq!(codec_read, tree_read);
+                assert_eq!(codec_read, codec_off);
+
+                // Verify truncated EOF behavior matches `HuffTree::offset_receive` for every
+                // shorter `max_bits` cut inside this symbol's code.
+                for cut in align..codec_off {
+                    let mut tr = align;
+                    let mut cr = align;
+                    let rt = tree.offset_receive(&tree_buf, &mut tr, cut).unwrap();
+                    let rc = codec.offset_receive(&codec_buf, &mut cr, cut).unwrap();
+                    assert_eq!(rc, rt, "EOF mismatch for sym={sym} align={align} cut={cut}");
+                    assert_eq!(
+                        cr, tr,
+                        "EOF cursor mismatch for sym={sym} align={align} cut={cut}"
+                    );
+                }
+            }
+        }
+
+        // 2. Multi-byte pseudorandom stream covering all 256 symbols (including >9-bit codes).
+        let mut payload = Vec::with_capacity(2048);
+        let mut x: u32 = 0x1234_5678;
+        for i in 0..2048u32 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let sym = if i < 256 { i as u8 } else { (x >> 24) as u8 };
+            payload.push(sym);
+        }
+
+        let mut tree_enc = vec![0xAAu8; 4096];
+        let mut codec_enc = vec![0x55u8; 4096];
+        let mut tree_bit = 0usize;
+        let mut codec_bit = 0usize;
+        let max_bits = tree_enc.len() << 3;
+
+        for &b in &payload {
+            tree.offset_transmit(b, &mut tree_enc, &mut tree_bit, max_bits)
+                .unwrap();
+            codec
+                .offset_transmit(b, &mut codec_enc, &mut codec_bit, max_bits)
+                .unwrap();
+        }
+        assert_eq!(codec_bit, tree_bit);
+        let used = codec_bit.div_ceil(8);
+        assert_eq!(&codec_enc[..used], &tree_enc[..used]);
+
+        let mut dec_bit = 0usize;
+        for &expected in &payload {
+            let got = codec
+                .offset_receive(&codec_enc, &mut dec_bit, codec_bit)
+                .unwrap()
+                .unwrap();
+            assert_eq!(got, expected);
+        }
+        assert_eq!(dec_bit, codec_bit);
     }
 }

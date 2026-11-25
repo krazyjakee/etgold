@@ -410,10 +410,19 @@ pub fn complete_key_name(partial: &str) -> Vec<String> {
 }
 
 /// Maps physical inputs ([`InputKey`]) to arbitrary Quake / W:ET command strings.
-#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+#[derive(Resource, Debug, Clone)]
 pub struct KeyBindTable {
     binds: HashMap<InputKey, String>,
+    generation: u64,
 }
+
+impl PartialEq for KeyBindTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.binds == other.binds
+    }
+}
+
+impl Eq for KeyBindTable {}
 
 impl Default for KeyBindTable {
     fn default() -> Self {
@@ -427,7 +436,14 @@ impl KeyBindTable {
     pub fn empty() -> Self {
         Self {
             binds: HashMap::new(),
+            generation: 0,
         }
+    }
+
+    /// Monotonic counter incremented whenever a binding is added, changed, or removed.
+    #[must_use]
+    pub(crate) const fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Creates the canonical Wolfenstein: Enemy Territory default keybind layout.
@@ -492,12 +508,20 @@ impl KeyBindTable {
 
     /// Removes all gamepad (`PAD0_*`) bindings while keeping keyboard & mouse bindings intact.
     pub fn unbind_pad_keys(&mut self) {
+        let before = self.binds.len();
         self.binds.retain(|k, _| !matches!(k, InputKey::Pad(_)));
+        if self.binds.len() != before {
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     /// Removes all keyboard & mouse bindings while keeping gamepad (`PAD0_*`) bindings intact.
     pub fn unbind_keyboard_mouse_keys(&mut self) {
+        let before = self.binds.len();
         self.binds.retain(|k, _| matches!(k, InputKey::Pad(_)));
+        if self.binds.len() != before {
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     /// Binds an [`InputKey`] to a Quake command string.
@@ -505,9 +529,12 @@ impl KeyBindTable {
         let key = key.canonical();
         let cmd = command.into();
         if cmd.trim().is_empty() {
-            self.binds.remove(&key);
-        } else {
+            if self.binds.remove(&key).is_some() {
+                self.generation = self.generation.wrapping_add(1);
+            }
+        } else if self.binds.get(&key) != Some(&cmd) {
             self.binds.insert(key, cmd);
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 
@@ -524,7 +551,11 @@ impl KeyBindTable {
 
     /// Removes the binding for `key`, returning the previous command if any.
     pub fn unbind(&mut self, key: InputKey) -> Option<String> {
-        self.binds.remove(&key.canonical())
+        let removed = self.binds.remove(&key.canonical());
+        if removed.is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        removed
     }
 
     /// Removes the binding for a Quake key name, returning the previous command if any.
@@ -535,7 +566,10 @@ impl KeyBindTable {
 
     /// Removes all keybindings (`unbindall`).
     pub fn unbind_all(&mut self) {
-        self.binds.clear();
+        if !self.binds.is_empty() {
+            self.binds.clear();
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     /// Returns the command bound to `key`, if any.

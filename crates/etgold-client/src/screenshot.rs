@@ -15,6 +15,7 @@
 use std::fmt::Write as _;
 use std::io::BufWriter;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::prelude::*;
@@ -666,6 +667,7 @@ fn unix_now() -> u64 {
 pub struct ScreenshotState {
     next_number: u32,
     finished: Arc<Mutex<Vec<String>>>,
+    has_finished: Arc<AtomicBool>,
 }
 
 /// Bevy plugin for the screenshot commands and [`ScreenshotRequest`].
@@ -762,6 +764,7 @@ fn capture_screenshot_system(
 
         let path = game_dir.join(&rel);
         let finished = Arc::clone(&state.finished);
+        let has_finished = Arc::clone(&state.has_finished);
         let silent = req.silent;
         let levelshot = req.levelshot;
         commands.spawn(Screenshot::primary_window()).observe(
@@ -770,6 +773,7 @@ fn capture_screenshot_system(
                 let path = path.clone();
                 let rel = rel.clone();
                 let finished = Arc::clone(&finished);
+                let has_finished = Arc::clone(&has_finished);
                 // Encode off the main thread so the capture costs at most one frame.
                 std::thread::spawn(move || {
                     let result = image
@@ -783,6 +787,7 @@ fn capture_screenshot_system(
                     };
                     if let Ok(mut lines) = finished.lock() {
                         lines.push(line);
+                        has_finished.store(true, Ordering::Release);
                     }
                 });
             },
@@ -791,6 +796,9 @@ fn capture_screenshot_system(
 }
 
 fn report_screenshot_system(state: Res<ScreenshotState>, mut console: ResMut<ConsoleState>) {
+    if !state.has_finished.swap(false, Ordering::AcqRel) {
+        return;
+    }
     let lines: Vec<String> = match state.finished.lock() {
         Ok(mut lines) if !lines.is_empty() => lines.drain(..).collect(),
         _ => return,

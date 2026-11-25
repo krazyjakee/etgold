@@ -586,6 +586,15 @@ impl ClassSpecificState {
     /// Recompute class-specific client HUD state from the latest snapshot & predicted player state.
     #[must_use]
     pub fn build_from_frame(ctx: &ClassStateUpdate<'_>) -> Self {
+        let mut state = Self::default();
+        state.update_from_frame(ctx);
+        state
+    }
+
+    /// Update class-specific client HUD state in place, clearing and reusing existing `Vec`
+    /// capacities (`downed_teammates`, `planted_dynamites`, `spotted_landmines`,
+    /// `active_barrages`) when the active class has not changed.
+    pub fn update_from_frame(&mut self, ctx: &ClassStateUpdate<'_>) {
         let recharge_ms =
             class_recharge_time_ms(ctx.class, ctx.primary_skill_level, ctx.charge_config);
         let charge_fraction =
@@ -599,24 +608,30 @@ impl ClassSpecificState {
                 let mortar_deployed = active_weapon == WeaponId::MortarSet;
                 let mortar_pitch_deg = (-ctx.ps.viewangles.x).clamp(0.0, 90.0);
                 let mortar_yaw_deg = ctx.ps.viewangles.y.rem_euclid(360.0);
-                Self::Soldier(SoldierClassState {
+                *self = Self::Soldier(SoldierClassState {
                     mg42_deployed,
                     mg42_heat: (ctx.ps.cur_weap_heat.clamp(0, 255) as f32) / 255.0,
                     panzerfaust_charge: charge_fraction,
                     mortar_deployed,
                     mortar_pitch_deg,
                     mortar_yaw_deg,
-                })
+                });
             }
             PlayerClass::Medic => {
-                let mut downed_teammates = Vec::new();
+                if !matches!(self, Self::Medic(_)) {
+                    *self = Self::Medic(MedicClassState::default());
+                }
+                let Self::Medic(state) = self else {
+                    unreachable!();
+                };
+                state.downed_teammates.clear();
                 for ent in ctx.entities {
                     if ent.e_type == entity_types::ET_PLAYER
                         && ent.client_num != ctx.ps.client_num
                         && (ent.e_flags & entity_types::EF_DEAD) != 0
                         && Team::from_i32(ent.team_num) == ctx.team
                     {
-                        downed_teammates.push(DownedTeammateIcon {
+                        state.downed_teammates.push(DownedTeammateIcon {
                             client_num: ent.client_num,
                             origin: ent.origin,
                             distance: ent.origin.distance(ctx.ps.origin),
@@ -634,13 +649,10 @@ impl ClassSpecificState {
                 let needed = (0.25_f32 - charge_fraction).max(0.0);
                 let medpack_cooldown_ms = (needed * recharge_ms as f32).round() as i32;
 
-                Self::Medic(MedicClassState {
-                    downed_teammates,
-                    adrenaline_remaining_ms,
-                    adrenaline_fov_boost_deg,
-                    medpack_cooldown_ms,
-                    charge_fraction,
-                })
+                state.adrenaline_remaining_ms = adrenaline_remaining_ms;
+                state.adrenaline_fov_boost_deg = adrenaline_fov_boost_deg;
+                state.medpack_cooldown_ms = medpack_cooldown_ms;
+                state.charge_fraction = charge_fraction;
             }
             PlayerClass::Engineer => {
                 let action_kind = match ctx.ps.server_cursor_hint {
@@ -657,8 +669,14 @@ impl ClassSpecificState {
                         as u8
                 };
 
-                let mut planted_dynamites = Vec::new();
-                let mut spotted_landmines = Vec::new();
+                if !matches!(self, Self::Engineer(_)) {
+                    *self = Self::Engineer(EngineerClassState::default());
+                }
+                let Self::Engineer(state) = self else {
+                    unreachable!();
+                };
+                state.planted_dynamites.clear();
+                state.spotted_landmines.clear();
                 for ent in ctx.entities {
                     if ent.e_type != entity_types::ET_MISSILE {
                         continue;
@@ -670,7 +688,7 @@ impl ClassSpecificState {
                         } else {
                             30_000
                         };
-                        planted_dynamites.push(PlantedDynamiteAlert {
+                        state.planted_dynamites.push(PlantedDynamiteAlert {
                             entity_num: ent.number,
                             origin: ent.origin,
                             team: Team::from_i32(ent.team_num),
@@ -678,7 +696,7 @@ impl ClassSpecificState {
                             armed,
                         });
                     } else if ent.weapon == WeaponId::Landmine.as_i32() {
-                        spotted_landmines.push(SpottedLandmineMarker {
+                        state.spotted_landmines.push(SpottedLandmineMarker {
                             entity_num: ent.number,
                             origin: ent.origin,
                             team: Team::from_i32(ent.team_num),
@@ -687,26 +705,29 @@ impl ClassSpecificState {
                     }
                 }
 
-                Self::Engineer(EngineerClassState {
-                    action_progress_pct,
-                    action_kind,
-                    planted_dynamites,
-                    spotted_landmines,
-                    charge_fraction,
-                })
+                state.action_progress_pct = action_progress_pct;
+                state.action_kind = action_kind;
+                state.charge_fraction = charge_fraction;
             }
             PlayerClass::FieldOps => {
                 let active_weapon = WeaponId::from_i32(ctx.ps.weapon).unwrap_or(WeaponId::None);
                 let targeting_active =
                     matches!(active_weapon, WeaponId::Binoculars | WeaponId::SmokeMarker);
-                let mut active_barrages = Vec::new();
+
+                if !matches!(self, Self::FieldOps(_)) {
+                    *self = Self::FieldOps(FieldOpsClassState::default());
+                }
+                let Self::FieldOps(state) = self else {
+                    unreachable!();
+                };
+                state.active_barrages.clear();
                 for ent in ctx.entities {
                     if ent.weapon == WeaponId::SmokeMarker.as_i32()
                         || ent.e_type == entity_types::ET_SMOKER
                     {
                         let remaining_ms =
                             (ent.state.time + 6_000 - ctx.server_time_ms).clamp(0, 6_000);
-                        active_barrages.push(ActiveBarrageWarning {
+                        state.active_barrages.push(ActiveBarrageWarning {
                             entity_num: ent.number,
                             origin: ent.origin,
                             kind: BarrageKind::Airstrike,
@@ -715,7 +736,7 @@ impl ClassSpecificState {
                     } else if ent.weapon == WeaponId::Artillery.as_i32() {
                         let remaining_ms =
                             (ent.state.time + 8_000 - ctx.server_time_ms).clamp(0, 8_000);
-                        active_barrages.push(ActiveBarrageWarning {
+                        state.active_barrages.push(ActiveBarrageWarning {
                             entity_num: ent.number,
                             origin: ent.origin,
                             kind: BarrageKind::Artillery,
@@ -723,12 +744,9 @@ impl ClassSpecificState {
                         });
                     }
                 }
-                Self::FieldOps(FieldOpsClassState {
-                    ammo_pack_charge: charge_fraction,
-                    targeting_active,
-                    targeting_origin: targeting_active.then_some(ctx.ps.origin),
-                    active_barrages,
-                })
+                state.ammo_pack_charge = charge_fraction;
+                state.targeting_active = targeting_active;
+                state.targeting_origin = targeting_active.then_some(ctx.ps.origin);
             }
             PlayerClass::CovertOps => {
                 let disguised = ctx.ps.powerups[entity_types::PW_OPS_DISGUISED] != 0;
@@ -749,20 +767,30 @@ impl ClassSpecificState {
                     }
                 }
 
-                Self::CovertOps(CovertOpsClassState {
-                    disguised,
-                    disguised_team: if disguised { ctx.team.enemy() } else { None },
-                    spoofed_name: if disguised {
-                        ctx.disguised_name.map(ToOwned::to_owned)
-                    } else {
-                        None
-                    },
-                    disguised_rank: if disguised { ctx.disguised_rank } else { 0 },
-                    active_satchel_entity,
-                    active_satchel_origin,
-                    smoke_grenade_remaining_ms,
-                    charge_fraction,
-                })
+                if !matches!(self, Self::CovertOps(_)) {
+                    *self = Self::CovertOps(CovertOpsClassState::default());
+                }
+                let Self::CovertOps(state) = self else {
+                    unreachable!();
+                };
+                state.disguised = disguised;
+                state.disguised_team = if disguised { ctx.team.enemy() } else { None };
+                if disguised {
+                    match (&mut state.spoofed_name, ctx.disguised_name) {
+                        (Some(existing), Some(name)) => {
+                            existing.clear();
+                            existing.push_str(name);
+                        }
+                        (slot, name) => *slot = name.map(ToOwned::to_owned),
+                    }
+                } else {
+                    state.spoofed_name = None;
+                }
+                state.disguised_rank = if disguised { ctx.disguised_rank } else { 0 };
+                state.active_satchel_entity = active_satchel_entity;
+                state.active_satchel_origin = active_satchel_origin;
+                state.smoke_grenade_remaining_ms = smoke_grenade_remaining_ms;
+                state.charge_fraction = charge_fraction;
             }
         }
     }
@@ -890,7 +918,7 @@ mod tests {
             client_num: 0,
             team_num: Team::Allies as i32,
             teleported: false,
-            state: dyna_es.clone(),
+            state: dyna_es,
         };
         dyna_es.weapon = WeaponId::Landmine.as_i32();
         let mine = InterpolatedEntity {

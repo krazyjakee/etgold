@@ -182,48 +182,82 @@ fn sorted_pads<'a>(
 
 /// `PreUpdate`: samples the active gamepad into [`PadKeyInput`], [`GamepadTelemetry`], and
 /// [`InputState::joystick_axes`], and publishes `in_availableJoysticks`.
+#[allow(clippy::too_many_arguments)]
 pub fn poll_gamepads_system(
     pads: Query<(Entity, &Gamepad, Option<&Name>)>,
+    changed_pads: Query<(), (With<Gamepad>, Or<(Added<Gamepad>, Changed<Name>)>)>,
+    mut removed_pads: RemovedComponents<Gamepad>,
+    mut synced_pads: Local<bool>,
     settings: Res<super::InputSettings>,
     cvars: Option<ResMut<CvarStore>>,
     mut keys: ResMut<PadKeyInput>,
     mut telemetry: ResMut<GamepadTelemetry>,
     mut state: ResMut<InputState>,
 ) {
+    let topology_changed =
+        !*synced_pads || !changed_pads.is_empty() || removed_pads.read().next().is_some();
+
+    if !topology_changed && pads.is_empty() {
+        if keys.0.get_pressed().next().is_some()
+            || keys.0.get_just_pressed().next().is_some()
+            || keys.0.get_just_released().next().is_some()
+        {
+            keys.0.clear();
+            keys.0.release_all();
+        }
+        if telemetry.active_entity.is_some() {
+            telemetry.active_entity = None;
+            telemetry.active_index = None;
+            telemetry.raw_left_stick = [0.0, 0.0];
+            telemetry.processed_left_stick = [0.0, 0.0];
+            telemetry.raw_right_stick = [0.0, 0.0];
+            telemetry.processed_right_stick = [0.0, 0.0];
+            telemetry.raw_triggers = [0.0, 0.0];
+            telemetry.pressed_keys.clear();
+        }
+        if state.joystick_axes != [0.0; JOY_AXES] {
+            state.joystick_axes = [0.0; JOY_AXES];
+        }
+        return;
+    }
+
     keys.0.clear();
     let list = sorted_pads(pads.iter());
 
-    telemetry.connected = list
-        .iter()
-        .enumerate()
-        .map(|(index, &(entity, gamepad, name))| {
-            let friendly = name.map_or_else(
-                || format!("Controller {}", index + 1),
-                |n| n.as_str().to_owned(),
-            );
-            let detected_style =
-                ControllerGlyphStyle::detect(Some(friendly.as_str()), gamepad.vendor_id());
-            ConnectedGamepadInfo {
-                entity,
-                index,
-                name: friendly,
-                vendor_id: gamepad.vendor_id(),
-                product_id: gamepad.product_id(),
-                detected_style,
-            }
-        })
-        .collect();
-
-    if let Some(mut cvars) = cvars {
-        let names = list
+    if topology_changed {
+        *synced_pads = true;
+        telemetry.connected = list
             .iter()
-            .map(|(e, _, name)| {
-                name.map_or_else(|| format!("{e}"), |n| n.as_str().replace(' ', "_"))
+            .enumerate()
+            .map(|(index, &(entity, gamepad, name))| {
+                let friendly = name.map_or_else(
+                    || format!("Controller {}", index + 1),
+                    |n| n.as_str().to_owned(),
+                );
+                let detected_style =
+                    ControllerGlyphStyle::detect(Some(friendly.as_str()), gamepad.vendor_id());
+                ConnectedGamepadInfo {
+                    entity,
+                    index,
+                    name: friendly,
+                    vendor_id: gamepad.vendor_id(),
+                    product_id: gamepad.product_id(),
+                    detected_style,
+                }
             })
-            .collect::<Vec<_>>()
-            .join(" ");
-        if cvars.0.get_str("in_availableJoysticks") != Some(names.as_str()) {
-            let _ = cvars.0.force_set("in_availableJoysticks", &names);
+            .collect();
+
+        if let Some(mut cvars) = cvars {
+            let names = list
+                .iter()
+                .map(|(e, _, name)| {
+                    name.map_or_else(|| format!("{e}"), |n| n.as_str().replace(' ', "_"))
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            if cvars.0.get_str("in_availableJoysticks") != Some(names.as_str()) {
+                let _ = cvars.0.force_set("in_availableJoysticks", &names);
+            }
         }
     }
 

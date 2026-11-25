@@ -14,7 +14,7 @@ use etgold_cvar::CvarFlags;
 
 use crate::audio::{AudioBus, PlaySoundEvent};
 use crate::ui::hud::{HudHitmarker, HudRoot};
-use crate::ui::state::{CvarStore, HitKind, HudViewModel, Team};
+use crate::ui::state::{CvarStore, HitKind, HudViewModel, Team, UiScreen};
 use crate::ui::virtual_screen::{HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen};
 
 /// `HITSOUNDS_ON`.
@@ -293,12 +293,14 @@ fn spawn_damage_overlay_system(mut commands: Commands, root: Query<Entity, With<
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_damage_feedback_system(
     time: Res<Time>,
+    screen: Option<Res<State<UiScreen>>>,
     cvars: Res<CvarStore>,
     ui_scale: Res<UiScale>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut hud: ResMut<HudViewModel>,
     mut state: ResMut<DamageFeedbackState>,
     mut sounds: MessageWriter<PlaySoundEvent>,
+    mut last_viewport: Local<(f32, f32, f32)>,
     mut hitmarker: Query<(&mut BorderColor, &mut Visibility), With<HudHitmarker>>,
     mut sectors: Query<
         (&DamageSector, &mut Node, &mut BackgroundColor),
@@ -314,32 +316,47 @@ fn update_damage_feedback_system(
         ),
     >,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let reg = &cvars.0;
     let inv = 1.0 / ui_scale.0.max(0.01);
     let vs = windows
         .single()
         .ok()
         .map(|w| VirtualScreen::new(w.width(), w.height(), 1.0));
+    let viewport_key = vs
+        .as_ref()
+        .map_or((0.0, 0.0, inv), |v| (v.width, v.height, inv));
+    let viewport_changed = *last_viewport != viewport_key;
+    if viewport_changed {
+        *last_viewport = viewport_key;
+    }
     let now = time.elapsed_secs_f64() * 1000.0;
-    let bits = reg.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
-    for kind in std::mem::take(&mut hud.feedback.hits) {
-        if let Some(path) = hit_sound(kind, bits) {
-            sounds.write(PlaySoundEvent::Global {
-                path: path.to_owned(),
-                volume: 1.0,
-                bus: AudioBus::Effects,
-            });
+    if !hud.feedback.hits.is_empty() {
+        let bits = reg.get_i32("cg_hitSounds").unwrap_or(HITSOUNDS_ON);
+        for kind in std::mem::take(&mut hud.feedback.hits) {
+            if let Some(path) = hit_sound(kind, bits) {
+                sounds.write(PlaySoundEvent::Global {
+                    path: path.to_owned(),
+                    volume: 1.0,
+                    bus: AudioBus::Effects,
+                });
+            }
+            state.last_hit = Some(kind);
+            hud.crosshair.hitmarker_alpha = 1.0;
         }
-        state.last_hit = Some(kind);
-        hud.crosshair.hitmarker_alpha = 1.0;
     }
     let flash_time = f64::from(reg.get_f32("cg_bloodFlashTime").unwrap_or(1500.0).max(0.0));
-    for hit in std::mem::take(&mut hud.feedback.damage) {
-        state.flash_until_ms = now + flash_time;
-        state.flash_angle = hit.angle_deg;
-        let duration = f64::from(hit.kick * 50.0 * if hit.angle_deg.is_none() { 3.0 } else { 1.0 });
-        state.blend_until_ms = now + duration;
-        state.blend_duration_ms = duration.max(1.0);
+    if !hud.feedback.damage.is_empty() {
+        for hit in std::mem::take(&mut hud.feedback.damage) {
+            state.flash_until_ms = now + flash_time;
+            state.flash_angle = hit.angle_deg;
+            let duration =
+                f64::from(hit.kick * 50.0 * if hit.angle_deg.is_none() { 3.0 } else { 1.0 });
+            state.blend_until_ms = now + duration;
+            state.blend_duration_ms = duration.max(1.0);
+        }
     }
 
     // Hitmarker (alpha decays in `update_hud_metrics_system`).
@@ -352,7 +369,10 @@ fn update_damage_feedback_system(
     for (mut border, mut vis) in &mut hitmarker {
         if alpha > 0.01 {
             vis.set_if_neq(Visibility::Inherited);
-            border.set_all(Color::srgba(rgb.0, rgb.1, rgb.2, alpha));
+            let color = Color::srgba(rgb.0, rgb.1, rgb.2, alpha);
+            if border.top != color {
+                border.set_all(color);
+            }
         } else {
             vis.set_if_neq(Visibility::Hidden);
         }
@@ -367,7 +387,7 @@ fn update_damage_feedback_system(
     };
     let active = state.flash_angle.map(DamageSector::from_angle);
     for (sector, mut node, mut bg) in &mut sectors {
-        if let Some(vs) = &vs {
+        if viewport_changed && let Some(vs) = &vs {
             let r = sector.screen_rect(vs);
             let (left, top, width, height) = (
                 Val::Px(r.x * inv),

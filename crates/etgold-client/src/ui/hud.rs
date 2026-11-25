@@ -37,7 +37,7 @@ use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::state::{
     ChatChannel, ChatSubmitEvent, CvarStore, GraphicsPreset, GraphicsPresetChangedEvent,
-    HudViewModel, Team, UiOverlays, UiScreen,
+    HudViewModel, PlayerClass, Team, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{self, egui_colors, et_button, et_ingame_frame, et_primary_button};
 use crate::ui::vfs_assets::{
@@ -873,20 +873,29 @@ pub fn is_offline_map_explorer(
 }
 
 /// Shows the native combat HUD exclusively in `UiScreen::InGame` during live matches/replays
-/// when Limbo isn't covering the viewport and `cg_draw2D` is on (hidden during offline Map
-/// Explorer sessions unless the HUD editor is active).
+/// (or deterministic HUD previews where `hud.feedback.playing` is set) when Limbo and Debriefing
+/// aren't covering the viewport and `cg_draw2D` is on (hidden during offline Map Explorer sessions
+/// unless the HUD editor is active).
+#[allow(clippy::too_many_arguments)]
 pub fn update_hud_visibility_system(
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
+    hud: Option<Res<HudViewModel>>,
+    debriefing: Option<Res<crate::ui::debriefing::DebriefingState>>,
     layout: Option<Res<HudLayout>>,
     session: Option<Res<ClientGameSession>>,
     frame: Option<Res<LiveFrame>>,
     mut root_q: Query<&mut Visibility, With<HudRoot>>,
 ) {
-    let offline_explorer = is_offline_map_explorer(session.as_deref(), frame.as_deref());
+    let preview_playing = hud.as_deref().is_some_and(|h| h.feedback.playing);
+    let offline_explorer =
+        is_offline_map_explorer(session.as_deref(), frame.as_deref()) && !preview_playing;
     let (draw_2d, editing) = layout.map_or((true, false), |l| (l.draw_2d, l.editing));
-    let in_game =
-        *screen.get() == UiScreen::InGame && !overlays.show_limbo && (!offline_explorer || editing);
+    let debrief_open = debriefing.as_deref().is_some_and(|d| d.show);
+    let in_game = *screen.get() == UiScreen::InGame
+        && !overlays.show_limbo
+        && !debrief_open
+        && (!offline_explorer || editing);
     let visible = crate::ui::hud_layout::draw_2d_gate(in_game, draw_2d || editing, false).0;
     for mut vis in &mut root_q {
         vis.set_if_neq(if visible {
@@ -897,6 +906,16 @@ pub fn update_hud_visibility_system(
     }
 }
 
+/// Optional in-game overlay resources checked to hide the offline Map Explorer HUD when
+/// modal overlays or a live/sample combat HUD are active.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct MapExplorerGuards<'w> {
+    hud: Option<Res<'w, HudViewModel>>,
+    layout: Option<Res<'w, HudLayout>>,
+    debriefing: Option<Res<'w, crate::ui::debriefing::DebriefingState>>,
+    ingame_menu: Option<Res<'w, IngameMenuState>>,
+}
+
 /// Renders a clean ET:Legacy-styled Map Explorer overlay (map name, visual preset switcher,
 /// ET Z-up coordinates, smoothed FPS, and flight controls hint) during offline map exploration.
 #[allow(clippy::too_many_arguments)]
@@ -905,7 +924,7 @@ pub fn render_map_explorer_overlay_system(
     time: Res<Time>,
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
-    ingame_menu: Option<Res<IngameMenuState>>,
+    guards: MapExplorerGuards<'_>,
     session: Option<Res<ClientGameSession>>,
     frame: Option<Res<LiveFrame>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
@@ -927,9 +946,14 @@ pub fn render_map_explorer_overlay_system(
 
     if *screen.get() != UiScreen::InGame
         || !is_offline_map_explorer(session.as_deref(), frame.as_deref())
+        || guards.hud.as_deref().is_some_and(|h| h.feedback.playing)
         || overlays.show_console
         || overlays.show_settings
-        || ingame_menu.as_deref().is_some_and(|m| m.open)
+        || overlays.show_limbo
+        || overlays.show_scoreboard
+        || guards.debriefing.as_deref().is_some_and(|d| d.show)
+        || guards.layout.as_deref().is_some_and(|l| l.editing)
+        || guards.ingame_menu.as_deref().is_some_and(|m| m.open)
     {
         return;
     }
@@ -1022,13 +1046,16 @@ pub fn render_map_explorer_overlay_system(
         .interactable(false)
         .show(ctx, |ui| {
             et_ingame_frame().show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(concat!(
-                        "WASD Move  •  Space/E Up  •  Ctrl/C Down  •  ",
-                        "Shift Boost  •  Alt Slow  •  Mouse Look  •  Esc Menu / Switch Map"
-                    ))
-                    .size(11.0)
-                    .color(egui_colors::ET_TEXT_BUTTON),
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(concat!(
+                            "WASD Move  •  Space/E Up  •  Ctrl/C Down  •  ",
+                            "Shift Boost  •  Alt Slow  •  Mouse Look  •  Esc Menu"
+                        ))
+                        .size(11.0)
+                        .color(egui_colors::ET_TEXT_BUTTON),
+                    )
+                    .extend(),
                 );
             });
         });
@@ -1156,13 +1183,36 @@ fn bitmap_role_text(
     }
 }
 
+#[derive(Default)]
+pub struct HudMetricsCache {
+    initialized: bool,
+    round_clock: u32,
+    reinforce_secs: u32,
+    team: Team,
+    health: i32,
+    max_health: i32,
+    player_class: PlayerClass,
+    xp: i32,
+    weapon_name: String,
+    ammo_clip: i32,
+    ammo_reserve: i32,
+    objective_summary: String,
+    center_print: Option<String>,
+    chat_draft: String,
+    show_chat_input: bool,
+    chat_channel: ChatChannel,
+    vote_key: Option<(u32, u32, u32, Option<bool>, String)>,
+}
+
 /// Decays transient HUD timers and updates HUD text labels, bars, rank pips, and panels.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_metrics_system(
     time: Res<Time>,
+    screen: Option<Res<State<UiScreen>>>,
     overlays: Res<UiOverlays>,
     cvars: Option<Res<CvarStore>>,
     mut synced_cvars: Local<bool>,
+    mut cache: Local<HudMetricsCache>,
     mut hud: ResMut<HudViewModel>,
     mut texts: Query<(&HudTextRole, &mut Text, &mut TextColor)>,
     mut labels: Query<&mut HudBitmapLabel>,
@@ -1183,15 +1233,11 @@ pub fn update_hud_metrics_system(
         }
     }
 
-    let dt = time.delta_secs();
-    for mut vis in &mut vitals {
-        vis.set_if_neq(if hud.feedback.free_spectating {
-            Visibility::Hidden
-        } else {
-            Visibility::Inherited
-        });
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
     }
 
+    let dt = time.delta_secs();
     if hud.crosshair.hitmarker_alpha > 0.0 {
         hud.crosshair.hitmarker_alpha = (hud.crosshair.hitmarker_alpha - dt * 3.5).max(0.0);
     }
@@ -1201,15 +1247,74 @@ pub fn update_hud_metrics_system(
             hud.center_print = None;
         }
     }
-    for entry in &mut hud.kill_feed {
-        entry.ttl_secs -= dt;
+    if !hud.kill_feed.is_empty() {
+        for entry in &mut hud.kill_feed {
+            entry.ttl_secs -= dt;
+        }
+        hud.kill_feed.retain(|e| e.ttl_secs > 0.0);
     }
-    hud.kill_feed.retain(|e| e.ttl_secs > 0.0);
+    if !hud.chat_log.is_empty() {
+        for entry in &mut hud.chat_log {
+            entry.ttl_secs -= dt;
+        }
+        hud.chat_log.retain(|e| e.ttl_secs > 0.0);
+    }
 
-    for entry in &mut hud.chat_log {
-        entry.ttl_secs -= dt;
+    if cache.initialized && !hud.is_changed() && !overlays.is_changed() {
+        return;
     }
-    hud.chat_log.retain(|e| e.ttl_secs > 0.0);
+
+    for mut vis in &mut vitals {
+        vis.set_if_neq(if hud.feedback.free_spectating {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+
+    let round_clock = round_clock_secs(hud.round_time_secs, hud.round_limit_secs);
+    let vote_key = hud.active_vote.as_ref().map(|v| {
+        (
+            v.time_left_secs.max(0.0).round() as u32,
+            v.yes_votes,
+            v.no_votes,
+            v.local_voted,
+            v.description.clone(),
+        )
+    });
+    let first = !cache.initialized;
+    let timer_changed = first || cache.round_clock != round_clock;
+    let reinforce_changed = first || cache.reinforce_secs != hud.reinforce_secs;
+    let team_changed = first || cache.team != hud.team;
+    let health_changed = first || cache.health != hud.health || cache.max_health != hud.max_health;
+    let class_changed = first || cache.player_class != hud.player_class;
+    let xp_changed = first || cache.xp != hud.xp;
+    let weapon_changed = first || cache.weapon_name != hud.weapon_name;
+    let ammo_changed = first
+        || weapon_changed
+        || cache.ammo_clip != hud.ammo_clip
+        || cache.ammo_reserve != hud.ammo_reserve;
+    let objective_changed = first || cache.objective_summary != hud.objective_summary;
+    let center_changed = first || cache.center_print != hud.center_print;
+    let vote_changed = first || cache.vote_key != vote_key;
+    let chat_input_changed = first
+        || cache.show_chat_input != overlays.show_chat_input
+        || cache.chat_channel != overlays.chat_channel
+        || cache.chat_draft != hud.chat_draft;
+
+    let role_dirty = |role: HudTextRole, bitmap: bool| match role {
+        HudTextRole::Timer => timer_changed || (bitmap && (reinforce_changed || team_changed)),
+        HudTextRole::Reinforce => reinforce_changed,
+        HudTextRole::Objective => objective_changed,
+        HudTextRole::Health => health_changed,
+        HudTextRole::ClassBadge => class_changed,
+        HudTextRole::Xp => xp_changed,
+        HudTextRole::Weapon => weapon_changed,
+        HudTextRole::Ammo => ammo_changed,
+        HudTextRole::CenterPrint => center_changed,
+        HudTextRole::Vote => vote_changed,
+        HudTextRole::ChatInput => chat_input_changed,
+    };
 
     let team_color = match hud.team {
         Team::Axis => theme::ACCENT_CRIMSON,
@@ -1218,7 +1323,8 @@ pub fn update_hud_metrics_system(
     };
 
     for (role, mut text, mut color) in &mut texts {
-        if let Some(value) = role_text(*role, &hud, &overlays)
+        if role_dirty(*role, false)
+            && let Some(value) = role_text(*role, &hud, &overlays)
             && text.0 != value
         {
             text.0 = value;
@@ -1245,11 +1351,40 @@ pub fn update_hud_metrics_system(
     }
 
     for mut label in &mut labels {
-        if let Some(value) = bitmap_role_text(label.role, &hud, &overlays)
+        if role_dirty(label.role, true)
+            && let Some(value) = bitmap_role_text(label.role, &hud, &overlays)
             && label.text != value
         {
             label.text = value;
         }
+    }
+
+    cache.initialized = true;
+    cache.round_clock = round_clock;
+    cache.reinforce_secs = hud.reinforce_secs;
+    cache.team = hud.team;
+    cache.health = hud.health;
+    cache.max_health = hud.max_health;
+    cache.player_class = hud.player_class;
+    cache.xp = hud.xp;
+    if weapon_changed {
+        cache.weapon_name.clone_from(&hud.weapon_name);
+    }
+    cache.ammo_clip = hud.ammo_clip;
+    cache.ammo_reserve = hud.ammo_reserve;
+    if objective_changed {
+        cache.objective_summary.clone_from(&hud.objective_summary);
+    }
+    if center_changed {
+        cache.center_print.clone_from(&hud.center_print);
+    }
+    if chat_input_changed {
+        cache.chat_draft.clone_from(&hud.chat_draft);
+        cache.show_chat_input = overlays.show_chat_input;
+        cache.chat_channel = overlays.chat_channel;
+    }
+    if vote_changed {
+        cache.vote_key = vote_key;
     }
 
     let hp_frac = (hud.health as f32 / hud.max_health.max(1) as f32).clamp(0.0, 1.0);
@@ -1353,8 +1488,10 @@ fn dynamic_icon_path(icon: HudDynamicIcon, hud: &HudViewModel, draw_crosshair: i
 /// Updates dynamic icon paths and the portrait frame colour.
 #[allow(clippy::type_complexity)]
 pub fn update_hud_decor_system(
+    screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
+    mut last: Local<Option<(String, Team, PlayerClass, u8, bool, i32)>>,
     mut icons: Query<(
         &HudDynamicIcon,
         Option<&mut VfsImageSlot>,
@@ -1362,7 +1499,29 @@ pub fn update_hud_decor_system(
     )>,
     mut frames: Query<&mut BorderColor, With<HudPortraitFrame>>,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
     let draw_crosshair = cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0);
+    if let Some((w, t, c, r, v, d)) = last.as_ref()
+        && *w == hud.weapon_name
+        && *t == hud.team
+        && *c == hud.player_class
+        && *r == hud.rank
+        && *v == hud.crosshair.visible
+        && *d == draw_crosshair
+    {
+        return;
+    }
+    *last = Some((
+        hud.weapon_name.clone(),
+        hud.team,
+        hud.player_class,
+        hud.rank,
+        hud.crosshair.visible,
+        draw_crosshair,
+    ));
+
     for (icon, slot, fallback) in &mut icons {
         let path = dynamic_icon_path(*icon, &hud, draw_crosshair);
         if let Some(mut slot) = slot
@@ -1402,11 +1561,13 @@ pub fn crosshair_px_scale(vs: &VirtualScreen, ui_scale: f32) -> f32 {
 /// [`crate::ui::damage`].
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_hud_crosshair_system(
+    screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     ui_images: Res<UiVfsImages>,
     viewport: Res<HudViewport>,
     ui_scale: Res<UiScale>,
+    mut initialized: Local<bool>,
     mut arms: Query<
         (
             &HudCrosshairArm,
@@ -1427,6 +1588,20 @@ pub fn update_hud_crosshair_system(
         (With<HudCrosshairDot>, Without<HudCrosshairArm>),
     >,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
+    if *initialized
+        && !hud.is_changed()
+        && !cvars.is_changed()
+        && !ui_images.is_changed()
+        && !viewport.is_changed()
+        && !ui_scale.is_changed()
+    {
+        return;
+    }
+    *initialized = true;
+
     let reg = &cvars.0;
     let cfg = hud.crosshair;
     let draw = reg.get_i32("cg_drawCrosshair").unwrap_or(0);
@@ -1456,6 +1631,17 @@ pub fn update_hud_crosshair_system(
         let gap = w * 0.5 + style.cross_gap * px;
         let (thick, long) = (w + 2.0 * o, len + 2.0 * o);
         let off = style.offset * px;
+        let arm_border = UiRect::all(Val::Px(o));
+        let arm_radius = if style.cross_rounded
+            && style.cross_outline_width > 0.0
+            && style.cross_outline_width <= 1.0
+        {
+            BorderRadius::all(Val::Px(o))
+        } else {
+            BorderRadius::ZERO
+        };
+        let arm_bg = rgba(style.cross_color);
+        let arm_outline = rgba(style.cross_outline_color);
         for (arm, mut node, mut bg, mut border, mut vis) in &mut arms {
             vis.set_if_neq(show(drawn && style.kind.has_cross()));
             let (left, top, nw, nh) = match arm.0 {
@@ -1464,38 +1650,71 @@ pub fn update_hud_crosshair_system(
                 CrosshairArm::Left => (-(gap + long), -thick * 0.5, long, thick),
                 CrosshairArm::Right => (gap, -thick * 0.5, long, thick),
             };
-            node.left = Val::Px(off.x + left);
-            node.top = Val::Px(off.y + top);
-            node.width = Val::Px(nw);
-            node.height = Val::Px(nh);
-            node.border = UiRect::all(Val::Px(o));
-            node.border_radius = if style.cross_rounded
-                && style.cross_outline_width > 0.0
-                && style.cross_outline_width <= 1.0
+            let (l, t, w, h) = (
+                Val::Px(off.x + left),
+                Val::Px(off.y + top),
+                Val::Px(nw),
+                Val::Px(nh),
+            );
+            if node.left != l
+                || node.top != t
+                || node.width != w
+                || node.height != h
+                || node.border != arm_border
+                || node.border_radius != arm_radius
             {
-                BorderRadius::all(Val::Px(o))
-            } else {
-                BorderRadius::ZERO
-            };
-            bg.0 = rgba(style.cross_color);
-            border.set_all(rgba(style.cross_outline_color));
+                node.left = l;
+                node.top = t;
+                node.width = w;
+                node.height = h;
+                node.border = arm_border;
+                node.border_radius = arm_radius;
+            }
+            if bg.0 != arm_bg {
+                bg.0 = arm_bg;
+            }
+            if border.top != arm_outline {
+                border.set_all(arm_outline);
+            }
         }
         let dot_outline = style.dot_outline_width * px;
         let d = style.dot_width * px + 2.0 * dot_outline;
+        let dot_border = UiRect::all(Val::Px(dot_outline));
+        let dot_radius = if style.dot_rounded && style.dot_outline_width <= 1.0 {
+            BorderRadius::all(Val::Px(dot_outline))
+        } else {
+            BorderRadius::ZERO
+        };
+        let dot_bg = rgba(style.dot_color);
+        let dot_outline_color = rgba(style.dot_outline_color);
+        let (dl, dt, dw, dh) = (
+            Val::Px(off.x - d * 0.5),
+            Val::Px(off.y - d * 0.5),
+            Val::Px(d),
+            Val::Px(d),
+        );
         for (mut node, mut bg, mut border, mut vis) in &mut dot {
             vis.set_if_neq(show(drawn && style.kind.has_dot() && style.dot_width > 0.0));
-            node.left = Val::Px(off.x - d * 0.5);
-            node.top = Val::Px(off.y - d * 0.5);
-            node.width = Val::Px(d);
-            node.height = Val::Px(d);
-            node.border = UiRect::all(Val::Px(dot_outline));
-            node.border_radius = if style.dot_rounded && style.dot_outline_width <= 1.0 {
-                BorderRadius::all(Val::Px(dot_outline))
-            } else {
-                BorderRadius::ZERO
-            };
-            bg.0 = rgba(style.dot_color);
-            border.set_all(rgba(style.dot_outline_color));
+            if node.left != dl
+                || node.top != dt
+                || node.width != dw
+                || node.height != dh
+                || node.border != dot_border
+                || node.border_radius != dot_radius
+            {
+                node.left = dl;
+                node.top = dt;
+                node.width = dw;
+                node.height = dh;
+                node.border = dot_border;
+                node.border_radius = dot_radius;
+            }
+            if bg.0 != dot_bg {
+                bg.0 = dot_bg;
+            }
+            if border.top != dot_outline_color {
+                border.set_all(dot_outline_color);
+            }
         }
         return;
     }
@@ -1515,32 +1734,62 @@ pub fn update_hud_crosshair_system(
 
     for (arm, mut node, mut bg, mut border, mut vis) in &mut arms {
         vis.set_if_neq(show(procedural));
-        bg.0 = cfg.color;
-        border.set_all(Color::NONE);
+        if bg.0 != cfg.color {
+            bg.0 = cfg.color;
+        }
+        if border.top != Color::NONE {
+            border.set_all(Color::NONE);
+        }
         let (left, top, w, h) = match arm.0 {
             CrosshairArm::Top => (-half_t, -(gap + arm_len), thick, arm_len),
             CrosshairArm::Bottom => (-half_t, gap, thick, arm_len),
             CrosshairArm::Left => (-(gap + arm_len), -half_t, arm_len, thick),
             CrosshairArm::Right => (gap, -half_t, arm_len, thick),
         };
-        node.left = Val::Px(left);
-        node.top = Val::Px(top);
-        node.width = Val::Px(w);
-        node.height = Val::Px(h);
-        node.border = UiRect::ZERO;
-        node.border_radius = BorderRadius::ZERO;
+        let (l, t, nw, nh) = (Val::Px(left), Val::Px(top), Val::Px(w), Val::Px(h));
+        if node.left != l
+            || node.top != t
+            || node.width != nw
+            || node.height != nh
+            || node.border != UiRect::ZERO
+            || node.border_radius != BorderRadius::ZERO
+        {
+            node.left = l;
+            node.top = t;
+            node.width = nw;
+            node.height = nh;
+            node.border = UiRect::ZERO;
+            node.border_radius = BorderRadius::ZERO;
+        }
     }
 
     let dot_sz = 3.0 * px;
     let half_dot = dot_sz * 0.5;
+    let (dl, dt, dw, dh) = (
+        Val::Px(-half_dot),
+        Val::Px(-half_dot),
+        Val::Px(dot_sz),
+        Val::Px(dot_sz),
+    );
     for (mut node, mut bg, mut border, mut vis) in &mut dot {
-        bg.0 = cfg.color;
-        border.set_all(Color::NONE);
-        node.left = Val::Px(-half_dot);
-        node.top = Val::Px(-half_dot);
-        node.width = Val::Px(dot_sz);
-        node.height = Val::Px(dot_sz);
-        node.border = UiRect::ZERO;
+        if bg.0 != cfg.color {
+            bg.0 = cfg.color;
+        }
+        if border.top != Color::NONE {
+            border.set_all(Color::NONE);
+        }
+        if node.left != dl
+            || node.top != dt
+            || node.width != dw
+            || node.height != dh
+            || node.border != UiRect::ZERO
+        {
+            node.left = dl;
+            node.top = dt;
+            node.width = dw;
+            node.height = dh;
+            node.border = UiRect::ZERO;
+        }
         vis.set_if_neq(show(procedural && cfg.center_dot));
     }
 }
@@ -1549,11 +1798,21 @@ pub fn update_hud_crosshair_system(
 /// fireteam chat on a team-coloured background.
 pub fn update_hud_feeds_system(
     mut commands: Commands,
+    screen: Option<Res<State<UiScreen>>>,
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     mut last: Local<Vec<(ChatChannel, String)>>,
     chat_log_root: Query<Entity, With<HudChatLogContainer>>,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
+    if hud.chat_log.is_empty() && last.is_empty() {
+        return;
+    }
+    if !hud.is_changed() && !cvars.is_changed() && !last.is_empty() {
+        return;
+    }
     let height = cvars
         .0
         .get_i32("cg_teamChatHeight")

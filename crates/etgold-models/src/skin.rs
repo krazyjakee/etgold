@@ -1,7 +1,5 @@
 //! Parser for Wolfenstein: Enemy Territory `.skin` surface-to-shader override files.
 
-use std::collections::HashMap;
-
 use etgold_vfs::Vfs;
 
 use crate::error::ModelError;
@@ -22,7 +20,6 @@ pub struct SkinEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SkinMapping {
     entries: Vec<SkinEntry>,
-    by_surface_lower: HashMap<String, String>,
 }
 
 impl SkinMapping {
@@ -32,7 +29,6 @@ impl SkinMapping {
     /// quoted (`head, "models/players/hud/allied_cvops"`) W:ET `.skin` entries.
     pub fn parse(text: &str) -> Result<Self, ModelError> {
         let mut entries = Vec::new();
-        let mut by_surface_lower = HashMap::new();
 
         for raw_line in text.lines() {
             let line = strip_line_comment(raw_line).trim();
@@ -60,18 +56,13 @@ impl SkinMapping {
                 continue;
             }
 
-            let key = surface.to_ascii_lowercase();
-            by_surface_lower.insert(key, shader.to_owned());
             entries.push(SkinEntry {
                 surface: surface.to_owned(),
                 shader: shader.to_owned(),
             });
         }
 
-        Ok(Self {
-            entries,
-            by_surface_lower,
-        })
+        Ok(Self { entries })
     }
 
     /// Load and parse a `.skin` file from the virtual filesystem.
@@ -81,12 +72,14 @@ impl SkinMapping {
         Self::parse(&text)
     }
 
-    /// Look up the replacement shader path for `surface_name` (case-insensitive).
+    /// Look up the replacement shader path for `surface_name` (case-insensitive, zero-allocation).
     #[must_use]
     pub fn get(&self, surface_name: &str) -> Option<&str> {
-        self.by_surface_lower
-            .get(&surface_name.to_ascii_lowercase())
-            .map(String::as_str)
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.surface.eq_ignore_ascii_case(surface_name))
+            .map(|entry| entry.shader.as_str())
     }
 
     /// All parsed surface override entries in file order.

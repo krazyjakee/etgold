@@ -120,6 +120,7 @@ pub fn render_compass_system(
     data: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
     layout: Res<crate::ui::hud_layout::HudLayout>,
+    mut textures: Local<MapTextures>,
 ) {
     let state = &session.cgame.state;
     if *screen.get() != UiScreen::InGame
@@ -137,7 +138,8 @@ pub fn render_compass_system(
     if !draw_compass && !automap.expanded {
         return;
     }
-    let textures = MapTextures::register(&mut contexts, &data);
+    textures.sync(&mut contexts, &data);
+    let textures = &*textures;
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -227,12 +229,12 @@ pub fn render_compass_system(
             )
         });
         if let (Some(c), Some(proj)) = (coords.as_ref(), proj.as_ref()) {
-            paint_map_background(&painter, shape, proj, Some(c), &textures, 1.0);
+            paint_map_background(&painter, shape, proj, Some(c), textures, 1.0);
             paint_map_icons(
                 &painter,
                 shape,
                 proj,
-                &textures,
+                textures,
                 &icons,
                 icon_px,
                 Some(edge_scale),
@@ -250,14 +252,14 @@ pub fn render_compass_system(
                     crate::ui::command_map::compass_rotation_deg(live.yaw).to_radians()
                 },
             };
-            paint_map_background(&painter, shape, &fallback, None, &textures, 1.0);
+            paint_map_background(&painter, shape, &fallback, None, textures, 1.0);
             let me: Vec<_> = icons
                 .iter()
                 .filter(|i| i.kind == crate::ui::command_map::MapIconKind::LocalPlayer)
                 .cloned()
                 .collect();
             paint_map_icons(
-                &painter, shape, &fallback, &textures, &me, icon_px, None, false,
+                &painter, shape, &fallback, textures, &me, icon_px, None, false,
             );
         }
 
@@ -319,12 +321,12 @@ pub fn render_compass_system(
             egui::Id::new("etgold_expanded_automap"),
         ));
         let shape = MapShape::Rect(rect);
-        paint_map_background(&painter, shape, &proj, Some(c), &textures, 0.7);
+        paint_map_background(&painter, shape, &proj, Some(c), textures, 0.7);
         paint_map_icons(
             &painter,
             shape,
             &proj,
-            &textures,
+            textures,
             &icons,
             vs.px(6.0).max(5.0),
             None,

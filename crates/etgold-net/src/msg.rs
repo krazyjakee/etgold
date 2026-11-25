@@ -6,10 +6,10 @@
 //!   - `bits == 0`: 32-bit IEEE 754 float (4 Huffman-coded bytes).
 //!   - Negative `bits` (`-31..=-1`): sign-extended width `|bits|`.
 //!   - Low `bits & 7` bits (for non-byte-aligned counts such as 1, 3, 7, 10, 13): raw LSB-first bits.
-//!   - Remaining byte-aligned bits (`8`, `16`, `24`, `32`): Huffman-coded per byte via [`msg_huffman`].
+//!   - Remaining byte-aligned bits (`8`, `16`, `24`, `32`): Huffman-coded per byte via [`msg_huffman_codec`].
 
 use crate::error::NetError;
-use crate::huffman::{HuffTree, get_bit, msg_huffman, put_bit};
+use crate::huffman::{StaticHuffCodec, get_bit, msg_huffman_codec, put_bit};
 
 /// Maximum `MSG_ReadString` / `MSG_WriteString` length (`MAX_STRING_CHARS`).
 pub const MAX_STRING_CHARS: usize = 1024;
@@ -28,7 +28,7 @@ pub struct MsgWriter {
     oob: bool,
     strip_high_ascii: bool,
     overflowed: bool,
-    huff: &'static HuffTree,
+    huff: &'static StaticHuffCodec,
 }
 
 /// Alias for [`MsgWriter`].
@@ -46,7 +46,7 @@ impl MsgWriter {
             oob: false,
             strip_high_ascii: false,
             overflowed: false,
-            huff: msg_huffman(),
+            huff: msg_huffman_codec(),
         }
     }
 
@@ -56,6 +56,15 @@ impl MsgWriter {
         let mut w = Self::new(maxsize);
         w.oob = true;
         w
+    }
+
+    /// Reset write cursors and flags so the backing buffer can be reused without reallocating
+    /// or zeroing the entire buffer.
+    pub fn reset(&mut self) {
+        self.cursize = 0;
+        self.bit = 0;
+        self.oob = false;
+        self.overflowed = false;
     }
 
     /// Switch to compressed Huffman bitstream mode (`MSG_Bitstream`).
@@ -105,6 +114,12 @@ impl MsgWriter {
         &self.data[..self.cursize]
     }
 
+    /// Mutably borrow the written bytes (`&mut data[..cursize]`), e.g. for in-place netchan XOR.
+    #[must_use]
+    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.data[..self.cursize]
+    }
+
     /// Consume the writer and return the written bytes.
     #[must_use]
     pub fn into_bytes(mut self) -> Vec<u8> {
@@ -117,7 +132,7 @@ impl MsgWriter {
     /// - `bits == 0` writes all 32 IEEE-754 float bits.
     /// - Negative `bits` (`-31..=-1`) writes `|bits|` two's-complement bits.
     /// - Non-byte-aligned low bits (`bits & 7`) are written raw LSB-first, followed by any
-    ///   remaining whole bytes Huffman-coded via [`msg_huffman`].
+    ///   remaining whole bytes Huffman-coded via [`msg_huffman_codec`].
     pub fn write_bits(&mut self, value: i32, bits: i32) -> Result<(), NetError> {
         if self.overflowed {
             return Err(NetError::BufferOverflow { max: self.maxsize });
@@ -199,6 +214,9 @@ impl MsgWriter {
             }
         }
 
+        if (self.bit & 7) == 0 && (self.bit >> 3) < self.data.len() {
+            self.data[self.bit >> 3] = 0;
+        }
         self.cursize = (self.bit >> 3) + 1;
         Ok(())
     }
@@ -303,7 +321,7 @@ pub struct MsgReader<'a> {
     bit: usize,
     oob: bool,
     strip_high_ascii: bool,
-    huff: &'static HuffTree,
+    huff: &'static StaticHuffCodec,
 }
 
 /// Alias for [`MsgReader`].
@@ -319,7 +337,7 @@ impl<'a> MsgReader<'a> {
             bit: 0,
             oob: false,
             strip_high_ascii: false,
-            huff: msg_huffman(),
+            huff: msg_huffman_codec(),
         }
     }
 
@@ -332,7 +350,7 @@ impl<'a> MsgReader<'a> {
             bit: 0,
             oob: true,
             strip_high_ascii: false,
-            huff: msg_huffman(),
+            huff: msg_huffman_codec(),
         }
     }
 
@@ -399,7 +417,7 @@ impl<'a> MsgReader<'a> {
     /// - `bits == 0` reads 32 bits (IEEE 754 float bit pattern).
     /// - Negative `bits` (`-31..=-1`) sign-extends the `|bits|`-bit two's-complement value.
     /// - Non-byte-aligned low bits (`bits & 7`) are read raw LSB-first, followed by any remaining
-    ///   whole bytes Huffman-decoded via [`msg_huffman`].
+    ///   whole bytes Huffman-decoded via [`msg_huffman_codec`].
     pub fn read_bits(&mut self, bits: i32) -> Result<i32, NetError> {
         if self.readcount > self.data.len() {
             return Err(NetError::UnexpectedEof("read past end of message"));
@@ -553,6 +571,31 @@ impl<'a> MsgReader<'a> {
         limit: usize,
         stop_at_newline: bool,
     ) -> Result<String, NetError> {
+        let max_len = limit.saturating_sub(1);
+        if limit <= MAX_STRING_CHARS {
+            let mut buf = [0u8; MAX_STRING_CHARS];
+            let mut len = 0usize;
+            loop {
+                let Ok(b) = self.read_byte() else {
+                    break;
+                };
+                if b == 0 || (stop_at_newline && b == b'\n') {
+                    break;
+                }
+                let safe = sanitize_net_byte(b, self.strip_high_ascii);
+                if len >= max_len {
+                    break;
+                }
+                buf[len] = safe;
+                len += 1;
+            }
+            let slice = &buf[..len];
+            return Ok(match std::str::from_utf8(slice) {
+                Ok(s) => s.to_owned(),
+                Err(_) => String::from_utf8_lossy(slice).into_owned(),
+            });
+        }
+
         let mut bytes = Vec::new();
         loop {
             let Ok(b) = self.read_byte() else {
@@ -562,12 +605,15 @@ impl<'a> MsgReader<'a> {
                 break;
             }
             let safe = sanitize_net_byte(b, self.strip_high_ascii);
-            if bytes.len() >= limit - 1 {
+            if bytes.len() >= max_len {
                 break;
             }
             bytes.push(safe);
         }
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+        })
     }
 
     /// Read a 16-bit quantized angle in degrees (`MSG_ReadAngle16`).
@@ -699,6 +745,32 @@ mod tests {
             let back = short2angle(s);
             let diff = ((back - deg + 540.0) % 360.0) - 180.0;
             assert!(diff.abs() < 0.02, "deg={deg}, s={s}, back={back}");
+        }
+    }
+
+    #[test]
+    fn writer_reset_matches_fresh_writer_across_lengths() {
+        let mut reused = MsgWriter::new(1024);
+        // First write a long dirty payload to taint backing memory.
+        for i in 0..128 {
+            reused.write_long(i * 17 + 0x55AA).unwrap();
+        }
+        reused.write_string("long dirty payload string").unwrap();
+
+        // Now reset and write several shorter packets (including exact byte-aligned bit counts).
+        for &(a, b, s) in &[
+            (1i32, 0xFFu8, "short"),
+            (42, 0x00, ""),
+            (-999, 0x7F, "hello %world"),
+        ] {
+            reused.reset();
+            let mut fresh = MsgWriter::new(1024);
+            for w in [&mut reused, &mut fresh] {
+                w.write_bits(a, 13).unwrap();
+                w.write_byte(b).unwrap();
+                w.write_string(s).unwrap();
+            }
+            assert_eq!(reused.as_bytes(), fresh.as_bytes());
         }
     }
 }

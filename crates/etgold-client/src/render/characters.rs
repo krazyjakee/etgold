@@ -14,7 +14,7 @@ use etgold_models::animscript::{cond, movetype};
 use etgold_models::character::angle_subtract;
 use etgold_models::{
     AccessoryKind, AnimConditions, LerpFrame, LerpPart, LoadedCharacter, PlayerAngleInput,
-    PlayerAngles, Swing, TagTransform, angles_to_axis, skin_surface,
+    PlayerAngles, SkeletonPose, Swing, TagPose, angles_to_axis, skin_surface, skin_surface_into,
 };
 use etgold_vfs::Vfs;
 use tracing::{debug, warn};
@@ -22,7 +22,7 @@ use tracing::{debug, warn};
 use super::lighting::LightgridLit;
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
-    md3_parts_q3, model_material_q3, tag_transform_to_bevy, update_bevy_mesh_in_place,
+    model_material_q3, tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
 };
 use crate::ui::vfs_assets::rank_icon_path;
 
@@ -37,10 +37,12 @@ pub const EF_ZOOMING: i32 = 0x0004_0000;
 /// `EF_PRONE`.
 pub const EF_PRONE: i32 = 0x0008_0000;
 
-/// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry).
+/// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), plus
+/// shared frame-0 GPU mesh buffers for static MD3 heads/helmets/backpacks/rank badges.
 #[derive(Resource, Default)]
 pub struct CharacterCache {
     characters: HashMap<String, Option<Arc<LoadedCharacter>>>,
+    static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
 }
 
 impl CharacterCache {
@@ -63,9 +65,29 @@ impl CharacterCache {
             .clone()
     }
 
-    /// Forget every cached character (e.g. after a VFS / mod change).
+    /// Returns (building once) shared frame-0 GPU mesh handles for a static MD3 model owned by a
+    /// cached [`LoadedCharacter`].
+    fn static_md3_meshes(
+        &mut self,
+        model: &etgold_models::Md3Model,
+        meshes: &mut Assets<Mesh>,
+    ) -> &[(usize, Handle<Mesh>)] {
+        let key = std::ptr::from_ref(model) as usize;
+        self.static_md3_meshes.entry(key).or_insert_with(|| {
+            let mut out = Vec::with_capacity(model.surfaces.len());
+            for idx in 0..model.surfaces.len() {
+                if let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) {
+                    out.push((idx, meshes.add(evaluated_mesh_to_bevy_mesh(&eval))));
+                }
+            }
+            out
+        })
+    }
+
+    /// Forget every cached character and static accessory mesh (e.g. after a VFS / mod change).
     pub fn clear(&mut self) {
         self.characters.clear();
+        self.static_md3_meshes.clear();
     }
 }
 
@@ -150,20 +172,44 @@ impl CharacterAnimState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 enum AttachKind {
     /// HUD head on `tag_head` (rotated by the relative head angles).
     Head,
-    /// Body tag.
-    Body(&'static str),
+    /// Pre-resolved body tag index on the character `.mdm`.
+    Body(usize),
     /// Head accessory on the head model's `tag_mouth`.
     HeadAccessory,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct RigAttachment {
     entity: Entity,
     kind: AttachKind,
+}
+
+/// Quantized skeletal pose key used to skip redundant pose evaluation & CPU skinning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CharacterPoseKey {
+    legs_old_model: usize,
+    legs_old: i32,
+    legs_model: usize,
+    legs_frame: i32,
+    legs_backlerp: u32,
+    torso_old_model: usize,
+    torso_old: i32,
+    torso_model: usize,
+    torso_frame: i32,
+    torso_backlerp: u32,
+    torso_pitch_q: i16,
+    torso_yaw_q: i16,
+}
+
+#[inline]
+fn quantize_angle(deg: f32) -> i16 {
+    (deg * 16.0)
+        .round()
+        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
 /// The spawned render pieces of a character (on the live-entity root).
@@ -177,9 +223,16 @@ pub struct CharacterRig {
     pub weapon_slot: Entity,
     /// Node placed on `tag_weapon2` every frame (left hand: akimbo, mortars).
     pub weapon_slot2: Entity,
-    surfaces: Vec<(usize, Handle<Mesh>)>,
+    surfaces: Vec<(usize, Entity, Handle<Mesh>)>,
     attachments: Vec<RigAttachment>,
-    head_mouth: Option<TagTransform>,
+    head_mouth: Option<TagPose>,
+    head_tag_idx: Option<usize>,
+    weapon_tag_idx: Option<usize>,
+    weapon_tag2_idx: Option<usize>,
+    last_pose: Option<CharacterPoseKey>,
+    last_head_tag_base: Option<TagPose>,
+    last_legs_yaw_q: Option<i16>,
+    last_head_rel_q: Option<[i16; 3]>,
 }
 
 /// Shader path for a player's 3D rank badge accessory (`AccessoryKind::Rank`, `rankicons[rank]`).
@@ -212,21 +265,43 @@ fn spawn_attachment(
     out.push(RigAttachment { entity, kind });
 }
 
-/// Build meshes + materials for an `AccessoryKind::Rank` badge using the player's rank shader.
+/// Pair shared frame-0 MD3 meshes from `cache` with per-player materials (using `skin`).
+fn cached_md3_parts(
+    model: &etgold_models::Md3Model,
+    skin: Option<&etgold_models::SkinMapping>,
+    cache: &mut CharacterCache,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+) -> Vec<(Handle<Mesh>, ModelMaterial)> {
+    let shared_meshes: Vec<(usize, Handle<Mesh>)> =
+        cache.static_md3_meshes(model, ctx.meshes).to_vec();
+    let mut parts = Vec::with_capacity(shared_meshes.len());
+    for (idx, mesh) in shared_meshes {
+        let Some(material) = model
+            .resolve_shader(idx, skin)
+            .and_then(|shader| model_material_q3(ctx, shader))
+        else {
+            continue;
+        };
+        parts.push((mesh, material));
+    }
+    parts
+}
+
+/// Build shared frame-0 meshes + per-player materials for an `AccessoryKind::Rank` badge.
 fn rank_accessory_parts(
     model: &etgold_models::Md3Model,
     rank_shader: &str,
+    cache: &mut CharacterCache,
     ctx: &mut Q3ModelAssetCtx<'_>,
 ) -> Vec<(Handle<Mesh>, ModelMaterial)> {
-    let mut parts = Vec::new();
-    for idx in 0..model.surfaces.len() {
-        let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) else {
-            continue;
-        };
+    let shared_meshes: Vec<(usize, Handle<Mesh>)> =
+        cache.static_md3_meshes(model, ctx.meshes).to_vec();
+    let mut parts = Vec::with_capacity(shared_meshes.len());
+    for (_, mesh) in shared_meshes {
         let Some(material) = model_material_q3(ctx, rank_shader) else {
             continue;
         };
-        parts.push((ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval)), material));
+        parts.push((mesh, material));
     }
     parts
 }
@@ -283,7 +358,7 @@ pub fn spawn_player_character(
         let lit = material
             .receives_lightgrid(ctx.materials, ctx.q3_materials)
             .then(|| LightgridLit::new(material.base_color(ctx.materials, ctx.q3_materials)));
-        material.spawn_child(
+        let surface_entity = material.spawn_child(
             commands,
             mesh.clone(),
             Transform::IDENTITY,
@@ -291,7 +366,7 @@ pub fn spawn_player_character(
             true,
             lit,
         );
-        surfaces.push((idx, mesh));
+        surfaces.push((idx, surface_entity, mesh));
     }
     if surfaces.is_empty() {
         commands.entity(pivot).despawn();
@@ -301,8 +376,8 @@ pub fn spawn_player_character(
     let mut attachments = Vec::new();
     let mut head_mouth = None;
     if let Some((head, head_skin)) = &character.head {
-        head_mouth = head.interpolate_tag("tag_mouth", 0, 0, 0.0);
-        let parts = md3_parts_q3(head, 0, head_skin.as_ref(), ctx);
+        head_mouth = head.interpolate_tag_pose("tag_mouth", 0, 0, 0.0);
+        let parts = cached_md3_parts(head, head_skin.as_ref(), cache, ctx);
         spawn_attachment(
             commands,
             pivot,
@@ -322,7 +397,7 @@ pub fn spawn_player_character(
             } else {
                 AttachKind::Head
             };
-            let parts = rank_accessory_parts(&acc.model, &shader, ctx);
+            let parts = rank_accessory_parts(&acc.model, &shader, cache, ctx);
             spawn_attachment(commands, pivot, parts, kind, ctx, &mut attachments);
             continue;
         }
@@ -332,9 +407,12 @@ pub fn spawn_player_character(
             }
             AttachKind::HeadAccessory
         } else {
-            AttachKind::Body(acc.kind.tag())
+            let Some(tag_idx) = character.find_tag_index(acc.kind.tag()) else {
+                continue;
+            };
+            AttachKind::Body(tag_idx)
         };
-        let parts = md3_parts_q3(&acc.model, 0, acc.skin.as_ref(), ctx);
+        let parts = cached_md3_parts(&acc.model, acc.skin.as_ref(), cache, ctx);
         spawn_attachment(commands, pivot, parts, kind, ctx, &mut attachments);
     }
 
@@ -355,6 +433,10 @@ pub fn spawn_player_character(
         ))
         .id();
 
+    let head_tag_idx = character.find_tag_index("tag_head");
+    let weapon_tag_idx = character.find_tag_index("tag_weapon");
+    let weapon_tag2_idx = character.find_tag_index("tag_weapon2");
+
     commands.entity(root).insert((
         CharacterAnimState::new(char_path, client_num),
         CharacterRig {
@@ -365,22 +447,71 @@ pub fn spawn_player_character(
             surfaces,
             attachments,
             head_mouth,
+            head_tag_idx,
+            weapon_tag_idx,
+            weapon_tag2_idx,
+            last_pose: None,
+            last_head_tag_base: None,
+            last_legs_yaw_q: None,
+            last_head_rel_q: None,
         },
     ));
     true
 }
 
-/// Advance animations, skin meshes and place attachments for every [`CharacterRig`].
+/// Reusable scratch buffers for zero-allocation skeletal pose evaluation and CPU skinning.
+pub struct CharacterSkinScratch {
+    pose: SkeletonPose,
+    positions: Vec<glam::Vec3>,
+    normals: Vec<glam::Vec3>,
+}
+
+impl Default for CharacterSkinScratch {
+    fn default() -> Self {
+        Self {
+            pose: SkeletonPose {
+                bone_matrices: Vec::new(),
+            },
+            positions: Vec::new(),
+            normals: Vec::new(),
+        }
+    }
+}
+
+/// Advance animations, skin meshes and place attachments for every visible [`CharacterRig`].
 pub fn animate_characters_system(
     time: Res<Time>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut rigs: Query<(&mut CharacterAnimState, &CharacterRig)>,
+    mut rigs: Query<(
+        &mut CharacterAnimState,
+        &mut CharacterRig,
+        Option<&InheritedVisibility>,
+    )>,
+    view_vis: Query<&ViewVisibility>,
     mut transforms: Query<&mut Transform, Without<CharacterRig>>,
+    mut scratch: Local<CharacterSkinScratch>,
 ) {
     let now_ms = (time.elapsed_secs_f64() * 1000.0) as i32;
     let frametime_ms = time.delta_secs() * 1000.0;
-    for (mut state, rig) in &mut rigs {
+    let scratch = &mut *scratch;
+
+    for (mut state, mut rig, inh_vis) in &mut rigs {
+        if inh_vis.is_some_and(|v| !v.get()) {
+            continue;
+        }
+        // Skip frustum-culled characters after their initial pose has been evaluated at least once.
+        if rig.last_pose.is_some()
+            && !rig.surfaces.is_empty()
+            && rig
+                .surfaces
+                .iter()
+                .all(|(_, entity, _)| view_vis.get(*entity).is_ok_and(|v| !v.get()))
+        {
+            continue;
+        }
+
         let state = &mut *state;
+        let rig = &mut *rig;
         let ch = &*rig.character;
         let anims = &ch.animations;
 
@@ -453,21 +584,87 @@ pub fn animate_characters_system(
             angle_subtract(torso_angles.y, legs_angles.y),
             0.0,
         );
-        let Ok(pose) = ch.evaluate_pose(&state.legs, &state.torso, torso_offset) else {
-            continue;
+        let pose_key = CharacterPoseKey {
+            legs_old_model: state.legs.old_frame_model,
+            legs_old: state.legs.old_frame,
+            legs_model: state.legs.frame_model,
+            legs_frame: state.legs.frame,
+            legs_backlerp: state.legs.backlerp.to_bits(),
+            torso_old_model: state.torso.old_frame_model,
+            torso_old: state.torso.old_frame,
+            torso_model: state.torso.frame_model,
+            torso_frame: state.torso.frame,
+            torso_backlerp: state.torso.backlerp.to_bits(),
+            torso_pitch_q: quantize_angle(torso_offset.x),
+            torso_yaw_q: quantize_angle(torso_offset.y),
         };
-        for (idx, handle) in &rig.surfaces {
-            if let Some(surface) = ch.mesh.surfaces.get(*idx)
-                && let Ok(eval) = skin_surface(surface, &pose)
-                && let Some(mut mesh) = meshes.get_mut(handle)
-            {
-                update_bevy_mesh_in_place(&mut mesh, &eval);
-            }
-        }
 
-        if let Ok(mut pivot) = transforms.get_mut(rig.pivot) {
+        let legs_yaw_q = quantize_angle(legs_angles.y);
+        if rig.last_legs_yaw_q != Some(legs_yaw_q)
+            && let Ok(mut pivot) = transforms.get_mut(rig.pivot)
+        {
             pivot.rotation =
                 et_axis_to_bevy_rotation(angles_to_axis(glam::Vec3::new(0.0, legs_angles.y, 0.0)));
+            rig.last_legs_yaw_q = Some(legs_yaw_q);
+        }
+
+        let pose_changed = rig.last_pose != Some(pose_key);
+        if pose_changed {
+            if ch
+                .evaluate_pose_into(
+                    &state.legs,
+                    &state.torso,
+                    torso_offset,
+                    &mut scratch.pose.bone_matrices,
+                )
+                .is_err()
+            {
+                continue;
+            }
+            for &(idx, _, ref handle) in &rig.surfaces {
+                if let Some(surface) = ch.mesh.surfaces.get(idx)
+                    && skin_surface_into(
+                        surface,
+                        &scratch.pose,
+                        None,
+                        &mut scratch.positions,
+                        &mut scratch.normals,
+                    )
+                    .is_ok()
+                    && let Some(mut mesh) = meshes.get_mut(handle)
+                {
+                    update_bevy_mesh_positions_normals_in_place(
+                        &mut mesh,
+                        &scratch.positions,
+                        &scratch.normals,
+                    );
+                }
+            }
+            rig.last_head_tag_base = rig
+                .head_tag_idx
+                .and_then(|idx| ch.evaluate_tag_pose_by_index(idx, &scratch.pose));
+
+            // Update body-mounted attachments and held weapon sockets from the fresh pose.
+            for attachment in &rig.attachments {
+                if let AttachKind::Body(tag_idx) = attachment.kind
+                    && let Some(tag) = ch.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
+                    && let Ok(mut transform) = transforms.get_mut(attachment.entity)
+                {
+                    *transform = tag_pose_to_bevy(&tag);
+                }
+            }
+            for (slot, tag_idx) in [
+                (rig.weapon_slot, rig.weapon_tag_idx),
+                (rig.weapon_slot2, rig.weapon_tag2_idx),
+            ] {
+                if let Some(tag_idx) = tag_idx
+                    && let Some(tag) = ch.evaluate_tag_pose_by_index(tag_idx, &scratch.pose)
+                    && let Ok(mut transform) = transforms.get_mut(slot)
+                {
+                    *transform = tag_pose_to_bevy(&tag);
+                }
+            }
+            rig.last_pose = Some(pose_key);
         }
 
         // Head: `CG_PositionRotatedEntityOnTag(head, body, "tag_head")` with head angles
@@ -477,35 +674,31 @@ pub fn animate_characters_system(
             angle_subtract(head_angles.y, torso_angles.y),
             angle_subtract(head_angles.z, torso_angles.z),
         );
-        let head_tag = ch.mesh.evaluate_tag("tag_head", &pose).ok().map(|tag| {
-            tag.compose(&TagTransform {
-                name: String::new(),
-                origin: glam::Vec3::ZERO,
-                axis: angles_to_axis(head_rel),
-            })
-        });
-        for attachment in &rig.attachments {
-            let tag = match &attachment.kind {
-                AttachKind::Head => head_tag.clone(),
-                AttachKind::Body(name) => ch.mesh.evaluate_tag(name, &pose).ok(),
-                AttachKind::HeadAccessory => head_tag
-                    .as_ref()
-                    .zip(rig.head_mouth.as_ref())
-                    .map(|(head, mouth)| head.compose(mouth)),
-            };
-            if let (Some(tag), Ok(mut transform)) = (tag, transforms.get_mut(attachment.entity)) {
-                *transform = tag_transform_to_bevy(&tag);
-            }
-        }
-        // Held weapon sockets (`CG_PositionEntityOnTag(&gun, parent, "tag_weapon")`).
-        for (slot, name) in [
-            (rig.weapon_slot, "tag_weapon"),
-            (rig.weapon_slot2, "tag_weapon2"),
-        ] {
-            if let (Ok(tag), Ok(mut transform)) =
-                (ch.mesh.evaluate_tag(name, &pose), transforms.get_mut(slot))
-            {
-                *transform = tag_transform_to_bevy(&tag);
+        let head_rel_q = [
+            quantize_angle(head_rel.x),
+            quantize_angle(head_rel.y),
+            quantize_angle(head_rel.z),
+        ];
+        if pose_changed || rig.last_head_rel_q != Some(head_rel_q) {
+            rig.last_head_rel_q = Some(head_rel_q);
+            let head_tag = rig.last_head_tag_base.map(|tag| {
+                tag.compose(&TagPose {
+                    origin: glam::Vec3::ZERO,
+                    axis: angles_to_axis(head_rel),
+                })
+            });
+            for attachment in &rig.attachments {
+                let tag = match attachment.kind {
+                    AttachKind::Head => head_tag,
+                    AttachKind::HeadAccessory => head_tag
+                        .zip(rig.head_mouth)
+                        .map(|(head, mouth)| head.compose(&mouth)),
+                    AttachKind::Body(_) => continue,
+                };
+                if let (Some(tag), Ok(mut transform)) = (tag, transforms.get_mut(attachment.entity))
+                {
+                    *transform = tag_pose_to_bevy(&tag);
+                }
             }
         }
     }

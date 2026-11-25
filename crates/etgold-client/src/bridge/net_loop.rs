@@ -36,7 +36,7 @@ use super::download::{missing_downloads, missing_pak_names, referenced_paks};
 use super::viewmodels;
 use crate::audio::{PlaySoundEvent, ScriptSpeakerCommand, SpeakerAction, et_pos_to_bevy};
 use crate::input::{ConsoleCommandEvent, InputState};
-use crate::render::{LoadMapRequest, LoadedMapAssets};
+use crate::render::{LoadMapRequest, LoadedMapAssets, MapCollision};
 use crate::ui::connection::{ConnectionUiState, classify_drop};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
@@ -654,6 +654,7 @@ pub fn net_receive_system(
 pub fn finish_loading_system(
     time: Res<Time<Real>>,
     loaded: Res<LoadedMapAssets>,
+    map_collision: Option<Res<MapCollision>>,
     mut session: ResMut<ClientGameSession>,
 ) {
     let session = &mut *session;
@@ -674,7 +675,31 @@ pub fn finish_loading_system(
         return;
     };
 
-    session.link.clipmap = Some(Arc::new(ClipMap::from_bsp(bsp)));
+    let clip_matches_bsp = |clip: &ClipMap| -> bool {
+        let Some(first) = bsp.models.first() else {
+            return false;
+        };
+        let last_idx = bsp.models.len() - 1;
+        let last = &bsp.models[last_idx];
+        clip.model_bounds(0) == Some((first.mins, first.maxs))
+            && clip.model_bounds(last_idx) == Some((last.mins, last.maxs))
+            && clip.model_bounds(bsp.models.len()).is_none()
+    };
+    let reused_clip = map_collision
+        .as_deref()
+        .and_then(|mc| mc.clip.as_ref())
+        .filter(|clip| clip_matches_bsp(clip))
+        .cloned();
+    // If `LoadedMapAssets` just changed this frame and `MapCollision` exists in this app but has
+    // not been refreshed by `refresh_map_fog_system` yet, wait one tick so we reuse its `ClipMap`
+    // instead of building a duplicate from scratch.
+    if reused_clip.is_none()
+        && loaded.is_changed()
+        && map_collision.as_ref().is_some_and(|mc| !mc.is_changed())
+    {
+        return;
+    }
+    session.link.clipmap = Some(reused_clip.unwrap_or_else(|| Arc::new(ClipMap::from_bsp(bsp))));
     // `SP_worldspawn` map coordinates and `CG_LoadLocations` named locations (falling back to
     // `target_location` entities).
     let locations = &mut session.cgame.state.map_locations;
@@ -717,6 +742,7 @@ pub fn net_frame_system(
     mut cbuf: MessageWriter<ConsoleCommandEvent>,
     mut frame: ResMut<LiveFrame>,
     hud: Res<HudViewModel>,
+    mut last_cvar_gen: Local<Option<u64>>,
 ) {
     frame.active = false;
     frame.interrupted = false;
@@ -728,13 +754,18 @@ pub fn net_frame_system(
 
     let session = &mut *session;
     let Some(net) = session.net.as_mut() else {
+        *last_cvar_gen = None;
         return;
     };
     let state = net.state();
     if state < ConnectionState::Connected {
+        *last_cvar_gen = None;
         return;
     }
     let cgame_running = session.link.phase == LinkPhase::Active;
+    if !cgame_running {
+        *last_cvar_gen = None;
+    }
     // `CL_ReadyToSendPacket` skips the one-packet-a-second limit while downloading.
     let downloading = session.download.is_active();
 
@@ -815,16 +846,20 @@ pub fn net_frame_system(
             window.physical_height() as f32,
         );
     }
-    let uinfo = {
-        let reg = &cvars.0;
-        session
-            .cgame
-            .update_cvars(&|name: &str| reg.get(name).map(|c| c.value().to_owned()))
-    };
-    if let Some(uinfo) = uinfo
-        && let Err(err) = cvars.0.force_set("cg_uinfo", &uinfo)
-    {
-        debug!(%err, "failed to store cg_uinfo");
+    let cvar_gen = cvars.0.generation();
+    if *last_cvar_gen != Some(cvar_gen) {
+        let uinfo = {
+            let reg = &cvars.0;
+            session
+                .cgame
+                .update_cvars(&|name: &str| reg.get(name).map(|c| c.value().to_owned()))
+        };
+        if let Some(uinfo) = uinfo
+            && let Err(err) = cvars.0.force_set("cg_uinfo", &uinfo)
+        {
+            debug!(%err, "failed to store cg_uinfo");
+        }
+        *last_cvar_gen = Some(cvars.0.generation());
     }
 
     let mut out = std::mem::take(&mut session.link.pending_output);

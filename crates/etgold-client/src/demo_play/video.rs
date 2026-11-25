@@ -61,6 +61,8 @@ pub const MAX_VIDEO_FPS: f32 = 1000.0;
 pub const MAX_TAP_SAMPLES: usize = 48_000 * 2 * 10;
 /// Wait this long for in-flight frame readbacks after `stopvideo`.
 pub const STOP_DRAIN_SECS: f64 = 2.0;
+/// Maximum unread/unencoded video capture frames allowed in flight before applying backpressure.
+const MAX_IN_FLIGHT_FRAMES: u64 = 16;
 
 // ---------------------------------------------------------------------------------------------
 // Frame timing
@@ -650,6 +652,7 @@ fn run_worker(
     mut worker: FrameWorker,
     rx: Receiver<(u64, Image)>,
     closed: Arc<AtomicBool>,
+    written: Arc<AtomicU64>,
 ) -> FrameWorker {
     let mut pending: BTreeMap<u64, Image> = BTreeMap::new();
     let mut next = 0u64;
@@ -659,6 +662,7 @@ fn run_worker(
                 pending.insert(index, image);
                 while let Some(image) = pending.remove(&next) {
                     worker.write(next, image);
+                    written.fetch_add(1, Ordering::Relaxed);
                     next += 1;
                 }
             }
@@ -671,6 +675,7 @@ fn run_worker(
     // Frames lost in readback leave gaps; write what arrived, in order.
     for (index, image) in pending {
         worker.write(index, image);
+        written.fetch_add(1, Ordering::Relaxed);
     }
     worker
 }
@@ -684,6 +689,7 @@ pub struct VideoSession {
     /// Frames requested from the renderer.
     pub requested: u64,
     received: Arc<AtomicU64>,
+    written: Arc<AtomicU64>,
     tx: Option<Sender<(u64, Image)>>,
     closed: Arc<AtomicBool>,
     worker: Option<JoinHandle<FrameWorker>>,
@@ -700,6 +706,8 @@ impl VideoSession {
         let (tx, rx) = channel();
         let closed = Arc::new(AtomicBool::new(false));
         let worker_closed = Arc::clone(&closed);
+        let written = Arc::new(AtomicU64::new(0));
+        let worker_written = Arc::clone(&written);
         let worker = FrameWorker {
             kind,
             base,
@@ -709,13 +717,14 @@ impl VideoSession {
         };
         let handle = std::thread::Builder::new()
             .name("etgold-video".to_owned())
-            .spawn(move || run_worker(worker, rx, worker_closed))
+            .spawn(move || run_worker(worker, rx, worker_closed, worker_written))
             .ok();
         Self {
             fps,
             avidemo,
             requested: 0,
             received: Arc::new(AtomicU64::new(0)),
+            written,
             tx: Some(tx),
             closed,
             worker: handle,
@@ -724,6 +733,11 @@ impl VideoSession {
             started: Instant::now(),
             stopping_since: None,
         }
+    }
+
+    fn in_flight(&self) -> u64 {
+        self.requested
+            .saturating_sub(self.written.load(Ordering::Relaxed))
     }
 
     /// Requests a readback of this frame.
@@ -747,7 +761,7 @@ impl VideoSession {
     }
 
     /// Closes the channel and finishes on a background thread, reporting into `finished`.
-    fn close(mut self, finished: Arc<Mutex<Vec<String>>>) {
+    fn close(mut self, finished: Arc<Mutex<Vec<String>>>, has_finished: Arc<AtomicBool>) {
         self.tx = None;
         self.closed.store(true, Ordering::Release);
         let wav = self.wav.take();
@@ -764,6 +778,7 @@ impl VideoSession {
             };
             if let Ok(mut lines) = finished.lock() {
                 lines.push(line);
+                has_finished.store(true, Ordering::Release);
             }
         });
     }
@@ -805,6 +820,7 @@ pub struct VideoCapture {
     /// A demo was playing last frame (`CL_DemoCompleted` closes `wav_record`).
     demo_was_active: bool,
     finished: Arc<Mutex<Vec<String>>>,
+    has_finished: Arc<AtomicBool>,
     closing: Vec<VideoSession>,
 }
 
@@ -1056,10 +1072,25 @@ pub fn video_frame_system(
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut console: ResMut<ConsoleState>,
 ) {
+    let avidemo = cvars.0.get_i32("cl_avidemo").unwrap_or(0);
+    let demo_active = demo.active();
+    if capture.session.is_none()
+        && capture.wav.is_none()
+        && capture.closing.is_empty()
+        && !capture.fixed_time
+        && !capture.capture_pending
+        && !capture.demo_was_active
+        && !demo_active
+        && avidemo <= 0
+        && !capture.has_finished.load(Ordering::Acquire)
+        && !tap.shared.enabled.load(Ordering::Relaxed)
+    {
+        return;
+    }
+
     let now = real.elapsed_secs_f64();
     let capture = &mut *capture;
     let playing = demo.phase == DemoPhase::Playing;
-    let avidemo = cvars.0.get_i32("cl_avidemo").unwrap_or(0);
     let force = cvars.0.get_i32("cl_forceavidemo").unwrap_or(0) != 0;
 
     // `cl_avidemo N` starts / stops an image sequence.
@@ -1173,7 +1204,8 @@ pub fn video_frame_system(
         let audio = session.wav.is_some() || capture.wav.is_some();
         let video_ms = session.scheduled as f64 * 1000.0 / f64::from(session.fps.max(1));
         let ahead = audio && video_ms > session.started.elapsed().as_secs_f64() * 1000.0;
-        let step = if ahead {
+        let backpressure = session.in_flight() >= MAX_IN_FLIGHT_FRAMES;
+        let step = if ahead || backpressure {
             0
         } else {
             session.scheduled += 1;
@@ -1196,23 +1228,31 @@ pub fn video_frame_system(
     }
 
     // Finish stopped sessions once their frames are back.
-    let finished = Arc::clone(&capture.finished);
-    let mut i = 0;
-    while i < capture.closing.len() {
-        let s = &capture.closing[i];
-        let due = s.drained() || s.stopping_since.is_some_and(|t| now - t > STOP_DRAIN_SECS);
-        if due {
-            capture.closing.swap_remove(i).close(Arc::clone(&finished));
-        } else {
-            i += 1;
+    if !capture.closing.is_empty() {
+        let finished = Arc::clone(&capture.finished);
+        let has_finished = Arc::clone(&capture.has_finished);
+        let mut i = 0;
+        while i < capture.closing.len() {
+            let s = &capture.closing[i];
+            let due = s.drained() || s.stopping_since.is_some_and(|t| now - t > STOP_DRAIN_SECS);
+            if due {
+                capture
+                    .closing
+                    .swap_remove(i)
+                    .close(Arc::clone(&finished), Arc::clone(&has_finished));
+            } else {
+                i += 1;
+            }
         }
     }
-    let lines: Vec<String> = match capture.finished.lock() {
-        Ok(mut lines) if !lines.is_empty() => lines.drain(..).collect(),
-        _ => Vec::new(),
-    };
-    for line in lines {
-        console.push_line(line);
+    if capture.has_finished.swap(false, Ordering::AcqRel) {
+        let lines: Vec<String> = match capture.finished.lock() {
+            Ok(mut lines) if !lines.is_empty() => lines.drain(..).collect(),
+            _ => Vec::new(),
+        };
+        for line in lines {
+            console.push_line(line);
+        }
     }
 }
 

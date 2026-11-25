@@ -10,7 +10,7 @@ use etgold_models::lod::DEFAULT_LOD_SCALE;
 use etgold_models::{Md3LodSet, angles_to_axis, compute_lod, project_radius};
 use tracing::debug;
 
-use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
+use super::bsp_loader::{LoadedMapAssets, MapVfsResource, PvsCluster, TextureCache};
 use super::coords::et_to_bevy_pos;
 use super::lighting::{MapEntity, lightgrid_et_tint, quantize_lightgrid_color};
 use super::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
@@ -313,8 +313,10 @@ pub fn spawn_misc_gamemodels_system(
             spawn.scale,
             lightgrid_tint,
         );
+        let cluster = bsp.point_cluster(spawn.origin);
         commands.entity(root).insert((
             MapEntity,
+            PvsCluster::single(cluster),
             MiscGameModel {
                 model: spawn.model.clone(),
             },

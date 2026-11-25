@@ -12,7 +12,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource};
+use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster, bevy_to_et_pos};
 use crate::ui::vfs_assets::{decode_rgba, resolve_image_path};
 use crate::vfx::gore::GoreSettings;
 
@@ -89,6 +89,7 @@ pub struct DecalSlot {
 #[derive(Resource, Debug, Clone)]
 pub struct DecalPool {
     slots: Vec<Option<DecalSlot>>,
+    free_entities: Vec<Entity>,
     capacity: usize,
     write_cursor: usize,
     active_count: usize,
@@ -108,11 +109,27 @@ impl DecalPool {
         let cap = capacity.max(1);
         Self {
             slots: vec![None; cap],
+            free_entities: Vec::new(),
             capacity: cap,
             write_cursor: 0,
             active_count: 0,
             generation: 0,
         }
+    }
+
+    /// Pops an idle hidden pooled decal entity for reuse, if one is available.
+    pub fn pop_free_entity(&mut self) -> Option<Entity> {
+        self.free_entities.pop()
+    }
+
+    /// Returns a hidden decal entity to the idle pool for reuse.
+    pub fn push_free_entity(&mut self, entity: Entity) {
+        self.free_entities.push(entity);
+    }
+
+    /// Drains all idle pooled decal entities (e.g. on map transition cleanup).
+    pub fn take_free_entities(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.free_entities)
     }
 
     /// Configured ring-buffer capacity.
@@ -196,6 +213,9 @@ impl DecalPool {
 
     /// Removes and returns every decal whose expiry is at or before `now_secs`.
     pub fn expire(&mut self, now_secs: f64) -> Vec<DecalSlot> {
+        if self.active_count == 0 {
+            return Vec::new();
+        }
         let mut removed = Vec::new();
         for slot in &mut self.slots {
             if slot
@@ -484,12 +504,15 @@ pub fn compute_decal_transform(
     }
 }
 
-/// Despawns every active decal entity tracked by `pool` and resets the ring buffer.
+/// Despawns every active and idle pooled decal entity tracked by `pool` and resets the ring buffer.
 pub fn clear_decal_pool(commands: &mut Commands, pool: &mut DecalPool) {
     for slot in pool.clear() {
         if let Some(entity) = slot.entity {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
+    }
+    for entity in pool.take_free_entities() {
+        commands.entity(entity).try_despawn();
     }
 }
 
@@ -529,8 +552,9 @@ pub fn init_decal_assets(
     });
 }
 
-/// Spawns oriented, surface-offset decal quads and evicts oldest decals when [`DecalPool`] wraps.
-#[allow(clippy::too_many_arguments)]
+/// Spawns oriented, surface-offset decal quads and reuses pooled entities in place when
+/// [`DecalPool`] wraps or recycles expired slots.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_spawn_decal_events(
     mut commands: Commands,
     time: Res<Time>,
@@ -541,6 +565,13 @@ pub fn handle_spawn_decal_events(
     mut images: Option<ResMut<Assets<Image>>>,
     mut materials: Option<ResMut<Assets<StandardMaterial>>>,
     gore: Option<Res<GoreSettings>>,
+    loaded_map: Option<Res<LoadedMapAssets>>,
+    mut decals: Query<(
+        &mut Transform,
+        &mut Visibility,
+        &mut MeshMaterial3d<StandardMaterial>,
+        Option<&mut PvsCluster>,
+    )>,
 ) {
     let Some(assets) = assets.as_deref_mut() else {
         events.clear();
@@ -551,6 +582,7 @@ pub fn handle_spawn_decal_events(
     }
     let gore = gore.map(|g| *g).unwrap_or_default();
     let now = time.elapsed_secs_f64();
+    let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
 
     for event in events.read() {
         let Some(lifetime) = gore.decal_lifetime_secs(event.kind) else {
@@ -558,14 +590,50 @@ pub fn handle_spawn_decal_events(
         };
         let slot_index = pool.write_cursor();
         let transform = compute_decal_transform(event.pos, event.normal, event.radius, slot_index);
-        let entity = commands
-            .spawn((
+        let mat = assets.material_for(event.kind);
+        let pvs = bsp.map(|map| {
+            PvsCluster::single(map.point_cluster(bevy_to_et_pos(transform.translation)))
+        });
+
+        let reuse_candidate = pool
+            .get(slot_index)
+            .and_then(|s| s.entity)
+            .or_else(|| pool.pop_free_entity());
+
+        let entity = if let Some(reused) = reuse_candidate
+            && let Ok((mut tf, mut vis, mut mat_handle, maybe_pvs)) = decals.get_mut(reused)
+        {
+            *tf = transform;
+            vis.set_if_neq(Visibility::Inherited);
+            if mat_handle.0 != mat {
+                mat_handle.0 = mat;
+            }
+            if let Some(cluster) = pvs {
+                if let Some(mut existing_pvs) = maybe_pvs {
+                    if *existing_pvs != cluster {
+                        *existing_pvs = cluster;
+                    }
+                } else {
+                    commands.entity(reused).insert(cluster);
+                }
+            }
+            reused
+        } else {
+            if let Some(stale) = reuse_candidate {
+                commands.entity(stale).try_despawn();
+            }
+            let mut ec = commands.spawn((
                 Mesh3d(assets.quad_mesh.clone()),
-                MeshMaterial3d(assets.material_for(event.kind)),
+                MeshMaterial3d(mat),
                 transform,
+                Visibility::Inherited,
                 NotShadowCaster,
-            ))
-            .id();
+            ));
+            if let Some(cluster) = pvs {
+                ec.insert(cluster);
+            }
+            ec.id()
+        };
 
         let (_, evicted) = pool.push_with_expiry(
             event.pos,
@@ -577,14 +645,22 @@ pub fn handle_spawn_decal_events(
         );
         if let Some(old) = evicted
             && let Some(old_entity) = old.entity
+            && old_entity != entity
         {
-            commands.entity(old_entity).despawn();
+            if let Ok((_, mut vis, _, _)) = decals.get_mut(old_entity) {
+                vis.set_if_neq(Visibility::Hidden);
+                commands.entity(old_entity).remove::<PvsCluster>();
+                pool.push_free_entity(old_entity);
+            } else {
+                commands.entity(old_entity).try_despawn();
+            }
         }
     }
 }
 
-/// Despawns decals past their `cg_markTime` / `cg_bloodTime` lifetime and clears [`DecalPool`]
-/// automatically on map changes (`LoadMapRequest` or [`LoadedMapAssets`] transitions).
+/// Hides and recycles decals past their `cg_markTime` / `cg_bloodTime` lifetime and clears
+/// [`DecalPool`] automatically on map changes (`LoadMapRequest` or [`LoadedMapAssets`] transitions).
+#[allow(clippy::too_many_arguments)]
 pub fn expire_decals(
     mut commands: Commands,
     time: Res<Time>,
@@ -593,6 +669,7 @@ pub fn expire_decals(
     mut map_req_cursor: Local<MessageCursor<LoadMapRequest>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
     mut last_map_bsp: Local<Option<usize>>,
+    mut decal_vis: Query<&mut Visibility>,
 ) {
     let mut map_changed = false;
     if let Some(requests) = map_requests.as_deref()
@@ -614,9 +691,19 @@ pub fn expire_decals(
         return;
     }
 
+    if pool.is_empty() {
+        return;
+    }
+
     for slot in pool.expire(time.elapsed_secs_f64()) {
         if let Some(entity) = slot.entity {
-            commands.entity(entity).despawn();
+            if let Ok(mut vis) = decal_vis.get_mut(entity) {
+                vis.set_if_neq(Visibility::Hidden);
+                commands.entity(entity).remove::<PvsCluster>();
+                pool.push_free_entity(entity);
+            } else {
+                commands.entity(entity).try_despawn();
+            }
         }
     }
 }

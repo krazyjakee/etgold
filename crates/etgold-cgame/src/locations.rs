@@ -102,10 +102,17 @@ impl LocationGrid {
     /// `BG_GetLocationString`: `"<column letter>,<row>"`.
     #[must_use]
     pub fn cell(&self, x: f32, y: f32) -> String {
+        let mut out = String::with_capacity(6);
+        self.write_cell(&mut out, x, y);
+        out
+    }
+
+    fn write_cell(&self, out: &mut String, x: f32, y: f32) {
+        use std::fmt::Write as _;
         let col = (((x - self.start.x) / self.step.x) as i32).max(0);
         let row = (((self.start.y - y) / self.step.y) as i32).max(0);
         let letter = char::from(b'A'.saturating_add(col.min(57) as u8));
-        format!("{letter},{row}")
+        let _ = write!(out, "{letter},{row}");
     }
 }
 
@@ -281,30 +288,51 @@ impl MapLocations {
         flag: i32,
         local: (i32, Vec3),
     ) -> String {
+        use std::fmt::Write as _;
+
         if self.mode & flag == 0 {
-            return format!("^3{}", self.grid_string(origin));
+            let mut s = String::with_capacity(8);
+            s.push_str("^3");
+            self.grid.write_cell(&mut s, origin.x, origin.y);
+            return s;
         }
         if self.mode & LOC_SHOWDISTANCE != 0 {
-            let mut s = if client_num == local.0 {
-                "^3     ".to_owned()
+            let mut s = String::with_capacity(20);
+            if client_num == local.0 {
+                s.push_str("^3     ");
             } else {
-                format!("^3{:7.2}", origin.distance(local.1))
-            };
+                let _ = write!(s, "^3{:7.2}", origin.distance(local.1));
+            }
             if self.mode & LOC_SHOWCOORDS != 0 {
-                s.push_str(&format!(" ^3({})", self.grid_string(origin)));
+                s.push_str(" ^3(");
+                self.grid.write_cell(&mut s, origin.x, origin.y);
+                s.push(')');
             }
             return s;
         }
-        let mut s = format!("^3{}", self.location_msg(origin));
+        let loc_msg = self.location_msg(origin);
+        let extra = if self.mode & LOC_SHOWCOORDS != 0 {
+            12
+        } else {
+            0
+        };
+        let mut s = String::with_capacity(2 + loc_msg.len() + extra);
+        s.push_str("^3");
+        s.push_str(loc_msg);
         let mut valid = true;
         // C compares the `^3`-prefixed string with "Unknown" (`Q_stricmp`), so the grid
         // fallback never triggers; kept for parity.
         if self.mode & LOC_KEEPUNKNOWN == 0 && s.eq_ignore_ascii_case("Unknown") {
-            s = format!("^3({})", self.grid_string(origin));
+            s.clear();
+            s.push_str("^3(");
+            self.grid.write_cell(&mut s, origin.x, origin.y);
+            s.push(')');
             valid = false;
         }
         if self.mode & LOC_SHOWCOORDS != 0 && valid {
-            s.push_str(&format!(" ^3({})", self.grid_string(origin)));
+            s.push_str(" ^3(");
+            self.grid.write_cell(&mut s, origin.x, origin.y);
+            s.push(')');
         }
         s
     }

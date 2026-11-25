@@ -73,7 +73,6 @@ impl Plugin for EtAudioPlugin {
         app.insert_resource(DefaultSpatialScale(Vec3::splat(DEFAULT_ET_SPATIAL_SCALE)))
             .init_resource::<AudioBusVolumes>()
             .init_resource::<AudioMixGains>()
-            .init_resource::<AudioBusEnergyTracker>()
             .init_resource::<SoundCache>()
             .init_resource::<LoopingEntitySounds>()
             .init_resource::<ChannelSounds>()
@@ -117,7 +116,8 @@ impl Plugin for EtAudioPlugin {
                         runtime::load_map_audio_scripts,
                         runtime::play_announcer_events,
                         runtime::flush_pending_ui_audio,
-                        runtime::track_play_sound_bus_energy,
+                        runtime::track_play_sound_bus_energy
+                            .run_if(resource_exists::<AudioBusEnergyTracker>),
                         playback::handle_clear_looping_sounds,
                         playback::update_sound_entity_origins,
                         playback::follow_entity_sounds,

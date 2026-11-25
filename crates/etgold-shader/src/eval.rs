@@ -18,7 +18,7 @@ use glam::{Vec2, Vec3, Vec4};
 
 use crate::ir::{
     AlphaGen, BlendFactor, BlendFunc, DeformVertexes, MapSource, RgbGen, ShaderDef, ShaderStage,
-    WaveForm,
+    WaveForm, WaveFunc,
 };
 
 /// Numeric GPU code for a [`BlendFactor`]; must stay in sync with `q3_enhanced.wgsl`.
@@ -213,30 +213,97 @@ pub fn apply_vertex_deforms(
     for deform in deforms {
         match *deform {
             DeformVertexes::Wave { div, wave } => {
-                // ET `ParseDeform`: spread = 1 / div, with div == 0 mapped to 100.
-                let spread = if div == 0.0 { 100.0 } else { 1.0 / div };
-                for (i, p) in positions.iter_mut().enumerate() {
-                    let n = normals.get(i).copied().unwrap_or(Vec3::Z);
-                    let scale = if wave.freq == 0.0 {
-                        wave.evaluate(time_sec)
-                    } else {
-                        let off = (p.x + p.y + p.z) * spread;
-                        WaveForm {
-                            phase: wave.phase + off,
-                            ..wave
-                        }
-                        .evaluate(time_sec)
-                    };
+                if wave.freq == 0.0 {
+                    let scale = wave.evaluate(time_sec);
                     if scale.is_finite() {
-                        *p += n * scale;
+                        for (i, p) in positions.iter_mut().enumerate() {
+                            let n = normals.get(i).copied().unwrap_or(Vec3::Z);
+                            *p += n * scale;
+                        }
+                    }
+                } else {
+                    // ET `ParseDeform`: spread = 1 / div, with div == 0 mapped to 100.
+                    let spread = if div == 0.0 { 100.0 } else { 1.0 / div };
+                    let time_phase = time_sec * wave.freq;
+                    match wave.func {
+                        WaveFunc::Sin => {
+                            apply_wave_deform_loop(
+                                positions,
+                                normals,
+                                spread,
+                                time_phase,
+                                wave,
+                                |raw| (raw.rem_euclid(1.0) * std::f32::consts::TAU).sin(),
+                            );
+                        }
+                        WaveFunc::Triangle => {
+                            apply_wave_deform_loop(
+                                positions,
+                                normals,
+                                spread,
+                                time_phase,
+                                wave,
+                                |raw| {
+                                    let t = raw.rem_euclid(1.0);
+                                    if t < 0.25 {
+                                        4.0 * t
+                                    } else if t < 0.75 {
+                                        2.0 - 4.0 * t
+                                    } else {
+                                        4.0 * t - 4.0
+                                    }
+                                },
+                            );
+                        }
+                        WaveFunc::Square => {
+                            apply_wave_deform_loop(
+                                positions,
+                                normals,
+                                spread,
+                                time_phase,
+                                wave,
+                                |raw| if raw.rem_euclid(1.0) < 0.5 { 1.0 } else { -1.0 },
+                            );
+                        }
+                        WaveFunc::Sawtooth => {
+                            apply_wave_deform_loop(
+                                positions,
+                                normals,
+                                spread,
+                                time_phase,
+                                wave,
+                                |raw| raw.rem_euclid(1.0),
+                            );
+                        }
+                        WaveFunc::InverseSawtooth => {
+                            apply_wave_deform_loop(
+                                positions,
+                                normals,
+                                spread,
+                                time_phase,
+                                wave,
+                                |raw| 1.0 - raw.rem_euclid(1.0),
+                            );
+                        }
+                        WaveFunc::Noise => {
+                            apply_wave_deform_loop(
+                                positions,
+                                normals,
+                                spread,
+                                time_phase,
+                                wave,
+                                crate::ir::smooth_value_noise_1d,
+                            );
+                        }
                     }
                 }
             }
             DeformVertexes::Move { offset, wave } => {
                 let scale = wave.evaluate(time_sec);
                 if scale.is_finite() {
+                    let delta = offset * scale;
                     for p in positions.iter_mut() {
-                        *p += offset * scale;
+                        *p += delta;
                     }
                 }
             }
@@ -259,6 +326,30 @@ pub fn apply_vertex_deforms(
             | DeformVertexes::AutoSprite2
             | DeformVertexes::Normal { .. }
             | DeformVertexes::ProjectionShadow => {}
+        }
+    }
+}
+
+#[inline]
+fn apply_wave_deform_loop(
+    positions: &mut [Vec3],
+    normals: &[Vec3],
+    spread: f32,
+    time_phase: f32,
+    wave: WaveForm,
+    eval_fn: impl Fn(f32) -> f32,
+) {
+    for (i, p) in positions.iter_mut().enumerate() {
+        let n = normals.get(i).copied().unwrap_or(Vec3::Z);
+        let off = (p.x + p.y + p.z) * spread;
+        let raw = (wave.phase + off) + time_phase;
+        let scale = if raw.is_finite() {
+            wave.base + wave.amplitude * eval_fn(raw)
+        } else {
+            wave.base
+        };
+        if scale.is_finite() {
+            *p += n * scale;
         }
     }
 }
@@ -358,7 +449,6 @@ pub fn autosprite2_quad(corners: [Vec3; 4], view_forward: Vec3) -> [Vec3; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::WaveFunc;
     use crate::parse_shader_script;
 
     fn approx(a: Vec4, b: Vec4) -> bool {

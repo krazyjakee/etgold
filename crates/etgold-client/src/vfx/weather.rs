@@ -148,6 +148,23 @@ impl SkyCeilingMap {
             heights: vec![f32::NEG_INFINITY; width * depth],
         };
 
+        let skip_shader: Vec<bool> = map
+            .shaders
+            .iter()
+            .map(|sh| {
+                let is_sky = (sh.surface_flags & SURF_SKY) != 0
+                    || sh
+                        .name
+                        .as_bytes()
+                        .windows(3)
+                        .any(|w| w.eq_ignore_ascii_case(b"sky"));
+                let is_nodraw = (sh.surface_flags & SURF_NODRAW) != 0;
+                let is_nonsolid = (sh.surface_flags & SURF_NONSOLID) != 0
+                    || (sh.content_flags != 0 && (sh.content_flags & CONTENTS_SOLID) == 0);
+                is_sky || is_nodraw || is_nonsolid
+            })
+            .collect();
+
         // Rasterize non-sky solid faces from draw_verts/draw_indexes onto the ceiling grid.
         for face in &map.faces {
             if !matches!(
@@ -156,16 +173,12 @@ impl SkyCeilingMap {
             ) {
                 continue;
             }
-            let shader = map.shaders.get(face.shader_num as usize);
-            if let Some(sh) = shader {
-                let is_sky = (sh.surface_flags & SURF_SKY) != 0
-                    || sh.name.to_ascii_lowercase().contains("sky");
-                let is_nodraw = (sh.surface_flags & SURF_NODRAW) != 0;
-                let is_nonsolid = (sh.surface_flags & SURF_NONSOLID) != 0
-                    || (sh.content_flags != 0 && (sh.content_flags & CONTENTS_SOLID) == 0);
-                if is_sky || is_nodraw || is_nonsolid {
-                    continue;
-                }
+            if usize::try_from(face.shader_num)
+                .ok()
+                .and_then(|idx| skip_shader.get(idx).copied())
+                .unwrap_or(false)
+            {
+                continue;
             }
 
             let Ok(first_vert) = usize::try_from(face.first_vert) else {
@@ -232,6 +245,23 @@ impl SkyCeilingMap {
     #[must_use]
     pub const fn dimensions(&self) -> (usize, usize) {
         (self.width, self.depth)
+    }
+
+    /// Exposes the raw ceiling grid `(width, depth, origin_x, origin_z, cell_size, heights)` for
+    /// GPU upload in Visual Lab surface wetness (`#194`).
+    #[must_use]
+    pub fn raw_grid(&self) -> Option<(usize, usize, f32, f32, f32, &[f32])> {
+        if self.width == 0 || self.depth == 0 || self.heights.len() != self.width * self.depth {
+            return None;
+        }
+        Some((
+            self.width,
+            self.depth,
+            self.origin_x,
+            self.origin_z,
+            self.cell_size,
+            &self.heights,
+        ))
     }
 
     /// Returns the highest solid non-sky surface elevation `Y` at Bevy `(x, z)`, if known.
@@ -761,9 +791,13 @@ pub fn tick_weather_particles(
             continue;
         }
         matched = true;
-        transform.translation = clip.emitter_pos;
+        if transform.translation != clip.emitter_pos {
+            transform.translation = clip.emitter_pos;
+        }
         if let Some(mut spawner) = maybe_spawner {
-            spawner.active = active;
+            if spawner.active != active {
+                spawner.active = active;
+            }
             if spawner.settings != spawner_settings {
                 spawner.settings = spawner_settings;
             }

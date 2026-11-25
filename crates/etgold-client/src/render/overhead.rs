@@ -424,6 +424,9 @@ pub fn record_voice_sprites_system(
     session: Option<Res<ClientGameSession>>,
     mut sprites: ResMut<OverheadVoiceSprites>,
 ) {
+    if events.is_empty() {
+        return;
+    }
     let cv = cvars.map(|c| voice_cvars(&c.0)).unwrap_or_default();
     let now = time.elapsed_secs_f64();
     for ev in events.read() {
@@ -565,6 +568,26 @@ pub fn is_overhead_occluded_by_smoke(
     smoke_occludes_sightline(plumes, eye_bevy, target_bevy)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct OverheadPlayerSnapshot {
+    number: i32,
+    client_num: i32,
+    origin: glam::Vec3,
+    e_flags: i32,
+    powerups: i32,
+    anim_movetype: i32,
+}
+
+/// Reusable per-frame scratch buffers and cached cvar state for [`update_overhead_sprites_system`].
+#[derive(Default)]
+pub struct OverheadSpriteScratch {
+    plumes: Vec<ActiveSmokePlume>,
+    players: Vec<OverheadPlayerSnapshot>,
+    wanted: HashMap<(i32, usize), (Transform, String)>,
+    last_cvar_gen: Option<u64>,
+    dynamic: DynamicIconCvars,
+}
+
 /// Places / spawns / despawns the overhead sprite billboards for the live snapshot.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_overhead_sprites_system(
@@ -594,8 +617,10 @@ pub fn update_overhead_sprites_system(
         With<OverheadSpriteBillboard>,
     >,
     smoke_plumes: Query<&ActiveSmokePlume>,
+    mut scratch: Local<OverheadSpriteScratch>,
 ) {
     let state = &mut *state;
+    let scratch = &mut *scratch;
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
     if vfs_ptr != state.vfs {
         state.vfs = vfs_ptr;
@@ -617,25 +642,55 @@ pub fn update_overhead_sprites_system(
     let now = time.elapsed_secs_f64();
     let cg = &session.cgame;
     let viewer = SpriteViewer::from_player_state(cg.prediction.predicted_player_state());
-    let dynamic = cvars
-        .as_ref()
-        .map(|c| DynamicIconCvars::from_registry(&c.0))
-        .unwrap_or_default();
+    let dynamic = if let Some(c) = cvars.as_deref() {
+        let cvar_gen = c.0.generation();
+        if scratch.last_cvar_gen != Some(cvar_gen) {
+            scratch.dynamic = DynamicIconCvars::from_registry(&c.0);
+            scratch.last_cvar_gen = Some(cvar_gen);
+        }
+        scratch.dynamic
+    } else {
+        DynamicIconCvars::default()
+    };
     let eye = super::coords::bevy_to_et_pos(camera.translation);
     let right = *camera.right();
-    let plumes: Vec<ActiveSmokePlume> = smoke_plumes.iter().copied().collect();
-    let players: Vec<_> = cg
-        .interpolated_entities()
-        .iter()
-        .filter(|e| e.e_type == ET_PLAYER && e.number == e.client_num)
-        .collect();
+    scratch.plumes.clear();
+    scratch.plumes.extend(smoke_plumes.iter().copied());
+    scratch.players.clear();
+    scratch.players.extend(
+        cg.interpolated_entities()
+            .iter()
+            .filter(|e| e.e_type == ET_PLAYER && e.number == e.client_num)
+            .map(|e| OverheadPlayerSnapshot {
+                number: e.number,
+                client_num: e.client_num,
+                origin: e.origin,
+                e_flags: e.e_flags,
+                powerups: e.state.powerups,
+                anim_movetype: e.state.anim_movetype,
+            }),
+    );
+
+    // Pre-count medics per team once per frame (O(P) instead of O(P^2)).
+    let mut axis_medics = 0usize;
+    let mut allies_medics = 0usize;
+    for p in cg.state.players.values() {
+        if p.class == PlayerClass::Medic {
+            match p.team {
+                Team::Axis => axis_medics += 1,
+                Team::Allies => allies_medics += 1,
+                _ => {}
+            }
+        }
+    }
+
     let quad = state
         .quad
         .get_or_insert_with(|| meshes.add(Rectangle::new(1.0, 1.0)))
         .clone();
 
-    let mut wanted: HashMap<(i32, usize), (Transform, String)> = HashMap::new();
-    for ent in &players {
+    scratch.wanted.clear();
+    for ent in &scratch.players {
         if ent.client_num == frame.local_client_num {
             continue;
         }
@@ -645,14 +700,24 @@ pub fn update_overhead_sprites_system(
         if info.team == Team::Spectator {
             continue;
         }
-        if let Some((health, max)) = client_health(&cg.state, ent.client_num) {
-            voice.update_medic_call(ent.client_num, health, max, now);
+        if let Some(ti) = cg.state.team_info.get(&ent.client_num) {
+            let team_medics = match info.team {
+                Team::Axis => axis_medics,
+                Team::Allies => allies_medics,
+                _ => 0,
+            };
+            let max = player_max_health(
+                team_medics,
+                info.skill_levels[0],
+                info.class == PlayerClass::Medic,
+            );
+            voice.update_medic_call(ent.client_num, ti.health, max, now);
         }
         let head = ent.origin + glam::Vec3::new(0.0, 0.0, HEAD_HEIGHT);
         let head_bevy = et_to_bevy_pos(head);
-        let carrier = ent.state.powerups & ((1 << PW_REDFLAG) | (1 << PW_BLUEFLAG)) != 0;
+        let carrier = ent.powerups & ((1 << PW_REDFLAG) | (1 << PW_BLUEFLAG)) != 0;
         let head_visible = carrier
-            && !is_overhead_occluded_by_smoke(&plumes, camera.translation, head_bevy)
+            && !is_overhead_occluded_by_smoke(&scratch.plumes, camera.translation, head_bevy)
             && collision
                 .as_ref()
                 .and_then(|c| c.clip.as_ref())
@@ -664,7 +729,7 @@ pub fn update_overhead_sprites_system(
         let target = SpriteTarget {
             team: info.team,
             e_flags: ent.e_flags,
-            powerups: ent.state.powerups,
+            powerups: ent.powerups,
             voice_sprite: voice.active(ent.client_num, now).map(str::to_owned),
             head_visible,
         };
@@ -674,7 +739,8 @@ pub fn update_overhead_sprites_system(
         }
         let scale = dynamic.icon_scale(
             ent.origin,
-            players
+            scratch
+                .players
                 .iter()
                 .filter(|o| o.number != ent.number)
                 .map(|o| o.origin),
@@ -682,34 +748,35 @@ pub fn update_overhead_sprites_system(
         let dead = ent.e_flags & EF_DEAD != 0;
         for (slot, icon) in icons.iter().enumerate() {
             let height = icon_height(*icon == OverheadIcon::Objective, dead);
-            let Some((h, z)) = sprite_slot_offset(slot, height, ent.state.anim_movetype != 0)
-            else {
+            let Some((h, z)) = sprite_slot_offset(slot, height, ent.anim_movetype != 0) else {
                 break;
             };
             let pos = et_to_bevy_pos(ent.origin + glam::Vec3::new(0.0, 0.0, z)) + right * h;
-            if is_overhead_occluded_by_smoke(&plumes, camera.translation, pos) {
+            if is_overhead_occluded_by_smoke(&scratch.plumes, camera.translation, pos) {
                 continue;
             }
             let transform = Transform::from_translation(pos)
                 .with_rotation(camera.rotation)
                 .with_scale(Vec3::splat(2.0 * FLOAT_SPRITE_RADIUS * scale));
-            wanted.insert((ent.number, slot), (transform, icon.shader().to_owned()));
+            scratch
+                .wanted
+                .insert((ent.number, slot), (transform, icon.shader().to_owned()));
         }
     }
 
     state.spawned.retain(|key, (entity, _)| {
-        let keep = wanted.contains_key(key);
+        let keep = scratch.wanted.contains_key(key);
         if !keep {
             commands.entity(*entity).despawn();
         }
         keep
     });
-    for (key, (transform, shader)) in wanted {
+    for (key, (transform, shader)) in scratch.wanted.drain() {
         let material = sprite_material(state, &shader, vfs.as_deref(), &mut images, &mut materials);
         match state.spawned.get_mut(&key) {
             Some((entity, current)) => {
                 if let Ok((mut t, mut m)) = billboards.get_mut(*entity) {
-                    *t = transform;
+                    t.set_if_neq(transform);
                     if *current != shader {
                         m.0 = material;
                         *current = shader;

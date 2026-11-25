@@ -35,7 +35,9 @@ use crate::ui::theme::{
     egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
     et_titlebar, quake_colored_layout_job,
 };
-use crate::ui::vfs_assets::{UiVfsImages, class_icon_path, egui_texture, fireteam_icon_path};
+use crate::ui::vfs_assets::{
+    UiVfsImages, class_icon_path, egui_texture, fireteam_icon_path, register_egui_image,
+};
 use crate::ui::virtual_screen::{VRect, VirtualScreen};
 
 /// Stock `fireteam` HUD component rectangle (640x480 virtual).
@@ -672,6 +674,7 @@ pub fn render_fireteam_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
+    debriefing: Option<Res<crate::ui::debriefing::DebriefingState>>,
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
@@ -697,67 +700,98 @@ pub fn render_fireteam_system(
     }
     let state = &session.cgame.state;
     let cv_i = |n: &str, d: i32| cvars.0.get_i32(n).unwrap_or(d);
-    let style = cv_i("cg_fireteamOverlayStyle", FT_HEALTH_TEXT);
-    let ps = session.cgame.prediction.predicted_player_state();
-    let local_health = frame
-        .active
-        .then(|| ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from));
     let fireteams = table.fireteams(state);
-    let rows = if frame.active {
-        build_rows(
-            state,
-            &fireteams,
-            &map.locations,
-            cv_i("cg_locations", 3),
-            cv_i("cg_locationMaxChars", 0).max(0) as usize,
-            &ui_state.selected,
-            local_health,
-        )
-    } else {
-        fallback
-            .members
-            .iter()
-            .enumerate()
-            .map(|(i, m)| FireteamRow {
-                client: i as i32,
-                name: m.name.clone(),
-                class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
-                latched_class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
-                health: m.health,
-                location: m.location.clone(),
-                leader: m.is_leader,
-                selected: false,
-                is_local: false,
-            })
-            .collect()
-    };
     let ft = fireteam_of(&fireteams, state.local_client_num);
-    let ft_name = ft.map_or_else(|| fallback.fireteam_name.clone(), |f| f.name.clone());
-
-    // Textures.
-    let mut class_tex = std::collections::HashMap::new();
-    for class in [
-        CgClass::Soldier,
-        CgClass::Medic,
-        CgClass::Engineer,
-        CgClass::FieldOps,
-        CgClass::CovertOps,
-    ] {
-        if let Some((tex, _)) =
-            egui_texture(&mut contexts, &images, class_icon_path(ui_class(class)))
-        {
-            class_tex.insert(class as i32, tex);
-        }
+    let debrief_open = debriefing.as_deref().is_some_and(|d| d.show);
+    let ft_placement = layout
+        .as_ref()
+        .map_or(Some(crate::ui::hud::HudAnchor::auto(FIRETEAM_RECT)), |l| {
+            l.place("fireteam", FIRETEAM_RECT)
+        });
+    let has_rows = if frame.active {
+        ft.is_some_and(|f| !f.members.is_empty())
+    } else {
+        !fallback.members.is_empty()
+    };
+    let draw_overlay = has_rows
+        && !overlays.show_limbo
+        && !overlays.show_scoreboard
+        && !debrief_open
+        && ft_placement.is_some();
+    let draw_prompt = ui_state.prompt.is_some();
+    let draw_status = ui_state.status.is_some();
+    let draw_menu = ui_state.show_menu;
+    let draw_sprites = frame.active
+        && cv_i("cg_fireteamSprites", 1) != 0
+        && ft.is_some_and(|f| f.members.len() > 1);
+    if !draw_overlay && !draw_prompt && !draw_status && !draw_menu && !draw_sprites {
+        return;
     }
-    let ft_tex = ft
-        .map(|f| format!("gfx/hud/fireteam/fireteam{}", f.id + 1))
-        .or_else(|| fireteam_icon_path(&ft_name))
-        .and_then(|p| egui_texture(&mut contexts, &images, &p))
-        .map(|(t, _)| t);
-    let sprite_tex = map
-        .icons
-        .get("sprites/fireteam")
-        .map(|img| contexts.add_image(bevy_egui::EguiTextureHandle::Strong(img.handle.clone())));
+
+    let style = cv_i("cg_fireteamOverlayStyle", FT_HEALTH_TEXT);
+    let ft_name = ft.map_or_else(|| fallback.fireteam_name.clone(), |f| f.name.clone());
+    let rows = if draw_overlay {
+        if frame.active {
+            let ps = session.cgame.prediction.predicted_player_state();
+            let local_health = Some(ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from));
+            build_rows(
+                state,
+                &fireteams,
+                &map.locations,
+                cv_i("cg_locations", 3),
+                cv_i("cg_locationMaxChars", 0).max(0) as usize,
+                &ui_state.selected,
+                local_health,
+            )
+        } else {
+            fallback
+                .members
+                .iter()
+                .enumerate()
+                .map(|(i, m)| FireteamRow {
+                    client: i as i32,
+                    name: m.name.clone(),
+                    class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
+                    latched_class: CgClass::from_i32(m.class as i32).unwrap_or_default(),
+                    health: m.health,
+                    location: m.location.clone(),
+                    leader: m.is_leader,
+                    selected: false,
+                    is_local: false,
+                })
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+
+    // Textures (stack-allocated array, zero HashMap allocation).
+    let mut class_tex: [Option<egui::TextureId>; 5] = [None; 5];
+    let mut ft_tex: Option<egui::TextureId> = None;
+    if draw_overlay && !rows.is_empty() {
+        for (slot, class) in class_tex.iter_mut().zip([
+            CgClass::Soldier,
+            CgClass::Medic,
+            CgClass::Engineer,
+            CgClass::FieldOps,
+            CgClass::CovertOps,
+        ]) {
+            *slot = egui_texture(&mut contexts, &images, class_icon_path(ui_class(class)))
+                .map(|(tex, _)| tex);
+        }
+        ft_tex = ft
+            .map(|f| format!("gfx/hud/fireteam/fireteam{}", f.id + 1))
+            .or_else(|| fireteam_icon_path(&ft_name))
+            .and_then(|p| egui_texture(&mut contexts, &images, &p))
+            .map(|(t, _)| t);
+    }
+    let sprite_tex = if draw_sprites {
+        map.icons
+            .get("sprites/fireteam")
+            .map(|img| register_egui_image(&mut contexts, &img.egui_handle))
+    } else {
+        None
+    };
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -768,13 +802,8 @@ pub fn render_fireteam_system(
     let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
 
     // Overlay (honors `HudLayout` edits from `edithud` for `"fireteam"` and `cg_hudScale`).
-    let ft_placement = layout
-        .as_ref()
-        .map_or(Some(crate::ui::hud::HudAnchor::auto(FIRETEAM_RECT)), |l| {
-            l.place("fireteam", FIRETEAM_RECT)
-        });
-    if !rows.is_empty()
-        && !overlays.show_limbo
+    if draw_overlay
+        && !rows.is_empty()
         && let Some(anchor) = ft_placement
     {
         let r = vs.to_screen(anchor.rect, anchor.h, anchor.v);
@@ -867,19 +896,32 @@ pub fn render_fireteam_system(
             egui::Order::Foreground,
             egui::Id::new("etgold_ft_status"),
         ));
-        painter.text(
-            egui::pos2(content.min.x + r.x, content.min.y + r.y),
-            egui::Align2::LEFT_TOP,
-            line,
-            egui::FontId::proportional(12.0 * ts),
-            egui_colors::ACCENT_GOLD,
+        let font = egui::FontId::proportional(12.0 * ts);
+        let galley = painter.layout_no_wrap(line.clone(), font, egui_colors::ACCENT_GOLD);
+        let pos = egui::pos2(content.min.x + r.x, content.min.y + r.y);
+        let bg_rect = egui::Rect::from_min_size(
+            pos - egui::vec2(6.0, 3.0),
+            galley.size() + egui::vec2(12.0, 6.0),
         );
+        painter.rect_filled(
+            bg_rect,
+            egui::CornerRadius::ZERO,
+            egui_colors::ET_WINDOW_INGAME_BG,
+        );
+        painter.rect_stroke(
+            bg_rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(pos, galley, egui_colors::ACCENT_GOLD);
     }
 
     // Admin / message menu (ET:Legacy sharp-bordered olive-slate chrome).
     if ui_state.show_menu {
-        let mut close = false;
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut sends: Vec<String> = Vec::new();
+        let max_h = (content.height() - 80.0).clamp(240.0, 520.0);
         egui::Window::new("FIRETEAM")
             .id(egui::Id::new("etgold_fireteam_menu"))
             .title_bar(false)
@@ -888,6 +930,7 @@ pub fn render_fireteam_system(
             .resizable(false)
             .anchor(egui::Align2::LEFT_CENTER, egui::vec2(16.0, 0.0))
             .default_width(300.0)
+            .max_height(max_h)
             .show(ctx, |ui| {
                 et_titlebar(ui, "FIRETEAM", |ui| {
                     if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
@@ -895,7 +938,12 @@ pub fn render_fireteam_system(
                     }
                 });
                 ui.add_space(6.0);
-                fireteam_menu(ui, state, &fireteams, &ui_state.selected, &mut sends);
+                egui::ScrollArea::vertical()
+                    .id_salt("etgold_fireteam_menu_scroll")
+                    .max_height((max_h - 46.0).max(160.0))
+                    .show(ui, |ui| {
+                        fireteam_menu(ui, state, &fireteams, &ui_state.selected, &mut sends);
+                    });
             });
         if close {
             ui_state.show_menu = false;
@@ -973,6 +1021,17 @@ pub fn render_fireteam_system(
     }
 }
 
+#[inline]
+const fn cg_class_slot(class: CgClass) -> usize {
+    match class {
+        CgClass::Soldier => 0,
+        CgClass::Medic => 1,
+        CgClass::Engineer => 2,
+        CgClass::FieldOps => 3,
+        CgClass::CovertOps => 4,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fireteam_row(
     ui: &mut egui::Ui,
@@ -981,7 +1040,7 @@ fn fireteam_row(
     ts: f32,
     name_max: usize,
     name_align: i32,
-    class_tex: &std::collections::HashMap<i32, egui::TextureId>,
+    class_tex: &[Option<egui::TextureId>; 5],
     state: &CGameState,
 ) {
     let status = status_color(row.health);
@@ -1007,8 +1066,8 @@ fn fireteam_row(
                 .color(egui_colors::ACCENT_GOLD),
             );
             let class_icon =
-                |ui: &mut egui::Ui, class: CgClass| match class_tex.get(&(class as i32)) {
-                    Some(tex) => icon(ui, *tex, 14.0 * ts),
+                |ui: &mut egui::Ui, class: CgClass| match class_tex[cg_class_slot(class)] {
+                    Some(tex) => icon(ui, tex, 14.0 * ts),
                     None => {
                         ui.label(
                             egui::RichText::new(ui_class(class).short_code())

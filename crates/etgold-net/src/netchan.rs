@@ -380,12 +380,11 @@ pub fn netchan_decode(
         return;
     }
 
-    let cmd_bytes: Vec<u8> = client_command
+    let cmd_bytes = client_command
         .as_bytes()
-        .iter()
-        .take_while(|&&b| b != 0)
-        .map(|&b| sanitize_net_byte(b, strip_high_ascii))
-        .collect();
+        .split(|&b| b == 0)
+        .next()
+        .unwrap_or(&[]);
 
     let mut index = 0usize;
     let mut key = ((challenge ^ sequence) & 0xff) as u8;
@@ -398,7 +397,8 @@ pub fn netchan_decode(
             if index >= cmd_bytes.len() {
                 index = 0;
             }
-            key ^= cmd_bytes[index].wrapping_shl((i & 1) as u32);
+            let safe = sanitize_net_byte(cmd_bytes[index], strip_high_ascii);
+            key ^= safe.wrapping_shl((i & 1) as u32);
             index += 1;
         }
         *byte ^= key;

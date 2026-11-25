@@ -139,42 +139,150 @@ impl ConfigCommand {
     #[must_use]
     pub fn from_command_line(line: &CommandLine) -> Option<Self> {
         let name = line.name()?;
-        match name.to_ascii_lowercase().as_str() {
-            "set" if line.tokens.len() >= 2 => Some(Self::Set {
-                name: line.tokens[1].clone(),
-                value: set_value(&line.tokens),
-            }),
-            "seta" if line.tokens.len() >= 2 => Some(Self::SetA {
-                name: line.tokens[1].clone(),
-                value: set_value(&line.tokens),
-            }),
-            "sets" if line.tokens.len() >= 2 => Some(Self::SetS {
-                name: line.tokens[1].clone(),
-                value: set_value(&line.tokens),
-            }),
-            "setu" if line.tokens.len() >= 2 => Some(Self::SetU {
-                name: line.tokens[1].clone(),
-                value: set_value(&line.tokens),
-            }),
-            "bind" if line.tokens.len() >= 2 => Some(Self::Bind {
-                key: line.tokens[1].clone(),
-                command: line.joined_args(1),
-            }),
-            "unbind" if line.tokens.len() >= 2 => Some(Self::Unbind {
-                key: line.tokens[1].clone(),
-            }),
-            "unbindall" => Some(Self::UnbindAll),
-            "vstr" if line.tokens.len() >= 2 => Some(Self::Vstr {
-                name: line.tokens[1].clone(),
-            }),
-            "exec" if line.tokens.len() >= 2 => Some(Self::Exec {
-                filename: line.tokens[1].clone(),
-            }),
-            _ => Some(Self::Generic {
-                name: name.to_string(),
-                args: line.args().to_vec(),
-            }),
+        if name.eq_ignore_ascii_case("unbindall") {
+            return Some(Self::UnbindAll);
         }
+        if line.tokens.len() >= 2 {
+            if name.eq_ignore_ascii_case("set") {
+                return Some(Self::Set {
+                    name: line.tokens[1].clone(),
+                    value: set_value(&line.tokens),
+                });
+            }
+            if name.eq_ignore_ascii_case("seta") {
+                return Some(Self::SetA {
+                    name: line.tokens[1].clone(),
+                    value: set_value(&line.tokens),
+                });
+            }
+            if name.eq_ignore_ascii_case("sets") {
+                return Some(Self::SetS {
+                    name: line.tokens[1].clone(),
+                    value: set_value(&line.tokens),
+                });
+            }
+            if name.eq_ignore_ascii_case("setu") {
+                return Some(Self::SetU {
+                    name: line.tokens[1].clone(),
+                    value: set_value(&line.tokens),
+                });
+            }
+            if name.eq_ignore_ascii_case("bind") {
+                return Some(Self::Bind {
+                    key: line.tokens[1].clone(),
+                    command: line.joined_args(1),
+                });
+            }
+            if name.eq_ignore_ascii_case("unbind") {
+                return Some(Self::Unbind {
+                    key: line.tokens[1].clone(),
+                });
+            }
+            if name.eq_ignore_ascii_case("vstr") {
+                return Some(Self::Vstr {
+                    name: line.tokens[1].clone(),
+                });
+            }
+            if name.eq_ignore_ascii_case("exec") {
+                return Some(Self::Exec {
+                    filename: line.tokens[1].clone(),
+                });
+            }
+        }
+        Some(Self::Generic {
+            name: name.to_string(),
+            args: line.args().to_vec(),
+        })
+    }
+
+    /// Consumes a tokenized [`CommandLine`] into a structured [`ConfigCommand`] without
+    /// cloning tokens.
+    ///
+    /// Returns `None` if `line` has no tokens.
+    #[must_use]
+    pub fn from_command_line_owned(mut line: CommandLine) -> Option<Self> {
+        let len = line.tokens.len();
+        if len == 0 {
+            return None;
+        }
+        let cmd = line.tokens[0].as_str();
+        if cmd.eq_ignore_ascii_case("unbindall") {
+            return Some(Self::UnbindAll);
+        }
+        if len >= 2 {
+            if cmd.eq_ignore_ascii_case("set") {
+                let value = take_set_value(&mut line.tokens);
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let name = iter.next()?;
+                return Some(Self::Set { name, value });
+            }
+            if cmd.eq_ignore_ascii_case("seta") {
+                let value = take_set_value(&mut line.tokens);
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let name = iter.next()?;
+                return Some(Self::SetA { name, value });
+            }
+            if cmd.eq_ignore_ascii_case("sets") {
+                let value = take_set_value(&mut line.tokens);
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let name = iter.next()?;
+                return Some(Self::SetS { name, value });
+            }
+            if cmd.eq_ignore_ascii_case("setu") {
+                let value = take_set_value(&mut line.tokens);
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let name = iter.next()?;
+                return Some(Self::SetU { name, value });
+            }
+            if cmd.eq_ignore_ascii_case("bind") {
+                let command = take_joined_from(&mut line.tokens, 2);
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let key = iter.next()?;
+                return Some(Self::Bind { key, command });
+            }
+            if cmd.eq_ignore_ascii_case("unbind") {
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let key = iter.next()?;
+                return Some(Self::Unbind { key });
+            }
+            if cmd.eq_ignore_ascii_case("vstr") {
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let name = iter.next()?;
+                return Some(Self::Vstr { name });
+            }
+            if cmd.eq_ignore_ascii_case("exec") {
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let filename = iter.next()?;
+                return Some(Self::Exec { filename });
+            }
+        }
+        let mut iter = line.tokens.into_iter();
+        let name = iter.next()?;
+        let args = iter.collect();
+        Some(Self::Generic { name, args })
+    }
+}
+
+fn take_set_value(tokens: &mut Vec<String>) -> String {
+    if tokens.len() >= 4 && tokens.last().is_some_and(|t| t == "unsafe") {
+        tokens.pop();
+    }
+    take_joined_from(tokens, 2)
+}
+
+fn take_joined_from(tokens: &mut Vec<String>, start: usize) -> String {
+    match tokens.len().saturating_sub(start) {
+        0 => String::new(),
+        1 => tokens.pop().unwrap_or_default(),
+        _ => tokens[start..].join(" "),
     }
 }
 
@@ -337,8 +445,8 @@ pub fn split_command_text(text: &str) -> Vec<&str> {
 #[must_use]
 pub fn parse_cfg(cfg_text: &str) -> Vec<ConfigCommand> {
     tokenize_commands(cfg_text)
-        .iter()
-        .filter_map(ConfigCommand::from_command_line)
+        .into_iter()
+        .filter_map(ConfigCommand::from_command_line_owned)
         .collect()
 }
 

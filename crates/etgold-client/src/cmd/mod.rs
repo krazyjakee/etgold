@@ -97,24 +97,41 @@ fn execute_command_buffer_system(
         return;
     }
 
+    let cvar_gen = cvars.0.generation();
+    let binds_gen = binds.generation();
+    let console_gen = console.generation();
+    let console_len = console.scrollback.len();
+
     let mut ctx = CmdContext {
         buffer: &mut buffer,
         registry: &registry,
-        cvars: &mut cvars.0,
-        binds: &mut binds,
+        cvars: &mut cvars.bypass_change_detection().0,
+        binds: binds.bypass_change_detection(),
         buttons: &mut input.buttons,
-        console: &mut console,
+        console: console.bypass_change_detection(),
         vfs: session.vfs.as_deref(),
         connected: session.is_connected(),
         dispatched: Vec::new(),
         forwarded: Vec::new(),
     };
     execute_frame(&mut ctx);
+    let dispatched = ctx.dispatched;
+    let forwarded = ctx.forwarded;
 
-    for args in ctx.dispatched {
+    if cvars.0.generation() != cvar_gen {
+        cvars.set_changed();
+    }
+    if binds.generation() != binds_gen {
+        binds.set_changed();
+    }
+    if console.generation() != console_gen || console.scrollback.len() != console_len {
+        console.set_changed();
+    }
+
+    for args in dispatched {
         local_writer.write(LocalCommandEvent(args));
     }
-    for text in ctx.forwarded {
+    for text in forwarded {
         forward_writer.write(ForwardToServerCommand(text));
     }
 }

@@ -358,6 +358,9 @@ pub fn follow_entity_sounds(
     players: Query<(), With<SamplePlayer>>,
     mut transforms: Query<&mut Transform, With<SamplePlayer>>,
 ) {
+    if channels.0.is_empty() {
+        return;
+    }
     channels.0.retain_alive(|e| players.contains(*e));
     for sound in channels.0.iter() {
         if !sound.spatial || sound.entity_num < 0 {
@@ -452,6 +455,9 @@ pub fn handle_play_sound_events(
 ) {
     *frame += 1;
     let frame = *frame;
+    if events.is_empty() && loops.is_empty() {
+        return;
+    }
     for event in events.read() {
         match event {
             PlaySoundEvent::Spatial {
@@ -571,7 +577,9 @@ pub fn handle_play_sound_events(
                     if existing.path == normalized {
                         existing.pos = *pos;
                         existing.last_seen_frame = frame;
-                        if let Ok(mut tf) = transforms.get_mut(existing.entity) {
+                        if let Ok(mut tf) = transforms.get_mut(existing.entity)
+                            && tf.translation != *pos
+                        {
                             tf.translation = *pos;
                         }
                         continue;
@@ -606,7 +614,9 @@ pub fn handle_play_sound_events(
             }
         }
     }
-    loops.prune_stale(&mut commands, frame);
+    if !loops.is_empty() {
+        loops.prune_stale(&mut commands, frame);
+    }
 }
 
 /// Parameters of one channel-slot sound start.

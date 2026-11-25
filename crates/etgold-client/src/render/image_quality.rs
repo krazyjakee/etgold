@@ -260,30 +260,86 @@ pub fn picmip_extent(width: u32, height: u32, levels: u32) -> (u32, u32) {
     ((width >> shift).max(1), (height >> shift).max(1))
 }
 
+/// Downsamples an RGBA8 slice `(w × h)` by 2× into `dst` (sized `nw * nh * 4`) using ET:Legacy's
+/// `R_MipMap` 2×2 box filter.
+fn downsample_half_slice(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    let stride = w * 4;
+    if w >= 2 && h >= 2 {
+        for y in 0..nh {
+            let row0 = (y * 2) * stride;
+            let row1 = row0 + stride;
+            let dst_row = y * nw * 4;
+            for x in 0..nw {
+                let i00 = row0 + x * 8;
+                let i01 = i00 + 4;
+                let i10 = row1 + x * 8;
+                let i11 = i10 + 4;
+                let d = dst_row + x * 4;
+                dst[d] = ((u32::from(src[i00])
+                    + u32::from(src[i01])
+                    + u32::from(src[i10])
+                    + u32::from(src[i11])
+                    + 2)
+                    >> 2) as u8;
+                dst[d + 1] = ((u32::from(src[i00 + 1])
+                    + u32::from(src[i01 + 1])
+                    + u32::from(src[i10 + 1])
+                    + u32::from(src[i11 + 1])
+                    + 2)
+                    >> 2) as u8;
+                dst[d + 2] = ((u32::from(src[i00 + 2])
+                    + u32::from(src[i01 + 2])
+                    + u32::from(src[i10 + 2])
+                    + u32::from(src[i11 + 2])
+                    + 2)
+                    >> 2) as u8;
+                dst[d + 3] = ((u32::from(src[i00 + 3])
+                    + u32::from(src[i01 + 3])
+                    + u32::from(src[i10 + 3])
+                    + u32::from(src[i11 + 3])
+                    + 2)
+                    >> 2) as u8;
+            }
+        }
+    } else {
+        let max_x = w.saturating_sub(1);
+        let max_y = h.saturating_sub(1);
+        for y in 0..nh {
+            let y0 = (y * 2).min(max_y) * stride;
+            let y1 = (y * 2 + 1).min(max_y) * stride;
+            let dst_row = y * nw * 4;
+            for x in 0..nw {
+                let x0 = (x * 2).min(max_x) * 4;
+                let x1 = (x * 2 + 1).min(max_x) * 4;
+                let i00 = y0 + x0;
+                let i01 = y0 + x1;
+                let i10 = y1 + x0;
+                let i11 = y1 + x1;
+                let d = dst_row + x * 4;
+                for c in 0..4 {
+                    dst[d + c] = ((u32::from(src[i00 + c])
+                        + u32::from(src[i01 + c])
+                        + u32::from(src[i10 + c])
+                        + u32::from(src[i11 + c])
+                        + 2)
+                        >> 2) as u8;
+                }
+            }
+        }
+    }
+}
+
 /// ET:Legacy `R_MipMap`: halves an RGBA8 image with a 2×2 box filter (1-wide images average
 /// pairs along their long axis).
 #[must_use]
 pub fn downsample_half(src: &RgbaImage) -> RgbaImage {
     let (w, h) = src.dimensions();
     let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-    let mut out = RgbaImage::new(nw, nh);
-    for y in 0..nh {
-        for x in 0..nw {
-            let xs = [(x * 2).min(w - 1), (x * 2 + 1).min(w - 1)];
-            let ys = [(y * 2).min(h - 1), (y * 2 + 1).min(h - 1)];
-            let mut acc = [0_u32; 4];
-            for &sy in &ys {
-                for &sx in &xs {
-                    let p = src.get_pixel(sx, sy).0;
-                    for c in 0..4 {
-                        acc[c] += u32::from(p[c]);
-                    }
-                }
-            }
-            out.put_pixel(x, y, image::Rgba(acc.map(|v| ((v + 2) / 4) as u8)));
-        }
-    }
-    out
+    let mut out = vec![0_u8; (nw as usize) * (nh as usize) * 4];
+    downsample_half_slice(src.as_raw(), w as usize, h as usize, &mut out);
+    RgbaImage::from_raw(nw, nh, out).expect("exact RGBA8 mip buffer length")
 }
 
 /// Applies `levels` picmip halvings (no-op for `0`).
@@ -312,14 +368,62 @@ pub fn generate_mip_chain(rgba: &RgbaImage) -> Vec<RgbaImage> {
     chain
 }
 
-/// Builds a 2D [`Image`] from `rgba`, with a CPU-generated mip chain when `mipmaps` is set.
+fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
+    let mut total = 0usize;
+    let (mut w, mut h) = (width as usize, height as usize);
+    loop {
+        total += w * h * 4;
+        if w <= 1 && h <= 1 {
+            break;
+        }
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+    }
+    total
+}
+
+/// Appends mip levels `1..levels` into `data` (which already contains level 0 of `width × height`
+/// RGBA8 pixels) in place without intermediate `RgbaImage` allocations.
+fn append_mip_chain_in_place(data: &mut Vec<u8>, width: u32, height: u32) -> u32 {
+    let levels = mip_level_count(width, height);
+    let total = mip_chain_total_bytes(width, height);
+    if total > data.capacity() {
+        data.reserve(total - data.len());
+    }
+    let mut prev_start = 0usize;
+    let mut w = width as usize;
+    let mut h = height as usize;
+    let mut prev_end = w * h * 4;
+    for _ in 1..levels {
+        let nw = (w / 2).max(1);
+        let nh = (h / 2).max(1);
+        let next_bytes = nw * nh * 4;
+        data.resize(prev_end + next_bytes, 0);
+        let (prev_buf, dst) = data.split_at_mut(prev_end);
+        downsample_half_slice(&prev_buf[prev_start..prev_end], w, h, dst);
+        prev_start = prev_end;
+        prev_end += next_bytes;
+        w = nw;
+        h = nh;
+    }
+    levels
+}
+
+/// Builds a 2D [`Image`] from an owned RGBA8 buffer `raw` without cloning level 0, appending a
+/// CPU-generated mip chain directly into `raw` when `mipmaps` is set.
 #[must_use]
-pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: bool) -> Image {
-    let width = rgba.width().max(1);
-    let height = rgba.height().max(1);
+pub fn build_texture_image_from_raw(
+    width: u32,
+    height: u32,
+    mut raw: Vec<u8>,
+    format: TextureFormat,
+    mipmaps: bool,
+) -> Image {
+    let safe_w = width.max(1);
+    let safe_h = height.max(1);
     let size = Extent3d {
-        width,
-        height,
+        width: safe_w,
+        height: safe_h,
         depth_or_array_layers: 1,
     };
     let mut image = Image::new_uninit(
@@ -328,23 +432,37 @@ pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: boo
         format,
         RenderAssetUsages::default(),
     );
-    if rgba.width() == 0 || rgba.height() == 0 {
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    if width == 0 || height == 0 || raw.len() != expected {
         image.data = Some(vec![255; 4]);
         return image;
     }
     if mipmaps {
-        let chain = generate_mip_chain(rgba);
-        let total: usize = chain.iter().map(|l| l.as_raw().len()).sum();
-        let mut data = Vec::with_capacity(total);
-        for level in &chain {
-            data.extend_from_slice(level.as_raw());
-        }
-        image.texture_descriptor.mip_level_count = chain.len() as u32;
-        image.data = Some(data);
-    } else {
-        image.data = Some(rgba.as_raw().clone());
+        let levels = append_mip_chain_in_place(&mut raw, width, height);
+        image.texture_descriptor.mip_level_count = levels;
     }
+    image.data = Some(raw);
     image
+}
+
+/// Builds a 2D [`Image`] from `rgba`, with a CPU-generated mip chain when `mipmaps` is set.
+#[must_use]
+pub fn build_texture_image(rgba: &RgbaImage, format: TextureFormat, mipmaps: bool) -> Image {
+    let width = rgba.width();
+    let height = rgba.height();
+    let mut data = if mipmaps && width > 0 && height > 0 {
+        let mut buf = Vec::with_capacity(mip_chain_total_bytes(width, height));
+        buf.extend_from_slice(rgba.as_raw());
+        buf
+    } else {
+        rgba.as_raw().clone()
+    };
+    if !mipmaps && (width == 0 || height == 0) {
+        data.clear();
+    }
+    build_texture_image_from_raw(width, height, data, format, mipmaps)
 }
 
 /// Brightness settings from `r_gamma`, `r_intensity` and `r_mapOverBrightBits`.

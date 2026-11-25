@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use etgold_cgame::CGameRenderEvent;
 use etgold_models::weap::weap_anim;
 use etgold_models::{
-    Md3Model, SkinMapping, TagTransform, WeapLerpFrame, angles_to_axis, part_frame,
+    Md3Model, SkinMapping, TagPose, TagTransform, WeapLerpFrame, angles_to_axis, part_frame,
 };
 use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_SYRINGUE};
 use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
@@ -30,12 +30,12 @@ use super::lighting::{lightgrid_et_tint, quantize_lightgrid_color};
 use super::material::{Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
-    md3_parts_q3, model_material_q3, tag_transform_to_bevy, update_bevy_mesh_in_place,
+    md3_parts_q3, model_material_q3, tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
 };
 use super::presets::RenderSettings;
 use super::weapons::{
     EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, MUZZLE_FLASH_TIME_MS,
-    MuzzleAnchors, WeaponAssetCache, WeaponAssets, et_anchor_to_bevy, frame_shooters,
+    MuzzleAnchors, WeaponAssetCache, WeaponAssets, entity_fired_this_frame, et_anchor_to_bevy,
 };
 use super::{TextureCache, et_to_bevy_pos};
 use crate::bridge::ClientGameSession;
@@ -181,7 +181,15 @@ impl AnimatedModel {
         frame.min(self.model.frames.len().saturating_sub(1))
     }
 
-    fn update(&mut self, meshes: &mut Assets<Mesh>, old: usize, frame: usize, backlerp: f32) {
+    fn update(
+        &mut self,
+        meshes: &mut Assets<Mesh>,
+        old: usize,
+        frame: usize,
+        backlerp: f32,
+        positions: &mut Vec<glam::Vec3>,
+        normals: &mut Vec<glam::Vec3>,
+    ) {
         let key = (old, frame, backlerp.to_bits());
         if self.last == Some(key) {
             return;
@@ -192,19 +200,20 @@ impl AnimatedModel {
                 continue;
             };
             let n = surface.num_frames.saturating_sub(1);
-            if let Ok(eval) = self
+            if self
                 .model
-                .evaluate_surface(*idx, old.min(n), frame.min(n), backlerp)
+                .evaluate_surface_into(*idx, old.min(n), frame.min(n), backlerp, positions, normals)
+                .is_ok()
                 && let Some(mut mesh) = meshes.get_mut(handle)
             {
-                update_bevy_mesh_in_place(&mut mesh, &eval);
+                update_bevy_mesh_positions_normals_in_place(&mut mesh, positions, normals);
             }
         }
     }
 
-    fn tag(&self, name: &str, old: usize, frame: usize, backlerp: f32) -> Option<TagTransform> {
+    fn tag(&self, name: &str, old: usize, frame: usize, backlerp: f32) -> Option<TagPose> {
         self.model
-            .interpolate_tag(name, self.clamp(old), self.clamp(frame), backlerp)
+            .interpolate_tag_pose(name, self.clamp(old), self.clamp(frame), backlerp)
     }
 }
 
@@ -453,6 +462,27 @@ impl ViewModelRig {
     }
 }
 
+/// Reusable scratch buffers and cached cvar state for [`sync_viewmodel_system`].
+pub struct ViewModelScratch {
+    positions: Vec<glam::Vec3>,
+    normals: Vec<glam::Vec3>,
+    hands_tags: Vec<(Entity, Option<TagPose>, bool, usize)>,
+    last_cvar_gen: Option<u64>,
+    draw_gun: i32,
+}
+
+impl Default for ViewModelScratch {
+    fn default() -> Self {
+        Self {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            hands_tags: Vec::new(),
+            last_cvar_gen: None,
+            draw_gun: 1,
+        }
+    }
+}
+
 /// `PostUpdate`: spawns / animates / hides the first-person viewmodel from the frame's
 /// `ViewModelUpdate` + `CameraUpdate`, samples the BSP lightgrid at the eye position, and
 /// publishes the muzzle (`tag_flash`) position.
@@ -469,8 +499,10 @@ pub fn sync_viewmodel_system(
     mut anchors: ResMut<MuzzleAnchors>,
     mut asset_params: ViewModelAssetParams,
     mut nodes: Query<(&mut Transform, &mut Visibility)>,
+    mut scratch: Local<ViewModelScratch>,
 ) {
     let rig = &mut *rig;
+    let scratch = &mut *scratch;
     let (Some(frame), Some(session), Some(vfs)) = (frame, session, vfs) else {
         return;
     };
@@ -501,10 +533,16 @@ pub fn sync_viewmodel_system(
         return;
     };
     let ps = session.cgame.prediction.predicted_player_state();
-    let draw_gun = cvars
-        .as_ref()
-        .and_then(|c| c.0.get_i32("cg_drawGun"))
-        .unwrap_or(1);
+    let draw_gun = if let Some(c) = cvars.as_deref() {
+        let cvar_gen = c.0.generation();
+        if scratch.last_cvar_gen != Some(cvar_gen) {
+            scratch.draw_gun = c.0.get_i32("cg_drawGun").unwrap_or(1);
+            scratch.last_cvar_gen = Some(cvar_gen);
+        }
+        scratch.draw_gun
+    } else {
+        1
+    };
     let vm = match update {
         Some(CGameRenderEvent::ViewModelUpdate {
             weapon,
@@ -597,31 +635,36 @@ pub fn sync_viewmodel_system(
 
     let mut tag_weapon = None;
     if let Some(hands) = rig.hands.as_mut() {
-        hands.update(&mut asset_params.meshes, old, cur, backlerp);
+        hands.update(
+            &mut asset_params.meshes,
+            old,
+            cur,
+            backlerp,
+            &mut scratch.positions,
+            &mut scratch.normals,
+        );
         tag_weapon = hands.tag("tag_weapon", old, cur, backlerp);
     }
     if let (Some(node), Some(tag)) = (rig.gun_node, tag_weapon.as_ref())
         && let Ok((mut t, _)) = nodes.get_mut(node)
     {
-        *t = tag_transform_to_bevy(tag);
+        *t = tag_pose_to_bevy(tag);
     }
-    let hands_tags: Vec<(Entity, Option<TagTransform>, bool, usize)> = rig
-        .parts
-        .iter()
-        .map(|p| {
-            let tag = rig
-                .hands
-                .as_ref()
-                .and_then(|h| h.tag(&p.tag, old, cur, backlerp));
-            let hidden = current_anim.is_some_and(|a| a.hides_part(p.index))
-                || part_hidden(weapon, p.index, ps.weaponstate, anim_index, cur);
-            (p.node, tag, hidden, p.index)
-        })
-        .collect();
-    for ((node, tag, hidden, index), part) in hands_tags.into_iter().zip(rig.parts.iter_mut()) {
+    scratch.hands_tags.clear();
+    scratch.hands_tags.extend(rig.parts.iter().map(|p| {
+        let tag = rig
+            .hands
+            .as_ref()
+            .and_then(|h| h.tag(&p.tag, old, cur, backlerp));
+        let hidden = current_anim.is_some_and(|a| a.hides_part(p.index))
+            || part_hidden(weapon, p.index, ps.weaponstate, anim_index, cur);
+        (p.node, tag, hidden, p.index)
+    }));
+    for ((node, tag, hidden, index), part) in scratch.hands_tags.drain(..).zip(rig.parts.iter_mut())
+    {
         if let Ok((mut t, mut v)) = nodes.get_mut(node) {
             if let Some(tag) = &tag {
-                *t = tag_transform_to_bevy(tag);
+                *t = tag_pose_to_bevy(tag);
             }
             v.set_if_neq(if hidden || (tag.is_none() && rig.hands.is_some()) {
                 Visibility::Hidden
@@ -635,41 +678,51 @@ pub fn sync_viewmodel_system(
                 part_frame(&assets.anims, anim, index, old),
                 part_frame(&assets.anims, anim, index, cur),
             );
-            part.anim.update(&mut asset_params.meshes, po, pf, backlerp);
+            part.anim.update(
+                &mut asset_params.meshes,
+                po,
+                pf,
+                backlerp,
+                &mut scratch.positions,
+                &mut scratch.normals,
+            );
         }
     }
 
     // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing.
-    if frame_shooters(&frame.output).contains(&ps.client_num) {
+    if entity_fired_this_frame(&frame.output, ps.client_num) {
         rig.fired_ms = Some(now_ms);
     }
     let flash_tag = rig
         .gun_model
         .as_ref()
-        .and_then(|m| m.interpolate_tag("tag_flash", 0, 0, 0.0));
+        .and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0));
     let flash_on = rig
         .fired_ms
         .is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
     if let (Some(node), Some(tag)) = (rig.flash_node, flash_tag.as_ref())
         && let Ok((mut t, mut v)) = nodes.get_mut(node)
     {
-        // `angles[ROLL] = crandom() * 10`.
-        let roll = ((now_ms.wrapping_mul(7919)).rem_euclid(2001) as f32) / 100.0 - 10.0;
-        let rolled = tag.compose(&TagTransform {
-            name: String::new(),
-            origin: glam::Vec3::ZERO,
-            axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
-        });
-        *t = tag_transform_to_bevy(&rolled);
-        v.set_if_neq(if flash_on {
-            Visibility::Inherited
+        if flash_on {
+            // `angles[ROLL] = crandom() * 10`.
+            let roll = ((now_ms.wrapping_mul(7919)).rem_euclid(2001) as f32) / 100.0 - 10.0;
+            let rolled = tag.compose(&TagPose {
+                origin: glam::Vec3::ZERO,
+                axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
+            });
+            *t = tag_pose_to_bevy(&rolled);
+            v.set_if_neq(Visibility::Inherited);
         } else {
-            Visibility::Hidden
-        });
+            v.set_if_neq(Visibility::Hidden);
+        }
     }
 
     // Root: hand pose compressed toward the eye.
-    let hand = viewmodel_hand_pose(*eye, *view_angles, offset, sway);
+    let view_axis = angles_to_axis(*view_angles);
+    let hand = TagPose {
+        origin: *eye + view_axis * offset,
+        axis: angles_to_axis(*view_angles + sway),
+    };
     if let Ok((mut t, mut v)) = nodes.get_mut(root) {
         *t = Transform {
             translation: et_to_bevy_pos(depth_compress(*eye, hand.origin, VIEWMODEL_DEPTH_SCALE)),
@@ -682,7 +735,7 @@ pub fn sync_viewmodel_system(
     // Uncompressed muzzle for the muzzle flash VFX / dynamic light.
     let gun = match &tag_weapon {
         Some(tag) => hand.compose(tag),
-        None => hand.clone(),
+        None => hand,
     };
     if let Some(tag) = &flash_tag {
         let muzzle = gun.compose(tag);

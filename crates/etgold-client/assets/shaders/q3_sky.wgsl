@@ -8,7 +8,7 @@
 
 import bevy_pbr::render::{
     forward_io::VertexOutput,
-    mesh_view_bindings::view,
+    mesh_view_bindings::{view, globals},
 };
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
 
@@ -181,45 +181,71 @@ fn sky_apply_layer(layer: SkyLayer, texel: vec4<f32>, dst: vec4<f32>) -> vec4<f3
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let time_sec = sky.params.x;
-    let dir = normalize(sky_bevy_to_et(in.world_position.xyz - view.world_position));
-    let side_st = sky_side_st(dir);
-
-    // Sample everything in uniform control flow; unused slots bind Bevy's fallback image.
-    let farbox = textureSampleLevel(
-        sky_farbox_texture,
-        sky_farbox_sampler,
-        sky_farbox_uv(side_st, sky.params.z),
-        0.0,
-    );
-    let cloud = sky_cloud_tc(dir, sky.params.y);
-    let t0 = textureSample(sky_layer0_texture, sky_layer0_sampler, sky_layer_uv(sky.layers[0], cloud, time_sec));
-    let t1 = textureSample(sky_layer1_texture, sky_layer1_sampler, sky_layer_uv(sky.layers[1], cloud, time_sec));
-    let t2 = textureSample(sky_layer2_texture, sky_layer2_sampler, sky_layer_uv(sky.layers[2], cloud, time_sec));
-    let screen_uv = in.position.xy / max(view.viewport.zw, vec2<f32>(1.0));
-    let portal = textureSampleLevel(sky_portal_texture, sky_portal_sampler, screen_uv, 0.0);
-
     var color = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    if (sky.flags & SKY_FLAG_FARBOX) != 0u {
-        color = vec4<f32>(farbox.rgb, 1.0);
-    }
-    // ET never draws clouds on the bottom side of the box.
-    if u32(side_st.x + 0.5) != 5u {
-        color = sky_apply_layer(sky.layers[0], t0, color);
-        color = sky_apply_layer(sky.layers[1], t1, color);
-        color = sky_apply_layer(sky.layers[2], t2, color);
-    }
-    if (sky.flags & SKY_FLAG_FOG) != 0u {
-        let a = abs(dir);
-        let z = SKY_FOG_BOX / max(max(a.x, a.y), max(a.z, 1e-4));
-        let f = clamp(1.0 - exp(-min(sky.fog.a, 1.0) * z), 0.0, 1.0);
-        color = vec4<f32>(mix(color.rgb, sky.fog.rgb, f), 1.0);
-    }
-    if (sky.flags & SKY_FLAG_FAST) != 0u {
-        color = vec4<f32>(sky.fog.rgb, 1.0);
-    }
     if (sky.flags & SKY_FLAG_PORTAL) != 0u {
+        let screen_uv = in.position.xy / max(view.viewport.zw, vec2<f32>(1.0));
+        let portal = textureSampleLevel(sky_portal_texture, sky_portal_sampler, screen_uv, 0.0);
         color = vec4<f32>(portal.rgb, 1.0);
+    } else if (sky.flags & SKY_FLAG_FAST) != 0u {
+        color = vec4<f32>(sky.fog.rgb, 1.0);
+    } else {
+        let time_sec = select(globals.time, sky.params.x, sky.params.x >= 0.0);
+        let dir = normalize(sky_bevy_to_et(in.world_position.xyz - view.world_position));
+        let side_st = sky_side_st(dir);
+
+        if (sky.flags & SKY_FLAG_FARBOX) != 0u {
+            let farbox = textureSampleLevel(
+                sky_farbox_texture,
+                sky_farbox_sampler,
+                sky_farbox_uv(side_st, sky.params.z),
+                0.0,
+            );
+            color = vec4<f32>(farbox.rgb, 1.0);
+        }
+
+        if sky.params.w > 0.5 {
+            let cloud = sky_cloud_tc(dir, sky.params.y);
+            // ET never draws clouds on the bottom side of the box. Keep textureSample in
+            // uniform control flow (`sky.layers[i].modes.z`) and gate only blending on `side`.
+            let draw_clouds = u32(side_st.x + 0.5) != 5u;
+            if (sky.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
+                let t0 = textureSample(
+                    sky_layer0_texture,
+                    sky_layer0_sampler,
+                    sky_layer_uv(sky.layers[0], cloud, time_sec),
+                );
+                if draw_clouds {
+                    color = sky_apply_layer(sky.layers[0], t0, color);
+                }
+            }
+            if (sky.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
+                let t1 = textureSample(
+                    sky_layer1_texture,
+                    sky_layer1_sampler,
+                    sky_layer_uv(sky.layers[1], cloud, time_sec),
+                );
+                if draw_clouds {
+                    color = sky_apply_layer(sky.layers[1], t1, color);
+                }
+            }
+            if (sky.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
+                let t2 = textureSample(
+                    sky_layer2_texture,
+                    sky_layer2_sampler,
+                    sky_layer_uv(sky.layers[2], cloud, time_sec),
+                );
+                if draw_clouds {
+                    color = sky_apply_layer(sky.layers[2], t2, color);
+                }
+            }
+        }
+
+        if (sky.flags & SKY_FLAG_FOG) != 0u {
+            let a = abs(dir);
+            let z = SKY_FOG_BOX / max(max(a.x, a.y), max(a.z, 1e-4));
+            let f = clamp(1.0 - exp(-min(sky.fog.a, 1.0) * z), 0.0, 1.0);
+            color = vec4<f32>(mix(color.rgb, sky.fog.rgb, f), 1.0);
+        }
     }
     color.a = 1.0;
 

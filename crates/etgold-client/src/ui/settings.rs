@@ -14,15 +14,19 @@ use crate::input::{
     BindKeyInput, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings, KeyBindTable,
     PadKeyInput,
 };
-use crate::render::{RenderAntiAliasing, VisualPreset, write_preset_graphics_cvars};
+use crate::render::visual_lab::{
+    VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics, reset_all_visual_lab_cvars,
+    toggle_map_disabled_in_cvars,
+};
+use crate::render::{RenderAntiAliasing, RenderSettings, VisualPreset, write_preset_graphics_cvars};
 use crate::ui::controller_ui::{self, ControllerUiState};
 use crate::ui::crosshair::parse_et_color;
 use crate::ui::state::{
-    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
+    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_menu_frame, et_primary_button,
-    et_subwindow, et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
+    et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
 };
 use crate::ui::video::{
     self, VideoSettings, VideoState, mode_label, parse_window_location, snapshot_video_cvars,
@@ -82,6 +86,8 @@ pub enum SettingsTab {
     /// Graphics presets, shadows, SSAO, bloom, AA, water, particles, FOV.
     #[default]
     Graphics,
+    /// Opt-in M7 experimental visual enhancements & custom-map diagnostics (`#187`).
+    VisualLab,
     /// Five independent audio buses, output device (`s_device`), and focus-mute toggles.
     Audio,
     /// Mouse sensitivity, raw input, Invert-Y, and interactive keybind remapper.
@@ -109,8 +115,9 @@ impl SettingsTab {
     pub const CONTROLS_TABS: [Self; 2] = [Self::Controls, Self::Controller];
 
     /// Sub-pages grouped under [`SettingsCategory::System`].
-    pub const SYSTEM_TABS: [Self; 7] = [
+    pub const SYSTEM_TABS: [Self; 8] = [
         Self::Graphics,
+        Self::VisualLab,
         Self::Display,
         Self::Audio,
         Self::Network,
@@ -128,6 +135,7 @@ impl SettingsTab {
             Self::Controls | Self::Controller => SettingsCategory::Controls,
             Self::ConfigImport => SettingsCategory::ImportConfig,
             Self::Graphics
+            | Self::VisualLab
             | Self::Display
             | Self::Audio
             | Self::Network
@@ -142,6 +150,7 @@ impl SettingsTab {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Graphics => "Graphics",
+            Self::VisualLab => "Visual Lab",
             Self::Display => "Display",
             Self::Audio => "Audio",
             Self::Controls => "Mouse & Keys",
@@ -165,6 +174,7 @@ impl SettingsTab {
             Self::Controls => "CONTROLS  >  MOUSE & KEYS",
             Self::Controller => "CONTROLS  >  CONTROLLER",
             Self::Graphics => "SYSTEM  >  GRAPHICS",
+            Self::VisualLab => "SYSTEM  >  VISUAL LAB (EXPERIMENTAL)",
             Self::Display => "SYSTEM  >  DISPLAY",
             Self::Audio => "SYSTEM  >  AUDIO",
             Self::Network => "SYSTEM  >  NETWORK",
@@ -681,6 +691,7 @@ fn is_safe_import_cvar(name: &str) -> bool {
         "r_swapinterval",
         "r_gamma",
         "r_intensity",
+        "r_exp",
         "com_maxfps",
     ];
     ALLOWED_PREFIXES.iter().any(|p| lower.starts_with(p))
@@ -745,7 +756,6 @@ pub fn capture_keybind_remap_system(
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings_window_system(
     mut contexts: EguiContexts,
-    screen: Option<Res<State<UiScreen>>>,
     mut overlays: ResMut<UiOverlays>,
     mut draft: ResMut<SettingsDraft>,
     mut cvars: ResMut<CvarStore>,
@@ -756,6 +766,8 @@ pub fn render_settings_window_system(
     mut video: Option<ResMut<VideoState>>,
     telemetry: Option<Res<GamepadTelemetry>>,
     mut rumble_queue: Option<ResMut<ControllerRumbleQueue>>,
+    visual_lab_diag: Option<Res<VisualLabDiagnostics>>,
+    render_settings: Option<Res<RenderSettings>>,
     time: Res<Time>,
     monitors: Query<(
         Entity,
@@ -788,24 +800,16 @@ pub fn render_settings_window_system(
         return;
     };
 
-    let in_game = screen
-        .as_deref()
-        .is_some_and(|s| *s.get() == UiScreen::InGame);
-    let frame = if in_game {
-        et_ingame_frame()
-    } else {
-        et_menu_frame()
-    };
-
     let viewport = ctx.content_rect().size();
-    let win_w = (viewport.x * 0.88).clamp(640.0, 920.0);
-    let win_h = (viewport.y * 0.86).clamp(440.0, 620.0);
-    let mut close_requested = false;
+    let win_w = (viewport.x - 24.0).min((viewport.x * 0.88).clamp(640.0, 820.0));
+    let win_h = (viewport.y - 116.0).clamp(420.0, 580.0);
+    let mut close_requested =
+        !draft.is_listening_for_remap() && ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
     egui::Window::new("OPTIONS")
         .id(egui::Id::new("etgold_options_window"))
         .title_bar(false)
-        .frame(frame)
+        .frame(et_ingame_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -857,10 +861,17 @@ pub fn render_settings_window_system(
                                     let default_telemetry = GamepadTelemetry::default();
                                     let telemetry_ref =
                                         telemetry.as_deref().unwrap_or(&default_telemetry);
+                                    let default_diag = VisualLabDiagnostics::default();
+                                    let diag_ref =
+                                        visual_lab_diag.as_deref().unwrap_or(&default_diag);
+                                    let active_preset = render_settings
+                                        .as_deref()
+                                        .map_or(VisualPreset::Enhanced, |s| s.preset);
+                                    let cvar_gen_before = cvars.0.generation();
                                     render_active_settings_page(
                                         ui,
                                         &mut draft,
-                                        &mut cvars.0,
+                                        &mut cvars.bypass_change_detection().0,
                                         &mut input_settings,
                                         &mut binds,
                                         &mut hud,
@@ -868,9 +879,14 @@ pub fn render_settings_window_system(
                                         video.as_deref_mut(),
                                         telemetry_ref,
                                         rumble_queue.as_deref_mut(),
+                                        diag_ref,
+                                        active_preset,
                                         time.elapsed_secs_f64(),
                                         &monitors,
                                     );
+                                    if cvars.0.generation() != cvar_gen_before {
+                                        cvars.set_changed();
+                                    }
                                 });
                         },
                     );
@@ -981,6 +997,8 @@ fn render_active_settings_page(
     video: Option<&mut VideoState>,
     telemetry: &GamepadTelemetry,
     rumble_queue: Option<&mut ControllerRumbleQueue>,
+    visual_lab_diag: &VisualLabDiagnostics,
+    active_preset: VisualPreset,
     now: f64,
     monitors: &Query<(
         Entity,
@@ -999,6 +1017,9 @@ fn render_active_settings_page(
         SettingsTab::Screenshots => render_screenshots_tab(ui, cvars),
         SettingsTab::Console => render_console_tab(ui, cvars),
         SettingsTab::Graphics => render_graphics_tab(ui, draft, cvars, preset_writer),
+        SettingsTab::VisualLab => {
+            render_visual_lab_tab(ui, cvars, visual_lab_diag, active_preset);
+        }
         SettingsTab::Audio => render_audio_tab(ui, draft, cvars),
         SettingsTab::Controls => render_controls_tab(ui, draft, input_settings, binds, cvars),
         SettingsTab::Controller => controller_ui::render_controller_tab(
@@ -1047,82 +1068,585 @@ fn render_graphics_tab(
 
     ui.add_space(6.0);
 
-    et_subwindow(ui, "QUALITY & POST-PROCESSING", |ui| {
-        egui::Grid::new("settings_gfx_grid")
+    let mut open_visual_lab = false;
+    et_subwindow_with_header(
+        ui,
+        "QUALITY & POST-PROCESSING",
+        |ui| {
+            if et_primary_button(ui, "VISUAL LAB (EXPERIMENTAL) →", egui::vec2(196.0, 16.0))
+                .clicked()
+            {
+                open_visual_lab = true;
+            }
+        },
+        |ui| {
+            egui::Grid::new("settings_gfx_grid")
+                .num_columns(2)
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Field of View (cg_fov)");
+                    let mut fov = draft.fov_deg;
+                    if ui
+                        .add(egui::Slider::new(&mut fov, 75..=120).suffix("°"))
+                        .changed()
+                    {
+                        draft.set_fov(fov, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("Dynamic Shadows (r_shadowQuality)");
+                    let mut shadow = draft.shadow_quality;
+                    if ui
+                        .add(egui::Slider::new(&mut shadow, 0..=3).text("0=Off .. 3=Ultra"))
+                        .changed()
+                    {
+                        draft.set_shadow_quality(shadow, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("Ambient Occlusion (r_ssao)");
+                    let mut ssao = draft.ssao_enabled;
+                    if ui.checkbox(&mut ssao, "Enabled").changed() {
+                        draft.set_ssao(ssao, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("HDR Bloom Intensity (r_bloomIntensity)");
+                    let mut bloom = draft.bloom_intensity;
+                    if ui.add(egui::Slider::new(&mut bloom, 0.0..=1.0)).changed() {
+                        draft.set_bloom_intensity(bloom, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("Anti-Aliasing (r_antialiasing)");
+                    let mut aa = draft.anti_aliasing;
+                    egui::ComboBox::from_id_salt("settings_aa_combo")
+                        .selected_text(aa.label())
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                AntiAliasingMode::Off,
+                                AntiAliasingMode::Fxaa,
+                                AntiAliasingMode::Msaa4x,
+                            ] {
+                                if ui.selectable_value(&mut aa, mode, mode.label()).changed() {
+                                    draft.set_anti_aliasing(aa, cvars);
+                                }
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label("Water Shader Quality (r_waterQuality)");
+                    let mut water = draft.water_quality;
+                    if ui
+                        .add(egui::Slider::new(&mut water, 0..=2).text("0=Classic .. 2=High"))
+                        .changed()
+                    {
+                        draft.set_water_quality(water, cvars);
+                    }
+                    ui.end_row();
+
+                    ui.label("GPU Particle Quality (r_particleQuality)");
+                    let mut particle = draft.particle_quality;
+                    if ui
+                        .add(egui::Slider::new(&mut particle, 0..=3).text("0=Low .. 3=Ultra"))
+                        .changed()
+                    {
+                        draft.set_particle_quality(particle, cvars);
+                    }
+                    ui.end_row();
+                });
+        },
+    );
+    if open_visual_lab {
+        switch_tab(draft, SettingsTab::VisualLab, cvars);
+    }
+}
+
+fn render_visual_lab_tab(
+    ui: &mut egui::Ui,
+    cvars: &mut CvarRegistry,
+    diag: &VisualLabDiagnostics,
+    active_preset: VisualPreset,
+) {
+    let mut cfg = VisualLabConfig::from_registry(cvars);
+    let mut reset_clicked = false;
+    let map_name_opt = (!diag.map_name.is_empty()).then_some(diag.map_name.as_str());
+    let map_opted_out = cfg.is_map_disabled(map_name_opt);
+
+    et_subwindow_with_header(
+        ui,
+        "VISUAL LAB — OPT-IN EXPERIMENTAL ENHANCEMENTS",
+        |ui| {
+            if et_cancel_button(ui, "RESET ALL TO OFF", egui::vec2(126.0, 16.0)).clicked() {
+                reset_clicked = true;
+            }
+        },
+        |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "All features below are strictly opt-in (Off by default) and 100% copyright-safe. Toggle individually to A/B test on stock and custom maps.",
+                )
+                .size(11.0)
+                .color(egui_colors::TEXT_MUTED),
+            );
+            ui.add_space(4.0);
+
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(
+                        &mut cfg.enabled,
+                        egui::RichText::new(format!(
+                            "Enable Visual Lab Master Switch (r_expEnabled) — {} active",
+                            cfg.enabled_feature_count()
+                        ))
+                        .strong(),
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expEnabled", cfg.enabled);
+                }
+
+                if let Some(map_name) = map_name_opt {
+                    let btn_label = if map_opted_out {
+                        format!("RE-ENABLE FOR '{map_name}'")
+                    } else {
+                        format!("DISABLE FOR '{map_name}'")
+                    };
+                    if et_button(ui, &btn_label, egui::vec2(170.0, 20.0)).clicked() {
+                        let _ = toggle_map_disabled_in_cvars(cvars, map_name);
+                        cfg = VisualLabConfig::from_registry(cvars);
+                    }
+                }
+            });
+
+            if active_preset == VisualPreset::Classic {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Classic / Competitive preset is active — all Visual Lab effects are bypassed for stock parity.",
+                    )
+                    .size(11.0)
+                    .color(egui_colors::ACCENT_GOLD),
+                );
+            } else if map_opted_out {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Current map '{}' is listed in r_expDisabledMaps — Visual Lab effects are paused on this map.",
+                        diag.map_name
+                    ))
+                    .size(11.0)
+                    .color(egui_colors::ACCENT_GOLD),
+                );
+            }
+        },
+    );
+
+    if reset_clicked {
+        reset_all_visual_lab_cvars(cvars);
+        cfg = VisualLabConfig::from_registry(cvars);
+    }
+
+    ui.add_space(6.0);
+
+    // Custom-map live diagnostics panel (#187)
+    et_subwindow(ui, "CUSTOM-MAP LIVE DIAGNOSTICS", |ui| {
+        egui::Grid::new("settings_vlab_diag_grid")
             .num_columns(2)
-            .spacing([20.0, 8.0])
+            .spacing([18.0, 4.0])
             .show(ui, |ui| {
-                ui.label("Field of View (cg_fov)");
-                let mut fov = draft.fov_deg;
+                ui.label("Loaded Map / Perf");
+                let map_lbl = if diag.map_name.is_empty() {
+                    "(No map loaded)".to_owned()
+                } else {
+                    diag.map_name.clone()
+                };
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{map_lbl}  |  {:.0} FPS ({:.2} ms)",
+                        diag.smoothed_fps, diag.frame_time_ms
+                    ))
+                    .color(egui_colors::ACCENT_GOLD),
+                );
+                ui.end_row();
+
+                ui.label("Detected Map Traits");
+                ui.label(format!(
+                    "Sky: {}  |  Sun: {}  |  Fog: {}  |  Lightgrid: {}  |  Weather: {:?}",
+                    if diag.has_sky_portal {
+                        "3D Portal"
+                    } else if diag.has_farbox {
+                        "Farbox"
+                    } else if diag.has_sky_shader {
+                        "Cloud/Shader"
+                    } else {
+                        "None"
+                    },
+                    if diag.has_sun { "q3map_sun" } else { "None" },
+                    if diag.has_fog { "Yes" } else { "No" },
+                    if diag.has_lightgrid { "Yes" } else { "Empty" },
+                    diag.weather_kind,
+                ));
+                ui.end_row();
+
+                ui.label("IBL / Patches / Sidecars");
+                ui.label(format!(
+                    "IBL: {}  |  Patches: {} (subdiv {})  |  Sidecars hit: {}",
+                    diag.ibl_mode.label(),
+                    diag.patch_count,
+                    diag.patch_subdivisions_used,
+                    diag.sidecar_hits,
+                ));
+                ui.end_row();
+
+                for (label, note) in [
+                    ("Volumetric Status", diag.volumetric_note.as_str()),
+                    ("SSR Status", diag.ssr_note.as_str()),
+                    ("Weather Surfaces", diag.weather_note.as_str()),
+                    ("Sky Atmosphere", diag.sky_atmosphere_note.as_str()),
+                ] {
+                    if !note.is_empty() {
+                        ui.label(label);
+                        ui.label(
+                            egui::RichText::new(note)
+                                .size(11.0)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        ui.end_row();
+                    }
+                }
+            });
+    });
+
+    ui.add_space(6.0);
+
+    // 1. Lighting & Reflections (#188, #189, #190, #191)
+    et_subwindow(ui, "LIGHTING & REFLECTIONS", |ui| {
+        egui::Grid::new("settings_vlab_lighting_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Sky-Derived IBL Reflections (r_expIbl)");
                 if ui
-                    .add(egui::Slider::new(&mut fov, 75..=120).suffix("°"))
+                    .checkbox(&mut cfg.ibl, "Runtime cubemap for metals, glass & water")
                     .changed()
                 {
-                    draft.set_fov(fov, cvars);
+                    let _ = cvars.set_bool("r_expIbl", cfg.ibl);
                 }
                 ui.end_row();
 
-                ui.label("Dynamic Shadows (r_shadowQuality)");
-                let mut shadow = draft.shadow_quality;
+                ui.label("IBL Intensity (r_expIblIntensity)");
                 if ui
-                    .add(egui::Slider::new(&mut shadow, 0..=3).text("0=Off .. 3=Ultra"))
+                    .add(egui::Slider::new(&mut cfg.ibl_intensity, 0.0..=2.0))
                     .changed()
                 {
-                    draft.set_shadow_quality(shadow, cvars);
+                    let _ = cvars.set("r_expIblIntensity", &format!("{:.2}", cfg.ibl_intensity));
                 }
                 ui.end_row();
 
-                ui.label("Ambient Occlusion (r_ssao)");
-                let mut ssao = draft.ssao_enabled;
-                if ui.checkbox(&mut ssao, "Enabled").changed() {
-                    draft.set_ssao(ssao, cvars);
+                ui.label("Directional BSP Lightgrid (r_expDirLightgrid)");
+                if ui
+                    .checkbox(
+                        &mut cfg.dir_lightgrid,
+                        "Directional shading for players & viewmodels",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expDirLightgrid", cfg.dir_lightgrid);
                 }
                 ui.end_row();
 
-                ui.label("HDR Bloom Intensity (r_bloomIntensity)");
-                let mut bloom = draft.bloom_intensity;
-                if ui.add(egui::Slider::new(&mut bloom, 0.0..=1.0)).changed() {
-                    draft.set_bloom_intensity(bloom, cvars);
+                ui.label("Volumetric Sun Shafts (r_expVolumetricFog)");
+                if ui
+                    .checkbox(
+                        &mut cfg.volumetric_fog,
+                        "Shadowed god rays (auto-skips indoor/no-sun maps)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expVolumetricFog", cfg.volumetric_fog);
                 }
                 ui.end_row();
 
-                ui.label("Anti-Aliasing (r_antialiasing)");
-                let mut aa = draft.anti_aliasing;
-                egui::ComboBox::from_id_salt("settings_aa_combo")
+                ui.label("Volumetric Intensity (r_expVolumetricIntensity)");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.volumetric_intensity, 0.0..=2.0))
+                    .changed()
+                {
+                    let _ = cvars.set(
+                        "r_expVolumetricIntensity",
+                        &format!("{:.2}", cfg.volumetric_intensity),
+                    );
+                }
+                ui.end_row();
+
+                ui.label("Flame / Torch Flicker (r_expLightFlicker)");
+                if ui
+                    .checkbox(&mut cfg.light_flicker, "Organic flicker on fire & torch lights")
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expLightFlicker", cfg.light_flicker);
+                }
+                ui.end_row();
+
+                ui.label("Budgeted Local Shadows (r_expDynamicShadows)");
+                if ui
+                    .checkbox(
+                        &mut cfg.dynamic_shadows,
+                        "Point-light shadows on closest <=2 fire/combat lights",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expDynamicShadows", cfg.dynamic_shadows);
+                }
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+
+    // 2. Surfaces & Weather (#192, #193, #194, #195)
+    et_subwindow(ui, "SURFACES & WEATHER", |ui| {
+        egui::Grid::new("settings_vlab_surfaces_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Procedural Micro-Detail (r_expMicroDetail)");
+                if ui
+                    .checkbox(
+                        &mut cfg.micro_detail,
+                        "Close-up grain (skips decals, signs & >=1024px HD)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expMicroDetail", cfg.micro_detail);
+                }
+                ui.end_row();
+
+                ui.label("Micro-Detail Strength (r_expMicroDetailStrength)");
+                if ui
+                    .add(egui::Slider::new(&mut cfg.micro_detail_strength, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set(
+                        "r_expMicroDetailStrength",
+                        &format!("{:.2}", cfg.micro_detail_strength),
+                    );
+                }
+                ui.end_row();
+
+                ui.label("Multi-Scale Normals (r_expMultiScaleNormals)");
+                if ui
+                    .checkbox(
+                        &mut cfg.multi_scale_normals,
+                        "Gaussian normal + height synthesis (map reload)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expMultiScaleNormals", cfg.multi_scale_normals);
+                }
+                ui.end_row();
+
+                ui.label("Parallax Occlusion Mapping (r_expPom)");
+                if ui
+                    .checkbox(
+                        &mut cfg.pom,
+                        "3D stone/brick relief (opaque static walls only)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expPom", cfg.pom);
+                }
+                ui.end_row();
+
+                ui.label("Weather Wetness / Frost (r_expWeatherSurfaces)");
+                if ui
+                    .checkbox(
+                        &mut cfg.weather_surfaces,
+                        "SkyCeilingMap rain sheen/ripples & snow glint",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expWeatherSurfaces", cfg.weather_surfaces);
+                }
+                ui.end_row();
+
+                ui.label("Foliage Sway & Backlight (r_expFoliage)");
+                if ui
+                    .checkbox(
+                        &mut cfg.foliage,
+                        "Wind sway & sun glow (non-solid foliage/banners only)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expFoliage", cfg.foliage);
+                }
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+
+    // 3. Water & Sky (#196, #197, #201)
+    et_subwindow(ui, "WATER & SKY", |ui| {
+        egui::Grid::new("settings_vlab_water_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Depth-Aware Water (r_expWaterDepth)");
+                if ui
+                    .checkbox(
+                        &mut cfg.water_depth,
+                        "Shoreline foam & Beer-Lambert depth absorption",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expWaterDepth", cfg.water_depth);
+                }
+                ui.end_row();
+
+                ui.label("Underwater Caustics & Ripple (r_expUnderwaterFx)");
+                if ui
+                    .checkbox(
+                        &mut cfg.underwater_fx,
+                        "Submerged caustics, subtle lens ripple & bubbles",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expUnderwaterFx", cfg.underwater_fx);
+                }
+                ui.end_row();
+
+                ui.label("Screen-Space Reflections (r_expSsr)");
+                if ui
+                    .checkbox(&mut cfg.ssr, "SSR on water, ice, wet ground & smooth metal")
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expSsr", cfg.ssr);
+                }
+                ui.end_row();
+
+                ui.label("Sky-to-Fog Horizon & Sun Halo (r_expSkyAtmosphere)");
+                if ui
+                    .checkbox(
+                        &mut cfg.sky_atmosphere,
+                        "Smooth horizon haze & q3map_sun glow (skips portals)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expSkyAtmosphere", cfg.sky_atmosphere);
+                }
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+
+    // 4. Post-Processing & Geometry (#198, #199)
+    et_subwindow(ui, "POST-PROCESSING & GEOMETRY", |ui| {
+        egui::Grid::new("settings_vlab_post_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Experimental Anti-Aliasing (r_expAaMode)");
+                let mut aa = cfg.aa_mode;
+                egui::ComboBox::from_id_salt("settings_vlab_aa_combo")
                     .selected_text(aa.label())
                     .show_ui(ui, |ui| {
                         for mode in [
-                            AntiAliasingMode::Off,
-                            AntiAliasingMode::Fxaa,
-                            AntiAliasingMode::Msaa4x,
+                            VisualLabAaMode::Inherit,
+                            VisualLabAaMode::Smaa,
+                            VisualLabAaMode::Taa,
                         ] {
                             if ui.selectable_value(&mut aa, mode, mode.label()).changed() {
-                                draft.set_anti_aliasing(aa, cvars);
+                                let _ = cvars.set("r_expAaMode", aa.cvar_value());
                             }
                         }
                     });
                 ui.end_row();
 
-                ui.label("Water Shader Quality (r_waterQuality)");
-                let mut water = draft.water_quality;
+                ui.label("CAS Sharpening (r_expSharpen)");
                 if ui
-                    .add(egui::Slider::new(&mut water, 0..=2).text("0=Classic .. 2=High"))
+                    .add(egui::Slider::new(&mut cfg.sharpen, 0.0..=1.0))
                     .changed()
                 {
-                    draft.set_water_quality(water, cvars);
+                    let _ = cvars.set("r_expSharpen", &format!("{:.2}", cfg.sharpen));
                 }
                 ui.end_row();
 
-                ui.label("GPU Particle Quality (r_particleQuality)");
-                let mut particle = draft.particle_quality;
+                ui.label("Curved Patch Tessellation (r_expPatchSubdivisions)");
+                let mut subdiv = i32::from(cfg.patch_subdivisions);
                 if ui
-                    .add(egui::Slider::new(&mut particle, 0..=3).text("0=Low .. 3=Ultra"))
+                    .add(
+                        egui::Slider::new(&mut subdiv, 0..=2)
+                            .text("0=Stock, 1=1.5x, 2=2x (map reload)"),
+                    )
                     .changed()
                 {
-                    draft.set_particle_quality(particle, cvars);
+                    let _ = cvars.set_i32("r_expPatchSubdivisions", subdiv);
                 }
                 ui.end_row();
             });
+    });
+
+    ui.add_space(6.0);
+
+    // 5. VFX & Cosmetic PBR Packs (#200, #202)
+    et_subwindow(ui, "VFX & COSMETIC PBR PACKS", |ui| {
+        egui::Grid::new("settings_vlab_vfx_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Soft Depth Particles (r_expSoftParticles)");
+                if ui
+                    .checkbox(
+                        &mut cfg.soft_particles,
+                        "Soft depth-feathered explosions & smoke (fairness-safe)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expSoftParticles", cfg.soft_particles);
+                }
+                ui.end_row();
+
+                ui.label("3D Brass Casings & Debris (r_expCombatDebris)");
+                if ui
+                    .checkbox(
+                        &mut cfg.combat_debris,
+                        "Cylinder brass shells & surface-matched impact debris",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expCombatDebris", cfg.combat_debris);
+                }
+                ui.end_row();
+
+                ui.label("Local PBR Sidecar Packs (r_expPbrSidecars)");
+                if ui
+                    .checkbox(
+                        &mut cfg.pbr_sidecars,
+                        "Load *_n/*_r/*_m/*_h from etgold_pbr/ (map reload)",
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set_bool("r_expPbrSidecars", cfg.pbr_sidecars);
+                }
+                ui.end_row();
+            });
+
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(format!(
+                "Sidecar folder (outside sv_pure 1): {}  — cosmetic normal/roughness/metallic/height only (original/CC0 packs).",
+                if diag.sidecar_dir.is_empty() {
+                    "<homepath>/etgold_pbr"
+                } else {
+                    diag.sidecar_dir.as_str()
+                }
+            ))
+            .size(10.5)
+            .color(egui_colors::TEXT_MUTED),
+        );
     });
 }
 
@@ -1148,7 +1672,7 @@ fn render_audio_tab(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: &mut Cv
                 }
                 ui.end_row();
 
-                ui.label("3. Music (s_musicvolume)");
+                ui.label("3. Music (s_musicVolume)");
                 if ui
                     .add(egui::Slider::new(&mut draft.music_volume, 0.0..=1.0))
                     .changed()
@@ -1208,7 +1732,7 @@ fn render_audio_tab(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: &mut Cv
                         });
                     egui::ComboBox::from_id_salt("settings_s_device_combo")
                         .selected_text(selected_label)
-                        .width(260.0)
+                        .width(ui.available_width().clamp(140.0, 260.0))
                         .show_ui(ui, |ui| {
                             for (val, label) in &draft.available_audio_devices {
                                 let selected = val.eq_ignore_ascii_case(&draft.audio_device);
@@ -1338,64 +1862,52 @@ fn render_controls_tab(
                 ui.add_space(4.0);
             }
 
-            egui::ScrollArea::vertical()
-                .id_salt("keybind_categories")
-                .max_height(260.0)
-                .show(ui, |ui| {
-                    for (category, actions) in KEYBIND_CATEGORIES {
-                        egui::CollapsingHeader::new(*category)
-                            .default_open(*category == "Move")
+            for (category, actions) in KEYBIND_CATEGORIES {
+                egui::CollapsingHeader::new(*category)
+                    .default_open(*category == "Move")
+                    .show(ui, |ui| {
+                        egui::Grid::new(format!("keybind_grid_{category}"))
+                            .num_columns(4)
+                            .striped(true)
+                            .spacing([14.0, 4.0])
                             .show(ui, |ui| {
-                                egui::Grid::new(format!("keybind_grid_{category}"))
-                                    .num_columns(4)
-                                    .striped(true)
-                                    .spacing([14.0, 4.0])
-                                    .show(ui, |ui| {
-                                        for &(label, command) in *actions {
-                                            ui.label(label);
-                                            let keys = keyboard_keys_for_command(binds, command);
-                                            for slot in 0..2 {
-                                                let listening =
-                                                    draft.listening_for_command.as_deref()
-                                                        == Some(command)
-                                                        && draft.listening_slot == slot;
-                                                let text = if listening {
-                                                    "...".to_owned()
-                                                } else {
-                                                    keys.get(slot)
-                                                        .map_or("---", |k| k.to_quake_name())
-                                                        .to_owned()
-                                                };
-                                                let resp =
-                                                    et_button(ui, &text, egui::vec2(92.0, 20.0))
-                                                        .on_hover_text(if slot == 0 {
-                                                            "Primary key: click, then press a key"
-                                                        } else {
-                                                            "Secondary key: click, then press a key"
-                                                        });
-                                                if resp.clicked() {
-                                                    draft.listening_for_command =
-                                                        Some(command.to_owned());
-                                                    draft.listening_slot = slot;
-                                                }
-                                            }
-                                            ui.add_enabled_ui(!keys.is_empty(), |ui| {
-                                                if et_cancel_button(
-                                                    ui,
-                                                    "CLEAR",
-                                                    egui::vec2(54.0, 20.0),
-                                                )
-                                                .clicked()
-                                                {
-                                                    clear_keyboard_command(binds, command);
-                                                }
+                                for &(label, command) in *actions {
+                                    ui.label(label);
+                                    let keys = keyboard_keys_for_command(binds, command);
+                                    for slot in 0..2 {
+                                        let listening = draft.listening_for_command.as_deref()
+                                            == Some(command)
+                                            && draft.listening_slot == slot;
+                                        let text = if listening {
+                                            "...".to_owned()
+                                        } else {
+                                            keys.get(slot)
+                                                .map_or("---", |k| k.to_quake_name())
+                                                .to_owned()
+                                        };
+                                        let resp = et_button(ui, &text, egui::vec2(92.0, 20.0))
+                                            .on_hover_text(if slot == 0 {
+                                                "Primary key: click, then press a key"
+                                            } else {
+                                                "Secondary key: click, then press a key"
                                             });
-                                            ui.end_row();
+                                        if resp.clicked() {
+                                            draft.listening_for_command = Some(command.to_owned());
+                                            draft.listening_slot = slot;
+                                        }
+                                    }
+                                    ui.add_enabled_ui(!keys.is_empty(), |ui| {
+                                        if et_cancel_button(ui, "CLEAR", egui::vec2(54.0, 20.0))
+                                            .clicked()
+                                        {
+                                            clear_keyboard_command(binds, command);
                                         }
                                     });
+                                    ui.end_row();
+                                }
                             });
-                    }
-                });
+                    });
+            }
         },
     );
     if reset_defaults {
@@ -1556,7 +2068,12 @@ fn render_hud_tab(ui: &mut egui::Ui, hud: &mut HudViewModel, cvars: &mut CvarReg
                 ui.end_row();
 
                 ui.label("Crosshair Color Preset");
-                ui.horizontal(|ui| {
+                let active_color_name = cvars
+                    .get_str("cg_crosshairColor")
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                ui.horizontal_wrapped(|ui| {
                     for (name, color) in [
                         ("Gold", Color::srgba_u8(0xd8, 0xae, 0x48, 235)),
                         ("Green", Color::srgba_u8(0x4e, 0xe0, 0x4e, 235)),
@@ -1564,9 +2081,15 @@ fn render_hud_tab(ui: &mut egui::Ui, hud: &mut HudViewModel, cvars: &mut CvarReg
                         ("Red", Color::srgba_u8(0xe8, 0x38, 0x30, 235)),
                         ("White", Color::srgba_u8(0xf4, 0xf2, 0xe8, 235)),
                     ] {
-                        if et_button(ui, name, egui::vec2(56.0, 20.0)).clicked() {
+                        let lower = name.to_ascii_lowercase();
+                        let selected = active_color_name == lower || hud.crosshair.color == color;
+                        let resp = if selected {
+                            et_primary_button(ui, name, egui::vec2(56.0, 20.0))
+                        } else {
+                            et_button(ui, name, egui::vec2(56.0, 20.0))
+                        };
+                        if resp.clicked() {
                             hud.crosshair.color = color;
-                            let lower = name.to_ascii_lowercase();
                             let _ = cvars.set("cg_crosshairColor", &lower);
                             let _ = cvars.set("cg_customCrosshairCrossColor", &lower);
                             let _ = cvars.set("cg_customCrosshairDotColor", &lower);
@@ -1607,9 +2130,10 @@ fn render_import_tab(
 
         ui.horizontal(|ui| {
             ui.label("Config File Path:");
+            let path_w = (ui.available_width() - 126.0).max(140.0);
             ui.add(
                 egui::TextEdit::singleline(&mut draft.import_path)
-                    .desired_width(340.0)
+                    .desired_width(path_w)
                     .hint_text("~/.etlegacy/etmain/profiles/<name>/etconfig.cfg"),
             );
             if et_button(ui, "LOAD & IMPORT", egui::vec2(116.0, 22.0)).clicked() {

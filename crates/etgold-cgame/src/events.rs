@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use etgold_net::{EntityState, MAX_PS_EVENTS, PlayerState, ProtocolProfile};
+use etgold_net::{EntityState, MAX_GENTITIES, MAX_PS_EVENTS, PlayerState, ProtocolProfile};
 use etgold_physics::{SURF_METAL, SURF_NOIMPACT, SURF_NOMARKS};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ use crate::engine_api::{
     CGameOutput, CGameVfxEvent, DecalKind, HudAlertChannel, PopupIcon, ScriptSpeakerAction,
     VfxKind,
 };
+use crate::objectives::PlayerInfo;
 use crate::weapons::WeaponId;
 
 /// Bitmask separating the toggle sequence bits (`0x300`) from the raw `entity_event_t` ID.
@@ -351,20 +352,33 @@ means_of_death! {
 pub struct EventContext<'a> {
     /// Sound configstring table (`CS_SOUNDS` offset 0..255 -> sound path).
     pub sound_table: &'a BTreeMap<usize, String>,
-    /// Player name lookup (`client_num -> display_name`).
-    pub player_names: &'a BTreeMap<i32, String>,
+    /// Connected players table (`client_num -> PlayerInfo`).
+    pub players: &'a BTreeMap<i32, PlayerInfo>,
     /// Current server timestamp in milliseconds.
     pub server_time_ms: i32,
 }
 
+type TempEventKey = (i32, i32, i32, i32);
+
+fn boxed_none_array<T: Copy, const N: usize>() -> Box<[Option<T>; N]> {
+    vec![None; N]
+        .into_boxed_slice()
+        .try_into()
+        .ok()
+        .expect("boxed array length matches MAX_GENTITIES")
+}
+
 /// Decodes W:ET entity and playerState events into structured [`CGameOutput`] commands while
 /// tracking sequence numbers to guarantee each event fires at most once across snapshots.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct EventDispatcher {
     profile: ProtocolProfile,
-    last_entity_single_event: HashMap<i32, i32>,
-    last_entity_sequence: HashMap<i32, i32>,
-    last_temp_event: HashMap<i32, (i32, i32, i32, i32)>,
+    last_entity_single_event: Box<[Option<i32>; MAX_GENTITIES]>,
+    extra_single_event: HashMap<i32, i32>,
+    last_entity_sequence: Box<[Option<i32>; MAX_GENTITIES]>,
+    extra_sequence: HashMap<i32, i32>,
+    last_temp_event: Box<[Option<TempEventKey>; MAX_GENTITIES]>,
+    extra_temp_event: HashMap<i32, TempEventKey>,
     /// Previous local playerstate event window (`ops` in `CG_CheckPlayerstateEvents`).
     last_ps: Option<PlayerEventWindow>,
     /// Events issued per predicted sequence (`cg.predictableEvents[MAX_PREDICTED_EVENTS]`).
@@ -375,6 +389,25 @@ pub struct EventDispatcher {
     player_event_log: Vec<(EntityEvent, i32)>,
     /// `EV_SHAKE` `(origin, radius)` seen since the last [`EventDispatcher::take_shakes`].
     shake_log: Vec<(Vec3, i32)>,
+}
+
+impl Default for EventDispatcher {
+    fn default() -> Self {
+        Self {
+            profile: ProtocolProfile::default(),
+            last_entity_single_event: boxed_none_array(),
+            extra_single_event: HashMap::new(),
+            last_entity_sequence: boxed_none_array(),
+            extra_sequence: HashMap::new(),
+            last_temp_event: boxed_none_array(),
+            extra_temp_event: HashMap::new(),
+            last_ps: None,
+            predictable_events: [0; MAX_PREDICTED_EVENTS],
+            issued_event_sequence: 0,
+            player_event_log: Vec::new(),
+            shake_log: Vec::new(),
+        }
+    }
 }
 
 /// Remembered predicted events (`MAX_PREDICTED_EVENTS`).
@@ -412,23 +445,26 @@ impl PlayerEventWindow {
 
 /// Predictable events of `ps` that must be (re)issued given the previous state `ops`
 /// (`CG_CheckPlayerstateEvents`): new sequence numbers, plus events the server (or a corrected
-/// prediction) changed inside the still-visible window. Returns `(sequence, event, parm)`.
+/// prediction) changed inside the still-visible window. Returns `(events, len)` where
+/// `events[..len]` holds `(sequence, event, parm)` without heap allocation.
 #[must_use]
 pub fn check_playerstate_events(
     ps: &PlayerEventWindow,
     ops: &PlayerEventWindow,
-) -> Vec<(i32, i32, i32)> {
+) -> ([(i32, i32, i32); MAX_PS_EVENTS], usize) {
     let max = MAX_PS_EVENTS as i32;
-    let mut out = Vec::new();
+    let mut out = [(0, 0, 0); MAX_PS_EVENTS];
+    let mut len = 0usize;
     for i in ps.event_sequence - max..ps.event_sequence {
         let slot = (i & (max - 1)) as usize;
         if i >= ops.event_sequence
             || (i > ops.event_sequence - max && ps.events[slot] != ops.events[slot])
         {
-            out.push((i, ps.events[slot], ps.event_parms[slot]));
+            out[len] = (i, ps.events[slot], ps.event_parms[slot]);
+            len += 1;
         }
     }
-    out
+    (out, len)
 }
 
 impl EventDispatcher {
@@ -459,14 +495,22 @@ impl EventDispatcher {
 
     /// Reset all tracked event sequence cursors (e.g. on level change).
     pub fn reset(&mut self) {
-        self.last_entity_single_event.clear();
-        self.last_entity_sequence.clear();
-        self.last_temp_event.clear();
+        self.last_entity_single_event.fill(None);
+        self.extra_single_event.clear();
+        self.last_entity_sequence.fill(None);
+        self.extra_sequence.clear();
+        self.last_temp_event.fill(None);
+        self.extra_temp_event.clear();
         self.last_ps = None;
         self.predictable_events = [0; MAX_PREDICTED_EVENTS];
         self.issued_event_sequence = 0;
         self.player_event_log.clear();
         self.shake_log.clear();
+    }
+
+    #[inline]
+    fn entity_slot(number: i32) -> Option<usize> {
+        usize::try_from(number).ok().filter(|&i| i < MAX_GENTITIES)
     }
 
     /// Drain the local playerstate events issued by [`Self::dispatch_player_events`]
@@ -511,6 +555,8 @@ impl EventDispatcher {
         ctx: &EventContext<'_>,
         out: &mut CGameOutput,
     ) {
+        let slot = Self::entity_slot(ent.number);
+
         // 0. Event-only temp entities (`G_TempEntity`): `eType = ET_EVENTS + event`, fired once
         //    (`CG_CheckEvents`). Obituaries, gibs, bullets etc. arrive this way.
         let et_events = et_events_base(self.profile);
@@ -521,35 +567,78 @@ impl EventDispatcher {
                 ent.other_entity_num,
                 ent.other_entity_num2,
             );
-            if self.last_temp_event.get(&ent.number) != Some(&key) {
-                self.last_temp_event.insert(ent.number, key);
+            let changed = match slot {
+                Some(idx) => {
+                    if self.last_temp_event[idx] != Some(key) {
+                        self.last_temp_event[idx] = Some(key);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => {
+                    if self.extra_temp_event.get(&ent.number) != Some(&key) {
+                        self.extra_temp_event.insert(ent.number, key);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if changed {
                 let ev = self.decode(ent.e_type - et_events);
                 self.note_entity_event(ev, ent, origin);
                 self.emit_event(ev, ent.event_parm, ent, origin, ctx, out);
             }
             return;
         }
-        self.last_temp_event.remove(&ent.number);
+        match slot {
+            Some(idx) => self.last_temp_event[idx] = None,
+            None => {
+                self.extra_temp_event.remove(&ent.number);
+            }
+        }
 
         // 1. Single-shot `ent.event` (uses EV_EVENT_BITS toggle bits to detect repeated events).
         if ent.event != 0 {
-            let prev = self.last_entity_single_event.get(&ent.number).copied();
-            if prev != Some(ent.event) {
-                self.last_entity_single_event.insert(ent.number, ent.event);
+            let changed = match slot {
+                Some(idx) => {
+                    if self.last_entity_single_event[idx] != Some(ent.event) {
+                        self.last_entity_single_event[idx] = Some(ent.event);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                None => {
+                    if self.extra_single_event.get(&ent.number).copied() != Some(ent.event) {
+                        self.extra_single_event.insert(ent.number, ent.event);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if changed {
                 let ev = self.decode(ent.event);
                 self.note_entity_event(ev, ent, origin);
                 self.emit_event(ev, ent.event_parm, ent, origin, ctx, out);
             }
         } else {
-            self.last_entity_single_event.remove(&ent.number);
+            match slot {
+                Some(idx) => self.last_entity_single_event[idx] = None,
+                None => {
+                    self.extra_single_event.remove(&ent.number);
+                }
+            }
         }
 
         // 2. Ring-buffered `ent.events[0..4]` tracked by `ent.event_sequence`.
-        let prev_seq = self
-            .last_entity_sequence
-            .get(&ent.number)
-            .copied()
-            .unwrap_or_else(|| (ent.event_sequence - MAX_PS_EVENTS as i32).max(0));
+        let prev_seq = match slot {
+            Some(idx) => self.last_entity_sequence[idx],
+            None => self.extra_sequence.get(&ent.number).copied(),
+        }
+        .unwrap_or_else(|| (ent.event_sequence - MAX_PS_EVENTS as i32).max(0));
 
         let start_seq = if ent.event_sequence - prev_seq > MAX_PS_EVENTS as i32 {
             ent.event_sequence - MAX_PS_EVENTS as i32
@@ -559,16 +648,20 @@ impl EventDispatcher {
 
         if ent.event_sequence > start_seq {
             for seq in start_seq..ent.event_sequence {
-                let slot = (seq as usize) & (MAX_PS_EVENTS - 1);
-                let raw = ent.events[slot];
+                let ring_slot = (seq as usize) & (MAX_PS_EVENTS - 1);
+                let raw = ent.events[ring_slot];
                 if raw != 0 {
                     let ev = self.decode(raw);
                     self.note_entity_event(ev, ent, origin);
-                    self.emit_event(ev, ent.event_parms[slot], ent, origin, ctx, out);
+                    self.emit_event(ev, ent.event_parms[ring_slot], ent, origin, ctx, out);
                 }
             }
-            self.last_entity_sequence
-                .insert(ent.number, ent.event_sequence);
+            match slot {
+                Some(idx) => self.last_entity_sequence[idx] = Some(ent.event_sequence),
+                None => {
+                    self.extra_sequence.insert(ent.number, ent.event_sequence);
+                }
+            }
         }
     }
 
@@ -601,7 +694,8 @@ impl EventDispatcher {
             ..EntityState::default()
         };
 
-        for (seq, raw, parm) in check_playerstate_events(&window, &ops) {
+        let (ps_events, len) = check_playerstate_events(&window, &ops);
+        for &(seq, raw, parm) in &ps_events[..len] {
             let slot = (seq as usize) & (MAX_PREDICTED_EVENTS - 1);
             self.predictable_events[slot] = raw;
             self.issued_event_sequence = self.issued_event_sequence.wrapping_add(1);
@@ -1077,17 +1171,17 @@ impl EventDispatcher {
                 let attacker = ent.other_entity_num2;
                 let means = MeansOfDeath::from_i32(parm);
                 let victim_name = ctx
-                    .player_names
+                    .players
                     .get(&victim)
-                    .cloned()
+                    .map(|p| p.clean_name.clone())
                     .unwrap_or_else(|| format!("Player {victim}"));
                 let is_world = !(0..64).contains(&attacker);
                 let is_suicide = !is_world && attacker == victim;
                 let attacker_client_num = if is_world { None } else { Some(attacker) };
                 let attacker_name = attacker_client_num.map(|a| {
-                    ctx.player_names
+                    ctx.players
                         .get(&a)
-                        .cloned()
+                        .map(|p| p.clean_name.clone())
                         .unwrap_or_else(|| format!("Player {a}"))
                 });
 
@@ -1786,18 +1880,40 @@ pub fn decode_byte_dir(dir_byte: i32) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classes::{PlayerClass, SK_NUM_SKILLS, Team};
+
+    fn test_player(client_num: i32, name: &str) -> PlayerInfo {
+        PlayerInfo {
+            client_num,
+            name: name.to_owned(),
+            clean_name: name.to_owned(),
+            team: Team::Allies,
+            class: PlayerClass::Soldier,
+            latched_class: PlayerClass::Soldier,
+            weapon: WeaponId::None,
+            latched_weapon: WeaponId::None,
+            rank: 0,
+            medals: 0,
+            skill_levels: [0; SK_NUM_SKILLS],
+            score: 0,
+            ping: 0,
+            disguised_name: None,
+            disguised_rank: 0,
+            fireteam_id: None,
+        }
+    }
 
     #[test]
     fn event_dispatcher_decodes_combat_sound_and_obituary_without_duplicates() {
         let mut dispatcher = EventDispatcher::new();
         let mut sound_table = BTreeMap::new();
         sound_table.insert(5, "sound/vo/axis/hq_dynamite_planted.wav".to_owned());
-        let mut player_names = BTreeMap::new();
-        player_names.insert(1, "Hans".to_owned());
-        player_names.insert(2, "Ryan".to_owned());
+        let mut players = BTreeMap::new();
+        players.insert(1, test_player(1, "Hans"));
+        players.insert(2, test_player(2, "Ryan"));
         let ctx = EventContext {
             sound_table: &sound_table,
-            player_names: &player_names,
+            players: &players,
             server_time_ms: 12_000,
         };
 
@@ -1841,11 +1957,11 @@ mod tests {
 
     fn names_ctx<'a>(
         sound_table: &'a BTreeMap<usize, String>,
-        player_names: &'a BTreeMap<i32, String>,
+        players: &'a BTreeMap<i32, PlayerInfo>,
     ) -> EventContext<'a> {
         EventContext {
             sound_table,
-            player_names,
+            players,
             server_time_ms: 34_000,
         }
     }
@@ -1857,8 +1973,8 @@ mod tests {
         assert_eq!(EntityEvent::from_raw(39 | 0x200), EntityEvent::FireWeapon);
 
         let sounds = BTreeMap::new();
-        let names = BTreeMap::new();
-        let ctx = names_ctx(&sounds, &names);
+        let players = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &players);
         let mut dispatcher = EventDispatcher::new();
         let ent = EntityState {
             number: 7,
@@ -1884,10 +2000,10 @@ mod tests {
         // eType = ET_EVENTS + EV_OBITUARY, otherEntityNum = victim, otherEntityNum2 = attacker,
         // eventParm = meansOfDeath_t.
         let sounds = BTreeMap::new();
-        let mut names = BTreeMap::new();
-        names.insert(3, "Victim".to_owned());
-        names.insert(9, "Attacker".to_owned());
-        let ctx = names_ctx(&sounds, &names);
+        let mut players = BTreeMap::new();
+        players.insert(3, test_player(3, "Victim"));
+        players.insert(9, test_player(9, "Attacker"));
+        let ctx = names_ctx(&sounds, &players);
 
         for (profile, et_events) in [
             (ProtocolProfile::EtLegacy, ET_EVENTS_LEGACY),
@@ -1977,28 +2093,27 @@ mod tests {
         // Predicted footstep (seq 0) and landing (seq 1).
         let ops = window(0, [0; 4]);
         let ps = window(2, [1, 16, 0, 0]);
-        assert_eq!(
-            check_playerstate_events(&ps, &ops),
-            vec![(0, 1, 0), (1, 16, 0)]
-        );
+        let (ev, len) = check_playerstate_events(&ps, &ops);
+        assert_eq!(&ev[..len], &[(0, 1, 0), (1, 16, 0)]);
 
         // Re-predicting the same commands from an older snapshot yields the same window:
         // nothing fires again.
-        assert!(check_playerstate_events(&ps, &ps).is_empty());
+        assert_eq!(check_playerstate_events(&ps, &ps).1, 0);
 
         // The server says seq 1 was a fall-damage landing instead: reissued once.
         let corrected = window(2, [1, 20, 0, 0]);
-        assert_eq!(check_playerstate_events(&corrected, &ps), vec![(1, 20, 0)]);
-        assert!(check_playerstate_events(&corrected, &corrected).is_empty());
+        let (ev, len) = check_playerstate_events(&corrected, &ps);
+        assert_eq!(&ev[..len], &[(1, 20, 0)]);
+        assert_eq!(check_playerstate_events(&corrected, &corrected).1, 0);
     }
 
     #[test]
     fn dispatcher_primes_on_first_state_and_counts_issued_events() {
         let sounds = BTreeMap::new();
-        let names = BTreeMap::new();
+        let players = BTreeMap::new();
         let ctx = EventContext {
             sound_table: &sounds,
-            player_names: &names,
+            players: &players,
             server_time_ms: 0,
         };
         let mut dispatcher = EventDispatcher::new();

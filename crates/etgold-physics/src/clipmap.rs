@@ -2,6 +2,8 @@
 //! `CM_PointContents`, `CM_TempBoxModel`), including ET's capsule traces (`capsule = qtrue`:
 //! `trap_TraceCapsule`, `trap_CM_CapsuleTrace`, `trap_CM_TransformedCapsuleTrace`).
 
+use std::cell::RefCell;
+
 use etgold_bsp::{BspMap, FaceType};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -122,13 +124,15 @@ struct ClipNode {
     children: [i32; 2],
 }
 
-/// Leaf node referencing brush and patch indices.
-#[derive(Debug, Clone, Default)]
+/// Leaf node referencing contiguous slices in [`ClipMap::leaf_brushes`] and [`ClipMap::leaf_patches`].
+#[derive(Debug, Clone, Copy, Default)]
 struct ClipLeaf {
     cluster: i32,
     area: i32,
-    brushes: Vec<usize>,
-    patches: Vec<usize>,
+    first_brush: u32,
+    num_brushes: u32,
+    first_patch: u32,
+    num_patches: u32,
 }
 
 /// Single side of a convex collision brush.
@@ -149,7 +153,7 @@ struct ClipBrush {
 }
 
 /// Worldspawn (`0`) or inline brush model (`1..`) collision entry.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 struct ClipModel {
     mins: Vec3,
     maxs: Vec3,
@@ -330,43 +334,66 @@ impl TraceWork {
     }
 }
 
-/// Small inline deduplication set avoiding per-trace heap allocations for typical traces.
-struct VisitedSet {
-    inline: [u32; 32],
-    len: usize,
-    overflow: Vec<u32>,
+/// Thread-local monotonic checkcount table replacing per-trace visited sets (`cm.checkcount`).
+struct TraceCheckCounts {
+    brush_checkcounts: Vec<u32>,
+    patch_checkcounts: Vec<u32>,
+    checkcount: u32,
 }
 
-impl VisitedSet {
-    #[inline]
-    fn new() -> Self {
+impl TraceCheckCounts {
+    const fn new() -> Self {
         Self {
-            inline: [0; 32],
-            len: 0,
-            overflow: Vec::new(),
+            brush_checkcounts: Vec::new(),
+            patch_checkcounts: Vec::new(),
+            checkcount: 0,
         }
     }
 
-    /// Insert `id`; returns `true` if newly inserted, `false` if already visited.
+    /// Advance the monotonic checkcount for a new trace, resetting tables on `u32` wraparound,
+    /// and ensure both tables cover `num_brushes` and `num_patches`.
     #[inline]
-    fn insert(&mut self, id: usize) -> bool {
-        let key = id as u32;
-        for &existing in &self.inline[..self.len] {
-            if existing == key {
-                return false;
-            }
+    fn begin_trace(&mut self, num_brushes: usize, num_patches: usize) -> u32 {
+        self.checkcount = self.checkcount.wrapping_add(1);
+        if self.checkcount == 0 {
+            self.brush_checkcounts.fill(0);
+            self.patch_checkcounts.fill(0);
+            self.checkcount = 1;
         }
-        if self.len < self.inline.len() {
-            self.inline[self.len] = key;
-            self.len += 1;
-            return true;
+        if self.brush_checkcounts.len() < num_brushes {
+            self.brush_checkcounts.resize(num_brushes, 0);
         }
-        if self.overflow.contains(&key) {
+        if self.patch_checkcounts.len() < num_patches {
+            self.patch_checkcounts.resize(num_patches, 0);
+        }
+        self.checkcount
+    }
+
+    /// Mark `brush_idx` as visited for `checkcount`; returns `true` on first visit.
+    #[inline]
+    fn mark_brush(&mut self, brush_idx: usize, checkcount: u32) -> bool {
+        let slot = &mut self.brush_checkcounts[brush_idx];
+        if *slot == checkcount {
             return false;
         }
-        self.overflow.push(key);
+        *slot = checkcount;
         true
     }
+
+    /// Mark `patch_idx` as visited for `checkcount`; returns `true` on first visit.
+    #[inline]
+    fn mark_patch(&mut self, patch_idx: usize, checkcount: u32) -> bool {
+        let slot = &mut self.patch_checkcounts[patch_idx];
+        if *slot == checkcount {
+            return false;
+        }
+        *slot = checkcount;
+        true
+    }
+}
+
+thread_local! {
+    static TRACE_CHECK_COUNTS: RefCell<TraceCheckCounts> = const { RefCell::new(TraceCheckCounts::new()) };
 }
 
 /// Native Z-up BSP collision map built from an [`etgold_bsp::BspMap`].
@@ -377,6 +404,8 @@ pub struct ClipMap {
     planes: Vec<ClipPlane>,
     nodes: Vec<ClipNode>,
     leaves: Vec<ClipLeaf>,
+    leaf_brushes: Vec<u32>,
+    leaf_patches: Vec<u32>,
     brushes: Vec<ClipBrush>,
     brush_sides: Vec<ClipBrushSide>,
     patches: Vec<PatchCollide>,
@@ -391,6 +420,8 @@ impl ClipMap {
             planes: Vec::new(),
             nodes: Vec::new(),
             leaves: Vec::new(),
+            leaf_brushes: Vec::new(),
+            leaf_patches: Vec::new(),
             brushes: Vec::new(),
             brush_sides: Vec::new(),
             patches: Vec::new(),
@@ -476,6 +507,7 @@ impl ClipMap {
         let _ = patch_subdivisions;
         let mut patches = Vec::new();
         let mut face_to_patch: Vec<Option<usize>> = vec![None; bsp.faces.len()];
+        let mut points: Vec<Vec3> = Vec::new();
 
         for (face_idx, face) in bsp.faces.iter().enumerate() {
             if face.face_type != FaceType::Patch {
@@ -507,7 +539,8 @@ impl ClipMap {
             else {
                 continue;
             };
-            let points: Vec<Vec3> = control_verts.iter().map(|v| v.position).collect();
+            points.clear();
+            points.extend(control_verts.iter().map(|v| v.position));
 
             if let Some(patch) =
                 PatchCollide::from_control_points(&points, width, height, contents, surface_flags)
@@ -518,12 +551,16 @@ impl ClipMap {
             }
         }
 
+        // Flatten per-leaf and per-model brush/patch indices into contiguous arrays.
+        let mut leaf_brushes: Vec<u32> = Vec::with_capacity(bsp.leaf_brushes.len());
+        let mut leaf_patches: Vec<u32> = Vec::new();
+
         // Populate BSP leaves with their referenced brushes and patches.
         let leaves: Vec<ClipLeaf> = bsp
             .leaves
             .iter()
             .map(|leaf| {
-                let mut leaf_brushes = Vec::new();
+                let first_brush = leaf_brushes.len() as u32;
                 if let (Ok(first), Ok(count)) = (
                     usize::try_from(leaf.first_leaf_brush),
                     usize::try_from(leaf.num_leaf_brushes),
@@ -533,12 +570,13 @@ impl ClipMap {
                         if let Ok(idx) = usize::try_from(raw_idx)
                             && idx < brushes.len()
                         {
-                            leaf_brushes.push(idx);
+                            leaf_brushes.push(idx as u32);
                         }
                     }
                 }
+                let num_brushes = (leaf_brushes.len() as u32) - first_brush;
 
-                let mut leaf_patches = Vec::new();
+                let first_patch = leaf_patches.len() as u32;
                 if let (Ok(first), Ok(count)) = (
                     usize::try_from(leaf.first_leaf_face),
                     usize::try_from(leaf.num_leaf_faces),
@@ -548,16 +586,19 @@ impl ClipMap {
                         if let Ok(face_idx) = usize::try_from(raw_face)
                             && let Some(Some(patch_idx)) = face_to_patch.get(face_idx)
                         {
-                            leaf_patches.push(*patch_idx);
+                            leaf_patches.push(*patch_idx as u32);
                         }
                     }
                 }
+                let num_patches = (leaf_patches.len() as u32) - first_patch;
 
                 ClipLeaf {
                     cluster: leaf.cluster,
                     area: leaf.area,
-                    brushes: leaf_brushes,
-                    patches: leaf_patches,
+                    first_brush,
+                    num_brushes,
+                    first_patch,
+                    num_patches,
                 }
             })
             .collect();
@@ -567,26 +608,28 @@ impl ClipMap {
             .models
             .iter()
             .map(|m| {
-                let mut model_brushes = Vec::new();
+                let first_brush = leaf_brushes.len() as u32;
                 if let (Ok(first), Ok(count)) = (
                     usize::try_from(m.first_brush),
                     usize::try_from(m.num_brushes),
                 ) {
                     let end = first.saturating_add(count).min(brushes.len());
-                    model_brushes.extend(first..end);
+                    leaf_brushes.extend((first..end).map(|idx| idx as u32));
                 }
+                let num_brushes = (leaf_brushes.len() as u32) - first_brush;
 
-                let mut model_patches = Vec::new();
+                let first_patch = leaf_patches.len() as u32;
                 if let (Ok(first), Ok(count)) =
                     (usize::try_from(m.first_face), usize::try_from(m.num_faces))
                 {
                     let end = first.saturating_add(count).min(face_to_patch.len());
                     for slot in &face_to_patch[first..end] {
                         if let Some(patch_idx) = *slot {
-                            model_patches.push(patch_idx);
+                            leaf_patches.push(patch_idx as u32);
                         }
                     }
                 }
+                let num_patches = (leaf_patches.len() as u32) - first_patch;
 
                 ClipModel {
                     mins: m.mins,
@@ -594,8 +637,10 @@ impl ClipMap {
                     leaf: ClipLeaf {
                         cluster: -1,
                         area: -1,
-                        brushes: model_brushes,
-                        patches: model_patches,
+                        first_brush,
+                        num_brushes,
+                        first_patch,
+                        num_patches,
                     },
                 }
             })
@@ -615,6 +660,8 @@ impl ClipMap {
             planes,
             nodes,
             leaves,
+            leaf_brushes,
+            leaf_patches,
             brushes,
             brush_sides,
             patches,
@@ -736,72 +783,68 @@ impl ClipMap {
         };
         let tw = TraceWork::with_sphere(tw_start, tw_end, size_mins, size_maxs, brush_mask, sphere);
 
-        let mut visited_brushes = VisitedSet::new();
-        let mut visited_patches = VisitedSet::new();
         let is_position_test = start == end;
 
-        if model_idx > 0 {
-            if let Some(model) = self.models.get(model_idx) {
+        TRACE_CHECK_COUNTS.with_borrow_mut(|check_counts| {
+            let checkcount = check_counts.begin_trace(self.brushes.len(), self.patches.len());
+
+            if model_idx > 0 {
+                if let Some(model) = self.models.get(model_idx) {
+                    if is_position_test {
+                        self.position_test_leaf(
+                            &model.leaf,
+                            &tw,
+                            &mut trace,
+                            check_counts,
+                            checkcount,
+                        );
+                    } else {
+                        self.trace_through_leaf(
+                            &model.leaf,
+                            &tw,
+                            &mut trace,
+                            check_counts,
+                            checkcount,
+                        );
+                    }
+                }
+            } else if !self.nodes.is_empty() {
                 if is_position_test {
-                    self.position_test_leaf(
-                        &model.leaf,
+                    self.position_test_tree(0, &tw, &mut trace, check_counts, checkcount);
+                } else {
+                    self.trace_through_tree(
+                        0,
+                        0.0,
+                        1.0,
+                        tw.start,
+                        tw.end,
                         &tw,
                         &mut trace,
-                        &mut visited_brushes,
-                        &mut visited_patches,
+                        check_counts,
+                        checkcount,
+                    );
+                }
+            } else if let Some(model0) = self.models.first() {
+                // Fallback for degenerate maps without BSP nodes.
+                if is_position_test {
+                    self.position_test_leaf(
+                        &model0.leaf,
+                        &tw,
+                        &mut trace,
+                        check_counts,
+                        checkcount,
                     );
                 } else {
                     self.trace_through_leaf(
-                        &model.leaf,
+                        &model0.leaf,
                         &tw,
                         &mut trace,
-                        &mut visited_brushes,
-                        &mut visited_patches,
+                        check_counts,
+                        checkcount,
                     );
                 }
             }
-        } else if !self.nodes.is_empty() {
-            if is_position_test {
-                self.position_test_tree(
-                    0,
-                    &tw,
-                    &mut trace,
-                    &mut visited_brushes,
-                    &mut visited_patches,
-                );
-            } else {
-                self.trace_through_tree(
-                    0,
-                    0.0,
-                    1.0,
-                    tw.start,
-                    tw.end,
-                    &tw,
-                    &mut trace,
-                    &mut visited_brushes,
-                    &mut visited_patches,
-                );
-            }
-        } else if let Some(model0) = self.models.first() {
-            // Fallback for degenerate maps without BSP nodes.
-            if is_position_test {
-                self.position_test_leaf(
-                    &model0.leaf,
-                    &tw,
-                    &mut trace,
-                    &mut visited_brushes,
-                    &mut visited_patches,
-                );
-            } else {
-                self.trace_through_leaf(
-                    &model0.leaf,
-                    &tw,
-                    &mut trace,
-                    &mut visited_brushes,
-                    &mut visited_patches,
-                );
-            }
-        }
+        });
 
         if trace.fraction == 1.0 {
             trace.end_pos = end;
@@ -875,15 +918,55 @@ impl ClipMap {
         angles_deg: Vec3,
         capsule: bool,
     ) -> TraceResult {
+        if brush_mask == 0 {
+            return TraceResult::clear(end);
+        }
+
         // Shift into symmetric box space around the model's world origin.
         let offset = (mins + maxs) * 0.5;
         let sym_mins = mins - offset;
         let sym_maxs = maxs - offset;
 
+        let rotated = angles_deg != Vec3::ZERO;
+
+        // Conservative world-space AABB broadphase check before computing rotation basis & trace.
+        if model_idx > 0 {
+            let Some(model) = self.models.get(model_idx) else {
+                return TraceResult::clear(end);
+            };
+            if model.mins.cmple(model.maxs).all() {
+                let (model_wmins, model_wmaxs) =
+                    conservative_model_world_bounds(model.mins, model.maxs, origin, angles_deg);
+                let start_c = start + offset;
+                let end_c = end + offset;
+                let pad = Vec3::splat(1.0 + RADIUS_EPSILON);
+                let trace_ext = if rotated {
+                    Vec3::splat(sym_mins.abs().max(sym_maxs.abs()).length()) + pad
+                } else {
+                    let mut ext = sym_mins.abs().max(sym_maxs.abs());
+                    if capsule {
+                        let s = TraceSphere::from_symmetric_size(sym_maxs);
+                        ext = ext.max(Vec3::new(s.radius, s.radius, s.half_height));
+                    }
+                    ext + pad
+                };
+                let trace_mins = start_c.min(end_c) - trace_ext;
+                let trace_maxs = start_c.max(end_c) + trace_ext;
+                if trace_maxs.x < model_wmins.x
+                    || trace_mins.x > model_wmaxs.x
+                    || trace_maxs.y < model_wmins.y
+                    || trace_mins.y > model_wmaxs.y
+                    || trace_maxs.z < model_wmins.z
+                    || trace_mins.z > model_wmaxs.z
+                {
+                    return TraceResult::clear(end);
+                }
+            }
+        }
+
         let rel_start = start + offset - origin;
         let rel_end = end + offset - origin;
 
-        let rotated = angles_deg != Vec3::ZERO;
         let (forward, left, up) = if rotated {
             let (fwd, right, up) = angle_vectors(angles_deg);
             (fwd, -right, up)
@@ -981,6 +1064,26 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
     ) -> u32 {
+        if model_idx > 0 {
+            let Some(model) = self.models.get(model_idx) else {
+                return 0;
+            };
+            if model.mins.cmple(model.maxs).all() {
+                let (wmin, wmax) =
+                    conservative_model_world_bounds(model.mins, model.maxs, origin, angles_deg);
+                let pad = 1.0 + RADIUS_EPSILON;
+                if point.x < wmin.x - pad
+                    || point.x > wmax.x + pad
+                    || point.y < wmin.y - pad
+                    || point.y > wmax.y + pad
+                    || point.z < wmin.z - pad
+                    || point.z > wmax.z + pad
+                {
+                    return 0;
+                }
+            }
+        }
+
         let rel = point - origin;
         let local = if angles_deg != Vec3::ZERO {
             let (fwd, right, up) = angle_vectors(angles_deg);
@@ -1298,9 +1401,24 @@ impl ClipMap {
         None
     }
 
+    #[inline]
+    fn leaf_brush_slice(&self, leaf: &ClipLeaf) -> &[u32] {
+        let start = leaf.first_brush as usize;
+        let end = start + leaf.num_brushes as usize;
+        &self.leaf_brushes[start..end]
+    }
+
+    #[inline]
+    fn leaf_patch_slice(&self, leaf: &ClipLeaf) -> &[u32] {
+        let start = leaf.first_patch as usize;
+        let end = start + leaf.num_patches as usize;
+        &self.leaf_patches[start..end]
+    }
+
     fn leaf_point_contents(&self, leaf: &ClipLeaf, point: Vec3) -> u32 {
         let mut contents = 0_u32;
-        for &brush_idx in &leaf.brushes {
+        for &raw_idx in self.leaf_brush_slice(leaf) {
+            let brush_idx = raw_idx as usize;
             let Some(brush) = self.brushes.get(brush_idx) else {
                 continue;
             };
@@ -1346,8 +1464,8 @@ impl ClipMap {
         p2: Vec3,
         tw: &TraceWork,
         trace: &mut TraceResult,
-        visited_brushes: &mut VisitedSet,
-        visited_patches: &mut VisitedSet,
+        check_counts: &mut TraceCheckCounts,
+        checkcount: u32,
     ) {
         if trace.fraction <= p1f {
             return;
@@ -1356,7 +1474,7 @@ impl ClipMap {
         if num < 0 {
             let leaf_idx = (!num) as usize;
             if let Some(leaf) = self.leaves.get(leaf_idx) {
-                self.trace_through_leaf(leaf, tw, trace, visited_brushes, visited_patches);
+                self.trace_through_leaf(leaf, tw, trace, check_counts, checkcount);
             }
             return;
         }
@@ -1392,8 +1510,8 @@ impl ClipMap {
                 p2,
                 tw,
                 trace,
-                visited_brushes,
-                visited_patches,
+                check_counts,
+                checkcount,
             );
             return;
         }
@@ -1406,8 +1524,8 @@ impl ClipMap {
                 p2,
                 tw,
                 trace,
-                visited_brushes,
-                visited_patches,
+                check_counts,
+                checkcount,
             );
             return;
         }
@@ -1448,8 +1566,8 @@ impl ClipMap {
             mid,
             tw,
             trace,
-            visited_brushes,
-            visited_patches,
+            check_counts,
+            checkcount,
         );
 
         let midf2 = p1f + (p2f - p1f) * frac2;
@@ -1466,8 +1584,8 @@ impl ClipMap {
             p2,
             tw,
             trace,
-            visited_brushes,
-            visited_patches,
+            check_counts,
+            checkcount,
         );
     }
 
@@ -1476,8 +1594,8 @@ impl ClipMap {
         num: i32,
         tw: &TraceWork,
         trace: &mut TraceResult,
-        visited_brushes: &mut VisitedSet,
-        visited_patches: &mut VisitedSet,
+        check_counts: &mut TraceCheckCounts,
+        checkcount: u32,
     ) {
         if trace.all_solid {
             return;
@@ -1486,7 +1604,7 @@ impl ClipMap {
         if num < 0 {
             let leaf_idx = (!num) as usize;
             if let Some(leaf) = self.leaves.get(leaf_idx) {
-                self.position_test_leaf(leaf, tw, trace, visited_brushes, visited_patches);
+                self.position_test_leaf(leaf, tw, trace, check_counts, checkcount);
             }
             return;
         }
@@ -1508,22 +1626,10 @@ impl ClipMap {
         };
 
         if dist >= -offset - 1.0 {
-            self.position_test_tree(
-                node.children[0],
-                tw,
-                trace,
-                visited_brushes,
-                visited_patches,
-            );
+            self.position_test_tree(node.children[0], tw, trace, check_counts, checkcount);
         }
         if !trace.all_solid && dist <= offset + 1.0 {
-            self.position_test_tree(
-                node.children[1],
-                tw,
-                trace,
-                visited_brushes,
-                visited_patches,
-            );
+            self.position_test_tree(node.children[1], tw, trace, check_counts, checkcount);
         }
     }
 
@@ -1532,17 +1638,18 @@ impl ClipMap {
         leaf: &ClipLeaf,
         tw: &TraceWork,
         trace: &mut TraceResult,
-        visited_brushes: &mut VisitedSet,
-        visited_patches: &mut VisitedSet,
+        check_counts: &mut TraceCheckCounts,
+        checkcount: u32,
     ) {
-        for &brush_idx in &leaf.brushes {
-            if !visited_brushes.insert(brush_idx) {
-                continue;
-            }
+        for &raw_idx in self.leaf_brush_slice(leaf) {
+            let brush_idx = raw_idx as usize;
             let Some(brush) = self.brushes.get(brush_idx) else {
                 continue;
             };
             if (brush.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            if !check_counts.mark_brush(brush_idx, checkcount) {
                 continue;
             }
             self.trace_through_brush(brush, tw, trace);
@@ -1551,14 +1658,15 @@ impl ClipMap {
             }
         }
 
-        for &patch_idx in &leaf.patches {
-            if !visited_patches.insert(patch_idx) {
-                continue;
-            }
+        for &raw_idx in self.leaf_patch_slice(leaf) {
+            let patch_idx = raw_idx as usize;
             let Some(patch) = self.patches.get(patch_idx) else {
                 continue;
             };
             if (patch.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            if !check_counts.mark_patch(patch_idx, checkcount) {
                 continue;
             }
             patch.trace(tw, trace);
@@ -1573,17 +1681,18 @@ impl ClipMap {
         leaf: &ClipLeaf,
         tw: &TraceWork,
         trace: &mut TraceResult,
-        visited_brushes: &mut VisitedSet,
-        visited_patches: &mut VisitedSet,
+        check_counts: &mut TraceCheckCounts,
+        checkcount: u32,
     ) {
-        for &brush_idx in &leaf.brushes {
-            if !visited_brushes.insert(brush_idx) {
-                continue;
-            }
+        for &raw_idx in self.leaf_brush_slice(leaf) {
+            let brush_idx = raw_idx as usize;
             let Some(brush) = self.brushes.get(brush_idx) else {
                 continue;
             };
             if (brush.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            if !check_counts.mark_brush(brush_idx, checkcount) {
                 continue;
             }
             self.test_box_in_brush(brush, tw, trace);
@@ -1592,14 +1701,15 @@ impl ClipMap {
             }
         }
 
-        for &patch_idx in &leaf.patches {
-            if !visited_patches.insert(patch_idx) {
-                continue;
-            }
+        for &raw_idx in self.leaf_patch_slice(leaf) {
+            let patch_idx = raw_idx as usize;
             let Some(patch) = self.patches.get(patch_idx) else {
                 continue;
             };
             if (patch.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            if !check_counts.mark_patch(patch_idx, checkcount) {
                 continue;
             }
             patch.position_test(tw, trace);
@@ -1729,6 +1839,27 @@ impl ClipMap {
             trace.surface_flags = hit_surface_flags;
             trace.contents = brush.contents;
         }
+    }
+}
+
+/// Compute a conservative world-space AABB `(mins, maxs)` for an inline model with local bounds
+/// `[model_mins, model_maxs]` placed at `origin` with Euler angles `angles_deg`.
+///
+/// When rotated (`angles_deg != Vec3::ZERO`), uses the `RadiusFromBounds` bounding-sphere radius
+/// around `origin` so arbitrary rotations about the model's local origin are always enclosed.
+#[inline]
+pub(crate) fn conservative_model_world_bounds(
+    model_mins: Vec3,
+    model_maxs: Vec3,
+    origin: Vec3,
+    angles_deg: Vec3,
+) -> (Vec3, Vec3) {
+    if angles_deg == Vec3::ZERO {
+        (origin + model_mins, origin + model_maxs)
+    } else {
+        let radius = model_mins.abs().max(model_maxs.abs()).length();
+        let ext = Vec3::splat(radius);
+        (origin - ext, origin + ext)
     }
 }
 

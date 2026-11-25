@@ -20,11 +20,11 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 
-use bevy::asset::{AssetId, RenderAssetUsages};
+use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, EguiTextureHandle, egui};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use bevy_seedling::context::SampleRate;
 use bevy_seedling::firewheel::sample_resource::{SampleResource, SampleResourceInfo};
 use bevy_seedling::prelude::{AudioSample, SamplePlayer, Volume as SeedlingVolume};
@@ -36,8 +36,11 @@ use crate::audio::buses::EffectsBusPool;
 use crate::audio::{MENU_MUSIC_TRACK, MusicCommand, is_menu_music_screen};
 use crate::cmd::{CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::config::ConfigState;
-use crate::render::{MapVfsResource, Q3EnhancedMaterial, Q3MaterialAnimations};
+use crate::render::{
+    MapVfsResource, Q3EnhancedExtension, Q3EnhancedMaterial, Q3MaterialAnimations,
+};
 use crate::ui::menu_backdrop::MenuFadeTrigger;
+use crate::ui::vfs_assets::register_egui_image;
 use crate::ui::{ConsoleState, CvarStore, UiOverlays, UiScreen};
 
 /// RoQ file magic / signature chunk ID (`0x1084`).
@@ -476,18 +479,7 @@ impl RoqDecoder {
                     };
                     match code {
                         0 => {
-                            // ROQ_ID_MOT: skip (copy 8×8 from prev_frame).
-                            copy_block(
-                                &self.prev_frame,
-                                &mut self.curr_frame,
-                                width,
-                                height,
-                                x as isize,
-                                y as isize,
-                                x,
-                                y,
-                                8,
-                            );
+                            // ROQ_ID_MOT: skip (`curr_frame` already starts as a copy of `prev_frame`).
                         }
                         1 => {
                             // ROQ_ID_FCC: motion-compensated 8×8 copy from prev_frame.
@@ -533,17 +525,7 @@ impl RoqDecoder {
                                 };
                                 match sub_code {
                                     0 => {
-                                        copy_block(
-                                            &self.prev_frame,
-                                            &mut self.curr_frame,
-                                            width,
-                                            height,
-                                            sx as isize,
-                                            sy as isize,
-                                            sx,
-                                            sy,
-                                            4,
-                                        );
+                                        // ROQ_ID_MOT: skip (`curr_frame` already starts as a copy of `prev_frame`).
                                     }
                                     1 => {
                                         let Some(arg) = reader.next_u8() else {
@@ -703,6 +685,27 @@ fn copy_block(
     size: usize,
 ) {
     if width == 0 || height == 0 {
+        return;
+    }
+    let total_bytes = width * height * 4;
+    if src_x >= 0
+        && src_y >= 0
+        && (src_x as usize) + size <= width
+        && (src_y as usize) + size <= height
+        && dst_x + size <= width
+        && dst_y + size <= height
+        && src.len() >= total_bytes
+        && dst.len() >= total_bytes
+    {
+        let sx = src_x as usize;
+        let sy = src_y as usize;
+        let row_bytes = size * 4;
+        let stride = width * 4;
+        for dy in 0..size {
+            let s_off = (sy + dy) * stride + sx * 4;
+            let d_off = (dst_y + dy) * stride + dst_x * 4;
+            dst[d_off..d_off + row_bytes].copy_from_slice(&src[s_off..s_off + row_bytes]);
+        }
         return;
     }
     let max_x = (width - 1) as isize;
@@ -1584,7 +1587,7 @@ fn render_cinematic_overlay_system(mut contexts: EguiContexts, state: Res<Cinema
     let Some(active) = state.active.as_ref() else {
         return;
     };
-    let tex_id = contexts.add_image(EguiTextureHandle::Strong(active.image_handle.clone()));
+    let tex_id = register_egui_image(&mut contexts, &active.image_handle);
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
@@ -1625,6 +1628,15 @@ fn render_cinematic_overlay_system(mut contexts: EguiContexts, state: Res<Cinema
         });
 }
 
+fn layer_texture(ext: &Q3EnhancedExtension, index: usize) -> Option<&Option<Handle<Image>>> {
+    match index {
+        0 => Some(&ext.layer0_texture),
+        1 => Some(&ext.layer1_texture),
+        2 => Some(&ext.layer2_texture),
+        _ => None,
+    }
+}
+
 /// Streams decoded RoQ frames into dynamic Bevy [`Image`] handles for every `Q3EnhancedMaterial`
 /// stage declaring `MapSource::VideoMap`.
 #[allow(clippy::too_many_arguments)]
@@ -1636,46 +1648,68 @@ fn update_video_map_streams_system(
     mut images: ResMut<Assets<Image>>,
     animations: Option<Res<Q3MaterialAnimations>>,
     mut materials: Option<ResMut<Assets<Q3EnhancedMaterial>>>,
+    mut scanned_once: Local<bool>,
 ) {
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if vfs_ptr != streams.vfs_ptr {
+    let vfs_changed = vfs_ptr != streams.vfs_ptr;
+    let should_scan = animations
+        .as_ref()
+        .is_some_and(|a| !*scanned_once || a.is_changed() || vfs_changed);
+
+    if !vfs_changed && !should_scan && streams.streams.is_empty() {
+        return;
+    }
+
+    if vfs_changed {
         streams.vfs_ptr = vfs_ptr;
         streams.missing.clear();
     }
 
-    if let (Some(anims), Some(mats)) = (animations.as_deref(), materials.as_deref_mut()) {
+    if should_scan
+        && let (Some(anims), Some(mats)) = (animations.as_deref(), materials.as_deref_mut())
+    {
+        *scanned_once = true;
         let vfs_ref = vfs.as_deref().map(|v| v.vfs.as_ref());
-        type VideoBinding = (
-            AssetId<Q3EnhancedMaterial>,
-            Option<String>,
-            Vec<(usize, String)>,
-        );
-        let pending: Vec<VideoBinding> = anims
-            .entries
-            .iter()
-            .filter_map(|(&id, anim)| {
-                let base_video = anim.base.video_map.clone();
-                let layer_videos: Vec<(usize, String)> = anim
-                    .layers
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, l)| l.video_map.clone().map(|p| (idx, p)))
-                    .collect();
-                if base_video.is_some() || !layer_videos.is_empty() {
-                    Some((id, base_video, layer_videos))
-                } else {
-                    None
+        for (&id, anim) in &anims.entries {
+            let has_base = anim.base.video_map.is_some();
+            let has_layers = anim.layers.iter().any(|l| l.video_map.is_some());
+            if !has_base && !has_layers {
+                continue;
+            }
+            let base_handle = anim
+                .base
+                .video_map
+                .as_deref()
+                .and_then(|path| streams.get_or_open(path, vfs_ref, &cvars.0, &mut images));
+            let mut layer_handles: [Option<Handle<Image>>; 3] = [None, None, None];
+            for (idx, layer) in anim.layers.iter().enumerate().take(3) {
+                if let Some(path) = layer.video_map.as_deref() {
+                    layer_handles[idx] = streams.get_or_open(path, vfs_ref, &cvars.0, &mut images);
                 }
-            })
-            .collect();
+            }
 
-        for (id, base_video, layer_videos) in pending {
+            // Inspect immutably first so `Assets<Q3EnhancedMaterial>` is not marked modified
+            // unless a texture slot actually changes.
+            let needs_update = mats.get(id).is_some_and(|mat| {
+                let base_dirty = base_handle.as_ref().is_some_and(|h| {
+                    mat.base.base_color_texture.as_ref() != Some(h)
+                        || (mat.base.emissive_texture.is_some()
+                            && mat.base.emissive_texture.as_ref() != Some(h))
+                });
+                let layer_dirty = layer_handles.iter().enumerate().any(|(idx, handle)| {
+                    handle.as_ref().is_some_and(|h| {
+                        layer_texture(&mat.extension, idx).and_then(Option::as_ref) != Some(h)
+                    })
+                });
+                base_dirty || layer_dirty
+            });
+            if !needs_update {
+                continue;
+            }
             let Some(mut mat) = mats.get_mut(id) else {
                 continue;
             };
-            if let Some(path) = base_video
-                && let Some(handle) = streams.get_or_open(&path, vfs_ref, &cvars.0, &mut images)
-            {
+            if let Some(handle) = base_handle {
                 if mat.base.base_color_texture.as_ref() != Some(&handle) {
                     mat.base.base_color_texture = Some(handle.clone());
                 }
@@ -1685,8 +1719,8 @@ fn update_video_map_streams_system(
                     mat.base.emissive_texture = Some(handle);
                 }
             }
-            for (idx, path) in layer_videos {
-                if let Some(handle) = streams.get_or_open(&path, vfs_ref, &cvars.0, &mut images)
+            for (idx, handle) in layer_handles.into_iter().enumerate() {
+                if let Some(handle) = handle
                     && let Some(slot) = mat.extension.layer_texture_mut(idx)
                     && slot.as_ref() != Some(&handle)
                 {
@@ -1696,7 +1730,9 @@ fn update_video_map_streams_system(
         }
     }
 
-    streams.tick_all(time.delta_secs(), &mut images);
+    if !streams.streams.is_empty() {
+        streams.tick_all(time.delta_secs(), &mut images);
+    }
 }
 
 #[cfg(test)]

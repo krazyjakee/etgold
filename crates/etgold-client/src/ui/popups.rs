@@ -22,7 +22,7 @@ use crate::ui::hud::{HudAnchor, HudRoot, HudSized, spawn_quake_text};
 use crate::ui::hud_layout::HudComponentTag;
 use crate::ui::state::{
     BigPopupKind, BigPopupRequest, CvarStore, HudViewModel, ObituaryInfo, PopupKind, PopupRequest,
-    XpGainRequest,
+    UiScreen, XpGainRequest,
 };
 use crate::ui::vfs_assets::{UiVfsImages, load_vfs_image, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
@@ -786,12 +786,70 @@ fn spawn_popup_roots_system(mut commands: Commands, root: Query<Entity, With<Hud
     });
 }
 
+#[derive(Default)]
+struct PopupLaneCache {
+    /// Ordered item keys (matching spawned child order) and quantized fade alpha (`0..=16`).
+    entries: Vec<(u64, u8)>,
+    scroll_down: bool,
+}
+
+impl PopupLaneCache {
+    fn same_items(&self, next: &[(u64, u8)], scroll_down: bool) -> bool {
+        self.scroll_down == scroll_down
+            && self.entries.len() == next.len()
+            && self
+                .entries
+                .iter()
+                .zip(next.iter())
+                .all(|((a, _), (b, _))| a == b)
+    }
+}
+
+fn apply_popup_alpha_recursive(
+    entity: Entity,
+    alpha: f32,
+    children_q: &Query<&Children>,
+    visuals_q: &mut Query<(
+        Option<&mut TextColor>,
+        Option<&mut TextShadow>,
+        Option<&mut ImageNode>,
+    )>,
+) {
+    if let Ok((text_color, shadow, image)) = visuals_q.get_mut(entity) {
+        if let Some(mut tc) = text_color {
+            let next = tc.0.with_alpha(alpha);
+            if tc.0 != next {
+                tc.0 = next;
+            }
+        }
+        if let Some(mut sh) = shadow {
+            let next = sh.color.with_alpha(0.8 * alpha);
+            if sh.color != next {
+                sh.color = next;
+            }
+        }
+        if let Some(mut img) = image {
+            let next = img.color.with_alpha(alpha);
+            if img.color != next {
+                img.color = next;
+            }
+        }
+    }
+    if let Ok(children) = children_q.get(entity) {
+        let list: &[Entity] = children;
+        for &child in list {
+            apply_popup_alpha_recursive(child, alpha, children_q, visuals_q);
+        }
+    }
+}
+
 /// Drains the bridge queues, applies filters and timing, plays big-popup sounds and rebuilds the
-/// three popup components when their content or fade step changes.
+/// three popup components when their content changes (updating fade alpha in-place).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_popups_system(
     mut commands: Commands,
     time: Res<Time>,
+    screen: Option<Res<State<UiScreen>>>,
     cvars: Res<CvarStore>,
     mut hud: ResMut<HudViewModel>,
     mut state: ResMut<PopupState>,
@@ -799,8 +857,32 @@ fn update_popups_system(
     mut stack_root: Query<(Entity, &mut Node), (With<PopupStackRoot>, Without<XpGainRoot>)>,
     big_root: Query<Entity, With<BigPopupRoot>>,
     mut xp_root: Query<(Entity, &mut Node), (With<XpGainRoot>, Without<PopupStackRoot>)>,
-    mut last: Local<[Vec<(u64, u8)>; 3]>,
+    children_q: Query<&Children>,
+    mut visuals_q: Query<(
+        Option<&mut TextColor>,
+        Option<&mut TextShadow>,
+        Option<&mut ImageNode>,
+    )>,
+    mut last: Local<[PopupLaneCache; 3]>,
 ) {
+    if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
+        return;
+    }
+
+    let has_incoming = !hud.feedback.popups.is_empty()
+        || !hud.feedback.big_popups.is_empty()
+        || !hud.feedback.xp_gains.is_empty();
+    let has_active = !state.stack.shown.is_empty()
+        || !state.stack.waiting.is_empty()
+        || state.big.current.is_some()
+        || !state.big.queue.is_empty()
+        || !state.xp.shown.is_empty()
+        || !state.xp.waiting.is_empty();
+    let has_rendered = last.iter().any(|l| !l.entries.is_empty());
+    if !has_incoming && !has_active && !has_rendered {
+        return;
+    }
+
     let now = time.elapsed_secs_f64() * 1000.0;
     let filter = cvars
         .0
@@ -826,50 +908,52 @@ fn update_popups_system(
         [200, 1000, 250],
     );
 
-    let fb = &mut hud.feedback;
-    let state = &mut *state;
-    for req in fb.popups.drain(..) {
-        let line = match req {
-            PopupRequest::Message { kind, text } => {
-                (!kind_filtered(kind, filter)).then(|| PopupLine {
-                    icon: Some(
-                        match kind {
-                            PopupKind::Connect => "gfx/hud/pm_radiogreendot",
-                            PopupKind::Mission => "sprites/objective",
-                            _ => "",
-                        }
-                        .to_owned(),
-                    )
-                    .filter(|s| !s.is_empty()),
-                    text,
-                    weapon_icon: None,
-                    text2: String::new(),
-                })
-            }
-            PopupRequest::Obituary(ob) => {
-                if obituary_filtered(&ob, filter) {
-                    None
-                } else {
-                    obituary_line(&ob, filter)
-                }
-            }
-        };
-        if let Some(line) = line {
-            state.stack.push(line, now, &pm_timing);
-        }
-    }
     let mut new_big = Vec::new();
-    for req in fb.big_popups.drain(..) {
-        let filtered = match req.kind {
-            BigPopupKind::Rank => big_filter & POPUP_BIG_FILTER_RANK != 0,
-            BigPopupKind::Skill => big_filter & POPUP_BIG_FILTER_SKILL != 0,
-        };
-        if !filtered {
-            new_big.extend(state.big.push(req, now));
+    let state = &mut *state;
+    if has_incoming {
+        let fb = &mut hud.feedback;
+        for req in fb.popups.drain(..) {
+            let line = match req {
+                PopupRequest::Message { kind, text } => {
+                    (!kind_filtered(kind, filter)).then(|| PopupLine {
+                        icon: Some(
+                            match kind {
+                                PopupKind::Connect => "gfx/hud/pm_radiogreendot",
+                                PopupKind::Mission => "sprites/objective",
+                                _ => "",
+                            }
+                            .to_owned(),
+                        )
+                        .filter(|s| !s.is_empty()),
+                        text,
+                        weapon_icon: None,
+                        text2: String::new(),
+                    })
+                }
+                PopupRequest::Obituary(ob) => {
+                    if obituary_filtered(&ob, filter) {
+                        None
+                    } else {
+                        obituary_line(&ob, filter)
+                    }
+                }
+            };
+            if let Some(line) = line {
+                state.stack.push(line, now, &pm_timing);
+            }
         }
-    }
-    for gain in fb.xp_gains.drain(..) {
-        add_xp_gain(&mut state.xp, &gain, xp_style, now, &xp_timing);
+        for req in fb.big_popups.drain(..) {
+            let filtered = match req.kind {
+                BigPopupKind::Rank => big_filter & POPUP_BIG_FILTER_RANK != 0,
+                BigPopupKind::Skill => big_filter & POPUP_BIG_FILTER_SKILL != 0,
+            };
+            if !filtered {
+                new_big.extend(state.big.push(req, now));
+            }
+        }
+        for gain in fb.xp_gains.drain(..) {
+            add_xp_gain(&mut state.xp, &gain, xp_style, now, &xp_timing);
+        }
     }
     state.stack.update(now, &pm_timing);
     state.xp.update(now, &xp_timing);
@@ -890,106 +974,185 @@ fn update_popups_system(
     let font_px = et_textscale_to_virtual_px(TS_POPUP);
 
     // `popupmessages`.
-    let rows: Vec<(&FeedItem<PopupLine>, f32)> = state
-        .stack
-        .shown()
-        .rev()
-        .filter_map(|i| pm_timing.alpha(i.shown_ms, now).map(|a| (i, a)))
-        .take(VISIBLE_POPUPS)
-        .collect();
-    let sig: Vec<(u64, u8)> = rows.iter().map(|(i, a)| (i.id, quant(*a))).collect();
-    if let Ok((entity, mut node)) = stack_root.single_mut()
-        && sig != last[0]
-    {
+    if !state.stack.shown.is_empty() || !last[0].entries.is_empty() {
         let down = filter & POPUP_SCROLL_DOWN != 0;
-        node.justify_content = if down {
-            JustifyContent::FlexStart
-        } else {
-            JustifyContent::FlexEnd
-        };
-        commands.entity(entity).despawn_related::<Children>();
-        commands.entity(entity).with_children(|parent| {
-            let ordered: Box<dyn Iterator<Item = &(&FeedItem<PopupLine>, f32)>> = if down {
-                Box::new(rows.iter())
+        let mut rows: Vec<(&FeedItem<PopupLine>, f32)> = state
+            .stack
+            .shown()
+            .rev()
+            .filter_map(|i| pm_timing.alpha(i.shown_ms, now).map(|a| (i, a)))
+            .take(VISIBLE_POPUPS)
+            .collect();
+        if !down {
+            rows.reverse();
+        }
+        let sig: Vec<(u64, u8)> = rows.iter().map(|(i, a)| (i.id, quant(*a))).collect();
+        if let Ok((entity, mut node)) = stack_root.single_mut()
+            && (sig != last[0].entries || last[0].scroll_down != down)
+        {
+            let desired_justify = if down {
+                JustifyContent::FlexStart
             } else {
-                Box::new(rows.iter().rev())
+                JustifyContent::FlexEnd
             };
-            for (item, alpha) in ordered {
-                spawn_popup_row(parent, &item.item, *alpha, font_px);
+            if node.justify_content != desired_justify {
+                node.justify_content = desired_justify;
             }
-        });
-        last[0] = sig;
+            if last[0].same_items(&sig, down)
+                && let Ok(children) = children_q.get(entity)
+                && children.len() == rows.len()
+            {
+                let child_list: &[Entity] = children;
+                for ((&child, &(_, old_q)), &(_, new_q)) in child_list
+                    .iter()
+                    .zip(last[0].entries.iter())
+                    .zip(sig.iter())
+                {
+                    if old_q != new_q {
+                        apply_popup_alpha_recursive(
+                            child,
+                            f32::from(new_q) / 16.0,
+                            &children_q,
+                            &mut visuals_q,
+                        );
+                    }
+                }
+            } else {
+                if children_q.get(entity).is_ok() {
+                    commands.entity(entity).despawn_related::<Children>();
+                }
+                if !rows.is_empty() {
+                    commands.entity(entity).with_children(|parent| {
+                        for (item, alpha) in &rows {
+                            spawn_popup_row(parent, &item.item, *alpha, font_px);
+                        }
+                    });
+                }
+            }
+            last[0].entries = sig;
+            last[0].scroll_down = down;
+        }
     }
 
     // `pmitemsbig`.
-    let big = state
-        .big
-        .current()
-        .and_then(|c| BigLane::TIMING.alpha(c.shown_ms, now).map(|a| (c, a)));
-    let sig: Vec<(u64, u8)> = big.iter().map(|(c, a)| (c.id, quant(*a))).collect();
-    if let Ok(entity) = big_root.single()
-        && sig != last[1]
-    {
-        commands.entity(entity).despawn_related::<Children>();
-        if let Some((cur, alpha)) = big {
-            commands.entity(entity).with_children(|parent| {
-                parent
-                    .spawn(Node {
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(4.0),
-                        ..default()
-                    })
-                    .with_children(|row| {
-                        let mut icon = row.spawn((
-                            Node::default(),
-                            HudSized { w: 48.0, h: 48.0 },
-                            vfs_image_bundle(cur.item.icon.clone()),
-                        ));
-                        icon.insert(ImageNode {
-                            color: Color::srgba(1.0, 1.0, 1.0, alpha),
-                            image_mode: NodeImageMode::Stretch,
-                            ..default()
-                        });
-                        spawn_quake_text(row, &cur.item.text, font_px, alpha);
+    if state.big.current.is_some() || !last[1].entries.is_empty() {
+        let big = state
+            .big
+            .current()
+            .and_then(|c| BigLane::TIMING.alpha(c.shown_ms, now).map(|a| (c, a)));
+        let sig: Vec<(u64, u8)> = big.iter().map(|(c, a)| (c.id, quant(*a))).collect();
+        if let Ok(entity) = big_root.single()
+            && sig != last[1].entries
+        {
+            if last[1].same_items(&sig, false)
+                && let Some(&(_, new_q)) = sig.first()
+                && children_q.get(entity).is_ok()
+            {
+                apply_popup_alpha_recursive(
+                    entity,
+                    f32::from(new_q) / 16.0,
+                    &children_q,
+                    &mut visuals_q,
+                );
+            } else {
+                if children_q.get(entity).is_ok() {
+                    commands.entity(entity).despawn_related::<Children>();
+                }
+                if let Some((cur, alpha)) = big {
+                    commands.entity(entity).with_children(|parent| {
+                        parent
+                            .spawn(Node {
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(4.0),
+                                ..default()
+                            })
+                            .with_children(|row| {
+                                let mut icon = row.spawn((
+                                    Node::default(),
+                                    HudSized { w: 48.0, h: 48.0 },
+                                    vfs_image_bundle(cur.item.icon.clone()),
+                                ));
+                                icon.insert(ImageNode {
+                                    color: Color::srgba(1.0, 1.0, 1.0, alpha),
+                                    image_mode: NodeImageMode::Stretch,
+                                    ..default()
+                                });
+                                spawn_quake_text(row, &cur.item.text, font_px, alpha);
+                            });
                     });
-            });
+                }
+            }
+            last[1].entries = sig;
         }
-        last[1] = sig;
     }
 
     // `xpgain`.
-    let rows: Vec<(&FeedItem<XpItem>, f32)> = state
-        .xp
-        .shown()
-        .rev()
-        .filter_map(|i| xp_timing.alpha(i.shown_ms, now).map(|a| (i, a)))
-        .take(VISIBLE_XP)
-        .collect();
-    let sig: Vec<(u64, u8)> = rows
-        .iter()
-        .map(|(i, a)| ((i.id << 16) | u64::from(i.item.revision), quant(*a)))
-        .collect();
-    if let Ok((entity, mut node)) = xp_root.single_mut()
-        && sig != last[2]
-    {
+    if !state.xp.shown.is_empty() || !last[2].entries.is_empty() {
         let down = xp_style & POPUP_XPGAIN_SCROLL_DOWN != 0;
-        node.justify_content = if down {
-            JustifyContent::FlexStart
-        } else {
-            JustifyContent::FlexEnd
-        };
-        commands.entity(entity).despawn_related::<Children>();
-        commands.entity(entity).with_children(|parent| {
-            let ordered: Box<dyn Iterator<Item = &(&FeedItem<XpItem>, f32)>> = if down {
-                Box::new(rows.iter())
+        let mut rows: Vec<(&FeedItem<XpItem>, f32)> = state
+            .xp
+            .shown()
+            .rev()
+            .filter_map(|i| xp_timing.alpha(i.shown_ms, now).map(|a| (i, a)))
+            .take(VISIBLE_XP)
+            .collect();
+        if !down {
+            rows.reverse();
+        }
+        let sig: Vec<(u64, u8)> = rows
+            .iter()
+            .map(|(i, a)| ((i.id << 16) | u64::from(i.item.revision), quant(*a)))
+            .collect();
+        if let Ok((entity, mut node)) = xp_root.single_mut()
+            && (sig != last[2].entries || last[2].scroll_down != down)
+        {
+            let desired_justify = if down {
+                JustifyContent::FlexStart
             } else {
-                Box::new(rows.iter().rev())
+                JustifyContent::FlexEnd
             };
-            for (item, alpha) in ordered {
-                spawn_quake_text(parent, &format!("^7{}", item.item.text()), font_px, *alpha);
+            if node.justify_content != desired_justify {
+                node.justify_content = desired_justify;
             }
-        });
-        last[2] = sig;
+            if last[2].same_items(&sig, down)
+                && let Ok(children) = children_q.get(entity)
+                && children.len() == rows.len()
+            {
+                let child_list: &[Entity] = children;
+                for ((&child, &(_, old_q)), &(_, new_q)) in child_list
+                    .iter()
+                    .zip(last[2].entries.iter())
+                    .zip(sig.iter())
+                {
+                    if old_q != new_q {
+                        apply_popup_alpha_recursive(
+                            child,
+                            f32::from(new_q) / 16.0,
+                            &children_q,
+                            &mut visuals_q,
+                        );
+                    }
+                }
+            } else {
+                if children_q.get(entity).is_ok() {
+                    commands.entity(entity).despawn_related::<Children>();
+                }
+                if !rows.is_empty() {
+                    commands.entity(entity).with_children(|parent| {
+                        for (item, alpha) in &rows {
+                            spawn_quake_text(
+                                parent,
+                                &format!("^7{}", item.item.text()),
+                                font_px,
+                                *alpha,
+                            );
+                        }
+                    });
+                }
+            }
+            last[2].entries = sig;
+            last[2].scroll_down = down;
+        }
     }
 }
 

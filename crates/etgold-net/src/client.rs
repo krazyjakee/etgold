@@ -317,6 +317,7 @@ pub struct NetClient {
     last_packet_sent: Instant,
     last_packet_recv: Instant,
     recv_buf: Vec<u8>,
+    tx_writer: MsgWriter,
 }
 
 impl NetClient {
@@ -366,6 +367,7 @@ impl NetClient {
             last_packet_sent: now,
             last_packet_recv: now,
             recv_buf: vec![0u8; MAX_MSGLEN],
+            tx_writer: MsgWriter::new(MAX_MSGLEN),
         })
     }
 
@@ -789,12 +791,12 @@ impl NetClient {
     /// reliable `userinfo "<info>"` so the server (scoreboard, name) updates without a
     /// reconnect. Returns `true` when the userinfo changed.
     pub fn update_userinfo(&mut self, info: InfoString) -> Result<bool, NetError> {
-        let wire = info.to_wire_string();
-        if wire == self.config.userinfo.to_wire_string() {
+        if info == self.config.userinfo {
             return Ok(false);
         }
+        let wire = (self.state >= ConnectionState::Connected).then(|| info.to_wire_string());
         self.config.userinfo = info;
-        if self.state >= ConnectionState::Connected {
+        if let Some(wire) = wire {
             self.queue_reliable_command(format!("userinfo \"{wire}\""))?;
         }
         Ok(true)
@@ -874,15 +876,16 @@ impl NetClient {
         }
     }
 
-    /// Build a complete XOR-encoded client message payload (`CL_WritePacket` + `CL_Netchan_Encode`),
-    /// ready to be framed by [`Netchan::transmit_all`].
-    pub fn build_client_packet(&mut self, force_no_delta: bool) -> Result<Vec<u8>, NetError> {
-        let netchan = self
+    /// Build and XOR-scramble a client message payload directly inside `self.tx_writer`.
+    fn build_client_packet_in_scratch(&mut self, force_no_delta: bool) -> Result<(), NetError> {
+        let outgoing_sequence = self
             .netchan
             .as_ref()
-            .ok_or(NetError::InvalidState("netchan not initialized"))?;
+            .ok_or(NetError::InvalidState("netchan not initialized"))?
+            .outgoing_sequence;
 
-        let mut writer = MsgWriter::new(MAX_MSGLEN);
+        let writer = &mut self.tx_writer;
+        writer.reset();
         writer.set_bitstream();
         writer.set_strip_high_ascii(self.config.profile.strip_high_ascii());
 
@@ -901,7 +904,7 @@ impl NetClient {
 
         // Bundle redundant usercmds (`cl_packetdup + 1` frames back, up to MAX_PACKET_USERCMDS).
         let packet_dup = self.config.packet_dup.min(5) as i32;
-        let old_packet_idx = ((netchan.outgoing_sequence - 1 - packet_dup) as usize) & PACKET_MASK;
+        let old_packet_idx = ((outgoing_sequence - 1 - packet_dup) as usize) & PACKET_MASK;
         let mut count = self.cmd_number - self.out_packets[old_packet_idx].cmd_number;
         if count > MAX_PACKET_USERCMDS as i32 {
             count = MAX_PACKET_USERCMDS as i32;
@@ -934,30 +937,36 @@ impl NetClient {
             for i in 0..count {
                 let idx = ((self.cmd_number - count + i + 1) as usize) & CMD_MASK;
                 let cmd = self.usercmds[idx];
-                write_delta_usercmd_key(&mut writer, key, &prev, &cmd)?;
+                write_delta_usercmd_key(writer, key, &prev, &cmd)?;
                 prev = cmd;
             }
             last_cmd_server_time = prev.server_time;
         }
 
         writer.write_byte(ClcOp::Eof as u8)?;
-        let mut payload = writer.into_bytes();
 
         // Record outgoing packet metadata before Netchan increments outgoing_sequence.
-        let out_idx = (netchan.outgoing_sequence as usize) & PACKET_MASK;
+        let out_idx = (outgoing_sequence as usize) & PACKET_MASK;
         self.out_packets[out_idx] = OutPacket {
             cmd_number: self.cmd_number,
             server_time: last_cmd_server_time,
             sent_at: Some(Instant::now()),
         };
 
-        // Scramble payload starting at byte 12 (`CL_Netchan_Encode`).
+        // Scramble payload in place starting at byte 12 (`CL_Netchan_Encode`).
         let server_cmds = &self.server_commands;
-        netchan_encode_from_header(&mut payload, self.challenge, |rel_ack| {
+        netchan_encode_from_header(writer.as_bytes_mut(), self.challenge, |rel_ack| {
             server_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str()
         })?;
 
-        Ok(payload)
+        Ok(())
+    }
+
+    /// Build a complete XOR-encoded client message payload (`CL_WritePacket` + `CL_Netchan_Encode`),
+    /// ready to be framed by [`Netchan::transmit_all`].
+    pub fn build_client_packet(&mut self, force_no_delta: bool) -> Result<Vec<u8>, NetError> {
+        self.build_client_packet_in_scratch(force_no_delta)?;
+        Ok(self.tx_writer.as_bytes().to_vec())
     }
 
     /// Build, scramble, frame via Netchan, and transmit a client packet to the server.
@@ -965,13 +974,13 @@ impl NetClient {
         let server_addr = self
             .server_addr
             .ok_or(NetError::InvalidState("not connected to a server"))?;
-        let payload = self.build_client_packet(force_no_delta)?;
+        self.build_client_packet_in_scratch(force_no_delta)?;
         let datagrams = {
             let netchan = self
                 .netchan
                 .as_mut()
                 .ok_or(NetError::InvalidState("netchan not initialized"))?;
-            netchan.transmit_all(&payload)?
+            netchan.transmit_all(self.tx_writer.as_bytes())?
         };
         for dgram in datagrams {
             self.send_raw(&dgram, server_addr)?;

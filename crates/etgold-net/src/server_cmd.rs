@@ -115,10 +115,13 @@ impl ServerCommandFilter {
 
     /// Apply engine-side handling to `command` without sequence bookkeeping.
     pub fn execute(&mut self, command: &str) -> ServerCommandAction {
-        let mut s = command.to_owned();
+        use std::borrow::Cow;
+        use std::fmt::Write as _;
+
+        let mut s = Cow::Borrowed(command);
         loop {
             let comment = s.starts_with("//");
-            let args = CmdArgs::tokenize(if comment { &s[2..] } else { s.as_str() });
+            let args = CmdArgs::tokenize(if comment { &s[2..] } else { s.as_ref() });
             let cmd = args.argv(0);
 
             if cmd == "disconnect" {
@@ -134,7 +137,13 @@ impl ServerCommandFilter {
 
             match cmd {
                 "bcs0" => {
-                    self.big_config_string = format!("cs {} \"{}", args.argv(1), args.argv(2));
+                    self.big_config_string.clear();
+                    let _ = write!(
+                        self.big_config_string,
+                        "cs {} \"{}",
+                        args.argv(1),
+                        args.argv(2)
+                    );
                     truncate_bytes(&mut self.big_config_string, BIG_INFO_STRING - 1);
                     return ServerCommandAction::Ignore;
                 }
@@ -153,7 +162,7 @@ impl ServerCommandFilter {
                     }
                     self.big_config_string.push_str(part);
                     self.big_config_string.push('"');
-                    s = std::mem::take(&mut self.big_config_string);
+                    s = Cow::Owned(std::mem::take(&mut self.big_config_string));
                     // Rescan the synthetic `cs <index> "<joined>"` command.
                     continue;
                 }
@@ -165,13 +174,21 @@ impl ServerCommandFilter {
                     return ServerCommandAction::Configstring {
                         index: index as u16,
                         value: args.args_from(2),
-                        command: s,
+                        command: s.into_owned(),
                     };
                 }
-                "map_restart" => return ServerCommandAction::MapRestart { command: s },
+                "map_restart" => {
+                    return ServerCommandAction::MapRestart {
+                        command: s.into_owned(),
+                    };
+                }
                 // `popup` bypasses the cgame; `clientLevelShot` only applies to a local server.
                 "popup" | "clientLevelShot" => return ServerCommandAction::Ignore,
-                _ => return ServerCommandAction::Forward { command: s },
+                _ => {
+                    return ServerCommandAction::Forward {
+                        command: s.into_owned(),
+                    };
+                }
             }
         }
     }

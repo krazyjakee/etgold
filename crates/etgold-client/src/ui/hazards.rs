@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, EguiTextureHandle, egui};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cgame::{CGameModule, PlayerClass, Team, WeaponId};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use glam::{Vec2 as GVec2, Vec3 as GVec3};
@@ -23,7 +23,7 @@ use crate::render::overhead::{
     OverheadVoiceSprites, SpriteViewer, VOICE_AMMO_SHADER, VOICE_MEDIC_SHADER, sprite_image_path,
 };
 use crate::ui::state::{CvarStore, HudViewModel, UiScreen};
-use crate::ui::vfs_assets::{UiVfsImage, load_vfs_image};
+use crate::ui::vfs_assets::{UiVfsImage, load_vfs_image, register_egui_image};
 use crate::ui::virtual_screen::VirtualScreen;
 
 /// `MAX_DISTANCE` of `CG_DrawEnvironmentalAwareness`.
@@ -458,6 +458,7 @@ pub fn render_env_awareness_system(
     vfs: Option<Res<MapVfsResource>>,
     mut icons: ResMut<EnvAwarenessIcons>,
     mut images: ResMut<Assets<Image>>,
+    mut resolved_textures: Local<Vec<Option<egui::TextureId>>>,
 ) {
     if *screen.get() != UiScreen::InGame || !frame.active {
         return;
@@ -518,36 +519,30 @@ pub fn render_env_awareness_system(
         return;
     }
 
-    // Icon textures (VFS, else procedural).
+    // Icon textures (VFS, else procedural), reusing scratch storage with zero HashMap allocation.
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
     if vfs_ptr != icons.vfs {
         icons.vfs = vfs_ptr;
         icons.images.clear();
     }
-    let mut textures: HashMap<String, egui::TextureId> = HashMap::new();
+    resolved_textures.clear();
     for (icon, ..) in &found {
-        let key = icon.shader().to_ascii_lowercase();
-        if textures.contains_key(&key) {
-            continue;
-        }
-        let image = icons
-            .images
-            .entry(key.clone())
-            .or_insert_with(|| {
-                let v = vfs.as_deref()?;
-                load_vfs_image(
-                    &v.vfs,
-                    &sprite_image_path(Some(v), icon.shader()),
-                    &mut images,
-                )
-            })
-            .clone();
-        if let Some(image) = image {
-            textures.insert(
-                key,
-                contexts.add_image(EguiTextureHandle::Strong(image.handle)),
-            );
-        }
+        let shader = icon.shader();
+        let cached = if let Some(entry) = icons.images.get(shader) {
+            entry.as_ref()
+        } else {
+            let key = shader.to_ascii_lowercase();
+            icons
+                .images
+                .entry(key)
+                .or_insert_with(|| {
+                    let v = vfs.as_deref()?;
+                    load_vfs_image(&v.vfs, &sprite_image_path(Some(v), shader), &mut images)
+                })
+                .as_ref()
+        };
+        let tex_id = cached.map(|image| register_egui_image(&mut contexts, &image.egui_handle));
+        resolved_textures.push(tex_id);
     }
 
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -569,15 +564,15 @@ pub fn render_env_awareness_system(
         )
     };
 
-    for (icon, dir, len) in &found {
+    for ((icon, dir, len), tex_opt) in found.iter().zip(resolved_textures.iter().copied()) {
         let proj = project_env_icon(*dir, angles, fov_x, fov_y, w, h, cv.scale, cv.icon_size);
         let size = env_icon_size(*len, cv.icon_size);
         let p = proj.clamped;
         let rect = egui::Rect::from_min_size(to_screen(p), egui::vec2(size, size) * vs.scale);
-        match textures.get(&icon.shader().to_ascii_lowercase()) {
+        match tex_opt {
             Some(tex) => {
                 painter.image(
-                    *tex,
+                    tex,
                     rect,
                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                     egui::Color32::WHITE,

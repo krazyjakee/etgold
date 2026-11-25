@@ -1,18 +1,18 @@
 //! Loader and evaluator for legacy RtCW / W:ET `.mds` combined skeleton + skinned mesh models.
 
 use etgold_vfs::Vfs;
-use glam::{Mat3, Vec2, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 
 use crate::error::ModelError;
-use crate::mdm::MdmWeight;
+use crate::mdm::{MdmWeight, top_four_weights};
 use crate::mdx::{
-    MdxBoneInfo, MdxFrame, compute_bone_order, evaluate_skeleton_pose, parse_mdx_bones,
-    parse_mdx_frames,
+    MdxBoneInfo, MdxCompressedBone, MdxFrame, compute_bone_order, evaluate_skeleton_pose_into,
+    parse_mdx_bones, parse_mdx_frames,
 };
 use crate::skin::SkinMapping;
 use crate::types::{
-    BinReader, EvaluatedMesh, MAX_QPATH, SkeletonPose, TagTransform, checked_offset, checked_span,
-    checked_vert_index, non_negative_count,
+    BinReader, EvaluatedMesh, MAX_QPATH, SkeletonPose, TagPose, TagTransform, checked_offset,
+    checked_span, checked_vert_index, non_negative_count,
 };
 
 /// `.mds` magic identifier (`"MDSW"`).
@@ -29,7 +29,10 @@ const MDS_WEIGHT_SIZE: usize = 20;
 const MAX_WEIGHTS_PER_VERTEX: usize = 64;
 
 /// Skinned vertex inside an `.mds` surface (includes legacy fixed-parent constraint fields).
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Influence weights are stored contiguously in [`MdsSurface::weights`] at
+/// `first_weight..first_weight + num_weights`; use [`MdsSurface::vertex_weights`] to access them.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MdsVertex {
     /// Vertex normal in local bone space.
     pub normal: Vec3,
@@ -39,8 +42,10 @@ pub struct MdsVertex {
     pub fixed_parent: i32,
     /// Fixed constraint distance from `fixed_parent`.
     pub fixed_dist: f32,
-    /// Bone influence weights.
-    pub weights: Vec<MdmWeight>,
+    /// Starting index into [`MdsSurface::weights`].
+    pub first_weight: u32,
+    /// Number of bone influence weights for this vertex.
+    pub num_weights: u16,
 }
 
 /// Skinned mesh surface embedded in an `.mds` model.
@@ -56,12 +61,32 @@ pub struct MdsSurface {
     pub min_lod: usize,
     /// Skinned vertices.
     pub vertices: Vec<MdsVertex>,
+    /// Contiguous flat array of bone influence weights referenced by [`MdsVertex::first_weight`].
+    pub weights: Vec<MdmWeight>,
     /// Triangle index triples `[i0, i1, i2]`.
     pub triangles: Vec<[u32; 3]>,
     /// Continuous LOD vertex collapse map.
     pub collapse_map: Vec<u32>,
     /// Referenced bone indices.
     pub bone_references: Vec<u32>,
+}
+
+impl MdsSurface {
+    /// Slice of bone influence weights belonging to `vert`.
+    #[inline]
+    #[must_use]
+    pub fn vertex_weights(&self, vert: &MdsVertex) -> &[MdmWeight] {
+        let start = vert.first_weight as usize;
+        let end = start.saturating_add(usize::from(vert.num_weights));
+        self.weights.get(start..end).unwrap_or(&[])
+    }
+
+    /// Extract up to 4 highest-weight bone influences for `vert`, renormalized so their weights
+    /// sum to `1.0` (zero heap allocations).
+    #[must_use]
+    pub fn top_four_weights(&self, vert: &MdsVertex) -> [MdmWeight; 4] {
+        top_four_weights(self.vertex_weights(vert))
+    }
 }
 
 /// Bone-bound tag definition inside an `.mds` model.
@@ -88,8 +113,10 @@ pub struct MdsModel {
     pub torso_parent: i32,
     /// Embedded skeleton bone table.
     pub bones: Vec<MdxBoneInfo>,
-    /// Embedded skeletal animation frames.
+    /// Embedded skeletal animation frame metadata.
     pub frames: Vec<MdxFrame>,
+    /// Flattened frame-major compressed bones (`frame * bones.len() + bone_idx`).
+    pub frame_bones: Vec<MdxCompressedBone>,
     /// Embedded skinned mesh surfaces.
     pub surfaces: Vec<MdsSurface>,
     /// Embedded bone-bound attachment tags.
@@ -163,7 +190,8 @@ impl MdsModel {
 
         let bones = parse_mdx_bones(bytes, ofs_bones, num_bones, ofs_end)?;
         let bone_order = compute_bone_order(&bones)?;
-        let frames = parse_mdx_frames(bytes, ofs_frames, num_frames, num_bones, ofs_end)?;
+        let (frames, frame_bones) =
+            parse_mdx_frames(bytes, ofs_frames, num_frames, num_bones, ofs_end)?;
 
         let mut surfaces = Vec::with_capacity(num_surfaces);
         let mut surf_start = ofs_surfaces;
@@ -201,6 +229,7 @@ impl MdsModel {
             torso_parent,
             bones,
             frames,
+            frame_bones,
             surfaces,
             tags,
             bone_order,
@@ -229,6 +258,48 @@ impl MdsModel {
         (!surface.shader.is_empty()).then_some(surface.shader.as_str())
     }
 
+    /// Slice of compressed bone poses belonging to `frame`.
+    #[inline]
+    #[must_use]
+    pub fn frame_bones(&self, frame: usize) -> Option<&[MdxCompressedBone]> {
+        let num_bones = self.bones.len();
+        if frame >= self.frames.len() {
+            return None;
+        }
+        let start = frame.checked_mul(num_bones)?;
+        let end = start.checked_add(num_bones)?;
+        self.frame_bones.get(start..end)
+    }
+
+    /// Evaluate the embedded skeleton's pose directly into a caller-provided matrix buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_pose_into(
+        &self,
+        legs_old: usize,
+        legs_frame: usize,
+        legs_backlerp: f32,
+        torso_old: usize,
+        torso_frame: usize,
+        torso_backlerp: f32,
+        torso_angles_offset: Vec3,
+        out_matrices: &mut Vec<Mat4>,
+    ) -> Result<(), ModelError> {
+        evaluate_skeleton_pose_into(
+            &self.bones,
+            &self.frames,
+            &self.frame_bones,
+            &self.bone_order,
+            legs_old,
+            legs_frame,
+            legs_backlerp,
+            torso_old,
+            torso_frame,
+            torso_backlerp,
+            torso_angles_offset,
+            out_matrices,
+        )
+    }
+
     /// Evaluate the embedded skeleton's pose with independent lower/upper-body blending.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_pose(
@@ -241,10 +312,8 @@ impl MdsModel {
         torso_backlerp: f32,
         torso_angles_offset: Vec3,
     ) -> Result<SkeletonPose, ModelError> {
-        evaluate_skeleton_pose(
-            &self.bones,
-            &self.frames,
-            &self.bone_order,
+        let mut bone_matrices = Vec::with_capacity(self.bones.len());
+        self.evaluate_pose_into(
             legs_old,
             legs_frame,
             legs_backlerp,
@@ -252,7 +321,67 @@ impl MdsModel {
             torso_frame,
             torso_backlerp,
             torso_angles_offset,
-        )
+            &mut bone_matrices,
+        )?;
+        Ok(SkeletonPose { bone_matrices })
+    }
+
+    /// CPU-skin `surface_idx` into caller-provided `positions` and `normals` buffers without
+    /// reallocating or copying static UVs/indices.
+    pub fn skin_surface_into(
+        &self,
+        surface_idx: usize,
+        pose: &SkeletonPose,
+        positions: &mut Vec<Vec3>,
+        normals: &mut Vec<Vec3>,
+    ) -> Result<(), ModelError> {
+        let surface = self
+            .surfaces
+            .get(surface_idx)
+            .ok_or(ModelError::InvalidSurfaceIndex {
+                surface: surface_idx,
+                num_surfaces: self.surfaces.len(),
+            })?;
+
+        positions.clear();
+        normals.clear();
+        positions.reserve(surface.vertices.len());
+        normals.reserve(surface.vertices.len());
+
+        let bone_matrices = &pose.bone_matrices;
+        let num_bones = bone_matrices.len();
+
+        for vert in &surface.vertices {
+            let mut pos = Vec3::ZERO;
+            let mut normal = Vec3::ZERO;
+
+            for w in surface.vertex_weights(vert) {
+                let bone_idx = w.bone_index as usize;
+                let bone_mat = bone_matrices
+                    .get(bone_idx)
+                    .ok_or(ModelError::InvalidBoneIndex {
+                        context: "mds.skin_surface.weight",
+                        index: w.bone_index as i32,
+                        num_bones,
+                    })?;
+                pos += bone_mat.transform_point3(w.offset) * w.weight;
+                normal += bone_mat.transform_vector3(vert.normal) * w.weight;
+            }
+
+            let unit_normal = {
+                let n = normal.normalize_or_zero();
+                if n.length_squared() > 0.0 {
+                    n
+                } else {
+                    vert.normal.normalize_or_zero()
+                }
+            };
+
+            positions.push(pos);
+            normals.push(unit_normal);
+        }
+
+        Ok(())
     }
 
     /// CPU-skin `surface_idx` against an evaluated [`SkeletonPose`].
@@ -269,43 +398,15 @@ impl MdsModel {
                 num_surfaces: self.surfaces.len(),
             })?;
 
-        let num_bones = pose.bone_matrices.len();
         let mut positions = Vec::with_capacity(surface.vertices.len());
         let mut normals = Vec::with_capacity(surface.vertices.len());
-        let mut uvs = Vec::with_capacity(surface.vertices.len());
+        self.skin_surface_into(surface_idx, pose, &mut positions, &mut normals)?;
 
-        for vert in &surface.vertices {
-            let mut pos = Vec3::ZERO;
-            let mut normal = Vec3::ZERO;
-
-            for w in &vert.weights {
-                let bone_idx = w.bone_index as usize;
-                let bone_mat =
-                    pose.bone_matrices
-                        .get(bone_idx)
-                        .ok_or(ModelError::InvalidBoneIndex {
-                            context: "mds.skin_surface.weight",
-                            index: w.bone_index as i32,
-                            num_bones,
-                        })?;
-                pos += bone_mat.transform_point3(w.offset) * w.weight;
-                let bone_rot = Mat3::from_mat4(*bone_mat);
-                normal += (bone_rot * vert.normal) * w.weight;
-            }
-
-            let unit_normal = {
-                let n = normal.normalize_or_zero();
-                if n.length_squared() > 0.0 {
-                    n
-                } else {
-                    vert.normal.normalize_or_zero()
-                }
-            };
-
-            positions.push(pos);
-            normals.push(unit_normal);
-            uvs.push(Vec2::new(vert.uv[0], vert.uv[1]));
-        }
+        let uvs = surface
+            .vertices
+            .iter()
+            .map(|vert| Vec2::new(vert.uv[0], vert.uv[1]))
+            .collect();
 
         let mut indices = Vec::with_capacity(surface.triangles.len() * 3);
         for &[i0, i1, i2] in &surface.triangles {
@@ -322,35 +423,52 @@ impl MdsModel {
         })
     }
 
+    /// Find a tag index by name (case-insensitive).
+    #[must_use]
+    pub fn find_tag_index(&self, name: &str) -> Option<usize> {
+        self.tags
+            .iter()
+            .position(|t| t.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Evaluate a tag by index into an allocation-free [`TagPose`].
+    #[must_use]
+    pub fn evaluate_tag_pose_by_index(&self, idx: usize, pose: &SkeletonPose) -> Option<TagPose> {
+        let tag = self.tags.get(idx)?;
+        let bone_mat = pose.bone_matrices.get(tag.bone_index as usize)?;
+        Some(TagPose {
+            origin: bone_mat.w_axis.truncate(),
+            axis: Mat3::from_mat4(*bone_mat),
+        })
+    }
+
+    /// Evaluate a named `.mds` tag into an allocation-free [`TagPose`].
+    #[must_use]
+    pub fn evaluate_tag_pose(&self, name: &str, pose: &SkeletonPose) -> Option<TagPose> {
+        let idx = self.find_tag_index(name)?;
+        self.evaluate_tag_pose_by_index(idx, pose)
+    }
+
     /// Evaluate a named `.mds` tag into a model-space [`TagTransform`] using `pose`.
     pub fn evaluate_tag(
         &self,
         name: &str,
         pose: &SkeletonPose,
     ) -> Result<TagTransform, ModelError> {
-        let tag = self
-            .tags
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(name))
+        let idx = self
+            .find_tag_index(name)
             .ok_or_else(|| ModelError::TagNotFound {
                 name: name.to_owned(),
             })?;
-
-        let bone_idx = tag.bone_index as usize;
-        let bone_mat = pose
-            .bone_matrices
-            .get(bone_idx)
-            .ok_or(ModelError::InvalidBoneIndex {
-                context: "mds.evaluate_tag",
-                index: tag.bone_index as i32,
-                num_bones: pose.bone_matrices.len(),
-            })?;
-
-        Ok(TagTransform {
-            name: tag.name.clone(),
-            origin: bone_mat.w_axis.truncate(),
-            axis: Mat3::from_mat4(*bone_mat),
-        })
+        let tag = &self.tags[idx];
+        let pose_val =
+            self.evaluate_tag_pose_by_index(idx, pose)
+                .ok_or(ModelError::InvalidBoneIndex {
+                    context: "mds.evaluate_tag",
+                    index: tag.bone_index as i32,
+                    num_bones: pose.bone_matrices.len(),
+                })?;
+        Ok(pose_val.with_name(tag.name.clone()))
     }
 }
 
@@ -408,10 +526,12 @@ fn parse_mds_surface(
     }
     let surf_end = checked_offset(surf_start, ofs_end_rel, file_end, "mds.surface.ofs_end")?;
 
-    // Variable-length vertices (normal + uv + num_weights + fixed_parent + fixed_dist + weights)
+    // Variable-length vertices (normal + uv + num_weights + fixed_parent + fixed_dist + weights),
+    // flattened into one contiguous weights Vec
     let ofs_verts = checked_offset(surf_start, ofs_verts_rel, surf_end, "mds.surface.ofs_verts")?;
     let mut vert_reader = BinReader::at(&bytes[..surf_end], ofs_verts, "mds.surface.verts")?;
     let mut vertices = Vec::with_capacity(num_verts);
+    let mut weights = Vec::with_capacity(num_verts);
     for _ in 0..num_verts {
         let normal = vert_reader.read_vec3("mds.vert.normal")?;
         let u = vert_reader.read_f32("mds.vert.u")?;
@@ -435,7 +555,10 @@ fn parse_mds_surface(
             "mds.vert.weights",
         )?;
 
-        let mut weights = Vec::with_capacity(num_weights);
+        let first_weight = u32::try_from(weights.len()).map_err(|_| ModelError::InvalidCount {
+            context: "mds.vert.weights",
+            count: i32::MAX,
+        })?;
         for _ in 0..num_weights {
             let bone_raw = vert_reader.read_i32("mds.weight.bone_index")?;
             if bone_raw < 0 || (bone_raw as usize) >= num_bones {
@@ -459,7 +582,8 @@ fn parse_mds_surface(
             uv: [u, v],
             fixed_parent,
             fixed_dist,
-            weights,
+            first_weight,
+            num_weights: num_weights as u16,
         });
     }
 
@@ -543,6 +667,7 @@ fn parse_mds_surface(
             shader_index,
             min_lod,
             vertices,
+            weights,
             triangles,
             collapse_map,
             bone_references,

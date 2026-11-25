@@ -756,9 +756,25 @@ impl TeamRestrictions {
     #[must_use]
     pub fn max_count(limit: &str, player_count: i32) -> i32 {
         // `ExtractInt`: concatenated digits, negated by a leading `-`.
-        let digits: String = limit.chars().filter(char::is_ascii_digit).collect();
-        let mut n: i32 = digits.parse().unwrap_or(0);
-        if limit.trim_start().starts_with('-') {
+        let mut n: i32 = 0;
+        let mut overflow = false;
+        for b in limit.bytes() {
+            if b.is_ascii_digit() {
+                match n
+                    .checked_mul(10)
+                    .and_then(|v| v.checked_add(i32::from(b - b'0')))
+                {
+                    Some(v) => n = v,
+                    None => {
+                        overflow = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if overflow {
+            n = 0;
+        } else if limit.trim_start().starts_with('-') {
             n = -n;
         }
         if n == -1 {

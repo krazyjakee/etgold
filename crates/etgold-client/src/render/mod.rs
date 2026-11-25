@@ -70,17 +70,17 @@ pub use lighting::{
 pub use material::{
     LightmapDebugState, Q3_ENHANCED_SHADER_HANDLE, Q3_ENHANCED_SHADER_SOURCE, Q3_FLAG_HAS_LIGHTMAP,
     Q3_FLAG_HAS_TC_TURB, Q3_FLAG_HAS_WAVE_RGB, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_IS_GLASS,
-    Q3_FLAG_IS_WATER, Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension, Q3EnhancedMaterial,
-    Q3EnhancedUniform, Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs,
-    Q3StageLayerUniform, VertexColorEncoding, apply_lightmap_debug_mode,
+    Q3_FLAG_IS_WATER, Q3_FLAG_NEEDS_ENV_UV, Q3_MAX_STAGE_LAYERS, Q3EnhancedExtension,
+    Q3EnhancedMaterial, Q3EnhancedUniform, Q3LightingModel, Q3MaterialAnimations,
+    Q3MaterialBuildInputs, Q3StageLayerUniform, VertexColorEncoding, apply_lightmap_debug_mode,
     build_q3_enhanced_material, extract_q3_uniform, generate_procedural_normal_map,
     generate_procedural_roughness_map, lighting_model, map_alpha_mode, map_cull_mode,
     plan_stage_layers, sync_lightmap_debug_system, update_q3_materials_system,
 };
 pub use models::{
     ModelAssetCtx, ModelMaterial, Q3ModelAssetCtx, evaluated_mesh_to_bevy_mesh, md3_parts,
-    md3_parts_q3, mds_parts_q3, model_material_q3, tag_transform_to_bevy,
-    update_bevy_mesh_in_place,
+    md3_parts_q3, mds_parts_q3, model_material_q3, tag_pose_to_bevy, tag_transform_to_bevy,
+    update_bevy_mesh_in_place, update_bevy_mesh_positions_normals_in_place,
 };
 pub use presets::{
     GraphicsOverrides, PresetProfile, RenderAntiAliasing, RenderSettings, VisualPreset,
@@ -267,7 +267,15 @@ pub fn sync_dev_debug_cvars_system(
     cvars: Option<Res<crate::ui::CvarStore>>,
     mut devtools: Option<ResMut<crate::ui::DevToolsState>>,
     mut wireframe: Option<ResMut<WireframeConfig>>,
+    mut initialized: Local<bool>,
 ) {
+    let cvars_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
+    let devtools_changed = devtools.as_ref().is_some_and(|d| d.is_changed());
+    if *initialized && !cvars_changed && !devtools_changed {
+        return;
+    }
+    *initialized = true;
+
     let (r_wireframe, r_showtris, r_showbboxes, r_lockpvs, r_lightmap) = match cvars.as_deref() {
         Some(store) => (
             store.0.get_bool("r_wireframe").unwrap_or(false),

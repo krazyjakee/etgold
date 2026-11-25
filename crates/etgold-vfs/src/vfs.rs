@@ -1,14 +1,16 @@
 //! Layered `.pk3` and loose-directory virtual filesystem matching W:ET search precedence.
 
+use std::cmp::Ordering as CmpOrdering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use zip::ZipArchive;
 
-use crate::checksum::compute_pak_checksums_from_bytes;
+use crate::checksum::{com_block_checksum_key, compute_pak_checksums_from_bytes};
 use crate::error::VfsError;
 use crate::path::{normalize_vfs_dir, normalize_vfs_path, validate_game_dir};
 use crate::pure::{PakInfo, PureState};
@@ -75,6 +77,10 @@ enum LayerTier {
 struct DirLayer {
     tier: LayerTier,
     root: PathBuf,
+    /// Lowercase top-level entry name -> on-disk path(s) captured during mount (supporting
+    /// multiple case variants on case-sensitive filesystems), used to skip `fs::read_dir`
+    /// syscalls on loose-file lookup misses.
+    top_level_entries: HashMap<String, Vec<PathBuf>>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,7 +97,9 @@ struct Pk3Layer {
     /// Case-insensitive normalized VFS path -> archive entry index.
     entries: HashMap<String, Pk3EntryMeta>,
     /// Open archive handle for lazy on-demand decompression.
-    archive: Mutex<ZipArchive<File>>,
+    archive: Mutex<ZipArchive<BufReader<File>>>,
+    /// Tracks whether this pak has already been recorded in `PureState::referenced_paks`.
+    referenced: AtomicBool,
 }
 
 impl std::fmt::Debug for Pk3Layer {
@@ -104,9 +112,10 @@ impl std::fmt::Debug for Pk3Layer {
     }
 }
 
-enum LayerRef<'a> {
-    Dir(&'a DirLayer),
-    Pk3(&'a Pk3Layer),
+#[derive(Debug, Clone, Copy)]
+enum LayerIndex {
+    Dir(usize),
+    Pk3(usize),
 }
 
 /// Layered virtual filesystem over loose directories and `.pk3` (ZIP) archives.
@@ -120,6 +129,12 @@ pub struct Vfs {
     dir_layers: Vec<DirLayer>,
     /// Mounted `.pk3` archive layers sorted by `(tier, reverse lexicographical filename)`.
     pk3_layers: Vec<Pk3Layer>,
+    /// Precomputed unified precedence order indexing into `dir_layers` and `pk3_layers`.
+    ordered_layers: Vec<LayerIndex>,
+    /// Precomputed indices into `pk3_layers` in `sv_paks` server precedence order.
+    pure_pk3_indices: Vec<usize>,
+    /// Cached `sv_pure 1` flag (kept in sync with `pure` on `&mut self` updates).
+    is_pure: bool,
     /// `sv_pure 1` enforcement and referenced pak state.
     pure: RwLock<PureState>,
 }
@@ -160,15 +175,17 @@ impl Vfs {
                 return Ok(());
             }
 
-            dir_layers.push(DirLayer {
-                tier: dir_tier,
-                root: game_path.clone(),
-            });
-
+            let mut top_level_entries: HashMap<String, Vec<PathBuf>> = HashMap::new();
             let mut pk3_paths = Vec::new();
             for entry in fs::read_dir(&game_path)? {
                 let entry = entry?;
                 let path = entry.path();
+                if let Some(name) = entry.file_name().to_str() {
+                    top_level_entries
+                        .entry(name.to_ascii_lowercase())
+                        .or_default()
+                        .push(path.clone());
+                }
                 if path.is_file()
                     && path
                         .extension()
@@ -178,6 +195,12 @@ impl Vfs {
                     pk3_paths.push(path);
                 }
             }
+
+            dir_layers.push(DirLayer {
+                tier: dir_tier,
+                root: game_path.clone(),
+                top_level_entries,
+            });
 
             // Sort in reverse lexicographical order (case-insensitive, matching W:ET Q_stricmp).
             sort_pk3_paths_desc(&mut pk3_paths);
@@ -234,6 +257,9 @@ impl Vfs {
             config,
             dir_layers,
             pk3_layers,
+            ordered_layers: Vec::new(),
+            pure_pk3_indices: Vec::new(),
+            is_pure: false,
             pure: RwLock::new(PureState::new()),
         };
         vfs.sort_layers();
@@ -268,6 +294,7 @@ impl Vfs {
             .retain(|existing| canonical_or_owned(&existing.info.path) != target_canon);
         self.pk3_layers.push(layer);
         self.sort_layers();
+        self.rebuild_pure_pk3_indices();
 
         Ok(info)
     }
@@ -280,32 +307,33 @@ impl Vfs {
         sv_pak_names: &[String],
     ) {
         for pak in &mut self.pk3_layers {
-            let (checksum, pure_checksum) =
-                compute_pak_checksums_from_bytes(&pak.crc_bytes, checksum_feed);
-            pak.info.checksum = checksum;
-            pak.info.pure_checksum = pure_checksum;
+            pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, checksum_feed) as i32;
+            *pak.referenced.get_mut() = false;
         }
         if let Ok(mut pure) = self.pure.write() {
             pure.set_pure_server(checksum_feed, sv_paks, sv_pak_names);
         }
+        self.is_pure = !sv_paks.is_empty();
+        self.rebuild_pure_pk3_indices();
     }
 
     /// Disable `sv_pure 1` enforcement and clear tracked referenced paks.
     pub fn clear_pure_server(&mut self) {
         for pak in &mut self.pk3_layers {
-            let (checksum, pure_checksum) = compute_pak_checksums_from_bytes(&pak.crc_bytes, 0);
-            pak.info.checksum = checksum;
-            pak.info.pure_checksum = pure_checksum;
+            pak.info.pure_checksum = com_block_checksum_key(&pak.crc_bytes, 0) as i32;
+            *pak.referenced.get_mut() = false;
         }
         if let Ok(mut pure) = self.pure.write() {
             pure.clear_pure_server();
         }
+        self.is_pure = false;
+        self.pure_pk3_indices.clear();
     }
 
     /// Returns `true` if `sv_pure 1` enforcement is currently active.
     #[must_use]
     pub fn is_pure(&self) -> bool {
-        self.pure.read().is_ok_and(|p| p.is_pure())
+        self.is_pure
     }
 
     /// Snapshot of all mounted `.pk3` archives in precedence order.
@@ -408,27 +436,13 @@ impl Vfs {
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
         let normalized = normalize_vfs_path(path)?;
 
-        let (is_pure, sv_paks) = {
-            let pure = self
-                .pure
-                .read()
-                .map_err(|_| VfsError::DownloadProtocol("pure state lock poisoned".into()))?;
-            (pure.is_pure(), pure.sv_paks().to_vec())
-        };
-
-        if is_pure {
-            for &pak_checksum in &sv_paks {
-                for pk3 in &self.pk3_layers {
-                    if pk3.info.checksum != pak_checksum {
-                        continue;
-                    }
-                    if let Some(meta) = pk3.entries.get(&normalized) {
-                        let bytes = read_pk3_entry(pk3, meta.zip_index)?;
-                        if let Ok(mut pure) = self.pure.write() {
-                            pure.record_referenced_pak(pk3.info.checksum, pk3.info.pure_checksum);
-                        }
-                        return Ok(bytes);
-                    }
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                if let Some(meta) = pk3.entries.get(&normalized) {
+                    let bytes = read_pk3_entry(pk3, meta.zip_index)?;
+                    self.record_pk3_referenced(pk3);
+                    return Ok(bytes);
                 }
             }
 
@@ -438,19 +452,19 @@ impl Vfs {
             return Err(VfsError::NotFound(normalized));
         }
 
-        for layer in self.ordered_layers() {
+        for &layer in &self.ordered_layers {
             match layer {
-                LayerRef::Dir(dir) => {
-                    if let Some(disk_path) = resolve_loose_file(&dir.root, &normalized) {
+                LayerIndex::Dir(idx) => {
+                    if let Some(disk_path) = resolve_loose_file(&self.dir_layers[idx], &normalized)
+                    {
                         return Ok(fs::read(disk_path)?);
                     }
                 }
-                LayerRef::Pk3(pk3) => {
+                LayerIndex::Pk3(idx) => {
+                    let pk3 = &self.pk3_layers[idx];
                     if let Some(meta) = pk3.entries.get(&normalized) {
                         let bytes = read_pk3_entry(pk3, meta.zip_index)?;
-                        if let Ok(mut pure) = self.pure.write() {
-                            pure.record_referenced_pak(pk3.info.checksum, pk3.info.pure_checksum);
-                        }
+                        self.record_pk3_referenced(pk3);
                         return Ok(bytes);
                     }
                 }
@@ -458,6 +472,16 @@ impl Vfs {
         }
 
         Err(VfsError::NotFound(normalized))
+    }
+
+    #[inline]
+    fn record_pk3_referenced(&self, pk3: &Pk3Layer) {
+        if !pk3.referenced.load(Ordering::Acquire)
+            && !pk3.referenced.swap(true, Ordering::AcqRel)
+            && let Ok(mut pure) = self.pure.write()
+        {
+            pure.record_referenced_pak(pk3.info.checksum, pk3.info.pure_checksum);
+        }
     }
 
     /// Read a UTF-8 text file from the highest-precedence active layer.
@@ -478,15 +502,11 @@ impl Vfs {
             return false;
         };
 
-        let (is_pure, sv_paks) = match self.pure.read() {
-            Ok(pure) => (pure.is_pure(), pure.sv_paks().to_vec()),
-            Err(_) => return false,
-        };
-
-        if is_pure {
-            return self.pk3_layers.iter().any(|pk3| {
-                sv_paks.contains(&pk3.info.checksum) && pk3.entries.contains_key(&normalized)
-            });
+        if self.is_pure {
+            return self
+                .pure_pk3_indices
+                .iter()
+                .any(|&idx| self.pk3_layers[idx].entries.contains_key(&normalized));
         }
 
         self.exists_in_any_unfiltered_layer(&normalized)
@@ -523,30 +543,29 @@ impl Vfs {
         let norm_ext = normalize_extension(ext);
         let mut results = BTreeSet::new();
 
-        let (is_pure, sv_paks) = {
-            let pure = self
-                .pure
-                .read()
-                .map_err(|_| VfsError::DownloadProtocol("pure state lock poisoned".into()))?;
-            (pure.is_pure(), pure.sv_paks().to_vec())
-        };
-
-        if !is_pure {
-            for dir_layer in &self.dir_layers {
-                collect_loose_dir_files(
-                    &dir_layer.root,
-                    &norm_dir,
-                    norm_ext.as_deref(),
-                    recursive,
-                    &mut results,
-                )?;
+        if self.is_pure {
+            for &idx in &self.pure_pk3_indices {
+                let pk3 = &self.pk3_layers[idx];
+                for entry_path in pk3.entries.keys() {
+                    if matches_dir_and_ext(entry_path, &norm_dir, norm_ext.as_deref(), recursive) {
+                        results.insert(entry_path.clone());
+                    }
+                }
             }
+            return Ok(results.into_iter().collect());
+        }
+
+        for dir_layer in &self.dir_layers {
+            collect_loose_dir_files(
+                &dir_layer.root,
+                &norm_dir,
+                norm_ext.as_deref(),
+                recursive,
+                &mut results,
+            )?;
         }
 
         for pk3 in &self.pk3_layers {
-            if is_pure && !sv_paks.contains(&pk3.info.checksum) {
-                continue;
-            }
             for entry_path in pk3.entries.keys() {
                 if matches_dir_and_ext(entry_path, &norm_dir, norm_ext.as_deref(), recursive) {
                     results.insert(entry_path.clone());
@@ -558,36 +577,21 @@ impl Vfs {
     }
 
     fn exists_in_any_unfiltered_layer(&self, normalized: &str) -> bool {
-        for layer in self.ordered_layers() {
+        for &layer in &self.ordered_layers {
             match layer {
-                LayerRef::Dir(dir) => {
-                    if resolve_loose_file(&dir.root, normalized).is_some() {
+                LayerIndex::Dir(idx) => {
+                    if resolve_loose_file(&self.dir_layers[idx], normalized).is_some() {
                         return true;
                     }
                 }
-                LayerRef::Pk3(pk3) => {
-                    if pk3.entries.contains_key(normalized) {
+                LayerIndex::Pk3(idx) => {
+                    if self.pk3_layers[idx].entries.contains_key(normalized) {
                         return true;
                     }
                 }
             }
         }
         false
-    }
-
-    fn ordered_layers(&self) -> Vec<LayerRef<'_>> {
-        let mut layers: Vec<(LayerTier, LayerRef<'_>)> =
-            Vec::with_capacity(self.dir_layers.len() + self.pk3_layers.len());
-        for dir in &self.dir_layers {
-            layers.push((dir.tier, LayerRef::Dir(dir)));
-        }
-        for pk3 in &self.pk3_layers {
-            layers.push((pk3.tier, LayerRef::Pk3(pk3)));
-        }
-        // Stable sort preserves the reverse-lexicographical ordering already established within
-        // each PK3 tier.
-        layers.sort_by_key(|(tier, _)| *tier);
-        layers.into_iter().map(|(_, layer)| layer).collect()
     }
 
     fn sort_layers(&mut self) {
@@ -598,6 +602,36 @@ impl Vfs {
                 .then_with(|| b.sort_name.cmp(&a.sort_name))
                 .then_with(|| b.info.name.cmp(&a.info.name))
         });
+
+        let mut layers: Vec<(LayerTier, LayerIndex)> =
+            Vec::with_capacity(self.dir_layers.len() + self.pk3_layers.len());
+        for (idx, dir) in self.dir_layers.iter().enumerate() {
+            layers.push((dir.tier, LayerIndex::Dir(idx)));
+        }
+        for (idx, pk3) in self.pk3_layers.iter().enumerate() {
+            layers.push((pk3.tier, LayerIndex::Pk3(idx)));
+        }
+        // Stable sort preserves the reverse-lexicographical ordering already established within
+        // each PK3 tier.
+        layers.sort_by_key(|(tier, _)| *tier);
+        self.ordered_layers = layers.into_iter().map(|(_, layer)| layer).collect();
+    }
+
+    fn rebuild_pure_pk3_indices(&mut self) {
+        self.pure_pk3_indices.clear();
+        if !self.is_pure {
+            return;
+        }
+        let Ok(pure) = self.pure.read() else {
+            return;
+        };
+        for &pak_checksum in pure.sv_paks() {
+            for (idx, pk3) in self.pk3_layers.iter().enumerate() {
+                if pk3.info.checksum == pak_checksum && !self.pure_pk3_indices.contains(&idx) {
+                    self.pure_pk3_indices.push(idx);
+                }
+            }
+        }
     }
 
     fn classify_pk3_path(&self, path: &Path) -> (String, LayerTier) {
@@ -652,7 +686,7 @@ fn index_pk3(
     checksum_feed: u32,
 ) -> Result<Pk3Layer, VfsError> {
     let file = File::open(path)?;
-    let archive = ZipArchive::new(file).map_err(|source| VfsError::Zip {
+    let archive = ZipArchive::new(BufReader::new(file)).map_err(|source| VfsError::Zip {
         path: path.to_path_buf(),
         source,
     })?;
@@ -728,6 +762,7 @@ fn index_pk3(
         crc_bytes,
         entries,
         archive: Mutex::new(archive),
+        referenced: AtomicBool::new(false),
     })
 }
 
@@ -752,14 +787,22 @@ fn canonical_or_owned(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+#[inline]
+fn cmp_ascii_ci(a: &str, b: &str) -> CmpOrdering {
+    for (&ab, &bb) in a.as_bytes().iter().zip(b.as_bytes().iter()) {
+        match ab.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase()) {
+            CmpOrdering::Equal => {}
+            ord => return ord,
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
 fn sort_pk3_paths_desc(paths: &mut [PathBuf]) {
     paths.sort_by(|a, b| {
         let a_name = a.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         let b_name = b.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        b_name
-            .to_ascii_lowercase()
-            .cmp(&a_name.to_ascii_lowercase())
-            .then_with(|| b_name.cmp(a_name))
+        cmp_ascii_ci(b_name, a_name).then_with(|| b_name.cmp(a_name))
     });
 }
 
@@ -810,32 +853,60 @@ fn matches_dir_and_ext(
 
 /// Resolve a normalized lowercase VFS path inside a loose directory, falling back to
 /// case-insensitive component matching on case-sensitive filesystems.
-fn resolve_loose_file(root: &Path, normalized_path: &str) -> Option<PathBuf> {
-    let direct = root.join(normalized_path);
+fn resolve_loose_file(dir: &DirLayer, normalized_path: &str) -> Option<PathBuf> {
+    let direct = dir.root.join(normalized_path);
     if direct.is_file() {
         return Some(direct);
     }
 
-    let mut current = root.to_path_buf();
-    for segment in normalized_path.split('/') {
-        let entries = fs::read_dir(&current).ok()?;
-        let mut found = None;
-        for entry in entries.flatten() {
-            if let Some(name) = entry.file_name().to_str()
-                && name.eq_ignore_ascii_case(segment)
-            {
-                found = Some(entry.path());
+    let mut segments = normalized_path.split('/');
+    let first_segment = segments.next()?;
+    let candidates = dir.top_level_entries.get(first_segment)?;
+    let rest_segments: Vec<&str> = segments.collect();
+
+    for top_path in candidates {
+        let mut current = top_path.clone();
+        let mut matched = true;
+        for (idx, segment) in rest_segments.iter().enumerate() {
+            let is_last = idx + 1 == rest_segments.len();
+            let exact = current.join(segment);
+            if (is_last && exact.is_file()) || (!is_last && exact.is_dir()) {
+                current = exact;
+                continue;
+            }
+            if !current.is_dir() {
+                matched = false;
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&current) else {
+                matched = false;
+                break;
+            };
+            let mut found = None;
+            for entry in entries.flatten() {
+                if let Some(name) = entry.file_name().to_str()
+                    && name.eq_ignore_ascii_case(segment)
+                {
+                    let p = entry.path();
+                    if (is_last && p.is_file()) || (!is_last && p.is_dir()) {
+                        found = Some(p);
+                        break;
+                    }
+                }
+            }
+            if let Some(p) = found {
+                current = p;
+            } else {
+                matched = false;
                 break;
             }
         }
-        current = found?;
+        if matched && current.is_file() {
+            return Some(current);
+        }
     }
 
-    if current.is_file() {
-        Some(current)
-    } else {
-        None
-    }
+    None
 }
 
 /// Resolve a normalized VFS directory inside a loose directory root (case-insensitively).

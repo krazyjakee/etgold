@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -17,8 +18,8 @@ use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChann
 use crate::audio::et_pos_to_bevy;
 use crate::audio::music::{MusicAction, MusicCommand, MusicState};
 use crate::audio::playback::{
-    ChannelRequest, ChannelSounds, ClearLoopingSoundsEvent, PlaySoundEvent, SoundLoader,
-    despawn_sound, resolve_sound, resolve_vsay_sound_path, spawn_global_player,
+    ChannelRequest, ChannelSounds, ClearLoopingSoundsEvent, LoopingEntitySounds, PlaySoundEvent,
+    SoundLoader, despawn_sound, resolve_sound, resolve_vsay_sound_path, spawn_global_player,
     spawn_spatial_player, start_channel_sound,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts};
@@ -101,9 +102,9 @@ fn tap_vfs_wav(
     } else {
         format!("{norm}.wav")
     };
-    if let Ok(bytes) = vfs.0.read_bytes(&wav) {
-        tracker.tap_wav_bytes(bus, Arc::from(bytes), out_rate, source_gain, volumes, gains);
-    }
+    tracker.tap_cached_or_decode_wav(&wav, bus, out_rate, source_gain, volumes, gains, || {
+        vfs.0.read_bytes(&wav).ok().map(Arc::from)
+    });
 }
 
 /// Observes [`PlaySoundEvent`] messages and records real decoded PCM bus energy into
@@ -112,8 +113,12 @@ pub fn track_play_sound_bus_energy(
     mut events: MessageReader<PlaySoundEvent>,
     scripts: Res<SoundScripts>,
     voices: Res<VoiceChatLists>,
+    loops: Option<Res<LoopingEntitySounds>>,
     mut tap: AudioEnergyTap<'_>,
 ) {
+    if events.is_empty() {
+        return;
+    }
     for ev in events.read() {
         match ev {
             PlaySoundEvent::Global { path, volume, bus }
@@ -130,9 +135,20 @@ pub fn track_play_sound_bus_energy(
                 tap.tap_sound(*bus, &resolved.file, *volume);
             }
             PlaySoundEvent::LoopingEntity {
-                path, active: true, ..
+                entity_num,
+                path,
+                active: true,
+                ..
             } => {
-                let resolved = resolve_sound(&scripts, path, 0);
+                let norm = normalize_sound_path(path);
+                if loops
+                    .as_deref()
+                    .and_then(|l| l.get(*entity_num))
+                    .is_some_and(|existing| existing.path == norm)
+                {
+                    continue;
+                }
+                let resolved = resolve_sound(&scripts, &norm, 0);
                 tap.tap_sound(AudioBus::Effects, &resolved.file, 1.0);
             }
             PlaySoundEvent::Vsay { voice_id, .. } => {
@@ -218,6 +234,10 @@ impl PendingUiAudio {
     }
 }
 
+/// Flag set by [`queue_egui_ui_audio`] so [`flush_pending_ui_audio`] skips locking/mutating
+/// `EguiContext` data storage on frames where no egui widget queued a sound cue.
+static EGUI_UI_AUDIO_QUEUED: AtomicBool = AtomicBool::new(false);
+
 /// Queues a [`UiAudioCue`] inside an `egui::Context` so UI widgets in `ui/theme.rs` can play
 /// authentic W:ET menu sounds without every caller injecting `MessageWriter<PlaySoundEvent>`.
 pub fn queue_egui_ui_audio(ctx: &egui::Context, cue: UiAudioCue) {
@@ -226,6 +246,7 @@ pub fn queue_egui_ui_audio(ctx: &egui::Context, cue: UiAudioCue) {
         data.get_temp_mut_or_default::<Vec<UiAudioCue>>(key)
             .push(cue);
     });
+    EGUI_UI_AUDIO_QUEUED.store(true, Ordering::Release);
 }
 
 /// Drains all [`UiAudioCue`]s queued inside `ctx`.
@@ -245,9 +266,11 @@ pub fn flush_pending_ui_audio(
     mut egui_contexts: Query<&mut EguiContext>,
     mut sounds: MessageWriter<PlaySoundEvent>,
 ) {
-    for mut ctx in &mut egui_contexts {
-        for cue in drain_egui_ui_audio(ctx.get_mut()) {
-            pending.push(cue);
+    if EGUI_UI_AUDIO_QUEUED.swap(false, Ordering::AcqRel) {
+        for mut ctx in &mut egui_contexts {
+            for cue in drain_egui_ui_audio(ctx.get_mut()) {
+                pending.push(cue);
+            }
         }
     }
     if pending.is_empty() {
@@ -350,6 +373,9 @@ pub fn tick_script_speakers(
     players: Query<(), With<SamplePlayer>>,
     mut tap: AudioEnergyTap<'_>,
 ) {
+    if triggers.is_empty() && speakers.speakers.is_empty() {
+        return;
+    }
     for t in triggers.read() {
         speakers.command(*t);
     }
@@ -431,6 +457,9 @@ pub fn handle_voice_chats(
     mut frame: Local<u64>,
 ) {
     *frame += 1;
+    if events.is_empty() {
+        return;
+    }
     let cv = voice_cvars(&cvars.0);
     for ev in events.read() {
         // HQ messages (`vschat`) are `.sounds` script names; their text comes from the cgame.
@@ -563,26 +592,63 @@ pub fn drive_music(
     mut clear: MessageWriter<ClearLoopingSoundsEvent>,
 ) {
     let now = time.elapsed_secs_f64() * 1000.0;
-    let mut actions = Vec::new();
-    let mut cmds: Vec<MusicCommand> = music_cmds.read().cloned().collect();
-    for ev in local_cmds.read() {
-        match ev.name().as_str() {
-            // `music <intro> [loop]` (`S_Music_f`).
-            "music" => cmds.push(MusicCommand::Start {
-                intro: ev.0.argv(1).to_owned(),
-                loop_track: if ev.0.argc() > 2 {
-                    ev.0.argv(2).to_owned()
-                } else {
-                    ev.0.argv(1).to_owned()
-                },
-                fade_in_ms: 0,
-            }),
-            "stopmusic" => cmds.push(MusicCommand::Stop { fade_out_ms: 0 }),
-            _ => {}
+    let mut cmds: Vec<MusicCommand> = Vec::new();
+    if !music_cmds.is_empty() {
+        cmds.extend(music_cmds.read().cloned());
+    }
+    if !local_cmds.is_empty() {
+        for ev in local_cmds.read() {
+            match ev.name().as_str() {
+                // `music <intro> [loop]` (`S_Music_f`).
+                "music" => cmds.push(MusicCommand::Start {
+                    intro: ev.0.argv(1).to_owned(),
+                    loop_track: if ev.0.argc() > 2 {
+                        ev.0.argv(2).to_owned()
+                    } else {
+                        ev.0.argv(1).to_owned()
+                    },
+                    fade_in_ms: 0,
+                }),
+                "stopmusic" => cmds.push(MusicCommand::Stop { fade_out_ms: 0 }),
+                _ => {}
+            }
         }
     }
+
+    let vfs_changed = vfs.as_ref().is_some_and(|v| v.is_changed());
+    let rate = sample_rate.as_deref().map(SampleRate::get);
+    let menu_transition = screen.as_deref().is_some_and(|s| {
+        if is_menu_music_screen(*s.get()) {
+            !player.menu_music_active && vfs.is_some() && rate.is_some()
+        } else {
+            player.menu_music_active
+        }
+    });
+    let entity_changed = player.entity.is_some_and(|e| {
+        let alive = players.contains(e);
+        (!player.seen_alive && alive) || (player.seen_alive && !alive)
+    });
+    let pending_ready = rate.is_some() && player.pending_play.is_some();
+    let music_fade = player.state.fade.value(now);
+    let all_fade = player.state.all_fade.value(now);
+    let fade_needs_update = (gains.music_fade - music_fade).abs() > 1e-4
+        || (gains.all_fade - all_fade).abs() > 1e-4
+        || (player.state.fade.faded_out(now) && player.state.current.is_some())
+        || player.state.all_fade.faded_out(now);
+
+    if cmds.is_empty()
+        && !vfs_changed
+        && !menu_transition
+        && !entity_changed
+        && !pending_ready
+        && !fade_needs_update
+    {
+        return;
+    }
+
+    let mut actions = Vec::new();
     let p = &mut *player;
-    if vfs.as_ref().is_some_and(|v| v.is_changed()) {
+    if vfs_changed {
         p.cached = None;
         if p.menu_music_active && p.state.current.is_none() {
             p.menu_music_active = false;
@@ -591,7 +657,7 @@ pub fn drive_music(
 
     if let Some(screen) = screen.as_deref() {
         if is_menu_music_screen(*screen.get()) {
-            if !p.menu_music_active && vfs.is_some() && sample_rate.is_some() {
+            if !p.menu_music_active && vfs.is_some() && rate.is_some() {
                 p.menu_music_active = true;
                 actions.extend(p.state.apply(
                     &MusicCommand::Start {
@@ -622,7 +688,6 @@ pub fn drive_music(
     }
     actions.extend(p.state.tick(now));
 
-    let rate = sample_rate.as_deref().map(SampleRate::get);
     if actions.is_empty()
         && rate.is_some()
         && let Some(path) = p.pending_play.take()

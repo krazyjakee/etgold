@@ -252,6 +252,7 @@ pub struct ConfigState {
     last_written: Option<String>,
     next_write_check: f64,
     write_now: bool,
+    dirty: bool,
 }
 
 impl ConfigState {
@@ -738,6 +739,14 @@ fn config_startup_system(
     binds: Res<KeyBindTable>,
     mut console: ResMut<ConsoleState>,
 ) {
+    if state.phase == ConfigPhase::Loaded
+        && !cvars.is_changed()
+        && !state.is_changed()
+        && confirmed.is_empty()
+    {
+        return;
+    }
+
     for ev in confirmed.read() {
         // The bridge mounts it; persist the chosen path as soon as configs are loaded.
         state.record_mount(ev.0.clone());
@@ -746,8 +755,11 @@ fn config_startup_system(
 
     // `fs_game` changed (command line or server systeminfo): remount and re-exec configs.
     let game = current_game(&cvars.0);
-    if let Some(mounted) = state.mounted.clone()
-        && !mounted.fs_game.eq_ignore_ascii_case(&game)
+    if state
+        .mounted
+        .as_ref()
+        .is_some_and(|m| !m.fs_game.eq_ignore_ascii_case(&game))
+        && let Some(mounted) = state.mounted.clone()
     {
         if state.is_loaded() {
             let old_dir = mounted.home_path.join(&mounted.fs_game);
@@ -798,11 +810,15 @@ fn persist_config_system(
     if !state.is_loaded() {
         return;
     }
+    if cvars.is_changed() || binds.is_changed() {
+        state.dirty = true;
+    }
     let now = time.elapsed_secs_f64();
-    if !state.write_now && now < state.next_write_check {
+    if !state.write_now && (!state.dirty || now < state.next_write_check) {
         return;
     }
     state.write_now = false;
+    state.dirty = false;
     state.next_write_check = now + WRITE_INTERVAL_SECS;
     state.write_if_changed(&cvars.0, &binds);
 }

@@ -9,7 +9,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
-use etgold_models::{EvaluatedMesh, Md3Model, MdsModel, SkinMapping, TagTransform};
+use etgold_models::{EvaluatedMesh, Md3Model, MdsModel, SkinMapping, TagPose, TagTransform};
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
 
@@ -424,8 +424,7 @@ pub fn missing_model_placeholder(
 /// Bevy rotation for an ET basis (`[forward, left, up]` columns, Z-up model space).
 #[must_use]
 pub fn et_axis_to_bevy_rotation(axis: glam::Mat3) -> Quat {
-    tag_transform_to_bevy(&TagTransform {
-        name: String::new(),
+    tag_pose_to_bevy(&TagPose {
         origin: glam::Vec3::ZERO,
         axis,
     })
@@ -466,18 +465,24 @@ pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
 }
 
 /// Update an existing Bevy [`Mesh`]'s `ATTRIBUTE_POSITION` and `ATTRIBUTE_NORMAL` vertex buffers
-/// in place from `eval`, eliminating per-frame `Mesh` asset allocations and index/UV rebuilds
-/// (#128 item 6).
+/// directly from Z-up `positions` and `normals` slices with zero intermediate allocations.
 ///
-/// Falls back to full replacement only when the vertex count changes or an attribute buffer is
-/// absent.
-pub fn update_bevy_mesh_in_place(mesh: &mut Mesh, eval: &EvaluatedMesh) {
-    let count = eval.positions.len();
+/// Returns `true` when both buffers were updated in place, or `false` if vertex counts or
+/// attribute layouts did not match.
+pub fn update_bevy_mesh_positions_normals_in_place(
+    mesh: &mut Mesh,
+    positions: &[glam::Vec3],
+    normals: &[glam::Vec3],
+) -> bool {
+    let count = positions.len();
+    if normals.len() != count {
+        return false;
+    }
     let updated_pos = if let Some(VertexAttributeValues::Float32x3(buf)) =
         mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
         && buf.len() == count
     {
-        for (dst, &src) in buf.iter_mut().zip(&eval.positions) {
+        for (dst, &src) in buf.iter_mut().zip(positions) {
             *dst = et_to_bevy_pos(src).to_array();
         }
         true
@@ -485,28 +490,37 @@ pub fn update_bevy_mesh_in_place(mesh: &mut Mesh, eval: &EvaluatedMesh) {
         false
     };
 
-    let updated_norm = if updated_pos
-        && eval.normals.len() == count
-        && let Some(VertexAttributeValues::Float32x3(buf)) =
-            mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+    if !updated_pos {
+        return false;
+    }
+
+    if let Some(VertexAttributeValues::Float32x3(buf)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
         && buf.len() == count
     {
-        for (dst, &src) in buf.iter_mut().zip(&eval.normals) {
+        for (dst, &src) in buf.iter_mut().zip(normals) {
             *dst = et_to_bevy_normal(src).normalize_or_zero().to_array();
         }
         true
     } else {
         false
-    };
+    }
+}
 
-    if !updated_pos || !updated_norm {
+/// Update an existing Bevy [`Mesh`]'s `ATTRIBUTE_POSITION` and `ATTRIBUTE_NORMAL` vertex buffers
+/// in place from `eval`, eliminating per-frame `Mesh` asset allocations and index/UV rebuilds
+/// (#128 item 6).
+///
+/// Falls back to full replacement only when the vertex count changes or an attribute buffer is
+/// absent.
+pub fn update_bevy_mesh_in_place(mesh: &mut Mesh, eval: &EvaluatedMesh) {
+    if !update_bevy_mesh_positions_normals_in_place(mesh, &eval.positions, &eval.normals) {
         *mesh = evaluated_mesh_to_bevy_mesh(eval);
     }
 }
 
-/// Convert an id Tech 3 Z-up [`TagTransform`] into a Bevy Y-up [`Transform`].
+/// Convert an allocation-free id Tech 3 Z-up [`TagPose`] into a Bevy Y-up [`Transform`].
 #[must_use]
-pub fn tag_transform_to_bevy(tag: &TagTransform) -> Transform {
+pub fn tag_pose_to_bevy(tag: &TagPose) -> Transform {
     let translation = et_to_bevy_pos(tag.origin);
     // Transform the 3 basis columns from ET Z-up to Bevy Y-up:
     // ET forward (+X), left (+Y), up (+Z) -> Bevy basis columns.
@@ -519,6 +533,12 @@ pub fn tag_transform_to_bevy(tag: &TagTransform) -> Transform {
         rotation: Quat::from_mat3(&rot_mat).normalize(),
         scale: Vec3::ONE,
     }
+}
+
+/// Convert an id Tech 3 Z-up [`TagTransform`] into a Bevy Y-up [`Transform`].
+#[must_use]
+pub fn tag_transform_to_bevy(tag: &TagTransform) -> Transform {
+    tag_pose_to_bevy(&tag.pose())
 }
 
 #[cfg(test)]

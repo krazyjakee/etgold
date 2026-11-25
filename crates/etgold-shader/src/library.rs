@@ -1,5 +1,6 @@
 //! Indexed shader registry (`ShaderLibrary`) with `etgold-vfs` loading and default fallbacks.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use etgold_vfs::Vfs;
@@ -7,8 +8,48 @@ use etgold_vfs::Vfs;
 use crate::ir::{
     BlendFunc, CullMode, MapSource, RgbGen, ShaderDef, ShaderStage, SortKey, SurfaceParms, TcGen,
 };
-use crate::parser::parse_shader_script_with_warnings;
+use crate::parser::parse_shader_script_for_library;
 use crate::pbr::{PbrSurfaceHint, derive_pbr_hint};
+
+#[inline]
+fn strip_image_ext(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    for ext in [".tga", ".jpg", ".jpeg", ".png", ".dds"] {
+        if bytes.len() >= ext.len()
+            && bytes[bytes.len() - ext.len()..].eq_ignore_ascii_case(ext.as_bytes())
+        {
+            return &s[..bytes.len() - ext.len()];
+        }
+    }
+    s
+}
+
+fn normalize_shader_name_core(core: &str) -> String {
+    let mut out = String::with_capacity(core.len());
+    for (idx, part) in core.split('\\').enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    out.make_ascii_lowercase();
+    out
+}
+
+fn normalize_shader_name_stack_core<'a>(core: &str, buf: &'a mut [u8; 256]) -> Option<&'a str> {
+    let src = core.as_bytes();
+    if src.len() > buf.len() {
+        return None;
+    }
+    for (dst, &b) in buf.iter_mut().zip(src.iter()) {
+        *dst = if b == b'\\' {
+            b'/'
+        } else {
+            b.to_ascii_lowercase()
+        };
+    }
+    std::str::from_utf8(&buf[..src.len()]).ok()
+}
 
 /// Normalized lookup key for a shader or texture name:
 /// - Trims whitespace and leading `/`
@@ -17,20 +58,8 @@ use crate::pbr::{PbrSurfaceHint, derive_pbr_hint};
 /// - Strips standard image extensions (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`)
 #[must_use]
 pub fn normalize_shader_name(name: &str) -> String {
-    let mut normalized = name
-        .trim()
-        .replace('\\', "/")
-        .trim_start_matches('/')
-        .to_ascii_lowercase();
-
-    for ext in [".tga", ".jpg", ".jpeg", ".png", ".dds"] {
-        if let Some(stripped) = normalized.strip_suffix(ext) {
-            normalized = stripped.to_owned();
-            break;
-        }
-    }
-
-    normalized
+    let core = strip_image_ext(name.trim().trim_start_matches(['/', '\\']));
+    normalize_shader_name_core(core)
 }
 
 /// Collection of parsed Quake 3 / Wolfenstein: Enemy Territory shaders indexed by normalized name.
@@ -74,7 +103,7 @@ impl ShaderLibrary {
                 }
             };
             let source = String::from_utf8_lossy(&bytes);
-            for shader in parse_shader_script_with_warnings(&source, &mut warned) {
+            for shader in parse_shader_script_for_library(&source, &mut warned) {
                 library.insert(shader);
             }
         }
@@ -88,7 +117,7 @@ impl ShaderLibrary {
     /// Returns the number of shader definitions parsed from `source`.
     pub fn add_script(&mut self, source: &str) -> usize {
         let mut warned = HashSet::new();
-        let defs = parse_shader_script_with_warnings(source, &mut warned);
+        let defs = parse_shader_script_for_library(source, &mut warned);
         let count = defs.len();
         for def in defs {
             self.insert(def);
@@ -121,31 +150,44 @@ impl ShaderLibrary {
             .map(|(key, _)| key.clone())
             .collect();
 
+        let mut chain_keys: Vec<String> = Vec::with_capacity(MAX_CHAIN_DEPTH);
         for key in derived {
-            // Collect the base chain (nearest base first), guarding against cycles.
-            let mut chain: Vec<ShaderDef> = Vec::new();
-            let mut visited: HashSet<String> = HashSet::from([key.clone()]);
-            let mut next = self.shaders.get(&key).and_then(|d| d.base_shader.clone());
-            while let Some(base_name) = next.take() {
-                let base_key = normalize_shader_name(&base_name);
-                if chain.len() >= MAX_CHAIN_DEPTH || !visited.insert(base_key.clone()) {
+            // Collect ancestor keys (nearest base first) without cloning ancestor `ShaderDef`s.
+            chain_keys.clear();
+            let mut next = self
+                .shaders
+                .get(&key)
+                .and_then(|d| d.base_shader.as_deref());
+            while let Some(base_name) = next {
+                let base_key = normalize_shader_name(base_name);
+                if chain_keys.len() >= MAX_CHAIN_DEPTH
+                    || base_key == key
+                    || chain_keys.iter().any(|k| k == &base_key)
+                {
                     break;
                 }
                 let Some(base) = self.shaders.get(&base_key) else {
                     break;
                 };
-                next = base.base_shader.clone();
-                chain.push(base.clone());
+                next = base.base_shader.as_deref();
+                chain_keys.push(base_key);
             }
 
-            if chain.is_empty() {
+            if chain_keys.is_empty() {
+                if let Some(def) = self.shaders.get_mut(&key) {
+                    def.pbr_hint = derive_pbr_hint(def);
+                }
                 continue;
             }
-            if let Some(def) = self.shaders.get_mut(&key) {
-                for base in &chain {
-                    inherit_from_base(def, base);
+
+            if let Some(mut def) = self.shaders.remove(&key) {
+                for base_key in &chain_keys {
+                    if let Some(base) = self.shaders.get(base_key) {
+                        inherit_from_base(&mut def, base);
+                    }
                 }
-                def.pbr_hint = derive_pbr_hint(def);
+                def.pbr_hint = derive_pbr_hint(&def);
+                self.shaders.insert(key, def);
             }
         }
     }
@@ -159,8 +201,27 @@ impl ShaderLibrary {
     /// Looks up a shader by name (case-insensitive, stripping `.tga`/`.jpg`/etc. extensions).
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&ShaderDef> {
-        let key = normalize_shader_name(name);
-        self.shaders.get(&key)
+        let core = strip_image_ext(name.trim().trim_start_matches(['/', '\\']));
+        if !core.bytes().any(|b| b == b'\\' || b.is_ascii_uppercase()) {
+            return self.shaders.get(core);
+        }
+        let mut buf = [0u8; 256];
+        if let Some(key) = normalize_shader_name_stack_core(core, &mut buf) {
+            self.shaders.get(key)
+        } else {
+            let key = normalize_shader_name_core(core);
+            self.shaders.get(&key)
+        }
+    }
+
+    /// Looks up a shader by name, borrowing it directly when present or synthesizing
+    /// [`Self::default_for_texture`] when absent.
+    #[must_use]
+    pub fn get_or_default_cow(&self, name: &str) -> Cow<'_, ShaderDef> {
+        match self.get(name) {
+            Some(shader) => Cow::Borrowed(shader),
+            None => Cow::Owned(Self::default_for_texture(name)),
+        }
     }
 
     /// Looks up a shader by name, falling back to [`Self::default_for_texture`] when absent.
