@@ -1,18 +1,39 @@
-//! Bevy 0.20 input capture, Quake keybind dispatch, and `UserCmd` generation (Issue #22).
+//! Bevy 0.20 input capture, Quake keybind dispatch, and `UserCmd` generation (Issues #22,
+//! #70, #104, #69).
+//!
+//! - [`keyboard`]: physical / layout-aware key translation (`in_physicalKeys`).
+//! - [`gamepad`]: Bevy gamepads as `PAD0_*` keys and `j_*` analog axes.
+//! - [`cursor`]: cursor lock while gameplay input is captured (`in_mouse`, `in_nograb`).
+//! - [`movement`]: pure `CL_CreateCmd` math (`m_filter`, turning, double tap, joystick).
+//! - [`pacing`]: `com_maxfps` frame limiter and `r_swapInterval` present mode.
+//! - [`cvars`]: cvar / command registration.
 
 pub mod binds;
+pub mod cursor;
+pub mod cvars;
+pub mod gamepad;
+pub mod keyboard;
+pub mod movement;
+pub mod pacing;
 
 use std::collections::HashMap;
 
+use bevy::input::InputSystems;
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll};
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use etgold_cvar::CvarRegistry;
 use etgold_cvar::parser::split_command_text;
 use etgold_net::{UserCmd, buttons};
 
 use crate::cmd::CmdSystems;
+use crate::ui::CvarStore;
 
-pub use binds::{InputKey, KeyBindTable};
+pub use binds::{InputKey, KeyBindTable, PadKey};
+pub use gamepad::PadKeyInput;
+pub use keyboard::BindKeyInput;
+pub use movement::{DoubleTapState, JoystickSettings, MouseFilter};
+pub use pacing::{FramePacer, FrameTimings};
 
 /// Command text appended to the shared [`crate::cmd::CommandBuffer`] (`Cbuf_AddText`).
 ///
@@ -40,6 +61,12 @@ pub const KBUTTON_NAMES: &[&str] = &[
     "prone",
     "activate",
     "salute",
+    "strafe",
+    "mlook",
+    "left",
+    "right",
+    "lookup",
+    "lookdown",
 ];
 
 /// One `+action` button held by up to two keys (`kbutton_t` from `cl_input.c`).
@@ -140,6 +167,17 @@ impl KButtons {
             .is_some_and(|b| b.active || b.was_pressed)
     }
 
+    /// `CL_KeyState` without timestamps: `1.0` while held, `0.5` for a tap that was
+    /// pressed and released since the last usercmd, else `0.0`.
+    #[must_use]
+    pub fn key_state(&self, action: &str) -> f32 {
+        match self.buttons.get(&Self::key(action)) {
+            Some(b) if b.active => 1.0,
+            Some(b) if b.was_pressed => 0.5,
+            _ => 0.0,
+        }
+    }
+
     /// Whether any button is held or was tapped since the last usercmd.
     #[must_use]
     pub fn any_down_this_frame(&self) -> bool {
@@ -188,7 +226,7 @@ pub fn bind_release_commands(binding: &str, key_name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Mouse sensitivity and raw-input tuning matching classic Quake / W:ET cvars.
+/// Mouse, keyboard and joystick tuning matching classic Quake / W:ET / ET:Legacy cvars.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct InputSettings {
     /// Mouse sensitivity multiplier (`sensitivity`, default `2.5`).
@@ -199,10 +237,36 @@ pub struct InputSettings {
     pub m_yaw: f32,
     /// Optional mouse acceleration factor (`cl_mouseAccel`, default `0.0`).
     pub cl_mouse_accel: f32,
-    /// Whether raw unfiltered mouse motion is preferred (`in_raw`, default `true`).
+    /// `in_raw`: unaccelerated device deltas (`true`) or OS-accelerated cursor deltas.
     pub raw_input: bool,
     /// Invert vertical mouse pitch axis.
     pub invert_y: bool,
+    /// `m_filter`: average the last two frames of mouse movement.
+    pub m_filter: bool,
+    /// `m_side`: mouse strafe speed while `+strafe` is held.
+    pub m_side: f32,
+    /// `m_forward`: mouse forward speed while mouse-look is off.
+    pub m_forward: f32,
+    /// `cl_freelook`: mouse Y looks up/down without `+mlook`.
+    pub cl_freelook: bool,
+    /// `cl_yawspeed`: `+left` / `+right` degrees per second.
+    pub cl_yawspeed: f32,
+    /// `cl_pitchspeed`: `+lookup` / `+lookdown` degrees per second.
+    pub cl_pitchspeed: f32,
+    /// `cl_anglespeedkey`: keyboard / joystick turn multiplier while `+speed` is held.
+    pub cl_anglespeedkey: f32,
+    /// `cl_run`: run by default (`+speed` walks).
+    pub cl_run: bool,
+    /// `cl_doubletapdelay`: double-tap window in msec (`0` effectively disables it).
+    pub cl_doubletapdelay: i32,
+    /// `in_mouse`: `0` disables mouse look and cursor capture.
+    pub in_mouse: i32,
+    /// `in_nograb`: never lock the cursor.
+    pub in_nograb: bool,
+    /// `in_physicalKeys`: bind by key position (`1`) instead of the layout's letters (`0`).
+    pub physical_keys: bool,
+    /// Gamepad cvars.
+    pub joy: JoystickSettings,
 }
 
 impl Default for InputSettings {
@@ -214,31 +278,39 @@ impl Default for InputSettings {
             cl_mouse_accel: 0.0,
             raw_input: true,
             invert_y: false,
+            m_filter: false,
+            m_side: 0.25,
+            m_forward: 0.25,
+            cl_freelook: true,
+            cl_yawspeed: 140.0,
+            cl_pitchspeed: 140.0,
+            cl_anglespeedkey: 1.5,
+            cl_run: true,
+            cl_doubletapdelay: 0,
+            in_mouse: 1,
+            in_nograb: false,
+            physical_keys: false,
+            joy: JoystickSettings::default(),
         }
     }
 }
 
 impl InputSettings {
-    /// Synchronizes mouse settings from a [`CvarRegistry`] if the corresponding cvars exist.
+    /// Synchronizes settings from a [`CvarRegistry`] for every corresponding cvar that exists.
     pub fn sync_from_cvars(&mut self, cvars: &CvarRegistry) {
-        if let Some(v) = cvars.get_f32("sensitivity")
-            && v.is_finite()
+        let finite = |name: &str| cvars.get_f32(name).filter(|v| v.is_finite());
+        if let Some(v) = finite("sensitivity")
             && v > 0.0
         {
             self.sensitivity = v.clamp(0.05, 50.0);
         }
-        if let Some(v) = cvars.get_f32("m_pitch")
-            && v.is_finite()
-        {
+        if let Some(v) = finite("m_pitch") {
             self.m_pitch = v;
         }
-        if let Some(v) = cvars.get_f32("m_yaw")
-            && v.is_finite()
-        {
+        if let Some(v) = finite("m_yaw") {
             self.m_yaw = v;
         }
-        if let Some(v) = cvars.get_f32("cl_mouseAccel")
-            && v.is_finite()
+        if let Some(v) = finite("cl_mouseAccel")
             && v >= 0.0
         {
             self.cl_mouse_accel = v.clamp(0.0, 20.0);
@@ -246,6 +318,84 @@ impl InputSettings {
         if let Some(v) = cvars.get_bool("in_raw") {
             self.raw_input = v;
         }
+        if let Some(v) = cvars.get_bool("m_filter") {
+            self.m_filter = v;
+        }
+        if let Some(v) = finite("m_side") {
+            self.m_side = v;
+        }
+        if let Some(v) = finite("m_forward") {
+            self.m_forward = v;
+        }
+        if let Some(v) = cvars.get_bool("cl_freelook") {
+            self.cl_freelook = v;
+        }
+        if let Some(v) = finite("cl_yawspeed") {
+            self.cl_yawspeed = v;
+        }
+        if let Some(v) = finite("cl_pitchspeed") {
+            self.cl_pitchspeed = v;
+        }
+        if let Some(v) = finite("cl_anglespeedkey") {
+            self.cl_anglespeedkey = v;
+        }
+        if let Some(v) = cvars.get_bool("cl_run") {
+            self.cl_run = v;
+        }
+        if let Some(v) = cvars.get_i32("cl_doubletapdelay") {
+            self.cl_doubletapdelay = v.max(0);
+        }
+        if let Some(v) = cvars.get_i32("in_mouse") {
+            self.in_mouse = v;
+        }
+        if let Some(v) = cvars.get_bool("in_nograb") {
+            self.in_nograb = v;
+        }
+        if let Some(v) = cvars.get_bool("in_physicalKeys") {
+            self.physical_keys = v;
+        }
+
+        let joy = &mut self.joy;
+        if let Some(v) = cvars.get_bool("in_joystick") {
+            joy.enabled = v;
+        }
+        if let Some(v) = cvars.get_i32("in_joystickNo") {
+            joy.device = usize::try_from(v).unwrap_or(0);
+        }
+        if let Some(v) = finite("in_joystickThreshold") {
+            joy.threshold = v.clamp(0.0, 0.99);
+        }
+        if let Some(v) = cvars.get_bool("in_joystickUseAnalog") {
+            joy.use_analog = v;
+        }
+        for (name, slot) in [
+            ("j_pitch", &mut joy.pitch),
+            ("j_yaw", &mut joy.yaw),
+            ("j_forward", &mut joy.forward),
+            ("j_side", &mut joy.side),
+            ("j_up", &mut joy.up),
+        ] {
+            if let Some(v) = finite(name) {
+                *slot = v;
+            }
+        }
+        for (name, slot) in [
+            ("j_pitch_axis", &mut joy.pitch_axis),
+            ("j_yaw_axis", &mut joy.yaw_axis),
+            ("j_forward_axis", &mut joy.forward_axis),
+            ("j_side_axis", &mut joy.side_axis),
+            ("j_up_axis", &mut joy.up_axis),
+        ] {
+            if let Some(v) = cvars.get_i32(name) {
+                *slot = v;
+            }
+        }
+    }
+
+    /// Whether the mouse drives the view at all (`in_mouse`).
+    #[must_use]
+    pub fn mouse_enabled(&self) -> bool {
+        self.in_mouse != 0
     }
 }
 
@@ -262,10 +412,22 @@ pub struct InputState {
     pub capture_gameplay_input: bool,
     /// Whether chat talk balloon flag (`BUTTON_TALK`) should be set on `UserCmd`.
     pub talking: bool,
-    /// Monotonic client-side command timestamp in milliseconds.
+    /// Monotonic client-side command timestamp in milliseconds (`com_frameTime`).
     pub server_time_ms: i32,
+    /// Integer msec of the current frame (`com_frameTime - lastTime`).
+    pub frame_msec: i32,
+    /// Mouse counts accumulated since the last usercmd (`cl.mouseDx/Dy`).
+    pub pending_mouse: Vec2,
+    /// `m_filter` history.
+    pub mouse_filter: MouseFilter,
+    /// Double-tap detector (`cl.doubleTap`).
+    pub double_tap: DoubleTapState,
+    /// Analog joystick axes in SDL units / signs (`cl.joystickAxis`): LX, LY, RX, RY, LT, RT.
+    pub joystick_axes: [f32; movement::JOY_AXES],
     /// Most recently assembled `usercmd_t` frame.
     pub last_user_cmd: UserCmd,
+    /// Integer real-time msec at the previous frame, for [`Self::frame_msec`].
+    last_frame_ms: Option<u64>,
 }
 
 impl Default for InputState {
@@ -277,32 +439,71 @@ impl Default for InputState {
             capture_gameplay_input: false,
             talking: false,
             server_time_ms: 0,
+            frame_msec: 0,
+            pending_mouse: Vec2::ZERO,
+            mouse_filter: MouseFilter::default(),
+            double_tap: DoubleTapState::default(),
+            joystick_axes: [0.0; movement::JOY_AXES],
             last_user_cmd: UserCmd::default(),
+            last_frame_ms: None,
         }
     }
 }
 
 impl InputState {
-    /// Applies raw pointer motion deltas to [`Self::view_angles_deg`].
+    /// Applies raw pointer motion deltas to [`Self::view_angles_deg`] immediately.
     ///
     /// - Horizontal right movement decreases Quake yaw (right-handed Z-up CCW).
     /// - Pitch is strictly clamped to `[-89.0, 89.0]` degrees.
     /// - Optional `cl_mouse_accel` scales sensitivity proportionally to pointer speed (`px / ms`).
     pub fn apply_mouse_delta(&mut self, delta: Vec2, dt_secs: f32, settings: &InputSettings) {
-        if delta == Vec2::ZERO || !delta.x.is_finite() || !delta.y.is_finite() {
-            return;
+        let frame_msec = (dt_secs * 1000.0).max(1.0) as i32;
+        let mut scratch = UserCmd::default();
+        movement::mouse_move(
+            &mut self.view_angles_deg,
+            &mut scratch,
+            delta,
+            frame_msec,
+            &Self::mouse_params(settings, false, true),
+        );
+        self.clamp_angles();
+    }
+
+    fn mouse_params(
+        settings: &InputSettings,
+        strafe: bool,
+        mlook: bool,
+    ) -> movement::MouseMoveParams {
+        movement::MouseMoveParams {
+            sensitivity: settings.sensitivity,
+            accel: settings.cl_mouse_accel,
+            m_pitch: if settings.invert_y {
+                -settings.m_pitch
+            } else {
+                settings.m_pitch
+            },
+            m_yaw: settings.m_yaw,
+            m_side: settings.m_side,
+            m_forward: settings.m_forward,
+            mlook,
+            strafe,
         }
+    }
 
-        let dt_ms = (dt_secs * 1000.0).max(1.0);
-        let rate = delta.length() / dt_ms;
-        let effective_sens = settings.sensitivity + rate * settings.cl_mouse_accel;
+    fn clamp_angles(&mut self) {
+        self.view_angles_deg[0] = self.view_angles_deg[0].clamp(-89.0, 89.0);
+        self.view_angles_deg[1] = wrap_angle_deg(self.view_angles_deg[1]);
+    }
 
-        let pitch_sign = if settings.invert_y { -1.0 } else { 1.0 };
-        let delta_pitch = delta.y * settings.m_pitch * effective_sens * pitch_sign;
-        let delta_yaw = -delta.x * settings.m_yaw * effective_sens;
-
-        self.view_angles_deg[0] = (self.view_angles_deg[0] + delta_pitch).clamp(-89.0, 89.0);
-        self.view_angles_deg[1] = wrap_angle_deg(self.view_angles_deg[1] + delta_yaw);
+    /// Advances [`Self::server_time_ms`] / [`Self::frame_msec`] from an integer msec clock
+    /// (`com_frameTime`), so a `com_maxfps 125` frame is exactly 8 msec.
+    pub fn advance_frame_time(&mut self, now_ms: u64) {
+        let msec = self
+            .last_frame_ms
+            .map_or(0, |last| now_ms.saturating_sub(last));
+        self.last_frame_ms = Some(now_ms);
+        self.frame_msec = i32::try_from(msec).unwrap_or(i32::MAX);
+        self.server_time_ms = self.server_time_ms.wrapping_add(self.frame_msec);
     }
 
     /// Returns `true` if the given `+action` (e.g. `"+forward"`) is currently held.
@@ -316,9 +517,93 @@ impl InputState {
         self.buttons.clear();
     }
 
-    /// Builds a wire-ready [`etgold_net::UserCmd`] from the current held actions and view angles.
+    /// `CL_CreateCmd`: keyboard turning, key moves, mouse, joystick and double tap, then
+    /// the view angles. Consumes [`Self::pending_mouse`].
+    pub fn create_cmd(&mut self, settings: &InputSettings, frame_msec: i32) -> UserCmd {
+        // `CL_CreateNewCommands` caps the frame at 200 msec.
+        let frame_msec = frame_msec.clamp(1, 200);
+        let speed = self.buttons.is_active("speed");
+        let strafe = self.buttons.is_active("strafe");
+        let mlook = self.buttons.is_active("mlook") || settings.cl_freelook;
+        let old_pitch = self.view_angles_deg[0];
+
+        movement::adjust_angles(
+            &mut self.view_angles_deg,
+            movement::TurnKeys {
+                speed,
+                strafe,
+                left: self.buttons.key_state("left"),
+                right: self.buttons.key_state("right"),
+                lookup: self.buttons.key_state("lookup"),
+                lookdown: self.buttons.key_state("lookdown"),
+            },
+            frame_msec,
+            settings.cl_yawspeed,
+            settings.cl_pitchspeed,
+            settings.cl_anglespeedkey,
+        );
+
+        let mut cmd = self.build_user_cmd_with(self.server_time_ms, settings);
+
+        let mut down = [false; movement::DT_NUM];
+        for (slot, action) in down.iter_mut().zip(movement::DOUBLE_TAP_ACTIONS).skip(1) {
+            *slot = self.buttons.is_down_this_frame(action);
+        }
+        cmd.double_tap = self.double_tap.update(
+            self.server_time_ms,
+            frame_msec,
+            settings.cl_doubletapdelay,
+            down,
+        );
+
+        let mouse = self
+            .mouse_filter
+            .filter(std::mem::take(&mut self.pending_mouse), settings.m_filter);
+        movement::mouse_move(
+            &mut self.view_angles_deg,
+            &mut cmd,
+            mouse,
+            frame_msec,
+            &Self::mouse_params(settings, strafe, mlook),
+        );
+
+        if settings.joy.enabled && settings.joy.use_analog {
+            let axes = self.joystick_axes;
+            movement::joystick_move(
+                &mut self.view_angles_deg,
+                &mut cmd,
+                &axes,
+                frame_msec,
+                speed,
+                strafe,
+                self.buttons.is_active("mlook"),
+                settings.cl_anglespeedkey,
+                &settings.joy,
+            );
+        }
+
+        // Never turn more than 90 degrees of pitch in one frame.
+        self.view_angles_deg[0] =
+            self.view_angles_deg[0].clamp(old_pitch - 90.0, old_pitch + 90.0);
+        self.clamp_angles();
+        cmd.set_view_angles(
+            self.view_angles_deg[0],
+            self.view_angles_deg[1],
+            self.view_angles_deg[2],
+        );
+        cmd
+    }
+
+    /// Builds a wire-ready [`etgold_net::UserCmd`] from the current held actions and view
+    /// angles with default cvars (`cl_run 1`).
     #[must_use]
     pub fn build_user_cmd(&self, server_time_ms: i32) -> UserCmd {
+        self.build_user_cmd_with(server_time_ms, &InputSettings::default())
+    }
+
+    /// `CL_CmdButtons` + `CL_KeyMove` + `CL_FinishMove` (without mouse / joystick).
+    #[must_use]
+    pub fn build_user_cmd_with(&self, server_time_ms: i32, settings: &InputSettings) -> UserCmd {
         let mut cmd = UserCmd {
             server_time: server_time_ms,
             weapon: self.selected_weapon,
@@ -333,37 +618,8 @@ impl InputState {
         );
 
         let held = |action: &str| self.buttons.is_down_this_frame(action);
-        let walking = held("+speed");
-        let move_scale: i8 = if walking { 64 } else { 127 };
 
-        let mut forward: i16 = 0;
-        if held("+forward") {
-            forward += i16::from(move_scale);
-        }
-        if held("+back") {
-            forward -= i16::from(move_scale);
-        }
-
-        let mut right: i16 = 0;
-        if held("+moveright") {
-            right += i16::from(move_scale);
-        }
-        if held("+moveleft") {
-            right -= i16::from(move_scale);
-        }
-
-        let mut up: i16 = 0;
-        if held("+moveup") {
-            up += 127;
-        }
-        if held("+movedown") {
-            up -= 127;
-        }
-
-        cmd.forward_move = forward.clamp(-127, 127) as i8;
-        cmd.right_move = right.clamp(-127, 127) as i8;
-        cmd.up_move = up.clamp(-127, 127) as i8;
-
+        // CL_CmdButtons.
         if held("+attack") {
             cmd.buttons |= buttons::BUTTON_ATTACK;
         }
@@ -372,9 +628,6 @@ impl InputState {
         }
         if held("+salute") {
             cmd.buttons |= buttons::BUTTON_GESTURE;
-        }
-        if walking {
-            cmd.buttons |= buttons::BUTTON_WALKING;
         }
         if held("+sprint") {
             cmd.buttons |= buttons::BUTTON_SPRINT;
@@ -385,7 +638,6 @@ impl InputState {
         if self.buttons.any_down_this_frame() {
             cmd.buttons |= buttons::BUTTON_ANY;
         }
-
         if held("+attack2") {
             cmd.wbuttons |= buttons::WBUTTON_ATTACK2;
         }
@@ -405,6 +657,42 @@ impl InputState {
             cmd.wbuttons |= buttons::WBUTTON_PRONE;
         }
 
+        // CL_KeyMove: `+speed` toggles between running and walking relative to `cl_run`.
+        let running = self.buttons.is_active("speed") ^ settings.cl_run;
+        let movespeed = if running { 127.0 } else { 64.0 };
+        if !running {
+            cmd.buttons |= buttons::BUTTON_WALKING;
+        }
+        let ks = |action: &str| self.buttons.key_state(action);
+        // C accumulates into an `int`, truncating after each term.
+        let step =
+            |acc: i32, sign: f32, action: &str| (acc as f32 + sign * movespeed * ks(action)) as i32;
+
+        let mut side = 0;
+        if self.buttons.is_active("strafe") {
+            side = step(side, 1.0, "right");
+            side = step(side, -1.0, "left");
+        }
+        side = step(side, 1.0, "moveright");
+        side = step(side, -1.0, "moveleft");
+        // `+activate` turns strafing into leaning.
+        if cmd.buttons & buttons::BUTTON_ACTIVATE != 0 {
+            if side > 0 {
+                cmd.wbuttons |= buttons::WBUTTON_LEANRIGHT;
+            } else if side < 0 {
+                cmd.wbuttons |= buttons::WBUTTON_LEANLEFT;
+            }
+            side = 0;
+        }
+
+        let mut up = step(0, 1.0, "moveup");
+        up = step(up, -1.0, "movedown");
+        let mut forward = step(0, 1.0, "forward");
+        forward = step(forward, -1.0, "back");
+
+        cmd.forward_move = movement::clamp_char(forward);
+        cmd.right_move = movement::clamp_char(side);
+        cmd.up_move = movement::clamp_char(up);
         cmd
     }
 }
@@ -419,7 +707,15 @@ fn wrap_angle_deg(angle: f32) -> f32 {
     wrapped
 }
 
-/// Bevy plugin providing Quake keybinds, mouse-look, and `UserCmd` assembly.
+/// System sets for input ordering.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub enum InputSets {
+    /// `PreUpdate`: translate raw keyboard / gamepad state into bindable keys.
+    Translate,
+}
+
+/// Bevy plugin providing Quake keybinds, mouse-look, gamepads, cursor capture, frame pacing
+/// and `UserCmd` assembly.
 pub struct EtInputPlugin;
 
 impl Plugin for EtInputPlugin {
@@ -427,33 +723,68 @@ impl Plugin for EtInputPlugin {
         app.init_resource::<KeyBindTable>()
             .init_resource::<InputSettings>()
             .init_resource::<InputState>()
+            .init_resource::<BindKeyInput>()
+            .init_resource::<PadKeyInput>()
             .add_message::<ConsoleCommandEvent>()
+            .configure_sets(PreUpdate, InputSets::Translate.after(InputSystems))
+            .add_systems(Startup, cvars::register_input_cvars_system)
+            .add_systems(
+                PreUpdate,
+                (
+                    sync_input_settings_system,
+                    keyboard::translate_keyboard_system,
+                    gamepad::poll_gamepads_system,
+                )
+                    .chain()
+                    .in_set(InputSets::Translate),
+            )
             .add_systems(
                 Update,
                 (
                     poll_input_system.before(CmdSystems::Execute),
                     build_usercmd_system.after(CmdSystems::Execute),
+                    cursor::input_local_commands_system.after(CmdSystems::Execute),
+                    gamepad::capture_pad_remap_system,
                 ),
-            );
+            )
+            .add_plugins((cursor::CursorGrabPlugin, pacing::FramePacingPlugin));
     }
 }
 
-/// Samples keys and mouse, queueing bound commands into the command buffer.
+/// Mirrors input cvars into [`InputSettings`] whenever the cvar store changes.
+fn sync_input_settings_system(
+    cvars: Option<Res<CvarStore>>,
+    mut settings: ResMut<InputSettings>,
+) {
+    if let Some(cvars) = cvars
+        && cvars.is_changed()
+    {
+        let mut next = *settings;
+        next.sync_from_cvars(&cvars.0);
+        if next != *settings {
+            *settings = next;
+        }
+    }
+}
+
+/// Samples keys, mouse and gamepads, queueing bound commands into the command buffer.
 #[allow(clippy::too_many_arguments)]
 fn poll_input_system(
-    time: Res<Time>,
+    real_time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
+    bind_keys: Res<BindKeyInput>,
+    pad_keys: Res<PadKeyInput>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mouse_motion: Res<AccumulatedMouseMotion>,
     mouse_scroll: Res<AccumulatedMouseScroll>,
     binds: Res<KeyBindTable>,
     settings: Res<InputSettings>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut cursor_warped: Local<bool>,
     mut state: ResMut<InputState>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
 ) {
-    let dt_secs = time.delta_secs();
-    let dt_ms = (dt_secs * 1000.0).round() as i32;
-    state.server_time_ms = state.server_time_ms.wrapping_add(dt_ms.max(1));
+    state.advance_frame_time(real_time.elapsed().as_millis() as u64);
 
     // Console toggle (`toggleconsole`, typically `~` / Backquote) works regardless of UI focus.
     if keys.just_pressed(KeyCode::Backquote) {
@@ -462,35 +793,72 @@ fn poll_input_system(
     }
 
     let capture = state.capture_gameplay_input;
-    if capture {
-        // Apply raw mouse delta to view angles.
-        state.apply_mouse_delta(mouse_motion.delta, dt_secs, &settings);
-    } else if state.buttons.any_down_this_frame() {
-        state.clear_held_actions();
+    if capture && settings.mouse_enabled() {
+        let delta = if settings.raw_input {
+            *cursor_warped = false;
+            mouse_motion.delta
+        } else {
+            // `in_raw 0`: OS-accelerated cursor motion, re-centred every frame.
+            windows
+                .single_mut()
+                .map_or(Vec2::ZERO, |mut window| {
+                    cursor::recenter_cursor(&mut window, &mut cursor_warped)
+                })
+        };
+        state.pending_mouse += delta;
+    } else {
+        *cursor_warped = false;
+        if !capture && state.buttons.any_down_this_frame() {
+            state.clear_held_actions();
+        }
     }
 
-    // Evaluate all bound keyboard keys and mouse buttons. Like `CL_KeyEvent`, presses only
-    // fire bindings in gameplay, while `+cmd` releases are always sent so nothing sticks.
-    for (input_key, command) in binds.sorted_entries() {
-        let (just_pressed, just_released) = match input_key {
-            InputKey::Key(code) => (keys.just_pressed(code), keys.just_released(code)),
-            InputKey::Mouse(btn) => (
-                mouse_buttons.just_pressed(btn),
-                mouse_buttons.just_released(btn),
-            ),
-            // The wheel has no hold: it presses and releases in the same frame.
-            InputKey::WheelUp => (mouse_scroll.delta.y > 0.0, mouse_scroll.delta.y > 0.0),
-            InputKey::WheelDown => (mouse_scroll.delta.y < 0.0, mouse_scroll.delta.y < 0.0),
-        };
+    // Like `CL_KeyEvent`, presses only fire bindings in gameplay, while `+cmd` releases are
+    // always sent so nothing sticks.
+    let mut pressed: Vec<InputKey> = Vec::new();
+    let mut released: Vec<InputKey> = Vec::new();
+    pressed.extend(bind_keys.keys.get_just_pressed().map(|&c| InputKey::Key(c)));
+    released.extend(bind_keys.keys.get_just_released().map(|&c| InputKey::Key(c)));
+    pressed.extend(
+        mouse_buttons
+            .get_just_pressed()
+            .map(|&b| InputKey::Mouse(b).canonical()),
+    );
+    released.extend(
+        mouse_buttons
+            .get_just_released()
+            .map(|&b| InputKey::Mouse(b).canonical()),
+    );
+    // The wheel has no hold: it presses and releases in the same frame.
+    if mouse_scroll.delta.y > 0.0 {
+        pressed.push(InputKey::WheelUp);
+        released.push(InputKey::WheelUp);
+    } else if mouse_scroll.delta.y < 0.0 {
+        pressed.push(InputKey::WheelDown);
+        released.push(InputKey::WheelDown);
+    }
+    pressed.extend(pad_keys.0.get_just_pressed().map(|&p| InputKey::Pad(p)));
+    released.extend(pad_keys.0.get_just_released().map(|&p| InputKey::Pad(p)));
 
-        let key_name = input_key.to_quake_name();
-        if just_pressed && capture {
-            for line in bind_press_commands(command, key_name) {
-                cmd_writer.write(ConsoleCommandEvent(line));
+    let suppressed = |key: InputKey, command: &str| {
+        matches!(key, InputKey::Pad(pad) if gamepad::is_analog_translated(pad, command, &settings.joy))
+    };
+    if capture {
+        for key in pressed {
+            if let Some(command) = binds.get(key)
+                && !suppressed(key, command)
+            {
+                for line in bind_press_commands(command, key.to_quake_name()) {
+                    cmd_writer.write(ConsoleCommandEvent(line));
+                }
             }
         }
-        if just_released {
-            for line in bind_release_commands(command, key_name) {
+    }
+    for key in released {
+        if let Some(command) = binds.get(key)
+            && !suppressed(key, command)
+        {
+            for line in bind_release_commands(command, key.to_quake_name()) {
                 cmd_writer.write(ConsoleCommandEvent(line));
             }
         }
@@ -498,9 +866,9 @@ fn poll_input_system(
 }
 
 /// Assembles the frame's [`UserCmd`] after the command buffer has updated the buttons.
-fn build_usercmd_system(mut state: ResMut<InputState>) {
-    let server_time = state.server_time_ms;
-    state.last_user_cmd = state.build_user_cmd(server_time);
+fn build_usercmd_system(mut state: ResMut<InputState>, settings: Res<InputSettings>) {
+    let frame_msec = state.frame_msec;
+    state.last_user_cmd = state.create_cmd(&settings, frame_msec);
     state.buttons.clear_was_pressed();
 }
 
@@ -519,6 +887,7 @@ mod tests {
             cl_mouse_accel: 0.0,
             raw_input: true,
             invert_y: false,
+            ..InputSettings::default()
         };
 
         state.apply_mouse_delta(Vec2::new(100.0, 50.0), 0.016, &settings);
@@ -624,5 +993,114 @@ mod tests {
             vec!["say \"a;b\""]
         );
         assert!(bind_release_commands("cg_fov 90; echo hi", "X").is_empty());
+    }
+    #[test]
+    fn create_cmd_m_filter_halves_mouse_spike() {
+        let settings = InputSettings {
+            sensitivity: 1.0,
+            m_filter: true,
+            ..InputSettings::default()
+        };
+        let mut state = InputState::default();
+        state.pending_mouse = Vec2::new(-100.0, 0.0);
+        state.create_cmd(&settings, 8);
+        // Half of 100 counts * 0.022 deg.
+        assert!((state.view_angles_deg[1] - 1.1).abs() < 1e-4);
+        state.create_cmd(&settings, 8);
+        assert!((state.view_angles_deg[1] - 2.2).abs() < 1e-4);
+
+        let unfiltered = InputSettings {
+            sensitivity: 1.0,
+            ..InputSettings::default()
+        };
+        let mut state = InputState::default();
+        state.pending_mouse = Vec2::new(-100.0, 0.0);
+        state.create_cmd(&unfiltered, 8);
+        assert!((state.view_angles_deg[1] - 2.2).abs() < 1e-4);
+        assert_eq!(state.pending_mouse, Vec2::ZERO);
+    }
+
+    #[test]
+    fn create_cmd_keyboard_turning_and_strafe() {
+        let settings = InputSettings::default();
+        let mut state = InputState::default();
+        state.buttons.key_down("+left", Some("LEFTARROW"));
+        state.create_cmd(&settings, 8);
+        assert!((state.view_angles_deg[1] - 1.12).abs() < 1e-4);
+
+        // +speed with cl_run 1 walks and turns 1.5x faster.
+        state.buttons.key_down("+speed", Some("ALT"));
+        let cmd = state.create_cmd(&settings, 8);
+        assert!((state.view_angles_deg[1] - (1.12 + 1.68)).abs() < 1e-4);
+        assert_ne!(cmd.buttons & buttons::BUTTON_WALKING, 0);
+
+        // +strafe turns +left into a side move instead of turning.
+        let mut state = InputState::default();
+        state.buttons.key_down("+strafe", Some("ALT"));
+        state.buttons.key_down("+left", Some("LEFTARROW"));
+        let cmd = state.create_cmd(&settings, 8);
+        assert_eq!(state.view_angles_deg[1], 0.0);
+        assert_eq!(cmd.right_move, -127);
+    }
+
+    #[test]
+    fn create_cmd_double_tap_lean_sets_dt_value() {
+        let settings = InputSettings {
+            cl_doubletapdelay: 250,
+            ..InputSettings::default()
+        };
+        let mut state = InputState {
+            server_time_ms: 10_000,
+            ..InputState::default()
+        };
+        let mut now = 10_000;
+        let mut frame = |state: &mut InputState| {
+            now += 8;
+            state.advance_frame_time(now);
+            let msec = state.frame_msec;
+            let cmd = state.create_cmd(&settings, msec);
+            state.buttons.clear_was_pressed();
+            cmd.double_tap
+        };
+        frame(&mut state);
+        state.buttons.key_down("+leanleft", Some("Q"));
+        assert_eq!(frame(&mut state), movement::DT_NONE);
+        state.buttons.key_up("-leanleft", Some("Q"));
+        assert_eq!(frame(&mut state), movement::DT_NONE);
+        state.buttons.key_down("+leanleft", Some("Q"));
+        assert_eq!(frame(&mut state), movement::DT_LEANLEFT);
+    }
+
+    #[test]
+    fn activate_turns_strafe_into_lean() {
+        let mut state = InputState::default();
+        state.buttons.key_down("+activate", Some("F"));
+        state.buttons.key_down("+moveright", Some("D"));
+        let cmd = state.build_user_cmd(1);
+        assert_eq!(cmd.right_move, 0);
+        assert_ne!(cmd.wbuttons & buttons::WBUTTON_LEANRIGHT, 0);
+    }
+
+    #[test]
+    fn frame_time_uses_integer_msec() {
+        let mut state = InputState::default();
+        state.advance_frame_time(1_000);
+        assert_eq!(state.frame_msec, 0);
+        for step in 1..=5 {
+            state.advance_frame_time(1_000 + step * 8);
+            assert_eq!(state.frame_msec, 8);
+        }
+        assert_eq!(state.server_time_ms, 40);
+    }
+
+    #[test]
+    fn analog_stick_moves_usercmd_proportionally() {
+        let settings = InputSettings::default();
+        let mut state = InputState::default();
+        state.joystick_axes[1] = movement::apply_deadzone(-0.625, settings.joy.threshold);
+        let cmd = state.create_cmd(&settings, 8);
+        assert!((60..=66).contains(&cmd.forward_move), "{}", cmd.forward_move);
+        state.joystick_axes[1] = movement::apply_deadzone(-1.0, settings.joy.threshold);
+        assert_eq!(state.create_cmd(&settings, 8).forward_move, 127);
     }
 }

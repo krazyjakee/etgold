@@ -4,278 +4,409 @@ use std::collections::HashMap;
 
 use bevy::prelude::{KeyCode, MouseButton, Resource};
 
-/// A bindable physical input key, mouse button, or scroll wheel direction.
+/// A bindable input: keyboard key, mouse button, scroll wheel direction or gamepad key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputKey {
-    /// Physical keyboard key.
+    /// Keyboard key, named after its US-layout position (`KeyA` is `A`).
+    ///
+    /// With layout-aware mapping (`in_physicalKeys 0`) a key typing a letter is reported as
+    /// that letter's code, so `bind a` follows the key labelled A on AZERTY / QWERTZ.
     Key(KeyCode),
-    /// Mouse button (`MOUSE1`..`MOUSE5`).
+    /// Mouse button (`MOUSE1`..`MOUSE5`, extra buttons `MOUSE6`..`MOUSE16`).
     Mouse(MouseButton),
     /// Mouse scroll wheel up (`MWHEELUP`).
     WheelUp,
     /// Mouse scroll wheel down (`MWHEELDOWN`).
     WheelDown,
+    /// Gamepad button or stick direction (`PAD0_A`, `PAD0_LEFTSTICK_UP`, ...).
+    Pad(PadKey),
+}
+
+/// ET:Legacy `K_PAD0_*` gamepad keys (`keys.h`), in key-number order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PadKey {
+    A,
+    B,
+    X,
+    Y,
+    Back,
+    Guide,
+    Start,
+    LeftStickClick,
+    RightStickClick,
+    LeftShoulder,
+    RightShoulder,
+    DpadUp,
+    DpadDown,
+    DpadLeft,
+    DpadRight,
+    LeftStickLeft,
+    LeftStickRight,
+    LeftStickUp,
+    LeftStickDown,
+    RightStickLeft,
+    RightStickRight,
+    RightStickUp,
+    RightStickDown,
+    LeftTrigger,
+    RightTrigger,
+    Misc1,
+    Paddle1,
+    Paddle2,
+    Paddle3,
+    Paddle4,
+    Touchpad,
+}
+
+/// `keynames[]` PAD entries from ET:Legacy `cl_keys.c`.
+pub const PAD_KEY_NAMES: &[(PadKey, &str)] = &[
+    (PadKey::A, "PAD0_A"),
+    (PadKey::B, "PAD0_B"),
+    (PadKey::X, "PAD0_X"),
+    (PadKey::Y, "PAD0_Y"),
+    (PadKey::Back, "PAD0_BACK"),
+    (PadKey::Guide, "PAD0_GUIDE"),
+    (PadKey::Start, "PAD0_START"),
+    (PadKey::LeftStickClick, "PAD0_LEFTSTICK_CLICK"),
+    (PadKey::RightStickClick, "PAD0_RIGHTSTICK_CLICK"),
+    (PadKey::LeftShoulder, "PAD0_LEFTSHOULDER"),
+    (PadKey::RightShoulder, "PAD0_RIGHTSHOULDER"),
+    (PadKey::DpadUp, "PAD0_DPAD_UP"),
+    (PadKey::DpadDown, "PAD0_DPAD_DOWN"),
+    (PadKey::DpadLeft, "PAD0_DPAD_LEFT"),
+    (PadKey::DpadRight, "PAD0_DPAD_RIGHT"),
+    (PadKey::LeftStickLeft, "PAD0_LEFTSTICK_LEFT"),
+    (PadKey::LeftStickRight, "PAD0_LEFTSTICK_RIGHT"),
+    (PadKey::LeftStickUp, "PAD0_LEFTSTICK_UP"),
+    (PadKey::LeftStickDown, "PAD0_LEFTSTICK_DOWN"),
+    (PadKey::RightStickLeft, "PAD0_RIGHTSTICK_LEFT"),
+    (PadKey::RightStickRight, "PAD0_RIGHTSTICK_RIGHT"),
+    (PadKey::RightStickUp, "PAD0_RIGHTSTICK_UP"),
+    (PadKey::RightStickDown, "PAD0_RIGHTSTICK_DOWN"),
+    (PadKey::LeftTrigger, "PAD0_LEFTTRIGGER"),
+    (PadKey::RightTrigger, "PAD0_RIGHTTRIGGER"),
+    (PadKey::Misc1, "PAD0_MISC1"),
+    (PadKey::Paddle1, "PAD0_PADDLE1"),
+    (PadKey::Paddle2, "PAD0_PADDLE2"),
+    (PadKey::Paddle3, "PAD0_PADDLE3"),
+    (PadKey::Paddle4, "PAD0_PADDLE4"),
+    (PadKey::Touchpad, "PAD0_TOUCHPAD"),
+];
+
+impl PadKey {
+    /// Canonical `PAD0_*` name.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        PAD_KEY_NAMES
+            .iter()
+            .find(|(k, _)| *k == self)
+            .map_or("PAD0_UNKNOWN", |(_, n)| *n)
+    }
+}
+
+/// Canonical keyboard key names (first entry per [`KeyCode`] is the canonical name).
+const KEY_NAMES: &[(&str, KeyCode)] = &[
+    ("TAB", KeyCode::Tab),
+    ("ENTER", KeyCode::Enter),
+    ("ESCAPE", KeyCode::Escape),
+    ("SPACE", KeyCode::Space),
+    ("BACKSPACE", KeyCode::Backspace),
+    ("UPARROW", KeyCode::ArrowUp),
+    ("DOWNARROW", KeyCode::ArrowDown),
+    ("LEFTARROW", KeyCode::ArrowLeft),
+    ("RIGHTARROW", KeyCode::ArrowRight),
+    ("ALT", KeyCode::AltLeft),
+    ("RIGHTALT", KeyCode::AltRight),
+    ("CTRL", KeyCode::ControlLeft),
+    ("RIGHTCTRL", KeyCode::ControlRight),
+    ("SHIFT", KeyCode::ShiftLeft),
+    ("RIGHTSHIFT", KeyCode::ShiftRight),
+    ("CAPSLOCK", KeyCode::CapsLock),
+    ("F1", KeyCode::F1),
+    ("F2", KeyCode::F2),
+    ("F3", KeyCode::F3),
+    ("F4", KeyCode::F4),
+    ("F5", KeyCode::F5),
+    ("F6", KeyCode::F6),
+    ("F7", KeyCode::F7),
+    ("F8", KeyCode::F8),
+    ("F9", KeyCode::F9),
+    ("F10", KeyCode::F10),
+    ("F11", KeyCode::F11),
+    ("F12", KeyCode::F12),
+    ("F13", KeyCode::F13),
+    ("F14", KeyCode::F14),
+    ("F15", KeyCode::F15),
+    ("INS", KeyCode::Insert),
+    ("DEL", KeyCode::Delete),
+    ("PGDN", KeyCode::PageDown),
+    ("PGUP", KeyCode::PageUp),
+    ("HOME", KeyCode::Home),
+    ("END", KeyCode::End),
+    ("KP_HOME", KeyCode::Numpad7),
+    ("KP_UPARROW", KeyCode::Numpad8),
+    ("KP_PGUP", KeyCode::Numpad9),
+    ("KP_LEFTARROW", KeyCode::Numpad4),
+    ("KP_5", KeyCode::Numpad5),
+    ("KP_RIGHTARROW", KeyCode::Numpad6),
+    ("KP_END", KeyCode::Numpad1),
+    ("KP_DOWNARROW", KeyCode::Numpad2),
+    ("KP_PGDN", KeyCode::Numpad3),
+    ("KP_ENTER", KeyCode::NumpadEnter),
+    ("KP_INS", KeyCode::Numpad0),
+    ("KP_DEL", KeyCode::NumpadDecimal),
+    ("KP_SLASH", KeyCode::NumpadDivide),
+    ("KP_MINUS", KeyCode::NumpadSubtract),
+    ("KP_PLUS", KeyCode::NumpadAdd),
+    ("KP_NUMLOCK", KeyCode::NumLock),
+    ("KP_STAR", KeyCode::NumpadMultiply),
+    ("KP_EQUALS", KeyCode::NumpadEqual),
+    ("PAUSE", KeyCode::Pause),
+    ("SEMICOLON", KeyCode::Semicolon),
+    ("NONUSBACKSLASH", KeyCode::IntlBackslash),
+    ("WINDOWS", KeyCode::SuperLeft),
+    ("RIGHTWINDOWS", KeyCode::SuperRight),
+    ("MENU", KeyCode::ContextMenu),
+    ("HELP", KeyCode::Help),
+    ("PRINT", KeyCode::PrintScreen),
+    ("SCROLLOCK", KeyCode::ScrollLock),
+    ("POWER", KeyCode::Power),
+    ("UNDO", KeyCode::Undo),
+    // Printable keys use their (lowercase-insensitive) character.
+    ("A", KeyCode::KeyA),
+    ("B", KeyCode::KeyB),
+    ("C", KeyCode::KeyC),
+    ("D", KeyCode::KeyD),
+    ("E", KeyCode::KeyE),
+    ("F", KeyCode::KeyF),
+    ("G", KeyCode::KeyG),
+    ("H", KeyCode::KeyH),
+    ("I", KeyCode::KeyI),
+    ("J", KeyCode::KeyJ),
+    ("K", KeyCode::KeyK),
+    ("L", KeyCode::KeyL),
+    ("M", KeyCode::KeyM),
+    ("N", KeyCode::KeyN),
+    ("O", KeyCode::KeyO),
+    ("P", KeyCode::KeyP),
+    ("Q", KeyCode::KeyQ),
+    ("R", KeyCode::KeyR),
+    ("S", KeyCode::KeyS),
+    ("T", KeyCode::KeyT),
+    ("U", KeyCode::KeyU),
+    ("V", KeyCode::KeyV),
+    ("W", KeyCode::KeyW),
+    ("X", KeyCode::KeyX),
+    ("Y", KeyCode::KeyY),
+    ("Z", KeyCode::KeyZ),
+    ("0", KeyCode::Digit0),
+    ("1", KeyCode::Digit1),
+    ("2", KeyCode::Digit2),
+    ("3", KeyCode::Digit3),
+    ("4", KeyCode::Digit4),
+    ("5", KeyCode::Digit5),
+    ("6", KeyCode::Digit6),
+    ("7", KeyCode::Digit7),
+    ("8", KeyCode::Digit8),
+    ("9", KeyCode::Digit9),
+    ("~", KeyCode::Backquote),
+    ("-", KeyCode::Minus),
+    ("=", KeyCode::Equal),
+    ("[", KeyCode::BracketLeft),
+    ("]", KeyCode::BracketRight),
+    ("\\", KeyCode::Backslash),
+    ("'", KeyCode::Quote),
+    (",", KeyCode::Comma),
+    (".", KeyCode::Period),
+    ("/", KeyCode::Slash),
+];
+
+/// Extra parse-only aliases (old ETGold names, vanilla spellings and `US_*` positions).
+const KEY_ALIASES: &[(&str, KeyCode)] = &[
+    ("RETURN", KeyCode::Enter),
+    ("ESC", KeyCode::Escape),
+    ("LSHIFT", KeyCode::ShiftLeft),
+    ("LEFTSHIFT", KeyCode::ShiftLeft),
+    ("RSHIFT", KeyCode::ShiftRight),
+    ("LCTRL", KeyCode::ControlLeft),
+    ("LEFTCTRL", KeyCode::ControlLeft),
+    ("RCTRL", KeyCode::ControlRight),
+    ("LALT", KeyCode::AltLeft),
+    ("LEFTALT", KeyCode::AltLeft),
+    ("RALT", KeyCode::AltRight),
+    ("DELETE", KeyCode::Delete),
+    ("INSERT", KeyCode::Insert),
+    ("PAGEUP", KeyCode::PageUp),
+    ("PAGEDOWN", KeyCode::PageDown),
+    ("UP", KeyCode::ArrowUp),
+    ("DOWN", KeyCode::ArrowDown),
+    ("LEFT", KeyCode::ArrowLeft),
+    ("RIGHT", KeyCode::ArrowRight),
+    ("`", KeyCode::Backquote),
+    ("TILDE", KeyCode::Backquote),
+    ("BACKQUOTE", KeyCode::Backquote),
+    ("CONSOLE", KeyCode::Backquote),
+    (";", KeyCode::Semicolon),
+    ("COMMAND", KeyCode::SuperLeft),
+    ("KP_0", KeyCode::Numpad0),
+    ("KP_1", KeyCode::Numpad1),
+    ("KP_2", KeyCode::Numpad2),
+    ("KP_3", KeyCode::Numpad3),
+    ("KP_4", KeyCode::Numpad4),
+    ("KP_6", KeyCode::Numpad6),
+    ("KP_7", KeyCode::Numpad7),
+    ("KP_8", KeyCode::Numpad8),
+    ("KP_9", KeyCode::Numpad9),
+    ("KP_MULTIPLY", KeyCode::NumpadMultiply),
+    ("KP_DIVIDE", KeyCode::NumpadDivide),
+    ("KP_DECIMAL", KeyCode::NumpadDecimal),
+    ("US_0", KeyCode::Digit0),
+    ("US_1", KeyCode::Digit1),
+    ("US_2", KeyCode::Digit2),
+    ("US_3", KeyCode::Digit3),
+    ("US_4", KeyCode::Digit4),
+    ("US_5", KeyCode::Digit5),
+    ("US_6", KeyCode::Digit6),
+    ("US_7", KeyCode::Digit7),
+    ("US_8", KeyCode::Digit8),
+    ("US_9", KeyCode::Digit9),
+    ("US_MINUS", KeyCode::Minus),
+    ("US_EQUALS", KeyCode::Equal),
+    ("US_LEFTBRACKET", KeyCode::BracketLeft),
+    ("US_RIGHTBRACKET", KeyCode::BracketRight),
+    ("US_BACKSLASH", KeyCode::Backslash),
+    ("US_SEMICOLON", KeyCode::Semicolon),
+    ("US_APOSTROPHE", KeyCode::Quote),
+    ("US_GRAVE", KeyCode::Backquote),
+    ("US_COMMA", KeyCode::Comma),
+    ("US_PERIOD", KeyCode::Period),
+    ("US_SLASH", KeyCode::Slash),
+];
+
+/// Named mouse buttons; `MOUSE6`.. are [`MOUSE_EXTRA_NAMES`].
+const MOUSE_NAMES: &[(&str, MouseButton)] = &[
+    ("MOUSE1", MouseButton::Left),
+    ("MOUSE2", MouseButton::Right),
+    ("MOUSE3", MouseButton::Middle),
+    ("MOUSE4", MouseButton::Back),
+    ("MOUSE5", MouseButton::Forward),
+];
+
+/// Names for extra mouse buttons beyond the five standard ones.
+pub const MOUSE_EXTRA_NAMES: &[&str] = &[
+    "MOUSE6", "MOUSE7", "MOUSE8", "MOUSE9", "MOUSE10", "MOUSE11", "MOUSE12", "MOUSE13", "MOUSE14",
+    "MOUSE15", "MOUSE16",
+];
+
+/// winit `MouseButton::Other` id of the first extra button on this platform when parsing
+/// `MOUSE6` (X11 reports raw button numbers from 10, macOS NSEvent button numbers from 5).
+const MOUSE_EXTRA_BASE: u16 = if cfg!(target_os = "macos") { 5 } else { 10 };
+/// Wayland reports raw evdev codes; `BTN_TASK` (0x117) is the first unnamed extra button.
+const EVDEV_BTN_TASK: u16 = 0x117;
+
+/// Zero-based extra-button index for a winit `MouseButton::Other` id on any backend.
+#[must_use]
+pub fn mouse_extra_index(id: u16) -> Option<usize> {
+    let index = if id >= EVDEV_BTN_TASK {
+        id - EVDEV_BTN_TASK
+    } else {
+        id.checked_sub(MOUSE_EXTRA_BASE)?
+    };
+    let index = usize::from(index);
+    (index < MOUSE_EXTRA_NAMES.len()).then_some(index)
 }
 
 impl InputKey {
-    /// Parses a canonical Quake / W:ET key name (case-insensitive) into an [`InputKey`].
+    /// Parses a canonical Quake / W:ET / ET:Legacy key name (case-insensitive).
     #[must_use]
     pub fn from_quake_name(name: &str) -> Option<Self> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return None;
         }
-
-        // Single-character punctuation aliases first.
-        match trimmed {
-            "~" | "`" => return Some(Self::Key(KeyCode::Backquote)),
-            "-" => return Some(Self::Key(KeyCode::Minus)),
-            "=" => return Some(Self::Key(KeyCode::Equal)),
-            "[" => return Some(Self::Key(KeyCode::BracketLeft)),
-            "]" => return Some(Self::Key(KeyCode::BracketRight)),
-            "\\" => return Some(Self::Key(KeyCode::Backslash)),
-            ";" => return Some(Self::Key(KeyCode::Semicolon)),
-            "'" => return Some(Self::Key(KeyCode::Quote)),
-            "," => return Some(Self::Key(KeyCode::Comma)),
-            "." => return Some(Self::Key(KeyCode::Period)),
-            "/" => return Some(Self::Key(KeyCode::Slash)),
-            _ => {}
-        }
-
         let upper = trimmed.to_ascii_uppercase();
-        let key = match upper.as_str() {
-            // Mouse buttons & wheel
-            "MOUSE1" => Self::Mouse(MouseButton::Left),
-            "MOUSE2" => Self::Mouse(MouseButton::Right),
-            "MOUSE3" => Self::Mouse(MouseButton::Middle),
-            "MOUSE4" => Self::Mouse(MouseButton::Back),
-            "MOUSE5" => Self::Mouse(MouseButton::Forward),
-            "MWHEELUP" => Self::WheelUp,
-            "MWHEELDOWN" => Self::WheelDown,
+        let upper = upper.as_str();
 
-            // Letters A-Z
-            "A" => Self::Key(KeyCode::KeyA),
-            "B" => Self::Key(KeyCode::KeyB),
-            "C" => Self::Key(KeyCode::KeyC),
-            "D" => Self::Key(KeyCode::KeyD),
-            "E" => Self::Key(KeyCode::KeyE),
-            "F" => Self::Key(KeyCode::KeyF),
-            "G" => Self::Key(KeyCode::KeyG),
-            "H" => Self::Key(KeyCode::KeyH),
-            "I" => Self::Key(KeyCode::KeyI),
-            "J" => Self::Key(KeyCode::KeyJ),
-            "K" => Self::Key(KeyCode::KeyK),
-            "L" => Self::Key(KeyCode::KeyL),
-            "M" => Self::Key(KeyCode::KeyM),
-            "N" => Self::Key(KeyCode::KeyN),
-            "O" => Self::Key(KeyCode::KeyO),
-            "P" => Self::Key(KeyCode::KeyP),
-            "Q" => Self::Key(KeyCode::KeyQ),
-            "R" => Self::Key(KeyCode::KeyR),
-            "S" => Self::Key(KeyCode::KeyS),
-            "T" => Self::Key(KeyCode::KeyT),
-            "U" => Self::Key(KeyCode::KeyU),
-            "V" => Self::Key(KeyCode::KeyV),
-            "W" => Self::Key(KeyCode::KeyW),
-            "X" => Self::Key(KeyCode::KeyX),
-            "Y" => Self::Key(KeyCode::KeyY),
-            "Z" => Self::Key(KeyCode::KeyZ),
-
-            // Top-row digits 0-9
-            "0" => Self::Key(KeyCode::Digit0),
-            "1" => Self::Key(KeyCode::Digit1),
-            "2" => Self::Key(KeyCode::Digit2),
-            "3" => Self::Key(KeyCode::Digit3),
-            "4" => Self::Key(KeyCode::Digit4),
-            "5" => Self::Key(KeyCode::Digit5),
-            "6" => Self::Key(KeyCode::Digit6),
-            "7" => Self::Key(KeyCode::Digit7),
-            "8" => Self::Key(KeyCode::Digit8),
-            "9" => Self::Key(KeyCode::Digit9),
-
-            // Function keys F1-F12
-            "F1" => Self::Key(KeyCode::F1),
-            "F2" => Self::Key(KeyCode::F2),
-            "F3" => Self::Key(KeyCode::F3),
-            "F4" => Self::Key(KeyCode::F4),
-            "F5" => Self::Key(KeyCode::F5),
-            "F6" => Self::Key(KeyCode::F6),
-            "F7" => Self::Key(KeyCode::F7),
-            "F8" => Self::Key(KeyCode::F8),
-            "F9" => Self::Key(KeyCode::F9),
-            "F10" => Self::Key(KeyCode::F10),
-            "F11" => Self::Key(KeyCode::F11),
-            "F12" => Self::Key(KeyCode::F12),
-
-            // Named special keys & W:ET aliases
-            "SPACE" => Self::Key(KeyCode::Space),
-            "TAB" => Self::Key(KeyCode::Tab),
-            "ENTER" | "RETURN" => Self::Key(KeyCode::Enter),
-            "ESCAPE" | "ESC" => Self::Key(KeyCode::Escape),
-            "BACKSPACE" => Self::Key(KeyCode::Backspace),
-            "SHIFT" | "LSHIFT" => Self::Key(KeyCode::ShiftLeft),
-            "RSHIFT" => Self::Key(KeyCode::ShiftRight),
-            "CTRL" | "LCTRL" => Self::Key(KeyCode::ControlLeft),
-            "RCTRL" => Self::Key(KeyCode::ControlRight),
-            "ALT" | "LALT" => Self::Key(KeyCode::AltLeft),
-            "RALT" => Self::Key(KeyCode::AltRight),
-            "CAPSLOCK" => Self::Key(KeyCode::CapsLock),
-            "PAUSE" => Self::Key(KeyCode::Pause),
-            "DEL" | "DELETE" => Self::Key(KeyCode::Delete),
-            "INS" | "INSERT" => Self::Key(KeyCode::Insert),
-            "HOME" => Self::Key(KeyCode::Home),
-            "END" => Self::Key(KeyCode::End),
-            "PGUP" | "PAGEUP" => Self::Key(KeyCode::PageUp),
-            "PGDN" | "PAGEDOWN" => Self::Key(KeyCode::PageDown),
-            "UPARROW" | "UP" => Self::Key(KeyCode::ArrowUp),
-            "DOWNARROW" | "DOWN" => Self::Key(KeyCode::ArrowDown),
-            "LEFTARROW" | "LEFT" => Self::Key(KeyCode::ArrowLeft),
-            "RIGHTARROW" | "RIGHT" => Self::Key(KeyCode::ArrowRight),
-            "TILDE" | "BACKQUOTE" | "CONSOLE" => Self::Key(KeyCode::Backquote),
-            "SEMICOLON" => Self::Key(KeyCode::Semicolon),
-
-            // Numpad
-            "KP_INS" | "KP_0" => Self::Key(KeyCode::Numpad0),
-            "KP_END" | "KP_1" => Self::Key(KeyCode::Numpad1),
-            "KP_DOWNARROW" | "KP_2" => Self::Key(KeyCode::Numpad2),
-            "KP_PGDN" | "KP_3" => Self::Key(KeyCode::Numpad3),
-            "KP_LEFTARROW" | "KP_4" => Self::Key(KeyCode::Numpad4),
-            "KP_5" => Self::Key(KeyCode::Numpad5),
-            "KP_RIGHTARROW" | "KP_6" => Self::Key(KeyCode::Numpad6),
-            "KP_HOME" | "KP_7" => Self::Key(KeyCode::Numpad7),
-            "KP_UPARROW" | "KP_8" => Self::Key(KeyCode::Numpad8),
-            "KP_PGUP" | "KP_9" => Self::Key(KeyCode::Numpad9),
-            "KP_ENTER" => Self::Key(KeyCode::NumpadEnter),
-            "KP_PLUS" => Self::Key(KeyCode::NumpadAdd),
-            "KP_MINUS" => Self::Key(KeyCode::NumpadSubtract),
-            "KP_STAR" | "KP_MULTIPLY" => Self::Key(KeyCode::NumpadMultiply),
-            "KP_SLASH" | "KP_DIVIDE" => Self::Key(KeyCode::NumpadDivide),
-            "KP_DEL" | "KP_DECIMAL" => Self::Key(KeyCode::NumpadDecimal),
-
-            _ => return None,
-        };
-        Some(key)
+        if let Some((_, code)) = KEY_NAMES
+            .iter()
+            .chain(KEY_ALIASES)
+            .find(|(n, _)| *n == upper)
+        {
+            return Some(Self::Key(*code));
+        }
+        if let Some((_, btn)) = MOUSE_NAMES.iter().find(|(n, _)| *n == upper) {
+            return Some(Self::Mouse(*btn));
+        }
+        if let Some(index) = MOUSE_EXTRA_NAMES.iter().position(|n| *n == upper) {
+            return Some(Self::Mouse(MouseButton::Other(
+                MOUSE_EXTRA_BASE + index as u16,
+            )));
+        }
+        if let Some((pad, _)) = PAD_KEY_NAMES.iter().find(|(_, n)| *n == upper) {
+            return Some(Self::Pad(*pad));
+        }
+        match upper {
+            "MWHEELUP" => Some(Self::WheelUp),
+            "MWHEELDOWN" => Some(Self::WheelDown),
+            _ => None,
+        }
     }
 
     /// Converts this [`InputKey`] to its canonical Quake / W:ET key name.
     #[must_use]
     pub fn to_quake_name(self) -> &'static str {
         match self {
-            Self::Mouse(MouseButton::Left) => "MOUSE1",
-            Self::Mouse(MouseButton::Right) => "MOUSE2",
-            Self::Mouse(MouseButton::Middle) => "MOUSE3",
-            Self::Mouse(MouseButton::Back) => "MOUSE4",
-            Self::Mouse(MouseButton::Forward) => "MOUSE5",
-            Self::Mouse(MouseButton::Other(_)) => "MOUSE_OTHER",
+            Self::Mouse(MouseButton::Other(id)) => {
+                mouse_extra_index(id).map_or("MOUSE_OTHER", |i| MOUSE_EXTRA_NAMES[i])
+            }
+            Self::Mouse(btn) => MOUSE_NAMES
+                .iter()
+                .find(|(_, b)| *b == btn)
+                .map_or("MOUSE_OTHER", |(n, _)| *n),
             Self::WheelUp => "MWHEELUP",
             Self::WheelDown => "MWHEELDOWN",
-            Self::Key(code) => keycode_to_quake_name(code),
+            Self::Pad(pad) => pad.name(),
+            Self::Key(code) => KEY_NAMES
+                .iter()
+                .find(|(_, c)| *c == code)
+                .map_or("UNKNOWN", |(n, _)| *n),
         }
+    }
+
+    /// Normalizes backend-specific ids so equal key names compare equal (extra mouse
+    /// buttons arrive as different `MouseButton::Other` ids on X11 and Wayland).
+    #[must_use]
+    pub fn canonical(self) -> Self {
+        match self {
+            Self::Mouse(MouseButton::Other(_)) => {
+                Self::from_quake_name(self.to_quake_name()).unwrap_or(self)
+            }
+            other => other,
+        }
+    }
+
+    /// Every canonical bindable key name (for `bind` completion and key listings).
+    pub fn all_names() -> impl Iterator<Item = &'static str> {
+        KEY_NAMES
+            .iter()
+            .map(|(n, _)| *n)
+            .chain(MOUSE_NAMES.iter().map(|(n, _)| *n))
+            .chain(MOUSE_EXTRA_NAMES.iter().copied())
+            .chain(["MWHEELUP", "MWHEELDOWN"])
+            .chain(PAD_KEY_NAMES.iter().map(|(_, n)| *n))
     }
 }
 
-fn keycode_to_quake_name(code: KeyCode) -> &'static str {
-    match code {
-        KeyCode::KeyA => "A",
-        KeyCode::KeyB => "B",
-        KeyCode::KeyC => "C",
-        KeyCode::KeyD => "D",
-        KeyCode::KeyE => "E",
-        KeyCode::KeyF => "F",
-        KeyCode::KeyG => "G",
-        KeyCode::KeyH => "H",
-        KeyCode::KeyI => "I",
-        KeyCode::KeyJ => "J",
-        KeyCode::KeyK => "K",
-        KeyCode::KeyL => "L",
-        KeyCode::KeyM => "M",
-        KeyCode::KeyN => "N",
-        KeyCode::KeyO => "O",
-        KeyCode::KeyP => "P",
-        KeyCode::KeyQ => "Q",
-        KeyCode::KeyR => "R",
-        KeyCode::KeyS => "S",
-        KeyCode::KeyT => "T",
-        KeyCode::KeyU => "U",
-        KeyCode::KeyV => "V",
-        KeyCode::KeyW => "W",
-        KeyCode::KeyX => "X",
-        KeyCode::KeyY => "Y",
-        KeyCode::KeyZ => "Z",
-        KeyCode::Digit0 => "0",
-        KeyCode::Digit1 => "1",
-        KeyCode::Digit2 => "2",
-        KeyCode::Digit3 => "3",
-        KeyCode::Digit4 => "4",
-        KeyCode::Digit5 => "5",
-        KeyCode::Digit6 => "6",
-        KeyCode::Digit7 => "7",
-        KeyCode::Digit8 => "8",
-        KeyCode::Digit9 => "9",
-        KeyCode::F1 => "F1",
-        KeyCode::F2 => "F2",
-        KeyCode::F3 => "F3",
-        KeyCode::F4 => "F4",
-        KeyCode::F5 => "F5",
-        KeyCode::F6 => "F6",
-        KeyCode::F7 => "F7",
-        KeyCode::F8 => "F8",
-        KeyCode::F9 => "F9",
-        KeyCode::F10 => "F10",
-        KeyCode::F11 => "F11",
-        KeyCode::F12 => "F12",
-        KeyCode::Space => "SPACE",
-        KeyCode::Tab => "TAB",
-        KeyCode::Enter => "ENTER",
-        KeyCode::Escape => "ESCAPE",
-        KeyCode::Backspace => "BACKSPACE",
-        KeyCode::ShiftLeft => "SHIFT",
-        KeyCode::ShiftRight => "RSHIFT",
-        KeyCode::ControlLeft => "CTRL",
-        KeyCode::ControlRight => "RCTRL",
-        KeyCode::AltLeft => "ALT",
-        KeyCode::AltRight => "RALT",
-        KeyCode::CapsLock => "CAPSLOCK",
-        KeyCode::Pause => "PAUSE",
-        KeyCode::Delete => "DEL",
-        KeyCode::Insert => "INS",
-        KeyCode::Home => "HOME",
-        KeyCode::End => "END",
-        KeyCode::PageUp => "PGUP",
-        KeyCode::PageDown => "PGDN",
-        KeyCode::ArrowUp => "UPARROW",
-        KeyCode::ArrowDown => "DOWNARROW",
-        KeyCode::ArrowLeft => "LEFTARROW",
-        KeyCode::ArrowRight => "RIGHTARROW",
-        KeyCode::Backquote => "~",
-        KeyCode::Minus => "-",
-        KeyCode::Equal => "=",
-        KeyCode::BracketLeft => "[",
-        KeyCode::BracketRight => "]",
-        KeyCode::Backslash => "\\",
-        KeyCode::Semicolon => "SEMICOLON",
-        KeyCode::Quote => "'",
-        KeyCode::Comma => ",",
-        KeyCode::Period => ".",
-        KeyCode::Slash => "/",
-        KeyCode::Numpad0 => "KP_INS",
-        KeyCode::Numpad1 => "KP_END",
-        KeyCode::Numpad2 => "KP_DOWNARROW",
-        KeyCode::Numpad3 => "KP_PGDN",
-        KeyCode::Numpad4 => "KP_LEFTARROW",
-        KeyCode::Numpad5 => "KP_5",
-        KeyCode::Numpad6 => "KP_RIGHTARROW",
-        KeyCode::Numpad7 => "KP_HOME",
-        KeyCode::Numpad8 => "KP_UPARROW",
-        KeyCode::Numpad9 => "KP_PGUP",
-        KeyCode::NumpadEnter => "KP_ENTER",
-        KeyCode::NumpadAdd => "KP_PLUS",
-        KeyCode::NumpadSubtract => "KP_MINUS",
-        KeyCode::NumpadMultiply => "KP_STAR",
-        KeyCode::NumpadDivide => "KP_SLASH",
-        KeyCode::NumpadDecimal => "KP_DEL",
-        _ => "UNKNOWN",
-    }
+/// `bind` / `unbind` argument completion over canonical key names (case-insensitive prefix).
+#[must_use]
+pub fn complete_key_name(partial: &str) -> Vec<String> {
+    let upper = partial.to_ascii_uppercase();
+    let mut out: Vec<String> = InputKey::all_names()
+        .filter(|n| n.starts_with(upper.as_str()))
+        .map(str::to_owned)
+        .collect();
+    out.sort();
+    out
 }
 
 /// Maps physical inputs ([`InputKey`]) to arbitrary Quake / W:ET command strings.
@@ -355,6 +486,7 @@ impl KeyBindTable {
 
     /// Binds an [`InputKey`] to a Quake command string.
     pub fn bind(&mut self, key: InputKey, command: impl Into<String>) {
+        let key = key.canonical();
         let cmd = command.into();
         if cmd.trim().is_empty() {
             self.binds.remove(&key);
@@ -376,7 +508,7 @@ impl KeyBindTable {
 
     /// Removes the binding for `key`, returning the previous command if any.
     pub fn unbind(&mut self, key: InputKey) -> Option<String> {
-        self.binds.remove(&key)
+        self.binds.remove(&key.canonical())
     }
 
     /// Removes the binding for a Quake key name, returning the previous command if any.
@@ -393,7 +525,7 @@ impl KeyBindTable {
     /// Returns the command bound to `key`, if any.
     #[must_use]
     pub fn get(&self, key: InputKey) -> Option<&str> {
-        self.binds.get(&key).map(String::as_str)
+        self.binds.get(&key.canonical()).map(String::as_str)
     }
 
     /// Returns the command bound to a Quake key name, if any.
@@ -499,6 +631,74 @@ mod tests {
 
         assert_eq!(InputKey::from_quake_name(""), None);
         assert_eq!(InputKey::from_quake_name("NONEXISTENT_KEY"), None);
+
+        // Legacy aliases still parse; ET:Legacy right-hand names are canonical.
+        assert_eq!(
+            InputKey::from_quake_name("RSHIFT"),
+            Some(InputKey::Key(KeyCode::ShiftRight))
+        );
+        assert_eq!(
+            InputKey::Key(KeyCode::ShiftRight).to_quake_name(),
+            "RIGHTSHIFT"
+        );
+        assert_eq!(
+            InputKey::from_quake_name("kp_numlock"),
+            Some(InputKey::Key(KeyCode::NumLock))
+        );
+        assert_eq!(
+            InputKey::from_quake_name("US_SLASH"),
+            Some(InputKey::Key(KeyCode::Slash))
+        );
+        assert_eq!(InputKey::Key(KeyCode::F13).to_quake_name(), "F13");
+        // Every canonical name round-trips.
+        for name in InputKey::all_names() {
+            let key = InputKey::from_quake_name(name).expect(name);
+            assert_eq!(key.to_quake_name(), name);
+        }
+    }
+
+    #[test]
+    fn pad_key_names_match_et_legacy_table() {
+        assert_eq!(PAD_KEY_NAMES.len(), 31);
+        assert_eq!(
+            InputKey::from_quake_name("pad0_a"),
+            Some(InputKey::Pad(PadKey::A))
+        );
+        assert_eq!(PadKey::LeftStickUp.name(), "PAD0_LEFTSTICK_UP");
+        assert_eq!(PadKey::RightTrigger.name(), "PAD0_RIGHTTRIGGER");
+        assert_eq!(PadKey::Touchpad.name(), "PAD0_TOUCHPAD");
+        let mut table = KeyBindTable::empty();
+        assert!(table.bind_name("PAD0_A", "+moveup"));
+        assert_eq!(table.get(InputKey::Pad(PadKey::A)), Some("+moveup"));
+        assert!(table.export_cfg().contains("bind PAD0_A \"+moveup\""));
+    }
+
+    #[test]
+    fn extra_mouse_buttons_bind_across_backends() {
+        let mouse6 = InputKey::from_quake_name("MOUSE6").unwrap();
+        assert_eq!(mouse6.to_quake_name(), "MOUSE6");
+        // X11 raw button 10 / Wayland BTN_TASK both name MOUSE6 and hit the same bind.
+        let x11 = InputKey::Mouse(MouseButton::Other(MOUSE_EXTRA_BASE));
+        let wayland = InputKey::Mouse(MouseButton::Other(EVDEV_BTN_TASK));
+        assert_eq!(x11.to_quake_name(), "MOUSE6");
+        assert_eq!(wayland.to_quake_name(), "MOUSE6");
+        let mut table = KeyBindTable::empty();
+        table.bind(wayland, "+attack2");
+        assert_eq!(table.get(x11), Some("+attack2"));
+        assert_eq!(table.get_by_name("mouse6"), Some("+attack2"));
+        assert_eq!(
+            InputKey::Mouse(MouseButton::Other(MOUSE_EXTRA_BASE + 2)).to_quake_name(),
+            "MOUSE8"
+        );
+    }
+
+    #[test]
+    fn key_name_completion() {
+        let found = complete_key_name("pad0_left");
+        assert!(found.contains(&"PAD0_LEFTSTICK_UP".to_owned()));
+        assert!(found.contains(&"PAD0_LEFTTRIGGER".to_owned()));
+        assert!(complete_key_name("mouse1").contains(&"MOUSE1".to_owned()));
+        assert!(complete_key_name("mouse1").contains(&"MOUSE16".to_owned()));
     }
 
     #[test]
