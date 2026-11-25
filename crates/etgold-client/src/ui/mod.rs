@@ -14,6 +14,7 @@ pub mod damage;
 pub mod debriefing;
 pub mod fireteam;
 pub mod fonts;
+pub mod hazards;
 pub mod hud;
 pub mod hud_timers;
 pub mod ingame_menu;
@@ -68,6 +69,7 @@ impl Plugin for EtUiPlugin {
         app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
         app.add_plugins(quickmessage::QuickMessagePlugin);
         app.add_plugins(spectator::SpectatorHudPlugin);
+        app.add_plugins(hazards::EnvAwarenessPlugin);
         app.add_plugins((
             browser::BrowserUiPlugin,
             ingame_menu::IngameMenuPlugin,
