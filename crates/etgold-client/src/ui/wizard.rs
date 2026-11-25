@@ -18,7 +18,10 @@ use crate::cmd::home_game_dir;
 use crate::config::{ConfigState, DEFAULT_GAME, StartupCommands};
 use crate::profile;
 use crate::ui::state::{CvarStore, EtDataPathConfirmedEvent, UiScreen};
-use crate::ui::theme::{egui_colors, monospace_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
+    et_subwindow_with_header, et_titlebar, monospace_quake_colored,
+};
 
 /// Official Wolfenstein: Enemy Territory base game archives required inside `etmain/`.
 pub const REQUIRED_ET_PAKS: [&str; 3] = ["pak0.pk3", "pak1.pk3", "pak2.pk3"];
@@ -527,157 +530,174 @@ pub fn render_first_launch_wizard_system(
         .to_owned();
 
     egui::Window::new("ETGOLD SETUP WIZARD — GAME DATA FOLDER")
+        .id(egui::Id::new("etgold_setup_wizard"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_size([640.0, 440.0])
+        .default_size([660.0, 480.0])
         .show(ctx, |ui| {
+            et_titlebar(ui, "ETGOLD SETUP WIZARD — GAME DATA FOLDER", |_| {});
+            ui.add_space(6.0);
             ui.label(
                 egui::RichText::new("LOCATE WOLFENSTEIN: ENEMY TERRITORY DATA FILES")
                     .strong()
-                    .size(15.0)
+                    .size(14.0)
                     .color(egui_colors::ACCENT_GOLD),
             );
             ui.label(
                 egui::RichText::new(
                     "ETGold requires the free official W:ET base archives (etmain/pak0.pk3, pak1.pk3, pak2.pk3) from an existing Wolfenstein: Enemy Territory or ET:Legacy installation.",
                 )
-                .size(12.5)
+                .size(12.0)
                 .color(egui_colors::TEXT_MUTED),
             );
-            ui.add_space(8.0);
+            ui.add_space(6.0);
 
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("DETECTED INSTALLATIONS")
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD),
-                );
-                if ui.small_button("Rescan Standard Paths").clicked() {
-                    wizard.rescan_for_home(&home_path);
-                }
-            });
-
-            if wizard.detected.is_empty() {
-                ui.label(
-                    egui::RichText::new(
-                        "No existing W:ET / ET:Legacy folders found in standard Linux, Windows, or macOS locations.",
-                    )
-                    .color(egui_colors::TEXT_MUTED),
-                );
-            } else {
-                egui::ScrollArea::vertical()
-                    .max_height(130.0)
-                    .show(ui, |ui| {
-                        let detected = wizard.detected.clone();
-                        for entry in &detected {
-                            ui.horizontal(|ui| {
-                                let (badge, color) = if entry.is_valid() {
-                                    ("✓ VALID", egui_colors::ACCENT_COMPATIBLE)
-                                } else {
-                                    ("✖ INCOMPLETE", egui_colors::ACCENT_CRIMSON)
-                                };
-                                ui.label(egui::RichText::new(badge).monospace().strong().color(color));
-                                ui.label(
-                                    egui::RichText::new(entry.base_path.display().to_string())
-                                        .monospace(),
-                                );
-                                if entry.is_valid() && ui.small_button("Select").clicked() {
-                                    wizard.manual_path = entry.base_path.display().to_string();
-                                    wizard.manual_validation = Some(entry.clone());
+            let mut rescan = false;
+            et_subwindow_with_header(
+                ui,
+                "DETECTED INSTALLATIONS",
+                |ui| {
+                    if et_button(ui, "RESCAN", egui::vec2(76.0, 17.0)).clicked() {
+                        rescan = true;
+                    }
+                },
+                |ui| {
+                    if wizard.detected.is_empty() {
+                        ui.label(
+                            egui::RichText::new(
+                                "No existing W:ET / ET:Legacy folders found in standard Linux, Windows, or macOS locations.",
+                            )
+                            .color(egui_colors::TEXT_MUTED),
+                        );
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .max_height(120.0)
+                            .show(ui, |ui| {
+                                let detected = wizard.detected.clone();
+                                for entry in &detected {
+                                    ui.horizontal(|ui| {
+                                        let (badge, color) = if entry.is_valid() {
+                                            ("✓ VALID", egui_colors::ACCENT_COMPATIBLE)
+                                        } else {
+                                            ("✖ INCOMPLETE", egui_colors::ACCENT_CRIMSON)
+                                        };
+                                        ui.label(
+                                            egui::RichText::new(badge)
+                                                .monospace()
+                                                .strong()
+                                                .color(color),
+                                        );
+                                        ui.label(
+                                            egui::RichText::new(
+                                                entry.base_path.display().to_string(),
+                                            )
+                                            .monospace(),
+                                        );
+                                        if entry.is_valid()
+                                            && et_button(ui, "SELECT", egui::vec2(68.0, 20.0))
+                                                .clicked()
+                                        {
+                                            wizard.manual_path =
+                                                entry.base_path.display().to_string();
+                                            wizard.manual_validation = Some(entry.clone());
+                                        }
+                                    });
                                 }
                             });
-                        }
-                    });
+                    }
+                },
+            );
+            if rescan {
+                wizard.rescan_for_home(&home_path);
             }
 
-            ui.separator();
-            ui.label(
-                egui::RichText::new("MANUAL INSTALLATION PATH")
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-            );
-            ui.horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut wizard.manual_path)
-                        .desired_width(460.0)
-                        .hint_text("/usr/share/games/et  or  ~/etlegacy"),
-                );
-                if edit.changed() || ui.button("Validate").clicked() {
-                    let path = PathBuf::from(wizard.manual_path.trim());
-                    wizard.manual_validation = Some(validate_et_data_dir(&path));
+            ui.add_space(6.0);
+            et_subwindow(ui, "MANUAL INSTALLATION PATH", |ui| {
+                ui.horizontal(|ui| {
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut wizard.manual_path)
+                            .desired_width(460.0)
+                            .hint_text("/usr/share/games/et  or  ~/etlegacy"),
+                    );
+                    if edit.changed()
+                        || et_button(ui, "VALIDATE", egui::vec2(88.0, 22.0)).clicked()
+                    {
+                        let path = PathBuf::from(wizard.manual_path.trim());
+                        wizard.manual_validation = Some(validate_et_data_dir(&path));
+                    }
+                });
+
+                if let Some(val) = &wizard.manual_validation {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Required paks:");
+                        for &pak in &REQUIRED_ET_PAKS {
+                            let found = val.found_paks.iter().any(|p| p == pak);
+                            let (icon, col) = if found {
+                                ("✓", egui_colors::ACCENT_COMPATIBLE)
+                            } else {
+                                ("✖", egui_colors::ACCENT_CRIMSON)
+                            };
+                            ui.label(
+                                egui::RichText::new(format!("{icon} {pak}"))
+                                    .monospace()
+                                    .color(col),
+                            );
+                        }
+                    });
+                    if !val.is_valid() {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Missing {} in {}",
+                                val.missing_paks.join(", "),
+                                val.etmain_dir.display()
+                            ))
+                            .size(12.0)
+                            .color(egui_colors::ACCENT_CRIMSON),
+                        );
+                    }
                 }
             });
 
-            if let Some(val) = &wizard.manual_validation {
+            if !wizard.etkey_candidates.is_empty() {
                 ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("Required paks:");
-                    for &pak in &REQUIRED_ET_PAKS {
-                        let found = val.found_paks.iter().any(|p| p == pak);
-                        let (icon, col) = if found {
-                            ("✓", egui_colors::ACCENT_COMPATIBLE)
-                        } else {
-                            ("✖", egui_colors::ACCENT_CRIMSON)
-                        };
+                et_subwindow(ui, "PLAYER IDENTITY (ETKEY)", |ui| {
+                    if wizard.offers_etkey_import_in(&home_path) {
                         ui.label(
-                            egui::RichText::new(format!("{icon} {pak}"))
-                                .monospace()
-                                .color(col),
+                            egui::RichText::new(
+                                "Import your existing etkey to keep the same GUID (XP save, stats, admin levels) on servers.",
+                            )
+                            .size(12.0)
+                            .color(egui_colors::TEXT_MUTED),
+                        );
+                        let candidates = wizard.etkey_candidates.clone();
+                        for (i, cand) in candidates.iter().enumerate() {
+                            let label =
+                                format!("Import {}  (GUID {})", cand.path.display(), cand.guid);
+                            ui.radio_value(&mut wizard.etkey_import, Some(i), label);
+                        }
+                        ui.radio_value(&mut wizard.etkey_import, None, "Generate a new identity");
+                    } else {
+                        ui.label(
+                            egui::RichText::new("ETGold already has an etkey; it will be kept.")
+                                .size(12.0)
+                                .color(egui_colors::TEXT_MUTED),
                         );
                     }
                 });
-                if !val.is_valid() {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Missing {} in {}",
-                            val.missing_paks.join(", "),
-                            val.etmain_dir.display()
-                        ))
-                        .size(12.0)
-                        .color(egui_colors::ACCENT_CRIMSON),
-                    );
-                }
-            }
-
-            if !wizard.etkey_candidates.is_empty() {
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("PLAYER IDENTITY (ETKEY)")
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD),
-                );
-                if wizard.offers_etkey_import_in(&home_path) {
-                    ui.label(
-                        egui::RichText::new(
-                            "Import your existing etkey to keep the same GUID (XP save, stats, admin levels) on servers.",
-                        )
-                        .size(12.0)
-                        .color(egui_colors::TEXT_MUTED),
-                    );
-                    let candidates = wizard.etkey_candidates.clone();
-                    for (i, cand) in candidates.iter().enumerate() {
-                        let label =
-                            format!("Import {}  (GUID {})", cand.path.display(), cand.guid);
-                        ui.radio_value(&mut wizard.etkey_import, Some(i), label);
-                    }
-                    ui.radio_value(&mut wizard.etkey_import, None, "Generate a new identity");
-                } else {
-                    ui.label(
-                        egui::RichText::new("ETGold already has an etkey; it will be kept.")
-                            .size(12.0)
-                            .color(egui_colors::TEXT_MUTED),
-                    );
-                }
             }
 
             if let Some(identity) = wizard.identity.as_mut() {
-                ui.separator();
-                render_identity_step(ui, identity);
+                ui.add_space(6.0);
+                et_subwindow(ui, "PLAYER PROFILE", |ui| {
+                    render_identity_step(ui, identity);
+                });
             }
 
-            ui.add_space(12.0);
-            ui.separator();
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let can_confirm = wizard
                     .manual_validation
@@ -685,22 +705,19 @@ pub fn render_first_launch_wizard_system(
                     .is_some_and(EtDataValidation::is_valid);
 
                 if ui
-                    .add_enabled(
-                        can_confirm,
-                        egui::Button::new(
-                            egui::RichText::new("USE SELECTED DATA FOLDER")
-                                .strong()
-                                .color(egui_colors::BG_DARK),
-                        )
-                        .fill(egui_colors::ACCENT_GOLD),
-                    )
+                    .add_enabled_ui(can_confirm, |ui| {
+                        et_primary_button(ui, "USE SELECTED DATA FOLDER", egui::vec2(220.0, 26.0))
+                    })
+                    .inner
                     .clicked()
                     && let Some(val) = &wizard.manual_validation
                 {
                     chosen_valid = Some(val.base_path.clone());
                 }
 
-                if ui.button("Skip to Main Menu (Limited)").clicked() {
+                if et_cancel_button(ui, "SKIP TO MAIN MENU (LIMITED)", egui::vec2(220.0, 26.0))
+                    .clicked()
+                {
                     skipped = true;
                 }
             });
@@ -732,11 +749,6 @@ pub fn render_first_launch_wizard_system(
 
 /// The #85 first-launch step: profile, player name (with colour preview) and mouse.
 fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdentity) {
-    ui.label(
-        egui::RichText::new("PLAYER PROFILE")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
     egui::Grid::new("wizard_identity")
         .num_columns(2)
         .show(ui, |ui| {

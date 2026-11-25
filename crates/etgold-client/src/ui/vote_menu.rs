@@ -8,7 +8,7 @@
 use bevy_egui::egui;
 use etgold_cvar::{InfoString, strip_colors};
 
-use crate::ui::theme::egui_colors;
+use crate::ui::theme::{egui_colors, et_button};
 
 // `cg_ui_voteFlags` bits: set = vote disabled (`vote_allow_<name> 0`).
 /// `vote_allow_config`.
@@ -341,12 +341,12 @@ pub fn parse_campaign_shortnames(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Draws a vote button that is greyed out (with a reason) when the server disallows it.
+/// Draws a vote button using ET:Legacy sharp-bordered chrome, greyed out (with a reason) when
+/// the server disallows it.
 pub fn vote_button(ui: &mut egui::Ui, label: &str, allowed: bool) -> bool {
-    let resp = ui.add_enabled(
-        allowed,
-        egui::Button::new(label).min_size(egui::vec2(170.0, 24.0)),
-    );
+    let resp = ui
+        .add_enabled_ui(allowed, |ui| et_button(ui, label, egui::vec2(170.0, 24.0)))
+        .inner;
     if allowed {
         resp.clicked()
     } else {

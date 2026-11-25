@@ -9,7 +9,10 @@ use crate::i18n::tr;
 use crate::input::ConsoleCommandEvent;
 use crate::irc::IrcClient;
 use crate::ui::CvarStore;
-use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
+    et_titlebar, label_quake_colored,
+};
 
 /// Draws the IRC chat pane.
 pub struct IrcUiPlugin;
@@ -46,62 +49,83 @@ fn render_irc_pane_system(
     let mut action: Option<&'static str> = None;
     egui::Window::new(tr("IRC CHAT"))
         .id(egui::Id::new("etgold_irc_pane"))
-        .open(&mut open)
-        .default_size([520.0, 360.0])
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .collapsible(false)
+        .default_size([540.0, 380.0])
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                for (label, cvar, width) in [
-                    ("Server", "irc_server", 140.0),
-                    ("Channel", "irc_channel", 90.0),
-                    ("Nickname", "irc_nick", 100.0),
-                ] {
-                    ui.label(tr(label));
-                    let mut value = cvars.0.get_str(cvar).unwrap_or_default().to_owned();
-                    let edit = ui.add_enabled(
-                        !connected,
-                        egui::TextEdit::singleline(&mut value).desired_width(width),
-                    );
-                    if edit.changed() {
-                        let _ = cvars.0.set(cvar, &value);
-                    }
+            et_titlebar(ui, &tr("IRC CHAT"), |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    open = false;
                 }
             });
-            ui.horizontal(|ui| {
-                if connected {
-                    if ui.button(tr("Disconnect")).clicked() {
-                        action = Some("irc_quit");
-                    }
-                    let status = irc.channel.clone().unwrap_or_else(|| "...".to_owned());
-                    ui.label(egui::RichText::new(status).color(egui_colors::ACCENT_COMPATIBLE));
-                } else {
-                    if ui.button(tr("Connect")).clicked() {
-                        action = Some("irc_connect");
-                    }
-                    ui.label(
-                        egui::RichText::new(tr("Not connected.")).color(egui_colors::TEXT_MUTED),
-                    );
-                }
-            });
-            ui.separator();
-            let input_height = 34.0;
-            egui::ScrollArea::vertical()
-                .max_height((ui.available_height() - input_height).max(60.0))
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    for line in &irc.lines {
-                        label_quake_colored(ui, line);
+            ui.add_space(6.0);
+            et_subwindow(ui, &tr("CONNECTION"), |ui| {
+                ui.horizontal(|ui| {
+                    for (label, cvar, width) in [
+                        ("Server", "irc_server", 140.0),
+                        ("Channel", "irc_channel", 90.0),
+                        ("Nickname", "irc_nick", 100.0),
+                    ] {
+                        ui.label(tr(label));
+                        let mut value = cvars.0.get_str(cvar).unwrap_or_default().to_owned();
+                        let edit = ui.add_enabled(
+                            !connected,
+                            egui::TextEdit::singleline(&mut value).desired_width(width),
+                        );
+                        if edit.changed() {
+                            let _ = cvars.0.set(cvar, &value);
+                        }
                     }
                 });
-            ui.separator();
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if connected {
+                        if et_cancel_button(ui, &tr("DISCONNECT"), egui::vec2(104.0, 22.0))
+                            .clicked()
+                        {
+                            action = Some("irc_quit");
+                        }
+                        let status = irc.channel.clone().unwrap_or_else(|| "...".to_owned());
+                        ui.label(
+                            egui::RichText::new(status).color(egui_colors::ACCENT_COMPATIBLE),
+                        );
+                    } else {
+                        if et_primary_button(ui, &tr("CONNECT"), egui::vec2(96.0, 22.0)).clicked() {
+                            action = Some("irc_connect");
+                        }
+                        ui.label(
+                            egui::RichText::new(tr("Not connected."))
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let input_height = 38.0;
+            et_subwindow(ui, &tr("CHANNEL LOG"), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height((ui.available_height() - input_height).max(80.0))
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for line in &irc.lines {
+                            label_quake_colored(ui, line);
+                        }
+                    });
+            });
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let response = ui.add_enabled(
                     irc.channel.is_some(),
-                    egui::TextEdit::singleline(&mut irc.input).desired_width(400.0),
+                    egui::TextEdit::singleline(&mut irc.input).desired_width(420.0),
                 );
                 let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let clicked = ui
-                    .add_enabled(irc.channel.is_some(), egui::Button::new(tr("Send")))
+                    .add_enabled_ui(irc.channel.is_some(), |ui| {
+                        et_button(ui, &tr("SEND"), egui::vec2(76.0, 22.0))
+                    })
+                    .inner
                     .clicked();
                 if (enter || clicked) && !irc.input.trim().is_empty() {
                     send = Some(std::mem::take(&mut irc.input));

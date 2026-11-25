@@ -457,18 +457,24 @@ fn render_crash_prompt_system(
         })
         .clone();
     let mut answer = None;
-    egui::Window::new(crate::i18n::tr("ETGOLD CRASHED LAST TIME"))
+    egui::Window::new(tr("ETGOLD CRASHED LAST TIME"))
         .id(egui::Id::new("etgold_crash_prompt"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .order(egui::Order::Foreground)
+        .default_width(480.0)
         .show(ctx, |ui| {
+            et_titlebar(ui, &tr("ETGOLD CRASHED LAST TIME"), |_| {});
+            ui.add_space(8.0);
             ui.label(format!(
                 "ETGold did not exit cleanly last time (profile \"{profile}\").\n\
                  Do you want to start with safe settings? Unsafe settings such as the video \
                  mode keep their default values and are written back to the profile."
             ));
+            ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
                     "If you run several clients at once, give each its own fs_homepath.",
@@ -477,22 +483,27 @@ fn render_crash_prompt_system(
                 .color(egui_colors::TEXT_MUTED),
             );
             if let Some(log) = &crash_log {
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    ui.label(crate::i18n::tr("A crash report was saved to:"));
+                    ui.label(tr("A crash report was saved to:"));
                     ui.monospace(log.display().to_string());
                     if let Some(dir) = log.parent()
-                        && ui.button(crate::i18n::tr("Open folder")).clicked()
+                        && et_button(ui, &tr("OPEN FOLDER"), egui::vec2(100.0, 22.0)).clicked()
                         && let Err(err) = crate::diagnostics::open_external(&dir.to_string_lossy())
                     {
                         tracing::warn!("couldn't open {}: {err}", dir.display());
                     }
                 });
             }
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button(crate::i18n::tr("Use safe settings")).clicked() {
+                if et_primary_button(ui, &tr("USE SAFE SETTINGS"), egui::vec2(160.0, 24.0))
+                    .clicked()
+                {
                     answer = Some(true);
                 }
-                if ui.button(crate::i18n::tr("Keep my settings")).clicked() {
+                if et_cancel_button(ui, &tr("KEEP MY SETTINGS"), egui::vec2(150.0, 24.0)).clicked()
+                {
                     answer = Some(false);
                 }
             });

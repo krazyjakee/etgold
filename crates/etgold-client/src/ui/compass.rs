@@ -21,7 +21,7 @@ use crate::ui::command_map::{
     MapTextures, collect_map_icons, paint_map_background, paint_map_icons,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
-use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
+use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::theme::egui_colors;
 use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
 
@@ -87,6 +87,25 @@ fn egui_pos(v: Vec2) -> egui::Pos2 {
     egui::pos2(v.x, v.y)
 }
 
+/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
+/// compass stays aligned with `hud_editor` when `cg_hudScale != 1.0`.
+#[must_use]
+pub fn compass_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
+    let cvar = cvars
+        .get_f32("cg_hudScale")
+        .filter(|s| s.is_finite() && *s > 0.0);
+    let vm = hud
+        .map(|h| h.hud_scale)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    match (cvar, vm) {
+        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
+        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
+        (Some(c), _) => c,
+        (None, Some(v)) => v,
+        (None, None) => 1.0,
+    }
+}
+
 /// Draws the compass minimap and, while `+mapexpand` is held, the expanded automap.
 #[allow(clippy::too_many_arguments)]
 pub fn render_compass_system(
@@ -96,6 +115,7 @@ pub fn render_compass_system(
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
+    hud: Option<Res<HudViewModel>>,
     automap: Res<AutomapState>,
     data: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
@@ -122,7 +142,8 @@ pub fn render_compass_system(
         return;
     };
     let content = ctx.content_rect();
-    let vs = VirtualScreen::new(content.width(), content.height(), 1.0);
+    let hud_scale = compass_hud_scale(&cvars.0, hud.as_deref());
+    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
         egui::Id::new("etgold_compass"),
@@ -180,7 +201,7 @@ pub fn render_compass_system(
             } else if square {
                 painter.rect_filled(
                     outer,
-                    2.0,
+                    0.0,
                     egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128),
                 );
             } else {
@@ -381,5 +402,18 @@ mod tests {
             let marker = screen_dir(compass_screen_angle(0.0, yaw, false));
             assert!((north - marker).length() < 1e-3, "yaw {yaw}");
         }
+    }
+
+    #[test]
+    fn compass_honors_cg_hud_scale() {
+        let mut reg = etgold_cvar::CvarRegistry::new();
+        let _ = reg.register_f32("cg_hudScale", 1.25, etgold_cvar::CvarFlags::ARCHIVE);
+        let scale = compass_hud_scale(&reg, None);
+        assert!((scale - 1.25).abs() < 1e-4);
+        let vs_default = VirtualScreen::new(1920.0, 1080.0, 1.0);
+        let vs_scaled = VirtualScreen::new(1920.0, 1080.0, scale);
+        let r0 = vs_default.to_screen_auto(COMPASS_RECT);
+        let r1 = vs_scaled.to_screen_auto(COMPASS_RECT);
+        assert!((r1.w - r0.w * 1.25).abs() < 1e-2);
     }
 }

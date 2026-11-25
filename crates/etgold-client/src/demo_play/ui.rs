@@ -16,6 +16,10 @@ use super::video::VideoCapture;
 use crate::bridge::ClientGameSession;
 use crate::cmd::home_game_dir;
 use crate::input::ConsoleCommandEvent;
+use crate::ui::theme::{
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
+    et_tab_button, et_titlebar,
+};
 use crate::ui::{CvarStore, UiOverlays};
 
 /// Demo browser / control bar state.
@@ -165,10 +169,14 @@ pub fn demo_timeline_system(
         .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -6.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            egui::Frame::window(ui.style()).show(ui, |ui| {
+            et_ingame_frame().show(ui, |ui| {
                 ui.set_width(ui.ctx().content_rect().width().min(900.0) - 40.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&demo.name).strong());
+                    ui.label(
+                        egui::RichText::new(&demo.name)
+                            .strong()
+                            .color(egui_colors::ACCENT_GOLD),
+                    );
                     ui.label(format!(
                         "{} — {}",
                         info.map,
@@ -178,37 +186,49 @@ pub fn demo_timeline_system(
                         ui.label(egui::RichText::new("freecam").italics());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Stop").clicked() {
+                        if et_cancel_button(ui, "STOP", egui::vec2(58.0, 20.0)).clicked() {
                             out.push("disconnect".to_owned());
                         }
-                        if ui.selectable_label(demo.freecam, "Freecam").clicked() {
+                        if et_tab_button(ui, "FREECAM", demo.freecam, egui::vec2(76.0, 20.0))
+                            .clicked()
+                        {
                             out.push("freecam".to_owned());
                         }
-                        if ui.small_button("+").clicked() {
+                        if et_button(ui, "+", egui::vec2(24.0, 20.0)).clicked() {
                             out.push(format!("timescale {:.2}", (timescale * 2.0).min(16.0)));
                         }
-                        ui.label(format!("x{timescale:.2}"));
-                        if ui.small_button("-").clicked() {
+                        ui.label(egui::RichText::new(format!("x{timescale:.2}")).monospace());
+                        if et_button(ui, "-", egui::vec2(24.0, 20.0)).clicked() {
                             out.push(format!("timescale {:.2}", (timescale * 0.5).max(0.05)));
                         }
                     });
                 });
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.button("<<").on_hover_text("rewind 10").clicked() {
+                    if et_button(ui, "<<", egui::vec2(34.0, 22.0))
+                        .on_hover_text("rewind 10")
+                        .clicked()
+                    {
                         out.push("rewind 10".to_owned());
                     }
-                    let label = if demo.paused { "Play" } else { "Pause" };
-                    if ui.button(label).clicked() {
+                    let label = if demo.paused { "PLAY" } else { "PAUSE" };
+                    if et_primary_button(ui, label, egui::vec2(64.0, 22.0)).clicked() {
                         out.push("pausedemo".to_owned());
                     }
-                    if ui.button(">>").on_hover_text("fastforward 10").clicked() {
+                    if et_button(ui, ">>", egui::vec2(34.0, 22.0))
+                        .on_hover_text("fastforward 10")
+                        .clicked()
+                    {
                         out.push("fastforward 10".to_owned());
                     }
-                    ui.label(format!(
-                        "{} / {}",
-                        format_clock(demo.position_ms()),
-                        format_clock(info.duration_ms())
-                    ));
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} / {}",
+                            format_clock(demo.position_ms()),
+                            format_clock(info.duration_ms())
+                        ))
+                        .monospace(),
+                    );
                     let mut value = ui_state.scrub.unwrap_or(position_s);
                     let width = (ui.available_width() - 8.0).max(50.0);
                     ui.spacing_mut().slider_width = width;
@@ -265,56 +285,81 @@ pub fn demo_browser_system(
     let mut out: Vec<String> = Vec::new();
     let state = &mut *ui_state;
     egui::Window::new("DEMOS")
-        .open(&mut open)
+        .id(egui::Id::new("etgold_demo_browser"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
-        .default_size(egui::vec2(480.0, 420.0))
+        .resizable(false)
+        .default_size(egui::vec2(500.0, 440.0))
         .show(ctx, |ui| {
+            et_titlebar(ui, "REPLAYS / DEMOS", |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    open = false;
+                }
+            });
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("Filter:");
                 ui.text_edit_singleline(&mut state.filter);
-                if ui.button("Refresh").clicked() {
+                if et_button(ui, "REFRESH", egui::vec2(82.0, 22.0)).clicked() {
                     state.dirty = true;
                 }
             });
-            ui.separator();
+            ui.add_space(6.0);
             let filter = state.filter.to_ascii_lowercase();
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    if state.entries.is_empty() {
-                        ui.label(format!("No .{} files in {DEMO_DIR}/", demo_extension()));
-                    }
-                    for name in state
-                        .entries
-                        .iter()
-                        .filter(|n| filter.is_empty() || n.to_ascii_lowercase().contains(&filter))
-                    {
-                        let selected = state.selected.as_deref() == Some(name.as_str());
-                        let response = ui.selectable_label(selected, name.as_str());
-                        if response.clicked() {
-                            state.selected = Some(name.clone());
+            et_subwindow(ui, "RECORDED DEMOS", |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        if state.entries.is_empty() {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "No .{} files in {DEMO_DIR}/",
+                                    demo_extension()
+                                ))
+                                .color(egui_colors::TEXT_MUTED),
+                            );
                         }
-                        if response.double_clicked() {
-                            out.push(format!("demo {}", quoted(name)));
+                        for name in state.entries.iter().filter(|n| {
+                            filter.is_empty() || n.to_ascii_lowercase().contains(&filter)
+                        }) {
+                            let selected = state.selected.as_deref() == Some(name.as_str());
+                            let response = ui.selectable_label(selected, name.as_str());
+                            if response.clicked() {
+                                state.selected = Some(name.clone());
+                            }
+                            if response.double_clicked() {
+                                out.push(format!("demo {}", quoted(name)));
+                            }
                         }
-                    }
-                });
-            ui.separator();
+                    });
+            });
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let can_play = state.selected.is_some();
                 if ui
-                    .add_enabled(can_play, egui::Button::new("Play"))
+                    .add_enabled_ui(can_play, |ui| {
+                        et_primary_button(ui, "PLAY", egui::vec2(96.0, 24.0))
+                    })
+                    .inner
                     .clicked()
                     && let Some(name) = &state.selected
                 {
                     out.push(format!("demo {}", quoted(name)));
                 }
                 if ui
-                    .add_enabled(can_play, egui::Button::new("Timedemo"))
+                    .add_enabled_ui(can_play, |ui| {
+                        et_button(ui, "TIMEDEMO", egui::vec2(104.0, 24.0))
+                    })
+                    .inner
                     .clicked()
                     && let Some(name) = &state.selected
                 {
                     out.push(format!("timedemo 1; demo {}", quoted(name)));
+                }
+                if et_cancel_button(ui, "CLOSE", egui::vec2(88.0, 24.0)).clicked() {
+                    open = false;
                 }
             });
         });

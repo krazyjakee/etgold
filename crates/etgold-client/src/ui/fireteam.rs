@@ -28,9 +28,13 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::ui_class;
 use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
 use crate::ui::command_map::{CommandMapData, LocationTable, register_local_command};
-use crate::ui::state::{CvarStore, FireteamViewModel, UiOverlays, UiScreen};
+use crate::ui::hud_layout::HudLayout;
+use crate::ui::state::{CvarStore, FireteamViewModel, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::stats::UiServerCommand;
-use crate::ui::theme::{egui_colors, quake_colored_layout_job};
+use crate::ui::theme::{
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow,
+    et_titlebar, quake_colored_layout_job,
+};
 use crate::ui::vfs_assets::{UiVfsImages, class_icon_path, egui_texture, fireteam_icon_path};
 use crate::ui::virtual_screen::{VRect, VirtualScreen};
 
@@ -643,8 +647,27 @@ fn icon(ui: &mut egui::Ui, tex: egui::TextureId, size: f32) {
     )));
 }
 
+/// Resolves the active HUD scale (`cg_hudScale` cvar / [`HudViewModel::hud_scale`]) so the
+/// fireteam overlay aligns with `hud_editor` when `cg_hudScale != 1.0`.
+#[must_use]
+pub fn fireteam_hud_scale(cvars: &etgold_cvar::CvarRegistry, hud: Option<&HudViewModel>) -> f32 {
+    let cvar = cvars
+        .get_f32("cg_hudScale")
+        .filter(|s| s.is_finite() && *s > 0.0);
+    let vm = hud
+        .map(|h| h.hud_scale)
+        .filter(|s| s.is_finite() && *s > 0.0);
+    match (cvar, vm) {
+        (Some(c), _) if (c - 1.0).abs() > f32::EPSILON => c,
+        (_, Some(v)) if (v - 1.0).abs() > f32::EPSILON => v,
+        (Some(c), _) => c,
+        (None, Some(v)) => v,
+        (None, None) => 1.0,
+    }
+}
+
 /// Draws the fireteam overlay, prompts, the admin / message menu and overhead sprites.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub fn render_fireteam_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
@@ -652,6 +675,8 @@ pub fn render_fireteam_system(
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
     cvars: Res<CvarStore>,
+    hud: Option<Res<HudViewModel>>,
+    layout: Option<Res<HudLayout>>,
     map: Res<CommandMapData>,
     images: Res<UiVfsImages>,
     fallback: Res<FireteamViewModel>,
@@ -738,12 +763,20 @@ pub fn render_fireteam_system(
         return;
     };
     let content = ctx.content_rect();
-    let vs = VirtualScreen::new(content.width(), content.height(), 1.0);
+    let hud_scale = fireteam_hud_scale(&cvars.0, hud.as_deref());
+    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
     let ts = (vs.scale / 2.0).clamp(0.6, 2.0);
 
-    // Overlay.
-    if !rows.is_empty() && !overlays.show_limbo {
-        let r = vs.to_screen_auto(FIRETEAM_RECT);
+    // Overlay (honors `HudLayout` edits from `edithud` for `"fireteam"` and `cg_hudScale`).
+    let ft_placement = layout.as_ref().map_or(
+        Some(crate::ui::hud::HudAnchor::auto(FIRETEAM_RECT)),
+        |l| l.place("fireteam", FIRETEAM_RECT),
+    );
+    if !rows.is_empty()
+        && !overlays.show_limbo
+        && let Some(anchor) = ft_placement
+    {
+        let r = vs.to_screen(anchor.rect, anchor.h, anchor.v);
         let name_max = cv_i("cg_fireteamNameMaxChars", 0).max(0) as usize;
         let name_align = cv_i("cg_fireteamNameAlign", 0);
         egui::Area::new(egui::Id::new("etgold_fireteam_overlay"))
@@ -752,15 +785,13 @@ pub fn render_fireteam_system(
             .interactable(false)
             .show(ctx, |ui| {
                 ui.set_max_width(r.w);
-                egui::Frame::default()
+                egui::Frame::new()
                     .fill(egui::Color32::from_rgba_unmultiplied(0x29, 0x33, 0x2b, 128))
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        egui::Color32::from_rgba_unmultiplied(128, 128, 128, 128),
-                    ))
+                    .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
+                    .corner_radius(egui::CornerRadius::ZERO)
                     .inner_margin(egui::Margin::same(4))
                     .show(ui, |ui| {
-                        ui.set_width(r.w - 8.0);
+                        ui.set_width((r.w - 8.0).max(40.0));
                         if style & FT_NO_HEADER == 0 {
                             ui.horizontal(|ui| {
                                 if let Some(tex) = ft_tex {
@@ -801,23 +832,26 @@ pub fn render_fireteam_system(
             .fixed_pos(egui::pos2(content.min.x + r.x, content.min.y + r.y))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                ui.label(quake_colored_layout_job(
-                    &prompt_text(kind, state),
-                    egui::FontId::proportional(12.0 * ts),
-                    egui_colors::ACCENT_GOLD,
-                ));
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("Press your vote keys (F1 = YES, F2 = NO)")
-                            .size(10.5 * ts)
-                            .color(egui_colors::TEXT_MUTED),
-                    );
-                    if ui.small_button("Accept").clicked() {
-                        answer = Some(true);
-                    }
-                    if ui.small_button("Decline").clicked() {
-                        answer = Some(false);
-                    }
+                et_ingame_frame().show(ui, |ui| {
+                    ui.label(quake_colored_layout_job(
+                        &prompt_text(kind, state),
+                        egui::FontId::proportional(12.0 * ts),
+                        egui_colors::ACCENT_GOLD,
+                    ));
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new("Press your vote keys (F1 = YES, F2 = NO)")
+                                .size(10.5 * ts)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                        if et_primary_button(ui, "ACCEPT", egui::vec2(64.0, 20.0)).clicked() {
+                            answer = Some(true);
+                        }
+                        if et_cancel_button(ui, "DECLINE", egui::vec2(64.0, 20.0)).clicked() {
+                            answer = Some(false);
+                        }
+                    });
                 });
             });
         if let Some(yes) = answer {
@@ -841,19 +875,28 @@ pub fn render_fireteam_system(
         );
     }
 
-    // Admin / message menu.
+    // Admin / message menu (ET:Legacy sharp-bordered olive-slate chrome).
     if ui_state.show_menu {
-        let mut open = true;
+        let mut close = false;
         let mut sends: Vec<String> = Vec::new();
         egui::Window::new("FIRETEAM")
-            .open(&mut open)
+            .id(egui::Id::new("etgold_fireteam_menu"))
+            .title_bar(false)
+            .frame(et_ingame_frame())
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::LEFT_CENTER, egui::vec2(16.0, 0.0))
+            .default_width(300.0)
             .show(ctx, |ui| {
+                et_titlebar(ui, "FIRETEAM", |ui| {
+                    if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                        close = true;
+                    }
+                });
+                ui.add_space(6.0);
                 fireteam_menu(ui, state, &fireteams, &ui_state.selected, &mut sends);
             });
-        if !open {
+        if close {
             ui_state.show_menu = false;
         }
         for s in sends {
@@ -1009,11 +1052,11 @@ fn fireteam_row(
                 let (rect, _) =
                     ui.allocate_exact_size(egui::vec2(28.0 * ts, 6.0 * ts), egui::Sense::hover());
                 ui.painter()
-                    .rect_filled(rect, 1.0, egui::Color32::from_black_alpha(160));
+                    .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(160));
                 let frac = (row.health.max(0) as f32 / 100.0).clamp(0.0, 1.0);
                 let mut fill = rect;
                 fill.set_width(rect.width() * frac);
-                ui.painter().rect_filled(fill, 1.0, status);
+                ui.painter().rect_filled(fill, 0.0, status);
             }
             let loc = if style & (FT_SPAWN_POINT | FT_SPAWN_POINT_LOC) != 0 && row.is_local {
                 let sp = state.limbo.selected_spawn_point;
@@ -1092,130 +1135,142 @@ fn fireteam_menu(
         .filter(|p| p.team == team && p.client_num != local)
         .map(|p| (p.client_num, p.name.clone()))
         .collect();
-    let mut button = |ui: &mut egui::Ui, label: &str, cmd: String| {
-        if ui.button(label).clicked() {
+    let button = |ui: &mut egui::Ui, label: &str, cmd: String, sends: &mut Vec<String>| {
+        if et_button(ui, label, egui::vec2(0.0, 22.0)).clicked() {
             sends.push(cmd);
         }
     };
     match fireteam_of(fireteams, local) {
         None => {
-            button(ui, "Create Fireteam", "fireteam create".to_owned());
-            ui.separator();
-            ui.label(
-                egui::RichText::new("Apply to join")
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-            );
-            let mut any = false;
-            for ft in fireteams.values() {
-                let ft_team = state
-                    .players
-                    .get(&ft.leader_client_num)
-                    .map_or(ft.team, |p| p.team);
-                if ft_team != team {
-                    continue;
+            if et_primary_button(ui, "CREATE FIRETEAM", egui::vec2(160.0, 24.0)).clicked() {
+                sends.push("fireteam create".to_owned());
+            }
+            ui.add_space(6.0);
+            et_subwindow(ui, "APPLY TO JOIN", |ui| {
+                let mut any = false;
+                for ft in fireteams.values() {
+                    let ft_team = state
+                        .players
+                        .get(&ft.leader_client_num)
+                        .map_or(ft.team, |p| p.team);
+                    if ft_team != team {
+                        continue;
+                    }
+                    any = true;
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "{} ({} members{})",
+                            ft.name,
+                            ft.members.len(),
+                            if ft.private { ", private" } else { "" }
+                        ));
+                        button(ui, "APPLY", format!("fireteam apply {}", ft.name), sends);
+                    });
                 }
-                any = true;
-                ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "{} ({} members{})",
-                        ft.name,
-                        ft.members.len(),
-                        if ft.private { ", private" } else { "" }
-                    ));
-                    button(ui, "Apply", format!("fireteam apply {}", ft.name));
-                });
-            }
-            if !any {
-                ui.label(
-                    egui::RichText::new("No fireteams on your team.")
-                        .color(egui_colors::TEXT_MUTED),
-                );
-            }
-        }
-        Some(ft) => {
-            let leader = ft.leader_client_num == local;
-            ui.label(
-                egui::RichText::new(format!("Fireteam {}", ft.name))
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-            );
-            ui.horizontal(|ui| {
-                button(ui, "Leave", "fireteam leave".to_owned());
-                if leader {
-                    button(ui, "Disband", "fireteam disband".to_owned());
-                    button(
-                        ui,
-                        if ft.private {
-                            "Make Public"
-                        } else {
-                            "Make Private"
-                        },
-                        "fireteam privacy".to_owned(),
+                if !any {
+                    ui.label(
+                        egui::RichText::new("No fireteams on your team.")
+                            .color(egui_colors::TEXT_MUTED),
                     );
                 }
             });
+        }
+        Some(ft) => {
+            let leader = ft.leader_client_num == local;
+            et_subwindow(
+                ui,
+                &format!("FIRETEAM {}", ft.name.to_ascii_uppercase()),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        button(ui, "LEAVE", "fireteam leave".to_owned(), sends);
+                        if leader {
+                            button(ui, "DISBAND", "fireteam disband".to_owned(), sends);
+                            button(
+                                ui,
+                                if ft.private {
+                                    "MAKE PUBLIC"
+                                } else {
+                                    "MAKE PRIVATE"
+                                },
+                                "fireteam privacy".to_owned(),
+                                sends,
+                            );
+                        }
+                    });
+                },
+            );
             let outside: Vec<&(i32, String)> = teammates
                 .iter()
                 .filter(|(c, _)| fireteam_of(fireteams, *c).is_none())
                 .collect();
             if !outside.is_empty() {
-                ui.separator();
-                ui.label(egui::RichText::new(if leader { "Invite" } else { "Propose" }).strong());
-                for (cid, name) in outside {
-                    ui.horizontal(|ui| {
-                        ui.label(quake_colored_layout_job(
-                            name,
-                            egui::FontId::proportional(12.0),
-                            egui_colors::TEXT_PARCHMENT,
-                        ));
-                        let verb = if leader { "invite" } else { "propose" };
-                        button(ui, verb, format!("fireteam {verb} {}", cid + 1));
-                    });
-                }
-            }
-            if leader {
-                ui.separator();
-                ui.label(egui::RichText::new("Members").strong());
-                for cid in sorted_members(ft).into_iter().filter(|&c| c != local) {
-                    let name = state
-                        .players
-                        .get(&cid)
-                        .map_or_else(String::new, |p| p.name.clone());
-                    ui.horizontal(|ui| {
-                        ui.label(quake_colored_layout_job(
-                            &name,
-                            egui::FontId::proportional(12.0),
-                            egui_colors::TEXT_PARCHMENT,
-                        ));
-                        button(ui, "Kick", format!("fireteam kick {}", cid + 1));
-                        button(ui, "Warn", format!("fireteam warn {}", cid + 1));
-                        button(ui, "Make Leader", format!("fireteam admin {}", cid + 1));
-                    });
-                }
-            }
-            ui.separator();
-            let members = sorted_members(ft);
-            let targets = selected_buddy_string(&members, selected, local);
-            ui.label(
-                egui::RichText::new("Messages")
-                    .strong()
-                    .color(egui_colors::ACCENT_GOLD),
-            );
-            for (group, title) in [
-                (-1, "General"),
-                (0, "Soldier"),
-                (1, "Medic"),
-                (2, "Engineer"),
-                (3, "Field Ops"),
-                (4, "Covert Ops"),
-            ] {
-                ui.collapsing(title, |ui| {
-                    for (g, label, id) in FIRETEAM_MESSAGES.iter().filter(|(g, _, _)| *g == group) {
-                        button(ui, label, format!("vsay_buddy {g} {targets} {id}"));
+                ui.add_space(4.0);
+                et_subwindow(ui, if leader { "INVITE" } else { "PROPOSE" }, |ui| {
+                    for (cid, name) in outside {
+                        ui.horizontal(|ui| {
+                            ui.label(quake_colored_layout_job(
+                                name,
+                                egui::FontId::proportional(12.0),
+                                egui_colors::TEXT_PARCHMENT,
+                            ));
+                            let verb = if leader { "invite" } else { "propose" };
+                            button(
+                                ui,
+                                &verb.to_ascii_uppercase(),
+                                format!("fireteam {verb} {}", cid + 1),
+                                sends,
+                            );
+                        });
                     }
                 });
             }
+            if leader {
+                ui.add_space(4.0);
+                et_subwindow(ui, "MEMBERS", |ui| {
+                    for cid in sorted_members(ft).into_iter().filter(|&c| c != local) {
+                        let name = state
+                            .players
+                            .get(&cid)
+                            .map_or_else(String::new, |p| p.name.clone());
+                        ui.horizontal(|ui| {
+                            ui.label(quake_colored_layout_job(
+                                &name,
+                                egui::FontId::proportional(12.0),
+                                egui_colors::TEXT_PARCHMENT,
+                            ));
+                            button(ui, "KICK", format!("fireteam kick {}", cid + 1), sends);
+                            button(ui, "WARN", format!("fireteam warn {}", cid + 1), sends);
+                            button(
+                                ui,
+                                "MAKE LEADER",
+                                format!("fireteam admin {}", cid + 1),
+                                sends,
+                            );
+                        });
+                    }
+                });
+            }
+            ui.add_space(4.0);
+            let members = sorted_members(ft);
+            let targets = selected_buddy_string(&members, selected, local);
+            et_subwindow(ui, "MESSAGES", |ui| {
+                for (group, title) in [
+                    (-1, "General"),
+                    (0, "Soldier"),
+                    (1, "Medic"),
+                    (2, "Engineer"),
+                    (3, "Field Ops"),
+                    (4, "Covert Ops"),
+                ] {
+                    ui.collapsing(title, |ui| {
+                        for (g, label, id) in
+                            FIRETEAM_MESSAGES.iter().filter(|(g, _, _)| *g == group)
+                        {
+                            button(ui, label, format!("vsay_buddy {g} {targets} {id}"), sends);
+                        }
+                    });
+                }
+            });
         }
     }
 }
@@ -1412,5 +1467,26 @@ mod tests {
         assert_eq!(parse_color("nope"), None);
         assert_eq!(status_color(0), egui_colors::ACCENT_CRIMSON);
         assert_eq!(status_color(100), egui::Color32::WHITE);
+    }
+
+    #[test]
+    fn fireteam_honors_hud_scale_and_layout_edits() {
+        let mut reg = etgold_cvar::CvarRegistry::new();
+        let _ = reg.register_f32("cg_hudScale", 0.8, CvarFlags::ARCHIVE);
+        assert!((fireteam_hud_scale(&reg, None) - 0.8).abs() < 1e-4);
+
+        let mut layout = HudLayout::default();
+        assert!(layout.place("fireteam", FIRETEAM_RECT).is_some());
+        let active = layout.active;
+        if let Some(comp) = layout.huds[active].components.get_mut("fireteam") {
+            comp.rect = VRect::new(40.0, 50.0, 280.0, 90.0);
+        }
+        let placed = layout.place("fireteam", FIRETEAM_RECT).unwrap();
+        assert!((placed.rect.x - 40.0).abs() < 1e-3);
+        assert!((placed.rect.y - 50.0).abs() < 1e-3);
+        if let Some(comp) = layout.huds[active].components.get_mut("fireteam") {
+            comp.visible = false;
+        }
+        assert!(layout.place("fireteam", FIRETEAM_RECT).is_none());
     }
 }

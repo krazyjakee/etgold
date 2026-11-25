@@ -19,7 +19,10 @@ use crate::bridge::viewmodels::ui_class;
 use crate::ui::debriefing::{DebriefingState, parse_endgame_awards, select_awards};
 use crate::ui::fireteam::FireteamTable;
 use crate::ui::state::{PlayerClass, ScoreboardViewModel, Team, UiOverlays, UiScreen};
-use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_ingame_frame, et_subwindow, et_subwindow_frame, et_titlebar,
+    label_quake_colored,
+};
 use crate::ui::vfs_assets::{
     UiVfsImages, class_icon_path, egui_texture, rank_icon_path, team_flag_path,
 };
@@ -109,23 +112,36 @@ pub fn build_score_rows(
     rows
 }
 
-/// egui textures for stock VFS art used by the scoreboard.
+/// egui textures (with natural dimensions) for stock VFS art used by the scoreboard.
 #[derive(Default)]
 struct SbIcons {
-    images: HashMap<String, egui::TextureId>,
+    images: HashMap<String, (egui::TextureId, egui::Vec2)>,
 }
 
 impl SbIcons {
-    fn get(&self, path: &str) -> Option<egui::TextureId> {
+    fn get(&self, path: &str) -> Option<(egui::TextureId, egui::Vec2)> {
         self.images.get(path).copied()
     }
 }
 
-fn icon(ui: &mut egui::Ui, tex: egui::TextureId, size: f32) -> egui::Response {
-    ui.add(egui::Image::new(egui::load::SizedTexture::new(
-        tex,
-        egui::vec2(size, size),
-    )))
+/// Scales a texture of `natural` pixel dimensions to fit inside `max_box` while preserving its
+/// exact natural aspect ratio (e.g. 2:1 `flag_axis` / `flag_allied` -> 44x22).
+#[must_use]
+pub fn fit_scoreboard_icon_size(natural: egui::Vec2, max_box: egui::Vec2) -> egui::Vec2 {
+    if !natural.x.is_finite() || !natural.y.is_finite() || natural.x <= 0.0 || natural.y <= 0.0 {
+        return max_box;
+    }
+    let scale = (max_box.x / natural.x).min(max_box.y / natural.y);
+    egui::vec2(natural.x * scale, natural.y * scale)
+}
+
+fn icon(
+    ui: &mut egui::Ui,
+    tex: (egui::TextureId, egui::Vec2),
+    max_box: egui::Vec2,
+) -> egui::Response {
+    let size = fit_scoreboard_icon_size(tex.1, max_box);
+    ui.add(egui::Image::new(egui::load::SizedTexture::new(tex.0, size)))
 }
 
 /// Renders the match Scoreboard (`Tab`) in `UiScreen::InGame`.
@@ -165,8 +181,8 @@ pub fn render_scoreboard_and_fireteam_system(
         );
         paths.extend((1..=10).filter_map(rank_icon_path));
         for path in paths {
-            if let Some((tex, _)) = egui_texture(&mut contexts, &ui_images, &path) {
-                icons.images.insert(path, tex);
+            if let Some((tex, size)) = egui_texture(&mut contexts, &ui_images, &path) {
+                icons.images.insert(path, (tex, size));
             }
         }
     }
@@ -254,28 +270,35 @@ fn render_scoreboard_window(
     icons: &SbIcons,
 ) {
     egui::Window::new("SCOREBOARD")
+        .id(egui::Id::new("etgold_scoreboard"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
+        .frame(et_ingame_frame())
         .default_size([900.0, 520.0])
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                label_quake_colored(ui, &sb.server_name);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{}  •  {}  •  {}",
-                            sb.map_name.to_ascii_uppercase(),
-                            sb.campaign_name,
-                            sb.gametype
-                        ))
-                        .color(egui_colors::ACCENT_GOLD)
-                        .strong(),
-                    );
+            et_titlebar(ui, "SCOREBOARD", |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}  •  {}  •  {}",
+                        sb.map_name.to_ascii_uppercase(),
+                        sb.campaign_name,
+                        sb.gametype
+                    ))
+                    .size(12.0)
+                    .color(egui_colors::ACCENT_GOLD)
+                    .strong(),
+                );
+            });
+            ui.add_space(4.0);
+            et_subwindow_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    label_quake_colored(ui, &sb.server_name);
                 });
             });
-            ui.separator();
+            ui.add_space(6.0);
 
             ui.columns(2, |cols| {
                 for (col, team, name, score, accent, grid) in [
@@ -317,44 +340,37 @@ fn render_scoreboard_window(
                 .collect();
             if !spectators.is_empty() {
                 ui.add_space(6.0);
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new("SPECTATORS:")
-                            .strong()
-                            .size(12.0)
-                            .color(egui_colors::TEXT_MUTED),
-                    );
-                    for spec in spectators {
-                        label_quake_colored(ui, &spec.name);
-                        ui.label(egui::RichText::new("•").color(egui_colors::TEXT_MUTED));
-                    }
+                et_subwindow(ui, "SPECTATORS", |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for spec in spectators {
+                            label_quake_colored(ui, &spec.name);
+                            ui.label(egui::RichText::new("•").color(egui_colors::TEXT_MUTED));
+                        }
+                    });
                 });
             }
 
             if !awards.is_empty() {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.label(
-                    egui::RichText::new("END-OF-ROUND COMMENDATIONS")
-                        .strong()
-                        .color(egui_colors::ACCENT_GOLD),
-                );
-                egui::Grid::new("round_awards_grid")
-                    .num_columns(3)
-                    .spacing([18.0, 4.0])
-                    .show(ui, |ui| {
-                        for (title, winner, detail) in awards {
-                            ui.label(
-                                egui::RichText::new(title)
-                                    .strong()
-                                    .color(egui_colors::ACCENT_GOLD),
-                            );
-                            label_quake_colored(ui, winner);
-                            ui.label(egui::RichText::new(detail).color(egui_colors::TEXT_MUTED));
-                            ui.end_row();
-                        }
-                    });
+                ui.add_space(6.0);
+                et_subwindow(ui, "END-OF-ROUND COMMENDATIONS", |ui| {
+                    egui::Grid::new("round_awards_grid")
+                        .num_columns(3)
+                        .spacing([18.0, 4.0])
+                        .show(ui, |ui| {
+                            for (title, winner, detail) in awards {
+                                ui.label(
+                                    egui::RichText::new(title)
+                                        .strong()
+                                        .color(egui_colors::ACCENT_GOLD),
+                                );
+                                label_quake_colored(ui, winner);
+                                ui.label(
+                                    egui::RichText::new(detail).color(egui_colors::TEXT_MUTED),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                });
             }
         });
 }
@@ -370,17 +386,17 @@ fn render_team_column(
     grid_id: &str,
     icons: &SbIcons,
 ) {
-    egui::Frame::default()
-        .fill(egui_colors::BG_ELEVATED)
+    egui::Frame::new()
+        .fill(egui_colors::ET_HEADER_OLIVE)
         .stroke(egui::Stroke::new(1.0, accent))
-        .corner_radius(2.0)
-        .inner_margin(egui::Margin::same(6))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::symmetric(6, 5))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let ui_team = crate::bridge::viewmodels::ui_team(team);
                 if let Some(flag) = team_flag_path(ui_team).and_then(|p| icons.get(p)) {
-                    let _ = icon(ui, flag, 28.0);
+                    let _ = icon(ui, flag, egui::vec2(48.0, 24.0));
                 }
                 ui.label(egui::RichText::new(name).strong().size(18.0).color(accent));
                 ui.label(
@@ -408,78 +424,85 @@ fn render_team_column(
                 .color(egui_colors::TEXT_MUTED),
         );
     };
-    egui::ScrollArea::vertical()
-        .id_salt(grid_id)
-        .max_height(320.0)
-        .show(ui, |ui| {
-            egui::Grid::new(grid_id)
-                .num_columns(9)
-                .striped(true)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    for h in [
-                        "FT", "PLAYER", "CLS", "RNK", "XP", "TIME", "LIV", "PING", "RDY",
-                    ] {
-                        header(ui, h);
-                    }
-                    ui.end_row();
+    et_subwindow_frame().show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt(grid_id)
+            .max_height(320.0)
+            .show(ui, |ui| {
+                egui::Grid::new(grid_id)
+                    .num_columns(9)
+                    .striped(true)
+                    .spacing([8.0, 4.0])
+                    .show(ui, |ui| {
+                        for h in [
+                            "FT", "PLAYER", "CLS", "RNK", "XP", "TIME", "LIV", "PING", "RDY",
+                        ] {
+                            header(ui, h);
+                        }
+                        ui.end_row();
 
-                    for r in rows {
-                        ui.label(
-                            egui::RichText::new(r.fireteam.map(String::from).unwrap_or_default())
+                        for r in rows {
+                            ui.label(
+                                egui::RichText::new(
+                                    r.fireteam.map(String::from).unwrap_or_default(),
+                                )
                                 .monospace()
                                 .color(egui_colors::ACCENT_GOLD),
-                        );
-                        let name = if r.dead {
-                            format!("^9{}", etgold_cvar::strip_colors(&r.name))
-                        } else {
-                            r.name.clone()
-                        };
-                        label_quake_colored(ui, &name);
-                        if let Some(tex) = icons.get(class_icon_path(r.class)) {
-                            let _ = icon(ui, tex, 16.0);
-                        } else {
-                            ui.label(
-                                egui::RichText::new(r.class.short_code())
-                                    .monospace()
-                                    .color(egui_colors::ACCENT_GOLD),
                             );
-                        }
-                        let rank_tex = rank_icon_path(r.rank).and_then(|p| icons.get(&p));
-                        if let Some(tex) = rank_tex {
-                            icon(ui, tex, 16.0).on_hover_text(rank_title(r.team, r.rank));
-                        } else {
-                            ui.label(egui::RichText::new(rank_short(r.team, r.rank)).size(11.0));
-                        }
-                        ui.label(egui::RichText::new(r.xp.to_string()).monospace());
-                        ui.label(egui::RichText::new(r.time_min.to_string()).monospace());
-                        ui.label(
-                            egui::RichText::new(
-                                r.lives.map_or_else(|| "-".to_owned(), |l| l.to_string()),
-                            )
-                            .monospace(),
-                        );
-                        let ping_color = if r.ping_ms <= 0 {
-                            egui_colors::TEXT_MUTED
-                        } else if r.ping_ms < 60 {
-                            egui_colors::ACCENT_COMPATIBLE
-                        } else if r.ping_ms < 130 {
-                            egui_colors::ACCENT_GOLD
-                        } else {
-                            egui_colors::ACCENT_CRIMSON
-                        };
-                        ui.label(egui::RichText::new(&r.ping).monospace().color(ping_color));
-                        ui.label(egui::RichText::new(if r.ready { "✓" } else { "·" }).color(
-                            if r.ready {
-                                egui_colors::ACCENT_COMPATIBLE
+                            let name = if r.dead {
+                                format!("^9{}", etgold_cvar::strip_colors(&r.name))
                             } else {
+                                r.name.clone()
+                            };
+                            label_quake_colored(ui, &name);
+                            if let Some(tex) = icons.get(class_icon_path(r.class)) {
+                                let _ = icon(ui, tex, egui::vec2(16.0, 16.0));
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(r.class.short_code())
+                                        .monospace()
+                                        .color(egui_colors::ACCENT_GOLD),
+                                );
+                            }
+                            let rank_tex = rank_icon_path(r.rank).and_then(|p| icons.get(&p));
+                            if let Some(tex) = rank_tex {
+                                icon(ui, tex, egui::vec2(16.0, 16.0))
+                                    .on_hover_text(rank_title(r.team, r.rank));
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(rank_short(r.team, r.rank)).size(11.0),
+                                );
+                            }
+                            ui.label(egui::RichText::new(r.xp.to_string()).monospace());
+                            ui.label(egui::RichText::new(r.time_min.to_string()).monospace());
+                            ui.label(
+                                egui::RichText::new(
+                                    r.lives.map_or_else(|| "-".to_owned(), |l| l.to_string()),
+                                )
+                                .monospace(),
+                            );
+                            let ping_color = if r.ping_ms <= 0 {
                                 egui_colors::TEXT_MUTED
-                            },
-                        ));
-                        ui.end_row();
-                    }
-                });
-        });
+                            } else if r.ping_ms < 60 {
+                                egui_colors::ACCENT_COMPATIBLE
+                            } else if r.ping_ms < 130 {
+                                egui_colors::ACCENT_GOLD
+                            } else {
+                                egui_colors::ACCENT_CRIMSON
+                            };
+                            ui.label(egui::RichText::new(&r.ping).monospace().color(ping_color));
+                            ui.label(egui::RichText::new(if r.ready { "✓" } else { "·" }).color(
+                                if r.ready {
+                                    egui_colors::ACCENT_COMPATIBLE
+                                } else {
+                                    egui_colors::TEXT_MUTED
+                                },
+                            ));
+                            ui.end_row();
+                        }
+                    });
+            });
+    });
 }
 
 /// Rank abbreviation from the full title (initials, e.g. `Private First Class` → `PFC`).
@@ -537,5 +560,24 @@ mod tests {
         assert_eq!(enemy.fireteam, None);
         assert_eq!(enemy.ping, "80");
         assert_eq!(rank_short(CgTeam::Allies, 1), "PFC");
+    }
+
+    #[test]
+    fn scoreboard_flag_preserves_2_to_1_natural_aspect_ratio() {
+        // Stock `gfx/limbo/flag_axis` / `flag_allied` are 2:1 (e.g. 256x128 or 128x64).
+        let flag = fit_scoreboard_icon_size(egui::vec2(256.0, 128.0), egui::vec2(48.0, 24.0));
+        assert!((flag.x - 48.0).abs() < 1e-3);
+        assert!((flag.y - 24.0).abs() < 1e-3);
+        assert!((flag.x / flag.y - 2.0).abs() < 1e-3);
+
+        // Even inside a square max box, a 2:1 flag keeps its 2:1 ratio instead of squashing.
+        let flag_in_sq = fit_scoreboard_icon_size(egui::vec2(128.0, 64.0), egui::vec2(28.0, 28.0));
+        assert!((flag_in_sq.x / flag_in_sq.y - 2.0).abs() < 1e-3);
+        assert!((flag_in_sq.x - 28.0).abs() < 1e-3);
+        assert!((flag_in_sq.y - 14.0).abs() < 1e-3);
+
+        // 1:1 class/rank icons stay 1:1.
+        let cls = fit_scoreboard_icon_size(egui::vec2(64.0, 64.0), egui::vec2(16.0, 16.0));
+        assert_eq!(cls, egui::vec2(16.0, 16.0));
     }
 }

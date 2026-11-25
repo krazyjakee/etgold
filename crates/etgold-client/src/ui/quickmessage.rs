@@ -14,6 +14,9 @@ use etgold_cvar::CmdArgs;
 use crate::audio::AudioVfs;
 use crate::cmd::{CmdContext, CommandRegistry, LocalCommandEvent};
 use crate::input::ConsoleCommandEvent;
+use crate::ui::state::{CvarStore, HudViewModel};
+use crate::ui::theme::{egui_colors, et_compact_titlebar, et_ingame_frame};
+use crate::ui::virtual_screen::{HAnchor, VAnchor, VRect, VirtualScreen};
 use crate::ui::{UiOverlays, UiScreen};
 
 /// Stock quick-message menu files.
@@ -335,19 +338,59 @@ fn quick_message_input(
     }
 }
 
-/// Draws the open menu (`ORIGIN_QUICKMESSAGE`, top-left).
-fn render_quick_message_menu(mut contexts: EguiContexts, qm: Res<QuickMessageMenu>) {
+/// Virtual-screen anchor rectangle for `ORIGIN_QUICKMESSAGE` (`640x480` virtual space).
+pub const QUICK_MESSAGE_RECT: VRect = VRect::new(10.0, 120.0, 200.0, 150.0);
+
+/// Computes the screen-space top-left offset of the quick-message panel using [`VirtualScreen`]
+/// instead of raw hardcoded screen pixels.
+#[must_use]
+pub fn quick_message_offset(vs: &VirtualScreen) -> egui::Vec2 {
+    let r = vs.to_screen(QUICK_MESSAGE_RECT, HAnchor::Left, VAnchor::Top);
+    egui::vec2(r.x, r.y)
+}
+
+/// Draws the open menu (`ORIGIN_QUICKMESSAGE`, top-left, ET:Legacy sharp-bordered chrome).
+fn render_quick_message_menu(
+    mut contexts: EguiContexts,
+    qm: Res<QuickMessageMenu>,
+    cvars: Option<Res<CvarStore>>,
+    hud: Option<Res<HudViewModel>>,
+) {
     let Some(menu) = qm.current() else { return };
     let Ok(ctx) = contexts.ctx_mut() else { return };
+    let content = ctx.content_rect();
+    let hud_scale = cvars
+        .as_deref()
+        .and_then(|c| c.0.get_f32("cg_hudScale"))
+        .filter(|s| s.is_finite() && *s > 0.0 && (*s - 1.0).abs() > f32::EPSILON)
+        .or_else(|| {
+            hud.as_deref()
+                .map(|h| h.hud_scale)
+                .filter(|s| s.is_finite() && *s > 0.0)
+        })
+        .unwrap_or(1.0);
+    let vs = VirtualScreen::new(content.width(), content.height(), hud_scale);
+    let offset = quick_message_offset(&vs);
+    let font_px = vs.px(8.0).clamp(11.0, 20.0);
+
     egui::Window::new("MESSAGE")
         .id(egui::Id::new("etgold_quick_message"))
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(10.0, 120.0))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .fixed_pos(content.min + offset)
         .collapsible(false)
         .resizable(false)
         .interactable(false)
         .show(ctx, |ui| {
+            et_compact_titlebar(ui, "MESSAGE", |_| {});
+            ui.add_space(4.0);
             for item in &menu.items {
-                ui.label(egui::RichText::new(&item.text).monospace());
+                ui.label(
+                    egui::RichText::new(&item.text)
+                        .monospace()
+                        .size(font_px)
+                        .color(egui_colors::TEXT_PARCHMENT),
+                );
             }
         });
 }
@@ -427,5 +470,16 @@ QM_MENU_END
         assert_eq!(key_name(KeyCode::KeyP), Some('p'));
         assert_eq!(key_name(KeyCode::Digit7), Some('7'));
         assert_eq!(key_name(KeyCode::Space), None);
+    }
+
+    #[test]
+    fn quick_message_offset_scales_with_virtual_screen() {
+        let vs_base = VirtualScreen::new(640.0, 480.0, 1.0);
+        let vs_hd = VirtualScreen::new(1920.0, 1080.0, 1.0);
+        let off_base = quick_message_offset(&vs_base);
+        let off_hd = quick_message_offset(&vs_hd);
+        assert_eq!(off_base, egui::vec2(10.0, 120.0));
+        assert!((off_hd.x - 10.0 * 2.25).abs() < 1e-2);
+        assert!((off_hd.y - 120.0 * 2.25).abs() < 1e-2);
     }
 }
