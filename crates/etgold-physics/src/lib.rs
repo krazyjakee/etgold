@@ -84,7 +84,8 @@ pub use wet_move::{
     WATER_JUMP_VELOCITY, WATER_SWIM_SCALE, WATER_WADE_SCALE, calc_lean_view_origin, has_clearance,
     pm_check_duck, pm_check_ladder, pm_check_water_jump, pm_dead_move, pm_freeze_move,
     pm_ladder_move, pm_movement_speed_scale, pm_noclip_move, pm_set_water_level, pm_spectator_move,
-    pm_update_lean, pm_update_sprint, pm_water_jump_move, pm_water_move,
+    pm_update_lean, pm_update_sprint, pm_update_view_angles, pm_update_view_angles_with_world,
+    pm_water_jump_move, pm_water_move,
 };
 
 #[cfg(test)]

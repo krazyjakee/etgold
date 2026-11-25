@@ -7,12 +7,14 @@ use etgold_bsp::{
     BspNode, BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
 };
 use etgold_physics::{
-    Buttons, CONTENTS_SOLID, CONTENTS_WATER, ClipMap, ENTITYNUM_NONE, EV_CHANGE_WEAPON,
-    EV_FALL_DMG_25, EV_FALL_SHORT, EV_FILL_CLIP, EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT,
-    EV_FIRE_WEAPON_MG42, EV_FOOTSTEP, EV_NOAMMO, EV_WATER_CLEAR, EV_WATER_TOUCH, EV_WATER_UNDER,
-    EV_WEAP_OVERHEAT, EntityFlags, FOOTSTEP_METAL, FOOTSTEP_NORMAL, PmFlags, PmoveConfig,
-    PmoveInput, PmovePlayerState, STAT_AIRLEFT, STAT_HEALTH, SURF_METAL, WButtons, WP_DUMMY_MG42,
-    WeaponState, bg_add_predictable_event, pm_correct_all_solid, pmove,
+    Buttons, CONTENTS_BODY, CONTENTS_SOLID, CONTENTS_WATER, ClipMap, CompositeWorld,
+    DynamicEntityCollider, ENTITYNUM_NONE, EV_CHANGE_WEAPON, EV_FALL_DMG_25, EV_FALL_SHORT,
+    EV_FILL_CLIP, EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPON_MG42, EV_FOOTSTEP,
+    EV_NOAMMO, EV_WATER_CLEAR, EV_WATER_TOUCH, EV_WATER_UNDER, EV_WEAP_OVERHEAT, EntityFlags,
+    FOOTSTEP_METAL, FOOTSTEP_NORMAL, MASK_PLAYERSOLID, PmFlags, PmoveConfig, PmoveInput,
+    PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH, SURF_METAL, WButtons, WP_DUMMY_MG42,
+    WeaponState, bg_add_predictable_event, pm_correct_all_solid, pm_update_view_angles,
+    pm_update_view_angles_with_world, pmove,
 };
 use glam::Vec3;
 
@@ -24,6 +26,8 @@ struct MapBuilder {
     planes: Vec<BspPlane>,
     brushes: Vec<BspBrush>,
     brush_sides: Vec<BspBrushSide>,
+    world_brushes: Vec<i32>,
+    inline_models: Vec<BspModel>,
 }
 
 impl MapBuilder {
@@ -37,6 +41,8 @@ impl MapBuilder {
             }],
             brushes: Vec::new(),
             brush_sides: Vec::new(),
+            world_brushes: Vec::new(),
+            inline_models: Vec::new(),
         }
     }
 
@@ -50,7 +56,7 @@ impl MapBuilder {
         idx
     }
 
-    fn add_box(&mut self, mins: Vec3, maxs: Vec3, shader_num: i32) {
+    fn push_box_brush(&mut self, mins: Vec3, maxs: Vec3, shader_num: i32) -> i32 {
         let first_side = self.brush_sides.len() as i32;
         for (normal, dist) in [
             (Vec3::X, maxs.x),
@@ -67,15 +73,37 @@ impl MapBuilder {
                 shader_num,
             });
         }
+        let idx = self.brushes.len() as i32;
         self.brushes.push(BspBrush {
             first_side,
             num_sides: 6,
             shader_num,
         });
+        idx
+    }
+
+    fn add_box(&mut self, mins: Vec3, maxs: Vec3, shader_num: i32) {
+        let idx = self.push_box_brush(mins, maxs, shader_num);
+        self.world_brushes.push(idx);
+    }
+
+    /// Add an inline brush submodel (`*1`, `*2`, ...) for mover / door / lift collision tests.
+    fn add_inline_box(&mut self, mins: Vec3, maxs: Vec3, shader_num: i32) -> usize {
+        let first_brush = self.push_box_brush(mins, maxs, shader_num);
+        let model_idx = 1 + self.inline_models.len();
+        self.inline_models.push(BspModel {
+            mins,
+            maxs,
+            first_face: 0,
+            num_faces: 0,
+            first_brush,
+            num_brushes: 1,
+        });
+        model_idx
     }
 
     fn build(self) -> ClipMap {
-        let num_brushes = self.brushes.len() as i32;
+        let num_world_brushes = self.world_brushes.len() as i32;
         let leaf = |cluster, mins: [i32; 3], maxs: [i32; 3]| BspLeaf {
             cluster,
             area: 0,
@@ -84,8 +112,17 @@ impl MapBuilder {
             first_leaf_face: 0,
             num_leaf_faces: 0,
             first_leaf_brush: 0,
-            num_leaf_brushes: num_brushes,
+            num_leaf_brushes: num_world_brushes,
         };
+        let mut models = vec![BspModel {
+            mins: Vec3::splat(-4096.0),
+            maxs: Vec3::splat(4096.0),
+            first_face: 0,
+            num_faces: 0,
+            first_brush: 0,
+            num_brushes: num_world_brushes,
+        }];
+        models.extend(self.inline_models);
         let bsp = BspMap {
             header: BspHeader {
                 magic: BSP_MAGIC,
@@ -109,15 +146,8 @@ impl MapBuilder {
                 leaf(1, [-4096, -4096, -4096], [0, 4096, 4096]),
             ],
             leaf_faces: Vec::new(),
-            leaf_brushes: (0..num_brushes).collect(),
-            models: vec![BspModel {
-                mins: Vec3::splat(-4096.0),
-                maxs: Vec3::splat(4096.0),
-                first_face: 0,
-                num_faces: 0,
-                first_brush: 0,
-                num_brushes,
-            }],
+            leaf_brushes: self.world_brushes,
+            models,
             brushes: self.brushes,
             brush_sides: self.brush_sides,
             draw_verts: Vec::new(),
@@ -580,4 +610,284 @@ fn mounted_mg42_fire_is_predicted() {
         ps.ammo[WP_DUMMY_MG42 as usize],
         ps.ext.weap_heat[WP_DUMMY_MG42 as usize] as i32
     );
+}
+
+#[test]
+fn prone_wall_view_angle_clamp_matches_etlded_in_world_and_collision_free_paths() {
+    // Narrow corridor along X (walls at y = -22 and y = +22): a prone player facing +X fits
+    // along the corridor, but turning yaw to 90° swings the legs (-32) and head (+24) into
+    // both walls so there is no room to nudge clear and yaw must revert.
+    let mut b = MapBuilder::new();
+    let solid = b.shader(0, CONTENTS_SOLID);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -64.0),
+        Vec3::new(2048.0, 2048.0, 0.0),
+        solid,
+    );
+    b.add_box(
+        Vec3::new(-512.0, -86.0, 0.0),
+        Vec3::new(512.0, -22.0, 256.0),
+        solid,
+    );
+    b.add_box(
+        Vec3::new(-512.0, 22.0, 0.0),
+        Vec3::new(512.0, 86.0, 256.0),
+        solid,
+    );
+    let tight_hall = b.build();
+
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.eflags.insert(EntityFlags::PRONE);
+    ps.maxs.z = 16.0;
+    ps.view_angles = Vec3::ZERO;
+
+    let turn_cmd = PmoveInput {
+        angles: Vec3::new(70.0, 90.0, 0.0),
+        ..PmoveInput::default()
+    };
+
+    // Clipmap-backed helper reverts yaw when boxed between walls, updates delta_angles.y so
+    // the blocked turn does not accumulate, and still clamps prone pitch to ±40°.
+    pm_update_view_angles_with_world(&mut ps, &turn_cmd, 0.008, &tight_hall, MASK_PLAYERSOLID);
+    assert!(
+        ps.view_angles.y.abs() < 0.02,
+        "yaw must be reverted in tight corridor, got {:?}",
+        ps.view_angles
+    );
+    assert!(
+        (ps.view_angles.x - 40.0).abs() < 0.02,
+        "prone pitch must clamp to +40°, got {:?}",
+        ps.view_angles
+    );
+    assert!(
+        (ps.delta_angles.y - (-90.0)).abs() < 0.1,
+        "delta_angles.y must absorb the blocked turn, got {:?}",
+        ps.delta_angles
+    );
+
+    // Collision-free helper still clamps pitch to ±40° and allows yaw without walls.
+    let mut free_ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    free_ps.eflags.insert(EntityFlags::PRONE);
+    free_ps.maxs.z = 16.0;
+    pm_update_view_angles(&mut free_ps, &turn_cmd, 0.008);
+    assert!((free_ps.view_angles.y - 90.0).abs() < 0.02);
+    assert!((free_ps.view_angles.x - 40.0).abs() < 0.02);
+
+    // Single side wall at y = -22 with open space on +Y: turning legs into the -Y wall nudges
+    // the player toward +Y and permits the turn.
+    let mut b = MapBuilder::new();
+    let solid = b.shader(0, CONTENTS_SOLID);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -64.0),
+        Vec3::new(2048.0, 2048.0, 0.0),
+        solid,
+    );
+    b.add_box(
+        Vec3::new(-512.0, -86.0, 0.0),
+        Vec3::new(512.0, -22.0, 256.0),
+        solid,
+    );
+    let one_wall = b.build();
+
+    let mut nudge_ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    nudge_ps.eflags.insert(EntityFlags::PRONE);
+    nudge_ps.maxs.z = 16.0;
+    let turn_left = PmoveInput {
+        angles: Vec3::new(0.0, 90.0, 0.0),
+        ..PmoveInput::default()
+    };
+    pm_update_view_angles_with_world(&mut nudge_ps, &turn_left, 0.008, &one_wall, MASK_PLAYERSOLID);
+    assert!(
+        (nudge_ps.view_angles.y - 90.0).abs() < 0.02,
+        "expected turn to succeed after nudging clear, got {:?}",
+        nudge_ps.view_angles
+    );
+    assert!(
+        nudge_ps.origin.y > 10.0,
+        "expected player to be nudged away from -Y wall, got {:?}",
+        nudge_ps.origin
+    );
+
+    // Another player (CONTENTS_BODY) next to prone legs must NOT block prone yaw rotation.
+    let floor = floor_map(0);
+    let teammate = DynamicEntityCollider::TempBox {
+        entity_num: 2,
+        origin: Vec3::new(0.0, -32.0, STANDING_Z),
+        mins: Vec3::new(-18.0, -18.0, -24.0),
+        maxs: Vec3::new(18.0, 18.0, 48.0),
+        contents: CONTENTS_BODY,
+    };
+    let world_with_player = CompositeWorld {
+        clipmap: &floor,
+        entities: &[teammate],
+    };
+    let mut body_ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    body_ps.eflags.insert(EntityFlags::PRONE);
+    body_ps.maxs.z = 16.0;
+    pm_update_view_angles_with_world(
+        &mut body_ps,
+        &turn_left,
+        0.008,
+        &world_with_player,
+        MASK_PLAYERSOLID,
+    );
+    assert!(
+        (body_ps.view_angles.y - 90.0).abs() < 0.02,
+        "CONTENTS_BODY must not lock prone yaw, got {:?}",
+        body_ps.view_angles
+    );
+
+    // Bipod MG42 (WP_MOBILE_MG42_SET = 47) clamps yaw to ±20° and must keep the clamped
+    // delta_angles.y even when no wall blocks the rotation.
+    let mut mg_ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    mg_ps.eflags.insert(EntityFlags::PRONE);
+    mg_ps.maxs.z = 16.0;
+    mg_ps.weapon = 47;
+    mg_ps.ext.mounted_weapon_angles = Vec3::ZERO;
+    let wide_turn = PmoveInput {
+        angles: Vec3::new(0.0, 60.0, 0.0),
+        ..PmoveInput::default()
+    };
+    pm_update_view_angles_with_world(&mut mg_ps, &wide_turn, 0.008, &floor, MASK_PLAYERSOLID);
+    assert!((mg_ps.view_angles.y - 20.0).abs() < 0.02);
+    assert!(
+        (mg_ps.delta_angles.y - (-40.0)).abs() < 0.1,
+        "bipod MG42 delta_angles.y must keep the clamp offset, got {:?}",
+        mg_ps.delta_angles
+    );
+}
+
+#[test]
+fn mover_contact_physics_prediction_matches_server_push_and_preserves_start_solid() {
+    let mut b = MapBuilder::new();
+    let solid = b.shader(0, CONTENTS_SOLID);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -64.0),
+        Vec3::new(2048.0, 2048.0, 0.0),
+        solid,
+    );
+    // Inline brush model *1: 128x128x16 moving platform (lift / tank deck).
+    let lift_model = b.add_inline_box(
+        Vec3::new(-64.0, -64.0, -16.0),
+        Vec3::new(64.0, 64.0, 0.0),
+        solid,
+    );
+    let cm = b.build();
+    let cfg = fixed_config();
+
+    let lift_ent = 70;
+    let lift_vel = Vec3::new(40.0, 0.0, 80.0); // moving diagonally (tank/lift)
+    let lift_origin_at = |t_ms: i32| {
+        Vec3::new(0.0, 0.0, 100.0) + lift_vel * ((t_ms - BASE_TIME) as f32 * 0.001)
+    };
+
+    // Server path: each 8ms tick G_RunMover advances lift & carries the rider, then Pmove runs
+    // against the lift at the new pose.
+    let mut server_ps = player(Vec3::new(0.0, 0.0, 100.0 + STANDING_Z));
+    server_ps.ground_entity_num = lift_ent;
+
+    // Client path: Pmove replays 6 ticks (48ms snapshot window) against the lift at physics_time
+    // (BASE_TIME), then adjusts the final origin by the lift displacement across the window.
+    let mut client_ps = server_ps.clone();
+    let client_collider = [DynamicEntityCollider::InlineModel {
+        entity_num: lift_ent,
+        model_idx: lift_model,
+        origin: lift_origin_at(BASE_TIME),
+        angles_deg: Vec3::ZERO,
+    }];
+    let client_world = CompositeWorld {
+        clipmap: &cm,
+        entities: &client_collider,
+    };
+
+    for tick in 1..=6 {
+        let prev_t = BASE_TIME + (tick - 1) * 8;
+        let now_t = BASE_TIME + tick * 8;
+        let step_delta = lift_origin_at(now_t) - lift_origin_at(prev_t);
+        if server_ps.ground_entity_num == lift_ent {
+            server_ps.origin += step_delta;
+        }
+        let server_collider = [DynamicEntityCollider::InlineModel {
+            entity_num: lift_ent,
+            model_idx: lift_model,
+            origin: lift_origin_at(now_t),
+            angles_deg: Vec3::ZERO,
+        }];
+        let server_world = CompositeWorld {
+            clipmap: &cm,
+            entities: &server_collider,
+        };
+        let input = PmoveInput {
+            server_time: now_t,
+            forward_move: 64,
+            ..PmoveInput::default()
+        };
+        pmove(&mut server_ps, &input, &server_world, &cfg);
+        pmove(&mut client_ps, &input, &client_world, &cfg);
+    }
+
+    assert_eq!(server_ps.ground_entity_num, lift_ent);
+    assert_eq!(client_ps.ground_entity_num, lift_ent);
+    let adjusted_client_origin =
+        client_ps.origin + (lift_origin_at(BASE_TIME + 48) - lift_origin_at(BASE_TIME));
+    let err = adjusted_client_origin.distance(server_ps.origin);
+    assert!(
+        err < 0.001,
+        "mover-riding prediction drifted: client={adjusted_client_origin:?} server={:?} err={err}",
+        server_ps.origin
+    );
+
+    // Standing on a pitched inline brush mover (15° ramp) produces the rotated deck normal and
+    // keeps the player grounded on the mover entity.
+    let tilted = [DynamicEntityCollider::InlineModel {
+        entity_num: lift_ent,
+        model_idx: lift_model,
+        origin: Vec3::new(0.0, 0.0, 120.0),
+        angles_deg: Vec3::new(-15.0, 0.0, 0.0),
+    }];
+    let tilted_world = CompositeWorld {
+        clipmap: &cm,
+        entities: &tilted,
+    };
+    let mut ramp_ps = player(Vec3::new(0.0, 0.0, 120.0 + STANDING_Z + 1.0));
+    ramp_ps.ground_entity_num = ENTITYNUM_NONE;
+    for tick in 1..=10 {
+        let input = PmoveInput {
+            server_time: BASE_TIME + tick * 8,
+            ..PmoveInput::default()
+        };
+        pmove(&mut ramp_ps, &input, &tilted_world, &cfg);
+    }
+    assert_eq!(ramp_ps.ground_entity_num, lift_ent);
+
+    // CompositeWorld::trace must preserve `start_solid` from an earlier entity even when a later
+    // entity has a smaller hit fraction.
+    let start_overlapping = DynamicEntityCollider::TempBox {
+        entity_num: 80,
+        origin: Vec3::new(0.0, 0.0, 50.0),
+        mins: Vec3::new(-16.0, -16.0, -16.0),
+        maxs: Vec3::new(16.0, 16.0, 16.0),
+        contents: CONTENTS_SOLID,
+    };
+    let ahead_blocker = DynamicEntityCollider::TempBox {
+        entity_num: 81,
+        origin: Vec3::new(100.0, 0.0, 50.0),
+        mins: Vec3::new(-16.0, -16.0, -16.0),
+        maxs: Vec3::new(16.0, 16.0, 16.0),
+        contents: CONTENTS_SOLID,
+    };
+    let multi_world = CompositeWorld {
+        clipmap: &cm,
+        entities: &[start_overlapping, ahead_blocker],
+    };
+    let tr = multi_world.trace(
+        Vec3::new(10.0, 0.0, 50.0),
+        Vec3::new(120.0, 0.0, 50.0),
+        Vec3::splat(-8.0),
+        Vec3::splat(8.0),
+        CONTENTS_SOLID,
+    );
+    assert!(tr.start_solid, "must preserve start_solid from entity 80");
+    assert_eq!(tr.entity_num, 81, "closest fraction hit is entity 81");
+    assert!(tr.fraction < 1.0);
 }

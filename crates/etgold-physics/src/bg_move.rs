@@ -23,8 +23,8 @@ use crate::body::{
 };
 use crate::clipmap::{TraceResult, angle_vectors};
 use crate::contents::{
-    CONTENTS_BODY, CONTENTS_SLIME, CONTENTS_SOLID, ENTITYNUM_NONE, MASK_PLAYERSOLID, MASK_WATER,
-    SURF_LADDER, SURF_SLICK, SURF_SNOW,
+    CONTENTS_BODY, CONTENTS_CORPSE, CONTENTS_SLIME, CONTENTS_SOLID, ENTITYNUM_NONE,
+    MASK_PLAYERSOLID, MASK_WATER, SURF_LADDER, SURF_SLICK, SURF_SNOW,
 };
 use crate::pm_debug::print as dbg;
 use crate::pm_events::{pm_crash_land, pm_footsteps, pm_set_movement_dir, pm_water_events};
@@ -1476,7 +1476,6 @@ pub fn update_view_angles<W: PmoveWorld + ?Sized>(
             set_delta(ps, &mut delta, 0);
         }
     } else if ps.eflags.contains(EntityFlags::PRONE) {
-        let new_delta_yaw = delta[1];
         let mut pitch_max = 40.0_f32;
         let old_yaw = old.y;
         let mwa = ps.ext.mounted_weapon_angles;
@@ -1512,9 +1511,9 @@ pub fn update_view_angles<W: PmoveWorld + ?Sized>(
             set_delta(ps, &mut delta, 0);
         }
 
-        // Check if we rotated into a wall with our legs or head; if so, undo yaw.
+        // Check if we rotated into a wall with our legs or head; if so, nudge away or undo yaw.
         if ps.view_angles.y != old_yaw {
-            let mut blocked = false;
+            let prone_wall_mask = tracemask & !(CONTENTS_BODY | CONTENTS_CORPSE);
             let legs_end = ps.origin + legs_collision_box_offset(ps.view_angles, ps.eflags);
             let legs_start = ps.origin + legs_collision_box_offset(old, ps.eflags);
             let tr = world.trace(
@@ -1522,9 +1521,9 @@ pub fn update_view_angles<W: PmoveWorld + ?Sized>(
                 legs_end,
                 PLAYER_LEGS_PRONE_MINS,
                 PLAYER_LEGS_PRONE_MAXS,
-                tracemask,
+                prone_wall_mask,
             );
-            let probe = if tr.fraction != 1.0 {
+            let probe = if tr.fraction != 1.0 || tr.start_solid || tr.all_solid {
                 Some((legs_end - legs_start, tr.plane_normal))
             } else {
                 let head_end = ps.origin + head_collision_box_offset(ps.view_angles, ps.eflags);
@@ -1534,24 +1533,21 @@ pub fn update_view_angles<W: PmoveWorld + ?Sized>(
                     head_end,
                     PLAYER_HEAD_PRONE_MINS,
                     PLAYER_HEAD_PRONE_MAXS,
-                    tracemask,
+                    prone_wall_mask,
                 );
-                (tr.fraction != 1.0).then_some((head_end - head_start, tr.plane_normal))
+                (tr.fraction != 1.0 || tr.start_solid || tr.all_solid)
+                    .then_some((head_end - head_start, tr.plane_normal))
             };
             if let Some((d, n)) = probe {
                 let bump = Vec3::new(d.x.abs() * n.x, d.y.abs() * n.y, d.z.abs() * n.z);
                 let end = ps.origin + bump;
                 let tr = pm_trace_all(ps, world, end, end, tracemask);
-                if tr.fraction != 1.0 {
+                if tr.fraction != 1.0 || tr.start_solid || tr.all_solid {
                     ps.view_angles.y = old_yaw;
                     set_delta(ps, &mut delta, 1);
-                    blocked = true;
                 } else {
                     ps.origin = end;
                 }
-            }
-            if !blocked {
-                delta[1] = new_delta_yaw;
             }
         }
     }

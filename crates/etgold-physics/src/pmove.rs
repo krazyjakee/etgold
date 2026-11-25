@@ -938,7 +938,7 @@ impl PmoveWorld for CompositeWorld<'_> {
                     let mut tr = ClipMap::trace_temp_box_capsule(
                         start, end, mins, maxs, origin, box_mins, box_maxs, contents,
                     );
-                    if tr.fraction < 1.0 || tr.start_solid {
+                    if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
                         tr.entity_num = entity_num;
                     }
                     tr
@@ -959,7 +959,7 @@ impl PmoveWorld for CompositeWorld<'_> {
                         origin,
                         angles_deg,
                     );
-                    if tr.fraction < 1.0 || tr.start_solid {
+                    if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
                         tr.entity_num = entity_num;
                     }
                     tr
@@ -974,7 +974,9 @@ impl PmoveWorld for CompositeWorld<'_> {
                 best.start_solid = true;
             }
             if candidate.fraction < best.fraction {
+                let old_start_solid = best.start_solid;
                 best = candidate;
+                best.start_solid |= old_start_solid;
             }
         }
 

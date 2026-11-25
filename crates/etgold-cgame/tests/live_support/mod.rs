@@ -21,6 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use etgold_bsp::BspMap;
+use etgold_cgame::interp::adjust_position_for_mover_num;
 use etgold_cgame::{
     CGameFrameInput, CGameModule, CGameRuntime, ClientEngineApi, EF_TELEPORT_BIT,
     RecordingEngineApi,
@@ -584,7 +585,10 @@ struct PredSample {
     ammoclip: Vec<i16>,
     event_sequence: i32,
     ground: i32,
-    /// The replay that produced this prediction clipped against a moving entity.
+    /// `cg.time` at which this prediction (and its ground-mover adjustment) was evaluated.
+    cg_time: i32,
+    /// The replay that produced this prediction clipped against a non-ground moving obstacle or
+    /// another player.
     touched_moving: bool,
     /// Largest usercmd spacing (ms) inside this prediction's replay window.
     max_cmd_gap: i32,
@@ -601,6 +605,7 @@ impl PredSample {
             ammoclip: ps.ammoclip.to_vec(),
             event_sequence: ps.event_sequence,
             ground: ps.ground_entity_num,
+            cg_time: ps.command_time,
             touched_moving: false,
             max_cmd_gap: 0,
         }
@@ -612,9 +617,12 @@ impl PredSample {
 pub struct ParityStats {
     /// Server snapshots compared against a stored prediction.
     pub compared: usize,
+    /// Compared snapshots where the player stood on a brush mover entity.
+    pub mover_compared: usize,
     /// Snapshots with no prediction for their `command_time`.
     pub unmatched: usize,
-    /// Snapshots skipped because the player stood on or clipped against a moving entity.
+    /// Snapshots skipped because the player clipped against a non-ground moving/rotating obstacle
+    /// or another player.
     pub skipped_mover: usize,
     /// Snapshots skipped because a usercmd in the prediction's replay window was spaced
     /// `>= ANTIWARP_SPLIT_GAP_MS` after its predecessor (etlded antiwarp may split it).
@@ -655,9 +663,10 @@ impl ParityStats {
     /// Human-readable summary.
     pub fn summary(&self) -> String {
         let mut s = format!(
-            "compared={} unmatched={} skipped_mover={} skipped_antiwarp={} \
+            "compared={} mover_compared={} unmatched={} skipped_mover={} skipped_antiwarp={} \
              max_origin_error={:.5} max_last_prediction_error={:.5} mismatches={:?}",
             self.compared,
+            self.mover_compared,
             self.unmatched,
             self.skipped_mover,
             self.skipped_antiwarp,
@@ -899,7 +908,12 @@ impl LiveSession {
                 if let Err(err) = self.runtime.frame(&mut self.engine, input) {
                     self.cgame_errors.push(format!("frame: {err}"));
                 }
-                self.frame_touched_moving = self.touched_moving_entity();
+                let ground = self
+                    .runtime
+                    .prediction
+                    .predicted_player_state()
+                    .ground_entity_num;
+                self.frame_touched_moving = self.touched_moving_entity(ground);
                 self.engine.submitted_outputs.clear();
                 self.engine.sent_commands.clear();
                 self.record_prediction();
@@ -1072,7 +1086,7 @@ impl LiveSession {
             self.settle(SETTLE_MS);
         }
         self.last_teleport_bit = Some(tb);
-        self.check_parity(&snap.player_state);
+        self.check_parity(&snap);
         self.first_snap_time.get_or_insert(snap.server_time);
         if let Err(err) = self.runtime.on_snapshot(snap.clone()) {
             self.cgame_errors.push(format!("snapshot: {err}"));
@@ -1089,7 +1103,8 @@ impl LiveSession {
                 .is_some_and(|s| is_spawned(&s.player_state))
     }
 
-    fn check_parity(&mut self, ps: &PlayerState) {
+    fn check_parity(&mut self, snap: &Snapshot) {
+        let ps = &snap.player_state;
         self.predictions
             .retain(|&t, _| t >= ps.command_time.saturating_sub(2000));
         if !self.comparing() || !is_spawned(ps) {
@@ -1110,9 +1125,28 @@ impl LiveSession {
             self.parity.skipped_antiwarp += 1;
             return;
         }
-        if on_mover(pred.ground) || on_mover(ps.ground_entity_num) || pred.touched_moving {
+        if pred.touched_moving {
             self.parity.skipped_mover += 1;
             return;
+        }
+        // When standing on a brush mover (tank, door, lift), `predict_interpolated` carried
+        // `pred.origin` to `pred.cg_time` while `etlded`'s `G_RunMover` carried `ps.origin` to
+        // `snap.server_time`; align the two mover timestamps before measuring origin error.
+        let pred_origin = if on_mover(pred.ground) && pred.ground == ps.ground_entity_num {
+            adjust_position_for_mover_num(
+                pred.origin,
+                pred.ground,
+                &snap.entities,
+                pred.cg_time,
+                snap.server_time,
+                pred.origin,
+            )
+            .0
+        } else {
+            pred.origin
+        };
+        if on_mover(pred.ground) || on_mover(ps.ground_entity_num) {
+            self.parity.mover_compared += 1;
         }
         // Key by phase too (map, gamestate count, map_restart count) so divergence after a
         // map_restart / map change / reconnect is told apart from the first run.
@@ -1120,7 +1154,7 @@ impl LiveSession {
             "{}@{}/gs{}/mr{}",
             self.scenario, self.map, self.gamestates, self.map_restarts
         );
-        let err = pred.origin.distance(ps.origin);
+        let err = pred_origin.distance(ps.origin);
         self.parity.compared += 1;
         self.parity.max_origin_error = self.parity.max_origin_error.max(err);
         let entry = self
@@ -1140,7 +1174,7 @@ impl LiveSession {
                     "t={t} predicted={:?} server={:?} err={err:.5} vel predicted={:?} \
                      server={:?} pm_flags predicted={:#x} server={:#x} ground predicted={} \
                      server={}",
-                    pred.origin,
+                    pred_origin,
                     ps.origin,
                     pred.velocity,
                     ps.velocity,
@@ -1221,14 +1255,12 @@ impl LiveSession {
         gap
     }
 
-    /// Did the prediction pass just run clip against an entity whose pose is not fixed (a player,
-    /// or a mover with a non-stationary `pos` / `apos` trajectory, e.g. battery's rotating radar
-    /// `func_rotating`)? `CG_ClipMoveToEntities` places movers at `cg.physicsTime` (the
-    /// snapshot the replay starts from) and players at `lerpOrigin`, while the server processes
-    /// the same usercmd against the entity's pose at its latest `level.time` — later than the
-    /// snapshot the client's first prediction of that command was based on. ET's own client
-    /// therefore mispredicts these contacts, exactly like standing on a mover; skip them.
-    fn touched_moving_entity(&self) -> bool {
+    /// Did the prediction pass just run clip against a non-ground entity whose pose is not fixed
+    /// (another player, or a side-collided moving/rotating obstacle such as battery's rotating
+    /// `func_rotating` radar dish)? Standing on a brush mover (`n == ground_entity_num` with
+    /// `e_type != ET_PLAYER`) is *not* excluded: it is predicted via `CG_AdjustPositionForMover`
+    /// and compared in `check_parity`.
+    fn touched_moving_entity(&self, ground_entity_num: i32) -> bool {
         let touched = etgold_physics::pm_debug::take_touches();
         etgold_physics::pm_debug::record_touches(false);
         let Some(snap) = self.latest.as_ref() else {
@@ -1242,7 +1274,9 @@ impl LiveSession {
                     .iter()
                     .find(|e| e.number == n)
                     .is_none_or(|e| {
-                        e.e_type == ET_PLAYER || e.pos.tr_type_raw != 0 || e.apos.tr_type_raw != 0
+                        e.e_type == ET_PLAYER
+                            || (n != ground_entity_num
+                                && (e.pos.tr_type_raw != 0 || e.apos.tr_type_raw != 0))
                     })
             })
     }
@@ -1299,10 +1333,12 @@ impl LiveSession {
             .as_ref()
             .map_or(i32::MIN, |s| s.player_state.command_time);
         let ps = self.runtime.prediction.predicted_player_state();
+        let cg_time = self.cg_time;
         let max_cmd_gap = self.max_cmd_gap(base, ps.command_time);
         self.predictions
             .entry(ps.command_time)
             .or_insert_with(|| PredSample {
+                cg_time,
                 touched_moving,
                 max_cmd_gap,
                 ..PredSample::of(ps)
