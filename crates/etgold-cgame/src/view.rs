@@ -1,0 +1,988 @@
+//! Render view (`cg_view.c` `CG_CalcViewValues` / `CG_CalcFov` / `CG_Zoom`): ET:Legacy Hor+
+//! widescreen FOV, `cg_bobbing` view bob, damage kick (`CG_DamageFeedback`), `EV_SHAKE` camera
+//! shake, third-person and death cameras, binocular / scope zoom with `zoomin` / `zoomout`
+//! stepping, scoped mouse sensitivity and mounted-weapon FOV (Issues #71 and #74).
+//!
+//! Angles are id Tech 3 `[pitch, yaw, roll]` degrees in native Z-up space.
+
+use std::f32::consts::PI;
+
+use etgold_net::PlayerState;
+use etgold_physics::weapon::{
+    VIEWLOCK_JITTER, WEAPON_TYPE_MG, WEAPON_TYPE_MORTAR, WEAPON_TYPE_RIFLE, WEAPON_TYPE_SCOPED,
+    WEAPON_TYPE_SET,
+};
+use etgold_physics::{
+    CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, ClipMap, EntityFlags, MASK_SOLID,
+    PERS_HWEAPON_USE, PmFlags, STAT_HEALTH, angle_vectors, calc_lean_view_origin,
+    weapon_entry, weapon_has_all_types,
+};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+use crate::weapons::{WeaponId, zoom_limits};
+
+/// `DAMAGE_DEFLECT_TIME`: ms for a damage kick to reach full deflection.
+pub const DAMAGE_DEFLECT_TIME: i32 = 100;
+/// `DAMAGE_RETURN_TIME`: ms for the view to return to centre after the deflection.
+pub const DAMAGE_RETURN_TIME: i32 = 400;
+/// `ZOOM_TIME`: binocular zoom in/out transition in ms.
+pub const ZOOM_TIME: f32 = 150.0;
+/// `FOCUS_DISTANCE` of the third-person camera.
+pub const FOCUS_DISTANCE: f32 = 400.0;
+/// FOV of stationary / bipod-deployed machineguns.
+pub const MOUNTED_MG_FOV: f32 = 55.0;
+/// FOV while manning a tank-mounted machinegun.
+pub const MOUNTED_TANK_FOV: f32 = 75.0;
+/// `cg_fov` clamp outside `developer` mode.
+pub const FOV_MIN: f32 = 75.0;
+/// `cg_fov` clamp outside `developer` mode.
+pub const FOV_MAX: f32 = 160.0;
+
+const ZOOM_PITCH_AMPLITUDE: f32 = 0.13;
+const ZOOM_PITCH_FREQUENCY: f32 = 0.24;
+const ZOOM_PITCH_MIN_AMPLITUDE: f32 = 0.1;
+const ZOOM_YAW_AMPLITUDE: f32 = 0.7;
+const ZOOM_YAW_FREQUENCY: f32 = 0.12;
+const ZOOM_YAW_MIN_AMPLITUDE: f32 = 0.2;
+const WAVE_AMPLITUDE: f32 = 1.0;
+const WAVE_FREQUENCY: f32 = 0.4;
+const STAT_DEAD_YAW: usize = 2;
+const VIEWLOCK_MEDIC: i32 = 7;
+const PM_INTERMISSION: i32 = 5;
+const PM_DEAD: i32 = 3;
+const PM_FREEZE: i32 = 4;
+
+/// `SHORT2ANGLE`.
+#[must_use]
+pub fn short_to_angle(x: i32) -> f32 {
+    x as f32 * (360.0 / 65536.0)
+}
+
+/// ET:Legacy automatic widescreen FOV (`CG_CalcFov`): `fov_x` is specified for 4:3 and widened
+/// to the viewport (Hor+), then `fov_y` follows for square pixels. Returns `(fov_x, fov_y)`.
+#[must_use]
+pub fn hor_plus_fov(fov_x_deg: f32, width: f32, height: f32) -> (f32, f32) {
+    let (width, height) = (width.max(1.0), height.max(1.0));
+    let fov_x = ((fov_x_deg * PI / 360.0).tan() * 0.75 * width / height).atan() * 360.0 / PI;
+    let x = width / (fov_x / 360.0 * PI).tan();
+    let fov_y = height.atan2(x) * 360.0 / PI;
+    (fov_x, fov_y)
+}
+
+/// View cvars (`cg_cvars.c` defaults).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ViewSettings {
+    /// `cg_fov` (default `90`, clamped to `75..=160` unless `developer`).
+    pub fov: f32,
+    /// `cg_bobbing` (default `0`): scales view bob, run pitch and roll.
+    pub bobbing: f32,
+    /// `cg_thirdPerson` (default `0`; `2` focuses on the player origin).
+    pub third_person: i32,
+    /// `cg_thirdPersonRange` (default `80`).
+    pub third_person_range: f32,
+    /// `cg_thirdPersonAngle` (default `0`).
+    pub third_person_angle: f32,
+    /// `cg_zoomDefaultSniper` (default `20`).
+    pub zoom_default_sniper: f32,
+    /// `cg_zoomStepSniper` (default `2`).
+    pub zoom_step_sniper: f32,
+    /// `cg_scopedSensitivityScaler` (default `0.6`).
+    pub scoped_sensitivity_scaler: f32,
+    /// `developer`: lifts the `cg_fov` clamp.
+    pub developer: bool,
+    /// Render viewport width in pixels (`cgs.glconfig.vidWidth`).
+    pub viewport_width: f32,
+    /// Render viewport height in pixels (`cgs.glconfig.vidHeight`).
+    pub viewport_height: f32,
+}
+
+impl Default for ViewSettings {
+    fn default() -> Self {
+        Self {
+            fov: 90.0,
+            bobbing: 0.0,
+            third_person: 0,
+            third_person_range: 80.0,
+            third_person_angle: 0.0,
+            zoom_default_sniper: 20.0,
+            zoom_step_sniper: 2.0,
+            scoped_sensitivity_scaler: 0.6,
+            developer: false,
+            viewport_width: 640.0,
+            viewport_height: 480.0,
+        }
+    }
+}
+
+/// Per-frame inputs of [`ViewState::calc_view`].
+#[derive(Debug, Clone, Copy)]
+pub struct ViewInput<'a> {
+    /// `cg.predictedPlayerState` (or the interpolated one while following).
+    pub ps: &'a PlayerState,
+    /// `cg.snap->ps`.
+    pub snap_ps: &'a PlayerState,
+    /// `cg.time`.
+    pub time: i32,
+    /// `cg.frametime` in ms.
+    pub frametime_ms: i32,
+    /// Player origin including prediction error decay (no view height).
+    pub origin: Vec3,
+    /// `cg.weaponSelect` (the snapshot weapon is used while following).
+    pub weapon_select: i32,
+    /// `cg.demoPlayback`.
+    pub demo_playback: bool,
+    /// Lerp origin of `ps.viewlocked_entNum` (medic to look at, mounted gun), if visible.
+    pub viewlock_target: Option<Vec3>,
+}
+
+/// Result of [`ViewState::calc_view`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewOutput {
+    /// `cg.refdef.vieworg`.
+    pub origin: Vec3,
+    /// `cg.refdefViewAngles`.
+    pub angles: Vec3,
+    /// `refdef.fov_x` after the Hor+ correction.
+    pub fov_x: f32,
+    /// `refdef.fov_y`.
+    pub fov_y: f32,
+    /// `cg.zoomSensitivity`: multiply mouse deltas by this.
+    pub zoom_sensitivity: f32,
+    /// `cg.renderingThirdPerson` (third-person or death camera).
+    pub third_person: bool,
+    /// `cg.zoomed`: sniper scope view.
+    pub scoped: bool,
+    /// `cg.zoomedBinoc`: binocular view.
+    pub binoculars: bool,
+    /// `RDF_UNDERWATER`.
+    pub underwater: bool,
+}
+
+/// Camera state carried across frames (`cg.zoom*`, `cg.bob*`, `cg.v_dmg_*`, `cg.cameraShake*`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewState {
+    /// View cvars.
+    pub settings: ViewSettings,
+    /// `cg.zoomed` (scoped rifle).
+    pub zoomed: bool,
+    /// `cg.zoomedBinoc`.
+    pub zoomed_binoc: bool,
+    /// `cg.zoomTime`.
+    pub zoom_time: i32,
+    /// `cg.zoomval`: current zoom FOV (`0` = not zoomed).
+    pub zoom_val: f32,
+    /// `cg.zoomSensitivity`.
+    pub zoom_sensitivity: f32,
+    /// `cg.damageTime` (`0` = no active kick).
+    pub damage_time: i32,
+    /// `cg.v_dmg_pitch`.
+    pub v_dmg_pitch: f32,
+    /// `cg.v_dmg_roll`.
+    pub v_dmg_roll: f32,
+    last_fov: f32,
+    bobcycle: i32,
+    bobfracsin: f32,
+    lastvalid_bobcycle: i32,
+    lastvalid_bobfracsin: f32,
+    xyspeed: f32,
+    shake_scale: f32,
+    shake_length: f32,
+    shake_time: i32,
+    shake_phase: f32,
+    last_damage_event: Option<(i32, i32)>,
+    rng: u32,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            settings: ViewSettings::default(),
+            zoomed: false,
+            zoomed_binoc: false,
+            zoom_time: 0,
+            zoom_val: 0.0,
+            zoom_sensitivity: 1.0,
+            damage_time: 0,
+            v_dmg_pitch: 0.0,
+            v_dmg_roll: 0.0,
+            last_fov: 90.0,
+            bobcycle: 0,
+            bobfracsin: 0.0,
+            lastvalid_bobcycle: 0,
+            lastvalid_bobfracsin: 0.0,
+            xyspeed: 0.0,
+            shake_scale: 0.0,
+            shake_length: 0.0,
+            shake_time: 0,
+            shake_phase: 0.0,
+            last_damage_event: None,
+            rng: 0x2545_f491,
+        }
+    }
+}
+
+fn is_following(snap_ps: &PlayerState) -> bool {
+    PmFlags::from_bits_truncate(snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW)
+}
+
+fn eflags(ps: &PlayerState) -> EntityFlags {
+    EntityFlags::from_bits_truncate(ps.e_flags as u32)
+}
+
+impl ViewState {
+    /// Forget level state, keeping the cvar configuration.
+    pub fn reset(&mut self) {
+        *self = Self {
+            settings: self.settings,
+            ..Self::default()
+        };
+    }
+
+    /// `SNAPFLAG_SERVERCOUNT` flip (`CG_ReadNextSnapshot`): the server restarted, cancel
+    /// transient kicks.
+    pub fn on_server_restart(&mut self) {
+        self.damage_time = 0;
+        self.last_damage_event = None;
+    }
+
+    /// `crandom()` in `-1.0..=1.0` (deterministic xorshift).
+    fn crandom(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x as f32 / u32::MAX as f32) * 2.0 - 1.0
+    }
+
+    // -- damage kick ---------------------------------------------------------------------------
+
+    /// `CG_DamageFeedback`: start a view kick away from the damage direction.
+    pub fn damage_feedback(
+        &mut self,
+        yaw_byte: i32,
+        pitch_byte: i32,
+        damage: i32,
+        health: i32,
+        view_angles: Vec3,
+        time: i32,
+    ) {
+        let scale = if health < 40 { 1.0 } else { 40.0 / health as f32 };
+        let kick = (damage as f32 * scale).clamp(5.0, 10.0);
+        if yaw_byte == 255 && pitch_byte == 255 {
+            self.v_dmg_roll = 0.0;
+            self.v_dmg_pitch = -kick;
+        } else {
+            let angles = Vec3::new(
+                pitch_byte as f32 / 255.0 * 360.0,
+                yaw_byte as f32 / 255.0 * 360.0,
+                0.0,
+            );
+            let dir = -angle_vectors(angles).0;
+            let (forward, right, _) = angle_vectors(view_angles);
+            let front = dir.dot(forward);
+            let left = dir.dot(-right);
+            self.v_dmg_roll = kick * left;
+            self.v_dmg_pitch = -kick * front;
+        }
+        self.damage_time = time;
+    }
+
+    /// `CG_TransitionPlayerState` damage check: a new `damageEvent` with a non-zero count kicks.
+    /// The first state seen (or a follow switch) only primes the tracker.
+    pub fn check_damage(&mut self, ps: &PlayerState, view_angles: Vec3, time: i32) {
+        let key = (ps.client_num, ps.damage_event);
+        let prev = self.last_damage_event.replace(key);
+        if let Some((client, event)) = prev
+            && client == ps.client_num
+            && event != ps.damage_event
+            && ps.damage_count != 0
+        {
+            self.damage_feedback(
+                ps.damage_yaw,
+                ps.damage_pitch,
+                ps.damage_count,
+                i32::from(ps.stats[STAT_HEALTH]),
+                view_angles,
+                time,
+            );
+        }
+    }
+
+    /// Current damage kick `(pitch, roll)` offsets (`CG_OffsetFirstPersonView`).
+    #[must_use]
+    pub fn damage_kick(&self, time: i32) -> (f32, f32) {
+        if self.damage_time == 0 {
+            return (0.0, 0.0);
+        }
+        let elapsed = (time - self.damage_time) as f32;
+        let ratio = if elapsed < DAMAGE_DEFLECT_TIME as f32 {
+            elapsed.max(0.0) / DAMAGE_DEFLECT_TIME as f32
+        } else {
+            1.0 - (elapsed - DAMAGE_DEFLECT_TIME as f32) / DAMAGE_RETURN_TIME as f32
+        };
+        if ratio <= 0.0 {
+            return (0.0, 0.0);
+        }
+        (ratio * self.v_dmg_pitch, ratio * self.v_dmg_roll)
+    }
+
+    // -- camera shake --------------------------------------------------------------------------
+
+    /// `CG_StartShakeCamera`.
+    pub fn start_shake(&mut self, scale: f32, time: i32) {
+        self.shake_scale = scale;
+        self.shake_length = 1000.0 * scale * scale;
+        self.shake_time = time + self.shake_length as i32;
+        self.shake_phase = self.crandom() * PI;
+    }
+
+    /// `EV_SHAKE`: shake when within `radius` (`onFireStart`) of the explosion.
+    pub fn on_shake_event(&mut self, view_origin: Vec3, event_origin: Vec3, radius: i32, time: i32) {
+        if radius <= 0 {
+            return;
+        }
+        let len = view_origin.distance(event_origin);
+        if len > radius as f32 {
+            return;
+        }
+        self.start_shake((1.0 - len / radius as f32).min(1.0), time);
+    }
+
+    /// `CG_ShakeCamera` offset added to the view origin (decays linearly to zero).
+    #[must_use]
+    pub fn shake_offset(&mut self, time: i32) -> Vec3 {
+        if time > self.shake_time || self.shake_length <= 0.0 {
+            self.shake_scale = 0.0;
+            return Vec3::ZERO;
+        }
+        let x = (self.shake_time - time) as f32 / self.shake_length;
+        let amp = x * 6.0 * self.shake_scale;
+        Vec3::new(
+            (PI * 8.0 * 13.0 + self.shake_phase).sin() * amp,
+            (PI * 17.0 * x + self.shake_phase).sin() * amp,
+            (PI * 7.0 * x + self.shake_phase).cos() * amp,
+        )
+    }
+
+    // -- zoom ----------------------------------------------------------------------------------
+
+    /// `CG_AdjustZoomVal`.
+    pub fn adjust_zoom_val(&mut self, val: f32, zoom_out: f32, zoom_in: f32) {
+        self.zoom_val = (self.zoom_val + val).min(zoom_out).max(zoom_in);
+    }
+
+    fn zoom_step(&mut self, weapon: i32, step: f32) {
+        // FG42 scope is `WEAPON_TYPE_SMG` and has no adjustable zoom.
+        if weapon_has_all_types(weapon, WEAPON_TYPE_SCOPED | WEAPON_TYPE_RIFLE) {
+            let (out, inn) = WeaponId::from_i32(weapon).map_or((0.0, 0.0), zoom_limits);
+            self.adjust_zoom_val(step, out, inn);
+        } else if self.zoomed_binoc {
+            let (out, inn) = zoom_limits(WeaponId::Binoculars);
+            self.adjust_zoom_val(step, out, inn);
+        }
+    }
+
+    /// `zoomin` (`CG_ZoomIn_f`): narrow the scope by `cg_zoomStepSniper`. `weapon` is the local
+    /// entity's weapon.
+    pub fn zoom_in(&mut self, weapon: i32) {
+        self.zoom_step(weapon, -self.settings.zoom_step_sniper);
+    }
+
+    /// `zoomout` (`CG_ZoomOut_f`).
+    pub fn zoom_out(&mut self, weapon: i32) {
+        self.zoom_step(weapon, self.settings.zoom_step_sniper);
+    }
+
+    /// `CG_ZoomRequired`: with `cg_useWeapsForZoom`, `weapnext` / `weapprev` zoom while zoomed.
+    pub fn zoom_required(&mut self, is_next_weap: bool, use_weaps_for_zoom: i32, weapon: i32) -> bool {
+        if self.zoom_val == 0.0 {
+            return false;
+        }
+        let (zoom_in_mode, zoom_out_mode) = if is_next_weap { (1, 2) } else { (2, 1) };
+        if use_weaps_for_zoom == zoom_in_mode {
+            self.zoom_in(weapon);
+            return true;
+        }
+        if use_weaps_for_zoom == zoom_out_mode {
+            self.zoom_out(weapon);
+            return true;
+        }
+        false
+    }
+
+    fn clear_zoom(&mut self) {
+        self.zoomed_binoc = false;
+        self.zoomed = false;
+        self.zoom_time = 0;
+        self.zoom_val = 0.0;
+    }
+
+    /// `CG_Zoom`: enter / leave binocular (`EF_ZOOMING`) and scope zoom.
+    pub fn update_zoom(&mut self, input: &ViewInput<'_>, third_person: bool) {
+        if third_person {
+            self.clear_zoom();
+            return;
+        }
+        let following = is_following(input.snap_ps) || input.demo_playback;
+        let (weapon, e_flags) = if following {
+            (input.snap_ps.weapon, input.snap_ps.e_flags)
+        } else {
+            (input.weapon_select, input.ps.e_flags)
+        };
+        let zooming = EntityFlags::from_bits_truncate(e_flags as u32).contains(EntityFlags::ZOOMING);
+        if i32::from(input.ps.stats[STAT_HEALTH]) <= 0 && !is_following(input.snap_ps) {
+            self.clear_zoom();
+        } else if zooming {
+            if self.zoomed_binoc {
+                return;
+            }
+            let (out, inn) = zoom_limits(WeaponId::Binoculars);
+            self.zoomed_binoc = true;
+            self.zoom_time = input.time;
+            self.zoom_val = self.settings.zoom_default_sniper.clamp(inn, out);
+        } else if weapon_entry(weapon).kind & WEAPON_TYPE_SCOPED != 0 {
+            if self.zoomed {
+                return;
+            }
+            let (out, inn) = WeaponId::from_i32(weapon).map_or((0.0, 0.0), zoom_limits);
+            self.zoomed = true;
+            self.zoom_time = input.time;
+            self.zoom_val = self.settings.zoom_default_sniper.clamp(inn, out);
+        } else if self.zoomed_binoc || self.zoomed {
+            self.zoomed_binoc = false;
+            self.zoomed = false;
+            self.zoom_time = input.time;
+            self.zoom_val = 0.0;
+        } else if !following {
+            self.zoom_val = 0.0;
+        }
+    }
+
+    /// `CG_CalcFov` (without `+weapzoom`): returns `(fov_x, fov_y, underwater)` and updates
+    /// [`Self::zoom_sensitivity`].
+    pub fn calc_fov(
+        &mut self,
+        input: &ViewInput<'_>,
+        third_person: bool,
+        view_origin: Vec3,
+        clipmap: Option<&ClipMap>,
+    ) -> (f32, f32, bool) {
+        self.update_zoom(input, third_person);
+        let ps = input.ps;
+        let snap = input.snap_ps;
+        let s = self.settings;
+
+        let mut fov_x = 0.0;
+        if ps.pm_type != PM_INTERMISSION {
+            fov_x = if s.developer { s.fov } else { s.fov.clamp(FOV_MIN, FOV_MAX) };
+            if !third_person || s.developer {
+                let zoom_fov = if self.zoom_val != 0.0 {
+                    self.zoom_val.clamp(1.0, 160.0)
+                } else {
+                    self.last_fov
+                };
+                let f = (input.time - self.zoom_time) as f32 / ZOOM_TIME;
+                if self.zoomed_binoc {
+                    if f <= 1.0 {
+                        fov_x += f * (zoom_fov - fov_x);
+                    } else {
+                        fov_x = zoom_fov;
+                    }
+                    self.last_fov = fov_x;
+                } else if self.zoomed {
+                    fov_x = self.zoom_val;
+                    self.last_fov = fov_x;
+                } else if f <= 1.0 {
+                    fov_x = zoom_fov + f * (fov_x - zoom_fov);
+                }
+            }
+        }
+
+        if !third_person {
+            if snap.persistant[PERS_HWEAPON_USE] != 0
+                || weapon_has_all_types(snap.weapon, WEAPON_TYPE_MG | WEAPON_TYPE_SET)
+            {
+                fov_x = MOUNTED_MG_FOV;
+            } else if eflags(snap).contains(EntityFlags::MOUNTEDTANK) {
+                fov_x = MOUNTED_TANK_FOV;
+            }
+        }
+        if ps.pm_type == PM_INTERMISSION {
+            fov_x = 90.0;
+        }
+
+        let (mut fov_x, mut fov_y) =
+            hor_plus_fov(fov_x, s.viewport_width, s.viewport_height);
+
+        let underwater = clipmap.is_some_and(|cm| {
+            cm.point_contents(view_origin, 0) & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)
+                != 0
+        });
+        if underwater {
+            let phase = input.time as f32 / 1000.0 * WAVE_FREQUENCY * 2.0 * PI;
+            let v = WAVE_AMPLITUDE * phase.sin();
+            fov_x += v;
+            fov_y -= v;
+        }
+
+        let snap_pm = PmFlags::from_bits_truncate(snap.pm_flags as u32);
+        self.zoom_sensitivity = if snap.pm_type == PM_FREEZE
+            || (snap.pm_type == PM_DEAD && snap_pm.contains(PmFlags::LIMBO))
+            || snap_pm.contains(PmFlags::TIME_LOCKPLAYER)
+        {
+            0.0
+        } else if !self.zoomed_binoc {
+            if self.zoom_val != 0.0 {
+                s.scoped_sensitivity_scaler * (self.zoom_val / 90.0)
+            } else {
+                1.0
+            }
+        } else {
+            fov_y / 75.0
+        };
+
+        (fov_x, fov_y, underwater)
+    }
+
+    // -- view ----------------------------------------------------------------------------------
+
+    /// `cg.renderingThirdPerson`: `cg_thirdPerson` or dead (death camera).
+    #[must_use]
+    pub fn rendering_third_person(&self, snap_ps: &PlayerState) -> bool {
+        self.settings.third_person != 0 || snap_ps.stats[STAT_HEALTH] <= 0
+    }
+
+    /// `CG_OffsetFirstPersonView` angle offsets: damage kick, run pitch / roll and bob, scaled
+    /// by `cg_bobbing`. Returns the adjusted angles and the bob height.
+    pub fn first_person_offsets(
+        &mut self,
+        ps: &PlayerState,
+        angles: Vec3,
+        time: i32,
+        frametime_ms: i32,
+    ) -> (Vec3, f32) {
+        let b = self.settings.bobbing;
+        let (run_pitch, run_roll) = (0.002 * b, 0.005 * b);
+        let (bob_up, bob_pitch, bob_roll) = (0.005 * b, 0.002 * b, 0.002 * b);
+        let mut angles = angles;
+
+        let (dmg_pitch, dmg_roll) = self.damage_kick(time);
+        angles.x += dmg_pitch;
+        angles.z += dmg_roll;
+
+        let (forward, right, _) = angle_vectors(angles);
+        angles.x += ps.velocity.dot(forward) * run_pitch;
+        angles.z -= ps.velocity.dot(-right) * run_roll;
+
+        let speed = self.xyspeed.max(200.0);
+        let use_last = self.bobfracsin == 0.0 && self.lastvalid_bobfracsin > 0.0;
+        let (frac, cycle) = if use_last {
+            // 200 msec to get back to centre from 1.
+            self.lastvalid_bobfracsin -= 0.005 * frametime_ms as f32;
+            (self.lastvalid_bobfracsin, self.lastvalid_bobcycle)
+        } else {
+            (self.bobfracsin, self.bobcycle)
+        };
+        let ducked = PmFlags::from_bits_truncate(ps.pm_flags as u32).contains(PmFlags::DUCKED);
+        let duck = if ducked { 3.0 } else { 1.0 };
+        angles.x += frac * speed * bob_pitch * duck;
+        let roll = frac * speed * bob_roll * duck;
+        angles.z += if cycle & 1 != 0 { -roll } else { roll };
+
+        let bob = (self.bobfracsin * self.xyspeed * bob_up).clamp(0.0, 6.0);
+        (angles, bob)
+    }
+
+    /// `CG_OffsetThirdPersonView`: back the camera away from the eye, tracing against `clipmap`.
+    fn third_person_view(&self, ps: &PlayerState, eye: Vec3, angles: Vec3, clipmap: Option<&ClipMap>) -> (Vec3, Vec3) {
+        let s = &self.settings;
+        let mut angles = angles;
+        let mut focus_angles = angles;
+        let pm_flags = PmFlags::from_bits_truncate(ps.pm_flags as u32);
+        if ps.stats[STAT_HEALTH] <= 0 && !pm_flags.contains(PmFlags::LIMBO) && ps.viewlocked != VIEWLOCK_MEDIC {
+            let yaw = short_to_angle(i32::from(ps.stats[STAT_DEAD_YAW]));
+            focus_angles.y = yaw;
+            angles.y = yaw;
+        }
+        focus_angles.x = focus_angles.x.min(45.0);
+        let focus_point = if s.third_person == 2 {
+            ps.origin
+        } else {
+            eye + angle_vectors(focus_angles).0 * FOCUS_DISTANCE
+        };
+
+        let mut view = eye + Vec3::new(0.0, 0.0, 8.0);
+        angles.x *= 0.5;
+        let (forward, right, _) = angle_vectors(angles);
+        let rad = s.third_person_angle.to_radians();
+        view -= forward * (s.third_person_range * rad.cos());
+        view -= right * (s.third_person_range * rad.sin());
+
+        if let Some(cm) = clipmap {
+            let (mins, maxs) = (Vec3::splat(-4.0), Vec3::splat(4.0));
+            let tr = cm.box_trace(eye, view, mins, maxs, 0, MASK_SOLID);
+            if tr.fraction < 1.0 {
+                view = tr.end_pos;
+                view.z += (1.0 - tr.fraction) * 32.0;
+                view = cm.box_trace(eye, view, mins, maxs, 0, MASK_SOLID).end_pos;
+            }
+        }
+
+        let to_focus = focus_point - view;
+        let focus_dist = to_focus.x.hypot(to_focus.y).max(1.0);
+        angles.x = -to_focus.z.atan2(focus_dist).to_degrees();
+        angles.y -= s.third_person_angle;
+        (view, angles)
+    }
+
+    /// `CG_ZoomSway`: scoped aim sway that settles with `aimSpreadScale`.
+    fn zoom_sway(&self, snap: &PlayerState, time: i32) -> Vec3 {
+        if self.zoom_val == 0.0
+            || self.zoomed_binoc
+            || eflags(snap).intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE)
+        {
+            return Vec3::ZERO;
+        }
+        let spread = snap.aim_spread_scale as f32 / 255.0;
+        let t = time as f32 / 1000.0 * 2.0 * PI;
+        Vec3::new(
+            (ZOOM_PITCH_AMPLITUDE * spread).max(ZOOM_PITCH_MIN_AMPLITUDE) * (t * ZOOM_PITCH_FREQUENCY).sin(),
+            (ZOOM_YAW_AMPLITUDE * spread).max(ZOOM_YAW_MIN_AMPLITUDE) * (t * ZOOM_YAW_FREQUENCY).sin(),
+            0.0,
+        )
+    }
+
+    /// `CG_CalcViewValues` + `CG_CalcFov` + `CG_ShakeCamera`.
+    pub fn calc_view(&mut self, input: &ViewInput<'_>, clipmap: Option<&ClipMap>) -> ViewOutput {
+        let ps = input.ps;
+        let snap = input.snap_ps;
+
+        if ps.pm_type == PM_INTERMISSION {
+            let (fov_x, fov_y, underwater) = self.calc_fov(input, false, ps.origin, clipmap);
+            return ViewOutput {
+                origin: ps.origin,
+                angles: ps.viewangles,
+                fov_x,
+                fov_y,
+                zoom_sensitivity: self.zoom_sensitivity,
+                third_person: false,
+                scoped: false,
+                binoculars: false,
+                underwater,
+            };
+        }
+
+        if self.bobfracsin > 0.0 && ps.bob_cycle == 0 {
+            self.lastvalid_bobcycle = self.bobcycle;
+            self.lastvalid_bobfracsin = self.bobfracsin;
+        }
+        self.bobcycle = (ps.bob_cycle & 128) >> 7;
+        self.bobfracsin = ((ps.bob_cycle & 127) as f32 / 127.0 * PI).sin().abs();
+        self.xyspeed = ps.velocity.x.hypot(ps.velocity.y);
+
+        let third_person = self.rendering_third_person(snap);
+        let mut angles = ps.viewangles;
+
+        // Lock the view angles if the game has told us to.
+        if ps.viewlocked == VIEWLOCK_JITTER {
+            let wd = weapon_entry(ps.weapon);
+            let (a, b) = (self.crandom(), self.crandom());
+            if wd.kind & WEAPON_TYPE_MORTAR != 0 {
+                let f = 0.25 * ps.weapon_time as f32 / wd.next_shot_time.max(1) as f32;
+                angles.x += a * f;
+                angles.y += b * f;
+            } else if wd.kind & WEAPON_TYPE_MG != 0 || eflags(ps).contains(EntityFlags::MOUNTEDTANK) {
+                angles.x += a * 0.5;
+                angles.y += b * 0.5;
+            } else {
+                angles.x += a;
+                angles.y += b;
+            }
+        }
+
+        let mut origin;
+        let dead = !PmFlags::from_bits_truncate(snap.pm_flags as u32).contains(PmFlags::LIMBO)
+            && snap.stats[STAT_HEALTH] <= 0;
+        if third_person {
+            let eye = input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+            (origin, angles) = self.third_person_view(ps, eye, angles, clipmap);
+        } else if dead {
+            angles.z = 40.0;
+            angles.x = -15.0;
+            angles.y = if snap.viewlocked == VIEWLOCK_MEDIC {
+                0.0
+            } else {
+                short_to_angle(i32::from(snap.stats[STAT_DEAD_YAW]))
+            };
+            origin = input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
+        } else {
+            let (offset_angles, bob) = self.first_person_offsets(ps, angles, input.time, input.frametime_ms);
+            angles = offset_angles + self.zoom_sway(snap, input.time);
+            origin = match clipmap {
+                Some(cm) => calc_lean_view_origin(input.origin, ps.viewheight, ps.viewangles, ps.leanf, cm),
+                None => input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32),
+            };
+            origin.z += bob;
+        }
+
+        if let Some(target) = input.viewlock_target {
+            if ps.viewlocked == VIEWLOCK_MEDIC {
+                let to = target - origin;
+                angles.x = -to.z.atan2(to.x.hypot(to.y)).to_degrees();
+                angles.y = to.y.atan2(to.x).to_degrees();
+                angles.z = 0.0;
+            } else if ps.viewlocked != 0
+                && eflags(ps).intersects(EntityFlags::AAGUN_ACTIVE | EntityFlags::MG42_ACTIVE)
+            {
+                let back = if eflags(ps).contains(EntityFlags::AAGUN_ACTIVE) { 0.0 } else { -34.0 };
+                let z = origin.z;
+                origin = target + angle_vectors(angles).0 * back;
+                origin.z = z;
+            }
+        }
+
+        let (fov_x, fov_y, underwater) = self.calc_fov(input, third_person, origin, clipmap);
+
+        let shake = self.shake_offset(input.time);
+        if shake != Vec3::ZERO {
+            let target = origin + shake;
+            origin = match clipmap {
+                Some(cm) => {
+                    let tr = cm.box_trace(origin, target, Vec3::splat(-16.0), Vec3::splat(16.0), 0, MASK_SOLID);
+                    if tr.all_solid || tr.start_solid { origin } else { tr.end_pos }
+                }
+                None => target,
+            };
+        }
+
+        ViewOutput {
+            origin,
+            angles,
+            fov_x,
+            fov_y,
+            zoom_sensitivity: self.zoom_sensitivity,
+            third_person,
+            scoped: self.zoomed,
+            binoculars: self.zoomed_binoc,
+            underwater,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn moving_ps(bob_cycle: i32) -> PlayerState {
+        let mut ps = PlayerState {
+            velocity: Vec3::new(300.0, 0.0, 0.0),
+            bob_cycle,
+            viewheight: 40,
+            ..PlayerState::default()
+        };
+        ps.stats[STAT_HEALTH] = 100;
+        ps
+    }
+
+    fn view_input<'a>(ps: &'a PlayerState, snap: &'a PlayerState, time: i32) -> ViewInput<'a> {
+        ViewInput {
+            ps,
+            snap_ps: snap,
+            time,
+            frametime_ms: 16,
+            origin: ps.origin,
+            weapon_select: ps.weapon,
+            demo_playback: false,
+            viewlock_target: None,
+        }
+    }
+
+    #[test]
+    fn hor_plus_widens_fov_for_widescreen() {
+        let (x43, y43) = hor_plus_fov(90.0, 640.0, 480.0);
+        assert!((x43 - 90.0).abs() < 1e-3);
+        assert!((y43 - 73.74).abs() < 0.01);
+        let (x169, y169) = hor_plus_fov(90.0, 1920.0, 1080.0);
+        assert!((x169 - 106.26).abs() < 0.01, "16:9 fov_x = {x169}");
+        assert!((y169 - 73.74).abs() < 0.01, "vertical FOV is preserved: {y169}");
+        let (x219, y219) = hor_plus_fov(90.0, 2560.0, 1080.0);
+        assert!((x219 - 121.28).abs() < 0.02, "21:9 fov_x = {x219}");
+        assert!((y219 - 73.74).abs() < 0.01);
+    }
+
+    #[test]
+    fn cg_fov_is_clamped_and_reported_hor_plus() {
+        let mut view = ViewState::default();
+        view.settings.viewport_width = 1920.0;
+        view.settings.viewport_height = 1080.0;
+        view.settings.fov = 200.0;
+        let ps = moving_ps(0);
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        let (expected, _) = hor_plus_fov(FOV_MAX, 1920.0, 1080.0);
+        assert!((out.fov_x - expected).abs() < 1e-3);
+        view.settings.fov = 90.0;
+        let out = view.calc_view(&view_input(&ps, &ps, 2000), None);
+        assert!((out.fov_x - 106.26).abs() < 0.01);
+    }
+
+    #[test]
+    fn cg_bobbing_zero_disables_view_bob() {
+        let mut view = ViewState::default();
+        view.settings.bobbing = 0.0;
+        for cycle in [10, 40, 64, 90, 140] {
+            let ps = moving_ps(cycle);
+            let out = view.calc_view(&view_input(&ps, &ps, 1000 + cycle), None);
+            assert_eq!(out.angles, ps.viewangles, "cycle {cycle}");
+            assert!((out.origin.z - 40.0).abs() < 1e-5);
+        }
+
+        let mut view = ViewState::default();
+        view.settings.bobbing = 1.0;
+        let ps = moving_ps(64);
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        // bobfracsin = |sin(64/127 * PI)| ~ 1: pitch += 300 * 0.002, height += 300 * 0.005.
+        assert!(out.angles.x > 0.5, "bob pitch {}", out.angles.x);
+        assert!(out.origin.z > 41.0, "bob height {}", out.origin.z);
+    }
+
+    #[test]
+    fn damage_kick_tilts_and_recovers() {
+        let mut view = ViewState::default();
+        let mut ps = moving_ps(0);
+        ps.velocity = Vec3::ZERO;
+        view.check_damage(&ps, Vec3::ZERO, 1000);
+        assert_eq!(view.damage_time, 0, "first state only primes the tracker");
+
+        // Hit from straight ahead (attacker direction yaw 0 -> damage dir points back at us).
+        ps.damage_event = 1;
+        ps.damage_count = 30;
+        ps.damage_yaw = 0;
+        ps.damage_pitch = 0;
+        view.check_damage(&ps, Vec3::ZERO, 1000);
+        assert_eq!(view.damage_time, 1000);
+        let peak = view.damage_kick(1000 + DAMAGE_DEFLECT_TIME);
+        assert!(peak.0.abs() >= 5.0 - 1e-3, "pitch kick {peak:?}");
+
+        let out = view.calc_view(&view_input(&ps, &ps, 1000 + DAMAGE_DEFLECT_TIME), None);
+        assert!((out.angles.x - peak.0).abs() < 1e-3);
+        let half = view.damage_kick(1000 + DAMAGE_DEFLECT_TIME + DAMAGE_RETURN_TIME / 2);
+        assert!(half.0.abs() < peak.0.abs());
+        let done = view.damage_kick(1000 + DAMAGE_DEFLECT_TIME + DAMAGE_RETURN_TIME);
+        assert_eq!(done, (0.0, 0.0));
+
+        // Centered damage (falling): pure negative pitch.
+        view.damage_feedback(255, 255, 50, 100, Vec3::ZERO, 2000);
+        assert_eq!(view.v_dmg_roll, 0.0);
+        assert!(view.v_dmg_pitch < 0.0);
+    }
+
+    #[test]
+    fn ev_shake_scales_with_distance_and_decays() {
+        let mut view = ViewState::default();
+        view.on_shake_event(Vec3::ZERO, Vec3::new(1000.0, 0.0, 0.0), 500, 0);
+        assert_eq!(view.shake_offset(10), Vec3::ZERO, "outside radius");
+
+        view.on_shake_event(Vec3::ZERO, Vec3::new(100.0, 0.0, 0.0), 500, 0);
+        // p = 0.8 -> 640 ms of shake, amplitude 6 * p * remaining fraction.
+        assert_eq!(view.shake_time, 640);
+        let bound = |t: i32| 6.0 * 0.8 * (640 - t) as f32 / 640.0 * 3f32.sqrt() + 1e-4;
+        let early = view.shake_offset(10).length();
+        let late = view.shake_offset(600).length();
+        assert!(early > 0.0 && early <= bound(10));
+        assert!(late <= bound(600), "amplitude decays linearly: {late}");
+        assert_eq!(view.shake_offset(641), Vec3::ZERO);
+    }
+
+    #[test]
+    fn third_person_and_death_camera() {
+        let mut view = ViewState::default();
+        view.settings.third_person = 1;
+        let ps = moving_ps(0);
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert!(out.third_person);
+        assert!((out.origin.x + 80.0).abs() < 1e-3, "camera backs away: {:?}", out.origin);
+
+        let mut view = ViewState::default();
+        let mut dead = moving_ps(0);
+        dead.stats[STAT_HEALTH] = 0;
+        dead.stats[STAT_DEAD_YAW] = 16384; // 90 degrees
+        let out = view.calc_view(&view_input(&dead, &dead, 1000), None);
+        assert!(out.third_person, "death cam");
+        assert!((out.angles.y - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn binoculars_zoom_only_while_zooming() {
+        let mut view = ViewState::default();
+        let mut ps = moving_ps(0);
+        ps.weapon = WeaponId::Binoculars.as_i32();
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert!(!out.binoculars);
+        assert!((out.fov_x - 90.0).abs() < 1e-3, "unzoomed without +zoom");
+
+        ps.e_flags |= EntityFlags::ZOOMING.bits() as i32;
+        view.calc_view(&view_input(&ps, &ps, 2000), None);
+        let out = view.calc_view(&view_input(&ps, &ps, 2000 + ZOOM_TIME as i32 + 1), None);
+        assert!(out.binoculars);
+        let (expected, _) = hor_plus_fov(20.0, 640.0, 480.0);
+        assert!((out.fov_x - expected).abs() < 1e-3);
+    }
+
+    #[test]
+    fn scope_zoom_steps_within_reference_limits() {
+        let mut view = ViewState::default();
+        let mut ps = moving_ps(0);
+        ps.weapon = WeaponId::K43Scope.as_i32();
+        view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert!(view.zoomed);
+        assert_eq!(view.zoom_val, 20.0, "cg_zoomDefaultSniper");
+
+        view.zoom_in(ps.weapon);
+        assert_eq!(view.zoom_val, 18.0, "zoomin narrows by cg_zoomStepSniper");
+        for _ in 0..20 {
+            view.zoom_in(ps.weapon);
+        }
+        assert_eq!(view.zoom_val, 4.0, "clamped to zoomIn");
+        for _ in 0..20 {
+            view.zoom_out(ps.weapon);
+        }
+        assert_eq!(view.zoom_val, 32.0, "clamped to zoomOut");
+        let out = view.calc_view(&view_input(&ps, &ps, 1100), None);
+        assert!((out.fov_x - 32.0).abs() < 1e-3);
+
+        // FG42 scope (SMG type) has no adjustable zoom.
+        let mut fg = ViewState::default();
+        ps.weapon = WeaponId::Fg42Scope.as_i32();
+        fg.calc_view(&view_input(&ps, &ps, 1000), None);
+        let before = fg.zoom_val;
+        fg.zoom_in(ps.weapon);
+        assert_eq!(fg.zoom_val, before);
+    }
+
+    #[test]
+    fn scoped_sensitivity_follows_scaler() {
+        let mut view = ViewState::default();
+        view.settings.scoped_sensitivity_scaler = 0.5;
+        let mut ps = moving_ps(0);
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert_eq!(out.zoom_sensitivity, 1.0);
+        ps.weapon = WeaponId::GarandScope.as_i32();
+        let out = view.calc_view(&view_input(&ps, &ps, 1100), None);
+        assert!((out.zoom_sensitivity - 0.5 * 20.0 / 90.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mounted_mg_uses_fixed_fov() {
+        let mut view = ViewState::default();
+        let mut ps = moving_ps(0);
+        ps.weapon = WeaponId::MobileMg42Set.as_i32();
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert!((out.fov_x - MOUNTED_MG_FOV).abs() < 1e-3);
+        ps.weapon = WeaponId::Mp40.as_i32();
+        ps.persistant[PERS_HWEAPON_USE] = 1;
+        let out = view.calc_view(&view_input(&ps, &ps, 1100), None);
+        assert!((out.fov_x - MOUNTED_MG_FOV).abs() < 1e-3);
+    }
+}

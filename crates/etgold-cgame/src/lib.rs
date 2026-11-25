@@ -11,6 +11,7 @@ pub mod interp;
 pub mod objectives;
 pub mod predict;
 pub mod state;
+pub mod view;
 pub mod weapons;
 
 pub use classes::{
@@ -22,7 +23,8 @@ pub use classes::{
     primary_weapons_for, rank_for_xp, rank_title, sidearm_for, skill_level_for_xp,
 };
 pub use engine_api::{
-    CGameAudioEvent, CGameChatMessage, CGameDecalEvent, CGameError, CGameFrameInput, CGameHudAlert,
+    CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
+    CGameFrameInput, CGameHudAlert,
     CGameKillFeedEntry, CGameLightEvent, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent,
     CGameShaderRemap, CGameVfxEvent, CGameVoiceChat, CGameXpGain, ClientEngineApi, DecalKind,
     HudAlertChannel, RecordingEngineApi, VfxKind, VoiceChatMode,
@@ -34,6 +36,7 @@ pub use events::{
 pub use interp::{
     DEFAULT_GRAVITY, EF_TELEPORT_BIT, InterpolatedEntity, MAX_BUFFERED_SNAPSHOTS, SOLID_BMODEL,
     SnapshotInterpolator, bg_evaluate_trajectory, bg_evaluate_trajectory_delta,
+    interpolate_player_state, is_snapshot_teleport, server_count_changed,
     bg_evaluate_trajectory_delta_with_gravity, bg_evaluate_trajectory_with_gravity,
     decode_packed_solid_bounds, encode_packed_solid_bounds, lerp_angle, lerp_angles,
     normalize_angle_360, shortest_angle_delta,
@@ -58,8 +61,12 @@ pub use predict::{
 };
 pub use state::{
     CGameRuntime, CGameState, HQ_MESSAGES, LimboState, MAX_KILL_FEED_ENTRIES, PendingComplaint,
-    unescape_unicode,
+    UserCmdValue, unescape_unicode,
 };
+pub use view::{ViewInput, ViewOutput, ViewSettings, ViewState, hor_plus_fov};
 pub use weapons::{
-    ViewModelState, WeaponAnimState, WeaponCategory, WeaponDef, WeaponId, weapon_def,
+    MAX_WEAP_BANKS_MP, MAX_WEAPS_IN_BANK_MP, ViewModelState, WEAPON_BANKS_MP, WeaponAnimState,
+    WeaponCategory, WeaponDef, WeaponId, WeaponSelectConfig, WeaponSelectContext,
+    WeaponSelection, weapon_bank_index, weapon_def, weapon_equiv, weapon_selectable,
+    zoom_limits,
 };

@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use etgold_cvar::CmdArgs;
-use etgold_net::{Gamestate, PlayerState, Snapshot, UserCmd};
-use etgold_physics::{ClipMap, PmoveConfig, calc_lean_view_origin};
+use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, UserCmd};
+use etgold_physics::{ClipMap, PmFlags, PmoveConfig};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -29,7 +29,8 @@ use crate::objectives::{
     parse_shader_state,
 };
 use crate::predict::{PredictionFrame, PredictionState};
-use crate::weapons::{ViewModelState, WeaponId};
+use crate::view::{ViewInput, ViewState};
+use crate::weapons::{ViewModelState, WeaponId, WeaponSelectContext, WeaponSelection};
 
 /// Maximum retained entries in the rolling HUD kill feed.
 pub const MAX_KILL_FEED_ENTRIES: usize = 8;
@@ -935,10 +936,29 @@ pub struct CGameRuntime {
     pub viewmodel: ViewModelState,
     /// Deduplicated entity & playerState event dispatcher.
     pub events: EventDispatcher,
+    /// Local weapon selection (`cg.weaponSelect`, banks, switchback, no-ammo auto-switch).
+    pub weapon_selection: WeaponSelection,
+    /// Render view: FOV, zoom, bob, damage kick, shake, third-person camera.
+    pub view: ViewState,
     /// Latest interpolated visible entities from the most recent frame.
     latest_entities: Vec<InterpolatedEntity>,
     /// Whether [`CGameModule::init`] has been called.
     initialized: bool,
+    /// `cg.time` of the previous frame (for `cg.frametime`).
+    last_frame_time: Option<i32>,
+    /// `SNAPFLAG_SERVERCOUNT` bit of the previous frame's snapshot.
+    last_server_count: Option<u8>,
+    /// Last `cg_uinfo` value pushed to the engine.
+    last_uinfo: Option<String>,
+}
+
+/// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UserCmdValue {
+    /// `cg.weaponSelect` for `usercmd_t.weapon`.
+    pub weapon: u8,
+    /// `cg.zoomSensitivity`: multiply mouse deltas by this before turning the view.
+    pub sensitivity: f32,
 }
 
 impl Default for CGameRuntime {
@@ -957,9 +977,167 @@ impl CGameRuntime {
             prediction: PredictionState::new(pmove_config),
             viewmodel: ViewModelState::default(),
             events: EventDispatcher::new(),
+            weapon_selection: WeaponSelection::default(),
+            view: ViewState::default(),
             latest_entities: Vec::new(),
             initialized: false,
+            last_frame_time: None,
+            last_server_count: None,
+            last_uinfo: None,
         }
+    }
+
+    /// `usercmd_t` weapon and mouse sensitivity scale for the next command
+    /// (`trap_SetUserCmdValue(cg.weaponSelect, cg.zoomSensitivity, ...)`).
+    #[must_use]
+    pub fn user_cmd_value(&self) -> UserCmdValue {
+        UserCmdValue {
+            weapon: u8::try_from(self.weapon_selection.weapon_select).unwrap_or(0),
+            sensitivity: self.view.zoom_sensitivity,
+        }
+    }
+
+    /// Set the render viewport size used for the Hor+ FOV (`cgs.glconfig.vidWidth/Height`);
+    /// call on startup and on every window resize.
+    pub fn set_viewport(&mut self, width: f32, height: f32) {
+        self.view.settings.viewport_width = width.max(1.0);
+        self.view.settings.viewport_height = height.max(1.0);
+    }
+
+    /// `CG_UpdateCvars`: read the view and weapon-switching cvars through `get` and return the
+    /// new `cg_uinfo` value when it changed (`CG_setClientFlags`); the host must store it in
+    /// the `cg_uinfo` userinfo cvar so the server sees it.
+    pub fn update_cvars(&mut self, get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+        let f = |name: &str| get(name).and_then(|v| v.trim().parse::<f32>().ok());
+        let i = |name: &str| f(name).map(|v| v as i32);
+        let b = |name: &str, cur: bool| i(name).map_or(cur, |v| v != 0);
+
+        let vs = &mut self.view.settings;
+        vs.fov = f("cg_fov").unwrap_or(vs.fov);
+        vs.bobbing = f("cg_bobbing").unwrap_or(vs.bobbing);
+        vs.third_person = i("cg_thirdPerson").unwrap_or(vs.third_person);
+        vs.third_person_range = f("cg_thirdPersonRange").unwrap_or(vs.third_person_range);
+        vs.third_person_angle = f("cg_thirdPersonAngle").unwrap_or(vs.third_person_angle);
+        vs.zoom_default_sniper = f("cg_zoomDefaultSniper").unwrap_or(vs.zoom_default_sniper);
+        vs.zoom_step_sniper = f("cg_zoomStepSniper").unwrap_or(vs.zoom_step_sniper);
+        vs.scoped_sensitivity_scaler =
+            f("cg_scopedSensitivityScaler").unwrap_or(vs.scoped_sensitivity_scaler);
+        vs.developer = b("developer", vs.developer);
+
+        let c = &mut self.weapon_selection.config;
+        c.cycle_all_weaps = b("cg_cycleAllWeaps", c.cycle_all_weaps);
+        c.weap_bank_collisions = b("cg_weapBankCollisions", c.weap_bank_collisions);
+        c.weapalt_reloads = b("cg_weapaltReloads", c.weapalt_reloads);
+        c.weapalt_switches = b("cg_weapaltSwitches", c.weapalt_switches);
+        c.weapalt_mg_auto_prone = b("cg_weapaltMgAutoProne", c.weapalt_mg_auto_prone);
+        c.no_ammo_auto_switch = b("cg_noAmmoAutoSwitch", c.no_ammo_auto_switch);
+        c.weapon_cycle_delay_ms = i("cg_weaponCycleDelay").unwrap_or(c.weapon_cycle_delay_ms);
+        c.weap_switch_no_ammo_sounds =
+            b("cg_weapSwitchNoAmmoSounds", c.weap_switch_no_ammo_sounds);
+        c.use_weaps_for_zoom = i("cg_useWeapsForZoom").unwrap_or(c.use_weaps_for_zoom);
+        c.auto_reload = b("cg_autoReload", c.auto_reload);
+        c.auto_action = i("cg_autoAction").unwrap_or(c.auto_action);
+        c.autoactivate = b("cg_autoactivate", c.autoactivate);
+        c.predict_items = b("cg_predictItems", c.predict_items);
+        c.activate_lean = b("cg_activateLean", c.activate_lean);
+        self.prediction.pmove_config.auto_reload = c.auto_reload;
+
+        let uinfo = c.cg_uinfo(
+            i("cl_timenudge").unwrap_or(0),
+            i("cl_maxpackets").unwrap_or(125),
+        );
+        if self.last_uinfo.as_deref() == Some(uinfo.as_str()) {
+            return None;
+        }
+        self.last_uinfo = Some(uinfo.clone());
+        Some(uinfo)
+    }
+
+    /// [`Self::update_cvars`] through a [`ClientEngineApi`], writing `cg_uinfo` back with
+    /// [`ClientEngineApi::set_cvar`] when it changed.
+    pub fn sync_cvars(&mut self, engine: &mut dyn ClientEngineApi) {
+        let uinfo = {
+            let engine_ref: &dyn ClientEngineApi = &*engine;
+            self.update_cvars(&|name: &str| engine_ref.get_cvar(name))
+        };
+        if let Some(uinfo) = uinfo {
+            engine.set_cvar("cg_uinfo", &uinfo);
+        }
+    }
+
+    /// Execute a cgame-owned local command (`CG_ConsoleCommand` weapon / zoom subset):
+    /// `weaponbank N`, `weapon N`, `weapnext`, `weapprev`, `weapnextinbank`,
+    /// `weapprevinbank`, `weaplastused`, `weapalt`, `zoomin`, `zoomout`.
+    ///
+    /// Returns `None` for commands the cgame does not own. Console commands the reference
+    /// issues through `trap_SendConsoleCommand` (`+reload`/`-reload`, `-zoom`, `+prone`,
+    /// `followprev`) are returned in [`CGameOutput::console_commands`].
+    pub fn weapon_command(&mut self, args: &CmdArgs) -> Option<CGameOutput> {
+        const OWNED: [&str; 10] = [
+            "weaponbank",
+            "weapon",
+            "weapnext",
+            "weapprev",
+            "weapnextinbank",
+            "weapprevinbank",
+            "weaplastused",
+            "weapalt",
+            "zoomin",
+            "zoomout",
+        ];
+        let name = args.argv(0).to_ascii_lowercase();
+        if !OWNED.contains(&name.as_str()) {
+            return None;
+        }
+        let mut out = CGameOutput::new();
+        let Some(snap) = self.interpolator.snap() else {
+            return Some(out);
+        };
+        let snap_ps = snap.player_state.clone();
+        let ps = self.prediction.predicted_player_state().clone();
+        let ctx = WeaponSelectContext {
+            ps: &ps,
+            snap_ps: &snap_ps,
+            time: self.state.server_time_ms,
+            silenced_side_arm: self.prediction.silenced_side_arm(),
+            zoomed_binoc: self.view.zoomed_binoc,
+        };
+        let sel = &mut self.weapon_selection;
+        let console = &mut out.console_commands;
+        let zoom_mode = sel.config.use_weaps_for_zoom;
+        let follow = PmFlags::from_bits_truncate(snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+        match name.as_str() {
+            "weaponbank" | "weapon" => {
+                let bank = args.argv(1).trim().parse::<i32>().unwrap_or(0);
+                sel.weapon_bank(&ctx, bank, console);
+            }
+            "weapnext" => {
+                if !follow && !self.view.zoom_required(true, zoom_mode, ps.weapon) {
+                    sel.next_weapon(&ctx, console);
+                }
+            }
+            "weapprev" => {
+                if !follow && !self.view.zoom_required(false, zoom_mode, ps.weapon) {
+                    sel.prev_weapon(&ctx, console);
+                }
+            }
+            "weapnextinbank" => {
+                if !self.view.zoom_required(true, zoom_mode, ps.weapon) {
+                    sel.next_weapon_in_bank(&ctx, console);
+                }
+            }
+            "weapprevinbank" => {
+                if !self.view.zoom_required(false, zoom_mode, ps.weapon) {
+                    sel.prev_weapon_in_bank(&ctx, console);
+                }
+            }
+            "weaplastused" => sel.last_weapon_used(&ctx, console),
+            "weapalt" => sel.alt_weapon(&ctx, console),
+            "zoomin" => self.view.zoom_in(ps.weapon),
+            "zoomout" => self.view.zoom_out(ps.weapon),
+            _ => {}
+        }
+        Some(out)
     }
 
     /// Handle `map_restart` (`CG_MapRestart` + the engine clearing `cl.cmds`): drop stale
@@ -970,45 +1148,78 @@ impl CGameRuntime {
         self.prediction.reset();
         self.events.reset();
         self.viewmodel = ViewModelState::default();
+        self.weapon_selection.reset();
+        self.view.reset();
         self.latest_entities.clear();
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
+        self.last_server_count = None;
     }
 
     /// Execute a single `cgame` frame directly against a [`ClipMap`] without needing a trait
     /// object wrapper (ergonomic helper for `etgold-client` ECS systems and tests).
+    #[allow(clippy::too_many_lines)]
     pub fn tick_frame(
         &mut self,
         clipmap: &ClipMap,
         input: CGameFrameInput,
     ) -> Result<CGameOutput, CGameError> {
         let mut out = CGameOutput::new();
+        let time = input.cg_time_ms;
 
-        self.interpolator.advance_time(input.cg_time_ms);
-        self.state.server_time_ms = input.cg_time_ms;
+        self.interpolator.advance_time(time);
+        self.state.server_time_ms = time;
+        let frametime_ms = self.last_frame_time.map_or(0, |t| (time - t).max(0));
+        self.last_frame_time = Some(time);
+        self.view.settings.fov = input.base_fov_deg;
+
+        // `CG_ReadNextSnapshot`: a server restart cancels transient view kicks.
+        if let Some(snap) = self.interpolator.snap() {
+            let count = snap.snap_flags & SNAPFLAG_SERVERCOUNT;
+            if self.last_server_count.is_some_and(|c| c != count) {
+                self.view.on_server_restart();
+            }
+            self.last_server_count = Some(count);
+        }
 
         let interpolated = self.interpolator.interpolate_entities();
         let dynamic_colliders = self
             .interpolator
             .build_dynamic_colliders(&interpolated, self.state.local_client_num);
 
-        // Predict local player state from the latest snapshot's authoritative PlayerState.
-        let predicted_ps = if let Some(snap) = self.interpolator.snap() {
-            let auth_ps = snap.player_state.clone();
-            if self.state.local_client_num == 0 && auth_ps.client_num != 0 {
+        // Predict the local player from the latest snapshot; following, `cg_nopredict` and
+        // intermission interpolate the two snapshot playerstates instead (hard cut on a follow
+        // switch, server restart or teleport).
+        let (predicted_ps, snap_ps) = if let Some(snap) = self.interpolator.snap() {
+            let auth_ps = &snap.player_state;
+            let following =
+                PmFlags::from_bits_truncate(auth_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+            if self.state.local_client_num == 0 && auth_ps.client_num != 0 && !following {
                 self.state.local_client_num = auth_ps.client_num;
             }
+            let next = if self.interpolator.next_frame_teleport() {
+                None
+            } else {
+                self.interpolator
+                    .next_snap()
+                    .map(|n| (&n.player_state, n.server_time))
+            };
             let frame = PredictionFrame {
                 physics_time: snap.server_time,
-                cg_time: input.cg_time_ms,
+                cg_time: time,
                 entities: &snap.entities,
             };
-            self.prediction
-                .predict(&auth_ps, &frame, clipmap, &dynamic_colliders)
-                .clone()
+            let predicted = self
+                .prediction
+                .predict_interpolated(auth_ps, next, &frame, clipmap, &dynamic_colliders)
+                .clone();
+            (predicted, auth_ps.clone())
         } else {
-            self.prediction.predicted_player_state().clone()
+            let ps = self.prediction.predicted_player_state().clone();
+            (ps.clone(), ps)
         };
+        let following =
+            PmFlags::from_bits_truncate(snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
 
         // Advance viewmodel bob/sway/recoil/overheat/FOV/crosshair spread.
         self.viewmodel.update(
@@ -1021,54 +1232,16 @@ impl CGameRuntime {
         // Refresh class-specific HUD state (Medic/Engineer/FieldOps/CovertOps/Soldier).
         self.state.update_class_state(&predicted_ps, &interpolated);
 
-        // Apply Medic adrenaline FOV boost on top of viewmodel FOV when un-scoped.
-        let mut effective_fov = self.viewmodel.current_fov_deg;
-        if !self.viewmodel.is_scoped
-            && let ClassSpecificState::Medic(m) = &self.state.class_state
-        {
-            effective_fov += m.adrenaline_fov_boost_deg;
-        }
-
-        // Compute smoothed + wall-clipped leaning camera origin.
-        let smoothed_origin = self.prediction.smoothed_origin(input.cg_time_ms);
-        let eye_origin = calc_lean_view_origin(
-            smoothed_origin,
-            predicted_ps.viewheight,
-            predicted_ps.viewangles,
-            predicted_ps.leanf,
-            clipmap,
-        );
-
-        out.render.push(CGameRenderEvent::CameraUpdate {
-            origin: eye_origin,
-            angles_deg: predicted_ps.viewangles,
-            fov_x_deg: effective_fov,
-            leanf: predicted_ps.leanf,
-            scoped: self.viewmodel.is_scoped,
-        });
-
-        let active_def = self.viewmodel.active_weapon.def();
-        out.render.push(CGameRenderEvent::ViewModelUpdate {
-            weapon: self.viewmodel.active_weapon,
-            model_path: active_def.viewmodel_path.to_owned(),
-            offset: self.viewmodel.total_offset(),
-            angles_deg: self.viewmodel.total_angles_deg(),
-            overheat: self.viewmodel.overheat,
-            reload_progress: self.viewmodel.reload_progress(),
-            crosshair_spread: self.viewmodel.crosshair_spread_radius,
-        });
-
         // Dispatch entity & local player events, and emit entity render sync commands.
         let player_names = self.state.player_name_map();
         let ev_ctx = EventContext {
             sound_table: &self.state.sounds,
             player_names: &player_names,
-            server_time_ms: input.cg_time_ms,
+            server_time_ms: time,
         };
-
         self.events
             .dispatch_player_events(&predicted_ps, &ev_ctx, &mut out);
-
+        let mut entity_renders = Vec::with_capacity(interpolated.len());
         for ent in &interpolated {
             self.events
                 .dispatch_entity_events(&ent.state, ent.origin, &ev_ctx, &mut out);
@@ -1078,7 +1251,7 @@ impl CGameRuntime {
             } else {
                 None
             };
-            out.render.push(CGameRenderEvent::EntitySync {
+            entity_renders.push(CGameRenderEvent::EntitySync {
                 entity_num: ent.number,
                 origin: ent.origin,
                 angles_deg: ent.angles,
@@ -1089,6 +1262,105 @@ impl CGameRuntime {
             });
         }
 
+        // Weapon selection bookkeeping and event-driven auto-switching.
+        let ctx = WeaponSelectContext {
+            ps: &predicted_ps,
+            snap_ps: &snap_ps,
+            time,
+            silenced_side_arm: self.prediction.silenced_side_arm(),
+            zoomed_binoc: self.view.zoomed_binoc,
+        };
+        self.weapon_selection
+            .update(&ctx, &mut out.console_commands);
+        for (event, _parm) in self.events.take_player_events() {
+            if !following {
+                self.weapon_selection.on_player_event(
+                    &ctx,
+                    event,
+                    predicted_ps.weapon,
+                    &mut out.console_commands,
+                );
+            }
+        }
+
+        // View reactions: `EV_SHAKE` and damage kicks.
+        for (origin, radius) in self.events.take_shakes() {
+            self.view.on_shake_event(snap_ps.origin, origin, radius, time);
+        }
+        self.view
+            .check_damage(&predicted_ps, predicted_ps.viewangles, time);
+
+        // `CG_CalcViewValues`: camera pose, FOV, zoom and mouse sensitivity.
+        let viewlock_target = (predicted_ps.viewlocked != 0)
+            .then(|| {
+                interpolated
+                    .iter()
+                    .find(|e| e.number == predicted_ps.viewlocked_ent_num)
+                    .map(|e| e.origin)
+            })
+            .flatten();
+        let view_input = ViewInput {
+            ps: &predicted_ps,
+            snap_ps: &snap_ps,
+            time,
+            frametime_ms,
+            origin: self.prediction.smoothed_origin(time),
+            weapon_select: self.weapon_selection.weapon_select,
+            demo_playback: false,
+            viewlock_target,
+        };
+        let view = self.view.calc_view(&view_input, Some(clipmap));
+
+        // Medic adrenaline FOV boost on top of the un-zoomed view.
+        let (mut fov_x, mut fov_y) = (view.fov_x, view.fov_y);
+        if !view.scoped
+            && !view.binoculars
+            && let ClassSpecificState::Medic(m) = &self.state.class_state
+            && m.adrenaline_fov_boost_deg != 0.0
+        {
+            fov_x += m.adrenaline_fov_boost_deg;
+            let aspect = self.view.settings.viewport_width / self.view.settings.viewport_height;
+            fov_y = 2.0 * ((fov_x * 0.5).to_radians().tan() / aspect).atan().to_degrees();
+        }
+
+        out.render.push(CGameRenderEvent::CameraUpdate {
+            origin: view.origin,
+            angles_deg: view.angles,
+            fov_x_deg: fov_x,
+            fov_y_deg: fov_y,
+            leanf: predicted_ps.leanf,
+            scoped: view.scoped,
+            binoculars: view.binoculars,
+            zoom_sensitivity: view.zoom_sensitivity,
+            third_person: view.third_person,
+        });
+
+        if !view.third_person {
+            let active_def = self.viewmodel.active_weapon.def();
+            out.render.push(CGameRenderEvent::ViewModelUpdate {
+                weapon: self.viewmodel.active_weapon,
+                model_path: active_def.viewmodel_path.to_owned(),
+                offset: self.viewmodel.total_offset(),
+                angles_deg: self.viewmodel.total_angles_deg(),
+                overheat: self.viewmodel.overheat,
+                reload_progress: self.viewmodel.reload_progress(),
+                crosshair_spread: self.viewmodel.crosshair_spread_radius,
+            });
+        } else {
+            // The playerstate client has no snapshot entity (`BG_PlayerStateToEntityState`):
+            // derive it so third-person, death and follow cameras show the body.
+            out.render.push(CGameRenderEvent::EntitySync {
+                entity_num: predicted_ps.client_num,
+                origin: predicted_ps.origin,
+                angles_deg: Vec3::new(0.0, predicted_ps.viewangles.y, 0.0),
+                inline_model: None,
+                model_path: None,
+                weapon: WeaponId::from_i32(predicted_ps.weapon),
+                e_type: ET_PLAYER,
+            });
+        }
+        out.render.extend(entity_renders);
+
         if !out.kill_feed.is_empty() {
             self.state.record_kill_feed(&out.kill_feed);
         }
@@ -1097,6 +1369,9 @@ impl CGameRuntime {
         Ok(out)
     }
 }
+
+/// `entityType_t::ET_PLAYER`.
+const ET_PLAYER: i32 = 1;
 
 impl CGameModule for CGameRuntime {
     fn init(&mut self, engine: &mut dyn ClientEngineApi) -> Result<(), CGameError> {
@@ -1129,9 +1404,8 @@ impl CGameModule for CGameRuntime {
         if let Some(v) = int_cvar("cg_showmiss") {
             self.prediction.config.show_miss = v;
         }
-        if let Some(v) = int_cvar("cg_autoReload") {
-            self.prediction.pmove_config.auto_reload = v != 0;
-        }
+        self.last_uinfo = None;
+        self.sync_cvars(engine);
         self.initialized = true;
         debug!("etgold-cgame initialized");
         Ok(())
@@ -1143,7 +1417,11 @@ impl CGameModule for CGameRuntime {
         self.prediction.reset();
         self.viewmodel = ViewModelState::default();
         self.events.reset();
+        self.weapon_selection.reset();
+        self.view.reset();
         self.latest_entities.clear();
+        self.last_frame_time = None;
+        self.last_server_count = None;
         self.initialized = false;
     }
 
@@ -1152,6 +1430,9 @@ impl CGameModule for CGameRuntime {
         self.interpolator.reset();
         self.prediction.reset();
         self.events.reset();
+        self.weapon_selection.reset();
+        self.view.reset();
+        self.last_server_count = None;
         Ok(())
     }
 
@@ -1193,6 +1474,7 @@ impl CGameModule for CGameRuntime {
         if !self.initialized {
             return Err(CGameError::NotInitialized);
         }
+        self.sync_cvars(engine);
         let out = self.tick_frame(engine.clipmap(), input)?;
         for cmd in &out.client_commands {
             engine.send_client_command(cmd);
@@ -1291,7 +1573,7 @@ mod tests {
             },
             ..EntityState::default()
         };
-        let snap = Snapshot {
+        let mut snap = Snapshot {
             server_time: 2500,
             message_num: 1,
             valid: true,
@@ -1305,6 +1587,7 @@ mod tests {
             entities: vec![enemy],
             ..Snapshot::default()
         };
+        snap.player_state.stats[0] = 100; // alive: first-person view with a viewmodel
         rt.on_snapshot(snap).expect("snapshot accepted");
 
         let frame_out = rt
