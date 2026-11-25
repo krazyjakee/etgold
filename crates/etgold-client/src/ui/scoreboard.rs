@@ -6,6 +6,8 @@
 //! columns: fireteam, rank, XP, time, lives, ping / BOT, ready); offline the
 //! [`ScoreboardViewModel`] is shown. At intermission the `CS_ENDGAME_STATS` awards from the
 //! [`crate::ui::debriefing`] are listed. The fireteam overlay lives in [`crate::ui::fireteam`].
+//! Holding `+scores` asks the server for fresh `sc0` / `sc1` with `score`
+//! ([`request_scores_system`]).
 
 use std::collections::BTreeMap;
 
@@ -16,6 +18,7 @@ use etgold_cgame::{CGameState, FireteamInfo, Team as CgTeam, rank_title};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::ui_class;
+use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
 use crate::ui::debriefing::{DebriefingState, parse_endgame_awards, select_awards};
 use crate::ui::fireteam::FireteamTable;
 use crate::ui::state::{PlayerClass, ScoreboardViewModel, Team, UiOverlays, UiScreen};
@@ -26,6 +29,77 @@ use crate::ui::theme::{
 use crate::ui::vfs_assets::{
     UiVfsImages, class_icon_path, egui_texture, rank_icon_path, team_flag_path,
 };
+
+/// `CG_ScoresDown_f`: `score` is re-sent once the scores are older than this (seconds).
+pub const SCORE_REQUEST_INTERVAL_SECS: f64 = 2.0;
+
+/// `+scores` held state and `cg.scoresRequestTime`.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ScoreRequestTimer {
+    held: bool,
+    last_request: Option<f64>,
+}
+
+impl ScoreRequestTimer {
+    /// `+scores`: returns whether to send `score` now (scores more than 2 s old).
+    pub fn press(&mut self, now: f64) -> bool {
+        self.held = true;
+        self.poll(now)
+    }
+
+    /// `-scores`.
+    pub fn release(&mut self) {
+        self.held = false;
+    }
+
+    /// While held: returns whether to re-send `score` (every [`SCORE_REQUEST_INTERVAL_SECS`]).
+    pub fn poll(&mut self, now: f64) -> bool {
+        let stale = match self.last_request {
+            Some(t) => now > t + SCORE_REQUEST_INTERVAL_SECS,
+            None => true,
+        };
+        if !self.held || !stale {
+            return false;
+        }
+        self.last_request = Some(now);
+        true
+    }
+}
+
+/// `CG_ScoresDown_f`: the server only sends `sc0` / `sc1` to clients that asked with `score`
+/// (`Cmd_Score_f` sets `wantsscore`), so `+scores` sends it and re-sends it every
+/// [`SCORE_REQUEST_INTERVAL_SECS`] while held (it is flood-exempt on the server).
+pub fn request_scores_system(
+    mut commands: MessageReader<LocalCommandEvent>,
+    time: Res<Time<Real>>,
+    screen: Option<Res<State<UiScreen>>>,
+    session: Option<Res<ClientGameSession>>,
+    mut timer: Local<ScoreRequestTimer>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+) {
+    let now = time.elapsed_secs_f64();
+    let in_game = screen.is_none_or(|s| *s.get() == UiScreen::InGame);
+    let mut send = false;
+    for ev in commands.read() {
+        match ev.name().as_str() {
+            "+scores" if in_game => send |= timer.press(now),
+            "-scores" => timer.release(),
+            _ => {}
+        }
+    }
+    if !in_game {
+        timer.release();
+    }
+    send |= timer.poll(now);
+    // Demo playback and offline play have no server to ask.
+    if send
+        && session
+            .as_deref()
+            .is_some_and(ClientGameSession::is_connected)
+    {
+        forward.write(ForwardToServerCommand("score".to_owned()));
+    }
+}
 
 /// One scoreboard row (`score_t` + `clientInfo_t`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -575,6 +649,7 @@ pub fn rank_short(team: CgTeam, rank: u8) -> String {
 #[cfg(test)]
 mod tests {
     use etgold_cgame::{CGameOutput, CS_PLAYERS};
+    use etgold_cvar::CmdArgs;
 
     use super::*;
 
@@ -618,6 +693,47 @@ mod tests {
         assert_eq!(enemy.fireteam, None);
         assert_eq!(enemy.ping, "80");
         assert_eq!(rank_short(CgTeam::Allies, 1), "PFC");
+    }
+
+    #[test]
+    fn held_scores_request_score_at_most_every_two_seconds() {
+        let mut t = ScoreRequestTimer::default();
+        assert!(!t.poll(0.0), "nothing is sent until +scores");
+        assert!(t.press(10.0), "the first press asks at once");
+        assert!(!t.poll(10.5));
+        assert!(!t.poll(12.0));
+        assert!(t.poll(12.1), "re-sent while held");
+        t.release();
+        assert!(!t.poll(20.0), "released: no polling");
+        // A quick re-press within 2 s shows the cached scores without asking again.
+        assert!(t.press(20.0));
+        t.release();
+        assert!(!t.press(21.0));
+        t.release();
+        assert!(t.press(22.5));
+    }
+
+    #[test]
+    fn plus_scores_sends_score_only_while_connected() {
+        #[derive(Resource, Default)]
+        struct Sent(Vec<String>);
+
+        fn collect(mut reader: MessageReader<ForwardToServerCommand>, mut out: ResMut<Sent>) {
+            out.0.extend(reader.read().map(|c| c.0.clone()));
+        }
+
+        let mut app = App::new();
+        app.init_resource::<Time<Real>>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<Sent>()
+            .add_message::<LocalCommandEvent>()
+            .add_message::<ForwardToServerCommand>()
+            .add_systems(Update, (request_scores_system, collect).chain());
+        let press = LocalCommandEvent(CmdArgs::tokenize("+scores \"TAB\""));
+        app.world_mut().write_message(press);
+        app.update();
+        // No live `NetClient`: nothing goes out.
+        assert!(app.world().resource::<Sent>().0.is_empty());
     }
 
     #[test]

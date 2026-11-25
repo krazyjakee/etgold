@@ -325,8 +325,9 @@ impl VoiceSpriteTimers {
     }
 }
 
-/// Server command for a voice console command (`CG_VoiceChat_f` & co): `vsay`, `vsay_team`,
-/// `vsay_buddy`.
+/// Server command for a voice console command (`CG_VoiceChat_f`, `CG_TeamVoiceChat_f`): `vsay`,
+/// `vsay_team`. `VoiceFireTeamChat` needs the fireteam selection, see
+/// [`crate::ui::fireteam::vsay_buddy_command`].
 #[must_use]
 pub fn voice_command_to_server(args: &CmdArgs) -> Option<String> {
     if args.argc() != 2 {
@@ -335,7 +336,6 @@ pub fn voice_command_to_server(args: &CmdArgs) -> Option<String> {
     let verb = match args.argv(0).to_ascii_lowercase().as_str() {
         "voicechat" => "vsay",
         "voiceteamchat" => "vsay_team",
-        "voicefireteamchat" => "vsay_buddy",
         _ => return None,
     };
     Some(format!("{verb} {}", args.argv(1)))
@@ -442,10 +442,8 @@ Medic
             Some("vsay_team PathCleared")
         );
         assert_eq!(cmd("voicechat Hi").as_deref(), Some("vsay Hi"));
-        assert_eq!(
-            cmd("VoiceFireTeamChat Medic").as_deref(),
-            Some("vsay_buddy Medic")
-        );
+        // Never the bare `vsay_buddy <id>` the server ignores.
+        assert!(cmd("VoiceFireTeamChat Medic").is_none());
         assert!(cmd("VoiceChat").is_none());
         assert_eq!(say_player_class_id(PlayerClass::FieldOps), "IamFieldOps");
     }

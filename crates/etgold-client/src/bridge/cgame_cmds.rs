@@ -27,8 +27,9 @@ use super::ClientGameSession;
 use crate::cmd::{
     CmdContext, CommandRegistry, CompletionContext, ForwardToServerCommand, LocalCommandEvent,
 };
-use crate::ui::UiOverlays;
 use crate::ui::console::ConsolePrintEvent;
+use crate::ui::state::ServerGame;
+use crate::ui::{CvarStore, UiOverlays};
 
 /// Cgame-local commands resolved by [`handle_cgame_commands_system`].
 pub const CGAME_COMMANDS: &[(&str, &str)] = &[
@@ -333,12 +334,46 @@ fn best_secondary(
         .map_or(WeaponId::None, |(weapon, ..)| *weapon)
 }
 
+/// `game`'s variant of a vanilla class primary weapon (`bg_classes.c`): ET:Legacy's `legacy`
+/// tables give the Allies the Browning and Bazooka and the Axis the Granatwerfer and MP 34,
+/// where vanilla `etmain` uses the MG42, Panzerfaust, Mortar and Sten for both teams.
+#[must_use]
+pub const fn game_primary_weapon(game: ServerGame, team: Team, weapon: WeaponId) -> WeaponId {
+    use WeaponId as W;
+    match (game, team, weapon) {
+        (ServerGame::Legacy, Team::Allies, W::MobileMg42) => W::MobileBrowning,
+        (ServerGame::Legacy, Team::Allies, W::Panzerfaust) => W::Bazooka,
+        (ServerGame::Legacy, Team::Axis, W::Mortar) => W::Mortar2,
+        (ServerGame::Legacy, Team::Axis, W::Sten) => W::Mp34,
+        (ServerGame::Etmain, _, W::MobileBrowning) => W::MobileMg42,
+        (ServerGame::Etmain, _, W::Bazooka) => W::Panzerfaust,
+        (ServerGame::Etmain, _, W::Mortar2) => W::Mortar,
+        (ServerGame::Etmain, _, W::Mp34) => W::Sten,
+        _ => weapon,
+    }
+}
+
+/// `classPrimaryWeapons` for `team` / `class` on `game`.
+#[must_use]
+pub fn class_primary_weapons(game: ServerGame, team: Team, class: PlayerClass) -> Vec<WeaponId> {
+    primary_weapons_for(team, class)
+        .iter()
+        .map(|&w| game_primary_weapon(game, team, w))
+        .collect()
+}
+
 /// `CG_Class_f`: builds `team <r|b> <class> <weapon1> <weapon2>` for the player's current team.
 ///
-/// `weapon1` is a 1-based index into the class's primary weapons (default the first);
-/// `weapon2` a 1-based index into its secondary weapons, falling back to the best one the
-/// player's `skills` (indexed by [`SkillCategory`]) allow when missing, invalid, or the primary.
-pub fn class_command(args: &CmdArgs, team: Team, skills: &[u8]) -> Result<String, String> {
+/// `weapon1` is a 1-based index into the class's primary weapons on the server's `game`
+/// (default the first); `weapon2` a 1-based index into its secondary weapons, falling back to
+/// the best one the player's `skills` (indexed by [`SkillCategory`]) allow when missing,
+/// invalid, or the primary.
+pub fn class_command(
+    args: &CmdArgs,
+    team: Team,
+    skills: &[u8],
+    game: ServerGame,
+) -> Result<String, String> {
     if args.argc() < 2 {
         return Err("Usage: class <s|m|e|f|c> <weapon1> <weapon2>".to_owned());
     }
@@ -348,7 +383,7 @@ pub fn class_command(args: &CmdArgs, team: Team, skills: &[u8]) -> Result<String
         Team::Spectator | Team::Free => return Err("class: must be in a team.".to_owned()),
     };
     let class = parse_class(args.argv(1)).ok_or_else(|| "Invalid class format.".to_owned())?;
-    let primaries = primary_weapons_for(team, class);
+    let primaries = class_primary_weapons(game, team, class);
     let index = args.argv(2).trim().parse::<i64>().unwrap_or(0);
     let weapon1 = if args.argc() > 2 && index > 0 {
         *usize::try_from(index - 1)
@@ -384,10 +419,7 @@ pub fn class_command(args: &CmdArgs, team: Team, skills: &[u8]) -> Result<String
 /// `You will spawn as an Axis Medic with a MP40.` (`CG_Class_f` centerprint).
 #[must_use]
 pub fn class_spawn_message(team: Team, class: PlayerClass, weapon1: i32) -> String {
-    let weapon = primary_weapons_for(team, class)
-        .iter()
-        .find(|w| w.as_i32() == weapon1)
-        .map_or("", |w| weapon_def(*w).name);
+    let weapon = WeaponId::from_i32(weapon1).map_or("", |w| weapon_def(w).name);
     format!(
         "You will spawn as an {} {} with a {weapon}.",
         team.display_name(),
@@ -449,6 +481,7 @@ pub fn handle_cgame_commands_system(
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsolePrintEvent>,
     mut overlays: ResMut<UiOverlays>,
+    cvars: Option<Res<CvarStore>>,
     mut cached_spawns: Local<Vec<(u8, String)>>,
 ) {
     if session.is_changed() {
@@ -488,7 +521,8 @@ pub fn handle_cgame_commands_system(
             "forcetapout" => send("forcetapout".to_owned()),
             "class" => {
                 let skills: &[u8] = local.map_or(&[], |p| p.skill_levels.as_slice());
-                match class_command(args, team, skills) {
+                let game = super::server_game(&session, cvars.as_deref().map(|c| &c.0));
+                match class_command(args, team, skills, game) {
                     Ok(cmd) => {
                         let parts = CmdArgs::tokenize(&cmd);
                         if let (Some(class), Ok(w1)) =
@@ -545,6 +579,11 @@ mod tests {
     use crate::cmd::{CommandBuffer, execute_string};
     use crate::input::{KButtons, KeyBindTable};
     use crate::ui::ConsoleState;
+
+    /// [`super::class_command`] on a vanilla `etmain` server.
+    fn class_command(args: &CmdArgs, team: Team, skills: &[u8]) -> Result<String, String> {
+        super::class_command(args, team, skills, ServerGame::Etmain)
+    }
 
     fn spawn(index: u8, name: &str, team: Team, active: bool, origin: Vec3) -> SpawnPointInfo {
         SpawnPointInfo {
@@ -689,6 +728,38 @@ mod tests {
         assert_eq!(class("class s 2 3", &none), format!("team r 0 {mg42} 3"));
         assert_eq!(class("class s 1 3", &heavy4), "team r 0 3 2");
         assert_eq!(class("class s 1", &heavy4), "team r 0 3 2");
+    }
+
+    #[test]
+    fn class_uses_the_legacy_mods_primary_weapons() {
+        let none = [0; SK_NUM_SKILLS];
+        let legacy = |line: &str, team| {
+            super::class_command(&CmdArgs::tokenize(line), team, &none, ServerGame::Legacy)
+                .unwrap()
+        };
+        // `bg_classes.c` (`legacy`): Allied soldier MG / panzer slots are WP_MOBILE_BROWNING (49)
+        // and WP_BAZOOKA (53); Axis mortar WP_MORTAR2 (51); Axis covert SMG WP_MP34 (54).
+        assert_eq!(legacy("class s 2", Team::Allies), "team b 0 49 7");
+        assert_eq!(legacy("class s 4", Team::Allies), "team b 0 53 7");
+        assert_eq!(legacy("class s 5", Team::Axis), "team r 0 51 2");
+        assert_eq!(legacy("class s 2", Team::Axis), "team r 0 30 2");
+        assert_eq!(legacy("class c", Team::Axis), "team r 4 54 14");
+        assert_eq!(legacy("class c", Team::Allies), "team b 4 10 39");
+        // Vanilla keeps the shared weapons.
+        let vanilla = class_command(&CmdArgs::tokenize("class s 4"), Team::Allies, &none);
+        assert_eq!(vanilla.unwrap(), "team b 0 5 7");
+        assert_eq!(
+            class_spawn_message(Team::Axis, PlayerClass::CovertOps, 54),
+            "You will spawn as an Axis Covert Ops with a MP 34."
+        );
+
+        let ids = |game| class_primary_weapons(game, Team::Allies, PlayerClass::Soldier);
+        assert!(ids(ServerGame::Legacy).contains(&WeaponId::Bazooka));
+        assert!(ids(ServerGame::Etmain).contains(&WeaponId::Panzerfaust));
+        assert_eq!(
+            game_primary_weapon(ServerGame::Etmain, Team::Allies, WeaponId::Bazooka),
+            WeaponId::Panzerfaust
+        );
     }
 
     #[test]

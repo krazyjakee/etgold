@@ -220,9 +220,39 @@ impl PlayerClass {
         }
     }
 
-    /// Available primary weapons for this class and team.
+    /// Available primary weapons for this class and team in vanilla `etmain`.
     #[must_use]
     pub fn primary_weapons(self, team: Team) -> &'static [&'static str] {
+        self.primary_weapons_in(team, ServerGame::Etmain)
+    }
+
+    /// Available primary weapons for this class and team in `game`'s `bg_classes.c` tables
+    /// (`classPrimaryWeapons`). Both tables list the same slots in the same order.
+    #[must_use]
+    pub fn primary_weapons_in(self, team: Team, game: ServerGame) -> &'static [&'static str] {
+        match (game, self, team) {
+            // ET:Legacy `legacy`: WP_MORTAR2, WP_MOBILE_BROWNING, WP_BAZOOKA and WP_MP34.
+            (ServerGame::Legacy, Self::Soldier, Team::Axis) => &[
+                "MP40",
+                "Mobile MG42",
+                "Flamethrower",
+                "Panzerfaust",
+                "Granatwerfer",
+            ],
+            (ServerGame::Legacy, Self::Soldier, _) => &[
+                "Thompson",
+                "Mobile Browning",
+                "Flamethrower",
+                "Bazooka",
+                "Mortar",
+            ],
+            (ServerGame::Legacy, Self::CovertOps, Team::Axis) => &["MP 34", "FG42", "K43 Scoped"],
+            (_, class, team) => class.vanilla_primary_weapons(team),
+        }
+    }
+
+    /// Vanilla `etmain` primary weapon labels.
+    const fn vanilla_primary_weapons(self, team: Team) -> &'static [&'static str] {
         match (self, team) {
             (Self::Soldier, Team::Axis) => &[
                 "MP40",
@@ -246,6 +276,35 @@ impl PlayerClass {
             (Self::FieldOps, _) => &["Thompson"],
             (Self::CovertOps, Team::Axis) => &["Sten", "FG42", "K43 Scoped"],
             (Self::CovertOps, _) => &["Sten", "FG42", "M1 Garand Scoped"],
+        }
+    }
+}
+
+/// Game module a server runs, which selects its class weapon tables (`bg_classes.c`).
+///
+/// Self-contained stand-in for a per-server game profile: keyed on the server's `gamename`
+/// (`CS_SERVERINFO`, set by the game module itself), falling back to `fs_game`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ServerGame {
+    /// Vanilla W:ET 2.60b `etmain` (and mods using its tables).
+    #[default]
+    Etmain,
+    /// ET:Legacy `legacy` mod (`MODNAME`).
+    Legacy,
+}
+
+impl ServerGame {
+    /// Detects the game from the serverinfo `gamename` (preferred) or the `fs_game` directory.
+    #[must_use]
+    pub fn detect(gamename: Option<&str>, fs_game: Option<&str>) -> Self {
+        let name = gamename
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .or_else(|| fs_game.map(str::trim));
+        if name.is_some_and(|g| g.eq_ignore_ascii_case("legacy")) {
+            Self::Legacy
+        } else {
+            Self::Etmain
         }
     }
 }
@@ -684,6 +743,8 @@ pub struct LimboViewModel {
     pub selected_class: PlayerClass,
     /// Currently selected primary weapon name.
     pub selected_weapon: String,
+    /// Server game whose class weapon tables the menu offers.
+    pub server_game: ServerGame,
     /// Selected spawn point ID (`0` = default auto-spawn).
     pub selected_spawn_id: u32,
     /// Active map display name (e.g. `"goldrush"`, `"oasis"`).
@@ -703,11 +764,38 @@ impl Default for LimboViewModel {
             selected_team: Team::Allies,
             selected_class: PlayerClass::Soldier,
             selected_weapon: "Thompson".to_owned(),
+            server_game: ServerGame::Etmain,
             selected_spawn_id: 0,
             map_name: String::new(),
             map_briefing: String::new(),
             spawn_points: Vec::new(),
             markers: Vec::new(),
+        }
+    }
+}
+
+impl LimboViewModel {
+    /// Primary weapons offered for the selected team and class on [`Self::server_game`].
+    #[must_use]
+    pub fn primary_weapons(&self) -> &'static [&'static str] {
+        self.selected_class
+            .primary_weapons_in(self.selected_team, self.server_game)
+    }
+
+    /// Switches the weapon tables, keeping the selected slot (`Panzerfaust` -> `Bazooka`).
+    pub fn set_server_game(&mut self, game: ServerGame) {
+        if self.server_game == game {
+            return;
+        }
+        let slot = self
+            .primary_weapons()
+            .iter()
+            .position(|&w| w == self.selected_weapon);
+        self.server_game = game;
+        let weapons = self.primary_weapons();
+        let pick = slot.and_then(|i| weapons.get(i)).or(weapons.first());
+        if let Some(&weapon) = pick {
+            self.selected_weapon = weapon.to_owned();
         }
     }
 }
@@ -1469,6 +1557,45 @@ mod tests {
             pure: true,
             needs_password: false,
             compatibility: ModCompatibility::classify(fs_game),
+        }
+    }
+
+    #[test]
+    fn server_game_prefers_gamename_and_selects_the_legacy_weapon_tables() {
+        assert_eq!(
+            ServerGame::detect(Some("legacy"), Some("legacy_v2")),
+            ServerGame::Legacy
+        );
+        let legacy_dir = ServerGame::detect(None, Some("Legacy"));
+        assert_eq!(legacy_dir, ServerGame::Legacy);
+        let empty_name = ServerGame::detect(Some(""), Some("legacy"));
+        assert_eq!(empty_name, ServerGame::Legacy);
+        assert_eq!(
+            ServerGame::detect(Some("etmain"), Some("legacy")),
+            ServerGame::Etmain
+        );
+        assert_eq!(ServerGame::detect(None, None), ServerGame::Etmain);
+
+        let legacy = |class: PlayerClass, team| class.primary_weapons_in(team, ServerGame::Legacy);
+        assert_eq!(
+            legacy(PlayerClass::Soldier, Team::Allies),
+            ["Thompson", "Mobile Browning", "Flamethrower", "Bazooka", "Mortar"]
+        );
+        assert_eq!(legacy(PlayerClass::Soldier, Team::Axis)[4], "Granatwerfer");
+        assert_eq!(legacy(PlayerClass::CovertOps, Team::Axis)[0], "MP 34");
+        assert_eq!(legacy(PlayerClass::CovertOps, Team::Allies)[0], "Sten");
+        assert_eq!(
+            PlayerClass::Soldier.primary_weapons(Team::Allies),
+            ["Thompson", "Mobile MG42", "Flamethrower", "Panzerfaust", "Mortar"]
+        );
+        for class in PlayerClass::ALL {
+            for team in [Team::Axis, Team::Allies] {
+                assert_eq!(
+                    legacy(class, team).len(),
+                    class.primary_weapons(team).len(),
+                    "both tables share slots"
+                );
+            }
         }
     }
 

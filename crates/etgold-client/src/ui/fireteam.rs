@@ -30,6 +30,7 @@ use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::ui_class;
 use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
 use crate::ui::command_map::{CommandMapData, LocationTable, register_local_command};
+use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud_layout::HudLayout;
 use crate::ui::state::{CvarStore, FireteamViewModel, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::stats::UiServerCommand;
@@ -387,6 +388,25 @@ pub fn selected_buddy_string(members: &[i32], selected: &BTreeSet<i32>, local: i
     format!("{} {}", ids.len(), list.join(" "))
 }
 
+/// `CG_BuddyVoiceChat_f`: `vsay_buddy -1 <CG_BuildSelectedFirteamString()> <id>`. `G_Voice_f`
+/// ignores a `vsay_buddy` without the `<count> <clientnums...>` list; a count of `0` (nothing
+/// selected) addresses the whole fireteam.
+#[must_use]
+pub fn vsay_buddy_command(
+    members: &[i32],
+    selected: &BTreeSet<i32>,
+    local: i32,
+    id: &str,
+) -> String {
+    format!(
+        "vsay_buddy -1 {} {id}",
+        selected_buddy_string(members, selected, local)
+    )
+}
+
+/// `PM_INTERMISSION` (`pmtype_t`).
+const PM_INTERMISSION: i32 = 5;
+
 /// Truncates to `max` visible characters, keeping `^x` color codes (`cg_fireteamNameMaxChars`).
 #[must_use]
 pub fn truncate_visible(name: &str, max: usize) -> String {
@@ -670,6 +690,8 @@ pub fn handle_fireteam_system(
     table: Res<FireteamTable>,
     screen: Option<Res<State<UiScreen>>>,
     mut ui: ResMut<FireteamUiState>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+    mut console: MessageWriter<ConsolePrintEvent>,
 ) {
     // Fireteams only exist in a live match (`MainMenu` / `ServerBrowser` skip the work).
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
@@ -692,6 +714,32 @@ pub fn handle_fireteam_system(
                 apply_selectbuddy(&mut ui.selected, &members, pos);
             }
             "mp_fireteamadmin" | "mp_fireteammsg" => ui.show_menu = !ui.show_menu,
+            // `VoiceFireTeamChat <id>` (also `wm_ftsayPlayerClass`), validated and dispatched by
+            // the audio command handler.
+            "voicefireteamchat" => {
+                let intermission = session
+                    .cgame
+                    .interpolator
+                    .snap()
+                    .map(|s| s.player_state.pm_type == PM_INTERMISSION);
+                let on_team = state
+                    .players
+                    .get(&state.local_client_num)
+                    .is_some_and(|p| matches!(p.team, CgTeam::Axis | CgTeam::Allies));
+                if intermission == Some(false) && !on_team {
+                    console.write(ConsolePrintEvent(
+                        "Can't buddy voice chat as a spectator.".to_owned(),
+                    ));
+                    continue;
+                }
+                let cmd = vsay_buddy_command(
+                    &members,
+                    &ui.selected,
+                    state.local_client_num,
+                    ev.0.argv(1),
+                );
+                forward.write(ForwardToServerCommand(cmd));
+            }
             // Answering through the vote keys.
             "vote" => ui.prompt = None,
             _ => {}
@@ -1622,6 +1670,15 @@ mod tests {
         assert_eq!(selected_buddy_string(&members, &sel, 2), "0");
         sel.insert(5);
         assert_eq!(selected_buddy_string(&members, &sel, 2), "2 5 2");
+        assert_eq!(
+            vsay_buddy_command(&members, &sel, 2, "FTHealMe"),
+            "vsay_buddy -1 2 5 2 FTHealMe"
+        );
+        // Nothing selected: count `0`, which the server takes as the whole fireteam.
+        assert_eq!(
+            vsay_buddy_command(&members, &BTreeSet::new(), 2, "IamMedic"),
+            "vsay_buddy -1 0 IamMedic"
+        );
     }
 
     #[test]
