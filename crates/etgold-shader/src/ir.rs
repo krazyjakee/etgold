@@ -199,6 +199,84 @@ pub struct SkyFogParms {
     pub density: f32,
 }
 
+/// Global map / underwater fog from `fogvars ( r g b ) <value>` and
+/// `waterfogvars ( r g b ) <value>`.
+///
+/// ET:Legacy `tr_shader.c` semantics: `value > 1` is a linear fog whose far distance is
+/// `value` world units; `0 < value <= 1` is an exponential (`GL_EXP`) fog density. For
+/// `waterfogvars`, `value == 0` means "use the map fog values except the colour".
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FogVars {
+    /// Fog RGB color.
+    pub color: Vec3,
+    /// Linear far distance (`> 1`) or exponential density (`<= 1`).
+    pub value: f32,
+}
+
+impl FogVars {
+    /// Returns `true` if this is a linear (distance) fog (`value > 1`).
+    #[must_use]
+    pub fn is_linear(&self) -> bool {
+        self.value > 1.0
+    }
+
+    /// Linear fog far distance in world units, if this is a linear fog.
+    #[must_use]
+    pub fn linear_far(&self) -> Option<f32> {
+        self.is_linear().then_some(self.value)
+    }
+
+    /// Exponential fog density, if this is an exponential fog (`0 < value <= 1`).
+    #[must_use]
+    pub fn exp_density(&self) -> Option<f32> {
+        (self.value > 0.0 && self.value <= 1.0).then_some(self.value)
+    }
+}
+
+/// Foliage / detail distance fade from `distanceCull <inner> <outer> <alphaThreshold>`.
+///
+/// ET:Legacy `RB_SurfaceFoliage`: `alpha = (outer - z) / (outer - inner)`; instances whose
+/// alpha falls below `alpha_threshold` are culled, the rest are drawn with that alpha.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistanceCull {
+    /// Distance at which the fade starts (fully opaque closer than this).
+    pub inner: f32,
+    /// Distance at which the fade reaches zero.
+    pub outer: f32,
+    /// Alpha below which instances are culled.
+    pub alpha_threshold: f32,
+}
+
+impl DistanceCull {
+    /// Builds a validated `distanceCull`; returns `None` when `outer <= inner` (ET disables it).
+    #[must_use]
+    pub fn new(inner: f32, outer: f32, alpha_threshold: f32) -> Option<Self> {
+        (outer - inner > 0.0).then_some(Self {
+            inner,
+            outer,
+            alpha_threshold,
+        })
+    }
+
+    /// `1 / (outer - inner)` (ET `distanceCull[3]`).
+    #[must_use]
+    pub fn inv_range(&self) -> f32 {
+        1.0 / (self.outer - self.inner).max(1e-3)
+    }
+
+    /// Fade alpha at view depth `z` (unclamped above `1.0`, like ET).
+    #[must_use]
+    pub fn alpha_at(&self, z: f32) -> f32 {
+        (self.outer - z) * self.inv_range()
+    }
+
+    /// Returns `true` if an instance at view depth `z` is drawn.
+    #[must_use]
+    pub fn is_visible_at(&self, z: f32) -> bool {
+        self.alpha_at(z) >= self.alpha_threshold
+    }
+}
+
 /// Waveform generator function used by `deformVertexes`, `rgbGen`, `alphaGen`, and `tcMod stretch`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WaveFunc {
@@ -565,6 +643,12 @@ pub struct ShaderDef {
     pub fog_parms: Option<FogParms>,
     /// Optional fixed sky/cloud fog (`skyfogvars`).
     pub sky_fog: Option<SkyFogParms>,
+    /// Optional global map fog (`fogvars`).
+    pub fog_vars: Option<FogVars>,
+    /// Optional underwater fog (`waterfogvars`).
+    pub water_fog_vars: Option<FogVars>,
+    /// Optional foliage distance fade (`distanceCull`).
+    pub distance_cull: Option<DistanceCull>,
     /// Optional q3map2 terrain base shader (`q3map_baseshader <name>`), resolved by
     /// [`crate::ShaderLibrary::resolve_base_shaders`].
     pub base_shader: Option<String>,

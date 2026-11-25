@@ -4,22 +4,40 @@
 //! - Hybrid lighting pipeline (`lighting`, Issue #10)
 //! - `Q3EnhancedMaterial`, PBR enrichment & reflective water (`material`, Issue #11)
 //! - Visual presets, HDR post-processing & free-cam Map Viewer (`presets`, `freecam`, Issue #12)
+//! - Mip chains, `r_picmip`, filtering/anisotropy & brightness cvars (`image_quality`, #64)
+//! - Skyboxes, cloud domes, `skyfogvars`, `r_fastsky` and sky portals (`sky`, #38 / #66)
+//! - `fogvars` / `waterfogvars` / server fog (`fog`, #66), flares & coronas (`flares`, #66)
+//! - Runtime shader remaps (`shader_remap`, #63)
 
 pub mod bsp_loader;
 pub mod coords;
+pub mod flares;
+pub mod fog;
 pub mod freecam;
+pub mod image_quality;
 pub mod lighting;
 pub mod material;
 pub mod models;
 pub mod presets;
+pub mod shader_remap;
+pub mod sky;
 
 use bevy::prelude::*;
 
 pub use bsp_loader::{
     EtViewAxes, InlineBrushModel, LoadMapRequest, LoadedMapAssets, MapVfsResource, PvsCluster,
-    Q3DeformedSurface, SubmodelMeshPart, TextureCache, create_missing_texture_image,
-    find_map_spawn_transform, handle_load_map_requests_system, pvs_visibility_system,
-    update_q3_deforms_system,
+    Q3DeformedSurface, SubmodelMeshPart, TextureCache, build_shader_material,
+    create_missing_texture_image, find_map_spawn_transform, foliage_radix,
+    handle_load_map_requests_system, pvs_visibility_system, update_q3_deforms_system,
+};
+pub use flares::{FlareBillboard, FlareFade, FlareSource};
+pub use fog::{FogMode, FogSpec, GlobalFogState, MapCollision};
+pub use image_quality::{
+    BrightnessSettings, RenderCvarState, TextureFilterMode, TextureLoadFlags, TextureQuality,
+};
+pub use shader_remap::{RemappedSurface, ShaderRemapEvent, ShaderRemapState, ShaderRemapTable};
+pub use sky::{
+    SkyMaterial, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, SkyRenderState,
 };
 pub use coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_basis_matrix, et_to_bevy_normal,
@@ -49,8 +67,8 @@ pub use models::{
     update_skeletal_characters_system,
 };
 pub use presets::{
-    PresetProfile, RenderSettings, VisualPreset, apply_preset_to_camera,
-    apply_render_settings_system, make_bloom, preset_hotkey_system,
+    PresetProfile, RenderSettings, VisualPreset, apply_brightness_to_camera,
+    apply_preset_to_camera, apply_render_settings_system, make_bloom, preset_hotkey_system,
 };
 
 /// Main Bevy 0.20 plugin wiring ETGold's BSP renderer, hybrid lighting, `Q3EnhancedMaterial`,
@@ -73,35 +91,84 @@ impl EtRenderPlugin {
 
 impl Plugin for EtRenderPlugin {
     fn build(&self, app: &mut App) {
-        // Register the embedded WESL/WGSL fragment shader extension into Assets<Shader>.
+        // Register the embedded WESL/WGSL shaders into Assets<Shader>.
         if let Some(mut shaders) = app.world_mut().get_resource_mut::<Assets<Shader>>() {
             let shader = Shader::from_wesl(
                 Q3_ENHANCED_SHADER_SOURCE,
                 "embedded://etgold_client/q3_enhanced.wesl",
             );
             let _ = shaders.insert(&Q3_ENHANCED_SHADER_HANDLE, shader);
+            let sky = Shader::from_wesl(
+                sky::Q3_SKY_SHADER_SOURCE,
+                "embedded://etgold_client/q3_sky.wesl",
+            );
+            let _ = shaders.insert(&sky::Q3_SKY_SHADER_HANDLE, sky);
         }
 
-        app.add_plugins(MaterialPlugin::<Q3EnhancedMaterial>::default())
-            .insert_resource(RenderSettings::with_preset(self.initial_preset))
-            .init_resource::<LoadedMapAssets>()
-            .init_resource::<TextureCache>()
-            .init_resource::<Q3MaterialAnimations>()
-            .add_message::<LoadMapRequest>()
-            .add_systems(
-                Update,
-                (
-                    handle_load_map_requests_system,
-                    preset_hotkey_system,
-                    apply_render_settings_system.after(preset_hotkey_system),
-                    update_q3_materials_system.after(apply_render_settings_system),
-                    update_q3_deforms_system.after(handle_load_map_requests_system),
-                    update_skeletal_characters_system,
-                    freecam_movement_system,
-                    pvs_visibility_system
-                        .after(freecam_movement_system)
-                        .after(handle_load_map_requests_system),
-                ),
-            );
+        app.add_plugins((
+            MaterialPlugin::<Q3EnhancedMaterial>::default(),
+            MaterialPlugin::<SkyMaterial>::default(),
+        ))
+        .insert_resource(RenderSettings::with_preset(self.initial_preset))
+        .init_resource::<LoadedMapAssets>()
+        .init_resource::<TextureCache>()
+        .init_resource::<Q3MaterialAnimations>()
+        .init_resource::<RenderCvarState>()
+        .init_resource::<ShaderRemapState>()
+        .init_resource::<GlobalFogState>()
+        .init_resource::<MapCollision>()
+        .init_resource::<SkyPortalState>()
+        .init_resource::<SkyRenderState>()
+        .add_message::<LoadMapRequest>()
+        .add_message::<ShaderRemapEvent>()
+        .add_systems(Startup, image_quality::register_render_cvars_system)
+        .add_systems(
+            Update,
+            (
+                image_quality::sync_render_cvars_system,
+                image_quality::apply_brightness_system.after(image_quality::sync_render_cvars_system),
+                image_quality::apply_texture_filter_system
+                    .after(image_quality::sync_render_cvars_system),
+            ),
+        )
+        .add_systems(
+            Update,
+            (
+                handle_load_map_requests_system.after(image_quality::sync_render_cvars_system),
+                preset_hotkey_system,
+                apply_render_settings_system
+                    .after(preset_hotkey_system)
+                    .after(image_quality::apply_brightness_system),
+                update_q3_materials_system.after(apply_render_settings_system),
+                update_q3_deforms_system.after(handle_load_map_requests_system),
+                update_skeletal_characters_system,
+                freecam_movement_system,
+                pvs_visibility_system
+                    .after(freecam_movement_system)
+                    .after(handle_load_map_requests_system),
+                shader_remap::apply_shader_remaps_system.after(handle_load_map_requests_system),
+            ),
+        )
+        .add_systems(
+            Update,
+            (
+                fog::refresh_map_fog_system.after(handle_load_map_requests_system),
+                fog::update_underwater_system
+                    .after(fog::refresh_map_fog_system)
+                    .after(freecam_movement_system),
+                fog::sync_global_fog_system.after(fog::update_underwater_system),
+                sky::spawn_map_sky_system.after(handle_load_map_requests_system),
+                sky::ensure_camera_sky_layers_system,
+                sky::update_sky_portal_camera_system
+                    .after(sky::spawn_map_sky_system)
+                    .after(freecam_movement_system),
+                sky::update_sky_system.after(sky::update_sky_portal_camera_system),
+                flares::spawn_map_flares_system.after(handle_load_map_requests_system),
+                flares::update_flares_system
+                    .after(flares::spawn_map_flares_system)
+                    .after(fog::refresh_map_fog_system)
+                    .after(freecam_movement_system),
+            ),
+        );
     }
 }

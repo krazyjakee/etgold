@@ -10,8 +10,8 @@ use winnow::prelude::*;
 use winnow::token::{any, rest, take_until, take_while};
 
 use crate::ir::{
-    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, FogParms,
-    MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey, SunLightDef,
+    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc,
+    DistanceCull, FogParms, FogVars, MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey, SunLightDef,
     SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 use crate::pbr::{PbrSurfaceHint, derive_pbr_hint};
@@ -276,6 +276,9 @@ struct ShaderBuilder {
     sun_light: Option<SunLightDef>,
     fog_parms: Option<FogParms>,
     sky_fog: Option<SkyFogParms>,
+    fog_vars: Option<FogVars>,
+    water_fog_vars: Option<FogVars>,
+    distance_cull: Option<DistanceCull>,
     base_shader: Option<String>,
     deform_vertexes: Vec<DeformVertexes>,
     polygon_offset: bool,
@@ -298,6 +301,9 @@ impl ShaderBuilder {
             sun_light: None,
             fog_parms: None,
             sky_fog: None,
+            fog_vars: None,
+            water_fog_vars: None,
+            distance_cull: None,
             base_shader: None,
             deform_vertexes: Vec::new(),
             polygon_offset: false,
@@ -321,6 +327,9 @@ impl ShaderBuilder {
             sun_light: self.sun_light,
             fog_parms: self.fog_parms,
             sky_fog: self.sky_fog,
+            fog_vars: self.fog_vars,
+            water_fog_vars: self.water_fog_vars,
+            distance_cull: self.distance_cull,
             base_shader: self.base_shader,
             deform_vertexes: self.deform_vertexes,
             polygon_offset: self.polygon_offset,
@@ -644,6 +653,24 @@ fn apply_surface_directive(
                 builder.sky_fog = Some(SkyFogParms { color, density });
             }
         }
+        "fogvars" | "waterfogvars" => {
+            if let Some((color, rest)) = parse_vec3_prefix(args)
+                && let Some(value) = rest.first().and_then(|s| parse_f32(s))
+            {
+                let vars = Some(FogVars { color, value });
+                if kw == "fogvars" {
+                    builder.fog_vars = vars;
+                } else {
+                    builder.water_fog_vars = vars;
+                }
+            }
+        }
+        "distancecull" => {
+            let vals: Vec<f32> = args.iter().take(3).filter_map(|s| parse_f32(s)).collect();
+            if let [inner, outer, threshold] = vals[..] {
+                builder.distance_cull = DistanceCull::new(inner, outer, threshold);
+            }
+        }
         "q3map_baseshader" => {
             if let Some(&base) = args.first() {
                 builder.base_shader = Some(normalize_texture_path(base));
@@ -666,8 +693,8 @@ fn apply_surface_directive(
             }
         }
         // Recognized Q3/W:ET compiler, editor, and engine-hint directives without IR fields.
-        "nocompress" | "tesssize" | "entitymergable" | "distancecull" | "sunshader"
-        | "waterfogvars" | "fogvars" | "foggen" | "fogonly" | "light" | "sky" | "backsided"
+        "nocompress" | "tesssize" | "entitymergable" | "sunshader" | "foggen" | "fogonly"
+        | "light" | "sky" | "backsided"
         | "cloudparms" | "allowcompress" | "nodynamiclight" | "lightmap" => {}
         other if other.starts_with("q3map_") || other.starts_with("qer_") => {}
         _ => {

@@ -8,20 +8,22 @@
 //!   `q3map_baseshader` inheritance ([`ShaderLibrary`]).
 //! - CPU reference evaluation of stage blending, `rgbGen`/`alphaGen`, `animMap`, `tcGen
 //!   environment` and `deformVertexes` ([`eval`]).
+//! - CPU reference sky math: skybox face lookup and cloud dome texture coordinates ([`sky`]).
 
 pub mod eval;
 pub mod ir;
 pub mod library;
 pub mod parser;
 pub mod pbr;
+pub mod sky;
 
 #[cfg(test)]
 mod tests;
 
 pub use ir::{
-    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc, FogParms,
-    MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms, SkyParms, SortKey, SunLightDef,
-    SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
+    AlphaFunc, AlphaGen, BlendFactor, BlendFunc, CullMode, DeformVertexes, DepthFunc,
+    DistanceCull, FogParms, FogVars, MapSource, RgbGen, ShaderDef, ShaderStage, SkyFogParms,
+    SkyParms, SortKey, SunLightDef, SurfaceParms, TcGen, TcMod, WaveForm, WaveFunc,
 };
 pub use library::{ShaderLibrary, normalize_shader_name};
 pub use parser::parse_shader_script;
