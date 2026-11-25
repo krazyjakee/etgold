@@ -446,7 +446,8 @@ impl UiVfsImages {
     /// `true` while `path`'s premultiplied egui texture still waits for its first egui use.
     #[must_use]
     pub fn egui_pending(&self, path: &str) -> bool {
-        self.get(path).is_some_and(|i| self.egui_queue.contains_key(&i.egui_handle.id()))
+        self.get(path)
+            .is_some_and(|i| self.egui_queue.contains_key(&i.egui_handle.id()))
     }
 
     /// Records `path` as absent in the current VFS mount so on-demand lookups skip re-reading disk.
@@ -593,7 +594,7 @@ static PREMUL_SRGB: LazyLock<Box<[u8]>> = LazyLock::new(|| {
         (s.clamp(0.0, 1.0) * 255.0).round() as u8
     };
     let mut table = vec![0_u8; 256 * 256].into_boxed_slice();
-    for (a, row) in table.chunks_exact_mut(256).enumerate() {
+    for (a, row) in table.as_chunks_mut::<256>().0.iter_mut().enumerate() {
         let af = a as f32 / 255.0;
         for (dst, linear) in row.iter_mut().zip(SRGB_TO_LINEAR.iter()) {
             *dst = linear_to_srgb(linear * af);
@@ -1150,7 +1151,11 @@ mod tests {
         let mut img = RgbaImage::new(256, 254);
         for a in 1..255_u8 {
             for c in 0..=255_u8 {
-                img.put_pixel(u32::from(c), u32::from(a - 1), image::Rgba([c, 255 - c, c, a]));
+                img.put_pixel(
+                    u32::from(c),
+                    u32::from(a - 1),
+                    image::Rgba([c, 255 - c, c, a]),
+                );
             }
         }
         let out = premultiply_srgb_for_egui(&img).expect("translucent colour needs premul");
@@ -1187,10 +1192,8 @@ mod tests {
     /// Temporary `base/etmain` VFS with a translucent glow (needs an egui premultiplied copy)
     /// and an opaque image.
     fn temp_ui_vfs(label: &str) -> (std::path::PathBuf, MapVfsResource, RgbaImage) {
-        let root = std::env::temp_dir().join(format!(
-            "etgold-vfs-assets-{label}-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("etgold-vfs-assets-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let (base, home) = (root.join("base"), root.join("home"));
         std::fs::create_dir_all(base.join("etmain/gfx")).unwrap();
@@ -1216,13 +1219,20 @@ mod tests {
         };
 
         let solid = ensure_ui_image(&res, "gfx/solid", &mut assets, &mut ui).unwrap();
-        assert_eq!(solid.handle, solid.egui_handle, "opaque art shares one texture");
+        assert_eq!(
+            solid.handle, solid.egui_handle,
+            "opaque art shares one texture"
+        );
         assert!(!ui.egui_pending("gfx/solid"));
 
         let img = ensure_ui_image(&res, "gfx/glow", &mut assets, &mut ui).unwrap();
         assert_ne!(img.handle, img.egui_handle);
         assert!(ui.egui_pending("gfx/glow"));
-        assert_eq!(assets.len(), 2, "no premultiplied duplicate until egui asks");
+        assert_eq!(
+            assets.len(),
+            2,
+            "no premultiplied duplicate until egui asks"
+        );
         assert!(assets.get(&img.egui_handle).is_none());
         let straight = assets.get(&img.handle).unwrap();
         assert_eq!(straight.asset_usage, RenderAssetUsages::RENDER_WORLD);

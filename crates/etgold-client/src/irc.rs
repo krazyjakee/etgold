@@ -626,18 +626,19 @@ fn open_stream(config: &IrcConfig) -> io::Result<IrcStream> {
             ));
         }
         if started.elapsed() > CONNECT_TIMEOUT * 2 {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out"));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "TLS handshake timed out",
+            ));
         }
     }
     tcp.set_read_timeout(Some(POLL_INTERVAL))?;
-    Ok(IrcStream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))))
+    Ok(IrcStream::Tls(Box::new(rustls::StreamOwned::new(
+        conn, tcp,
+    ))))
 }
 
-fn run_connection(
-    config: IrcConfig,
-    commands: &Receiver<Outgoing>,
-    events: &SyncSender<IrcEvent>,
-) {
+fn run_connection(config: IrcConfig, commands: &Receiver<Outgoing>, events: &SyncSender<IrcEvent>) {
     let mut sink = EventSink::new(events);
     sink.send(IrcEvent::Line(format!(
         "Connecting to {}:{}{}...",
@@ -1128,11 +1129,17 @@ mod tests {
     fn framer_discards_oversized_lines_whole() {
         let mut f = LineFramer::default();
         assert_eq!(f.push(b"PING :a\r\nPRIV"), vec![b"PING :a\r\n".to_vec()]);
-        assert_eq!(f.push(b"MSG #c :x\r\n"), vec![b"PRIVMSG #c :x\r\n".to_vec()]);
+        assert_eq!(
+            f.push(b"MSG #c :x\r\n"),
+            vec![b"PRIVMSG #c :x\r\n".to_vec()]
+        );
         // Oversized line split across reads: its tail must not become a command.
         assert!(f.push(&vec![b'a'; MAX_LINE_BYTES]).is_empty());
         assert!(f.push(b"aaaa QUIT :tail").is_empty());
-        assert_eq!(f.push(b" more\r\nPING :b\r\n"), vec![b"PING :b\r\n".to_vec()]);
+        assert_eq!(
+            f.push(b" more\r\nPING :b\r\n"),
+            vec![b"PING :b\r\n".to_vec()]
+        );
         // Oversized line within one read.
         let mut big = vec![b'x'; MAX_LINE_BYTES + 1];
         big.extend_from_slice(b"\r\nPING :c\r\n");
@@ -1164,9 +1171,16 @@ mod tests {
         let version = IrcMessage::parse(":bob!b@h PRIVMSG Tester :\u{1}VERSION\u{1}").unwrap();
         let channel = IrcMessage::parse(":bob!b@h PRIVMSG #etlegacy :\u{1}VERSION\u{1}").unwrap();
         let t0 = Instant::now();
-        assert!(s.handle_at(&channel, t0).0.is_empty(), "channel requests are ignored");
+        assert!(
+            s.handle_at(&channel, t0).0.is_empty(),
+            "channel requests are ignored"
+        );
         assert_eq!(s.handle_at(&version, t0).0.len(), 1);
-        assert!(s.handle_at(&version, t0 + Duration::from_secs(1)).0.is_empty());
+        assert!(
+            s.handle_at(&version, t0 + Duration::from_secs(1))
+                .0
+                .is_empty()
+        );
         assert_eq!(
             s.handle_at(&version, t0 + CTCP_REPLY_INTERVAL).0.len(),
             1,

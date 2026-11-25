@@ -883,7 +883,8 @@ impl LiveMapView {
         );
         for e in cg.interpolated_entities() {
             if e.e_type == ET_PLAYER {
-                self.players.insert(e.client_num, (e.origin, Some(e.angles.y)));
+                self.players
+                    .insert(e.client_num, (e.origin, Some(e.angles.y)));
             }
         }
         self.local_client = ps.client_num;
@@ -917,13 +918,13 @@ pub fn collect_map_icons(
 }
 
 /// Resets the next reusable icon slot (keeping its label allocation) or appends a new one.
-fn next_icon(
-    out: &mut Vec<MapIcon>,
+fn next_icon<'a>(
+    out: &'a mut Vec<MapIcon>,
     n: &mut usize,
     world: Vec2,
     kind: MapIconKind,
     team: CgTeam,
-) -> &mut MapIcon {
+) -> &'a mut MapIcon {
     if *n < out.len() {
         let icon = &mut out[*n];
         icon.world = world;
@@ -1231,7 +1232,11 @@ pub fn paint_map_background_with(
         egui::Stroke::NONE,
     ));
     if let Some((tex, _)) = textured {
-        clip_to_unit_uv_into(&scratch.uv_poly, &mut scratch.clipped, &mut scratch.clip_tmp);
+        clip_to_unit_uv_into(
+            &scratch.uv_poly,
+            &mut scratch.clipped,
+            &mut scratch.clip_tmp,
+        );
         let clipped = &scratch.clipped;
         if clipped.len() >= 3 {
             let mut mesh = egui::Mesh::with_texture(tex);
@@ -1322,7 +1327,9 @@ pub fn paint_map_icons_with(
     scratch.order.clear();
     scratch.order.extend(0..icons.len() as u32);
     // Stable sort, same order as sorting the icon references.
-    scratch.order.sort_by_key(|&i| order(icons[i as usize].kind));
+    scratch
+        .order
+        .sort_by_key(|&i| order(icons[i as usize].kind));
     for &i in &scratch.order {
         let icon = &icons[i as usize];
         let mut p = pos(proj.world_to_screen(icon.world));
@@ -1490,8 +1497,7 @@ impl Plugin for CommandMapPlugin {
                 Update,
                 (
                     // Reuses the stock images `load_ui_vfs_assets_system` decoded for this mount.
-                    load_command_map_system
-                        .after(crate::ui::vfs_assets::load_ui_vfs_assets_system),
+                    load_command_map_system.after(crate::ui::vfs_assets::load_ui_vfs_assets_system),
                     handle_automap_commands_system.after(crate::cmd::CmdSystems::Execute),
                 ),
             );
@@ -1751,7 +1757,10 @@ mod tests {
         assert_eq!(poly.len(), CIRCLE_SEGMENTS);
         for (i, p) in poly.iter().enumerate() {
             let a = i as f32 / 48.0 * std::f32::consts::TAU;
-            assert_eq!(*p, egui::pos2(10.0, 20.0) + egui::vec2(a.cos(), a.sin()) * 30.0);
+            assert_eq!(
+                *p,
+                egui::pos2(10.0, 20.0) + egui::vec2(a.cos(), a.sin()) * 30.0
+            );
         }
     }
 
@@ -1760,12 +1769,15 @@ mod tests {
         use map_entity_type as me;
         let mut state = CGameState::new();
         state.map_entities.push(ent(me::PLAYER, CgTeam::Allies, 3));
-        state.map_entities.push(ent(me::LANDMINE, CgTeam::Allies, 0));
+        state
+            .map_entities
+            .push(ent(me::LANDMINE, CgTeam::Allies, 0));
         let mut live = LiveMapView {
             team: CgTeam::Allies,
             ..default()
         };
-        live.players.insert(3, (Vec3::new(5.0, 6.0, 0.0), Some(90.0)));
+        live.players
+            .insert(3, (Vec3::new(5.0, 6.0, 0.0), Some(90.0)));
         let mut buf = Vec::new();
         collect_map_icons_into(&mut buf, &state, &live, &[3], true, true);
         assert_eq!(buf, collect_map_icons(&state, &live, &[3], true, true));
@@ -1787,7 +1799,10 @@ mod tests {
         let mut textures = MapTextures::default();
         assert!(textures.needs_sync(&data), "never synced");
         textures.synced = Some(map_textures_signature(&data));
-        assert!(!textures.needs_sync(&data), "unchanged data skips egui lookups");
+        assert!(
+            !textures.needs_sync(&data),
+            "unchanged data skips egui lookups"
+        );
 
         // A levelshot without mapcoords is not drawn: no resync.
         let shot = UiVfsImage::shared(assets.add(Image::default()), UVec2::ONE);

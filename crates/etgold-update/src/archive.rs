@@ -175,8 +175,8 @@ pub(crate) fn tar_gz(bytes: &[u8], limits: &Limits) -> Result<Vec<Entry>, String
         if &header[257..262] != b"ustar" {
             return Err(malformed("not a ustar tar"));
         }
-        let size = usize::try_from(octal(&header[124..136])?)
-            .map_err(|_| malformed("a bad tar size"))?;
+        let size =
+            usize::try_from(octal(&header[124..136])?).map_err(|_| malformed("a bad tar size"))?;
         let data_start = offset + 512;
         let data_end = data_start
             .checked_add(size)

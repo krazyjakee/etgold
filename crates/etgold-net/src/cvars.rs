@@ -171,6 +171,10 @@ mod tests {
         cvars.set(PASSWORD, "scrim123").unwrap();
         let cfg = NetClientConfig::from_cvars(&cvars);
         assert_eq!(cfg.userinfo.get(PASSWORD), Some("scrim123"));
-        assert!(cfg.userinfo.to_wire_string().contains(r"\password\scrim123"));
+        assert!(
+            cfg.userinfo
+                .to_wire_string()
+                .contains(r"\password\scrim123")
+        );
     }
 }

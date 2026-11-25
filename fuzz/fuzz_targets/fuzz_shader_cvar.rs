@@ -1,6 +1,6 @@
 #![no_main]
 
-use etgold_cvar::{InfoString, parse_cfg, parse_color_spans, strip_colors, tokenize_commands};
+use etgold_cvar::{parse_cfg, parse_color_spans, strip_colors, tokenize_commands, InfoString};
 use etgold_shader::{derive_pbr_hint, normalize_shader_name, parse_shader_script};
 use libfuzzer_sys::fuzz_target;
 
@@ -29,7 +29,10 @@ fuzz_target!(|data: &[u8]| {
     let stripped = strip_colors(&text);
     let mut joined = String::with_capacity(stripped.len());
     for span in &spans {
-        assert!(!span.text.is_empty(), "parse_color_spans must never emit empty spans");
+        assert!(
+            !span.text.is_empty(),
+            "parse_color_spans must never emit empty spans"
+        );
         joined.push_str(&span.text);
     }
     assert_eq!(

@@ -1403,7 +1403,11 @@ mod tests {
         drain(&server);
 
         app.update();
-        assert_eq!(count_netchan_packets(&server), 0, "nothing sent without AppExit");
+        assert_eq!(
+            count_netchan_packets(&server),
+            0,
+            "nothing sent without AppExit"
+        );
 
         // Window close (`exit_on_all_closed`), the menu's `quit` and `/quit` all write AppExit.
         app.world_mut().write_message(AppExit::Success);
@@ -1447,7 +1451,10 @@ mod tests {
             connect(&mut session, &cvars, &args, 0.0).unwrap();
             let net = session.net.as_ref().unwrap();
             assert_eq!(net.config().userinfo.get("password"), Some("scrim"));
-            assert_eq!(session.target_server.as_deref(), Some("et://127.0.0.1:27960/scrim"));
+            assert_eq!(
+                session.target_server.as_deref(),
+                Some("et://127.0.0.1:27960/scrim")
+            );
         }
         app.update();
         let cvars = &app.world().resource::<CvarStore>().0;
@@ -1503,7 +1510,10 @@ mod tests {
 
         // `cp` queued (`finish_loading_system`): usercmds flow every frame although the clock
         // has not started, so the server can put us into the world (#225).
-        app.world_mut().resource_mut::<ClientGameSession>().link.phase = LinkPhase::Active;
+        app.world_mut()
+            .resource_mut::<ClientGameSession>()
+            .link
+            .phase = LinkPhase::Active;
         app.update();
         app.update();
         assert!(cmd_number(&app) >= 2, "one usercmd per frame while primed");
@@ -1516,7 +1526,11 @@ mod tests {
         let mut sv_in = Netchan::new(NetSource::Server, 0);
         let mut buf = vec![0u8; 16_384];
         let (n, _) = server.recv_from(&mut buf).unwrap();
-        let mut payload = sv_in.process(&buf[..n]).unwrap().expect("netchan packet").payload;
+        let mut payload = sv_in
+            .process(&buf[..n])
+            .unwrap()
+            .expect("netchan packet")
+            .payload;
         netchan_encode_from_header(&mut payload, 4242, false, |_| "").unwrap();
         let mut r = MsgReader::new(&payload);
         for _ in 0..3 {
@@ -1591,7 +1605,11 @@ mod tests {
         let net = session.net.as_ref().unwrap();
         assert_eq!(net.config().userinfo.get("cl_wwwDownload"), Some("0"));
         assert!(!net.config().www_download_enabled());
-        assert_eq!(after - before, 2, "exactly one `userinfo` command was queued");
+        assert_eq!(
+            after - before,
+            2,
+            "exactly one `userinfo` command was queued"
+        );
     }
 
     #[test]
@@ -1637,7 +1655,11 @@ mod tests {
         mut out: ResMut<LoadedIsCurrent>,
     ) {
         if let LinkPhase::Loading { map } = &session.link.phase {
-            out.0 = Some(loaded_map_is_current(&loaded, map, session.link.map_requested_tick));
+            out.0 = Some(loaded_map_is_current(
+                &loaded,
+                map,
+                session.link.map_requested_tick,
+            ));
         }
     }
 

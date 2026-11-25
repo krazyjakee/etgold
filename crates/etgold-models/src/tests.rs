@@ -12,8 +12,8 @@ use crate::character::{LoadedCharacter, SkeletonCache};
 use crate::error::ModelError;
 use crate::md3::{MD3_MAGIC, MD3_VERSION, Md3Model};
 use crate::mdm::{
-    MDM_MAGIC, MDM_VERSION, MdmModel, MdmWeight, evaluate_tag, evaluate_tag_pose,
-    lod_indices_into, skin_surface, skin_surface_into, skin_surface_lod, top_four_weights,
+    MDM_MAGIC, MDM_VERSION, MdmModel, MdmWeight, evaluate_tag, evaluate_tag_pose, lod_indices_into,
+    skin_surface, skin_surface_into, skin_surface_lod, top_four_weights,
 };
 use crate::mds::{MDS_MAGIC, MDS_VERSION, MdsModel};
 use crate::mdx::{MDX_MAGIC, MDX_VERSION, MdxSkeleton};
@@ -682,7 +682,10 @@ fn mdm_continuous_lod_matches_rb_calc_mdm_lod_and_collapse_pass() {
     let mut indices = Vec::with_capacity(16);
     let ptr = indices.as_ptr();
     lod_indices_into(surface, 3, &mut indices);
-    assert_eq!(indices, skin_surface_lod(surface, &pose, 3).unwrap().indices);
+    assert_eq!(
+        indices,
+        skin_surface_lod(surface, &pose, 3).unwrap().indices
+    );
     assert_eq!(indices, vec![0, 1, 2]);
     assert_eq!(indices.as_ptr(), ptr);
     lod_indices_into(surface, 4, &mut indices);
@@ -744,7 +747,10 @@ fn shared_skeleton_cache_reuses_one_mdx_arc_across_characters() {
     let shared = Arc::clone(characters[0].skeletons[0].as_ref().expect("skeleton"));
     for ch in &characters {
         assert_eq!(ch.skeletons.len(), 2);
-        assert!(Arc::ptr_eq(&shared, ch.skeletons[0].as_ref().expect("skeleton")));
+        assert!(Arc::ptr_eq(
+            &shared,
+            ch.skeletons[0].as_ref().expect("skeleton")
+        ));
         assert!(ch.skeletons[1].is_none());
         assert!(ch.reference_skeleton().is_some());
     }
@@ -762,7 +768,10 @@ fn shared_skeleton_cache_reuses_one_mdx_arc_across_characters() {
 
     // Standalone loads keep parsing a private copy.
     let solo = LoadedCharacter::load_from_vfs(&vfs, "characters/test/class0.char").expect("solo");
-    assert!(!Arc::ptr_eq(&shared, solo.skeletons[0].as_ref().expect("skeleton")));
+    assert!(!Arc::ptr_eq(
+        &shared,
+        solo.skeletons[0].as_ref().expect("skeleton")
+    ));
     assert_eq!(solo.skeletons[0].as_deref(), Some(&*shared));
 
     // `frame_bounds` reads the legs frame's bounding sphere from the shared skeleton.

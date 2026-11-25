@@ -365,8 +365,15 @@ fn live_netsim_reordered_gamestate_fragments_recover() {
         "reordered fragments surfaced as Netchan / XOR / Huffman errors: {:?}",
         s.protocol_errors
     );
-    assert!(s.disconnects.is_empty(), "disconnected: {:?}", s.disconnects);
-    assert_eq!(s.gamestates, 1, "exactly the retransmitted gamestate was parsed");
+    assert!(
+        s.disconnects.is_empty(),
+        "disconnected: {:?}",
+        s.disconnects
+    );
+    assert_eq!(
+        s.gamestates, 1,
+        "exactly the retransmitted gamestate was parsed"
+    );
     assert_eq!(s.client.state(), etgold_net::ConnectionState::Active);
     s.assert_clean_cgame();
 }

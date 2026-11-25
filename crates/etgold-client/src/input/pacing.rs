@@ -59,7 +59,10 @@ pub fn min_frame_msec(
 
 /// Whether `mode` waits for vertical blank.
 fn is_vsync(mode: PresentMode) -> bool {
-    matches!(mode, PresentMode::Fifo | PresentMode::FifoRelaxed | PresentMode::AutoVsync)
+    matches!(
+        mode,
+        PresentMode::Fifo | PresentMode::FifoRelaxed | PresentMode::AutoVsync
+    )
 }
 
 /// The limiter's frame msec once VSync is taken into account.

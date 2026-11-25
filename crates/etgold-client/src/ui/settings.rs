@@ -3069,9 +3069,17 @@ seta com_hunkmegs "56"
             );
             // Every `+action` row is a `kbutton_t` or a held UI command (`+scores`, ...).
             if command.starts_with('+') {
-                let ui_held = ["+scores", "+mapexpand", "+stats", "+topshots", "+objectives"];
+                let ui_held = [
+                    "+scores",
+                    "+mapexpand",
+                    "+stats",
+                    "+topshots",
+                    "+objectives",
+                ];
                 assert!(
-                    crate::input::KBUTTON_NAMES.contains(&&command[1..])
+                    command
+                        .strip_prefix('+')
+                        .is_some_and(|name| crate::input::KBUTTON_NAMES.contains(&name))
                         || ui_held.contains(command),
                     "{command:?} has no +/- handler"
                 );
@@ -3103,7 +3111,10 @@ seta com_hunkmegs "56"
                 delta: Vec2::new(0.0, dy),
             });
             app.update();
-            assert_eq!(app.world().resource::<KeyBindTable>().get(key), Some(command));
+            assert_eq!(
+                app.world().resource::<KeyBindTable>().get(key),
+                Some(command)
+            );
             let draft = app.world().resource::<SettingsDraft>();
             assert!(!draft.is_listening_for_remap());
         }
@@ -3271,9 +3282,12 @@ seta com_hunkmegs "56"
             .resource_mut::<SettingsDraft>()
             .listening_for_command = Some("+forward".to_owned());
 
-        app.world_mut()
-            .resource_mut::<BindKeyInput>()
-            .apply(KeyCode::Escape, &Key::Escape, true, false);
+        app.world_mut().resource_mut::<BindKeyInput>().apply(
+            KeyCode::Escape,
+            &Key::Escape,
+            true,
+            false,
+        );
         app.update();
         let mut draft = app.world_mut().resource_mut::<SettingsDraft>();
         assert!(!draft.is_listening_for_remap(), "Esc cancels the remap");

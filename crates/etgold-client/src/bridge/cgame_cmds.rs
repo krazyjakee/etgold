@@ -303,8 +303,16 @@ const MAX_WEAPS_PER_CLASS: i64 = 8;
 /// (`SK_SOLDIER_SMG`, Heavy Weapons 4).
 fn secondary_weapons_for(team: Team, class: PlayerClass) -> Vec<(WeaponId, SkillCategory, u8)> {
     let mut out = vec![
-        (sidearm_for(team, class, false), SkillCategory::LightWeapons, 0),
-        (sidearm_for(team, class, true), SkillCategory::LightWeapons, 4),
+        (
+            sidearm_for(team, class, false),
+            SkillCategory::LightWeapons,
+            0,
+        ),
+        (
+            sidearm_for(team, class, true),
+            SkillCategory::LightWeapons,
+            4,
+        ),
     ];
     if class == PlayerClass::Soldier {
         let smg = if team == Team::Axis {
@@ -734,8 +742,7 @@ mod tests {
     fn class_uses_the_legacy_mods_primary_weapons() {
         let none = [0; SK_NUM_SKILLS];
         let legacy = |line: &str, team| {
-            super::class_command(&CmdArgs::tokenize(line), team, &none, ServerGame::Legacy)
-                .unwrap()
+            super::class_command(&CmdArgs::tokenize(line), team, &none, ServerGame::Legacy).unwrap()
         };
         // `bg_classes.c` (`legacy`): Allied soldier MG / panzer slots are WP_MOBILE_BROWNING (49)
         // and WP_BAZOOKA (53); Axis mortar WP_MORTAR2 (51); Axis covert SMG WP_MP34 (54).

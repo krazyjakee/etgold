@@ -217,7 +217,11 @@ fn run_action(
                 Ok((token, username)) => AuthResult::LoggedIn { token, username },
                 Err(err) => AuthResult::Failed(err.to_string()),
             });
-            spawned.err().map(|err| format!("^1{err}")).into_iter().collect()
+            spawned
+                .err()
+                .map(|err| format!("^1{err}"))
+                .into_iter()
+                .collect()
         }
         AuthAction::Logout => {
             auth.clear_login();

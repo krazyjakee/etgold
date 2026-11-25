@@ -1164,7 +1164,10 @@ mod tests {
         let offset = out.origin - Vec3::new(0.0, 0.0, 40.0);
         // Facing +X the right vector is -Y; rolling it drops the eye by `28 * sin(14)` = 6.8.
         let expected = Vec3::new(0.0, -28.0 * roll.cos(), -28.0 * roll.sin());
-        assert!((offset - expected).length() < 1e-3, "{offset:?} vs {expected:?}");
+        assert!(
+            (offset - expected).length() < 1e-3,
+            "{offset:?} vs {expected:?}"
+        );
 
         ps.leanf = -28.0;
         let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
@@ -1229,7 +1232,11 @@ mod tests {
             entities: &door,
         };
         let out = view.calc_view(&view_input(&ps, &ps, 1000), Some(&world));
-        assert!(out.origin.x > -32.0, "camera stops at the door: {:?}", out.origin);
+        assert!(
+            out.origin.x > -32.0,
+            "camera stops at the door: {:?}",
+            out.origin
+        );
         let static_only = CompositeWorld {
             clipmap: &cm,
             entities: &[],

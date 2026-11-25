@@ -318,7 +318,9 @@ pub fn handle_connection_ui_actions_system(
                 if let Some(speakers) = audio.speakers.as_deref_mut() {
                     speakers.clear(&mut cmds);
                 }
-                audio.clear_sounds.write(crate::audio::ClearLoopingSoundsEvent);
+                audio
+                    .clear_sounds
+                    .write(crate::audio::ClearLoopingSoundsEvent);
                 if stop_music {
                     audio
                         .music

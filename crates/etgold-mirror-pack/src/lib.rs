@@ -132,7 +132,8 @@ impl DenyList {
             if is_sha256_hex(item) {
                 list.sha256.insert(item.to_ascii_lowercase());
             } else {
-                list.names.insert(with_pk3_suffix(&item.to_ascii_lowercase()));
+                list.names
+                    .insert(with_pk3_suffix(&item.to_ascii_lowercase()));
             }
         }
         list
@@ -416,7 +417,9 @@ fn collect_and_place(
                     source = staged;
                 }
                 Err(err) => {
-                    report.skipped.push((path, SkipReason::Unwrap(err.to_string())));
+                    report
+                        .skipped
+                        .push((path, SkipReason::Unwrap(err.to_string())));
                     continue;
                 }
             }
@@ -570,11 +573,7 @@ fn store_object(
         CompressMode::Zstd => vec![MirrorEncoding::Zstd],
         CompressMode::Auto => vec![MirrorEncoding::Gzip, MirrorEncoding::Zstd],
     };
-    let inner_name = entry
-        .canonical_name
-        .rsplit('/')
-        .next()
-        .unwrap_or("pak.pk3");
+    let inner_name = entry.canonical_name.rsplit('/').next().unwrap_or("pak.pk3");
     let mut best: Option<(u64, MirrorEncoding, PathBuf)> = None;
     for encoding in &candidates {
         let object = MirrorEntry {
@@ -586,8 +585,8 @@ fn store_object(
             let _ = fs::remove_file(&tmp);
             vfs_err(&tmp, err)
         })?;
-        let saves_enough = len.saturating_mul(100)
-            <= entry.size.saturating_mul(100 - AUTO_MIN_SAVING_PERCENT);
+        let saves_enough =
+            len.saturating_mul(100) <= entry.size.saturating_mul(100 - AUTO_MIN_SAVING_PERCENT);
         let keep = compress != CompressMode::Auto || saves_enough;
         let better = best.as_ref().is_none_or(|(best_len, _, _)| len < *best_len);
         if keep && better {

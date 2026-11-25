@@ -1122,7 +1122,10 @@ mod tests {
         let (app, cam) = preset_camera_app(VisualPreset::Enhanced, BrightnessSettings::default());
         let world = app.world();
         assert!(world.get::<Hdr>(cam).is_some());
-        assert_eq!(*world.get::<Tonemapping>(cam).unwrap(), Tonemapping::AcesFitted);
+        assert_eq!(
+            *world.get::<Tonemapping>(cam).unwrap(),
+            Tonemapping::AcesFitted
+        );
         assert_eq!(*world.get::<Msaa>(cam).unwrap(), Msaa::Sample4);
         assert!(!world.resource::<RenderSettings>().sdr_shader_grading());
 

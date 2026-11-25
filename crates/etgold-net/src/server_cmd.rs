@@ -253,7 +253,10 @@ mod tests {
         let mut f = ServerCommandFilter::new();
         assert_eq!(f.execute("//disconnect"), ServerCommandAction::Ignore);
         assert_eq!(f.execute("//disconnect bye"), ServerCommandAction::Ignore);
-        assert_eq!(f.execute("disconnect"), ServerCommandAction::Disconnect(None));
+        assert_eq!(
+            f.execute("disconnect"),
+            ServerCommandAction::Disconnect(None)
+        );
     }
 
     #[test]

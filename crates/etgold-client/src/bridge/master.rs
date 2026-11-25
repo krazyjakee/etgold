@@ -322,7 +322,10 @@ mod tests {
         }];
         apply_browser_event(&mut browser, &rows, BrowserEvent::ServerBlocked(address));
         assert!(browser.servers.is_empty());
-        assert_eq!(browser.selected, None, "a blocked server cannot stay selected");
+        assert_eq!(
+            browser.selected, None,
+            "a blocked server cannot stay selected"
+        );
         assert!(browser.selected_players.is_empty());
     }
 

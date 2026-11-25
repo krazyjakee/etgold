@@ -245,7 +245,8 @@ pub fn encode_object(
                 .system(System::Unix)
                 .unix_permissions(0o644);
             let mut zip = ZipWriter::new(&mut writer);
-            zip.start_file(inner_name, options).map_err(zip_write_error)?;
+            zip.start_file(inner_name, options)
+                .map_err(zip_write_error)?;
             io::copy(&mut BufReader::new(File::open(source)?), &mut zip)?;
             zip.finish().map_err(zip_write_error)?;
         }
@@ -319,15 +320,7 @@ fn unwrap_pk3_archive_inner(
     if let ZipKind::Wrapper { index, name } = classify_zip(out)? {
         let wrapper = sibling(out, ".wrapper");
         fs::rename(out, &wrapper)?;
-        let extracted = extract_wrapped(
-            &wrapper,
-            index,
-            &name,
-            out,
-            max_bytes,
-            &cancel,
-            |_| {},
-        );
+        let extracted = extract_wrapped(&wrapper, index, &name, out, max_bytes, &cancel, |_| {});
         let _ = fs::remove_file(&wrapper);
         extracted?;
         layers.push("zip");
@@ -827,8 +820,7 @@ impl<R: BufRead> ZstdReader<R> {
 }
 
 fn zstd_frame<R: BufRead>(source: R) -> io::Result<StreamingDecoder<R, FrameDecoder>> {
-    StreamingDecoder::new_with_max_window_size(source, MAX_ZSTD_WINDOW_BYTES)
-        .map_err(zstd_error)
+    StreamingDecoder::new_with_max_window_size(source, MAX_ZSTD_WINDOW_BYTES).map_err(zstd_error)
 }
 
 fn zstd_error(err: FrameDecoderError) -> io::Error {
@@ -889,8 +881,14 @@ mod tests {
             let token = encoding.token().to_owned();
             assert_eq!(MirrorEncoding::from_token(&token), Some(encoding));
         }
-        assert_eq!(MirrorEncoding::from_token(""), Some(MirrorEncoding::Identity));
-        assert_eq!(MirrorEncoding::from_token("GZIP"), Some(MirrorEncoding::Gzip));
+        assert_eq!(
+            MirrorEncoding::from_token(""),
+            Some(MirrorEncoding::Identity)
+        );
+        assert_eq!(
+            MirrorEncoding::from_token("GZIP"),
+            Some(MirrorEncoding::Gzip)
+        );
         let br = MirrorEncoding::from_token("br");
         assert_eq!(br, Some(MirrorEncoding::Other("br".to_owned())));
         assert_eq!(MirrorEncoding::from_token("a b"), None);
@@ -912,7 +910,10 @@ mod tests {
     #[test]
     fn content_encoding_header_is_mapped() {
         assert_eq!(http_content_coding(None).unwrap(), HttpCoding::Plain);
-        assert_eq!(http_content_coding(Some("GZIP")).unwrap(), HttpCoding::Plain);
+        assert_eq!(
+            http_content_coding(Some("GZIP")).unwrap(),
+            HttpCoding::Plain
+        );
         assert_eq!(http_content_coding(Some("zstd")).unwrap(), HttpCoding::Zstd);
         for refused in ["br", "deflate", "gzip, zstd"] {
             let err = http_content_coding(Some(refused)).unwrap_err();

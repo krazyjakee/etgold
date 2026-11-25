@@ -1008,7 +1008,10 @@ pub fn attach_to_tag(
         return (origin, angles);
     }
     let world_tag_axis = parent_axis * tag_axis;
-    (origin, axis_to_angles(world_tag_axis * angles_to_axis(angles)))
+    (
+        origin,
+        axis_to_angles(world_tag_axis * angles_to_axis(angles)),
+    )
 }
 
 #[cfg(test)]
@@ -1274,10 +1277,8 @@ mod tests {
         // `CG_BuildSolidList`: items, teleport / objective triggers, EBS entities and
         // `EF_NONSOLID_BMODEL` brush models never block prediction; everything else solid does.
         let mut interp = SnapshotInterpolator::new();
-        let box_solid = encode_packed_solid_bounds(
-            Vec3::new(-18.0, -18.0, -24.0),
-            Vec3::new(18.0, 18.0, 48.0),
-        );
+        let box_solid =
+            encode_packed_solid_bounds(Vec3::new(-18.0, -18.0, -24.0), Vec3::new(18.0, 18.0, 48.0));
         let ent = |number: i32, e_type: i32, solid: i32, e_flags: i32| EntityState {
             number,
             e_type,
@@ -1698,7 +1699,10 @@ mod tests {
             Vec3::new(0.0, 90.0, 0.0),
         ] {
             let back = axis_to_angles(angles_to_axis(angles));
-            assert!((back - angles).abs().max_element() < 1e-3, "{angles:?} -> {back:?}");
+            assert!(
+                (back - angles).abs().max_element() < 1e-3,
+                "{angles:?} -> {back:?}"
+            );
         }
     }
 
@@ -1718,7 +1722,10 @@ mod tests {
 
         // `density == 0`: the child's angles turn about the tag axis.
         let (origin, angles) = attach(Some(tag), false, false);
-        assert!((origin - Vec3::new(100.0, 10.0, 20.0)).length() < 1e-3, "{origin:?}");
+        assert!(
+            (origin - Vec3::new(100.0, 10.0, 20.0)).length() < 1e-3,
+            "{origin:?}"
+        );
         assert!((angles - Vec3::new(0.0, 135.0, 0.0)).abs().max_element() < 1e-3);
 
         // `density != 0` keeps its own world angles; players keep theirs too.

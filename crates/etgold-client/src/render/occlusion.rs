@@ -385,7 +385,10 @@ mod tests {
     fn occlusion_predicate_covers_menus_and_cinematics_only() {
         assert!(world_view_occluded(Some(UiScreen::MainMenu), false));
         assert!(world_view_occluded(Some(UiScreen::ServerBrowser), false));
-        assert!(world_view_occluded(Some(UiScreen::FirstLaunchWizard), false));
+        assert!(world_view_occluded(
+            Some(UiScreen::FirstLaunchWizard),
+            false
+        ));
         assert!(world_view_occluded(Some(UiScreen::Connecting), false));
         assert!(!world_view_occluded(Some(UiScreen::InGame), false));
         assert!(world_view_occluded(Some(UiScreen::InGame), true));
@@ -398,9 +401,18 @@ mod tests {
         // Default screen is the Main Menu.
         app.update();
         assert!(app.world().resource::<WorldViewOcclusion>().is_occluded());
-        assert!(!active(&app, cams.main), "main 3D camera idles behind the menu");
-        assert!(!active(&app, cams.portal), "sky portal camera idles behind the menu");
-        assert!(active(&app, cams.ui), "the UI camera keeps drawing the menu");
+        assert!(
+            !active(&app, cams.main),
+            "main 3D camera idles behind the menu"
+        );
+        assert!(
+            !active(&app, cams.portal),
+            "sky portal camera idles behind the menu"
+        );
+        assert!(
+            active(&app, cams.ui),
+            "the UI camera keeps drawing the menu"
+        );
 
         set_screen(&mut app, UiScreen::ServerBrowser);
         assert!(!active(&app, cams.main));
@@ -408,7 +420,10 @@ mod tests {
 
         set_screen(&mut app, UiScreen::InGame);
         assert!(!app.world().resource::<WorldViewOcclusion>().is_occluded());
-        assert!(active(&app, cams.main), "entering the game restores the world camera");
+        assert!(
+            active(&app, cams.main),
+            "entering the game restores the world camera"
+        );
         assert!(active(&app, cams.portal));
         assert!(active(&app, cams.ui));
     }
@@ -471,7 +486,10 @@ mod tests {
 
         set_screen(&mut app, UiScreen::InGame);
         assert!(active(&app, late));
-        assert!(!active(&app, cams.portal), "pre-existing idle state is preserved");
+        assert!(
+            !active(&app, cams.portal),
+            "pre-existing idle state is preserved"
+        );
     }
 
     fn app_with_world() -> App {
@@ -528,7 +546,11 @@ mod tests {
     #[test]
     fn disconnect_to_main_menu_unloads_world_and_vfx() {
         let mut app = app_with_world();
-        assert_eq!(count::<MapEntity>(&mut app), 2, "in-game world stays loaded");
+        assert_eq!(
+            count::<MapEntity>(&mut app),
+            2,
+            "in-game world stays loaded"
+        );
 
         set_screen(&mut app, UiScreen::MainMenu);
         assert_eq!(count::<MapEntity>(&mut app), 0);
@@ -542,7 +564,10 @@ mod tests {
                 .portal_camera
                 .is_none()
         );
-        assert_eq!(app.world().resource::<WeatherConfig>().kind, WeatherKind::None);
+        assert_eq!(
+            app.world().resource::<WeatherConfig>().kind,
+            WeatherKind::None
+        );
     }
 
     #[test]

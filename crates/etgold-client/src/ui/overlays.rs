@@ -676,7 +676,10 @@ pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec
         }
     }
     // Pad to every label slot (empty, zero-size) for the same fixed topology.
-    labels.resize(MORTAR_LABELS, (VRect::new(0.0, 0.0, 0.0, 0.0), String::new()));
+    labels.resize(
+        MORTAR_LABELS,
+        (VRect::new(0.0, 0.0, 0.0, 0.0), String::new()),
+    );
     for (r, text) in labels {
         q.push(ReticleQuad {
             rect: centred(&vs, r),

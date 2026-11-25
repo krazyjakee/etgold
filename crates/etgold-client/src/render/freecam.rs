@@ -173,19 +173,15 @@ pub fn freecam_movement_system(
 
     // Per-frame look change from the gameplay view angles `[pitch, yaw]` (degrees).
     let view = [input.view_angles_deg[0], input.view_angles_deg[1]];
-    let look_delta = last_view_angles
-        .replace(view)
-        .map_or([0.0, 0.0], |last| {
-            [view[0] - last[0], wrap_delta_deg(view[1] - last[1])]
-        });
+    let look_delta = last_view_angles.replace(view).map_or([0.0, 0.0], |last| {
+        [view[0] - last[0], wrap_delta_deg(view[1] - last[1])]
+    });
 
     let dt = time.delta_secs();
     let mouse_enabled = input_settings
         .as_deref()
         .is_none_or(InputSettings::mouse_enabled);
-    let pmove_owns_camera = offline
-        .as_deref()
-        .is_some_and(OfflinePlayer::drives_camera);
+    let pmove_owns_camera = offline.as_deref().is_some_and(OfflinePlayer::drives_camera);
     let max_pitch = FRAC_PI_2 - 0.02;
     let cmd = &input.last_user_cmd;
 

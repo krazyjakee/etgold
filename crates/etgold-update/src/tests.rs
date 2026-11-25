@@ -18,10 +18,8 @@ const MACOS: Platform = Platform {
 };
 
 fn temp(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "etgold-update-unit-{name}-{}",
-        std::process::id()
-    ));
+    let path =
+        std::env::temp_dir().join(format!("etgold-update-unit-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -94,7 +92,15 @@ fn versions_parse_strictly_and_order_numerically() {
     assert!(v("1.0.0") > v("0.99.99"));
     assert_eq!(v("0.1.3").to_string(), "0.1.3");
     for bad in [
-        "", "0.1", "0.1.3.4", "0.1.3-rc1", "0.1.3+build", "0.01.3", "a.b.c", "0..3", "V1.0.0",
+        "",
+        "0.1",
+        "0.1.3.4",
+        "0.1.3-rc1",
+        "0.1.3+build",
+        "0.01.3",
+        "a.b.c",
+        "0..3",
+        "V1.0.0",
     ] {
         assert_eq!(Version::parse(bad), None, "{bad}");
     }
@@ -111,7 +117,10 @@ fn release_tag_redirects_name_versions() {
         Version::parse("1.2.3")
     );
     assert_eq!(tag_version("https://github.com/o/r/releases"), None);
-    assert_eq!(tag_version("https://github.com/o/r/releases/tag/v1.0.0-rc1"), None);
+    assert_eq!(
+        tag_version("https://github.com/o/r/releases/tag/v1.0.0-rc1"),
+        None
+    );
     assert_eq!(tag_version("https://github.com/login"), None);
 }
 
@@ -125,7 +134,10 @@ fn repository_urls_split_into_origin_and_repository() {
         "https://github.com/krazyjakee/etgold/releases/tag/v1.2.3"
     );
     let gitea = Releases::from_url("http://10.0.0.2:3030/owner/repo", "0.1.0").unwrap();
-    assert_eq!(gitea.latest_page(), "http://10.0.0.2:3030/owner/repo/releases/latest");
+    assert_eq!(
+        gitea.latest_page(),
+        "http://10.0.0.2:3030/owner/repo/releases/latest"
+    );
     let prefixed = Releases::from_url("http://127.0.0.1:9/git/o/r", "0.1.0").unwrap();
     assert_eq!(
         prefixed.asset_url(Version::parse("1.0.0").unwrap(), CHECKSUMS_ASSET),
@@ -155,7 +167,10 @@ fn checksum_manifests_are_parsed_strictly() {
         parse_checksums(sums.as_bytes(), "etgold-linux-x86_64.tgz").unwrap(),
         hash
     );
-    assert_eq!(parse_checksums(sums.as_bytes(), "setup.exe").unwrap(), other);
+    assert_eq!(
+        parse_checksums(sums.as_bytes(), "setup.exe").unwrap(),
+        other
+    );
     assert!(parse_checksums(sums.as_bytes(), "etgold-macos-aarch64.zip").is_err());
     assert!(parse_checksums(b"nonsense", "x").is_err());
     assert!(parse_checksums(b"abc  x\n", "x").is_err(), "short hash");
@@ -272,7 +287,7 @@ fn refuses_unsafe_archives() {
         );
     }
     // Links are never written.
-    for kind in [b'1', b'2', b'3', b'4', b'6'] {
+    for kind in *b"12346" {
         let records = tar_records(&[("etgold", kind, 0o777, b"")]);
         assert!(archive::tar_gz(&records, &limits).is_err(), "{kind}");
     }
@@ -305,11 +320,8 @@ fn archive_limits_are_enforced() {
     let big = vec![0u8; 128 * 1024];
     assert!(archive::tar_gz(&tar_gz(&[("etgold", 0o755, &big)]), &small).is_err());
     assert!(archive::zip(&zip_of(&[("etgold.exe", 0o644, &big)]), &small).is_err());
-    let three: [(&str, u32, &[u8]); 3] = [
-        ("a", 0o644, b"1"),
-        ("b", 0o644, b"2"),
-        ("c", 0o644, b"3"),
-    ];
+    let three: [(&str, u32, &[u8]); 3] =
+        [("a", 0o644, b"1"), ("b", 0o644, b"2"), ("c", 0o644, b"3")];
     assert!(archive::tar_gz(&tar_gz(&three), &small).is_err());
     assert!(archive::zip(&zip_of(&three), &small).is_err());
     assert!(archive::tar_gz(&tar_gz(&three[..2]), &small).is_ok());
@@ -412,7 +424,11 @@ fn swaps_a_whole_app_bundle_and_rolls_back_on_a_bad_signature() {
     let release = entries(&[
         ("ETGold.app/Contents/Info.plist", 0o644, b"plist"),
         ("ETGold.app/Contents/MacOS/etgold", 0o755, b"new"),
-        ("ETGold.app/Contents/_CodeSignature/CodeResources", 0o644, b"seal"),
+        (
+            "ETGold.app/Contents/_CodeSignature/CodeResources",
+            0o644,
+            b"seal",
+        ),
     ]);
 
     // A bundle whose signature fails verification never replaces the installed one.
@@ -421,7 +437,11 @@ fn swaps_a_whole_app_bundle_and_rolls_back_on_a_bad_signature() {
     });
     assert_eq!(refused, Err("bad signature".to_owned()));
     assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "staging removed");
+    assert_eq!(
+        std::fs::read_dir(&folder).unwrap().count(),
+        1,
+        "staging removed"
+    );
 
     let verified = std::cell::RefCell::new(Vec::new());
     install_with(&Target::Bundle(app.clone()), &release, MACOS, &|staged| {
@@ -445,7 +465,11 @@ fn swaps_a_whole_app_bundle_and_rolls_back_on_a_bad_signature() {
         "seal"
     );
     assert!(!app.join("Contents/obsolete").exists());
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "only the app remains");
+    assert_eq!(
+        std::fs::read_dir(&folder).unwrap().count(),
+        1,
+        "only the app remains"
+    );
 
     // Missing Info.plist or a non-bundle layout is refused.
     let bare = entries(&[("ETGold.app/Contents/MacOS/etgold", 0o755, b"x")]);
@@ -484,7 +508,10 @@ fn user_local_installs_swap_the_binary_and_refresh_present_desktop_files() {
         exe: exe.clone(),
         data_home: data.clone(),
     };
-    assert_eq!(plan_in(&exe, &environment), Install::InPlace(target.clone()));
+    assert_eq!(
+        plan_in(&exe, &environment),
+        Install::InPlace(target.clone())
+    );
     let release = entries(&[
         ("etgold-linux-x86_64/etgold", 0o755, b"new"),
         ("etgold-linux-x86_64/LICENSE", 0o644, b"license"),
@@ -505,8 +532,14 @@ fn user_local_installs_swap_the_binary_and_refresh_present_desktop_files() {
         std::fs::read_to_string(data.join("applications/etgold.desktop")).unwrap(),
         format!("[Desktop Entry]\nExec={} %u\n", exe.display())
     );
-    assert!(!bin.join("LICENSE").exists(), "documents stay out of ~/.local/bin");
-    assert!(!data.join("metainfo").exists(), "absent integration is not added");
+    assert!(
+        !bin.join("LICENSE").exists(),
+        "documents stay out of ~/.local/bin"
+    );
+    assert!(
+        !data.join("metainfo").exists(),
+        "absent integration is not added"
+    );
     std::fs::remove_dir_all(home).unwrap();
 }
 

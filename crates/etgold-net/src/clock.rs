@@ -723,8 +723,10 @@ mod tests {
     #[test]
     fn huge_server_frame_time_is_constant_time() {
         // Regression for #174: two snapshots ~1e9 ms apart used to spin ~1e9 iterations.
-        let mut clock = ServerClock::default();
-        clock.sv_frame_time = 1_000_000_007;
+        let mut clock = ServerClock {
+            sv_frame_time: 1_000_000_007,
+            ..ServerClock::default()
+        };
         assert_eq!(clock.find_increment_threshold(16), 1_000_000_006);
         clock.sv_frame_time = i32::MAX;
         assert_eq!(clock.find_increment_threshold(i32::MAX), 0);

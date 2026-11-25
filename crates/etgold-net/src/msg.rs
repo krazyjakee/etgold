@@ -816,7 +816,11 @@ mod tests {
         let mut r = MsgReader::new(&bytes);
         let s = r.read_string().unwrap();
         assert_eq!(s.len(), MAX_STRING_CHARS - 1);
-        assert_eq!(r.read_long().unwrap(), 0x1234_5678, "bitstream must stay in sync");
+        assert_eq!(
+            r.read_long().unwrap(),
+            0x1234_5678,
+            "bitstream must stay in sync"
+        );
 
         let mut w = MsgWriter::new(16_384);
         for _ in 0..(BIG_INFO_STRING + 10) {

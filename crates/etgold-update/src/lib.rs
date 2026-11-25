@@ -218,8 +218,7 @@ impl Releases {
     /// the repository; everything before them is the origin.
     pub fn from_url(url: &str, client_version: &str) -> Result<Self, String> {
         let url = url.trim().trim_end_matches('/');
-        let invalid =
-            || format!("{url} is not a release repository URL (https://host/owner/repo)");
+        let invalid = || format!("{url} is not a release repository URL (https://host/owner/repo)");
         let rest = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"))
@@ -230,13 +229,19 @@ impl Releases {
             return Err(invalid());
         }
         let split = segments.len() - 2;
-        if !segments[split..].iter().all(|segment| valid_segment(segment))
+        if !segments[split..]
+            .iter()
+            .all(|segment| valid_segment(segment))
             || rest.contains(['?', '#', '@', ' '])
         {
             return Err(invalid());
         }
         let origin = format!("{scheme}{}", segments[..split].join("/"));
-        Ok(Self::new(&origin, &segments[split..].join("/"), client_version))
+        Ok(Self::new(
+            &origin,
+            &segments[split..].join("/"),
+            client_version,
+        ))
     }
 
     /// Use `platform`'s assets instead of this build's (tests and cross-platform planning).
@@ -280,7 +285,10 @@ impl Releases {
     /// Where one file of `version` is published.
     #[must_use]
     pub fn asset_url(&self, version: Version, asset: &str) -> String {
-        format!("{}/releases/download/v{version}/{asset}", self.repository_url())
+        format!(
+            "{}/releases/download/v{version}/{asset}",
+            self.repository_url()
+        )
     }
 
     /// The newest published release, or `None` when none can be seen (404, a private

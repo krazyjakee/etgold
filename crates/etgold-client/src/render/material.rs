@@ -2037,7 +2037,9 @@ impl LightgridVariantKey {
         Self::Directional {
             ambient: lin(ambient),
             directed: lin(directed),
-            dir: dir.to_array().map(|c| (c * 127.0).round().clamp(-127.0, 127.0) as i8),
+            dir: dir
+                .to_array()
+                .map(|c| (c * 127.0).round().clamp(-127.0, 127.0) as i8),
         }
     }
 
@@ -2142,12 +2144,15 @@ impl ModelMaterialCache {
     /// Cached [`StandardMaterial`] template for (unscripted) texture `name`.
     #[must_use]
     pub fn standard_template(&self, name: &str) -> Option<Handle<StandardMaterial>> {
-        self.standard_templates.get(&Self::template_key(name)).cloned()
+        self.standard_templates
+            .get(&Self::template_key(name))
+            .cloned()
     }
 
     /// Stores the [`StandardMaterial`] template for texture `name`.
     pub fn insert_standard_template(&mut self, name: &str, handle: Handle<StandardMaterial>) {
-        self.standard_templates.insert(Self::template_key(name), handle);
+        self.standard_templates
+            .insert(Self::template_key(name), handle);
     }
 
     /// Shared lightgrid variant of `template` for `key` (created on first use). Templates that
@@ -3145,7 +3150,10 @@ mod tests {
         let key = Q3EnhancedKey::from(&mat.extension);
         assert_eq!(key.bits, Q3EnhancedKey::SDR_GRADING);
         assert!(q3_receives_lightgrid(&mat));
-        assert_ne!(mat.extension.params.exp_info.z & Q3_META_IS_DYNAMIC_MODEL, 0);
+        assert_ne!(
+            mat.extension.params.exp_info.z & Q3_META_IS_DYNAMIC_MODEL,
+            0
+        );
 
         let enhanced = plain_q3_material(base, &RenderSettings::default());
         assert_eq!(Q3EnhancedKey::from(&enhanced.extension).bits, 0);
@@ -3189,7 +3197,10 @@ mod tests {
         let glow = Q3StageAnimation::new(plan.layers[0], Vec::new());
         assert!(glow.has_wave());
         assert!(!glow.has_cpu_wave());
-        assert!(!glow.is_animated(), "GPU waves never mutate the material asset");
+        assert!(
+            !glow.is_animated(),
+            "GPU waves never mutate the material asset"
+        );
         let noise = Q3StageAnimation {
             rgb_gen: RgbGen::Wave(WaveForm {
                 func: WaveFunc::Noise,
@@ -3294,7 +3305,12 @@ mod tests {
                     "base {base:?}: old {old:?} new {new:?}"
                 );
                 // Classic reuses the gamma composite instead of re-encoding the decoded one.
-                assert!((srgb_encode(new.truncate()) - g.truncate()).abs().max_element() < 1e-4);
+                assert!(
+                    (srgb_encode(new.truncate()) - g.truncate())
+                        .abs()
+                        .max_element()
+                        < 1e-4
+                );
             }
         }
     }
@@ -3324,7 +3340,10 @@ mod tests {
         // Templates are shared across models / LODs (case-insensitive shader names).
         let template = q3.add(build_test_material(body, false, &settings));
         cache.insert_q3_template("models/test/body", template.clone());
-        assert_eq!(cache.q3_template("Models\\Test\\Body "), Some(template.clone()));
+        assert_eq!(
+            cache.q3_template("Models\\Test\\Body "),
+            Some(template.clone())
+        );
         assert!(cache.q3_template("models/test/head").is_none());
 
         // Instances in the same lightgrid bucket share one variant handle.
@@ -3375,7 +3394,10 @@ mod tests {
         );
         let lit = cache.q3_variant(&template, dir_key, &mut q3, &mut anims);
         let lit_mat = q3.get(&lit).expect("directional variant");
-        assert_ne!(lit_mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert_ne!(
+            lit_mat.extension.params.exp_info.x & Q3_EXP_DIR_LIGHTGRID,
+            0
+        );
         assert!((lit_mat.extension.params.exp_lg_directed.x - 0.9).abs() < 1e-2);
 
         // Additive / fullbright templates are never cloned.
@@ -3399,7 +3421,11 @@ mod tests {
         // Variants nobody references any more are pruned; referenced ones survive.
         drop((b, dark, lit, s2));
         cache.prune_unused_variants();
-        assert_eq!(cache.variant_count(), 2, "`a` and `s1` are still referenced");
+        assert_eq!(
+            cache.variant_count(),
+            2,
+            "`a` and `s1` are still referenced"
+        );
         drop((a, s1));
         cache.prune_unused_variants();
         assert_eq!(cache.variant_count(), 0);

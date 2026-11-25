@@ -2148,9 +2148,10 @@ mod tests {
             count_with::<ActiveSmokePlume>(&mut app),
             MAX_ACTIVE_SMOKE_PLUMES
         );
-        let mut plumes = app
-            .world_mut()
-            .query::<(&ActiveSmokePlume, Option<&crate::render::bsp_loader::PvsCluster>)>();
+        let mut plumes = app.world_mut().query::<(
+            &ActiveSmokePlume,
+            Option<&crate::render::bsp_loader::PvsCluster>,
+        )>();
         for (plume, pvs) in plumes.iter(app.world()) {
             assert!(pvs.is_some(), "smoke plumes spawn with a PvsCluster");
             assert!(

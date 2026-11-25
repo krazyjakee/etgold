@@ -43,8 +43,8 @@ use etgold_net::{
 use etgold_physics::{
     Buttons, CONTENTS_BODY, CONTENTS_SOLID, ClipMap, CompositeWorld, DynamicEntityCollider,
     ENTITYNUM_NONE, EV_FALL_SHORT, EV_FOOTSTEP, MAX_SPRINT_TIME, PW_ADRENALINE, PmoveConfig,
-    PmoveInput, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, SURF_LADDER,
-    WButtons, WeaponState, pmove,
+    PmoveInput, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME,
+    SURF_LADDER, WButtons, WeaponState, pmove,
 };
 use glam::Vec3;
 
@@ -1160,7 +1160,10 @@ fn wire_round_trip_snapshots_keep_optimized_prediction_in_sync() {
             "tick {tick}: only the newest command is simulated"
         );
     }
-    assert!(wrapped_delta, "the pitch clamp produced a negative delta_angles[PITCH]");
+    assert!(
+        wrapped_delta,
+        "the pitch clamp produced a negative delta_angles[PITCH]"
+    );
 }
 
 #[test]
@@ -1283,7 +1286,10 @@ fn diagonal_player_contact_matches_and_never_overlaps() {
         closest = closest.min(dx.hypot(dy));
     }
     assert!(closest < 20.0, "walked into the other player ({closest})");
-    assert!(closest > 17.5, "the 18-unit capsule never overlaps the box ({closest})");
+    assert!(
+        closest > 17.5,
+        "the 18-unit capsule never overlaps the box ({closest})"
+    );
 }
 
 /// Stand still on `mover` (inline model `model`) for 200 ticks under 96 ms latency. The server
@@ -1312,7 +1318,7 @@ fn ride_mover(
     let mut server_ps = initial.clone();
     let mut acked = initial;
     let mut pipe: VecDeque<PlayerState> = VecDeque::new();
-    let entities = vec![mover.clone()];
+    let entities = vec![*mover];
     let frame = |physics_time, cg_time| PredictionFrame {
         physics_time,
         cg_time,
@@ -1378,7 +1384,10 @@ fn ride_mover(
             "[{label}] tick {tick}: prediction error {}",
             predictor.last_prediction_error
         );
-        assert_eq!(predicted.ground_entity_num, mover.number, "[{label}] tick {tick}");
+        assert_eq!(
+            predicted.ground_entity_num, mover.number,
+            "[{label}] tick {tick}"
+        );
     }
     server_ps
 }
@@ -1436,7 +1445,10 @@ fn riding_a_spline_train_has_zero_prediction_error() {
         ..EntityState::default()
     };
     let moved = entity_origin_at(&train, T0 + 1600, &splines);
-    assert!(moved.y > 100.0, "the spline path moves the train: {moved:?}");
+    assert!(
+        moved.y > 100.0,
+        "the spline path moves the train: {moved:?}"
+    );
     let last = ride_mover(
         "spline",
         &cm,
@@ -1445,7 +1457,11 @@ fn riding_a_spline_train_has_zero_prediction_error() {
         &splines,
         Vec3::new(0.0, 0.0, 16.0 + 24.125),
     );
-    assert!(last.origin.y > 100.0, "the train carried the rider: {:?}", last.origin);
+    assert!(
+        last.origin.y > 100.0,
+        "the train carried the rider: {:?}",
+        last.origin
+    );
 }
 
 #[test]
@@ -1477,9 +1493,13 @@ fn riding_a_rotating_platform_turns_the_view_like_the_server() {
         &splines,
         Vec3::new(0.0, 0.0, 16.0 + 24.125),
     );
+    // 1.6 s at 45 degrees a second, but each 8 ms push adds the truncated
+    // `ANGLE2SHORT(amove[YAW])` (65 shorts, not 65.536) to `delta_angles[YAW]` (`g_mover.c`
+    // `G_TryPushingEntity`): 200 * 65 shorts = 71.41 degrees.
+    let expected = 200.0 * (45.0_f32 * 0.008 * 65536.0 / 360.0).trunc() * 360.0 / 65536.0;
     assert!(
-        (last.viewangles.y - 72.0).abs() < 0.5,
-        "1.6 s at 45 degrees a second: {}",
+        (last.viewangles.y - expected).abs() < 0.05,
+        "1.6 s at 45 degrees a second: {} (expected {expected})",
         last.viewangles.y
     );
 }
@@ -1525,7 +1545,10 @@ fn optimize_prediction_matches_full_prediction_with_unrounded_command_times() {
         },
     );
     for (a, b) in full.predicted.iter().zip(&optimized.predicted) {
-        assert_eq!(a, b, "cg_optimizePrediction must not change the predicted state");
+        assert_eq!(
+            a, b,
+            "cg_optimizePrediction must not change the predicted state"
+        );
     }
     assert!(optimized.predictor.stats.num_played_back > 0);
     assert_eq!(optimized.predictor.stats.last_mismatch, 0);
@@ -1584,7 +1607,11 @@ fn differential_multiple_grenade_throws_match() {
     let cmds = attack_cycles(1200, 400, 40, WP_GRENADE_LAUNCHER as u8);
     let run = run_differential("grenades", &cm, initial, &cmds, 10, WEAPON_DIFF);
     let last = run.server.last().expect("ran");
-    assert!(last.ammoclip[4] <= 2, "several grenades thrown: {}", last.ammoclip[4]);
+    assert!(
+        last.ammoclip[4] <= 2,
+        "several grenades thrown: {}",
+        last.ammoclip[4]
+    );
 }
 
 #[test]
@@ -1596,7 +1623,11 @@ fn differential_multiple_rifle_grenades_match() {
     let cmds = attack_cycles(1200, 300, 30, WP_M7 as u8);
     let run = run_differential("rifle_grenades", &cm, initial, &cmds, 10, WEAPON_DIFF);
     let last = run.server.last().expect("ran");
-    assert!(last.ammoclip[38] < 4, "rifle grenades fired: {}", last.ammoclip[38]);
+    assert!(
+        last.ammoclip[38] < 4,
+        "rifle grenades fired: {}",
+        last.ammoclip[38]
+    );
 }
 
 #[test]
@@ -1608,7 +1639,11 @@ fn differential_empty_clip_scoped_rifle_unscope_timing_matches() {
     let initial = armed_with(&[WP_K43, WP_K43_SCOPE], WP_K43_SCOPE, &[(31, 2, 0)]);
     let cmds = attack_cycles(600, 600, 400, WP_K43_SCOPE as u8);
     let run = run_differential("scoped_empty", &cm, initial, &cmds, 10, WEAPON_DIFF);
-    assert_eq!(run.server.last().expect("ran").ammoclip[31], 0, "clip emptied");
+    assert_eq!(
+        run.server.last().expect("ran").ammoclip[31],
+        0,
+        "clip emptied"
+    );
 }
 
 #[test]

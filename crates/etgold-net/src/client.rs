@@ -838,7 +838,11 @@ impl NetClient {
         if self.clock.is_active() {
             return Some(self.clock.server_time());
         }
-        Some(self.snapshot_history.latest().map_or(0, |snap| snap.server_time))
+        Some(
+            self.snapshot_history
+                .latest()
+                .map_or(0, |snap| snap.server_time),
+        )
     }
 
     /// `CL_CheckUserinfo`: replaces the userinfo and, when connected and it changed, queues a
@@ -2723,7 +2727,9 @@ mod tests {
 
         // The dialled server always wins and clears the notice.
         let real = b"\xff\xff\xff\xffchallengeResponse 54321";
-        client.handle_oob(server.local_addr(), real, &mut events).unwrap();
+        client
+            .handle_oob(server.local_addr(), real, &mut events)
+            .unwrap();
         assert_eq!(client.state(), ConnectionState::Connecting);
         assert_eq!(client.challenge(), 54321);
         assert_eq!(client.server_addr(), Some(server.local_addr()));
@@ -2769,10 +2775,12 @@ mod tests {
         assert_eq!(client.challenge(), 777);
         assert!(client.only_visible_clients());
         assert_eq!(client.server_message(), None);
-        assert!(events.contains(&ClientEvent::ChallengeReceived(ChallengeResponse {
-            challenge: 777,
-            only_visible_clients: true,
-        })));
+        assert!(
+            events.contains(&ClientEvent::ChallengeReceived(ChallengeResponse {
+                challenge: 777,
+                only_visible_clients: true,
+            }))
+        );
         // Every later handshake step goes to the new address.
         assert_eq!(recv(&handoff).unwrap().0, b"\xff\xff\xff\xffgetinfo 777");
         assert!(silent(&dialled));
@@ -2825,7 +2833,11 @@ mod tests {
         client.last_packet_recv = stale;
         let mut events = Vec::new();
         // Runt packet.
-        assert!(client.handle_datagram(server, &[1, 2, 3], &mut events).is_err());
+        assert!(
+            client
+                .handle_datagram(server, &[1, 2, 3], &mut events)
+                .is_err()
+        );
         // Out-of-order / duplicate sequence.
         let mut dup = 5u32.to_le_bytes().to_vec();
         dup.extend_from_slice(&[0; 8]);
@@ -2868,7 +2880,11 @@ mod tests {
             .handle_datagram(server.local_addr(), &dgram, &mut events)
             .unwrap();
 
-        assert!(events.iter().any(|e| matches!(e, ClientEvent::Gamestate(_))));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Gamestate(_)))
+        );
         assert!(
             events
                 .iter()
@@ -2937,7 +2953,10 @@ mod tests {
         };
         let legacy = build(ProtocolProfile::EtLegacy);
         let vanilla = build(ProtocolProfile::Et260b);
-        assert_ne!(legacy, vanilla, "the usercmd key must depend on high-ASCII stripping");
+        assert_ne!(
+            legacy, vanilla,
+            "the usercmd key must depend on high-ASCII stripping"
+        );
     }
 
     #[test]
@@ -2982,7 +3001,11 @@ mod tests {
         };
         assert_eq!(packet, expected(raw));
         let lossy = String::from_utf8_lossy(raw).into_owned();
-        assert_ne!(packet, expected(lossy.as_bytes()), "U+FFFD would desync the keys");
+        assert_ne!(
+            packet,
+            expected(lossy.as_bytes()),
+            "U+FFFD would desync the keys"
+        );
     }
 
     #[test]
@@ -3014,7 +3037,11 @@ mod tests {
     fn primed_client_stamps_usercmds_before_the_clock_starts() {
         let server = SocketAddr::from(([127, 0, 0, 1], 27960));
         let mut client = connected_client(server, ConnectionState::Connected);
-        assert_eq!(client.usercmd_server_time(), None, "no usercmds before the gamestate");
+        assert_eq!(
+            client.usercmd_server_time(),
+            None,
+            "no usercmds before the gamestate"
+        );
 
         // ET:Legacy sends a primed client no snapshot until its first usercmd (#225).
         client.state = ConnectionState::Primed;
@@ -3114,7 +3141,10 @@ mod tests {
         assert_eq!(client.state(), ConnectionState::Connecting);
         assert!(client.awaiting_server_info());
         assert_eq!(events.len(), 1);
-        assert!(matches!(events[0], ClientEvent::Oob(OobPacket::InfoResponse(_))));
+        assert!(matches!(
+            events[0],
+            ClientEvent::Oob(OobPacket::InfoResponse(_))
+        ));
         assert!(silent(&server), "no connect on a stranger's info");
 
         // ...while the real server's reply picks the profile and sends `connect`.
@@ -3170,7 +3200,9 @@ mod tests {
         });
 
         let mut events = Vec::new();
-        client.handle_datagram(stranger, &dgram, &mut events).unwrap();
+        client
+            .handle_datagram(stranger, &dgram, &mut events)
+            .unwrap();
         assert!(events.is_empty());
         assert_eq!(client.last_packet_recv, stale);
         assert_eq!(client.netchan().map(|c| c.incoming_sequence), Some(0));

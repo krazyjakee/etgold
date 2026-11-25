@@ -568,7 +568,10 @@ mod tests {
             .resource_mut::<InputState>()
             .capture_gameplay_input = true;
         assert!(active(&mut app, true));
-        assert!(!active(&mut app, false), "only shoutcasters follow with F-keys");
+        assert!(
+            !active(&mut app, false),
+            "only shoutcasters follow with F-keys"
+        );
         app.world_mut().resource_mut::<QuickMessageMenu>().open = Some("main".to_owned());
         assert!(!active(&mut app, true));
     }

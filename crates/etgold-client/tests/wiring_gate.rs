@@ -503,7 +503,10 @@ fn cgame_files() -> Vec<SourceFile> {
 
 /// The variant is named in `file`: qualified, via an alias, or bare after a glob/brace import.
 fn names_variant(file: &SourceFile, enum_name: &str, variant: &str) -> bool {
-    if has_token(&file.compact, &format!("{enum_name}::{variant}")) {
+    // `compact` drops whitespace, so `let Enum::Variant { .. }` becomes `letEnum::Variant`;
+    // check the whitespace-preserving code too.
+    let qualified = format!("{enum_name}::{variant}");
+    if has_token(&file.compact, &qualified) || has_token(&file.code, &qualified) {
         return true;
     }
     // `use ...::CGameRenderEvent as Re;`

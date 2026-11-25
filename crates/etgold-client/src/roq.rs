@@ -459,7 +459,10 @@ impl RoqDecoder {
         // frame is only copied where a truncated chunk stopped early, which degrades cleanly
         // instead of leaving stale/black blocks.
         let mut done = 0usize;
-        if self.decode_vq_blocks(start, end, chunk_arg, &mut done).is_some() {
+        if self
+            .decode_vq_blocks(start, end, chunk_arg, &mut done)
+            .is_some()
+        {
             return;
         }
         let (width, height) = (self.width, self.height);

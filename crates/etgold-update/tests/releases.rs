@@ -61,10 +61,7 @@ fn serve(routes: Vec<Route>) -> String {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!(
-        "etgold-update-it-{name}-{}",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("etgold-update-it-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).unwrap();
     path
@@ -134,7 +131,9 @@ fn wait_for(updater: &Updater, done: impl Fn(&Phase) -> bool) -> Phase {
 
 #[test]
 fn latest_reads_the_tag_redirect_and_treats_404_and_non_tags_as_none() {
-    let origin = serve(vec![redirect_to("https://github.com/o/r/releases/tag/v9.9.9")]);
+    let origin = serve(vec![redirect_to(
+        "https://github.com/o/r/releases/tag/v9.9.9",
+    )]);
     let releases = Releases::new(&origin, "o/r", "0.1.0");
     assert_eq!(releases.latest(), Ok(Some(v("9.9.9"))));
 
@@ -151,7 +150,9 @@ fn latest_reads_the_tag_redirect_and_treats_404_and_non_tags_as_none() {
     assert_eq!(Releases::new(&missing, "o/r", "0.1.0").latest(), Ok(None));
     let listing = serve(vec![redirect_to("https://github.com/o/r/releases")]);
     assert_eq!(Releases::new(&listing, "o/r", "0.1.0").latest(), Ok(None));
-    let pre = serve(vec![redirect_to("https://github.com/o/r/releases/tag/v2.0.0-rc1")]);
+    let pre = serve(vec![redirect_to(
+        "https://github.com/o/r/releases/tag/v2.0.0-rc1",
+    )]);
     assert_eq!(Releases::new(&pre, "o/r", "0.1.0").latest(), Ok(None));
 
     // Server errors are reported.
@@ -177,7 +178,13 @@ fn downloads_are_verified_against_sha256sums_before_unpacking() {
     let asset = LINUX.archive_asset();
     let origin = serve(vec![
         download("9.9.9", &asset, archive.clone()),
-        sums("9.9.9", &[("other.zip", b"x".as_slice()), (asset.as_str(), archive.as_slice())]),
+        sums(
+            "9.9.9",
+            &[
+                ("other.zip", b"x".as_slice()),
+                (asset.as_str(), archive.as_slice()),
+            ],
+        ),
     ]);
     let releases = Releases::new(&origin, "o/r", "0.1.0").with_platform(Some(LINUX));
     let cancel = AtomicBool::new(false);
@@ -341,8 +348,7 @@ fn a_session_checks_downloads_and_swaps_a_portable_install() {
         ..Environment::default()
     };
     let releases = Releases::new(&origin, "o/r", "0.1.0").with_platform(Some(LINUX));
-    let updater =
-        Updater::new(releases, "0.1.0").with_install_context(exe.clone(), environment);
+    let updater = Updater::new(releases, "0.1.0").with_install_context(exe.clone(), environment);
 
     assert!(updater.check());
     let phase = wait_for(&updater, |phase| !phase.is_busy());
@@ -383,7 +389,9 @@ fn a_session_checks_downloads_and_swaps_a_portable_install() {
 #[test]
 fn a_session_reports_up_to_date_failures_and_manual_installs() {
     // Up to date.
-    let same = serve(vec![redirect_to("https://github.com/o/r/releases/tag/v0.1.0")]);
+    let same = serve(vec![redirect_to(
+        "https://github.com/o/r/releases/tag/v0.1.0",
+    )]);
     let updater = Updater::new(Releases::new(&same, "o/r", "0.1.0"), "0.1.0");
     assert!(updater.check());
     assert_eq!(
@@ -401,7 +409,9 @@ fn a_session_reports_up_to_date_failures_and_manual_installs() {
     );
 
     // A managed install is offered the release page only, and never downloads.
-    let newer = serve(vec![redirect_to("https://github.com/o/r/releases/tag/v1.0.0")]);
+    let newer = serve(vec![redirect_to(
+        "https://github.com/o/r/releases/tag/v1.0.0",
+    )]);
     let environment = Environment {
         platform: Some(LINUX),
         ..Environment::default()
@@ -411,7 +421,13 @@ fn a_session_reports_up_to_date_failures_and_manual_installs() {
     assert!(updater.check());
     let phase = wait_for(&updater, |phase| !phase.is_busy());
     assert!(
-        matches!(&phase, Phase::Available { install: Install::Manual(_), .. }),
+        matches!(
+            &phase,
+            Phase::Available {
+                install: Install::Manual(_),
+                ..
+            }
+        ),
         "{phase:?}"
     );
     assert!(!updater.download());

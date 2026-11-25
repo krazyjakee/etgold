@@ -1948,7 +1948,7 @@ pub struct HudBitmapGlyph;
 /// Rebuilds [`HudBitmapLabel`] glyph quads from the VFS `ariblk_27` atlas and toggles the TTF
 /// twins (bundled font) when the glyph font is unavailable. Glyph children are pooled
 /// ([`HudBitmapGlyph`]) and updated in place.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_hud_bitmap_text_system(
     mut commands: Commands,
     fonts: Res<EtVfsFonts>,
@@ -1956,7 +1956,12 @@ pub fn update_hud_bitmap_text_system(
     viewport: Res<HudViewport>,
     ui_scale: Res<UiScale>,
     mut labels: Query<
-        (Entity, Ref<HudBitmapLabel>, &mut Visibility, Option<&Children>),
+        (
+            Entity,
+            Ref<HudBitmapLabel>,
+            &mut Visibility,
+            Option<&Children>,
+        ),
         (Without<HudBitmapTwin>, Without<HudBitmapGlyph>),
     >,
     mut twins: Query<
@@ -2540,7 +2545,10 @@ mod tests {
         hud.crosshair.hitmarker_alpha = 1.0;
         hud.center_print = Some("hello".to_owned());
         hud.center_print_ttl = 1.0;
-        assert!(!decay_hud_timers(&mut hud, 0.1), "plain decay is not a HUD change");
+        assert!(
+            !decay_hud_timers(&mut hud, 0.1),
+            "plain decay is not a HUD change"
+        );
         assert!(hud.crosshair.hitmarker_alpha < 1.0);
         assert!(decay_hud_timers(&mut hud, 1.0), "centre print cleared");
         assert!(hud.center_print.is_none());

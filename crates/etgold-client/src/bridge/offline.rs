@@ -260,7 +260,10 @@ fn spawn_player_state(
         if let Some(free) = unstick(clip, origin) {
             ps.origin = free;
         } else {
-            warn!(?origin, "offline spawn point is inside solid; enabling noclip");
+            warn!(
+                ?origin,
+                "offline spawn point is inside solid; enabling noclip"
+            );
             *noclip = true;
         }
     }
@@ -426,8 +429,7 @@ fn drive_player(
         set_view_angles(&mut player.ps, angles, cmd.angles);
     }
 
-    let paused =
-        screen.is_some_and(|s| *s != UiScreen::InGame) || !input.capture_gameplay_input;
+    let paused = screen.is_some_and(|s| *s != UiScreen::InGame) || !input.capture_gameplay_input;
     if paused {
         // Menus and the console pause the local game (`cl_paused`).
         player.ps.command_time = cmd.server_time;
@@ -722,7 +724,11 @@ mod tests {
         key(&mut app, KeyCode::KeyI, "i", true);
         run(&mut app, 60);
         let walking = ps(&app);
-        assert!(walking.origin.x > 50.0, "+forward must walk: {:?}", walking.origin);
+        assert!(
+            walking.origin.x > 50.0,
+            "+forward must walk: {:?}",
+            walking.origin
+        );
 
         run(&mut app, 200);
         let blocked = ps(&app);
@@ -804,7 +810,12 @@ mod tests {
             .resource_mut::<OfflinePlayer>()
             .start(MAP, false, resident);
         run(&mut app, 3);
-        assert!(app.world().resource::<OfflinePlayer>().player_state().is_none());
+        assert!(
+            app.world()
+                .resource::<OfflinePlayer>()
+                .player_state()
+                .is_none()
+        );
         assert!(!app.world().resource::<OfflinePlayer>().drives_camera());
 
         let reloaded = Arc::new(floor_and_wall());
@@ -814,7 +825,10 @@ mod tests {
         app.update();
         assert!(app.world().resource::<OfflinePlayer>().drives_camera());
 
-        app.world_mut().resource_mut::<ClientGameSession>().link.phase = LinkPhase::Handshake;
+        app.world_mut()
+            .resource_mut::<ClientGameSession>()
+            .link
+            .phase = LinkPhase::Handshake;
         app.update();
         let offline = app.world().resource::<OfflinePlayer>();
         assert!(!offline.is_active());
@@ -831,7 +845,13 @@ mod tests {
         let t = Transform::from_translation(et_to_bevy_pos(glam::Vec3::new(10.0, 20.0, 70.0)))
             .with_rotation(et_angles_to_bevy_quat(glam::Vec3::new(15.0, 90.0, 0.0)));
         let (o, a) = player_from_camera(&t, 40);
-        assert!((o - glam::Vec3::new(10.0, 20.0, 30.0)).length() < 1e-3, "{o:?}");
-        assert!((a.x - 15.0).abs() < 1e-2 && (a.y - 90.0).abs() < 1e-2, "{a:?}");
+        assert!(
+            (o - glam::Vec3::new(10.0, 20.0, 30.0)).length() < 1e-3,
+            "{o:?}"
+        );
+        assert!(
+            (a.x - 15.0).abs() < 1e-2 && (a.y - 90.0).abs() < 1e-2,
+            "{a:?}"
+        );
     }
 }

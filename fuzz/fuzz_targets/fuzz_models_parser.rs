@@ -1,8 +1,8 @@
 #![no_main]
 
 use etgold_models::{
-    AnimGroup, AnimationTable, CharacterDef, MD3_MAGIC, MDM_MAGIC, MDS_MAGIC, MDX_MAGIC, Md3Model,
-    MdmModel, MdsModel, MdxSkeleton, SkinMapping, TAG_MAGIC, TAG_MAGIC_WET, TagFile,
+    AnimGroup, AnimationTable, CharacterDef, Md3Model, MdmModel, MdsModel, MdxSkeleton,
+    SkinMapping, TagFile, MD3_MAGIC, MDM_MAGIC, MDS_MAGIC, MDX_MAGIC, TAG_MAGIC, TAG_MAGIC_WET,
 };
 use glam::Vec3;
 use libfuzzer_sys::fuzz_target;
@@ -43,7 +43,7 @@ fn fuzz_mdm(bytes: &[u8]) {
         if let Some(surface) = model.surfaces.first() {
             let _ = model.lod_vertex_count(surface, 0.5);
             for vert in surface.vertices.iter().take(16) {
-                let _ = vert.top_four_weights();
+                let _ = surface.top_four_weights(vert);
             }
         }
     }

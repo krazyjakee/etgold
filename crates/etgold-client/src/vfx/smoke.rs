@@ -519,7 +519,10 @@ mod tests {
         let emitting = |app: &App| app.world().get::<EffectSpawner>(plume).unwrap().active;
 
         app.update();
-        assert!(!emitting(&app), "no new puffs behind an opaque menu / cinematic");
+        assert!(
+            !emitting(&app),
+            "no new puffs behind an opaque menu / cinematic"
+        );
 
         app.insert_resource(WorldViewOcclusion::with_occluded(false));
         app.update();

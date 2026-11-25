@@ -174,11 +174,15 @@ pub fn read_etkey_guid(path: &Path) -> Option<String> {
 fn read_etkey_file(path: &Path) -> io::Result<Vec<u8>> {
     let file = fs::File::open(path)?;
     let mut bytes = Vec::with_capacity(ETKEY_SIZE);
-    file.take(ETKEY_MAX_FILE_SIZE as u64 + 1).read_to_end(&mut bytes)?;
+    file.take(ETKEY_MAX_FILE_SIZE as u64 + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > ETKEY_MAX_FILE_SIZE {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("{} is larger than {ETKEY_MAX_FILE_SIZE} bytes", path.display()),
+            format!(
+                "{} is larger than {ETKEY_MAX_FILE_SIZE} bytes",
+                path.display()
+            ),
         ));
     }
     Ok(bytes)

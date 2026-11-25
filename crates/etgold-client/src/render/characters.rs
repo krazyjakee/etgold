@@ -1204,7 +1204,10 @@ mod tests {
             assert!(n <= FRAMES / 3, "far / shadow-only: {n}");
         }
         let total: u32 = reskins.iter().sum();
-        assert!(total <= 20 * FRAMES, "{total} mesh updates in {FRAMES} frames");
+        assert!(
+            total <= 20 * FRAMES,
+            "{total} mesh updates in {FRAMES} frames"
+        );
     }
 
     #[test]
@@ -1221,7 +1224,10 @@ mod tests {
             let steps = view.backlerp_steps();
             assert!((200..=1000).contains(&verts), "{dist}: {verts}");
             assert!(verts <= prev_verts, "LOD must not increase with distance");
-            assert!(steps <= prev_steps, "update rate must not increase with distance");
+            assert!(
+                steps <= prev_steps,
+                "update rate must not increase with distance"
+            );
             prev_verts = verts;
             prev_steps = steps;
         }

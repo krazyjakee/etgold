@@ -59,7 +59,11 @@ impl MirrorSettings {
     pub fn from_cvars(cvars: &CvarRegistry) -> Self {
         Self {
             enabled: cvars.get_i32("cl_mirrorFallback").unwrap_or(1) != 0,
-            urls: parse_mirror_urls(cvars.get_str("cl_mirrorURLs").unwrap_or(DEFAULT_MIRROR_URLS)),
+            urls: parse_mirror_urls(
+                cvars
+                    .get_str("cl_mirrorURLs")
+                    .unwrap_or(DEFAULT_MIRROR_URLS),
+            ),
         }
     }
 
@@ -295,7 +299,8 @@ impl DownloadHistory {
 
     /// The batch finished: the caller remounts the VFS with every installed pak.
     fn mark_mounted(&mut self) {
-        self.mounted.extend(self.unmounted.drain(..).map(|(name, _)| name));
+        self.mounted
+            .extend(self.unmounted.drain(..).map(|(name, _)| name));
     }
 }
 
@@ -981,7 +986,9 @@ fn run_mirror_job(
             return Err(fail(failure_message(remote, &VfsError::DownloadCancelled)));
         }
         if Instant::now() >= deadline {
-            return Err(fail(format!("Mirror indices for {remote} did not load in time")));
+            return Err(fail(format!(
+                "Mirror indices for {remote} did not load in time"
+            )));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
@@ -1042,10 +1049,8 @@ mod tests {
 
     /// Isolated temporary `fs_homepath` for one test.
     fn temp_home(label: &str) -> PathBuf {
-        let home = std::env::temp_dir().join(format!(
-            "etgold-dl-test-{label}-{}",
-            std::process::id()
-        ));
+        let home =
+            std::env::temp_dir().join(format!("etgold-dl-test-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         home
     }
@@ -1113,10 +1118,20 @@ mod tests {
 
     #[test]
     fn id_paks_cover_pak0_to_pak2_and_mp_bin_only() {
-        for stock in ["etmain/pak0", "etmain/PAK2", "etmain/mp_bin", "ETMAIN/MP_BIN"] {
+        for stock in [
+            "etmain/pak0",
+            "etmain/PAK2",
+            "etmain/mp_bin",
+            "ETMAIN/MP_BIN",
+        ] {
             assert!(is_id_pak(stock), "{stock} must never be downloaded");
         }
-        for custom in ["etmain/pak3", "etmain/pak10", "legacy/pak0", "etmain/mp_bin2"] {
+        for custom in [
+            "etmain/pak3",
+            "etmain/pak10",
+            "legacy/pak0",
+            "etmain/mp_bin2",
+        ] {
             assert!(!is_id_pak(custom), "{custom} is a normal pak");
         }
         let refs = vec![

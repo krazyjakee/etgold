@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::classes::{
-    ClassChargeConfig, ClassSpecificState, ClassStateUpdate, PlayerClass, Team,
-    primary_weapons_for,
+    ClassChargeConfig, ClassSpecificState, ClassStateUpdate, PlayerClass, Team, primary_weapons_for,
 };
 use crate::engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
@@ -26,8 +25,8 @@ use crate::engine_api::{
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
 use crate::items::{ItemType, item_by_index};
-use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
+use crate::locations::{LOC_TCHAT, MapLocations};
 use crate::objectives::{
     ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring, DlightStyle,
     FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo,
@@ -2624,7 +2623,10 @@ mod tests {
         );
         assert_eq!((charge.fieldops, charge.covertops), (45_000, 33_000));
         assert_eq!(rt.prediction.local_tag_parent, Some(120));
-        assert_eq!(rt.state.tag_names.get(&3).map(String::as_str), Some("tag_player"));
+        assert_eq!(
+            rt.state.tag_names.get(&3).map(String::as_str),
+            Some("tag_player")
+        );
 
         // Axis uses the `x` keys; spectators keep the last playing team's times.
         ps.persistant[PERS_TEAM] = 1;
@@ -2725,7 +2727,10 @@ mod tests {
         // The fade moves 100 ms / 1000 ms toward black each frame until it ends at 3000.
         assert!((fade(&out).expect("fade") - 0.1).abs() < 1e-4);
         let out = frame(&mut rt, 2550);
-        assert!(light(&out).expect("light").2 < intensity, "the style animates");
+        assert!(
+            light(&out).expect("light").2 < intensity,
+            "the style animates"
+        );
         assert!((fade(&out).expect("fade") - 0.2).abs() < 1e-4);
         assert_eq!(fade(&frame(&mut rt, 3001)), Some(1.0));
 
@@ -2757,7 +2762,10 @@ mod tests {
         };
         rt.update_cvars(&cvars);
         assert!(rt.prediction.pmove_config.pmove_fixed);
-        assert_eq!(rt.prediction.pmove_config.pmove_msec, 33, "clamped to 8..=33");
+        assert_eq!(
+            rt.prediction.pmove_config.pmove_msec, 33,
+            "clamped to 8..=33"
+        );
         assert_eq!(rt.prediction.error_decay_ms, 250);
         assert!(rt.prediction.config.optimize_prediction);
         assert!(rt.prediction.config.no_predict);

@@ -32,7 +32,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
-use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowPosition, WindowResolution};
+use bevy::window::{
+    MonitorSelection, PresentMode, PrimaryWindow, WindowPosition, WindowResolution,
+};
 use etgold_cgame::{GameStateKind, PlayerInfo, Team as CgTeam};
 use etgold_vfs::VfsConfig;
 use tracing::{info, warn};

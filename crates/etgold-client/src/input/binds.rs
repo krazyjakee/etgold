@@ -899,7 +899,10 @@ mod tests {
         assert_eq!(say, r#"say "hello; world""#);
         assert_eq!(split_command_text(&say), vec![say.as_str()]);
         // A single quoted argument is still a compound bind.
-        assert_eq!(console(r#"bind w "+forward; +sprint""#), "+forward; +sprint");
+        assert_eq!(
+            console(r#"bind w "+forward; +sprint""#),
+            "+forward; +sprint"
+        );
         assert_eq!(console("bind x weaponbank 3"), "weaponbank 3");
 
         let mut table = KeyBindTable::empty();

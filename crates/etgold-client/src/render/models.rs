@@ -804,7 +804,9 @@ mod tests {
             glam::Vec3::new(4.0, 5.0, 6.0),
         ];
         let normals = [glam::Vec3::X, glam::Vec3::Y];
-        assert!(update_bevy_mesh_skinned_prefix_in_place(&mut mesh, &positions, &normals));
+        assert!(update_bevy_mesh_skinned_prefix_in_place(
+            &mut mesh, &positions, &normals
+        ));
 
         let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -824,8 +826,14 @@ mod tests {
 
         // Inputs longer than the mesh (or mismatched) are rejected.
         let too_many = [glam::Vec3::ZERO; 5];
-        assert!(!update_bevy_mesh_skinned_prefix_in_place(&mut mesh, &too_many, &too_many));
-        assert!(!update_bevy_mesh_skinned_prefix_in_place(&mut mesh, &positions, &normals[..1]));
+        assert!(!update_bevy_mesh_skinned_prefix_in_place(
+            &mut mesh, &too_many, &too_many
+        ));
+        assert!(!update_bevy_mesh_skinned_prefix_in_place(
+            &mut mesh,
+            &positions,
+            &normals[..1]
+        ));
     }
 
     #[test]
@@ -940,6 +948,7 @@ mod tests {
             {
                 {
                     map models/players/body.tga
+                    rgbGen lightingDiffuse
                 }
             }
             "#,

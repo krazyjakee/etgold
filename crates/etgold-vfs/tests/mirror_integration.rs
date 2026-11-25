@@ -181,7 +181,11 @@ fn index_round_trips_through_tsv_and_gzip_deterministically() {
     assert!(tsv.starts_with(&format!("{MIRROR_INDEX_HEADER}\n")));
     assert_eq!(MirrorIndex::parse(tsv.as_bytes()).unwrap(), index);
     let gz = index.to_tsv_gz().unwrap();
-    assert_eq!(gz, index.to_tsv_gz().unwrap(), "gzip output is deterministic");
+    assert_eq!(
+        gz,
+        index.to_tsv_gz().unwrap(),
+        "gzip output is deterministic"
+    );
     assert_eq!(MirrorIndex::parse(&gz).unwrap(), index);
 }
 
@@ -488,7 +492,10 @@ fn noise(len: usize) -> Vec<u8> {
 /// A pak whose stored entries compress well, like many community maps.
 fn compressible_pk3() -> Vec<u8> {
     let filler = vec![b'x'; 64 * 1024];
-    pk3_bytes(&[("maps/enc.bsp", &filler[..]), ("scripts/enc.arena", b"arena")])
+    pk3_bytes(&[
+        ("maps/enc.bsp", &filler[..]),
+        ("scripts/enc.arena", b"arena"),
+    ])
 }
 
 fn fetch(
@@ -518,7 +525,11 @@ fn v1_indexes_load_unchanged_and_identity_records_stay_v1() {
     assert_eq!(entry.encoding, MirrorEncoding::Identity);
     assert_eq!(entry.transfer_size, None);
     assert_eq!(entry.object_name(), format!("{a}.pk3"));
-    assert_eq!(index.to_tsv(), v1, "identity records are written exactly as in v1");
+    assert_eq!(
+        index.to_tsv(),
+        v1,
+        "identity records are written exactly as in v1"
+    );
 }
 
 #[test]
@@ -683,7 +694,11 @@ fn http_content_encoding_is_decoded_exactly_once() {
     let gzip_header = [("Content-Encoding", "gzip")];
     let cases: Vec<(&str, &MirrorEntry, Vec<u8>)> = vec![
         // On-the-fly compression of an identity object.
-        ("identity_gzip", &plain, http_response("200 OK", &gzip_header, &gz)),
+        (
+            "identity_gzip",
+            &plain,
+            http_response("200 OK", &gzip_header, &gz),
+        ),
         (
             "identity_zstd",
             &plain,
@@ -696,7 +711,11 @@ fn http_content_encoding_is_decoded_exactly_once() {
             http_response("200 OK", &gzip_header, &gzip(&gz)),
         ),
         // A `.pk3.gz` object served with `Content-Encoding: gzip` (Apache `AddEncoding`).
-        ("gz_as_coding", &gz_entry, http_response("200 OK", &gzip_header, &gz)),
+        (
+            "gz_as_coding",
+            &gz_entry,
+            http_response("200 OK", &gzip_header, &gz),
+        ),
     ];
     let mut responses: Vec<Vec<u8>> = cases.iter().map(|(_, _, r)| r.clone()).collect();
     responses.push(http_response("200 OK", &[("Content-Encoding", "br")], b"x"));
@@ -774,7 +793,10 @@ fn decompression_bombs_and_size_violations_are_rejected() {
     assert_nothing_installed(&home, "etmain/bomb.pk3");
 
     let err = fetch(&downloader, &base, &oversized, "etmain/big.pk3", &home).unwrap_err();
-    assert!(matches!(err, VfsError::DownloadTooLarge { limit: 1000, .. }), "{err}");
+    assert!(
+        matches!(err, VfsError::DownloadTooLarge { limit: 1000, .. }),
+        "{err}"
+    );
     assert_nothing_installed(&home, "etmain/big.pk3");
 
     let err = fetch(&downloader, &base, &short, "etmain/short.pk3", &home).unwrap_err();
@@ -804,7 +826,9 @@ fn zip_wrappers_are_unwrapped_or_rejected() {
         let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
         writer.start_file("wrap.pk3", opts).unwrap();
         writer.write_all(&payload).unwrap();
-        writer.add_symlink("readme.txt", "/etc/passwd", opts).unwrap();
+        writer
+            .add_symlink("readme.txt", "/etc/passwd", opts)
+            .unwrap();
         writer.finish().unwrap();
         cursor.into_inner()
     };
@@ -819,7 +843,11 @@ fn zip_wrappers_are_unwrapped_or_rejected() {
             pk3_bytes(&[("README.txt", b"read me"), ("dir/wrap.pk3", &payload[..])]),
             true,
         ),
-        ("traversal", pk3_bytes(&[("../wrap.pk3", &payload[..])]), false),
+        (
+            "traversal",
+            pk3_bytes(&[("../wrap.pk3", &payload[..])]),
+            false,
+        ),
         ("symlink", symlinked, false),
         (
             "two_paks",
@@ -851,7 +879,10 @@ fn zip_wrappers_are_unwrapped_or_rejected() {
             assert_eq!(fs::read(path).unwrap(), payload, "{label}");
         } else {
             let err = result.unwrap_err();
-            assert!(matches!(err, VfsError::CompressedObject(_)), "{label}: {err}");
+            assert!(
+                matches!(err, VfsError::CompressedObject(_)),
+                "{label}: {err}"
+            );
             assert_nothing_installed(&home, &local);
         }
     }

@@ -1932,7 +1932,10 @@ mod tests {
                 .run_system_once(|gate: GameplayKeyGate| gate.keys_free())
                 .unwrap()
         };
-        assert!(!free(&mut app), "uncaptured (menu / console) keys are not free");
+        assert!(
+            !free(&mut app),
+            "uncaptured (menu / console) keys are not free"
+        );
         app.world_mut()
             .resource_mut::<InputState>()
             .capture_gameplay_input = true;
