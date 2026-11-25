@@ -1,7 +1,11 @@
 //! Audio mixing buses (`Master`, `Effects`, `Music`, `Voice`, `Ui`), linear/dB gain math,
 //! and Firewheel `bevy_seedling` bus/pool routing.
 
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
 use bevy::prelude::*;
+use bevy_seedling::firewheel::sample_resource::{SampleResource, SampleResourceInfo};
 use bevy_seedling::prelude::{
     Connect, MainBus, NodeLabel, PoolLabel, SamplerPool, SpatialBasicNode,
     Volume as SeedlingVolume, VolumeNode,
@@ -9,8 +13,12 @@ use bevy_seedling::prelude::{
 use bevy_seedling::sample_effects;
 use serde::{Deserialize, Serialize};
 
+use crate::audio::stream::StreamedWav;
+
 /// Threshold below which linear gain is treated as digital silence (`-inf dB`).
 const SILENCE_EPSILON: f32 = 1e-6;
+/// Maximum resampled PCM frames analyzed per tap invocation (keeps runtime overhead bounded).
+const MAX_TAP_FRAMES: usize = 4096;
 
 /// Logical audio mixing buses matching Wolfenstein: Enemy Territory user settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -339,9 +347,252 @@ pub fn sync_bus_volumes(
     }
 }
 
+/// Measured PCM output energy for a single mixing bus.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AudioBusEnergy {
+    /// Maximum absolute sample amplitude observed on this bus (`0.0..`).
+    pub peak: f32,
+    /// Root-mean-square amplitude across all observed samples on this bus.
+    pub rms: f32,
+    /// Total PCM sample values mixed through this bus.
+    pub samples: u64,
+    /// Total playback events routed into this bus.
+    pub events: u64,
+    sum_squares: f64,
+}
+
+impl AudioBusEnergy {
+    /// Returns `true` when non-silent PCM energy has reached this bus.
+    #[must_use]
+    pub fn is_audible(&self) -> bool {
+        self.samples > 0 && self.rms > SILENCE_EPSILON && self.peak > SILENCE_EPSILON
+    }
+
+    fn accumulate(&mut self, samples: &[f32], gain: f32) {
+        self.events += 1;
+        if samples.is_empty() {
+            return;
+        }
+        let g = if gain.is_finite() && gain > 0.0 {
+            gain
+        } else {
+            0.0
+        };
+        let mut local_peak = self.peak;
+        let mut local_sq = 0.0f64;
+        for &raw in samples {
+            let scaled = if raw.is_finite() { raw * g } else { 0.0 };
+            let abs = scaled.abs();
+            if abs > local_peak {
+                local_peak = abs;
+            }
+            local_sq += f64::from(scaled) * f64::from(scaled);
+        }
+        self.peak = local_peak;
+        self.samples += samples.len() as u64;
+        self.sum_squares += local_sq;
+        self.rms = (self.sum_squares / self.samples as f64).sqrt() as f32;
+    }
+}
+
+/// Diagnostic energy tap verifying non-silent PCM frames reach `Music`, `Effects`, `Voice`, `Ui`,
+/// and `Master` buses through [`StreamedWav`], [`AudioBusVolumes`], and [`AudioMixGains`].
+#[derive(Resource, Debug, Clone, Default)]
+pub struct AudioBusEnergyTracker {
+    pub master: AudioBusEnergy,
+    pub effects: AudioBusEnergy,
+    pub music: AudioBusEnergy,
+    pub voice: AudioBusEnergy,
+    pub ui: AudioBusEnergy,
+}
+
+impl AudioBusEnergyTracker {
+    /// Computes the cascaded linear output gain for `bus` matching the live Firewheel graph.
+    #[must_use]
+    pub fn effective_bus_gain(
+        bus: AudioBus,
+        volumes: &AudioBusVolumes,
+        gains: &AudioMixGains,
+    ) -> f32 {
+        let master = volumes.get(AudioBus::Master) * gains.master_factor();
+        match bus {
+            AudioBus::Master => master.clamp(0.0, 1.0),
+            AudioBus::Music => {
+                (master * volumes.get(AudioBus::Music) * gains.music_fade.clamp(0.0, 1.0))
+                    .clamp(0.0, 1.0)
+            }
+            sub => (master * volumes.get(sub)).clamp(0.0, 1.0),
+        }
+    }
+
+    /// Returns a copy of the measured energy statistics for `bus`.
+    #[must_use]
+    pub const fn energy(&self, bus: AudioBus) -> AudioBusEnergy {
+        match bus {
+            AudioBus::Master => self.master,
+            AudioBus::Effects => self.effects,
+            AudioBus::Music => self.music,
+            AudioBus::Voice => self.voice,
+            AudioBus::Ui => self.ui,
+        }
+    }
+
+    /// Returns `true` when all four sub-buses (`Effects`, `Music`, `Voice`, `Ui`) and `Master`
+    /// have received non-silent PCM frames.
+    #[must_use]
+    pub fn all_sub_buses_audible(&self) -> bool {
+        self.master.is_audible()
+            && self.effects.is_audible()
+            && self.music.is_audible()
+            && self.voice.is_audible()
+            && self.ui.is_audible()
+    }
+
+    /// Resets all accumulated bus energy metrics.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Mixes `samples` through `bus` using `source_gain`, [`AudioBusVolumes`], and
+    /// [`AudioMixGains`], updating both `bus` and [`AudioBus::Master`].
+    pub fn tap_pcm_samples(
+        &mut self,
+        bus: AudioBus,
+        samples: &[f32],
+        source_gain: f32,
+        volumes: &AudioBusVolumes,
+        gains: &AudioMixGains,
+    ) -> AudioBusEnergy {
+        let src = if source_gain.is_finite() {
+            source_gain.clamp(0.0, 4.0)
+        } else {
+            0.0
+        };
+        let total_gain = src * Self::effective_bus_gain(bus, volumes, gains);
+        let slot = match bus {
+            AudioBus::Master => &mut self.master,
+            AudioBus::Effects => &mut self.effects,
+            AudioBus::Music => &mut self.music,
+            AudioBus::Voice => &mut self.voice,
+            AudioBus::Ui => &mut self.ui,
+        };
+        slot.accumulate(samples, total_gain);
+        let measured = *slot;
+        if bus != AudioBus::Master {
+            self.master.accumulate(samples, total_gain);
+        }
+        measured
+    }
+
+    /// Decodes and resamples raw PCM WAV bytes via [`StreamedWav`] and records output energy on
+    /// `bus` (and [`AudioBus::Master`]).
+    pub fn tap_wav_bytes(
+        &mut self,
+        bus: AudioBus,
+        wav_bytes: Arc<[u8]>,
+        out_rate: NonZeroU32,
+        source_gain: f32,
+        volumes: &AudioBusVolumes,
+        gains: &AudioMixGains,
+    ) -> Option<AudioBusEnergy> {
+        let res = StreamedWav::new(wav_bytes, out_rate)?;
+        let frames = (res.len_frames() as usize).min(MAX_TAP_FRAMES);
+        if frames == 0 {
+            return None;
+        }
+        let channels = res.num_channels().get().clamp(1, 2);
+        let mut ch0 = vec![0.0f32; frames];
+        let mut ch1 = vec![0.0f32; frames];
+        let filled = if channels == 1 {
+            res.fill_buffers(&mut [&mut ch0[..]], 0..frames, 0)
+        } else {
+            res.fill_buffers(&mut [&mut ch0[..], &mut ch1[..]], 0..frames, 0)
+        };
+        if filled == 0 {
+            return None;
+        }
+        let mut interleaved = Vec::with_capacity(filled * channels);
+        for i in 0..filled {
+            interleaved.push(ch0[i]);
+            if channels == 2 {
+                interleaved.push(ch1[i]);
+            }
+        }
+        Some(self.tap_pcm_samples(bus, &interleaved, source_gain, volumes, gains))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_sine_wav(channels: u16, rate: u32, frames: usize, freq_hz: f32, amp: f32) -> Vec<u8> {
+        let mut samples = Vec::with_capacity(frames * usize::from(channels));
+        for i in 0..frames {
+            let t = i as f32 / rate as f32;
+            let s = ((2.0 * std::f32::consts::PI * freq_hz * t).sin() * amp * 32767.0) as i16;
+            for _ in 0..channels {
+                samples.push(s);
+            }
+        }
+        let data_len = (samples.len() * 2) as u32;
+        let mut v = Vec::new();
+        v.extend_from_slice(b"RIFF");
+        v.extend_from_slice(&(36 + data_len).to_le_bytes());
+        v.extend_from_slice(b"WAVEfmt ");
+        v.extend_from_slice(&16u32.to_le_bytes());
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&channels.to_le_bytes());
+        v.extend_from_slice(&rate.to_le_bytes());
+        v.extend_from_slice(&(rate * u32::from(channels) * 2).to_le_bytes());
+        v.extend_from_slice(&(channels * 2).to_le_bytes());
+        v.extend_from_slice(&16u16.to_le_bytes());
+        v.extend_from_slice(b"data");
+        v.extend_from_slice(&data_len.to_le_bytes());
+        for s in samples {
+            v.extend_from_slice(&s.to_le_bytes());
+        }
+        v
+    }
+
+    #[test]
+    fn audio_bus_energy_tracker_verifies_all_four_buses_and_respects_mute() {
+        let vols = AudioBusVolumes::default();
+        let gains = AudioMixGains::default();
+        let out_rate = NonZeroU32::new(48_000).unwrap();
+        let wav: Arc<[u8]> = test_sine_wav(2, 22_050, 441, 440.0, 0.5).into();
+
+        let mut tracker = AudioBusEnergyTracker::default();
+        assert!(!tracker.all_sub_buses_audible());
+
+        for bus in [
+            AudioBus::Music,
+            AudioBus::Effects,
+            AudioBus::Voice,
+            AudioBus::Ui,
+        ] {
+            let energy = tracker
+                .tap_wav_bytes(bus, Arc::clone(&wav), out_rate, 1.0, &vols, &gains)
+                .expect("valid sine wav should decode");
+            assert!(energy.is_audible(), "bus {bus:?} should have non-zero energy");
+            assert!(energy.peak > 0.1 && energy.rms > 0.05);
+        }
+        assert!(tracker.all_sub_buses_audible());
+        assert_eq!(tracker.energy(AudioBus::Master).events, 4);
+
+        // Muting the master bus must result in zero PCM energy.
+        let mut muted_tracker = AudioBusEnergyTracker::default();
+        let muted = AudioMixGains {
+            muted: true,
+            ..AudioMixGains::default()
+        };
+        let energy = muted_tracker
+            .tap_wav_bytes(AudioBus::Music, wav, out_rate, 1.0, &vols, &muted)
+            .expect("valid sine wav should decode when muted");
+        assert!(!energy.is_audible());
+        assert_eq!(energy.peak, 0.0);
+        assert_eq!(energy.rms, 0.0);
+    }
 
     #[test]
     fn audio_bus_volumes_clamp_and_compute_linear_and_db_gains() {
