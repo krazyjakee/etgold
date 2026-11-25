@@ -7,6 +7,7 @@ pub mod connection;
 pub mod console;
 pub mod hud;
 pub mod limbo;
+pub mod quickmessage;
 pub mod scoreboard;
 pub mod settings;
 pub mod state;
@@ -44,6 +45,7 @@ impl Plugin for EtUiPlugin {
             app.add_plugins(EguiPlugin::default());
         }
         app.add_plugins(connection::ConnectionUiPlugin);
+        app.add_plugins(quickmessage::QuickMessagePlugin);
 
         app.init_state::<UiScreen>()
             .init_resource::<UiOverlays>()

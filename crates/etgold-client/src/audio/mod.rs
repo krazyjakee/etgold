@@ -1,30 +1,51 @@
-//! Firewheel 3D spatial audio (`bevy_seedling 0.9.0`), bus volume routing, VFS-backed
-//! `.wav`/`.ogg` sample caching, and entity looping-sound lifecycle management.
+//! Firewheel 3D audio (`bevy_seedling 0.9.0`) with Wolfenstein: Enemy Territory semantics:
+//! `(entity, channel)` sound slots and `S_SpatializeOrigin` attenuation, `.sounds` scripts and
+//! `.sps` map speakers, background music with streamed WAV, `.voice` voice chats, the announcer,
+//! and audio cvars (bus volumes with `s_volume` aliases, focus muting, device selection).
 //!
 //! All public Bevy events and positions use Bevy's **Y-up** coordinate space
 //! (`bevy::prelude::Vec3`). Callers holding native id Tech 3 / W:ET **Z-up**
 //! coordinates (`glam::Vec3`) can convert them with [`et_pos_to_bevy`].
 
+pub mod announcer;
 pub mod buses;
 pub mod cache;
+pub mod channels;
+pub mod music;
 pub mod playback;
+pub mod runtime;
+pub mod scripts;
+pub mod settings;
+pub mod speakers;
+pub mod stream;
+pub mod voice;
 
 use bevy::prelude::*;
 use bevy_seedling::SeedlingCorePlugin;
 use bevy_seedling::prelude::{DefaultSpatialScale, SeedlingPlugins};
 
+pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
-    AudioBus, AudioBusVolumes, EffectsBusNode, EffectsBusPool, EffectsSpatialPool, MusicBusNode,
-    MusicBusPool, UiBusNode, UiBusPool, VoiceBusNode, VoiceBusPool, VoiceSpatialPool,
-    setup_audio_buses, sync_bus_volumes,
+    AudioBus, AudioBusVolumes, AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool,
+    MusicBusNode, MusicBusPool, UiBusNode, UiBusPool, VoiceBusNode, VoiceBusPool,
+    VoiceSpatialPool, setup_audio_buses, sync_bus_volumes,
 };
 pub use cache::{AudioVfs, SoundCache, normalize_sound_path};
-pub use playback::{
-    ActiveLoopingSound, ClearLoopingSoundsEvent, DEFAULT_ET_SPATIAL_SCALE,
-    DEFAULT_VSAY_MAX_DISTANCE, LoopingEntitySounds, PlaySoundEvent, SPATIAL_REFERENCE_DISTANCE,
-    attach_spatial_listener_to_camera, compute_spatial_scale, handle_clear_looping_sounds,
-    handle_play_sound_events, resolve_vsay_sound_path,
+pub use channels::{SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags, et_distance_gain};
+pub use music::{
+    MusicCommand, music_from_configstring, music_from_configstrings, parse_music_server_command,
 };
+pub use playback::{
+    ActiveLoopingSound, ChannelSounds, ClearLoopingSoundsEvent, DEFAULT_ET_SPATIAL_SCALE,
+    DEFAULT_VSAY_MAX_DISTANCE, LoopingEntitySounds, PlaySoundEvent, SPATIAL_REFERENCE_DISTANCE,
+    SoundEntityOrigins, attach_spatial_listener_to_camera, compute_spatial_scale,
+    handle_clear_looping_sounds, handle_play_sound_events, play_sound_from_cgame,
+    resolve_vsay_sound_path,
+};
+pub use runtime::MusicPlayer;
+pub use scripts::{AudioRng, SoundScripts};
+pub use speakers::{ScriptSpeakerCommand, ScriptSpeakers, SpeakerAction, SpeakerScriptLoad};
+pub use voice::{VoiceChatEvent, VoiceChatLists, VoiceSpriteTimers};
 
 /// Converts a native Wolfenstein: Enemy Territory **Z-up** position (`glam::Vec3`)
 /// into Bevy's right-handed **Y-up** coordinate space (`(x, z, -y)`).
@@ -34,9 +55,7 @@ pub fn et_pos_to_bevy(v: glam::Vec3) -> Vec3 {
     Vec3::new(v.x, v.z, -v.y)
 }
 
-/// Top-level Bevy plugin wiring `bevy_seedling 0.9.0` Firewheel 3D spatial audio,
-/// per-bus volume routing (`Master`, `Effects`, `Music`, `Voice`, `Ui`), VFS sample
-/// caching, and looping entity sound tracking.
+/// Top-level ET audio plugin.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EtAudioPlugin;
 
@@ -48,19 +67,59 @@ impl Plugin for EtAudioPlugin {
 
         app.insert_resource(DefaultSpatialScale(Vec3::splat(DEFAULT_ET_SPATIAL_SCALE)))
             .init_resource::<AudioBusVolumes>()
+            .init_resource::<AudioMixGains>()
             .init_resource::<SoundCache>()
             .init_resource::<LoopingEntitySounds>()
+            .init_resource::<ChannelSounds>()
+            .init_resource::<SoundEntityOrigins>()
+            .init_resource::<SoundScripts>()
+            .init_resource::<ScriptSpeakers>()
+            .init_resource::<VoiceChatLists>()
+            .init_resource::<VoiceSpriteTimers>()
+            .init_resource::<MusicPlayer>()
+            .init_resource::<AnnouncerState>()
+            .init_resource::<AudioRng>()
             .add_message::<PlaySoundEvent>()
             .add_message::<ClearLoopingSoundsEvent>()
-            .add_systems(Startup, buses::setup_audio_buses)
+            .add_message::<MusicCommand>()
+            .add_message::<VoiceChatEvent>()
+            .add_message::<AnnouncerEvent>()
+            .add_message::<SpeakerScriptLoad>()
+            .add_message::<ScriptSpeakerCommand>()
+            .add_systems(
+                Startup,
+                (
+                    buses::setup_audio_buses,
+                    settings::register_audio_cvars_and_commands,
+                ),
+            )
             .add_systems(
                 Update,
                 (
-                    playback::attach_spatial_listener_to_camera,
-                    buses::sync_bus_volumes,
-                    playback::handle_clear_looping_sounds,
-                    playback::handle_play_sound_events,
-                ),
+                    (
+                        playback::attach_spatial_listener_to_camera,
+                        settings::sync_volume_cvars,
+                        settings::update_focus_mute,
+                        settings::apply_output_device,
+                        runtime::load_voice_lists,
+                        runtime::run_announcer,
+                        runtime::handle_say_player_class,
+                    ),
+                    (
+                        runtime::load_map_audio_scripts,
+                        runtime::play_announcer_events,
+                        playback::handle_clear_looping_sounds,
+                        playback::update_sound_entity_origins,
+                        playback::follow_entity_sounds,
+                        playback::handle_play_sound_events,
+                        runtime::handle_voice_chats,
+                        runtime::tick_script_speakers,
+                        runtime::drive_music,
+                        buses::sync_bus_volumes,
+                    )
+                        .chain(),
+                )
+                    .chain(),
             );
     }
 }
