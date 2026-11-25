@@ -264,6 +264,21 @@ impl SkyCeilingMap {
         ))
     }
 
+    /// Grid cell edge length in world units.
+    #[must_use]
+    pub const fn cell_size(&self) -> f32 {
+        self.cell_size
+    }
+
+    /// Snaps Bevy `(x, z)` to the center of its ceiling-grid cell (grid aligned to the map
+    /// origin), so per-cell consumers only change when the viewer crosses a cell boundary.
+    #[must_use]
+    pub fn snap_to_cell_center(&self, x: f32, z: f32) -> (f32, f32) {
+        let cs = self.cell_size;
+        let snap = |v: f32, origin: f32| origin + (((v - origin) / cs).floor() + 0.5) * cs;
+        (snap(x, self.origin_x), snap(z, self.origin_z))
+    }
+
     /// Returns the highest solid non-sky surface elevation `Y` at Bevy `(x, z)`, if known.
     #[must_use]
     pub fn ceiling_height_at(&self, x: f32, z: f32) -> Option<f32> {
@@ -521,6 +536,11 @@ pub struct WeatherClipVolume {
 
 /// Computes the ceiling-clipped GPU weather emitter transform and [`KillAabbModifier`] volume
 /// around `viewer` (Bevy Y-up) using [`SkyCeilingMap`].
+///
+/// The emitter/kill-volume placement is snapped to the [`SkyCeilingMap`] grid (cell centers in
+/// XZ, cell multiples rounded up in Y) so walking inside a cell does not rewrite the emitter
+/// [`Transform`] / `EffectProperties` (a GPU upload) every frame (#215). Shelter detection still
+/// uses the exact viewer position.
 #[must_use]
 pub fn compute_weather_clip_volume(
     viewer: Vec3,
@@ -530,6 +550,9 @@ pub fn compute_weather_clip_volume(
     let radius = config.spawn_radius.max(32.0);
     let height = config.spawn_height.max(64.0);
     let sheltered = ceiling.is_sheltered(viewer);
+    let (cell_x, cell_z) = ceiling.snap_to_cell_center(viewer.x, viewer.z);
+    let cs = ceiling.cell_size();
+    let snapped_y = (viewer.y / cs).ceil() * cs;
 
     let (min_y, active) = if sheltered {
         let roof_y = ceiling
@@ -551,13 +574,13 @@ pub fn compute_weather_clip_volume(
     } else {
         let ground_y = ceiling
             .ceiling_height_at(viewer.x, viewer.z)
-            .unwrap_or(viewer.y - 320.0);
+            .unwrap_or(snapped_y - 320.0);
         (ground_y, true)
     };
 
-    let max_y = (min_y + height + 64.0).max(viewer.y + height + 32.0);
-    let emitter_pos = Vec3::new(viewer.x, max_y - 32.0, viewer.z);
-    let kill_center = Vec3::new(viewer.x, 0.5 * (min_y + max_y), viewer.z);
+    let max_y = (min_y + height + 64.0).max(snapped_y + height + 32.0);
+    let emitter_pos = Vec3::new(cell_x, max_y - 32.0, cell_z);
+    let kill_center = Vec3::new(cell_x, 0.5 * (min_y + max_y), cell_z);
     let kill_half_size = Vec3::new(
         radius * 1.25,
         (0.5 * (max_y - min_y)).max(16.0),
@@ -743,7 +766,7 @@ pub fn tick_weather_particles(
     ceiling: Res<SkyCeilingMap>,
     assets: Option<Res<WeatherAssets>>,
     cameras: Query<
-        &GlobalTransform,
+        (&Camera, &GlobalTransform),
         (
             With<Camera3d>,
             Without<SkyPortalCamera>,
@@ -776,8 +799,8 @@ pub fn tick_weather_particles(
 
     let viewer = cameras
         .iter()
-        .next()
-        .map_or(Vec3::ZERO, GlobalTransform::translation);
+        .find(|(camera, _)| camera.is_active)
+        .map_or(Vec3::ZERO, |(_, tf)| tf.translation());
     let clip = compute_weather_clip_volume(viewer, &config, &ceiling);
     let spawn_rate = weather_spawn_rate(config.kind, *quality, config.intensity);
     let spawner_settings = SpawnerSettings::rate(spawn_rate.max(0.0).into());
@@ -1150,5 +1173,96 @@ mod tests {
         app.update();
         let mut emitters_after = app.world_mut().query::<&WeatherEmitter>();
         assert_eq!(emitters_after.iter(app.world()).count(), 0);
+    }
+
+    #[test]
+    fn weather_emitter_snaps_to_sky_grid_cells() {
+        let ceiling = SkyCeilingMap::from_grid(0.0, 0.0, 32.0, 8, 8, vec![f32::NEG_INFINITY; 64]);
+        let config = WeatherConfig {
+            kind: WeatherKind::Rain,
+            ..default()
+        };
+        let a = compute_weather_clip_volume(Vec3::new(40.0, 10.0, 40.0), &config, &ceiling);
+        let b = compute_weather_clip_volume(Vec3::new(62.0, 20.0, 35.0), &config, &ceiling);
+        assert_eq!(a, b, "moving inside one sky cell must not move the emitter");
+        assert_eq!((a.emitter_pos.x, a.emitter_pos.z), (48.0, 48.0));
+        assert_eq!((a.kill_center.x, a.kill_center.z), (48.0, 48.0));
+
+        let c = compute_weather_clip_volume(Vec3::new(70.0, 10.0, 40.0), &config, &ceiling);
+        assert_eq!(c.emitter_pos.x, 80.0, "crossing a cell boundary re-centers");
+    }
+
+    #[derive(Resource, Default)]
+    struct EmitterMoves(usize);
+
+    fn count_emitter_moves(
+        q: Query<(), (Changed<Transform>, With<WeatherEmitter>)>,
+        mut moves: ResMut<EmitterMoves>,
+    ) {
+        moves.0 = q.iter().count();
+    }
+
+    #[test]
+    fn weather_emitter_follows_active_camera_and_stays_unchanged_within_cell() {
+        let mut app = App::new();
+        app.init_resource::<Assets<EffectAsset>>()
+            .init_resource::<EmitterMoves>()
+            .insert_resource(WeatherConfig {
+                kind: WeatherKind::Rain,
+                ..default()
+            })
+            .init_resource::<VfxQuality>()
+            .insert_resource(SkyCeilingMap::from_grid(
+                0.0,
+                0.0,
+                32.0,
+                8,
+                8,
+                vec![f32::NEG_INFINITY; 64],
+            ))
+            .add_systems(Startup, init_weather_assets)
+            .add_systems(
+                Update,
+                (tick_weather_particles, count_emitter_moves).chain(),
+            );
+        // A parked inactive camera far away must not drive the emitter.
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Camera {
+                is_active: false,
+                ..default()
+            },
+            GlobalTransform::from(Transform::from_xyz(5000.0, 0.0, 5000.0)),
+        ));
+        let cam = app
+            .world_mut()
+            .spawn((
+                Camera3d::default(),
+                GlobalTransform::from(Transform::from_xyz(40.0, 10.0, 40.0)),
+            ))
+            .id();
+        app.update();
+        app.update();
+
+        let mut emitters = app
+            .world_mut()
+            .query_filtered::<&Transform, With<WeatherEmitter>>();
+        let tf = emitters.single(app.world()).expect("one emitter");
+        assert_eq!((tf.translation.x, tf.translation.z), (48.0, 48.0));
+
+        // Walking within the same cell must not touch the emitter Transform (no GPU upload).
+        let move_cam = |app: &mut App, x: f32, z: f32| {
+            app.world_mut()
+                .entity_mut(cam)
+                .insert(GlobalTransform::from(Transform::from_xyz(x, 12.0, z)));
+            app.update();
+            app.world().resource::<EmitterMoves>().0
+        };
+        assert_eq!(move_cam(&mut app, 60.0, 34.0), 0);
+        assert_eq!(move_cam(&mut app, 33.0, 63.0), 0);
+        // Crossing into the next cell re-centers the emitter once.
+        assert_eq!(move_cam(&mut app, 70.0, 40.0), 1);
+        let tf = emitters.single(app.world()).expect("one emitter");
+        assert_eq!(tf.translation.x, 80.0);
     }
 }

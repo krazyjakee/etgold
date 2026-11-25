@@ -7,10 +7,17 @@ use bevy_hanabi::{
     ColorOverLifetimeModifier, EffectAsset, EffectSpawner, ExprWriter, Gradient,
     LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, RoundModifier,
     SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
-    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+    SimulationCondition, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
 };
+use etgold_bsp::BspMap;
 
+use crate::render::bsp_loader::PvsCluster;
+use crate::render::coords::bevy_to_et_pos;
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
+
+/// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
+/// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
+pub const MAX_ACTIVE_SMOKE_PLUMES: usize = 8;
 
 /// Default Covert Ops smoke cloud occlusion radius in id Tech 3 / W:ET world units.
 pub const COVERT_SMOKE_DEFAULT_RADIUS: f32 = 160.0;
@@ -225,6 +232,9 @@ pub fn build_covert_smoke_effect(quality: VfxQuality) -> EffectAsset {
     )
     .with_name(name)
     .with_simulation_space(SimulationSpace::Global)
+    // Keep simulating while PVS-culled so a plume never "resumes" thinner when it re-enters
+    // view (smoke must occlude identically for every viewer).
+    .with_simulation_condition(SimulationCondition::Always)
     .with_alpha_mode(HanabiAlphaMode::Blend)
     .init(init_pos)
     .init(init_vel)
@@ -287,6 +297,7 @@ pub fn build_burning_tank_smoke_effect() -> EffectAsset {
     EffectAsset::new(192, SpawnerSettings::rate(16.0.into()), writer.finish())
         .with_name("et_burning_tank_smoke")
         .with_simulation_space(SimulationSpace::Global)
+        .with_simulation_condition(SimulationCondition::Always)
         .with_alpha_mode(HanabiAlphaMode::Blend)
         .init(init_pos)
         .init(init_vel)
@@ -307,7 +318,50 @@ pub fn build_burning_tank_smoke_effect() -> EffectAsset {
         .render(RoundModifier { roundness })
 }
 
-/// Spawns a smoke plume entity using the preset corresponding to `(quality, kind)`.
+/// Conservative [`PvsCluster`] for a smoke plume: the clusters of its center and of probe points
+/// spanning its occlusion volume (plus the rising column), so the plume is only PVS-culled when
+/// no part of it can be seen. Any probe outside the cluster tree (`-1`), or no BSP at all, makes
+/// the plume always PVS-visible.
+#[must_use]
+pub fn smoke_pvs_cluster(
+    bsp: Option<&BspMap>,
+    pos: Vec3,
+    radius: f32,
+    kind: SmokeKind,
+) -> PvsCluster {
+    let Some(bsp) = bsp else {
+        return PvsCluster::single(-1);
+    };
+    let base_radius = match kind {
+        SmokeKind::CovertSmoke => COVERT_SMOKE_DEFAULT_RADIUS,
+        SmokeKind::BurningTank => BURNING_TANK_DEFAULT_RADIUS,
+    };
+    let r = if radius > 0.0 { radius } else { base_radius };
+    let probes = [
+        Vec3::ZERO,
+        Vec3::new(r, 0.0, 0.0),
+        Vec3::new(-r, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, r),
+        Vec3::new(0.0, 0.0, -r),
+        Vec3::new(0.0, r, 0.0),
+        Vec3::new(0.0, 2.0 * r, 0.0),
+    ];
+    let primary = bsp.point_cluster(bevy_to_et_pos(pos));
+    let mut clusters: Vec<i32> = probes
+        .iter()
+        .map(|offset| bsp.point_cluster(bevy_to_et_pos(pos + *offset)))
+        .collect();
+    if clusters.iter().any(|&c| c < 0) {
+        return PvsCluster::single(-1);
+    }
+    clusters.sort_unstable();
+    clusters.dedup();
+    PvsCluster { primary, clusters }
+}
+
+/// Spawns a smoke plume entity using the preset corresponding to `(quality, kind)`, carrying its
+/// precomputed [`PvsCluster`] from spawn so PVS culling never inserts/removes it later.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_smoke_plume(
     commands: &mut Commands,
     presets: &VfxEffectPresets,
@@ -316,6 +370,7 @@ pub fn spawn_smoke_plume(
     radius: f32,
     duration_sec: f32,
     kind: SmokeKind,
+    pvs: PvsCluster,
 ) -> Entity {
     let spec = smoke_fairness_spec(quality, kind);
     let base_radius = match kind {
@@ -349,6 +404,7 @@ pub fn spawn_smoke_plume(
                 elapsed_sec: 0.0,
                 duration_sec: duration_sec.max(0.1),
             },
+            pvs,
         ))
         .id()
 }
@@ -367,12 +423,13 @@ pub fn tick_smoke_plumes(
         // Stop emitting new puffs near the end so existing puffs dissipate smoothly.
         if plume.elapsed_sec >= (plume.duration_sec - COVERT_SMOKE_FADE_OUT_SEC).max(0.0)
             && let Some(mut spawner) = spawner
+            && spawner.active
         {
             spawner.active = false;
         }
 
         if plume.elapsed_sec >= plume.duration_sec + COVERT_SMOKE_FADE_OUT_SEC {
-            commands.entity(entity).despawn();
+            commands.entity(entity).try_despawn();
         }
     }
 }
@@ -429,5 +486,50 @@ mod tests {
             ..active
         };
         assert!(!smoke_occludes_sightline([&dissipated], eye, behind));
+    }
+
+    #[derive(Resource, Default)]
+    struct SpawnerWrites(usize);
+
+    fn count_spawner_writes(
+        q: Query<(), Changed<EffectSpawner>>,
+        mut writes: ResMut<SpawnerWrites>,
+    ) {
+        writes.0 = q.iter().count();
+    }
+
+    #[test]
+    fn fading_plume_spawner_is_written_once_and_plume_keeps_pvs_cluster() {
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<SpawnerWrites>()
+            .add_systems(Update, (tick_smoke_plumes, count_spawner_writes).chain());
+        let plume = app
+            .world_mut()
+            .spawn((
+                ActiveSmokePlume {
+                    kind: SmokeKind::CovertSmoke,
+                    center: Vec3::ZERO,
+                    occlusion_radius: COVERT_SMOKE_DEFAULT_RADIUS,
+                    core_opacity: COVERT_SMOKE_CORE_OPACITY,
+                    elapsed_sec: 14.0,
+                    duration_sec: 15.0,
+                },
+                EffectSpawner::new(&SpawnerSettings::rate(10.0.into())),
+                smoke_pvs_cluster(None, Vec3::ZERO, 0.0, SmokeKind::CovertSmoke),
+            ))
+            .id();
+        // Frame 1: the spawn itself counts as a change; fade-out turns emission off.
+        app.update();
+        assert!(!app.world().get::<EffectSpawner>(plume).unwrap().active);
+        // Later fade-out frames must not keep re-writing the spawner.
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<SpawnerWrites>().0, 0);
+        assert_eq!(
+            app.world().get::<PvsCluster>(plume),
+            Some(&PvsCluster::single(-1)),
+            "plumes without a BSP stay unconditionally PVS-visible"
+        );
     }
 }
