@@ -1,0 +1,905 @@
+//! Live multiplayer loop wiring [`NetClient`] into the Bevy frame in `CL_Frame` order
+//! (ET:Legacy `client/cl_main.c`, `cl_input.c`, `cl_cgame.c`):
+//!
+//! 1. `PreUpdate` ([`net_receive_system`]): cvar sync, `NetClient::poll`, and routing of
+//!    [`ClientEvent`]s (`CL_PacketEvent` / `CL_GetServerCommand` / `CL_GetSnapshot`) into the
+//!    [`etgold_cgame::CGameRuntime`].
+//! 2. `Update` ([`finish_loading_system`]): the loading state between `svc_gamestate` and `cp`.
+//!    The map named by the `CS_SERVERINFO` `mapname` is loaded, the clip map is built, and only
+//!    then the `cp` pure checksums are queued.
+//! 3. `PostUpdate` ([`net_frame_system`]): `CL_SetCGameTime`, `CL_CreateNewCommands`,
+//!    `CL_ReadyToSendPacket` + `CL_WritePacket`, then one cgame frame whose [`CGameOutput`]
+//!    feeds camera, audio, VFX, world entities, and the HUD.
+//!
+//! Every per-frame `NetClient` call site lives in this file.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use bevy::prelude::*;
+use etgold_cgame::{
+    CGameAudioEvent, CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
+    DecalKind as CgDecalKind, VfxKind, events::et_events_base,
+};
+use etgold_cvar::{CmdArgs, CvarRegistry};
+use etgold_net::{
+    AddressFamily, ClientEvent, ConnectionState, NetClient, NetClientConfig, OobPacket,
+    SNAPFLAG_NOT_ACTIVE, userinfo_from_cvars,
+};
+use etgold_physics::ClipMap;
+use glam::Vec2;
+use tracing::{debug, info, warn};
+
+use super::ClientGameSession;
+use super::viewmodels;
+use crate::audio::{AudioBus, PlaySoundEvent, et_pos_to_bevy};
+use crate::input::InputState;
+use crate::render::{LoadMapRequest, LoadedMapAssets};
+use crate::ui::console::ConsolePrintEvent;
+use crate::ui::{
+    CvarStore, HudViewModel, NetGraphHistory, NetGraphSample, ServerBrowserState, UiScreen,
+};
+use crate::vfx::{
+    DecalKind, ExplosionKind, ImpactSurface, SmokeKind, SpawnDecalEvent, SpawnVfxEvent,
+    et_dir_to_bevy,
+};
+
+/// Default `cl_maxpackets` (ET:Legacy).
+pub const DEFAULT_MAX_PACKETS: i32 = 125;
+/// `cl_maxpackets` lower clamp (`CL_ReadyToSendPacket`).
+pub const MIN_MAX_PACKETS: i32 = 15;
+/// `cl_maxpackets` upper clamp (`CL_ReadyToSendPacket`).
+pub const MAX_MAX_PACKETS: i32 = 125;
+/// Before the cgame runs, only one packet a second is sent (`CL_ReadyToSendPacket`).
+pub const PRE_GAMESTATE_PACKET_INTERVAL_MS: u64 = 1000;
+/// Seconds allowed for the renderer to load the server's map before giving up.
+pub const MAP_LOAD_TIMEOUT_SECS: f64 = 60.0;
+
+/// Client-side phase of a live connection.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LinkPhase {
+    /// No server connection (an idle client may still serve `ping` / `serverstatus` / `rcon`).
+    #[default]
+    Idle,
+    /// `getchallenge` / `getinfo` / `connect` handshake until `svc_gamestate`.
+    Handshake,
+    /// Gamestate received; waiting for the renderer to load `map` before sending `cp`.
+    Loading {
+        /// Map name from `CS_SERVERINFO` `mapname`.
+        map: String,
+    },
+    /// `cp` sent; usercmds are streamed and the cgame runs every frame.
+    Active,
+}
+
+/// Per-connection client loop state stored in [`ClientGameSession`].
+#[derive(Default)]
+pub struct LinkState {
+    /// Current phase.
+    pub phase: LinkPhase,
+    /// World collision for prediction, built once the map is loaded.
+    pub clipmap: Option<Arc<ClipMap>>,
+    /// Realtime (seconds) at which the current phase started.
+    pub phase_started_secs: f64,
+    /// Output from server commands, delivered with the next cgame frame.
+    pub pending_output: CGameOutput,
+    /// `EV_PLAYER_HIT` temp entities seen in the previous snapshot (hitmarker edge detection).
+    pub last_hit_entities: Vec<i32>,
+    /// View angles from the previous frame, for weapon sway.
+    pub last_view_angles: [f32; 2],
+    /// Connection error raised during the frame, handled by the next [`net_receive_system`].
+    pub drop_reason: Option<String>,
+}
+
+impl LinkState {
+    fn enter(phase: LinkPhase, now_secs: f64) -> Self {
+        Self {
+            phase,
+            phase_started_secs: now_secs,
+            ..Self::default()
+        }
+    }
+}
+
+/// One frame of cgame output for the presentation systems (camera, world, HUD).
+#[derive(Resource, Default)]
+pub struct LiveFrame {
+    /// Whether the cgame ran this frame.
+    pub active: bool,
+    /// `cg.time` for this frame.
+    pub cg_time_ms: i32,
+    /// Local client slot.
+    pub local_client_num: i32,
+    /// `CG_DrawDisconnect` "Connection Interrupted" condition.
+    pub interrupted: bool,
+    /// Typed cgame output (render events are consumed by `world`, the rest by
+    /// [`route_cgame_output_system`]).
+    pub output: CGameOutput,
+}
+
+/// Minimal [`ClientEngineApi`] used for [`CGameModule::init`] (reads cvars only).
+struct CvarEngine<'a> {
+    cvars: &'a CvarRegistry,
+    clipmap: ClipMap,
+}
+
+impl ClientEngineApi for CvarEngine<'_> {
+    fn server_time_ms(&self) -> i32 {
+        0
+    }
+
+    fn get_cvar(&self, name: &str) -> Option<String> {
+        self.cvars.get(name).map(|c| c.value().to_owned())
+    }
+
+    fn set_cvar(&mut self, _name: &str, _value: &str) {}
+
+    fn get_configstring(&self, _index: u16) -> Option<&str> {
+        None
+    }
+
+    fn clipmap(&self) -> &ClipMap {
+        &self.clipmap
+    }
+
+    fn send_client_command(&mut self, _command: &str) {}
+
+    fn submit_output(&mut self, _output: CGameOutput) {}
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------------------------
+
+/// `CL_ReadyToSendPacket`: whether a client packet may be sent this frame.
+///
+/// - nothing before the netchan exists (`< CA_CONNECTED`; the handshake retransmits itself),
+/// - one packet a second until the cgame runs (`!CA_PRIMED && !CA_ACTIVE`),
+/// - every frame for LAN / loopback servers,
+/// - otherwise at most `cl_maxpackets` (clamped `15..=125`) packets a second.
+#[must_use]
+pub fn ready_to_send_packet(
+    state: ConnectionState,
+    cgame_running: bool,
+    since_last_send_ms: u64,
+    max_packets: i32,
+    lan: bool,
+) -> bool {
+    if state < ConnectionState::Connected {
+        return false;
+    }
+    if !(cgame_running && state >= ConnectionState::Primed) {
+        return since_last_send_ms >= PRE_GAMESTATE_PACKET_INTERVAL_MS;
+    }
+    if lan {
+        return true;
+    }
+    let max_packets = u64::from(
+        max_packets
+            .clamp(MIN_MAX_PACKETS, MAX_MAX_PACKETS)
+            .unsigned_abs(),
+    );
+    since_last_send_ms >= 1000 / max_packets
+}
+
+/// `Sys_IsLANAddress`: loopback, RFC 1918 / link-local IPv4, and loopback / ULA / link-local IPv6.
+#[must_use]
+pub fn is_lan_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Bare lowercase map name (`maps/Oasis.bsp` -> `oasis`).
+#[must_use]
+pub fn normalize_map_name(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase().replace('\\', "/");
+    let base = lower.strip_prefix("maps/").unwrap_or(&lower);
+    base.strip_suffix(".bsp").unwrap_or(base).to_owned()
+}
+
+/// Turns a `vchat` / `vtchat` / `vbchat` server command (`CG_VoiceChat`) into a voice sound.
+///
+/// Layout: `<cmd> <voiceOnly> <clientNum> <id> [x y z] <random> <vsayNum> <custom>`, where the
+/// origin is only present for team / buddy chat (`mode != SAY_ALL`).
+#[must_use]
+pub fn parse_voice_chat(command: &str) -> Option<PlaySoundEvent> {
+    let args = CmdArgs::tokenize(command);
+    let team_only = match args.argv(0) {
+        "vchat" => false,
+        "vtchat" | "vbchat" => true,
+        _ => return None,
+    };
+    let voice_id = args.argv(3);
+    if voice_id.is_empty() {
+        return None;
+    }
+    let sender_pos = if team_only {
+        let coord = |n: usize| args.argv(n).parse::<f32>().ok();
+        match (coord(4), coord(5), coord(6)) {
+            (Some(x), Some(y), Some(z)) => Some(et_pos_to_bevy(glam::Vec3::new(x, y, z))),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Some(PlaySoundEvent::Vsay {
+        voice_id: voice_id.to_owned(),
+        sender_pos,
+        team_only,
+    })
+}
+
+/// Splits `[-4|-6] <target>` console arguments.
+fn family_and_target(args: &CmdArgs) -> (AddressFamily, Option<String>) {
+    let first = args.argv(1);
+    let (family, target) = match AddressFamily::from_flag(first) {
+        Some(family) => (family, args.argv(2)),
+        None => (AddressFamily::Any, first),
+    };
+    let target = (!target.is_empty()).then(|| target.to_owned());
+    (family, target)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Connection lifecycle (called from the bridge's console command handler)
+// ---------------------------------------------------------------------------------------------
+
+/// Returns the session's [`NetClient`], creating an idle one from cvars if needed (`ping`,
+/// `serverstatus` and `rcon` work without a connection).
+pub fn ensure_client<'a>(
+    session: &'a mut ClientGameSession,
+    cvars: &CvarRegistry,
+) -> Result<&'a mut NetClient, String> {
+    if session.net.is_none() {
+        let mut config = NetClientConfig::from_cvars(cvars);
+        // The bridge sends `cp` itself once the map is loaded (loading state).
+        config.auto_send_cp = false;
+        session.net = Some(NetClient::bind_ephemeral(config).map_err(|e| e.to_string())?);
+    }
+    session
+        .net
+        .as_mut()
+        .ok_or_else(|| "network client unavailable".to_owned())
+}
+
+/// Drops all level state: cgame, link phase, pending output.
+fn reset_game(session: &mut ClientGameSession) {
+    session.cgame.shutdown();
+    session.link = LinkState::default();
+}
+
+/// `connect [-4|-6] <server>`.
+pub fn connect(
+    session: &mut ClientGameSession,
+    cvars: &CvarRegistry,
+    args: &CmdArgs,
+    now_secs: f64,
+) -> Result<SocketAddr, String> {
+    let (family, Some(target)) = family_and_target(args) else {
+        return Err("usage: connect [-4|-6] <server>".to_owned());
+    };
+    disconnect(session);
+    // Fresh client so changed userinfo / qport / cvars are picked up.
+    session.net = None;
+    let addr = ensure_client(session, cvars)?
+        .connect_to(&target, family)
+        .map_err(|e| e.to_string())?;
+    session.link = LinkState::enter(LinkPhase::Handshake, now_secs);
+    session.target_server = Some(target);
+    Ok(addr)
+}
+
+/// `reconnect`.
+pub fn reconnect(
+    session: &mut ClientGameSession,
+    cvars: &CvarRegistry,
+    now_secs: f64,
+) -> Result<SocketAddr, String> {
+    reset_game(session);
+    let addr = ensure_client(session, cvars)?
+        .reconnect()
+        .map_err(|e| e.to_string())?;
+    session.link = LinkState::enter(LinkPhase::Handshake, now_secs);
+    Ok(addr)
+}
+
+/// `disconnect`: sends the reliable `disconnect` and tears the level down. The idle client is
+/// kept for OOB queries.
+pub fn disconnect(session: &mut ClientGameSession) {
+    if let Some(net) = session.net.as_mut() {
+        let _ = net.disconnect();
+    }
+    reset_game(session);
+    session.target_server = None;
+}
+
+/// `rcon <command...>`.
+pub fn rcon(
+    session: &mut ClientGameSession,
+    cvars: &CvarRegistry,
+    args: &CmdArgs,
+) -> Result<(), String> {
+    let password = cvars.get_str("rconPassword").unwrap_or_default().to_owned();
+    let address = cvars.get_str("rconAddress").unwrap_or_default().to_owned();
+    ensure_client(session, cvars)?
+        .send_rcon(&password, &args.args_from(1), &address)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// `serverstatus [-4|-6] [server]`.
+pub fn server_status(
+    session: &mut ClientGameSession,
+    cvars: &CvarRegistry,
+    args: &CmdArgs,
+) -> Result<(), String> {
+    let (family, target) = family_and_target(args);
+    ensure_client(session, cvars)?
+        .send_server_status(target.as_deref(), family)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// `ping [-4|-6] <server>`.
+pub fn ping(
+    session: &mut ClientGameSession,
+    cvars: &CvarRegistry,
+    args: &CmdArgs,
+) -> Result<(), String> {
+    let (family, Some(target)) = family_and_target(args) else {
+        return Err("usage: ping [-4|-6] <server>".to_owned());
+    };
+    ensure_client(session, cvars)?
+        .send_ping(&target, family)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// `clientinfo` text.
+#[must_use]
+pub fn clientinfo_text(session: &ClientGameSession) -> String {
+    session.net.as_ref().map_or_else(
+        || "Not connected to a server\n".to_owned(),
+        NetClient::clientinfo_text,
+    )
+}
+
+/// `configstrings` text.
+#[must_use]
+pub fn configstrings_text(session: &ClientGameSession) -> String {
+    session
+        .net
+        .as_ref()
+        .and_then(NetClient::configstrings_text)
+        .unwrap_or_else(|| "Not connected to a server\n".to_owned())
+}
+
+/// Prints (possibly multi-line) text to the console.
+pub fn print_console(console: &mut MessageWriter<ConsolePrintEvent>, text: &str) {
+    if !text.trim().is_empty() {
+        console.write(ConsolePrintEvent(text.trim_end().to_owned()));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Systems
+// ---------------------------------------------------------------------------------------------
+
+/// `PreUpdate`: cvar sync, socket poll, and event routing into the cgame.
+#[allow(clippy::too_many_arguments)]
+pub fn net_receive_system(
+    time: Res<Time<Real>>,
+    cvars: Res<CvarStore>,
+    mut session: ResMut<ClientGameSession>,
+    mut console: MessageWriter<ConsolePrintEvent>,
+    mut hud: ResMut<HudViewModel>,
+    mut netgraph: ResMut<NetGraphHistory>,
+    mut browser: ResMut<ServerBrowserState>,
+    mut load_map: MessageWriter<LoadMapRequest>,
+    mut sounds: MessageWriter<PlaySoundEvent>,
+    mut next_screen: ResMut<NextState<UiScreen>>,
+) {
+    let now_secs = time.elapsed_secs_f64();
+    let session = &mut *session;
+    let mut dropped = session.link.drop_reason.take();
+    let mut redirect = None;
+
+    if let Some(net) = session.net.as_mut() {
+        // 1. Runtime cvars and userinfo changes.
+        if cvars.is_changed() {
+            net.config_mut().apply_cvars(&cvars.0);
+            net.sync_config();
+            let info = userinfo_from_cvars(&cvars.0, &net.config().userinfo);
+            if info.to_wire_string() != net.config().userinfo.to_wire_string() {
+                if net.state() >= ConnectionState::Connected {
+                    let _ = net
+                        .queue_reliable_command(format!("userinfo \"{}\"", info.to_wire_string()));
+                }
+                net.config_mut().userinfo = info;
+            }
+        }
+
+        // 2. Poll.
+        let events = net.poll().unwrap_or_else(|err| {
+            debug!(%err, "net poll error");
+            Vec::new()
+        });
+
+        // 3. Route events.
+        for event in events {
+            match event {
+                ClientEvent::StateChanged { from, to } => {
+                    debug!(?from, ?to, "connection state changed");
+                }
+                ClientEvent::ProfileDetected { profile, .. } => {
+                    info!(?profile, "server protocol dialect detected");
+                }
+                ClientEvent::Gamestate(gs) => {
+                    let mut engine = CvarEngine {
+                        cvars: &cvars.0,
+                        clipmap: ClipMap::empty(),
+                    };
+                    if let Err(err) = session.cgame.init(&mut engine) {
+                        warn!(%err, "cgame init failed");
+                    }
+                    if let Err(err) = session.cgame.on_gamestate(&gs) {
+                        warn!(%err, "cgame rejected gamestate");
+                    }
+                    let map = normalize_map_name(&session.cgame.state.match_info.map_name);
+                    if map.is_empty() {
+                        dropped = Some("Server sent no mapname in CS_SERVERINFO".to_owned());
+                        let _ = net.disconnect();
+                        break;
+                    }
+                    info!(map = %map, "gamestate received; loading server map");
+                    session.link =
+                        LinkState::enter(LinkPhase::Loading { map: map.clone() }, now_secs);
+                    load_map.write(LoadMapRequest { map_name: map });
+                }
+                ClientEvent::ServerCommand { command, .. } => {
+                    if let Some(voice) = parse_voice_chat(&command) {
+                        sounds.write(voice);
+                    }
+                    match session.cgame.on_server_command(&command) {
+                        Ok(out) => session.link.pending_output.extend(out),
+                        Err(err) => debug!(%err, command = %command, "cgame server command failed"),
+                    }
+                }
+                ClientEvent::Snapshot(snap) => {
+                    if !snap.valid {
+                        continue;
+                    }
+                    if snap.snap_flags & SNAPFLAG_NOT_ACTIVE == 0 {
+                        let et_events = et_events_base(net.config().profile);
+                        let local = snap.player_state.client_num;
+                        if viewmodels::detect_new_hits(
+                            &snap,
+                            et_events,
+                            local,
+                            &mut session.link.last_hit_entities,
+                        ) {
+                            hud.crosshair.hitmarker_alpha = 1.0;
+                        }
+                    }
+                    if let Err(err) = session.cgame.on_snapshot(snap) {
+                        debug!(%err, "cgame rejected snapshot");
+                    }
+                }
+                ClientEvent::Print { message, .. } => print_console(&mut console, &message),
+                ClientEvent::Redirect(url) => redirect = Some(url),
+                ClientEvent::Oob(OobPacket::InfoResponse(info)) => {
+                    console.write(ConsolePrintEvent(format!(
+                        "{}: {}ms",
+                        info.address, info.ping_ms
+                    )));
+                }
+                ClientEvent::Oob(OobPacket::StatusResponse(status)) => {
+                    print_console(&mut console, &status.to_console_text());
+                }
+                ClientEvent::Disconnected(reason) => {
+                    dropped = Some(reason.unwrap_or_else(|| "Disconnected from server".to_owned()));
+                }
+                ClientEvent::ChallengeReceived(_)
+                | ClientEvent::Download(_)
+                | ClientEvent::Oob(_) => {}
+            }
+        }
+
+        // Lagometer / netgraph.
+        let frame_time_ms = time.delta_secs() * 1000.0;
+        for stats in net.drain_snapshot_stats() {
+            let dropped_packets = stats.dropped_packets.max(0) as f32;
+            netgraph.push(NetGraphSample {
+                snapshot_latency_ms: if (0..999).contains(&stats.ping_ms) {
+                    stats.ping_ms as f32
+                } else {
+                    0.0
+                },
+                packet_loss_pct: dropped_packets / (dropped_packets + 1.0) * 100.0,
+                prediction_error_units: session.cgame.prediction.last_prediction_error,
+                frame_time_ms,
+            });
+        }
+
+        if dropped.is_none()
+            && matches!(session.link.phase, LinkPhase::Loading { .. })
+            && now_secs - session.link.phase_started_secs > MAP_LOAD_TIMEOUT_SECS
+        {
+            let _ = net.disconnect();
+            dropped = Some("Could not load the server's map (missing .pk3?)".to_owned());
+        }
+    }
+
+    if let Some(reason) = dropped {
+        warn!(%reason, "connection closed");
+        let was_live = session.link.phase != LinkPhase::Idle;
+        reset_game(session);
+        session.target_server = None;
+        print_console(&mut console, &reason);
+        browser.status_message = reason;
+        if was_live && redirect.is_none() {
+            next_screen.set(UiScreen::ServerBrowser);
+        }
+    }
+
+    if let Some(url) = redirect {
+        console.write(ConsolePrintEvent(format!("Redirected to {url}")));
+        reset_game(session);
+        match session
+            .net
+            .as_mut()
+            .map(|n| n.connect_to(&url, AddressFamily::Any))
+        {
+            Some(Ok(_)) => {
+                session.link = LinkState::enter(LinkPhase::Handshake, now_secs);
+                session.target_server = Some(url);
+            }
+            Some(Err(err)) => console.write(ConsolePrintEvent(format!("Redirect failed: {err}"))),
+            None => {}
+        }
+    }
+}
+
+/// `Update`: completes the loading state once the renderer holds the server's map, then sends `cp`.
+pub fn finish_loading_system(
+    time: Res<Time<Real>>,
+    loaded: Res<LoadedMapAssets>,
+    mut session: ResMut<ClientGameSession>,
+) {
+    let session = &mut *session;
+    let LinkPhase::Loading { map } = &session.link.phase else {
+        return;
+    };
+    let Some(bsp) = loaded.bsp.as_ref() else {
+        return;
+    };
+    if loaded
+        .map_name
+        .as_deref()
+        .is_none_or(|name| normalize_map_name(name) != *map)
+    {
+        return;
+    }
+    let Some(net) = session.net.as_mut() else {
+        return;
+    };
+
+    session.link.clipmap = Some(Arc::new(ClipMap::from_bsp(bsp)));
+    let queued = match &session.vfs {
+        Some(vfs) => net.send_cp_from_vfs(vfs),
+        None => {
+            let cp = format!("cp {} @ {}", net.server_id(), net.checksum_feed());
+            net.queue_reliable_command(cp)
+        }
+    };
+    if let Err(err) = queued {
+        warn!(%err, "failed to queue cp");
+    }
+    info!(map = %map, "map loaded; entering game");
+    session.link.phase = LinkPhase::Active;
+    session.link.phase_started_secs = time.elapsed_secs_f64();
+}
+
+/// `PostUpdate`: server clock, usercmd, packet pacing and the cgame frame.
+pub fn net_frame_system(
+    time: Res<Time<Real>>,
+    cvars: Res<CvarStore>,
+    input: Res<InputState>,
+    mut session: ResMut<ClientGameSession>,
+    mut console: MessageWriter<ConsolePrintEvent>,
+    mut frame: ResMut<LiveFrame>,
+) {
+    frame.active = false;
+    frame.interrupted = false;
+    frame.output = CGameOutput::default();
+
+    let session = &mut *session;
+    let Some(net) = session.net.as_mut() else {
+        return;
+    };
+    let state = net.state();
+    if state < ConnectionState::Connected {
+        return;
+    }
+    let cgame_running = session.link.phase == LinkPhase::Active;
+
+    // CL_SetCGameTime.
+    let realtime_ms = time.elapsed().as_millis() as i32;
+    let frame_msec = ((time.delta_secs() * 1000.0).round() as i32).max(1);
+    let clock = match net.set_cgame_time(realtime_ms, frame_msec, 1.0) {
+        Ok(clock) => clock,
+        Err(err) => {
+            let _ = net.disconnect();
+            session.link.drop_reason = Some(err.to_string());
+            return;
+        }
+    };
+    if let Some(debug) = clock.as_ref().and_then(|c| c.debug.as_deref()) {
+        print_console(&mut console, debug);
+    }
+    let cg_time = clock.as_ref().map(|c| c.server_time);
+
+    // CL_CreateNewCommands: one usercmd per frame once the cgame runs.
+    if cgame_running && let Some(server_time) = cg_time {
+        let mut cmd = input.last_user_cmd;
+        cmd.server_time = server_time;
+        if cmd.weapon == 0
+            && let Some(snap) = session.cgame.interpolator.snap()
+        {
+            cmd.weapon = u8::try_from(snap.player_state.weapon).unwrap_or(0);
+        }
+        net.push_usercmd(cmd);
+        session.cgame.push_usercmd(cmd);
+    }
+
+    // CL_ReadyToSendPacket + CL_WritePacket.
+    let since_last_send_ms =
+        u64::try_from(net.time_since_last_send().as_millis()).unwrap_or(u64::MAX);
+    let lan = net.server_addr().is_some_and(|a| is_lan_address(a.ip()));
+    let max_packets = cvars
+        .0
+        .get_i32("cl_maxpackets")
+        .unwrap_or(DEFAULT_MAX_PACKETS);
+    if ready_to_send_packet(state, cgame_running, since_last_send_ms, max_packets, lan)
+        && let Err(err) = net.send_packet(false)
+    {
+        debug!(%err, "failed to send client packet");
+    }
+
+    // One cgame frame.
+    let (true, Some(cg_time), Some(clipmap)) =
+        (cgame_running, cg_time, session.link.clipmap.clone())
+    else {
+        return;
+    };
+    let angles = [input.view_angles_deg[0], input.view_angles_deg[1]];
+    let look_delta = Vec2::new(
+        angles[0] - session.link.last_view_angles[0],
+        angles[1] - session.link.last_view_angles[1],
+    );
+    session.link.last_view_angles = angles;
+    let frame_input = CGameFrameInput {
+        cg_time_ms: cg_time,
+        dt_sec: time.delta_secs(),
+        look_delta_deg: look_delta,
+        base_fov_deg: cvars.0.get_f32("cg_fov").unwrap_or(90.0),
+    };
+    let mut out = std::mem::take(&mut session.link.pending_output);
+    match session.cgame.tick_frame(&clipmap, frame_input) {
+        Ok(frame_out) => out.extend(frame_out),
+        Err(err) => debug!(%err, "cgame frame failed"),
+    }
+    for command in out.client_commands.drain(..) {
+        if let Err(err) = net.queue_reliable_command(command) {
+            warn!(%err, "failed to queue cgame client command");
+        }
+    }
+
+    frame.active = true;
+    frame.cg_time_ms = cg_time;
+    frame.local_client_num = session.cgame.state.local_client_num;
+    frame.interrupted = net.connection_interrupted(cg_time);
+    frame.output = out;
+}
+
+/// `PostUpdate`: routes cgame audio / VFX / decal output and HUD feeds (alerts, chat, kill feed).
+pub fn route_cgame_output_system(
+    frame: Res<LiveFrame>,
+    mut hud: ResMut<HudViewModel>,
+    mut console: MessageWriter<ConsolePrintEvent>,
+    mut sounds: MessageWriter<PlaySoundEvent>,
+    mut vfx: MessageWriter<SpawnVfxEvent>,
+    mut decals: MessageWriter<SpawnDecalEvent>,
+) {
+    if !frame.active {
+        return;
+    }
+    let out = &frame.output;
+
+    for line in viewmodels::apply_cgame_feeds(&mut hud, out) {
+        print_console(&mut console, &line);
+    }
+
+    for ev in &out.audio {
+        sounds.write(match ev {
+            CGameAudioEvent::Spatial {
+                sound_path,
+                origin,
+                volume,
+                max_distance,
+                ..
+            } => PlaySoundEvent::Spatial {
+                path: sound_path.clone(),
+                pos: et_pos_to_bevy(*origin),
+                volume: *volume,
+                max_distance: *max_distance,
+                bus: AudioBus::Effects,
+            },
+            CGameAudioEvent::Global { sound_path, volume } => PlaySoundEvent::Global {
+                path: sound_path.clone(),
+                volume: *volume,
+                bus: AudioBus::Effects,
+            },
+            CGameAudioEvent::Looping {
+                entity_num,
+                sound_path,
+                origin,
+            } => PlaySoundEvent::LoopingEntity {
+                entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
+                path: sound_path.clone(),
+                pos: et_pos_to_bevy(*origin),
+                active: true,
+            },
+            CGameAudioEvent::StopEntity { entity_num } => PlaySoundEvent::LoopingEntity {
+                entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
+                path: String::new(),
+                pos: Vec3::ZERO,
+                active: false,
+            },
+        });
+    }
+
+    for ev in &out.vfx {
+        let pos = et_pos_to_bevy(ev.origin);
+        let dir = et_dir_to_bevy(ev.direction_or_end);
+        let radius = if ev.scale > 1.0 { ev.scale } else { 64.0 };
+        let spawn = match ev.kind {
+            VfxKind::MuzzleFlash => SpawnVfxEvent::MuzzleFlash {
+                pos,
+                dir,
+                weapon_id: 0,
+            },
+            VfxKind::BulletTracer | VfxKind::RailTrail => SpawnVfxEvent::Tracer {
+                start: pos,
+                end: et_pos_to_bevy(ev.direction_or_end),
+                color: Color::srgba(1.0, 0.9, 0.6, 0.8),
+            },
+            VfxKind::ImpactSparks => SpawnVfxEvent::ImpactSparks {
+                pos,
+                normal: dir,
+                surface: ImpactSurface::Stone,
+            },
+            VfxKind::BloodImpact | VfxKind::Gibs => SpawnVfxEvent::ImpactSparks {
+                pos,
+                normal: dir,
+                surface: ImpactSurface::Flesh,
+            },
+            VfxKind::Explosion => SpawnVfxEvent::Explosion {
+                pos,
+                radius,
+                kind: ExplosionKind::Grenade,
+            },
+            VfxKind::MortarBlast => SpawnVfxEvent::Explosion {
+                pos,
+                radius,
+                kind: ExplosionKind::Artillery,
+            },
+            VfxKind::SmokePlume => SpawnVfxEvent::SmokePlume {
+                pos,
+                radius,
+                duration_sec: if ev.duration_ms > 0 {
+                    ev.duration_ms as f32 / 1000.0
+                } else {
+                    20.0
+                },
+                kind: SmokeKind::CovertSmoke,
+            },
+            VfxKind::FlameStream => SpawnVfxEvent::FlamethrowerJet { pos, dir },
+            VfxKind::BrassEject => SpawnVfxEvent::ShellCasing { pos, vel: dir },
+            VfxKind::WaterSplash => continue,
+        };
+        vfx.write(spawn);
+    }
+
+    for ev in &out.decals {
+        decals.write(SpawnDecalEvent {
+            pos: et_pos_to_bevy(ev.origin),
+            normal: et_dir_to_bevy(ev.normal),
+            radius: ev.radius,
+            kind: match ev.kind {
+                CgDecalKind::BulletHole | CgDecalKind::BulletHoleMetal => DecalKind::BulletHole,
+                CgDecalKind::BlastScorch => DecalKind::ScorchMark,
+                CgDecalKind::BloodSplatter => DecalKind::Blood,
+                CgDecalKind::Footprint => DecalKind::Footprint,
+            },
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    use super::*;
+
+    #[test]
+    fn packet_pacing_follows_cl_ready_to_send_packet() {
+        use ConnectionState::{Active, Challenging, Connected, Primed};
+        // Handshake retransmits are NetClient's job.
+        assert!(!ready_to_send_packet(Challenging, false, 5_000, 125, false));
+        // Before the cgame runs: one packet a second.
+        assert!(!ready_to_send_packet(Connected, false, 999, 125, true));
+        assert!(ready_to_send_packet(Connected, false, 1000, 125, true));
+        assert!(!ready_to_send_packet(Primed, false, 500, 125, true));
+        // LAN: every frame.
+        assert!(ready_to_send_packet(Active, true, 0, 30, true));
+        // Internet: 1000 / cl_maxpackets ms between packets.
+        assert!(!ready_to_send_packet(Active, true, 32, 30, false));
+        assert!(ready_to_send_packet(Active, true, 33, 30, false));
+        // cl_maxpackets is clamped to 15..=125.
+        assert!(!ready_to_send_packet(Active, true, 65, 1, false));
+        assert!(ready_to_send_packet(Active, true, 66, 1, false));
+        assert!(ready_to_send_packet(Active, true, 8, 1000, false));
+        assert!(!ready_to_send_packet(Active, true, 7, 1000, false));
+    }
+
+    #[test]
+    fn lan_detection_and_map_names() {
+        assert!(is_lan_address(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(is_lan_address(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 144))));
+        assert!(is_lan_address(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(!is_lan_address(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))));
+        assert_eq!(normalize_map_name("maps/Oasis.bsp"), "oasis");
+        assert_eq!(normalize_map_name(" goldrush "), "goldrush");
+    }
+
+    #[test]
+    fn voice_chat_commands_become_vsay_sounds() {
+        let Some(PlaySoundEvent::Vsay {
+            voice_id,
+            sender_pos,
+            team_only,
+        }) = parse_voice_chat("vtchat 0 3 Medic 100 200 300 0.5 12 \"\"")
+        else {
+            panic!("vtchat should map to a vsay sound");
+        };
+        assert_eq!(voice_id, "Medic");
+        assert!(team_only);
+        assert_eq!(sender_pos, Some(Vec3::new(100.0, 300.0, -200.0)));
+
+        assert!(matches!(
+            parse_voice_chat("vchat 0 3 Affirmative 0.5 4 \"\""),
+            Some(PlaySoundEvent::Vsay {
+                team_only: false,
+                sender_pos: None,
+                ..
+            })
+        ));
+        assert!(parse_voice_chat("chat \"hello\"").is_none());
+    }
+
+    #[test]
+    fn console_target_arguments_accept_family_flags() {
+        let (family, target) = family_and_target(&CmdArgs::tokenize("connect -6 [::1]:27960"));
+        assert_eq!(family, AddressFamily::V6);
+        assert_eq!(target.as_deref(), Some("[::1]:27960"));
+        let (family, target) = family_and_target(&CmdArgs::tokenize("ping"));
+        assert_eq!(family, AddressFamily::Any);
+        assert!(target.is_none());
+    }
+}
