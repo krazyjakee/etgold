@@ -150,13 +150,13 @@ impl TextureQuality {
     }
 
     /// Sampler descriptor for a texture with or without a mip chain.
+    ///
+    /// Descriptors are canonical (no per-texture label, #204): every texture with the same
+    /// address mode / mip presence / quality yields an identical descriptor, so the backend's
+    /// sampler cache (wgpu-hal Vulkan / DX12) shares one sampler object between them instead of
+    /// approaching `maxSamplerAllocationCount` across a multi-map campaign.
     #[must_use]
-    pub fn sampler_descriptor(
-        &self,
-        label: &str,
-        clamped: bool,
-        has_mips: bool,
-    ) -> ImageSamplerDescriptor {
+    pub fn sampler_descriptor(&self, clamped: bool, has_mips: bool) -> ImageSamplerDescriptor {
         let address = if clamped {
             ImageAddressMode::ClampToEdge
         } else {
@@ -170,7 +170,7 @@ impl TextureQuality {
             ImageFilterMode::Nearest
         };
         ImageSamplerDescriptor {
-            label: Some(label.to_owned()),
+            label: None,
             address_mode_u: address,
             address_mode_v: address,
             address_mode_w: address,
@@ -187,19 +187,22 @@ impl TextureQuality {
         }
     }
 
-    /// Re-applies filtering/anisotropy to an already-created image, keeping its address mode
-    /// and label.
-    pub fn retune_image_sampler(&self, image: &mut Image) {
+    /// Re-applies filtering/anisotropy to an already-created image, keeping its address mode.
+    ///
+    /// Returns `false` when the image's pixels already moved to the GPU
+    /// (`RenderAssetUsages::RENDER_WORLD`, #204): such an image cannot be re-extracted with a
+    /// new sampler and must be decoded again instead.
+    pub fn retune_image_sampler(&self, image: &mut Image) -> bool {
+        if image.data.is_none() {
+            return false;
+        }
         let has_mips = image.texture_descriptor.mip_level_count > 1;
-        let (clamped, label) = match &image.sampler {
-            ImageSampler::Descriptor(desc) => (
-                desc.address_mode_u == ImageAddressMode::ClampToEdge,
-                desc.label.clone().unwrap_or_default(),
-            ),
-            ImageSampler::Default => (false, String::new()),
+        let clamped = match &image.sampler {
+            ImageSampler::Descriptor(desc) => desc.address_mode_u == ImageAddressMode::ClampToEdge,
+            ImageSampler::Default => false,
         };
-        image.sampler =
-            ImageSampler::Descriptor(self.sampler_descriptor(&label, clamped, has_mips));
+        image.sampler = ImageSampler::Descriptor(self.sampler_descriptor(clamped, has_mips));
+        true
     }
 }
 
@@ -372,7 +375,7 @@ pub fn generate_mip_chain(rgba: &RgbaImage) -> Vec<RgbaImage> {
     chain
 }
 
-fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
+pub(crate) fn mip_chain_total_bytes(width: u32, height: u32) -> usize {
     let mut total = 0usize;
     let (mut w, mut h) = (width as usize, height as usize);
     loop {
@@ -722,10 +725,16 @@ pub fn apply_brightness_system(
 
 /// Applies live `r_textureMode` / anisotropy changes to cached textures; `r_picmip` stays
 /// latched until the next map load (see [`super::bsp_loader::TextureCache::set_quality`]).
+///
+/// Textures whose pixels already live only on the GPU (#204) cannot take a new sampler in
+/// place: the cache is dropped and the active map reloaded in the background (like
+/// `vid_restart`), so every map texture is decoded again with the new filtering.
 pub fn apply_texture_filter_system(
     state: Res<RenderCvarState>,
     mut cache: ResMut<super::bsp_loader::TextureCache>,
     mut images: ResMut<Assets<Image>>,
+    loaded_map: Option<Res<super::bsp_loader::LoadedMapAssets>>,
+    mut load_map: MessageWriter<super::bsp_loader::LoadMapRequest>,
 ) {
     if !state.is_changed() {
         return;
@@ -734,8 +743,15 @@ pub fn apply_texture_filter_system(
         picmip: cache.quality().picmip,
         ..state.texture
     };
-    if quality != cache.quality() {
-        cache.set_quality(quality, &mut images);
+    if quality != cache.quality() && !cache.set_quality(quality, &mut images) {
+        cache.clear();
+        if let Some(map_name) = loaded_map.as_deref().and_then(|m| m.map_name.as_deref()) {
+            tracing::info!(
+                map = map_name,
+                "texture filtering changed for GPU-resident textures; reloading map textures"
+            );
+            load_map.write(super::bsp_loader::LoadMapRequest::new(map_name));
+        }
     }
 }
 
@@ -835,7 +851,7 @@ mod tests {
         };
         assert_eq!(q.effective_anisotropy(true), 8);
         assert_eq!(q.effective_anisotropy(false), 1);
-        let desc = q.sampler_descriptor("t", false, true);
+        let desc = q.sampler_descriptor(false, true);
         assert_eq!(desc.anisotropy_clamp, 8);
         assert_eq!(desc.mipmap_filter, ImageFilterMode::Linear);
 
@@ -846,7 +862,7 @@ mod tests {
             ..TextureQuality::default()
         };
         assert_eq!(
-            nearest.sampler_descriptor("t", true, true).anisotropy_clamp,
+            nearest.sampler_descriptor(true, true).anisotropy_clamp,
             1
         );
         assert_eq!(

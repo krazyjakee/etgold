@@ -36,12 +36,13 @@ use bevy::pbr::wireframe::{WireframeConfig, WireframePlugin};
 use bevy::prelude::*;
 
 pub use bsp_loader::{
-    CrosshairShaderInfo, EtViewAxes, InlineBrushModel, LoadMapRequest, LoadedMapAssets,
-    MapVfsResource, PvsCluster, Q3DeformedSurface, SubmodelMeshPart, TextureCache,
-    apply_latched_render_cvars, build_shader_material, create_missing_texture_image,
-    find_map_spawn_transform, foliage_radix, handle_load_map_requests_system,
-    handle_vid_restart_system, pvs_visibility_system, raycast_bsp_shader, resolve_pvs_cluster,
-    update_crosshair_shader_system, update_q3_deforms_system,
+    CrosshairShaderInfo, EtViewAxes, ImageSink, InlineBrushModel, LoadMapRequest, LoadedMapAssets,
+    MapLoadState, MapVfsResource, PvsCluster, Q3DeformedSurface, StagedImages, SubmodelMeshPart,
+    TextureCache, apply_latched_render_cvars, build_shader_material, create_missing_texture_image,
+    evict_stale_map_textures_system, find_map_spawn_transform, foliage_radix,
+    handle_load_map_requests_system, handle_vid_restart_system, pvs_visibility_system,
+    raycast_bsp_shader, resolve_pvs_cluster, update_crosshair_shader_system,
+    update_q3_deforms_system,
 };
 pub use characters::{
     CharacterAnimState, CharacterCache, CharacterRig, animate_characters_system, rank_badge_shader,
@@ -162,6 +163,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<SkyPortalState>()
             .init_resource::<SkyRenderState>()
             .init_resource::<CharacterCache>()
+            .init_resource::<MapLoadState>()
             .init_resource::<ModelMaterialCache>()
             .init_resource::<ModelLodSettings>()
             .init_resource::<VisualLabConfig>()
@@ -212,6 +214,9 @@ impl Plugin for EtRenderPlugin {
                         .after(freecam_movement_system)
                         .after(handle_load_map_requests_system),
                     shader_remap::apply_shader_remaps_system.after(handle_load_map_requests_system),
+                    evict_stale_map_textures_system.after(handle_load_map_requests_system),
+                    characters::sync_character_cache_vfs_system
+                        .before(handle_load_map_requests_system),
                 ),
             )
             .add_systems(

@@ -272,14 +272,22 @@ impl Md3Model {
 
     /// Load and parse an `.md3` model from the virtual filesystem.
     ///
-    /// Mirrors `RE_RegisterModel`: for `.md3`/`.mdc` paths the `.md3` file is tried first and
-    /// the `.mdc` sibling second; whichever is found is decoded by its magic number.
+    /// Mirrors `RE_RegisterModel`: for `.md3`/`.mdc` paths the requested extension is tried
+    /// first and its sibling second (#211: an `.mdc` request no longer probes a missing `.md3`
+    /// first); whichever is found is decoded by its magic number.
     pub fn load_from_vfs(vfs: &Vfs, path: &str) -> Result<Self, ModelError> {
         let bytes = match mesh_path_candidates(path) {
-            Some([md3, mdc]) => match vfs.read_bytes(&md3) {
-                Ok(bytes) => bytes,
-                Err(err) => vfs.read_bytes(&mdc).map_err(|_| err)?,
-            },
+            Some([md3, mdc]) => {
+                let (first, second) = if path.to_ascii_lowercase().ends_with(".mdc") {
+                    (mdc, md3)
+                } else {
+                    (md3, mdc)
+                };
+                match vfs.read_bytes(&first) {
+                    Ok(bytes) => bytes,
+                    Err(err) => vfs.read_bytes(&second).map_err(|_| err)?,
+                }
+            }
             None => vfs.read_bytes(path)?,
         };
         Self::from_bytes_any(&bytes)

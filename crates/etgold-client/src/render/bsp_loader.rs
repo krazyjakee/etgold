@@ -5,10 +5,10 @@
 //! colour encoding (`rgbGen`/`alphaGen vertex`, vertex-lit faces), multi-stage layer texture
 //! loading (`animMap`), and CPU `deformVertexes` (`wave`/`move`/`bulge`/`autosprite`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use bevy::asset::RenderAssetUsages;
+use bevy::asset::{AssetHandleProvider, RenderAssetUsages};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, RenderLayers};
 use bevy::ecs::system::SystemParam;
@@ -18,6 +18,7 @@ use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::pbr::Lightmap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
 use etgold_cvar::CvarRegistry;
 use etgold_physics::{ClipMap, MASK_ALL};
@@ -31,6 +32,7 @@ use etgold_shader::{
 use etgold_vfs::{Vfs, VfsConfig, VfsError};
 use image::{ImageFormat, RgbaImage};
 
+use super::characters::CharacterCache;
 use super::coords::{
     bevy_to_et_normal, bevy_to_et_pos, et_angles_to_bevy_quat, et_to_bevy_normal, et_to_bevy_pos,
     et_to_bevy_tangent,
@@ -47,18 +49,21 @@ use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation,
     VertexColorEncoding, build_q3_enhanced_material, compute_exp_meta_flags,
-    generate_multiscale_normal_and_height_map, generate_procedural_normal_map,
-    generate_procedural_roughness_map, lighting_model, map_alpha_mode, plan_stage_layers,
-    primary_diffuse_stage, repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames,
+    generate_multiscale_normal_and_height_map, lighting_model, map_alpha_mode, material_is_unlit,
+    plan_stage_layers, primary_diffuse_stage, procedural_normal_rgba, procedural_roughness_rgba,
+    repeating_linear_sampler, shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
 };
+use super::multiview::MULTIVIEW_SCENE_LAYER;
 use super::presets::RenderSettings;
 use super::shader_remap::ShaderRemapState;
-use super::multiview::MULTIVIEW_SCENE_LAYER;
-use super::sky::{SKY_PORTAL_SCENE_LAYER, SkyPortalCamera, SkyPortalState, SkyRenderState};
+use super::sky::{
+    PrefetchedSkyFarbox, SKY_PORTAL_SCENE_LAYER, SkyPortalCamera, SkyPortalState, SkyRenderState,
+};
 use super::visual_lab::{
     VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets, adaptive_patch_subdivisions,
     resolve_cosmetic_sidecar_image,
 };
+use super::weapons::WeaponAssetCache;
 use crate::ui::CvarStore;
 use crate::ui::video::VidRestartEvent;
 
@@ -248,6 +253,87 @@ pub struct LoadedMapAssets {
     /// Sorted PVS clusters containing sky surfaces; the sky portal camera idles while none of
     /// them is potentially visible from the main view (#207).
     pub sky_clusters: Vec<i32>,
+    /// Collision model of [`Self::bsp`], built by the background map load (#211).
+    pub clip: Option<Arc<ClipMap>>,
+}
+
+/// Destination of decoded texture images: [`Assets<Image>`] on the main thread, or
+/// [`StagedImages`] on a background map-load worker (#211).
+pub trait ImageSink {
+    /// Stores `image` and returns its strong handle.
+    fn add_image(&mut self, image: Image) -> Handle<Image>;
+}
+
+impl ImageSink for Assets<Image> {
+    fn add_image(&mut self, image: Image) -> Handle<Image> {
+        self.add(image)
+    }
+}
+
+impl ImageSink for ResMut<'_, Assets<Image>> {
+    fn add_image(&mut self, image: Image) -> Handle<Image> {
+        self.add(image)
+    }
+}
+
+/// [`ImageSink`] for map-load workers (#211): reserves [`Assets<Image>`] handles off the main
+/// thread and keeps the decoded images until [`Self::commit`] inserts them on the main thread.
+pub struct StagedImages {
+    provider: AssetHandleProvider,
+    pending: Vec<(Handle<Image>, Image)>,
+}
+
+impl StagedImages {
+    /// Creates a staging sink reserving handles from `images`.
+    #[must_use]
+    pub fn new(images: &Assets<Image>) -> Self {
+        Self {
+            provider: images.get_handle_provider(),
+            pending: Vec::new(),
+        }
+    }
+
+    /// Number of staged images.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// `true` when nothing was staged.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Inserts every staged image under its reserved handle.
+    pub fn commit(self, images: &mut Assets<Image>) {
+        for (handle, image) in self.pending {
+            if images.insert(handle.id(), image).is_err() {
+                tracing::warn!("staged map image handle expired before upload");
+            }
+        }
+    }
+}
+
+impl ImageSink for StagedImages {
+    fn add_image(&mut self, image: Image) -> Handle<Image> {
+        let handle = self.provider.reserve_handle().typed::<Image>();
+        self.pending.push((handle.clone(), image));
+        handle
+    }
+}
+
+/// Frames between a map switch / unload and the [`TextureCache`] sweep (#204): long enough for
+/// the despawned map's materials to be dropped and release their image handles.
+const TEXTURE_EVICTION_DELAY_FRAMES: u8 = 3;
+
+/// `true` when the cache's own clone is the last strong reference to `handle`.
+fn only_cache_holds(handle: &Handle<Image>) -> bool {
+    if let Handle::Strong(strong) = handle {
+        Arc::strong_count(strong) <= 1
+    } else {
+        false
+    }
 }
 
 #[derive(Clone)]
@@ -255,6 +341,15 @@ struct CachedDiffuse {
     handle: Handle<Image>,
     found: bool,
     dims: Option<(u32, u32)>,
+    /// [`TextureCache::generation`] of the last lookup.
+    generation: u32,
+}
+
+#[derive(Clone)]
+struct CachedImage {
+    handle: Handle<Image>,
+    /// [`TextureCache::generation`] of the last lookup.
+    generation: u32,
 }
 
 /// Cache of decoded VFS diffuse textures, drop-in/procedural normal maps, roughness maps,
@@ -262,13 +357,22 @@ struct CachedDiffuse {
 /// checkerboard fallback.
 ///
 /// Textures get CPU mip chains and `r_picmip` downscaling (#64) according to
-/// [`TextureCache::quality`] and the per-shader [`TextureLoadFlags`].
-#[derive(Resource, Default)]
+/// [`TextureCache::quality`] and the per-shader [`TextureLoadFlags`]. Their pixels live only on
+/// the GPU after upload (`RenderAssetUsages::RENDER_WORLD`, #204).
+///
+/// Map-scoped lifetime (#204): every lookup stamps the entry with the current map
+/// [`Self::begin_map_generation`]; a few frames after a map switch or unload
+/// ([`Self::schedule_eviction`]) entries that the new map never touched and that nothing but the
+/// cache references any more are dropped, releasing their VRAM.
+#[derive(Resource, Default, Clone)]
 pub struct TextureCache {
     diffuse: HashMap<(String, bool, TextureLoadFlags), CachedDiffuse>,
-    normals: HashMap<String, Handle<Image>>,
-    roughness: HashMap<(String, u8, u8), Handle<Image>>,
-    heights: HashMap<String, Handle<Image>>,
+    normals: HashMap<String, CachedImage>,
+    roughness: HashMap<(String, u8, u8), CachedImage>,
+    heights: HashMap<String, CachedImage>,
+    /// Negative cache (#211): VFS image paths known to be absent (missing textures and `_n` /
+    /// `_r` override probes), so they are not probed again with every extension.
+    missing_paths: HashSet<String>,
     missing_fallback: Option<Handle<Image>>,
     /// Active picmip / filtering / anisotropy used for new loads.
     quality: TextureQuality,
@@ -278,15 +382,151 @@ pub struct TextureCache {
     sidecar_root: Option<std::path::PathBuf>,
     /// Visual Lab (`#202`): count of cosmetic sidecar textures resolved on the current map.
     sidecar_hits: usize,
+    /// Map generation stamped on every lookup (#204).
+    generation: u32,
+    /// Bumped by [`Self::clear`] so holders of cached handles can rebuild.
+    epoch: u32,
+    /// Frames left until the scheduled eviction sweep.
+    evict_in: Option<u8>,
 }
 
 impl TextureCache {
-    /// Clear cached handles (optional when switching mod directories).
+    /// Clear cached handles (picmip change, `vid_restart`, mod directory switch).
     pub fn clear(&mut self) {
         self.diffuse.clear();
         self.normals.clear();
         self.roughness.clear();
         self.heights.clear();
+        self.missing_paths.clear();
+        self.epoch = self.epoch.wrapping_add(1);
+    }
+
+    /// Number of cached diffuse / normal / roughness / height entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.diffuse.len() + self.normals.len() + self.roughness.len() + self.heights.len()
+    }
+
+    /// `true` when nothing is cached.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Number of cached procedural / drop-in normal and roughness maps.
+    #[must_use]
+    pub fn pbr_map_count(&self) -> usize {
+        self.normals.len() + self.roughness.len()
+    }
+
+    /// Incremented whenever [`Self::clear`] drops every handle.
+    #[must_use]
+    pub const fn epoch(&self) -> u32 {
+        self.epoch
+    }
+
+    /// Starts a new map generation (map load request or unload): entries not looked up again
+    /// become candidates for [`Self::evict_unreferenced`]. Negative lookups are forgotten since
+    /// the VFS may have gained paks (downloads) in between.
+    pub fn begin_map_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.missing_paths.clear();
+    }
+
+    /// Schedules [`Self::evict_unreferenced`] a few frames from now.
+    pub fn schedule_eviction(&mut self) {
+        self.evict_in = Some(TEXTURE_EVICTION_DELAY_FRAMES);
+    }
+
+    /// `true` while an eviction sweep is scheduled.
+    #[must_use]
+    pub const fn eviction_pending(&self) -> bool {
+        self.evict_in.is_some()
+    }
+
+    /// Advances the scheduled sweep by one frame; returns the evicted count when it ran.
+    pub fn tick_eviction(&mut self) -> Option<usize> {
+        let left = self.evict_in?;
+        if left > 0 {
+            self.evict_in = Some(left - 1);
+            return None;
+        }
+        self.evict_in = None;
+        Some(self.evict_unreferenced())
+    }
+
+    /// Drops every entry not looked up in the current map generation that only the cache still
+    /// references (#204); returns how many entries were evicted.
+    pub fn evict_unreferenced(&mut self) -> usize {
+        let generation = self.generation;
+        let before = self.len();
+        self.diffuse.retain(|_, c| {
+            c.generation == generation || (c.found && !only_cache_holds(&c.handle))
+        });
+        let keep = |c: &CachedImage| c.generation == generation || !only_cache_holds(&c.handle);
+        self.normals.retain(|_, c| keep(c));
+        self.roughness.retain(|_, c| keep(c));
+        self.heights.retain(|_, c| keep(c));
+        before - self.len()
+    }
+
+    /// Copy used by a background map-load worker to decode the textures of a new map (#211).
+    /// Existing entries are shared (their handles are cloned), so textures common to both maps
+    /// are never decoded twice.
+    #[must_use]
+    pub fn staging_copy(&self) -> Self {
+        let mut copy = self.clone();
+        copy.evict_in = None;
+        copy
+    }
+
+    /// Adopts the entries a map-load worker decoded into its [`Self::staging_copy`] (their
+    /// images must have been committed to `Assets<Image>` by [`StagedImages::commit`]).
+    pub fn absorb_staged(&mut self, staged: Self) {
+        fn merge<K: std::hash::Hash + Eq, V>(
+            dst: &mut HashMap<K, V>,
+            src: HashMap<K, V>,
+            generation: impl Fn(&V) -> u32,
+            touch: impl Fn(&mut V, u32),
+        ) {
+            for (key, value) in src {
+                match dst.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(mut slot) => {
+                        let newest = generation(slot.get()).max(generation(&value));
+                        touch(slot.get_mut(), newest);
+                    }
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(value);
+                    }
+                }
+            }
+        }
+        let Self {
+            diffuse,
+            normals,
+            roughness,
+            heights,
+            missing_paths,
+            missing_fallback,
+            sidecar_hits,
+            ..
+        } = staged;
+        merge(
+            &mut self.diffuse,
+            diffuse,
+            |c| c.generation,
+            |c, g| c.generation = g,
+        );
+        let image_gen = |c: &CachedImage| c.generation;
+        let image_touch = |c: &mut CachedImage, g: u32| c.generation = g;
+        merge(&mut self.normals, normals, image_gen, image_touch);
+        merge(&mut self.roughness, roughness, image_gen, image_touch);
+        merge(&mut self.heights, heights, image_gen, image_touch);
+        self.missing_paths.extend(missing_paths);
+        if self.missing_fallback.is_none() {
+            self.missing_fallback = missing_fallback;
+        }
+        self.sidecar_hits = self.sidecar_hits.max(sidecar_hits);
     }
 
     /// Configures Visual Lab PBR generation & local cosmetic sidecar options for the next map load.
@@ -332,71 +572,122 @@ impl TextureCache {
     /// Updates the texture quality. A new `r_picmip` drops cached textures so the next map
     /// load decodes them at the new size (latched, like ET); filter / anisotropy changes are
     /// applied to every cached texture immediately.
-    pub fn set_quality(&mut self, quality: TextureQuality, images: &mut Assets<Image>) {
+    ///
+    /// Returns `false` when some cached texture already lives only on the GPU and kept its old
+    /// sampler: the caller must [`Self::clear`] and reload the textures (#204).
+    pub fn set_quality(&mut self, quality: TextureQuality, images: &mut Assets<Image>) -> bool {
         if quality == self.quality {
-            return;
+            return true;
         }
         let picmip_changed = quality.picmip != self.quality.picmip;
         self.quality = quality;
         if picmip_changed {
             self.clear();
-            return;
+            return true;
         }
-        let handles = self
+        let handles: Vec<Handle<Image>> = self
             .diffuse
             .values()
             .map(|c| c.handle.clone())
-            .chain(self.normals.values().cloned())
-            .chain(self.roughness.values().cloned());
+            .chain(self.normals.values().map(|c| c.handle.clone()))
+            .chain(self.roughness.values().map(|c| c.handle.clone()))
+            .collect();
+        let mut all_retuned = true;
         for handle in handles {
             if Some(&handle) == self.missing_fallback.as_ref() {
+                continue;
+            }
+            // Inspect first: `get_mut` on a GPU-only image would queue a failing re-extraction.
+            if images.get(&handle).is_some_and(|image| image.data.is_none()) {
+                all_retuned = false;
                 continue;
             }
             if let Some(mut image) = images.get_mut(&handle) {
                 quality.retune_image_sampler(&mut image);
             }
         }
+        all_retuned
     }
 
-    /// Builds a GPU image (with mip chain unless `flags.mipmaps` is off) and sampler.
+    /// Builds a GPU-only image (with mip chain unless `flags.mipmaps` is off) and sampler.
     fn make_image(
         &self,
         rgba: &RgbaImage,
         format: TextureFormat,
-        label: &str,
         clamped: bool,
         flags: TextureLoadFlags,
     ) -> Image {
         let mut image = build_texture_image(rgba, format, flags.mipmaps);
         let has_mips = image.texture_descriptor.mip_level_count > 1;
         image.sampler =
-            ImageSampler::Descriptor(self.quality.sampler_descriptor(label, clamped, has_mips));
+            ImageSampler::Descriptor(self.quality.sampler_descriptor(clamped, has_mips));
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         image
     }
 
-    /// Builds a GPU image from owned RGBA8 bytes without cloning level 0.
-    #[allow(clippy::too_many_arguments)]
+    /// Builds a GPU-only image from owned RGBA8 bytes without cloning level 0.
     fn make_image_from_raw(
         &self,
         width: u32,
         height: u32,
         raw: Vec<u8>,
         format: TextureFormat,
-        label: &str,
         clamped: bool,
         flags: TextureLoadFlags,
     ) -> Image {
         let mut image = build_texture_image_from_raw(width, height, raw, format, flags.mipmaps);
         let has_mips = image.texture_descriptor.mip_level_count > 1;
         image.sampler =
-            ImageSampler::Descriptor(self.quality.sampler_descriptor(label, clamped, has_mips));
+            ImageSampler::Descriptor(self.quality.sampler_descriptor(clamped, has_mips));
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
         image
     }
 
+    /// Decodes `path` from the VFS, remembering absent paths (#211).
+    fn decode_vfs(&mut self, vfs: &Vfs, path: &str) -> Option<RgbaImage> {
+        let key = path.trim().replace('\\', "/").to_ascii_lowercase();
+        if self.missing_paths.contains(&key) {
+            return None;
+        }
+        let decoded = decode_rgba_from_vfs(vfs, path);
+        if decoded.is_none() {
+            self.missing_paths.insert(key);
+        }
+        decoded
+    }
+
+    /// Decodes the picmipped source image procedural PBR maps of `texture_path` derive from
+    /// (decoded once and shared by the normal, roughness and height maps, #211).
+    pub fn decode_pbr_source(&mut self, vfs: &Vfs, texture_path: &str) -> Option<RgbaImage> {
+        let raw = self.decode_vfs(vfs, texture_path)?;
+        Some(apply_picmip(
+            raw,
+            TextureLoadFlags::default().picmip_levels(&self.quality),
+        ))
+    }
+
+    /// `true` when a normal / roughness (or, with `want_height`, height) map of
+    /// `texture_path` still has to be loaded or generated.
+    #[must_use]
+    pub fn pbr_maps_missing(
+        &self,
+        texture_path: &str,
+        base_roughness: f32,
+        metallic: f32,
+        want_height: bool,
+    ) -> bool {
+        let base_key = normalize_shader_name(texture_path);
+        !self.normals.contains_key(&base_key)
+            || !self
+                .roughness
+                .contains_key(&roughness_key(base_key.clone(), base_roughness, metallic))
+            || (want_height && !self.heights.contains_key(&base_key))
+    }
+
     /// Return (or lazily create) the high-contrast magenta/charcoal checkerboard fallback image.
-    pub fn missing_fallback(&mut self, images: &mut Assets<Image>) -> Handle<Image> {
+    pub fn missing_fallback<S: ImageSink + ?Sized>(&mut self, images: &mut S) -> Handle<Image> {
         self.missing_fallback
-            .get_or_insert_with(|| images.add(create_missing_texture_image()))
+            .get_or_insert_with(|| images.add_image(create_missing_texture_image()))
             .clone()
     }
 
@@ -405,10 +696,10 @@ impl TextureCache {
     ///
     /// Note: decoded RGBA pixels are returned transiently on cache miss for procedural PBR map
     /// generation and are not retained permanently in the cache.
-    pub fn load_diffuse(
+    pub fn load_diffuse<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
-        images: &mut Assets<Image>,
+        images: &mut S,
         texture_path: &str,
         clamped: bool,
     ) -> (Handle<Image>, Option<Arc<RgbaImage>>) {
@@ -422,30 +713,32 @@ impl TextureCache {
     }
 
     /// [`Self::load_diffuse`] honouring a shader's `nopicmip` / `nomipmaps` flags.
-    pub fn load_diffuse_with(
+    pub fn load_diffuse_with<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
-        images: &mut Assets<Image>,
+        images: &mut S,
         texture_path: &str,
         clamped: bool,
         flags: TextureLoadFlags,
     ) -> (Handle<Image>, Option<Arc<RgbaImage>>) {
         let key = (normalize_shader_name(texture_path), clamped, flags);
-        if let Some(cached) = self.diffuse.get(&key) {
+        let generation = self.generation;
+        if let Some(cached) = self.diffuse.get_mut(&key) {
+            cached.generation = generation;
             return (cached.handle.clone(), None);
         }
 
-        let (entry, transient_rgba) = match decode_rgba_from_vfs(vfs, texture_path) {
+        let (entry, transient_rgba) = match self.decode_vfs(vfs, texture_path) {
             Some(rgba) => {
                 let dims = Some(rgba.dimensions());
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
-                let image =
-                    self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, &key.0, clamped, flags);
+                let image = self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags);
                 (
                     CachedDiffuse {
-                        handle: images.add(image),
+                        handle: images.add_image(image),
                         found: true,
                         dims,
+                        generation,
                     },
                     Some(Arc::new(rgba)),
                 )
@@ -460,6 +753,7 @@ impl TextureCache {
                         handle: self.missing_fallback(images),
                         found: false,
                         dims: None,
+                        generation,
                     },
                     None,
                 )
@@ -474,20 +768,22 @@ impl TextureCache {
     /// Load and cache a diffuse texture from `Vfs`, returning `Some(Handle<Image>)` only when the
     /// texture actually exists in `Vfs` (avoiding double decodes when callers need a missing-asset
     /// fallback different from the checkerboard).
-    pub fn load_diffuse_if_present(
+    pub fn load_diffuse_if_present<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
-        images: &mut Assets<Image>,
+        images: &mut S,
         texture_path: &str,
         clamped: bool,
         flags: TextureLoadFlags,
     ) -> Option<Handle<Image>> {
         let key = (normalize_shader_name(texture_path), clamped, flags);
-        if let Some(cached) = self.diffuse.get(&key) {
+        let generation = self.generation;
+        if let Some(cached) = self.diffuse.get_mut(&key) {
+            cached.generation = generation;
             return cached.found.then(|| cached.handle.clone());
         }
 
-        let entry = match decode_rgba_from_vfs(vfs, texture_path) {
+        let entry = match self.decode_vfs(vfs, texture_path) {
             Some(rgba) => {
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
                 let (w, h) = rgba.dimensions();
@@ -496,20 +792,21 @@ impl TextureCache {
                     h,
                     rgba.into_raw(),
                     TextureFormat::Rgba8UnormSrgb,
-                    &key.0,
                     clamped,
                     flags,
                 );
                 CachedDiffuse {
-                    handle: images.add(image),
+                    handle: images.add_image(image),
                     found: true,
                     dims: Some((w, h)),
+                    generation,
                 }
             }
             None => CachedDiffuse {
                 handle: self.missing_fallback(images),
                 found: false,
                 dims: None,
+                generation,
             },
         };
         let found_handle = entry.found.then(|| entry.handle.clone());
@@ -519,16 +816,18 @@ impl TextureCache {
 
     /// Load a drop-in normal map override (`<base>_n.{tga,png,jpg,dds}`) from VFS, or generate
     /// and cache a procedural Sobel normal map from `diffuse_rgba`.
-    pub fn load_or_generate_normal(
+    pub fn load_or_generate_normal<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
-        images: &mut Assets<Image>,
+        images: &mut S,
         texture_path: &str,
         diffuse_rgba: Option<&RgbaImage>,
     ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
-        if let Some(handle) = self.normals.get(&base_key) {
-            return Some(handle.clone());
+        let generation = self.generation;
+        if let Some(cached) = self.normals.get_mut(&base_key) {
+            cached.generation = generation;
+            return Some(cached.handle.clone());
         }
 
         // Prefer local Visual Lab cosmetic PBR sidecar (`<homepath>/etgold_pbr/<path>_n.*`, #202),
@@ -541,20 +840,21 @@ impl TextureCache {
         if sidecar_n.is_some() {
             self.sidecar_hits += 1;
         }
-        let handle = if let Some(override_rgba) =
-            sidecar_n.or_else(|| decode_rgba_from_vfs(vfs, &override_base))
-        {
+        let override_rgba = match sidecar_n {
+            Some(img) => Some(img),
+            None => self.decode_vfs(vfs, &override_base),
+        };
+        let handle = if let Some(override_rgba) = override_rgba {
             let rgba = apply_picmip(
                 override_rgba,
                 TextureLoadFlags::default().picmip_levels(&self.quality),
             );
             let (w, h) = rgba.dimensions();
-            images.add(self.make_image_from_raw(
+            images.add_image(self.make_image_from_raw(
                 w,
                 h,
                 rgba.into_raw(),
                 TextureFormat::Rgba8Unorm,
-                &override_base,
                 false,
                 TextureLoadFlags::default(),
             ))
@@ -563,39 +863,57 @@ impl TextureCache {
             let rgba = match diffuse_rgba {
                 Some(r) => r,
                 None => {
-                    let raw = decode_rgba_from_vfs(vfs, texture_path)?;
-                    decoded_fallback = apply_picmip(
-                        raw,
-                        TextureLoadFlags::default().picmip_levels(&self.quality),
-                    );
+                    decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
                     &decoded_fallback
                 }
             };
             if self.multiscale_normals {
                 let (normal_img, height_img) = generate_multiscale_normal_and_height_map(rgba);
-                let h_handle = images.add(self.with_mips(height_img));
-                self.heights.insert(base_key.clone(), h_handle);
-                images.add(self.with_mips(normal_img))
+                let h_handle = images.add_image(self.with_mips(height_img));
+                self.heights.insert(
+                    base_key.clone(),
+                    CachedImage {
+                        handle: h_handle,
+                        generation,
+                    },
+                );
+                images.add_image(self.with_mips(normal_img))
             } else {
-                images.add(self.with_mips(generate_procedural_normal_map(rgba)))
+                let (w, h, raw) = procedural_normal_rgba(rgba);
+                images.add_image(self.make_image_from_raw(
+                    w,
+                    h,
+                    raw,
+                    TextureFormat::Rgba8Unorm,
+                    false,
+                    TextureLoadFlags::default(),
+                ))
             }
         };
 
-        self.normals.insert(base_key, handle.clone());
+        self.normals.insert(
+            base_key,
+            CachedImage {
+                handle: handle.clone(),
+                generation,
+            },
+        );
         Some(handle)
     }
 
     /// Loads an optional cosmetic height map (`_h` sidecar `#202`, or multi-scale height `#193`).
-    pub fn load_or_generate_height(
+    pub fn load_or_generate_height<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
-        images: &mut Assets<Image>,
+        images: &mut S,
         texture_path: &str,
         diffuse_rgba: Option<&RgbaImage>,
     ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
-        if let Some(handle) = self.heights.get(&base_key) {
-            return Some(handle.clone());
+        let generation = self.generation;
+        if let Some(cached) = self.heights.get_mut(&base_key) {
+            cached.generation = generation;
+            return Some(cached.handle.clone());
         }
         if let Some(sidecar_h) = self
             .sidecar_root
@@ -604,50 +922,60 @@ impl TextureCache {
         {
             self.sidecar_hits += 1;
             let (w, h) = sidecar_h.dimensions();
-            let handle = images.add(self.make_image_from_raw(
+            let handle = images.add_image(self.make_image_from_raw(
                 w,
                 h,
                 sidecar_h.into_raw(),
                 TextureFormat::Rgba8Unorm,
-                &format!("{base_key}_h"),
                 false,
                 TextureLoadFlags::default(),
             ));
-            self.heights.insert(base_key, handle.clone());
+            self.heights.insert(
+                base_key,
+                CachedImage {
+                    handle: handle.clone(),
+                    generation,
+                },
+            );
             return Some(handle);
         }
         let decoded_fallback;
         let rgba = match diffuse_rgba {
             Some(r) => r,
             None => {
-                decoded_fallback = decode_rgba_from_vfs(vfs, texture_path)?;
+                decoded_fallback = self.decode_vfs(vfs, texture_path)?;
                 &decoded_fallback
             }
         };
         let (_, height_img) = generate_multiscale_normal_and_height_map(rgba);
-        let handle = images.add(self.with_mips(height_img));
-        self.heights.insert(base_key, handle.clone());
+        let handle = images.add_image(self.with_mips(height_img));
+        self.heights.insert(
+            base_key,
+            CachedImage {
+                handle: handle.clone(),
+                generation,
+            },
+        );
         Some(handle)
     }
 
     /// Load a drop-in roughness map (`<base>_r.<ext>`) from VFS or generate and cache a procedural
     /// metallic-roughness texture from `diffuse_rgba` and PBR hints.
-    pub fn load_or_generate_roughness(
+    pub fn load_or_generate_roughness<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
-        images: &mut Assets<Image>,
+        images: &mut S,
         texture_path: &str,
         diffuse_rgba: Option<&RgbaImage>,
         base_roughness: f32,
         metallic: f32,
     ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
-        let r_q = (base_roughness.clamp(0.0, 1.0) * 100.0).round() as u8;
-        let m_q = (metallic.clamp(0.0, 1.0) * 100.0).round() as u8;
-        let cache_key = (base_key.clone(), r_q, m_q);
-
-        if let Some(handle) = self.roughness.get(&cache_key) {
-            return Some(handle.clone());
+        let cache_key = roughness_key(base_key.clone(), base_roughness, metallic);
+        let generation = self.generation;
+        if let Some(cached) = self.roughness.get_mut(&cache_key) {
+            cached.generation = generation;
+            return Some(cached.handle.clone());
         }
 
         let override_base = format!("{base_key}_r");
@@ -665,9 +993,11 @@ impl TextureCache {
         if sidecar_m.is_some() {
             self.sidecar_hits += 1;
         }
-        let handle = if let Some(mut override_rgba) =
-            sidecar_r.or_else(|| decode_rgba_from_vfs(vfs, &override_base))
-        {
+        let override_rgba = match sidecar_r {
+            Some(img) => Some(img),
+            None => self.decode_vfs(vfs, &override_base),
+        };
+        let handle = if let Some(mut override_rgba) = override_rgba {
             // Combine optional cosmetic `_m` metallic sidecar into glTF/Bevy B channel (#202).
             if let Some(m_img) = sidecar_m {
                 let (rw, rh) = override_rgba.dimensions();
@@ -685,12 +1015,11 @@ impl TextureCache {
                 TextureLoadFlags::default().picmip_levels(&self.quality),
             );
             let (w, h) = rgba.dimensions();
-            images.add(self.make_image_from_raw(
+            images.add_image(self.make_image_from_raw(
                 w,
                 h,
                 rgba.into_raw(),
                 TextureFormat::Rgba8Unorm,
-                &override_base,
                 false,
                 TextureLoadFlags::default(),
             ))
@@ -699,22 +1028,28 @@ impl TextureCache {
             let rgba = match diffuse_rgba {
                 Some(r) => r,
                 None => {
-                    let raw = decode_rgba_from_vfs(vfs, texture_path)?;
-                    decoded_fallback = apply_picmip(
-                        raw,
-                        TextureLoadFlags::default().picmip_levels(&self.quality),
-                    );
+                    decoded_fallback = self.decode_pbr_source(vfs, texture_path)?;
                     &decoded_fallback
                 }
             };
-            images.add(self.with_mips(generate_procedural_roughness_map(
-                rgba,
-                base_roughness,
-                metallic,
-            )))
+            let (w, h, raw) = procedural_roughness_rgba(rgba, base_roughness, metallic);
+            images.add_image(self.make_image_from_raw(
+                w,
+                h,
+                raw,
+                TextureFormat::Rgba8Unorm,
+                false,
+                TextureLoadFlags::default(),
+            ))
         };
 
-        self.roughness.insert(cache_key, handle.clone());
+        self.roughness.insert(
+            cache_key,
+            CachedImage {
+                handle: handle.clone(),
+                generation,
+            },
+        );
         Some(handle)
     }
 
@@ -723,10 +1058,6 @@ impl TextureCache {
     fn with_mips(&self, generated: Image) -> Image {
         let size = generated.texture_descriptor.size;
         let format = generated.texture_descriptor.format;
-        let label = match &generated.sampler {
-            ImageSampler::Descriptor(d) => d.label.clone().unwrap_or_default(),
-            ImageSampler::Default => String::new(),
-        };
         let Some(data) = generated.data else {
             return create_missing_texture_image();
         };
@@ -735,11 +1066,17 @@ impl TextureCache {
             size.height,
             data,
             format,
-            &label,
             false,
             TextureLoadFlags::default(),
         )
     }
+}
+
+/// Roughness cache key: `(texture, roughness %, metallic %)`.
+fn roughness_key(base_key: String, base_roughness: f32, metallic: f32) -> (String, u8, u8) {
+    let r_q = (base_roughness.clamp(0.0, 1.0) * 100.0).round() as u8;
+    let m_q = (metallic.clamp(0.0, 1.0) * 100.0).round() as u8;
+    (base_key, r_q, m_q)
 }
 
 /// Procedurally generate a 64×64 high-contrast magenta / charcoal checkerboard fallback [`Image`].
@@ -1435,10 +1772,10 @@ fn placed_bounds_et(
 }
 
 /// Loads every texture frame of `stage` (all `animMap` frames, or its single image).
-fn load_stage_frames(
+fn load_stage_frames<S: ImageSink + ?Sized>(
     texture_cache: &mut TextureCache,
     vfs: &Vfs,
-    images: &mut Assets<Image>,
+    images: &mut S,
     stage: &ShaderStage,
     flags: TextureLoadFlags,
 ) -> Vec<Handle<Image>> {
@@ -1755,6 +2092,122 @@ pub fn find_map_spawn_transform(bsp: &BspMap) -> Transform {
     Transform::from_xyz(0.0, 96.0, 256.0).looking_at(Vec3::ZERO, Vec3::Y)
 }
 
+/// Every texture of one shader material, loaded through [`TextureCache`] (#211).
+pub struct ShaderTextures {
+    /// Primary diffuse texture (checkerboard when missing).
+    pub diffuse: Handle<Image>,
+    /// Source dimensions of the diffuse texture, if known.
+    pub diffuse_dims: Option<(u32, u32)>,
+    /// `animMap` frames (or single image) of the base stage.
+    pub base_frames: Vec<Handle<Image>>,
+    /// Frames of every composited extra stage layer.
+    pub layer_frames: Vec<Vec<Handle<Image>>>,
+    /// Drop-in / procedural normal map.
+    pub normal: Option<Handle<Image>>,
+    /// Drop-in / procedural metallic-roughness map.
+    pub roughness: Option<Handle<Image>>,
+    /// Visual Lab height map.
+    pub height: Option<Handle<Image>>,
+    /// Procedural PBR maps were skipped because Bevy draws the surface unlit (#204).
+    pub pbr_skipped_unlit: bool,
+}
+
+/// Loads (or generates) every texture `def` needs into `texture_cache` / `images` without
+/// building a material: used directly by map-load workers to decode off the main thread
+/// (#211), and by [`build_shader_material`].
+///
+/// `dynamic_model` keeps procedural PBR maps on surfaces that are unlit at build time, since
+/// model spawners may switch those materials to lit afterwards.
+#[allow(clippy::too_many_arguments)]
+pub fn load_shader_textures<S: ImageSink + ?Sized>(
+    def: &ShaderDef,
+    has_lightmap: bool,
+    dynamic_model: bool,
+    vfs: &Vfs,
+    settings: &RenderSettings,
+    texture_cache: &mut TextureCache,
+    images: &mut S,
+) -> ShaderTextures {
+    let profile = settings.profile();
+    let flags = TextureLoadFlags::for_shader(def);
+    let diffuse_path = def.primary_diffuse_texture().unwrap_or(def.name.as_str());
+    let clamped =
+        primary_diffuse_stage(def).is_some_and(|st| matches!(st.map, Some(MapSource::ClampMap(_))));
+
+    let (diffuse, diffuse_rgba) =
+        texture_cache.load_diffuse_with(vfs, images, diffuse_path, clamped, flags);
+    let diffuse_dims = diffuse_rgba
+        .as_deref()
+        .map(RgbaImage::dimensions)
+        .or_else(|| texture_cache.cached_diffuse_dims(diffuse_path, clamped, flags));
+
+    // Multi-stage composition (#37/#65): load every animMap frame of the base stage and the
+    // textures of up to Q3_MAX_STAGE_LAYERS extra stages.
+    let plan = plan_stage_layers(def);
+    let base_frames = plan.base.map_or_else(Vec::new, |stage| {
+        load_stage_frames(texture_cache, vfs, images, stage, flags)
+    });
+    let layer_frames = plan
+        .layers
+        .iter()
+        .map(|stage| load_stage_frames(texture_cache, vfs, images, stage, flags))
+        .collect();
+
+    // Bevy never samples normal / metallic-roughness maps of unlit materials (#204).
+    let wants_pbr = profile.procedural_normals && !def.pbr_hint.is_water;
+    let pbr_skipped_unlit = wants_pbr && !dynamic_model && material_is_unlit(def, has_lightmap);
+    let (normal, roughness, height) = if wants_pbr && !pbr_skipped_unlit {
+        let want_height = (compute_exp_meta_flags(def, has_lightmap, diffuse_dims)
+            & super::material::Q3_META_ALLOW_POM)
+            != 0;
+        let (base_roughness, metallic) = (def.pbr_hint.roughness, def.pbr_hint.metallic);
+        // On a diffuse cache hit, decode the source once for every missing PBR map (#211).
+        let shared_source;
+        let source = match diffuse_rgba.as_deref() {
+            Some(rgba) => Some(rgba),
+            None if texture_cache.pbr_maps_missing(
+                diffuse_path,
+                base_roughness,
+                metallic,
+                want_height,
+            ) =>
+            {
+                shared_source = texture_cache.decode_pbr_source(vfs, diffuse_path);
+                shared_source.as_ref()
+            }
+            None => None,
+        };
+        let n = texture_cache.load_or_generate_normal(vfs, images, diffuse_path, source);
+        let r = texture_cache.load_or_generate_roughness(
+            vfs,
+            images,
+            diffuse_path,
+            source,
+            base_roughness,
+            metallic,
+        );
+        let h = if want_height {
+            texture_cache.load_or_generate_height(vfs, images, diffuse_path, source)
+        } else {
+            None
+        };
+        (n, r, h)
+    } else {
+        (None, None, None)
+    };
+
+    ShaderTextures {
+        diffuse,
+        diffuse_dims,
+        base_frames,
+        layer_frames,
+        normal,
+        roughness,
+        height,
+        pbr_skipped_unlit,
+    }
+}
+
 /// Builds one [`Q3EnhancedMaterial`] for `def` (all stage textures with `nopicmip` /
 /// `nomipmaps` honoured, `animMap` frames, procedural PBR maps) and registers its animation.
 ///
@@ -1770,30 +2223,76 @@ pub fn build_shader_material(
     materials: &mut Assets<Q3EnhancedMaterial>,
     animations: &mut Q3MaterialAnimations,
 ) -> Handle<Q3EnhancedMaterial> {
-    let profile = settings.profile();
-    let flags = TextureLoadFlags::for_shader(def);
-    let diffuse_path = def.primary_diffuse_texture().unwrap_or(def.name.as_str());
-    let clamped =
-        primary_diffuse_stage(def).is_some_and(|st| matches!(st.map, Some(MapSource::ClampMap(_))));
+    build_shader_material_for(
+        def,
+        has_lightmap,
+        false,
+        vfs,
+        settings,
+        texture_cache,
+        images,
+        materials,
+        animations,
+    )
+}
 
-    let (diffuse_handle, diffuse_rgba) =
-        texture_cache.load_diffuse_with(vfs, images, diffuse_path, clamped, flags);
-    let diffuse_dims = diffuse_rgba
-        .as_deref()
-        .map(RgbaImage::dimensions)
-        .or_else(|| texture_cache.cached_diffuse_dims(diffuse_path, clamped, flags));
+/// [`build_shader_material`] for dynamic model surfaces, whose lit state may change after the
+/// build (procedural PBR maps are kept on build-time unlit surfaces).
+#[allow(clippy::too_many_arguments)]
+pub fn build_model_shader_material(
+    def: &ShaderDef,
+    vfs: &Vfs,
+    settings: &RenderSettings,
+    texture_cache: &mut TextureCache,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<Q3EnhancedMaterial>,
+    animations: &mut Q3MaterialAnimations,
+) -> Handle<Q3EnhancedMaterial> {
+    build_shader_material_for(
+        def,
+        false,
+        true,
+        vfs,
+        settings,
+        texture_cache,
+        images,
+        materials,
+        animations,
+    )
+}
 
-    // Multi-stage composition (#37/#65): load every animMap frame of the base stage and the
-    // textures of up to Q3_MAX_STAGE_LAYERS extra stages.
+#[allow(clippy::too_many_arguments)]
+fn build_shader_material_for(
+    def: &ShaderDef,
+    has_lightmap: bool,
+    dynamic_model: bool,
+    vfs: &Vfs,
+    settings: &RenderSettings,
+    texture_cache: &mut TextureCache,
+    images: &mut Assets<Image>,
+    materials: &mut Assets<Q3EnhancedMaterial>,
+    animations: &mut Q3MaterialAnimations,
+) -> Handle<Q3EnhancedMaterial> {
+    let textures = load_shader_textures(
+        def,
+        has_lightmap,
+        dynamic_model,
+        vfs,
+        settings,
+        texture_cache,
+        images,
+    );
     let plan = plan_stage_layers(def);
     let base_animation = plan.base.map_or_else(Q3StageAnimation::default, |stage| {
-        let frames = load_stage_frames(texture_cache, vfs, images, stage, flags);
-        Q3StageAnimation::new(stage, frames)
+        Q3StageAnimation::new(stage, textures.base_frames)
     });
     let mut layer_textures: [Option<Handle<Image>>; Q3_MAX_STAGE_LAYERS] = Default::default();
     let mut layer_animations = Vec::with_capacity(plan.layers.len());
-    for (slot, stage) in layer_textures.iter_mut().zip(plan.layers.iter()) {
-        let frames = load_stage_frames(texture_cache, vfs, images, stage, flags);
+    for ((slot, stage), frames) in layer_textures
+        .iter_mut()
+        .zip(plan.layers.iter())
+        .zip(textures.layer_frames)
+    {
         *slot = frames.first().cloned();
         layer_animations.push(Q3StageAnimation::new(stage, frames));
     }
@@ -1805,49 +2304,24 @@ pub fn build_shader_material(
         );
     }
 
-    let meta_flags = compute_exp_meta_flags(def, has_lightmap, diffuse_dims);
-    let (normal_handle, roughness_handle, height_handle) =
-        if profile.procedural_normals && !def.pbr_hint.is_water {
-            let n = texture_cache.load_or_generate_normal(
-                vfs,
-                images,
-                diffuse_path,
-                diffuse_rgba.as_deref(),
-            );
-            let r = texture_cache.load_or_generate_roughness(
-                vfs,
-                images,
-                diffuse_path,
-                diffuse_rgba.as_deref(),
-                def.pbr_hint.roughness,
-                def.pbr_hint.metallic,
-            );
-            let h = if (meta_flags & super::material::Q3_META_ALLOW_POM) != 0 {
-                texture_cache.load_or_generate_height(
-                    vfs,
-                    images,
-                    diffuse_path,
-                    diffuse_rgba.as_deref(),
-                )
-            } else {
-                None
-            };
-            (n, r, h)
-        } else {
-            (None, None, None)
-        };
-
-    let mat = build_q3_enhanced_material(Q3MaterialBuildInputs {
+    let mut mat = build_q3_enhanced_material(Q3MaterialBuildInputs {
         shader: def,
-        diffuse_texture: diffuse_handle,
-        normal_texture: normal_handle,
-        roughness_texture: roughness_handle,
-        height_texture: height_handle,
-        diffuse_dims,
+        diffuse_texture: textures.diffuse,
+        normal_texture: textures.normal,
+        roughness_texture: textures.roughness,
+        height_texture: textures.height,
+        diffuse_dims: textures.diffuse_dims,
         has_lightmap,
         settings,
         layer_textures,
     });
+    if textures.pbr_skipped_unlit {
+        // Keep the scalars the (never sampled) procedural maps implied, so prepass / deferred
+        // outputs stay bit-identical (#204).
+        let (roughness, metallic) = standard_pbr_scalars(def, has_lightmap, settings, true);
+        mat.base.perceptual_roughness = roughness;
+        mat.base.metallic = metallic;
+    }
     let handle = materials.add(mat);
     animations.register(
         &handle,
@@ -1880,6 +2354,9 @@ pub struct MapLoaderParams<'w, 's> {
     pub render_cvars: Res<'w, RenderCvarState>,
     pub visual_lab: Option<Res<'w, VisualLabConfig>>,
     pub vl_runtime: Option<ResMut<'w, VisualLabRuntimeAssets>>,
+    pub map_load: ResMut<'w, MapLoadState>,
+    pub characters: Option<ResMut<'w, CharacterCache>>,
+    pub weapons: Option<ResMut<'w, WeaponAssetCache>>,
 }
 
 /// Applies latched texture and lightmap cvars (`r_picmip`, `r_mapOverBrightBits`,
@@ -1967,69 +2444,153 @@ pub fn handle_vid_restart_system(
     }
 }
 
+/// Background map load in flight (#211): BSP parsing, lightmap / texture decoding, procedural
+/// PBR maps, patch tessellation, tangents, `ClipMap` and the weather ceiling run on the
+/// [`AsyncComputeTaskPool`]; [`handle_load_map_requests_system`] applies the result on the main
+/// thread when ready (the previous map stays loaded until then).
+#[derive(Resource, Default)]
+pub struct MapLoadState {
+    task: Option<Task<Option<PreparedMap>>>,
+    map_name: Option<String>,
+}
+
+impl MapLoadState {
+    /// `true` while a background map load is running.
+    #[must_use]
+    pub fn is_loading(&self) -> bool {
+        self.task.is_some()
+    }
+
+    /// Map name of the running background load.
+    #[must_use]
+    pub fn loading_map(&self) -> Option<&str> {
+        self.map_name.as_deref()
+    }
+
+    /// Cancels the running background load (disconnect / unload); its staged assets are
+    /// dropped without ever being uploaded.
+    pub fn cancel(&mut self) {
+        if self.task.take().is_some() {
+            tracing::debug!(map = ?self.map_name, "cancelled background map load");
+        }
+        self.map_name = None;
+    }
+}
+
+/// Inputs of a background map load, snapshotted on the main thread at request time.
+struct MapLoadJob {
+    map_name: String,
+    vfs: Arc<Vfs>,
+    shaders: Arc<ShaderLibrary>,
+    settings: RenderSettings,
+    cvars: RenderCvarState,
+    patch_subdivisions_tier: u8,
+    textures: TextureCache,
+    images: StagedImages,
+    characters: Option<CharacterCache>,
+    weapons: Option<WeaponAssetCache>,
+}
+
+/// One worldspawn batch built off the main thread.
+struct PreparedBatch {
+    name: String,
+    shader_idx: usize,
+    has_lightmap: bool,
+    lightmap: Option<(Handle<Image>, Rect)>,
+    pvs: PvsCluster,
+    mesh: Mesh,
+    sway: Option<VisualLabFoliageSway>,
+    deform: Option<Q3DeformedSurface>,
+    deform_aabb: Option<Aabb>,
+    casts_shadows: bool,
+}
+
+/// One inline brush submodel part built off the main thread.
+struct PreparedPart {
+    shader_idx: usize,
+    has_lightmap: bool,
+    lightmap: Option<Handle<Image>>,
+    lightmap_uv_rect: Rect,
+    mesh: Mesh,
+    deform: Option<Q3DeformedSurface>,
+    deform_aabb: Option<Aabb>,
+    casts_shadows: bool,
+}
+
+/// Initial placement of a visible inline brush entity.
+struct PreparedPlacement {
+    model_idx: usize,
+    transform: Transform,
+    static_pvs: Option<PvsCluster>,
+}
+
+/// Everything a background map load produced; applied by [`commit_prepared_map`].
+pub struct PreparedMap {
+    map_name: String,
+    vfs: Arc<Vfs>,
+    bsp: Arc<BspMap>,
+    shaders: Arc<ShaderLibrary>,
+    settings: RenderSettings,
+    weather: crate::vfx::WeatherKind,
+    ceiling: crate::vfx::SkyCeilingMap,
+    clip: Arc<ClipMap>,
+    lightmaps: MapLightmaps,
+    textures: TextureCache,
+    images: StagedImages,
+    world_batches: Vec<PreparedBatch>,
+    inline_parts: Vec<(usize, Vec<PreparedPart>)>,
+    placements: Vec<PreparedPlacement>,
+    sky_clusters: Vec<i32>,
+    sky_farbox: Option<PrefetchedSkyFarbox>,
+    foliage_instances: usize,
+    spawn_transform: Transform,
+    characters: Option<CharacterCache>,
+    weapons: Option<WeaponAssetCache>,
+}
+
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.
+///
+/// A request snapshots the renderer state and starts a background load (#211); the system
+/// polls it every frame and applies the finished map, which marks [`LoadedMapAssets`] changed
+/// on the frame the new map becomes current (the contract `finish_loading_system` and every
+/// per-map system rely on). Without an [`AsyncComputeTaskPool`] the load runs inline.
 pub fn handle_load_map_requests_system(
     mut requests: MessageReader<LoadMapRequest>,
     mut params: MapLoaderParams,
 ) {
-    let Some(last_req) = requests.read().last().cloned() else {
-        return;
-    };
-
-    let Some(vfs_res) = params.vfs_res.as_ref() else {
-        tracing::warn!(
-            map = %last_req.map_name,
-            "cannot load map: MapVfsResource is not inserted"
-        );
-        return;
-    };
-
-    let bsp = match BspMap::load_from_vfs(&vfs_res.vfs, &last_req.map_name) {
-        Ok(map) => Arc::new(map),
-        Err(err) => {
-            tracing::error!(map = %last_req.map_name, error = %err, "failed to load BSP map");
-            return;
-        }
-    };
-
-    // Despawn all entities belonging to the previously loaded map.
-    for entity in &params.existing_map_entities {
-        params.commands.entity(entity).despawn();
+    if let Some(last_req) = requests.read().last().cloned() {
+        start_map_load(&last_req.map_name, &mut params);
     }
 
-    // Map weather (`worldspawn` "atmosphere", e.g. radar `T=RAIN,...`) and the roof-clipping
-    // ceiling map used by the rain / snow particles in `vfx::weather`.
-    let weather = crate::vfx::detect_map_weather(&bsp);
-    params.commands.insert_resource(crate::vfx::WeatherConfig {
-        kind: weather,
-        ..Default::default()
-    });
-    let ceiling = if weather != crate::vfx::WeatherKind::None {
-        tracing::info!(map = %last_req.map_name, ?weather, "map weather enabled");
-        crate::vfx::SkyCeilingMap::from_bsp(&bsp, crate::vfx::DEFAULT_SKY_CELL_SIZE)
-    } else {
-        crate::vfx::SkyCeilingMap::empty()
+    let Some(task) = params.map_load.task.as_mut() else {
+        return;
     };
-    params.commands.insert_resource(ceiling);
-
-    let vfs = Arc::clone(&vfs_res.vfs);
-    let shaders = Arc::clone(&vfs_res.shaders);
-    load_bsp_into_world(&last_req.map_name, bsp, &vfs, &shaders, &mut params);
+    let Some(result) = bevy::tasks::futures::check_ready(task) else {
+        return;
+    };
+    params.map_load.task = None;
+    params.map_load.map_name = None;
+    if let Some(prepared) = result {
+        commit_prepared_map(prepared, &mut params);
+    }
 }
 
-fn load_bsp_into_world(
-    map_name: &str,
-    mut bsp: Arc<BspMap>,
-    vfs: &Vfs,
-    shaders: &ShaderLibrary,
-    params: &mut MapLoaderParams,
-) {
-    let settings_snapshot = params.settings.clone();
+/// Snapshots renderer state into a [`MapLoadJob`] and starts it (replacing any running load).
+fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
+    let Some(vfs_res) = params.vfs_res.as_ref() else {
+        tracing::warn!(map = %map_name, "cannot load map: MapVfsResource is not inserted");
+        return;
+    };
+    let vfs = Arc::clone(&vfs_res.vfs);
+    let shaders = Arc::clone(&vfs_res.shaders);
+    params.map_load.cancel();
+
+    let settings = params.settings.clone();
     let cvars = params.render_cvars.clone();
     let eff_vl = params
         .visual_lab
         .as_deref()
-        .map(|cfg| cfg.effective(settings_snapshot.preset, Some(map_name)))
+        .map(|cfg| cfg.effective(settings.preset, Some(map_name)))
         .unwrap_or_default();
     let sidecar_root = eff_vl
         .pbr_sidecars
@@ -2040,76 +2601,94 @@ fn load_bsp_into_world(
                 .and_then(|rt| rt.sidecar_dir.clone())
         })
         .flatten();
-    params
-        .texture_cache
-        .configure_visual_lab(eff_vl.multi_scale_normals, sidecar_root);
-    let patch_subdiv = adaptive_patch_subdivisions(&bsp, eff_vl.patch_subdivisions);
+    let texture_cache = &mut *params.texture_cache;
+    texture_cache.configure_visual_lab(eff_vl.multi_scale_normals, sidecar_root);
     // Latched image quality (#64): `r_picmip` / filtering apply from this load on.
-    params
-        .texture_cache
-        .set_quality(cvars.texture, &mut params.images);
-    params.shader_remaps.reset_map_materials();
+    texture_cache.set_quality(cvars.texture, &mut params.images);
+    texture_cache.begin_map_generation();
+
+    let job = MapLoadJob {
+        map_name: map_name.to_owned(),
+        vfs,
+        shaders,
+        settings,
+        cvars,
+        patch_subdivisions_tier: eff_vl.patch_subdivisions,
+        textures: texture_cache.staging_copy(),
+        images: StagedImages::new(&params.images),
+        characters: params.characters.as_deref().map(CharacterCache::staging_copy),
+        weapons: params.weapons.as_deref().map(WeaponAssetCache::staging_copy),
+    };
+    params.map_load.map_name = Some(map_name.to_owned());
+    if let Some(pool) = AsyncComputeTaskPool::try_get() {
+        params.map_load.task = Some(pool.spawn(async move { prepare_map(job) }));
+    } else {
+        params.map_load.map_name = None;
+        if let Some(prepared) = prepare_map(job) {
+            commit_prepared_map(prepared, params);
+        }
+    }
+}
+
+/// Worker half of a map load: everything that does not need the ECS world.
+fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
+    let MapLoadJob {
+        map_name,
+        vfs,
+        shaders,
+        settings,
+        cvars,
+        patch_subdivisions_tier,
+        mut textures,
+        mut images,
+        mut characters,
+        mut weapons,
+    } = job;
+
+    let mut bsp = match BspMap::load_from_vfs(&vfs, &map_name) {
+        Ok(map) => Arc::new(map),
+        Err(err) => {
+            tracing::error!(map = %map_name, error = %err, "failed to load BSP map");
+            return None;
+        }
+    };
+
+    // Map weather (`worldspawn` "atmosphere", e.g. radar `T=RAIN,...`) and the roof-clipping
+    // ceiling map used by the rain / snow particles in `vfx::weather`.
+    let weather = crate::vfx::detect_map_weather(&bsp);
+    let ceiling = if weather != crate::vfx::WeatherKind::None {
+        tracing::info!(map = %map_name, ?weather, "map weather enabled");
+        crate::vfx::SkyCeilingMap::from_bsp(&bsp, crate::vfx::DEFAULT_SKY_CELL_SIZE)
+    } else {
+        crate::vfx::SkyCeilingMap::empty()
+    };
+    let clip = Arc::new(ClipMap::from_bsp(&bsp));
+
+    let patch_subdiv = adaptive_patch_subdivisions(&bsp, patch_subdivisions_tier);
     let lightmaps = build_map_lightmaps(
         &bsp,
-        vfs,
-        map_name,
-        &mut params.images,
-        settings_snapshot.lightmap_overbright,
+        &vfs,
+        &map_name,
+        &mut images,
+        settings.lightmap_overbright,
     );
     // The decoded pages own the lightmap texels now; drop the raw RGB8 lump (#214).
     if let Some(map) = Arc::get_mut(&mut bsp) {
         map.lightmaps = Vec::new();
     }
     // Tangents only feed normal / height maps, which exist only with procedural PBR maps.
-    let want_tangents = settings_snapshot.profile().procedural_normals;
+    let want_tangents = settings.profile().procedural_normals;
 
-    // Resolve and cache one ShaderDef + Q3EnhancedMaterial per `(shader_index, has_lightmap)`.
-    let shader_defs: Vec<ShaderDef> = bsp
+    // Borrow each ShaderDef from the library instead of cloning it (#211).
+    let shader_defs: Vec<std::borrow::Cow<'_, ShaderDef>> = bsp
         .shaders
         .iter()
-        .map(|s| shaders.get_or_default(&s.name))
+        .map(|s| shaders.get_or_default_cow(&s.name))
         .collect();
-
-    params.material_animations.clear();
-    let mut material_cache: HashMap<(usize, bool), Handle<Q3EnhancedMaterial>> = HashMap::new();
-    let mut get_or_build_material = |shader_idx: usize,
-                                     has_lightmap: bool,
-                                     texture_cache: &mut TextureCache,
-                                     images: &mut Assets<Image>,
-                                     materials: &mut Assets<Q3EnhancedMaterial>,
-                                     animations: &mut Q3MaterialAnimations,
-                                     remaps: &mut ShaderRemapState|
-     -> Handle<Q3EnhancedMaterial> {
-        if let Some(handle) = material_cache.get(&(shader_idx, has_lightmap)) {
-            return handle.clone();
-        }
-        let def = shader_defs
-            .get(shader_idx)
-            .cloned()
-            .unwrap_or_else(|| ShaderLibrary::default_for_texture("missing"));
-        let handle = build_shader_material(
-            &def,
-            has_lightmap,
-            vfs,
-            &settings_snapshot,
-            texture_cache,
-            images,
-            materials,
-            animations,
-        );
-        // Remaps (#63) are keyed by the BSP shader name, which is what `remapShader` names.
-        let bsp_name = bsp
-            .shaders
-            .get(shader_idx)
-            .map_or(def.name.as_str(), |s| s.name.as_str());
-        remaps.register_material(&handle, bsp_name, has_lightmap);
-        material_cache.insert((shader_idx, has_lightmap), handle.clone());
-        handle
-    };
 
     let lightmap_key =
         |face: &BspFace, shader_def: &ShaderDef| face_lightmap_key(&lightmaps, face, shader_def);
-    let overbright = settings_snapshot.lightmap_overbright;
+    let overbright = settings.lightmap_overbright;
 
     // 1. Batch worldspawn (*0) faces by `(spatial_cell, shader_idx, lightmap_num)`, unioning
     // all leaves' PVS clusters per batch so draw-call / entity count drops ~8x while retaining
@@ -2173,7 +2752,7 @@ fn load_bsp_into_world(
             let Ok(shader_idx) = usize::try_from(face.shader_num) else {
                 continue;
             };
-            let Some(shader_def) = shader_defs.get(shader_idx) else {
+            let Some(shader_def) = shader_defs.get(shader_idx).map(|d| &**d) else {
                 continue;
             };
             if is_sky_face(&bsp, face, shader_def) {
@@ -2208,7 +2787,9 @@ fn load_bsp_into_world(
         }
     }
 
-    let mut world_batch_count = 0usize;
+    // Every `(shader, has_lightmap)` material the map needs: its textures are decoded here.
+    let mut material_keys: BTreeSet<(usize, bool)> = BTreeSet::new();
+    let mut prepared_batches = Vec::with_capacity(world_batches.len());
     let mut foliage_instances = 0usize;
     for ((cell, shader_idx, lm_key, _), mut builder) in world_batches {
         foliage_instances += builder.foliage_instances;
@@ -2217,26 +2798,17 @@ fn load_bsp_into_world(
         }
         // Empty = unclustered batch: potentially visible from every cluster.
         let pvs = PvsCluster::from_clusters(builder.clusters.iter().copied().collect());
-        let lm_binding = lm_key.resolve(&lightmaps);
-        let has_lightmap = lm_binding.is_some();
-        let material = get_or_build_material(
-            shader_idx,
-            has_lightmap,
-            &mut params.texture_cache,
-            &mut params.images,
-            &mut params.materials,
-            &mut params.material_animations,
-            &mut params.shader_remaps,
-        );
-        let deform_def = shader_defs
-            .get(shader_idx)
-            .filter(|_| builder.deform.is_some());
+        let lightmap = lm_key.resolve(&lightmaps);
+        let has_lightmap = lightmap.is_some();
+        material_keys.insert((shader_idx, has_lightmap));
+        let def = shader_defs.get(shader_idx).map(|d| &**d);
+        let deform_def = def.filter(|_| builder.deform.is_some());
         let deform_aabb = deform_def.and_then(|def| builder.deform_aabb(&def.deform_vertexes));
         let deform = builder.deform.take();
         // #195 Capture rest positions ONLY for explicitly non-solid / alpha-masked / distanceCull
         // foliage and banner batches (never solid brushwork, never competing with Q3DeformedSurface).
-        let sway_capture = if deform.is_none()
-            && shader_defs.get(shader_idx).is_some_and(|def| {
+        let sway = if deform.is_none()
+            && def.is_some_and(|def| {
                 (compute_exp_meta_flags(def, has_lightmap, None) & Q3_META_ALLOW_FOLIAGE_SWAY) != 0
             }) {
             Some(VisualLabFoliageSway::from_geometry(
@@ -2251,55 +2823,35 @@ fn load_bsp_into_world(
         });
         // Foliage-only batches (grass / bushes) skip the alpha-tested CSM passes (#213).
         let foliage_only = builder.solid_faces == 0;
-        let mesh = params.meshes.add(builder.build_mesh());
-
-        let mut ec = params.commands.spawn((
-            Name::new(format!(
+        let casts_shadows = !foliage_only
+            && !def.is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap));
+        let mut mesh = builder.build_mesh();
+        if deform.is_none() && sway.is_none() {
+            // Static geometry is never touched on the CPU again: GPU-only after upload (#204).
+            mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
+        prepared_batches.push(PreparedBatch {
+            name: format!(
                 "WorldBatch_{}_{}_{}_s{shader_idx}_lm{}",
                 cell[0],
                 cell[1],
                 cell[2],
                 lm_key.label()
-            )),
-            MapEntity,
+            ),
+            shader_idx,
+            has_lightmap,
+            lightmap,
             pvs,
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            all_scene_layers(),
-        ));
-        if let Some(sway) = sway_capture {
-            ec.insert(sway);
-        }
-        if foliage_only
-            || shader_defs
-                .get(shader_idx)
-                .is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap))
-        {
-            ec.insert(NotShadowCaster);
-        }
-        if let Some((lm_image, uv_rect)) = lm_binding {
-            ec.insert(Lightmap {
-                image: lm_image,
-                uv_rect,
-                ..default()
-            });
-        }
-        if let Some(surface) = deform {
-            // Conservative padded bounds instead of `NoFrustumCulling` (#212): off-screen
-            // deformed batches are culled from the main and shadow passes and skipped by
-            // `update_q3_deforms_system`.
-            ec.insert(surface);
-            if let Some(aabb) = deform_aabb {
-                ec.insert((aabb, NoAutoAabb));
-            }
-        }
-        world_batch_count += 1;
+            mesh,
+            sway,
+            deform,
+            deform_aabb,
+            casts_shadows,
+        });
     }
 
     // 2. Build inline brush submodels (*1, *2, ...) as separate mesh parts stored in LoadedMapAssets.
-    let mut inline_models: HashMap<usize, Vec<SubmodelMeshPart>> = HashMap::new();
+    let mut inline_parts: Vec<(usize, Vec<PreparedPart>)> = Vec::new();
     for sub in bsp.inline_models() {
         let mut sub_batches: HashMap<(usize, BatchLightmap), MeshBatchBuilder> = HashMap::new();
         for face_idx in sub.face_range {
@@ -2307,7 +2859,7 @@ fn load_bsp_into_world(
             let Ok(shader_idx) = usize::try_from(face.shader_num) else {
                 continue;
             };
-            let Some(shader_def) = shader_defs.get(shader_idx) else {
+            let Some(shader_def) = shader_defs.get(shader_idx).map(|d| &**d) else {
                 continue;
             };
             if should_skip_face(&bsp, face, shader_def) {
@@ -2332,43 +2884,41 @@ fn load_bsp_into_world(
             }
             let lm_binding = lm_key.resolve(&lightmaps);
             let has_lightmap = lm_binding.is_some();
-            let material = get_or_build_material(
-                shader_idx,
-                has_lightmap,
-                &mut params.texture_cache,
-                &mut params.images,
-                &mut params.materials,
-                &mut params.material_animations,
-                &mut params.shader_remaps,
-            );
-            let def = shader_defs.get(shader_idx);
+            material_keys.insert((shader_idx, has_lightmap));
+            let def = shader_defs.get(shader_idx).map(|d| &**d);
             let deform_aabb = def.and_then(|def| builder.deform_aabb(&def.deform_vertexes));
             let deform = builder.deform.take().and_then(|capture| {
                 def.map(|def| Q3DeformedSurface::from_capture(def.deform_vertexes.clone(), capture))
             });
             let casts_shadows = builder.solid_faces > 0
                 && !def.is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap));
-            let mesh = params.meshes.add(builder.build_mesh());
+            let mut mesh = builder.build_mesh();
+            if deform.is_none() {
+                // Deformed parts are cloned per placement on the CPU; static ones never (#204).
+                mesh.asset_usage = RenderAssetUsages::RENDER_WORLD;
+            }
             let (lightmap, lightmap_uv_rect) = match lm_binding {
                 Some((image, rect)) => (Some(image), rect),
                 None => (None, Rect::new(0.0, 0.0, 1.0, 1.0)),
             };
-            parts.push(SubmodelMeshPart {
-                mesh,
-                material,
+            parts.push(PreparedPart {
+                shader_idx,
+                has_lightmap,
                 lightmap,
                 lightmap_uv_rect,
+                mesh,
                 deform,
                 deform_aabb,
                 casts_shadows,
             });
         }
         if !parts.is_empty() {
-            inline_models.insert(sub.index, parts);
+            inline_parts.push((sub.index, parts));
         }
     }
 
-    // Spawn initial placement for visible inline brush entities (doors, bridges, props).
+    // Initial placement for visible inline brush entities (doors, bridges, props).
+    let mut placements = Vec::new();
     for ent in &bsp.entities {
         let Some(model_idx) = ent.inline_model_index() else {
             continue;
@@ -2382,9 +2932,9 @@ fn load_bsp_into_world(
         {
             continue;
         }
-        let Some(parts) = inline_models.get(&model_idx) else {
+        if !inline_parts.iter().any(|(idx, _)| *idx == model_idx) {
             continue;
-        };
+        }
         let origin_bevy = ent.origin().map(et_to_bevy_pos).unwrap_or(Vec3::ZERO);
         let rot_bevy = ent
             .angles()
@@ -2401,7 +2951,262 @@ fn load_bsp_into_world(
                 let (mins, maxs) = placed_bounds_et(info.mins, info.maxs, &transform);
                 PvsCluster::from_clusters(bsp.box_clusters(mins, maxs))
             });
+        placements.push(PreparedPlacement {
+            model_idx,
+            transform,
+            static_pvs,
+        });
+    }
 
+    // 3. Decode / generate every map texture (diffuse, animMap frames, stage layers, PBR maps).
+    for &(shader_idx, has_lightmap) in &material_keys {
+        let fallback;
+        let def = match shader_defs.get(shader_idx) {
+            Some(def) => &**def,
+            None => {
+                fallback = ShaderLibrary::default_for_texture("missing");
+                &fallback
+            }
+        };
+        load_shader_textures(
+            def,
+            has_lightmap,
+            false,
+            &vfs,
+            &settings,
+            &mut textures,
+            &mut images,
+        );
+    }
+    drop(shader_defs);
+
+    // 4. Sky farbox atlas (decoded here instead of on the frame the sky spawns).
+    let sky_farbox =
+        super::sky::prefetch_sky_farbox(&bsp, &shaders, &vfs, &mut textures, &mut images);
+
+    // 5. Pre-warm stock characters and held weapons so their first sight mid-combat does not
+    // parse models / decode textures on the main thread.
+    if let Some(characters) = characters.as_mut() {
+        characters.prewarm_stock(&vfs);
+        for model_shader in characters.stock_surface_shaders() {
+            super::models::prewarm_model_shader_textures(
+                &model_shader,
+                &vfs,
+                &shaders,
+                &settings,
+                &mut textures,
+                &mut images,
+            );
+        }
+    }
+    if let Some(weapons) = weapons.as_mut() {
+        for model_shader in weapons.prewarm_stock(&vfs) {
+            super::models::prewarm_model_shader_textures(
+                &model_shader,
+                &vfs,
+                &shaders,
+                &settings,
+                &mut textures,
+                &mut images,
+            );
+        }
+    }
+
+    // `misc_gamemodel` textures (the models spawn on the commit frame).
+    let mut gamemodel_paths: Vec<String> = super::gamemodels::extract_misc_gamemodels(&bsp)
+        .into_iter()
+        .map(|spawn| spawn.model)
+        .collect();
+    gamemodel_paths.sort_unstable();
+    gamemodel_paths.dedup();
+    for path in gamemodel_paths {
+        let Ok(model) = etgold_models::Md3Model::load_from_vfs(&vfs, &path) else {
+            continue;
+        };
+        for idx in 0..model.surfaces.len() {
+            if let Some(shader) = model.resolve_shader(idx, None) {
+                super::models::prewarm_model_shader_textures(
+                    shader,
+                    &vfs,
+                    &shaders,
+                    &settings,
+                    &mut textures,
+                    &mut images,
+                );
+            }
+        }
+    }
+
+    let spawn_transform = find_map_spawn_transform(&bsp);
+    Some(PreparedMap {
+        map_name,
+        vfs,
+        bsp,
+        shaders,
+        settings,
+        weather,
+        ceiling,
+        clip,
+        lightmaps,
+        textures,
+        images,
+        world_batches: prepared_batches,
+        inline_parts,
+        placements,
+        sky_clusters: sky_clusters.into_iter().collect(),
+        sky_farbox,
+        foliage_instances,
+        spawn_transform,
+        characters,
+        weapons,
+    })
+}
+
+/// Main-thread half of a map load: uploads the staged assets, builds the materials (all cache
+/// hits by now), spawns the map entities and publishes [`LoadedMapAssets`].
+fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
+    let PreparedMap {
+        map_name,
+        vfs,
+        bsp,
+        shaders,
+        settings,
+        weather,
+        ceiling,
+        clip,
+        lightmaps,
+        textures,
+        images,
+        world_batches,
+        inline_parts,
+        placements,
+        sky_clusters,
+        sky_farbox,
+        foliage_instances,
+        spawn_transform,
+        characters,
+        weapons,
+    } = prepared;
+    // Despawn all entities belonging to the previously loaded map.
+    for entity in &params.existing_map_entities {
+        params.commands.entity(entity).despawn();
+    }
+    params.commands.insert_resource(crate::vfx::WeatherConfig {
+        kind: weather,
+        ..Default::default()
+    });
+    params.commands.insert_resource(ceiling);
+    params
+        .commands
+        .insert_resource(sky_farbox.unwrap_or_default());
+
+    images.commit(&mut params.images);
+    params.texture_cache.absorb_staged(textures);
+    if let (Some(cache), Some(staged)) = (params.characters.as_deref_mut(), characters) {
+        cache.absorb_staged(staged);
+    }
+    if let (Some(cache), Some(staged)) = (params.weapons.as_deref_mut(), weapons) {
+        cache.absorb_staged(staged);
+    }
+    params.shader_remaps.reset_map_materials();
+
+    let mut material_cache: HashMap<(usize, bool), Handle<Q3EnhancedMaterial>> = HashMap::new();
+    let texture_cache = &mut *params.texture_cache;
+    let image_assets = &mut *params.images;
+    let materials = &mut *params.materials;
+    let animations = &mut *params.material_animations;
+    let remaps = &mut *params.shader_remaps;
+    let mut get_or_build_material = |shader_idx: usize,
+                                     has_lightmap: bool|
+     -> Handle<Q3EnhancedMaterial> {
+        if let Some(handle) = material_cache.get(&(shader_idx, has_lightmap)) {
+            return handle.clone();
+        }
+        let bsp_name = bsp.shaders.get(shader_idx).map(|s| s.name.as_str());
+        let def = bsp_name.map_or_else(
+            || std::borrow::Cow::Owned(ShaderLibrary::default_for_texture("missing")),
+            |name| shaders.get_or_default_cow(name),
+        );
+        let handle = build_shader_material(
+            &def,
+            has_lightmap,
+            &vfs,
+            &settings,
+            texture_cache,
+            image_assets,
+            materials,
+            animations,
+        );
+        // Remaps (#63) are keyed by the BSP shader name, which is what `remapShader` names.
+        remaps.register_material(
+            &handle,
+            bsp_name.unwrap_or(def.name.as_str()),
+            has_lightmap,
+        );
+        material_cache.insert((shader_idx, has_lightmap), handle.clone());
+        handle
+    };
+
+    let world_batch_count = world_batches.len();
+    for batch in world_batches {
+        let material = get_or_build_material(batch.shader_idx, batch.has_lightmap);
+        let mesh = params.meshes.add(batch.mesh);
+        let mut ec = params.commands.spawn((
+            Name::new(batch.name),
+            MapEntity,
+            batch.pvs,
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            all_scene_layers(),
+        ));
+        if let Some(sway) = batch.sway {
+            ec.insert(sway);
+        }
+        if !batch.casts_shadows {
+            ec.insert(NotShadowCaster);
+        }
+        if let Some((lm_image, uv_rect)) = batch.lightmap {
+            ec.insert(Lightmap {
+                image: lm_image,
+                uv_rect,
+                ..default()
+            });
+        }
+        if let Some(surface) = batch.deform {
+            // Conservative padded bounds instead of `NoFrustumCulling` (#212): off-screen
+            // deformed batches are culled from the main and shadow passes and skipped by
+            // `update_q3_deforms_system`.
+            ec.insert(surface);
+            if let Some(aabb) = batch.deform_aabb {
+                ec.insert((aabb, NoAutoAabb));
+            }
+        }
+    }
+
+    let mut inline_models: HashMap<usize, Vec<SubmodelMeshPart>> = HashMap::new();
+    for (model_idx, parts) in inline_parts {
+        let parts = parts
+            .into_iter()
+            .map(|part| SubmodelMeshPart {
+                material: get_or_build_material(part.shader_idx, part.has_lightmap),
+                mesh: params.meshes.add(part.mesh),
+                lightmap: part.lightmap,
+                lightmap_uv_rect: part.lightmap_uv_rect,
+                deform: part.deform,
+                deform_aabb: part.deform_aabb,
+                casts_shadows: part.casts_shadows,
+            })
+            .collect();
+        inline_models.insert(model_idx, parts);
+    }
+
+    for placement in placements {
+        let Some(parts) = inline_models.get(&placement.model_idx) else {
+            continue;
+        };
+        let model_idx = placement.model_idx;
         for (part_idx, part) in parts.iter().enumerate() {
             let mesh_handle = if part.deform.is_some() {
                 params
@@ -2420,11 +3225,11 @@ fn load_bsp_into_world(
                 },
                 Mesh3d(mesh_handle),
                 MeshMaterial3d(part.material.clone()),
-                transform,
+                placement.transform,
                 Visibility::Inherited,
                 all_scene_layers(),
             ));
-            if let Some(pvs) = &static_pvs {
+            if let Some(pvs) = &placement.static_pvs {
                 // `Visibility` stays owned by the live entity sync (destroyed / hidden brushes).
                 ec.insert((pvs.clone(), PvsCullByLayers));
             }
@@ -2451,41 +3256,77 @@ fn load_bsp_into_world(
     let light_entities = spawn_map_lighting(
         &mut params.commands,
         &bsp,
-        shaders,
+        &shaders,
         &params.settings,
         &mut params.ambient,
         &mut params.shadow_map,
     );
 
-    // 4. Compute spawn transform and relocate any active FreeCam viewer.
-    let spawn_transform = find_map_spawn_transform(&bsp);
+    // 4. Relocate any active FreeCam viewer to the spawn transform.
     for (mut cam_transform, mut freecam) in &mut params.freecam_query {
         *cam_transform = spawn_transform;
         freecam.sync_angles_from_transform(&spawn_transform);
     }
 
     tracing::info!(
-        map = map_name,
+        map = %map_name,
         world_batches = world_batch_count,
         foliage_instances,
         inline_models = inline_models.len(),
         lightmaps = lightmaps.len(),
         lightmap_pages = lightmaps.pages.len(),
         lights = light_entities.len(),
+        cached_textures = params.texture_cache.len(),
         "loaded IBSP v47 scene"
     );
 
     if let Some(rt) = params.vl_runtime.as_deref_mut() {
         rt.sidecar_hits = params.texture_cache.sidecar_hits();
     }
+    // Previous-map textures are swept once its materials have been dropped (#204).
+    params.texture_cache.schedule_eviction();
 
-    params.loaded_map.map_name = Some(map_name.to_owned());
-    params.loaded_map.bsp = Some(bsp);
-    params.loaded_map.lightmaps = lightmaps;
-    params.loaded_map.inline_models = inline_models;
-    params.loaded_map.spawn_transform = spawn_transform;
-    params.loaded_map.foliage_instances = foliage_instances;
-    params.loaded_map.sky_clusters = sky_clusters.into_iter().collect();
+    let loaded = &mut *params.loaded_map;
+    loaded.map_name = Some(map_name);
+    loaded.bsp = Some(bsp);
+    loaded.clip = Some(clip);
+    loaded.lightmaps = lightmaps;
+    loaded.inline_models = inline_models;
+    loaded.spawn_transform = spawn_transform;
+    loaded.foliage_instances = foliage_instances;
+    loaded.sky_clusters = sky_clusters;
+}
+
+/// Prunes animation entries of dropped materials and runs the scheduled [`TextureCache`]
+/// eviction sweep after a map switch or unload (#204).
+pub fn evict_stale_map_textures_system(
+    mut texture_cache: ResMut<TextureCache>,
+    mut animations: ResMut<Q3MaterialAnimations>,
+    materials: Res<Assets<Q3EnhancedMaterial>>,
+) {
+    if !texture_cache.eviction_pending() {
+        return;
+    }
+    // Registered animations hold their `animMap` frame handles: drop those of dead materials
+    // first so their textures become evictable.
+    if animations
+        .entries
+        .keys()
+        .any(|id| materials.get(*id).is_none())
+    {
+        animations
+            .entries
+            .retain(|id, _| materials.get(*id).is_some());
+    }
+    if let Some(evicted) = texture_cache.tick_eviction()
+        && evicted > 0
+    {
+        tracing::debug!(
+            evicted,
+            remaining = texture_cache.len(),
+            "evicted textures unused by the current map"
+        );
+    }
 }
 
 /// Resolves the active camera PVS cluster, freezing it at the cluster captured when `r_lockpvs`
@@ -3076,9 +3917,9 @@ mod tests {
         assert_eq!(&data[adj..adj + 4], &[30, 30, 36, 255]);
     }
 
-    #[test]
-    fn batch_builder_converts_planar_and_patch_faces_with_all_attributes() {
-        // Construct minimal valid IBSP v47 with 1 planar face, 1 3x3 patch face, and 2 PVS clusters.
+    /// Minimal valid IBSP v47 with 1 planar face and 1 3x3 patch face using `shader`, one
+    /// lightmap, 2 PVS clusters and (optionally) a worldspawn model referencing both faces.
+    fn synthetic_bsp_bytes(shader: &str, with_world_model: bool) -> Vec<u8> {
         let mut lumps: [Vec<u8>; LUMP_COUNT] = std::array::from_fn(|_| Vec::new());
 
         // Lump 0: Entities
@@ -3088,7 +3929,7 @@ mod tests {
 
         // Lump 1: Shaders (1 concrete surface)
         let mut shaders = vec![0_u8; 72];
-        let name = b"textures/test/brick";
+        let name = shader.as_bytes();
         shaders[..name.len()].copy_from_slice(name);
         lumps[LumpKind::Shaders.index()] = shaders;
 
@@ -3171,6 +4012,18 @@ mod tests {
         vis.push(0b0000_0011);
         lumps[LumpKind::VisData.index()] = vis;
 
+        // Lump 7: worldspawn model `*0` covering both faces.
+        if with_world_model {
+            let mut model = Vec::new();
+            for f in [-64.0_f32, -64.0, -64.0, 128.0, 128.0, 64.0] {
+                model.extend_from_slice(&f.to_le_bytes());
+            }
+            for i in [0_i32, 2, 0, 0] {
+                model.extend_from_slice(&i.to_le_bytes());
+            }
+            lumps[LumpKind::Models.index()] = model;
+        }
+
         // Assemble binary IBSP v47
         let mut raw = Vec::new();
         raw.extend_from_slice(&BSP_MAGIC);
@@ -3187,6 +4040,13 @@ mod tests {
             raw.extend_from_slice(payload);
         }
 
+        raw
+    }
+
+    #[test]
+    fn batch_builder_converts_planar_and_patch_faces_with_all_attributes() {
+        // Construct minimal valid IBSP v47 with 1 planar face, 1 3x3 patch face, and 2 PVS clusters.
+        let raw = synthetic_bsp_bytes("textures/test/brick", false);
         let bsp = BspMap::parse(&raw).expect("synthetic BSP parses");
 
         let mut builder = MeshBatchBuilder {
@@ -3852,5 +4712,290 @@ mod tests {
         let local = EtViewAxes::from_bevy_local(&cam, &entity);
         // Camera looks Bevy -Z; entity is rotated +90 deg around Y, so inv(-90 deg) maps -Z -> +X (ET +X).
         assert!((local.forward - glam::Vec3::X).length() < 1e-4);
+    }
+
+    /// Temp VFS whose `etmain/` holds `files` as loose files.
+    fn temp_vfs(label: &str, files: &[(&str, Vec<u8>)]) -> Arc<Vfs> {
+        let root = std::env::temp_dir().join(format!(
+            "etgold_bsp_loader_{label}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("etmain")).expect("etmain dir");
+        for (path, bytes) in files {
+            let full = root.join("etmain").join(path);
+            std::fs::create_dir_all(full.parent().expect("parent dir")).expect("mkdir");
+            std::fs::write(&full, bytes).expect("write fixture");
+        }
+        Arc::new(Vfs::mount(VfsConfig::new(&root, "", "etmain")).expect("mount temp VFS"))
+    }
+
+    fn png_bytes(rgba: [u8; 4]) -> Vec<u8> {
+        let img = RgbaImage::from_fn(8, 8, |x, y| {
+            let shade = u8::try_from((x * 16 + y * 8).min(255)).unwrap_or(255);
+            image::Rgba([rgba[0].saturating_add(shade / 4), rgba[1], rgba[2], rgba[3]])
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Png).expect("encode png");
+        out.into_inner()
+    }
+
+    #[test]
+    fn texture_cache_evicts_unreferenced_textures_of_previous_maps() {
+        let vfs = temp_vfs(
+            "evict",
+            &[
+                ("textures/test/a.png", png_bytes([200, 10, 10, 255])),
+                ("textures/test/b.png", png_bytes([10, 200, 10, 255])),
+                ("textures/test/c.png", png_bytes([10, 10, 200, 255])),
+            ],
+        );
+        let flags = TextureLoadFlags::default();
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+
+        // Map 1 uses a, b and c; c stays referenced elsewhere (e.g. a live model material).
+        cache.begin_map_generation();
+        let (a, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/a", false);
+        let (b, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/b", false);
+        let (c, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/c", false);
+
+        // Canonical, label-free samplers (#204) and GPU-only pixels.
+        let (ia, ib) = (images.get(&a).expect("a"), images.get(&b).expect("b"));
+        assert_eq!(ia.sampler, ib.sampler, "identical textures share one sampler");
+        assert!(matches!(&ia.sampler, ImageSampler::Descriptor(d) if d.label.is_none()));
+        assert_eq!(ia.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        drop((a, b));
+
+        // Map 2 only uses b: a hit, never a second decode.
+        cache.begin_map_generation();
+        let image_count = images.len();
+        let (b2, fresh) = cache.load_diffuse(&*vfs, &mut images, "textures/test/b", false);
+        assert!(fresh.is_none(), "cache hit");
+        assert_eq!(images.len(), image_count, "no duplicate image on a hit");
+        assert_eq!(cache.len(), 3);
+        assert_eq!(cache.evict_unreferenced(), 1, "only map 1's unreferenced texture goes");
+        assert!(
+            cache
+                .cached_diffuse_dims("textures/test/a", false, flags)
+                .is_none()
+        );
+        assert!(
+            cache
+                .cached_diffuse_dims("textures/test/b", false, flags)
+                .is_some()
+        );
+        assert!(
+            cache
+                .cached_diffuse_dims("textures/test/c", false, flags)
+                .is_some(),
+            "textures still referenced elsewhere are kept"
+        );
+
+        // Unload: nothing referenced, nothing used by the new generation.
+        drop((b2, c));
+        cache.begin_map_generation();
+        cache.schedule_eviction();
+        let mut evicted = None;
+        for _ in 0..=TEXTURE_EVICTION_DELAY_FRAMES {
+            evicted = evicted.or(cache.tick_eviction());
+        }
+        assert_eq!(evicted, Some(2));
+        assert!(cache.is_empty());
+        assert!(!cache.eviction_pending());
+    }
+
+    #[test]
+    fn missing_textures_and_pbr_overrides_are_negatively_cached() {
+        let vfs = temp_vfs("negative", &[("textures/test/a.png", png_bytes([90, 90, 90, 255]))]);
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+        let (missing, _) = cache.load_diffuse(&*vfs, &mut images, "textures/test/none", false);
+        assert_eq!(Some(&missing), cache.missing_fallback.as_ref());
+        assert!(cache.missing_paths.contains("textures/test/none"));
+        let (_, rgba) = cache.load_diffuse(&*vfs, &mut images, "textures/test/a", false);
+        let normal =
+            cache.load_or_generate_normal(&*vfs, &mut images, "textures/test/a", rgba.as_deref());
+        assert!(normal.is_some(), "procedural normal generated");
+        assert!(cache.missing_paths.contains("textures/test/a_n"));
+        // A diffuse cache hit decodes the PBR source once for every missing map.
+        assert!(cache.pbr_maps_missing("textures/test/a", 0.7, 0.0, false));
+        let source = cache.decode_pbr_source(&*vfs, "textures/test/a");
+        let rough = cache.load_or_generate_roughness(
+            &*vfs,
+            &mut images,
+            "textures/test/a",
+            source.as_ref(),
+            0.7,
+            0.0,
+        );
+        assert!(rough.is_some());
+        assert!(!cache.pbr_maps_missing("textures/test/a", 0.7, 0.0, false));
+        assert!(cache.missing_paths.contains("textures/test/a_r"));
+    }
+
+    #[test]
+    fn procedural_pbr_maps_are_only_built_for_lit_surfaces() {
+        let vfs = temp_vfs("pbr", &[("textures/test/a.png", png_bytes([120, 80, 40, 255]))]);
+        let settings = RenderSettings::default();
+        assert!(settings.profile().procedural_normals);
+        let def = ShaderLibrary::default_for_texture("textures/test/a");
+        let mut images = Assets::<Image>::default();
+        let mut materials = Assets::<Q3EnhancedMaterial>::default();
+        let mut animations = Q3MaterialAnimations::default();
+        let mut cache = TextureCache::default();
+
+        // Without a lightmap the default shader is vertex-lit, i.e. drawn unlit.
+        let unlit = build_shader_material(
+            &def,
+            false,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        assert_eq!(cache.pbr_map_count(), 0, "no normal / roughness maps for unlit");
+        let mat = materials.get(&unlit).expect("unlit material");
+        assert!(mat.base.unlit);
+        assert!(mat.base.normal_map_texture.is_none());
+        assert!(mat.base.metallic_roughness_texture.is_none());
+        // Scalars match what the (never sampled) maps implied.
+        assert_eq!(mat.base.perceptual_roughness, 1.0);
+
+        let lit = build_shader_material(
+            &def,
+            true,
+            &vfs,
+            &settings,
+            &mut cache,
+            &mut images,
+            &mut materials,
+            &mut animations,
+        );
+        assert_eq!(cache.pbr_map_count(), 2);
+        let mat = materials.get(&lit).expect("lit material");
+        assert!(!mat.base.unlit);
+        assert!(mat.base.normal_map_texture.is_some());
+        assert!(mat.base.metallic_roughness_texture.is_some());
+    }
+
+    #[test]
+    fn staged_images_upload_under_their_reserved_handles() {
+        let mut images = Assets::<Image>::default();
+        let mut staged = StagedImages::new(&images);
+        let handle = staged.add_image(create_missing_texture_image());
+        assert_eq!(staged.len(), 1);
+        assert!(images.get(&handle).is_none());
+        staged.commit(&mut images);
+        assert!(images.get(&handle).is_some());
+    }
+
+    #[test]
+    fn background_map_load_publishes_map_and_evicts_previous_map_textures() {
+        use bevy::asset::AssetPlugin;
+        let vfs = temp_vfs(
+            "async",
+            &[
+                ("maps/one.bsp", synthetic_bsp_bytes("textures/test/one", true)),
+                ("maps/two.bsp", synthetic_bsp_bytes("textures/test/two", true)),
+                ("textures/test/one.png", png_bytes([200, 30, 30, 255])),
+                ("textures/test/two.png", png_bytes([30, 200, 30, 255])),
+            ],
+        );
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<Q3EnhancedMaterial>()
+            .add_message::<LoadMapRequest>()
+            .insert_resource(MapVfsResource {
+                vfs: Arc::clone(&vfs),
+                shaders: Arc::new(ShaderLibrary::default()),
+            })
+            .init_resource::<RenderSettings>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<Q3MaterialAnimations>()
+            .init_resource::<TextureCache>()
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .init_resource::<ShaderRemapState>()
+            .init_resource::<MapLoadState>()
+            .add_systems(
+                Update,
+                (
+                    handle_load_map_requests_system,
+                    evict_stale_map_textures_system,
+                )
+                    .chain(),
+            );
+        app.update();
+
+        let wait_for = |app: &mut App, map: &str| {
+            for _ in 0..1000 {
+                app.update();
+                if app.world().resource::<LoadedMapAssets>().map_name.as_deref() == Some(map) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            panic!("background load of {map} never completed");
+        };
+        let flags = TextureLoadFlags::default();
+        let cached = |app: &App, path: &str| {
+            app.world()
+                .resource::<TextureCache>()
+                .cached_diffuse_dims(path, false, flags)
+                .is_some()
+        };
+
+        let requested = app.world().read_change_tick();
+        app.world_mut().write_message(LoadMapRequest::new("one"));
+        wait_for(&mut app, "one");
+        {
+            let world = app.world();
+            let loaded = world.resource_ref::<LoadedMapAssets>();
+            // `finish_loading_system`'s contract: changed after the request tick.
+            assert!(
+                loaded
+                    .last_changed()
+                    .is_newer_than(requested, world.read_change_tick())
+            );
+            assert!(loaded.bsp.is_some());
+            assert!(loaded.clip.is_some(), "clip map built off the main thread");
+            assert!(!loaded.lightmaps.is_empty());
+            assert!(!world.resource::<MapLoadState>().is_loading());
+        }
+        assert!(cached(&app, "textures/test/one"));
+        let batches = app
+            .world_mut()
+            .query_filtered::<&Mesh3d, With<MapEntity>>()
+            .iter(app.world())
+            .count();
+        assert!(batches > 0, "world batches spawned");
+
+        app.world_mut().write_message(LoadMapRequest::new("two"));
+        wait_for(&mut app, "two");
+        for _ in 0..12 {
+            app.update();
+        }
+        assert!(cached(&app, "textures/test/two"));
+        assert!(
+            !cached(&app, "textures/test/one"),
+            "the previous map's textures are evicted once its materials are dropped"
+        );
+
+        // A missing map never replaces the loaded one.
+        app.world_mut().write_message(LoadMapRequest::new("absent"));
+        for _ in 0..20 {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(
+            app.world().resource::<LoadedMapAssets>().map_name.as_deref(),
+            Some("two")
+        );
     }
 }

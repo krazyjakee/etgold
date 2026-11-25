@@ -51,17 +51,128 @@ pub const EF_ZOOMING: i32 = 0x0004_0000;
 /// `EF_PRONE`.
 pub const EF_PRONE: i32 = 0x0008_0000;
 
+/// Stock ET classes of both teams, pre-warmed at map load (#211) so the first sight of each
+/// class mid-combat does not parse `.char` / `.mdm` / `.anim` / `.script` on the main thread.
+pub const STOCK_CHARACTERS: [&str; 10] = [
+    "characters/temperate/axis/soldier.char",
+    "characters/temperate/axis/medic.char",
+    "characters/temperate/axis/engineer.char",
+    "characters/temperate/axis/fieldops.char",
+    "characters/temperate/axis/cvops.char",
+    "characters/temperate/allied/soldier.char",
+    "characters/temperate/allied/medic.char",
+    "characters/temperate/allied/engineer.char",
+    "characters/temperate/allied/fieldops.char",
+    "characters/temperate/allied/cvops.char",
+];
+
 /// Loaded characters keyed by lower-cased `.char` path (`None` = failed, don't retry), the
 /// `.mdx` skeletons they share (one parsed copy per path across every class), plus shared
 /// frame-0 GPU mesh buffers for static MD3 heads/helmets/backpacks/rank badges.
+///
+/// `static_md3_meshes` is keyed by the address of an accessory model owned by a cached
+/// character: entries are only ever dropped together with the characters ([`Self::clear`]),
+/// so an address cannot be reused while its key is cached.
 #[derive(Resource, Default)]
 pub struct CharacterCache {
     characters: HashMap<String, Option<Arc<LoadedCharacter>>>,
     skeletons: SkeletonCache,
     static_md3_meshes: HashMap<usize, Vec<(usize, Handle<Mesh>)>>,
+    /// Address of the VFS the cached characters were loaded from (`0` = none yet).
+    vfs_id: usize,
 }
 
 impl CharacterCache {
+    /// Drops everything when the mounted VFS changes (mod switch, downloaded paks, #204).
+    pub fn sync_vfs(&mut self, vfs: &Arc<Vfs>) {
+        let id = Arc::as_ptr(vfs) as usize;
+        if id != self.vfs_id {
+            self.clear();
+            self.vfs_id = id;
+        }
+    }
+
+    /// Number of cached `.char` paths (including failed loads).
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.characters.len()
+    }
+
+    /// `true` when no character was looked up yet.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.characters.is_empty()
+    }
+
+    /// CPU-only copy (characters + skeletons, no GPU meshes) for a background map load.
+    #[must_use]
+    pub fn staging_copy(&self) -> Self {
+        Self {
+            characters: self.characters.clone(),
+            skeletons: self.skeletons.clone(),
+            static_md3_meshes: HashMap::new(),
+            vfs_id: self.vfs_id,
+        }
+    }
+
+    /// Loads every [`STOCK_CHARACTERS`] entry not cached yet (worker side, #211).
+    pub fn prewarm_stock(&mut self, vfs: &Vfs) {
+        for path in STOCK_CHARACTERS {
+            let _ = self.get_or_load(vfs, path);
+        }
+    }
+
+    /// Surface shaders of the cached stock characters (body, head, accessories), whose
+    /// textures a background map load pre-decodes.
+    #[must_use]
+    pub fn stock_surface_shaders(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for path in STOCK_CHARACTERS {
+            let Some(Some(character)) = self.characters.get(path) else {
+                continue;
+            };
+            for surface in &character.mesh.surfaces {
+                let shader = character
+                    .skin
+                    .as_ref()
+                    .and_then(|s| s.get(&surface.name))
+                    .unwrap_or(surface.shader.as_str());
+                out.push(shader.to_owned());
+            }
+            let models = character
+                .head
+                .iter()
+                .map(|(model, skin)| (model, skin.as_ref()))
+                .chain(
+                    character
+                        .accessories
+                        .iter()
+                        .map(|acc| (&acc.model, acc.skin.as_ref())),
+                );
+            for (model, skin) in models {
+                for idx in 0..model.surfaces.len() {
+                    if let Some(shader) = model.resolve_shader(idx, skin) {
+                        out.push(shader.to_owned());
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Adopts the characters a background map load pre-warmed in its [`Self::staging_copy`].
+    pub fn absorb_staged(&mut self, staged: Self) {
+        if staged.vfs_id != self.vfs_id {
+            return;
+        }
+        for (key, character) in staged.characters {
+            self.characters.entry(key).or_insert(character);
+        }
+        self.skeletons.absorb(staged.skeletons);
+    }
+
     /// Load (once) and return the character for `char_path`, sharing `.mdx` skeletons with every
     /// previously loaded character.
     pub fn get_or_load(&mut self, vfs: &Vfs, char_path: &str) -> Option<Arc<LoadedCharacter>> {
@@ -111,6 +222,20 @@ impl CharacterCache {
         self.characters.clear();
         self.skeletons.clear();
         self.static_md3_meshes.clear();
+    }
+}
+
+/// Drops cached characters (and their shared skeletons / accessory meshes) whenever a new
+/// VFS is mounted (#204).
+pub fn sync_character_cache_vfs_system(
+    vfs: Option<Res<super::bsp_loader::MapVfsResource>>,
+    mut cache: ResMut<CharacterCache>,
+) {
+    let Some(vfs) = vfs else {
+        return;
+    };
+    if vfs.is_changed() && cache.vfs_id != Arc::as_ptr(&vfs.vfs) as usize {
+        cache.sync_vfs(&vfs.vfs);
     }
 }
 

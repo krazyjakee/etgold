@@ -312,6 +312,10 @@ pub struct ViewModelRig {
     last_lightgrid: Option<([u8; 3], bool)>,
     lerp: WeapLerpFrame,
     fired_ms: Option<i32>,
+    /// VFS the content was built from (rebuilt on a new mount, #204).
+    vfs_id: usize,
+    /// [`TextureCache::epoch`] the content was built with (rebuilt after `vid_restart`).
+    texture_epoch: u32,
 }
 
 fn team_skin<'a>(
@@ -328,6 +332,18 @@ fn team_skin<'a>(
 }
 
 impl ViewModelRig {
+    /// Despawns the built viewmodel and drops its models / materials (disconnect, #204); the
+    /// root entity is kept for the next session.
+    fn release(&mut self, commands: &mut Commands) {
+        if let Some(content) = self.content.take() {
+            commands.entity(content).despawn();
+        }
+        *self = Self {
+            root: self.root,
+            ..Self::default()
+        };
+    }
+
     fn hide(&self, vis: &mut Query<(&mut Transform, &mut Visibility)>) {
         if let Some(root) = self.root
             && let Ok((_, mut v)) = vis.get_mut(root)
@@ -511,6 +527,9 @@ pub fn sync_viewmodel_system(
     };
     anchors.first_person = None;
     if !frame.active {
+        if rig.content.is_some() {
+            rig.release(&mut commands);
+        }
         rig.hide(&mut nodes);
         return;
     }
@@ -581,7 +600,12 @@ pub fn sync_viewmodel_system(
         .root
         .get_or_insert_with(|| spawn_viewmodel_root(&mut commands));
     let team = hide_input.team;
-    if rig.key != Some((weapon, team)) {
+    let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
+    let texture_epoch = asset_params.textures.epoch();
+    if rig.key != Some((weapon, team))
+        || rig.vfs_id != vfs_id
+        || rig.texture_epoch != texture_epoch
+    {
         let mut ctx = Q3ModelAssetCtx {
             meshes: &mut asset_params.meshes,
             materials: &mut asset_params.materials,
@@ -605,6 +629,8 @@ pub fn sync_viewmodel_system(
             team,
         );
         rig.key = Some((weapon, team));
+        rig.vfs_id = vfs_id;
+        rig.texture_epoch = texture_epoch;
     }
     let Some(assets) = rig.assets.clone() else {
         return;

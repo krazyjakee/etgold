@@ -13,7 +13,9 @@ use etgold_models::{EvaluatedMesh, Md3Model, MdsModel, SkinMapping, TagPose, Tag
 use etgold_shader::ShaderLibrary;
 use etgold_vfs::Vfs;
 
-use crate::render::bsp_loader::{TextureCache, build_shader_material};
+use crate::render::bsp_loader::{
+    StagedImages, TextureCache, build_model_shader_material, load_shader_textures,
+};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::lighting::{LightgridLit, LightgridTemplate, multiply_srgb_colors};
 use crate::render::material::{
@@ -177,7 +179,7 @@ impl ModelMaterial {
     }
 
     /// Spawns a `Mesh3d` + this material under `parent`.
-    fn spawn_mesh<'c>(
+    pub(crate) fn spawn_mesh<'c>(
         &self,
         commands: &'c mut Commands<'_, '_>,
         mesh: Handle<Mesh>,
@@ -340,6 +342,31 @@ pub fn model_material_q3(ctx: &mut Q3ModelAssetCtx<'_>, shader: &str) -> Option<
     Some(material)
 }
 
+/// Decodes (on a background map-load worker, #211) every texture [`model_material_q3`] would
+/// load for the model surface `shader`, into `textures` / `images`.
+pub fn prewarm_model_shader_textures(
+    shader: &str,
+    vfs: &Vfs,
+    shaders: &ShaderLibrary,
+    settings: &RenderSettings,
+    textures: &mut TextureCache,
+    images: &mut StagedImages,
+) {
+    let shader_trimmed = shader.trim();
+    if shader_trimmed.is_empty() {
+        return;
+    }
+    match shaders.get(shader_trimmed) {
+        Some(def) if def.is_nodraw() => {}
+        Some(def) => {
+            load_shader_textures(def, false, true, vfs, settings, textures, images);
+        }
+        None => {
+            textures.load_diffuse(vfs, images, shader_trimmed, false);
+        }
+    }
+}
+
 /// Uncached body of [`model_material_q3`] for a trimmed, non-empty shader name.
 fn build_model_material_q3(
     ctx: &mut Q3ModelAssetCtx<'_>,
@@ -350,9 +377,8 @@ fn build_model_material_q3(
             return None;
         }
         let handle = if let Some(vfs) = ctx.vfs {
-            build_shader_material(
+            build_model_shader_material(
                 def,
-                false,
                 vfs,
                 ctx.settings,
                 ctx.textures,
