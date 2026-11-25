@@ -396,7 +396,7 @@ fn render_spectator_hud_system(
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
-        (With<Camera3d>, Without<SkyPortalCamera>, Without<MultiviewCamera>),
+        (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>, Without<MultiviewCamera>),
     >,
 ) {
     if !frame.active {

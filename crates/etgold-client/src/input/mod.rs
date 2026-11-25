@@ -805,6 +805,7 @@ fn poll_input_system(
     mut cursor_warped: Local<bool>,
     mut state: ResMut<InputState>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
+    shoutcaster: Option<Res<crate::ui::shoutcaster::ShoutcasterState>>,
 ) {
     state.advance_frame_time(real_time.elapsed().as_millis() as u64);
 
@@ -865,6 +866,11 @@ fn poll_input_system(
     let suppressed = |key: InputKey, command: &str| {
         matches!(key, InputKey::Pad(pad) if gamepad::is_analog_translated(pad, command, &settings.joy))
     };
+    // A shoutcaster's F1-F12 follow players instead of firing their binds
+    // (`CGAME_EVENT_SHOUTCAST`).
+    if shoutcaster.is_some_and(|sc| sc.follow_keys_active) {
+        pressed.retain(|key| !is_function_key(*key));
+    }
     if capture {
         for key in pressed {
             if let Some(command) = binds.get(key)
@@ -885,6 +891,27 @@ fn poll_input_system(
             }
         }
     }
+}
+
+/// `F1`-`F12`, which shoutcasters use to follow listed players.
+fn is_function_key(key: InputKey) -> bool {
+    matches!(
+        key,
+        InputKey::Key(
+            KeyCode::F1
+                | KeyCode::F2
+                | KeyCode::F3
+                | KeyCode::F4
+                | KeyCode::F5
+                | KeyCode::F6
+                | KeyCode::F7
+                | KeyCode::F8
+                | KeyCode::F9
+                | KeyCode::F10
+                | KeyCode::F11
+                | KeyCode::F12
+        )
+    )
 }
 
 /// Assembles the frame's [`UserCmd`] after the command buffer has updated the buttons.

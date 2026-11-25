@@ -256,7 +256,7 @@ pub fn spawn_misc_gamemodels_system(
 /// Picks the visible LOD of every [`ModelLods`] from the main camera (`R_ComputeLOD`).
 pub fn update_model_lods_system(
     settings: Res<ModelLodSettings>,
-    cameras: Query<(&GlobalTransform, &Projection), (With<Camera3d>, Without<SkyPortalCamera>)>,
+    cameras: Query<(&GlobalTransform, &Projection), (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     mut models: Query<(&GlobalTransform, &mut ModelLods)>,
     mut visibility: Query<&mut Visibility>,
 ) {

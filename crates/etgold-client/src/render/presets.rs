@@ -268,7 +268,7 @@ pub fn apply_render_settings_system(
     cvars: Option<Res<RenderCvarState>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
-    cameras: Query<(Entity, Ref<Camera3d>), Without<SkyPortalCamera>>,
+    cameras: Query<(Entity, Ref<Camera3d>), Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>>,
     mut sun_lights: Query<(&mut DirectionalLight, &MapSunLight)>,
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
 ) {

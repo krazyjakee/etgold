@@ -302,6 +302,11 @@ pub const STOCK_COMPONENTS: &[(&str, VRect, bool)] = &[
     // ETGold extras (no ET:Legacy equivalent; ignored by ET:Legacy when loading).
     ("objectiveline", VRect::new(400.0, 168.0, 237.0, 12.0), true),
     ("vsay", VRect::new(4.0, 104.0, 220.0, 94.0), true),
+    // Shoutcaster overlay (#106).
+    ("scTeamNamesAxis", VRect::new(100.0, 12.0, 190.0, 30.0), true),
+    ("scTeamNamesAllies", VRect::new(350.0, 12.0, 190.0, 30.0), true),
+    ("scPlayerListAxis", VRect::new(15.0, 300.0, 142.0, 168.0), true),
+    ("scPlayerListAllies", VRect::new(483.0, 300.0, 142.0, 168.0), true),
 ];
 
 /// Stock absolute rectangle of a component.

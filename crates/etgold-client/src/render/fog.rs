@@ -246,7 +246,7 @@ pub fn refresh_map_fog_system(
 /// Tracks whether the main camera is underwater (`CONTENTS_WATER`).
 pub fn update_underwater_system(
     collision: Res<MapCollision>,
-    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<super::sky::SkyPortalCamera>)>,
+    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<super::sky::SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     mut fog: ResMut<GlobalFogState>,
 ) {
     let underwater = match (collision.clip.as_ref(), cameras.iter().next()) {

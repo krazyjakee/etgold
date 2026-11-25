@@ -982,7 +982,7 @@ impl Q3DeformedSurface {
 /// Per-frame system re-evaluating CPU `deformVertexes` on deformed world batches.
 pub fn update_q3_deforms_system(
     time: Res<Time>,
-    camera_query: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>)>,
+    camera_query: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     surfaces: Query<(&Q3DeformedSurface, &Mesh3d)>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
@@ -1518,7 +1518,7 @@ fn load_bsp_into_world(
 pub fn pvs_visibility_system(
     loaded_map: Res<LoadedMapAssets>,
     settings: Res<RenderSettings>,
-    camera_query: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>)>,
+    camera_query: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>)>,
     portal: Option<Res<SkyPortalState>>,
     portal_cameras: Query<(), With<SkyPortalCamera>>,
     mut batch_query: Query<(&PvsCluster, &mut Visibility)>,

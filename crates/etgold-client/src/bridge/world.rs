@@ -766,7 +766,7 @@ pub fn sync_live_camera_system(
         (
             With<Camera3d>,
             Without<LiveEntity>,
-            Without<SkyPortalCamera>,
+            Without<SkyPortalCamera>, Without<crate::render::multiview::MultiviewCamera>,
             Without<FirstPersonViewModel>,
         ),
     >,
