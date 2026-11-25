@@ -59,14 +59,12 @@ pub use contents::{
 };
 pub use patch_collide::{DEFAULT_COLLISION_PATCH_SUBDIVISIONS, PatchCollide, PatchFacet};
 pub use pmove::{
-    BUTTON_LEANLEFT, BUTTON_LEANRIGHT, Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD,
-    DynamicEntityCollider, EXTENDEDPRONE_TIME, EntityFlags, GroundState, HOLDBREATHTIME,
-    INV_BINOCS, MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS, MAX_STATS, MAX_WEAPONS,
-    PERS_HWEAPON_USE, PERS_TEAM, PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags,
-    PmType, PmoveConfig, PmoveExt, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld,
-    STAT_AIRLEFT, STAT_HEALTH, STAT_KEYS, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons,
-    pm_accelerate, pm_air_move, pm_check_jump, pm_cmd_scale, pm_cmd_scale_2d, pm_drop_timers,
-    pm_friction, pm_ground_trace, pm_ground_trace_full, pm_walk_move, pmove, pmove_final_time,
+    Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD, DynamicEntityCollider,
+    EXTENDEDPRONE_TIME, EntityFlags, GroundState, HOLDBREATHTIME, INV_BINOCS, MAX_PERSISTANT,
+    MAX_POWERUPS, MAX_PS_EVENTS, MAX_STATS, MAX_WEAPONS, PERS_HWEAPON_USE, PERS_TEAM,
+    PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig, PmoveExt,
+    PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH, STAT_KEYS,
+    STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons, pm_drop_timers, pmove, pmove_final_time,
     pmove_single, snap_vector,
 };
 pub use slide::{
@@ -74,19 +72,9 @@ pub use slide::{
     pm_step_slide_move,
 };
 pub use wet_move::{
-    BACK_MOVE_SCALE, CROUCH_MAXS, CROUCH_MINS, CROUCH_MOVE_SCALE, CROUCH_VIEWHEIGHT, DEAD_MAXS,
-    DEAD_VIEWHEIGHT, FLY_ACCELERATE, FLY_FRICTION, JUMP_STAMINA_COST, LADDER_ACCELERATE,
-    LADDER_JUMPOFF_SPEED, LADDER_SPEED, LADDER_STRAFE_SPEED, LEAN_MAX_OFFSET, LEAN_RATE,
-    LadderState, MAX_SPRINT_TIME, PRONE_MAX_PITCH_DEG, PRONE_MAX_TURN_RATE_DEG, PRONE_MAXS,
-    PRONE_MINS, PRONE_MOVE_SCALE, PRONE_VIEWHEIGHT, PW_ADRENALINE, SPRINT_BACK_SCALE,
-    SPRINT_DRAIN_RATE, SPRINT_FORWARD_SCALE, SPRINT_REGEN_MOVE_RATE, SPRINT_REGEN_STILL_RATE,
-    SPRINT_STRAFE_SCALE, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME,
-    STRAFE_MOVE_SCALE, WATER_ACCELERATE, WATER_FRICTION, WATER_IDLE_SINK_SPEED,
-    WATER_JUMP_VELOCITY, WATER_SWIM_SCALE, WATER_WADE_SCALE, calc_lean_view_origin, has_clearance,
-    pm_check_duck, pm_check_ladder, pm_check_water_jump, pm_dead_move, pm_freeze_move,
-    pm_ladder_move, pm_movement_speed_scale, pm_noclip_move, pm_set_water_level, pm_spectator_move,
-    pm_update_lean, pm_update_sprint, pm_update_view_angles, pm_update_view_angles_with_world,
-    pm_water_jump_move, pm_water_move,
+    CROUCH_MAXS, CROUCH_MINS, CROUCH_VIEWHEIGHT, DEAD_MAXS, DEAD_VIEWHEIGHT, MAX_SPRINT_TIME,
+    PRONE_MAXS, PRONE_MINS, PRONE_VIEWHEIGHT, PW_ADRENALINE, STAND_MAXS, STAND_MINS,
+    STAND_VIEWHEIGHT, STAT_SPRINTTIME, pm_update_view_angles, pm_update_view_angles_with_world,
 };
 
 #[cfg(test)]
@@ -1369,7 +1357,7 @@ mod tests {
     }
 
     #[test]
-    fn leaning_interpolates_smoothly_and_clips_camera_against_wall() {
+    fn leaning_interpolates_smoothly_and_clips_against_wall() {
         let mut b = TestBspBuilder::new();
         let solid = b.add_shader("textures/wall", 0, CONTENTS_SOLID);
         // Floor
@@ -1442,23 +1430,6 @@ mod tests {
             near.leanf > 0.0 && near.leanf < 27.0,
             "leanf={}",
             near.leanf
-        );
-
-        // Place player close to the right wall (y = -2.0; wall is at y = -10.0) and verify
-        // `calc_lean_view_origin` clips the 4-unit camera probe before the wall!
-        let clipped_eye = calc_lean_view_origin(
-            Vec3::new(0.0, -2.0, 24.125),
-            STAND_VIEWHEIGHT,
-            Vec3::ZERO,
-            16.0,
-            &cm,
-        );
-        // Without clipping, eye.y would be -2.0 - 16.0 = -18.0 (inside wall).
-        // With clipping, eye.y stops at -10.0 + 4.0 + 0.125 = -5.875.
-        assert!(
-            clipped_eye.y > -6.1 && clipped_eye.y < -5.5,
-            "lean camera must clip before wall at y=-10, got {:?}",
-            clipped_eye
         );
     }
 

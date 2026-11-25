@@ -18,9 +18,10 @@ use bevy::prelude::*;
 use etgold_bsp::BspMap;
 use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{
-    CGameModule, CGameRenderEvent, InterpolatedEntity, ItemType, Team as CgTeam, item_by_index,
+    CGameModule, CGameRenderEvent, EF_TAGCONNECT, InterpolatedEntity, ItemType, Team as CgTeam,
+    angles_to_axis, attach_to_tag, item_by_index,
 };
-use etgold_models::{MdsModel, character_file};
+use etgold_models::{Md3Model, MdsModel, character_file};
 use etgold_net::EntityState;
 use etgold_physics::{PERS_TEAM, STAT_PLAYER_CLASS};
 use tracing::debug;
@@ -348,6 +349,20 @@ pub struct LiveEntity {
     pub entity_num: i32,
 }
 
+/// Marks the pooled point light of a scripted `CS_DLIGHTS` light style.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScriptedDlight {
+    /// Server entity number carrying the light.
+    pub entity_num: i32,
+}
+
+/// Marks the full-screen `CS_SCREENFADE` overlay (`CG_DrawFlashFade`).
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct ScreenFadeOverlay;
+
+/// Bevy point-light lumens per unit of light-style brightness (`'m'` is about `0.86`).
+const SCRIPTED_DLIGHT_LUMENS: f32 = 60_000.0;
+
 /// Marks a spotted enemy landmine (Covert Ops spot or Battle Sense L4 trap-awareness) so gizmo
 /// outlines highlight it clearly in the world.
 #[derive(Component, Debug, Clone, Copy, Default)]
@@ -535,6 +550,8 @@ struct LiveAssets {
     landmine_ring_mesh: Option<Handle<Mesh>>,
     landmine_ring_material: Option<Handle<StandardMaterial>>,
     mds_models: HashMap<String, Option<Arc<MdsModel>>>,
+    /// Parsed `.md3` / `.mdc` models whose tags carry `CS_TAGCONNECTS` children.
+    tag_models: HashMap<String, Option<Arc<Md3Model>>>,
     /// Cached frame-0 static MD3/MDC meshes and template materials keyed by
     /// `(lowercase_model_path, lowercase_skin_path)`.
     static_models: HashMap<(String, String), Vec<(Handle<Mesh>, ModelMaterial)>>,
@@ -546,6 +563,7 @@ impl LiveAssets {
         if id != self.vfs_id {
             self.vfs_id = id;
             self.mds_models.clear();
+            self.tag_models.clear();
             self.static_models.clear();
             self.corona_texture = None;
             self.corona_materials.clear();
@@ -563,6 +581,43 @@ impl LiveAssets {
             })
             .clone()
     }
+
+    /// `trap_R_LerpTag`: `tag` of `path` (`.md3` / `.mdc` / `.mds`) at `frame`, in model space
+    /// (`None` when the model or the tag is missing).
+    fn tag_pose(
+        &mut self,
+        vfs: &etgold_vfs::Vfs,
+        path: &str,
+        frame: i32,
+        tag: &str,
+    ) -> Option<(glam::Vec3, glam::Mat3)> {
+        if tag.is_empty() {
+            return None;
+        }
+        let frame = frame.max(0) as usize;
+        if is_mds_model_path(path) {
+            let model = self.mds_model(vfs, path)?;
+            let f = frame.min(model.frames.len().saturating_sub(1));
+            let pose = model
+                .evaluate_pose(f, f, 0.0, f, f, 0.0, glam::Vec3::ZERO)
+                .ok()?;
+            let tag = model.evaluate_tag_pose(tag, &pose)?;
+            return Some((tag.origin, tag.axis));
+        }
+        let model = self
+            .tag_models
+            .entry(path.to_ascii_lowercase())
+            .or_insert_with(|| {
+                Md3Model::load_from_vfs(vfs, path)
+                    .map_err(|err| debug!(path, %err, "failed to load tag model"))
+                    .ok()
+                    .map(Arc::new)
+            })
+            .clone()?;
+        let f = frame.min(model.frames.len().saturating_sub(1));
+        let tag = model.interpolate_tag_pose(tag, f, f, 0.0)?;
+        Some((tag.origin, tag.axis))
+    }
 }
 
 /// Reusable per-frame scratch buffers for [`sync_live_entities_system`].
@@ -571,12 +626,20 @@ pub struct LiveSyncScratch {
     interpolated: HashMap<i32, usize>,
     seen: HashSet<i32>,
     brush_poses: HashMap<usize, Transform>,
+    /// `EntitySync` index by entity number.
+    syncs: HashMap<i32, usize>,
+    /// Resolved `CS_TAGCONNECTS` poses (`None`: hidden, like `CG_AddEntityToTag` failing).
+    attached: HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
+    /// Entities with a scripted dlight this frame.
+    lit: HashSet<i32>,
 }
 
 /// Spawned live entities and cached render assets.
 #[derive(Resource, Default)]
 pub struct LiveWorld {
     spawned: HashMap<i32, (Entity, LiveVisual)>,
+    /// Pooled scripted `CS_DLIGHTS` point lights by entity number.
+    dlights: HashMap<i32, Entity>,
     assets: LiveAssets,
     was_active: bool,
 }
@@ -1129,6 +1192,20 @@ pub fn frame_third_person(render: &[CGameRenderEvent]) -> bool {
     }) == Some(true)
 }
 
+/// Alpha of the latest `CGameRenderEvent::ScreenFade` in `render` (`CS_SCREENFADE`), `0.0`
+/// without one.
+#[must_use]
+pub fn frame_screen_fade(render: &[CGameRenderEvent]) -> f32 {
+    render
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            CGameRenderEvent::ScreenFade { alpha } => Some(*alpha),
+            _ => None,
+        })
+        .unwrap_or(0.0)
+}
+
 /// Renderable model path (`.md3`, `.mdc`, or `.mds`) for a `CS_MODELS` index.
 fn cs_model_ref(session: &ClientGameSession, index: i32) -> Option<&str> {
     (index > 0)
@@ -1136,6 +1213,129 @@ fn cs_model_ref(session: &ClientGameSession, index: i32) -> Option<&str> {
         .flatten()
         .map(String::as_str)
         .filter(|p| is_renderable_model_path(p))
+}
+
+/// The `.md3` / `.mdc` / `.mds` model an entity renders with (`CG_General` / `CG_Mover` /
+/// `CG_Explosive`): `modelindex2` replaces the primary model of movers, alarm boxes,
+/// constructible markers and explosives; brush entities have none.
+fn entity_model_path<'a>(
+    session: &'a ClientGameSession,
+    e_type: i32,
+    state: Option<&EntityState>,
+    inline_model: Option<usize>,
+    model_path: Option<&'a str>,
+) -> Option<&'a str> {
+    let modelindex2 = state.map_or(0, |s| s.modelindex2);
+    let density = state.map_or(0, |s| s.density);
+    let secondary = matches!(
+        e_type,
+        ET_MOVER | ET_ALARMBOX | ET_CONSTRUCTIBLE_MARKER | ET_EXPLOSIVE
+    ) && !(e_type != ET_EXPLOSIVE && density & 2 != 0);
+    secondary
+        .then(|| cs_model_ref(session, modelindex2))
+        .flatten()
+        .or_else(|| {
+            let bmodel = inline_model.is_some() || state.is_some_and(|s| s.solid == SOLID_BMODEL);
+            (!bmodel)
+                .then_some(model_path)
+                .flatten()
+                .filter(|p| is_renderable_model_path(p))
+        })
+}
+
+/// Inputs of [`resolve_tag_attachment`].
+struct TagAttachCtx<'a> {
+    render: &'a [CGameRenderEvent],
+    session: &'a ClientGameSession,
+    interp: &'a [InterpolatedEntity],
+    interp_index: &'a HashMap<i32, usize>,
+    syncs: &'a HashMap<i32, usize>,
+    vfs: Option<&'a etgold_vfs::Vfs>,
+}
+
+/// Deepest `CS_TAGCONNECTS` chain followed (cycles and runaway chains render nothing).
+const MAX_TAG_DEPTH: usize = 8;
+
+/// `MAX_CLIENTS`: entity numbers below this are clients, never tag parents.
+const MAX_CLIENTS: i32 = 64;
+
+/// The render pose `(origin, angles)` of `entity_num` this frame: its `EntitySync` pose, or
+/// the pose on its parent's tag when it is `EF_TAGCONNECT`ed (`CG_AddEntityToTag`, parents
+/// first so chains resolve). `None` when it is not drawn: not in the snapshot, a client
+/// parent (`tagParent < MAX_CLIENTS`), an invisible parent, or a cycle.
+fn resolve_tag_attachment(
+    ctx: &TagAttachCtx<'_>,
+    assets: &mut LiveAssets,
+    out: &mut HashMap<i32, Option<(glam::Vec3, glam::Vec3)>>,
+    entity_num: i32,
+    depth: usize,
+) -> Option<(glam::Vec3, glam::Vec3)> {
+    let &sync_idx = ctx.syncs.get(&entity_num)?;
+    let CGameRenderEvent::EntitySync {
+        origin,
+        angles_deg,
+        e_type,
+        ..
+    } = &ctx.render[sync_idx]
+    else {
+        return None;
+    };
+    let cg_state = &ctx.session.cgame.state;
+    let ent = ctx.interp_index.get(&entity_num).map(|&i| &ctx.interp[i]);
+    let tag_parent = cg_state.tag_parents.get(&entity_num).copied();
+    let (Some(ent), Some(parent)) = (ent, tag_parent) else {
+        return Some((*origin, *angles_deg));
+    };
+    if ent.e_flags & EF_TAGCONNECT == 0 {
+        return Some((*origin, *angles_deg));
+    }
+    if let Some(resolved) = out.get(&entity_num) {
+        return *resolved;
+    }
+    // Placeholder first: a cycle back to this entity resolves as hidden.
+    out.insert(entity_num, None);
+    if parent < MAX_CLIENTS || parent == entity_num || depth >= MAX_TAG_DEPTH {
+        return None;
+    }
+    let (parent_origin, parent_angles) =
+        resolve_tag_attachment(ctx, assets, out, parent, depth + 1)?;
+
+    // `trap_R_LerpTag` on the parent's render model at its networked frame.
+    let tag = ctx.syncs.get(&parent).and_then(|&i| {
+        let CGameRenderEvent::EntitySync {
+            e_type,
+            inline_model,
+            model_path,
+            ..
+        } = &ctx.render[i]
+        else {
+            return None;
+        };
+        let parent_state = ctx
+            .interp_index
+            .get(&parent)
+            .map(|&i| &ctx.interp[i].state);
+        let path = entity_model_path(
+            ctx.session,
+            *e_type,
+            parent_state,
+            *inline_model,
+            model_path.as_deref(),
+        )?;
+        let tag_name = cg_state.tag_names.get(&entity_num)?;
+        let frame = parent_state.map_or(0, |s| s.frame);
+        assets.tag_pose(ctx.vfs?, path, frame, tag_name)
+    });
+    let pose = attach_to_tag(
+        parent_origin,
+        angles_to_axis(parent_angles),
+        tag,
+        *angles_deg,
+        ent.state.density != 0,
+        *e_type == ET_PLAYER,
+    );
+    out.insert(entity_num, Some(pose));
+    Some(pose)
 }
 
 /// `PostUpdate`: spawns, moves, and despawns live entities and brush movers from
@@ -1154,6 +1354,7 @@ pub fn sync_live_entities_system(
     mut mds_instances: Query<&mut MdsModelInstance>,
     mut transforms: Query<&mut Transform, With<LiveEntity>>,
     mut brushes: Query<(&InlineBrushModel, &mut Transform, &mut Visibility), Without<LiveEntity>>,
+    mut dlights: ScriptedDlightQuery<'_, '_>,
     mut clear_loops: MessageWriter<ClearLoopingSoundsEvent>,
     mut scratch: Local<LiveSyncScratch>,
 ) {
@@ -1161,6 +1362,9 @@ pub fn sync_live_entities_system(
     if !frame.active {
         if world.was_active {
             for (_, (entity, _)) in world.spawned.drain() {
+                commands.entity(entity).despawn();
+            }
+            for (_, entity) in world.dlights.drain() {
                 commands.entity(entity).despawn();
             }
             for (_, _, mut vis) in &mut brushes {
@@ -1205,6 +1409,39 @@ pub fn sync_live_entities_system(
     scratch.seen.clear();
     scratch.brush_poses.clear();
 
+    // `CS_TAGCONNECTS` attachments (`attachtotag`): place riders on their parent's tag.
+    scratch.syncs.clear();
+    scratch.attached.clear();
+    for (idx, ev) in frame.output.render.iter().enumerate() {
+        if let CGameRenderEvent::EntitySync { entity_num, .. } = ev {
+            scratch.syncs.insert(*entity_num, idx);
+        }
+    }
+    {
+        let tag_ctx = TagAttachCtx {
+            render: &frame.output.render,
+            session: &session,
+            interp: interp_slice,
+            interp_index: &scratch.interpolated,
+            syncs: &scratch.syncs,
+            vfs: vfs.as_ref().map(|r| &*r.vfs),
+        };
+        for e in interp_slice {
+            if e.e_flags & EF_TAGCONNECT != 0
+                && session.cgame.state.tag_parents.contains_key(&e.number)
+            {
+                let pose = resolve_tag_attachment(
+                    &tag_ctx,
+                    &mut world.assets,
+                    &mut scratch.attached,
+                    e.number,
+                    0,
+                );
+                scratch.attached.insert(e.number, pose);
+            }
+        }
+    }
+
     for ev in &frame.output.render {
         let CGameRenderEvent::EntitySync {
             entity_num,
@@ -1223,6 +1460,13 @@ pub fn sync_live_entities_system(
         if is_local && !third_person {
             continue;
         }
+        // Riders of a `CS_TAGCONNECTS` parent tag use the resolved pose, or are not drawn.
+        let attached = scratch.attached.get(entity_num).copied();
+        let (origin, angles_deg) = match &attached {
+            Some(Some((origin, angles))) => (origin, angles),
+            Some(None) => continue,
+            None => (origin, angles_deg),
+        };
         let ent = scratch
             .interpolated
             .get(entity_num)
@@ -1399,29 +1643,14 @@ pub fn sync_live_entities_system(
             }
             EntityVisualKind::Model => {
                 let s = state;
-                let modelindex2 = s.map_or(0, |s| s.modelindex2);
-                let density = s.map_or(0, |s| s.density);
                 // `CG_Mover` / `CG_Explosive`: `modelindex2` replaces the primary model.
-                let secondary = matches!(
-                    *e_type,
-                    ET_MOVER | ET_ALARMBOX | ET_CONSTRUCTIBLE_MARKER | ET_EXPLOSIVE
-                ) && !(*e_type != ET_EXPLOSIVE && density & 2 != 0);
-                let path = secondary
-                    .then(|| cs_model_ref(&session, modelindex2))
-                    .flatten()
-                    .or_else(|| {
-                        let bmodel =
-                            inline_model.is_some() || s.is_some_and(|s| s.solid == SOLID_BMODEL);
-                        (!bmodel)
-                            .then_some(model_path.as_deref())
-                            .flatten()
-                            .filter(|p| is_renderable_model_path(p))
-                    });
+                let path =
+                    entity_model_path(&session, *e_type, s, *inline_model, model_path.as_deref());
                 let Some(path) = path else {
                     continue;
                 };
                 if let Some(s) = s
-                    && (*e_type == ET_GAMEMODEL || (*e_type == ET_MOVER && density & 1 != 0))
+                    && (*e_type == ET_GAMEMODEL || (*e_type == ET_MOVER && s.density & 1 != 0))
                 {
                     scale = entity_model_scale(s.angles2);
                 }
@@ -1632,6 +1861,16 @@ pub fn sync_live_entities_system(
         keep
     });
 
+    // Scripted `CS_DLIGHTS` light styles: one pooled point light per lit entity, despawned as
+    // soon as the cgame stops emitting it (switched off, out of the snapshot, map change).
+    sync_scripted_dlights(
+        &mut commands,
+        &frame.output.render,
+        &mut world.dlights,
+        &mut dlights,
+        &mut scratch.lit,
+    );
+
     // Brush entities only render while present in the snapshot, at their networked pose.
     for (brush, mut transform, mut vis) in &mut brushes {
         if let Some(pose) = scratch.brush_poses.get(&brush.model_index) {
@@ -1641,6 +1880,112 @@ pub fn sync_live_entities_system(
             vis.set_if_neq(Visibility::Hidden);
         }
     }
+}
+
+/// The `CS_SCREENFADE` overlay (disjoint from the viewmodel visibility query).
+type ScreenFadeQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut BackgroundColor, &'static mut Visibility),
+    (With<ScreenFadeOverlay>, Without<FirstPersonViewModel>),
+>;
+
+/// Show the black `CS_SCREENFADE` overlay at `alpha` (spawned on first use, behind the HUD).
+fn sync_screen_fade(commands: &mut Commands, overlay: &mut ScreenFadeQuery<'_, '_>, alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    let color = BackgroundColor(Color::srgba(0.0, 0.0, 0.0, alpha));
+    let visibility = if alpha > 0.0 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    if overlay.is_empty() {
+        if alpha > 0.0 {
+            commands.spawn((
+                ScreenFadeOverlay,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                color,
+                visibility,
+                GlobalZIndex(-1),
+            ));
+        }
+        return;
+    }
+    for (mut bg, mut vis) in overlay.iter_mut() {
+        bg.set_if_neq(color);
+        vis.set_if_neq(visibility);
+    }
+}
+
+/// Pooled scripted dlights (disjoint from live entities and brush models).
+type ScriptedDlightQuery<'w, 's> = Query<
+    'w,
+    's,
+    (&'static mut Transform, &'static mut PointLight),
+    (With<ScriptedDlight>, Without<LiveEntity>, Without<InlineBrushModel>),
+>;
+
+/// Pooled point lights for `CGameRenderEvent::ScriptedLight` (`CG_AddLightstyle` dlights).
+/// `seen` is scratch space.
+fn sync_scripted_dlights(
+    commands: &mut Commands,
+    render: &[CGameRenderEvent],
+    pool: &mut HashMap<i32, Entity>,
+    lights: &mut ScriptedDlightQuery<'_, '_>,
+    seen: &mut HashSet<i32>,
+) {
+    seen.clear();
+    for ev in render {
+        let CGameRenderEvent::ScriptedLight {
+            entity_num,
+            origin,
+            color,
+            intensity,
+            radius,
+        } = ev
+        else {
+            continue;
+        };
+        seen.insert(*entity_num);
+        let transform = Transform::from_translation(et_to_bevy_pos(*origin));
+        let light = PointLight {
+            color: Color::linear_rgb(color[0], color[1], color[2]),
+            intensity: intensity * SCRIPTED_DLIGHT_LUMENS,
+            range: radius.max(1.0),
+            shadow_maps_enabled: false,
+            ..default()
+        };
+        if let Some(&entity) = pool.get(entity_num)
+            && let Ok((mut t, mut l)) = lights.get_mut(entity)
+        {
+            t.set_if_neq(transform);
+            *l = light;
+            continue;
+        }
+        let entity = commands
+            .spawn((
+                ScriptedDlight {
+                    entity_num: *entity_num,
+                },
+                light,
+                transform,
+                Visibility::Inherited,
+            ))
+            .id();
+        pool.insert(*entity_num, entity);
+    }
+    pool.retain(|num, entity| {
+        let keep = seen.contains(num);
+        if !keep {
+            commands.entity(*entity).despawn();
+        }
+        keep
+    });
 }
 
 /// `PostUpdate`: drives the main 3D camera from `CGameRenderEvent::CameraUpdate` while live and
@@ -1663,9 +2008,19 @@ pub fn sync_live_camera_system(
         ),
     >,
     mut viewmodels: Query<&mut Visibility, With<FirstPersonViewModel>>,
+    mut commands: Commands,
+    mut fade_overlay: ScreenFadeQuery<'_, '_>,
     mut zoom: ResMut<ZoomOverlayState>,
     mut live_camera: Local<bool>,
 ) {
+    // `CG_DrawFlashFade`: cleared whenever no cgame runs (disconnect, map change).
+    let fade_alpha = if frame.active {
+        frame_screen_fade(&frame.output.render)
+    } else {
+        0.0
+    };
+    sync_screen_fade(&mut commands, &mut fade_overlay, fade_alpha);
+
     if !frame.active {
         if *zoom != ZoomOverlayState::default() {
             *zoom = ZoomOverlayState::default();
@@ -2177,6 +2532,207 @@ mod tests {
         assert_eq!(list[1].entity_num, 42);
         assert_eq!(list[1].entity_type, "ET_MOVER");
         assert_eq!(list[1].model_info, "*3");
+    }
+
+    #[test]
+    fn tag_connected_entities_ride_their_parent_and_hide_without_one() {
+        let sync = |entity_num: i32, origin: glam::Vec3, yaw: f32| CGameRenderEvent::EntitySync {
+            entity_num,
+            origin,
+            angles_deg: glam::Vec3::new(0.0, yaw, 0.0),
+            inline_model: None,
+            model_path: None,
+            weapon: None,
+            e_type: ET_GENERAL,
+        };
+        let interp = |number: i32, e_flags: i32| InterpolatedEntity {
+            number,
+            e_type: ET_GENERAL,
+            e_flags,
+            origin: glam::Vec3::ZERO,
+            angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 0,
+            team_num: 0,
+            teleported: false,
+            state: EntityState {
+                number,
+                ..EntityState::default()
+            },
+        };
+        // Tank 100 (yaw 90) carries turret 101, which carries barrel 102 (multi-level);
+        // 103 rides a parent that left the snapshot, 104 a client, 105 / 106 each other.
+        let render = vec![
+            sync(100, glam::Vec3::new(500.0, 0.0, 0.0), 90.0),
+            sync(101, glam::Vec3::ZERO, 10.0),
+            sync(102, glam::Vec3::ZERO, 0.0),
+            sync(103, glam::Vec3::new(7.0, 7.0, 7.0), 0.0),
+            sync(104, glam::Vec3::ZERO, 0.0),
+            sync(105, glam::Vec3::ZERO, 0.0),
+            sync(106, glam::Vec3::ZERO, 0.0),
+            sync(107, glam::Vec3::new(1.0, 2.0, 3.0), 0.0),
+        ];
+        let entities: Vec<_> = (100..=107)
+            .map(|n| interp(n, if n == 100 { 0 } else { EF_TAGCONNECT }))
+            .collect();
+        let mut session = ClientGameSession::default();
+        let state = &mut session.cgame.state;
+        let connects = [(101, 100), (102, 101), (103, 900), (104, 3), (105, 106), (106, 105)];
+        for (child, parent) in connects {
+            state.tag_parents.insert(child, parent);
+            state.tag_names.insert(child, "tag_turret".to_owned());
+        }
+        let interp_index = entities
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (e.number, i))
+            .collect();
+        let syncs = render
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ev)| match ev {
+                CGameRenderEvent::EntitySync { entity_num, .. } => Some((*entity_num, i)),
+                _ => None,
+            })
+            .collect();
+        let ctx = TagAttachCtx {
+            render: &render,
+            session: &session,
+            interp: &entities,
+            interp_index: &interp_index,
+            syncs: &syncs,
+            vfs: None,
+        };
+        let mut assets = LiveAssets::default();
+        let mut out = HashMap::new();
+        let mut resolve = |n| resolve_tag_attachment(&ctx, &mut assets, &mut out, n, 0);
+
+        // Without the parent model's tag the rider sits on the parent origin and turns with it.
+        let (origin, angles) = resolve(101).expect("turret rides the tank");
+        assert!((origin - glam::Vec3::new(500.0, 0.0, 0.0)).length() < 1e-3);
+        assert!((angles.y - 100.0).abs() < 1e-3, "{angles:?}");
+        let (origin, angles) = resolve(102).expect("barrel rides the turret");
+        assert!((origin - glam::Vec3::new(500.0, 0.0, 0.0)).length() < 1e-3);
+        assert!((angles.y - 100.0).abs() < 1e-3, "{angles:?}");
+        assert_eq!(resolve(103), None, "parent outside the snapshot: not drawn");
+        assert_eq!(resolve(104), None, "client parents are not tag parents");
+        assert_eq!(resolve(105), None, "cycles are not drawn");
+        // Not tag connected: its own networked pose.
+        assert_eq!(
+            resolve(107),
+            Some((glam::Vec3::new(1.0, 2.0, 3.0), glam::Vec3::ZERO))
+        );
+    }
+
+    #[derive(Resource, Default)]
+    struct TestRender(Vec<CGameRenderEvent>);
+
+    #[derive(Resource, Default)]
+    struct TestDlightPool(HashMap<i32, Entity>);
+
+    fn test_dlight_system(
+        mut commands: Commands,
+        render: Res<TestRender>,
+        mut pool: ResMut<TestDlightPool>,
+        mut lights: ScriptedDlightQuery<'_, '_>,
+        mut seen: Local<HashSet<i32>>,
+    ) {
+        sync_scripted_dlights(
+            &mut commands,
+            &render.0,
+            &mut pool.0,
+            &mut lights,
+            &mut seen,
+        );
+    }
+
+    fn test_fade_system(
+        mut commands: Commands,
+        render: Res<TestRender>,
+        mut overlay: ScreenFadeQuery<'_, '_>,
+    ) {
+        let alpha = frame_screen_fade(&render.0);
+        sync_screen_fade(&mut commands, &mut overlay, alpha);
+    }
+
+    #[test]
+    fn scripted_dlights_are_pooled_per_entity_and_removed_when_off() {
+        let mut app = App::new();
+        app.init_resource::<TestRender>()
+            .init_resource::<TestDlightPool>()
+            .add_systems(Update, test_dlight_system);
+        let light = |entity_num, intensity| CGameRenderEvent::ScriptedLight {
+            entity_num,
+            origin: glam::Vec3::new(1.0, 2.0, 3.0),
+            color: [1.0, 0.5, 0.0],
+            intensity,
+            radius: 256.0,
+        };
+        let lights = |app: &mut App| {
+            let mut q = app
+                .world_mut()
+                .query::<(&ScriptedDlight, &PointLight, &Transform)>();
+            let mut out: Vec<_> = q
+                .iter(app.world())
+                .map(|(d, l, t)| (d.entity_num, l.intensity, l.range, t.translation))
+                .collect();
+            out.sort_by_key(|l| l.0);
+            out
+        };
+
+        app.world_mut().resource_mut::<TestRender>().0 = vec![light(70, 1.0), light(71, 0.5)];
+        app.update();
+        assert_eq!(lights(&mut app).len(), 2);
+
+        // The style animates: the same pooled light is updated in place.
+        app.world_mut().resource_mut::<TestRender>().0 = vec![light(70, 0.25)];
+        app.update();
+        let now = lights(&mut app);
+        assert_eq!(now.len(), 1, "entity 71 switched off");
+        let (num, intensity, range, translation) = now[0];
+        assert_eq!(num, 70);
+        assert!((intensity - 0.25 * SCRIPTED_DLIGHT_LUMENS).abs() < 1e-3);
+        assert_eq!(range, 256.0);
+        assert_eq!(translation, et_to_bevy_pos(glam::Vec3::new(1.0, 2.0, 3.0)));
+
+        // Map change / disconnect: no cgame frame emits the light any more.
+        app.world_mut().resource_mut::<TestRender>().0.clear();
+        app.update();
+        assert!(lights(&mut app).is_empty());
+    }
+
+    #[test]
+    fn screen_fade_overlay_follows_the_cgame_alpha() {
+        let mut app = App::new();
+        app.init_resource::<TestRender>()
+            .add_systems(Update, test_fade_system);
+        let overlay = |app: &mut App| {
+            let mut q = app
+                .world_mut()
+                .query_filtered::<(&BackgroundColor, &Visibility), With<ScreenFadeOverlay>>();
+            q.iter(app.world())
+                .map(|(bg, vis)| (bg.0.to_srgba().alpha, *vis))
+                .collect::<Vec<_>>()
+        };
+
+        app.update();
+        assert!(overlay(&mut app).is_empty(), "nothing spawned without a fade");
+
+        app.world_mut().resource_mut::<TestRender>().0 =
+            vec![CGameRenderEvent::ScreenFade { alpha: 0.4 }];
+        app.update();
+        app.update();
+        let state = overlay(&mut app);
+        assert_eq!(state.len(), 1);
+        assert!((state[0].0 - 0.4).abs() < 1e-4, "{state:?}");
+        assert_eq!(state[0].1, Visibility::Inherited);
+
+        app.world_mut().resource_mut::<TestRender>().0.clear();
+        app.update();
+        assert_eq!(overlay(&mut app)[0].1, Visibility::Hidden);
     }
 
     #[test]

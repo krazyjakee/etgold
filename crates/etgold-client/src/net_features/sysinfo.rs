@@ -143,6 +143,25 @@ pub(crate) fn mount_for_gamestate(
     }
 }
 
+/// `pmove_fixed` / `pmove_msec` from a systeminfo change into prediction. A server that omits
+/// them gets the defaults, never the previous server's values: the leftover cvars are reset too,
+/// because the cgame re-reads both in `CG_UpdateCvars`.
+fn apply_systeminfo_pmove(
+    cvars: &mut CvarRegistry,
+    change: &SystemInfoChange,
+    pmove: &mut etgold_physics::PmoveConfig,
+) {
+    let defaults = etgold_physics::PmoveConfig::default();
+    if change.pmove_fixed.is_none() && cvars.get("pmove_fixed").is_some() {
+        let _ = cvars.force_set("pmove_fixed", if defaults.pmove_fixed { "1" } else { "0" });
+    }
+    if change.pmove_msec.is_none() && cvars.get("pmove_msec").is_some() {
+        let _ = cvars.force_set("pmove_msec", &defaults.pmove_msec.to_string());
+    }
+    pmove.pmove_fixed = change.pmove_fixed.unwrap_or(defaults.pmove_fixed);
+    pmove.pmove_msec = change.pmove_msec.unwrap_or(defaults.pmove_msec);
+}
+
 /// `Update`: systeminfo, `sv_cvar` enforcement, `cg_uinfo`, restore on disconnect.
 pub fn systeminfo_system(
     mut commands: Commands,
@@ -201,13 +220,11 @@ pub fn systeminfo_system(
             let sysinfo = sysinfo.to_owned();
             let change = apply_system_info(&mut cvars.0, &sysinfo);
             reset_unset_server_game(&mut cvars.0, &change);
-            let pmove = &mut session.cgame.prediction.pmove_config;
-            if let Some(fixed) = change.pmove_fixed {
-                pmove.pmove_fixed = fixed;
-            }
-            if let Some(msec) = change.pmove_msec {
-                pmove.pmove_msec = msec;
-            }
+            apply_systeminfo_pmove(
+                &mut cvars.0,
+                &change,
+                &mut session.cgame.prediction.pmove_config,
+            );
 
             let game = target_game_dir(&change.fs_game);
             let mounted = session.vfs.as_deref().map(|v| v.config().fs_game.clone());
@@ -290,6 +307,25 @@ mod tests {
             crate::cmd::home_game_dir(&cvars),
             Some(std::path::Path::new("/home/et").join(BASE_GAME))
         );
+    }
+
+    #[test]
+    fn pmove_settings_do_not_leak_to_a_server_that_omits_them() {
+        let mut cvars = CvarRegistry::new();
+        let mut pmove = etgold_physics::PmoveConfig::default();
+        let change = apply_system_info(&mut cvars, r"\sv_serverid\1\pmove_fixed\1\pmove_msec\15");
+        apply_systeminfo_pmove(&mut cvars, &change, &mut pmove);
+        assert!(pmove.pmove_fixed);
+        assert_eq!(pmove.pmove_msec, 15);
+        assert_eq!(cvars.get_str("pmove_fixed"), Some("1"));
+
+        // The next server sends neither key: defaults, in prediction and in the cvars.
+        let change = apply_system_info(&mut cvars, r"\sv_serverid\2");
+        apply_systeminfo_pmove(&mut cvars, &change, &mut pmove);
+        assert!(!pmove.pmove_fixed);
+        assert_eq!(pmove.pmove_msec, 8);
+        assert_eq!(cvars.get_str("pmove_fixed"), Some("0"));
+        assert_eq!(cvars.get_str("pmove_msec"), Some("8"));
     }
 
     #[test]

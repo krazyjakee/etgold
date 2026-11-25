@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, UserCmd};
-use etgold_physics::{ChargeTimes, ClipMap, DynamicEntityCollider, PERS_TEAM, PmFlags, PmoveConfig};
+use etgold_physics::{
+    ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, PERS_TEAM, PmFlags, PmoveConfig,
+};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use tracing::debug;
@@ -25,11 +27,13 @@ use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base};
 use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
 use crate::items::{ItemType, item_by_index};
 use crate::locations::{LOC_TCHAT, MapLocations};
+use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
 use crate::objectives::{
-    ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring, FireteamInfo,
-    GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo, ObjectiveMarker,
-    ObjectiveState, PlayerInfo, ScoreEntry, SkillLevelTable, SpawnPointInfo, TeamInfoEntry,
-    TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities, parse_shader_state,
+    ActiveVote, CS_SHADERSTATE, ConfigstringDecoder, DecodedConfigstring, DlightStyle,
+    FireteamInfo, GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MapEntityInfo, MatchInfo,
+    ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry, ScreenFade, SkillLevelTable,
+    SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities,
+    parse_shader_state,
 };
 use crate::predict::{PredictionFrame, PredictionState};
 use crate::splines::SplinePaths;
@@ -241,6 +245,21 @@ pub struct CGameState {
     /// `CS_TAGCONNECTS`: `tagParent` by attached entity number (`cg_entities[n].tagParent`).
     #[serde(default)]
     pub tag_parents: BTreeMap<i32, i32>,
+    /// `CS_TAGCONNECTS`: parent model tag by attached entity number (`cg_entities[n].tagName`).
+    #[serde(default)]
+    pub tag_names: BTreeMap<i32, String>,
+    /// `CS_SCREENFADE`: the scripted screen fade target.
+    #[serde(default)]
+    pub screen_fade: ScreenFade,
+    /// `CS_TARGETEFFECT`: shader name for `EV_EFFECT` rubble (`textures/<name>`; empty = none).
+    #[serde(default)]
+    pub target_effect: String,
+    /// `CS_DLIGHTS` light styles by configstring slot.
+    #[serde(default)]
+    pub dlight_styles: BTreeMap<u16, DlightStyle>,
+    /// Bumped on every `CS_DLIGHTS` change (`CG_SetupDlightstyles` restarts all styles).
+    #[serde(default)]
+    pub dlight_revision: u32,
 }
 
 impl CGameState {
@@ -556,8 +575,19 @@ impl CGameState {
             DecodedConfigstring::TagConnect {
                 entity_num,
                 tag_parent,
+                tag_name,
             } => {
                 self.tag_parents.insert(entity_num, tag_parent);
+                self.tag_names.insert(entity_num, tag_name);
+            }
+            DecodedConfigstring::ScreenFade(fade) => self.screen_fade = fade,
+            DecodedConfigstring::TargetEffect(shader) => self.target_effect = shader,
+            DecodedConfigstring::Dlight { slot, style } => {
+                match style {
+                    Some(style) => self.dlight_styles.insert(slot, style),
+                    None => self.dlight_styles.remove(&slot),
+                };
+                self.dlight_revision = self.dlight_revision.wrapping_add(1);
             }
             DecodedConfigstring::Other { .. } => {}
         }
@@ -1076,6 +1106,12 @@ pub struct CGameRuntime {
     /// Previous frame's `ps.weapons` bitmask used to detect newly acquired weapons for
     /// `cg_autoswitch` modes 2 and 4.
     prev_weapons: [i32; 2],
+    /// `CS_DLIGHTS` light-style animation (`cent->dl_*`).
+    light_styles: LightStyles,
+    /// [`CGameState::dlight_revision`] the light styles were set up from.
+    light_styles_revision: Option<u32>,
+    /// `cgs.fadeAlphaCurrent` (`CS_SCREENFADE`).
+    screen_fade: ScreenFadeState,
 }
 
 /// `CG_PredictPlayerState` per-frame `cg_pmove` inputs for the snapshot's client `ps`: its
@@ -1150,6 +1186,9 @@ impl CGameRuntime {
             dynamic_colliders_scratch: Vec::new(),
             auto_switch: 1,
             prev_weapons: [0; 2],
+            light_styles: LightStyles::default(),
+            light_styles_revision: None,
+            screen_fade: ScreenFadeState::default(),
         }
     }
 
@@ -1207,13 +1246,14 @@ impl CGameRuntime {
         self.view.settings.viewport_height = height.max(1.0);
     }
 
-    /// `CG_UpdateCvars`: read the view and weapon-switching cvars through `get` and return the
-    /// new `cg_uinfo` value when it changed (`CG_setClientFlags`); the host must store it in
-    /// the `cg_uinfo` userinfo cvar so the server sees it.
+    /// `CG_UpdateCvars`: read the view, weapon-switching and prediction cvars through `get` and
+    /// return the new `cg_uinfo` value when it changed (`CG_setClientFlags`); the host must
+    /// store it in the `cg_uinfo` userinfo cvar so the server sees it.
     pub fn update_cvars(&mut self, get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
         let f = |name: &str| get(name).and_then(|v| v.trim().parse::<f32>().ok());
         let i = |name: &str| f(name).map(|v| v as i32);
         let b = |name: &str, cur: bool| i(name).map_or(cur, |v| v != 0);
+        self.update_prediction_cvars(&i);
 
         let vs = &mut self.view.settings;
         vs.fov = f("cg_fov").unwrap_or(vs.fov);
@@ -1259,6 +1299,45 @@ impl CGameRuntime {
         }
         self.last_uinfo = Some(key);
         Some(c.cg_uinfo(timenudge, maxpackets))
+    }
+
+    /// Forget the scripted light styles and screen fade (map change / disconnect).
+    fn reset_scripted_visuals(&mut self) {
+        self.light_styles.reset();
+        self.light_styles_revision = None;
+        self.screen_fade = ScreenFadeState::default();
+    }
+
+    /// Current `CS_SCREENFADE` alpha (`cgs.fadeAlphaCurrent`).
+    #[must_use]
+    pub const fn screen_fade_alpha(&self) -> f32 {
+        self.screen_fade.alpha()
+    }
+
+    /// Prediction cvars (`vmCvar_t`s re-read every `CG_UpdateCvars`): `pmove_fixed`,
+    /// `pmove_msec` (clamped `8..=33`), `cg_errordecay` (clamped `0..=500`),
+    /// `cg_optimizePrediction`, `cg_nopredict` and `cg_showmiss`. Unset cvars keep the
+    /// current value.
+    fn update_prediction_cvars(&mut self, i: &dyn Fn(&str) -> Option<i32>) {
+        let p = &mut self.prediction;
+        if let Some(v) = i("pmove_fixed") {
+            p.pmove_config.pmove_fixed = v != 0;
+        }
+        if let Some(v) = i("pmove_msec") {
+            p.pmove_config.pmove_msec = v.clamp(8, 33);
+        }
+        if let Some(v) = i("cg_errordecay") {
+            p.error_decay_ms = v.clamp(0, 500);
+        }
+        if let Some(v) = i("cg_optimizePrediction") {
+            p.config.optimize_prediction = v != 0;
+        }
+        if let Some(v) = i("cg_nopredict") {
+            p.config.no_predict = v != 0;
+        }
+        if let Some(v) = i("cg_showmiss") {
+            p.config.show_miss = v;
+        }
     }
 
     /// [`Self::update_cvars`] through a [`ClientEngineApi`], writing `cg_uinfo` back with
@@ -1366,6 +1445,8 @@ impl CGameRuntime {
         self.state.kill_feed.clear();
         self.state.last_center_print = None;
         self.last_server_count = None;
+        // `cg.lightstylesInited = qfalse`: restart the light styles.
+        self.light_styles_revision = None;
     }
 
     /// Execute a single `cgame` frame directly against a [`ClipMap`] without needing a trait
@@ -1526,7 +1607,17 @@ impl CGameRuntime {
         };
         self.weapon_selection
             .update(&ctx, &mut out.console_commands);
-        for (event, parm) in self.events.take_player_events() {
+        let player_events = self.events.take_player_events();
+        // `CG_EntityEvent` for the predicted client: stair step / landing eye smoothing (steps
+        // are not smoothed while the playerstate is interpolated).
+        let interpolating = following || self.prediction.config.no_predict;
+        for &(event, _) in &player_events {
+            if let Some(view_event) = event.view_height_event() {
+                self.view
+                    .on_view_height_event(view_event, time, interpolating);
+            }
+        }
+        for (event, parm) in player_events {
             if !following {
                 self.weapon_selection.on_player_event(
                     &ctx,
@@ -1574,7 +1665,13 @@ impl CGameRuntime {
             demo_playback: self.demo_playback,
             viewlock_target,
         };
-        let view = self.view.calc_view(&view_input, Some(clipmap));
+        // `CG_Trace` / `CG_PointContents` see the solid entities too (doors, tanks, moving
+        // water), not just the static world.
+        let view_world = CompositeWorld {
+            clipmap,
+            entities: &self.dynamic_colliders_scratch,
+        };
+        let view = self.view.calc_view(&view_input, Some(&view_world));
 
         // Medic adrenaline FOV boost on top of the un-zoomed view.
         let (mut fov_x, mut fov_y) = (view.fov_x, view.fov_y);
@@ -1628,6 +1725,46 @@ impl CGameRuntime {
             });
         }
         out.render.extend(entity_renders);
+
+        // `CG_EntityEffects` light styles (`CS_DLIGHTS`) and `CG_DrawFlashFade` (`CS_SCREENFADE`).
+        if self.light_styles_revision != Some(self.state.dlight_revision) {
+            self.light_styles.setup(&self.state.dlight_styles, time);
+            self.light_styles_revision = Some(self.state.dlight_revision);
+        }
+        for ent in &interpolated {
+            let constant_light = ent.state.constant_light;
+            if constant_light == 0 {
+                continue;
+            }
+            let Some(light) = self.light_styles.light(ent.number, constant_light, time) else {
+                continue;
+            };
+            out.render.push(CGameRenderEvent::ScriptedLight {
+                entity_num: ent.number,
+                origin: ent.origin,
+                color: light.color,
+                intensity: light.intensity,
+                radius: DLIGHT_STYLE_RADIUS,
+            });
+            if let Some(sound_path) = light
+                .sound
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| self.state.sounds.get(&i))
+            {
+                out.audio.push(CGameAudioEvent::Spatial {
+                    sound_path: sound_path.clone(),
+                    origin: ent.origin,
+                    entity_num: Some(ent.number),
+                    volume: 1.0,
+                    max_distance: 1250.0,
+                });
+            }
+        }
+        let elapsed_ms = (input.dt_sec * 1000.0).round() as i32;
+        let alpha = self
+            .screen_fade
+            .update(&self.state.screen_fade, time, elapsed_ms);
+        out.render.push(CGameRenderEvent::ScreenFade { alpha });
 
         if !out.kill_feed.is_empty() {
             self.state.record_kill_feed(&out.kill_feed);
@@ -1736,33 +1873,10 @@ const ET_PLAYER: i32 = 1;
 impl CGameModule for CGameRuntime {
     fn init(&mut self, engine: &mut dyn ClientEngineApi) -> Result<(), CGameError> {
         self.shutdown();
-        if let Some(decay) = engine
-            .get_cvar("cg_errordecay")
-            .and_then(|s| s.parse::<i32>().ok())
         {
-            self.prediction.error_decay_ms = decay.clamp(0, 500);
-        }
-        if let Some(fixed) = engine
-            .get_cvar("pmove_fixed")
-            .and_then(|s| s.parse::<i32>().ok())
-        {
-            self.prediction.pmove_config.pmove_fixed = fixed != 0;
-        }
-        if let Some(msec) = engine
-            .get_cvar("pmove_msec")
-            .and_then(|s| s.parse::<i32>().ok())
-        {
-            self.prediction.pmove_config.pmove_msec = msec.clamp(8, 33);
-        }
-        let int_cvar = |name: &str| engine.get_cvar(name).and_then(|s| s.parse::<i32>().ok());
-        if let Some(v) = int_cvar("cg_optimizePrediction") {
-            self.prediction.config.optimize_prediction = v != 0;
-        }
-        if let Some(v) = int_cvar("cg_nopredict") {
-            self.prediction.config.no_predict = v != 0;
-        }
-        if let Some(v) = int_cvar("cg_showmiss") {
-            self.prediction.config.show_miss = v;
+            let engine_ref: &dyn ClientEngineApi = &*engine;
+            let int_cvar = |name: &str| engine_ref.get_cvar(name)?.trim().parse::<i32>().ok();
+            self.update_prediction_cvars(&int_cvar);
         }
         self.last_uinfo = None;
         self.sync_cvars(engine);
@@ -1784,6 +1898,7 @@ impl CGameModule for CGameRuntime {
         self.frame_looping.clear();
         self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
+        self.reset_scripted_visuals();
         self.last_frame_time = None;
         self.last_server_count = None;
         self.identify_client_request = 0;
@@ -1802,11 +1917,16 @@ impl CGameModule for CGameRuntime {
         self.frame_looping.clear();
         self.dynamic_colliders_scratch.clear();
         self.prev_weapons = [0; 2];
+        self.reset_scripted_visuals();
         self.last_server_count = None;
-        // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction.
-        if let Some(info) = gamestate.configstrings.get(&crate::objectives::CS_MODINFO) {
-            self.prediction.apply_modinfo(info);
-        }
+        // `CG_ParseModInfo`: fixed physics / pmove settings feed prediction. A server without
+        // `CS_MODINFO` (vanilla `etmain`) parses as empty, so the previous server's
+        // `g_fixedphysics` / `g_pronedelay` never leak onto it.
+        let modinfo = gamestate
+            .configstrings
+            .get(&crate::objectives::CS_MODINFO)
+            .map_or("", String::as_str);
+        self.prediction.apply_modinfo(modinfo);
         Ok(())
     }
 
@@ -2503,6 +2623,7 @@ mod tests {
         );
         assert_eq!((charge.fieldops, charge.covertops), (45_000, 33_000));
         assert_eq!(rt.prediction.local_tag_parent, Some(120));
+        assert_eq!(rt.state.tag_names.get(&3).map(String::as_str), Some("tag_player"));
 
         // Axis uses the `x` keys; spectators keep the last playing team's times.
         ps.persistant[PERS_TEAM] = 1;
@@ -2516,6 +2637,156 @@ mod tests {
         assert!(!rt.prediction.pmove_config.activate_lean);
         rt.update_cvars(&|name| (name == "cg_activateLean").then(|| "1".to_owned()));
         assert!(rt.prediction.pmove_config.activate_lean);
+    }
+
+    #[test]
+    fn scripted_dlights_screen_fade_and_target_effect_run_and_reset() {
+        use crate::objectives::{CS_DLIGHTS, CS_SCREENFADE, CS_TARGETEFFECT};
+
+        let mut engine = RecordingEngineApi::default();
+        let mut rt = CGameRuntime::default();
+        rt.init(&mut engine).expect("init succeeds");
+        let mut gs = Gamestate {
+            client_num: 1,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_SOUNDS + 2, "sound/world/alarm_01.wav".to_owned());
+        gs.configstrings
+            .insert(CS_DLIGHTS + 1, "70 az 0 2 0".to_owned());
+        gs.configstrings
+            .insert(CS_SCREENFADE, "1 2000 1000".to_owned());
+        gs.configstrings
+            .insert(CS_TARGETEFFECT, "stone/rubble".to_owned());
+        rt.on_gamestate(&gs).expect("gamestate applied");
+        assert_eq!(rt.state.target_effect, "stone/rubble");
+        assert_eq!(rt.state.dlight_styles.len(), 1);
+
+        let alarm = EntityState {
+            number: 70,
+            constant_light: 0x00ff_00ff,
+            pos: Trajectory {
+                tr_type: TrajectoryType::Stationary,
+                tr_base: Vec3::new(64.0, 0.0, 96.0),
+                ..Trajectory::default()
+            },
+            ..EntityState::default()
+        };
+        let mut snap = Snapshot {
+            server_time: 2500,
+            message_num: 1,
+            valid: true,
+            player_state: PlayerState {
+                client_num: 1,
+                command_time: 2500,
+                ..PlayerState::default()
+            },
+            entities: vec![alarm],
+            ..Snapshot::default()
+        };
+        snap.player_state.stats[0] = 100;
+        rt.on_snapshot(snap).expect("snapshot accepted");
+        let mut frame = |rt: &mut CGameRuntime, time| {
+            rt.frame(
+                &mut engine,
+                CGameFrameInput {
+                    cg_time_ms: time,
+                    dt_sec: 0.1,
+                    ..CGameFrameInput::default()
+                },
+            )
+            .expect("frame ok")
+        };
+        let light = |out: &CGameOutput| {
+            out.render.iter().find_map(|r| match r {
+                CGameRenderEvent::ScriptedLight {
+                    entity_num: 70,
+                    origin,
+                    color,
+                    intensity,
+                    ..
+                } => Some((*origin, *color, *intensity)),
+                _ => None,
+            })
+        };
+        let fade = |out: &CGameOutput| {
+            out.render.iter().find_map(|r| match r {
+                CGameRenderEvent::ScreenFade { alpha } => Some(*alpha),
+                _ => None,
+            })
+        };
+
+        let out = frame(&mut rt, 2500);
+        let (origin, color, intensity) = light(&out).expect("scripted dlight");
+        assert_eq!(origin, Vec3::new(64.0, 0.0, 96.0));
+        assert_eq!(color, [1.0, 0.0, 1.0]);
+        assert!(intensity > 1.7, "starts on 'z': {intensity}");
+        // The fade moves 100 ms / 1000 ms toward black each frame until it ends at 3000.
+        assert!((fade(&out).expect("fade") - 0.1).abs() < 1e-4);
+        let out = frame(&mut rt, 2550);
+        assert!(light(&out).expect("light").2 < intensity, "the style animates");
+        assert!((fade(&out).expect("fade") - 0.2).abs() < 1e-4);
+        assert_eq!(fade(&frame(&mut rt, 3001)), Some(1.0));
+
+        // A map change (or disconnect) clears every scripted visual.
+        rt.on_gamestate(&Gamestate::default()).expect("gamestate");
+        assert_eq!(rt.screen_fade_alpha(), 0.0);
+        assert!(rt.state.dlight_styles.is_empty());
+        assert!(rt.state.target_effect.is_empty());
+    }
+
+    #[test]
+    fn prediction_cvars_are_live_after_init() {
+        let mut engine = RecordingEngineApi::default();
+        let mut rt = CGameRuntime::default();
+        rt.init(&mut engine).expect("init succeeds");
+        assert!(!rt.prediction.pmove_config.pmove_fixed);
+
+        let cvars = |name: &str| -> Option<String> {
+            let v = match name {
+                "pmove_fixed" => "1",
+                "pmove_msec" => "50",
+                "cg_errordecay" => "250",
+                "cg_optimizePrediction" => "1",
+                "cg_nopredict" => "1",
+                "cg_showmiss" => "3",
+                _ => return None,
+            };
+            Some(v.to_owned())
+        };
+        rt.update_cvars(&cvars);
+        assert!(rt.prediction.pmove_config.pmove_fixed);
+        assert_eq!(rt.prediction.pmove_config.pmove_msec, 33, "clamped to 8..=33");
+        assert_eq!(rt.prediction.error_decay_ms, 250);
+        assert!(rt.prediction.config.optimize_prediction);
+        assert!(rt.prediction.config.no_predict);
+        assert_eq!(rt.prediction.config.show_miss, 3);
+
+        // Unset cvars keep the current values.
+        rt.update_cvars(&|_| None);
+        assert!(rt.prediction.pmove_config.pmove_fixed);
+        assert_eq!(rt.prediction.error_decay_ms, 250);
+    }
+
+    #[test]
+    fn modinfo_physics_settings_do_not_leak_to_the_next_server() {
+        use crate::objectives::CS_MODINFO;
+
+        let mut rt = CGameRuntime::default();
+        let mut legacy = Gamestate::default();
+        legacy
+            .configstrings
+            .insert(CS_MODINFO, r"\fp\1\fpv\125\pd\1".to_owned());
+        rt.on_gamestate(&legacy).expect("gamestate");
+        let cfg = rt.prediction.pmove_config;
+        assert!(cfg.fixed_physics);
+        assert_eq!((cfg.fixed_physics_fps, cfg.pronedelay), (125, 1));
+
+        // Vanilla 2.60b `etmain` has no `CS_MODINFO` at all.
+        rt.on_gamestate(&Gamestate::default()).expect("gamestate");
+        let cfg = rt.prediction.pmove_config;
+        assert!(!cfg.fixed_physics);
+        assert_eq!(cfg.pronedelay, 0);
     }
 
     #[test]

@@ -13,8 +13,8 @@ use etgold_physics::weapon::{
     WEAPON_TYPE_SET,
 };
 use etgold_physics::{
-    CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, ClipMap, EntityFlags, MASK_SOLID,
-    PERS_HWEAPON_USE, PmFlags, STAT_HEALTH, angle_vectors, calc_lean_view_origin, weapon_entry,
+    CONTENTS_LAVA, CONTENTS_SLIME, CONTENTS_WATER, CompositeWorld, EntityFlags, MASK_SOLID,
+    PERS_HWEAPON_USE, PmFlags, PmoveWorld, STAT_HEALTH, angle_vectors, weapon_entry,
     weapon_has_all_types,
 };
 use glam::Vec3;
@@ -38,6 +38,14 @@ pub const MOUNTED_TANK_FOV: f32 = 75.0;
 pub const FOV_MIN: f32 = 75.0;
 /// `cg_fov` clamp outside `developer` mode.
 pub const FOV_MAX: f32 = 160.0;
+/// `STEP_TIME`: ms to smooth out a stair step (`cg.stepChange`).
+pub const STEP_TIME: i32 = 200;
+/// `MAX_STEP_CHANGE`: largest accumulated stair step smoothed (units).
+pub const MAX_STEP_CHANGE: f32 = 32.0;
+/// `LAND_DEFLECT_TIME`: ms for a landing to dip the view fully (`cg.landChange`).
+pub const LAND_DEFLECT_TIME: i32 = 150;
+/// `LAND_RETURN_TIME`: ms for the view to rise back after a landing dip.
+pub const LAND_RETURN_TIME: i32 = 300;
 
 const ZOOM_PITCH_AMPLITUDE: f32 = 0.13;
 const ZOOM_PITCH_FREQUENCY: f32 = 0.24;
@@ -192,6 +200,28 @@ pub struct ViewState {
     shake_phase: f32,
     last_damage_event: Option<(i32, i32)>,
     rng: u32,
+    /// `cg.stepChange`.
+    #[serde(default)]
+    step_change: f32,
+    /// `cg.stepTime`.
+    #[serde(default)]
+    step_time: i32,
+    /// `cg.landChange`.
+    #[serde(default)]
+    land_change: f32,
+    /// `cg.landTime`.
+    #[serde(default)]
+    land_time: i32,
+}
+
+/// Eye-height reaction to a local playerstate event (`CG_EntityEvent` for the predicted
+/// client).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewHeightEvent {
+    /// `EV_STEP_4` .. `EV_STEP_16`: stepped up this many units (`cg.stepChange`).
+    Step(i32),
+    /// `EV_FALL_SHORT` / `EV_FALL_DMG_*`: landing dip in units (`cg.landChange`, negative).
+    Land(i32),
 }
 
 impl Default for ViewState {
@@ -218,6 +248,10 @@ impl Default for ViewState {
             shake_phase: 0.0,
             last_damage_event: None,
             rng: 0x2545_f491,
+            step_change: 0.0,
+            step_time: 0,
+            land_change: 0.0,
+            land_time: 0,
         }
     }
 }
@@ -330,6 +364,59 @@ impl ViewState {
             return (0.0, 0.0);
         }
         (ratio * self.v_dmg_pitch, ratio * self.v_dmg_roll)
+    }
+
+    // -- step / landing smoothing --------------------------------------------------------------
+
+    /// `CG_EntityEvent` `EV_STEP_*` / `EV_FALL_*` for the predicted client: smooth stair steps
+    /// (`cg.stepChange`, skipped when the playerstate is `interpolated`: demo playback,
+    /// following or `cg_nopredict`) and start a landing dip (`cg.landChange`).
+    pub fn on_view_height_event(&mut self, event: ViewHeightEvent, time: i32, interpolated: bool) {
+        match event {
+            ViewHeightEvent::Step(step) => {
+                if interpolated {
+                    return;
+                }
+                // Stepping up before a previous step completed keeps the rest of it.
+                let delta = time - self.step_time;
+                let old_step = if delta < STEP_TIME {
+                    self.step_change * (STEP_TIME - delta) as f32 / STEP_TIME as f32
+                } else {
+                    0.0
+                };
+                self.step_change = (old_step + step as f32).min(MAX_STEP_CHANGE);
+                self.step_time = time;
+            }
+            ViewHeightEvent::Land(change) => {
+                self.land_change = change as f32;
+                self.land_time = time;
+            }
+        }
+    }
+
+    /// `CG_OffsetFirstPersonView` fall height and `CG_StepOffset`: the vertical eye offset of
+    /// the landing dip and the remaining stair step.
+    fn step_and_land_offset(&mut self, time: i32) -> f32 {
+        let mut z = 0.0;
+        let delta = (time - self.land_time) as f32;
+        if delta < 0.0 {
+            self.land_time = time - (LAND_DEFLECT_TIME + LAND_RETURN_TIME);
+        }
+        if delta < LAND_DEFLECT_TIME as f32 {
+            z += self.land_change * (delta / LAND_DEFLECT_TIME as f32);
+        } else if delta < (LAND_DEFLECT_TIME + LAND_RETURN_TIME) as f32 {
+            let f = 1.0 - (delta - LAND_DEFLECT_TIME as f32) / LAND_RETURN_TIME as f32;
+            z += self.land_change * f;
+        }
+
+        let step_delta = time - self.step_time;
+        if step_delta < 0 {
+            self.step_time = time;
+        }
+        if step_delta < STEP_TIME {
+            z -= self.step_change * (STEP_TIME - step_delta) as f32 / STEP_TIME as f32;
+        }
+        z
     }
 
     // -- camera shake --------------------------------------------------------------------------
@@ -483,7 +570,7 @@ impl ViewState {
         input: &ViewInput<'_>,
         third_person: bool,
         view_origin: Vec3,
-        clipmap: Option<&ClipMap>,
+        world: Option<&CompositeWorld<'_>>,
     ) -> (f32, f32, bool) {
         self.update_zoom(input, third_person);
         let ps = input.ps;
@@ -535,8 +622,10 @@ impl ViewState {
 
         let (mut fov_x, mut fov_y) = hor_plus_fov(fov_x, s.viewport_width, s.viewport_height);
 
-        let underwater = clipmap.is_some_and(|cm| {
-            cm.point_contents(view_origin, 0) & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)
+        // `CG_PointContents(vieworg, -1)`: the world and brush entities (moving water).
+        let underwater = world.is_some_and(|w| {
+            PmoveWorld::point_contents(w, view_origin)
+                & (CONTENTS_WATER | CONTENTS_SLIME | CONTENTS_LAVA)
                 != 0
         });
         if underwater {
@@ -614,13 +703,14 @@ impl ViewState {
         (angles, bob)
     }
 
-    /// `CG_OffsetThirdPersonView`: back the camera away from the eye, tracing against `clipmap`.
+    /// `CG_OffsetThirdPersonView`: back the camera away from the eye, tracing (`CG_Trace`)
+    /// against the world and the solid entities (doors, tanks, constructibles).
     fn third_person_view(
         &self,
         ps: &PlayerState,
         eye: Vec3,
         angles: Vec3,
-        clipmap: Option<&ClipMap>,
+        world: Option<&CompositeWorld<'_>>,
     ) -> (Vec3, Vec3) {
         let s = &self.settings;
         let mut angles = angles;
@@ -648,13 +738,13 @@ impl ViewState {
         view -= forward * (s.third_person_range * rad.cos());
         view -= right * (s.third_person_range * rad.sin());
 
-        if let Some(cm) = clipmap {
+        if let Some(w) = world {
             let (mins, maxs) = (Vec3::splat(-4.0), Vec3::splat(4.0));
-            let tr = cm.box_trace(eye, view, mins, maxs, 0, MASK_SOLID);
+            let tr = w.box_trace(eye, view, mins, maxs, MASK_SOLID);
             if tr.fraction < 1.0 {
                 view = tr.end_pos;
                 view.z += (1.0 - tr.fraction) * 32.0;
-                view = cm.box_trace(eye, view, mins, maxs, 0, MASK_SOLID).end_pos;
+                view = w.box_trace(eye, view, mins, maxs, MASK_SOLID).end_pos;
             }
         }
 
@@ -685,12 +775,20 @@ impl ViewState {
     }
 
     /// `CG_CalcViewValues` + `CG_CalcFov` + `CG_ShakeCamera`.
-    pub fn calc_view(&mut self, input: &ViewInput<'_>, clipmap: Option<&ClipMap>) -> ViewOutput {
+    ///
+    /// `world` is the clip world plus the solid entities at `cg.time` (`CG_Trace` /
+    /// `CG_PointContents`), used by the third-person and shake camera traces and the underwater
+    /// check.
+    pub fn calc_view(
+        &mut self,
+        input: &ViewInput<'_>,
+        world: Option<&CompositeWorld<'_>>,
+    ) -> ViewOutput {
         let ps = input.ps;
         let snap = input.snap_ps;
 
         if ps.pm_type == PM_INTERMISSION {
-            let (fov_x, fov_y, underwater) = self.calc_fov(input, false, ps.origin, clipmap);
+            let (fov_x, fov_y, underwater) = self.calc_fov(input, false, ps.origin, world);
             return ViewOutput {
                 origin: ps.origin,
                 angles: ps.viewangles,
@@ -738,8 +836,11 @@ impl ViewState {
             && snap.stats[STAT_HEALTH] <= 0;
         if third_person {
             let eye = input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
-            (origin, angles) = self.third_person_view(ps, eye, angles, clipmap);
+            (origin, angles) = self.third_person_view(ps, eye, angles, world);
         } else if dead {
+            // Like the reference this is unreachable while `cg.renderingThirdPerson` includes
+            // `health <= 0` (wounded players get the third-person body camera); kept for parity
+            // with `CG_OffsetFirstPersonView`.
             angles.z = 40.0;
             angles.x = -15.0;
             angles.y = if snap.viewlocked == VIEWLOCK_MEDIC {
@@ -751,14 +852,19 @@ impl ViewState {
         } else {
             let (offset_angles, bob) =
                 self.first_person_offsets(ps, angles, input.time, input.frametime_ms);
-            angles = offset_angles + self.zoom_sway(snap, input.time);
-            origin = match clipmap {
-                Some(cm) => {
-                    calc_lean_view_origin(input.origin, ps.viewheight, ps.viewangles, ps.leanf, cm)
-                }
-                None => input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32),
-            };
+            origin = input.origin + Vec3::new(0.0, 0.0, ps.viewheight as f32);
             origin.z += bob;
+            // Landing dip and stair step smoothing (`cg.landChange`, `CG_StepOffset`).
+            origin.z += self.step_and_land_offset(input.time);
+            angles = offset_angles + self.zoom_sway(snap, input.time);
+            // Lean: `PM_UpdateLean` already traced and clamped `leanf`; the view rolls by
+            // `leanf / 2` and moves `leanf` along the rolled right vector, which also lowers the
+            // eye on the arc.
+            if ps.leanf != 0.0 {
+                angles.z += ps.leanf / 2.0;
+                let (_, right, _) = angle_vectors(angles);
+                origin += right * ps.leanf;
+            }
         }
 
         if let Some(target) = input.viewlock_target {
@@ -781,19 +887,18 @@ impl ViewState {
             }
         }
 
-        let (fov_x, fov_y, underwater) = self.calc_fov(input, third_person, origin, clipmap);
+        let (fov_x, fov_y, underwater) = self.calc_fov(input, third_person, origin, world);
 
         let shake = self.shake_offset(input.time);
         if shake != Vec3::ZERO {
             let target = origin + shake;
-            origin = match clipmap {
-                Some(cm) => {
-                    let tr = cm.box_trace(
+            origin = match world {
+                Some(w) => {
+                    let tr = w.box_trace(
                         origin,
                         target,
                         Vec3::splat(-16.0),
                         Vec3::splat(16.0),
-                        0,
                         MASK_SOLID,
                     );
                     if tr.all_solid || tr.start_solid {
@@ -1040,5 +1145,113 @@ mod tests {
         ps.persistant[PERS_HWEAPON_USE] = 1;
         let out = view.calc_view(&view_input(&ps, &ps, 1100), None);
         assert!((out.fov_x - MOUNTED_MG_FOV).abs() < 1e-3);
+    }
+
+    fn still_ps() -> PlayerState {
+        let mut ps = moving_ps(0);
+        ps.velocity = Vec3::ZERO;
+        ps
+    }
+
+    #[test]
+    fn lean_rolls_the_view_and_moves_the_eye_along_the_rolled_right_vector() {
+        let mut view = ViewState::default();
+        let mut ps = still_ps();
+        ps.leanf = 28.0; // `LEAN_MAX`, already traced and clamped by `PM_UpdateLean`
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert!((out.angles.z - 14.0).abs() < 1e-4, "roll {:?}", out.angles);
+        let roll = 14.0_f32.to_radians();
+        let offset = out.origin - Vec3::new(0.0, 0.0, 40.0);
+        // Facing +X the right vector is -Y; rolling it drops the eye by `28 * sin(14)` = 6.8.
+        let expected = Vec3::new(0.0, -28.0 * roll.cos(), -28.0 * roll.sin());
+        assert!((offset - expected).length() < 1e-3, "{offset:?} vs {expected:?}");
+
+        ps.leanf = -28.0;
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), None);
+        assert!((out.angles.z + 14.0).abs() < 1e-4);
+        let offset = out.origin - Vec3::new(0.0, 0.0, 40.0);
+        let expected = Vec3::new(0.0, 28.0 * roll.cos(), -28.0 * roll.sin());
+        assert!((offset - expected).length() < 1e-3, "{offset:?}");
+    }
+
+    #[test]
+    fn stair_steps_and_landings_are_smoothed() {
+        let ps = still_ps();
+        let eye_z = |view: &mut ViewState, time| {
+            view.calc_view(&view_input(&ps, &ps, time), None).origin.z - 40.0
+        };
+
+        let mut view = ViewState::default();
+        view.on_view_height_event(ViewHeightEvent::Step(16), 1000, false);
+        assert!((eye_z(&mut view, 1000) + 16.0).abs() < 1e-4);
+        assert!((eye_z(&mut view, 1100) + 8.0).abs() < 1e-4);
+        assert!(eye_z(&mut view, 1200).abs() < 1e-4);
+
+        // A step before the previous one completed keeps its remainder, capped at 32.
+        view.on_view_height_event(ViewHeightEvent::Step(16), 2000, false);
+        view.on_view_height_event(ViewHeightEvent::Step(16), 2100, false);
+        assert!((eye_z(&mut view, 2100) + 24.0).abs() < 1e-4);
+        view.on_view_height_event(ViewHeightEvent::Step(16), 2100, false);
+        assert!((eye_z(&mut view, 2100) + MAX_STEP_CHANGE).abs() < 1e-4);
+
+        // Interpolated playerstates (following, demos, `cg_nopredict`) are not smoothed.
+        let mut view = ViewState::default();
+        view.on_view_height_event(ViewHeightEvent::Step(16), 1000, true);
+        assert!(eye_z(&mut view, 1000).abs() < 1e-4);
+
+        // Landing: dip over `LAND_DEFLECT_TIME`, return over `LAND_RETURN_TIME`.
+        let mut view = ViewState::default();
+        view.on_view_height_event(ViewHeightEvent::Land(-16), 1000, true);
+        assert!((eye_z(&mut view, 1075) + 8.0).abs() < 1e-4);
+        assert!((eye_z(&mut view, 1150) + 16.0).abs() < 1e-4);
+        assert!((eye_z(&mut view, 1300) + 8.0).abs() < 1e-4);
+        assert!(eye_z(&mut view, 1450).abs() < 1e-4);
+    }
+
+    #[test]
+    fn camera_traces_and_underwater_check_see_solid_entities() {
+        use etgold_physics::{CONTENTS_SOLID, ClipMap, DynamicEntityCollider};
+
+        let cm = ClipMap::empty();
+        let mut view = ViewState::default();
+        view.settings.third_person = 1;
+        let ps = still_ps();
+        // A closed door (any solid entity) between the eye and the third-person camera.
+        let door = [DynamicEntityCollider::TempBox {
+            entity_num: 90,
+            origin: Vec3::new(-40.0, 0.0, 48.0),
+            mins: Vec3::splat(-8.0),
+            maxs: Vec3::splat(8.0),
+            contents: CONTENTS_SOLID,
+        }];
+        let world = CompositeWorld {
+            clipmap: &cm,
+            entities: &door,
+        };
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), Some(&world));
+        assert!(out.origin.x > -32.0, "camera stops at the door: {:?}", out.origin);
+        let static_only = CompositeWorld {
+            clipmap: &cm,
+            entities: &[],
+        };
+        let out = view.calc_view(&view_input(&ps, &ps, 1000), Some(&static_only));
+        assert!((out.origin.x + 80.0).abs() < 1e-3, "{:?}", out.origin);
+
+        // Moving water brush around the eye: underwater FOV wave.
+        let mut view = ViewState::default();
+        let water = [DynamicEntityCollider::TempBox {
+            entity_num: 91,
+            origin: Vec3::new(0.0, 0.0, 40.0),
+            mins: Vec3::splat(-64.0),
+            maxs: Vec3::splat(64.0),
+            contents: CONTENTS_WATER,
+        }];
+        let world = CompositeWorld {
+            clipmap: &cm,
+            entities: &water,
+        };
+        let input = view_input(&ps, &ps, 1000);
+        assert!(view.calc_view(&input, Some(&world)).underwater);
+        assert!(!view.calc_view(&input, Some(&static_only)).underwater);
     }
 }

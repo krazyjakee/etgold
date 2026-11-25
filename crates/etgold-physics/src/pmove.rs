@@ -6,15 +6,10 @@ use bitflags::bitflags;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::body::{pm_correct_all_solid, pm_trace_all_parts};
-use crate::clipmap::{ClipMap, TraceResult, angle_vectors, conservative_model_world_bounds};
-use crate::contents::{ENTITYNUM_NONE, MASK_PLAYERSOLID, SURF_SLICK};
-use crate::slide::{OVERCLIP, pm_clip_velocity, pm_step_slide_move};
-use crate::weapon::weapon_has_type;
+use crate::clipmap::{ClipMap, TraceResult, conservative_model_world_bounds};
+use crate::contents::ENTITYNUM_NONE;
 use crate::wet_move::{
-    FLY_FRICTION, MAX_SPRINT_TIME, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
-    STAT_SPRINTTIME, WATER_FRICTION, compute_flat_wish, effective_gravity, pm_consume_jump_stamina,
-    pm_movement_speed_scale, pm_water_move,
+    MAX_SPRINT_TIME, PW_ADRENALINE, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_SPRINTTIME,
 };
 
 /// Number of integer entries in `PmovePlayerState::stats` (`MAX_STATS` in W:ET).
@@ -317,10 +312,6 @@ bitflags! {
         const SPRINT = 0x0020;
         const ACTIVATE = 0x0040;
         const ANY = 0x0080;
-        /// Lean left (`Q`) convenience bit (also accepted via [`WButtons::LEANLEFT`]).
-        const LEANLEFT = 0x0100;
-        /// Lean right (`E`) convenience bit (also accepted via [`WButtons::LEANRIGHT`]).
-        const LEANRIGHT = 0x0200;
     }
 
     /// Secondary `usercmd_t::wbuttons` bitflags (`WBUTTON_*` in W:ET `q_shared.h`).
@@ -339,11 +330,6 @@ bitflags! {
         const PRONE = 0x0080;
     }
 }
-
-/// Convenience alias for `Buttons::LEANLEFT`.
-pub const BUTTON_LEANLEFT: Buttons = Buttons::LEANLEFT;
-/// Convenience alias for `Buttons::LEANRIGHT`.
-pub const BUTTON_LEANRIGHT: Buttons = Buttons::LEANRIGHT;
 
 /// Complete mutable player physics state matching W:ET `playerState_t` movement fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -684,8 +670,6 @@ pub struct PmoveConfig {
     pub pmove_fixed: bool,
     /// Fixed slice duration in milliseconds when `pmove_fixed` is enabled (clamped to `8..=33`, default `8`).
     pub pmove_msec: i32,
-    /// Default gravity acceleration in units/s² (`800.0`).
-    pub gravity: f32,
     /// Ground friction stopspeed floor (`100.0`).
     pub stopspeed: f32,
     /// Ground acceleration factor (`10.0`).
@@ -773,7 +757,6 @@ impl Default for PmoveConfig {
         Self {
             pmove_fixed: false,
             pmove_msec: 8,
-            gravity: 800.0,
             stopspeed: 100.0,
             accelerate: 10.0,
             air_accelerate: 1.0,
@@ -795,7 +778,7 @@ impl Default for PmoveConfig {
     }
 }
 
-/// Ground contact state computed by [`pm_ground_trace`] for a single `pmove_single` tick.
+/// Ground contact state computed by `PM_GroundTrace` for a single `pmove_single` tick.
 #[derive(Debug, Clone, Copy)]
 pub struct GroundState {
     /// `true` if a ground/slope plane exists directly beneath the player (even if too steep to walk).
@@ -914,8 +897,12 @@ pub struct CompositeWorld<'a> {
     pub entities: &'a [DynamicEntityCollider],
 }
 
-impl PmoveWorld for CompositeWorld<'_> {
-    fn trace(
+impl CompositeWorld<'_> {
+    /// `CG_Trace`: an axial box sweep against the world and the dynamic colliders
+    /// (`CG_ClipMoveToEntities(capsule = qfalse)`), as the camera traces use (third-person
+    /// camera, view shake).
+    #[must_use]
+    pub fn box_trace(
         &self,
         start: Vec3,
         end: Vec3,
@@ -923,9 +910,26 @@ impl PmoveWorld for CompositeWorld<'_> {
         maxs: Vec3,
         content_mask: u32,
     ) -> TraceResult {
-        let mut best = self
-            .clipmap
-            .capsule_trace(start, end, mins, maxs, 0, content_mask);
+        self.sweep(start, end, mins, maxs, content_mask, false)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn sweep(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+        capsule: bool,
+    ) -> TraceResult {
+        let mut best = if capsule {
+            self.clipmap
+                .capsule_trace(start, end, mins, maxs, 0, content_mask)
+        } else {
+            self.clipmap
+                .box_trace(start, end, mins, maxs, 0, content_mask)
+        };
         if best.all_solid || self.entities.is_empty() || content_mask == 0 {
             return best;
         }
@@ -967,9 +971,13 @@ impl PmoveWorld for CompositeWorld<'_> {
                     {
                         continue;
                     }
-                    let mut tr = ClipMap::trace_temp_box_capsule(
-                        start, end, mins, maxs, origin, box_mins, box_maxs, contents,
-                    );
+                    let sweep_box = if capsule {
+                        ClipMap::trace_temp_box_capsule
+                    } else {
+                        ClipMap::trace_temp_box
+                    };
+                    let mut tr =
+                        sweep_box(start, end, mins, maxs, origin, box_mins, box_maxs, contents);
                     if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
                         tr.entity_num = entity_num;
                     }
@@ -999,16 +1007,29 @@ impl PmoveWorld for CompositeWorld<'_> {
                         None if model_idx > 0 => continue,
                         _ => {}
                     }
-                    let mut tr = self.clipmap.transformed_capsule_trace(
-                        start,
-                        end,
-                        mins,
-                        maxs,
-                        model_idx,
-                        content_mask,
-                        origin,
-                        angles_deg,
-                    );
+                    let mut tr = if capsule {
+                        self.clipmap.transformed_capsule_trace(
+                            start,
+                            end,
+                            mins,
+                            maxs,
+                            model_idx,
+                            content_mask,
+                            origin,
+                            angles_deg,
+                        )
+                    } else {
+                        self.clipmap.transformed_box_trace(
+                            start,
+                            end,
+                            mins,
+                            maxs,
+                            model_idx,
+                            content_mask,
+                            origin,
+                            angles_deg,
+                        )
+                    };
                     if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
                         tr.entity_num = entity_num;
                     }
@@ -1031,6 +1052,19 @@ impl PmoveWorld for CompositeWorld<'_> {
         }
 
         best
+    }
+}
+
+impl PmoveWorld for CompositeWorld<'_> {
+    fn trace(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        content_mask: u32,
+    ) -> TraceResult {
+        self.sweep(start, end, mins, maxs, content_mask, true)
     }
 
     fn point_contents(&self, point: Vec3) -> u32 {
@@ -1105,394 +1139,6 @@ pub fn snap_vector(v: &mut Vec3) {
 #[inline]
 fn normalize_zero(x: f32) -> f32 {
     if x == 0.0 { 0.0 } else { x }
-}
-
-/// Exact Quake 3 / W:ET `PM_Accelerate` handling user-intended acceleration on ground and in air.
-///
-/// Projecting existing velocity onto `wishdir` before clamping `add_speed` is what enables
-/// authentic Quake 3 / W:ET strafe-jumping and circle-jumping acceleration.
-pub fn pm_accelerate(
-    velocity: &mut Vec3,
-    wishdir: Vec3,
-    wishspeed: f32,
-    accel: f32,
-    frametime: f32,
-) {
-    let current_speed = velocity.dot(wishdir);
-    let add_speed = wishspeed - current_speed;
-    if add_speed <= 0.0 {
-        return;
-    }
-    let accel_speed = (accel * frametime * wishspeed).min(add_speed);
-    *velocity += wishdir * accel_speed;
-}
-
-/// Exact Quake 3 / W:ET `PM_Friction` handling ground, water, and spectator/flight friction.
-pub fn pm_friction(
-    ps: &mut PmovePlayerState,
-    config: &PmoveConfig,
-    frametime: f32,
-    walking: bool,
-    slick: bool,
-) {
-    let mut vec = ps.velocity;
-    if walking {
-        vec.z = 0.0; // ignore slope movement
-    }
-
-    let speed = vec.length();
-    if speed < 1.0 {
-        ps.velocity.x = 0.0;
-        ps.velocity.y = 0.0;
-        return;
-    }
-
-    let mut drop = 0.0_f32;
-
-    // Ground friction.
-    if ps.water_level <= 1 && walking && !slick && !ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK) {
-        let control = speed.max(config.stopspeed);
-        drop += control * config.friction * frametime;
-    }
-
-    // Water friction.
-    if ps.water_level > 0 {
-        drop += speed * WATER_FRICTION * (ps.water_level as f32) * frametime;
-    }
-
-    // Spectator flight friction.
-    if ps.pm_type == PmType::Spectator {
-        drop += speed * FLY_FRICTION * frametime;
-    }
-
-    let new_speed = (speed - drop).max(0.0) / speed;
-    ps.velocity *= new_speed;
-}
-
-/// Compute 3D command speed scale (`PM_CmdScale`) so diagonal movement never exceeds `speed`.
-#[must_use]
-pub fn pm_cmd_scale(input: &PmoveInput, speed: f32) -> f32 {
-    let f = f32::from(input.forward_move);
-    let r = f32::from(input.right_move);
-    let u = f32::from(input.up_move);
-    let max = f.abs().max(r.abs()).max(u.abs());
-    if max == 0.0 {
-        return 0.0;
-    }
-    let total = (f * f + r * r + u * u).sqrt();
-    speed * max / (127.0 * total)
-}
-
-/// Compute 2D horizontal command speed scale (ignoring `up_move` for ground/air movement).
-#[must_use]
-pub fn pm_cmd_scale_2d(forward_move: i8, right_move: i8, speed: f32) -> f32 {
-    let f = f32::from(forward_move);
-    let r = f32::from(right_move);
-    let max = f.abs().max(r.abs());
-    if max == 0.0 {
-        return 0.0;
-    }
-    let total = f.hypot(r);
-    speed * max / (127.0 * total)
-}
-
-/// Trace `0.25` units downward to determine whether the player is standing on walkable ground,
-/// sliding on a steep slope, or airborne (`PM_GroundTrace`), without crash-land side effects.
-pub fn pm_ground_trace<W: PmoveWorld + ?Sized>(
-    ps: &mut PmovePlayerState,
-    world: &W,
-    config: &PmoveConfig,
-) -> GroundState {
-    pm_ground_trace_full(ps, None, world, config)
-}
-
-/// Full `PM_GroundTrace`: prone/dead body-part traces, `PM_CorrectAllSolid`,
-/// `PM_GroundTraceMissed`, and — when `land` carries the command and slice locals — `PM_CrashLand`
-/// with the `PMF_TIME_LAND` landing timer and fall/footstep events.
-pub fn pm_ground_trace_full<W: PmoveWorld + ?Sized>(
-    ps: &mut PmovePlayerState,
-    land: Option<(&PmoveInput, &PmoveLocals)>,
-    world: &W,
-    config: &PmoveConfig,
-) -> GroundState {
-    let down = if ps
-        .eflags
-        .intersects(EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE)
-    {
-        1.0
-    } else {
-        0.25
-    };
-    let origin = ps.origin;
-    let point = Vec3::new(origin.x, origin.y, origin.z - down);
-    let mut legs_offset = 0.0;
-    let mut trace = pm_trace_all_parts(
-        ps,
-        world,
-        origin,
-        point,
-        MASK_PLAYERSOLID,
-        Some(&mut legs_offset),
-    );
-    ps.ext.prone_legs_offset = legs_offset;
-
-    // Do something corrective if the trace starts in a solid.
-    if trace.all_solid && !ps.eflags.contains(EntityFlags::MOUNTEDTANK) {
-        match pm_correct_all_solid(ps, world, MASK_PLAYERSOLID) {
-            Some(corrected) => trace = corrected,
-            None => {
-                return GroundState {
-                    ground_plane: false,
-                    walking: false,
-                    trace,
-                };
-            }
-        }
-    }
-
-    // If the trace didn't hit anything, we are in free fall.
-    if trace.fraction == 1.0 {
-        ps.ground_entity_num = ENTITYNUM_NONE;
-        if let Some((input, _)) = land
-            && weapon_has_type(ps.weapon, crate::weapon::WEAPON_TYPE_SCOPED)
-            && ps.water_level == 0
-            && !ps.pm_flags.contains(PmFlags::LADDER)
-            && ps.ext.air_time == 0
-        {
-            ps.ext.air_time = input.server_time;
-        }
-        return GroundState {
-            ground_plane: false,
-            walking: false,
-            trace,
-        };
-    }
-
-    // Check if getting thrown off the ground.
-    if ps.velocity.z > 0.0
-        && ps.velocity.dot(trace.plane_normal) > 10.0
-        && !ps.eflags.contains(EntityFlags::PRONE)
-    {
-        if let Some((input, _)) = land {
-            if input.forward_move >= 0 {
-                ps.pm_flags.remove(PmFlags::BACKWARDS_JUMP);
-            } else {
-                ps.pm_flags.insert(PmFlags::BACKWARDS_JUMP);
-            }
-        }
-        ps.ground_entity_num = ENTITYNUM_NONE;
-        return GroundState {
-            ground_plane: false,
-            walking: false,
-            trace,
-        };
-    }
-
-    // Slopes that are too steep will not be considered onground.
-    if trace.plane_normal.z < config.min_walk_normal {
-        ps.ground_entity_num = ENTITYNUM_NONE;
-        return GroundState {
-            ground_plane: true,
-            walking: false,
-            trace,
-        };
-    }
-
-    if ps.pm_flags.contains(PmFlags::TIME_WATERJUMP) {
-        ps.pm_flags
-            .remove(PmFlags::TIME_WATERJUMP | PmFlags::TIME_LAND);
-        ps.pm_time = 0;
-    }
-
-    if ps.ground_entity_num == ENTITYNUM_NONE
-        && let Some((input, pml)) = land
-    {
-        // Just hit the ground.
-        crate::pm_events::pm_crash_land(ps, input, pml, &trace);
-
-        // Don't do landing time if we were just going down a slope.
-        if pml.previous_velocity.z < -200.0 {
-            // Don't allow another jump for a little while.
-            ps.pm_flags.insert(PmFlags::TIME_LAND);
-            if ps.pm_time < 250 {
-                ps.pm_time = 250;
-            }
-        }
-    }
-
-    ps.ground_entity_num = trace.entity_num;
-    ps.ext.air_time = 0;
-
-    GroundState {
-        ground_plane: true,
-        walking: true,
-        trace,
-    }
-}
-
-/// Check jump input and apply `config.jump_velocity` upward impulse (`PM_CheckJump`).
-///
-/// Honors `PM_JUMP_DELAY` via [`PmoveExt::jump_time`]. Returns `true` if the player jumped.
-pub fn pm_check_jump(
-    ps: &mut PmovePlayerState,
-    input: &PmoveInput,
-    config: &PmoveConfig,
-    ground: &mut GroundState,
-) -> bool {
-    if ps.eflags.contains(EntityFlags::PRONE) {
-        return false;
-    }
-    if input.server_time - ps.ext.jump_time < PM_JUMP_DELAY {
-        return false;
-    }
-    if ps.pm_flags.contains(PmFlags::RESPAWNED) {
-        return false;
-    }
-    if input.up_move < 10 {
-        return false;
-    }
-    if ps.pm_flags.contains(PmFlags::JUMP_HELD) {
-        return false;
-    }
-
-    ground.ground_plane = false;
-    ground.walking = false;
-    ps.pm_flags.insert(PmFlags::JUMP_HELD);
-    ps.ground_entity_num = ENTITYNUM_NONE;
-    ps.velocity.z = config.jump_velocity;
-
-    // `PM_PlayJumpAnim` backwards-jump flag.
-    if (input.right_move != 0 && input.forward_move == 0)
-        || (!input.buttons.contains(Buttons::WALKING) && input.forward_move > 0)
-    {
-        ps.pm_flags.remove(PmFlags::BACKWARDS_JUMP);
-    } else {
-        ps.pm_flags.insert(PmFlags::BACKWARDS_JUMP);
-    }
-
-    pm_consume_jump_stamina(ps);
-    ps.ext.jump_time = input.server_time;
-    true
-}
-
-/// Execute grounded movement (`PM_WalkMove`): jump check, friction, slope-projected acceleration,
-/// velocity clamping on slopes, and 18-unit stair stepping.
-pub fn pm_walk_move<W: PmoveWorld + ?Sized>(
-    ps: &mut PmovePlayerState,
-    input: &PmoveInput,
-    world: &W,
-    config: &PmoveConfig,
-    ground: &mut GroundState,
-    frametime: f32,
-    sprinting: bool,
-) -> bool {
-    let (forward, _, _) = angle_vectors(ps.view_angles);
-    if ps.water_level > 2 && forward.dot(ground.trace.plane_normal) > 0.0 {
-        pm_water_move(ps, input, world, config, frametime);
-        return false;
-    }
-
-    if pm_check_jump(ps, input, config, ground) {
-        return if ps.water_level > 1 {
-            pm_water_move(ps, input, world, config, frametime);
-            false
-        } else {
-            pm_air_move(ps, input, world, config, ground, frametime)
-        };
-    }
-
-    let slick = (ground.trace.surface_flags & SURF_SLICK) != 0;
-    pm_friction(ps, config, frametime, true, slick);
-
-    let speed_scale = pm_movement_speed_scale(ps, input, sprinting);
-    let (wishdir, wishspeed) =
-        compute_flat_wish(ps.view_angles, input, ps.speed as f32 * speed_scale);
-
-    let accel = if slick || ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK) {
-        config.air_accelerate
-    } else {
-        config.accelerate
-    };
-
-    // Zero vertical velocity before ground acceleration so landing speed does not convert
-    // into horizontal velocity when re-normalizing along the ground plane.
-    ps.velocity.z = 0.0;
-    pm_accelerate(&mut ps.velocity, wishdir, wishspeed, accel, frametime);
-
-    let gravity = effective_gravity(ps, config);
-    if slick || ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK) {
-        ps.velocity.z -= gravity * frametime;
-    }
-
-    // Preserve horizontal speed when projecting onto a walkable ramp/slope.
-    let vel_len = ps.velocity.length();
-    ps.velocity = pm_clip_velocity(ps.velocity, ground.trace.plane_normal, OVERCLIP);
-    if ps.velocity.length_squared() > 0.0 {
-        ps.velocity = ps.velocity.normalize() * vel_len;
-    }
-
-    // Don't slide down slopes when completely stationary.
-    if ps.velocity.x == 0.0 && ps.velocity.y == 0.0 {
-        return false;
-    }
-
-    pm_step_slide_move(
-        ps,
-        world,
-        config,
-        gravity,
-        frametime,
-        Some(ground.trace.plane_normal),
-        MASK_PLAYERSOLID,
-        false,
-    );
-
-    // The caller sets `movementDir` from the slice's start origin (`PM_SetMovementDir`).
-    true
-}
-
-/// Execute airborne movement (`PM_AirMove`): authentic Quake 3 / W:ET strafe-jump & circle-jump
-/// air acceleration plus ballistic gravity slide-move.
-///
-/// Returns `true` (ET:Legacy always follows an air move with `PM_SetMovementDir`).
-pub fn pm_air_move<W: PmoveWorld + ?Sized>(
-    ps: &mut PmovePlayerState,
-    input: &PmoveInput,
-    world: &W,
-    config: &PmoveConfig,
-    ground: &GroundState,
-    frametime: f32,
-) -> bool {
-    pm_friction(ps, config, frametime, false, false);
-
-    let (wishdir, wishspeed) = compute_flat_wish(ps.view_angles, input, ps.speed as f32);
-    pm_accelerate(
-        &mut ps.velocity,
-        wishdir,
-        wishspeed,
-        config.air_accelerate,
-        frametime,
-    );
-
-    // Clip against steep non-walkable slopes if touching one.
-    if ground.ground_plane {
-        ps.velocity = pm_clip_velocity(ps.velocity, ground.trace.plane_normal, OVERCLIP);
-    }
-
-    let gravity = effective_gravity(ps, config);
-    pm_step_slide_move(
-        ps,
-        world,
-        config,
-        gravity,
-        frametime,
-        ground.ground_normal(),
-        MASK_PLAYERSOLID,
-        true,
-    );
-
-    // The caller sets `movementDir` from the slice's start origin (`PM_SetMovementDir`).
-    true
 }
 
 /// Advance player movement by a single command slice (`PmoveSingle` in `bg_pmove.c`).
