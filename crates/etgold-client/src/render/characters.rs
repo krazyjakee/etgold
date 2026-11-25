@@ -171,6 +171,10 @@ pub struct CharacterRig {
     pub character: Arc<LoadedCharacter>,
     /// Child carrying the legs yaw; every mesh hangs under it.
     pub pivot: Entity,
+    /// Node placed on `tag_weapon` every frame (third-person held weapon socket).
+    pub weapon_slot: Entity,
+    /// Node placed on `tag_weapon2` every frame (left hand: akimbo, mortars).
+    pub weapon_slot2: Entity,
     surfaces: Vec<(usize, Handle<Mesh>)>,
     attachments: Vec<RigAttachment>,
     head_mouth: Option<TagTransform>,
@@ -284,11 +288,30 @@ pub fn spawn_player_character(
         spawn_attachment(commands, pivot, parts, kind, &mut attachments);
     }
 
+    let weapon_slot = commands
+        .spawn((
+            Name::new("tag_weapon"),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            ChildOf(pivot),
+        ))
+        .id();
+    let weapon_slot2 = commands
+        .spawn((
+            Name::new("tag_weapon2"),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            ChildOf(pivot),
+        ))
+        .id();
+
     commands.entity(root).insert((
         CharacterAnimState::new(char_path, client_num),
         CharacterRig {
             character,
             pivot,
+            weapon_slot,
+            weapon_slot2,
             surfaces,
             attachments,
             head_mouth,
@@ -410,6 +433,14 @@ pub fn animate_characters_system(
                     .map(|(head, mouth)| head.compose(mouth)),
             };
             if let (Some(tag), Ok(mut transform)) = (tag, transforms.get_mut(attachment.entity)) {
+                *transform = tag_transform_to_bevy(&tag);
+            }
+        }
+        // Held weapon sockets (`CG_PositionEntityOnTag(&gun, parent, "tag_weapon")`).
+        for (slot, name) in [(rig.weapon_slot, "tag_weapon"), (rig.weapon_slot2, "tag_weapon2")] {
+            if let (Ok(tag), Ok(mut transform)) =
+                (ch.mesh.evaluate_tag(name, &pose), transforms.get_mut(slot))
+            {
                 *transform = tag_transform_to_bevy(&tag);
             }
         }

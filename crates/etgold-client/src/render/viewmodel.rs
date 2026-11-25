@@ -1,0 +1,718 @@
+//! First-person weapon viewmodel (`CG_AddViewWeapon` / `CG_AddPlayerWeapon` with `ps`) driven by
+//! `CGameRenderEvent::ViewModelUpdate` (#109).
+//!
+//! The animated hands model (`handsModel`, frames from `weapon.cfg` and `ps->weapAnim`) is placed
+//! at the view origin plus the cgame's bob / recoil `offset` and sway `angles_deg`; the gun hangs
+//! on the hands' `tag_weapon`, the `weaponLink` parts on their hand tags and the flash model on
+//! the gun's `tag_flash`.
+//!
+//! Depth handling (`RF_DEPTHHACK`): the whole rig is uniformly scaled toward the eye by
+//! [`VIEWMODEL_DEPTH_SCALE`]. A perspective projection is invariant under scaling about the eye,
+//! so the gun looks identical but lives within a few units of the camera, inside the player's
+//! collision box, and can no longer intersect walls. The live camera's near plane is lowered to
+//! [`LIVE_CAMERA_NEAR`] (`r_znear` 3 scaled the same way). This avoids a second `Camera3d`, which
+//! would break the many single-camera queries (audio listener, PVS, fog, sky portal, overlays).
+
+use std::sync::Arc;
+
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+use etgold_cgame::CGameRenderEvent;
+use etgold_models::weap::weap_anim;
+use etgold_models::{
+    Md3Model, SkinMapping, TagTransform, WeapLerpFrame, angles_to_axis, part_frame,
+};
+use etgold_physics::weapon::{WEAPON_TYPE_GRENADE, WEAPON_TYPE_MELEE, WEAPON_TYPE_SYRINGUE};
+use etgold_physics::{PERS_HWEAPON_USE, PERS_TEAM, weapon_entry};
+
+use super::bsp_loader::MapVfsResource;
+use super::models::{
+    ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh, model_material,
+    tag_transform_to_bevy,
+};
+use super::weapons::{
+    EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EF_ZOOMING, MUZZLE_FLASH_TIME_MS,
+    MuzzleAnchors, WeaponAssetCache, WeaponAssets, et_anchor_to_bevy, frame_shooters,
+};
+use super::{TextureCache, et_to_bevy_pos};
+use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::ui::CvarStore;
+
+/// Uniform scale toward the eye applied to the viewmodel (depth compression).
+pub const VIEWMODEL_DEPTH_SCALE: f32 = 0.125;
+/// Live camera near plane: ET's `r_znear` (3 units) under [`VIEWMODEL_DEPTH_SCALE`].
+pub const LIVE_CAMERA_NEAR: f32 = 3.0 * VIEWMODEL_DEPTH_SCALE;
+
+/// `TEAM_SPECTATOR`.
+const TEAM_SPECTATOR: i32 = 3;
+/// `TEAM_AXIS`.
+const TEAM_AXIS: i32 = 1;
+/// `TEAM_ALLIES`.
+const TEAM_ALLIES: i32 = 2;
+/// `PM_DEAD`.
+const PM_DEAD: i32 = 3;
+/// `PM_INTERMISSION`.
+const PM_INTERMISSION: i32 = 5;
+/// `PMF_LIMBO`.
+const PMF_LIMBO: i32 = 0x4000;
+/// `WEAPON_DROPPING`.
+const WEAPON_DROPPING: i32 = 3;
+/// `WEAPON_RELOADING`.
+const WEAPON_RELOADING: i32 = 9;
+
+/// Inputs of the `CG_AddViewWeapon` / `CG_AddPlayerWeapon` early-outs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ViewModelHideInput {
+    /// A `ViewModelUpdate` was emitted this frame (the cgame skips it in third person).
+    pub has_update: bool,
+    /// `cg.renderingThirdPerson` (`cg_thirdPerson`, death cam).
+    pub third_person: bool,
+    /// Sniper scope up (`cg.zoomed`).
+    pub scoped: bool,
+    /// Binocular view (`cg.zoomedBinoc`).
+    pub binoculars: bool,
+    /// `ps->persistant[PERS_TEAM]`.
+    pub team: i32,
+    /// `ps->pm_type`.
+    pub pm_type: i32,
+    /// `ps->pm_flags`.
+    pub pm_flags: i32,
+    /// `ps->eFlags`.
+    pub e_flags: i32,
+    /// `ps->persistant[PERS_HWEAPON_USE]` (manning a stationary gun).
+    pub hweapon_use: bool,
+    /// `cg_drawGun` (`0` none, `1` all, `2` melee / throwables / syringe only).
+    pub draw_gun: i32,
+    /// `ps->weapon`.
+    pub weapon: i32,
+}
+
+/// Whether `cg_drawGun 2` still draws `weapon` (grenades, melee, syringes).
+#[must_use]
+pub fn draw_gun_2_keeps(weapon: i32) -> bool {
+    weapon_entry(weapon).kind & (WEAPON_TYPE_GRENADE | WEAPON_TYPE_MELEE | WEAPON_TYPE_SYRINGUE)
+        != 0
+}
+
+/// Whether the first-person viewmodel is hidden this frame.
+#[must_use]
+pub fn viewmodel_hidden(i: &ViewModelHideInput) -> bool {
+    !i.has_update
+        || i.third_person
+        || i.scoped
+        || i.binoculars
+        || i.weapon <= 0
+        || i.team == TEAM_SPECTATOR
+        || i.pm_type == PM_INTERMISSION
+        || i.pm_type == PM_DEAD
+        || i.pm_flags & PMF_LIMBO != 0
+        || i.hweapon_use
+        || i.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK | EF_ZOOMING) != 0
+        || i.draw_gun == 0
+        || (i.draw_gun == 2 && !draw_gun_2_keeps(i.weapon))
+}
+
+/// Hand pose in ET world space (`CG_CalculateWeaponPosition`): the view origin moved by the
+/// view-space `offset` (`x` forward, `y` left, `z` up) and the view angles plus `angles_deg`.
+#[must_use]
+pub fn viewmodel_hand_pose(
+    eye: glam::Vec3,
+    view_angles: glam::Vec3,
+    offset: glam::Vec3,
+    angles_deg: glam::Vec3,
+) -> TagTransform {
+    let view_axis = angles_to_axis(view_angles);
+    TagTransform {
+        name: String::new(),
+        origin: eye + view_axis * offset,
+        axis: angles_to_axis(view_angles + angles_deg),
+    }
+}
+
+/// `point` scaled toward `eye` by `scale` (projection-invariant depth compression).
+#[must_use]
+pub fn depth_compress(eye: glam::Vec3, point: glam::Vec3, scale: f32) -> glam::Vec3 {
+    eye + (point - eye) * scale
+}
+
+/// Hand / magazine blend-outs of `CG_AddPlayerWeapon` for first-person `weaponLink` parts.
+#[must_use]
+pub fn part_hidden(weapon: i32, part: usize, weaponstate: i32, anim: usize, frame: usize) -> bool {
+    let reloading = weaponstate == WEAPON_RELOADING;
+    match weapon {
+        // Panzerfaust: right hand only while dropping.
+        5 => part == 4 && weaponstate != WEAPON_DROPPING,
+        // Pistols: left hand only while reloading; silencer-screwing hands.
+        2 | 7 | 14 | 39 => {
+            (part == 3 && !reloading)
+                || (weapon == 14 && part == 5 && frame < 55)
+                || (weapon == 39 && part == 6 && (frame < 55 || (frame > 79 && frame < 82)))
+        }
+        // Garand / Kar98: right hand while reloading or detaching the rifle grenade.
+        23 | 24 => {
+            part == 2
+                && ((frame > 57 && frame < 65) || (!reloading && anim != weap_anim::ALTSWITCHTO))
+        }
+        // Rifle grenade launchers: right hand only while attaching the grenade.
+        37 | 38 => part == 2 && ((frame > 130 && frame < 136) || anim != weap_anim::ALTSWITCHFROM),
+        // Scoped rifles: right hand only while reloading.
+        25 | 31 => part == 2 && ((frame > 58 && frame < 65) || !reloading),
+        // Thompson: magazine + hand pop during reload.
+        8 => (part == 1 || part == 2) && frame > 28 && frame < 32,
+        _ => false,
+    }
+}
+
+/// Per-surface CPU-animated vertex model.
+#[derive(Debug, Clone)]
+struct AnimatedModel {
+    model: Arc<Md3Model>,
+    surfaces: Vec<(usize, Handle<Mesh>)>,
+    last: Option<(usize, usize, u32)>,
+}
+
+impl AnimatedModel {
+    fn clamp(&self, frame: usize) -> usize {
+        frame.min(self.model.frames.len().saturating_sub(1))
+    }
+
+    fn update(&mut self, meshes: &mut Assets<Mesh>, old: usize, frame: usize, backlerp: f32) {
+        let key = (old, frame, backlerp.to_bits());
+        if self.last == Some(key) {
+            return;
+        }
+        self.last = Some(key);
+        for (idx, handle) in &self.surfaces {
+            let Some(surface) = self.model.surfaces.get(*idx) else {
+                continue;
+            };
+            let n = surface.num_frames.saturating_sub(1);
+            if let Ok(eval) = self
+                .model
+                .evaluate_surface(*idx, old.min(n), frame.min(n), backlerp)
+                && let Some(mut mesh) = meshes.get_mut(handle)
+            {
+                *mesh = evaluated_mesh_to_bevy_mesh(&eval);
+            }
+        }
+    }
+
+    fn tag(&self, name: &str, old: usize, frame: usize, backlerp: f32) -> Option<TagTransform> {
+        self.model
+            .interpolate_tag(name, self.clamp(old), self.clamp(frame), backlerp)
+    }
+}
+
+fn spawn_animated(
+    commands: &mut Commands,
+    parent: Entity,
+    model: Arc<Md3Model>,
+    skin: Option<&SkinMapping>,
+    ctx: &mut ModelAssetCtx<'_>,
+) -> AnimatedModel {
+    let mut surfaces = Vec::new();
+    for idx in 0..model.surfaces.len() {
+        let Ok(eval) = model.evaluate_surface(idx, 0, 0, 0.0) else {
+            continue;
+        };
+        let Some(material) = model
+            .resolve_shader(idx, skin)
+            .and_then(|shader| model_material(ctx, shader))
+        else {
+            continue;
+        };
+        let mesh = ctx.meshes.add(evaluated_mesh_to_bevy_mesh(&eval));
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material),
+            Transform::IDENTITY,
+            NotShadowCaster,
+            ChildOf(parent),
+        ));
+        surfaces.push((idx, mesh));
+    }
+    AnimatedModel {
+        model,
+        surfaces,
+        last: None,
+    }
+}
+
+#[derive(Debug, Clone)]
+struct PartRig {
+    index: usize,
+    tag: String,
+    node: Entity,
+    anim: AnimatedModel,
+}
+
+/// The spawned viewmodel and its animation state.
+#[derive(Resource, Default)]
+pub struct ViewModelRig {
+    root: Option<Entity>,
+    content: Option<Entity>,
+    key: Option<(i32, i32)>,
+    assets: Option<Arc<WeaponAssets>>,
+    hands: Option<AnimatedModel>,
+    gun_node: Option<Entity>,
+    gun_model: Option<Arc<Md3Model>>,
+    flash_node: Option<Entity>,
+    parts: Vec<PartRig>,
+    lerp: WeapLerpFrame,
+    fired_ms: Option<i32>,
+}
+
+fn team_skin<'a>(
+    team: i32,
+    skin: Option<&'a str>,
+    axis: Option<&'a str>,
+    allied: Option<&'a str>,
+) -> Option<&'a str> {
+    match team {
+        TEAM_AXIS => axis.or(skin),
+        TEAM_ALLIES => allied.or(skin),
+        _ => skin,
+    }
+}
+
+impl ViewModelRig {
+    fn hide(&self, vis: &mut Query<(&mut Transform, &mut Visibility)>) {
+        if let Some(root) = self.root
+            && let Ok((_, mut v)) = vis.get_mut(root)
+        {
+            v.set_if_neq(Visibility::Hidden);
+        }
+    }
+
+    fn rebuild(
+        &mut self,
+        commands: &mut Commands,
+        cache: &mut WeaponAssetCache,
+        ctx: &mut ModelAssetCtx<'_>,
+        assets: Arc<WeaponAssets>,
+        fallback_model: &str,
+        team: i32,
+    ) {
+        let (Some(root), Some(vfs)) = (self.root, ctx.vfs) else {
+            return;
+        };
+        if let Some(content) = self.content.take() {
+            commands.entity(content).despawn();
+        }
+        let content = commands
+            .spawn((
+                Name::new("ViewModelContent"),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                ChildOf(root),
+            ))
+            .id();
+        let file = &assets.file;
+        let fp = &file.first_person;
+
+        self.hands = file
+            .hands_model
+            .as_deref()
+            .and_then(|p| cache.model(vfs, p))
+            .map(|m| spawn_animated(commands, content, m, None, ctx));
+
+        let gun_node = commands
+            .spawn((
+                Name::new("ViewModelGun"),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                ChildOf(content),
+            ))
+            .id();
+        let gun_path = fp
+            .model
+            .clone()
+            .or_else(|| (!fallback_model.is_empty()).then(|| fallback_model.to_owned()));
+        let gun_skin = team_skin(
+            team,
+            fp.skin.as_deref(),
+            fp.axis_skin.as_deref(),
+            fp.allied_skin.as_deref(),
+        );
+        if let Some(parts) = gun_path
+            .as_deref()
+            .and_then(|p| cache.static_parts(p, gun_skin, ctx))
+        {
+            for (mesh, material) in parts.iter() {
+                commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    NotShadowCaster,
+                    ChildOf(gun_node),
+                ));
+            }
+        }
+        self.gun_model = gun_path.as_deref().and_then(|p| cache.model(vfs, p));
+        self.gun_node = Some(gun_node);
+
+        let flash_node = commands
+            .spawn((
+                Name::new("ViewModelFlash"),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                ChildOf(gun_node),
+            ))
+            .id();
+        if let Some(parts) = fp
+            .flash_model
+            .as_deref()
+            .and_then(|p| cache.static_parts(p, None, ctx))
+        {
+            for (mesh, material) in parts.iter() {
+                commands.spawn((
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                    NotShadowCaster,
+                    ChildOf(flash_node),
+                ));
+            }
+        }
+        self.flash_node = Some(flash_node);
+
+        self.parts.clear();
+        for part in &fp.parts {
+            let Some(model) = cache.model(vfs, &part.model) else {
+                continue;
+            };
+            let skin = team_skin(
+                team,
+                part.skin.as_deref(),
+                part.axis_skin.as_deref(),
+                part.allied_skin.as_deref(),
+            )
+            .and_then(|s| cache.skin(vfs, s));
+            let node = commands
+                .spawn((
+                    Name::new(format!("ViewModelPart{}", part.index)),
+                    Transform::IDENTITY,
+                    Visibility::Inherited,
+                    ChildOf(content),
+                ))
+                .id();
+            let anim = spawn_animated(commands, node, model, skin.as_deref(), ctx);
+            self.parts.push(PartRig {
+                index: part.index,
+                tag: part.tag.clone(),
+                node,
+                anim,
+            });
+        }
+        self.content = Some(content);
+        self.assets = Some(assets);
+        self.lerp = WeapLerpFrame::default();
+        self.fired_ms = None;
+    }
+}
+
+/// `PostUpdate`: spawns / animates / hides the first-person viewmodel from the frame's
+/// `ViewModelUpdate` + `CameraUpdate`, and publishes the muzzle (`tag_flash`) position.
+#[allow(clippy::too_many_arguments)]
+pub fn sync_viewmodel_system(
+    mut commands: Commands,
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<ClientGameSession>>,
+    cvars: Option<Res<CvarStore>>,
+    vfs: Option<Res<MapVfsResource>>,
+    mut rig: ResMut<ViewModelRig>,
+    mut cache: ResMut<WeaponAssetCache>,
+    mut anchors: ResMut<MuzzleAnchors>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
+    mut textures: ResMut<TextureCache>,
+    mut nodes: Query<(&mut Transform, &mut Visibility)>,
+) {
+    let rig = &mut *rig;
+    let (Some(frame), Some(session), Some(vfs)) = (frame, session, vfs) else {
+        return;
+    };
+    anchors.first_person = None;
+    if !frame.active {
+        rig.hide(&mut nodes);
+        return;
+    }
+    let mut camera = None;
+    let mut update = None;
+    for ev in frame.output.render.iter().rev() {
+        match ev {
+            CGameRenderEvent::CameraUpdate { .. } if camera.is_none() => camera = Some(ev),
+            CGameRenderEvent::ViewModelUpdate { .. } if update.is_none() => update = Some(ev),
+            _ => {}
+        }
+    }
+    let Some(CGameRenderEvent::CameraUpdate {
+        origin: eye,
+        angles_deg: view_angles,
+        scoped,
+        binoculars,
+        third_person,
+        ..
+    }) = camera
+    else {
+        rig.hide(&mut nodes);
+        return;
+    };
+    let ps = session.cgame.prediction.predicted_player_state();
+    let draw_gun = cvars
+        .as_ref()
+        .and_then(|c| c.0.get_i32("cg_drawGun"))
+        .unwrap_or(1);
+    let vm = match update {
+        Some(CGameRenderEvent::ViewModelUpdate {
+            weapon,
+            model_path,
+            offset,
+            angles_deg,
+            ..
+        }) => Some((*weapon as i32, model_path.as_str(), *offset, *angles_deg)),
+        _ => None,
+    };
+    let hide_input = ViewModelHideInput {
+        has_update: vm.is_some(),
+        third_person: *third_person,
+        scoped: *scoped,
+        binoculars: *binoculars,
+        team: i32::from(ps.persistant[PERS_TEAM]),
+        pm_type: ps.pm_type,
+        pm_flags: ps.pm_flags,
+        e_flags: ps.e_flags,
+        hweapon_use: ps.persistant[PERS_HWEAPON_USE] != 0,
+        draw_gun,
+        weapon: vm.map_or(0, |v| v.0),
+    };
+    let Some((weapon, fallback_model, offset, sway)) = vm.filter(|_| !viewmodel_hidden(&hide_input))
+    else {
+        rig.hide(&mut nodes);
+        return;
+    };
+
+    cache.sync_vfs(&vfs.vfs);
+    let mut ctx = ModelAssetCtx {
+        meshes: &mut meshes,
+        materials: &mut materials,
+        images: &mut images,
+        textures: &mut textures,
+        vfs: Some(&*vfs.vfs),
+        shaders: Some(&*vfs.shaders),
+    };
+    let root = *rig.root.get_or_insert_with(|| {
+        commands
+            .spawn((
+                Name::new("FirstPersonViewModel"),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+            ))
+            .id()
+    });
+    let team = hide_input.team;
+    if rig.key != Some((weapon, team)) {
+        let assets = cache.weapon(&vfs.vfs, weapon);
+        rig.rebuild(&mut commands, &mut cache, &mut ctx, assets, fallback_model, team);
+        rig.key = Some((weapon, team));
+    }
+    let Some(assets) = rig.assets.clone() else {
+        return;
+    };
+
+    // `CG_WeaponAnimation`: hands frames from `ps->weapAnim`.
+    let now_ms = frame.cg_time_ms;
+    rig.lerp.run(&assets.anims, ps.weap_anim, now_ms);
+    let anim_index = (ps.weap_anim & !etgold_models::ANIM_TOGGLEBIT).max(0) as usize;
+    let (old, cur, backlerp) = (rig.lerp.old_frame, rig.lerp.frame, rig.lerp.backlerp);
+    let current_anim = rig.lerp.animation.and_then(|a| assets.anims.get(a)).copied();
+
+    let mut tag_weapon = None;
+    if let Some(hands) = rig.hands.as_mut() {
+        hands.update(&mut meshes, old, cur, backlerp);
+        tag_weapon = hands.tag("tag_weapon", old, cur, backlerp);
+    }
+    if let (Some(node), Some(tag)) = (rig.gun_node, tag_weapon.as_ref())
+        && let Ok((mut t, _)) = nodes.get_mut(node)
+    {
+        *t = tag_transform_to_bevy(tag);
+    }
+    let hands_tags: Vec<(Entity, Option<TagTransform>, bool, usize)> = rig
+        .parts
+        .iter()
+        .map(|p| {
+            let tag = rig
+                .hands
+                .as_ref()
+                .and_then(|h| h.tag(&p.tag, old, cur, backlerp));
+            let hidden = current_anim.is_some_and(|a| a.hides_part(p.index))
+                || part_hidden(weapon, p.index, ps.weaponstate, anim_index, cur);
+            (p.node, tag, hidden, p.index)
+        })
+        .collect();
+    for ((node, tag, hidden, index), part) in hands_tags.into_iter().zip(rig.parts.iter_mut()) {
+        if let Ok((mut t, mut v)) = nodes.get_mut(node) {
+            if let Some(tag) = &tag {
+                *t = tag_transform_to_bevy(tag);
+            }
+            v.set_if_neq(if hidden || (tag.is_none() && rig.hands.is_some()) {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            });
+        }
+        if !hidden {
+            let anim = rig.lerp.animation.unwrap_or(weap_anim::IDLE1);
+            let (po, pf) = (
+                part_frame(&assets.anims, anim, index, old),
+                part_frame(&assets.anims, anim, index, cur),
+            );
+            part.anim.update(&mut meshes, po, pf, backlerp);
+        }
+    }
+
+    // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing.
+    if frame_shooters(&frame.output).contains(&ps.client_num) {
+        rig.fired_ms = Some(now_ms);
+    }
+    let flash_tag = rig
+        .gun_model
+        .as_ref()
+        .and_then(|m| m.interpolate_tag("tag_flash", 0, 0, 0.0));
+    let flash_on = rig
+        .fired_ms
+        .is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
+    if let (Some(node), Some(tag)) = (rig.flash_node, flash_tag.as_ref())
+        && let Ok((mut t, mut v)) = nodes.get_mut(node)
+    {
+        // `angles[ROLL] = crandom() * 10`.
+        let roll = ((now_ms.wrapping_mul(7919)).rem_euclid(2001) as f32) / 100.0 - 10.0;
+        let rolled = tag.compose(&TagTransform {
+            name: String::new(),
+            origin: glam::Vec3::ZERO,
+            axis: angles_to_axis(glam::Vec3::new(0.0, 0.0, roll)),
+        });
+        *t = tag_transform_to_bevy(&rolled);
+        v.set_if_neq(if flash_on {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+
+    // Root: hand pose compressed toward the eye.
+    let hand = viewmodel_hand_pose(*eye, *view_angles, offset, sway);
+    if let Ok((mut t, mut v)) = nodes.get_mut(root) {
+        *t = Transform {
+            translation: et_to_bevy_pos(depth_compress(*eye, hand.origin, VIEWMODEL_DEPTH_SCALE)),
+            rotation: et_axis_to_bevy_rotation(hand.axis),
+            scale: Vec3::splat(VIEWMODEL_DEPTH_SCALE),
+        };
+        v.set_if_neq(Visibility::Inherited);
+    }
+
+    // Uncompressed muzzle for the muzzle flash VFX / dynamic light.
+    let gun = match &tag_weapon {
+        Some(tag) => hand.compose(tag),
+        None => hand.clone(),
+    };
+    if let Some(tag) = &flash_tag {
+        let muzzle = gun.compose(tag);
+        let (pos, dir) = et_anchor_to_bevy(muzzle.origin, muzzle.axis.x_axis);
+        anchors.first_person = Some((ps.client_num, pos, dir));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn visible() -> ViewModelHideInput {
+        ViewModelHideInput {
+            has_update: true,
+            team: TEAM_AXIS,
+            draw_gun: 1,
+            weapon: 3,
+            ..ViewModelHideInput::default()
+        }
+    }
+
+    #[test]
+    fn hide_rules_follow_cg_add_view_weapon() {
+        assert!(!viewmodel_hidden(&visible()));
+        let cases: [fn(&mut ViewModelHideInput); 12] = [
+            |i: &mut ViewModelHideInput| i.has_update = false,
+            |i: &mut ViewModelHideInput| i.third_person = true,
+            |i: &mut ViewModelHideInput| i.scoped = true,
+            |i: &mut ViewModelHideInput| i.binoculars = true,
+            |i: &mut ViewModelHideInput| i.team = TEAM_SPECTATOR,
+            |i: &mut ViewModelHideInput| i.pm_type = PM_INTERMISSION,
+            |i: &mut ViewModelHideInput| i.pm_flags = PMF_LIMBO,
+            |i: &mut ViewModelHideInput| i.hweapon_use = true,
+            |i: &mut ViewModelHideInput| i.e_flags = EF_MG42_ACTIVE,
+            |i: &mut ViewModelHideInput| i.e_flags = EF_ZOOMING,
+            |i: &mut ViewModelHideInput| i.draw_gun = 0,
+            |i: &mut ViewModelHideInput| i.weapon = 0,
+        ];
+        for f in cases {
+            let mut i = visible();
+            f(&mut i);
+            assert!(viewmodel_hidden(&i), "{i:?}");
+        }
+        // `cg_drawGun 2`: knife and grenades stay, the MP40 goes.
+        let mut i = visible();
+        i.draw_gun = 2;
+        assert!(viewmodel_hidden(&i));
+        i.weapon = 1;
+        assert!(!viewmodel_hidden(&i));
+        i.weapon = 4;
+        assert!(!viewmodel_hidden(&i));
+    }
+
+    #[test]
+    fn hand_pose_composes_offset_in_view_space() {
+        let eye = glam::Vec3::new(100.0, 200.0, 64.0);
+        let rest = viewmodel_hand_pose(eye, glam::Vec3::ZERO, glam::Vec3::ZERO, glam::Vec3::ZERO);
+        assert!((rest.origin - eye).length() < 1e-4);
+        assert!((rest.axis.x_axis - glam::Vec3::X).length() < 1e-5);
+        // Facing north (yaw 90): view-forward is world +Y, view-left is world -X.
+        let pose = viewmodel_hand_pose(
+            eye,
+            glam::Vec3::new(0.0, 90.0, 0.0),
+            glam::Vec3::new(-2.0, 1.0, 0.5),
+            glam::Vec3::new(0.0, 5.0, 0.0),
+        );
+        assert!((pose.origin - (eye + glam::Vec3::new(-1.0, -2.0, 0.5))).length() < 1e-4);
+        let fwd = pose.axis.x_axis;
+        let yaw = fwd.y.atan2(fwd.x).to_degrees();
+        assert!((yaw - 95.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn depth_compression_preserves_view_direction() {
+        let eye = glam::Vec3::new(10.0, -5.0, 40.0);
+        let p = glam::Vec3::new(30.0, 0.0, 30.0);
+        let c = depth_compress(eye, p, VIEWMODEL_DEPTH_SCALE);
+        assert!(((c - eye).normalize() - (p - eye).normalize()).length() < 1e-5);
+        assert!(((c - eye).length() - (p - eye).length() * VIEWMODEL_DEPTH_SCALE).abs() < 1e-4);
+        // The nearest geometry ET draws (r_znear 3) stays in front of the near plane.
+        assert!(3.0 * VIEWMODEL_DEPTH_SCALE >= LIVE_CAMERA_NEAR - 1e-6);
+    }
+
+    #[test]
+    fn part_blend_outs() {
+        // Pistol left hand only while reloading.
+        assert!(part_hidden(7, 3, 0, weap_anim::IDLE1, 0));
+        assert!(!part_hidden(7, 3, WEAPON_RELOADING, weap_anim::RELOAD1, 20));
+        assert!(!part_hidden(7, 0, 0, weap_anim::IDLE1, 0));
+        // Panzerfaust right hand only while dropping.
+        assert!(part_hidden(5, 4, 0, weap_anim::IDLE1, 0));
+        assert!(!part_hidden(5, 4, WEAPON_DROPPING, weap_anim::DROP, 0));
+        // Thompson reload pop.
+        assert!(part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 30));
+        assert!(!part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 40));
+        assert!(!part_hidden(3, 2, 0, weap_anim::IDLE1, 0));
+    }
+}

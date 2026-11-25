@@ -800,6 +800,9 @@ pub fn net_frame_system(
 }
 
 /// `PostUpdate`: routes cgame audio / VFX / decal output and HUD feeds (alerts, chat, kill feed).
+/// Muzzle flashes carry the shooter's weapon and ride its `tag_flash`; impact sparks take the
+/// struck surface's material; water splashes spawn splash rings.
+#[allow(clippy::too_many_arguments)]
 pub fn route_cgame_output_system(
     frame: Res<LiveFrame>,
     session: Res<ClientGameSession>,
@@ -811,12 +814,15 @@ pub fn route_cgame_output_system(
     mut decals: MessageWriter<SpawnDecalEvent>,
     gore: Option<Res<GoreSettings>>,
     mut rng: Local<u32>,
+    anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
+    mut splashes: MessageWriter<crate::render::splash::WaterSplashEvent>,
 ) {
     if !frame.active {
         return;
     }
     let out = &frame.output;
     let gore = gore.map(|g| *g).unwrap_or_default();
+    let clip = session.link.clipmap.clone();
 
     for line in viewmodels::apply_cgame_feeds(&mut hud, out) {
         print_console(&mut console, &line);
@@ -837,11 +843,22 @@ pub fn route_cgame_output_system(
         let dir = et_dir_to_bevy(ev.direction_or_end);
         let radius = if ev.scale > 1.0 { ev.scale } else { 64.0 };
         let spawn = match ev.kind {
-            VfxKind::MuzzleFlash => SpawnVfxEvent::MuzzleFlash {
-                pos,
-                dir,
-                weapon_id: 0,
-            },
+            VfxKind::MuzzleFlash | VfxKind::FlameStream => {
+                // Shooter from the paired `EV_FIRE_WEAPON` sound; the flash rides its `tag_flash`.
+                let shooter = crate::render::weapons::muzzle_flash_shooter(out, ev.origin);
+                let (pos, dir) = shooter
+                    .and_then(|n| anchors.as_ref().and_then(|a| a.anchor(n)))
+                    .unwrap_or((pos, dir));
+                if ev.kind == VfxKind::FlameStream {
+                    SpawnVfxEvent::FlamethrowerJet { pos, dir }
+                } else {
+                    SpawnVfxEvent::MuzzleFlash {
+                        pos,
+                        dir,
+                        weapon_id: shooter.map_or(0, |n| shooter_weapon(&session, n)),
+                    }
+                }
+            }
             VfxKind::BulletTracer | VfxKind::RailTrail => SpawnVfxEvent::Tracer {
                 start: pos,
                 end: et_pos_to_bevy(ev.direction_or_end),
@@ -850,7 +867,9 @@ pub fn route_cgame_output_system(
             VfxKind::ImpactSparks => SpawnVfxEvent::ImpactSparks {
                 pos,
                 normal: dir,
-                surface: ImpactSurface::Stone,
+                surface: clip.as_deref().map_or(ImpactSurface::Stone, |clip| {
+                    trace_impact_surface(clip, ev.origin, ev.direction_or_end)
+                }),
             },
             VfxKind::BloodImpact | VfxKind::Gibs => SpawnVfxEvent::ImpactSparks {
                 pos,
@@ -877,9 +896,21 @@ pub fn route_cgame_output_system(
                 },
                 kind: SmokeKind::CovertSmoke,
             },
-            VfxKind::FlameStream => SpawnVfxEvent::FlamethrowerJet { pos, dir },
             VfxKind::BrassEject => SpawnVfxEvent::ShellCasing { pos, vel: dir },
-            VfxKind::WaterSplash => continue,
+            VfxKind::WaterSplash => {
+                splashes.write(crate::render::splash::WaterSplashEvent {
+                    pos,
+                    normal: if dir.length_squared() > 0.0 { dir } else { Vec3::Y },
+                    radius: 16.0 * ev.scale.max(0.25),
+                    duration_sec: if ev.duration_ms > 0 {
+                        ev.duration_ms as f32 / 1000.0
+                    } else {
+                        0.4
+                    },
+                    color: ev.color,
+                });
+                continue;
+            }
         };
         vfx.write(spawn);
     }
@@ -896,6 +927,59 @@ pub fn route_cgame_output_system(
                 CgDecalKind::Footprint => DecalKind::Footprint,
             },
         });
+    }
+}
+
+/// Active weapon (`weapon_t`) of the entity that fired: the predicted playerstate for the local
+/// client, the interpolated entity state otherwise.
+fn shooter_weapon(session: &ClientGameSession, entity_num: i32) -> u16 {
+    let ps = session.cgame.prediction.predicted_player_state();
+    let weapon = if entity_num == ps.client_num {
+        ps.weapon
+    } else {
+        session
+            .cgame
+            .interpolated_entities()
+            .iter()
+            .find(|e| e.number == entity_num)
+            .map_or(0, |e| e.weapon)
+    };
+    u16::try_from(weapon).unwrap_or(0)
+}
+
+/// Impact material from BSP `surfaceFlags` (`CG_MissileHitWall` / `CG_Bullet` mark selection).
+#[must_use]
+pub fn impact_surface_from_flags(surface_flags: u32) -> ImpactSurface {
+    use etgold_physics::contents::{SURF_METAL, SURF_SNOW, SURF_WOOD};
+    if surface_flags & SURF_METAL != 0 {
+        ImpactSurface::Metal
+    } else if surface_flags & SURF_WOOD != 0 {
+        ImpactSurface::Wood
+    } else if surface_flags & SURF_SNOW != 0 {
+        ImpactSurface::Snow
+    } else {
+        ImpactSurface::Stone
+    }
+}
+
+/// Short trace into the impacted surface (`origin` along `-normal`, ET space) for its material.
+fn trace_impact_surface(clip: &ClipMap, origin: glam::Vec3, normal: glam::Vec3) -> ImpactSurface {
+    let n = normal.normalize_or_zero();
+    if n == glam::Vec3::ZERO {
+        return ImpactSurface::Stone;
+    }
+    let trace = clip.box_trace(
+        origin + n * 2.0,
+        origin - n * 4.0,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        0,
+        etgold_physics::contents::MASK_SOLID,
+    );
+    if trace.fraction < 1.0 {
+        impact_surface_from_flags(trace.surface_flags)
+    } else {
+        ImpactSurface::Stone
     }
 }
 
@@ -927,6 +1011,15 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use super::*;
+
+    #[test]
+    fn impact_surfaces_follow_surface_flags() {
+        use etgold_physics::contents::{SURF_METAL, SURF_SNOW, SURF_WOOD};
+        assert_eq!(impact_surface_from_flags(SURF_METAL), ImpactSurface::Metal);
+        assert_eq!(impact_surface_from_flags(SURF_WOOD), ImpactSurface::Wood);
+        assert_eq!(impact_surface_from_flags(SURF_SNOW), ImpactSurface::Snow);
+        assert_eq!(impact_surface_from_flags(0), ImpactSurface::Stone);
+    }
 
     #[test]
     fn gore_cvars_gate_cgame_effects() {

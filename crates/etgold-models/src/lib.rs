@@ -16,6 +16,7 @@ pub mod mdx;
 pub mod skin;
 pub mod tag;
 pub mod types;
+pub mod weap;
 
 #[cfg(test)]
 mod stock_tests;
@@ -50,4 +51,8 @@ pub use types::{
     EvaluatedMesh, MAX_QPATH, MD3_XYZ_SCALE, SHORT_TO_ANGLE_DEG, SkeletonPose, TagTransform,
     angle_delta_deg, angle_forward, angles_to_axis, decode_md3_normal, encode_md3_normal,
     lerp_angle_deg, short_to_angle_deg,
+};
+pub use weap::{
+    MAX_WP_ANIMATIONS, W_MAX_PARTS, WeapLerpFrame, WeaponAnimation, WeaponFile, WeaponPart,
+    WeaponViewModel, load_weapon_config, parse_weapon_config, part_frame,
 };
