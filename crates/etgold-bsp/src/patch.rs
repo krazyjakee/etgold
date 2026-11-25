@@ -59,6 +59,69 @@ pub fn tessellate_patch(
     height: usize,
     subdivisions: usize,
 ) -> Result<TessellatedPatch, BspError> {
+    let (patches_x, patches_y) = validate_patch(verts, width, height, subdivisions)?;
+    let u_levels = vec![subdivisions; patches_x];
+    let v_levels = vec![subdivisions; patches_y];
+    tessellate_with_levels(verts, width, &u_levels, &v_levels)
+}
+
+/// Curvature-adaptive variant of [`tessellate_patch`] (#213).
+///
+/// A column (row) of 3×3 sub-patches whose control points are a pure *translation* along U (V)
+/// — every control row is linear in that direction (middle point = midpoint of its ends) and
+/// all rows share the same end-to-end delta for position, UVs, normal and colour — describes an
+/// extruded surface whose position, UVs, tangent frame, normal and colour are affine in that
+/// parameter. Such columns (rows) are emitted with a single subdivision instead of
+/// `subdivisions`: the rasterised surface and every interpolated attribute are identical, while
+/// flat trim drops from `49` to `4` vertices per sub-patch and extruded arches from `49` to `14`.
+/// Curved directions keep the full `subdivisions` level, and levels are shared across a whole
+/// column / row so neighbouring sub-patches stay crack-free.
+pub fn tessellate_patch_adaptive(
+    verts: &[BspDrawVert],
+    width: usize,
+    height: usize,
+    subdivisions: usize,
+) -> Result<TessellatedPatch, BspError> {
+    let (patches_x, patches_y) = validate_patch(verts, width, height, subdivisions)?;
+    let (u_levels, v_levels) =
+        adaptive_patch_levels(verts, width, patches_x, patches_y, subdivisions);
+    tessellate_with_levels(verts, width, &u_levels, &v_levels)
+}
+
+/// Per-column (`U`) and per-row (`V`) subdivision levels chosen by [`tessellate_patch_adaptive`].
+///
+/// The control grid must already be validated (see [`tessellate_patch`]).
+#[must_use]
+pub fn adaptive_patch_levels(
+    verts: &[BspDrawVert],
+    width: usize,
+    patches_x: usize,
+    patches_y: usize,
+    subdivisions: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut u_levels = vec![1_usize; patches_x];
+    let mut v_levels = vec![1_usize; patches_y];
+    for py in 0..patches_y {
+        for px in 0..patches_x {
+            let ctrl = sub_patch_ctrl(verts, width, px, py);
+            if !is_translational(&ctrl, true) {
+                u_levels[px] = subdivisions;
+            }
+            if !is_translational(&ctrl, false) {
+                v_levels[py] = subdivisions;
+            }
+        }
+    }
+    (u_levels, v_levels)
+}
+
+/// Validates a control grid, returning `(patches_x, patches_y)`.
+fn validate_patch(
+    verts: &[BspDrawVert],
+    width: usize,
+    height: usize,
+    subdivisions: usize,
+) -> Result<(usize, usize), BspError> {
     if subdivisions == 0 {
         return Err(BspError::InvalidPatch {
             reason: "subdivisions must be at least 1".to_owned(),
@@ -82,22 +145,84 @@ pub fn tessellate_patch(
             ),
         });
     }
+    Ok(((width - 1) / 2, (height - 1) / 2))
+}
 
-    let patches_x = (width - 1) / 2;
-    let patches_y = (height - 1) / 2;
+/// Gathers the 3×3 control points (`[row][column]`) of sub-patch `(px, py)`.
+fn sub_patch_ctrl(
+    verts: &[BspDrawVert],
+    width: usize,
+    px: usize,
+    py: usize,
+) -> [[BspDrawVert; 3]; 3] {
+    let base_row = py * 2;
+    let base_col = px * 2;
+    std::array::from_fn(|r| std::array::from_fn(|c| verts[(base_row + r) * width + base_col + c]))
+}
 
-    let grid_width = patches_x
-        .checked_mul(subdivisions)
-        .and_then(|v| v.checked_add(1))
-        .ok_or_else(|| BspError::InvalidPatch {
-            reason: "tessellated grid width overflow".to_owned(),
-        })?;
-    let grid_height = patches_y
-        .checked_mul(subdivisions)
-        .and_then(|v| v.checked_add(1))
-        .ok_or_else(|| BspError::InvalidPatch {
-            reason: "tessellated grid height overflow".to_owned(),
-        })?;
+/// Absolute tolerance for position / normal comparisons (Quake units / unit vectors).
+const TRANSLATION_POS_EPSILON: f32 = 1e-3;
+/// Absolute tolerance for texture / lightmap coordinate comparisons.
+const TRANSLATION_UV_EPSILON: f32 = 1e-5;
+/// Absolute tolerance for RGBA8 colour comparisons (`0..=255` scale).
+const TRANSLATION_COLOR_EPSILON: f32 = 0.5;
+
+/// Returns `true` when `ctrl` is a pure translation along U (`along_u`) or V.
+fn is_translational(ctrl: &[[BspDrawVert; 3]; 3], along_u: bool) -> bool {
+    let line = |k: usize| -> [BspDrawVert; 3] {
+        if along_u {
+            ctrl[k]
+        } else {
+            [ctrl[0][k], ctrl[1][k], ctrl[2][k]]
+        }
+    };
+    let color = |v: &BspDrawVert| Vec4::from_array(v.color.map(f32::from));
+    let first = line(0);
+    let ref_pos = first[2].position - first[0].position;
+    let ref_normal = first[2].normal - first[0].normal;
+    let ref_uv0 = first[2].uv0 - first[0].uv0;
+    let ref_uv1 = first[2].uv1 - first[0].uv1;
+    let ref_color = color(&first[2]) - color(&first[0]);
+
+    (0..3).all(|k| {
+        let [a, m, b] = line(k);
+        let vec3_ok = |x: Vec3, y: Vec3| x.abs_diff_eq(y, TRANSLATION_POS_EPSILON);
+        let uv_ok = |x: Vec2, y: Vec2| x.abs_diff_eq(y, TRANSLATION_UV_EPSILON);
+        let color_ok = |x: Vec4, y: Vec4| x.abs_diff_eq(y, TRANSLATION_COLOR_EPSILON);
+        let (ca, cm, cb) = (color(&a), color(&m), color(&b));
+        // Linear along the line: the middle control point is the midpoint of its ends.
+        vec3_ok(m.position, (a.position + b.position) * 0.5)
+            && vec3_ok(m.normal, (a.normal + b.normal) * 0.5)
+            && uv_ok(m.uv0, (a.uv0 + b.uv0) * 0.5)
+            && uv_ok(m.uv1, (a.uv1 + b.uv1) * 0.5)
+            && color_ok(cm, (ca + cb) * 0.5)
+            // Same end-to-end delta on every line: a translation, so the tangent frame and the
+            // attribute slopes are constant along the line.
+            && vec3_ok(b.position - a.position, ref_pos)
+            && vec3_ok(b.normal - a.normal, ref_normal)
+            && uv_ok(b.uv0 - a.uv0, ref_uv0)
+            && uv_ok(b.uv1 - a.uv1, ref_uv1)
+            && color_ok(cb - ca, ref_color)
+    })
+}
+
+/// Tessellates with per-column (`u_levels[px]`) and per-row (`v_levels[py]`) subdivisions.
+fn tessellate_with_levels(
+    verts: &[BspDrawVert],
+    width: usize,
+    u_levels: &[usize],
+    v_levels: &[usize],
+) -> Result<TessellatedPatch, BspError> {
+    let sum_levels = |levels: &[usize], axis: &str| {
+        levels
+            .iter()
+            .try_fold(1_usize, |acc, &l| acc.checked_add(l))
+            .ok_or_else(|| BspError::InvalidPatch {
+                reason: format!("tessellated grid {axis} overflow"),
+            })
+    };
+    let grid_width = sum_levels(u_levels, "width")?;
+    let grid_height = sum_levels(v_levels, "height")?;
 
     let total_verts =
         grid_width
@@ -112,37 +237,35 @@ pub fn tessellate_patch(
     }
 
     let mut vertices = vec![TessellatedVertex::default(); total_verts];
-    let inv_sub = 1.0_f32 / (subdivisions as f32);
 
-    for py in 0..patches_y {
-        let base_row = py * 2;
-        for px in 0..patches_x {
-            let base_col = px * 2;
+    let mut gy_base = 0_usize;
+    for (py, &sub_y) in v_levels.iter().enumerate() {
+        let inv_sub_y = 1.0_f32 / (sub_y as f32);
+        let mut gx_base = 0_usize;
+        for (px, &sub_x) in u_levels.iter().enumerate() {
+            let inv_sub_x = 1.0_f32 / (sub_x as f32);
 
             // Gather the 3x3 control points for this biquadratic sub-patch.
-            let mut ctrl = [[verts[0]; 3]; 3];
-            for (r, row_arr) in ctrl.iter_mut().enumerate() {
-                for (c, slot) in row_arr.iter_mut().enumerate() {
-                    *slot = verts[(base_row + r) * width + (base_col + c)];
-                }
-            }
+            let ctrl = sub_patch_ctrl(verts, width, px, py);
 
             let step_y_start = if py == 0 { 0 } else { 1 };
             let step_x_start = if px == 0 { 0 } else { 1 };
 
-            for sy in step_y_start..=subdivisions {
-                let v = (sy as f32) * inv_sub;
-                let gy = py * subdivisions + sy;
+            for sy in step_y_start..=sub_y {
+                let v = (sy as f32) * inv_sub_y;
+                let gy = gy_base + sy;
                 let row_ctrl = blend_v_row(&ctrl, v);
 
-                for sx in step_x_start..=subdivisions {
-                    let u = (sx as f32) * inv_sub;
-                    let gx = px * subdivisions + sx;
+                for sx in step_x_start..=sub_x {
+                    let u = (sx as f32) * inv_sub_x;
+                    let gx = gx_base + sx;
 
                     vertices[gy * grid_width + gx] = evaluate_u(&row_ctrl, u);
                 }
             }
+            gx_base += sub_x;
         }
+        gy_base += sub_y;
     }
 
     let quads_x = grid_width - 1;
@@ -319,5 +442,98 @@ fn evaluate_u(row_ctrl: &[BlendedColumn; 3], u: f32) -> TessellatedVertex {
         uv0,
         uv1,
         color,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vert(p: [f32; 3], uv: [f32; 2]) -> BspDrawVert {
+        BspDrawVert {
+            position: Vec3::from_array(p),
+            uv0: Vec2::from_array(uv),
+            uv1: Vec2::from_array(uv) * 0.25,
+            normal: Vec3::Z,
+            color: [255, 255, 255, 255],
+        }
+    }
+
+    /// 3×3 grid; `bulge_u` lifts the middle column so the patch curves along U only.
+    fn grid(bulge_u: f32) -> Vec<BspDrawVert> {
+        let mut verts = Vec::with_capacity(9);
+        for r in 0..3 {
+            for c in 0..3 {
+                let z = if c == 1 { bulge_u } else { 0.0 };
+                verts.push(vert(
+                    [c as f32 * 32.0, r as f32 * 32.0, z],
+                    [c as f32 * 0.5, r as f32 * 0.5],
+                ));
+            }
+        }
+        verts
+    }
+
+    #[test]
+    fn adaptive_tessellation_collapses_flat_patches_to_one_quad() {
+        let flat = grid(0.0);
+        let full = tessellate_patch(&flat, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
+        assert_eq!(full.vertices.len(), 49);
+        let adaptive =
+            tessellate_patch_adaptive(&flat, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
+        assert_eq!((adaptive.grid_width, adaptive.grid_height), (2, 2));
+        assert_eq!(adaptive.vertices.len(), 4);
+        assert_eq!(adaptive.indices.len(), 6);
+        // Corners are bit-identical to the full-resolution grid corners.
+        assert_eq!(adaptive.vertices[0], full.vertices[0]);
+        assert_eq!(adaptive.vertices[3], full.vertices[48]);
+    }
+
+    #[test]
+    fn adaptive_tessellation_keeps_curved_direction_and_matches_full_grid() {
+        let arch = grid(8.0);
+        let full = tessellate_patch(&arch, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
+        let adaptive =
+            tessellate_patch_adaptive(&arch, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
+        // Curved along U (7 columns), extruded along V (2 rows).
+        assert_eq!((adaptive.grid_width, adaptive.grid_height), (7, 2));
+        // Each adaptive row equals the first / last row of the full grid exactly.
+        for col in 0..7 {
+            assert_eq!(adaptive.vertices[col], full.vertices[col]);
+            assert_eq!(adaptive.vertices[7 + col], full.vertices[6 * 7 + col]);
+        }
+        // A fully curved (bowl) patch keeps the full level in both directions.
+        let mut bowl = grid(8.0);
+        bowl[3].position.z = 8.0;
+        bowl[5].position.z = 8.0;
+        bowl[4].position.z = 16.0;
+        let bowl = tessellate_patch_adaptive(&bowl, 3, 3, DEFAULT_PATCH_SUBDIVISIONS).unwrap();
+        assert_eq!(bowl.vertices.len(), 49);
+    }
+
+    #[test]
+    fn adaptive_levels_are_shared_across_sub_patch_columns() {
+        // 5×3 control grid = two sub-patches side by side; only the left one is curved along V.
+        let mut verts = Vec::with_capacity(15);
+        for r in 0..3 {
+            for c in 0..5 {
+                let z = if r == 1 && c < 2 { 6.0 } else { 0.0 };
+                verts.push(vert(
+                    [c as f32 * 32.0, r as f32 * 32.0, z],
+                    [c as f32 * 0.25, r as f32 * 0.5],
+                ));
+            }
+        }
+        let (u_levels, v_levels) = adaptive_patch_levels(&verts, 5, 2, 1, 6);
+        // The shared V level follows the curved left sub-patch (crack-free shared edge).
+        assert_eq!(v_levels, vec![6]);
+        assert_eq!(u_levels.len(), 2);
+        let patch = tessellate_patch_adaptive(&verts, 5, 3, 6).unwrap();
+        assert_eq!(
+            patch.grid_width,
+            u_levels.iter().sum::<usize>() + 1,
+            "grid width follows per-column levels"
+        );
+        assert_eq!(patch.grid_height, 7);
     }
 }

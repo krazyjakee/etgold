@@ -11,7 +11,7 @@ use etgold_shader::{ShaderLibrary, SunLightDef};
 use etgold_vfs::Vfs;
 use image::{ImageFormat, RgbaImage};
 
-use super::bsp_loader::LoadedMapAssets;
+use super::bsp_loader::{LoadedMapAssets, PvsCluster, PvsCullByLayers, all_scene_layers};
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
 use super::material::{
     Q3_EXP_DIR_LIGHTGRID, Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3EnhancedMaterial,
@@ -129,46 +129,58 @@ pub fn f32_to_f16_bits(value: f32) -> u16 {
     sign | rounded
 }
 
-/// Decode a single 128×128 IBSP v47 RGB8 [`BspLightmap`] slab into a filterable linear HDR
-/// `Rgba16Float` Bevy [`Image`] with linear clamp-to-edge sampling.
+/// Encodes a linear `[0, 1]` value with the exact sRGB transfer function into an 8-bit code.
+///
+/// Lightmaps are stored as `Rgba8UnormSrgb` (#213): the GPU's hardware sRGB decode returns the
+/// linear value of [`lightmap_texel_to_linear_hdr`] (which never exceeds `1.0`) at half the
+/// VRAM and texture bandwidth of `Rgba16Float`, filtered in linear space exactly like before.
+#[inline]
 #[must_use]
-pub fn decode_bsp_lightmap(lightmap: &BspLightmap, overbright_scale: f32) -> Image {
-    let pixel_count = LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT;
-    let mut bytes = Vec::with_capacity(pixel_count * 8);
-    let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
+pub fn linear_to_srgb_u8(linear: f32) -> u8 {
+    let l = if linear.is_finite() {
+        linear.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let encoded = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round().clamp(0.0, 255.0) as u8
+}
 
+/// Appends one RGB8 lightmap texel as an `Rgba8UnormSrgb` pixel (see [`linear_to_srgb_u8`]).
+#[inline]
+fn push_lightmap_texel(bytes: &mut Vec<u8>, rgb: [u8; 3], overbright_scale: f32) {
+    let linear = lightmap_texel_to_linear_hdr(rgb, overbright_scale);
+    bytes.extend_from_slice(&[
+        linear_to_srgb_u8(linear[0]),
+        linear_to_srgb_u8(linear[1]),
+        linear_to_srgb_u8(linear[2]),
+        255,
+    ]);
+}
+
+/// `Rgba8UnormSrgb` pixels of a 128×128 IBSP lightmap slab (missing texels are white).
+fn bsp_lightmap_srgb_bytes(lightmap: &BspLightmap, overbright_scale: f32) -> Vec<u8> {
+    let pixel_count = LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT;
+    let mut bytes = Vec::with_capacity(pixel_count * 4);
     for idx in 0..pixel_count {
         let base = idx * 3;
-        let rgb = if base + 3 <= lightmap.data.len() {
-            [
-                lightmap.data[base],
-                lightmap.data[base + 1],
-                lightmap.data[base + 2],
-            ]
-        } else {
-            [255, 255, 255]
+        let rgb = match lightmap.data.get(base..base + 3) {
+            Some(px) => [px[0], px[1], px[2]],
+            None => [255, 255, 255],
         };
-
-        let linear = lightmap_texel_to_linear_hdr(rgb, overbright_scale);
-        bytes.extend_from_slice(&f32_to_f16_bits(linear[0]).to_le_bytes());
-        bytes.extend_from_slice(&f32_to_f16_bits(linear[1]).to_le_bytes());
-        bytes.extend_from_slice(&f32_to_f16_bits(linear[2]).to_le_bytes());
-        bytes.extend_from_slice(&one_f16);
+        push_lightmap_texel(&mut bytes, rgb, overbright_scale);
     }
+    bytes
+}
 
-    let mut image = Image::new(
-        Extent3d {
-            width: LIGHTMAP_WIDTH as u32,
-            height: LIGHTMAP_HEIGHT as u32,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        bytes,
-        TextureFormat::Rgba16Float,
-        RenderAssetUsages::default(),
-    );
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        label: Some("bsp_lightmap_sampler".to_owned()),
+/// Linear clamp-to-edge sampler shared by every lightmap image / atlas page.
+fn lightmap_sampler(label: &str) -> ImageSampler {
+    ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: Some(label.to_owned()),
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
         address_mode_w: ImageAddressMode::ClampToEdge,
@@ -176,27 +188,11 @@ pub fn decode_bsp_lightmap(lightmap: &BspLightmap, overbright_scale: f32) -> Ima
         min_filter: ImageFilterMode::Linear,
         mipmap_filter: ImageFilterMode::Linear,
         ..Default::default()
-    });
-    image
+    })
 }
 
-/// Decode an arbitrary-resolution RGB/RGBA external lightmap image (such as W:ET's
-/// `maps/<map>/lm_0000.tga` 512×512 lightmaps) into a linear HDR `Rgba16Float` Bevy [`Image`].
-#[must_use]
-pub fn decode_rgba_lightmap(rgba: &RgbaImage, overbright_scale: f32) -> Image {
-    let width = rgba.width().max(1);
-    let height = rgba.height().max(1);
-    let mut bytes = Vec::with_capacity((width * height * 8) as usize);
-    let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
-
-    for px in rgba.pixels() {
-        let linear = lightmap_texel_to_linear_hdr([px[0], px[1], px[2]], overbright_scale);
-        bytes.extend_from_slice(&f32_to_f16_bits(linear[0]).to_le_bytes());
-        bytes.extend_from_slice(&f32_to_f16_bits(linear[1]).to_le_bytes());
-        bytes.extend_from_slice(&f32_to_f16_bits(linear[2]).to_le_bytes());
-        bytes.extend_from_slice(&one_f16);
-    }
-
+/// Builds an `Rgba8UnormSrgb` lightmap [`Image`] from encoded pixels.
+fn lightmap_image(width: u32, height: u32, bytes: Vec<u8>, label: &str) -> Image {
     let mut image = Image::new(
         Extent3d {
             width,
@@ -205,20 +201,175 @@ pub fn decode_rgba_lightmap(rgba: &RgbaImage, overbright_scale: f32) -> Image {
         },
         TextureDimension::D2,
         bytes,
-        TextureFormat::Rgba16Float,
+        TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
     );
-    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-        label: Some("bsp_external_lightmap_sampler".to_owned()),
-        address_mode_u: ImageAddressMode::ClampToEdge,
-        address_mode_v: ImageAddressMode::ClampToEdge,
-        address_mode_w: ImageAddressMode::ClampToEdge,
-        mag_filter: ImageFilterMode::Linear,
-        min_filter: ImageFilterMode::Linear,
-        mipmap_filter: ImageFilterMode::Linear,
-        ..Default::default()
-    });
+    image.sampler = lightmap_sampler(label);
     image
+}
+
+/// Decode a single 128×128 IBSP v47 RGB8 [`BspLightmap`] slab into a filterable
+/// `Rgba8UnormSrgb` Bevy [`Image`] (hardware-decoded to linear) with linear clamp-to-edge
+/// sampling.
+#[must_use]
+pub fn decode_bsp_lightmap(lightmap: &BspLightmap, overbright_scale: f32) -> Image {
+    lightmap_image(
+        LIGHTMAP_WIDTH as u32,
+        LIGHTMAP_HEIGHT as u32,
+        bsp_lightmap_srgb_bytes(lightmap, overbright_scale),
+        "bsp_lightmap_sampler",
+    )
+}
+
+/// Decode an arbitrary-resolution RGB/RGBA external lightmap image (such as W:ET's
+/// `maps/<map>/lm_0000.tga` 512×512 lightmaps) into an `Rgba8UnormSrgb` Bevy [`Image`].
+#[must_use]
+pub fn decode_rgba_lightmap(rgba: &RgbaImage, overbright_scale: f32) -> Image {
+    let width = rgba.width().max(1);
+    let height = rgba.height().max(1);
+    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+    for px in rgba.pixels() {
+        push_lightmap_texel(&mut bytes, [px[0], px[1], px[2]], overbright_scale);
+    }
+    // Degenerate (0-sized) sources still yield a valid 1×1 white texel.
+    bytes.resize((width * height * 4) as usize, 255);
+    lightmap_image(width, height, bytes, "bsp_external_lightmap_sampler")
+}
+
+/// Internal 128×128 lightmap tiles per atlas page row (`16 × 128 = 2048` px, the WebGL2 /
+/// downlevel `max_texture_dimension_2d` floor).
+pub const LIGHTMAP_ATLAS_TILES_PER_ROW: usize = 16;
+/// Internal lightmap tiles per atlas page (`2048 × 2048`).
+pub const LIGHTMAP_ATLAS_TILES_PER_PAGE: usize =
+    LIGHTMAP_ATLAS_TILES_PER_ROW * LIGHTMAP_ATLAS_TILES_PER_ROW;
+
+/// Placement of one BSP `lightmap_num` inside [`MapLightmaps::pages`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LightmapTile {
+    /// Index into [`MapLightmaps::pages`].
+    pub page: usize,
+    /// Normalised rectangle of the lightmap inside its page (`0..1`).
+    pub uv_rect: Rect,
+}
+
+impl LightmapTile {
+    /// Maps a face lightmap coordinate (`UV_1`, relative to its own lightmap) into page space.
+    #[inline]
+    #[must_use]
+    pub fn remap(&self, uv: Vec2) -> Vec2 {
+        self.uv_rect.min + uv * self.uv_rect.size()
+    }
+}
+
+/// Map lightmaps packed into atlas pages (#213): internal 128×128 slabs share
+/// `LIGHTMAP_ATLAS_TILES_PER_PAGE`-tile pages so world batches no longer split per lightmap;
+/// external `lm_XXXX` images keep one page each.
+#[derive(Debug, Clone, Default)]
+pub struct MapLightmaps {
+    /// GPU lightmap pages.
+    pub pages: Vec<Handle<Image>>,
+    /// Placement of each BSP `lightmap_num`.
+    pub tiles: Vec<LightmapTile>,
+}
+
+impl MapLightmaps {
+    /// Placement of BSP lightmap `lightmap_num`, if decoded.
+    #[must_use]
+    pub fn tile(&self, lightmap_num: i32) -> Option<LightmapTile> {
+        usize::try_from(lightmap_num)
+            .ok()
+            .and_then(|idx| self.tiles.get(idx).copied())
+    }
+
+    /// Number of decoded BSP lightmaps.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.tiles.len()
+    }
+
+    /// Returns `true` when the map has no decoded lightmaps.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty()
+    }
+}
+
+/// One packed atlas page: `(width, height, Rgba8UnormSrgb pixels)`.
+pub type LightmapAtlasPage = (u32, u32, Vec<u8>);
+
+/// Packs `slabs` (encoded 128×128 `Rgba8UnormSrgb` pixel buffers) into atlas page images,
+/// returning the pages and each slab's tile placement.
+#[must_use]
+pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<LightmapTile>) {
+    const TILE: usize = LIGHTMAP_WIDTH;
+    let mut pages = Vec::new();
+    let mut tiles = Vec::with_capacity(slabs.len());
+    for (page_idx, chunk) in slabs.chunks(LIGHTMAP_ATLAS_TILES_PER_PAGE).enumerate() {
+        let cols = chunk.len().min(LIGHTMAP_ATLAS_TILES_PER_ROW);
+        let rows = chunk.len().div_ceil(LIGHTMAP_ATLAS_TILES_PER_ROW);
+        let (width, height) = (cols * TILE, rows * LIGHTMAP_HEIGHT);
+        let mut pixels = vec![255_u8; width * height * 4];
+        for (i, slab) in chunk.iter().enumerate() {
+            let col = i % LIGHTMAP_ATLAS_TILES_PER_ROW;
+            let row = i / LIGHTMAP_ATLAS_TILES_PER_ROW;
+            for y in 0..LIGHTMAP_HEIGHT {
+                let src = y * TILE * 4;
+                let dst = ((row * LIGHTMAP_HEIGHT + y) * width + col * TILE) * 4;
+                if let (Some(s), Some(d)) = (
+                    slab.get(src..src + TILE * 4),
+                    pixels.get_mut(dst..dst + TILE * 4),
+                ) {
+                    d.copy_from_slice(s);
+                }
+            }
+            let min = Vec2::new(
+                (col * TILE) as f32 / width as f32,
+                (row * LIGHTMAP_HEIGHT) as f32 / height as f32,
+            );
+            let max = Vec2::new(
+                ((col + 1) * TILE) as f32 / width as f32,
+                ((row + 1) * LIGHTMAP_HEIGHT) as f32 / height as f32,
+            );
+            tiles.push(LightmapTile {
+                page: page_idx,
+                uv_rect: Rect::from_corners(min, max),
+            });
+        }
+        pages.push((width as u32, height as u32, pixels));
+    }
+    (pages, tiles)
+}
+
+/// Decodes the map's lightmaps into [`MapLightmaps`]: embedded IBSP slabs are packed into
+/// atlas pages; W:ET external lightmaps (`maps/<map>/lm_0000.tga`…) keep one page each.
+pub fn build_map_lightmaps(
+    bsp: &BspMap,
+    vfs: &Vfs,
+    map_name: &str,
+    images: &mut Assets<Image>,
+    overbright_scale: f32,
+) -> MapLightmaps {
+    if !bsp.lightmaps.is_empty() {
+        let slabs: Vec<Vec<u8>> = bsp
+            .lightmaps
+            .iter()
+            .map(|lm| bsp_lightmap_srgb_bytes(lm, overbright_scale))
+            .collect();
+        let (pages, tiles) = pack_lightmap_atlas(&slabs);
+        let pages = pages
+            .into_iter()
+            .map(|(w, h, pixels)| images.add(lightmap_image(w, h, pixels, "bsp_lightmap_atlas")))
+            .collect();
+        return MapLightmaps { pages, tiles };
+    }
+    let pages = decode_all_map_lightmaps(bsp, vfs, map_name, images, overbright_scale);
+    let tiles = (0..pages.len())
+        .map(|page| LightmapTile {
+            page,
+            uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        })
+        .collect();
+    MapLightmaps { pages, tiles }
 }
 
 /// Decode all internal 128×128 lightmap slabs from a [`BspMap`] into GPU-ready Bevy [`Image`] handles.
@@ -825,6 +976,13 @@ pub fn spawn_map_lighting(
         let base_color = Color::srgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]);
         let phase = (light.origin_et.x * 0.13 + light.origin_et.y * 0.29 + rank as f32 * 1.7)
             .rem_euclid(std::f32::consts::TAU);
+        // PVS (#214): every cluster the light's range box touches. A light none of whose
+        // clusters is potentially visible cannot reach a visible surface, so the PVS system
+        // drops it from the views' render layers (the budget keeps owning `Visibility`).
+        let reach = glam::Vec3::splat(light.radius_et);
+        let pvs = PvsCluster::from_clusters(
+            bsp.box_clusters(light.origin_et - reach, light.origin_et + reach),
+        );
         let entity = commands
             .spawn((
                 Name::new(format!("MapPointLight_{rank}")),
@@ -847,6 +1005,9 @@ pub fn spawn_map_lighting(
                 },
                 Transform::from_translation(pos_bevy),
                 vis,
+                pvs,
+                PvsCullByLayers,
+                all_scene_layers(),
             ))
             .id();
         spawned.push(entity);
@@ -892,18 +1053,77 @@ mod tests {
     }
 
     #[test]
-    fn decode_bsp_lightmap_produces_128x128_rgba16float_image() {
+    fn decode_bsp_lightmap_produces_128x128_rgba8_srgb_image() {
         let lm = BspLightmap {
             data: vec![128; LIGHTMAP_BYTES],
         };
         let img = decode_bsp_lightmap(&lm, 2.0);
         assert_eq!(img.texture_descriptor.size.width, LIGHTMAP_WIDTH as u32);
         assert_eq!(img.texture_descriptor.size.height, LIGHTMAP_HEIGHT as u32);
-        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
         assert_eq!(
             img.data.as_ref().map(Vec::len),
-            Some(LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT * 8)
+            Some(LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT * 4)
         );
+    }
+
+    /// Exact sRGB EOTF (what the GPU applies when sampling `Rgba8UnormSrgb`).
+    fn srgb_u8_to_linear(code: u8) -> f32 {
+        let c = f32::from(code) / 255.0;
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    #[test]
+    fn srgb_lightmap_encoding_round_trips_within_one_code() {
+        for byte in 0..=255_u8 {
+            let linear = lightmap_texel_to_linear_hdr([byte; 3], DEFAULT_LIGHTMAP_OVERBRIGHT)[0];
+            let code = linear_to_srgb_u8(linear);
+            let decoded = srgb_u8_to_linear(code);
+            // The hardware-decoded value is within about half an 8-bit sRGB step of the
+            // previous `Rgba16Float` value.
+            let lo = srgb_u8_to_linear(code.saturating_sub(1));
+            let hi = srgb_u8_to_linear(code.saturating_add(1));
+            assert!(linear >= lo - 1e-6 && linear <= hi + 1e-6, "byte {byte}");
+            assert!((decoded - linear).abs() <= 0.6 * (hi - lo), "byte {byte}");
+        }
+        assert_eq!(linear_to_srgb_u8(0.0), 0);
+        assert_eq!(linear_to_srgb_u8(1.0), 255);
+        assert_eq!(linear_to_srgb_u8(f32::NAN), 0);
+    }
+
+    #[test]
+    fn lightmap_atlas_packs_slabs_into_shared_pages() {
+        let slab = |v: u8| vec![v; LIGHTMAP_WIDTH * LIGHTMAP_HEIGHT * 4];
+        let slabs: Vec<Vec<u8>> = (0..18).map(|i| slab(i as u8)).collect();
+        let (pages, tiles) = pack_lightmap_atlas(&slabs);
+        assert_eq!(pages.len(), 1);
+        let (w, h, pixels) = &pages[0];
+        assert_eq!((*w, *h), (2048, 256));
+        assert_eq!(tiles.len(), 18);
+        // Tile 17 sits in row 1, column 1.
+        let t = tiles[17];
+        assert_eq!(t.page, 0);
+        assert_eq!(t.uv_rect.min, Vec2::new(128.0 / 2048.0, 0.5));
+        assert_eq!(t.uv_rect.max, Vec2::new(256.0 / 2048.0, 1.0));
+        let texel = ((128 + 5) * 2048 + 128 + 7) * 4;
+        assert_eq!(pixels[texel], 17);
+        // Remapping keeps texel centres on the same texel (identical bilinear weights).
+        let uv = Vec2::new(7.5 / 128.0, 5.5 / 128.0);
+        let page_uv = t.remap(uv);
+        assert!((page_uv.x * 2048.0 - (128.0 + 7.5)).abs() < 1e-3);
+        assert!((page_uv.y * 256.0 - (128.0 + 5.5)).abs() < 1e-3);
+
+        // More than one page worth of slabs spills into a second page.
+        let many: Vec<Vec<u8>> = (0..LIGHTMAP_ATLAS_TILES_PER_PAGE + 1).map(|_| slab(1)).collect();
+        let (pages, tiles) = pack_lightmap_atlas(&many);
+        assert_eq!(pages.len(), 2);
+        assert_eq!((pages[0].0, pages[0].1), (2048, 2048));
+        assert_eq!((pages[1].0, pages[1].1), (128, 128));
+        assert_eq!(tiles.last().map(|t| t.page), Some(1));
     }
 
     #[test]

@@ -13,7 +13,8 @@ pub use entity::{BspEntity, parse_entities, parse_vec3};
 pub use error::BspError;
 pub use parser::BspMap;
 pub use patch::{
-    DEFAULT_PATCH_SUBDIVISIONS, TessellatedPatch, TessellatedVertex, tessellate_patch,
+    DEFAULT_PATCH_SUBDIVISIONS, TessellatedPatch, TessellatedVertex, adaptive_patch_levels,
+    tessellate_patch, tessellate_patch_adaptive,
 };
 pub use types::{
     BSP_HEADER_SIZE, BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspDrawVert, BspFace, BspFog,
