@@ -5,7 +5,7 @@
 //! override) when a [`MapVfsResource`] is mounted. Missing files simply leave the slot empty
 //! and the procedural `bevy_ui` / egui fallback visible.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
@@ -113,11 +113,46 @@ pub const UI_VFS_IMAGE_PATHS: &[&str] = &[
     "icons/iconw_binoculars_1_select",
     "icons/iconw_grenade_1_select",
     "icons/iconw_pineapple_1_select",
-    // Main menu backdrop (`ui/main.menu` / `global.menu`).
+    // Main menu backdrop & branding (`ui/global.menu`, `ui/main.menu`, `ui/ingame_main.menu`).
+    "textures/skies_sd/wurzburg_clouds",
     "ui/assets/clouds",
     "ui/assets/background_mask",
     "ui/assets/blackgrad",
+    "ui/assets/etl_logo_huge",
     "ui/assets/et_logo_huge",
+    "ui/assets/etl_logo",
+    "ui/assets/et_logo",
+    "ui/assets/logo_sd",
+    "ui/assets/logo_atvi",
+    "ui/assets/logo_id",
+    // Server browser filter & tri-state checkbox icons (`ui/playonline.menu`).
+    "ui/assets/check",
+    "ui/assets/check_no",
+    "ui/assets/check_not",
+    "ui/assets/filter_map",
+    "ui/assets/filter_emptyfull",
+    "ui/assets/filter_pass",
+    "ui/assets/filter_ff",
+    "ui/assets/filter_lives",
+    "ui/assets/filter_weap",
+    "ui/assets/filter_antilag",
+    "ui/assets/filter_balance",
+    "ui/assets/filter_pb",
+    "ui/assets/filter_bots",
+    // ET:Legacy mod icons (`ui/playonline.menu`).
+    "ui/assets/mod_legacy",
+    "ui/assets/mod_etmain",
+    "ui/assets/mod_etpub",
+    "ui/assets/mod_jaymod",
+    "ui/assets/mod_nq",
+    "ui/assets/mod_nitmod",
+    "ui/assets/mod_silent",
+    "ui/assets/mod_etjump",
+    "ui/assets/mod_etrun",
+    "ui/assets/mod_tc",
+    "ui/assets/mod_tjmod",
+    "ui/assets/mod_etnam",
+    "ui/assets/mod_unknown",
 ];
 
 /// Normalizes a VFS image key: forward slashes, lowercase, no extension, no leading `/`.
@@ -322,6 +357,8 @@ pub struct UiVfsImage {
 #[derive(Resource, Debug, Default)]
 pub struct UiVfsImages {
     images: HashMap<String, UiVfsImage>,
+    /// Keys already looked up on demand and absent from the current VFS mount.
+    missing: HashSet<String>,
     /// Address of the mounted `Arc<Vfs>` the images were loaded from (remount detection).
     source: Option<usize>,
 }
@@ -356,8 +393,108 @@ impl UiVfsImages {
 
     /// Registers an image (used by the loader and tests).
     pub fn insert(&mut self, path: &str, image: UiVfsImage) {
-        self.images.insert(image_key(path), image);
+        let key = image_key(path);
+        self.missing.remove(&key);
+        self.images.insert(key, image);
     }
+
+    /// Records `path` as absent in the current VFS mount so on-demand lookups skip re-reading disk.
+    pub fn mark_missing(&mut self, path: &str) {
+        let key = image_key(path);
+        if !key.is_empty() {
+            self.missing.insert(key);
+        }
+    }
+
+    /// `true` if an earlier on-demand lookup confirmed `path` is missing in the current VFS.
+    #[must_use]
+    pub fn is_known_missing(&self, path: &str) -> bool {
+        self.missing.contains(&image_key(path))
+    }
+}
+
+/// Preferred large backdrop logo (`ui/assets/etl_logo_huge` when ET:Legacy PK3 is mounted, else
+/// stock `ui/assets/et_logo_huge`).
+#[must_use]
+pub fn preferred_huge_logo(ui_images: &UiVfsImages) -> &'static str {
+    if ui_images.contains("ui/assets/etl_logo_huge") {
+        "ui/assets/etl_logo_huge"
+    } else {
+        "ui/assets/et_logo_huge"
+    }
+}
+
+/// Preferred compact menu logo (`ui/assets/etl_logo` when ET:Legacy PK3 is mounted, else stock
+/// `ui/assets/et_logo`).
+#[must_use]
+pub fn preferred_small_logo(ui_images: &UiVfsImages) -> &'static str {
+    if ui_images.contains("ui/assets/etl_logo") {
+        "ui/assets/etl_logo"
+    } else {
+        "ui/assets/et_logo"
+    }
+}
+
+/// Preferred backdrop storm-cloud texture (`textures/skies_sd/wurzburg_clouds` from
+/// `ui/assets/et_clouds`, falling back to `ui/assets/clouds`).
+#[must_use]
+pub fn preferred_clouds_path(ui_images: &UiVfsImages) -> &'static str {
+    if ui_images.contains("textures/skies_sd/wurzburg_clouds") {
+        "textures/skies_sd/wurzburg_clouds"
+    } else {
+        "ui/assets/clouds"
+    }
+}
+
+/// Stock ET:Legacy mod icon (`ui/assets/mod_*`) for a server's `fs_game` string.
+#[must_use]
+pub fn mod_icon_path(fs_game: &str) -> &'static str {
+    match fs_game.trim().to_ascii_lowercase().as_str() {
+        "legacy" => "ui/assets/mod_legacy",
+        "etmain" | "" => "ui/assets/mod_etmain",
+        "etpub" => "ui/assets/mod_etpub",
+        "jaymod" => "ui/assets/mod_jaymod",
+        "nq" | "noquarter" => "ui/assets/mod_nq",
+        "nitmod" => "ui/assets/mod_nitmod",
+        "silent" => "ui/assets/mod_silent",
+        "etjump" => "ui/assets/mod_etjump",
+        "etrun" => "ui/assets/mod_etrun",
+        "tcetest" | "tc" => "ui/assets/mod_tc",
+        "tjmod" => "ui/assets/mod_tjmod",
+        "etnam" => "ui/assets/mod_etnam",
+        _ => "ui/assets/mod_unknown",
+    }
+}
+
+/// Lazily loads and caches a map preview levelshot (`levelshots/<map>`, falling back to
+/// `levelshots/<map>_cc`) in [`UiVfsImages`], returning the cache key if available.
+pub fn ensure_levelshot_loaded(
+    vfs: &Vfs,
+    map_name: &str,
+    images: &mut Assets<Image>,
+    ui_images: &mut UiVfsImages,
+) -> Option<String> {
+    let clean = map_name
+        .trim()
+        .trim_end_matches(".bsp")
+        .to_ascii_lowercase();
+    if clean.is_empty() || clean.contains(['/', '\\', '.']) {
+        return None;
+    }
+    for candidate in [format!("levelshots/{clean}"), format!("levelshots/{clean}_cc")] {
+        if ui_images.contains(&candidate) {
+            return Some(candidate);
+        }
+        if ui_images.is_known_missing(&candidate) {
+            continue;
+        }
+        if let Some(loaded) = load_vfs_image(vfs, &candidate, images) {
+            ui_images.insert(&candidate, loaded);
+            return Some(candidate);
+        }
+        ui_images.mark_missing(&candidate);
+    }
+    None
 }
 
 /// Decodes `.tga` / `.jpg` / `.png` bytes to RGBA8 (TGA has no magic, so use the extension).
@@ -432,6 +569,7 @@ pub fn load_ui_vfs_assets_system(
     }
 
     ui_images.images.clear();
+    ui_images.missing.clear();
     ui_images.source = source;
     fonts.hud = None;
 
@@ -683,5 +821,43 @@ mod tests {
         assert!(images.contains("GFX/2D/COMPASS.TGA"));
         assert!(!images.contains("gfx/2d/compass2"));
         assert!(!images.contains(""));
+    }
+
+    #[test]
+    fn etlegacy_menu_asset_helpers_prefer_legacy_and_fall_back() {
+        let mut images = UiVfsImages::default();
+        assert_eq!(preferred_huge_logo(&images), "ui/assets/et_logo_huge");
+        assert_eq!(preferred_small_logo(&images), "ui/assets/et_logo");
+        assert_eq!(preferred_clouds_path(&images), "ui/assets/clouds");
+
+        let dummy = || UiVfsImage {
+            handle: Handle::default(),
+            size: UVec2::new(128, 128),
+        };
+        images.insert("ui/assets/etl_logo_huge", dummy());
+        images.insert("ui/assets/etl_logo", dummy());
+        images.insert("textures/skies_sd/wurzburg_clouds", dummy());
+        assert_eq!(preferred_huge_logo(&images), "ui/assets/etl_logo_huge");
+        assert_eq!(preferred_small_logo(&images), "ui/assets/etl_logo");
+        assert_eq!(
+            preferred_clouds_path(&images),
+            "textures/skies_sd/wurzburg_clouds"
+        );
+
+        assert_eq!(mod_icon_path("legacy"), "ui/assets/mod_legacy");
+        assert_eq!(mod_icon_path("ETMAIN"), "ui/assets/mod_etmain");
+        assert_eq!(mod_icon_path("noquarter"), "ui/assets/mod_nq");
+        assert_eq!(mod_icon_path("custommod"), "ui/assets/mod_unknown");
+
+        for path in [
+            "ui/assets/filter_map",
+            "ui/assets/filter_pass",
+            "ui/assets/filter_bots",
+            "ui/assets/check",
+            "ui/assets/mod_legacy",
+            "ui/assets/logo_sd",
+        ] {
+            assert!(UI_VFS_IMAGE_PATHS.contains(&path), "{path} not preloaded");
+        }
     }
 }

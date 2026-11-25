@@ -13,7 +13,7 @@ use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::i18n::{self, tr};
 use crate::irc::IrcClient;
-use crate::ui::theme::egui_colors;
+use crate::ui::theme::{egui_colors, et_button, et_ingame_frame, et_menu_frame, et_titlebar};
 use crate::ui::{CvarStore, UiScreen};
 
 /// Credits sections: `(heading msgid, lines)`.
@@ -123,14 +123,15 @@ fn render_extras_bar_system(
         .to_owned();
     let mut chosen: Option<String> = None;
     egui::Area::new(egui::Id::new("etgold_menu_extras"))
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(12.0, -12.0))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0))
         .show(ctx, |ui| {
-            egui::Frame::window(ui.style()).show(ui, |ui| {
+            et_menu_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.button(tr("CREDITS")).clicked() {
+                    let btn = egui::vec2(76.0, 22.0);
+                    if et_button(ui, &tr("CREDITS"), btn).clicked() {
                         state.show_credits = !state.show_credits;
                     }
-                    if ui.button(tr("CHANGELOG")).clicked() {
+                    if et_button(ui, &tr("CHANGELOG"), egui::vec2(92.0, 22.0)).clicked() {
                         state.show_changelog = !state.show_changelog;
                     }
                     if let Some(irc) = irc.as_mut() {
@@ -140,13 +141,17 @@ fn render_extras_bar_system(
                                 .replace("%d", &irc.unread.to_string());
                             label = format!("{label} ({unread})");
                         }
-                        if ui.button(label).clicked() {
+                        if et_button(ui, &label, egui::vec2(82.0, 22.0)).clicked() {
                             irc.show_pane = !irc.show_pane;
                             irc.unread = 0;
                         }
                     }
                     ui.separator();
-                    ui.label(tr("Language"));
+                    ui.label(
+                        egui::RichText::new(tr("Language"))
+                            .size(11.5)
+                            .color(egui_colors::ET_TEXT_BUTTON),
+                    );
                     egui::ComboBox::from_id_salt("etgold_cl_lang")
                         .selected_text(i18n::language_name(&current))
                         .show_ui(ui, |ui| {
@@ -178,18 +183,26 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
         return;
     };
     if state.show_credits {
-        let mut open = true;
+        let mut close = false;
         egui::Window::new(tr("CREDITS"))
             .id(egui::Id::new("etgold_credits"))
-            .open(&mut open)
+            .title_bar(false)
+            .frame(et_ingame_frame())
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .default_width(480.0)
             .show(ctx, |ui| {
+                et_titlebar(ui, &tr("CREDITS"), |ui| {
+                    if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                        close = true;
+                    }
+                });
+                ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
                     ui.label(
                         egui::RichText::new("ETGOLD")
-                            .size(28.0)
+                            .size(26.0)
                             .strong()
                             .color(egui_colors::ACCENT_GOLD),
                     );
@@ -217,19 +230,32 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                         .size(11.0)
                         .color(egui_colors::TEXT_MUTED),
                     );
+                    ui.add_space(10.0);
+                    if et_button(ui, &tr("BACK"), egui::vec2(140.0, 24.0)).clicked() {
+                        close = true;
+                    }
                 });
             });
-        state.show_credits = open;
+        if close {
+            state.show_credits = false;
+        }
     }
     if state.show_changelog {
-        let mut open = true;
+        let mut close = false;
         egui::Window::new(tr("CHANGELOG"))
             .id(egui::Id::new("etgold_changelog"))
-            .open(&mut open)
+            .title_bar(false)
+            .frame(et_ingame_frame())
             .collapsible(false)
-            .default_size([520.0, 360.0])
+            .default_size([520.0, 380.0])
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                et_titlebar(ui, &tr("CHANGELOG"), |ui| {
+                    if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                        close = true;
+                    }
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     for (version, entries) in CHANGELOG {
                         ui.label(
                             egui::RichText::new(format!("ETGold {version}"))
@@ -242,8 +268,16 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
                         ui.add_space(8.0);
                     }
                 });
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    if et_button(ui, &tr("BACK"), egui::vec2(140.0, 24.0)).clicked() {
+                        close = true;
+                    }
+                });
             });
-        state.show_changelog = open;
+        if close {
+            state.show_changelog = false;
+        }
     }
 }
 
