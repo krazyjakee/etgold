@@ -1,0 +1,2616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ETGold — Tactical Documentation Field Manual</title>
+  <!-- Fully offline self-contained manual: uses clean local system font stacks with zero external network requests. -->
+  <style>
+/* ==========================================================================
+   ETGold Documentation — Wolfenstein: Enemy Territory Tactical Field Theme
+   Inspired by W:ET (2003) Limbo Menu, Server Browser, and Tactical Console
+   ========================================================================== */
+
+:root {
+  /* Bunker / Limbo Olive-Charcoal Surfaces */
+  --bg-void:        #0d0f0c;
+  --bg-bunker:      #131712;
+  --bg-panel:       #191e17;
+  --bg-panel-alt:   #1e241b;
+  --bg-panel-hover: #252c22;
+  --bg-header:      #161a14;
+  --bg-inset:       #10130f;
+
+  /* Borders & Gunmetal Bevels */
+  --border-dark:    #0a0c09;
+  --border-steel:   #343d30;
+  --border-bright:  #4c5846;
+  --border-crimson: #7e1916;
+  --border-gold:    #8a6d29;
+
+  /* Signature W:ET Accents */
+  --et-crimson:     #b8221e;
+  --et-crimson-hi:  #dc332e;
+  --et-crimson-dim: #5e1311;
+  --et-gold:        #d8ae48;
+  --et-gold-hi:     #f0cc70;
+  --et-gold-dim:    #7a6022;
+  --et-olive-ok:    #6e9b52;
+  --et-allies-blue: #5284b5;
+
+  /* Text Hierarchy (Warm Parchment / Khaki) */
+  --text-primary:   #e3dfd3;
+  --text-secondary: #b1ae9e;
+  --text-muted:     #7d7c6e;
+  --text-heading:   #f2ecdc;
+
+  /* Quake / ET ^Color Codes */
+  --q-red:          #e0443e;
+  --q-green:        #6cc454;
+  --q-yellow:       #edd05c;
+  --q-blue:         #5c9be0;
+  --q-cyan:         #5cc9d6;
+  --q-white:        #f4f1e8;
+
+  /* Typography */
+  --font-display: 'Oswald', 'Barlow Condensed', 'Impact', 'Arial Narrow', sans-serif;
+  --font-ui:      'Barlow Condensed', 'Oswald', 'Arial Narrow', sans-serif;
+  --font-body:    'IBM Plex Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono:    'JetBrains Mono', 'Courier New', Courier, monospace;
+
+  /* Layout */
+  --topbar-h:     58px;
+  --sidebar-w:    276px;
+  --content-max:  960px;
+  --radius:       2px;
+  --shadow-panel: 0 4px 18px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: calc(var(--topbar-h) + 24px);
+  background-color: var(--bg-void);
+  color: var(--text-primary);
+  font-size: 16px;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-body);
+  line-height: 1.68;
+  background-color: var(--bg-bunker);
+  /* Subtle tactical radar grid + bunker vignette */
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(184, 34, 30, 0.08) 0%, transparent 55%),
+    linear-gradient(rgba(76, 88, 70, 0.07) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(76, 88, 70, 0.07) 1px, transparent 1px);
+  background-size: 100% 100%, 40px 40px, 40px 40px;
+  background-attachment: fixed;
+  min-height: 100vh;
+}
+
+/* Custom Scrollbar (Gunmetal & Brass) */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: var(--bg-void); }
+::-webkit-scrollbar-thumb {
+  background: var(--border-steel);
+  border: 1px solid var(--bg-void);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--et-gold-dim); }
+
+/* ==========================================================================
+   Top Command Bar
+   ========================================================================== */
+.topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--topbar-h);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  background: linear-gradient(180deg, #21261e 0%, #151913 100%);
+  border-bottom: 2px solid var(--et-crimson);
+  box-shadow: 0 3px 16px rgba(0, 0, 0, 0.7);
+}
+
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.menu-toggle {
+  display: none;
+  background: var(--bg-panel-alt);
+  border: 1px solid var(--border-steel);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  font-weight: 600;
+  padding: 5px 10px;
+  cursor: pointer;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.menu-toggle:hover { border-color: var(--et-gold); color: var(--et-gold-hi); }
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: var(--text-heading);
+}
+
+.brand-emblem {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(145deg, var(--et-crimson) 0%, #69110f 100%);
+  border: 1px solid var(--et-gold);
+  box-shadow: inset 0 1px 0 rgba(255, 230, 170, 0.3), 0 2px 6px rgba(0, 0, 0, 0.6);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.05rem;
+  color: var(--et-gold-hi);
+  letter-spacing: 0.04em;
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.05;
+}
+
+.brand-title {
+  font-family: var(--font-display);
+  font-size: 1.38rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-heading);
+}
+.brand-title span { color: var(--et-gold); }
+
+.brand-sub {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  color: var(--text-muted);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-steel);
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  color: var(--text-secondary);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.hud-pill .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--et-gold);
+  box-shadow: 0 0 6px var(--et-gold);
+}
+
+.console-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  background: linear-gradient(180deg, #2a3126 0%, #1d221a 100%);
+  border: 1px solid var(--border-bright);
+  color: var(--et-gold-hi);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.console-btn:hover {
+  border-color: var(--et-gold);
+  background: linear-gradient(180deg, #353d2f 0%, #242b20 100%);
+}
+.console-btn kbd {
+  background: var(--bg-void);
+  border: 1px solid var(--border-steel);
+  padding: 0 5px;
+  font-size: 0.72rem;
+  color: var(--text-primary);
+}
+
+/* ==========================================================================
+   Layout Shell: Limbo Sidebar + Dossier Main
+   ========================================================================== */
+.layout {
+  display: flex;
+  padding-top: var(--topbar-h);
+  min-height: 100vh;
+}
+
+.sidebar {
+  position: fixed;
+  top: var(--topbar-h);
+  left: 0;
+  bottom: 0;
+  width: var(--sidebar-w);
+  background: linear-gradient(180deg, #171c15 0%, #121510 100%);
+  border-right: 1px solid var(--border-steel);
+  box-shadow: inset -1px 0 0 var(--border-dark), 4px 0 18px rgba(0, 0, 0, 0.45);
+  overflow-y: auto;
+  padding: 18px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  z-index: 90;
+}
+
+.sidebar-section-title {
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--et-gold);
+  padding: 5px 8px;
+  margin-bottom: 6px;
+  background: var(--bg-inset);
+  border-left: 3px solid var(--et-crimson);
+  border-top: 1px solid var(--border-steel);
+  border-right: 1px solid var(--border-steel);
+  border-bottom: 1px solid var(--border-steel);
+}
+
+.nav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.nav-list a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  text-decoration: none;
+  font-family: var(--font-ui);
+  font-size: 0.98rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  border-left: 3px solid transparent;
+  transition: all 0.14s ease;
+}
+
+.nav-list a .nav-num {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  min-width: 22px;
+}
+
+.nav-list a:hover {
+  color: var(--text-heading);
+  background: var(--bg-panel-alt);
+  border-color: var(--border-steel);
+  border-left-color: var(--et-gold);
+}
+
+.nav-list a.active {
+  color: var(--et-gold-hi);
+  background: linear-gradient(90deg, rgba(184, 34, 30, 0.25) 0%, rgba(30, 36, 27, 0.95) 100%);
+  border: 1px solid var(--border-crimson);
+  border-left: 3px solid var(--et-crimson-hi);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.nav-list a.active .nav-num { color: var(--et-gold); }
+
+/* On This Page TOC */
+.toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 6px;
+  border-left: 1px solid var(--border-steel);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.toc-list a {
+  display: block;
+  padding: 4px 10px;
+  text-decoration: none;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  border-left: 2px solid transparent;
+  margin-left: -1px;
+  transition: color 0.14s, border-color 0.14s;
+}
+.toc-list a:hover { color: var(--text-primary); }
+.toc-list a.active {
+  color: var(--et-gold-hi);
+  border-left-color: var(--et-gold);
+}
+.toc-list a.toc-sub {
+  padding-left: 20px;
+  font-size: 0.79rem;
+}
+
+/* Telemetry Box at bottom of sidebar */
+.telemetry-box {
+  margin-top: auto;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-steel);
+  padding: 10px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.6;
+}
+.telemetry-box .t-head {
+  color: var(--et-crimson-hi);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--border-steel);
+  padding-bottom: 4px;
+}
+.telemetry-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.telemetry-row strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* ==========================================================================
+   Main Content Area
+   ========================================================================== */
+.main {
+  margin-left: var(--sidebar-w);
+  flex: 1;
+  min-width: 0;
+  padding: 34px 40px 72px;
+}
+
+.content-wrap {
+  max-width: var(--content-max);
+  margin: 0 auto;
+}
+
+/* Dossier Header Banner */
+.doc-hero {
+  position: relative;
+  background: linear-gradient(135deg, #1d231a 0%, #151913 65%, #1d1514 100%);
+  border: 1px solid var(--border-steel);
+  border-top: 3px solid var(--et-crimson);
+  padding: 28px 30px 26px;
+  margin-bottom: 30px;
+  box-shadow: var(--shadow-panel);
+  overflow: hidden;
+}
+
+/* Tactical Corner Brackets */
+.doc-hero::before,
+.doc-hero::after {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  pointer-events: none;
+}
+.doc-hero::before {
+  bottom: 8px;
+  left: 8px;
+  border-left: 2px solid var(--et-gold-dim);
+  border-bottom: 2px solid var(--et-gold-dim);
+}
+.doc-hero::after {
+  bottom: 8px;
+  right: 8px;
+  border-right: 2px solid var(--et-gold-dim);
+  border-bottom: 2px solid var(--et-gold-dim);
+}
+
+.doc-classification {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--et-gold);
+  margin-bottom: 8px;
+}
+.doc-classification .stamp {
+  background: var(--et-crimson-dim);
+  border: 1px solid var(--et-crimson);
+  color: #f9d4d2;
+  padding: 1px 7px;
+}
+
+.doc-hero h1 {
+  margin: 0 0 10px;
+  font-family: var(--font-display);
+  font-size: clamp(1.9rem, 3.2vw, 2.65rem);
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--text-heading);
+  line-height: 1.12;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
+}
+
+.doc-hero .lead {
+  margin: 0;
+  font-size: 1.05rem;
+  color: var(--text-secondary);
+  max-width: 72ch;
+}
+
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-steel);
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+.hero-meta span strong { color: var(--et-gold-hi); font-weight: 600; }
+
+/* ==========================================================================
+   Typography & Section Panels
+   ========================================================================== */
+.section-panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-steel);
+  padding: 24px 28px;
+  margin-bottom: 24px;
+  box-shadow: var(--shadow-panel);
+}
+
+h2 {
+  margin: 0 0 16px;
+  padding-bottom: 9px;
+  font-family: var(--font-display);
+  font-size: 1.48rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--et-gold-hi);
+  border-bottom: 1px solid var(--border-steel);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+h2::before {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 1.1em;
+  background: var(--et-crimson);
+  flex-shrink: 0;
+}
+
+h3 {
+  margin: 22px 0 10px;
+  font-family: var(--font-ui);
+  font-size: 1.18rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-heading);
+}
+
+h4 {
+  margin: 16px 0 8px;
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--et-gold);
+}
+
+p { margin: 0 0 14px; color: var(--text-primary); }
+p:last-child { margin-bottom: 0; }
+
+strong { color: var(--text-heading); font-weight: 600; }
+em { color: #d9d1bc; }
+
+a { color: var(--et-gold-hi); text-decoration: none; border-bottom: 1px dotted var(--et-gold-dim); }
+a:hover { color: #fff1c2; border-bottom-color: var(--et-gold-hi); }
+
+ul, ol {
+  margin: 0 0 16px;
+  padding-left: 22px;
+}
+li { margin-bottom: 7px; color: var(--text-primary); }
+li::marker { color: var(--et-gold); }
+
+/* Inline Code */
+code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--bg-inset);
+  color: var(--et-gold-hi);
+  padding: 1px 6px;
+  border: 1px solid var(--border-steel);
+  border-radius: var(--radius);
+}
+
+/* Code Blocks */
+pre {
+  margin: 14px 0 18px;
+  padding: 14px 18px;
+  background: var(--bg-void);
+  border: 1px solid var(--border-steel);
+  border-left: 3px solid var(--et-gold);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+/* ==========================================================================
+   Callouts / Field Dispatches
+   ========================================================================== */
+.callout {
+  margin: 18px 0;
+  padding: 14px 18px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-steel);
+  border-left: 4px solid var(--et-gold);
+}
+.callout.callout-crimson {
+  border-left-color: var(--et-crimson-hi);
+  background: linear-gradient(90deg, rgba(184, 34, 30, 0.12) 0%, var(--bg-inset) 50%);
+}
+.callout.callout-olive {
+  border-left-color: var(--et-olive-ok);
+  background: linear-gradient(90deg, rgba(110, 155, 82, 0.10) 0%, var(--bg-inset) 50%);
+}
+.callout-title {
+  font-family: var(--font-ui);
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--et-gold-hi);
+  margin-bottom: 6px;
+}
+.callout.callout-crimson .callout-title { color: #f27c77; }
+.callout.callout-olive .callout-title { color: #9cd47b; }
+
+/* ==========================================================================
+   Cards & Grid Layouts
+   ========================================================================== */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 16px;
+  margin: 18px 0;
+}
+
+.dossier-card {
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, var(--bg-panel-alt) 0%, var(--bg-panel) 100%);
+  border: 1px solid var(--border-steel);
+  border-top: 2px solid var(--border-bright);
+  padding: 18px 20px;
+  text-decoration: none;
+  color: inherit;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+a.dossier-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--et-gold);
+  border-top-color: var(--et-crimson-hi);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+}
+
+.card-tag {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--et-gold);
+  margin-bottom: 6px;
+}
+.dossier-card h3 {
+  margin: 0 0 8px;
+  font-size: 1.2rem;
+  color: var(--text-heading);
+}
+.dossier-card p {
+  font-size: 0.92rem;
+  color: var(--text-secondary);
+  margin-bottom: 12px;
+  flex: 1;
+}
+.card-cta {
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--et-gold-hi);
+}
+
+/* Split Comparison Grid (In-Scope / Non-Goals) */
+.two-col {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin: 14px 0;
+}
+
+/* ==========================================================================
+   Server-Browser Style Data Tables
+   ========================================================================== */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 14px 0 18px;
+  border: 1px solid var(--border-steel);
+  background: var(--bg-inset);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.91rem;
+}
+
+thead th {
+  background: linear-gradient(180deg, #272e23 0%, #1c2219 100%);
+  color: var(--et-gold-hi);
+  font-family: var(--font-ui);
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  text-align: left;
+  padding: 10px 13px;
+  border-bottom: 2px solid var(--et-crimson);
+  white-space: nowrap;
+}
+
+tbody td {
+  padding: 10px 13px;
+  border-bottom: 1px solid rgba(52, 61, 48, 0.7);
+  vertical-align: top;
+  color: var(--text-primary);
+}
+
+tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.018); }
+tbody tr:hover { background: rgba(216, 174, 72, 0.06); }
+tbody tr:last-child td { border-bottom: none; }
+
+/* Badges & Status Pills */
+.badge {
+  display: inline-block;
+  padding: 2px 7px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.badge-adopt   { background: rgba(110, 155, 82, 0.18); color: #9ed97c; border-color: #4f7738; }
+.badge-reject  { background: rgba(184, 34, 30, 0.22); color: #f28a86; border-color: #8c2320; }
+.badge-warn    { background: rgba(216, 174, 72, 0.18); color: #f0cc70; border-color: #8a6d29; }
+.badge-info    { background: rgba(82, 132, 181, 0.20); color: #8ec1f0; border-color: #3f6891; }
+.badge-neutral { background: rgba(125, 124, 110, 0.18); color: #c7c5b8; border-color: #54574d; }
+
+/* Filter Bar (for Crate Audit table) */
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.filter-btn {
+  padding: 4px 11px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-steel);
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.filter-btn:hover { border-color: var(--et-gold); color: var(--text-heading); }
+.filter-btn.active {
+  background: var(--et-crimson-dim);
+  border-color: var(--et-crimson-hi);
+  color: var(--et-gold-hi);
+}
+
+/* Architecture SVG Container */
+.diagram-box {
+  margin: 18px 0;
+  padding: 18px;
+  background: var(--bg-void);
+  border: 1px solid var(--border-steel);
+  overflow-x: auto;
+  text-align: center;
+}
+.diagram-box svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+.diagram-caption {
+  margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* Milestone Timeline Blocks */
+.milestone-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 14px 0;
+}
+.milestone-item {
+  background: var(--bg-panel-alt);
+  border: 1px solid var(--border-steel);
+  border-left: 4px solid var(--et-gold);
+  padding: 16px 20px;
+}
+.milestone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.milestone-title {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--et-gold-hi);
+}
+.milestone-sub {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+/* Page Footer Navigation */
+.page-nav {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 34px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border-steel);
+}
+.page-nav a {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 18px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border-steel);
+  min-width: 180px;
+  text-decoration: none;
+}
+.page-nav a:hover { border-color: var(--et-gold); background: var(--bg-panel-alt); }
+.page-nav .dir {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+.page-nav .dest {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--et-gold-hi);
+}
+.page-nav .next { text-align: right; margin-left: auto; }
+
+.doc-footer {
+  margin-top: 28px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  letter-spacing: 0.05em;
+}
+
+/* ==========================================================================
+   Quake / W:ET Drop-Down Console Overlay (~)
+   ========================================================================== */
+.et-console {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 320px;
+  z-index: 250;
+  background: rgba(13, 17, 12, 0.96);
+  border-bottom: 3px solid var(--et-crimson);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.85);
+  transform: translateY(-105%);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  font-size: 0.84rem;
+}
+.et-console.open { transform: translateY(0); }
+
+.et-console-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 14px;
+  background: #1a2018;
+  border-bottom: 1px solid var(--border-steel);
+  font-size: 0.74rem;
+  color: var(--et-gold);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.et-console-close {
+  background: none;
+  border: 1px solid var(--border-steel);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.et-console-close:hover { border-color: var(--et-crimson-hi); color: var(--text-heading); }
+
+.et-console-log {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 16px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+.et-console-log .q1 { color: var(--q-red); }
+.et-console-log .q2 { color: var(--q-green); }
+.et-console-log .q3 { color: var(--q-yellow); }
+.et-console-log .q4 { color: var(--q-blue); }
+.et-console-log .q7 { color: var(--q-white); }
+
+.et-console-input-row {
+  display: flex;
+  align-items: center;
+  padding: 8px 16px;
+  background: #0a0d09;
+  border-top: 1px solid var(--border-steel);
+  gap: 8px;
+}
+.et-console-prompt { color: var(--et-gold); font-weight: 700; }
+.et-console-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-heading);
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+}
+
+/* ==========================================================================
+   Responsive Design
+   ========================================================================== */
+@media (max-width: 960px) {
+  .menu-toggle { display: inline-flex; }
+  .hud-pill { display: none; }
+  .sidebar {
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+  }
+  .sidebar.open { transform: translateX(0); }
+  .main {
+    margin-left: 0;
+    padding: 24px 18px 56px;
+  }
+  .section-panel { padding: 18px 18px; }
+  .doc-hero { padding: 20px 18px; }
+}
+
+@media print {
+  .topbar, .sidebar, .et-console, .page-nav, .filter-bar { display: none !important; }
+  .main { margin: 0; padding: 0; }
+  body { background: #fff; color: #111; }
+  .section-panel, .doc-hero { box-shadow: none; border-color: #999; background: #fff; }
+}
+/* ==========================================================================
+   Self-Contained Single-File Dossier View Switching (Progressive Enhancement)
+   ========================================================================== */
+.dossier-view {
+  margin-bottom: 56px;
+}
+.js-tabbed .dossier-view {
+  display: none;
+  margin-bottom: 0;
+}
+.js-tabbed .dossier-view.active {
+  display: block;
+}
+.nojs-banner {
+  margin-bottom: 18px;
+  padding: 10px 14px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-steel);
+  border-left: 3px solid var(--et-gold);
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+.js-tabbed .nojs-banner {
+  display: none;
+}
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button type="button" class="menu-toggle" id="menu-toggle">☰ Menu</button>
+      <a href="#view-overview" data-goto="overview" class="brand">
+        <div class="brand-emblem">ET</div>
+        <div class="brand-text">
+          <div class="brand-title">ET<span>GOLD</span></div>
+          <div class="brand-sub">Wolfenstein: Enemy Territory // Rust + Bevy</div>
+        </div>
+      </a>
+    </div>
+    <div class="topbar-right">
+      <span class="hud-pill"><span class="dot"></span> Protocol 84 // Bevy 0.20.1</span>
+      <button type="button" class="console-btn" id="console-toggle">Console <kbd>~</kbd></button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <div>
+        <div class="sidebar-section-title">Field Dossier</div>
+        <ul class="nav-list">
+          <li><a href="#view-overview" data-goto="overview" class="active"><span class="nav-num">00</span> Dossier Overview</a></li>
+          <li><a href="#view-mission" data-goto="mission"><span class="nav-num">01</span> Mission Statement</a></li>
+          <li><a href="#view-guidelines" data-goto="guidelines"><span class="nav-num">02</span> Design Guidelines</a></li>
+          <li><a href="#view-product" data-goto="product"><span class="nav-num">03</span> Product Spec</a></li>
+          <li><a href="#view-technical" data-goto="technical"><span class="nav-num">04</span> Technical Spec</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">On This Page</div>
+        <ul class="toc-list" id="toc-list"></ul>
+      </div>
+
+      <div class="telemetry-box">
+        <div class="t-head">CLIENT TELEMETRY</div>
+        <div class="telemetry-row"><span>DOSSIER</span><strong id="telemetry-dossier">00 // OVERVIEW</strong></div>
+        <div class="telemetry-row"><span>ENGINE</span><strong>BEVY 0.20.1</strong></div>
+        <div class="telemetry-row"><span>PROTOCOL</span><strong>84 (ET:LEGACY)</strong></div>
+        <div class="telemetry-row"><span>PHYSICS</span><strong>BG_PMOVE</strong></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="content-wrap">
+        <div class="nojs-banner">
+          STATIC PREVIEW MODE — All 5 ETGold dossiers are displayed below in sequence. Use the sidebar links to jump between sections.
+        </div>
+
+        <article class="dossier-view active" id="view-overview" data-dossier="overview" data-telemetry="00 // OVERVIEW">
+<section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">FIELD MANUAL</span>
+            <span>DOSSIER 00 // PROJECT OVERVIEW</span>
+          </div>
+          <h1>ETGold — Modern Wolfenstein: Enemy Territory Client</h1>
+          <p class="lead">
+            A clean-architecture Wolfenstein: Enemy Territory game client built in <strong>Rust</strong> and
+            <strong>Bevy</strong>, engineered for wire-exact and physics-exact compatibility with real
+            Protocol 84 Enemy Territory &amp; ET:Legacy dedicated servers.
+          </p>
+          <div class="hero-meta">
+            <span>TARGET SERVERS: <strong>ET:Legacy &amp; ET 2.60b (etmain)</strong></span>
+            <span>TOOLCHAIN: <strong>Rust 1.100 / Bevy 0.20.1</strong></span>
+            <span>VISUALS: <strong>Hybrid PBR + CSM + bevy_hanabi VFX</strong></span>
+            <span>AUDIO: <strong>bevy_seedling (Firewheel)</strong></span>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="documentation-suite">Documentation Suite</h2>
+          <p>
+            Select a dossier below to review the project mission, engineering principles, non-technical
+            product experience, or complete technical specification. Press <code>~</code> at any time
+            to open the classic drop-down console.
+          </p>
+
+          <div class="card-grid">
+            <a class="dossier-card" href="#view-mission" data-goto="mission">
+              <div class="card-tag">Dossier 01 // Purpose &amp; Scope</div>
+              <h3>Mission Statement</h3>
+              <p>Why ETGold exists, our five core values, explicit v1.0 scope boundaries, and GPLv3 / asset clean-room posture.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+
+            <a class="dossier-card" href="#view-guidelines" data-goto="guidelines">
+              <div class="card-tag">Dossier 02 // Engineering Rules</div>
+              <h3>Design Guidelines</h3>
+              <p>Pure-Rust crate separation, native Z-up coordinate discipline, wire &amp; physics fidelity rules, FPS targets, and automated <code>etlded</code> verification gates.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+
+            <a class="dossier-card" href="#view-product" data-goto="product">
+              <div class="card-tag">Dossier 03 // Player Experience</div>
+              <h3>Product Specification</h3>
+              <p>Non-technical product vision covering user personas, end-to-end player journeys, release milestones, and v1.0 quality standards.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+
+            <a class="dossier-card" href="#view-technical" data-goto="technical">
+              <div class="card-tag">Dossier 04 // Architecture &amp; Crates</div>
+              <h3>Technical Specification</h3>
+              <p>Workspace architecture, verified Rust/Bevy 0.20 crate audit, Protocol 84 networking, IBSP v47 / Q3 shader rendering, <code>bg_pmove</code> physics, and risk register.</p>
+              <div class="card-cta">Open Dossier →</div>
+            </a>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="vision-in-brief">Vision in Brief</h2>
+          <div class="two-col">
+            <div class="callout callout-olive">
+              <div class="callout-title">True Server Compatibility</div>
+              <p>Connect seamlessly to live <strong>ET:Legacy</strong> and vanilla <code>etmain</code> servers over standard UDP Protocol 84, passing <code>sv_pure 1</code> checks and matching server physics.</p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Modern Lighting, Graphics &amp; Effects (v1.0)</div>
+              <p>Hybrid PBR + baked lightmap lighting, real-time directional sun shadows, dynamic combat lights, upgraded reflective water, <code>bevy_hanabi</code> GPU particles, and HDR post-processing—plus an instant <strong>Competitive/Classic</strong> preset.</p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Modern Engine Foundation</div>
+              <p>Built on Rust and Bevy 0.20+ with modern <code>wgpu</code> graphics (Vulkan/DX12/Metal), crisp Firewheel spatial audio, native HiDPI UI, and Linux/Windows/Apple Silicon support.</p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Faithful Feel, Zero Compromises</div>
+              <p>Preserves W:ET's unmistakable strafe-jumping, leaning, recoil, and competitive responsiveness—never approximating movement with generic rigid-body engines.</p>
+            </div>
+            <div class="callout callout-crimson">
+              <div class="callout-title">Modular &amp; Headlessly Testable</div>
+              <p>Decoupled pure-Rust crates for VFS, IBSP v47, models, Q3 shaders, Protocol 84 netcode, and <code>bg_pmove</code> so every subsystem can be fuzzed and verified against <code>etlded</code>.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="legal-notice">Legal &amp; Asset Notice</h2>
+          <div class="callout callout-crimson">
+            <div class="callout-title">No Proprietary Game Assets Distributed</div>
+            <p>
+              ETGold is an independent open-source client implementation and <strong>does not bundle or
+              distribute any copyrighted Wolfenstein: Enemy Territory assets</strong> (such as
+              <code>pak0.pk3</code>, <code>pak1.pk3</code>, or <code>pak2.pk3</code>). Players must
+              provide their own legally obtained W:ET / ET:Legacy data files.
+            </p>
+          </div>
+        </section>
+
+        <nav class="page-nav">
+          <a href="#view-mission" data-goto="mission" class="next">
+            <span class="dir">Next Dossier →</span>
+            <span class="dest">01 // Mission Statement</span>
+          </a>
+        </nav>
+        </article>
+        <article class="dossier-view" id="view-mission" data-dossier="mission" data-telemetry="01 // MISSION">
+<section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">DIRECTIVE</span>
+            <span>DOSSIER 01 // MISSION STATEMENT</span>
+          </div>
+          <h1>Mission Statement</h1>
+          <p class="lead">
+            Bring Wolfenstein: Enemy Territory into the modern era with a safe, fast, cross-platform
+            client built in Rust and Bevy that plays faithfully on live Enemy Territory servers.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="mission">Mission</h2>
+          <div class="callout callout-crimson">
+            <div class="callout-title">Primary Objective</div>
+            <p>
+              <strong>Bring Wolfenstein: Enemy Territory into the modern era with a safe, fast,
+              cross-platform client built in Rust and Bevy that plays faithfully on live Enemy Territory servers.</strong>
+            </p>
+          </div>
+          <p>
+            Wolfenstein: Enemy Territory remains one of the finest team-based objective shooters ever
+            created—celebrated for its class synergy, tight movement mechanics, objective flow, and
+            community-run servers. Yet the original id Tech 3 client codebase is over two decades old,
+            written in legacy C with aging OpenGL pipelines, fragile memory safety, and brittle platform
+            support on modern operating systems and architectures.
+          </p>
+          <p>
+            ETGold exists to preserve everything players love about Enemy Territory while rebuilding
+            the client foundation from the ground up for the next twenty years.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="vision">Vision</h2>
+          <p>
+            A player on a modern Linux desktop, Windows gaming rig, or Apple Silicon Mac should be able
+            to launch ETGold, point it at their W:ET data directory, browse live servers, click join,
+            and immediately drop into <em>Oasis</em>, <em>Gold Rush</em>, or <em>Supply Depot</em> at
+            locked high frame rates—with crisp modern rendering, authentic strafe-jump physics, clear
+            spatial audio, and zero friction.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="core-values">Core Values</h2>
+          <ol>
+            <li>
+              <strong>Gameplay Feel Is Sacred</strong> — Movement, trick-jumping, weapon timing, hit
+              registration feedback, and camera responsiveness must feel indistinguishable from a
+              well-tuned ET client. Modernized visuals elevate immersion and atmosphere without ever obscuring player silhouettes or breaking competitive sightlines.
+            </li>
+            <li>
+              <strong>Real Server Compatibility First</strong> — ETGold is not a single-player tribute
+              or a separate incompatible game. Compatibility with real Protocol 84 servers (starting
+              with <code>etmain</code> and <code>ET:Legacy</code>) is the primary measure of progress at every milestone.
+            </li>
+            <li>
+              <strong>Modernized Visuals &amp; Atmosphere Out of the Box</strong> — From the initial v1.0 release, ETGold breathes new life into classic W:ET maps using Bevy's <code>wgpu</code> renderer—combining original baked lightmaps with real-time dynamic lighting and shadows, material-aware PBR surface response, upgraded water and atmospheric fog, GPU-accelerated particles/explosions, and subtle HDR post-processing—while providing a clean Classic/Competitive preset for purists.
+            </li>
+            <li>
+              <strong>Modernity Without Bloat</strong> — Leverage Rust's memory safety and Bevy's
+              modular ECS and <code>wgpu</code> renderer to deliver fast startup, crash resilience,
+              modern Vulkan/DX12/Metal graphics, and native HiDPI UI—while keeping the binary lean and responsive.
+            </li>
+            <li>
+              <strong>Transparent, Testable Engineering</strong> — Every legacy quirk—adaptive Huffman
+              bitstreams, <code>sv_pure</code> checksum ordering, BSP brush epsilon values,
+              <code>pmove_fixed</code> rounding—is documented, isolated in pure-Rust crates, and verified
+              with automated tests against a real dedicated server (<code>etlded</code>).
+            </li>
+            <li>
+              <strong>Respect for the Community &amp; Ecosystem</strong> — ETGold complements—rather
+              than fragments—the existing W:ET and ET:Legacy communities. We honor existing <code>.cfg</code>
+              conventions, server browser standards, and map/asset formats so players and server admins
+              do not have to choose between worlds.
+            </li>
+          </ol>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="strategic-scope">Strategic Scope &amp; Non-Goals</h2>
+          <div class="two-col">
+            <div class="callout callout-olive">
+              <div class="callout-title">In Scope</div>
+              <ul>
+                <li>Full Protocol 84 UDP client compatible with ET 2.60b and ET:Legacy dedicated servers (<code>etmain</code> and <code>legacy</code> mods).</li>
+                <li>Complete asset pipeline for W:ET <code>.pk3</code> archives, IBSP v47 maps, <code>.md3</code>/<code>.mds</code>/<code>.mdm</code>/<code>.mdx</code>/<code>.tag</code> models, Q3 <code>.shader</code> scripts, and <code>.wav</code>/<code>.ogg</code> audio.</li>
+                <li><strong>Upgraded v1.0 Lighting, Graphics &amp; Effects:</strong> Hybrid PBR + baked lightmap lighting, real-time dynamic shadows and weapon/explosion lights, enhanced water/atmosphere/weather, GPU-accelerated particles and soft smoke/fire effects, HDR tonemapping/bloom/SSAO, and a Competitive/Classic preset toggle.</li>
+                <li>Exact client-side BSP collision and <code>bg_pmove</code> prediction matching server physics.</li>
+                <li>Modern Bevy UI (server browser, HUD, limbo menu, scoreboard, command map, drop-down console) with familiar W:ET ergonomics.</li>
+                <li>Clean architectural boundaries leaving room for an optional native <code>cgame</code> FFI bridge in the future.</li>
+              </ul>
+            </div>
+
+            <div class="callout callout-crimson">
+              <div class="callout-title">Explicit Non-Goals (Through v1.0)</div>
+              <ul>
+                <li><strong>Not a Server Replacement:</strong> Existing <code>etlded</code> servers already run reliably and serve as our compatibility oracle.</li>
+                <li><strong>Not Shipping Game Assets:</strong> ETGold will never bundle or redistribute original W:ET <code>.pk3</code> files.</li>
+                <li><strong>No Generic Physics Substitutes:</strong> We will not approximate ET movement using Rapier, Avian, or arbitrary rigid-body engines.</li>
+                <li><strong>No PunkBuster Support:</strong> Officially discontinued for W:ET for years and will not be implemented.</li>
+                <li><strong>No Closed-Source Mod Reverse-Engineering in v1.0:</strong> Mods like ETPro or Jaymod are out of scope for the pure-Rust core.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="licensing-posture">Licensing &amp; Clean-Room Posture</h2>
+          <p>
+            Wolfenstein: Enemy Territory and ET:Legacy source code are licensed under <strong>GPLv3</strong>
+            (with id Tech 3 heritage under GPLv2/GPLv3).
+          </p>
+          <ul>
+            <li><strong>Repository License:</strong> Because implementing bit-exact Protocol 84 Huffman tables, <code>entityState_t</code> netfields, and <code>bg_pmove</code> math benefits directly from consulting ET:Legacy's GPLv3 source code, ETGold should adopt <strong>GPL-3.0-or-later</strong> for the client application (or strictly separate clean-room permissively licensed format crates from GPLv3 protocol/gameplay crates).</li>
+            <li><strong>Zero Proprietary Assets:</strong> All test fixtures committed to the repository must be minimal, synthetic, or permissively licensed—never extracted from retail W:ET <code>.pk3</code> files.</li>
+            <li><strong>Dependency Hygiene:</strong> Avoid incompatible copyleft dependencies in core sub-crates (for example, do not pull AGPL crates into core libraries).</li>
+          </ul>
+        </section>
+
+        <nav class="page-nav">
+          <a href="#view-overview" data-goto="overview">
+            <span class="dir">← Previous</span>
+            <span class="dest">00 // Dossier Overview</span>
+          </a>
+          <a href="#view-guidelines" data-goto="guidelines" class="next">
+            <span class="dir">Next Dossier →</span>
+            <span class="dest">02 // Design Guidelines</span>
+          </a>
+        </nav>
+        </article>
+        <article class="dossier-view" id="view-guidelines" data-dossier="guidelines" data-telemetry="02 // GUIDELINES">
+<section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">STANDARD OPERATING PROCEDURE</span>
+            <span>DOSSIER 02 // DESIGN GUIDELINES</span>
+          </div>
+          <h1>Design Guidelines</h1>
+          <p class="lead">
+            The engineering, architectural, rendering, performance, and verification principles
+            that govern every crate, ECS system, and pull request in ETGold.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="architectural-principles">1. Architectural Principles</h2>
+
+          <h3 id="separate-protocol-from-bevy">1.1 Separate Protocol &amp; Data Formats from Bevy</h3>
+          <p>
+            Core domain logic <strong>must live in pure-Rust, Bevy-agnostic library crates</strong>
+            (<code>etgold-vfs</code>, <code>etgold-bsp</code>, <code>etgold-models</code>,
+            <code>etgold-shader</code>, <code>etgold-net</code>, <code>etgold-physics</code>,
+            <code>etgold-cvar</code>).
+          </p>
+          <ul>
+            <li><strong>Why:</strong> Pure-Rust crates compile in seconds, run headless unit/property/fuzz tests without a GPU or window, and insulate core code from churn across Bevy minor releases (e.g., Bevy 0.20 → 0.21).</li>
+            <li><strong>Rule:</strong> Only <code>etgold-client</code> (and dedicated rendering/audio bridge crates) may depend on <code>bevy</code>.</li>
+          </ul>
+
+          <h3 id="engine-game-boundary">1.2 Preserve an Engine / Game-Logic Boundary</h3>
+          <p>
+            Even though v1.0 implements <code>cgame</code> logic in pure Rust, keep a strict trait boundary between:
+          </p>
+          <ul>
+            <li><strong>Client Engine Services:</strong> Networking, snapshots, VFS, clipmap tracing, renderer scene submission, audio, input, and cvars.</li>
+            <li><strong>Game Logic (<code>cgame</code>):</strong> Interpreting <code>entityState_t</code>, entity events, weapons, prediction tweaks, and HUD layout.</li>
+          </ul>
+          <p>
+            This cleanly separates <code>etmain</code> vs. <code>ET:Legacy</code> mod differences and keeps the door open for an optional native <code>cgame</code> FFI bridge later without rewriting the engine.
+          </p>
+
+          <h3 id="data-driven-ecs">1.3 Data-Driven ECS Over Deep Inheritance</h3>
+          <ul>
+            <li>Represent world entities (players, projectiles, constructibles, brush movers, pickups, emitters) as composable ECS entities keyed by their server <code>entity_num</code> (<code>0..1024</code>).</li>
+            <li>Keep network state (<code>SnapshotEntityState</code>), interpolated render state (<code>InterpolatedTransform</code>), and visual assets (<code>Mesh3d</code>, <code>Material</code>) as distinct components updated in deterministic Bevy schedules (<code>PreUpdate</code>, <code>FixedUpdate</code>, <code>Update</code>, <code>PostUpdate</code>).</li>
+            <li>Never mix raw socket I/O with rendering or UI systems. Network I/O runs on a dedicated non-blocking worker or <code>PreUpdate</code> polling stage communicating via typed channels/messages.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="fidelity-compatibility">2. Fidelity &amp; Compatibility Rules</h2>
+
+          <h3 id="bit-exact-wire">2.1 Bit-Exact Wire Compatibility</h3>
+          <p>When interacting with real W:ET servers, "close enough" fails immediately with disconnects or corrupt snapshots.</p>
+          <ul>
+            <li><strong>Huffman &amp; Bitstream:</strong> Bit ordering (LSB-first), NYT adaptive tree updates, and static frequency initialization must match ET:Legacy <code>msg.c</code> bit-for-bit.</li>
+            <li><strong>Netfields:</strong> <code>entityState_t</code> and <code>playerState_t</code> field tables, bit widths (including negative values for float/int special cases), and ordering must match Protocol <code>84</code> (+ ET:Legacy extensions when negotiated).</li>
+            <li><strong>Pure Server Checksums (<code>sv_pure 1</code>):</strong> PK3 search precedence (<code>fs_game</code> over <code>etmain</code>, reverse-alphabetical PK3 ordering) and MD4/CRC32 manifest generation must match <code>qcommon/files.c</code>.</li>
+          </ul>
+
+          <h3 id="exact-physics">2.2 Exact Movement Physics (<code>bg_pmove</code>)</h3>
+          <ul>
+            <li><strong>No Generic Rigid-Body Substitutes:</strong> Player movement, jumping, crouching, proning, ladder climbing, swimming, step-sliding, and knockback must execute an exact Rust port of <code>bg_pmove</code> against the BSP clipmap (<code>CM_BoxTrace</code> / <code>CM_PointContents</code>).</li>
+            <li><strong>Numeric Fidelity:</strong> Use <code>f32</code> matching C <code>float</code> precision, replicate <code>SnapVector</code> integer velocity rounding, and respect <code>pmove_fixed</code> / <code>pmove_msec</code> (<code>8ms</code> = 125 Hz default) for sub-millimeter prediction accuracy.</li>
+          </ul>
+
+          <div class="callout callout-crimson">
+            <div class="callout-title">Golden Rule // Coordinate System Discipline</div>
+            <p>
+              id Tech 3 uses <strong>right-handed Z-up</strong> (<code>+X</code> East, <code>+Y</code> North, <code>+Z</code> Up),
+              while Bevy uses <strong>right-handed Y-up</strong> (<code>+X</code> Right, <code>+Y</code> Up, <code>-Z</code> Forward).
+              Keep <strong>all</strong> networking, BSP clipmap traces, <code>bg_pmove</code> physics, and <code>cgame</code> logic
+              strictly in <strong>native id Tech 3 Z-up Quake units</strong>. Perform the single basis transform strictly
+              at the rendering and spatial-audio boundary.
+            </p>
+          </div>
+
+          <h3 id="graceful-degradation">2.3 Graceful Degradation for Unknown Assets &amp; Mods</h3>
+          <ul>
+            <li><strong>Never panic on malformed assets:</strong> Missing textures render as a clear checkerboard fallback; unknown shader keywords log a single deduplicated warning; corrupted models fall back to a debug placeholder rather than crashing mid-match.</li>
+            <li><strong>Case-Insensitive VFS Lookups:</strong> Normalize all VFS paths to lowercase forward-slash canonical keys to match W:ET's Windows-heritage asset lookups.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="rendering-visuals">3. Rendering, Lighting &amp; Effects Guidelines</h2>
+          <h3 id="faithful-first">3.1 Modernized Visuals by Default, Competitive Clarity Always</h3>
+          <p>
+            ETGold ships <strong>improved lighting, graphics, and effects as the default v1.0 experience</strong>—making classic stock and custom W:ET maps look crisp, atmospheric, and alive on modern GPUs without requiring modified server assets:
+          </p>
+          <ul>
+            <li><strong>Hybrid Lighting:</strong> Preserve the warmth and bounce of original baked BSP lightmaps while layering real-time directional sun shadows, dynamic point lights (muzzle flashes, explosions, flamethrowers, burning tanks, torches), and SSAO for depth.</li>
+            <li><strong>Material-Aware PBR Augmentation:</strong> Automatically enrich stock textures using <code>.shader</code> <code>surfaceparm</code> metadata (metal, wood, stone, snow, glass, water) and subtle procedural normal/roughness estimation—plus seamless support for optional community HD/PBR override packs.</li>
+            <li><strong>Modern Effects Without Visual Noise:</strong> Upgrade explosions, artillery strikes, tracers, embers, muzzle flashes, water, weather, and soft depth-blended smoke using GPU-accelerated particles—tuned so Covert Ops smoke screens match server gameplay opacity/radius and never blind players unfairly.</li>
+            <li><strong>Instant Competitive / Classic Preset:</strong> Provide a one-click <code>Competitive / Classic</code> preset (<code>r_visualPreset classic</code>) that disables bloom, SSAO, extra dynamic shadows, and heavy post-processing for classic readability and maximum FPS.</li>
+          </ul>
+
+          <h3 id="shader-hygiene">3.2 Shader Compilation &amp; VFX Hygiene</h3>
+          <ul>
+            <li>Parse <code>.shader</code> scripts into an inspectable AST and compiled <code>ShaderProgram</code> IR before generating or configuring Bevy <code>Material</code> pipelines.</li>
+            <li>Batch static BSP geometry by <code>(shader, lightmap_index)</code> so draw calls stay low (target <strong>&lt; 350 draw calls</strong> on stock maps like <code>oasis</code> and <code>goldrush</code> even with cascaded shadow passes).</li>
+            <li>Respect BSP PVS (Potentially Visible Set) cluster culling alongside Bevy's frustum culling.</li>
+            <li>Pool dynamic lights and GPU particle emitters (<code>bevy_hanabi</code>) with strict per-frame budgets so massive artillery barrages never cause frame-time spikes.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="performance-standards">4. Performance &amp; Responsiveness Standards</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Metric</th>
+                  <th>Target</th>
+                  <th>Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Frame Rate (Enhanced Default)</strong></td>
+                  <td><span class="badge badge-adopt">≥ 144 FPS</span></td>
+                  <td>1080p, mid-range GPU; hybrid PBR/lightmaps, dynamic shadows, SSAO, HDR bloom, GPU particles</td>
+                </tr>
+                <tr>
+                  <td><strong>Frame Rate (Competitive / Classic)</strong></td>
+                  <td><span class="badge badge-adopt">≥ 250 FPS</span></td>
+                  <td>1080p, mid-range GPU; stripped-back esports preset with zero GC pauses</td>
+                </tr>
+                <tr>
+                  <td><strong>Frame Time P99</strong></td>
+                  <td><span class="badge badge-adopt">&lt; 7 ms / &lt; 4.5 ms</span></td>
+                  <td>Enhanced / Competitive respectively; avoid per-frame heap allocations in hot loops</td>
+                </tr>
+                <tr>
+                  <td><strong>Input-to-Photon Latency</strong></td>
+                  <td><span class="badge badge-info">Minimal</span></td>
+                  <td>Raw mouse input &amp; immediate client prediction decoupled from 20–40 Hz snapshots</td>
+                </tr>
+                <tr>
+                  <td><strong>Map Load Time</strong></td>
+                  <td><span class="badge badge-warn">&lt; 2.5 seconds</span></td>
+                  <td>Stock maps (<code>oasis</code>, <code>goldrush</code>); parallelize decode, procedural normal gen &amp; meshing on Bevy task pools</td>
+                </tr>
+                <tr>
+                  <td><strong>Cold Startup</strong></td>
+                  <td><span class="badge badge-adopt">&lt; 1.5 seconds</span></td>
+                  <td>To main menu; index <code>.pk3</code> headers only and lazy-load assets on demand</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="ux-configuration">5. UX &amp; Configuration Guidelines</h2>
+          <ul>
+            <li><strong>Honor Muscle Memory:</strong> Support classic W:ET keybinds (<code>WASD</code>, <code>Q</code>/<code>E</code> lean, <code>L</code> limbo menu, <code>Tab</code> scoreboard, <code>~</code> console, <code>V</code> quick-chat) and import core bindings/settings from existing <code>etconfig.cfg</code> files.</li>
+            <li><strong>First-Class Console:</strong> Drop-down console (<code>~</code>) supports cvar inspection, command history, tab-completion, and colored Quake text (<code>^1</code>–<code>^9</code>, <code>^a</code>–<code>^z</code>).</li>
+            <li><strong>Actionable Errors:</strong> Connection failures (pure server mismatch, wrong protocol, server full, missing <code>.pk3</code>, download timeout) must display plain-English diagnostics instead of opaque engine codes.</li>
+          </ul>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="dependency-safety-testing">6. Dependency, Safety &amp; Testing Guidelines</h2>
+
+          <h3 id="dependency-policy">6.1 Crate Dependency Policy</h3>
+          <ul>
+            <li>Prefer small, actively maintained, Bevy-0.20-compatible crates with permissive licenses (<code>MIT</code> / <code>Apache-2.0</code> / <code>BSD</code> / <code>ISC</code>).</li>
+            <li>Reject unmaintained crates with format gaps (e.g., IBSP v46-only parsers) or incompatible licenses (e.g., AGPL).</li>
+            <li>Confine <code>unsafe</code> strictly to audited boundaries (e.g., <code>bytemuck</code> casts or optional future <code>libloading</code> FFI), with mandatory <code>// SAFETY:</code> comments on every block.</li>
+          </ul>
+
+          <h3 id="testing-strategy">6.2 Testing &amp; Verification Strategy</h3>
+          <ol>
+            <li><strong>Unit &amp; Golden-Vector Tests:</strong> Huffman compress/decompress roundtrips, Netchan fragmentation/reordering, <code>InfoString</code> parsing, Q3 <code>.shader</code> edge cases, MD4 pure checksums.</li>
+            <li><strong>Fuzzing / Robustness:</strong> Fuzz binary parsers (<code>.bsp</code>, <code>.md3</code>, <code>.mdm</code>/<code>.mdx</code>, <code>.shader</code>, incoming UDP packets) so untrusted server data can never panic or trigger OOM.</li>
+            <li><strong>Differential Physics Tests:</strong> Record player inputs and positions from a real <code>etlded</code> server and verify <code>etgold-physics</code> reproduces the exact trajectory within <code>0.01</code> Quake units.</li>
+            <li><strong>Live <code>etlded</code> Integration Harness:</strong> Headless automated test that spins up a local <code>etlded</code> server, completes challenge → connect → gamestate → snapshot handshake, spawns into a team, sends <code>usercmd_t</code> inputs, and asserts zero prediction desyncs or disconnects.</li>
+          </ol>
+
+          <h3 id="code-quality-gates">6.3 Code Quality Gates</h3>
+          <pre><code>cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace</code></pre>
+          <p>Use structured logging via <code>tracing</code> (targets like <code>etgold::net</code>, <code>etgold::bsp</code>, <code>etgold::pmove</code>) rather than <code>println!</code>.</p>
+        </section>
+
+        <nav class="page-nav">
+          <a href="#view-mission" data-goto="mission">
+            <span class="dir">← Previous</span>
+            <span class="dest">01 // Mission Statement</span>
+          </a>
+          <a href="#view-product" data-goto="product" class="next">
+            <span class="dir">Next Dossier →</span>
+            <span class="dest">03 // Product Spec</span>
+          </a>
+        </nav>
+        </article>
+        <article class="dossier-view" id="view-product" data-dossier="product" data-telemetry="03 // PRODUCT">
+<section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">CAMPAIGN BRIEFING</span>
+            <span>DOSSIER 03 // PRODUCT SPECIFICATION (NON-TECHNICAL)</span>
+          </div>
+          <h1>Product Specification</h1>
+          <p class="lead">
+            The player-focused vision for ETGold: who it serves, how it feels from first launch through
+            a full three-map campaign, and the quality bar required for v1.0 release.
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="executive-summary">1. Executive Summary</h2>
+          <p>
+            <strong>ETGold</strong> is a modern game client for <strong>Wolfenstein: Enemy Territory (W:ET)</strong>
+            that lets players join and compete on real, existing Enemy Territory servers with
+            <strong>revitalized modern lighting, graphics, and visual effects</strong>, alongside the
+            stability and hardware support expected of a modern desktop game.
+          </p>
+          <p>
+            Players keep everything that makes Enemy Territory timeless—its six iconic stock maps, five
+            distinct classes, objective-driven teamplay, tight movement, and community-hosted servers—while
+            experiencing classic battlefields upgraded with crisp dynamic lighting and shadows, richer
+            materials, realistic water and weather, and dramatic GPU-driven explosions and combat effects
+            (plus an instant Classic/Competitive preset for purists).
+          </p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="problem-statement">2. Problem Statement</h2>
+          <p>
+            Wolfenstein: Enemy Territory is still played daily by a dedicated global community, largely
+            kept alive by ET:Legacy. Yet playing W:ET today introduces friction for both veterans and newcomers:
+          </p>
+          <ul>
+            <li><strong>Modern Display &amp; OS Friction:</strong> Crisp scaling on 4K/ultrawide monitors, Wayland on Linux, and native Apple Silicon macOS support remain awkward in legacy C/OpenGL clients.</li>
+            <li><strong>Setup &amp; Server Discovery:</strong> Configuring custom downloads, navigating dated menus, and diagnosing why a server rejected a connection can feel opaque.</li>
+            <li><strong>Long-Term Maintainability:</strong> Maintaining a 25-year-old engine makes adding modern quality-of-life features (clean audio mixing, crisp customizable HUDs, reliable crash recovery) slow and error-prone.</li>
+          </ul>
+          <p>ETGold solves this by offering a clean, modern client that speaks the exact language of existing Enemy Territory servers.</p>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="target-audience">3. Target Audience &amp; Personas</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Persona</th>
+                  <th>Profile</th>
+                  <th>Primary Needs</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Returning Veteran</strong></td>
+                  <td>Played W:ET years ago; wants to hop into <em>Oasis</em> or <em>Gold Rush</em> on a weekend without spending an hour fixing configs.</td>
+                  <td>Fast setup, familiar controls and <code>etconfig.cfg</code> feel, authentic strafe-jumping and gunplay, easy server browser.</td>
+                </tr>
+                <tr>
+                  <td><strong>Active ET:Legacy Regular</strong></td>
+                  <td>Plays regularly on public <code>etmain</code> and <code>legacy</code> servers; cares deeply about FPS, responsiveness, and readability.</td>
+                  <td>Locked high frame rate, zero rubberbanding, crisp player silhouettes, full class/HUD/limbo/fireteam support, reliable console tools.</td>
+                </tr>
+                <tr>
+                  <td><strong>Modern OS / Hardware Player</strong></td>
+                  <td>Uses modern Linux (Wayland), Windows 11 with ultrawide/HiDPI monitors, or Apple Silicon macOS.</td>
+                  <td>Native build, smooth borderless fullscreen, clean HiDPI text/HUD scaling, reliable spatial audio out of the box.</td>
+                </tr>
+                <tr>
+                  <td><strong>Community Server Admin</strong></td>
+                  <td>Runs an ET:Legacy server with custom map rotations.</td>
+                  <td>Confidence that ETGold players respect pure server rules, download custom maps smoothly over HTTP, and behave identically to standard clients.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="player-journeys">4. Core Player Journeys</h2>
+
+          <h3 id="journey-first-launch">Journey 1: First Launch &amp; Game Data Setup</h3>
+          <ol>
+            <li>Player downloads and launches ETGold.</li>
+            <li>On first run, ETGold automatically checks standard Wolfenstein: Enemy Territory / ET:Legacy install paths on the system.</li>
+            <li>If data files (<code>pak0.pk3</code>, <code>pak1.pk3</code>, <code>pak2.pk3</code>) are found, ETGold validates them and opens straight to the main menu.</li>
+            <li>If not found, ETGold displays a clear setup wizard explaining how to select an existing W:ET/ET:Legacy folder (or where to obtain the free official game assets).</li>
+          </ol>
+
+          <h3 id="journey-server-browser">Journey 2: Finding &amp; Joining a Server</h3>
+          <ol>
+            <li>Player opens the <strong>Server Browser</strong> from the main menu.</li>
+            <li>ETGold queries the master server list and displays live servers with ping, player count (bots vs. humans separated where reported), map name, mod type (<code>etmain</code>, <code>legacy</code>, etc.), and compatibility badge.</li>
+            <li>Player filters by compatible servers, sorts by ping or population, and clicks <strong>Join</strong> (or enters an IP via <strong>Direct Connect</strong> / console <code>/connect</code>).</li>
+            <li>If the server uses custom maps or asset packs, ETGold displays a clean download progress bar (speed, ETA, filename) and automatically joins once ready.</li>
+          </ol>
+
+          <h3 id="journey-full-match">Journey 3: Playing a Full Match</h3>
+          <ol>
+            <li>Player lands in the <strong>Limbo Menu</strong> to choose Axis or Allies, pick a class (Soldier, Medic, Engineer, Field Ops, Covert Ops), select primary weapons, and choose a spawn point on the interactive <strong>Command Map</strong>.</li>
+            <li>Player spawns with immediate, snappy movement, authentic weapon recoil/reloads, class abilities (medpacks, ammo packs, pliers/dynamite, artillery/airstrike, disguise/satchel), and clear objective updates.</li>
+            <li>During play, the HUD clearly presents health, stamina, ammo, charge bar, compass/minimap, kill feed, objective timers, and team chat / voice-chat (<code>vsay</code>) cues.</li>
+            <li>Player can inspect the <strong>Scoreboard (<code>Tab</code>)</strong>, vote in polls (<code>F1</code>/<code>F2</code>), join a <strong>Fireteam</strong>, or tweak settings seamlessly without restarting the client.</li>
+          </ol>
+
+          <h3 id="journey-customize">Journey 4: Customizing Controls &amp; Config</h3>
+          <ol>
+            <li>Player opens <strong>Settings</strong> to adjust mouse sensitivity, raw input, FOV, audio levels, crosshair style, HUD scale, and keybinds—with live preview.</li>
+            <li>Power users can press <code>~</code> at any time to open the classic drop-down console, inspect variables, or load familiar <code>.cfg</code> bindings.</li>
+          </ol>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="release-milestones">5. Product Feature Matrix by Release Milestone</h2>
+          <div class="milestone-list">
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 1 — Map Viewer &amp; Local Explorer</span>
+                <span class="milestone-sub">"Walk the Map"</span>
+              </div>
+              <ul>
+                <li>Point ETGold at a local W:ET data folder and load any stock or custom map offline.</li>
+                <li><strong>Upgraded v1.0 lighting foundation:</strong> baked lightmaps enhanced with real-time directional sun shadows, atmospheric fog, upgraded reflective water, material surface depth, and smooth free-camera flythrough.</li>
+                <li>Basic drop-down console to switch maps, toggle graphics presets (<code>Enhanced</code> vs. <code>Classic</code>), and inspect performance metrics.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 2 — Live Spectator</span>
+                <span class="milestone-sub">"Watch a Real Server"</span>
+              </div>
+              <ul>
+                <li>Live Server Browser + Direct Connect to real <code>etmain</code> and <code>ET:Legacy</code> servers.</li>
+                <li>Automatic custom map/asset download with clear progress UI.</li>
+                <li>Full spectator mode: watch live matches, see players move, doors/tanks animate, chat messages appear, and kill feeds stream in real time.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 3 — Playable Core</span>
+                <span class="milestone-sub">"Drop In &amp; Move"</span>
+              </div>
+              <ul>
+                <li>Join teams, select classes via Limbo Menu, and spawn into live matches.</li>
+                <li>Authentic movement: running, sprinting, jumping, strafe-jumping, crouching, proning, leaning, ladders, and swimming with zero rubberbanding.</li>
+                <li>Basic combat: firing weapons, switching weapon banks, reloading, taking damage, dying, and respawning.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 4 — Full W:ET Gameplay Parity &amp; Modern Effects</span>
+                <span class="milestone-sub">"Play a Full Campaign"</span>
+              </div>
+              <ul>
+                <li>All 5 classes complete: Medic revive/medpacks, Engineer construct/defuse/dynamite/landmines, Field Ops ammo/airstrikes/artillery, Covert Ops disguise/satchel/scoped rifles, Soldier heavy weapons (MG42, Panzerfaust, Mortar, Flamethrower).</li>
+                <li>Full animated character models and first-person weapon models with real-time dynamic shadows and surface specular response.</li>
+                <li><strong>Modernized Combat &amp; Environmental Effects:</strong> Dynamic muzzle-flash and explosion lighting, glowing weapon tracers, GPU-driven sparks/embers/debris, soft depth-blended smoke &amp; fireballs (artillery, airstrikes, flamethrower, burning tanks), persistent bullet/scorch decals, and atmospheric rain/snow weather.</li>
+                <li>Full spatial 3D audio, announcer callouts, and <code>vsay</code> quick-chat menu (<code>V</code>).</li>
+                <li>Complete HUD: compass, command map, objective tracker, scoreboard, fireteam overlay, voting UI, and end-of-round campaign summary.</li>
+              </ul>
+            </div>
+
+            <div class="milestone-item">
+              <div class="milestone-head">
+                <span class="milestone-title">Milestone 5 — Polish, Graphics Presets &amp; Ecosystem</span>
+                <span class="milestone-sub">"v1.0 Release"</span>
+              </div>
+              <ul>
+                <li>Settings UI with live graphics presets (<strong>Ultra</strong>, <strong>Enhanced [Default]</strong>, and <strong>Competitive / Classic</strong>), lighting/shadow/post-processing toggles, <code>etconfig.cfg</code> import support, crosshair/HUD customization, and favorite servers list.</li>
+                <li>Clear compatibility indicators for non-standard server mods.</li>
+                <li>Packaged native builds for Linux, Windows, and macOS (Apple Silicon &amp; Intel).</li>
+                <li>Optional post-v1.0 track: evaluate native mod compatibility bridge for legacy binary mods (Jaymod, Silent, ETPro).</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="quality-standards">6. Experience &amp; Quality Standards</h2>
+          <div class="two-col">
+            <div class="callout">
+              <div class="callout-title">Instant Visual Clarity</div>
+              <p>Every screen—server browser, limbo menu, HUD, and error dialogs—must remain sharp and legible on both 1080p and 4K displays without manual font hacks.</p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Unmistakable Audio Cues</div>
+              <p>Footsteps, distant gunshots, dynamite ticks (<em>"Dynamite planted!"</em>), revive syringes, and airstrike sirens must be spatially accurate and immediately distinguishable.</p>
+            </div>
+            <div class="callout callout-crimson">
+              <div class="callout-title">Zero-Surprise Error Handling</div>
+              <p>Full servers, unsupported closed-source mods, or broken download URLs produce plain-English guidance—never cryptic engine error codes.</p>
+            </div>
+            <div class="callout callout-olive">
+              <div class="callout-title">Competitive Fairness</div>
+              <p>Enforces server-side cheat restrictions (<code>sv_cheats 0</code>) and pure-server validation (<code>sv_pure 1</code>) identically to official clients so communities welcome ETGold players.</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="section-panel">
+          <h2 id="success-criteria">7. v1.0 Success Criteria</h2>
+          <ol>
+            <li>A player can join a populated public <strong>ET:Legacy (<code>legacy</code> or <code>etmain</code>)</strong> server and play a complete 3-map campaign (<em>Oasis</em> → <em>Seawall Battery</em> → <em>Gold Rush</em>) from start to finish without crashes, disconnects, or missing gameplay mechanics.</li>
+            <li>Classic maps look unmistakably revitalized out of the box—with dynamic lighting, soft explosions/smoke, upgraded water/weather, and crisp surface depth—while preserving clear enemy silhouettes and offering an instant Classic/Competitive preset.</li>
+            <li>Experienced W:ET players confirm movement, strafe-jumping, leaning, and weapon responsiveness feel indistinguishable from a tuned ET:Legacy client.</li>
+            <li>Frame rates stay smoothly locked (<strong>≥ 144 FPS</strong> Enhanced default; <strong>≥ 250 FPS</strong> Competitive/Classic on mid-range hardware) with zero noticeable hitches during heavy artillery barrages or map transitions.</li>
+            <li>Setup takes under 2 minutes for anyone who already has W:ET or ET:Legacy installed.</li>
+          </ol>
+        </section>
+
+        <nav class="page-nav">
+          <a href="#view-guidelines" data-goto="guidelines">
+            <span class="dir">← Previous</span>
+            <span class="dest">02 // Design Guidelines</span>
+          </a>
+          <a href="#view-technical" data-goto="technical" class="next">
+            <span class="dir">Next Dossier →</span>
+            <span class="dest">04 // Technical Spec</span>
+          </a>
+        </nav>
+        </article>
+        <article class="dossier-view" id="view-technical" data-dossier="technical" data-telemetry="04 // TECHNICAL">
+<section class="doc-hero">
+          <div class="doc-classification">
+            <span class="stamp">ENGINEERING BLUEPRINT</span>
+            <span>DOSSIER 04 // TECHNICAL SPECIFICATION</span>
+          </div>
+          <h1>Technical Specification</h1>
+          <p class="lead">
+            Workspace architecture, verified Rust / Bevy 0.20 ecosystem audit, Protocol 84 wire stack,
+            IBSP v47 &amp; Q3 shader rendering pipeline, exact <code>bg_pmove</code> prediction physics,
+            phased roadmap, and risk register.
+          </p>
+          <div class="hero-meta">
+            <span>PROTOCOL: <strong>84 (ET 2.60b / ET:Legacy)</strong></span>
+            <span>AUDIT DATE: <strong>November 2026</strong></span>
+            <span>ENGINE: <strong>Bevy 0.20.1 + wgpu</strong></span>
+          </div>
+        </section>
+
+        <!-- Section 1 & 2 -->
+        <section class="section-panel">
+          <h2 id="cgame-adr">1. Architecture Decision: The <code>cgame</code> Compatibility Fork</h2>
+          <p>
+            Unlike Quake 3 (portable QVM bytecode), Wolfenstein: Enemy Territory compiles <code>cgame</code>
+            and <code>ui</code> as <strong>native OS shared libraries</strong> (<code>.so</code> / <code>.dll</code> / <code>.dylib</code>)
+            distributed by servers inside <code>.pk3</code> packs.
+          </p>
+
+          <div class="two-col">
+            <div class="callout callout-olive">
+              <div class="callout-title">Primary v1.0 Architecture // Pure Rust</div>
+              <p>
+                Implement <code>etmain</code> and <code>ET:Legacy</code> (<code>legacy</code> mod)
+                <code>cgame</code> and <code>ui</code> natively in Rust (<code>etgold-cgame</code>).
+                Delivers full cross-platform support (Linux x86_64/ARM64, Windows, Apple Silicon),
+                memory safety, clean ECS integration, and zero 32/64-bit ABI mismatch issues.
+              </p>
+            </div>
+            <div class="callout">
+              <div class="callout-title">Future Escape Hatch // Optional FFI Host</div>
+              <p>
+                Enforce a strict <code>ClientEngineApi</code> trait separating engine services from
+                <code>CGameModule</code>. Because id Tech 3 mods talk solely through a single C
+                <code>vmMain</code> / <code>syscall</code> dispatch, an optional post-v1.0
+                <code>etgold-cgame-ffi</code> crate (via <code>libloading 0.9.1</code>) can later host
+                native legacy mod binaries without refactoring the engine.
+              </p>
+            </div>
+          </div>
+        </section>
+
+        <!-- Section 3: Workspace Diagram & Crates -->
+        <section class="section-panel">
+          <h2 id="workspace-architecture">2. Cargo Workspace Architecture</h2>
+          <p>
+            Core protocol, file format, and physics logic live in <strong>Bevy-independent crates</strong>
+            for fast builds and headless fuzz/integration testing against <code>etlded</code>.
+          </p>
+
+          <div class="diagram-box">
+            <svg viewBox="0 0 880 390" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ETGold Cargo Workspace Dependency Graph">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#8a6d29" />
+                </marker>
+                <linearGradient id="gradClient" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#6b1512" />
+                  <stop offset="100%" stop-color="#3c1412" />
+                </linearGradient>
+                <linearGradient id="gradCgame" x1="0" y1="0" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#3b3116" />
+                  <stop offset="100%" stop-color="#272112" />
+                </linearGradient>
+                <linearGradient id="gradCore" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#22281f" />
+                  <stop offset="100%" stop-color="#171c15" />
+                </linearGradient>
+              </defs>
+
+              <!-- Background grid frame -->
+              <rect x="2" y="2" width="876" height="386" fill="#0e110d" stroke="#343d30" stroke-width="1.5" />
+
+              <!-- Layer labels -->
+              <text x="18" y="34" fill="#dc332e" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">BEVY SHELL</text>
+              <text x="18" y="122" fill="#d8ae48" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">GAME LOGIC</text>
+              <text x="18" y="216" fill="#9ed97c" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">DOMAIN CRATES</text>
+              <text x="18" y="326" fill="#a5a393" font-family="Barlow Condensed, sans-serif" font-size="11" font-weight="700" letter-spacing="1.5">FOUNDATION</text>
+
+              <!-- Arrows: Client -> CGame & Domain -->
+              <line x1="460" y1="68" x2="460" y2="96" stroke="#8a6d29" stroke-width="1.6" marker-end="url(#arrow)" />
+              <path d="M 320 68 L 195 190" stroke="#5f6c58" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#arrow)" />
+              <path d="M 600 68 L 765 190" stroke="#5f6c58" stroke-width="1.2" stroke-dasharray="4 3" marker-end="url(#arrow)" />
+
+              <!-- Arrows: CGame -> Net, Physics, Cvar -->
+              <path d="M 380 148 L 195 190" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 445 148 L 350 190" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 520 148 L 620 296" stroke="#8a6d29" stroke-width="1.3" stroke-dasharray="3 3" marker-end="url(#arrow)" />
+
+              <!-- Arrows: Physics -> Bsp -->
+              <line x1="425" y1="222" x2="462" y2="222" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+
+              <!-- Arrows: Domain -> VFS & Cvar -->
+              <path d="M 195 254 L 315 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 225 254 L 560 296" stroke="#8a6d29" stroke-width="1.4" marker-end="url(#arrow)" />
+              <path d="M 530 254 L 360 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 665 254 L 385 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 790 254 L 405 296" stroke="#8a6d29" stroke-width="1.5" marker-end="url(#arrow)" />
+
+              <!-- Node: etgold-client -->
+              <rect x="240" y="18" width="440" height="50" fill="url(#gradClient)" stroke="#dc332e" stroke-width="1.8" />
+              <text x="460" y="39" text-anchor="middle" fill="#f2ecdc" font-family="Oswald, sans-serif" font-size="16" font-weight="700" letter-spacing="1.2">ETGOLD-CLIENT (BEVY 0.20)</text>
+              <text x="460" y="57" text-anchor="middle" fill="#e6c269" font-family="JetBrains Mono, monospace" font-size="10">Hybrid PBR/HDR · bevy_hanabi VFX · bevy_seedling Audio · bevy_ui · bevy_egui</text>
+
+              <!-- Node: etgold-cgame -->
+              <rect x="275" y="100" width="370" height="48" fill="url(#gradCgame)" stroke="#d8ae48" stroke-width="1.6" />
+              <text x="460" y="121" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="15" font-weight="700" letter-spacing="1">ETGOLD-CGAME</text>
+              <text x="460" y="138" text-anchor="middle" fill="#dedad0" font-family="JetBrains Mono, monospace" font-size="10">etmain &amp; ET:Legacy Game Logic · Prediction · Events · HUD View-Models</text>
+
+              <!-- Row 3: Domain Crates -->
+              <!-- etgold-net -->
+              <rect x="120" y="192" width="142" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="191" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-NET</text>
+              <text x="191" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Protocol 84 · OOB</text>
+              <text x="191" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Huffman · Netchan</text>
+
+              <!-- etgold-physics -->
+              <rect x="280" y="192" width="145" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="352" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-PHYSICS</text>
+              <text x="352" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">CM_BoxTrace</text>
+              <text x="352" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">bg_pmove · Fixed</text>
+
+              <!-- etgold-bsp -->
+              <rect x="466" y="192" width="126" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="529" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-BSP</text>
+              <text x="529" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">IBSP v47 · PVS</text>
+              <text x="529" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Patches · Lightmap</text>
+
+              <!-- etgold-models -->
+              <rect x="606" y="192" width="122" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="667" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-MODELS</text>
+              <text x="667" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">.md3 · .mds</text>
+              <text x="667" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">.mdm/.mdx · .tag</text>
+
+              <!-- etgold-shader -->
+              <rect x="742" y="192" width="118" height="62" fill="url(#gradCore)" stroke="#4c5846" stroke-width="1.4" />
+              <text x="801" y="213" text-anchor="middle" fill="#f0cc70" font-family="Oswald, sans-serif" font-size="13.5" font-weight="600">ETGOLD-SHADER</text>
+              <text x="801" y="229" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">Q3 .shader AST</text>
+              <text x="801" y="242" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.2">winnow · IR</text>
+
+              <!-- Row 4: Foundation Crates -->
+              <!-- etgold-vfs -->
+              <rect x="190" y="300" width="245" height="60" fill="url(#gradCore)" stroke="#6e9b52" stroke-width="1.5" />
+              <text x="312" y="321" text-anchor="middle" fill="#9ed97c" font-family="Oswald, sans-serif" font-size="14" font-weight="600">ETGOLD-VFS</text>
+              <text x="312" y="337" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">.pk3 Overlay · Precedence</text>
+              <text x="312" y="350" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">sv_pure MD4/CRC32 · HTTP Download</text>
+
+              <!-- etgold-cvar -->
+              <rect x="500" y="300" width="245" height="60" fill="url(#gradCore)" stroke="#6e9b52" stroke-width="1.5" />
+              <text x="622" y="321" text-anchor="middle" fill="#9ed97c" font-family="Oswald, sans-serif" font-size="14" font-weight="600">ETGOLD-CVAR</text>
+              <text x="622" y="337" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">Cvars &amp; Flags · InfoStrings</text>
+              <text x="622" y="350" text-anchor="middle" fill="#b1ae9e" font-family="JetBrains Mono, monospace" font-size="9.5">.cfg Parser · Console Commands</text>
+            </svg>
+            <div class="diagram-caption">Figure 1 — ETGold Cargo Workspace Dependency Graph (Only etgold-client depends on Bevy)</div>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Crate</th>
+                  <th>Bevy Dep?</th>
+                  <th>Core Responsibility</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>etgold-cvar</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Typed cvars with idTech3 flags (<code>ARCHIVE</code>, <code>USERINFO</code>, <code>SERVERINFO</code>, <code>CHEAT</code>, <code>LATCH</code>, <code>ROM</code>), Quake <code>InfoString</code> (<code>\key\val</code>), command tokenizer, <code>etconfig.cfg</code> parser/writer, Quake color code parser (<code>^0</code>–<code>^z</code>).</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-vfs</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Layered virtual filesystem over <code>etmain/</code> + <code>fs_game/</code> and <code>.pk3</code> (ZIP) archives in reverse-alphabetical precedence; case-insensitive lookup; <code>sv_pure</code> MD4/CRC32 pak checksums; HTTP <code>.pk3</code> autodownload client.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-bsp</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>W:ET <strong>IBSP v47</strong> parser: entities, shaders, planes, nodes, leaves, leaf faces/brushes, inline models (<code>*0</code>, <code>*1</code>...), brushes, vertices, meshverts, fogs, faces, lightmaps, lightgrid, PVS visdata, and Bezier patch tessellation.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-models</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Parsers and evaluators for <code>.md3</code>, <code>.mds</code>, <code>.mdm</code> + <code>.mdx</code> (split mesh + skeletal animation), <code>.tag</code> attachments, <code>.skin</code> overrides, and <code>character.cfg</code>.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-shader</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td><code>winnow</code> parser and semantic IR for Quake 3 / W:ET <code>.shader</code> scripts (<code>surfaceparm</code>, <code>cull</code>, <code>skyParms</code>, <code>fogParms</code>, <code>deformVertexes</code>, multi-stage <code>blendFunc</code>, <code>rgbGen</code>, <code>alphaGen</code>, <code>tcGen</code>, <code>tcMod</code>).</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-net</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Protocol 84 UDP transport, OOB queries, Netchan fragmentation + XOR scrambling, exact adaptive Huffman bitstream (<code>msg.c</code>), delta <code>entityState_t</code> / <code>playerState_t</code> snapshots, reliable commands, <code>usercmd_t</code>, and ET:Legacy extensions.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-physics</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td>Exact BSP <code>ClipMap</code> (<code>CM_BoxTrace</code>, <code>CM_TransformedBoxTrace</code>, <code>CM_PointContents</code>) and <code>bg_pmove</code> simulation (strafe-jump, step-slide, <code>SnapVector</code>, <code>pmove_fixed</code>, crouch/prone, ladders, swimming, stamina).</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-cgame</code></td>
+                  <td><span class="badge badge-adopt">No</span></td>
+                  <td><code>etmain</code> / <code>legacy</code> client game logic: configstring decoding, snapshot interpolation, prediction &amp; error decay, entity events, weapon state machines, player bone posing, HUD/limbo/command-map view-models.</td>
+                </tr>
+                <tr>
+                  <td><code>etgold-client</code></td>
+                  <td><span class="badge badge-reject">Yes (0.20)</span></td>
+                  <td>Bevy 0.20 application shell: <code>idTech3 → Bevy</code> coordinate bridge, BSP/model mesh builders, Q3 shader-to-WGSL <code>Material</code> pipeline, PVS culling, <code>bevy_seedling</code> audio, <code>bevy_ui</code> HUD/menus, <code>bevy_egui</code> dev tools, raw mouse + Quake keybinds.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 4: Rust Ecosystem Audit -->
+        <section class="section-panel">
+          <h2 id="rust-ecosystem-audit">3. Verified Rust Ecosystem Audit (November 2026)</h2>
+          <p>
+            Every crate below was audited directly against crates.io for version currency, license compatibility,
+            and <strong>Bevy 0.20.1</strong> compatibility (local toolchain: <code>rustc 1.100.0</code>).
+            Use the filter controls below to inspect adopted vs. rejected crates.
+          </p>
+
+          <div class="filter-bar" role="group" aria-label="Filter crates by decision">
+            <button type="button" class="filter-btn active" data-filter="all">All Crates (22)</button>
+            <button type="button" class="filter-btn" data-filter="adopt">Adopted (14)</button>
+            <button type="button" class="filter-btn" data-filter="reject">Rejected (5)</button>
+            <button type="button" class="filter-btn" data-filter="optional">Fallback / Optional (3)</button>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Domain</th>
+                  <th>Crate</th>
+                  <th>Version</th>
+                  <th>Decision</th>
+                  <th>License</th>
+                  <th>Rationale</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-status="adopt">
+                  <td>Game Engine</td>
+                  <td><code>bevy</code></td>
+                  <td><code>0.20.1</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>ECS, <code>wgpu</code> rendering, asset loading, windowing, UI, task pools.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Math</td>
+                  <td><code>glam</code></td>
+                  <td>via Bevy</td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Fast <code>Vec3</code>/<code>Quat</code>/<code>Mat4</code> math shared across physics, models, and rendering.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>PK3 Archives</td>
+                  <td><code>zip</code></td>
+                  <td><code>9.8.2</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT</td>
+                  <td>Random-access ZIP reader exposing raw entry CRC32 headers required for <code>sv_pure</code>; prefer pure-Rust <code>deflate-flate2-zlib-rs</code>.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Compression</td>
+                  <td><code>flate2</code></td>
+                  <td><code>1.1.11</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Pure-Rust DEFLATE backend (<code>miniz_oxide</code> / <code>zlib-rs</code>) for PK3 decompression.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Pure Checksums</td>
+                  <td><code>md4</code> + <code>crc32fast</code></td>
+                  <td><code>0.11.0</code> / <code>1.5.6</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Required for id Tech 3 <code>Com_BlockChecksum</code> / <code>FS_ReferencedPakChecksums</code> (<code>sv_pure 1</code>).</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Binary Parsing</td>
+                  <td><code>bytemuck</code> + <code>binrw</code></td>
+                  <td><code>1.25.2</code> / <code>0.15.2</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Safe zero-copy struct casting (<code>bytemuck</code>) for BSP/MD3 lumps and declarative LE readers (<code>binrw</code>) for <code>.mdm</code>/<code>.mdx</code>/<code>.mds</code>.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Text Parsing</td>
+                  <td><code>winnow</code></td>
+                  <td><code>1.0.5</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT</td>
+                  <td>Fast zero-copy parser combinators for <code>.shader</code> scripts, BSP entity lumps, <code>.skin</code>, and <code>.cfg</code> files.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>UDP Networking</td>
+                  <td><code>socket2</code></td>
+                  <td><code>0.6.5</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Non-blocking UDP socket tuning (buffer sizes, dual-stack, TOS/DSCP) without pulling in a full async runtime.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>HTTP Autodownload</td>
+                  <td><code>ureq</code></td>
+                  <td><code>3.5.2</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Lightweight synchronous HTTP/HTTPS client (<code>rustls</code>, zero <code>tokio</code>) run on Bevy's <code>IoTaskPool</code> for <code>sv_wwwBaseURL</code> downloads.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Image Decoding</td>
+                  <td><code>image</code></td>
+                  <td><code>0.25.10</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Decodes <code>.tga</code>, <code>.jpg</code>, <code>.png</code>, <code>.dds</code> textures from W:ET <code>.pk3</code> archives (already in Bevy's tree); supports optional procedural normal/roughness generation.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>GPU Particle VFX</td>
+                  <td><code>bevy_hanabi</code></td>
+                  <td><code>0.20.0</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Bevy 0.20 compatible (<code>^0.20</code>) GPU compute-shader particle system for explosions, embers, sparks, flamethrower jets, soft smoke plumes, debris, and rain/snow weather.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Spatial Audio</td>
+                  <td><code>bevy_seedling</code></td>
+                  <td><code>0.9.0</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Bevy 0.20 compatible Firewheel audio graph (updated Nov 2026); WAV/OGG via <code>symphonia 0.6.1</code>, mixing buses, optional Steam Audio HRTF.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Dev UI / Inspector</td>
+                  <td><code>bevy_egui</code></td>
+                  <td><code>0.43.1</code></td>
+                  <td><span class="badge badge-adopt">Adopt</span></td>
+                  <td>MIT</td>
+                  <td>Bevy 0.20 compatible immediate-mode UI for netgraph, packet inspector, shader debugger, and dev overlays.</td>
+                </tr>
+                <tr data-status="adopt">
+                  <td>Optional Mod FFI</td>
+                  <td><code>libloading</code></td>
+                  <td><code>0.9.1</code></td>
+                  <td><span class="badge badge-adopt">Reserved</span></td>
+                  <td>ISC</td>
+                  <td>Reserved strictly for the optional post-v1.0 native <code>cgame</code> shared library host.</td>
+                </tr>
+
+                <!-- Rejected -->
+                <tr data-status="reject">
+                  <td>BSP Loader</td>
+                  <td><code>qbsp</code> + <code>bevy_trenchbroom</code></td>
+                  <td><code>0.17.0</code> / <code>0.16.0</code></td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Supports <strong>Quake 1, Quake 2, and GoldSrc BSPs only</strong>—not Quake 3 / W:ET IBSP v47. Reference only for Bevy lightmap meshing patterns.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Q3 BSP Loader</td>
+                  <td><code>bsp</code> / <code>quake3_loader</code></td>
+                  <td><code>0.1.2</code> / <code>0.2.0</code></td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>MIT</td>
+                  <td>Unmaintained minimal IBSP v46 stubs; missing W:ET IBSP v47 extensions, Bezier patch tessellation, and clipmap tracing.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Cvars</td>
+                  <td><code>cvars</code></td>
+                  <td><code>0.4.2</code></td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>AGPL-3.0+</td>
+                  <td>AGPL license conflict and lacks id Tech 3 cvar flags (<code>USERINFO</code>, <code>LATCH</code>, <code>CHEAT</code>) and <code>InfoString</code> serialization.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Player Physics</td>
+                  <td><code>avian3d</code> / <code>bevy_rapier3d</code></td>
+                  <td>—</td>
+                  <td><span class="badge badge-reject">Reject</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Cannot match id Tech 3 brush epsilon math, strafe-jump acceleration, or <code>pmove_fixed</code> integer velocity snapping—causes constant rubberbanding.</td>
+                </tr>
+                <tr data-status="reject">
+                  <td>Input Manager</td>
+                  <td><code>bevy_enhanced_input</code> / <code>leafwing</code></td>
+                  <td><code>0.27.2</code> / <code>0.22.0</code></td>
+                  <td><span class="badge badge-reject">Defer</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>W:ET binds execute arbitrary console commands (<code>+attack</code>, <code>vstr</code>); a thin Quake bind table over native Bevy input fits <code>etconfig.cfg</code> better.</td>
+                </tr>
+
+                <!-- Optional / Fallback -->
+                <tr data-status="optional">
+                  <td>PK3 Parser</td>
+                  <td><code>oxipkx</code></td>
+                  <td><code>1.0.0</code></td>
+                  <td><span class="badge badge-warn">Evaluate</span></td>
+                  <td>MIT</td>
+                  <td>Zero-dependency PK3/PK4 parser; interesting reference, though <code>zip 9.8.2</code> is more battle-tested on messy community archives.</td>
+                </tr>
+                <tr data-status="optional">
+                  <td>Spatial Audio</td>
+                  <td><code>bevy_kira_audio</code></td>
+                  <td><code>0.27.1</code></td>
+                  <td><span class="badge badge-warn">Fallback</span></td>
+                  <td>MIT/Apache-2.0</td>
+                  <td>Bevy 0.20 compatible and mature; kept as fallback if Firewheel / <code>bevy_seedling</code> hits edge cases.</td>
+                </tr>
+                <tr data-status="optional">
+                  <td>Dev Console</td>
+                  <td><code>bevy_console</code></td>
+                  <td><code>0.19.0</code></td>
+                  <td><span class="badge badge-warn">Optional</span></td>
+                  <td>MIT</td>
+                  <td>Bevy 0.20 compatible (wraps <code>bevy_egui 0.43</code>); useful early on, before final custom console with <code>^1</code>–<code>^z</code> colors and <code>vstr</code> expansion.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 5: Subsystem Deep Dives -->
+        <section class="section-panel">
+          <h2 id="subsystem-deep-dives">4. Subsystem Deep Dives</h2>
+
+          <h3 id="vfs-pure">4.1 Virtual Filesystem (<code>etgold-vfs</code>) &amp; <code>sv_pure</code></h3>
+          <ul>
+            <li><strong>Search Order:</strong> Unpacked <code>&lt;homepath&gt;/&lt;fs_game&gt;/</code> → <code>&lt;basepath&gt;/&lt;fs_game&gt;/</code> → <code>.pk3</code> archives in <code>&lt;fs_game&gt;/</code> (reverse lexicographical order) → unpacked and <code>.pk3</code> archives in <code>etmain/</code>.</li>
+            <li><strong>Pure Server Mode (<code>sv_pure 1</code>):</strong> Restricts lookups to server-listed <code>sv_paks</code> in <code>CS_SYSTEMINFO</code> and computes exact <code>cp</code> manifest checksums using MD4-over-CRC32 (<code>FS_ReferencedPakChecksums</code>).</li>
+            <li><strong>Autodownload:</strong> Supports <code>sv_wwwDownload</code> / <code>sv_wwwBaseURL</code> over HTTP/HTTPS via <code>ureq</code> on Bevy's <code>IoTaskPool</code> with strict path-traversal sanitization, plus legacy UDP <code>download</code> fallback.</li>
+          </ul>
+
+          <h3 id="network-protocol">4.2 Network Protocol (<code>etgold-net</code>) — Protocol 84 &amp; ET:Legacy</h3>
+          <ul>
+            <li><strong>OOB Layer (<code>0xFFFFFFFF</code>):</strong> Master server queries (<code>getservers 84 full empty</code>), server browser (<code>getstatus</code> / <code>getinfo</code>), and handshake (<code>getchallenge</code> → <code>challengeResponse</code> → Huffman-compressed <code>connect</code> → <code>connectResponse</code>).</li>
+            <li><strong>Netchan &amp; XOR Scramble:</strong> 32-bit sequence/ack, fragmentation (<code>FRGMNT_BIT = 1 &lt;&lt; 31</code>, 1300-byte chunks), plus ET 2.60b / ET:Legacy <strong>packet XOR scrambling</strong> (<code>CL_Netchan_Encode</code> / <code>Decode</code>) keyed on challenge, serverId, and reliable command string.</li>
+            <li><strong>Adaptive Huffman Bitstream (<code>msg.c</code>):</strong> Exact <code>Huff_Init</code> with static 256-symbol <code>msg_hData</code> table, LSB-first raw bits vs. Huffman-coded bytes, and exact Protocol 84 / ET:Legacy delta field tables for <code>entityState_t</code> and <code>playerState_t</code>.</li>
+            <li><strong>Packet Flow:</strong> Server <code>svc_gamestate</code>, <code>svc_serverCommand</code>, <code>svc_snapshot</code>, <code>svc_download</code>; Client redundant <code>clc_move</code> (<code>cl_packetdup + 1</code> frames) and reliable <code>clc_clientCommand</code>.</li>
+          </ul>
+
+          <h3 id="rendering-pipeline">4.3 Map Loading, Enhanced Lighting, Graphics &amp; VFX (<code>etgold-bsp</code>, <code>etgold-shader</code>, <code>etgold-client</code>)</h3>
+          <p><strong>Coordinate Basis Conversion</strong> (applied strictly at the rendering/audio boundary):</p>
+          <pre><code>Bevy.x =  ET.x    // East  → Right
+Bevy.y =  ET.z    // Up    → Up
+Bevy.z = -ET.y    // North → Forward (-Z)</code></pre>
+          <ul>
+            <li><strong>IBSP v47 Geometry &amp; Visibility:</strong> Batch planar/trisurf faces by <code>(shader_index, lightmap_index)</code> with <code>UV_0</code> (diffuse), <code>UV_1</code> (lightmap), normals/tangents, and <code>COLOR_0</code>. Tessellate quadratic Bezier patches (<code>MST_PATCH</code>) at higher subdivision smoothness (<code>r_subdivisions</code> 6–8). Spawn inline brush models (<code>*1</code>, <code>*2</code>...) as dynamic shadow-casting ECS entities for doors, tanks, and constructibles, paired with BSP PVS cluster culling.</li>
+            <li><strong>Hybrid Lighting Pipeline (Lightmaps + Real-Time PBR):</strong> Decode 128×128 RGB lightmaps into linear HDR space and sample 3D <code>lightgrid</code> probes for bounced ambient GI. Extract <code>q3map_sun</code> / <code>q3map_sunExt</code> sun vectors from sky shaders to drive Bevy <code>DirectionalLight</code> Cascaded Shadow Maps (CSM), and spawn pooled dynamic <code>PointLight</code>s for muzzle flashes, Panzerfaust rockets, explosions, flamethrowers, burning tanks, and world lamps.</li>
+            <li><strong>Material-Aware PBR &amp; Q3 <code>.shader</code> Pipeline:</strong> Custom Bevy <code>Q3EnhancedMaterial</code> (<code>MaterialExtension&lt;StandardMaterial&gt;</code> + WGSL) supporting full Q3 stages (<code>tcMod</code>, <code>tcGen</code>, <code>rgbGen</code>/<code>alphaGen</code>, <code>deformVertexes</code>, <code>skyParms</code>), automatic PBR roughness/metallic enrichment via <code>surfaceparm</code> tokens (<code>metalsteps</code>, <code>woodsteps</code>, <code>snowsteps</code>, <code>glass</code>, <code>water</code>) + cached subtle procedural normal/roughness maps (plus drop-in community HD/PBR override packs), and upgraded reflective/animated water shaders.</li>
+            <li><strong>GPU-Accelerated VFX (<code>bevy_hanabi 0.20.0</code>) &amp; Weather:</strong> Depth-faded soft GPU particles for explosions, artillery fireballs, sparks/embers, impact debris, flamethrower flames, and gameplay-fair Covert Ops smoke screens; persistent bullet/scorch decals; volumetric fog from BSP <code>fogParms</code>; and ceiling-clipped GPU rain/snow weather.</li>
+            <li><strong>Post-Processing &amp; Visual Presets (<code>r_visualPreset</code>):</strong> HDR rendering with AgX/ACES tonemapping, subtle selective Bloom, SSAO, 16x anisotropic filtering, and MSAA/TAA/FXAA—switchable live between <strong><code>enhanced</code></strong> (v1.0 default), <strong><code>ultra</code></strong>, and <strong><code>classic</code> / <code>competitive</code></strong> (250+ FPS pure classic readability).</li>
+          </ul>
+
+          <h3 id="models-animation">4.4 Models &amp; Skeletal Animation (<code>etgold-models</code>)</h3>
+          <ul>
+            <li><strong><code>.md3</code>:</strong> Vertex-morphed weapons, heads, pickups, and props with named <code>.tag</code> attachments.</li>
+            <li><strong><code>.mdm</code> + <code>.mdx</code>:</strong> W:ET split mesh + skeleton pipeline supporting independent upper-body (torso/aim/reload) and lower-body (legs/sprint/crouch) animation blending, weighted vertex skinning, and tag-attached equipment (<code>tag_weapon</code>, <code>tag_head</code>, <code>tag_torso</code>).</li>
+            <li><strong><code>.mds</code>:</strong> Legacy RTCW combined skeleton+mesh format for older/custom map assets.</li>
+          </ul>
+
+          <h3 id="collision-prediction">4.5 Exact Collision &amp; Movement Prediction (<code>etgold-physics</code>)</h3>
+          <ul>
+            <li><strong>BSP ClipMap:</strong> <code>CM_BoxTrace</code> (axial AABB swept against convex brush bevel planes with <code>SURFACE_CLIP_EPSILON = 0.125</code>), <code>CM_TransformedBoxTrace</code> for rotating brush movers (tanks/doors), and <code>CM_TempBoxModel</code> for dynamic player/crate bounding boxes.</li>
+            <li><strong>Client-Side Prediction:</strong> Ring buffer of 64 unacknowledged <code>usercmd_t</code> commands (<code>CMD_BACKUP = 64</code>). Replay all commands with <code>serverTime &gt; ps.commandTime</code> through <code>Pmove</code> using identical <code>pmove_fixed</code> / <code>pmove_msec</code> stepping, decaying minor deltas over <code>100ms</code> (<code>cg_errordecay</code>).</li>
+          </ul>
+
+          <h3 id="audio-input-ui">4.6 Audio, Input &amp; UI (<code>etgold-client</code>)</h3>
+          <ul>
+            <li><strong>Spatial Audio (<code>bevy_seedling</code>):</strong> WAV/OGG playback from VFS, Firewheel 3D spatial emitters synced to entity events and <code>loopSound</code>, with dedicated Master / Effects / Music / Voice (<code>vsay</code>) / UI buses.</li>
+            <li><strong>Input:</strong> Raw mouse deltas via <code>AccumulatedMouseMotion</code> mapped to 16-bit <code>ANGLE2SHORT</code> angles; Quake command-binding table over native Bevy keyboard/mouse input for full <code>etconfig.cfg</code> compatibility.</li>
+            <li><strong>UI:</strong> Native <code>bevy_ui</code> for HUD, Server Browser, Limbo Menu, interactive Command Map, Scoreboard, and Voting; <code>bevy_egui</code> for toggleable developer tools and netgraph.</li>
+          </ul>
+        </section>
+
+        <!-- Section 6: Roadmap -->
+        <section class="section-panel">
+          <h2 id="engineering-roadmap">5. Phased Engineering Roadmap &amp; Exit Gates</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Phase</th>
+                  <th>Focus</th>
+                  <th>Key Deliverables</th>
+                  <th>Automated Exit Gate</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><span class="badge badge-info">Phase 0</span></td>
+                  <td><strong>Workspace &amp; Harness</strong></td>
+                  <td>Cargo workspace, <code>etgold-cvar</code>, <code>etgold-vfs</code>, CI (<code>fmt</code>, <code>clippy</code>, <code>test</code>), local <code>etlded</code> runner.</td>
+                  <td><code>cargo test --workspace</code> green; VFS checksums local <code>etmain</code> <code>.pk3</code>s identically to <code>etlded</code>.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-info">Phase 1</span></td>
+                  <td><strong>Map Viewer &amp; Enhanced Lighting</strong></td>
+                  <td><code>etgold-bsp</code> (IBSP v47 + patches + lightmaps), <code>etgold-shader</code> (PBR augmentation + water), Bevy HDR/CSM/SSAO lighting &amp; free-cam viewer.</td>
+                  <td>Load <code>oasis</code> &amp; <code>goldrush</code> locally at ≥ 144 FPS (Enhanced) / ≥ 250 FPS (Classic) with hybrid shadows, water, and skybox.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-warn">Phase 2</span></td>
+                  <td><strong>Protocol 84 Spectator</strong></td>
+                  <td><code>etgold-net</code> (OOB, Netchan+XOR, Huffman, snapshots, <code>sv_pure</code>, HTTP download), Server Browser.</td>
+                  <td>Headless test connects to local <code>etlded</code>, passes <code>sv_pure 1</code>, decodes 500 consecutive snapshots with 0 errors.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-warn">Phase 3</span></td>
+                  <td><strong>Movement &amp; Prediction</strong></td>
+                  <td><code>etgold-physics</code> (<code>CM_BoxTrace</code>, <code>bg_pmove</code>, <code>pmove_fixed</code>), <code>usercmd_t</code> streaming, reconciliation.</td>
+                  <td>Differential physics test matches <code>etlded</code> within <code>&lt; 0.01</code> Quake units across strafe-jumps, ladders, doors, prone.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-adopt">Phase 4</span></td>
+                  <td><strong>Models, Combat, VFX &amp; <code>cgame</code></strong></td>
+                  <td><code>etgold-models</code>, <code>etgold-cgame</code> (weapons, events, all 5 classes), <code>bevy_hanabi</code> GPU VFX, dynamic combat lights &amp; decals, <code>bevy_seedling</code> audio.</td>
+                  <td>Playable matches on local <code>etlded</code> (<code>etmain</code> &amp; <code>legacy</code>) with all 5 classes and GPU explosions/smoke/weather functional.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-adopt">Phase 5</span></td>
+                  <td><strong>Full HUD, Presets &amp; Polish</strong></td>
+                  <td>Limbo menu, Command Map, Scoreboard, Fireteams, Voting, <code>vsay</code>, <code>Enhanced</code>/<code>Ultra</code>/<code>Classic</code> presets, <code>etconfig.cfg</code> import, releases.</td>
+                  <td>Complete 3-map campaign on a public ET:Legacy server with zero crashes or disconnects.</td>
+                </tr>
+                <tr>
+                  <td><span class="badge badge-neutral">Phase 6</span></td>
+                  <td><strong>Native Mod FFI</strong> <em>(Opt.)</em></td>
+                  <td>Prototype <code>etgold-cgame-ffi</code> via <code>libloading</code> against native <code>cgame</code> libraries.</td>
+                  <td>Evaluate feasibility and maintenance cost before committing to binary mod support.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Section 7: Risks -->
+        <section class="section-panel">
+          <h2 id="risk-register">6. Key Technical Risks &amp; Mitigations</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Risk</th>
+                  <th>Severity</th>
+                  <th>Impact</th>
+                  <th>Mitigation</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Protocol / Huffman / XOR Subtlety</strong></td>
+                  <td><span class="badge badge-reject">High</span></td>
+                  <td>Server immediately drops connection or sends undecodable snapshots.</td>
+                  <td>Build deterministic golden-packet tests directly from <code>pcap</code> captures of a real ET:Legacy client talking to local <code>etlded</code>.</td>
+                </tr>
+                <tr>
+                  <td><strong>Prediction Drift (<code>bg_pmove</code>)</strong></td>
+                  <td><span class="badge badge-reject">High</span></td>
+                  <td>Subtle float/rounding mismatches cause jittery rubberbanding on stairs, slopes, or strafe-jumps.</td>
+                  <td>Keep physics in native Z-up <code>f32</code>, port <code>SnapVector</code> &amp; <code>pmove_fixed</code> faithfully, and run automated differential trajectory checks against <code>etlded</code>.</td>
+                </tr>
+                <tr>
+                  <td><strong>Shader Complexity, Hybrid Lighting &amp; Draw Calls</strong></td>
+                  <td><span class="badge badge-warn">Medium</span></td>
+                  <td>Hundreds of multi-pass <code>.shader</code> scripts plus hybrid CSM shadows and PBR can cause double-shadowing or tank FPS.</td>
+                  <td>Batch by <code>(shader, lightmap)</code>, separate ambient lightmap vs. sun shadow modulation cleanly, pool dynamic lights, sort strictly by Q3 <code>sort</code> keys, and verify budgets on both <code>Enhanced</code> and <code>Classic</code> presets.</td>
+                </tr>
+                <tr>
+                  <td><strong>ET:Legacy vs. <code>etmain</code> Drift</strong></td>
+                  <td><span class="badge badge-warn">Medium</span></td>
+                  <td>ET:Legacy adds optional protocol/cgame extensions beyond stock 2.60b.</td>
+                  <td>Isolate netfield tables and configstring decoders behind a <code>ProtocolProfile</code> trait (<code>Et260b</code> vs. <code>EtLegacy</code>).</td>
+                </tr>
+                <tr>
+                  <td><strong>Malformed Custom Assets</strong></td>
+                  <td><span class="badge badge-warn">Medium</span></td>
+                  <td>Community servers ship broken <code>.pk3</code>/<code>.bsp</code>/<code>.shader</code> files or unsafe paths.</td>
+                  <td>Enforce bounds checks, sanitize all download paths against <code>..</code> traversal, fuzz parsers with <code>cargo-fuzz</code>, degrade gracefully.</td>
+                </tr>
+                <tr>
+                  <td><strong>Bevy Minor Version Churn</strong></td>
+                  <td><span class="badge badge-info">Low–Med</span></td>
+                  <td>Breaking Bevy API changes every ~3–4 months.</td>
+                  <td>Confine all <code>bevy</code> imports to <code>etgold-client</code>; keep 80%+ of domain logic in Bevy-free crates.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <nav class="page-nav">
+          <a href="#view-product" data-goto="product">
+            <span class="dir">← Previous</span>
+            <span class="dest">03 // Product Spec</span>
+          </a>
+          <a href="#view-overview" data-goto="overview" class="next">
+            <span class="dir">Return to Start →</span>
+            <span class="dest">00 // Dossier Overview</span>
+          </a>
+        </nav>
+        </article>
+
+        <footer class="doc-footer">
+          ETGOLD SELF-CONTAINED FIELD MANUAL // PROTOCOL 84 // WOLFENSTEIN: ENEMY TERRITORY
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <script>
+(function () {
+  'use strict';
+
+  /* Activate tabbed single-dossier mode (falls back to full stacked manual if JS disabled) */
+  document.body.classList.add('js-tabbed');
+
+  const views = Array.from(document.querySelectorAll('.dossier-view'));
+  const navLinks = Array.from(document.querySelectorAll('.nav-list a[data-goto]'));
+  const tocContainer = document.getElementById('toc-list');
+  const telemetryDossier = document.getElementById('telemetry-dossier');
+  const sidebar = document.getElementById('sidebar');
+  const menuBtn = document.getElementById('menu-toggle');
+
+  let tocObserver = null;
+  let currentDossier = 'overview';
+
+  function buildToc(activeView) {
+    if (!tocContainer) return;
+    if (tocObserver) {
+      tocObserver.disconnect();
+      tocObserver = null;
+    }
+    tocContainer.innerHTML = '';
+    const headings = Array.from(activeView.querySelectorAll('h2[id], h3[id]'));
+    const tocLinks = [];
+    headings.forEach((h) => {
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = '#' + h.id;
+      a.textContent = h.textContent.trim();
+      if (h.tagName === 'H3') a.classList.add('toc-sub');
+      li.appendChild(a);
+      tocContainer.appendChild(li);
+      tocLinks.push({ id: h.id, el: h, link: a });
+    });
+
+    if (tocLinks.length > 0 && 'IntersectionObserver' in window) {
+      tocObserver = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              tocLinks.forEach((item) => item.link.classList.remove('active'));
+              const match = tocLinks.find((item) => item.id === entry.target.id);
+              if (match) match.link.classList.add('active');
+            }
+          });
+        },
+        { rootMargin: '-80px 0px -70% 0px', threshold: 0.05 }
+      );
+      tocLinks.forEach((item) => tocObserver.observe(item.el));
+      tocLinks[0].link.classList.add('active');
+    }
+  }
+
+  function switchDossier(name, opts) {
+    const options = opts || {};
+    const target = views.find((v) => v.getAttribute('data-dossier') === name) || views[0];
+    if (!target) return;
+    const resolved = target.getAttribute('data-dossier');
+    currentDossier = resolved;
+
+    views.forEach((v) => v.classList.toggle('active', v === target));
+    navLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('data-goto') === resolved));
+
+    if (telemetryDossier) {
+      telemetryDossier.textContent = target.getAttribute('data-telemetry') || '00 // OVERVIEW';
+    }
+    if (sidebar) sidebar.classList.remove('open');
+
+    buildToc(target);
+
+    if (options.scrollToId) {
+      const el = document.getElementById(options.scrollToId);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+    }
+    if (!options.preserveScroll) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }
+
+  /* Delegate all data-goto clicks (sidebar, overview cards, prev/next nav) */
+  document.addEventListener('click', (e) => {
+    const link = e.target.closest('[data-goto]');
+    if (link) {
+      e.preventDefault();
+      const dest = link.getAttribute('data-goto');
+      switchDossier(dest);
+      if (history && history.replaceState) {
+        try { history.replaceState(null, '', '#view-' + dest); } catch (_) {}
+      }
+    }
+  });
+
+  /* Support hash navigation (#view-technical, #technical, or any section heading #id) */
+  function syncFromHash() {
+    const raw = (window.location.hash || '').replace(/^#/, '');
+    if (!raw) {
+      switchDossier('overview', { preserveScroll: true });
+      return;
+    }
+    const alias = raw.replace(/^view-/, '');
+    if (views.some((v) => v.getAttribute('data-dossier') === alias)) {
+      switchDossier(alias);
+      return;
+    }
+    const targetEl = document.getElementById(raw);
+    if (targetEl) {
+      const parentView = targetEl.closest('.dossier-view');
+      if (parentView) {
+        switchDossier(parentView.getAttribute('data-dossier'), { scrollToId: raw });
+        return;
+      }
+    }
+    switchDossier('overview', { preserveScroll: true });
+  }
+  window.addEventListener('hashchange', syncFromHash);
+
+  /* Mobile Sidebar Drawer */
+  if (menuBtn && sidebar) {
+    menuBtn.addEventListener('click', () => sidebar.classList.toggle('open'));
+    document.addEventListener('click', (e) => {
+      if (sidebar.classList.contains('open') && !sidebar.contains(e.target) && !menuBtn.contains(e.target)) {
+        sidebar.classList.remove('open');
+      }
+    });
+  }
+
+  /* Interactive Crate Audit Filter (Technical Spec) */
+  const filterBtns = document.querySelectorAll('.filter-btn[data-filter]');
+  const crateRows = document.querySelectorAll('tr[data-status]');
+  if (filterBtns.length && crateRows.length) {
+    filterBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        filterBtns.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const mode = btn.getAttribute('data-filter');
+        crateRows.forEach((row) => {
+          const status = row.getAttribute('data-status');
+          row.style.display = mode === 'all' || status === mode ? '' : 'none';
+        });
+      });
+    });
+  }
+
+  /* Classic W:ET Drop-Down Console (~) */
+  const consoleEl = document.createElement('div');
+  consoleEl.className = 'et-console';
+  consoleEl.setAttribute('aria-hidden', 'true');
+  consoleEl.innerHTML = `
+    <div class="et-console-bar">
+      <span>ETGOLD 0.0.1-DESIGN // PROTOCOL 84 // BEVY 0.20.1</span>
+      <button type="button" class="et-console-close" id="et-console-close">CLOSE [ESC / ~]</button>
+    </div>
+    <div class="et-console-log" id="et-console-log">
+      <div><span class="q3">ETGold</span> <span class="q7">Tactical Dossier Console initialized (self-contained edition).</span></div>
+      <div>Type <span class="q2">help</span> for commands, or <span class="q2">goto &lt;home|mission|guidelines|product|tech&gt;</span>.</div>
+    </div>
+    <div class="et-console-input-row">
+      <span class="et-console-prompt">]</span>
+      <input type="text" class="et-console-input" id="et-console-input" placeholder="Enter command (e.g. help, status, goto tech)..." autocomplete="off" spellcheck="false" />
+    </div>
+  `;
+  document.body.appendChild(consoleEl);
+
+  const consoleBtn = document.getElementById('console-toggle');
+  const closeBtn = document.getElementById('et-console-close');
+  const consoleLog = document.getElementById('et-console-log');
+  const consoleInput = document.getElementById('et-console-input');
+
+  function toggleConsole(force) {
+    const open = typeof force === 'boolean' ? force : !consoleEl.classList.contains('open');
+    consoleEl.classList.toggle('open', open);
+    consoleEl.setAttribute('aria-hidden', String(!open));
+    if (open) setTimeout(() => consoleInput.focus(), 40);
+    else consoleInput.blur();
+  }
+
+  function appendLine(html) {
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    consoleLog.appendChild(div);
+    consoleLog.scrollTop = consoleLog.scrollHeight;
+  }
+
+  const routes = {
+    home: 'overview',
+    index: 'overview',
+    overview: 'overview',
+    mission: 'mission',
+    guidelines: 'guidelines',
+    design: 'guidelines',
+    product: 'product',
+    tech: 'technical',
+    technical: 'technical',
+  };
+
+  function runCommand(raw) {
+    const cmd = raw.trim();
+    if (!cmd) return;
+    appendLine(`<span class="q3">]</span> <span class="q7">${cmd.replace(/</g, '&lt;')}</span>`);
+    const parts = cmd.toLowerCase().split(/\s+/);
+    const head = parts[0].replace(/^\//, '');
+
+    if (head === 'help') {
+      appendLine(`<span class="q2">Available commands:</span>`);
+      appendLine(`  <span class="q3">goto &lt;page&gt;</span>  — Switch dossier: home, mission, guidelines, product, tech`);
+      appendLine(`  <span class="q3">status</span>       — Show ETGold target engine &amp; protocol telemetry`);
+      appendLine(`  <span class="q3">sv_pure</span>      — Show pure-server policy`);
+      appendLine(`  <span class="q3">clear</span>        — Clear console buffer`);
+    } else if (head === 'status') {
+      appendLine(`<span class="q4">dossier</span>:  ${currentDossier}`);
+      appendLine(`<span class="q4">engine</span>:   Bevy 0.20.1 (rustc 1.100.0)`);
+      appendLine(`<span class="q4">protocol</span>: 84 (ET 2.60b / ET:Legacy)`);
+      appendLine(`<span class="q4">physics</span>:  CM_BoxTrace + bg_pmove (pmove_fixed 1, pmove_msec 8)`);
+      appendLine(`<span class="q4">audio</span>:    bevy_seedling 0.9.0 (Firewheel / Symphonia)`);
+    } else if (head === 'sv_pure') {
+      appendLine(`<span class="q3">"sv_pure"</span> is: <span class="q2">"1"</span> — MD4/CRC32 pak manifest verified via etgold-vfs`);
+    } else if (head === 'clear') {
+      consoleLog.innerHTML = '';
+    } else if (head === 'goto' || head === 'map') {
+      const target = parts[1];
+      if (target && routes[target]) {
+        appendLine(`<span class="q2">Switching to dossier: ${routes[target]}</span>`);
+        switchDossier(routes[target]);
+        toggleConsole(false);
+      } else {
+        appendLine(`<span class="q1">Unknown target.</span> Valid: home, mission, guidelines, product, tech`);
+      }
+    } else {
+      appendLine(`<span class="q1">Unknown command "${head}".</span> Type <span class="q2">help</span>.`);
+    }
+  }
+
+  if (consoleBtn) consoleBtn.addEventListener('click', () => toggleConsole());
+  closeBtn.addEventListener('click', () => toggleConsole(false));
+
+  consoleInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      runCommand(consoleInput.value);
+      consoleInput.value = '';
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === '`' || e.key === '~') {
+      e.preventDefault();
+      toggleConsole();
+    } else if (e.key === 'Escape' && consoleEl.classList.contains('open')) {
+      toggleConsole(false);
+    }
+  });
+
+  /* Initial sync */
+  syncFromHash();
+})();
+  </script>
+</body>
+</html>
