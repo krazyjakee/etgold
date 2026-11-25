@@ -1,25 +1,39 @@
 //! High-level Protocol 84 / ET:Legacy `NetClient` state machine, reliable command queue, and
 //! redundant `clc_move` / `usercmd_t` packet builder (`client/cl_main.c`, `client/cl_input.c`).
+//!
+//! Connection lifecycle (issue #51): `getchallenge` → `getinfo <challenge>` (user agent →
+//! [`ProtocolProfile`] auto-detection) → `connect`, `cl_timeout`, Connection Interrupted, OOB
+//! `disconnect` anti-spoof, `[err_*]` / `et://` prints, `reconnect`, `rcon`, `serverstatus`,
+//! `ping`, `echo`. Server clock sync (issue #50) lives in [`ServerClock`].
 
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use etgold_cvar::InfoString;
+use etgold_cvar::{CmdArgs, InfoString};
 use etgold_vfs::{PureState, Vfs};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, trace, warn};
 
+use crate::address::{AddressFamily, ServerTarget, resolve_server_address, unspecified_bind_for};
+use crate::agent::UserAgent;
+use crate::clock::{
+    ClockFrame, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_RATE_DELAYED, ServerClock, ServerClockConfig,
+};
+use crate::cvars::random_qport;
 use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter, msg_hash_key};
 use crate::netchan::{Netchan, netchan_decode_from_header, netchan_encode_from_header};
+use crate::netsim::{PacketSimulator, SimVerdict};
 use crate::oob::{
-    ChallengeResponse, OobPacket, ServerInfo, ServerStatus, build_connect_packet,
-    build_getchallenge, build_getinfo, build_getservers_84, build_getstatus, is_oob_packet,
-    parse_getservers_response, parse_info_response, parse_oob_packet, parse_status_response,
+    ChallengeResponse, OobPacket, ServerInfo, ServerPrint, ServerStatus, build_connect_packet,
+    build_getchallenge, build_getinfo, build_getservers_84, build_getstatus, build_oob_print,
+    build_rcon, is_oob_packet, parse_getservers_response, parse_info_response, parse_oob_packet,
+    parse_status_response,
 };
 use crate::protocol::{
     CMD_BACKUP, CMD_MASK, ClcOp, MAX_PACKET_USERCMDS, MAX_RELIABLE_COMMANDS, PACKET_BACKUP,
-    PACKET_MASK, ProtocolProfile, UserCmd, write_delta_usercmd_key,
+    PACKET_MASK, PROTOCOL_VERSION, ProtocolProfile, UserCmd, write_delta_usercmd_key,
 };
 use crate::server_cmd::{ServerCommandAction, ServerCommandFilter};
 use crate::snapshot::{
@@ -29,6 +43,24 @@ use crate::transport::{UdpTransport, UdpTransportConfig};
 
 /// Default handshake retransmit interval matching id Tech 3 `RETRANSMIT_TIMEOUT` (3 seconds).
 pub const DEFAULT_RETRANSMIT_INTERVAL: Duration = Duration::from_secs(3);
+/// Default `cl_timeout` (200 seconds).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(200);
+/// OOB `disconnect` packets are ignored if a sequenced packet arrived within this window
+/// (`CL_DisconnectPacket` anti-spoof guard).
+pub const DISCONNECT_SPOOF_WINDOW: Duration = Duration::from_secs(3);
+/// Consecutive over-timeout frames before dropping (`cl.timeoutcount > 5`).
+pub const TIMEOUT_FRAME_COUNT: u32 = 5;
+/// Reason reported when `cl_timeout` expires.
+pub const TIMEOUT_MESSAGE: &str = "Server connection timed out.";
+/// Reason reported for a reason-less OOB `disconnect`.
+pub const UNKNOWN_DISCONNECT_MESSAGE: &str = "Server disconnected for unknown reason";
+/// Number of per-snapshot lagometer samples retained.
+pub const SNAPSHOT_STATS_CAPACITY: usize = 128;
+/// Ping value used when no matching outgoing packet exists (`cl.snap.ping = 999`).
+pub const UNKNOWN_PING: i32 = 999;
+/// Outstanding `ping` / `serverstatus` requests are forgotten after this long.
+pub const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PENDING_QUERIES: usize = 32;
 
 /// Client connection lifecycle state (`connstate_t`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -37,7 +69,8 @@ pub enum ConnectionState {
     Disconnected,
     /// Sent `getchallenge`, awaiting `challengeResponse` (`CA_CONNECTING`).
     Challenging,
-    /// Sent Huffman-compressed `connect`, awaiting `connectResponse` (`CA_CHALLENGING`).
+    /// Challenge received; querying `getinfo` (`CA_CHALLENGING_INFO`) and then sending the
+    /// Huffman-compressed `connect`, awaiting `connectResponse` (`CA_CHALLENGING`).
     Connecting,
     /// Netchan established, awaiting `svc_gamestate` (`CA_CONNECTED`).
     Connected,
@@ -50,19 +83,32 @@ pub enum ConnectionState {
 /// Configuration for [`NetClient`].
 #[derive(Debug, Clone)]
 pub struct NetClientConfig {
-    /// Target Protocol 84 dialect (`Et260b` or `EtLegacy`).
+    /// Target Protocol 84 dialect (`Et260b` or `EtLegacy`). Overwritten by the `getinfo` user
+    /// agent when [`Self::detect_profile`] is set.
     pub profile: ProtocolProfile,
-    /// Base client userinfo (`name`, `rate`, `snaps`, `cl_wwwDownload`, etc.).
+    /// Base client userinfo (`name`, `rate`, `snaps`, `cl_guid`, etc.). Build it from the cvar
+    /// registry with [`NetClientConfig::from_cvars`].
     pub userinfo: InfoString,
-    /// Client Netchan `qport` (`net_qport`).
+    /// Client Netchan `qport` (`net_qport`, random per process by default).
     pub qport: u16,
     /// Redundant `usercmd_t` packet duplication count (`cl_packetdup`, clamped `0..=5`).
     pub packet_dup: usize,
-    /// Handshake OOB retransmit interval (`getchallenge` / `connect`).
+    /// Handshake OOB retransmit interval (`getchallenge` / `getinfo` / `connect`).
     pub retransmit_interval: Duration,
     /// Automatically queue `"cp <server_id>"` upon receiving `svc_gamestate` (set to `false` when
     /// supplying `sv_pure 1` pak checksums via [`NetClient::send_cp_from_vfs`]).
     pub auto_send_cp: bool,
+    /// Query `getinfo` after the challenge and pick [`Self::profile`] from the server's `version`
+    /// user agent (`CA_CHALLENGING_INFO`).
+    pub detect_profile: bool,
+    /// Drop the connection after this long without a server packet (`cl_timeout`).
+    pub timeout: Duration,
+    /// Simulated outgoing packet loss percentage (`cl_packetloss`).
+    pub packet_loss: u32,
+    /// Simulated outgoing packet delay (`cl_packetdelay`).
+    pub packet_delay: Duration,
+    /// Server clock tunables (`cl_timeNudge`, `cl_extrapolationMargin`, `cl_showTimeDelta`).
+    pub clock: ServerClockConfig,
     /// UDP socket configuration.
     pub transport: UdpTransportConfig,
 }
@@ -76,19 +122,40 @@ impl Default for NetClientConfig {
         let _ = userinfo.set("cl_punkbuster", "0");
         let _ = userinfo.set("cl_anonymous", "0");
         let _ = userinfo.set("cl_wwwDownload", "1");
-        let _ = userinfo.set("cl_guid", "E7601D00000000000000000000000001");
         let _ = userinfo.set("cg_uinfo", "13 0 30");
 
         Self {
             profile: ProtocolProfile::EtLegacy,
             userinfo,
-            qport: 27961,
+            qport: random_qport(),
             packet_dup: 1,
             retransmit_interval: DEFAULT_RETRANSMIT_INTERVAL,
             auto_send_cp: true,
+            detect_profile: true,
+            timeout: DEFAULT_TIMEOUT,
+            packet_loss: 0,
+            packet_delay: Duration::ZERO,
+            clock: ServerClockConfig::default(),
             transport: UdpTransportConfig::default(),
         }
     }
+}
+
+/// Per-snapshot network statistics for the lagometer / netgraph (`CL_ParseSnapshot`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotStats {
+    /// Netchan sequence carrying the snapshot.
+    pub message_num: i32,
+    /// Server time of the snapshot.
+    pub server_time: i32,
+    /// Round trip in ms (`cl.snap.ping`, [`UNKNOWN_PING`] if no matching usercmd packet).
+    pub ping_ms: i32,
+    /// Raw `SNAPFLAG_*` bits.
+    pub snap_flags: u8,
+    /// Server held this snapshot back because of `rate` (`SNAPFLAG_RATE_DELAYED`).
+    pub rate_delayed: bool,
+    /// Server packets missing between the previous snapshot and this one.
+    pub dropped_packets: i32,
 }
 
 /// Events produced by [`NetClient::poll`].
@@ -104,6 +171,13 @@ pub enum ClientEvent {
     },
     /// Server replied with a challenge token.
     ChallengeReceived(ChallengeResponse),
+    /// The `getinfo` step identified the server engine and selected a wire dialect.
+    ProfileDetected {
+        /// Selected dialect.
+        profile: ProtocolProfile,
+        /// Parsed server user agent.
+        agent: UserAgent,
+    },
     /// Server delivered a full gamestate (`svc_gamestate`).
     Gamestate(Gamestate),
     /// Reliable server command for the cgame (`svc_serverCommand` after `CL_GetServerCommand`).
@@ -120,9 +194,20 @@ pub enum ClientEvent {
     Download(DownloadMessage),
     /// World snapshot decoded (`svc_snapshot`).
     Snapshot(Snapshot),
-    /// Non-handshake or informational OOB packet received.
+    /// OOB `print` from the server or the `rcon` target (rcon replies, informational text).
+    Print {
+        /// Sender.
+        from: SocketAddr,
+        /// Message body.
+        message: String,
+    },
+    /// The server redirected us via an `et://` print; the connection was dropped.
+    Redirect(String),
+    /// Non-handshake or informational OOB packet received (`infoResponse` / `statusResponse`
+    /// carry the measured ping for `ping` / `serverstatus` requests).
     Oob(OobPacket),
-    /// Server disconnected the client (OOB or reliable `disconnect`).
+    /// Connection ended: server drop, `[err_*]` rejection, plain handshake rejection such as
+    /// `Server is full.`, protocol mismatch, or `cl_timeout`. Carries the user-facing reason.
     Disconnected(Option<String>),
 }
 
@@ -141,6 +226,21 @@ pub struct NetClient {
     state: ConnectionState,
     server_addr: Option<SocketAddr>,
     netchan: Option<Netchan>,
+
+    /// Last server string passed to connect (`cls.servername`), kept for `reconnect`.
+    server_name: Option<String>,
+    /// Last rejection / drop reason (`clc.serverMessage` / `com_errorMessage`).
+    server_message: Option<String>,
+    /// Waiting for the handshake `infoResponse` (`CA_CHALLENGING_INFO`).
+    awaiting_info: bool,
+    /// Server engine identified during the handshake (`clc.agent`).
+    server_agent: Option<UserAgent>,
+    /// Consecutive frames past `cl_timeout` (`cl.timeoutcount`).
+    timeout_count: u32,
+    /// Target of the last `rcon` command (`rcon_address`).
+    rcon_addr: Option<SocketAddr>,
+    /// Outstanding `ping` / `serverstatus` requests.
+    pending_queries: Vec<(SocketAddr, Instant)>,
 
     challenge: i32,
     only_visible_clients: bool,
@@ -166,11 +266,15 @@ pub struct NetClient {
 
     snapshot_history: SnapshotHistory,
     latest_gamestate: Option<Gamestate>,
+    last_snapshot_message_num: Option<i32>,
+    snapshot_stats: VecDeque<SnapshotStats>,
+    clock: ServerClock,
 
     usercmds: Vec<UserCmd>,
     cmd_number: i32,
     out_packets: Vec<OutPacket>,
 
+    net_sim: PacketSimulator,
     last_handshake_send: Instant,
     last_packet_sent: Instant,
     last_packet_recv: Instant,
@@ -182,12 +286,21 @@ impl NetClient {
     pub fn new(bind_addr: SocketAddr, config: NetClientConfig) -> Result<Self, NetError> {
         let transport = UdpTransport::bind(bind_addr, config.transport.clone())?;
         let now = Instant::now();
+        let net_sim = PacketSimulator::new(config.packet_loss, config.packet_delay);
+        let clock = ServerClock::new(config.clock);
         Ok(Self {
             transport,
             config,
             state: ConnectionState::Disconnected,
             server_addr: None,
             netchan: None,
+            server_name: None,
+            server_message: None,
+            awaiting_info: false,
+            server_agent: None,
+            timeout_count: 0,
+            rcon_addr: None,
+            pending_queries: Vec::new(),
             challenge: 0,
             only_visible_clients: false,
             server_id: 0,
@@ -202,9 +315,13 @@ impl NetClient {
             reliable_commands: vec![String::new(); MAX_RELIABLE_COMMANDS],
             snapshot_history: SnapshotHistory::new(),
             latest_gamestate: None,
+            last_snapshot_message_num: None,
+            snapshot_stats: VecDeque::with_capacity(SNAPSHOT_STATS_CAPACITY),
+            clock,
             usercmds: vec![UserCmd::default(); CMD_BACKUP],
             cmd_number: 0,
             out_packets: vec![OutPacket::default(); PACKET_BACKUP],
+            net_sim,
             last_handshake_send: now,
             last_packet_sent: now,
             last_packet_recv: now,
@@ -213,6 +330,7 @@ impl NetClient {
     }
 
     /// Create a new disconnected IPv4 [`NetClient`] on an ephemeral local port (`0.0.0.0:0`).
+    /// The socket is transparently re-bound as IPv6 when connecting to an IPv6 server.
     pub fn bind_ephemeral(config: NetClientConfig) -> Result<Self, NetError> {
         Self::new(SocketAddr::from(([0, 0, 0, 0], 0)), config)
     }
@@ -235,6 +353,30 @@ impl NetClient {
         self.server_addr
     }
 
+    /// Last server string passed to [`Self::connect_to`] / [`Self::connect`] (`cls.servername`).
+    #[must_use]
+    pub fn server_name(&self) -> Option<&str> {
+        self.server_name.as_deref()
+    }
+
+    /// Last rejection / drop reason, for the connection screen (`clc.serverMessage`).
+    #[must_use]
+    pub fn server_message(&self) -> Option<&str> {
+        self.server_message.as_deref()
+    }
+
+    /// Server engine identified by the `getinfo` handshake step, if any.
+    #[must_use]
+    pub fn server_agent(&self) -> Option<&UserAgent> {
+        self.server_agent.as_ref()
+    }
+
+    /// `true` while still waiting for the handshake `infoResponse` (`CA_CHALLENGING_INFO`).
+    #[must_use]
+    pub fn awaiting_server_info(&self) -> bool {
+        self.awaiting_info
+    }
+
     /// Return the current client configuration.
     #[must_use]
     pub fn config(&self) -> &NetClientConfig {
@@ -242,8 +384,17 @@ impl NetClient {
     }
 
     /// Mutable access to client configuration (e.g. to update userinfo before [`Self::connect`]).
+    /// Call [`Self::sync_config`] afterwards to apply clock / packet simulation changes.
     pub fn config_mut(&mut self) -> &mut NetClientConfig {
         &mut self.config
+    }
+
+    /// Re-apply clock tunables and packet simulation from [`Self::config`] (e.g. after the
+    /// `cl_timeNudge` or `cl_packetloss` cvars changed).
+    pub fn sync_config(&mut self) {
+        self.clock.config = self.config.clock;
+        self.net_sim
+            .configure(self.config.packet_loss, self.config.packet_delay);
     }
 
     /// Return the server challenge issued during the handshake.
@@ -312,34 +463,119 @@ impl NetClient {
         self.last_packet_sent.elapsed()
     }
 
-    /// Estimated round-trip ping in milliseconds computed from the latest snapshot's
-    /// `player_state.command_time` against our sent packet ring (`CL_ParseSnapshot`).
+    /// Round-trip ping of the latest snapshot in milliseconds (`cl.snap.ping`), measured when it
+    /// arrived against our sent packet ring (`CL_ParseSnapshot`).
     #[must_use]
     pub fn estimated_ping_ms(&self) -> Option<u32> {
-        let netchan = self.netchan.as_ref()?;
-        let snap = self.snapshot_history.latest()?;
-        let cmd_time = snap.player_state.command_time;
-        for i in 0..PACKET_BACKUP {
-            let idx = ((netchan.outgoing_sequence - 1 - i as i32) as usize) & PACKET_MASK;
-            let pkt = self.out_packets[idx];
-            if let Some(sent_at) = pkt.sent_at
-                && cmd_time >= pkt.server_time
-            {
-                return Some(sent_at.elapsed().as_millis() as u32);
-            }
-        }
-        None
+        self.snapshot_stats
+            .back()
+            .map(|s| s.ping_ms.max(0).unsigned_abs())
     }
 
-    /// Initiate a Protocol 84 connection handshake to `server_addr`.
+    /// Statistics of the most recent snapshot.
+    #[must_use]
+    pub fn last_snapshot_stats(&self) -> Option<&SnapshotStats> {
+        self.snapshot_stats.back()
+    }
+
+    /// Recent per-snapshot statistics, oldest first (up to [`SNAPSHOT_STATS_CAPACITY`]).
+    pub fn snapshot_stats(&self) -> impl Iterator<Item = &SnapshotStats> {
+        self.snapshot_stats.iter()
+    }
+
+    /// Remove and return all buffered per-snapshot statistics (lagometer feed).
+    pub fn drain_snapshot_stats(&mut self) -> Vec<SnapshotStats> {
+        self.snapshot_stats.drain(..).collect()
+    }
+
+    /// Borrow the server clock.
+    #[must_use]
+    pub fn clock(&self) -> &ServerClock {
+        &self.clock
+    }
+
+    /// Mutable server clock (e.g. [`ServerClock::set_cgame_flags`] for `SHOWGAMEVIEW`).
+    pub fn clock_mut(&mut self) -> &mut ServerClock {
+        &mut self.clock
+    }
+
+    /// Per-frame server time update (`CL_SetCGameTime`). Call once per frame after [`Self::poll`]
+    /// with the client's monotonic `realtime` and frame duration in ms. Returns `Ok(None)` until
+    /// the first active snapshot. An error means the snapshot clock went backwards (ERR_DROP):
+    /// disconnect.
+    pub fn set_cgame_time(
+        &mut self,
+        realtime_ms: i32,
+        frame_msec: i32,
+        timescale: f32,
+    ) -> Result<Option<ClockFrame>, NetError> {
+        if self.state < ConnectionState::Primed {
+            return Ok(None);
+        }
+        self.clock
+            .set_cgame_time(realtime_ms, frame_msec, timescale)
+            .map_err(|err| NetError::Protocol(err.to_string()))
+    }
+
+    /// `true` when the server has not acknowledged any of our last `CMD_BACKUP` usercmds
+    /// (`CG_DrawDisconnect` phone-jack check). `cg_time` is the current cgame time (`cg.time`),
+    /// used to ignore commands from before a `map_restart`.
+    #[must_use]
+    pub fn connection_interrupted(&self, cg_time: i32) -> bool {
+        if self.state != ConnectionState::Active {
+            return false;
+        }
+        let Some(snap) = self.snapshot_history.latest() else {
+            return false;
+        };
+        let cmd_num = self.cmd_number - CMD_BACKUP as i32 + 1;
+        if cmd_num <= 0 {
+            return false;
+        }
+        let cmd = self.usercmds[(cmd_num as usize) & CMD_MASK];
+        !(cmd.server_time <= snap.player_state.command_time || cmd.server_time > cg_time)
+    }
+
+    /// Initiate a Protocol 84 connection handshake to `server_addr`, re-binding the socket to the
+    /// server's address family if needed.
     ///
     /// Transitions to [`ConnectionState::Challenging`] and immediately sends `getchallenge`.
     pub fn connect(&mut self, server_addr: SocketAddr) -> Result<(), NetError> {
         self.reset_session();
+        self.ensure_socket_family(server_addr)?;
         self.server_addr = Some(server_addr);
+        self.server_name = Some(server_addr.to_string());
+        self.server_message = None;
         self.state = ConnectionState::Challenging;
         self.send_getchallenge()?;
         Ok(())
+    }
+
+    /// `connect [-4|-6] <server>`: resolve `host[:port]`, `[v6]:port` or
+    /// `et://host[:port][/password]` (setting the `password` userinfo) and connect.
+    pub fn connect_to(
+        &mut self,
+        server: &str,
+        family: AddressFamily,
+    ) -> Result<SocketAddr, NetError> {
+        let target = ServerTarget::parse(server)?;
+        let addr = target.resolve(family)?;
+        if let Some(password) = &target.password {
+            self.config.userinfo.set("password", password)?;
+        }
+        self.connect(addr)?;
+        self.server_name = Some(target.server_name);
+        Ok(addr)
+    }
+
+    /// `reconnect`: connect again to the last server string (`CL_Reconnect_f`).
+    pub fn reconnect(&mut self) -> Result<SocketAddr, NetError> {
+        let name = self
+            .server_name
+            .clone()
+            .filter(|n| !n.is_empty() && n != "localhost")
+            .ok_or_else(|| NetError::Command("Can't reconnect to localhost".to_owned()))?;
+        self.connect_to(&name, AddressFamily::Any)
     }
 
     /// Disconnect from the current server, sending a reliable `"disconnect"` command if connected.
@@ -350,6 +586,120 @@ impl NetClient {
         }
         self.reset_session();
         Ok(())
+    }
+
+    /// `rcon <command>` (`CL_Rcon_f`): send to the connected server, or to `rcon_address`
+    /// (`rconAddress`) when not connected. Replies arrive as [`ClientEvent::Print`].
+    pub fn send_rcon(
+        &mut self,
+        password: &str,
+        command: &str,
+        rcon_address: &str,
+    ) -> Result<SocketAddr, NetError> {
+        if password.is_empty() {
+            return Err(NetError::Command(
+                "You must set 'rconPassword' before issuing a rcon command".to_owned(),
+            ));
+        }
+        let to = match self.server_addr {
+            Some(addr) if self.state >= ConnectionState::Connected => addr,
+            _ => {
+                if rcon_address.trim().is_empty() {
+                    return Err(NetError::Command(
+                        "You must either be connected, or set the 'rconAddress' cvar to issue rcon commands"
+                            .to_owned(),
+                    ));
+                }
+                let addr = resolve_server_address(rcon_address, AddressFamily::Any)?;
+                self.ensure_socket_family(addr)?;
+                addr
+            }
+        };
+        self.rcon_addr = Some(to);
+        self.send_raw(&build_rcon(password, command), to)?;
+        Ok(to)
+    }
+
+    /// `serverstatus [-4|-6] [server]` (`CL_ServerStatus_f`): send `getstatus` to `target` or, if
+    /// `None`, to the active server. The reply arrives as `ClientEvent::Oob(StatusResponse)` with
+    /// its ping; format it with [`ServerStatus::to_console_text`].
+    pub fn send_server_status(
+        &mut self,
+        target: Option<&str>,
+        family: AddressFamily,
+    ) -> Result<SocketAddr, NetError> {
+        let to = match target {
+            Some(t) => {
+                let addr = resolve_server_address(t, family)?;
+                self.ensure_socket_family(addr)?;
+                addr
+            }
+            None => match self.server_addr {
+                Some(addr) if self.state == ConnectionState::Active => addr,
+                _ => {
+                    return Err(NetError::Command(
+                        "Not connected to a server.\nusage: serverstatus [-4|-6] server".to_owned(),
+                    ));
+                }
+            },
+        };
+        self.send_raw(&build_getstatus(None), to)?;
+        self.track_query(to);
+        Ok(to)
+    }
+
+    /// `ping [-4|-6] <server>` (`CL_Ping_f`): send `getinfo xxx`. The reply arrives as
+    /// `ClientEvent::Oob(InfoResponse)` whose `ping_ms` is the measured round trip.
+    pub fn send_ping(
+        &mut self,
+        target: &str,
+        family: AddressFamily,
+    ) -> Result<SocketAddr, NetError> {
+        let to = resolve_server_address(target, family)?;
+        self.ensure_socket_family(to)?;
+        self.send_raw(&build_getinfo(Some("xxx")), to)?;
+        self.track_query(to);
+        Ok(to)
+    }
+
+    /// `clientinfo` console output (`CL_Clientinfo_f`).
+    #[must_use]
+    pub fn clientinfo_text(&self) -> String {
+        let mut out = String::from("--------- Client Information ---------\n");
+        out.push_str(&format!("state: {:?}\n", self.state));
+        out.push_str(&format!(
+            "Server: {}\n",
+            self.server_name.as_deref().unwrap_or_default()
+        ));
+        out.push_str("User info settings:\n");
+        for (key, value) in self.config.userinfo.iter() {
+            out.push_str(&format!("{key:<20}{value}\n"));
+        }
+        out.push_str("--------------------------------------\n");
+        out
+    }
+
+    /// `configstrings` console output (`CL_Configstrings_f`); `None` when not active
+    /// ("Not connected to a server").
+    #[must_use]
+    pub fn configstrings_text(&self) -> Option<String> {
+        if self.state != ConnectionState::Active {
+            return None;
+        }
+        let gs = self.latest_gamestate.as_ref()?;
+        Some(
+            gs.configstrings
+                .iter()
+                .map(|(index, value)| format!("{index:4}: {value}\n"))
+                .collect(),
+        )
+    }
+
+    /// Configure simulated outgoing loss / delay (`cl_packetloss`, `cl_packetdelay`).
+    pub fn set_packet_simulation(&mut self, loss_percent: u32, delay: Duration) {
+        self.config.packet_loss = loss_percent;
+        self.config.packet_delay = delay;
+        self.net_sim.configure(loss_percent, delay);
     }
 
     /// Queue a reliable client command (`clc_clientCommand`) such as `"team b"`, `"say hi"`,
@@ -378,13 +728,23 @@ impl NetClient {
     }
 
     /// Push a newly generated frame [`UserCmd`] into the `CMD_BACKUP` ring buffer.
-    pub fn push_usercmd(&mut self, cmd: UserCmd) -> i32 {
+    ///
+    /// The server clock's pending drift bits (`0x2` forward / `0x4` backward) are merged into
+    /// `cmd.flags` and then cleared, as `CL_FinishMove` / `CL_CreateCmd` do. Stamp
+    /// `cmd.server_time` from [`ServerClock::server_time`] (or use [`ServerClock::finish_usercmd`]).
+    pub fn push_usercmd(&mut self, mut cmd: UserCmd) -> i32 {
+        self.clock.apply_usercmd_flags(&mut cmd);
         self.cmd_number += 1;
         let idx = (self.cmd_number as usize) & CMD_MASK;
         self.usercmds[idx] = cmd;
         self.cmd_number
     }
 
+    /// Current usercmd number (`cl.cmdNumber`).
+    #[must_use]
+    pub fn cmd_number(&self) -> i32 {
+        self.cmd_number
+    }
     /// Build a complete XOR-encoded client message payload (`CL_WritePacket` + `CL_Netchan_Encode`),
     /// ready to be framed by [`Netchan::transmit_all`].
     pub fn build_client_packet(&mut self, force_no_delta: bool) -> Result<Vec<u8>, NetError> {
@@ -483,18 +843,24 @@ impl NetClient {
             netchan.transmit_all(&payload)?
         };
         for dgram in datagrams {
-            self.transport.send_to(&dgram, server_addr)?;
+            self.send_raw(&dgram, server_addr)?;
         }
         self.last_packet_sent = Instant::now();
         Ok(())
     }
 
-    /// Poll the non-blocking UDP socket, drive handshake retransmits and state transitions, and
-    /// return all decoded [`ClientEvent`]s.
+    /// Poll the non-blocking UDP socket, drive handshake retransmits, `cl_timeout`, delayed
+    /// simulated packets and state transitions, and return all decoded [`ClientEvent`]s.
+    /// Call once per frame.
     pub fn poll(&mut self) -> Result<Vec<ClientEvent>, NetError> {
         let mut events = Vec::new();
 
-        // Handle handshake OOB retransmissions.
+        let now = Instant::now();
+        self.flush_delayed_packets(now)?;
+        self.pending_queries
+            .retain(|(_, sent)| now.saturating_duration_since(*sent) < QUERY_TIMEOUT);
+
+        // Handle handshake OOB retransmissions (`CL_CheckForResend`).
         if matches!(
             self.state,
             ConnectionState::Challenging | ConnectionState::Connecting
@@ -502,6 +868,7 @@ impl NetClient {
         {
             match self.state {
                 ConnectionState::Challenging => self.send_getchallenge()?,
+                ConnectionState::Connecting if self.awaiting_info => self.send_handshake_getinfo()?,
                 ConnectionState::Connecting => self.send_connect()?,
                 _ => {}
             }
@@ -528,9 +895,24 @@ impl NetClient {
             }
         }
 
+        self.check_timeout(&mut events);
         Ok(events)
     }
 
+    /// `CL_CheckTimeout`: drop after more than [`TIMEOUT_FRAME_COUNT`] consecutive polls past
+    /// `cl_timeout` without a server packet.
+    fn check_timeout(&mut self, events: &mut Vec<ClientEvent>) {
+        if self.state >= ConnectionState::Connected
+            && self.last_packet_recv.elapsed() > self.config.timeout
+        {
+            self.timeout_count += 1;
+            if self.timeout_count > TIMEOUT_FRAME_COUNT {
+                self.abort_connection(TIMEOUT_MESSAGE.to_owned(), events);
+            }
+        } else {
+            self.timeout_count = 0;
+        }
+    }
     /// Query a master server with `getservers 84 full empty` and wait up to `timeout` for a
     /// response.
     pub fn query_master(
@@ -684,6 +1066,9 @@ impl NetClient {
                     self.server_command_sequence = gs.server_command_sequence;
                     self.server_command_filter.reset(gs.server_command_sequence);
                     self.latest_gamestate = Some(gs.clone());
+                    // `CL_ClearState`: a new gamestate restarts the client's view of time.
+                    self.clock.reset();
+                    self.last_snapshot_message_num = None;
 
                     debug!(
                         server_id = self.server_id,
@@ -715,8 +1100,15 @@ impl NetClient {
                     events.push(ClientEvent::Download(dl));
                 }
                 ServerEvent::Snapshot(snap) => {
-                    if snap.valid && self.state == ConnectionState::Primed {
-                        self.transition(ConnectionState::Active, events);
+                    if snap.valid {
+                        self.record_snapshot_stats(&snap);
+                        self.clock.on_snapshot(snap.server_time, snap.snap_flags);
+                        // `CL_FirstSnapshot` ignores snapshots without entities.
+                        if self.state == ConnectionState::Primed
+                            && snap.snap_flags & SNAPFLAG_NOT_ACTIVE == 0
+                        {
+                            self.transition(ConnectionState::Active, events);
+                        }
                     }
                     events.push(ClientEvent::Snapshot(snap));
                 }
@@ -724,6 +1116,39 @@ impl NetClient {
         }
 
         Ok(())
+    }
+
+    /// Compute `cl.snap.ping` and lagometer data for a freshly parsed valid snapshot.
+    fn record_snapshot_stats(&mut self, snap: &Snapshot) {
+        let mut ping_ms = UNKNOWN_PING;
+        if let Some(netchan) = &self.netchan {
+            for i in 0..PACKET_BACKUP {
+                let idx = ((netchan.outgoing_sequence - 1 - i as i32) as usize) & PACKET_MASK;
+                let pkt = self.out_packets[idx];
+                if snap.player_state.command_time >= pkt.server_time {
+                    if let Some(sent_at) = pkt.sent_at {
+                        ping_ms = i32::try_from(sent_at.elapsed().as_millis()).unwrap_or(i32::MAX);
+                    }
+                    break;
+                }
+            }
+        }
+        let dropped_packets = self
+            .last_snapshot_message_num
+            .map_or(0, |prev| (snap.message_num - prev - 1).max(0));
+        self.last_snapshot_message_num = Some(snap.message_num);
+
+        if self.snapshot_stats.len() >= SNAPSHOT_STATS_CAPACITY {
+            self.snapshot_stats.pop_front();
+        }
+        self.snapshot_stats.push_back(SnapshotStats {
+            message_num: snap.message_num,
+            server_time: snap.server_time,
+            ping_ms,
+            snap_flags: snap.snap_flags,
+            rate_delayed: snap.snap_flags & SNAPFLAG_RATE_DELAYED != 0,
+            dropped_packets,
+        });
     }
 
     fn handle_oob(
@@ -740,17 +1165,24 @@ impl NetClient {
                 if self.state == ConnectionState::Challenging {
                     self.challenge = ch.challenge;
                     self.only_visible_clients = ch.only_visible_clients;
+                    // Take this address as the new server address (proxy hand-off).
                     self.server_addr = Some(from);
                     self.last_packet_recv = Instant::now();
                     events.push(ClientEvent::ChallengeReceived(ch));
                     self.transition(ConnectionState::Connecting, events);
-                    self.send_connect()?;
+                    if self.config.detect_profile {
+                        self.awaiting_info = true;
+                        self.send_handshake_getinfo()?;
+                    } else {
+                        self.send_connect()?;
+                    }
                 } else {
                     events.push(ClientEvent::Oob(OobPacket::ChallengeResponse(ch)));
                 }
             }
             OobPacket::ConnectResponse => {
                 if self.state == ConnectionState::Connecting && self.server_addr == Some(from) {
+                    self.awaiting_info = false;
                     self.netchan = Some(Netchan::new_client(self.config.qport));
                     self.last_packet_recv = Instant::now();
                     self.transition(ConnectionState::Connected, events);
@@ -760,18 +1192,178 @@ impl NetClient {
                     events.push(ClientEvent::Oob(OobPacket::ConnectResponse));
                 }
             }
-            OobPacket::Disconnect(reason) => {
-                if self.server_addr == Some(from) && self.state != ConnectionState::Disconnected {
-                    warn!(?reason, "received OOB disconnect from server");
-                    self.reset_session();
-                    events.push(ClientEvent::Disconnected(reason));
+            OobPacket::InfoResponse(mut info) => {
+                if self.state == ConnectionState::Connecting
+                    && self.awaiting_info
+                    && self.server_addr == Some(from)
+                {
+                    self.handle_handshake_info(&info, events)?;
                 } else {
+                    if let Some(ms) = self.take_query_ping(from) {
+                        info.ping_ms = ms;
+                    }
+                    events.push(ClientEvent::Oob(OobPacket::InfoResponse(info)));
+                }
+            }
+            OobPacket::StatusResponse(mut status) => {
+                if let Some(ms) = self.take_query_ping(from) {
+                    status.ping_ms = ms;
+                }
+                events.push(ClientEvent::Oob(OobPacket::StatusResponse(status)));
+            }
+            OobPacket::Disconnect(reason) => {
+                if self.state == ConnectionState::Disconnected || self.server_addr != Some(from) {
                     events.push(ClientEvent::Oob(OobPacket::Disconnect(reason)));
+                } else if self.state >= ConnectionState::Connected
+                    && self.last_packet_recv.elapsed() < DISCONNECT_SPOOF_WINDOW
+                {
+                    // Sequenced packets arrived recently: possibly a spoofed disconnect.
+                    debug!(?reason, "ignoring OOB disconnect within the anti-spoof window");
+                } else {
+                    warn!(?reason, "received OOB disconnect from server");
+                    let reason = reason.unwrap_or_else(|| UNKNOWN_DISCONNECT_MESSAGE.to_owned());
+                    self.abort_connection(reason, events);
+                }
+            }
+            OobPacket::Print(message) => self.handle_print(from, message, events),
+            OobPacket::Echo(payload) => {
+                if self.is_trusted_peer(from) {
+                    let args = CmdArgs::tokenize(&payload);
+                    let reply = build_oob_print(args.argv(0));
+                    self.send_raw(&reply, from)?;
+                } else {
+                    trace!("ignoring echo from untrusted peer {from}");
                 }
             }
             other => {
                 events.push(ClientEvent::Oob(other));
             }
+        }
+        Ok(())
+    }
+
+    /// `CL_ServerInfoPacketCheck` during `CA_CHALLENGING_INFO`: verify the protocol, parse the
+    /// user agent, pick the profile and send `connect` immediately.
+    fn handle_handshake_info(
+        &mut self,
+        info: &ServerInfo,
+        events: &mut Vec<ClientEvent>,
+    ) -> Result<(), NetError> {
+        let protocol = info
+            .info
+            .get("protocol")
+            .and_then(|p| p.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        if protocol != i64::from(PROTOCOL_VERSION) {
+            self.abort_connection(
+                format!(
+                    "Game server uses unsupported protocol: {protocol}, expected {PROTOCOL_VERSION}"
+                ),
+                events,
+            );
+            return Ok(());
+        }
+
+        let agent = UserAgent::parse(info.info.get("version").unwrap_or_default());
+        let profile = agent.profile();
+        if profile != self.config.profile {
+            debug!(?profile, version = %agent.string, "server user agent selects protocol profile");
+        }
+        self.config.profile = profile;
+        self.server_agent = Some(agent.clone());
+        self.awaiting_info = false;
+        events.push(ClientEvent::ProfileDetected { profile, agent });
+        self.send_connect()
+    }
+
+    /// `CL_PrintPacket`: prints are accepted from the server and the rcon target only. Error
+    /// markups and `et://` redirects end the connection; while handshaking any server print
+    /// (`Server is full.`, ban messages) ends the attempt instead of retrying.
+    fn handle_print(&mut self, from: SocketAddr, message: String, events: &mut Vec<ClientEvent>) {
+        if !self.is_trusted_peer(from) {
+            trace!("ignoring print from untrusted peer {from}");
+            return;
+        }
+        let print = ServerPrint::classify(&message);
+        let from_server =
+            self.server_addr == Some(from) && self.state != ConnectionState::Disconnected;
+        let handshaking = matches!(
+            self.state,
+            ConnectionState::Challenging | ConnectionState::Connecting
+        );
+        if from_server && (print.is_error() || handshaking) {
+            if let ServerPrint::Redirect(url) = &print {
+                events.push(ClientEvent::Redirect(url.clone()));
+            }
+            self.abort_connection(print.user_message(), events);
+        } else {
+            events.push(ClientEvent::Print { from, message });
+        }
+    }
+
+    fn is_trusted_peer(&self, from: SocketAddr) -> bool {
+        self.server_addr == Some(from) || self.rcon_addr == Some(from)
+    }
+
+    /// End the connection with a user-facing reason (`Com_Error(ERR_DROP)` / `CL_Disconnect`).
+    fn abort_connection(&mut self, reason: String, events: &mut Vec<ClientEvent>) {
+        warn!(%reason, "connection ended");
+        self.server_message = Some(reason.clone());
+        self.reset_session();
+        events.push(ClientEvent::Disconnected(Some(reason)));
+    }
+
+    fn track_query(&mut self, to: SocketAddr) {
+        self.pending_queries.retain(|(addr, _)| *addr != to);
+        if self.pending_queries.len() >= MAX_PENDING_QUERIES {
+            self.pending_queries.remove(0);
+        }
+        self.pending_queries.push((to, Instant::now()));
+    }
+
+    fn take_query_ping(&mut self, from: SocketAddr) -> Option<u32> {
+        let idx = self.pending_queries.iter().position(|(a, _)| *a == from)?;
+        let (_, sent) = self.pending_queries.remove(idx);
+        Some(u32::try_from(sent.elapsed().as_millis()).unwrap_or(u32::MAX))
+    }
+
+    /// Re-bind the socket if `peer` is of a different address family (only while disconnected).
+    fn ensure_socket_family(&mut self, peer: SocketAddr) -> Result<(), NetError> {
+        if self.transport.local_addr().is_ipv4() == peer.is_ipv4() {
+            return Ok(());
+        }
+        if self.state != ConnectionState::Disconnected {
+            return Err(NetError::BadAddress(format!(
+                "{peer}: address family differs from the active connection"
+            )));
+        }
+        self.transport =
+            UdpTransport::bind(unspecified_bind_for(&peer), self.config.transport.clone())?;
+        debug!(local = %self.transport.local_addr(), "re-bound socket for {peer}");
+        Ok(())
+    }
+
+    /// Send a datagram through the simulated loss / delay hook (`NET_SendPacket`).
+    fn send_raw(&mut self, data: &[u8], to: SocketAddr) -> Result<(), NetError> {
+        if self.net_sim.is_passthrough() {
+            self.transport.send_to(data, to)?;
+            return Ok(());
+        }
+        let now = Instant::now();
+        self.flush_delayed_packets(now)?;
+        match self.net_sim.submit(data, to, now) {
+            SimVerdict::Send => {
+                self.transport.send_to(data, to)?;
+            }
+            SimVerdict::Drop => trace!(len = data.len(), "cl_packetloss: dropped packet"),
+            SimVerdict::Delayed => {}
+        }
+        Ok(())
+    }
+
+    fn flush_delayed_packets(&mut self, now: Instant) -> Result<(), NetError> {
+        for (data, to) in self.net_sim.take_due(now) {
+            self.transport.send_to(&data, to)?;
         }
         Ok(())
     }
@@ -831,7 +1423,18 @@ impl NetClient {
             .server_addr
             .ok_or(NetError::InvalidState("missing server_addr"))?;
         let pkt = build_getchallenge();
-        self.transport.send_to(&pkt, addr)?;
+        self.send_raw(&pkt, addr)?;
+        self.last_handshake_send = Instant::now();
+        Ok(())
+    }
+
+    /// `getinfo <challenge>` during `CA_CHALLENGING_INFO`.
+    fn send_handshake_getinfo(&mut self) -> Result<(), NetError> {
+        let addr = self
+            .server_addr
+            .ok_or(NetError::InvalidState("missing server_addr"))?;
+        let pkt = build_getinfo(Some(&self.challenge.to_string()));
+        self.send_raw(&pkt, addr)?;
         self.last_handshake_send = Instant::now();
         Ok(())
     }
@@ -850,7 +1453,7 @@ impl NetClient {
         userinfo.set("challenge", &self.challenge.to_string())?;
 
         let pkt = build_connect_packet(&userinfo);
-        self.transport.send_to(&pkt, addr)?;
+        self.send_raw(&pkt, addr)?;
         self.last_handshake_send = Instant::now();
         Ok(())
     }
@@ -863,10 +1466,15 @@ impl NetClient {
         }
     }
 
+    /// Clear per-connection state. Keeps `server_name` (for `reconnect`), `server_message`,
+    /// `rcon_addr` and pending `ping`/`serverstatus` queries.
     fn reset_session(&mut self) {
         self.state = ConnectionState::Disconnected;
         self.server_addr = None;
         self.netchan = None;
+        self.awaiting_info = false;
+        self.server_agent = None;
+        self.timeout_count = 0;
         self.challenge = 0;
         self.only_visible_clients = false;
         self.server_id = 0;
@@ -885,6 +1493,9 @@ impl NetClient {
         }
         self.snapshot_history.clear();
         self.latest_gamestate = None;
+        self.last_snapshot_message_num = None;
+        self.snapshot_stats.clear();
+        self.clock.reset();
         for cmd in &mut self.usercmds {
             *cmd = UserCmd::default();
         }
@@ -1017,5 +1628,481 @@ mod tests {
                 if reason == crate::server_cmd::ERR_RELIABLE_CYCLED_OUT
         ));
         assert_eq!(client.state(), ConnectionState::Disconnected);
+    }
+
+    // ---- Issue #51: connection lifecycle -------------------------------------------------
+
+    use crate::protocol::PlayerState;
+
+    fn loopback_server() -> UdpTransport {
+        UdpTransport::bind(
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            UdpTransportConfig::default(),
+        )
+        .unwrap()
+    }
+
+    fn loopback_client(config: NetClientConfig) -> NetClient {
+        NetClient::new(SocketAddr::from(([127, 0, 0, 1], 0)), config).unwrap()
+    }
+
+    fn recv(server: &UdpTransport) -> Option<(Vec<u8>, SocketAddr)> {
+        let mut buf = vec![0u8; MAX_MSGLEN];
+        server
+            .recv_with_timeout(&mut buf, Duration::from_millis(500))
+            .unwrap()
+            .map(|(n, from)| (buf[..n].to_vec(), from))
+    }
+
+    fn poll_until(
+        client: &mut NetClient,
+        mut pred: impl FnMut(&[ClientEvent]) -> bool,
+    ) -> Vec<ClientEvent> {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        let mut all = Vec::new();
+        while Instant::now() < deadline {
+            all.extend(client.poll().unwrap());
+            if pred(&all) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        all
+    }
+
+    /// Drive challenge -> getinfo -> connect against a fake server advertising `version`.
+    fn handshake_with_version(
+        version: Option<&str>,
+    ) -> (NetClient, UdpTransport, Vec<ClientEvent>) {
+        let server = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        client.connect(server.local_addr()).unwrap();
+        let (pkt, client_addr) = recv(&server).expect("getchallenge");
+        assert_eq!(pkt, b"\xff\xff\xff\xffgetchallenge");
+
+        server
+            .send_to(&build_oob_print("challengeResponse 1234"), client_addr)
+            .unwrap();
+        poll_until(&mut client, |evs| {
+            evs.iter()
+                .any(|e| matches!(e, ClientEvent::ChallengeReceived(_)))
+        });
+        assert!(client.awaiting_server_info());
+        let (pkt, _) = recv(&server).expect("getinfo");
+        assert_eq!(pkt, b"\xff\xff\xff\xffgetinfo 1234");
+        assert_eq!(client.state(), ConnectionState::Connecting);
+
+        let mut info = String::from("infoResponse\n\\protocol\\84\\gamename\\et");
+        if let Some(v) = version {
+            info.push_str(&format!("\\version\\{v}"));
+        }
+        server.send_to(&build_oob_print(&info), client_addr).unwrap();
+        let events = poll_until(&mut client, |evs| {
+            evs.iter()
+                .any(|e| matches!(e, ClientEvent::ProfileDetected { .. }))
+        });
+        let (pkt, _) = recv(&server).expect("connect");
+        let ui = crate::oob::parse_connect_packet(&pkt).unwrap();
+        assert_eq!(ui.get("challenge"), Some("1234"));
+        (client, server, events)
+    }
+
+    #[test]
+    fn getinfo_step_autodetects_etlegacy_and_260b() {
+        let (client, _server, events) =
+            handshake_with_version(Some("ET Legacy v2.83.2 linux-x86_64"));
+        assert_eq!(client.config().profile, ProtocolProfile::EtLegacy);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            ClientEvent::ProfileDetected { profile: ProtocolProfile::EtLegacy, .. }
+        )));
+
+        let (client, _server, _) = handshake_with_version(None);
+        assert_eq!(client.config().profile, ProtocolProfile::Et260b);
+        assert_eq!(client.server_agent().map(|a| a.compatible), Some(0));
+    }
+
+    #[test]
+    fn full_server_print_surfaces_reason_and_stops_retrying() {
+        let (mut client, server, _) = handshake_with_version(Some("ET Legacy v2.83.2 x"));
+        client.config_mut().retransmit_interval = Duration::from_millis(5);
+        let client_addr = client.local_addr();
+        server
+            .send_to(&build_oob_print("print\nServer is full.\n"), client_addr)
+            .unwrap();
+        let events = poll_until(&mut client, |evs| {
+            evs.iter().any(|e| matches!(e, ClientEvent::Disconnected(_)))
+        });
+        assert!(events.contains(&ClientEvent::Disconnected(Some(
+            "Server is full.".to_owned()
+        ))));
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+        assert_eq!(client.server_message(), Some("Server is full."));
+
+        // Drain connect retransmits that raced with the rejection, then expect silence.
+        let mut buf = vec![0u8; MAX_MSGLEN];
+        while server
+            .recv_with_timeout(&mut buf, Duration::from_millis(20))
+            .unwrap()
+            .is_some()
+        {}
+        std::thread::sleep(Duration::from_millis(20));
+        client.poll().unwrap();
+        assert!(
+            server
+                .recv_with_timeout(&mut buf, Duration::from_millis(50))
+                .unwrap()
+                .is_none(),
+            "no handshake retransmits after rejection"
+        );
+    }
+
+    #[test]
+    fn protocol_mismatch_in_getinfo_aborts() {
+        let server = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        client.connect(server.local_addr()).unwrap();
+        client.state = ConnectionState::Connecting;
+        client.awaiting_info = true;
+        let mut events = Vec::new();
+        client
+            .handle_oob(
+                server.local_addr(),
+                b"\xff\xff\xff\xffinfoResponse\n\\protocol\\83",
+                &mut events,
+            )
+            .unwrap();
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+        assert!(matches!(
+            &events[..],
+            [ClientEvent::Disconnected(Some(r))] if r.contains("unsupported protocol: 83")
+        ));
+    }
+
+    fn connected_client(server: SocketAddr, state: ConnectionState) -> NetClient {
+        let mut client = loopback_client(NetClientConfig::default());
+        client.server_addr = Some(server);
+        client.state = state;
+        client
+    }
+
+    #[test]
+    fn err_markups_and_redirects_end_the_connection() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        let mut events = Vec::new();
+        client
+            .handle_oob(server, b"\xff\xff\xff\xffprint\n[err_dialog]Banned.\n", &mut events)
+            .unwrap();
+        assert_eq!(events, vec![ClientEvent::Disconnected(Some("Banned.".to_owned()))]);
+
+        let mut client = connected_client(server, ConnectionState::Connecting);
+        let mut events = Vec::new();
+        client
+            .handle_oob(server, b"\xff\xff\xff\xffprint\net://10.0.0.1:27961\n", &mut events)
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ClientEvent::Redirect("et://10.0.0.1:27961".to_owned()),
+                ClientEvent::Disconnected(Some("et://10.0.0.1:27961".to_owned())),
+            ]
+        );
+
+        // Plain prints while connected are just forwarded; prints from strangers are dropped.
+        let mut client = connected_client(server, ConnectionState::Active);
+        let mut events = Vec::new();
+        client
+            .handle_oob(server, b"\xff\xff\xff\xffprint\nhello\n", &mut events)
+            .unwrap();
+        let stranger = SocketAddr::from(([10, 9, 9, 9], 1));
+        client
+            .handle_oob(stranger, b"\xff\xff\xff\xffprint\n[err_dialog]x\n", &mut events)
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![ClientEvent::Print {
+                from: server,
+                message: "hello\n".to_owned()
+            }]
+        );
+        assert_eq!(client.state(), ConnectionState::Active);
+    }
+
+    #[test]
+    fn oob_disconnect_is_ignored_within_three_seconds_of_traffic() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        client.last_packet_recv = Instant::now();
+        let mut events = Vec::new();
+        client
+            .handle_oob(server, b"\xff\xff\xff\xffdisconnect", &mut events)
+            .unwrap();
+        assert!(events.is_empty());
+        assert_eq!(client.state(), ConnectionState::Active);
+
+        client.last_packet_recv = Instant::now() - Duration::from_secs(4);
+        client
+            .handle_oob(server, b"\xff\xff\xff\xffdisconnect", &mut events)
+            .unwrap();
+        assert_eq!(
+            events,
+            vec![ClientEvent::Disconnected(Some(
+                UNKNOWN_DISCONNECT_MESSAGE.to_owned()
+            ))]
+        );
+    }
+
+    #[test]
+    fn cl_timeout_disconnects_after_consecutive_frames() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        client.config.timeout = Duration::from_secs(1);
+        client.last_packet_recv = Instant::now() - Duration::from_secs(2);
+        let mut events = Vec::new();
+        for _ in 0..TIMEOUT_FRAME_COUNT {
+            client.check_timeout(&mut events);
+        }
+        assert_eq!(client.state(), ConnectionState::Active);
+        client.check_timeout(&mut events);
+        assert_eq!(client.state(), ConnectionState::Disconnected);
+        assert_eq!(
+            events,
+            vec![ClientEvent::Disconnected(Some(TIMEOUT_MESSAGE.to_owned()))]
+        );
+    }
+
+    #[test]
+    fn connection_interrupted_when_no_usercmd_in_backup_was_acknowledged() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Active);
+        client.snapshot_history.record(Snapshot {
+            message_num: 1,
+            server_time: 1000,
+            player_state: PlayerState {
+                command_time: 1000,
+                ..PlayerState::default()
+            },
+            valid: true,
+            ..Snapshot::default()
+        });
+        for i in 0..CMD_BACKUP as i32 {
+            client.push_usercmd(UserCmd {
+                server_time: 1001 + i * 8,
+                ..UserCmd::default()
+            });
+        }
+        let cg_time = 1001 + 64 * 8;
+        assert!(client.connection_interrupted(cg_time));
+        // map_restart guard: commands from the future relative to cg.time do not count.
+        assert!(!client.connection_interrupted(1000));
+
+        // Once the server acknowledged the oldest backed-up command, the HUD clears.
+        client.snapshot_history.record(Snapshot {
+            message_num: 2,
+            server_time: 1050,
+            player_state: PlayerState {
+                command_time: 1001,
+                ..PlayerState::default()
+            },
+            valid: true,
+            ..Snapshot::default()
+        });
+        assert!(!client.connection_interrupted(cg_time));
+    }
+
+    #[test]
+    fn qport_is_randomised() {
+        let ports: Vec<u16> = (0..4).map(|_| NetClientConfig::default().qport).collect();
+        assert!(ports.windows(2).any(|w| w[0] != w[1]), "{ports:?}");
+    }
+
+    #[test]
+    fn rcon_works_unconnected_via_rcon_address_and_reply_is_printed() {
+        let server = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        assert!(matches!(
+            client.send_rcon("", "status", ""),
+            Err(NetError::Command(_))
+        ));
+        assert!(matches!(
+            client.send_rcon("pw", "status", ""),
+            Err(NetError::Command(_))
+        ));
+
+        let target = server.local_addr().to_string();
+        assert_eq!(
+            client.send_rcon("pw", "status", &target).unwrap(),
+            server.local_addr()
+        );
+        let (pkt, client_addr) = recv(&server).expect("rcon packet");
+        assert_eq!(pkt, b"\xff\xff\xff\xffrcon pw status\0");
+
+        server
+            .send_to(&build_oob_print("print\nmap: oasis\n"), client_addr)
+            .unwrap();
+        let events = poll_until(&mut client, |evs| !evs.is_empty());
+        assert_eq!(
+            events,
+            vec![ClientEvent::Print {
+                from: server.local_addr(),
+                message: "map: oasis\n".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn echo_is_answered_for_the_server_only() {
+        let server = loopback_server();
+        let mut client = connected_client(server.local_addr(), ConnectionState::Active);
+        let mut events = Vec::new();
+        client
+            .handle_oob(server.local_addr(), b"\xff\xff\xff\xffecho abc123", &mut events)
+            .unwrap();
+        let (pkt, _) = recv(&server).expect("echo reply");
+        assert_eq!(pkt, b"\xff\xff\xff\xffabc123");
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn ping_and_serverstatus_measure_round_trip() {
+        let server = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        assert!(client.send_server_status(None, AddressFamily::Any).is_err());
+
+        client
+            .send_ping(&server.local_addr().to_string(), AddressFamily::Any)
+            .unwrap();
+        let (pkt, client_addr) = recv(&server).expect("getinfo xxx");
+        assert_eq!(pkt, b"\xff\xff\xff\xffgetinfo xxx");
+        std::thread::sleep(Duration::from_millis(15));
+        server
+            .send_to(
+                &build_oob_print("infoResponse\n\\protocol\\84\\hostname\\x"),
+                client_addr,
+            )
+            .unwrap();
+        let events = poll_until(&mut client, |evs| !evs.is_empty());
+        let Some(ClientEvent::Oob(OobPacket::InfoResponse(info))) = events.first() else {
+            panic!("expected infoResponse, got {events:?}");
+        };
+        assert!(info.ping_ms >= 10, "ping {}", info.ping_ms);
+
+        client
+            .send_server_status(Some(&server.local_addr().to_string()), AddressFamily::V4)
+            .unwrap();
+        let (pkt, _) = recv(&server).expect("getstatus");
+        assert_eq!(pkt, b"\xff\xff\xff\xffgetstatus");
+    }
+
+    #[test]
+    fn connect_to_hostname_and_reconnect() {
+        let server = loopback_server();
+        let mut client = loopback_client(NetClientConfig::default());
+        let target = format!("localhost:{}", server.local_addr().port());
+        let addr = client.connect_to(&target, AddressFamily::V4).unwrap();
+        assert_eq!(addr, server.local_addr());
+        assert_eq!(client.server_name(), Some(target.as_str()));
+        assert_eq!(recv(&server).unwrap().0, b"\xff\xff\xff\xffgetchallenge");
+
+        client.disconnect().unwrap();
+        assert_eq!(client.reconnect().unwrap(), server.local_addr());
+        assert_eq!(client.state(), ConnectionState::Challenging);
+        assert_eq!(recv(&server).unwrap().0, b"\xff\xff\xff\xffgetchallenge");
+    }
+
+    #[test]
+    fn connect_to_ipv6_literal_rebinds_socket_family() {
+        let Ok(server) = UdpTransport::bind(
+            "[::1]:0".parse().unwrap(),
+            UdpTransportConfig::default(),
+        ) else {
+            eprintln!("SKIP: IPv6 loopback unavailable");
+            return;
+        };
+        let mut client = loopback_client(NetClientConfig::default());
+        assert!(client.local_addr().is_ipv4());
+        let target = format!("[::1]:{}", server.local_addr().port());
+        client.connect_to(&target, AddressFamily::Any).unwrap();
+        assert!(client.local_addr().is_ipv6());
+        let (pkt, from) = recv(&server).expect("getchallenge over IPv6");
+        assert_eq!(pkt, b"\xff\xff\xff\xffgetchallenge");
+        assert!(from.is_ipv6());
+    }
+
+    #[test]
+    fn clientinfo_and_configstrings_text() {
+        let server = SocketAddr::from(([127, 0, 0, 1], 27960));
+        let mut client = connected_client(server, ConnectionState::Primed);
+        client.server_name = Some("127.0.0.1:27960".to_owned());
+        let text = client.clientinfo_text();
+        assert!(text.contains("Server: 127.0.0.1:27960"));
+        assert!(text.contains(&format!("{:<20}{}", "name", "ETGoldPlayer")));
+        assert_eq!(client.configstrings_text(), None);
+
+        let mut gs = Gamestate::default();
+        gs.configstrings.insert(0, r"\mapname\oasis".to_owned());
+        client.latest_gamestate = Some(gs);
+        client.state = ConnectionState::Active;
+        assert_eq!(
+            client.configstrings_text().as_deref(),
+            Some("   0: \\mapname\\oasis\n")
+        );
+    }
+
+    #[test]
+    fn simulated_full_packet_loss_drops_outgoing() {
+        let server = loopback_server();
+        let mut client = loopback_client(NetClientConfig {
+            packet_loss: 100,
+            ..NetClientConfig::default()
+        });
+        client.connect(server.local_addr()).unwrap();
+        let mut buf = vec![0u8; 64];
+        assert!(
+            server
+                .recv_with_timeout(&mut buf, Duration::from_millis(50))
+                .unwrap()
+                .is_none()
+        );
+        client.set_packet_simulation(0, Duration::ZERO);
+        client.disconnect().unwrap();
+        client.connect(server.local_addr()).unwrap();
+        assert!(recv(&server).is_some());
+    }
+
+    // ---- Issue #50: clock & usercmd flags ------------------------------------------------
+
+    #[test]
+    fn pushed_usercmds_carry_drift_flags_once() {
+        let mut client = test_client();
+        client.clock_mut().set_cgame_flags(
+            crate::clock::MASK_CGAMEFLAGS_SERVERTIMEDELTA_BACKWARD,
+            crate::clock::MASK_CGAMEFLAGS_SERVERTIMEDELTA,
+        );
+        let n = client.push_usercmd(UserCmd::default());
+        assert_eq!(client.usercmds[(n as usize) & CMD_MASK].flags, 0x4);
+        let n = client.push_usercmd(UserCmd::default());
+        assert_eq!(client.usercmds[(n as usize) & CMD_MASK].flags, 0);
+    }
+
+    #[test]
+    fn snapshot_stats_record_ping_drops_and_rate_delay() {
+        let mut client = test_client();
+        let snap = |message_num, flags| Snapshot {
+            message_num,
+            server_time: message_num * 50,
+            snap_flags: flags,
+            valid: true,
+            ..Snapshot::default()
+        };
+        client.record_snapshot_stats(&snap(5, 0));
+        client.record_snapshot_stats(&snap(8, crate::clock::SNAPFLAG_RATE_DELAYED));
+        let stats = client.drain_snapshot_stats();
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0].ping_ms, UNKNOWN_PING);
+        assert_eq!(stats[1].dropped_packets, 2);
+        assert!(stats[1].rate_delayed);
+        assert!(client.last_snapshot_stats().is_none());
     }
 }

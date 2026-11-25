@@ -151,6 +151,8 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         qport: 27965,
         packet_dup: 1,
         auto_send_cp: true,
+        // This synthetic server does not answer the `getinfo` profile-detection step.
+        detect_profile: false,
         ..NetClientConfig::default()
     };
     let mut client = NetClient::new(SocketAddr::from(([127, 0, 0, 1], 0)), cfg).unwrap();
@@ -720,6 +722,14 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
+    // Issue #51: the `getinfo` handshake step picks the dialect from the server user agent.
+    if status
+        .info
+        .get("version")
+        .is_some_and(|v| v.starts_with(etgold_net::PRODUCT_LABEL))
+    {
+        assert_eq!(client.config().profile, ProtocolProfile::EtLegacy);
+    }
     let _ = client.disconnect();
     assert!(got_gamestate, "expected svc_gamestate from live etlded");
     assert!(

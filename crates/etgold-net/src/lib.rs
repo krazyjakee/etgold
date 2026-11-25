@@ -5,22 +5,43 @@
 //! This crate is 100% pure Rust (Bevy-free) and targets wire-level compatibility with
 //! Wolfenstein: Enemy Territory 2.60b (`etmain`) and ET:Legacy (`etlded`, `legacy`).
 
+pub mod address;
+pub mod agent;
 pub mod client;
+pub mod clock;
+pub mod cvars;
+mod entropy;
 pub mod error;
+pub mod etkey;
 pub mod huffman;
+pub mod md5;
 pub mod msg;
 pub mod netchan;
+pub mod netsim;
 pub mod oob;
 pub mod protocol;
 pub mod server_cmd;
 pub mod snapshot;
 pub mod transport;
 
+pub use address::{AddressFamily, PORT_SERVER, ServerTarget, resolve_server_address};
+pub use agent::{PRODUCT_LABEL, UserAgent};
 pub use client::{
-    ClientEvent, ConnectionState, DEFAULT_RETRANSMIT_INTERVAL, NetClient, NetClientConfig,
-    build_move_message,
+    ClientEvent, ConnectionState, DEFAULT_RETRANSMIT_INTERVAL, DEFAULT_TIMEOUT, NetClient,
+    NetClientConfig, SnapshotStats, build_move_message,
 };
+pub use clock::{
+    ClockError, ClockFrame, MASK_CGAMEFLAGS_SERVERTIMEDELTA,
+    MASK_CGAMEFLAGS_SERVERTIMEDELTA_BACKWARD, MASK_CGAMEFLAGS_SERVERTIMEDELTA_FORWARD,
+    MASK_CGAMEFLAGS_SHOWGAMEVIEW, SNAPFLAG_NOT_ACTIVE, SNAPFLAG_RATE_DELAYED, SNAPFLAG_SERVERCOUNT,
+    ServerClock, ServerClockConfig, TimeDeltaAdjustment,
+};
+pub use cvars::{random_qport, register_net_cvars};
 pub use error::NetError;
+pub use etkey::{
+    ETKEY_FILE, ETKEY_SIZE, ensure_cl_guid, etkey_path, guid_from_etkey, import_etkey,
+    load_guid, register_cl_guid, userinfo_from_cvars,
+};
 pub use huffman::{
     HMAX, HuffTree, INTERNAL_NODE, MAX_HUFF_NODES, MSG_HDATA, NYT, compress_at_offset,
     compress_slice, decompress_at_offset, decompress_slice, get_bit, msg_huffman, put_bit,
@@ -34,13 +55,14 @@ pub use netchan::{
     NetSource, Netchan, NetchanPacket, netchan_decode, netchan_decode_from_header, netchan_encode,
     netchan_encode_from_header,
 };
+pub use netsim::PacketSimulator;
 pub use oob::{
-    CONNECT_HUFFMAN_OFFSET, ChallengeResponse, OOB_HEADER, OobPacket, ServerInfo, ServerStatus,
-    StatusPlayer, build_connect_packet, build_getchallenge, build_getinfo, build_getservers_84,
-    build_getservers_ext_query, build_getservers_query, build_getstatus, build_oob_print,
-    is_oob_packet, parse_challenge_response, parse_connect_packet, parse_connect_response,
-    parse_disconnect, parse_getservers_response, parse_info_response, parse_oob_packet,
-    parse_status_response,
+    CONNECT_HUFFMAN_OFFSET, ChallengeResponse, OOB_HEADER, OobPacket, PROTOCOL_MISMATCH_ERROR_LONG,
+    ServerInfo, ServerPrint, ServerStatus, StatusPlayer, build_connect_packet, build_getchallenge,
+    build_getinfo, build_getservers_84, build_getservers_ext_query, build_getservers_query,
+    build_getstatus, build_oob_print, build_rcon, is_oob_packet, parse_challenge_response,
+    parse_connect_packet, parse_connect_response, parse_disconnect, parse_getservers_response,
+    parse_info_response, parse_oob_packet, parse_status_response,
 };
 pub use protocol::{
     ANIM_BITS, CMD_BACKUP, CMD_MASK, ClcOp, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,

@@ -494,6 +494,88 @@ pub fn parse_oob_packet(
     }
 }
 
+/// Client-side long protocol mismatch message shown for `[err_prot]` (`PROTOCOL_MISMATCH_ERROR_LONG`).
+pub const PROTOCOL_MISMATCH_ERROR_LONG: &str = "ERROR: Protocol Mismatch Between Client and Server.\n\nThe server you attempted to join is running an incompatible version of the game.\nYou or the server may be running older versions of the game. Press the auto-update button if it appears on the Main Menu screen.";
+
+/// Classified OOB `print` body (`CL_PrintPacket` markups).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerPrint {
+    /// `[err_dialog]<msg>`: abort the connection and show `msg`.
+    Dialog(String),
+    /// `[err_prot]<msg>`: protocol error; the client shows its own mismatch text.
+    ProtocolMismatch(String),
+    /// `[err_update]<msg>`: abort and suggest an update.
+    Update(String),
+    /// `et://...`: redirect to another server.
+    Redirect(String),
+    /// Ordinary text (rcon replies, `Server is full.`, ban messages, ...).
+    Plain(String),
+}
+
+impl ServerPrint {
+    /// Classify a print body by its case-insensitive markup prefix.
+    #[must_use]
+    pub fn classify(text: &str) -> Self {
+        fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+            s.get(..prefix.len())
+                .filter(|p| p.eq_ignore_ascii_case(prefix))
+                .map(|_| &s[prefix.len()..])
+        }
+        if let Some(rest) = strip_ci(text, "[err_dialog]") {
+            Self::Dialog(rest.to_owned())
+        } else if let Some(rest) = strip_ci(text, "[err_prot]") {
+            Self::ProtocolMismatch(rest.to_owned())
+        } else if let Some(rest) = strip_ci(text, "[err_update]") {
+            Self::Update(rest.to_owned())
+        } else if strip_ci(text, "et://").is_some() {
+            Self::Redirect(text.trim_end().to_owned())
+        } else {
+            Self::Plain(text.to_owned())
+        }
+    }
+
+    /// Whether this print terminates a connection attempt regardless of state.
+    #[must_use]
+    pub fn is_error(&self) -> bool {
+        !matches!(self, Self::Plain(_))
+    }
+
+    /// User-facing message (`clc.serverMessage` / `com_errorMessage`), trimmed.
+    #[must_use]
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::ProtocolMismatch(_) => PROTOCOL_MISMATCH_ERROR_LONG.to_owned(),
+            Self::Dialog(m) | Self::Update(m) | Self::Redirect(m) | Self::Plain(m) => {
+                m.trim().to_owned()
+            }
+        }
+    }
+}
+
+/// Build an OOB `rcon <password> <command>` packet, NUL-terminated as sent by `CL_Rcon_f`.
+#[must_use]
+pub fn build_rcon(password: &str, command: &str) -> Vec<u8> {
+    let mut pkt = build_oob_print(&format!("rcon {password} {command}"));
+    pkt.push(0);
+    pkt
+}
+
+impl ServerStatus {
+    /// Console rendering used by `serverstatus` (`CL_ServerStatusResponse`).
+    #[must_use]
+    pub fn to_console_text(&self) -> String {
+        let mut out = format!("Server ({}):\n", self.address);
+        for (key, value) in self.info.iter() {
+            out.push_str(&format!("{key:<23} {value}\n"));
+        }
+        out.push_str("\nPlayers:\nnum: score: ping: name:\n");
+        for (i, p) in self.players.iter().enumerate() {
+            out.push_str(&format!("{i:<3}  {:<5}  {:<4}  {}\n", p.score, p.ping, p.name));
+        }
+        out
+    }
+}
+
 fn strip_oob_text(packet: &[u8]) -> Result<String, NetError> {
     if !is_oob_packet(packet) {
         return Err(NetError::InvalidOob(
@@ -573,9 +655,41 @@ mod tests {
         assert_eq!(parsed, userinfo);
 
         parse_connect_response(b"\xff\xff\xff\xffconnectResponse").unwrap();
+
+        assert_eq!(
+            build_rcon("pw", "status"),
+            b"\xff\xff\xff\xffrcon pw status\0".to_vec()
+        );
         assert_eq!(
             parse_disconnect(b"\xff\xff\xff\xffdisconnect \"Server full\"").unwrap(),
             Some("Server full".to_owned())
         );
+    }
+
+    #[test]
+    fn server_print_markups_are_classified() {
+        assert_eq!(
+            ServerPrint::classify("[err_dialog]Banned.\n"),
+            ServerPrint::Dialog("Banned.\n".to_owned())
+        );
+        assert_eq!(
+            ServerPrint::classify("[ERR_DIALOG]x").user_message(),
+            "x"
+        );
+        assert_eq!(
+            ServerPrint::classify("[err_prot]whatever").user_message(),
+            PROTOCOL_MISMATCH_ERROR_LONG
+        );
+        assert!(matches!(
+            ServerPrint::classify("[err_update]Update"),
+            ServerPrint::Update(_)
+        ));
+        assert_eq!(
+            ServerPrint::classify("et://1.2.3.4:27961\n"),
+            ServerPrint::Redirect("et://1.2.3.4:27961".to_owned())
+        );
+        let full = ServerPrint::classify("Server is full.\n");
+        assert!(!full.is_error());
+        assert_eq!(full.user_message(), "Server is full.");
     }
 }

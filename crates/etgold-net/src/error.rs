@@ -59,4 +59,16 @@ pub enum NetError {
     /// Reliable command ring buffer overflowed because too many commands are unacknowledged.
     #[error("reliable command queue overflow (max {0} unacknowledged commands)")]
     ReliableOverflow(usize),
+
+    /// Server address string could not be parsed or resolved (`NET_StringToAdr`).
+    #[error("bad server address: {0}")]
+    BadAddress(String),
+
+    /// Missing, truncated, or conflicting `etkey` file.
+    #[error("invalid etkey: {0}")]
+    InvalidEtkey(String),
+
+    /// User-facing precondition for a console command (`rcon`, `reconnect`, `serverstatus`, ...).
+    #[error("{0}")]
+    Command(String),
 }
