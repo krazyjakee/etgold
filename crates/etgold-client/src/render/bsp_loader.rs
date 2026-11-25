@@ -17,6 +17,7 @@ use bevy::pbr::Lightmap;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspFace, BspMap, DEFAULT_PATCH_SUBDIVISIONS, FaceType};
+use etgold_cvar::CvarRegistry;
 use etgold_shader::eval::{
     AUTOSPRITE_QUAD_UVS, apply_vertex_deforms, autosprite_quad, autosprite2_quad, has_autosprite,
     has_positional_deform,
@@ -32,8 +33,10 @@ use super::coords::{
     et_to_bevy_tangent,
 };
 use super::freecam::FreeCamController;
-use super::image_quality::RenderCvarState;
-use super::image_quality::{TextureLoadFlags, TextureQuality, apply_picmip, build_texture_image};
+use super::image_quality::{
+    DEFAULT_MAP_OVERBRIGHT_BITS, MAX_ANISOTROPY, RenderCvarState, TextureLoadFlags,
+    TextureQuality, apply_picmip, build_texture_image, lightmap_overbright_from_bits,
+};
 use super::lighting::{MapEntity, decode_all_map_lightmaps, spawn_map_lighting};
 use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3EnhancedMaterial, Q3MaterialAnimation, Q3MaterialAnimations,
@@ -44,6 +47,8 @@ use super::material::{
 use super::presets::RenderSettings;
 use super::shader_remap::ShaderRemapState;
 use super::sky::{SkyPortalCamera, SkyPortalState};
+use crate::ui::CvarStore;
+use crate::ui::video::VidRestartEvent;
 
 /// Q3 `SURF_SKY` surface flag bit (`0x4`).
 const SURF_SKY: i32 = 0x4;
@@ -1160,6 +1165,91 @@ pub struct MapLoaderParams<'w, 's> {
     pub render_cvars: Res<'w, RenderCvarState>,
 }
 
+/// Applies latched texture and lightmap cvars (`r_picmip`, `r_mapOverBrightBits`,
+/// `r_overBrightBits`, `r_textureAnisotropy`, `r_ext_max_anisotropy`, `r_textureMode`) from `reg`
+/// into [`RenderCvarState`], [`RenderSettings`], and [`TextureCache`] on `vid_restart`.
+pub fn apply_latched_render_cvars(
+    reg: &CvarRegistry,
+    render_cvars: &mut RenderCvarState,
+    settings: &mut RenderSettings,
+    texture_cache: &mut TextureCache,
+    images: &mut Assets<Image>,
+) {
+    let mut next = RenderCvarState::from_registry(reg);
+
+    // Honour `r_textureAnisotropy` alongside ET:Legacy's `r_ext_max_anisotropy`.
+    if let Some(aniso_cvar) = reg.get("r_textureAnisotropy") {
+        let ext_mc = reg
+            .get("r_ext_max_anisotropy")
+            .map_or(0, |c| c.modification_count());
+        if aniso_cvar.modification_count() > ext_mc
+            || (aniso_cvar.modification_count() > 0 && ext_mc == 0)
+            || aniso_cvar.value() != aniso_cvar.reset_value()
+        {
+            next.texture.anisotropy =
+                aniso_cvar.as_i32().clamp(1, i32::from(MAX_ANISOTROPY)) as u16;
+        }
+    }
+
+    // ET shifts lightmap bytes by `r_mapOverBrightBits - r_overBrightBits` (clamped 0..=4).
+    let map_bits = reg
+        .get_i32("r_mapOverBrightBits")
+        .unwrap_or(DEFAULT_MAP_OVERBRIGHT_BITS);
+    let overbright_bits = reg.get_i32("r_overBrightBits").unwrap_or(0).clamp(0, 2);
+    let effective_bits = (map_bits - overbright_bits).clamp(0, 4);
+    next.brightness.map_overbright_bits = effective_bits;
+
+    let overbright = lightmap_overbright_from_bits(effective_bits);
+    if (settings.lightmap_overbright - overbright).abs() > 1e-4 {
+        settings.lightmap_overbright = overbright;
+    }
+
+    let next_texture = next.texture;
+    if *render_cvars != next {
+        *render_cvars = next;
+    }
+
+    texture_cache.set_quality(next_texture, images);
+    texture_cache.clear();
+}
+
+/// System reacting to [`VidRestartEvent`] by reloading latched texture/lightmap cvars and
+/// requesting a map reload / material rebuild when a map is currently loaded.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_vid_restart_system(
+    mut events: MessageReader<VidRestartEvent>,
+    cvars: Option<Res<CvarStore>>,
+    mut render_cvars: ResMut<RenderCvarState>,
+    mut settings: ResMut<RenderSettings>,
+    mut texture_cache: ResMut<TextureCache>,
+    mut images: ResMut<Assets<Image>>,
+    loaded_map: Res<LoadedMapAssets>,
+    mut load_map: MessageWriter<LoadMapRequest>,
+) {
+    if events.read().count() == 0 {
+        return;
+    }
+    if let Some(cvars) = cvars {
+        apply_latched_render_cvars(
+            &cvars.0,
+            &mut render_cvars,
+            &mut settings,
+            &mut texture_cache,
+            &mut images,
+        );
+    }
+    if let Some(map_name) = loaded_map.map_name.as_deref() {
+        tracing::info!(
+            map = map_name,
+            picmip = render_cvars.texture.picmip,
+            anisotropy = render_cvars.texture.anisotropy,
+            overbright = settings.lightmap_overbright,
+            "vid_restart: reloading active map with latched renderer cvars"
+        );
+        load_map.write(LoadMapRequest::new(map_name));
+    }
+}
+
 /// System listening for [`LoadMapRequest`] messages to load or switch IBSP v47 maps live.
 pub fn handle_load_map_requests_system(
     mut requests: MessageReader<LoadMapRequest>,
@@ -1873,5 +1963,87 @@ mod tests {
         // Malformed surfaces (too few verts) are ignored without panicking.
         builder.append_foliage(&model[..2], &[0, 1, 2], 3, 5);
         assert_eq!(builder.foliage_instances, expected);
+    }
+
+    #[test]
+    fn vid_restart_reloads_latched_cvars_and_requests_active_map_reload() {
+        #[derive(Resource, Default)]
+        struct CapturedLoads(Vec<String>);
+
+        fn collect_loads(
+            mut reader: MessageReader<LoadMapRequest>,
+            mut out: ResMut<CapturedLoads>,
+        ) {
+            for req in reader.read() {
+                out.0.push(req.map_name.clone());
+            }
+        }
+
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        crate::render::image_quality::register_render_cvars(&mut store.0);
+        crate::ui::video::register_video_cvars(&mut store.0);
+        store.0.set("r_picmip", "2").unwrap();
+        store.0.set("r_mapOverBrightBits", "3").unwrap();
+        store.0.set("r_overBrightBits", "1").unwrap();
+        store.0.set("r_textureAnisotropy", "16").unwrap();
+
+        app.insert_resource(store)
+            .init_resource::<RenderCvarState>()
+            .init_resource::<RenderSettings>()
+            .init_resource::<TextureCache>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<CapturedLoads>()
+            .add_message::<VidRestartEvent>()
+            .add_message::<LoadMapRequest>()
+            .add_systems(Update, (handle_vid_restart_system, collect_loads).chain());
+
+        // Without a loaded map, vid_restart still applies latched cvars and emits no map reload.
+        app.world_mut().write_message(VidRestartEvent);
+        app.update();
+
+        assert_eq!(app.world().resource::<RenderCvarState>().texture.picmip, 2);
+        assert_eq!(
+            app.world().resource::<RenderCvarState>().texture.anisotropy,
+            16
+        );
+        assert_eq!(app.world().resource::<TextureCache>().quality().picmip, 2);
+        assert_eq!(
+            app.world().resource::<TextureCache>().quality().anisotropy,
+            16
+        );
+        // 3 - 1 = 2 bits -> DEFAULT_LIGHTMAP_OVERBRIGHT (4.0).
+        assert!(
+            (app.world().resource::<RenderSettings>().lightmap_overbright
+                - super::super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT)
+                .abs()
+                < 1e-4
+        );
+        assert!(app.world().resource::<CapturedLoads>().0.is_empty());
+
+        // With an active map loaded, vid_restart updates overbright and triggers LoadMapRequest.
+        app.world_mut()
+            .resource_mut::<LoadedMapAssets>()
+            .map_name = Some("goldrush".to_owned());
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("r_overBrightBits", "0")
+            .unwrap();
+        app.world_mut().write_message(VidRestartEvent);
+        app.update();
+
+        // 3 - 0 = 3 bits -> 2 * DEFAULT_LIGHTMAP_OVERBRIGHT (8.0).
+        assert!(
+            (app.world().resource::<RenderSettings>().lightmap_overbright
+                - 2.0 * super::super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT)
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(
+            app.world().resource::<CapturedLoads>().0,
+            vec!["goldrush".to_owned()]
+        );
     }
 }

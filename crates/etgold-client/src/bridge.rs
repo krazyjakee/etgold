@@ -91,9 +91,9 @@ impl Plugin for EtBridgePlugin {
                 Update,
                 (
                     handle_vfs_path_confirmed_system,
-                    sync_graphics_preset_system,
+                    sync_graphics_preset_system.before(crate::render::sync_graphics_cvars_system),
                     sync_cvars_to_input_system,
-                    sync_visual_preset_cvar_system,
+                    sync_visual_preset_cvar_system.before(sync_graphics_preset_system),
                     handle_browser_and_match_actions_system.before(CmdSystems::Execute),
                     net_loop::finish_loading_system,
                     master::poll_master_refresh_system,
@@ -239,6 +239,7 @@ fn sync_graphics_preset_system(
         };
         render_settings.set_preset(vp);
         *vfx_quality = vq;
+        crate::render::write_preset_graphics_cvars(&mut cvars.0, vp);
         crate::vfx::gore::apply_gore_preset(
             &mut cvars.0,
             ev.0 == GraphicsPreset::CompetitiveClassic,
@@ -271,13 +272,28 @@ pub fn register_cgame_cvars(reg: &mut CvarRegistry) {
             let _ = reg.register(def.name, def.default, flags);
         }
     }
+    // Ensure `cl_wwwDownload` always carries `USERINFO` so setting it to `0` overrides
+    // `NetClientConfig`'s `"1"` fallback in connect/userinfo packets.
+    let _ = reg.register(
+        "cl_wwwDownload",
+        "1",
+        CvarFlags::ARCHIVE | CvarFlags::USERINFO,
+    );
 }
 
-/// Keeps input settings synced with `CvarStore`. Audio bus volumes are synced solely from
-/// `CvarStore` via `crate::audio::settings::sync_volume_cvars`.
-fn sync_cvars_to_input_system(cvars: Res<CvarStore>, mut input_settings: ResMut<InputSettings>) {
+/// Keeps input settings and live network `cl_wwwDownload` userinfo synced with `CvarStore`.
+/// Audio bus volumes are synced solely from `CvarStore` via
+/// `crate::audio::settings::sync_volume_cvars`.
+fn sync_cvars_to_input_system(
+    cvars: Res<CvarStore>,
+    mut input_settings: ResMut<InputSettings>,
+    mut session: Option<ResMut<ClientGameSession>>,
+) {
     if cvars.is_changed() {
         input_settings.sync_from_cvars(&cvars.0);
+        if let Some(net) = session.as_deref_mut().and_then(|s| s.net.as_mut()) {
+            net.config_mut().sync_www_download_from_cvars(&cvars.0);
+        }
     }
 }
 
@@ -675,5 +691,65 @@ mod tests {
             app.world().resource::<CapturedCommands>().0,
             vec!["vote yes".to_owned(), "vote no".to_owned()]
         );
+    }
+
+    #[test]
+    fn cl_www_download_is_userinfo_and_overrides_default_in_net_config() {
+        let mut reg = CvarRegistry::new();
+        register_cgame_cvars(&mut reg);
+        assert!(
+            reg.get("cl_wwwDownload")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::USERINFO)
+        );
+        reg.set("cl_wwwDownload", "0").unwrap();
+        let cfg = etgold_net::NetClientConfig::from_cvars(&reg);
+        assert_eq!(cfg.userinfo.get("cl_wwwDownload"), Some("0"));
+        assert!(!cfg.www_download_enabled());
+    }
+
+    #[test]
+    fn graphics_preset_change_updates_render_vfx_and_six_granular_cvars() {
+        let mut app = App::new();
+        app.init_resource::<CvarStore>()
+            .init_resource::<RenderSettings>()
+            .init_resource::<VfxQuality>()
+            .add_message::<GraphicsPresetChangedEvent>()
+            .add_systems(Update, sync_graphics_preset_system);
+
+        app.world_mut()
+            .write_message(GraphicsPresetChangedEvent(GraphicsPreset::Ultra));
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<RenderSettings>().preset,
+            VisualPreset::Ultra
+        );
+        assert_eq!(*app.world().resource::<VfxQuality>(), VfxQuality::Ultra);
+        let reg = &app.world().resource::<CvarStore>().0;
+        assert_eq!(reg.get_i32("r_shadowQuality"), Some(3));
+        assert_eq!(reg.get_bool("r_ssao"), Some(true));
+        assert!((reg.get_f32("r_bloomIntensity").unwrap() - 0.18).abs() < 1e-3);
+        assert_eq!(reg.get_str("r_antialiasing"), Some("fxaa"));
+        assert_eq!(reg.get_i32("r_waterQuality"), Some(2));
+        assert_eq!(reg.get_i32("r_particleQuality"), Some(3));
+
+        app.world_mut().write_message(GraphicsPresetChangedEvent(
+            GraphicsPreset::CompetitiveClassic,
+        ));
+        app.update();
+        assert_eq!(
+            app.world().resource::<RenderSettings>().preset,
+            VisualPreset::Classic
+        );
+        assert_eq!(*app.world().resource::<VfxQuality>(), VfxQuality::Classic);
+        let reg = &app.world().resource::<CvarStore>().0;
+        assert_eq!(reg.get_i32("r_shadowQuality"), Some(0));
+        assert_eq!(reg.get_bool("r_ssao"), Some(false));
+        assert_eq!(reg.get_f32("r_bloomIntensity"), Some(0.0));
+        assert_eq!(reg.get_str("r_antialiasing"), Some("off"));
+        assert_eq!(reg.get_i32("r_waterQuality"), Some(0));
+        assert_eq!(reg.get_i32("r_particleQuality"), Some(0));
     }
 }

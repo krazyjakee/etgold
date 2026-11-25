@@ -1,23 +1,72 @@
-//! Settings UI (Graphics Presets, 5 Audio Buses, Controls/Keybind Remapper, HUD) and
-//! `etconfig.cfg` Importer (Issue #34), plus the Display (`r_mode`, window mode, monitor,
-//! `r_scale`, vsync / FPS cap, gamma calibration, keep-settings confirm, `vid_restart`),
-//! Network, Game, Downloads, Screenshots and Console tabs and the categorised primary /
-//! secondary keybind editor (#89).
+//! ET:Legacy-styled Options UI (Issues #34, #89, #121): grouped category navigation
+//! (**GAME**, **VIEW / HUD**, **CONTROLS**, **SYSTEM** [Graphics, Display, Audio, Network,
+//! Downloads, Screenshots, Console], **IMPORT CONFIG**), live two-way `CvarStore` sync without
+//! clobbering unrelated cvars, 5-bus audio mixer with output device & focus-mute controls,
+//! `m_pitch` single-source-of-truth Invert-Y, primary/secondary keybind remapper, stock & custom
+//! crosshair controls, and `etconfig.cfg` importer.
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
+use bevy_seedling::platform::cpal::default_host_enumerator;
 use etgold_cvar::{ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
 
 use crate::input::{BindKeyInput, InputKey, InputSettings, KeyBindTable, PadKeyInput};
+use crate::render::{RenderAntiAliasing, VisualPreset, write_preset_graphics_cvars};
+use crate::ui::crosshair::parse_et_color;
 use crate::ui::state::{
-    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays,
+    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
 };
-use crate::ui::theme::{egui_colors, label_quake_colored};
+use crate::ui::theme::{
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_menu_frame, et_primary_button,
+    et_subwindow, et_subwindow_with_header, et_tab_button, et_titlebar, label_quake_colored,
+};
 use crate::ui::video::{
     self, VideoSettings, VideoState, mode_label, parse_window_location, snapshot_video_cvars,
 };
 
-/// Active tab inside the Settings modal.
+/// Top-level grouped Options navigation categories matching W:ET / ET:Legacy `options*.menu`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsCategory {
+    /// Player name, movement, weapon autoswitch/autoreload, end-of-round auto actions.
+    Game,
+    /// HUD scale and stock/custom crosshair configuration.
+    ViewHud,
+    /// Mouse sensitivity, raw input, Invert-Y (`m_pitch`), and keybind remapper.
+    Controls,
+    /// Graphics, Display, Audio, Network, Downloads, Screenshots, Console.
+    #[default]
+    System,
+    /// Legacy `etconfig.cfg` importer & summary report.
+    ImportConfig,
+}
+
+impl SettingsCategory {
+    /// Uppercase ET:Legacy sidebar label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Game => "GAME",
+            Self::ViewHud => "VIEW / HUD",
+            Self::Controls => "CONTROLS",
+            Self::System => "SYSTEM",
+            Self::ImportConfig => "IMPORT CONFIG",
+        }
+    }
+
+    /// Default [`SettingsTab`] selected when clicking this category.
+    #[must_use]
+    pub const fn default_tab(self, last_system_tab: SettingsTab) -> SettingsTab {
+        match self {
+            Self::Game => SettingsTab::Game,
+            Self::ViewHud => SettingsTab::Hud,
+            Self::Controls => SettingsTab::Controls,
+            Self::System => last_system_tab,
+            Self::ImportConfig => SettingsTab::ConfigImport,
+        }
+    }
+}
+
+/// Active page inside the Options window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
     /// Resolution, window mode, monitor, render scale, vsync / FPS cap, gamma.
@@ -25,11 +74,11 @@ pub enum SettingsTab {
     /// Graphics presets, shadows, SSAO, bloom, AA, water, particles, FOV.
     #[default]
     Graphics,
-    /// Five independent audio bus sliders (Master, SFX, Music, Voice, UI).
+    /// Five independent audio buses, output device (`s_device`), and focus-mute toggles.
     Audio,
-    /// Mouse sensitivity, raw input, and interactive keybind remapper.
+    /// Mouse sensitivity, raw input, Invert-Y, and interactive keybind remapper.
     Controls,
-    /// HUD scale and crosshair customization.
+    /// HUD scale and stock/custom crosshair customization.
     Hud,
     /// `rate` / `snaps` / `cl_maxpackets` / `cl_timeNudge` presets.
     Network,
@@ -43,6 +92,73 @@ pub enum SettingsTab {
     Console,
     /// Legacy `etconfig.cfg` importer & report viewer.
     ConfigImport,
+}
+
+impl SettingsTab {
+    /// Sub-pages grouped under [`SettingsCategory::System`].
+    pub const SYSTEM_TABS: [Self; 7] = [
+        Self::Graphics,
+        Self::Display,
+        Self::Audio,
+        Self::Network,
+        Self::Downloads,
+        Self::Screenshots,
+        Self::Console,
+    ];
+
+    /// Owning top-level [`SettingsCategory`].
+    #[must_use]
+    pub const fn category(self) -> SettingsCategory {
+        match self {
+            Self::Game => SettingsCategory::Game,
+            Self::Hud => SettingsCategory::ViewHud,
+            Self::Controls => SettingsCategory::Controls,
+            Self::ConfigImport => SettingsCategory::ImportConfig,
+            Self::Graphics
+            | Self::Display
+            | Self::Audio
+            | Self::Network
+            | Self::Downloads
+            | Self::Screenshots
+            | Self::Console => SettingsCategory::System,
+        }
+    }
+
+    /// Short display label for the sidebar / breadcrumb.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Graphics => "Graphics",
+            Self::Display => "Display",
+            Self::Audio => "Audio",
+            Self::Controls => "Controls",
+            Self::Hud => "View / HUD",
+            Self::Game => "Game",
+            Self::Network => "Network",
+            Self::Downloads => "Downloads",
+            Self::Screenshots => "Screenshots",
+            Self::Console => "Console",
+            Self::ConfigImport => "Import Config",
+        }
+    }
+
+    /// Breadcrumb string shown in the Options titlebar.
+    #[must_use]
+    pub const fn breadcrumb(self) -> &'static str {
+        match self {
+            Self::Game => "GAME",
+            Self::Hud => "VIEW / HUD",
+            Self::Controls => "CONTROLS",
+            Self::Graphics => "SYSTEM  >  GRAPHICS",
+            Self::Display => "SYSTEM  >  DISPLAY",
+            Self::Audio => "SYSTEM  >  AUDIO",
+            Self::Network => "SYSTEM  >  NETWORK",
+            Self::Downloads => "SYSTEM  >  DOWNLOADS",
+            Self::Screenshots => "SYSTEM  >  SCREENSHOTS",
+            Self::Console => "SYSTEM  >  CONSOLE",
+            Self::ConfigImport => "IMPORT CONFIG",
+        }
+    }
 }
 
 /// Anti-aliasing quality option exposed in Settings UI.
@@ -77,6 +193,16 @@ impl AntiAliasingMode {
             Self::Msaa4x => "msaa4x",
         }
     }
+
+    /// Parses an `r_antialiasing` cvar string (`off`/`0`, `fxaa`/`1`, `msaa4x`/`2`).
+    #[must_use]
+    pub fn from_cvar_str(value: &str) -> Option<Self> {
+        match RenderAntiAliasing::parse_cvar(value)? {
+            RenderAntiAliasing::Off => Some(Self::Off),
+            RenderAntiAliasing::Fxaa => Some(Self::Fxaa),
+            RenderAntiAliasing::Msaa4x => Some(Self::Msaa4x),
+        }
+    }
 }
 
 /// Summary returned by [`import_etconfig_cfg`].
@@ -94,11 +220,14 @@ pub struct EtConfigImportReport {
     pub skipped_keys: Vec<String>,
 }
 
-/// Live editable Settings state synchronized with [`CvarStore`], [`InputSettings`], and [`HudViewModel`].
+/// Live editable Options state synchronized from [`CvarStore`], [`InputSettings`], and
+/// [`HudViewModel`].
 #[derive(Resource, Debug, Clone)]
 pub struct SettingsDraft {
-    /// Active tab in the Settings window.
+    /// Active page in the Options window.
     pub active_tab: SettingsTab,
+    /// Most recently viewed sub-page under [`SettingsCategory::System`].
+    pub last_system_tab: SettingsTab,
     /// Selected graphics preset.
     pub preset: GraphicsPreset,
     /// Shadow quality (`0` = Off, `1` = Low, `2` = High, `3` = Ultra).
@@ -126,6 +255,14 @@ pub struct SettingsDraft {
     pub voice_volume: f32,
     /// Menu / HUD UI feedback bus.
     pub ui_volume: f32,
+    /// `s_muteWhenUnfocused`: mute audio while the window loses focus.
+    pub mute_when_unfocused: bool,
+    /// `s_muteWhenMinimized`: mute audio while the window is minimized/occluded.
+    pub mute_when_minimized: bool,
+    /// `s_device`: selected audio output device (`""` = system default).
+    pub audio_device: String,
+    /// Cached enumerated audio output devices `(cvar_value, display_label)`.
+    pub available_audio_devices: Vec<(String, String)>,
 
     /// Action currently awaiting a key press in the interactive keybind remapper.
     pub listening_for_command: Option<String>,
@@ -141,18 +278,21 @@ pub struct SettingsDraft {
     pub last_import_report: Option<EtConfigImportReport>,
     /// Status or error message for `etconfig.cfg` file loading.
     pub import_status: String,
+    /// Whether [`Self::import_status`] represents an error (rendered in crimson red).
+    pub import_error: bool,
 }
 
 impl Default for SettingsDraft {
     fn default() -> Self {
         Self {
             active_tab: SettingsTab::Graphics,
+            last_system_tab: SettingsTab::Graphics,
             preset: GraphicsPreset::Enhanced,
             shadow_quality: 2,
-            ssao_enabled: true,
-            bloom_intensity: 0.35,
-            anti_aliasing: AntiAliasingMode::Fxaa,
-            water_quality: 2,
+            ssao_enabled: false,
+            bloom_intensity: 0.10,
+            anti_aliasing: AntiAliasingMode::Msaa4x,
+            water_quality: 1,
             particle_quality: 2,
             fov_deg: 95,
             master_volume: 0.85,
@@ -160,6 +300,10 @@ impl Default for SettingsDraft {
             music_volume: 0.45,
             voice_volume: 1.0,
             ui_volume: 0.75,
+            mute_when_unfocused: false,
+            mute_when_minimized: true,
+            audio_device: String::new(),
+            available_audio_devices: Vec::new(),
             listening_for_command: None,
             listening_slot: 0,
             display: None,
@@ -167,59 +311,232 @@ impl Default for SettingsDraft {
             import_text: String::new(),
             last_import_report: None,
             import_status: String::new(),
+            import_error: false,
         }
     }
 }
 
-impl SettingsDraft {
-    /// Applies one of the three canonical visual presets (`Ultra`, `Enhanced`, `CompetitiveClassic`).
-    pub fn apply_preset(&mut self, preset: GraphicsPreset, cvars: &mut CvarRegistry) {
-        self.preset = preset;
-        match preset {
-            GraphicsPreset::Ultra => {
-                self.shadow_quality = 3;
-                self.ssao_enabled = true;
-                self.bloom_intensity = 0.45;
-                self.anti_aliasing = AntiAliasingMode::Msaa4x;
-                self.water_quality = 2;
-                self.particle_quality = 3;
-            }
-            GraphicsPreset::Enhanced => {
-                self.shadow_quality = 2;
-                self.ssao_enabled = true;
-                self.bloom_intensity = 0.35;
-                self.anti_aliasing = AntiAliasingMode::Fxaa;
-                self.water_quality = 2;
-                self.particle_quality = 2;
-            }
-            GraphicsPreset::CompetitiveClassic => {
-                self.shadow_quality = 0;
-                self.ssao_enabled = false;
-                self.bloom_intensity = 0.0;
-                self.anti_aliasing = AntiAliasingMode::Off;
-                self.water_quality = 0;
-                self.particle_quality = 0;
+/// Resolves the effective master volume from `s_volume` (ET:Legacy / `etconfig.cfg`) and
+/// `s_masterVolume`, preferring whichever was explicitly modified most recently.
+#[must_use]
+pub fn effective_master_volume(cvars: &CvarRegistry) -> f32 {
+    let s_vol = cvars.get("s_volume");
+    let s_master = cvars.get("s_masterVolume");
+    let val = match (s_vol, s_master) {
+        (Some(v), Some(m)) => {
+            let v_changed = v.value() != v.reset_value();
+            let m_changed = m.value() != m.reset_value();
+            if v.modification_count() > m.modification_count()
+                || (v_changed && !m_changed)
+            {
+                v.as_f32()
+            } else {
+                m.as_f32()
             }
         }
-        self.push_to_cvars(cvars);
+        (Some(v), None) => v.as_f32(),
+        (None, Some(m)) => m.as_f32(),
+        (None, None) => 0.85,
+    };
+    if val.is_finite() {
+        val.clamp(0.0, 1.0)
+    } else {
+        0.85
+    }
+}
+
+/// Enumerates host CPAL audio output devices as `(s_device_value, display_label)` entries.
+#[must_use]
+pub fn enumerate_audio_output_devices() -> Vec<(String, String)> {
+    let mut out = vec![(String::new(), "System Default".to_owned())];
+    for dev in default_host_enumerator().output_devices() {
+        let id = dev.id.to_string();
+        let value = dev.name.clone().unwrap_or_else(|| id.clone());
+        let label = match (&dev.name, dev.is_default) {
+            (Some(name), true) => format!("{name} (Default)"),
+            (Some(name), false) => name.clone(),
+            (None, true) => format!("{id} (Default)"),
+            (None, false) => id,
+        };
+        if !out.iter().any(|(v, _)| v.eq_ignore_ascii_case(&value)) {
+            out.push((value, label));
+        }
+    }
+    out
+}
+
+impl SettingsDraft {
+    /// Synchronizes every editable field in [`SettingsDraft`] from the live [`CvarRegistry`].
+    ///
+    /// Called on startup/open and after `etconfig.cfg` import so the UI always mirrors live
+    /// engine cvars and never holds stale hardcoded defaults.
+    pub fn sync_from_cvars(&mut self, cvars: &CvarRegistry) {
+        if let Some(raw) = cvars.get_str("r_visualPreset") {
+            self.preset = match raw.trim().to_ascii_lowercase().as_str() {
+                "ultra" => GraphicsPreset::Ultra,
+                "classic" | "competitive" => GraphicsPreset::CompetitiveClassic,
+                _ => GraphicsPreset::Enhanced,
+            };
+        }
+        if let Some(v) = cvars.get_i32("r_shadowQuality") {
+            self.shadow_quality = v.clamp(0, 3);
+        }
+        if let Some(v) = cvars.get_bool("r_ssao") {
+            self.ssao_enabled = v;
+        }
+        if let Some(v) = cvars.get_f32("r_bloomIntensity").filter(|v| v.is_finite()) {
+            self.bloom_intensity = v.clamp(0.0, 1.0);
+        }
+        if let Some(mode) = cvars
+            .get_str("r_antialiasing")
+            .and_then(AntiAliasingMode::from_cvar_str)
+        {
+            self.anti_aliasing = mode;
+        }
+        if let Some(v) = cvars.get_i32("r_waterQuality") {
+            self.water_quality = v.clamp(0, 2);
+        }
+        if let Some(v) = cvars.get_i32("r_particleQuality") {
+            self.particle_quality = v.clamp(0, 3);
+        }
+        if let Some(v) = cvars.get_i32("cg_fov") {
+            self.fov_deg = v.clamp(75, 120);
+        }
+
+        self.master_volume = effective_master_volume(cvars);
+        if let Some(v) = cvars.get_f32("s_sfxVolume").filter(|v| v.is_finite()) {
+            self.sfx_volume = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = cvars.get_f32("s_musicVolume").filter(|v| v.is_finite()) {
+            self.music_volume = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = cvars.get_f32("s_voiceVolume").filter(|v| v.is_finite()) {
+            self.voice_volume = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = cvars.get_f32("s_uiVolume").filter(|v| v.is_finite()) {
+            self.ui_volume = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = cvars.get_bool("s_muteWhenUnfocused") {
+            self.mute_when_unfocused = v;
+        }
+        if let Some(v) = cvars.get_bool("s_muteWhenMinimized") {
+            self.mute_when_minimized = v;
+        }
+        if let Some(dev) = cvars.get_str("s_device") {
+            self.audio_device = dev.trim().to_owned();
+        }
     }
 
-    /// Writes current graphics and audio settings into [`CvarRegistry`].
-    pub fn push_to_cvars(&self, cvars: &mut CvarRegistry) {
-        let _ = cvars.set("r_visualPreset", self.preset.cvar_value());
-        let _ = cvars.set_i32("r_shadowQuality", self.shadow_quality);
-        let _ = cvars.set_bool("r_ssao", self.ssao_enabled);
-        let _ = cvars.set_f32("r_bloomIntensity", self.bloom_intensity);
-        let _ = cvars.set("r_antialiasing", self.anti_aliasing.cvar_value());
-        let _ = cvars.set_i32("r_waterQuality", self.water_quality);
-        let _ = cvars.set_i32("r_particleQuality", self.particle_quality);
-        let _ = cvars.set_i32("cg_fov", self.fov_deg);
+    /// Refreshes [`Self::available_audio_devices`] from the host audio subsystem.
+    pub fn refresh_audio_devices(&mut self) {
+        self.available_audio_devices = enumerate_audio_output_devices();
+    }
 
-        let _ = cvars.set_f32("s_masterVolume", self.master_volume);
-        let _ = cvars.set_f32("s_sfxVolume", self.sfx_volume);
-        let _ = cvars.set_f32("s_musicVolume", self.music_volume);
-        let _ = cvars.set_f32("s_voiceVolume", self.voice_volume);
-        let _ = cvars.set_f32("s_uiVolume", self.ui_volume);
+    /// Applies one of the three canonical visual presets (`Ultra`, `Enhanced`,
+    /// `CompetitiveClassic`), writing ONLY `r_visualPreset` and the 6 granular graphics cvars
+    /// without touching `cg_fov` or any audio cvars.
+    pub fn apply_preset(&mut self, preset: GraphicsPreset, cvars: &mut CvarRegistry) {
+        self.preset = preset;
+        let visual = match preset {
+            GraphicsPreset::Ultra => VisualPreset::Ultra,
+            GraphicsPreset::Enhanced => VisualPreset::Enhanced,
+            GraphicsPreset::CompetitiveClassic => VisualPreset::Classic,
+        };
+        let _ = cvars.set("r_visualPreset", preset.cvar_value());
+        write_preset_graphics_cvars(cvars, visual);
+        self.sync_from_cvars(cvars);
+    }
+
+    /// Sets `cg_fov` without modifying any other cvar.
+    pub fn set_fov(&mut self, fov_deg: i32, cvars: &mut CvarRegistry) {
+        self.fov_deg = fov_deg.clamp(75, 120);
+        let _ = cvars.set_i32("cg_fov", self.fov_deg);
+    }
+
+    /// Sets `r_shadowQuality` without modifying any other cvar.
+    pub fn set_shadow_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
+        self.shadow_quality = quality.clamp(0, 3);
+        let _ = cvars.set_i32("r_shadowQuality", self.shadow_quality);
+    }
+
+    /// Sets `r_ssao` without modifying any other cvar.
+    pub fn set_ssao(&mut self, enabled: bool, cvars: &mut CvarRegistry) {
+        self.ssao_enabled = enabled;
+        let _ = cvars.set_bool("r_ssao", enabled);
+    }
+
+    /// Sets `r_bloomIntensity` without modifying any other cvar.
+    pub fn set_bloom_intensity(&mut self, intensity: f32, cvars: &mut CvarRegistry) {
+        self.bloom_intensity = intensity.clamp(0.0, 1.0);
+        let _ = cvars.set("r_bloomIntensity", &format!("{:.2}", self.bloom_intensity));
+    }
+
+    /// Sets `r_antialiasing` without modifying any other cvar.
+    pub fn set_anti_aliasing(&mut self, mode: AntiAliasingMode, cvars: &mut CvarRegistry) {
+        self.anti_aliasing = mode;
+        let _ = cvars.set("r_antialiasing", mode.cvar_value());
+    }
+
+    /// Sets `r_waterQuality` without modifying any other cvar.
+    pub fn set_water_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
+        self.water_quality = quality.clamp(0, 2);
+        let _ = cvars.set_i32("r_waterQuality", self.water_quality);
+    }
+
+    /// Sets `r_particleQuality` without modifying any other cvar.
+    pub fn set_particle_quality(&mut self, quality: i32, cvars: &mut CvarRegistry) {
+        self.particle_quality = quality.clamp(0, 3);
+        let _ = cvars.set_i32("r_particleQuality", self.particle_quality);
+    }
+
+    /// Sets master volume (`s_masterVolume` + ET:Legacy alias `s_volume`) without touching any
+    /// other cvar.
+    pub fn set_master_volume(&mut self, volume: f32, cvars: &mut CvarRegistry) {
+        self.master_volume = volume.clamp(0.0, 1.0);
+        let formatted = format!("{:.2}", self.master_volume);
+        let _ = cvars.set("s_masterVolume", &formatted);
+        let _ = cvars.set("s_volume", &formatted);
+    }
+}
+
+/// Synchronizes [`HudViewModel`] HUD scale and crosshair controls from live [`CvarRegistry`].
+pub fn sync_hud_from_cvars(hud: &mut HudViewModel, cvars: &CvarRegistry) {
+    if let Some(scale) = cvars.get_f32("cg_hudScale").filter(|v| v.is_finite()) {
+        hud.hud_scale = scale.clamp(0.5, 2.0);
+    }
+    let draw_crosshair = cvars.get_i32("cg_drawCrosshair").unwrap_or(1);
+    hud.crosshair.visible = draw_crosshair >= 0;
+
+    if let Some(size) = cvars.get_f32("cg_crosshairSize").filter(|v| v.is_finite()) {
+        hud.crosshair.size = size.clamp(4.0, 96.0);
+    }
+    if let Some(width) = cvars
+        .get_f32("cg_customCrosshairCrossWidth")
+        .filter(|v| v.is_finite())
+    {
+        hud.crosshair.thickness = width.clamp(1.0, 8.0);
+    }
+    if let Some(gap) = cvars
+        .get_f32("cg_customCrosshairCrossGap")
+        .filter(|v| v.is_finite())
+    {
+        hud.crosshair.gap = gap.clamp(0.0, 20.0);
+    }
+    let custom_mode = cvars.get_i32("cg_customCrosshair").unwrap_or(0);
+    let dot_width = cvars
+        .get_f32("cg_customCrosshairDotWidth")
+        .filter(|v| v.is_finite())
+        .unwrap_or(2.0);
+    hud.crosshair.center_dot = if custom_mode == 3 {
+        false
+    } else {
+        dot_width > 0.0
+    };
+    if let Some(pulse) = cvars.get_bool("cg_crosshairPulse") {
+        hud.crosshair.dynamic_spread = pulse;
+    }
+    if let Some(col) = cvars.get_str("cg_crosshairColor").and_then(parse_et_color) {
+        hud.crosshair.color = Color::srgba(col[0], col[1], col[2], col[3]);
     }
 }
 
@@ -325,7 +642,6 @@ fn is_safe_import_cvar(name: &str) -> bool {
         "r_antialiasing",
         "r_waterquality",
         "r_particlequality",
-        // Display (#89): r_mode / r_customwidth / r_customheight & window mode.
         "r_mode",
         "r_customwidth",
         "r_customheight",
@@ -386,10 +702,12 @@ pub fn capture_keybind_remap_system(
     }
 }
 
-/// Renders the tabbed Settings modal window (`Graphics`, `Audio`, `Controls`, `HUD`, `Import`).
+/// Renders the ET:Legacy-styled Options modal window (`GAME`, `VIEW / HUD`, `CONTROLS`, `SYSTEM`,
+/// `IMPORT CONFIG`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_settings_window_system(
     mut contexts: EguiContexts,
+    screen: Option<Res<State<UiScreen>>>,
     mut overlays: ResMut<UiOverlays>,
     mut draft: ResMut<SettingsDraft>,
     mut cvars: ResMut<CvarStore>,
@@ -404,98 +722,223 @@ pub fn render_settings_window_system(
         &bevy::window::Monitor,
         Has<bevy::window::PrimaryMonitor>,
     )>,
+    mut was_open: Local<bool>,
 ) {
     if !overlays.show_settings {
+        *was_open = false;
         return;
     }
+
+    // Sync every Options control from live CvarStore whenever Options opens (and on external
+    // console/config changes) so stale defaults never overwrite saved cvars.
+    if !*was_open {
+        draft.sync_from_cvars(&cvars.0);
+        input_settings.sync_from_cvars(&cvars.0);
+        sync_hud_from_cvars(&mut hud, &cvars.0);
+        draft.display = None;
+        draft.refresh_audio_devices();
+        *was_open = true;
+    } else if cvars.is_changed() {
+        draft.sync_from_cvars(&cvars.0);
+        input_settings.sync_from_cvars(&cvars.0);
+        sync_hud_from_cvars(&mut hud, &cvars.0);
+    }
+
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
 
-    let mut open = overlays.show_settings;
-    egui::Window::new("SETTINGS — ETGOLD CONFIGURATION")
-        .open(&mut open)
+    let in_game = screen
+        .as_deref()
+        .is_some_and(|s| *s.get() == UiScreen::InGame);
+    let frame = if in_game {
+        et_ingame_frame()
+    } else {
+        et_menu_frame()
+    };
+
+    let viewport = ctx.content_rect().size();
+    let win_w = (viewport.x * 0.88).clamp(640.0, 920.0);
+    let win_h = (viewport.y * 0.86).clamp(440.0, 620.0);
+    let mut close_requested = false;
+
+    egui::Window::new("OPTIONS")
+        .id(egui::Id::new("etgold_options_window"))
+        .title_bar(false)
+        .frame(frame)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
-        .resizable(true)
-        .default_size([760.0, 560.0])
+        .resizable(false)
+        .fixed_size(egui::vec2(win_w, win_h))
         .show(ctx, |ui| {
-            // Tab strip
-            ui.horizontal_wrapped(|ui| {
-                for (tab, label) in [
-                    (SettingsTab::Display, "Display"),
-                    (SettingsTab::Graphics, "Graphics"),
-                    (SettingsTab::Audio, "Audio (5 Buses)"),
-                    (SettingsTab::Controls, "Mouse & Keybinds"),
-                    (SettingsTab::Hud, "HUD & Crosshair"),
-                    (SettingsTab::Game, "Game"),
-                    (SettingsTab::Network, "Network"),
-                    (SettingsTab::Downloads, "Downloads"),
-                    (SettingsTab::Screenshots, "Screenshots"),
-                    (SettingsTab::Console, "Console"),
-                    (SettingsTab::ConfigImport, "Import etconfig.cfg"),
-                ] {
-                    if ui
-                        .selectable_label(draft.active_tab == tab, label)
-                        .clicked()
-                    {
-                        draft.active_tab = tab;
-                        if tab == SettingsTab::Display {
-                            draft.display = None;
-                        }
-                    }
+            let breadcrumb = draft.active_tab.breadcrumb();
+            et_titlebar(ui, "OPTIONS", |ui| {
+                if et_cancel_button(ui, "X", egui::vec2(24.0, 18.0)).clicked() {
+                    close_requested = true;
                 }
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(breadcrumb)
+                        .size(11.5)
+                        .strong()
+                        .color(egui_colors::ACCENT_GOLD),
+                );
             });
-            ui.separator();
+            ui.add_space(6.0);
 
-            match draft.active_tab {
-                SettingsTab::Display => {
-                    let monitor_names = monitor_names(&monitors);
-                    render_display_tab(
-                        ui,
-                        &mut draft,
-                        &mut cvars.0,
-                        video.as_deref_mut(),
-                        time.elapsed_secs_f64(),
-                        &monitor_names,
+            let footer_h = 34.0;
+            let body_h = (ui.available_height() - footer_h).max(200.0);
+            let sidebar_w = 176.0;
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), body_h),
+                egui::Layout::left_to_right(egui::Align::Min),
+                |ui| {
+                    // Left grouped category navigation sidebar.
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(sidebar_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            render_category_sidebar(ui, &mut draft, &cvars.0);
+                        },
                     );
-                }
-                SettingsTab::Network => render_network_tab(ui, &mut cvars.0),
-                SettingsTab::Game => render_game_tab(ui, &mut cvars.0),
-                SettingsTab::Downloads => render_downloads_tab(ui, &mut cvars.0),
-                SettingsTab::Screenshots => render_screenshots_tab(ui, &mut cvars.0),
-                SettingsTab::Console => render_console_tab(ui, &mut cvars.0),
-                SettingsTab::Graphics => {
-                    render_graphics_tab(ui, &mut draft, &mut cvars.0, &mut preset_writer);
-                }
-                SettingsTab::Audio => {
-                    render_audio_tab(ui, &mut draft, &mut cvars.0);
-                }
-                SettingsTab::Controls => {
-                    render_controls_tab(
-                        ui,
-                        &mut draft,
-                        &mut input_settings,
-                        &mut binds,
-                        &mut cvars.0,
+                    ui.add_space(6.0);
+
+                    // Right content area (scrollable).
+                    let content_w = ui.available_width().max(240.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(content_w, body_h),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            egui::ScrollArea::vertical()
+                                .id_salt("etgold_options_content_scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    render_active_settings_page(
+                                        ui,
+                                        &mut draft,
+                                        &mut cvars.0,
+                                        &mut input_settings,
+                                        &mut binds,
+                                        &mut hud,
+                                        &mut preset_writer,
+                                        video.as_deref_mut(),
+                                        time.elapsed_secs_f64(),
+                                        &monitors,
+                                    );
+                                });
+                        },
                     );
+                },
+            );
+
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if et_cancel_button(ui, "BACK", egui::vec2(104.0, 24.0)).clicked() {
+                    close_requested = true;
                 }
-                SettingsTab::Hud => {
-                    render_hud_tab(ui, &mut hud, &mut cvars.0);
-                }
-                SettingsTab::ConfigImport => {
-                    render_import_tab(
-                        ui,
-                        &mut draft,
-                        &mut cvars.0,
-                        &mut binds,
-                        &mut input_settings,
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new("Changes save automatically to etconfig.cfg")
+                            .size(11.0)
+                            .color(egui_colors::TEXT_MUTED),
                     );
-                }
-            }
+                });
+            });
         });
 
-    overlays.show_settings = open;
+    if close_requested {
+        overlays.show_settings = false;
+        draft.listening_for_command = None;
+        *was_open = false;
+    }
+}
+
+fn render_category_sidebar(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: &CvarRegistry) {
+    let active_cat = draft.active_tab.category();
+    et_subwindow(ui, "CATEGORIES", |ui| {
+        let full_w = ui.available_width().max(120.0);
+        let sub_w = (full_w - 14.0).max(100.0);
+        for cat in [
+            SettingsCategory::Game,
+            SettingsCategory::ViewHud,
+            SettingsCategory::Controls,
+            SettingsCategory::System,
+            SettingsCategory::ImportConfig,
+        ] {
+            let selected = active_cat == cat;
+            if et_tab_button(ui, cat.label(), selected, egui::vec2(full_w, 24.0)).clicked() {
+                let target = cat.default_tab(draft.last_system_tab);
+                switch_tab(draft, target, cvars);
+            }
+            if cat == SettingsCategory::System && active_cat == SettingsCategory::System {
+                ui.add_space(2.0);
+                for sub in SettingsTab::SYSTEM_TABS {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let sub_active = draft.active_tab == sub;
+                        if et_tab_button(ui, sub.label(), sub_active, egui::vec2(sub_w, 20.0))
+                            .clicked()
+                        {
+                            switch_tab(draft, sub, cvars);
+                        }
+                    });
+                }
+                ui.add_space(2.0);
+            }
+            ui.add_space(2.0);
+        }
+    });
+}
+
+fn switch_tab(draft: &mut SettingsDraft, tab: SettingsTab, cvars: &CvarRegistry) {
+    draft.active_tab = tab;
+    if tab.category() == SettingsCategory::System {
+        draft.last_system_tab = tab;
+    }
+    if tab == SettingsTab::Display {
+        draft.display = None;
+    } else if tab == SettingsTab::Audio && draft.available_audio_devices.is_empty() {
+        draft.refresh_audio_devices();
+    }
+    draft.sync_from_cvars(cvars);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_active_settings_page(
+    ui: &mut egui::Ui,
+    draft: &mut SettingsDraft,
+    cvars: &mut CvarRegistry,
+    input_settings: &mut InputSettings,
+    binds: &mut KeyBindTable,
+    hud: &mut HudViewModel,
+    preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
+    video: Option<&mut VideoState>,
+    now: f64,
+    monitors: &Query<(
+        Entity,
+        &bevy::window::Monitor,
+        Has<bevy::window::PrimaryMonitor>,
+    )>,
+) {
+    match draft.active_tab {
+        SettingsTab::Display => {
+            let monitor_names = monitor_names(monitors);
+            render_display_tab(ui, draft, cvars, video, now, &monitor_names);
+        }
+        SettingsTab::Network => render_network_tab(ui, cvars),
+        SettingsTab::Game => render_game_tab(ui, cvars),
+        SettingsTab::Downloads => render_downloads_tab(ui, cvars),
+        SettingsTab::Screenshots => render_screenshots_tab(ui, cvars),
+        SettingsTab::Console => render_console_tab(ui, cvars),
+        SettingsTab::Graphics => render_graphics_tab(ui, draft, cvars, preset_writer),
+        SettingsTab::Audio => render_audio_tab(ui, draft, cvars),
+        SettingsTab::Controls => render_controls_tab(ui, draft, input_settings, binds, cvars),
+        SettingsTab::Hud => render_hud_tab(ui, hud, cvars),
+        SettingsTab::ConfigImport => {
+            render_import_tab(ui, draft, cvars, binds, input_settings, hud);
+        }
+    }
 }
 
 fn render_graphics_tab(
@@ -504,150 +947,225 @@ fn render_graphics_tab(
     cvars: &mut CvarRegistry,
     preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
 ) {
-    ui.label(
-        egui::RichText::new("VISUAL PRESETS (INSTANT LIVE SWITCH)")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-    ui.horizontal(|ui| {
-        for preset in [
-            GraphicsPreset::Ultra,
-            GraphicsPreset::Enhanced,
-            GraphicsPreset::CompetitiveClassic,
-        ] {
-            let selected = draft.preset == preset;
-            let btn = egui::Button::new(egui::RichText::new(preset.label()).strong().color(
-                if selected {
-                    egui_colors::BG_DARK
+    et_subwindow(ui, "VISUAL PRESETS (INSTANT LIVE SWITCH)", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for preset in [
+                GraphicsPreset::Ultra,
+                GraphicsPreset::Enhanced,
+                GraphicsPreset::CompetitiveClassic,
+            ] {
+                let selected = draft.preset == preset;
+                let size = egui::vec2(148.0, 24.0);
+                let resp = if selected {
+                    et_primary_button(ui, preset.label(), size)
                 } else {
-                    egui_colors::TEXT_PARCHMENT
-                },
-            ))
-            .fill(if selected {
-                egui_colors::ACCENT_GOLD
-            } else {
-                egui_colors::BG_ELEVATED
-            });
-            if ui.add(btn).clicked() {
-                draft.apply_preset(preset, cvars);
-                preset_writer.write(GraphicsPresetChangedEvent(preset));
+                    et_button(ui, preset.label(), size)
+                };
+                if resp.clicked() {
+                    draft.apply_preset(preset, cvars);
+                    preset_writer.write(GraphicsPresetChangedEvent(preset));
+                }
             }
-        }
+        });
     });
 
-    ui.add_space(10.0);
-    ui.separator();
+    ui.add_space(6.0);
 
-    let mut changed = false;
-    egui::Grid::new("settings_gfx_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Field of View (cg_fov)");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.fov_deg, 75..=120).suffix("°"))
-                .changed();
-            ui.end_row();
+    et_subwindow(ui, "QUALITY & POST-PROCESSING", |ui| {
+        egui::Grid::new("settings_gfx_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Field of View (cg_fov)");
+                let mut fov = draft.fov_deg;
+                if ui
+                    .add(egui::Slider::new(&mut fov, 75..=120).suffix("°"))
+                    .changed()
+                {
+                    draft.set_fov(fov, cvars);
+                }
+                ui.end_row();
 
-            ui.label("Dynamic Shadows");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.shadow_quality, 0..=3).text("0=Off .. 3=Ultra"))
-                .changed();
-            ui.end_row();
+                ui.label("Dynamic Shadows (r_shadowQuality)");
+                let mut shadow = draft.shadow_quality;
+                if ui
+                    .add(egui::Slider::new(&mut shadow, 0..=3).text("0=Off .. 3=Ultra"))
+                    .changed()
+                {
+                    draft.set_shadow_quality(shadow, cvars);
+                }
+                ui.end_row();
 
-            ui.label("Ambient Occlusion (SSAO)");
-            changed |= ui.checkbox(&mut draft.ssao_enabled, "Enabled").changed();
-            ui.end_row();
+                ui.label("Ambient Occlusion (r_ssao)");
+                let mut ssao = draft.ssao_enabled;
+                if ui.checkbox(&mut ssao, "Enabled").changed() {
+                    draft.set_ssao(ssao, cvars);
+                }
+                ui.end_row();
 
-            ui.label("HDR Bloom Intensity");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.bloom_intensity, 0.0..=1.0))
-                .changed();
-            ui.end_row();
+                ui.label("HDR Bloom Intensity (r_bloomIntensity)");
+                let mut bloom = draft.bloom_intensity;
+                if ui.add(egui::Slider::new(&mut bloom, 0.0..=1.0)).changed() {
+                    draft.set_bloom_intensity(bloom, cvars);
+                }
+                ui.end_row();
 
-            ui.label("Anti-Aliasing");
-            egui::ComboBox::from_id_salt("settings_aa_combo")
-                .selected_text(draft.anti_aliasing.label())
-                .show_ui(ui, |ui| {
-                    for mode in [
-                        AntiAliasingMode::Off,
-                        AntiAliasingMode::Fxaa,
-                        AntiAliasingMode::Msaa4x,
-                    ] {
-                        if ui
-                            .selectable_value(&mut draft.anti_aliasing, mode, mode.label())
-                            .changed()
-                        {
-                            changed = true;
+                ui.label("Anti-Aliasing (r_antialiasing)");
+                let mut aa = draft.anti_aliasing;
+                egui::ComboBox::from_id_salt("settings_aa_combo")
+                    .selected_text(aa.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            AntiAliasingMode::Off,
+                            AntiAliasingMode::Fxaa,
+                            AntiAliasingMode::Msaa4x,
+                        ] {
+                            if ui.selectable_value(&mut aa, mode, mode.label()).changed() {
+                                draft.set_anti_aliasing(aa, cvars);
+                            }
                         }
-                    }
-                });
-            ui.end_row();
+                    });
+                ui.end_row();
 
-            ui.label("Water Shader Quality");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.water_quality, 0..=2).text("0=Classic .. 2=High"))
-                .changed();
-            ui.end_row();
+                ui.label("Water Shader Quality (r_waterQuality)");
+                let mut water = draft.water_quality;
+                if ui
+                    .add(egui::Slider::new(&mut water, 0..=2).text("0=Classic .. 2=High"))
+                    .changed()
+                {
+                    draft.set_water_quality(water, cvars);
+                }
+                ui.end_row();
 
-            ui.label("GPU Particle Quality");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.particle_quality, 0..=3).text("0=Low .. 3=Ultra"))
-                .changed();
-            ui.end_row();
-        });
-
-    if changed {
-        draft.push_to_cvars(cvars);
-    }
+                ui.label("GPU Particle Quality (r_particleQuality)");
+                let mut particle = draft.particle_quality;
+                if ui
+                    .add(egui::Slider::new(&mut particle, 0..=3).text("0=Low .. 3=Ultra"))
+                    .changed()
+                {
+                    draft.set_particle_quality(particle, cvars);
+                }
+                ui.end_row();
+            });
+    });
 }
 
 fn render_audio_tab(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: &mut CvarRegistry) {
-    ui.label(
-        egui::RichText::new("5-BUS SPATIAL AUDIO MIXER")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
+    et_subwindow(ui, "5-BUS SPATIAL AUDIO MIXER", |ui| {
+        egui::Grid::new("settings_audio_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("1. Master Volume (s_volume)");
+                let mut master = draft.master_volume;
+                if ui.add(egui::Slider::new(&mut master, 0.0..=1.0)).changed() {
+                    draft.set_master_volume(master, cvars);
+                }
+                ui.end_row();
+
+                ui.label("2. Combat & World SFX (s_sfxVolume)");
+                if ui
+                    .add(egui::Slider::new(&mut draft.sfx_volume, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("s_sfxVolume", &format!("{:.2}", draft.sfx_volume));
+                }
+                ui.end_row();
+
+                ui.label("3. Music (s_musicvolume)");
+                if ui
+                    .add(egui::Slider::new(&mut draft.music_volume, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("s_musicVolume", &format!("{:.2}", draft.music_volume));
+                }
+                ui.end_row();
+
+                ui.label("4. Voice & Announcer (s_voiceVolume)");
+                if ui
+                    .add(egui::Slider::new(&mut draft.voice_volume, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("s_voiceVolume", &format!("{:.2}", draft.voice_volume));
+                }
+                ui.end_row();
+
+                ui.label("5. UI & Menu Feedback (s_uiVolume)");
+                if ui
+                    .add(egui::Slider::new(&mut draft.ui_volume, 0.0..=1.0))
+                    .changed()
+                {
+                    let _ = cvars.set("s_uiVolume", &format!("{:.2}", draft.ui_volume));
+                }
+                ui.end_row();
+            });
+    });
+
     ui.add_space(6.0);
 
-    let mut changed = false;
-    egui::Grid::new("settings_audio_grid")
-        .num_columns(2)
-        .spacing([20.0, 10.0])
-        .show(ui, |ui| {
-            ui.label("1. Master Volume");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.master_volume, 0.0..=1.0))
-                .changed();
-            ui.end_row();
+    let mut refresh_devices = false;
+    et_subwindow_with_header(
+        ui,
+        "OUTPUT DEVICE & FOCUS MUTE",
+        |ui| {
+            if et_button(ui, "REFRESH", egui::vec2(68.0, 16.0)).clicked() {
+                refresh_devices = true;
+            }
+        },
+        |ui| {
+            egui::Grid::new("settings_audio_device_grid")
+                .num_columns(2)
+                .spacing([20.0, 8.0])
+                .show(ui, |ui| {
+                    ui.label("Output Device (s_device)");
+                    let selected_label = draft
+                        .available_audio_devices
+                        .iter()
+                        .find(|(val, _)| val.eq_ignore_ascii_case(&draft.audio_device))
+                        .map(|(_, label)| label.clone())
+                        .unwrap_or_else(|| {
+                            if draft.audio_device.is_empty() {
+                                "System Default".to_owned()
+                            } else {
+                                draft.audio_device.clone()
+                            }
+                        });
+                    egui::ComboBox::from_id_salt("settings_s_device_combo")
+                        .selected_text(selected_label)
+                        .width(260.0)
+                        .show_ui(ui, |ui| {
+                            for (val, label) in &draft.available_audio_devices {
+                                let selected = val.eq_ignore_ascii_case(&draft.audio_device);
+                                if ui.selectable_label(selected, label).clicked() {
+                                    draft.audio_device = val.clone();
+                                    let _ = cvars.set("s_device", val);
+                                }
+                            }
+                        });
+                    ui.end_row();
 
-            ui.label("2. Combat & World SFX");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.sfx_volume, 0.0..=1.0))
-                .changed();
-            ui.end_row();
+                    ui.label("Mute When Unfocused (s_muteWhenUnfocused)");
+                    if ui
+                        .checkbox(&mut draft.mute_when_unfocused, "Enabled")
+                        .changed()
+                    {
+                        let _ = cvars.set_bool("s_muteWhenUnfocused", draft.mute_when_unfocused);
+                    }
+                    ui.end_row();
 
-            ui.label("3. Music");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.music_volume, 0.0..=1.0))
-                .changed();
-            ui.end_row();
-
-            ui.label("4. Voice & Announcer (vsay)");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.voice_volume, 0.0..=1.0))
-                .changed();
-            ui.end_row();
-
-            ui.label("5. UI & Menu Feedback");
-            changed |= ui
-                .add(egui::Slider::new(&mut draft.ui_volume, 0.0..=1.0))
-                .changed();
-            ui.end_row();
-        });
-
-    if changed {
-        draft.push_to_cvars(cvars);
+                    ui.label("Mute When Minimized (s_muteWhenMinimized)");
+                    if ui
+                        .checkbox(&mut draft.mute_when_minimized, "Enabled")
+                        .changed()
+                    {
+                        let _ = cvars.set_bool("s_muteWhenMinimized", draft.mute_when_minimized);
+                    }
+                    ui.end_row();
+                });
+        },
+    );
+    if refresh_devices {
+        draft.refresh_audio_devices();
     }
 }
 
@@ -658,200 +1176,328 @@ fn render_controls_tab(
     binds: &mut KeyBindTable,
     cvars: &mut CvarRegistry,
 ) {
-    ui.label(
-        egui::RichText::new("MOUSE & RAW INPUT")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
+    et_subwindow(ui, "MOUSE & RAW INPUT", |ui| {
+        egui::Grid::new("settings_mouse_grid")
+            .num_columns(2)
+            .spacing([20.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Mouse Sensitivity (sensitivity)");
+                if ui
+                    .add(egui::Slider::new(&mut input.sensitivity, 0.1..=15.0))
+                    .changed()
+                {
+                    let _ = cvars.set_f32("sensitivity", input.sensitivity);
+                }
+                ui.end_row();
 
-    let mut mouse_changed = false;
-    egui::Grid::new("settings_mouse_grid")
-        .num_columns(2)
-        .spacing([20.0, 6.0])
-        .show(ui, |ui| {
-            ui.label("Mouse Sensitivity");
-            mouse_changed |= ui
-                .add(egui::Slider::new(&mut input.sensitivity, 0.1..=15.0))
-                .changed();
-            ui.end_row();
+                ui.label("Mouse Acceleration (cl_mouseAccel)");
+                if ui
+                    .add(egui::Slider::new(&mut input.cl_mouse_accel, 0.0..=5.0))
+                    .changed()
+                {
+                    let _ = cvars.set_f32("cl_mouseAccel", input.cl_mouse_accel);
+                }
+                ui.end_row();
 
-            ui.label("Mouse Acceleration (cl_mouseAccel)");
-            mouse_changed |= ui
-                .add(egui::Slider::new(&mut input.cl_mouse_accel, 0.0..=5.0))
-                .changed();
-            ui.end_row();
+                ui.label("Raw Unfiltered Mouse Input (in_raw)");
+                if ui
+                    .checkbox(&mut input.raw_input, "Enabled (Recommended)")
+                    .changed()
+                {
+                    let _ = cvars.set_bool("in_raw", input.raw_input);
+                }
+                ui.end_row();
 
-            ui.label("Raw Unfiltered Mouse Input");
-            mouse_changed |= ui
-                .checkbox(&mut input.raw_input, "Enabled (Recommended)")
-                .changed();
-            ui.end_row();
-
-            ui.label("Invert Vertical Pitch");
-            mouse_changed |= ui.checkbox(&mut input.invert_y, "Inverted").changed();
-            ui.end_row();
-        });
-
-    if mouse_changed {
-        let _ = cvars.set_f32("sensitivity", input.sensitivity);
-        let _ = cvars.set_f32("cl_mouseAccel", input.cl_mouse_accel);
-        let _ = cvars.set_bool("in_raw", input.raw_input);
-    }
-
-    ui.separator();
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new("KEYBIND REMAPPER")
-                .strong()
-                .color(egui_colors::ACCENT_GOLD),
-        );
-        if ui.small_button("Reset W:ET Defaults").clicked() {
-            *binds = KeyBindTable::default_et();
-            draft.listening_for_command = None;
-        }
+                ui.label("Invert Vertical Pitch (m_pitch)");
+                let mut invert_y = input.invert_y;
+                if ui.checkbox(&mut invert_y, "Inverted").changed() {
+                    input.set_invert_y(invert_y);
+                    let _ = cvars.set_f32("m_pitch", input.m_pitch);
+                }
+                ui.end_row();
+            });
     });
 
-    if let Some(cmd) = &draft.listening_for_command {
-        ui.label(
-            egui::RichText::new(format!(
-                "Press any key or mouse button to bind '{cmd}' ({}) — Esc to cancel...",
-                if draft.listening_slot == 0 {
-                    "primary"
-                } else {
-                    "secondary"
-                }
-            ))
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-        );
-    }
+    ui.add_space(6.0);
 
-    egui::ScrollArea::vertical()
-        .id_salt("keybind_categories")
-        .max_height(260.0)
-        .show(ui, |ui| {
-            for (category, actions) in KEYBIND_CATEGORIES {
-                egui::CollapsingHeader::new(*category)
-                    .default_open(*category == "Move")
-                    .show(ui, |ui| {
-                        egui::Grid::new(format!("keybind_grid_{category}"))
-                            .num_columns(4)
-                            .striped(true)
-                            .spacing([16.0, 4.0])
-                            .show(ui, |ui| {
-                                for &(label, command) in *actions {
-                                    ui.label(label);
-                                    let keys = keys_for_command(binds, command);
-                                    for slot in 0..2 {
-                                        let listening = draft.listening_for_command.as_deref()
-                                            == Some(command)
-                                            && draft.listening_slot == slot;
-                                        let text = if listening {
-                                            "...".to_owned()
-                                        } else {
-                                            keys.get(slot)
-                                                .map_or("---", |k| k.to_quake_name())
-                                                .to_owned()
-                                        };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new(text)
-                                                        .monospace()
-                                                        .color(egui_colors::ACCENT_GOLD),
-                                                )
-                                                .min_size(egui::vec2(90.0, 0.0)),
-                                            )
-                                            .on_hover_text(if slot == 0 {
-                                                "Primary key: click, then press a key"
-                                            } else {
-                                                "Secondary key: click, then press a key"
-                                            })
-                                            .clicked()
-                                        {
-                                            draft.listening_for_command = Some(command.to_owned());
-                                            draft.listening_slot = slot;
-                                        }
-                                    }
-                                    if ui
-                                        .add_enabled(!keys.is_empty(), egui::Button::new("Clear"))
-                                        .clicked()
-                                    {
-                                        clear_command(binds, command);
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
+    let mut reset_defaults = false;
+    et_subwindow_with_header(
+        ui,
+        "KEYBIND REMAPPER",
+        |ui| {
+            if et_button(ui, "RESET W:ET DEFAULTS", egui::vec2(142.0, 16.0)).clicked() {
+                reset_defaults = true;
             }
-        });
+        },
+        |ui| {
+            if let Some(cmd) = &draft.listening_for_command {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Press any key or mouse button to bind '{cmd}' ({}) — Esc to cancel...",
+                        if draft.listening_slot == 0 {
+                            "primary"
+                        } else {
+                            "secondary"
+                        }
+                    ))
+                    .strong()
+                    .color(egui_colors::ACCENT_GOLD),
+                );
+                ui.add_space(4.0);
+            }
+
+            egui::ScrollArea::vertical()
+                .id_salt("keybind_categories")
+                .max_height(260.0)
+                .show(ui, |ui| {
+                    for (category, actions) in KEYBIND_CATEGORIES {
+                        egui::CollapsingHeader::new(*category)
+                            .default_open(*category == "Move")
+                            .show(ui, |ui| {
+                                egui::Grid::new(format!("keybind_grid_{category}"))
+                                    .num_columns(4)
+                                    .striped(true)
+                                    .spacing([14.0, 4.0])
+                                    .show(ui, |ui| {
+                                        for &(label, command) in *actions {
+                                            ui.label(label);
+                                            let keys = keys_for_command(binds, command);
+                                            for slot in 0..2 {
+                                                let listening =
+                                                    draft.listening_for_command.as_deref()
+                                                        == Some(command)
+                                                        && draft.listening_slot == slot;
+                                                let text = if listening {
+                                                    "...".to_owned()
+                                                } else {
+                                                    keys.get(slot)
+                                                        .map_or("---", |k| k.to_quake_name())
+                                                        .to_owned()
+                                                };
+                                                let resp = et_button(
+                                                    ui,
+                                                    &text,
+                                                    egui::vec2(92.0, 20.0),
+                                                )
+                                                .on_hover_text(if slot == 0 {
+                                                    "Primary key: click, then press a key"
+                                                } else {
+                                                    "Secondary key: click, then press a key"
+                                                });
+                                                if resp.clicked() {
+                                                    draft.listening_for_command =
+                                                        Some(command.to_owned());
+                                                    draft.listening_slot = slot;
+                                                }
+                                            }
+                                            ui.add_enabled_ui(!keys.is_empty(), |ui| {
+                                                if et_cancel_button(
+                                                    ui,
+                                                    "CLEAR",
+                                                    egui::vec2(54.0, 20.0),
+                                                )
+                                                .clicked()
+                                                {
+                                                    clear_command(binds, command);
+                                                }
+                                            });
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    }
+                });
+        },
+    );
+    if reset_defaults {
+        *binds = KeyBindTable::default_et();
+        draft.listening_for_command = None;
+    }
 }
 
+/// Stock W:ET crosshair options (`cg_drawCrosshair`).
+const STOCK_CROSSHAIR_CHOICES: &[(&str, i32)] = &[
+    ("Off (-1)", -1),
+    ("Style 1 (A)", 0),
+    ("Style 2 (B)", 1),
+    ("Style 3 (C)", 2),
+    ("Style 4 (D)", 3),
+    ("Style 5 (E)", 4),
+    ("Style 6 (F)", 5),
+    ("Style 7 (G)", 6),
+    ("Style 8 (H)", 7),
+    ("Style 9 (I)", 8),
+    ("Style 10 (J)", 9),
+];
+
+/// ET:Legacy custom procedural crosshair modes (`cg_customCrosshair`).
+const CUSTOM_CROSSHAIR_CHOICES: &[(&str, i32)] = &[
+    ("Off (Stock Shader)", 0),
+    ("Dot + Small Cross", 1),
+    ("Dot Only", 2),
+    ("Small Cross", 3),
+    ("Full Cross", 4),
+];
+
 fn render_hud_tab(ui: &mut egui::Ui, hud: &mut HudViewModel, cvars: &mut CvarRegistry) {
-    ui.label(
-        egui::RichText::new("HUD SCALE & CROSSHAIR")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-    egui::Grid::new("settings_hud_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("HUD Scale");
-            if ui
-                .add(egui::Slider::new(&mut hud.hud_scale, 0.75..=1.5))
-                .changed()
-            {
-                let _ = cvars.set_f32("cg_hudScale", hud.hud_scale);
-            }
-            ui.end_row();
+    et_subwindow(ui, "HUD LAYOUT", |ui| {
+        egui::Grid::new("settings_hud_scale_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("HUD Scale (cg_hudScale)");
+                if ui
+                    .add(egui::Slider::new(&mut hud.hud_scale, 0.5..=2.0))
+                    .changed()
+                {
+                    let _ = cvars.set("cg_hudScale", &format!("{:.2}", hud.hud_scale));
+                }
+                ui.end_row();
+            });
+    });
 
-            ui.label("Show Crosshair");
-            ui.checkbox(&mut hud.crosshair.visible, "Enabled");
-            ui.end_row();
+    ui.add_space(6.0);
 
-            ui.label("Crosshair Arm Size");
-            if ui
-                .add(egui::Slider::new(&mut hud.crosshair.size, 3.0..=30.0).suffix(" px"))
-                .changed()
-            {
-                let _ = cvars.set_f32("cg_crosshairSize", hud.crosshair.size);
-            }
-            ui.end_row();
+    et_subwindow(ui, "CROSSHAIR", |ui| {
+        let custom_mode = cvars.get_i32("cg_customCrosshair").unwrap_or(0);
+        egui::Grid::new("settings_hud_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Show Crosshair");
+                if ui.checkbox(&mut hud.crosshair.visible, "Enabled").changed() {
+                    let next_draw = if hud.crosshair.visible {
+                        let cur = cvars.get_i32("cg_drawCrosshair").unwrap_or(1);
+                        if cur < 0 { 1 } else { cur }
+                    } else {
+                        -1
+                    };
+                    let _ = cvars.set_i32("cg_drawCrosshair", next_draw);
+                }
+                ui.end_row();
 
-            ui.label("Crosshair Thickness");
-            ui.add(egui::Slider::new(&mut hud.crosshair.thickness, 1.0..=6.0).suffix(" px"));
-            ui.end_row();
+                ui.label("Stock Crosshair Style (cg_drawCrosshair)");
+                let cur_draw = cvars.get_i32("cg_drawCrosshair").unwrap_or(1);
+                let draw_label = STOCK_CROSSHAIR_CHOICES
+                    .iter()
+                    .find(|(_, v)| *v == cur_draw)
+                    .map_or_else(|| format!("Style {cur_draw}"), |(l, _)| (*l).to_owned());
+                egui::ComboBox::from_id_salt("settings_cg_drawCrosshair")
+                    .selected_text(draw_label)
+                    .show_ui(ui, |ui| {
+                        for &(label, val) in STOCK_CROSSHAIR_CHOICES {
+                            if ui.selectable_label(cur_draw == val, label).clicked() {
+                                let _ = cvars.set_i32("cg_drawCrosshair", val);
+                                hud.crosshair.visible = val >= 0;
+                            }
+                        }
+                    });
+                ui.end_row();
 
-            ui.label("Center Gap");
-            ui.add(egui::Slider::new(&mut hud.crosshair.gap, 0.0..=20.0).suffix(" px"));
-            ui.end_row();
+                ui.label("Crosshair Size (cg_crosshairSize)");
+                if ui
+                    .add(egui::Slider::new(&mut hud.crosshair.size, 4.0..=96.0).suffix(" px"))
+                    .changed()
+                {
+                    let _ = cvars.set("cg_crosshairSize", &format!("{:.1}", hud.crosshair.size));
+                }
+                ui.end_row();
 
-            ui.label("Center Dot");
-            ui.checkbox(&mut hud.crosshair.center_dot, "Show Dot");
-            ui.end_row();
+                ui.label("Custom Crosshair Mode (cg_customCrosshair)");
+                ui.horizontal(|ui| {
+                    let mut custom_on = custom_mode != 0;
+                    if ui.checkbox(&mut custom_on, "Custom").changed() {
+                        let next = if custom_on { 1 } else { 0 };
+                        let _ = cvars.set_i32("cg_customCrosshair", next);
+                    }
+                    cvar_choice(ui, cvars, "cg_customCrosshair", CUSTOM_CROSSHAIR_CHOICES);
+                });
+                ui.end_row();
 
-            ui.label("Dynamic Weapon Spread");
-            ui.checkbox(&mut hud.crosshair.dynamic_spread, "Pulse on Fire/Move");
-            ui.end_row();
+                ui.label("Crosshair Thickness (cg_customCrosshairCrossWidth)");
+                if ui
+                    .add(
+                        egui::Slider::new(&mut hud.crosshair.thickness, 1.0..=8.0).suffix(" px"),
+                    )
+                    .changed()
+                {
+                    let _ = cvars.set(
+                        "cg_customCrosshairCrossWidth",
+                        &format!("{:.1}", hud.crosshair.thickness),
+                    );
+                }
+                ui.end_row();
 
-            ui.label("Crosshair Color Preset");
-            ui.horizontal(|ui| {
-                for (name, color) in [
-                    ("Gold", Color::srgba_u8(0xd8, 0xae, 0x48, 235)),
-                    ("Green", Color::srgba_u8(0x4e, 0xe0, 0x4e, 235)),
-                    ("Cyan", Color::srgba_u8(0x40, 0xe8, 0xf0, 235)),
-                    ("Red", Color::srgba_u8(0xe8, 0x38, 0x30, 235)),
-                    ("White", Color::srgba_u8(0xf4, 0xf2, 0xe8, 235)),
-                ] {
-                    if ui.button(name).clicked() {
-                        hud.crosshair.color = color;
-                        let _ = cvars.set("cg_crosshairColor", &name.to_ascii_lowercase());
+                ui.label("Center Gap (cg_customCrosshairCrossGap)");
+                if ui
+                    .add(egui::Slider::new(&mut hud.crosshair.gap, 0.0..=20.0).suffix(" px"))
+                    .changed()
+                {
+                    let _ = cvars.set(
+                        "cg_customCrosshairCrossGap",
+                        &format!("{:.1}", hud.crosshair.gap),
+                    );
+                }
+                ui.end_row();
+
+                ui.label("Center Dot (cg_customCrosshairDotWidth)");
+                if ui
+                    .checkbox(&mut hud.crosshair.center_dot, "Show Dot")
+                    .changed()
+                {
+                    let dot_w = if hud.crosshair.center_dot {
+                        "2.0"
+                    } else {
+                        "0.0"
+                    };
+                    let _ = cvars.set("cg_customCrosshairDotWidth", dot_w);
+                    if custom_mode == 1 && !hud.crosshair.center_dot {
+                        let _ = cvars.set_i32("cg_customCrosshair", 3);
+                    } else if custom_mode == 3 && hud.crosshair.center_dot {
+                        let _ = cvars.set_i32("cg_customCrosshair", 1);
                     }
                 }
+                ui.end_row();
+
+                ui.label("Dynamic Weapon Spread (cg_crosshairPulse)");
+                if ui
+                    .checkbox(&mut hud.crosshair.dynamic_spread, "Pulse on Fire/Move")
+                    .changed()
+                {
+                    let _ = cvars.set_bool("cg_crosshairPulse", hud.crosshair.dynamic_spread);
+                }
+                ui.end_row();
+
+                ui.label("Crosshair Color Preset");
+                ui.horizontal(|ui| {
+                    for (name, color) in [
+                        ("Gold", Color::srgba_u8(0xd8, 0xae, 0x48, 235)),
+                        ("Green", Color::srgba_u8(0x4e, 0xe0, 0x4e, 235)),
+                        ("Cyan", Color::srgba_u8(0x40, 0xe8, 0xf0, 235)),
+                        ("Red", Color::srgba_u8(0xe8, 0x38, 0x30, 235)),
+                        ("White", Color::srgba_u8(0xf4, 0xf2, 0xe8, 235)),
+                    ] {
+                        if et_button(ui, name, egui::vec2(56.0, 20.0)).clicked() {
+                            hud.crosshair.color = color;
+                            let lower = name.to_ascii_lowercase();
+                            let _ = cvars.set("cg_crosshairColor", &lower);
+                            let _ = cvars.set("cg_customCrosshairCrossColor", &lower);
+                            let _ = cvars.set("cg_customCrosshairDotColor", &lower);
+                        }
+                    }
+                });
+                ui.end_row();
             });
-            ui.end_row();
-        });
+
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                "Note: Thickness, Center Gap, and Center Dot persist to archive cvars and apply when Custom Crosshair is enabled (cg_customCrosshair != 0) or when stock pak0 shaders are unavailable.",
+            )
+            .size(11.0)
+            .color(egui_colors::TEXT_MUTED),
+        );
+    });
 }
 
 fn render_import_tab(
@@ -860,94 +1506,98 @@ fn render_import_tab(
     cvars: &mut CvarRegistry,
     binds: &mut KeyBindTable,
     input: &mut InputSettings,
+    hud: &mut HudViewModel,
 ) {
-    ui.label(
-        egui::RichText::new("IMPORT CLASSIC ETCONFIG.CFG")
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-    ui.label(
-        egui::RichText::new(
-            "Safely imports compatible W:ET / ET:Legacy keybinds, player name, mouse sensitivity, FOV, and audio cvars while ignoring legacy OpenGL & PunkBuster settings.",
-        )
-        .size(12.0)
-        .color(egui_colors::TEXT_MUTED),
-    );
-    ui.add_space(6.0);
-
-    ui.horizontal(|ui| {
-        ui.label("Config File Path:");
-        ui.add(
-            egui::TextEdit::singleline(&mut draft.import_path)
-                .desired_width(360.0)
-                .hint_text("~/.etlegacy/etmain/profiles/<name>/etconfig.cfg"),
+    et_subwindow(ui, "IMPORT CLASSIC ETCONFIG.CFG", |ui| {
+        ui.label(
+            egui::RichText::new(
+                "Safely imports compatible W:ET / ET:Legacy keybinds, player name, mouse sensitivity, FOV, and audio cvars while ignoring legacy OpenGL & PunkBuster settings.",
+            )
+            .size(12.0)
+            .color(egui_colors::TEXT_MUTED),
         );
-        if ui.button("Load & Import File").clicked() {
-            match std::fs::read_to_string(draft.import_path.trim()) {
-                Ok(contents) => {
-                    let report = import_etconfig_cfg(&contents, cvars, binds);
-                    input.sync_from_cvars(cvars);
-                    draft.import_status =
-                        "Successfully loaded and imported etconfig.cfg.".to_owned();
-                    draft.last_import_report = Some(report);
-                }
-                Err(err) => {
-                    draft.import_status = format!("Could not read file: {err}");
+        ui.add_space(6.0);
+
+        ui.horizontal(|ui| {
+            ui.label("Config File Path:");
+            ui.add(
+                egui::TextEdit::singleline(&mut draft.import_path)
+                    .desired_width(340.0)
+                    .hint_text("~/.etlegacy/etmain/profiles/<name>/etconfig.cfg"),
+            );
+            if et_button(ui, "LOAD & IMPORT", egui::vec2(116.0, 22.0)).clicked() {
+                match std::fs::read_to_string(draft.import_path.trim()) {
+                    Ok(contents) => {
+                        let report = import_etconfig_cfg(&contents, cvars, binds);
+                        draft.sync_from_cvars(cvars);
+                        input.sync_from_cvars(cvars);
+                        sync_hud_from_cvars(hud, cvars);
+                        draft.display = None;
+                        draft.import_error = false;
+                        draft.import_status =
+                            "Successfully loaded and imported etconfig.cfg.".to_owned();
+                        draft.last_import_report = Some(report);
+                    }
+                    Err(err) => {
+                        draft.import_error = true;
+                        draft.import_status = format!("Could not read file: {err}");
+                    }
                 }
             }
-        }
-    });
-
-    ui.add_space(8.0);
-    ui.label("Or paste `etconfig.cfg` snippet below:");
-    egui::ScrollArea::vertical()
-        .max_height(150.0)
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut draft.import_text)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY)
-                    .desired_rows(6),
-            );
         });
 
-    if ui
-        .add(
-            egui::Button::new(
-                egui::RichText::new("Import Pasted Config")
-                    .strong()
-                    .color(egui_colors::BG_DARK),
-            )
-            .fill(egui_colors::ACCENT_GOLD),
-        )
-        .clicked()
-    {
-        let report = import_etconfig_cfg(&draft.import_text, cvars, binds);
-        input.sync_from_cvars(cvars);
-        draft.import_status = "Imported pasted etconfig.cfg.".to_owned();
-        draft.last_import_report = Some(report);
-    }
+        ui.add_space(8.0);
+        ui.label("Or paste `etconfig.cfg` snippet below:");
+        egui::ScrollArea::vertical()
+            .id_salt("settings_import_paste_scroll")
+            .max_height(150.0)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut draft.import_text)
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(6),
+                );
+            });
 
-    if !draft.import_status.is_empty() {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(&draft.import_status).color(egui_colors::ACCENT_COMPATIBLE));
-    }
+        ui.add_space(6.0);
+        if et_primary_button(ui, "IMPORT PASTED CONFIG", egui::vec2(180.0, 24.0)).clicked() {
+            let report = import_etconfig_cfg(&draft.import_text, cvars, binds);
+            draft.sync_from_cvars(cvars);
+            input.sync_from_cvars(cvars);
+            sync_hud_from_cvars(hud, cvars);
+            draft.display = None;
+            draft.import_error = false;
+            draft.import_status = "Imported pasted etconfig.cfg.".to_owned();
+            draft.last_import_report = Some(report);
+        }
 
-    if let Some(report) = &draft.last_import_report {
-        ui.separator();
-        ui.label(
-            egui::RichText::new(format!(
-                "Imported {} cvars, {} binds ({} unbinds). Skipped {} legacy cvars, {} unknown keys.",
-                report.imported_cvars,
-                report.imported_binds,
-                report.unbinds_applied,
-                report.skipped_cvars.len(),
-                report.skipped_keys.len()
-            ))
-            .monospace()
-            .size(12.0),
-        );
-    }
+        if !draft.import_status.is_empty() {
+            ui.add_space(4.0);
+            let status_color = if draft.import_error {
+                egui_colors::ACCENT_CRIMSON
+            } else {
+                egui_colors::ACCENT_COMPATIBLE
+            };
+            ui.label(egui::RichText::new(&draft.import_status).color(status_color));
+        }
+
+        if let Some(report) = &draft.last_import_report {
+            ui.separator();
+            ui.label(
+                egui::RichText::new(format!(
+                    "Imported {} cvars, {} binds ({} unbinds). Skipped {} legacy cvars, {} unknown keys.",
+                    report.imported_cvars,
+                    report.imported_binds,
+                    report.unbinds_applied,
+                    report.skipped_cvars.len(),
+                    report.skipped_keys.len()
+                ))
+                .monospace()
+                .size(12.0),
+            );
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1033,7 +1683,7 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Objectives", "+objectives"),
             ("Team Selection", "teammenu"),
             ("Class Selection", "classmenu"),
-            ("Spawn Selection", "spawnmenu"),
+            ("Spawn Selection", "openlimbomenu"),
             ("Call Vote Menu", "callvotemenu"),
         ],
     ),
@@ -1045,7 +1695,7 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Ready", "ready"),
             ("Not Ready", "notready"),
             ("Take Screenshot", "autoScreenshot"),
-            ("Record Replay", "toggleRecord"),
+            ("Record Replay", "autoRecord"),
             ("Enemy Spawntimer Reset", "timerReset"),
             ("Console", "toggleconsole"),
         ],
@@ -1085,9 +1735,27 @@ pub fn clear_command(binds: &mut KeyBindTable, command: &str) {
 /// Registers settings cvars not owned by another module.
 pub fn register_settings_cvars(reg: &mut CvarRegistry) {
     for (name, default, flags) in [
-        ("cl_wwwDownload", "1", CvarFlags::ARCHIVE),
+        (
+            "cl_wwwDownload",
+            "1",
+            CvarFlags::ARCHIVE | CvarFlags::USERINFO,
+        ),
         ("cg_autoswitch", "1", CvarFlags::ARCHIVE),
-        ("cg_autoFolders", "1", CvarFlags::ARCHIVE),
+        ("cg_autoFolders", "0", CvarFlags::ARCHIVE),
+        ("cg_customCrosshair", "0", CvarFlags::ARCHIVE),
+        ("cg_customCrosshairCrossWidth", "2.0", CvarFlags::ARCHIVE),
+        ("cg_customCrosshairCrossGap", "4.0", CvarFlags::ARCHIVE),
+        ("cg_customCrosshairDotWidth", "2.0", CvarFlags::ARCHIVE),
+        (
+            "cg_customCrosshairCrossColor",
+            "#00FF00E6",
+            CvarFlags::ARCHIVE,
+        ),
+        (
+            "cg_customCrosshairDotColor",
+            "#00FF00E6",
+            CvarFlags::ARCHIVE,
+        ),
     ] {
         let _ = reg.register(name, default, flags);
     }
@@ -1141,7 +1809,7 @@ impl DisplayDraft {
             },
             monitor: v.monitor,
             center: v.center,
-            scale: reg.get_f32("r_scale").unwrap_or(1.0),
+            scale: v.scale,
         }
     }
 
@@ -1215,14 +1883,6 @@ pub fn apply_network_preset(reg: &mut CvarRegistry, index: usize) {
     }
 }
 
-fn section(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        egui::RichText::new(text)
-            .strong()
-            .color(egui_colors::ACCENT_GOLD),
-    );
-}
-
 fn cvar_checkbox(ui: &mut egui::Ui, reg: &mut CvarRegistry, name: &str, label: &str) {
     let mut on = reg.get_i32(name).unwrap_or(0) != 0;
     if ui.checkbox(&mut on, label).changed() {
@@ -1276,360 +1936,371 @@ fn render_display_tab(
     ui: &mut egui::Ui,
     draft: &mut SettingsDraft,
     cvars: &mut CvarRegistry,
-    video: Option<&mut VideoState>,
+    mut video: Option<&mut VideoState>,
     now: f64,
     monitors: &[String],
 ) {
     let display = draft
         .display
         .get_or_insert_with(|| DisplayDraft::from_cvars(cvars));
-    section(ui, "RESOLUTION & WINDOW");
-    egui::Grid::new("settings_display_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Resolution (r_mode)");
-            egui::ComboBox::from_id_salt("settings_r_mode")
-                .selected_text(mode_label(display.mode))
-                .width(220.0)
-                .show_ui(ui, |ui| {
-                    for mode in -2..=20 {
-                        ui.selectable_value(&mut display.mode, mode, mode_label(mode));
-                    }
-                });
-            ui.end_row();
 
-            if display.mode == -1 {
-                ui.label("Custom size");
+    et_subwindow(ui, "RESOLUTION & WINDOW", |ui| {
+        egui::Grid::new("settings_display_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Resolution (r_mode)");
+                egui::ComboBox::from_id_salt("settings_r_mode")
+                    .selected_text(mode_label(display.mode))
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for mode in -2..=20 {
+                            ui.selectable_value(&mut display.mode, mode, mode_label(mode));
+                        }
+                    });
+                ui.end_row();
+
+                if display.mode == -1 {
+                    ui.label("Custom size");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut display.custom_width).range(320..=7680));
+                        ui.label("x");
+                        ui.add(egui::DragValue::new(&mut display.custom_height).range(240..=4320));
+                    });
+                    ui.end_row();
+                }
+
+                ui.label("Window mode");
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut display.custom_width).range(320..=7680));
-                    ui.label("x");
-                    ui.add(egui::DragValue::new(&mut display.custom_height).range(240..=4320));
+                    ui.radio_value(
+                        &mut display.window_mode,
+                        DisplayWindowMode::Windowed,
+                        "Windowed",
+                    );
+                    ui.radio_value(
+                        &mut display.window_mode,
+                        DisplayWindowMode::Borderless,
+                        "Borderless",
+                    );
+                    ui.radio_value(
+                        &mut display.window_mode,
+                        DisplayWindowMode::Fullscreen,
+                        "Fullscreen",
+                    );
                 });
                 ui.end_row();
-            }
 
-            ui.label("Window mode");
-            ui.horizontal(|ui| {
-                ui.radio_value(
-                    &mut display.window_mode,
-                    DisplayWindowMode::Windowed,
-                    "Windowed",
-                );
-                ui.radio_value(
-                    &mut display.window_mode,
-                    DisplayWindowMode::Borderless,
-                    "Borderless",
-                );
-                ui.radio_value(
-                    &mut display.window_mode,
-                    DisplayWindowMode::Fullscreen,
-                    "Fullscreen",
-                );
+                ui.label("Monitor");
+                let current = monitors
+                    .get(display.monitor)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{}", display.monitor));
+                egui::ComboBox::from_id_salt("settings_monitor")
+                    .selected_text(current)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for (i, name) in monitors.iter().enumerate() {
+                            ui.selectable_value(&mut display.monitor, i, name);
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Center window (r_centerWindow)");
+                ui.checkbox(&mut display.center, "");
+                ui.end_row();
+
+                ui.label("Render scale (r_scale)");
+                ui.add(egui::Slider::new(&mut display.scale, 0.2..=4.0))
+                    .on_hover_text("Scales display/render resolution factor (HiDPI / scaling).");
+                ui.end_row();
             });
-            ui.end_row();
 
-            ui.label("Monitor");
-            let current = monitors
-                .get(display.monitor)
-                .cloned()
-                .unwrap_or_else(|| format!("{}", display.monitor));
-            egui::ComboBox::from_id_salt("settings_monitor")
-                .selected_text(current)
-                .width(220.0)
-                .show_ui(ui, |ui| {
-                    for (i, name) in monitors.iter().enumerate() {
-                        ui.selectable_value(&mut display.monitor, i, name);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let changed = *display != DisplayDraft::from_cvars(cvars);
+            ui.add_enabled_ui(changed, |ui| {
+                if et_primary_button(ui, "APPLY", egui::vec2(92.0, 24.0)).clicked() {
+                    let previous = snapshot_video_cvars(cvars);
+                    display.write_cvars(cvars);
+                    if let Some(video) = video.as_deref_mut() {
+                        video.begin_change(cvars, previous, now);
                     }
-                });
-            ui.end_row();
-
-            ui.label("Center window (r_centerWindow)");
-            ui.checkbox(&mut display.center, "");
-            ui.end_row();
-
-            ui.label("Render scale (r_scale)");
-            ui.add(egui::Slider::new(&mut display.scale, 0.2..=4.0))
-                .on_hover_text("Scales the 3D render resolution (HiDPI / supersampling).");
-            ui.end_row();
-        });
-
-    ui.horizontal(|ui| {
-        let changed = *display != DisplayDraft::from_cvars(cvars);
-        if ui
-            .add_enabled(
-                changed,
-                egui::Button::new(
-                    egui::RichText::new("Apply")
-                        .strong()
-                        .color(egui_colors::BG_DARK),
-                )
-                .fill(egui_colors::ACCENT_GOLD),
-            )
-            .clicked()
-        {
-            let previous = snapshot_video_cvars(cvars);
-            display.write_cvars(cvars);
-            if let Some(video) = video {
-                video.begin_change(cvars, previous, now);
-            }
-        } else if ui.button("vid_restart").clicked()
-            && let Some(video) = video
-        {
-            video.restart_requested = true;
-        }
-        if ui.button("Reset").clicked() {
-            *display = DisplayDraft::from_cvars(cvars);
-        }
-    });
-    ui.label(
-        egui::RichText::new(format!(
-            "Changes revert after {} s unless you keep them.",
-            video::CONFIRM_SECONDS
-        ))
-        .size(11.5)
-        .color(egui_colors::TEXT_MUTED),
-    );
-
-    ui.separator();
-    section(ui, "FRAME PACING");
-    egui::Grid::new("settings_pacing_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Vertical sync (r_swapInterval)");
-            cvar_checkbox(ui, cvars, "r_swapInterval", "Enabled");
-            ui.end_row();
-            ui.label("FPS cap (com_maxfps)");
-            ui.horizontal(|ui| {
-                cvar_choice(
-                    ui,
-                    cvars,
-                    "com_maxfps",
-                    &[
-                        ("43", 43),
-                        ("76", 76),
-                        ("125", 125),
-                        ("250", 250),
-                        ("333", 333),
-                        ("Unlimited", 0),
-                    ],
-                );
-                cvar_slider_i32(ui, cvars, "com_maxfps", 0..=1000);
+                }
             });
-            ui.end_row();
+            if et_button(ui, "VID_RESTART", egui::vec2(110.0, 24.0)).clicked()
+                && let Some(video) = video.as_deref_mut()
+            {
+                video.restart_requested = true;
+            }
+            if et_cancel_button(ui, "RESET", egui::vec2(82.0, 24.0)).clicked() {
+                *display = DisplayDraft::from_cvars(cvars);
+            }
         });
-
-    ui.separator();
-    section(ui, "GAMMA CALIBRATION");
-    egui::Grid::new("settings_gamma_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Gamma (r_gamma)");
-            cvar_slider_f32(ui, cvars, "r_gamma", 0.5..=3.0);
-            ui.end_row();
-            ui.label("Intensity (r_intensity)");
-            cvar_slider_f32(ui, cvars, "r_intensity", 1.0..=1.5);
-            ui.end_row();
-        });
-    let gamma = cvars.get_f32("r_gamma").unwrap_or(1.0).clamp(0.5, 3.0);
-    ui.label(
-        egui::RichText::new("Raise gamma until the left square is barely visible and the right one is not washed out.")
+        ui.label(
+            egui::RichText::new(format!(
+                "Changes revert after {} s unless you keep them.",
+                video::CONFIRM_SECONDS
+            ))
             .size(11.5)
             .color(egui_colors::TEXT_MUTED),
-    );
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(300.0, 60.0), egui::Sense::hover());
-    let shade = |v: f32| {
-        let g = (v.powf(1.0 / gamma) * 255.0).round().clamp(0.0, 255.0) as u8;
-        egui::Color32::from_gray(g)
-    };
-    ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
-    let w = rect.width() / 2.0;
-    for (i, (outer, inner)) in [(0.0, 0.02), (1.0, 0.92)].into_iter().enumerate() {
-        let r = egui::Rect::from_min_size(
-            rect.min + egui::vec2(w * i as f32, 0.0),
-            egui::vec2(w, rect.height()),
         );
-        ui.painter().rect_filled(r, 0.0, shade(outer));
-        ui.painter().rect_filled(r.shrink(18.0), 0.0, shade(inner));
-    }
+    });
+
+    ui.add_space(6.0);
+
+    et_subwindow(ui, "FRAME PACING", |ui| {
+        egui::Grid::new("settings_pacing_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Vertical sync (r_swapInterval)");
+                cvar_checkbox(ui, cvars, "r_swapInterval", "Enabled");
+                ui.end_row();
+                ui.label("FPS cap (com_maxfps)");
+                ui.horizontal(|ui| {
+                    cvar_choice(
+                        ui,
+                        cvars,
+                        "com_maxfps",
+                        &[
+                            ("43", 43),
+                            ("76", 76),
+                            ("125", 125),
+                            ("250", 250),
+                            ("333", 333),
+                            ("Unlimited", 0),
+                        ],
+                    );
+                    cvar_slider_i32(ui, cvars, "com_maxfps", 0..=1000);
+                });
+                ui.end_row();
+            });
+    });
+
+    ui.add_space(6.0);
+
+    et_subwindow(ui, "GAMMA CALIBRATION", |ui| {
+        egui::Grid::new("settings_gamma_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Gamma (r_gamma)");
+                cvar_slider_f32(ui, cvars, "r_gamma", 0.5..=3.0);
+                ui.end_row();
+                ui.label("Intensity (r_intensity)");
+                cvar_slider_f32(ui, cvars, "r_intensity", 1.0..=1.5);
+                ui.end_row();
+            });
+        let gamma = cvars.get_f32("r_gamma").unwrap_or(1.0).clamp(0.5, 3.0);
+        ui.label(
+            egui::RichText::new(
+                "Raise gamma until the left square is barely visible and the right one is not washed out.",
+            )
+            .size(11.5)
+            .color(egui_colors::TEXT_MUTED),
+        );
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(300.0, 60.0), egui::Sense::hover());
+        let shade = |v: f32| {
+            let g = (v.powf(1.0 / gamma) * 255.0).round().clamp(0.0, 255.0) as u8;
+            egui::Color32::from_gray(g)
+        };
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+        let w = rect.width() / 2.0;
+        for (i, (outer, inner)) in [(0.0, 0.02), (1.0, 0.92)].into_iter().enumerate() {
+            let r = egui::Rect::from_min_size(
+                rect.min + egui::vec2(w * i as f32, 0.0),
+                egui::vec2(w, rect.height()),
+            );
+            ui.painter().rect_filled(r, 0.0, shade(outer));
+            ui.painter().rect_filled(r.shrink(18.0), 0.0, shade(inner));
+        }
+    });
 }
 
 fn render_network_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    section(ui, "CONNECTION PRESETS");
-    ui.horizontal(|ui| {
-        for (i, (label, ..)) in NETWORK_PRESETS.iter().enumerate() {
-            if ui.button(*label).clicked() {
-                apply_network_preset(cvars, i);
+    et_subwindow(ui, "CONNECTION PRESETS", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (i, (label, ..)) in NETWORK_PRESETS.iter().enumerate() {
+                if et_button(ui, label, egui::vec2(106.0, 22.0)).clicked() {
+                    apply_network_preset(cvars, i);
+                }
             }
-        }
+        });
     });
     ui.add_space(6.0);
-    egui::Grid::new("settings_net_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Rate (bytes/s)");
-            cvar_slider_i32(ui, cvars, "rate", 4000..=90000);
-            ui.end_row();
-            ui.label("Snapshots (snaps)");
-            cvar_slider_i32(ui, cvars, "snaps", 10..=40);
-            ui.end_row();
-            ui.label("Max packets (cl_maxpackets)");
-            cvar_slider_i32(ui, cvars, "cl_maxpackets", 15..=125);
-            ui.end_row();
-            ui.label("Time nudge (cl_timeNudge)");
-            cvar_slider_i32(ui, cvars, "cl_timeNudge", -50..=50);
-            ui.end_row();
-            ui.label("Packet duplication (cl_packetdup)");
-            cvar_choice(
-                ui,
-                cvars,
-                "cl_packetdup",
-                &[("No", 0), ("x1", 1), ("x2", 2)],
-            );
-            ui.end_row();
-        });
+    et_subwindow(ui, "NETWORK TUNING", |ui| {
+        egui::Grid::new("settings_net_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Rate (bytes/s)");
+                cvar_slider_i32(ui, cvars, "rate", 4000..=90000);
+                ui.end_row();
+                ui.label("Snapshots (snaps)");
+                cvar_slider_i32(ui, cvars, "snaps", 10..=40);
+                ui.end_row();
+                ui.label("Max packets (cl_maxpackets)");
+                cvar_slider_i32(ui, cvars, "cl_maxpackets", 15..=125);
+                ui.end_row();
+                ui.label("Time nudge (cl_timeNudge)");
+                cvar_slider_i32(ui, cvars, "cl_timeNudge", -50..=50);
+                ui.end_row();
+                ui.label("Packet duplication (cl_packetdup)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "cl_packetdup",
+                    &[("No", 0), ("x1", 1), ("x2", 2)],
+                );
+                ui.end_row();
+            });
+    });
 }
 
 fn render_game_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    section(ui, "PLAYER");
-    ui.horizontal(|ui| {
-        ui.label("Name");
-        let mut name = cvars.get_str("name").unwrap_or_default().to_owned();
-        if ui
-            .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
-            .changed()
-        {
-            let _ = cvars.set("name", &name);
-        }
-        ui.label("Preview:");
-        label_quake_colored(ui, &name);
+    et_subwindow(ui, "PLAYER IDENTITY", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            let mut name = cvars.get_str("name").unwrap_or_default().to_owned();
+            if ui
+                .add(egui::TextEdit::singleline(&mut name).desired_width(220.0))
+                .changed()
+            {
+                let _ = cvars.set("name", &name);
+            }
+            ui.label("Preview:");
+            label_quake_colored(ui, &name);
+        });
     });
     ui.add_space(6.0);
-    egui::Grid::new("settings_game_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Always run (cl_run)");
-            cvar_checkbox(ui, cvars, "cl_run", "Enabled");
-            ui.end_row();
-            ui.label("Weapon autoswitch (cg_autoswitch)");
-            cvar_choice(
-                ui,
-                cvars,
-                "cg_autoswitch",
-                &[
-                    ("Off", 0),
-                    ("Always", 1),
-                    ("If new", 2),
-                    ("If better", 3),
-                    ("New or better", 4),
-                ],
-            );
-            ui.end_row();
-            ui.label("Auto reload (cg_autoReload)");
-            cvar_checkbox(ui, cvars, "cg_autoReload", "Enabled");
-            ui.end_row();
-            ui.label("End of round (cg_autoAction)");
-            ui.horizontal(|ui| {
-                let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
-                let mut changed = false;
-                for (bit, label) in [(1, "Record demo"), (2, "Screenshot"), (4, "Save stats")] {
-                    let mut on = flags & bit != 0;
-                    if ui.checkbox(&mut on, label).changed() {
-                        flags = if on { flags | bit } else { flags & !bit };
-                        changed = true;
+    et_subwindow(ui, "GAMEPLAY & WEAPONS", |ui| {
+        egui::Grid::new("settings_game_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Always run (cl_run)");
+                cvar_checkbox(ui, cvars, "cl_run", "Enabled");
+                ui.end_row();
+                ui.label("Weapon autoswitch (cg_autoswitch)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "cg_autoswitch",
+                    &[
+                        ("Off", 0),
+                        ("Always", 1),
+                        ("If new", 2),
+                        ("If better", 3),
+                        ("New or better", 4),
+                    ],
+                );
+                ui.end_row();
+                ui.label("Auto reload (cg_autoReload)");
+                cvar_checkbox(ui, cvars, "cg_autoReload", "Enabled");
+                ui.end_row();
+                ui.label("End of round (cg_autoAction)");
+                ui.horizontal(|ui| {
+                    let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
+                    let mut changed = false;
+                    for (bit, label) in [(1, "Record demo"), (2, "Screenshot"), (4, "Save stats")]
+                    {
+                        let mut on = flags & bit != 0;
+                        if ui.checkbox(&mut on, label).changed() {
+                            flags = if on { flags | bit } else { flags & !bit };
+                            changed = true;
+                        }
                     }
-                }
-                if changed {
-                    let _ = cvars.set_i32("cg_autoAction", flags);
-                }
+                    if changed {
+                        let _ = cvars.set_i32("cg_autoAction", flags);
+                    }
+                });
+                ui.end_row();
             });
-            ui.end_row();
-        });
+    });
 }
 
 fn render_downloads_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    section(ui, "DOWNLOADS");
-    cvar_checkbox(
-        ui,
-        cvars,
-        "cl_allowDownload",
-        "Download missing server files (cl_allowDownload)",
-    );
-    cvar_checkbox(
-        ui,
-        cvars,
-        "cl_wwwDownload",
-        "Use HTTP downloads when offered (cl_wwwDownload)",
-    );
+    et_subwindow(ui, "SERVER AUTODOWNLOADS", |ui| {
+        cvar_checkbox(
+            ui,
+            cvars,
+            "cl_allowDownload",
+            "Download missing server files (cl_allowDownload)",
+        );
+        cvar_checkbox(
+            ui,
+            cvars,
+            "cl_wwwDownload",
+            "Use HTTP downloads when offered (cl_wwwDownload)",
+        );
+    });
 }
 
 fn render_screenshots_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    section(ui, "SCREENSHOTS");
-    egui::Grid::new("settings_shot_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Format (r_screenshotFormat)");
-            cvar_choice(
-                ui,
-                cvars,
-                "r_screenshotFormat",
-                &[
-                    ("TGA (lossless)", 0),
-                    ("JPEG (lossy)", 1),
-                    ("PNG (lossless)", 2),
-                ],
-            );
-            ui.end_row();
-            ui.label("JPEG quality");
-            cvar_slider_i32(ui, cvars, "r_screenshotJpegQuality", 1..=100);
-            ui.end_row();
-            ui.label("Automatic screenshot at round end");
-            let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
-            let mut on = flags & 2 != 0;
-            if ui.checkbox(&mut on, "cg_autoAction & 2").changed() {
-                flags = if on { flags | 2 } else { flags & !2 };
-                let _ = cvars.set_i32("cg_autoAction", flags);
-            }
-            ui.end_row();
-            ui.label("Per-map folders (cg_autoFolders)");
-            cvar_checkbox(ui, cvars, "cg_autoFolders", "Enabled");
-            ui.end_row();
-        });
+    et_subwindow(ui, "SCREENSHOTS & DEMOS", |ui| {
+        egui::Grid::new("settings_shot_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Format (r_screenshotFormat)");
+                cvar_choice(
+                    ui,
+                    cvars,
+                    "r_screenshotFormat",
+                    &[
+                        ("TGA (lossless)", 0),
+                        ("JPEG (lossy)", 1),
+                        ("PNG (lossless)", 2),
+                    ],
+                );
+                ui.end_row();
+                ui.label("JPEG quality");
+                cvar_slider_i32(ui, cvars, "r_screenshotJpegQuality", 1..=100);
+                ui.end_row();
+                ui.label("Automatic screenshot at round end");
+                let mut flags = cvars.get_i32("cg_autoAction").unwrap_or(0);
+                let mut on = flags & 2 != 0;
+                if ui.checkbox(&mut on, "cg_autoAction & 2").changed() {
+                    flags = if on { flags | 2 } else { flags & !2 };
+                    let _ = cvars.set_i32("cg_autoAction", flags);
+                }
+                ui.end_row();
+                ui.label("Per-map folders (cg_autoFolders)");
+                cvar_checkbox(ui, cvars, "cg_autoFolders", "Enabled");
+                ui.end_row();
+            });
+    });
 }
 
 fn render_console_tab(ui: &mut egui::Ui, cvars: &mut CvarRegistry) {
-    section(ui, "CONSOLE");
-    egui::Grid::new("settings_console_grid")
-        .num_columns(2)
-        .spacing([20.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Text scale (con_scale)");
-            cvar_slider_f32(ui, cvars, "con_scale", 0.5..=3.0);
-            ui.end_row();
-            ui.label("Height (con_defaultHeight)");
-            cvar_slider_f32(ui, cvars, "con_defaultHeight", 0.1..=1.0);
-            ui.end_row();
-            ui.label("Open speed (con_openspeed)");
-            cvar_slider_f32(ui, cvars, "con_openspeed", 1.0..=10.0);
-            ui.end_row();
-            ui.label("Notify time (con_notifytime)");
-            cvar_slider_f32(ui, cvars, "con_notifytime", 0.0..=15.0);
-            ui.end_row();
-            ui.label("Notify lines (con_numNotifies)");
-            cvar_slider_i32(ui, cvars, "con_numNotifies", 0..=10);
-            ui.end_row();
-            ui.label("Clear input on close (con_autoclear)");
-            cvar_checkbox(ui, cvars, "con_autoclear", "Enabled");
-            ui.end_row();
-            ui.label("Unknown commands chat (con_autochat)");
-            cvar_checkbox(ui, cvars, "con_autochat", "Enabled");
-            ui.end_row();
-        });
+    et_subwindow(ui, "DROP-DOWN CONSOLE", |ui| {
+        egui::Grid::new("settings_console_grid")
+            .num_columns(2)
+            .spacing([20.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Text scale (con_scale)");
+                cvar_slider_f32(ui, cvars, "con_scale", 0.5..=3.0);
+                ui.end_row();
+                ui.label("Height (con_defaultHeight)");
+                cvar_slider_f32(ui, cvars, "con_defaultHeight", 0.1..=1.0);
+                ui.end_row();
+                ui.label("Open speed (con_openspeed)");
+                cvar_slider_f32(ui, cvars, "con_openspeed", 1.0..=10.0);
+                ui.end_row();
+                ui.label("Notify time (con_notifytime)");
+                cvar_slider_f32(ui, cvars, "con_notifytime", 0.0..=15.0);
+                ui.end_row();
+                ui.label("Notify lines (con_numNotifies)");
+                cvar_slider_i32(ui, cvars, "con_numNotifies", 0..=10);
+                ui.end_row();
+                ui.label("Clear input on close (con_autoclear)");
+                cvar_checkbox(ui, cvars, "con_autoclear", "Enabled");
+                ui.end_row();
+                ui.label("Unknown commands chat (con_autochat)");
+                cvar_checkbox(ui, cvars, "con_autochat", "Enabled");
+                ui.end_row();
+            });
+    });
 }
 
 #[cfg(test)]
@@ -1678,17 +2349,36 @@ seta com_hunkmegs "56"
     }
 
     #[test]
-    fn keybind_categories_cover_every_default_bind() {
+    fn keybind_categories_cover_every_default_bind_and_fix_broken_targets() {
         let table = KeyBindTable::default_et();
+        let all_cmds: Vec<&str> = KEYBIND_CATEGORIES
+            .iter()
+            .flat_map(|(_, actions)| actions.iter().map(|(_, c)| *c))
+            .collect();
         for (_, command) in table.sorted_entries() {
             assert!(
-                KEYBIND_CATEGORIES
-                    .iter()
-                    .flat_map(|(_, actions)| actions.iter())
-                    .any(|(_, c)| c.eq_ignore_ascii_case(command)),
+                all_cmds.iter().any(|c| c.eq_ignore_ascii_case(command)),
                 "default bind {command:?} has no remap row"
             );
         }
+        assert!(
+            !all_cmds
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("spawnmenu")),
+            "broken 'spawnmenu' target must be removed"
+        );
+        assert!(
+            !all_cmds
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("toggleRecord")),
+            "broken 'toggleRecord' target must be removed"
+        );
+        assert!(
+            all_cmds
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("openlimbomenu"))
+        );
+        assert!(all_cmds.iter().any(|c| c.eq_ignore_ascii_case("autoRecord")));
     }
 
     #[test]
@@ -1741,5 +2431,93 @@ seta com_hunkmegs "56"
             (cvars.get_i32("r_fullscreen"), cvars.get_i32("r_noborder")),
             (Some(0), Some(1))
         );
+    }
+
+    #[test]
+    fn two_way_cvar_sync_does_not_clobber_unrelated_cvars() {
+        let mut cvars = CvarStore::default().0;
+        crate::audio::settings::register_audio_cvars(&mut cvars);
+        register_settings_cvars(&mut cvars);
+
+        // Simulate values loaded from etconfig.cfg / console.
+        cvars.set("cg_fov", "110").unwrap();
+        cvars.set("s_volume", "0.32").unwrap();
+        cvars.set("s_musicvolume", "0.15").unwrap();
+        cvars.set_bool("s_muteWhenUnfocused", true).unwrap();
+        cvars.set("s_device", "USB DAC").unwrap();
+        cvars.set_i32("r_shadowQuality", 3).unwrap();
+
+        let mut draft = SettingsDraft::default();
+        draft.sync_from_cvars(&cvars);
+        assert_eq!(draft.fov_deg, 110);
+        assert!((draft.master_volume - 0.32).abs() < 1e-4);
+        assert!((draft.music_volume - 0.15).abs() < 1e-4);
+        assert!(draft.mute_when_unfocused);
+        assert_eq!(draft.audio_device, "USB DAC");
+        assert_eq!(draft.shadow_quality, 3);
+
+        // Changing ONLY bloom must NEVER overwrite cg_fov, s_volume, s_musicvolume, or shadow!
+        draft.set_bloom_intensity(0.75, &mut cvars);
+        assert!((cvars.get_f32("r_bloomIntensity").unwrap() - 0.75).abs() < 1e-4);
+        assert_eq!(cvars.get_i32("cg_fov"), Some(110));
+        assert!((cvars.get_f32("s_volume").unwrap() - 0.32).abs() < 1e-4);
+        assert!((cvars.get_f32("s_musicVolume").unwrap() - 0.15).abs() < 1e-4);
+        assert_eq!(cvars.get_i32("r_shadowQuality"), Some(3));
+
+        // Applying a visual preset updates the 6 graphics cvars without clobbering FOV or audio!
+        draft.apply_preset(GraphicsPreset::CompetitiveClassic, &mut cvars);
+        assert_eq!(cvars.get_str("r_visualPreset"), Some("classic"));
+        assert_eq!(cvars.get_i32("r_shadowQuality"), Some(0));
+        assert_eq!(cvars.get_i32("r_particleQuality"), Some(0));
+        assert_eq!(cvars.get_i32("cg_fov"), Some(110));
+        assert!((cvars.get_f32("s_volume").unwrap() - 0.32).abs() < 1e-4);
+        assert!((cvars.get_f32("s_musicVolume").unwrap() - 0.15).abs() < 1e-4);
+    }
+
+    #[test]
+    fn hud_and_crosshair_cvars_sync_and_cg_auto_folders_default_is_unified() {
+        let mut cvars = CvarStore::default().0;
+        register_settings_cvars(&mut cvars);
+        assert_eq!(cvars.get_str("cg_autoFolders"), Some("0"));
+        assert!(
+            cvars
+                .get("cl_wwwDownload")
+                .unwrap()
+                .flags()
+                .contains(CvarFlags::USERINFO)
+        );
+
+        cvars.set("cg_hudScale", "1.75").unwrap();
+        cvars.set_i32("cg_drawCrosshair", 4).unwrap();
+        cvars.set("cg_crosshairSize", "64.0").unwrap();
+        cvars.set_i32("cg_customCrosshair", 1).unwrap();
+        cvars.set("cg_customCrosshairCrossWidth", "3.5").unwrap();
+        cvars.set("cg_customCrosshairCrossGap", "6.0").unwrap();
+        cvars.set("cg_customCrosshairDotWidth", "0.0").unwrap();
+        cvars.set_bool("cg_crosshairPulse", false).unwrap();
+
+        let mut hud = HudViewModel::default();
+        sync_hud_from_cvars(&mut hud, &cvars);
+        assert!((hud.hud_scale - 1.75).abs() < 1e-4);
+        assert!(hud.crosshair.visible);
+        assert!((hud.crosshair.size - 64.0).abs() < 1e-4);
+        assert!((hud.crosshair.thickness - 3.5).abs() < 1e-4);
+        assert!((hud.crosshair.gap - 6.0).abs() < 1e-4);
+        assert!(!hud.crosshair.center_dot);
+        assert!(!hud.crosshair.dynamic_spread);
+    }
+
+    #[test]
+    fn grouped_categories_map_all_eleven_tabs_cleanly() {
+        assert_eq!(SettingsTab::Game.category(), SettingsCategory::Game);
+        assert_eq!(SettingsTab::Hud.category(), SettingsCategory::ViewHud);
+        assert_eq!(SettingsTab::Controls.category(), SettingsCategory::Controls);
+        assert_eq!(
+            SettingsTab::ConfigImport.category(),
+            SettingsCategory::ImportConfig
+        );
+        for sub in SettingsTab::SYSTEM_TABS {
+            assert_eq!(sub.category(), SettingsCategory::System);
+        }
     }
 }

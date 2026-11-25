@@ -21,7 +21,9 @@ use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::config::ConfigState;
 use crate::ui::state::CvarStore;
-use crate::ui::theme::egui_colors;
+use crate::ui::theme::{
+    egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
+};
 
 /// `glimp_vidModes`: `r_mode 0..=20`.
 pub const VID_MODES: &[(u32, u32)] = &[
@@ -79,12 +81,44 @@ pub const VIDEO_CVARS: &[(&str, &str, CvarFlags)] = &[
     ("r_scale", "1", CvarFlags::ARCHIVE),
 ];
 
-/// Registers [`VIDEO_CVARS`], keeping values already set by configs or `+set`.
+/// Registers [`VIDEO_CVARS`] plus latched renderer cvars (`r_overBrightBits`,
+/// `r_textureAnisotropy`), keeping values already set by configs or `+set`.
 pub fn register_video_cvars(reg: &mut CvarRegistry) {
     for (name, default, flags) in VIDEO_CVARS {
         let _ = reg.register(name, default, *flags);
     }
+    let _ = reg.register("r_overBrightBits", "0", CvarFlags::ARCHIVE);
+    let _ = reg.register("r_textureAnisotropy", "8", CvarFlags::ARCHIVE);
 }
+
+/// Computes the Bevy [`bevy::window::WindowResolution`] scale-factor override for `r_scale`.
+///
+/// Returns `None` when `r_scale` is effectively `1.0` so the OS native HiDPI scale stays active;
+/// otherwise scales `base_scale` by `r_scale.clamp(0.2, 4.0)`.
+#[must_use]
+pub fn scale_factor_override_for(base_scale: f32, r_scale: f32) -> Option<f32> {
+    let clamped = if r_scale.is_finite() {
+        r_scale.clamp(0.2, 4.0)
+    } else {
+        1.0
+    };
+    if (clamped - 1.0).abs() < 1e-3 {
+        None
+    } else {
+        let base = if base_scale.is_finite() && base_scale > 0.0 {
+            base_scale
+        } else {
+            1.0
+        };
+        Some((base * clamped).clamp(0.2, 8.0))
+    }
+}
+
+/// Message emitted whenever `vid_restart` finishes applying display cvars so the renderer reloads
+/// latched texture/lightmap cvars (`r_picmip`, `r_mapOverBrightBits`, `r_overBrightBits`,
+/// `r_textureAnisotropy`) and rebuilds the currently loaded map if any.
+#[derive(Message, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VidRestartEvent;
 
 /// Resolution for `r_mode`.
 #[must_use]
@@ -151,6 +185,8 @@ pub struct VideoSettings {
     pub monitor: usize,
     /// Saved window position (`None` = centred).
     pub position: Option<IVec2>,
+    /// Render / display scale multiplier (`r_scale`, clamped `0.2..=4.0`).
+    pub scale: f32,
 }
 
 impl VideoSettings {
@@ -162,6 +198,11 @@ impl VideoSettings {
             u32::try_from(int(name, i32::try_from(default).unwrap_or(0))).unwrap_or(default)
         };
         let (monitor, x, y) = parse_window_location(reg.get_str("r_windowLocation").unwrap_or(""));
+        let scale = reg
+            .get_f32("r_scale")
+            .filter(|v| v.is_finite())
+            .unwrap_or(1.0)
+            .clamp(0.2, 4.0);
         Self {
             mode: int("r_mode", -1),
             custom: (dim("r_customwidth", 1280), dim("r_customheight", 720)),
@@ -170,6 +211,7 @@ impl VideoSettings {
             center: int("r_centerWindow", 0) != 0,
             monitor,
             position: (x >= 0 && y >= 0).then_some(IVec2::new(x, y)),
+            scale,
         }
     }
 }
@@ -338,6 +380,7 @@ pub struct VideoSettingsPlugin;
 impl Plugin for VideoSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VideoState>()
+            .add_message::<VidRestartEvent>()
             .add_systems(Startup, register_video_cvars_and_commands_system)
             .add_systems(
                 Update,
@@ -408,7 +451,9 @@ pub fn apply_video_settings_system(
     config: Option<Res<ConfigState>>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
+    mut vid_restart: MessageWriter<VidRestartEvent>,
 ) {
+    let is_explicit_restart = state.applied.is_some();
     if !state.startup_done {
         if config.is_some_and(|c| !c.is_loaded()) {
             return;
@@ -458,6 +503,7 @@ pub fn apply_video_settings_system(
     info!(
         ?plan,
         mode = settings.mode,
+        scale = settings.scale,
         "vid_restart: applying display mode"
     );
     window.mode = plan.mode;
@@ -465,8 +511,15 @@ pub fn apply_video_settings_system(
     if let Some((w, h)) = plan.size {
         window.resolution.set_physical_resolution(w, h);
     }
+    let base_scale = window.resolution.base_scale_factor();
+    window
+        .resolution
+        .set_scale_factor_override(scale_factor_override_for(base_scale, settings.scale));
     window.position = plan.position;
     state.applied = Some(settings);
+    if is_explicit_restart {
+        vid_restart.write(VidRestartEvent);
+    }
 }
 
 /// `Update`: keeps `r_windowLocation` up to date while windowed (`GLimp_Shutdown`).
@@ -513,26 +566,29 @@ pub fn render_video_confirm_system(
     let mut keep = false;
     let mut revert = false;
     egui::Window::new("KEEP DISPLAY SETTINGS?")
+        .id(egui::Id::new("etgold_video_confirm_window"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            ui.label(format!(
-                "Reverting to the previous display settings in {left} s."
-            ));
-            ui.horizontal(|ui| {
-                keep = ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new("Keep")
-                                .strong()
-                                .color(egui_colors::BG_DARK),
-                        )
-                        .fill(egui_colors::ACCENT_GOLD),
-                    )
-                    .clicked();
-                revert = ui.button("Revert").clicked();
+            ui.set_min_width(340.0);
+            et_titlebar(ui, "KEEP DISPLAY SETTINGS?", |_| {});
+            ui.add_space(6.0);
+            et_subwindow(ui, "DISPLAY CONFIRMATION", |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Reverting to the previous display settings in {left} s."
+                    ))
+                    .color(egui_colors::TEXT_PARCHMENT),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    keep = et_primary_button(ui, "KEEP", egui::vec2(104.0, 24.0)).clicked();
+                    revert = et_cancel_button(ui, "REVERT", egui::vec2(104.0, 24.0)).clicked();
+                });
             });
         });
     if keep {
@@ -662,5 +718,69 @@ mod tests {
         state.confirm();
         assert!(!state.tick(&mut reg, 100.0));
         assert_eq!(reg.get_i32("r_mode"), Some(16));
+    }
+
+    #[test]
+    fn r_scale_updates_window_scale_factor_and_emits_vid_restart_event() {
+        assert_eq!(scale_factor_override_for(1.0, 1.0), None);
+        assert_eq!(scale_factor_override_for(2.0, 1.5), Some(3.0));
+        assert_eq!(scale_factor_override_for(1.0, 0.5), Some(0.5));
+        assert_eq!(scale_factor_override_for(1.0, 0.01), Some(0.2));
+
+        #[derive(Resource, Default)]
+        struct RestartCount(usize);
+
+        fn count_restarts(
+            mut reader: MessageReader<VidRestartEvent>,
+            mut count: ResMut<RestartCount>,
+        ) {
+            count.0 += reader.read().count();
+        }
+
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        register_video_cvars(&mut store.0);
+        let initial = VideoSettings::from_cvars(&store.0);
+        store.0.set("r_scale", "1.5").unwrap();
+        let video_state = VideoState {
+            startup_done: true,
+            restart_requested: true,
+            monitor_wait_frames: 120,
+            applied: Some(initial),
+            ..Default::default()
+        };
+
+        app.insert_resource(store)
+            .insert_resource(video_state)
+            .init_resource::<RestartCount>()
+            .add_message::<VidRestartEvent>()
+            .add_systems(
+                Update,
+                (apply_video_settings_system, count_restarts).chain(),
+            );
+
+        let win = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+
+        let window = app.world().get::<Window>(win).unwrap();
+        assert_eq!(window.resolution.scale_factor_override(), Some(1.5));
+        assert_eq!(app.world().resource::<RestartCount>().0, 1);
+
+        // Resetting r_scale back to 1.0 clears the override.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("r_scale", "1")
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<VideoState>()
+            .restart_requested = true;
+        app.update();
+        let window = app.world().get::<Window>(win).unwrap();
+        assert_eq!(window.resolution.scale_factor_override(), None);
+        assert_eq!(app.world().resource::<RestartCount>().0, 2);
     }
 }

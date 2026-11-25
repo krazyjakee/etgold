@@ -1,22 +1,96 @@
 //! Visual presets (`Ultra`, `Enhanced`, `Classic`), HDR post-processing, and live-apply systems.
 
+use bevy::anti_alias::fxaa::Fxaa;
 use bevy::camera::Hdr;
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
-use bevy::light::DirectionalLightShadowMap;
+use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use etgold_cvar::CvarRegistry;
 
 use super::image_quality::{BrightnessSettings, RenderCvarState};
 use super::lighting::{MapPointLight, MapSunLight};
 use super::sky::SkyPortalCamera;
-use crate::ui::UiOverlays;
+use crate::ui::video::scale_factor_override_for;
+use crate::ui::{CvarStore, UiOverlays};
 
 /// Material `lightmap_exposure` that cancels the camera's default [`bevy::camera::Exposure`]
 /// (`EV100` 9.7: `2^-9.7 / 1.2`), so baked light decoded by
 /// [`super::lighting::lightmap_texel_to_linear_hdr`] modulates textures exactly like ET's
 /// gamma-space `texture * lightmap` (Classic uses exactly one unit).
 pub const ET_UNIT_LIGHT_EXPOSURE: f32 = 998.1;
+
+/// Anti-aliasing mode applied to the primary 3D camera (`r_antialiasing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
+pub enum RenderAntiAliasing {
+    /// No anti-aliasing (`"off"` / `"0"`).
+    Off,
+    /// Post-process Fast Approximate Anti-Aliasing (`"fxaa"` / `"1"`).
+    #[default]
+    Fxaa,
+    /// 4x Multisample Anti-Aliasing (`"msaa4x"` / `"2"`). Falls back to `Msaa::Off` + `Fxaa`
+    /// while SSAO is active because Bevy 0.20 SSAO requires `Msaa::Off`.
+    Msaa4x,
+}
+
+impl RenderAntiAliasing {
+    /// Parses `r_antialiasing` (`"off"`/`"0"`, `"fxaa"`/`"1"`, `"msaa4x"`/`"msaa"`/`"2"`).
+    #[must_use]
+    pub fn parse_cvar(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" | "none" | "0" => Some(Self::Off),
+            "fxaa" | "1" => Some(Self::Fxaa),
+            "msaa4x" | "msaa" | "4x" | "2" => Some(Self::Msaa4x),
+            _ => None,
+        }
+    }
+
+    /// Canonical cvar value for `r_antialiasing`.
+    #[must_use]
+    pub const fn cvar_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Fxaa => "fxaa",
+            Self::Msaa4x => "msaa4x",
+        }
+    }
+}
+
+/// Optional per-control overrides layered over [`RenderSettings::preset`], driven by the
+/// granular graphics cvars (`r_shadowQuality`, `r_ssao`, `r_bloomIntensity`, `r_antialiasing`,
+/// `r_waterQuality`).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
+pub struct GraphicsOverrides {
+    /// `r_shadowQuality` (`0` = Off, `1` = Low, `2` = High, `3` = Ultra).
+    pub shadow_quality: Option<u8>,
+    /// `r_ssao` (`false` = disabled, `true` = enabled).
+    pub ssao: Option<bool>,
+    /// `r_bloomIntensity` (`0.0` = disabled, `(0.0..=1.0]` = HDR bloom intensity).
+    pub bloom_intensity: Option<f32>,
+    /// `r_antialiasing` (`Off`, `Fxaa`, `Msaa4x`).
+    pub anti_aliasing: Option<RenderAntiAliasing>,
+    /// `r_waterQuality` (`0` = Classic, `1` = Reflective, `2` = High).
+    pub water_quality: Option<u8>,
+}
+
+/// Writes the 6 granular graphics cvars (`r_shadowQuality`, `r_ssao`, `r_bloomIntensity`,
+/// `r_antialiasing`, `r_waterQuality`, `r_particleQuality`) matching `preset` so the Settings UI
+/// and console stay synchronized when a preset is selected.
+pub fn write_preset_graphics_cvars(cvars: &mut CvarRegistry, preset: VisualPreset) {
+    let (shadow, ssao, bloom, aa, water, particle) = match preset {
+        VisualPreset::Ultra => (3, true, 0.18_f32, RenderAntiAliasing::Fxaa, 2, 3),
+        VisualPreset::Enhanced => (2, false, 0.10_f32, RenderAntiAliasing::Msaa4x, 1, 2),
+        VisualPreset::Classic => (0, false, 0.0_f32, RenderAntiAliasing::Off, 0, 0),
+    };
+    let _ = cvars.set_i32("r_shadowQuality", shadow);
+    let _ = cvars.set_bool("r_ssao", ssao);
+    let _ = cvars.set("r_bloomIntensity", &format!("{bloom:.2}"));
+    let _ = cvars.set("r_antialiasing", aa.cvar_value());
+    let _ = cvars.set_i32("r_waterQuality", water);
+    let _ = cvars.set_i32("r_particleQuality", particle);
+}
 
 /// Selectable visual quality presets for ETGold's hybrid renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
@@ -64,10 +138,12 @@ impl VisualPreset {
                 tonemapping: Tonemapping::TonyMcMapface,
                 deband_dither: DebandDither::Enabled,
                 ssao_quality: Some(ScreenSpaceAmbientOcclusionQualityLevel::High),
-                // Bevy 0.20 SSAO strictly requires Msaa::Off.
+                // Bevy 0.20 SSAO strictly requires Msaa::Off; pair with FXAA.
                 msaa: Msaa::Off,
+                fxaa_enabled: true,
                 directional_shadows: true,
                 shadow_map_size: 4096,
+                cascade_count: 4,
                 sun_illuminance_scale: 1.15,
                 lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 1900.0,
@@ -82,8 +158,10 @@ impl VisualPreset {
                 deband_dither: DebandDither::Enabled,
                 ssao_quality: None,
                 msaa: Msaa::Sample4,
+                fxaa_enabled: false,
                 directional_shadows: true,
                 shadow_map_size: 2048,
+                cascade_count: 3,
                 sun_illuminance_scale: 1.0,
                 lightmap_exposure: 1.2 * ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 1800.0,
@@ -98,8 +176,10 @@ impl VisualPreset {
                 deband_dither: DebandDither::Disabled,
                 ssao_quality: None,
                 msaa: Msaa::Sample4,
+                fxaa_enabled: false,
                 directional_shadows: false,
                 shadow_map_size: 1024,
+                cascade_count: 1,
                 sun_illuminance_scale: 0.35,
                 lightmap_exposure: ET_UNIT_LIGHT_EXPOSURE,
                 ambient_brightness: 2200.0,
@@ -126,10 +206,14 @@ pub struct PresetProfile {
     pub ssao_quality: Option<ScreenSpaceAmbientOcclusionQualityLevel>,
     /// Multi-sample anti-aliasing sample count (`Msaa::Off` when SSAO is active).
     pub msaa: Msaa,
+    /// Whether post-process FXAA is attached to the camera.
+    pub fxaa_enabled: bool,
     /// Whether the real-time directional sun casts cascaded shadows.
     pub directional_shadows: bool,
     /// Power-of-two resolution per CSM cascade.
     pub shadow_map_size: usize,
+    /// Number of CSM cascades (`1..=4`).
+    pub cascade_count: usize,
     /// Multiplier applied to the map sun's calibrated base illuminance.
     pub sun_illuminance_scale: f32,
     /// Multiplier applied to baked BSP lightmaps and vertex light in `Q3EnhancedMaterial`
@@ -145,24 +229,31 @@ pub struct PresetProfile {
     pub procedural_normals: bool,
 }
 
-/// Global rendering settings resource supporting live preset switching without restart.
+/// Global rendering settings resource supporting live preset switching and granular graphics
+/// cvar overrides without restart.
 #[derive(Resource, Debug, Clone, Reflect)]
 #[reflect(Resource)]
 pub struct RenderSettings {
     /// Active visual quality preset (`Enhanced` by default).
     pub preset: VisualPreset,
+    /// Granular overrides layered over [`Self::preset`] from individual graphics cvars.
+    pub overrides: GraphicsOverrides,
     /// Lightmap HDR overbright calibration factor used when decoding IBSP v47 lightmaps.
     pub lightmap_overbright: f32,
     /// Whether cluster-based BSP PVS culling is enabled.
     pub pvs_culling_enabled: bool,
+    /// Display / render scale factor (`r_scale`, clamped `0.2..=4.0`).
+    pub render_scale: f32,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
         Self {
             preset: VisualPreset::Enhanced,
+            overrides: GraphicsOverrides::default(),
             lightmap_overbright: super::lighting::DEFAULT_LIGHTMAP_OVERBRIGHT,
             pvs_culling_enabled: true,
+            render_scale: 1.0,
         }
     }
 }
@@ -177,20 +268,109 @@ impl RenderSettings {
         }
     }
 
-    /// Return the active [`PresetProfile`].
+    /// Return the active [`PresetProfile`] with any granular [`Self::overrides`] applied.
     #[must_use]
-    pub const fn profile(&self) -> PresetProfile {
-        self.preset.profile()
+    pub fn profile(&self) -> PresetProfile {
+        let mut profile = self.preset.profile();
+
+        if let Some(sq) = self.overrides.shadow_quality {
+            match sq {
+                0 => {
+                    profile.directional_shadows = false;
+                    profile.shadow_map_size = 1024;
+                    profile.cascade_count = 1;
+                }
+                1 => {
+                    profile.directional_shadows = true;
+                    profile.shadow_map_size = 1024;
+                    profile.cascade_count = 2;
+                }
+                2 => {
+                    profile.directional_shadows = true;
+                    profile.shadow_map_size = 2048;
+                    profile.cascade_count = 3;
+                }
+                _ => {
+                    profile.directional_shadows = true;
+                    profile.shadow_map_size = 4096;
+                    profile.cascade_count = 4;
+                }
+            }
+        }
+
+        if let Some(ssao) = self.overrides.ssao {
+            if ssao {
+                profile.ssao_quality = Some(ScreenSpaceAmbientOcclusionQualityLevel::High);
+                profile.hdr_enabled = true;
+            } else {
+                profile.ssao_quality = None;
+            }
+        }
+
+        if let Some(bloom) = self.overrides.bloom_intensity {
+            let intensity = if bloom.is_finite() {
+                bloom.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if intensity > 0.001 {
+                profile.bloom_intensity = Some(intensity);
+                if !profile.hdr_enabled {
+                    profile.hdr_enabled = true;
+                    if profile.tonemapping == Tonemapping::None {
+                        profile.tonemapping = Tonemapping::AcesFitted;
+                    }
+                }
+            } else {
+                profile.bloom_intensity = None;
+            }
+        }
+
+        if let Some(aa) = self.overrides.anti_aliasing {
+            match aa {
+                RenderAntiAliasing::Off => {
+                    profile.msaa = Msaa::Off;
+                    profile.fxaa_enabled = false;
+                }
+                RenderAntiAliasing::Fxaa => {
+                    profile.msaa = Msaa::Off;
+                    profile.fxaa_enabled = true;
+                }
+                RenderAntiAliasing::Msaa4x => {
+                    profile.msaa = Msaa::Sample4;
+                    profile.fxaa_enabled = false;
+                }
+            }
+        }
+
+        // Bevy 0.20 SSAO strictly requires `Msaa::Off`; fall back to FXAA when both are requested.
+        if profile.ssao_quality.is_some() && profile.msaa != Msaa::Off {
+            profile.msaa = Msaa::Off;
+            profile.fxaa_enabled = true;
+        }
+
+        if let Some(wq) = self.overrides.water_quality {
+            profile.water_quality = match wq {
+                0 => 0.0,
+                1 => 0.55,
+                _ => 1.0,
+            };
+        }
+
+        profile
     }
 
-    /// Switch to a new [`VisualPreset`].
+    /// Switch to a new [`VisualPreset`], clearing granular overrides so the preset takes full
+    /// effect cleanly.
     pub fn set_preset(&mut self, preset: VisualPreset) {
         self.preset = preset;
+        self.overrides = GraphicsOverrides::default();
     }
 
     /// Cycle to the next [`VisualPreset`].
     pub fn cycle_preset(&mut self) -> VisualPreset {
-        self.preset = self.preset.next();
+        let next = self.preset.next();
+        self.set_preset(next);
         self.preset
     }
 
@@ -200,10 +380,10 @@ impl RenderSettings {
         self.preset.profile().lightmap_exposure
     }
 
-    /// Effective water shader quality in `[0.0, 1.0]` for the active preset.
+    /// Effective water shader quality in `[0.0, 1.0]` for the active preset + overrides.
     #[must_use]
-    pub const fn water_quality(&self) -> f32 {
-        self.preset.profile().water_quality
+    pub fn water_quality(&self) -> f32 {
+        self.profile().water_quality
     }
 }
 
@@ -250,6 +430,12 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
     } else {
         entity_commands.remove::<ScreenSpaceAmbientOcclusion>();
     }
+
+    if profile.fxaa_enabled {
+        entity_commands.insert(Fxaa::default());
+    } else {
+        entity_commands.remove::<Fxaa>();
+    }
 }
 
 /// Applies the live `r_gamma` / `r_intensity` brightness grading (#64) to a camera after its
@@ -283,7 +469,11 @@ pub fn apply_render_settings_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    mut sun_lights: Query<(&mut DirectionalLight, &MapSunLight)>,
+    mut sun_lights: Query<(
+        &mut DirectionalLight,
+        &MapSunLight,
+        Option<&mut CascadeShadowConfig>,
+    )>,
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
 ) {
     let settings_changed = settings.is_changed();
@@ -318,9 +508,22 @@ pub fn apply_render_settings_system(
             shadow_map.size = profile.shadow_map_size;
         }
 
-        for (mut dir_light, sun_meta) in &mut sun_lights {
+        for (mut dir_light, sun_meta, cascade_cfg) in &mut sun_lights {
             dir_light.shadow_maps_enabled = profile.directional_shadows;
             dir_light.illuminance = sun_meta.base_illuminance * profile.sun_illuminance_scale;
+            if let Some(mut cfg) = cascade_cfg {
+                let target_cascades = profile.cascade_count.max(1);
+                if cfg.bounds.len() != target_cascades {
+                    *cfg = CascadeShadowConfigBuilder {
+                        num_cascades: target_cascades,
+                        minimum_distance: 4.0,
+                        first_cascade_far_bound: 384.0,
+                        maximum_distance: 4096.0,
+                        overlap_proportion: 0.2,
+                    }
+                    .build();
+                }
+            }
         }
 
         for (point_meta, mut vis) in &mut point_lights {
@@ -357,6 +560,119 @@ pub fn apply_render_settings_system(
     }
 }
 
+/// Live-sync system mirroring the 5 granular renderer cvars (`r_shadowQuality`, `r_ssao`,
+/// `r_bloomIntensity`, `r_antialiasing`, `r_waterQuality`) into [`RenderSettings::overrides`]
+/// whenever an individual cvar changes, without being clobbered by `r_visualPreset`.
+pub fn sync_graphics_cvars_system(
+    cvars: Option<Res<CvarStore>>,
+    mut settings: ResMut<RenderSettings>,
+    mut last_counts: Local<Option<[u64; 5]>>,
+) {
+    let Some(cvars) = cvars else {
+        return;
+    };
+    if last_counts.is_some() && !cvars.is_changed() {
+        return;
+    }
+
+    const NAMES: [&str; 5] = [
+        "r_shadowQuality",
+        "r_ssao",
+        "r_bloomIntensity",
+        "r_antialiasing",
+        "r_waterQuality",
+    ];
+    let reg = &cvars.0;
+    let counts = NAMES.map(|n| reg.get(n).map_or(0, |c| c.modification_count()));
+    let prev = *last_counts;
+    *last_counts = Some(counts);
+
+    let should_read = |idx: usize| -> bool {
+        match prev {
+            None => reg
+                .get(NAMES[idx])
+                .is_some_and(|c| c.modification_count() > 0 || c.value() != c.reset_value()),
+            Some(old) => old[idx] != counts[idx],
+        }
+    };
+
+    let mut next = settings.overrides;
+    if should_read(0)
+        && let Some(v) = reg.get_i32("r_shadowQuality")
+    {
+        next.shadow_quality = Some(v.clamp(0, 3) as u8);
+    }
+    if should_read(1)
+        && let Some(v) = reg.get_bool("r_ssao")
+    {
+        next.ssao = Some(v);
+    }
+    if should_read(2)
+        && let Some(v) = reg.get_f32("r_bloomIntensity").filter(|v| v.is_finite())
+    {
+        next.bloom_intensity = Some(v.clamp(0.0, 1.0));
+    }
+    if should_read(3)
+        && let Some(aa) = reg
+            .get_str("r_antialiasing")
+            .and_then(RenderAntiAliasing::parse_cvar)
+    {
+        next.anti_aliasing = Some(aa);
+    }
+    if should_read(4)
+        && let Some(v) = reg.get_i32("r_waterQuality")
+    {
+        next.water_quality = Some(v.clamp(0, 2) as u8);
+    }
+
+    if next != settings.overrides {
+        settings.overrides = next;
+    }
+}
+
+/// Live-sync system mirroring `r_scale` into [`RenderSettings::render_scale`] and the primary
+/// window's scale-factor override so `r_scale` changes take effect at runtime.
+pub fn sync_render_scale_system(
+    cvars: Option<Res<CvarStore>>,
+    mut settings: ResMut<RenderSettings>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    mut last_mc: Local<Option<u64>>,
+) {
+    let Some(cvars) = cvars else {
+        return;
+    };
+    if last_mc.is_some() && !cvars.is_changed() {
+        return;
+    }
+    let Some(cvar) = cvars.0.get("r_scale") else {
+        return;
+    };
+    let mc = cvar.modification_count();
+    let should_apply = match *last_mc {
+        None => mc > 0 || cvar.value() != cvar.reset_value(),
+        Some(prev) => prev != mc,
+    };
+    *last_mc = Some(mc);
+    if !should_apply {
+        return;
+    }
+    let scale = cvar.as_f32();
+    let clamped = if scale.is_finite() {
+        scale.clamp(0.2, 4.0)
+    } else {
+        1.0
+    };
+    if (settings.render_scale - clamped).abs() > 1e-4 {
+        settings.render_scale = clamped;
+    }
+    if let Ok(mut window) = windows.single_mut() {
+        let base = window.resolution.base_scale_factor();
+        window
+            .resolution
+            .set_scale_factor_override(scale_factor_override_for(base, clamped));
+    }
+}
+
 /// Debug shortcut cycling the active [`VisualPreset`] on `Ctrl+Shift+F9` outside text/menu
 /// capture. `F1`, `F2`, and `F3` are reserved for W:ET binds (`vote yes`, `vote no`, `ready`)
 /// and never alter the visual preset; use `r_visualPreset` or the Settings UI instead.
@@ -364,6 +680,7 @@ pub fn preset_hotkey_system(
     keys: Res<ButtonInput<KeyCode>>,
     overlays: Option<Res<UiOverlays>>,
     mut settings: ResMut<RenderSettings>,
+    mut cvars: Option<ResMut<CvarStore>>,
 ) {
     if overlays.is_some_and(|o| o.captures_cursor_or_keys()) {
         return;
@@ -371,7 +688,16 @@ pub fn preset_hotkey_system(
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     if ctrl && shift && keys.just_pressed(KeyCode::F9) {
-        settings.cycle_preset();
+        let next = settings.cycle_preset();
+        if let Some(cvars) = cvars.as_deref_mut() {
+            let preset_str = match next {
+                VisualPreset::Ultra => "ultra",
+                VisualPreset::Enhanced => "enhanced",
+                VisualPreset::Classic => "classic",
+            };
+            let _ = cvars.0.set("r_visualPreset", preset_str);
+            write_preset_graphics_cvars(&mut cvars.0, next);
+        }
     }
 }
 
@@ -513,6 +839,192 @@ mod tests {
         assert_eq!(
             app.world().resource::<RenderSettings>().preset,
             VisualPreset::Ultra
+        );
+    }
+
+    #[test]
+    fn granular_graphics_cvars_update_live_scene_without_clobbering_preset() {
+        let mut app = App::new();
+        app.init_resource::<CvarStore>()
+            .init_resource::<RenderSettings>()
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .add_systems(
+                Update,
+                (
+                    sync_graphics_cvars_system,
+                    apply_render_settings_system.after(sync_graphics_cvars_system),
+                ),
+            );
+
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        let sun = app
+            .world_mut()
+            .spawn((
+                DirectionalLight::default(),
+                MapSunLight {
+                    base_illuminance: 26_000.0,
+                },
+                CascadeShadowConfig::default(),
+            ))
+            .id();
+        app.update();
+
+        // 1. r_shadowQuality 0 disables shadows; 3 enables 4096px 4-cascade shadows.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_i32("r_shadowQuality", 0)
+            .unwrap();
+        app.update();
+        assert!(!app.world().get::<DirectionalLight>(sun).unwrap().shadow_maps_enabled);
+        assert_eq!(
+            app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.len(),
+            1
+        );
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_i32("r_shadowQuality", 3)
+            .unwrap();
+        app.update();
+        assert!(app.world().get::<DirectionalLight>(sun).unwrap().shadow_maps_enabled);
+        assert_eq!(app.world().resource::<DirectionalLightShadowMap>().size, 4096);
+        assert_eq!(
+            app.world().get::<CascadeShadowConfig>(sun).unwrap().bounds.len(),
+            4
+        );
+
+        // 2. r_ssao 1 attaches SSAO and forces Msaa::Off (with FXAA fallback) for Bevy safety.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_bool("r_ssao", true)
+            .unwrap();
+        app.update();
+        assert!(
+            app.world()
+                .get::<ScreenSpaceAmbientOcclusion>(cam)
+                .is_some()
+        );
+        assert_eq!(*app.world().get::<Msaa>(cam).unwrap(), Msaa::Off);
+
+        // 3. r_ssao 0 + r_antialiasing msaa4x switches to MSAA 4x without FXAA; fxaa switches
+        //    to Fxaa + Msaa::Off; off removes both.
+        {
+            let mut reg = app.world_mut().resource_mut::<CvarStore>();
+            reg.0.set_bool("r_ssao", false).unwrap();
+            reg.0.set("r_antialiasing", "msaa4x").unwrap();
+        }
+        app.update();
+        assert!(
+            app.world()
+                .get::<ScreenSpaceAmbientOcclusion>(cam)
+                .is_none()
+        );
+        assert_eq!(*app.world().get::<Msaa>(cam).unwrap(), Msaa::Sample4);
+        assert!(app.world().get::<Fxaa>(cam).is_none());
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("r_antialiasing", "fxaa")
+            .unwrap();
+        app.update();
+        assert_eq!(*app.world().get::<Msaa>(cam).unwrap(), Msaa::Off);
+        assert!(app.world().get::<Fxaa>(cam).is_some());
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("r_antialiasing", "off")
+            .unwrap();
+        app.update();
+        assert_eq!(*app.world().get::<Msaa>(cam).unwrap(), Msaa::Off);
+        assert!(app.world().get::<Fxaa>(cam).is_none());
+
+        // 4. r_bloomIntensity drives camera Bloom component.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_f32("r_bloomIntensity", 0.65)
+            .unwrap();
+        app.update();
+        assert!(
+            (app.world().get::<Bloom>(cam).unwrap().intensity - 0.65).abs() < 1e-4
+        );
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_f32("r_bloomIntensity", 0.0)
+            .unwrap();
+        app.update();
+        assert!(app.world().get::<Bloom>(cam).is_none());
+
+        // 5. r_waterQuality updates RenderSettings::water_quality() live.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_i32("r_waterQuality", 0)
+            .unwrap();
+        app.update();
+        assert_eq!(app.world().resource::<RenderSettings>().water_quality(), 0.0);
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set_i32("r_waterQuality", 2)
+            .unwrap();
+        app.update();
+        assert_eq!(app.world().resource::<RenderSettings>().water_quality(), 1.0);
+
+        // Preset remained Enhanced throughout granular tweaks.
+        assert_eq!(
+            app.world().resource::<RenderSettings>().preset,
+            VisualPreset::Enhanced
+        );
+    }
+
+    #[test]
+    fn sync_render_scale_updates_settings_and_primary_window() {
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        crate::ui::video::register_video_cvars(&mut store.0);
+        app.insert_resource(store)
+            .init_resource::<RenderSettings>()
+            .add_systems(Update, sync_render_scale_system);
+
+        let win = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+        assert_eq!(app.world().resource::<RenderSettings>().render_scale, 1.0);
+        assert_eq!(
+            app.world()
+                .get::<Window>(win)
+                .unwrap()
+                .resolution
+                .scale_factor_override(),
+            None
+        );
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("r_scale", "0.75")
+            .unwrap();
+        app.update();
+        assert!((app.world().resource::<RenderSettings>().render_scale - 0.75).abs() < 1e-4);
+        assert_eq!(
+            app.world()
+                .get::<Window>(win)
+                .unwrap()
+                .resolution
+                .scale_factor_override(),
+            Some(0.75)
         );
     }
 }

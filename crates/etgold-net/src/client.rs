@@ -11,7 +11,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use etgold_cvar::{CmdArgs, InfoString};
+use etgold_cvar::{CmdArgs, CvarRegistry, InfoString};
 use etgold_vfs::{PureState, Vfs};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, trace, warn};
@@ -146,6 +146,31 @@ impl Default for NetClientConfig {
             packet_delay: Duration::ZERO,
             clock: ServerClockConfig::default(),
             transport: UdpTransportConfig::default(),
+        }
+    }
+}
+
+impl NetClientConfig {
+    /// Returns `true` if HTTP autodownloads (`cl_wwwDownload`) are enabled in [`Self::userinfo`].
+    #[must_use]
+    pub fn www_download_enabled(&self) -> bool {
+        self.userinfo
+            .get("cl_wwwDownload")
+            .is_none_or(|v| v.trim().parse::<i32>().unwrap_or(1) != 0)
+    }
+
+    /// Updates `cl_wwwDownload` in [`Self::userinfo`] (`"1"` when enabled, `"0"` when disabled).
+    pub fn set_www_download(&mut self, enabled: bool) {
+        let _ = self
+            .userinfo
+            .set("cl_wwwDownload", if enabled { "1" } else { "0" });
+    }
+
+    /// Propagates the `cl_wwwDownload` cvar from `cvars` into [`Self::userinfo`] even if the cvar
+    /// was registered without `CvarFlags::USERINFO`, overriding the `"1"` default when set to `0`.
+    pub fn sync_www_download_from_cvars(&mut self, cvars: &CvarRegistry) {
+        if let Some(enabled) = cvars.get_i32("cl_wwwDownload").map(|v| v != 0) {
+            self.set_www_download(enabled);
         }
     }
 }
@@ -1208,7 +1233,7 @@ impl NetClient {
                     }
                 }
                 ServerEvent::Download(dl) => {
-                    events.push(ClientEvent::Download(dl));
+                    self.dispatch_download_event(dl, events);
                 }
                 ServerEvent::Snapshot(snap) => {
                     if snap.valid {
@@ -1227,6 +1252,16 @@ impl NetClient {
         }
 
         Ok(())
+    }
+
+    fn dispatch_download_event(&mut self, dl: DownloadMessage, events: &mut Vec<ClientEvent>) {
+        if !self.config.www_download_enabled() && matches!(dl, DownloadMessage::WwwRedirect { .. })
+        {
+            debug!("cl_wwwDownload is 0; declining HTTP redirect");
+            let _ = self.queue_reliable_command("wwwdl fail");
+        } else {
+            events.push(ClientEvent::Download(dl));
+        }
     }
 
     /// Compute `cl.snap.ping` and lagometer data for a freshly parsed valid snapshot.
@@ -2343,5 +2378,66 @@ mod tests {
         assert_eq!(stats[1].dropped_packets, 2);
         assert!(stats[1].rate_delayed);
         assert!(client.last_snapshot_stats().is_none());
+    }
+
+    #[test]
+    fn cl_www_download_zero_overrides_userinfo_and_declines_http_redirect() {
+        let mut cvars = CvarRegistry::new();
+        cvars
+            .register(
+                "cl_wwwDownload",
+                "0",
+                etgold_cvar::CvarFlags::ARCHIVE | etgold_cvar::CvarFlags::USERINFO,
+            )
+            .unwrap();
+        let cfg = NetClientConfig::from_cvars(&cvars);
+        assert_eq!(cfg.userinfo.get("cl_wwwDownload"), Some("0"));
+        assert!(!cfg.www_download_enabled());
+
+        // Even when registered without USERINFO, `sync_www_download_from_cvars` overrides "1".
+        let mut non_userinfo = CvarRegistry::new();
+        non_userinfo
+            .register("cl_wwwDownload", "0", etgold_cvar::CvarFlags::ARCHIVE)
+            .unwrap();
+        let mut cfg2 = NetClientConfig::default();
+        assert!(cfg2.www_download_enabled());
+        cfg2.sync_www_download_from_cvars(&non_userinfo);
+        assert_eq!(cfg2.userinfo.get("cl_wwwDownload"), Some("0"));
+        assert!(!cfg2.www_download_enabled());
+
+        // When cl_wwwDownload is 0, a server WWW redirect is declined with `wwwdl fail`.
+        let mut client = loopback_client(cfg);
+        let mut events = Vec::new();
+        client.dispatch_download_event(
+            DownloadMessage::WwwRedirect {
+                url: "http://cdn.example.com/etmain/custom.pk3".to_owned(),
+                size: 1024,
+                flags: 0,
+            },
+            &mut events,
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, ClientEvent::Download(DownloadMessage::WwwRedirect { .. }))),
+            "HTTP redirect must not be emitted when cl_wwwDownload is 0"
+        );
+        let idx = (client.reliable_sequence as usize) & (MAX_RELIABLE_COMMANDS - 1);
+        assert_eq!(client.reliable_commands[idx], "wwwdl fail");
+
+        // When cl_wwwDownload is 1, WWW redirect is forwarded normally.
+        client.config_mut().set_www_download(true);
+        client.dispatch_download_event(
+            DownloadMessage::WwwRedirect {
+                url: "http://cdn.example.com/etmain/custom.pk3".to_owned(),
+                size: 1024,
+                flags: 0,
+            },
+            &mut events,
+        );
+        assert!(matches!(
+            events.last(),
+            Some(ClientEvent::Download(DownloadMessage::WwwRedirect { .. }))
+        ));
     }
 }
