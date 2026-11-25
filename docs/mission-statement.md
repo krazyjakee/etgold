@@ -19,18 +19,21 @@ A player on a modern Linux desktop, Windows gaming rig, or Apple Silicon Mac sho
 ## Core Values
 
 1. **Gameplay Feel Is Sacred**
-   Movement, trick-jumping, weapon timing, hit registration feedback, and camera responsiveness must feel indistinguishable from a well-tuned ET client. Visual upgrades never override competitive clarity or movement accuracy.
+   Movement, trick-jumping, weapon timing, hit registration feedback, and camera responsiveness must feel indistinguishable from a well-tuned ET client. Modernized visuals elevate immersion and atmosphere without ever obscuring player silhouettes or breaking competitive sightlines.
 
 2. **Real Server Compatibility First**
    ETGold is not a single-player tribute or a separate incompatible game. Compatibility with real Protocol 84 servers (starting with `etmain` and `ET:Legacy`) is the primary measure of progress at every milestone.
 
-3. **Modernity Without Bloat**
+3. **Modernized Visuals & Atmosphere Out of the Box**
+   From the initial v1.0 release, ETGold breathes new life into classic W:ET maps using Bevy's `wgpu` renderer—combining original baked lightmaps with real-time dynamic lighting and shadows, material-aware PBR surface response, upgraded water and atmospheric fog, GPU-accelerated particles/explosions, and subtle HDR post-processing—while providing a clean Classic/Competitive preset for players who prefer stripped-back esports visuals.
+
+4. **Modernity Without Bloat**
    Leverage Rust's memory safety and Bevy's modular ECS and `wgpu` renderer to deliver fast startup, crash resilience, modern Vulkan/DX12/Metal graphics, and native HiDPI UI—while keeping the binary lean and responsive.
 
-4. **Transparent, Testable Engineering**
+5. **Transparent, Testable Engineering**
    Every legacy quirk—adaptive Huffman bitstreams, `sv_pure` checksum ordering, BSP brush epsilon values, `pmove_fixed` rounding—is documented, isolated in pure-Rust crates, and verified with automated tests against a real dedicated server (`etlded`).
 
-5. **Respect for the Community & Ecosystem**
+6. **Respect for the Community & Ecosystem**
    ETGold complements—rather than fragments—the existing W:ET and ET:Legacy communities. We honor existing `.cfg` conventions, server browser standards, and map/asset formats so players and server admins do not have to choose between worlds.
 
 ---
@@ -40,6 +43,7 @@ A player on a modern Linux desktop, Windows gaming rig, or Apple Silicon Mac sho
 ### In Scope
 - Full Protocol 84 UDP client compatible with ET 2.60b and ET:Legacy dedicated servers (`etmain` and `legacy` mods as primary targets).
 - Complete asset pipeline for W:ET `.pk3` archives, IBSP v47 maps, `.md3`/`.mds`/`.mdm`/`.mdx`/`.tag` models, Q3 `.shader` scripts, and `.wav`/`.ogg` audio.
+- **Upgraded v1.0 Lighting, Graphics & Effects:** Hybrid PBR + baked lightmap lighting, real-time dynamic shadows and weapon/explosion lights, enhanced water/atmosphere/weather, GPU-accelerated particles and soft smoke/fire effects, HDR tonemapping/bloom/SSAO, and a Competitive/Classic preset toggle.
 - Exact client-side BSP collision and `bg_pmove` prediction matching server physics.
 - Modern Bevy UI (server browser, HUD, limbo menu, scoreboard, command map, drop-down developer console) with familiar W:ET ergonomics.
 - Clean architectural boundaries that allow exploring an optional native `cgame` FFI bridge in the future for broader legacy mod compatibility.

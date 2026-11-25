@@ -19,6 +19,7 @@
 ## Vision in Brief
 
 - **True Server Compatibility:** Connect seamlessly to existing ET:Legacy and vanilla `etmain` servers over standard UDP Protocol 84, with exact BSP collision and movement prediction.
+- **Modern Lighting, Graphics & Effects (v1.0 Default):** Hybrid PBR + BSP lightmap lighting, real-time dynamic shadows and weapon/explosion lights, upgraded water/atmosphere, `bevy_hanabi` GPU particles, and HDR post-processing—paired with an instant **Competitive/Classic** preset for purists.
 - **Modern Engine Foundation:** Built on Rust and Bevy 0.20+ with modern GPU rendering (`wgpu`), crisp spatial audio, native HiDPI/widescreen UI, and first-class Linux, Windows, and macOS (including Apple Silicon) support.
 - **Faithful Feel, Zero Compromises:** Preserve W:ET's unmistakable movement physics, strafe-jumping, recoil, timing, and competitive responsiveness—never approximating physics with generic rigid-body engines.
 - **Modular & Maintainable:** Decoupled pure-Rust crates for VFS, IBSP v47, models, Q3 shaders, Protocol 84 networking, and `bg_pmove` physics so each subsystem can be tested headlessly against reference servers.

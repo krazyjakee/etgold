@@ -2,9 +2,9 @@
 
 ## 1. Executive Summary
 
-**ETGold** is a modern game client for **Wolfenstein: Enemy Territory (W:ET)** that lets players join and compete on real, existing Enemy Territory servers with the polish, stability, and hardware support expected of a modern desktop game.
+**ETGold** is a modern game client for **Wolfenstein: Enemy Territory (W:ET)** that lets players join and compete on real, existing Enemy Territory servers with **revitalized modern lighting, graphics, and visual effects**, alongside the stability and hardware support expected of a modern desktop game.
 
-Players keep everything that makes Enemy Territory timeless—its six iconic stock maps, five distinct classes, objective-driven teamplay, tight movement, and community-hosted servers—while leaving behind two-decade-old installation headaches, widescreen/HiDPI bugs, audio quirks, and fragile OS support.
+Players keep everything that makes Enemy Territory timeless—its six iconic stock maps, five distinct classes, objective-driven teamplay, tight movement, and community-hosted servers—while experiencing classic battlefields upgraded with crisp dynamic lighting and shadows, richer materials, realistic water and weather, and dramatic GPU-driven explosions and combat effects (plus an instant Classic/Competitive preset for purists).
 
 ---
 
@@ -60,8 +60,8 @@ ETGold solves this by offering a clean, modern client that speaks the exact lang
 
 ### Milestone 1 — Map Viewer & Local Explorer (*"Walk the Map"*)
 - Point ETGold at a local W:ET data folder and load any stock or custom map offline.
-- Authentic lighting, skyboxes, curved surfaces, and smooth free-camera flythrough.
-- Basic drop-down console to switch maps and inspect performance metrics.
+- **Upgraded v1.0 lighting foundation:** baked lightmaps enhanced with real-time directional sun shadows, atmospheric fog, upgraded reflective water, material surface depth, and smooth free-camera flythrough.
+- Basic drop-down console to switch maps, toggle graphics presets (`Enhanced` vs. `Classic`), and inspect performance metrics.
 
 ### Milestone 2 — Live Spectator (*"Watch a Real Server"*)
 - Live Server Browser + Direct Connect to real `etmain` and `ET:Legacy` servers.
@@ -73,14 +73,15 @@ ETGold solves this by offering a clean, modern client that speaks the exact lang
 - Full, authentic movement: running, sprinting, jumping, strafe-jumping, crouching, proning, leaning, ladders, and swimming with zero rubberbanding.
 - Basic combat: firing weapons, switching weapon banks, reloading, taking damage, dying, and respawning.
 
-### Milestone 4 — Full W:ET Gameplay Parity (*"Play a Full Campaign"*)
+### Milestone 4 — Full W:ET Gameplay Parity & Modern Effects (*"Play a Full Campaign"*)
 - Complete class mechanics: Medic revive/medpacks, Engineer construct/defuse/dynamite/landmines, Field Ops ammo/airstrikes/artillery, Covert Ops disguise/satchel/scoped rifles, Soldier heavy weapons (MG42, Panzerfaust, Mortar, Flamethrower).
-- Full animated character models, first-person weapon models, muzzle flashes, tracers, explosions, smoke, and debris.
+- Full animated character models and first-person weapon models with real-time dynamic shadows and surface specular response.
+- **Modernized Combat & Environmental Effects:** Dynamic muzzle-flash and explosion lighting, glowing weapon tracers, GPU-driven sparks/embers/debris, soft depth-blended smoke & fireballs (artillery, airstrikes, flamethrower, burning tanks), persistent bullet/scorch decals, and atmospheric rain/snow weather.
 - Full spatial 3D audio, announcer callouts, and `vsay` quick-chat menu (`V`).
 - Complete HUD: compass, command map, objective tracker, scoreboard, fireteam overlay, voting UI, and end-of-round awards/campaign summary.
 
-### Milestone 5 — Polish & Ecosystem (*"v1.0 Release"*)
-- Settings UI with `etconfig.cfg` import support, crosshair/HUD customization, and favorite servers list.
+### Milestone 5 — Polish, Graphics Presets & Ecosystem (*"v1.0 Release"*)
+- Settings UI with live graphics presets (**Ultra**, **Enhanced [Default]**, and **Competitive / Classic**), fine-grained lighting/shadow/post-processing toggles, `etconfig.cfg` import support, crosshair/HUD customization, and favorite servers list.
 - Clear compatibility indicators for non-standard server mods.
 - Packaged native builds for Linux, Windows, and macOS (Apple Silicon & Intel).
 - Optional future track (post-v1.0): Investigate native mod compatibility bridge for legacy binary mods (e.g., Jaymod, Silent, ETPro) on supported platforms.
@@ -100,6 +101,7 @@ ETGold solves this by offering a clean, modern client that speaks the exact lang
 
 ETGold reaches **v1.0 readiness** when:
 1. A player can join a populated public **ET:Legacy (`legacy` or `etmain`)** server and play a complete 3-map campaign (e.g., *Oasis* → *Seawall Battery* → *Gold Rush*) from start to finish without crashes, disconnects, or missing gameplay mechanics.
-2. Experienced W:ET players confirm movement, strafe-jumping, leaning, and weapon responsiveness feel indistinguishable from a tuned ET:Legacy client.
-3. Frame rates stay smoothly above monitor refresh rates (250+ FPS target on mid-range hardware) with zero noticeable hitches during explosions or map transitions.
-4. Setup takes under 2 minutes for anyone who already has W:ET or ET:Legacy installed.
+2. Classic maps look unmistakably revitalized out of the box—with dynamic lighting, soft explosions/smoke, upgraded water/weather, and crisp surface depth—while preserving clear enemy silhouettes and offering an instant Classic/Competitive preset.
+3. Experienced W:ET players confirm movement, strafe-jumping, leaning, and weapon responsiveness feel indistinguishable from a tuned ET:Legacy client.
+4. Frame rates stay smoothly locked (**≥ 144 FPS** on Enhanced default; **≥ 250 FPS** on Competitive/Classic preset on mid-range hardware) with zero noticeable hitches during heavy artillery barrages or map transitions.
+5. Setup takes under 2 minutes for anyone who already has W:ET or ET:Legacy installed.

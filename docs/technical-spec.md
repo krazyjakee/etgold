@@ -94,7 +94,8 @@ Every crate below was audited directly against crates.io for version currency, l
 | Text Parsing | `winnow` | `1.0.5` | MIT | Fast, zero-copy parser combinators for `.shader` scripts, BSP entity lumps, `.skin`, `.cfg`, and `character.cfg` files. |
 | Networking I/O | `socket2` | `0.6.5` | MIT / Apache-2.0 | Fine-grained non-blocking UDP socket control (buffer sizes, IPv4/IPv6 dual-stack, TOS/DSCP) without requiring a full async runtime. |
 | HTTP Autodownload | `ureq` | `3.5.2` | MIT / Apache-2.0 | Lightweight synchronous HTTP/HTTPS client (`rustls`, zero `tokio` overhead) run on Bevy's `IoTaskPool` for `sv_wwwBaseURL` `.pk3` downloads. |
-| Image Decoding | `image` | `0.25.10` | MIT / Apache-2.0 | Decodes `.tga`, `.jpg`, `.png`, `.dds` textures found in W:ET `.pk3` files (already in Bevy's dependency tree). |
+| Image Decoding | `image` | `0.25.10` | MIT / Apache-2.0 | Decodes `.tga`, `.jpg`, `.png`, `.dds` textures found in W:ET `.pk3` files (already in Bevy's dependency tree); also supports optional procedural normal/roughness generation. |
+| GPU Particle VFX | `bevy_hanabi` | `0.20.0` | MIT / Apache-2.0 | Bevy 0.20 compatible (`^0.20`) GPU compute-shader particle system for explosions, embers, sparks, flamethrower flames, volumetric smoke plumes, shell debris, and rain/snow weather. |
 | Spatial Audio | `bevy_seedling` | `0.9.0` | MIT / Apache-2.0 | Bevy 0.20 compatible Firewheel audio graph (updated Nov 2026); native WAV/OGG via `symphonia 0.6.1`, spatial attenuation, mixing buses, and optional Steam Audio HRTF (`bevy_steam_audio`). |
 | Dev UI / Inspector | `bevy_egui` | `0.43.1` | MIT | Bevy 0.20 compatible immediate-mode UI for debug overlays, packet/netgraph inspector, shader debugger, and rapid prototyping. |
 | Optional Native FFI | `libloading` | `0.9.1` | ISC | Reserved solely for the optional post-v1.0 `cgame` native shared library host. |
@@ -143,7 +144,7 @@ Every crate below was audited directly against crates.io for version currency, l
   - Server → Client (`svc_ops_e`): `svc_gamestate` (configstrings `0..1024`, entity baselines), `svc_serverCommand` (reliable string commands like `cs`, `print`, `cp`, `disconnect`), `svc_snapshot` (delta from prior `deltaNum` snapshot, `areamask`, `playerState_t`, changed/removed `entityState_t`), `svc_download`, `svc_EOF`.
   - Client → Server (`clc_ops_e`): `clc_move` / `clc_moveNoDelta` (redundant bundle of the last `cl_packetdup + 1` delta-encoded `usercmd_t` frames), `clc_clientCommand` (reliable commands like `team`, `class`, `say`, `vsay`, `cp <pure checksums>`), `clc_EOF`.
 
-### 5.3 Map Loading & Rendering (`etgold-bsp`, `etgold-shader`, `etgold-client`)
+### 5.3 Map Loading, Enhanced Lighting, Graphics & VFX (`etgold-bsp`, `etgold-shader`, `etgold-client`)
 - **Coordinate System Bridge:**
   - All physics, networking, and `cgame` stay in **id Tech 3 Z-up** (`X` East, `Y` North, `Z` Up).
   - At mesh upload and transform sync boundaries only, apply the right-handed orthonormal basis conversion:
@@ -152,21 +153,31 @@ Every crate below was audited directly against crates.io for version currency, l
     Bevy.y =  ET.z
     Bevy.z = -ET.y
     ```
-    *(Scale option: keep `1.0 Bevy unit = 1 Quake unit` or `1/32.0` meters consistently across camera near/far planes and spatial audio—keeping `1.0 = 1 Quake unit` with `near = 4.0, far = 32768.0` matches ET's exact projection frustum and avoids float scaling bugs.)*
-- **IBSP v47 Geometry:**
-  - **Polygon (`MST_PLANAR`) & Triangle Soup (`MST_TRISURF`):** Batch faces by `(shader_index, lightmap_index)` into Bevy `Mesh` assets with `UV_0` (diffuse) and `UV_1` (lightmap), plus vertex colors (`COLOR_0`).
-  - **Bezier Curved Patches (`MST_PATCH`):** Tessellate quadratic 3×3 biquadratic patches using configurable `r_subdivisions` LOD (default 4–8 steps), preserving exact control-point normals and lightmap UVs.
-  - **Inline Brush Models (`*1`, `*2`, ...):** Built as separate `Mesh` handles spawned onto dynamic ECS entities driven by server `entityState_t` (`pos`/`apos` trajectories for doors, elevators, tanks, constructible stages).
-  - **Lightmaps & Lightgrid:** Pack 128×128 RGB lightmaps (with `r_overBrightBits` / gamma lift calibration) into texture atlases/handles; sample the 3D BSP `lightgrid` lump to compute ambient + directional light color for dynamic players and models.
+    *(Keeping `1.0 Bevy unit = 1 Quake unit` with `near = 4.0, far = 32768.0` matches ET's exact projection frustum and avoids float scaling bugs; directional shadow cascade distances and volumetric fog ranges are scaled accordingly in Quake units.)*
+- **IBSP v47 Geometry & Visibility:**
+  - **Polygon (`MST_PLANAR`) & Triangle Soup (`MST_TRISURF`):** Batch faces by `(shader_index, lightmap_index)` into Bevy `Mesh` assets with `UV_0` (diffuse), `UV_1` (lightmap), vertex normals/tangents, and vertex colors (`COLOR_0`).
+  - **Bezier Curved Patches (`MST_PATCH`):** Tessellate quadratic 3×3 biquadratic patches with higher default subdivision smoothness (`r_subdivisions` 6–8) for clean curved arches and terrain without polygonal stepping, preserving exact control-point normals and lightmap UVs.
+  - **Inline Brush Models (`*1`, `*2`, ...):** Built as separate `Mesh` handles spawned onto dynamic ECS entities driven by server `entityState_t` (`pos`/`apos` trajectories for doors, elevators, tanks, constructible stages), casting and receiving real-time shadows.
   - **Visibility (PVS):** Determine camera leaf via BSP tree traversal, read cluster bitvector from `visdata`, and toggle visibility of cluster-grouped static batches (supplementing Bevy's frustum culling).
-- **Quake 3 `.shader` Material Pipeline:**
-  - Parse all `scripts/*.shader` files from VFS into `ShaderDef` structs.
-  - Implement a custom Bevy `Material` (`Q3ShaderMaterial`) backed by a modular WGSL shader supporting up to 4–8 passes/stages (or multi-pass sub-meshes for complex blend stacks):
-    - `tcMod`: `scroll`, `rotate`, `scale`, `turb`, `stretch`, `transform`
-    - `tcGen`: `base`, `lightmap`, `environment` (spherical envmap)
-    - `rgbGen` / `alphaGen`: `identity`, `vertex`, `lightingDiffuse`, `wave` (`sin`, `triangle`, `square`, `sawtooth`, `inversesawtooth`), `const`, `entity`, `portal`
-    - `deformVertexes`: `wave`, `autoSprite`, `autoSprite2`, `bulge`, `move`
-    - Blending (`GL_SRC_ALPHA / GL_ONE_MINUS_SRC_ALPHA`, additive `GL_ONE / GL_ONE`, multiplicative `GL_DST_COLOR / GL_ZERO`), `alphaFunc` (`GT0`, `LT128`, `GE128`), `cull` (`front`, `back`, `none`), and skybox portal rendering (`skyParms`).
+- **Hybrid Lighting Pipeline (Baked Lightmaps + Real-Time PBR):**
+  - **HDR-Calibrated Lightmaps & Lightgrid:** Decode 128×128 RGB lightmaps into linear HDR space (preserving original bounced global illumination) and sample the 3D BSP `lightgrid` lump to provide rich ambient bounce for dynamic characters and weapons.
+  - **Real-Time Directional Sun & Cascaded Shadow Maps (CSM):** Extract `q3map_sun` / `q3map_sunExt` direction, color, and elevation from map sky shaders (with sensible per-map fallback) to drive a Bevy `DirectionalLight` with `CascadeShadowConfig`, giving crisp real-time shadows from players, vehicles, trees, and moving brush doors without double-darkening already shadowed baked regions.
+  - **Dynamic Combat & World Point Lights:** Spawn pooled, shadow-optional Bevy `PointLight`s for muzzle flashes, Panzerfaust rockets, grenade/artillery/airstrike blasts, flamethrower streams, burning tanks, dynamite sparks, and world torches/lamps (extracted from BSP entities/shaders).
+- **Material-Aware PBR Surface Augmentation & Q3 `.shader` Pipeline:**
+  - Parse all `scripts/*.shader` files from VFS into `ShaderDef` structs and compile into a custom Bevy `Material` / `MaterialExtension<StandardMaterial>` (`Q3EnhancedMaterial`) backed by WGSL supporting:
+    - Full Q3 shader stages: `tcMod` (`scroll`, `rotate`, `scale`, `turb`, `stretch`, `transform`), `tcGen` (`base`, `lightmap`, `environment`), `rgbGen`/`alphaGen` waveforms, `deformVertexes` (`wave`, `autoSprite`, `autoSprite2`, `bulge`, `move`), blend modes, `alphaFunc`, culling, and skybox portals (`skyParms`).
+    - **Automatic PBR Enrichment:** Infer base roughness, metallic, and specular response from `.shader` `surfaceparm` tokens (`metalsteps`, `woodsteps`, `gravelsteps`, `snowsteps`, `glass`, `slick`, `water`) and generate cached subtle normal/roughness detail maps from diffuse textures at load time (or seamlessly bind drop-in community HD/PBR `_n` / `_r` / `_m` override packs when present in VFS).
+    - **Upgraded Water & Glass:** Automatically elevate `surfaceparm water` shaders with animated dual-scrolling normal ripples, Fresnel reflections, and depth-based tint/absorption while keeping exact underwater visibility parity.
+- **Modern GPU-Accelerated Effects (`bevy_hanabi 0.20.0`) & Atmosphere:**
+  - **Soft Depth-Blended Particles:** Replace harsh flat billboard quads with depth-faded GPU compute particles for explosions, shockwaves, artillery fireballs, flying sparks/embers, wood/stone/metal impact chips, brass shell ejections, flamethrower jets, and lingering smoke plumes.
+  - **Gameplay-Fair Smoke & Decals:** Ensure Covert Ops smoke grenades and vehicle smoke match server occlusion radius/duration identically across presets; project persistent bullet holes, blast scorch marks, and blood/snow footprints onto BSP geometry.
+  - **Volumetric Fog & Dynamic Weather:** Translate BSP `fogParms` into smooth Bevy atmospheric/volumetric fog volumes and drive GPU-accelerated rain/snow particles (for maps like *Radar*, *Fuel Dump*, *Railgun*) clipped cleanly against overhead BSP ceilings via sky-height maps.
+- **Post-Processing Stack & Visual Presets (`r_visualPreset`):**
+  - Bevy 0.20 HDR pipeline with **AgX / ACES Filmic tonemapping**, selective subtle **Bloom** (muzzle flashes, explosions, embers, bright skies), **SSAO** (`ScreenSpaceAmbientOcclusion`), **16x anisotropic filtering**, and configurable anti-aliasing (**MSAA / TAA / FXAA**).
+  - Three built-in presets switchable live without restarting:
+    - `enhanced` *(v1.0 Default)*: Hybrid PBR/lightmaps, CSM sun shadows, dynamic combat lights, `bevy_hanabi` GPU VFX, subtle HDR bloom, SSAO, MSAA/FXAA.
+    - `ultra`: High-res shadow cascades, volumetric fog, higher particle density, TAA/4x MSAA, procedural detail normals.
+    - `classic` / `competitive`: Disables bloom, SSAO, extra dynamic shadows, and heavy post-processing; switches to crisp classic lightmap rendering for 250+ FPS maximum competitive visibility.
 
 ### 5.4 Models & Skeletal Animation (`etgold-models`)
 - **`.md3`:** Weapons, pickups, debris, map props, and heads—keyframe vertex morphing (compressed 16-bit positions + lat/long normals) with named `.tag` attachment transforms.
@@ -206,11 +217,11 @@ Every crate below was audited directly against crates.io for version currency, l
 | Phase | Focus | Key Deliverables | Automated Exit Gate |
 | :--- | :--- | :--- | :--- |
 | **Phase 0** | Workspace & Harness | Cargo workspace skeleton, `etgold-cvar`, `etgold-vfs`, CI (`fmt`, `clippy`, `test`), local `etlded` Docker/script test runner. | `cargo test --workspace` green; VFS lists & checksums local `etmain` `.pk3`s identically to `etlded`. |
-| **Phase 1** | Map Viewer | `etgold-bsp` (IBSP v47 + Bezier patches + lightmaps), `etgold-shader` (core stages), Bevy free-cam viewer. | Load stock `oasis` & `goldrush` locally at > 250 FPS with lightmaps, skybox, and basic shaders. |
+| **Phase 1** | Map Viewer & Enhanced Lighting | `etgold-bsp` (IBSP v47 + Bezier patches + lightmaps), `etgold-shader` (PBR augmentation + water), Bevy HDR/CSM/SSAO lighting & free-cam viewer. | Load stock `oasis` & `goldrush` locally at ≥ 144 FPS (Enhanced) / ≥ 250 FPS (Classic) with hybrid shadows, water, and skybox. |
 | **Phase 2** | Protocol 84 Spectator | `etgold-net` (OOB, Netchan + XOR scramble, Huffman, delta snapshots, `sv_pure`, HTTP autodownload), Server Browser, Spectator camera. | Headless integration test connects to local `etlded`, passes `sv_pure 1`, receives 500 consecutive snapshots with 0 decode errors. |
 | **Phase 3** | Exact Movement & Prediction | `etgold-physics` (`CM_BoxTrace`, `bg_pmove`, `pmove_fixed`), `usercmd_t` input streaming, prediction reconciliation. | Differential physics test matches `etlded` positions within `< 0.01` Quake units across strafe-jumps, ramps, ladders, doors, and prone/crouch. |
-| **Phase 4** | Models, Combat & `cgame` | `etgold-models` (`.md3`, `.mdm`/`.mdx`, `.mds`, `.tag`), `etgold-cgame` (weapons, entity events, class mechanics, particles), `bevy_seedling` spatial audio. | Playable 1v1 and bot-filled matches on local `etlded` (`etmain` & `legacy`) with all 5 classes functional. |
-| **Phase 5** | Full HUD, Menus & Polish | Limbo menu, interactive Command Map, Scoreboard, Fireteams, Voting, `vsay` menus, `etconfig.cfg` import, cross-platform builds. | Play full 3-map campaign on a public ET:Legacy server with zero crashes, disconnects, or missing UX flows. |
+| **Phase 4** | Models, Combat, VFX & `cgame` | `etgold-models` (`.md3`, `.mdm`/`.mdx`, `.mds`, `.tag`), `etgold-cgame` (weapons, events, class mechanics), `bevy_hanabi` GPU VFX, dynamic combat lights & decals, `bevy_seedling` audio. | Playable 1v1 and bot-filled matches on local `etlded` (`etmain` & `legacy`) with all 5 classes and GPU explosions/smoke/weather functional. |
+| **Phase 5** | Full HUD, Presets & Polish | Limbo menu, interactive Command Map, Scoreboard, Fireteams, Voting, `vsay` menus, `Enhanced`/`Ultra`/`Classic` graphics presets, `etconfig.cfg` import, cross-platform builds. | Play full 3-map campaign on a public ET:Legacy server with zero crashes, disconnects, or missing UX flows. |
 | **Phase 6** *(Optional)* | Native Mod FFI Exploration | Prototype `etgold-cgame-ffi` via `libloading` against `cgame.mp.x86_64.so` / `cgame_mp_x86.so`. | Evaluate feasibility & maintenance cost before committing to legacy binary mod support. |
 
 ---
@@ -221,7 +232,7 @@ Every crate below was audited directly against crates.io for version currency, l
 | :--- | :--- | :--- | :--- |
 | **Protocol / Huffman / XOR Subtlety** | High | Server immediately drops connection or sends undecodable snapshots. | Build deterministic golden-packet unit tests directly against packet captures (`pcap`) from a real ET:Legacy client talking to local `etlded`. |
 | **Prediction Drift (`bg_pmove`)** | High | Subtle float or rounding differences cause jittery rubberbanding on stairs, slopes, or strafe-jumps. | Keep all physics in native Z-up `f32`, port `SnapVector` & `pmove_fixed` faithfully, and run automated differential trajectory checks against `etlded`. |
-| **Shader Complexity & Draw Calls** | Medium | W:ET maps use hundreds of custom multi-pass `.shader` scripts; naive rendering tanks FPS or breaks transparency sorting. | Batch static geometry by `(shader, lightmap)`, compile common 1–2 pass shaders into a fast uber-material, sort transparent stages strictly by Q3 `sort` keys (`portal` → `sky` → `opaque` → `decal` → `seeThrough` → `blend` → `nearest`). |
+| **Shader Complexity, Hybrid Lighting & Draw Calls** | Medium | W:ET maps use hundreds of custom multi-pass `.shader` scripts; combining baked lightmaps with real-time CSM shadows and PBR can cause double-shadowing or tank FPS. | Batch static geometry by `(shader, lightmap)`, separate ambient lightmap vs. sun shadow modulation cleanly, pool dynamic lights, sort transparent stages strictly by Q3 `sort` keys, and verify frame budgets on both `Enhanced` and `Classic` presets. |
 | **ET:Legacy vs. Vanilla `etmain` Protocol Drift** | Medium | ET:Legacy adds optional protocol/cgame extensions (`legacy` mod) beyond stock 2.60b. | Isolate mod-specific netfield tables and configstring parsers behind a `ProtocolProfile` trait (`Et260b` vs. `EtLegacy`). |
 | **Untrusted Server Data / Malformed Custom Maps** | Medium | Community servers ship decades-old broken `.pk3`/`.bsp`/`.shader` files or malicious paths. | Enforce strict bounds checks in all parsers, sanitize all VFS/download paths against `..` traversal, fuzz parsers with `cargo-fuzz`, and degrade gracefully on missing assets. |
 | **Bevy Minor Version Churn** | Low–Medium | Bevy releases breaking API updates every ~3–4 months. | Confine all `bevy` imports to `etgold-client`; keep 80%+ of domain code in Bevy-free workspace crates. |

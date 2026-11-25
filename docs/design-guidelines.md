@@ -47,16 +47,20 @@ Real community servers host decades of custom maps, quirky `.shader` scripts, an
 
 ---
 
-## 3. Rendering & Visual Guidelines
+## 3. Rendering, Lighting & Effects Guidelines
 
-### 3.1 Faithful First, Enhanced Optional
-- Default rendering must closely honor original W:ET lighting, readability, and map silhouettes: baked BSP lightmaps, vertex lighting, dynamic entity lightgrid sampling, fog volumes, portal skies, and multi-stage `.shader` effects (`tcMod`, `rgbGen`, `alphaGen`, `deformVertexes`).
-- Optional visual enhancements (e.g., MSAA/FXAA, anisotropic filtering, subtle PBR/normal-map packs, higher-resolution UI fonts) must be **opt-in** and must never obscure player visibility or alter competitive sightlines.
+### 3.1 Modernized Visuals by Default, Competitive Clarity Always
+ETGold ships **improved lighting, graphics, and effects as the default v1.0 experience**—making classic stock and custom W:ET maps look crisp, atmospheric, and alive on modern GPUs without requiring modified server assets:
+- **Hybrid Lighting:** Preserve the artistic warmth and bounce of original baked BSP lightmaps while layering real-time directional sun shadows, dynamic point lights (muzzle flashes, explosions, flamethrowers, burning tanks, torches), and SSAO for depth.
+- **Material-Aware PBR Augmentation:** Automatically enrich stock textures using `.shader` `surfaceparm` metadata (metal, wood, stone, snow, glass, water) and subtle procedural normal/roughness estimation—plus seamless support for optional community HD/PBR override packs.
+- **Modern Effects Without Visual Noise:** Upgrade explosions, artillery strikes, tracers, embers, muzzle flashes, water, weather, and soft depth-blended smoke using GPU-accelerated particles—carefully tuned so Covert Ops smoke screens match server gameplay opacity/radius and explosions never blind players unfairly compared to standard ET clients.
+- **Instant Competitive / Classic Preset:** Always provide a one-click `Competitive / Classic` graphics preset (`r_visualPreset classic`) that disables bloom, SSAO, extra dynamic shadows, and heavy post-processing for players who want pure classic readability and maximum frame rates.
 
-### 3.2 Shader Compilation Hygiene
+### 3.2 Shader Compilation & VFX Hygiene
 - Parse `.shader` scripts into a clean, inspectable AST and compiled `ShaderProgram` IR before generating or configuring Bevy `Material` pipelines.
-- Batch static BSP geometry by `(shader, lightmap_index)` so draw calls stay low (target < 300 draw calls on stock maps like `oasis` and `goldrush`).
+- Batch static BSP geometry by `(shader, lightmap_index)` so draw calls stay low (target < 350 draw calls on stock maps like `oasis` and `goldrush` even with cascaded shadow passes).
 - Respect BSP PVS (Potentially Visible Set) cluster culling in addition to Bevy's frustum culling so indoor/outdoor maps maintain locked high frame rates.
+- Pool dynamic lights and GPU particle emitters (`bevy_hanabi`) with strict per-frame light/particle budgets so massive artillery barrages never cause frame-time spikes.
 
 ---
 
@@ -64,10 +68,11 @@ Real community servers host decades of custom maps, quirky `.shader` scripts, an
 
 | Metric | Target | Notes |
 | :--- | :--- | :--- |
-| Frame Rate | **≥ 250 FPS** (1080p, mid-range GPU) | Competitive FPS feel; zero GC pauses |
-| Frame Time P99 | **< 6 ms** | Avoid per-frame heap allocations in hot loops |
+| Frame Rate (Enhanced Default) | **≥ 144 FPS** (1080p, mid-range GPU) | Hybrid PBR/lightmap lighting, dynamic shadows, SSAO, HDR bloom, GPU particles |
+| Frame Rate (Competitive / Classic) | **≥ 250 FPS** (1080p, mid-range GPU) | Stripped-back esports preset; zero GC pauses |
+| Frame Time P99 | **< 7 ms** (Enhanced) / **< 4.5 ms** (Competitive) | Avoid per-frame heap allocations in hot simulation & VFX loops |
 | Input-to-Photon Latency | Minimal (raw mouse input, immediate client prediction) | Decouple network snapshot cadence (20–40 Hz) from render rate |
-| Map Load Time | **< 2 seconds** for stock maps (`oasis`, `goldrush`) | Stream/parallelize texture decode and mesh build on Bevy task pools |
+| Map Load Time | **< 2.5 seconds** for stock maps (`oasis`, `goldrush`) | Stream/parallelize texture decode, procedural normal gen, and mesh build on Bevy task pools |
 | Cold Startup | **< 1.5 seconds** to main menu | Lazy-load non-essential `.pk3` contents; index headers only at startup |
 
 ---
