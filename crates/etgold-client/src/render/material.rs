@@ -203,12 +203,7 @@ pub fn extract_q3_uniform(
     settings: &RenderSettings,
 ) -> Q3EnhancedUniform {
     let mut u = Q3EnhancedUniform {
-        runtime: Vec4::new(
-            0.0,
-            settings.lightmap_exposure(),
-            settings.water_quality(),
-            1.0,
-        ),
+        runtime: Vec4::new(0.0, 1.0, settings.water_quality(), 1.0),
         sort_key: shader.sort.as_f32(),
         ..Default::default()
     };
@@ -379,8 +374,8 @@ pub fn generate_procedural_normal_map(diffuse: &image::RgbaImage) -> Image {
         luma[sy * w + sx]
     };
 
-    // Tuned Sobel strength giving crisp brick/stone/metal relief without harsh aliasing.
-    const STRENGTH: f32 = 2.4;
+    // Tuned Sobel strength giving subtle brick/stone/metal relief without specular fireflies.
+    const STRENGTH: f32 = 0.65;
     let mut out = vec![0_u8; w * h * 4];
 
     for y in 0..h {
@@ -532,7 +527,7 @@ pub fn update_q3_materials_system(
             material.extension.params.runtime.x = elapsed;
         }
         if settings_changed {
-            material.extension.params.runtime.y = lightmap_exposure;
+            material.extension.params.runtime.y = 1.0;
             material.extension.params.runtime.z = water_quality;
             material.base.lightmap_exposure = lightmap_exposure;
         }

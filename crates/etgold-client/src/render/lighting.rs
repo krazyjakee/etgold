@@ -8,6 +8,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use etgold_bsp::{BspEntity, BspLightmap, BspMap, LIGHTMAP_HEIGHT, LIGHTMAP_WIDTH};
 use etgold_shader::{ShaderLibrary, SunLightDef};
+use etgold_vfs::Vfs;
+use image::{ImageFormat, RgbaImage};
 
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
 use super::presets::RenderSettings;
@@ -151,6 +153,47 @@ pub fn decode_bsp_lightmap(lightmap: &BspLightmap, overbright_scale: f32) -> Ima
     image
 }
 
+/// Decode an arbitrary-resolution RGB/RGBA external lightmap image (such as W:ET's
+/// `maps/<map>/lm_0000.tga` 512×512 lightmaps) into a linear HDR `Rgba16Float` Bevy [`Image`].
+#[must_use]
+pub fn decode_rgba_lightmap(rgba: &RgbaImage, overbright_scale: f32) -> Image {
+    let width = rgba.width().max(1);
+    let height = rgba.height().max(1);
+    let mut bytes = Vec::with_capacity((width * height * 8) as usize);
+    let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
+
+    for px in rgba.pixels() {
+        let linear = lightmap_texel_to_linear_hdr([px[0], px[1], px[2]], overbright_scale);
+        bytes.extend_from_slice(&f32_to_f16_bits(linear[0]).to_le_bytes());
+        bytes.extend_from_slice(&f32_to_f16_bits(linear[1]).to_le_bytes());
+        bytes.extend_from_slice(&f32_to_f16_bits(linear[2]).to_le_bytes());
+        bytes.extend_from_slice(&one_f16);
+    }
+
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        bytes,
+        TextureFormat::Rgba16Float,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        label: Some("bsp_external_lightmap_sampler".to_owned()),
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..Default::default()
+    });
+    image
+}
+
 /// Decode all internal 128×128 lightmap slabs from a [`BspMap`] into GPU-ready Bevy [`Image`] handles.
 pub fn decode_all_bsp_lightmaps(
     bsp: &BspMap,
@@ -161,6 +204,61 @@ pub fn decode_all_bsp_lightmaps(
         .iter()
         .map(|lm| images.add(decode_bsp_lightmap(lm, overbright_scale)))
         .collect()
+}
+
+/// Decode either embedded IBSP lightmap slabs or W:ET external lightmaps (`maps/<map>/lm_0000.tga`…).
+pub fn decode_all_map_lightmaps(
+    bsp: &BspMap,
+    vfs: &Vfs,
+    map_name: &str,
+    images: &mut Assets<Image>,
+    overbright_scale: f32,
+) -> Vec<Handle<Image>> {
+    if !bsp.lightmaps.is_empty() {
+        return decode_all_bsp_lightmaps(bsp, images, overbright_scale);
+    }
+
+    let max_lm = bsp
+        .faces
+        .iter()
+        .filter_map(|f| usize::try_from(f.lightmap_num).ok())
+        .max();
+    let Some(max_idx) = max_lm else {
+        return Vec::new();
+    };
+
+    let normalized = map_name.trim().replace('\\', "/");
+    let stem = normalized
+        .strip_prefix("maps/")
+        .unwrap_or(&normalized)
+        .strip_suffix(".bsp")
+        .unwrap_or(normalized.strip_prefix("maps/").unwrap_or(&normalized));
+
+    let mut handles = Vec::with_capacity(max_idx + 1);
+    for idx in 0..=max_idx {
+        let mut decoded = None;
+        for (ext, fmt) in [
+            ("tga", ImageFormat::Tga),
+            ("jpg", ImageFormat::Jpeg),
+            ("png", ImageFormat::Png),
+        ] {
+            let path = format!("maps/{stem}/lm_{idx:04}.{ext}");
+            if let Ok(bytes) = vfs.read_bytes(&path)
+                && let Ok(img) = image::load_from_memory_with_format(&bytes, fmt)
+                    .or_else(|_| image::load_from_memory(&bytes))
+            {
+                decoded = Some(img.to_rgba8());
+                break;
+            }
+        }
+        if let Some(rgba) = decoded {
+            handles.push(images.add(decode_rgba_lightmap(&rgba, overbright_scale)));
+        } else {
+            break;
+        }
+    }
+
+    handles
 }
 
 /// Sample the BSP volumetric lightgrid at a native id Tech 3 Z-up position (`et_pos`)
@@ -346,7 +444,7 @@ pub fn spawn_map_lighting(
     let profile = settings.profile();
     let mut spawned = Vec::new();
 
-    ambient.color = Color::srgb(0.86, 0.90, 1.0);
+    ambient.color = Color::srgb(0.95, 0.91, 0.85);
     ambient.brightness = profile.ambient_brightness;
     ambient.affects_lightmapped_meshes = false;
     shadow_map.size = profile.shadow_map_size;
@@ -368,7 +466,7 @@ pub fn spawn_map_lighting(
             // Calibrate hybrid illuminance gently around q3map_sun intensity so dynamic shadows
             // and PBR specular highlights pop without crushing baked lightmap shadow areas.
             let intensity_factor = (sun.intensity / 150.0).clamp(0.5, 2.0);
-            let base_lux = 11_000.0 * intensity_factor;
+            let base_lux = 30_000.0 * intensity_factor;
             let transform = sun_transform_from_zup_dir(sun.sun_direction_zup());
             tracing::info!(
                 yaw = sun.yaw_deg,
@@ -383,7 +481,7 @@ pub fn spawn_map_lighting(
             let default_dir = glam::Vec3::new(0.45, 0.35, 0.82).normalize();
             (
                 Color::srgb(1.0, 0.96, 0.88),
-                9_000.0,
+                26_000.0,
                 sun_transform_from_zup_dir(default_dir),
             )
         }

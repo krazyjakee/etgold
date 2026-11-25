@@ -227,7 +227,7 @@ fn spawn_top_center_cluster(root: &mut ChildSpawnerCommands<'_>) {
         .with_children(|box_ui| {
             box_ui.spawn((
                 HudTextRole::Compass,
-                Text::new("NW  ···  [ N ]  ···  NE   000°"),
+                Text::new("NW  ...  [ N ]  ...  NE   000"),
                 TextFont::from_font_size(FontSize::Px(13.0)),
                 TextColor(theme::ACCENT_GOLD),
             ));
@@ -397,13 +397,13 @@ fn spawn_bottom_left_vitals(root: &mut ChildSpawnerCommands<'_>) {
             .with_children(|row| {
                 row.spawn((
                     HudTextRole::ClassBadge,
-                    Text::new("ALLIES • MED"),
+                    Text::new("ALLIES | MED"),
                     TextFont::from_font_size(FontSize::Px(12.5)),
                     TextColor(theme::ACCENT_ALLIES),
                 ));
                 row.spawn((
                     HudTextRole::Xp,
-                    Text::new("XP 0 • Private"),
+                    Text::new("XP 0 | Private"),
                     TextFont::from_font_size(FontSize::Px(11.5)),
                     TextColor(theme::ACCENT_GOLD),
                 ));
@@ -678,14 +678,14 @@ pub fn update_hud_metrics_system(
             }
             HudTextRole::ClassBadge => {
                 **text = format!(
-                    "{} • {}",
+                    "{} | {}",
                     hud.team.label().to_ascii_uppercase(),
                     hud.player_class.short_code()
                 );
                 color.0 = team_color;
             }
             HudTextRole::Xp => {
-                **text = format!("XP {} • {}", hud.xp, hud.rank_name);
+                **text = format!("XP {} | {}", hud.xp, hud.rank_name);
             }
             HudTextRole::Weapon => {
                 **text = hud.weapon_name.to_ascii_uppercase();
@@ -1082,7 +1082,7 @@ pub fn format_compass_strip(yaw_deg: f32) -> String {
     let left = DIRECTIONS[(idx + 7) % 8];
     let center = DIRECTIONS[idx];
     let right = DIRECTIONS[(idx + 1) % 8];
-    format!("{left}   ···   [ {center} ]   ···   {right}    {norm:03.0}°")
+    format!("{left}   ...   [ {center} ]   ...   {right}    {norm:03.0}")
 }
 
 fn format_vsay_menu(category: Option<u8>) -> String {
@@ -1099,7 +1099,7 @@ fn format_vsay_menu(category: Option<u8>) -> String {
             if let Some((_, label, phrases)) =
                 VSAY_CATEGORIES.iter().find(|(id, _, _)| *id == cat_id)
             {
-                out.push_str(&format!("VOICE CHAT › {label}\n"));
+                out.push_str(&format!("VOICE CHAT > {label}\n"));
                 for (id, _, text) in *phrases {
                     out.push_str(&format!("  [{id}] {text}\n"));
                 }

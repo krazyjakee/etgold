@@ -1,4 +1,12 @@
-name: Release Packaging
+name: Release Packaging & Signing
+
+# Tag-driven release pipeline for ETGold (ported from daccord's fail-closed
+# release signing architecture; see docs/release-signing.md).
+#
+# Tagged macOS and Windows artifacts fail closed: missing signing credentials
+# or failed signature/notarization/trust verification blocks publication.
+# SHA256SUMS.txt is always generated over the signed artifacts; when
+# GPG_PRIVATE_KEY is set, a detached ASCII-armored checksums.asc is published.
 
 on:
   push:
@@ -6,59 +14,235 @@ on:
       - "v*"
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
+  verify:
+    name: Verify tag version
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate tag matches workspace Cargo.toml version
+        run: |
+          TAG="${GITHUB_REF#refs/tags/v}"
+          VERSION=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+          if [ "$TAG" != "$VERSION" ]; then
+            echo "::error::Tag v$TAG does not match Cargo.toml workspace version $VERSION"
+            exit 1
+          fi
+          echo "Tag v$TAG matches Cargo.toml version $VERSION"
+
   build:
     name: Build ${{ matrix.name }}
+    needs: [verify]
+    if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
+    env:
+      # Fail-closed credential presence flags resolved once per job.
+      DEVID_AVAILABLE: ${{ secrets.DEVELOPER_ID_CERT_P12 != '' && secrets.CERT_P12_PASSWORD != '' && secrets.ASC_KEY_ID != '' && secrets.ASC_ISSUER_ID != '' && secrets.ASC_KEY_P8_BASE64 != '' && secrets.APPLE_TEAM_ID != '' }}
+      WINDOWS_SIGN_AVAILABLE: ${{ secrets.WINDOWS_CERT_PFX_BASE64 != '' || (secrets.SIMPLYSIGN_USER != '' && secrets.SIMPLYSIGN_TOTP_SECRET != '') }}
+      SIMPLYSIGN_AVAILABLE: ${{ secrets.WINDOWS_CERT_PFX_BASE64 == '' && secrets.SIMPLYSIGN_USER != '' && secrets.SIMPLYSIGN_TOTP_SECRET != '' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: linux-x86_64
+            platform: linux
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             ext: ""
-            archive: tar.gz
+            artifact: etgold-linux-x86_64
           - name: linux-aarch64
+            platform: linux
             os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             ext: ""
-            archive: tar.gz
+            artifact: etgold-linux-aarch64
           - name: windows-x86_64
-            os: windows-latest
+            platform: windows
+            os: windows-2022
             target: x86_64-pc-windows-msvc
             ext: ".exe"
-            archive: zip
+            artifact: etgold-windows-x86_64
           - name: macos-aarch64
-            os: macos-14
+            platform: macos
+            os: macos-15
             target: aarch64-apple-darwin
             ext: ""
-            archive: tar.gz
+            artifact: etgold-macos-aarch64
           - name: macos-x86_64
-            os: macos-13
+            platform: macos
+            os: macos-15
             target: x86_64-apple-darwin
             ext: ""
-            archive: tar.gz
+            artifact: etgold-macos-x86_64
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Require stable release-signing credentials
+        if: ${{ github.event_name == 'push' && ((matrix.platform == 'macos' && env.DEVID_AVAILABLE != 'true') || (matrix.platform == 'windows' && env.WINDOWS_SIGN_AVAILABLE != 'true')) }}
+        shell: bash
+        run: |
+          echo "::error::Complete stable signing credentials are required for tagged ${{ matrix.platform }} artifacts. See docs/release-signing.md."
+          exit 1
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            echo "APP_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            VERSION=$(awk -F'"' '/^version = / {print $2; exit}' Cargo.toml)
+            echo "APP_VERSION=$VERSION" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install Linux audio/window dev headers
-        if: runner.os == 'Linux'
+        if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
-      - name: Build release binary
-        run: cargo build --release -p etgold-client --target ${{ matrix.target }}
-      - name: Stage release bundle
+
+      - name: Import Developer ID certificate (macOS)
+        if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
+        uses: apple-actions/import-codesign-certs@5142e029c445c10ffc7149d172e540235a065466 # v7.0.0
+        with:
+          p12-file-base64: ${{ secrets.DEVELOPER_ID_CERT_P12 }}
+          p12-password: ${{ secrets.CERT_P12_PASSWORD }}
+
+      - name: Ensure Rust target installed
         shell: bash
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release -p etgold-client --target ${{ matrix.target }}
+
+      - name: Open SimplySign session (Windows)
+        if: matrix.platform == 'windows' && env.SIMPLYSIGN_AVAILABLE == 'true'
+        shell: pwsh
+        env:
+          SIMPLYSIGN_USER: ${{ secrets.SIMPLYSIGN_USER }}
+          SIMPLYSIGN_TOTP_SECRET: ${{ secrets.SIMPLYSIGN_TOTP_SECRET }}
+        run: ./dist/simplysign-login.ps1 -Required
+
+      - name: Sign & package (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          WINDOWS_TIMESTAMP_URL: ${{ vars.WINDOWS_TIMESTAMP_URL }}
         run: |
-          STAGE="dist/etgold-${{ matrix.name }}"
+          $stage = "dist/${{ matrix.artifact }}"
+          New-Item -ItemType Directory -Force -Path "$stage/docs" | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/etgold-client.exe" "$stage/etgold.exe"
+          Copy-Item "README.md" "$stage/"
+          Copy-Item "docs/html/index.html" "$stage/docs/manual.html"
+          if ($env:WINDOWS_SIGN_AVAILABLE -eq 'true') {
+            ./dist/sign-windows.ps1 -Required "$stage/etgold.exe"
+          } else {
+            ./dist/sign-windows.ps1 "$stage/etgold.exe"
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "${{ matrix.artifact }}.zip" -Force
+
+      - name: Sign, notarize & package DMG (macOS)
+        if: matrix.platform == 'macos' && env.DEVID_AVAILABLE == 'true'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8_BASE64: ${{ secrets.ASC_KEY_P8_BASE64 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_BUNDLE_ID: com.cattrall.etgold
+        run: |
+          ./dist/sign-macos.sh \
+            "target/${{ matrix.target }}/release/etgold-client" \
+            "${{ steps.version.outputs.APP_VERSION }}" \
+            "${{ matrix.artifact }}.dmg"
+
+      - name: Package unsigned archive (macOS manual dispatch fallback)
+        if: matrix.platform == 'macos' && env.DEVID_AVAILABLE != 'true' && github.event_name == 'workflow_dispatch'
+        run: |
+          STAGE="dist/${{ matrix.artifact }}"
           mkdir -p "$STAGE/docs"
-          cp "target/${{ matrix.target }}/release/etgold-client${{ matrix.ext }}" "$STAGE/etgold${{ matrix.ext }}"
+          cp "target/${{ matrix.target }}/release/etgold-client" "$STAGE/etgold"
           cp README.md "$STAGE/"
           cp docs/html/index.html "$STAGE/docs/manual.html"
-          if [ "${{ matrix.archive }}" = "tar.gz" ]; then
-            tar -czf "dist/etgold-${{ matrix.name }}.tar.gz" -C dist "etgold-${{ matrix.name }}"
-          else
-            (cd dist && zip -r "etgold-${{ matrix.name }}.zip" "etgold-${{ matrix.name }}")
+          tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
+
+      - name: Package (Linux)
+        if: matrix.platform == 'linux'
+        run: |
+          STAGE="dist/${{ matrix.artifact }}"
+          mkdir -p "$STAGE/docs"
+          cp "target/${{ matrix.target }}/release/etgold-client" "$STAGE/etgold"
+          cp README.md "$STAGE/"
+          cp docs/html/index.html "$STAGE/docs/manual.html"
+          tar -czf "${{ matrix.artifact }}.tgz" -C dist "${{ matrix.artifact }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.zip
+            ${{ matrix.artifact }}.tgz
+            ${{ matrix.artifact }}.dmg
+          if-no-files-found: ignore
+
+  release:
+    name: Checksums & GPG Sign
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      GPG_AVAILABLE: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: artifacts
+          pattern: etgold-*
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          mapfile -t files < <(
+            find . -maxdepth 1 -type f \
+              ! -name 'SHA256SUMS.txt' ! -name '*.asc' -printf '%P\n' | sort
+          )
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No artifacts were downloaded — nothing to checksum."
+            exit 1
           fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Sign checksums (GPG)
+        if: env.GPG_AVAILABLE == 'true'
+        continue-on-error: true
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          KEY=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          if [ -z "$KEY" ]; then
+            echo "::warning::GPG_PRIVATE_KEY imported no secret key — publishing unsigned checksums."
+            exit 0
+          fi
+          echo "Signing SHA256SUMS.txt with key $KEY"
+          gpg --batch --yes --pinentry-mode loopback \
+            --passphrase "${GPG_PASSPHRASE:-}" \
+            --local-user "$KEY" --armor --detach-sign \
+            --output artifacts/checksums.asc artifacts/SHA256SUMS.txt
+          gpg --verify artifacts/checksums.asc artifacts/SHA256SUMS.txt
