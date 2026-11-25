@@ -10,8 +10,12 @@ use bevy_egui::{EguiContexts, egui};
 use bevy_seedling::platform::cpal::default_host_enumerator;
 use etgold_cvar::{ConfigCommand, CvarFlags, CvarRegistry, parse_cfg};
 
-use crate::input::{BindKeyInput, InputKey, InputSettings, KeyBindTable, PadKeyInput};
+use crate::input::{
+    BindKeyInput, ControllerRumbleQueue, GamepadTelemetry, InputKey, InputSettings, KeyBindTable,
+    PadKeyInput,
+};
 use crate::render::{RenderAntiAliasing, VisualPreset, write_preset_graphics_cvars};
+use crate::ui::controller_ui::{self, ControllerUiState};
 use crate::ui::crosshair::parse_et_color;
 use crate::ui::state::{
     CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, HudViewModel, UiOverlays, UiScreen,
@@ -55,11 +59,15 @@ impl SettingsCategory {
 
     /// Default [`SettingsTab`] selected when clicking this category.
     #[must_use]
-    pub const fn default_tab(self, last_system_tab: SettingsTab) -> SettingsTab {
+    pub const fn default_tab(
+        self,
+        last_system_tab: SettingsTab,
+        last_controls_tab: SettingsTab,
+    ) -> SettingsTab {
         match self {
             Self::Game => SettingsTab::Game,
             Self::ViewHud => SettingsTab::Hud,
-            Self::Controls => SettingsTab::Controls,
+            Self::Controls => last_controls_tab,
             Self::System => last_system_tab,
             Self::ImportConfig => SettingsTab::ConfigImport,
         }
@@ -78,6 +86,8 @@ pub enum SettingsTab {
     Audio,
     /// Mouse sensitivity, raw input, Invert-Y, and interactive keybind remapper.
     Controls,
+    /// Gamepad / controller options, presets, deadzones, curve & interactive visual controller.
+    Controller,
     /// HUD scale and stock/custom crosshair customization.
     Hud,
     /// `rate` / `snaps` / `cl_maxpackets` / `cl_timeNudge` presets.
@@ -95,6 +105,9 @@ pub enum SettingsTab {
 }
 
 impl SettingsTab {
+    /// Sub-pages grouped under [`SettingsCategory::Controls`].
+    pub const CONTROLS_TABS: [Self; 2] = [Self::Controls, Self::Controller];
+
     /// Sub-pages grouped under [`SettingsCategory::System`].
     pub const SYSTEM_TABS: [Self; 7] = [
         Self::Graphics,
@@ -112,7 +125,7 @@ impl SettingsTab {
         match self {
             Self::Game => SettingsCategory::Game,
             Self::Hud => SettingsCategory::ViewHud,
-            Self::Controls => SettingsCategory::Controls,
+            Self::Controls | Self::Controller => SettingsCategory::Controls,
             Self::ConfigImport => SettingsCategory::ImportConfig,
             Self::Graphics
             | Self::Display
@@ -131,7 +144,8 @@ impl SettingsTab {
             Self::Graphics => "Graphics",
             Self::Display => "Display",
             Self::Audio => "Audio",
-            Self::Controls => "Controls",
+            Self::Controls => "Mouse & Keys",
+            Self::Controller => "Controller",
             Self::Hud => "View / HUD",
             Self::Game => "Game",
             Self::Network => "Network",
@@ -148,7 +162,8 @@ impl SettingsTab {
         match self {
             Self::Game => "GAME",
             Self::Hud => "VIEW / HUD",
-            Self::Controls => "CONTROLS",
+            Self::Controls => "CONTROLS  >  MOUSE & KEYS",
+            Self::Controller => "CONTROLS  >  CONTROLLER",
             Self::Graphics => "SYSTEM  >  GRAPHICS",
             Self::Display => "SYSTEM  >  DISPLAY",
             Self::Audio => "SYSTEM  >  AUDIO",
@@ -226,8 +241,12 @@ pub struct EtConfigImportReport {
 pub struct SettingsDraft {
     /// Active page in the Options window.
     pub active_tab: SettingsTab,
+    /// Most recently viewed sub-page under [`SettingsCategory::Controls`].
+    pub last_controls_tab: SettingsTab,
     /// Most recently viewed sub-page under [`SettingsCategory::System`].
     pub last_system_tab: SettingsTab,
+    /// Transient visual controller interaction / remap state.
+    pub controller: ControllerUiState,
     /// Selected graphics preset.
     pub preset: GraphicsPreset,
     /// Shadow quality (`0` = Off, `1` = Low, `2` = High, `3` = Ultra).
@@ -286,7 +305,9 @@ impl Default for SettingsDraft {
     fn default() -> Self {
         Self {
             active_tab: SettingsTab::Graphics,
+            last_controls_tab: SettingsTab::Controls,
             last_system_tab: SettingsTab::Graphics,
+            controller: ControllerUiState::default(),
             preset: GraphicsPreset::Enhanced,
             shadow_quality: 2,
             ssao_enabled: false,
@@ -364,6 +385,13 @@ pub fn enumerate_audio_output_devices() -> Vec<(String, String)> {
 }
 
 impl SettingsDraft {
+    /// Returns `true` when either the keyboard/mouse remapper or visual controller remapper is
+    /// awaiting the next physical key/button press.
+    #[must_use]
+    pub const fn is_listening_for_remap(&self) -> bool {
+        self.listening_for_command.is_some() || self.controller.is_listening()
+    }
+
     /// Synchronizes every editable field in [`SettingsDraft`] from the live [`CvarRegistry`].
     ///
     /// Called on startup/open and after `etconfig.cfg` import so the UI always mirrors live
@@ -631,6 +659,8 @@ fn is_safe_import_cvar(name: &str) -> bool {
         "rate",
         "snaps",
         "in_raw",
+        "in_joy",
+        "j_",
         "b_",
         "pmove_",
         "r_visualpreset",
@@ -657,8 +687,8 @@ fn is_safe_import_cvar(name: &str) -> bool {
 }
 
 /// Captures the next pressed bindable key, mouse button, or `PAD0_*` gamepad button while the user
-/// is remapping a keybind. Keys come from [`BindKeyInput`], so the captured key honours the
-/// `in_physicalKeys` layout mode exactly like the live bind dispatcher.
+/// is remapping a keybind or controller action. Keys come from [`BindKeyInput`], so the captured
+/// key honours the `in_physicalKeys` layout mode exactly like the live bind dispatcher.
 pub fn capture_keybind_remap_system(
     bind_keys: Res<BindKeyInput>,
     pad_keys: Res<PadKeyInput>,
@@ -666,14 +696,24 @@ pub fn capture_keybind_remap_system(
     mut draft: ResMut<SettingsDraft>,
     mut binds: ResMut<KeyBindTable>,
 ) {
+    if bind_keys.keys.just_pressed(KeyCode::Escape) {
+        draft.listening_for_command = None;
+        draft.controller.cancel_listening();
+        return;
+    }
+
+    if let Some(target_cmd) = draft.controller.listening_pad_command.clone() {
+        if let Some(&pad) = pad_keys.0.get_just_pressed().next() {
+            controller_ui::rebind_pad_command(&mut binds, &target_cmd, pad);
+            draft.controller.selected_pad_key = Some(pad);
+            draft.controller.cancel_listening();
+        }
+        return;
+    }
+
     let Some(target_cmd) = draft.listening_for_command.clone() else {
         return;
     };
-
-    if bind_keys.keys.just_pressed(KeyCode::Escape) {
-        draft.listening_for_command = None;
-        return;
-    }
 
     let captured = bind_keys
         .keys
@@ -714,6 +754,8 @@ pub fn render_settings_window_system(
     mut hud: ResMut<HudViewModel>,
     mut preset_writer: MessageWriter<GraphicsPresetChangedEvent>,
     mut video: Option<ResMut<VideoState>>,
+    telemetry: Option<Res<GamepadTelemetry>>,
+    mut rumble_queue: Option<ResMut<ControllerRumbleQueue>>,
     time: Res<Time>,
     monitors: Query<(
         Entity,
@@ -812,6 +854,9 @@ pub fn render_settings_window_system(
                                 .id_salt("etgold_options_content_scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
+                                    let default_telemetry = GamepadTelemetry::default();
+                                    let telemetry_ref =
+                                        telemetry.as_deref().unwrap_or(&default_telemetry);
                                     render_active_settings_page(
                                         ui,
                                         &mut draft,
@@ -821,6 +866,8 @@ pub fn render_settings_window_system(
                                         &mut hud,
                                         &mut preset_writer,
                                         video.as_deref_mut(),
+                                        telemetry_ref,
+                                        rumble_queue.as_deref_mut(),
                                         time.elapsed_secs_f64(),
                                         &monitors,
                                     );
@@ -848,6 +895,7 @@ pub fn render_settings_window_system(
     if close_requested {
         overlays.show_settings = false;
         draft.listening_for_command = None;
+        draft.controller.cancel_listening();
         *was_open = false;
     }
 }
@@ -866,8 +914,23 @@ fn render_category_sidebar(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: 
         ] {
             let selected = active_cat == cat;
             if et_tab_button(ui, cat.label(), selected, egui::vec2(full_w, 24.0)).clicked() {
-                let target = cat.default_tab(draft.last_system_tab);
+                let target = cat.default_tab(draft.last_system_tab, draft.last_controls_tab);
                 switch_tab(draft, target, cvars);
+            }
+            if cat == SettingsCategory::Controls && active_cat == SettingsCategory::Controls {
+                ui.add_space(2.0);
+                for sub in SettingsTab::CONTROLS_TABS {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        let sub_active = draft.active_tab == sub;
+                        if et_tab_button(ui, sub.label(), sub_active, egui::vec2(sub_w, 20.0))
+                            .clicked()
+                        {
+                            switch_tab(draft, sub, cvars);
+                        }
+                    });
+                }
+                ui.add_space(2.0);
             }
             if cat == SettingsCategory::System && active_cat == SettingsCategory::System {
                 ui.add_space(2.0);
@@ -891,8 +954,12 @@ fn render_category_sidebar(ui: &mut egui::Ui, draft: &mut SettingsDraft, cvars: 
 
 fn switch_tab(draft: &mut SettingsDraft, tab: SettingsTab, cvars: &CvarRegistry) {
     draft.active_tab = tab;
+    draft.listening_for_command = None;
+    draft.controller.cancel_listening();
     if tab.category() == SettingsCategory::System {
         draft.last_system_tab = tab;
+    } else if tab.category() == SettingsCategory::Controls {
+        draft.last_controls_tab = tab;
     }
     if tab == SettingsTab::Display {
         draft.display = None;
@@ -912,6 +979,8 @@ fn render_active_settings_page(
     hud: &mut HudViewModel,
     preset_writer: &mut MessageWriter<GraphicsPresetChangedEvent>,
     video: Option<&mut VideoState>,
+    telemetry: &GamepadTelemetry,
+    rumble_queue: Option<&mut ControllerRumbleQueue>,
     now: f64,
     monitors: &Query<(
         Entity,
@@ -932,6 +1001,15 @@ fn render_active_settings_page(
         SettingsTab::Graphics => render_graphics_tab(ui, draft, cvars, preset_writer),
         SettingsTab::Audio => render_audio_tab(ui, draft, cvars),
         SettingsTab::Controls => render_controls_tab(ui, draft, input_settings, binds, cvars),
+        SettingsTab::Controller => controller_ui::render_controller_tab(
+            ui,
+            &mut draft.controller,
+            input_settings,
+            binds,
+            cvars,
+            telemetry,
+            rumble_queue,
+        ),
         SettingsTab::Hud => render_hud_tab(ui, hud, cvars),
         SettingsTab::ConfigImport => {
             render_import_tab(ui, draft, cvars, binds, input_settings, hud);
@@ -1174,47 +1252,63 @@ fn render_controls_tab(
     binds: &mut KeyBindTable,
     cvars: &mut CvarRegistry,
 ) {
-    et_subwindow(ui, "MOUSE & RAW INPUT", |ui| {
-        egui::Grid::new("settings_mouse_grid")
-            .num_columns(2)
-            .spacing([20.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Mouse Sensitivity (sensitivity)");
-                if ui
-                    .add(egui::Slider::new(&mut input.sensitivity, 0.1..=15.0))
-                    .changed()
-                {
-                    let _ = cvars.set_f32("sensitivity", input.sensitivity);
-                }
-                ui.end_row();
+    let mut open_controller_tab = false;
+    et_subwindow_with_header(
+        ui,
+        "MOUSE & RAW INPUT",
+        |ui| {
+            if et_primary_button(ui, "CONTROLLER & VISUAL LAYOUT →", egui::vec2(204.0, 16.0))
+                .clicked()
+            {
+                open_controller_tab = true;
+            }
+        },
+        |ui| {
+            egui::Grid::new("settings_mouse_grid")
+                .num_columns(2)
+                .spacing([20.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Mouse Sensitivity (sensitivity)");
+                    if ui
+                        .add(egui::Slider::new(&mut input.sensitivity, 0.1..=15.0))
+                        .changed()
+                    {
+                        let _ = cvars.set_f32("sensitivity", input.sensitivity);
+                    }
+                    ui.end_row();
 
-                ui.label("Mouse Acceleration (cl_mouseAccel)");
-                if ui
-                    .add(egui::Slider::new(&mut input.cl_mouse_accel, 0.0..=5.0))
-                    .changed()
-                {
-                    let _ = cvars.set_f32("cl_mouseAccel", input.cl_mouse_accel);
-                }
-                ui.end_row();
+                    ui.label("Mouse Acceleration (cl_mouseAccel)");
+                    if ui
+                        .add(egui::Slider::new(&mut input.cl_mouse_accel, 0.0..=5.0))
+                        .changed()
+                    {
+                        let _ = cvars.set_f32("cl_mouseAccel", input.cl_mouse_accel);
+                    }
+                    ui.end_row();
 
-                ui.label("Raw Unfiltered Mouse Input (in_raw)");
-                if ui
-                    .checkbox(&mut input.raw_input, "Enabled (Recommended)")
-                    .changed()
-                {
-                    let _ = cvars.set_bool("in_raw", input.raw_input);
-                }
-                ui.end_row();
+                    ui.label("Raw Unfiltered Mouse Input (in_raw)");
+                    if ui
+                        .checkbox(&mut input.raw_input, "Enabled (Recommended)")
+                        .changed()
+                    {
+                        let _ = cvars.set_bool("in_raw", input.raw_input);
+                    }
+                    ui.end_row();
 
-                ui.label("Invert Vertical Pitch (m_pitch)");
-                let mut invert_y = input.invert_y;
-                if ui.checkbox(&mut invert_y, "Inverted").changed() {
-                    input.set_invert_y(invert_y);
-                    let _ = cvars.set_f32("m_pitch", input.m_pitch);
-                }
-                ui.end_row();
-            });
-    });
+                    ui.label("Invert Vertical Pitch (m_pitch)");
+                    let mut invert_y = input.invert_y;
+                    if ui.checkbox(&mut invert_y, "Inverted").changed() {
+                        input.set_invert_y(invert_y);
+                        let _ = cvars.set_f32("m_pitch", input.m_pitch);
+                    }
+                    ui.end_row();
+                });
+        },
+    );
+    if open_controller_tab {
+        switch_tab(draft, SettingsTab::Controller, cvars);
+        return;
+    }
 
     ui.add_space(6.0);
 
@@ -1259,7 +1353,7 @@ fn render_controls_tab(
                                     .show(ui, |ui| {
                                         for &(label, command) in *actions {
                                             ui.label(label);
-                                            let keys = keys_for_command(binds, command);
+                                            let keys = keyboard_keys_for_command(binds, command);
                                             for slot in 0..2 {
                                                 let listening =
                                                     draft.listening_for_command.as_deref()
@@ -1293,7 +1387,7 @@ fn render_controls_tab(
                                                 )
                                                 .clicked()
                                                 {
-                                                    clear_command(binds, command);
+                                                    clear_keyboard_command(binds, command);
                                                 }
                                             });
                                             ui.end_row();
@@ -1678,6 +1772,7 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
             ("Class Selection", "classmenu"),
             ("Spawn Selection", "openlimbomenu"),
             ("Call Vote Menu", "callvotemenu"),
+            ("Pause / In-Game Menu", "togglemenu"),
         ],
     ),
     (
@@ -1706,9 +1801,22 @@ pub fn keys_for_command(binds: &KeyBindTable, command: &str) -> Vec<InputKey> {
         .collect()
 }
 
+/// Non-gamepad (keyboard & mouse) keys bound to `command`, ordered by key name.
+#[must_use]
+pub fn keyboard_keys_for_command(binds: &KeyBindTable, command: &str) -> Vec<InputKey> {
+    keys_for_command(binds, command)
+        .into_iter()
+        .filter(|k| !matches!(k, InputKey::Pad(_)))
+        .collect()
+}
+
 /// Binds `key` as the `slot`-th key of `command`, replacing the key currently in that slot.
 pub fn rebind_slot(binds: &mut KeyBindTable, command: &str, slot: usize, key: InputKey) {
-    let keys = keys_for_command(binds, command);
+    let keys = if matches!(key, InputKey::Pad(_)) {
+        keys_for_command(binds, command)
+    } else {
+        keyboard_keys_for_command(binds, command)
+    };
     if keys.contains(&key.canonical()) {
         return;
     }
@@ -1721,6 +1829,13 @@ pub fn rebind_slot(binds: &mut KeyBindTable, command: &str, slot: usize, key: In
 /// Unbinds every key bound to `command`.
 pub fn clear_command(binds: &mut KeyBindTable, command: &str) {
     for key in keys_for_command(binds, command) {
+        binds.unbind(key);
+    }
+}
+
+/// Unbinds every keyboard/mouse key bound to `command`, preserving gamepad bindings.
+pub fn clear_keyboard_command(binds: &mut KeyBindTable, command: &str) {
+    for key in keyboard_keys_for_command(binds, command) {
         binds.unbind(key);
     }
 }
@@ -2502,10 +2617,17 @@ seta com_hunkmegs "56"
     }
 
     #[test]
-    fn grouped_categories_map_all_eleven_tabs_cleanly() {
+    fn grouped_categories_map_all_tabs_cleanly() {
         assert_eq!(SettingsTab::Game.category(), SettingsCategory::Game);
         assert_eq!(SettingsTab::Hud.category(), SettingsCategory::ViewHud);
         assert_eq!(SettingsTab::Controls.category(), SettingsCategory::Controls);
+        assert_eq!(
+            SettingsTab::Controller.category(),
+            SettingsCategory::Controls
+        );
+        for sub in SettingsTab::CONTROLS_TABS {
+            assert_eq!(sub.category(), SettingsCategory::Controls);
+        }
         assert_eq!(
             SettingsTab::ConfigImport.category(),
             SettingsCategory::ImportConfig

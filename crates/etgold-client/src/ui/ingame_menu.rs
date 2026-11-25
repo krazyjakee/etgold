@@ -13,7 +13,7 @@ use etgold_net::StatusPlayer;
 
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
-use crate::input::{ConsoleCommandEvent, InputState};
+use crate::input::{ConsoleCommandEvent, InputState, PadKey, PadKeyInput};
 use crate::render::{LoadMapRequest, RenderSettings, VisualPreset};
 use crate::ui::browser::{BrowserExtras, GAMETYPES, render_server_details};
 use crate::ui::settings::SettingsDraft;
@@ -205,10 +205,11 @@ fn fit_image_size(natural: egui::Vec2, max_size: egui::Vec2) -> egui::Vec2 {
     egui::vec2((natural.x * scale).max(1.0), (natural.y * scale).max(1.0))
 }
 
-/// `Update` (before the HUD's Esc handling): Esc closes the topmost overlay, steps back a menu
-/// page, or toggles the in-game menu.
+/// `Update` (before the HUD's Esc handling): Esc (or controller Start/B in menus) closes the
+/// topmost overlay, steps back a menu page, or toggles the in-game menu.
 pub fn ingame_menu_escape_system(
     keys: Res<ButtonInput<KeyCode>>,
+    pad_keys: Option<Res<PadKeyInput>>,
     screen: Res<State<UiScreen>>,
     mut overlays: ResMut<UiOverlays>,
     mut menu: ResMut<IngameMenuState>,
@@ -221,11 +222,19 @@ pub fn ingame_menu_escape_system(
         }
         return;
     }
-    if !keys.just_pressed(KeyCode::Escape) {
+    let esc_pressed = keys.just_pressed(KeyCode::Escape);
+    let pad_start = pad_keys
+        .as_deref()
+        .is_some_and(|p| p.0.just_pressed(PadKey::Start));
+    let pad_back = pad_keys
+        .as_deref()
+        .is_some_and(|p| p.0.just_pressed(PadKey::B))
+        && (menu.open || overlays.show_settings || overlays.show_limbo);
+    if !esc_pressed && !pad_start && !pad_back {
         return;
     }
     // Owned by the keybind remapper, chat prompt, quick-message menu and console.
-    if draft.is_some_and(|d| d.listening_for_command.is_some())
+    if draft.is_some_and(|d| d.is_listening_for_remap())
         || overlays.show_chat_input
         || quick_message.is_some_and(|qm| qm.open.is_some())
         || overlays.show_console

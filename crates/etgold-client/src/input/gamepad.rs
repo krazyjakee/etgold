@@ -7,9 +7,12 @@
 use bevy::input::gamepad::{Gamepad, GamepadAxis, GamepadButton};
 use bevy::prelude::*;
 
-use super::movement::{JOY_AXES, JoystickSettings, apply_deadzone};
-use super::{InputKey, InputState, KeyBindTable, PadKey};
-use crate::ui::{CvarStore, SettingsDraft};
+use super::controller::{ConnectedGamepadInfo, ControllerGlyphStyle, GamepadTelemetry};
+use super::movement::{
+    JOY_AXES, JOY_AXIS_MAX, JoystickSettings, apply_deadzone, apply_radial_stick,
+};
+use super::{InputState, PadKey};
+use crate::ui::CvarStore;
 
 /// Bindable `PAD0_*` key state for the active gamepad.
 #[derive(Resource, Debug, Default)]
@@ -86,10 +89,60 @@ pub fn sdl_axes(gamepad: &Gamepad) -> [f32; JOY_AXES] {
     ]
 }
 
-/// Applies `in_joystickThreshold` to all axes (joystick units).
+/// Applies `in_joystickThreshold` to all axes (legacy axial deadzone in joystick units).
 #[must_use]
 pub fn deadzoned_axes(raw: [f32; JOY_AXES], threshold: f32) -> [f32; JOY_AXES] {
     raw.map(|v| apply_deadzone(v, threshold))
+}
+
+/// Applies independent circular (radial) stick deadzones, aim response curve / outer-ring boost,
+/// and independent trigger actuation threshold from [`JoystickSettings`].
+///
+/// Returns `(joystick_unit_axes, processed_left_stick, processed_right_stick)`.
+#[must_use]
+pub fn process_controller_axes(
+    raw: [f32; JOY_AXES],
+    joy: &JoystickSettings,
+) -> ([f32; JOY_AXES], [f32; 2], [f32; 2]) {
+    let left_is_look = matches!(joy.yaw_axis, 0 | 1) || matches!(joy.pitch_axis, 0 | 1);
+    let right_is_look = matches!(joy.yaw_axis, 2 | 3) || matches!(joy.pitch_axis, 2 | 3);
+
+    let left = if left_is_look {
+        apply_radial_stick(
+            raw[0],
+            raw[1],
+            joy.left_deadzone,
+            joy.response_curve,
+            joy.turn_accel,
+        )
+    } else {
+        apply_radial_stick(raw[0], raw[1], joy.left_deadzone, 1.0, 1.0)
+    };
+
+    let right = if right_is_look {
+        apply_radial_stick(
+            raw[2],
+            raw[3],
+            joy.right_deadzone,
+            joy.response_curve,
+            joy.turn_accel,
+        )
+    } else {
+        apply_radial_stick(raw[2], raw[3], joy.right_deadzone, 1.0, 1.0)
+    };
+
+    let lt = apply_deadzone(raw[4].max(0.0), joy.trigger_threshold);
+    let rt = apply_deadzone(raw[5].max(0.0), joy.trigger_threshold);
+
+    let axes = [
+        (left[0] * JOY_AXIS_MAX).trunc(),
+        (left[1] * JOY_AXIS_MAX).trunc(),
+        (right[0] * JOY_AXIS_MAX).trunc(),
+        (right[1] * JOY_AXIS_MAX).trunc(),
+        lt,
+        rt,
+    ];
+    (axes, left, right)
 }
 
 /// Updates `PAD0_*` key state from deadzoned axes and digital buttons.
@@ -127,17 +180,39 @@ fn sorted_pads<'a>(
     list
 }
 
-/// `PreUpdate`: samples the active gamepad into [`PadKeyInput`] and
+/// `PreUpdate`: samples the active gamepad into [`PadKeyInput`], [`GamepadTelemetry`], and
 /// [`InputState::joystick_axes`], and publishes `in_availableJoysticks`.
 pub fn poll_gamepads_system(
     pads: Query<(Entity, &Gamepad, Option<&Name>)>,
     settings: Res<super::InputSettings>,
     cvars: Option<ResMut<CvarStore>>,
     mut keys: ResMut<PadKeyInput>,
+    mut telemetry: ResMut<GamepadTelemetry>,
     mut state: ResMut<InputState>,
 ) {
     keys.0.clear();
     let list = sorted_pads(pads.iter());
+
+    telemetry.connected = list
+        .iter()
+        .enumerate()
+        .map(|(index, &(entity, gamepad, name))| {
+            let friendly = name.map_or_else(
+                || format!("Controller {}", index + 1),
+                |n| n.as_str().to_owned(),
+            );
+            let detected_style =
+                ControllerGlyphStyle::detect(Some(friendly.as_str()), gamepad.vendor_id());
+            ConnectedGamepadInfo {
+                entity,
+                index,
+                name: friendly,
+                vendor_id: gamepad.vendor_id(),
+                product_id: gamepad.product_id(),
+                detected_style,
+            }
+        })
+        .collect();
 
     if let Some(mut cvars) = cvars {
         let names = list
@@ -155,9 +230,25 @@ pub fn poll_gamepads_system(
     let joy = &settings.joy;
     let active = joy
         .enabled
-        .then(|| list.get(joy.device).or_else(|| list.first()))
+        .then(|| {
+            let idx = if joy.device < list.len() {
+                joy.device
+            } else {
+                0
+            };
+            list.get(idx).map(|entry| (idx, *entry))
+        })
         .flatten();
-    let Some((_, gamepad, _)) = active else {
+
+    let Some((active_idx, (entity, gamepad, _))) = active else {
+        telemetry.active_entity = None;
+        telemetry.active_index = None;
+        telemetry.raw_left_stick = [0.0, 0.0];
+        telemetry.processed_left_stick = [0.0, 0.0];
+        telemetry.raw_right_stick = [0.0, 0.0];
+        telemetry.processed_right_stick = [0.0, 0.0];
+        telemetry.raw_triggers = [0.0, 0.0];
+        telemetry.pressed_keys.clear();
         keys.0.release_all();
         if state.joystick_axes != [0.0; JOY_AXES] {
             state.joystick_axes = [0.0; JOY_AXES];
@@ -165,19 +256,46 @@ pub fn poll_gamepads_system(
         return;
     };
 
-    let axes = deadzoned_axes(sdl_axes(gamepad), joy.threshold);
+    let raw = sdl_axes(gamepad);
+    let (axes, proc_left, proc_right) = process_controller_axes(raw, joy);
     let buttons = PAD_BUTTONS
         .iter()
         .map(|&(button, key)| (key, gamepad.pressed(button)));
     update_pad_keys(&mut keys.0, &axes, buttons);
 
-    let axes = if state.capture_gameplay_input {
+    telemetry.active_entity = Some(entity);
+    telemetry.active_index = Some(active_idx);
+    telemetry.raw_left_stick = [raw[0].clamp(-1.0, 1.0), raw[1].clamp(-1.0, 1.0)];
+    telemetry.processed_left_stick = [proc_left[0].clamp(-1.0, 1.0), proc_left[1].clamp(-1.0, 1.0)];
+    telemetry.raw_right_stick = [raw[2].clamp(-1.0, 1.0), raw[3].clamp(-1.0, 1.0)];
+    telemetry.processed_right_stick = [
+        proc_right[0].clamp(-1.0, 1.0),
+        proc_right[1].clamp(-1.0, 1.0),
+    ];
+    telemetry.raw_triggers = [raw[4].clamp(0.0, 1.0), raw[5].clamp(0.0, 1.0)];
+    telemetry.pressed_keys.clear();
+    for &key in keys.0.get_pressed() {
+        telemetry.pressed_keys.insert(key);
+    }
+
+    let any_pad_activity = keys.0.get_just_pressed().next().is_some()
+        || proc_left[0].abs() > 0.05
+        || proc_left[1].abs() > 0.05
+        || proc_right[0].abs() > 0.05
+        || proc_right[1].abs() > 0.05
+        || raw[4] > joy.trigger_threshold
+        || raw[5] > joy.trigger_threshold;
+    if any_pad_activity {
+        telemetry.last_input_was_gamepad = true;
+    }
+
+    let gameplay_axes = if state.capture_gameplay_input {
         axes
     } else {
         [0.0; JOY_AXES]
     };
-    if state.joystick_axes != axes {
-        state.joystick_axes = axes;
+    if state.joystick_axes != gameplay_axes {
+        state.joystick_axes = gameplay_axes;
     }
 }
 
@@ -211,26 +329,16 @@ pub fn joystick_info_lines(
                 .join(" ")
         ),
         format!("Use Analog: {}", if joy.use_analog { "Yes" } else { "No" }),
+        format!(
+            "Deadzones: L={:.2} R={:.2} Trig={:.2} Curve={:.2} Accel={:.2}x",
+            joy.left_deadzone,
+            joy.right_deadzone,
+            joy.trigger_threshold,
+            joy.response_curve,
+            joy.turn_accel
+        ),
         "Is Gamepad: Yes".to_owned(),
     ]
-}
-
-/// `Update`: lets the Settings keybind remapper capture `PAD0_*` keys too.
-pub fn capture_pad_remap_system(
-    keys: Res<PadKeyInput>,
-    draft: Option<ResMut<SettingsDraft>>,
-    mut binds: ResMut<KeyBindTable>,
-) {
-    let Some(mut draft) = draft else {
-        return;
-    };
-    let Some(target) = draft.listening_for_command.clone() else {
-        return;
-    };
-    if let Some(&pad) = keys.0.get_just_pressed().next() {
-        binds.bind(InputKey::Pad(pad), target);
-        draft.listening_for_command = None;
-    }
 }
 
 #[cfg(test)]
@@ -284,5 +392,22 @@ mod tests {
         assert_eq!(axes[1], -JOY_AXIS_MAX);
         assert_eq!(axes[2], 0.0);
         assert_eq!(axes[4], JOY_AXIS_MAX);
+    }
+
+    #[test]
+    fn process_controller_axes_uses_independent_deadzones_and_trigger_threshold() {
+        let joy = JoystickSettings {
+            left_deadzone: 0.25,
+            right_deadzone: 0.10,
+            trigger_threshold: 0.50,
+            response_curve: 1.0,
+            turn_accel: 1.0,
+            ..JoystickSettings::default()
+        };
+        let (axes, left, right) = process_controller_axes([0.20, 0.0, 0.20, 0.0, 0.40, 0.75], &joy);
+        assert_eq!(left, [0.0, 0.0], "left stick inside 0.25 deadzone");
+        assert!(right[0] > 0.0, "right stick outside 0.10 deadzone");
+        assert_eq!(axes[4], 0.0, "left trigger below 0.50 threshold");
+        assert!(axes[5] > 0.0, "right trigger above 0.50 threshold");
     }
 }

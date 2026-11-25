@@ -55,15 +55,38 @@ pub fn clamp_char(v: i32) -> i8 {
     v.clamp(-127, 127) as i8
 }
 
-/// Joystick cvars (`in_joystick*`, `j_*`).
+/// Outer stick magnitude threshold (`85%`) where [`JoystickSettings::turn_accel`] begins ramping.
+pub const JOY_OUTER_BOOST_START: f32 = 0.85;
+
+/// Joystick cvars (`in_joystick*`, `in_joy*`, `j_*`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct JoystickSettings {
     /// `in_joystick`: read gamepads at all.
     pub enabled: bool,
     /// `in_joystickNo`: which connected gamepad is `PAD0`.
     pub device: usize,
-    /// `in_joystickThreshold`: dead zone as a fraction of full deflection.
+    /// `in_joystickThreshold`: legacy shared dead zone fallback as a fraction of full deflection.
     pub threshold: f32,
+    /// `in_joyLeftDeadzone`: circular radial deadzone for the left analog stick (`0.0..=0.6`).
+    pub left_deadzone: f32,
+    /// `in_joyRightDeadzone`: circular radial deadzone for the right analog stick (`0.0..=0.6`).
+    pub right_deadzone: f32,
+    /// `in_joyTriggerThreshold`: analog pull threshold for LT/RT digital actuation (`0.02..=0.95`).
+    pub trigger_threshold: f32,
+    /// `in_joyResponseCurve`: power curve exponent for aim stick response (`1.0` linear .. `3.5`).
+    pub response_curve: f32,
+    /// `in_joyTurnAccel`: outer-ring turn speed multiplier when aiming past `85%` (`1.0..=3.0`).
+    pub turn_accel: f32,
+    /// `in_joyZoomScale`: additional look sensitivity multiplier while zoomed/scoped (`0.1..=1.5`).
+    pub zoom_scale: f32,
+    /// `in_joyRumble`: enable controller haptic feedback.
+    pub rumble: bool,
+    /// `in_joyRumbleStrength`: master haptic strength multiplier (`0.0..=1.0`).
+    pub rumble_strength: f32,
+    /// `in_joyGlyphStyle`: `0` Auto, `1` Xbox, `2` PlayStation, `3` Nintendo.
+    pub glyph_style: i32,
+    /// `in_joyPreset`: active button preset index (`0..=4`).
+    pub preset: i32,
     /// `in_joystickUseAnalog`: sticks drive `j_*` analog movement instead of key events.
     pub use_analog: bool,
     /// `j_pitch`.
@@ -94,6 +117,16 @@ impl Default for JoystickSettings {
             enabled: true,
             device: 0,
             threshold: 0.25,
+            left_deadzone: 0.15,
+            right_deadzone: 0.15,
+            trigger_threshold: 0.15,
+            response_curve: 1.8,
+            turn_accel: 1.5,
+            zoom_scale: 0.6,
+            rumble: true,
+            rumble_strength: 0.75,
+            glyph_style: 0,
+            preset: 0,
             use_analog: true,
             pitch: 0.022,
             yaw: -0.022,
@@ -107,6 +140,69 @@ impl Default for JoystickSettings {
             up_axis: 4,
         }
     }
+}
+
+/// Evaluates the normalized aim stick response curve (`0.0..=turn_accel`) for a radial input
+/// magnitude `raw_mag` in `[0, 1]`.
+///
+/// Shared between the live input pipeline and the Settings response-curve visualizer so the
+/// graph matches in-game stick feel exactly.
+#[must_use]
+pub fn response_curve_sample(
+    raw_mag: f32,
+    deadzone: f32,
+    response_curve: f32,
+    turn_accel: f32,
+) -> f32 {
+    if !raw_mag.is_finite() {
+        return 0.0;
+    }
+    let dz = deadzone.clamp(0.0, 0.95);
+    let mag = raw_mag.abs().min(1.0);
+    if mag <= dz {
+        return 0.0;
+    }
+    let normalized = ((mag - dz) / (1.0 - dz)).clamp(0.0, 1.0);
+    let exp = response_curve.clamp(1.0, 3.5);
+    let curved = normalized.powf(exp);
+    let boost_mult = turn_accel.clamp(1.0, 3.0);
+    if normalized > JOY_OUTER_BOOST_START && boost_mult > 1.0 {
+        let t =
+            ((normalized - JOY_OUTER_BOOST_START) / (1.0 - JOY_OUTER_BOOST_START)).clamp(0.0, 1.0);
+        // Smoothstep ramp into outer turn boost so turning feels continuous.
+        let smooth = t * t * (3.0 - 2.0 * t);
+        curved * (1.0 + (boost_mult - 1.0) * smooth)
+    } else {
+        curved
+    }
+}
+
+/// Circular (radial) deadzone + optional power curve for a 2D analog stick `(x, y)` in `[-1, 1]`.
+///
+/// Preserves exact stick angle (avoiding axial cross snapping) and returns processed `(x, y)`
+/// normalized to `[-1, 1]` (or scaled up to `turn_accel` if `turn_accel > 1.0`).
+#[must_use]
+pub fn apply_radial_stick(
+    x: f32,
+    y: f32,
+    deadzone: f32,
+    response_curve: f32,
+    turn_accel: f32,
+) -> [f32; 2] {
+    if !x.is_finite() || !y.is_finite() {
+        return [0.0, 0.0];
+    }
+    let raw_mag = x.hypot(y);
+    if raw_mag <= f32::EPSILON {
+        return [0.0, 0.0];
+    }
+    let out_mag = response_curve_sample(raw_mag, deadzone, response_curve, turn_accel);
+    if out_mag <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let dir_x = x / raw_mag;
+    let dir_y = y / raw_mag;
+    [dir_x * out_mag, dir_y * out_mag]
 }
 
 /// SDL game-controller dead zone: ramps smoothly from the threshold to full deflection.
@@ -257,6 +353,34 @@ pub fn joystick_move(
     anglespeedkey: f32,
     j: &JoystickSettings,
 ) {
+    joystick_move_scaled(
+        angles,
+        cmd,
+        axes,
+        frame_msec,
+        speed,
+        strafe,
+        mlook,
+        anglespeedkey,
+        1.0,
+        j,
+    );
+}
+
+/// [`joystick_move`] with `cgame_sensitivity` zoom scaling (`in_joyZoomScale` applied when zoomed).
+#[allow(clippy::too_many_arguments)]
+pub fn joystick_move_scaled(
+    angles: &mut [f32; 3],
+    cmd: &mut UserCmd,
+    axes: &[f32; JOY_AXES],
+    frame_msec: i32,
+    speed: bool,
+    strafe: bool,
+    mlook: bool,
+    anglespeedkey: f32,
+    cgame_sensitivity: f32,
+    j: &JoystickSettings,
+) {
     let axis = |index: i32| {
         usize::try_from(index)
             .ok()
@@ -273,6 +397,14 @@ pub fn joystick_move(
     let mut anglespeed = 0.001 * frame_msec as f32;
     if speed {
         anglespeed *= anglespeedkey;
+    }
+    let cg_scale = if cgame_sensitivity.is_finite() {
+        cgame_sensitivity.max(0.0)
+    } else {
+        1.0
+    };
+    if cg_scale < 0.999 {
+        anglespeed *= cg_scale * j.zoom_scale.clamp(0.1, 1.5);
     }
     let add =
         |current: i8, v: f32| clamp_char(i32::from(current) + (v * JOY_MOVE_SCALE).round() as i32);
@@ -560,5 +692,61 @@ mod tests {
         assert_eq!(dt.update(t, 8, 0, none), DT_NONE);
         t += 8;
         assert_eq!(dt.update(t, 8, 0, tap(DT_FORWARD)), DT_NONE);
+    }
+
+    #[test]
+    fn radial_deadzone_preserves_diagonal_angle_and_curves_aim() {
+        // Inside radial deadzone -> zero.
+        assert_eq!(apply_radial_stick(0.1, 0.1, 0.15, 1.8, 1.5), [0.0, 0.0]);
+        // Exact 45-degree diagonal preserves x == y.
+        let diag = apply_radial_stick(0.5, 0.5, 0.15, 2.0, 1.0);
+        assert!(diag[0] > 0.0 && diag[1] > 0.0);
+        assert!((diag[0] - diag[1]).abs() < 1e-5);
+        // Curve exponent > 1 makes mid-deflection finer than linear.
+        let linear = response_curve_sample(0.5, 0.15, 1.0, 1.0);
+        let curved = response_curve_sample(0.5, 0.15, 2.0, 1.0);
+        assert!(curved < linear, "precision curve should soften mid-stick");
+        // Full deflection with outer boost reaches turn_accel multiplier.
+        let boosted = response_curve_sample(1.0, 0.15, 2.0, 1.6);
+        assert!((boosted - 1.6).abs() < 1e-5);
+    }
+
+    #[test]
+    fn zoom_scale_reduces_joystick_turn_rate_when_zoomed() {
+        let j = JoystickSettings {
+            zoom_scale: 0.5,
+            ..JoystickSettings::default()
+        };
+        let mut axes = [0.0; JOY_AXES];
+        axes[2] = JOY_AXIS_MAX;
+        let mut unzoomed = [0.0; 3];
+        let mut cmd = UserCmd::default();
+        joystick_move_scaled(
+            &mut unzoomed,
+            &mut cmd,
+            &axes,
+            10,
+            false,
+            false,
+            false,
+            1.5,
+            1.0,
+            &j,
+        );
+        let mut zoomed = [0.0; 3];
+        joystick_move_scaled(
+            &mut zoomed,
+            &mut cmd,
+            &axes,
+            10,
+            false,
+            false,
+            false,
+            1.5,
+            0.5,
+            &j,
+        );
+        // cgame_sensitivity 0.5 * zoom_scale 0.5 = 0.25x turn rate.
+        assert!((zoomed[1] - unzoomed[1] * 0.25).abs() < 1e-3);
     }
 }

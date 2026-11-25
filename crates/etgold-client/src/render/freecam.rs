@@ -7,7 +7,7 @@ use bevy::prelude::*;
 
 use super::presets::{RenderSettings, apply_preset_to_camera};
 use crate::bridge::ClientGameSession;
-use crate::input::{InputSettings, InputState};
+use crate::input::{GamepadTelemetry, InputSettings, InputState, PadKey};
 use crate::ui::ingame_menu::IngameMenuState;
 use crate::ui::{UiOverlays, UiScreen};
 
@@ -135,6 +135,7 @@ pub fn freecam_movement_system(
     ingame_menu: Option<Res<IngameMenuState>>,
     input_state: Option<Res<InputState>>,
     input_settings: Option<Res<InputSettings>>,
+    gamepad_telemetry: Option<Res<GamepadTelemetry>>,
     mut cam_query: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
 ) {
     // Always drain mouse motion so deltas accumulated in menus/console never snap the camera
@@ -169,6 +170,7 @@ pub fn freecam_movement_system(
         .as_deref()
         .is_none_or(InputSettings::mouse_enabled);
     let invert_y = input_settings.as_deref().is_some_and(|s| s.invert_y);
+    let joy_settings = input_settings.as_deref().map(|s| s.joy);
     let max_pitch = FRAC_PI_2 - 0.02;
 
     for (mut transform, mut controller) in &mut cam_query {
@@ -178,6 +180,7 @@ pub fn freecam_movement_system(
         }
 
         controller.cursor_locked = mouse_enabled;
+        let mut rotated = false;
         if mouse_enabled && look_delta.length_squared() > 0.0 {
             let dy = if invert_y {
                 -look_delta.y
@@ -187,6 +190,43 @@ pub fn freecam_movement_system(
             controller.yaw -= look_delta.x * controller.sensitivity;
             controller.pitch =
                 (controller.pitch - dy * controller.sensitivity).clamp(-max_pitch, max_pitch);
+            rotated = true;
+        }
+
+        // Gamepad look (right stick by default, honoring j_yaw / j_pitch signs & sensitivity).
+        if dt > 0.0
+            && let (Some(telemetry), Some(joy)) = (gamepad_telemetry.as_deref(), joy_settings)
+            && joy.enabled
+            && joy.use_analog
+            && telemetry.active_entity.is_some()
+        {
+            let sticks = [
+                telemetry.processed_left_stick[0],
+                telemetry.processed_left_stick[1],
+                telemetry.processed_right_stick[0],
+                telemetry.processed_right_stick[1],
+            ];
+            let axis = |idx: i32| {
+                usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| sticks.get(i))
+                    .copied()
+                    .unwrap_or(0.0)
+            };
+            let yaw_in = axis(joy.yaw_axis);
+            let pitch_in = axis(joy.pitch_axis);
+            if yaw_in.abs() > 1e-4 || pitch_in.abs() > 1e-4 {
+                // Convert `j_yaw` / `j_pitch` (deg/s per 32767) into radians/sec cleanly.
+                let yaw_deg_per_sec = joy.yaw * crate::input::movement::JOY_AXIS_MAX;
+                let pitch_deg_per_sec = joy.pitch * crate::input::movement::JOY_AXIS_MAX;
+                controller.yaw += (yaw_in * yaw_deg_per_sec * dt).to_radians();
+                controller.pitch = (controller.pitch
+                    - (pitch_in * pitch_deg_per_sec * dt).to_radians())
+                .clamp(-max_pitch, max_pitch);
+                rotated = true;
+            }
+        }
+        if rotated {
             transform.rotation = controller.rotation();
         }
 
@@ -220,14 +260,53 @@ pub fn freecam_movement_system(
             move_dir -= Vec3::Y;
         }
 
+        let mut pad_boost = false;
+        let mut pad_slow = false;
+        if let (Some(telemetry), Some(joy)) = (gamepad_telemetry.as_deref(), joy_settings)
+            && joy.enabled
+            && joy.use_analog
+            && telemetry.active_entity.is_some()
+        {
+            let sticks = [
+                telemetry.processed_left_stick[0],
+                telemetry.processed_left_stick[1],
+                telemetry.processed_right_stick[0],
+                telemetry.processed_right_stick[1],
+            ];
+            let axis = |idx: i32| {
+                usize::try_from(idx)
+                    .ok()
+                    .and_then(|i| sticks.get(i))
+                    .copied()
+                    .unwrap_or(0.0)
+            };
+            let fwd_sign = if joy.forward < 0.0 { -1.0 } else { 1.0 };
+            let side_sign = if joy.side < 0.0 { -1.0 } else { 1.0 };
+            let pad_fwd = axis(joy.forward_axis) * fwd_sign;
+            let pad_side = axis(joy.side_axis) * side_sign;
+            let trig_dz = joy.trigger_threshold.clamp(0.02, 0.95);
+            let pad_up = ((telemetry.raw_triggers[1] - trig_dz) / (1.0 - trig_dz)).max(0.0)
+                - ((telemetry.raw_triggers[0] - trig_dz) / (1.0 - trig_dz)).max(0.0);
+            move_dir += forward * pad_fwd + right * pad_side + Vec3::Y * pad_up;
+            pad_boost = telemetry.is_pressed(PadKey::RightShoulder)
+                || telemetry.is_pressed(PadKey::LeftStickClick);
+            pad_slow = telemetry.is_pressed(PadKey::LeftShoulder);
+        }
+
         if move_dir.length_squared() > 1e-6 {
             let mut speed = controller.base_speed;
-            if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) {
+            if keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight) || pad_boost {
                 speed *= controller.boost_multiplier;
-            } else if keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight) {
+            } else if keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight) || pad_slow
+            {
                 speed *= controller.slow_multiplier;
             }
-            transform.translation += move_dir.normalize() * speed * dt;
+            let clamped = if move_dir.length() > 1.0 {
+                move_dir.normalize()
+            } else {
+                move_dir
+            };
+            transform.translation += clamped * speed * dt;
         }
     }
 }
@@ -378,5 +457,43 @@ mod tests {
             false,
             Some(true),
         ));
+    }
+
+    #[test]
+    fn freecam_moves_and_rotates_with_gamepad_telemetry() {
+        let (mut app, cam) = freecam_test_app();
+        app.init_resource::<GamepadTelemetry>();
+        let initial_tf = *app.world().get::<Transform>(cam).unwrap();
+
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        app.update();
+
+        {
+            let mut tel = app.world_mut().resource_mut::<GamepadTelemetry>();
+            tel.active_entity = Some(Entity::PLACEHOLDER);
+            tel.processed_left_stick = [0.0, -1.0]; // push left stick up (SDL -Y = forward)
+            tel.processed_right_stick = [0.8, 0.0]; // push right stick right
+            tel.raw_triggers = [0.0, 0.9]; // right trigger ascends
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(100));
+        app.update();
+
+        let tf = *app.world().get::<Transform>(cam).unwrap();
+        let ctrl = app.world().get::<FreeCamController>(cam).unwrap();
+        assert!(
+            (tf.translation - initial_tf.translation).length() > 1.0,
+            "gamepad left stick & triggers must move freecam"
+        );
+        assert!(
+            ctrl.yaw.abs() > 1e-3,
+            "gamepad right stick must rotate freecam yaw"
+        );
     }
 }
