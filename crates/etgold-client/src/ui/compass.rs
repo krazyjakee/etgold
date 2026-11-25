@@ -99,6 +99,7 @@ pub fn render_compass_system(
     automap: Res<AutomapState>,
     data: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
+    layout: Res<crate::ui::hud_layout::HudLayout>,
 ) {
     let state = &session.cgame.state;
     if *screen.get() != UiScreen::InGame
@@ -108,7 +109,11 @@ pub fn render_compass_system(
     {
         return;
     }
-    let draw_compass = cvars.0.get_i32("cg_drawCompass").unwrap_or(1) != 0 && automap.visible;
+    // Placement comes from the HUD layout registry (`edithud`); `None` when hidden or `cg_draw2D 0`.
+    let placement = layout.place("compass", COMPASS_RECT);
+    let draw_compass = cvars.0.get_i32("cg_drawCompass").unwrap_or(1) != 0
+        && automap.visible
+        && placement.is_some();
     if !draw_compass && !automap.expanded {
         return;
     }
@@ -139,7 +144,12 @@ pub fn render_compass_system(
     let icon_px = vs.px(AUTOMAP_ICON_SIZE).max(4.0);
 
     if draw_compass {
-        let r = vs.to_screen(COMPASS_RECT, HAnchor::Right, VAnchor::Top);
+        let anchor = placement.unwrap_or(crate::ui::hud::HudAnchor {
+            rect: COMPASS_RECT,
+            h: HAnchor::Right,
+            v: VAnchor::Top,
+        });
+        let r = vs.to_screen(anchor.rect, anchor.h, anchor.v);
         let outer = egui::Rect::from_min_size(content.min + egui::vec2(r.x, r.y), egui::vec2(r.w, r.h))
             .shrink(vs.px(4.0));
         // The decor ring is drawn 1.25x the map area (`CG_DrawCircleCompassCase`).
