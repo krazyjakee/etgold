@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace unit tests
+        run: cargo test --workspace --lib --bins
+      - name: Verify Bevy-free domain crates
+        run: |
+          for crate in etgold-cvar etgold-vfs etgold-bsp etgold-models etgold-shader etgold-net etgold-physics etgold-cgame; do
+            if cargo tree -p "$crate" | grep -q "bevy "; then
+              echo "ERROR: $crate must not depend on bevy"
+              exit 1
+            fi
+          done
