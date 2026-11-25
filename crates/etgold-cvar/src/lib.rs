@@ -7,6 +7,7 @@ pub mod flags;
 pub mod info_string;
 pub mod parser;
 pub mod registry;
+pub mod tokenize;
 
 pub use color::{ColorSpan, ET_COLOR_TABLE, EtColor, parse_color_spans, strip_colors};
 pub use error::CvarError;
@@ -16,3 +17,4 @@ pub use parser::{
     CommandLine, ConfigCommand, MAX_VSTR_DEPTH, ParsedCommand, parse_cfg, tokenize_commands,
 };
 pub use registry::{Cvar, CvarRegistry};
+pub use tokenize::{CmdArgs, TokenizeOptions};
