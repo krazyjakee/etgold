@@ -1190,6 +1190,23 @@ pub fn handle_load_map_requests_system(
         params.commands.entity(entity).despawn();
     }
 
+    // Map weather (`worldspawn` "atmosphere", e.g. radar `T=RAIN,...`) and the roof-clipping
+    // ceiling map used by the rain / snow particles in `vfx::weather`.
+    let weather = crate::vfx::detect_map_weather(&bsp);
+    params.commands.insert_resource(crate::vfx::WeatherConfig {
+        kind: weather,
+        ..Default::default()
+    });
+    params
+        .commands
+        .insert_resource(crate::vfx::SkyCeilingMap::from_bsp(
+            &bsp,
+            crate::vfx::DEFAULT_SKY_CELL_SIZE,
+        ));
+    if weather != crate::vfx::WeatherKind::None {
+        tracing::info!(map = %last_req.map_name, ?weather, "map weather enabled");
+    }
+
     let vfs = Arc::clone(&vfs_res.vfs);
     let shaders = Arc::clone(&vfs_res.shaders);
     load_bsp_into_world(&last_req.map_name, bsp, &vfs, &shaders, &mut params);

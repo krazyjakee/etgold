@@ -14,8 +14,10 @@ use image::{ImageFormat, RgbaImage};
 use super::coords::{bevy_to_et_pos, et_to_bevy_normal, et_to_bevy_pos};
 use super::presets::RenderSettings;
 
-/// Default overbright calibration scale when converting Quake 3 RGB8 lightmaps to linear HDR.
-pub const DEFAULT_LIGHTMAP_OVERBRIGHT: f32 = 1.8;
+/// Default gamma-space lightmap / vertex-light overbright multiplier: ET:Legacy shifts lightmap
+/// and vertex-colour bytes left by `r_mapOverBrightBits - tr.overbrightBits` (stock `2 - 0`)
+/// in `R_ColorShiftLightingBytes`, i.e. `x4`, normalising by colour instead of saturating.
+pub const DEFAULT_LIGHTMAP_OVERBRIGHT: f32 = 4.0;
 
 /// Maximum number of static world point lights spawned from BSP entities at Ultra quality.
 pub const MAX_STATIC_POINT_LIGHTS: usize = 32;
@@ -40,19 +42,31 @@ pub struct MapPointLight {
     pub budget_rank: usize,
 }
 
-/// Convert a single sRGB/gamma-encoded Quake 3 lightmap RGB8 texel into linear HDR RGB.
+/// Convert a single gamma-encoded Quake 3 lightmap / vertex-light RGB8 texel into linear RGB.
 ///
-/// Preserves bounced global illumination hue while applying `overbright_scale` so baked GI
-/// meshes integrate cleanly with Bevy's HDR pipeline and tonemapping.
+/// Mirrors ET:Legacy `R_ColorShiftLightingBytes`: the byte colour is scaled by
+/// `overbright_scale` **in gamma space** (stock `x4`) and, when a channel overflows 255, the
+/// whole colour is normalised by its maximum (hue preserved, never saturated to white). The
+/// result is then linearised, so `texture_linear * light_linear` reproduces ET's gamma-space
+/// `texture * lightmap` modulation exactly (up to the 2.2 power approximation of sRGB). A unit
+/// material exposure therefore matches the stock renderer; values never exceed `1.0`.
 #[inline]
 #[must_use]
 pub fn lightmap_texel_to_linear_hdr(rgb: [u8; 3], overbright_scale: f32) -> [f32; 3] {
     let scale = overbright_scale.max(0.0);
-    [
-        (f32::from(rgb[0]) / 255.0).powf(2.2) * scale,
-        (f32::from(rgb[1]) / 255.0).powf(2.2) * scale,
-        (f32::from(rgb[2]) / 255.0).powf(2.2) * scale,
-    ]
+    let mut c = [
+        f32::from(rgb[0]) * scale,
+        f32::from(rgb[1]) * scale,
+        f32::from(rgb[2]) * scale,
+    ];
+    let max = c[0].max(c[1]).max(c[2]);
+    if max > 255.0 {
+        let norm = 255.0 / max;
+        for v in &mut c {
+            *v *= norm;
+        }
+    }
+    c.map(|v| (v / 255.0).clamp(0.0, 1.0).powf(2.2))
 }
 
 /// Encode an IEEE 754 `f32` into an IEEE 754 binary16 (`f16`) bit pattern for `Rgba16Float`
@@ -578,10 +592,17 @@ mod tests {
         let white = lightmap_texel_to_linear_hdr([255, 255, 255], DEFAULT_LIGHTMAP_OVERBRIGHT);
 
         assert_eq!(black, [0.0, 0.0, 0.0]);
-        assert!(mid[0] > 0.0 && mid[0] < white[0]);
-        assert!((white[0] - DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-5);
-        // Gamma 2.2 linearization means 128/255 maps below 0.5 * overbright.
-        assert!(mid[0] < DEFAULT_LIGHTMAP_OVERBRIGHT * 0.5);
+        // x4 in gamma space: 128 overflows and normalises to full white, like ET.
+        assert!((mid[0] - 1.0).abs() < 1e-5);
+        assert!((white[0] - 1.0).abs() < 1e-5);
+        // A dark texel (16) becomes 64/255 in gamma space before linearisation.
+        let dark = lightmap_texel_to_linear_hdr([16, 16, 16], DEFAULT_LIGHTMAP_OVERBRIGHT);
+        assert!((dark[0] - (64.0_f32 / 255.0).powf(2.2)).abs() < 1e-5);
+        // Overflow normalises by colour instead of saturating each channel.
+        let warm = lightmap_texel_to_linear_hdr([128, 64, 32], DEFAULT_LIGHTMAP_OVERBRIGHT);
+        assert!((warm[0] - 1.0).abs() < 1e-5);
+        assert!((warm[1] - (127.5_f32 / 255.0).powf(2.2)).abs() < 1e-3);
+        assert!(warm[2] < warm[1]);
     }
 
     #[test]

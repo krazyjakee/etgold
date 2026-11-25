@@ -25,6 +25,18 @@ FOV="${ETGOLD_AB_FOV:-90}"
 SETTLE_FRAMES="${ETGOLD_AB_SETTLE_FRAMES:-150}"
 MAX_MAE="${ETGOLD_AB_MAX_MAE:-}"     # optional failure threshold for ab_diff
 CARGO_PROFILE="${ETGOLD_AB_CARGO_PROFILE:---release}"
+# Brightness parity: ET:Legacy renderer1 defaults (r_gamma 1.3, r_intensity 1,
+# r_mapOverBrightBits 2). Forced on both clients so archived profile values (e.g. an old
+# `seta r_gamma "1.0"` in ~/.etgold) cannot skew the comparison. etl.x86_64 bakes r_gamma into
+# screenshotJPEG (R_GammaCorrect with hardware gamma), so its shots include it.
+GAMMA="${ETGOLD_AB_GAMMA:-1.3}"
+INTENSITY="${ETGOLD_AB_INTENSITY:-1}"
+MAP_OVERBRIGHT="${ETGOLD_AB_MAP_OVERBRIGHT_BITS:-2}"
+# Objective (non-campaign) gametype: in campaign mode (g_gametype 4) cgame auto-opens the
+# limbo panel on the first snapshot of every map that belongs to a campaign
+# (cg_snapshot.c: campaignInfoLoaded -> CG_LimboMenu_f), which covered the oasis / radar /
+# battery reference shots. GT_WOLF never auto-opens it.
+GAMETYPE="${ETGOLD_AB_GAMETYPE:-2}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 [[ -x "$ETL" ]] || die "etl client not found at $ETL"
@@ -51,7 +63,8 @@ while IFS=$'\t' read -r label map pos look _pitch _yaw; do
   echo "==> etgold $label"
   "$ETGOLD_BIN" --et-dir "$ET_DIR" --map "$map" --preset classic \
     --screenshot "$OUT/etgold/$label.png" --cam-pos "$pos" --cam-look "$look" \
-    +set cg_fov "$FOV" >"$OUT/etgold/$label.log" 2>&1 || echo "WARN: etgold failed for $label" >&2
+    +set cg_fov "$FOV" +set r_gamma "$GAMMA" +set r_intensity "$INTENSITY" \
+    +set r_mapOverBrightBits "$MAP_OVERBRIGHT" >"$OUT/etgold/$label.log" 2>&1 || echo "WARN: etgold failed for $label" >&2
 done <"$VIEWPOINTS"
 
 # 2. etl.x86_64: one process per map; spectator `setviewpos` (eye position) + screenshotJPEG.
@@ -62,7 +75,7 @@ for map in $(awk -F'\t' '!/^#/ && NF >= 6 { print $2 }' "$VIEWPOINTS" | awk '!se
   {
     echo "set r_fullscreen 0; set r_mode -1; set r_customwidth $WIDTH; set r_customheight $HEIGHT"
     echo "set cg_fov $FOV; set cg_draw2D 0; set cg_drawGun 0; set cg_drawCrosshair 0"
-    echo "set com_maxfps 60; set s_volume 0"
+    echo "set com_maxfps 60; set s_volume 0; set r_gamma $GAMMA"
     awk -F'\t' -v map="$map" -v settle="$SETTLE_FRAMES" '
       !/^#/ && NF >= 6 && $2 == map {
         split($3, p, ",");
@@ -76,7 +89,9 @@ for map in $(awk -F'\t' '!/^#/ && NF >= 6 { print $2 }' "$VIEWPOINTS" | awk '!se
   echo "==> etl.x86_64 $map"
   timeout --signal=TERM --kill-after=10 300 \
     "$ETL" +set fs_basepath "$ET_DIR" +set fs_homepath "$home" +set fs_game "$MOD" \
-      +set sv_pure 0 +devmap "$map" +wait 400 +exec "etgold_ab_$map.cfg" \
+      +set sv_pure 0 +set g_gametype "$GAMETYPE" +set r_intensity "$INTENSITY" \
+      +set r_mapOverBrightBits "$MAP_OVERBRIGHT" +set r_overBrightBits 0 \
+      +devmap "$map" +wait 400 +exec "etgold_ab_$map.cfg" \
       >"$OUT/etl/$map.log" 2>&1 || echo "WARN: etl exited non-zero for $map" >&2
 done
 find "$home" -name 'ab_*.jpg' -exec sh -c 'for f; do b=$(basename "$f" .jpg); cp "$f" "$0/${b#ab_}.jpg"; done' "$OUT/etl" {} +

@@ -83,6 +83,10 @@ const Q3_FLAG_BASE_TCGEN_ENV: u32 = 1u << 9u;
 const Q3_FLAG_FULLBRIGHT: u32 = 1u << 10u;
 const Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX: u32 = 1u << 11u;
 const Q3_FLAG_DISTANCE_CULL: u32 = 1u << 12u;
+const Q3_FLAG_BASE_INVERT_FILTER: u32 = 1u << 13u;
+const Q3_FLAG_BASE_OPAQUE_ALPHA: u32 = 1u << 14u;
+const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1u << 15u;
+const Q3_FLAG_BAKED_LIGHT: u32 = 1u << 16u;
 
 const Q3_LAYER_ACTIVE: u32 = 1u << 0u;
 const Q3_LAYER_RGB_VERTEX: u32 = 1u << 1u;
@@ -125,6 +129,19 @@ fn q3_environment_uv(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec2
     let d2 = 2.0 * dot(n, viewer);
     let reflected = n * d2 - viewer;
     return vec2<f32>(0.5 + reflected.y * 0.5, 0.5 - reflected.z * 0.5);
+}
+
+// sRGB transfer functions: ET blends and modulates in display (gamma) space, Bevy in linear.
+fn q3_srgb_encode(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    let hi = 1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(hi, x * 12.92, x <= vec3<f32>(0.0031308));
+}
+
+fn q3_srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    let hi = pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(hi, x / 12.92, x <= vec3<f32>(0.04045));
 }
 
 // GL blend factor weight (codes from `etgold_shader::eval::blend_factor_code`).
@@ -217,9 +234,14 @@ fn q3_apply_layer(
         *post_light += (src * fs).rgb;
         return dst;
     }
-    let fd = q3_blend_factor(layer.modes.y, src, dst);
-    let blended = clamp(src * fs + dst * fd, vec4<f32>(0.0), vec4<f32>(1.0));
-    return vec4<f32>(blended.rgb, dst.a);
+    // Blend in gamma space like ET's 8-bit framebuffer (e.g. `GL_DST_COLOR GL_SRC_COLOR`
+    // detail layers are neutral at mid-grey only in gamma space).
+    let src_g = vec4<f32>(q3_srgb_encode(src.rgb), src.a);
+    let dst_g = vec4<f32>(q3_srgb_encode(dst.rgb), dst.a);
+    let fs_g = q3_blend_factor(layer.modes.x, src_g, dst_g);
+    let fd_g = q3_blend_factor(layer.modes.y, src_g, dst_g);
+    let blended = clamp(src_g * fs_g + dst_g * fd_g, vec4<f32>(0.0), vec4<f32>(1.0));
+    return vec4<f32>(q3_srgb_decode(blended.rgb), dst.a);
 }
 
 fn apply_q3_tcmod(uv_in: vec2<f32>, time_sec: f32) -> vec2<f32> {
@@ -392,24 +414,57 @@ fn fragment(
         pbr_input.material.reflectance = vec3<f32>(clamp(0.70 + fresnel * 0.25, 0.0, 1.0));
     }
 
-    // Baked lighting from vertex colours (lightmap-equivalent: diffuse * light * exposure, as in
-    // Bevy's own lightmap path) and additive post-light stage layers ("ET unit" brightness).
+    // Baked lighting from vertex colours and additive post-light stage layers ("ET unit"
+    // brightness: preset exposure x camera exposure, 1.0 in Classic). Vertex-lit surfaces are
+    // unlit materials: ET draws them as `texture * vertex light` with no dynamic sun / ambient.
+    // `vcol` is already ET colour-shifted and linearised on the CPU (never above 1).
     let et_unit_light = q3.light_params.x * view.exposure;
-    if (q3.flags & Q3_FLAG_FULLBRIGHT) != 0u {
+    let et_gamma_light = (q3.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0u;
+    if et_gamma_light {
+        // Classic: ET's exact gamma-space `texture * light` (+ additive stages), output as the
+        // final colour (lighting skipped below). Baked light was linearised with x^2.2 on the
+        // CPU, so x^(1/2.2) recovers ET's colour-shifted light byte exactly.
+        var light_lin = vec3<f32>(1.0);
+        if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+            light_lin = vcol.rgb * et_unit_light;
+        } else if (q3.flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+            light_lin = pbr_input.lightmap_light * view.exposure;
+        }
+        let light_g = pow(clamp(light_lin, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        let lit_g = q3_srgb_encode(pbr_input.material.base_color.rgb) * light_g
+            + q3_srgb_encode(post_light);
+        pbr_input.material.base_color = vec4<f32>(
+            q3_srgb_decode(clamp(lit_g, vec3<f32>(0.0), vec3<f32>(1.0))),
+            pbr_input.material.base_color.a,
+        );
+    } else if (q3.flags & Q3_FLAG_FULLBRIGHT) != 0u {
         pbr_input.material.base_color = vec4<f32>(
             pbr_input.material.base_color.rgb + post_light,
             pbr_input.material.base_color.a,
         );
+    } else if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+        pbr_input.material.base_color = vec4<f32>(
+            (pbr_input.material.base_color.rgb * vcol.rgb + post_light) * et_unit_light,
+            pbr_input.material.base_color.a,
+        );
     } else {
-        var extra = post_light * et_unit_light;
-        if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
-            let diffuse = pbr_input.material.base_color.rgb * (1.0 - pbr_input.material.metallic);
-            extra += diffuse * vcol.rgb * et_unit_light;
-        }
         pbr_input.material.emissive = vec4<f32>(
-            pbr_input.material.emissive.rgb + extra,
+            pbr_input.material.emissive.rgb + post_light * et_unit_light,
             pbr_input.material.emissive.a,
         );
+    }
+
+    // Framebuffer multipliers (AlphaMode::Multiply): ET ignores texture alpha for filters, and
+    // `GL_ZERO GL_ONE_MINUS_SRC_COLOR` multiplies by `1 - src` in gamma space.
+    if (q3.flags & Q3_FLAG_BASE_INVERT_FILTER) != 0u {
+        let src_gamma = clamp(q3_srgb_encode(pbr_input.material.base_color.rgb), vec3<f32>(0.0), vec3<f32>(1.0));
+        pbr_input.material.base_color = vec4<f32>(
+            q3_srgb_decode(vec3<f32>(1.0) - src_gamma),
+            pbr_input.material.base_color.a,
+        );
+    }
+    if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
+        pbr_input.material.base_color.a = 1.0;
     }
 
     // Alpha mask discard matching Bevy 0.20 `pbr.wesl`.
@@ -426,7 +481,7 @@ fn fragment(
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE)
-    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u && !et_gamma_light {
         out.color = apply_pbr_lighting(pbr_input);
     } else {
         out.color = pbr_input.material.base_color;

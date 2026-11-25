@@ -696,6 +696,9 @@ fn apply_surface_directive(
         "nocompress" | "tesssize" | "entitymergable" | "sunshader" | "foggen" | "fogonly"
         | "light" | "sky" | "backsided" | "cloudparms" | "allowcompress" | "nodynamiclight"
         | "lightmap" => {}
+        // ET:Legacy renderer2 light-shader directives (`legacy_r2_light.shader` in the legacy
+        // mod pak): meaningless to the renderer1 pipeline ETGold follows, accepted silently.
+        "lightfalloffimage" => {}
         other if other.starts_with("q3map_") || other.starts_with("qer_") => {}
         _ => {
             warn_once(
@@ -918,6 +921,15 @@ fn apply_stage_directive(
             }
         }
         "alphamap" | "videomap" => {}
+        // ET:Legacy renderer2 stage directives (`legacy_r2_light.shader` attenuation stages).
+        // `colored` is renderer2's `rgbGen entity` + `alphaGen entity`; the rest only select
+        // texture upload / clamp behaviour and the light attenuation slot.
+        "colored" => {
+            stage.rgb_gen = RgbGen::Entity;
+            stage.alpha_gen = AlphaGen::Entity;
+        }
+        "stage" | "forcehighquality" | "highquality" | "zeroclamp" | "alphazeroclamp"
+        | "edgeclamp" | "uncompressed" | "nopicmip" => {}
         // Stock quirk: a bare image path on its own stage line (lighthouse `models_seamine1`,
         // fueldump_christmas `quotidian.shader`) is treated as `map <path>`.
         _ if stage.map.is_none() && looks_like_image_path(head) => {

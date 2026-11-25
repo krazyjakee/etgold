@@ -24,6 +24,10 @@ use crate::ui::CvarStore;
 
 /// Stock `r_mapOverBrightBits` default.
 pub const DEFAULT_MAP_OVERBRIGHT_BITS: i32 = 2;
+
+/// ET:Legacy renderer1's stock `r_gamma` (`tr_cvars.c`: `"1.3"`). The reference client applies
+/// it through its gamma program even in windowed mode, so matching it is part of the stock look.
+pub const DEFAULT_GAMMA: f32 = 1.3;
 /// Highest supported anisotropy clamp (`r_ext_max_anisotropy`).
 pub const MAX_ANISOTROPY: u16 = 16;
 
@@ -37,7 +41,7 @@ pub const RENDER_CVAR_DEFAULTS: &[(&str, &str)] = &[
     ("r_textureMode", "GL_LINEAR_MIPMAP_LINEAR"),
     ("r_ext_texture_filter_anisotropic", "1"),
     ("r_ext_max_anisotropy", "8"),
-    ("r_gamma", "1.0"),
+    ("r_gamma", "1.3"),
     ("r_intensity", "1"),
     ("r_mapOverBrightBits", "2"),
     // #38 / #66 sky, foliage, flares & coronas
@@ -357,7 +361,7 @@ pub struct BrightnessSettings {
 impl Default for BrightnessSettings {
     fn default() -> Self {
         Self {
-            gamma: 1.0,
+            gamma: DEFAULT_GAMMA,
             intensity: 1.0,
             map_overbright_bits: DEFAULT_MAP_OVERBRIGHT_BITS,
         }
@@ -400,11 +404,14 @@ impl BrightnessSettings {
     /// Post-tonemap-input colour grading reproducing ET's gamma table on linear HDR colour:
     /// display-space `x^(1/gamma)` equals linear-space `x^(1/gamma)`, and `r_intensity` is an
     /// exposure offset of `log2(intensity)` stops.
+    ///
+    /// Bevy's sectional grading follows ASC CDL and applies `pow(x, 1 / section.gamma)`, so the
+    /// section gamma is `r_gamma` itself (passing `1 / r_gamma` darkened the image instead).
     #[must_use]
     pub fn color_grading(&self) -> ColorGrading {
         let c = self.clamped();
         let section = ColorGradingSection {
-            gamma: 1.0 / c.gamma,
+            gamma: c.gamma,
             ..default()
         };
         ColorGrading {
@@ -421,9 +428,10 @@ impl BrightnessSettings {
 
 /// `r_mapOverBrightBits` → linear lightmap scale.
 ///
-/// ET shifts lightmap bytes left by `r_mapOverBrightBits` (no hardware overbright in windowed
-/// mode). ETGold's calibrated linear scale for the stock value `2` is
-/// [`DEFAULT_LIGHTMAP_OVERBRIGHT`]; every bit doubles / halves it.
+/// ET shifts lightmap and vertex-light bytes left by `r_mapOverBrightBits - r_overBrightBits`
+/// (stock `2 - 0`) in gamma space, normalising overflow by colour
+/// ([`super::lighting::lightmap_texel_to_linear_hdr`]). The stock value `2` gives
+/// [`DEFAULT_LIGHTMAP_OVERBRIGHT`] (`x4`); every bit doubles / halves it.
 #[must_use]
 pub fn lightmap_overbright_from_bits(bits: i32) -> f32 {
     let bits = bits.clamp(0, 4);
@@ -529,7 +537,7 @@ impl RenderCvarState {
                 anisotropy: if anisotropic { max_aniso } else { 1 },
             },
             brightness: BrightnessSettings {
-                gamma: f("r_gamma", 1.0),
+                gamma: f("r_gamma", DEFAULT_GAMMA),
                 intensity: f("r_intensity", 1.0),
                 map_overbright_bits: i("r_mapOverBrightBits", DEFAULT_MAP_OVERBRIGHT_BITS),
             }
@@ -771,10 +779,21 @@ mod tests {
             ..BrightnessSettings::default()
         };
         let grading = b.color_grading();
-        assert!((grading.midtones.gamma - 0.5).abs() < 1e-6);
+        // Bevy applies `pow(x, 1 / section.gamma)`: r_gamma 2 must brighten (x^0.5).
+        assert!((grading.midtones.gamma - 2.0).abs() < 1e-6);
+        assert!((grading.shadows.gamma - 2.0).abs() < 1e-6);
         assert!((grading.global.exposure - 1.0).abs() < 1e-6);
         assert!(!b.is_neutral_grading());
-        assert!(BrightnessSettings::default().is_neutral_grading());
+        // Stock ET:Legacy gamma 1.3 is not neutral; gamma 1.0 is.
+        assert!(!BrightnessSettings::default().is_neutral_grading());
+        assert!(
+            BrightnessSettings {
+                gamma: 1.0,
+                ..BrightnessSettings::default()
+            }
+            .is_neutral_grading()
+        );
+        assert!((DEFAULT_LIGHTMAP_OVERBRIGHT - 4.0).abs() < 1e-6);
     }
 
     #[test]
@@ -787,7 +806,7 @@ mod tests {
         );
 
         reg.set("r_picmip", "2").expect("set");
-        reg.set("r_gamma", "1.3").expect("set");
+        reg.set("r_gamma", "1.6").expect("set");
         reg.set("r_textureMode", "GL_LINEAR_MIPMAP_NEAREST")
             .expect("set");
         reg.set("r_ext_texture_filter_anisotropic", "0")
@@ -796,7 +815,7 @@ mod tests {
         reg.set("r_drawfoliage", "5").expect("set");
         let s = RenderCvarState::from_registry(&reg);
         assert_eq!(s.texture.picmip, 2);
-        assert!((s.brightness.gamma - 1.3).abs() < 1e-6);
+        assert!((s.brightness.gamma - 1.6).abs() < 1e-6);
         assert_eq!(s.texture.filter, TextureFilterMode::LinearMipmapNearest);
         assert_eq!(s.texture.anisotropy, 1);
         assert!(s.fast_sky);
