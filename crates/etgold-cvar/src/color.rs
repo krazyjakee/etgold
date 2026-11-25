@@ -1,0 +1,340 @@
+//! Wolfenstein: Enemy Territory / Quake color code parser (`^0`–`^9`, `^a`–`^z`, `^A`–`^Z`, `^^`).
+
+use serde::{Deserialize, Serialize};
+
+/// Canonical Wolfenstein: Enemy Territory RGB color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct EtColor {
+    /// Red channel (`0..=255`).
+    pub r: u8,
+    /// Green channel (`0..=255`).
+    pub g: u8,
+    /// Blue channel (`0..=255`).
+    pub b: u8,
+}
+
+impl EtColor {
+    /// `^0` — Black `(0, 0, 0)`.
+    pub const BLACK: Self = Self::new(0, 0, 0);
+    /// `^1` — Red `(255, 0, 0)`.
+    pub const RED: Self = Self::new(255, 0, 0);
+    /// `^2` — Green `(0, 255, 0)`.
+    pub const GREEN: Self = Self::new(0, 255, 0);
+    /// `^3` — Yellow `(255, 255, 0)`.
+    pub const YELLOW: Self = Self::new(255, 255, 0);
+    /// `^4` — Blue `(0, 0, 255)`.
+    pub const BLUE: Self = Self::new(0, 0, 255);
+    /// `^5` — Cyan `(0, 255, 255)`.
+    pub const CYAN: Self = Self::new(0, 255, 255);
+    /// `^6` — Magenta `(255, 0, 255)`.
+    pub const MAGENTA: Self = Self::new(255, 0, 255);
+    /// `^7` — White `(255, 255, 255)`.
+    pub const WHITE: Self = Self::new(255, 255, 255);
+    /// `^8` — Orange `(255, 128, 0)`.
+    pub const ORANGE: Self = Self::new(255, 128, 0);
+    /// `^9` — Medium Grey `(128, 128, 128)`.
+    pub const GREY: Self = Self::new(128, 128, 128);
+
+    /// Constructs a new RGB color.
+    #[must_use]
+    pub const fn new(r: u8, g: u8, b: u8) -> Self {
+        Self { r, g, b }
+    }
+
+    /// Looks up a color by its 5-bit W:ET palette index (`0..32`, masked with `& 31`).
+    #[must_use]
+    pub const fn from_index(index: u8) -> Self {
+        ET_COLOR_TABLE[(index & 31) as usize]
+    }
+
+    /// Maps the character following `^` to its canonical W:ET color.
+    ///
+    /// Supports `0`–`9`, `:`–`@`, `A`–`Z`, and `a`–`z` using the canonical
+    /// Wolfenstein: Enemy Territory formula `((c - '0') & 31)` so uppercase
+    /// and lowercase letters map identically. Returns `None` for non-color
+    /// characters (such as whitespace, punctuation outside `:`–`@`, or non-ASCII).
+    #[must_use]
+    pub const fn from_code(code: char) -> Option<Self> {
+        if !code.is_ascii() {
+            return None;
+        }
+        let byte = code as u8;
+        match byte {
+            b'0'..=b'@' | b'A'..=b'Z' | b'a'..=b'z' => {
+                let idx = byte.wrapping_sub(b'0') & 31;
+                Some(ET_COLOR_TABLE[idx as usize])
+            }
+            _ => None,
+        }
+    }
+
+    /// Converts this color to normalized floating-point RGB in `0.0..=1.0`.
+    #[must_use]
+    pub fn to_rgb_f32(self) -> [f32; 3] {
+        [
+            f32::from(self.r) / 255.0,
+            f32::from(self.g) / 255.0,
+            f32::from(self.b) / 255.0,
+        ]
+    }
+
+    /// Converts this color to normalized floating-point RGBA with the given alpha.
+    #[must_use]
+    pub fn to_rgba_f32(self, alpha: f32) -> [f32; 4] {
+        let [r, g, b] = self.to_rgb_f32();
+        [r, g, b, alpha]
+    }
+}
+
+impl Default for EtColor {
+    fn default() -> Self {
+        Self::WHITE
+    }
+}
+
+/// Canonical 32-entry Wolfenstein: Enemy Territory color palette (`g_color_table` in `q_math.c`).
+pub const ET_COLOR_TABLE: [EtColor; 32] = [
+    EtColor::new(0, 0, 0),       // 0:  ^0 / ^p / ^P - Black
+    EtColor::new(255, 0, 0),     // 1:  ^1 / ^q / ^Q - Red
+    EtColor::new(0, 255, 0),     // 2:  ^2 / ^r / ^R - Green
+    EtColor::new(255, 255, 0),   // 3:  ^3 / ^s / ^S - Yellow
+    EtColor::new(0, 0, 255),     // 4:  ^4 / ^t / ^T - Blue
+    EtColor::new(0, 255, 255),   // 5:  ^5 / ^u / ^U - Cyan
+    EtColor::new(255, 0, 255),   // 6:  ^6 / ^v / ^V - Magenta
+    EtColor::new(255, 255, 255), // 7:  ^7 / ^w / ^W - White
+    EtColor::new(255, 128, 0),   // 8:  ^8 / ^x / ^X - Orange
+    EtColor::new(128, 128, 128), // 9:  ^9 / ^y / ^Y - Medium Grey
+    EtColor::new(191, 191, 191), // 10: ^: / ^z / ^Z - Light Grey
+    EtColor::new(191, 191, 191), // 11: ^;           - Light Grey
+    EtColor::new(0, 128, 0),     // 12: ^<           - Dark Green
+    EtColor::new(128, 128, 0),   // 13: ^=           - Dark Yellow
+    EtColor::new(0, 0, 128),     // 14: ^>           - Dark Blue
+    EtColor::new(128, 0, 0),     // 15: ^?           - Dark Red
+    EtColor::new(128, 64, 0),    // 16: ^@           - Brown
+    EtColor::new(255, 153, 26),  // 17: ^a / ^A      - Orange-Gold
+    EtColor::new(0, 128, 128),   // 18: ^b / ^B      - Turquoise
+    EtColor::new(128, 0, 128),   // 19: ^c / ^C      - Dark Purple
+    EtColor::new(0, 128, 255),   // 20: ^d / ^D      - Azure Blue
+    EtColor::new(128, 0, 255),   // 21: ^e / ^E      - Violet
+    EtColor::new(51, 153, 204),  // 22: ^f / ^F      - Sky Blue
+    EtColor::new(204, 255, 204), // 23: ^g / ^G      - Mint Green
+    EtColor::new(0, 102, 51),    // 24: ^h / ^H      - Forest Green
+    EtColor::new(255, 0, 51),    // 25: ^i / ^I      - Coral / Crimson
+    EtColor::new(179, 26, 26),   // 26: ^j / ^J      - Maroon
+    EtColor::new(153, 51, 0),    // 27: ^k / ^K      - Rust / Ochre
+    EtColor::new(204, 153, 51),  // 28: ^l / ^L      - Tan / Sand
+    EtColor::new(153, 153, 51),  // 29: ^m / ^M      - Olive Drab
+    EtColor::new(255, 255, 191), // 30: ^n / ^N      - Cream
+    EtColor::new(255, 255, 128), // 31: ^o / ^O      - Pale Yellow
+];
+
+/// A contiguous run of text sharing the same [`EtColor`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColorSpan {
+    /// Foreground color of this span.
+    pub color: EtColor,
+    /// Text content with color escape codes stripped and `^^` unescaped to `^`.
+    pub text: String,
+}
+
+impl ColorSpan {
+    /// Constructs a new `ColorSpan`.
+    #[must_use]
+    pub fn new(color: EtColor, text: impl Into<String>) -> Self {
+        Self {
+            color,
+            text: text.into(),
+        }
+    }
+}
+
+/// Parses a Quake / W:ET color-coded string into colored text spans.
+///
+/// - Initial color defaults to [`EtColor::WHITE`].
+/// - `^0`–`^9`, `^a`–`^z`, `^A`–`^Z` (and `^:`–`^@`) switch the active color.
+/// - `^^` produces a literal `^` character in the current color.
+/// - Adjacent text with the same resolved color is coalesced into one span.
+/// - Empty spans are never emitted.
+#[must_use]
+pub fn parse_color_spans(input: &str) -> Vec<ColorSpan> {
+    let mut spans = Vec::new();
+    let mut current_color = EtColor::WHITE;
+    let mut current_text = String::new();
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '^' {
+            match chars.peek().copied() {
+                Some('^') => {
+                    chars.next();
+                    current_text.push('^');
+                }
+                Some(code) => {
+                    if let Some(new_color) = EtColor::from_code(code) {
+                        chars.next();
+                        if new_color != current_color {
+                            if !current_text.is_empty() {
+                                spans.push(ColorSpan {
+                                    color: current_color,
+                                    text: std::mem::take(&mut current_text),
+                                });
+                            }
+                            current_color = new_color;
+                        }
+                    } else {
+                        current_text.push('^');
+                    }
+                }
+                None => {
+                    current_text.push('^');
+                }
+            }
+        } else {
+            current_text.push(ch);
+        }
+    }
+
+    if !current_text.is_empty() {
+        spans.push(ColorSpan {
+            color: current_color,
+            text: current_text,
+        });
+    }
+
+    spans
+}
+
+/// Removes all Quake / W:ET color escape sequences from `input`, unescaping `^^` to `^`.
+#[must_use]
+pub fn strip_colors(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if ch == '^' {
+            match chars.peek().copied() {
+                Some('^') => {
+                    chars.next();
+                    out.push('^');
+                }
+                Some(code) if EtColor::from_code(code).is_some() => {
+                    chars.next();
+                }
+                _ => {
+                    out.push('^');
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_et_colors_and_case_insensitivity() {
+        assert_eq!(EtColor::from_code('0'), Some(EtColor::BLACK));
+        assert_eq!(EtColor::from_code('1'), Some(EtColor::RED));
+        assert_eq!(EtColor::from_code('2'), Some(EtColor::GREEN));
+        assert_eq!(EtColor::from_code('3'), Some(EtColor::YELLOW));
+        assert_eq!(EtColor::from_code('4'), Some(EtColor::BLUE));
+        assert_eq!(EtColor::from_code('5'), Some(EtColor::CYAN));
+        assert_eq!(EtColor::from_code('6'), Some(EtColor::MAGENTA));
+        assert_eq!(EtColor::from_code('7'), Some(EtColor::WHITE));
+        assert_eq!(EtColor::from_code('8'), Some(EtColor::ORANGE));
+        assert_eq!(EtColor::from_code('9'), Some(EtColor::GREY));
+
+        // Lowercase and uppercase letters must map identically for all a..=z.
+        for lower in 'a'..='z' {
+            let upper = lower.to_ascii_uppercase();
+            let c_lower = EtColor::from_code(lower);
+            let c_upper = EtColor::from_code(upper);
+            assert!(c_lower.is_some(), "expected color for ^{lower}");
+            assert_eq!(c_lower, c_upper, "case mismatch for ^{lower}/^{upper}");
+        }
+
+        // Canonical wrap-around: ^p == ^0 (Black), ^q == ^1 (Red), ^w == ^7 (White).
+        assert_eq!(EtColor::from_code('p'), Some(EtColor::BLACK));
+        assert_eq!(EtColor::from_code('Q'), Some(EtColor::RED));
+        assert_eq!(EtColor::from_code('w'), Some(EtColor::WHITE));
+        assert_eq!(EtColor::from_code('a'), Some(EtColor::new(255, 153, 26)));
+        assert_eq!(EtColor::from_code('d'), Some(EtColor::new(0, 128, 255)));
+
+        // Non-color characters return None.
+        assert_eq!(EtColor::from_code(' '), None);
+        assert_eq!(EtColor::from_code('!'), None);
+        assert_eq!(EtColor::from_code('^'), None);
+        assert_eq!(EtColor::from_code('é'), None);
+    }
+
+    #[test]
+    fn parse_spans_basic_and_coalescing() {
+        let spans = parse_color_spans("^1Axis ^7vs ^4Allies");
+        assert_eq!(
+            spans,
+            vec![
+                ColorSpan::new(EtColor::RED, "Axis "),
+                ColorSpan::new(EtColor::WHITE, "vs "),
+                ColorSpan::new(EtColor::BLUE, "Allies"),
+            ]
+        );
+
+        // Consecutive color codes do not produce empty spans.
+        let spans = parse_color_spans("^1^2^3Gold");
+        assert_eq!(spans, vec![ColorSpan::new(EtColor::YELLOW, "Gold")]);
+
+        // Equivalent colors (^1 and ^q are both Red) coalesce cleanly.
+        let spans = parse_color_spans("^1Red^qStillRed");
+        assert_eq!(spans, vec![ColorSpan::new(EtColor::RED, "RedStillRed")]);
+
+        assert!(parse_color_spans("").is_empty());
+        assert!(parse_color_spans("^1^2").is_empty());
+    }
+
+    #[test]
+    fn caret_escaping_and_edge_cases() {
+        assert_eq!(
+            parse_color_spans("^1a^^1b"),
+            vec![ColorSpan::new(EtColor::RED, "a^1b")]
+        );
+        assert_eq!(strip_colors("^1a^^1b"), "a^1b");
+
+        assert_eq!(
+            parse_color_spans("^^^2Green"),
+            vec![
+                ColorSpan::new(EtColor::WHITE, "^"),
+                ColorSpan::new(EtColor::GREEN, "Green"),
+            ]
+        );
+        assert_eq!(strip_colors("^^^2Green"), "^Green");
+
+        // Trailing lone caret and unknown escape remain literal.
+        assert_eq!(strip_colors("trail^"), "trail^");
+        assert_eq!(strip_colors("^!literal"), "^!literal");
+        assert_eq!(strip_colors("^^^^"), "^^");
+    }
+
+    #[test]
+    fn strip_colors_matches_joined_spans() {
+        let samples = [
+            "",
+            "Plain text",
+            "^1[^7ET^4Gold^1] ^aPlayer^^99^7: ^2Hello^!",
+            "^0^1^2^3^4^5^6^7^8^9^a^A^z^Z^",
+            "UTF-8 ^3日本語^7テスト^^",
+        ];
+
+        for sample in samples {
+            let joined: String = parse_color_spans(sample)
+                .into_iter()
+                .map(|s| s.text)
+                .collect();
+            assert_eq!(strip_colors(sample), joined);
+        }
+    }
+}
