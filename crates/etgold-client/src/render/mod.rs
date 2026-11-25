@@ -20,6 +20,7 @@ pub mod image_quality;
 pub mod lighting;
 pub mod material;
 pub mod models;
+pub mod multiview;
 pub mod overhead;
 pub mod presets;
 pub mod shader_remap;

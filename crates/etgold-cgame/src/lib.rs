@@ -10,8 +10,10 @@ pub mod events;
 pub mod interp;
 pub mod items;
 pub mod locations;
+pub mod multiview;
 pub mod objectives;
 pub mod predict;
+pub mod shoutcast;
 pub mod state;
 pub mod view;
 pub mod weapons;
@@ -51,6 +53,7 @@ pub use locations::{
     LOC_SHOWDISTANCE, LOC_TCHAT, LOC_VCHAT, LocationGrid, MapCoords, MapLocation, MapLocations,
     parse_location_file,
 };
+pub use multiview::{CastInfo, MultiviewState, MvClientInfo, MvWindowLayout, mv_client_list};
 pub use objectives::{
     ActiveVote, CS_FIRETEAMS, CS_GAME_VERSION, CS_INTERMISSION, CS_LEVEL_START_TIME,
     CS_MAIN_ALLIES_OBJECTIVE, CS_MAIN_AXIS_OBJECTIVE, CS_MESSAGE, CS_MODELS, CS_MOTD,

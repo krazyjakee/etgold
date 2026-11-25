@@ -28,6 +28,7 @@ pub mod popups;
 pub mod quickmessage;
 pub mod scoreboard;
 pub mod settings;
+pub mod shoutcaster;
 pub mod spectator;
 pub mod state;
 pub mod stats;
@@ -72,6 +73,7 @@ impl Plugin for EtUiPlugin {
         app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
         app.add_plugins(quickmessage::QuickMessagePlugin);
         app.add_plugins(spectator::SpectatorHudPlugin);
+        app.add_plugins((shoutcaster::ShoutcasterPlugin, crate::render::multiview::MultiviewPlugin));
         app.add_plugins(hazards::EnvAwarenessPlugin);
         app.add_plugins((
             browser::BrowserUiPlugin,
