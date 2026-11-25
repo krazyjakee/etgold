@@ -15,6 +15,7 @@ pub mod menu_backdrop;
 pub mod quickmessage;
 pub mod scoreboard;
 pub mod settings;
+pub mod spectator;
 pub mod state;
 pub mod theme;
 pub mod vfs_assets;
@@ -56,6 +57,7 @@ impl Plugin for EtUiPlugin {
         app.add_plugins(connection::ConnectionUiPlugin);
         app.add_plugins((credits::CreditsUiPlugin, irc::IrcUiPlugin));
         app.add_plugins(quickmessage::QuickMessagePlugin);
+        app.add_plugins(spectator::SpectatorHudPlugin);
         app.add_plugins((
             browser::BrowserUiPlugin,
             ingame_menu::IngameMenuPlugin,

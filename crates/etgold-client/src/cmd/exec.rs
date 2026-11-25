@@ -50,6 +50,13 @@ pub const LOCAL_COMMANDS: &[(&str, &str)] = &[
     ("weapnext", "Selects the next weapon."),
     ("weapprev", "Selects the previous weapon."),
     ("weapalt", "Switches to the alternate weapon mode."),
+    ("weapon", "Selects a weapon bank: weapon <bank>"),
+    ("weapnextinbank", "Selects the next weapon in the current bank."),
+    ("weapprevinbank", "Selects the previous weapon in the current bank."),
+    ("weaplastused", "Switches back to the last used weapon."),
+    ("zoomin", "Zooms the sniper scope in."),
+    ("zoomout", "Zooms the sniper scope out."),
+    ("spechelp", "Toggles the spectator key help."),
     (
         "screenshot",
         "Saves a screenshot: screenshot [silent|levelshot|<name>]",

@@ -11,6 +11,7 @@ use bevy_hanabi::{
 use serde::{Deserialize, Serialize};
 
 use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
+use crate::vfx::gore::GoreSettings;
 use crate::vfx::lights::{
     CombatLightKind, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
     SpawnCombatLightEvent,
@@ -244,6 +245,12 @@ pub struct ShellCasingPhysics {
 /// Marker component for tracer streak meshes.
 #[derive(Component, Debug, Clone, Copy)]
 pub struct TracerBeam;
+
+/// Tracer streak velocity (`cg_tracerSpeed` along the bullet path).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct TracerFlight {
+    pub velocity: Vec3,
+}
 
 /// Startup system registering all `bevy_hanabi` [`EffectAsset`] presets and helper meshes.
 pub fn init_vfx_presets(
@@ -569,7 +576,9 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     mut decal_writer: MessageWriter<SpawnDecalEvent>,
+    gore: Option<Res<GoreSettings>>,
 ) {
+    let gore = gore.map(|g| *g).unwrap_or_default();
     let Some(presets) = presets else {
         // Drain messages even before startup presets exist so nothing piles up.
         events.clear();
@@ -671,6 +680,9 @@ pub fn handle_spawn_vfx_events(
                 });
             }
             SpawnVfxEvent::ShellCasing { pos, vel } => {
+                let Some(lifetime) = gore.brass_lifetime_secs() else {
+                    continue;
+                };
                 if *quality == VfxQuality::Classic {
                     continue;
                 }
@@ -682,7 +694,9 @@ pub fn handle_spawn_vfx_events(
                         velocity: *vel,
                         angular_velocity: Vec3::new(14.0, 9.0, 18.0),
                     },
-                    EphemeralVfx { remaining_sec: 1.4 },
+                    EphemeralVfx {
+                        remaining_sec: lifetime,
+                    },
                 ));
             }
             SpawnVfxEvent::SmokePlume {
@@ -708,7 +722,14 @@ pub fn handle_spawn_vfx_events(
                     continue;
                 }
                 let dir = delta / length;
-                let midpoint = (*start + *end) * 0.5;
+                // `CG_SpawnTracer`: a `cg_tracerLength` streak flying at `cg_tracerSpeed`;
+                // paths too short for a streak keep the instant full-length beam.
+                let (streak, flight_sec, velocity) = match gore.tracer_flight(length) {
+                    Some((streak, secs)) => (streak, secs, dir * gore.tracer_speed),
+                    None => (length, 0.05, Vec3::ZERO),
+                };
+                let midpoint = *start + dir * (streak * 0.5);
+                let width = (gore.tracer_width / 0.8).max(0.05);
                 let rot = Quat::from_rotation_arc(Vec3::Z, dir);
                 let linear = color.to_linear();
                 let mat = materials.add(StandardMaterial {
@@ -728,10 +749,11 @@ pub fn handle_spawn_vfx_events(
                     MeshMaterial3d(mat),
                     Transform::from_translation(midpoint)
                         .with_rotation(rot)
-                        .with_scale(Vec3::new(1.0, 1.0, length)),
+                        .with_scale(Vec3::new(width, width, streak)),
                     TracerBeam,
+                    TracerFlight { velocity },
                     EphemeralVfx {
-                        remaining_sec: 0.05,
+                        remaining_sec: flight_sec,
                     },
                 ));
             }
@@ -751,6 +773,14 @@ pub fn tick_ephemeral_vfx(
         if vfx.remaining_sec <= 0.0 {
             commands.entity(entity).despawn();
         }
+    }
+}
+
+/// Moves tracer streaks along their bullet path.
+pub fn tick_tracers(time: Res<Time>, mut query: Query<(&mut Transform, &TracerFlight)>) {
+    let dt = time.delta_secs();
+    for (mut transform, flight) in &mut query {
+        transform.translation += flight.velocity * dt;
     }
 }
 

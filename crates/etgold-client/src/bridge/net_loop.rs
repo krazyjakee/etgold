@@ -17,6 +17,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use etgold_cgame::{
     CGameFrameInput, CGameModule, CGameOutput, ClientEngineApi,
     DecalKind as CgDecalKind, VfxKind, events::et_events_base,
@@ -35,7 +36,8 @@ use super::download::{missing_downloads, missing_pak_names, referenced_paks};
 use super::viewmodels;
 use crate::ui::connection::{ConnectionUiState, classify_drop};
 use crate::audio::{PlaySoundEvent, et_pos_to_bevy};
-use crate::input::InputState;
+use crate::input::{ConsoleCommandEvent, InputState};
+use crate::vfx::gore::GoreSettings;
 use crate::render::{LoadMapRequest, LoadedMapAssets};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
@@ -635,17 +637,24 @@ pub fn finish_loading_system(
 }
 
 /// `PostUpdate`: server clock, usercmd, packet pacing and the cgame frame.
+#[allow(clippy::too_many_arguments)]
 pub fn net_frame_system(
     time: Res<Time<Real>>,
-    cvars: Res<CvarStore>,
-    input: Res<InputState>,
+    mut cvars: ResMut<CvarStore>,
+    mut input: ResMut<InputState>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     mut session: ResMut<ClientGameSession>,
     mut console: MessageWriter<ConsolePrintEvent>,
+    mut cbuf: MessageWriter<ConsoleCommandEvent>,
     mut frame: ResMut<LiveFrame>,
 ) {
     frame.active = false;
     frame.interrupted = false;
     frame.output = CGameOutput::default();
+    // `cl.cgameSensitivity` only applies while the cgame runs.
+    if input.cgame_sensitivity != 1.0 {
+        input.cgame_sensitivity = 1.0;
+    }
 
     let session = &mut *session;
     let Some(net) = session.net.as_mut() else {
@@ -679,11 +688,8 @@ pub fn net_frame_system(
     if cgame_running && let Some(server_time) = cg_time {
         let mut cmd = input.last_user_cmd;
         cmd.server_time = server_time;
-        if cmd.weapon == 0
-            && let Some(snap) = session.cgame.interpolator.snap()
-        {
-            cmd.weapon = u8::try_from(snap.player_state.weapon).unwrap_or(0);
-        }
+        // `trap_SetUserCmdValue`: the cgame owns `usercmd_t.weapon` (`cg.weaponSelect`).
+        cmd.weapon = session.cgame.user_cmd_value().weapon;
         net.push_usercmd(cmd);
         session.cgame.push_usercmd(cmd);
     }
@@ -726,6 +732,25 @@ pub fn net_frame_system(
         look_delta_deg: look_delta,
         base_fov_deg: cvars.0.get_f32("cg_fov").unwrap_or(90.0),
     };
+    // `cgs.glconfig.vidWidth/Height` for the Hor+ FOV, then `CG_UpdateCvars`.
+    if let Ok(window) = windows.single() {
+        session.cgame.set_viewport(
+            window.physical_width() as f32,
+            window.physical_height() as f32,
+        );
+    }
+    let uinfo = {
+        let reg = &cvars.0;
+        session
+            .cgame
+            .update_cvars(&|name: &str| reg.get(name).map(|c| c.value().to_owned()))
+    };
+    if let Some(uinfo) = uinfo
+        && let Err(err) = cvars.0.force_set("cg_uinfo", &uinfo)
+    {
+        debug!(%err, "failed to store cg_uinfo");
+    }
+
     let mut out = std::mem::take(&mut session.link.pending_output);
     match session.cgame.tick_frame(&clipmap, frame_input) {
         Ok(frame_out) => out.extend(frame_out),
@@ -736,6 +761,11 @@ pub fn net_frame_system(
             warn!(%err, "failed to queue cgame client command");
         }
     }
+    // `trap_SendConsoleCommand` (`+reload` / `-reload`, `-zoom`, `+prone`, `followprev`).
+    for command in out.console_commands.drain(..) {
+        cbuf.write(ConsoleCommandEvent(command));
+    }
+    input.cgame_sensitivity = session.cgame.user_cmd_value().sensitivity;
 
     frame.active = true;
     frame.cg_time_ms = cg_time;
@@ -754,11 +784,14 @@ pub fn route_cgame_output_system(
     mut sounds: MessageWriter<PlaySoundEvent>,
     mut vfx: MessageWriter<SpawnVfxEvent>,
     mut decals: MessageWriter<SpawnDecalEvent>,
+    gore: Option<Res<GoreSettings>>,
+    mut rng: Local<u32>,
 ) {
     if !frame.active {
         return;
     }
     let out = &frame.output;
+    let gore = gore.map(|g| *g).unwrap_or_default();
 
     for line in viewmodels::apply_cgame_feeds(&mut hud, out) {
         print_console(&mut console, &line);
@@ -772,6 +805,9 @@ pub fn route_cgame_output_system(
     }
 
     for ev in &out.vfx {
+        if !cgame_vfx_allowed(ev.kind, &gore, next_roll(&mut rng)) {
+            continue;
+        }
         let pos = et_pos_to_bevy(ev.origin);
         let dir = et_dir_to_bevy(ev.direction_or_end);
         let radius = if ev.scale > 1.0 { ev.scale } else { 64.0 };
@@ -838,11 +874,56 @@ pub fn route_cgame_output_system(
     }
 }
 
+/// Whether the `cg_gibs` / `cg_showblood` / `cg_bloodPuff` / `cg_tracers` / `cg_tracerChance` /
+/// `cg_brassTime` cvars let a cgame effect spawn; `roll` is uniform in `0.0..1.0`.
+#[must_use]
+pub fn cgame_vfx_allowed(kind: VfxKind, gore: &GoreSettings, roll: f32) -> bool {
+    match kind {
+        VfxKind::Gibs => gore.gibs_enabled(),
+        VfxKind::BloodImpact => gore.blood_puff_enabled(),
+        VfxKind::BulletTracer => gore.tracer_allowed(roll),
+        VfxKind::BrassEject => gore.brass_lifetime_secs().is_some(),
+        _ => true,
+    }
+}
+
+/// Xorshift roll in `0.0..1.0` (`random()` for `cg_tracerChance`).
+fn next_roll(state: &mut u32) -> f32 {
+    let mut x = if *state == 0 { 0x9E37_79B9 } else { *state };
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    *state = x;
+    (x >> 8) as f32 / (1u32 << 24) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use super::*;
+
+    #[test]
+    fn gore_cvars_gate_cgame_effects() {
+        let mut gore = GoreSettings::default();
+        assert!(cgame_vfx_allowed(VfxKind::Gibs, &gore, 0.0));
+        assert!(cgame_vfx_allowed(VfxKind::BulletTracer, &gore, 0.3));
+        assert!(!cgame_vfx_allowed(VfxKind::BulletTracer, &gore, 0.5));
+        gore.gibs = false;
+        gore.brass_time_ms = 0;
+        gore.tracers = 0;
+        assert!(!cgame_vfx_allowed(VfxKind::Gibs, &gore, 0.0));
+        assert!(!cgame_vfx_allowed(VfxKind::BrassEject, &gore, 0.0));
+        assert!(!cgame_vfx_allowed(VfxKind::BulletTracer, &gore, 0.0));
+        assert!(cgame_vfx_allowed(VfxKind::RailTrail, &gore, 0.99));
+        assert!(cgame_vfx_allowed(VfxKind::Explosion, &gore, 0.99));
+
+        let mut state = 0;
+        for _ in 0..1000 {
+            let r = next_roll(&mut state);
+            assert!((0.0..1.0).contains(&r));
+        }
+    }
 
     #[test]
     fn packet_pacing_follows_cl_ready_to_send_packet() {
