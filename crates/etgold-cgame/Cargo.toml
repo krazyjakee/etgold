@@ -1,9 +1,12 @@
 [package]
 name = "etgold-cgame"
+description = "Pure-Rust Wolfenstein: Enemy Territory client game logic (etmain & ET:Legacy) for ETGold"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme.workspace = true
 
 [lints]
 workspace = true

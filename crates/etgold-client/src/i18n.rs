@@ -29,6 +29,8 @@ pub const DEFAULT_LANGUAGE: &str = "en";
 pub const BUILTIN_CATALOGS: &[(&str, &str)] = &[
     ("de", include_str!("../assets/locale/client/de.po")),
     ("fr", include_str!("../assets/locale/client/fr.po")),
+    ("es", include_str!("../assets/locale/client/es.po")),
+    ("pl", include_str!("../assets/locale/client/pl.po")),
 ];
 
 /// Human-readable names for the language selector.

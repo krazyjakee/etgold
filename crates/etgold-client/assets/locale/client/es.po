@@ -1,0 +1,128 @@
+# ETGold client UI - Spanish (cl_lang es).
+msgid ""
+msgstr ""
+"Project-Id-Version: ETGold\n"
+"Language: es\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgid "WELCOME"
+msgstr "BIENVENIDO"
+
+msgid "PLAY"
+msgstr "JUGAR"
+
+msgid "EXPLORE MAP"
+msgstr "EXPLORAR MAPA"
+
+msgid "REPLAYS"
+msgstr "REPETICIONES"
+
+msgid "OPTIONS"
+msgstr "OPCIONES"
+
+msgid "PROFILE"
+msgstr "PERFIL"
+
+msgid "EXIT"
+msgstr "SALIR"
+
+msgid "BACK"
+msgstr "ATRÁS"
+
+msgid "PLAY ONLINE — SERVER BROWSER"
+msgstr "JUGAR EN LÍNEA — BUSCADOR DE SERVIDORES"
+
+msgid "LOCAL MAP EXPLORER (IN-GAME)"
+msgstr "EXPLORADOR LOCAL DE MAPAS (EN JUEGO)"
+
+msgid "SETTINGS & ETCONFIG.CFG IMPORT"
+msgstr "AJUSTES E IMPORTAR ETCONFIG.CFG"
+
+msgid "DROP-DOWN CONSOLE (~)"
+msgstr "CONSOLA DESPLEGABLE (~)"
+
+msgid "QUIT TO DESKTOP"
+msgstr "SALIR AL ESCRITORIO"
+
+msgid "CREDITS"
+msgstr "CRÉDITOS"
+
+msgid "CHANGELOG"
+msgstr "CAMBIOS"
+
+msgid "IRC CHAT"
+msgstr "CHAT IRC"
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Close"
+msgstr "Cerrar"
+
+msgid "Connect"
+msgstr "Conectar"
+
+msgid "Disconnect"
+msgstr "Desconectar"
+
+msgid "Send"
+msgstr "Enviar"
+
+msgid "Not connected."
+msgstr "No conectado."
+
+msgid "Server"
+msgstr "Servidor"
+
+msgid "Channel"
+msgstr "Canal"
+
+msgid "Nickname"
+msgstr "Apodo"
+
+msgid "%d new message"
+msgid_plural "%d new messages"
+msgstr[0] "%d mensaje nuevo"
+msgstr[1] "%d mensajes nuevos"
+
+msgid "UPDATE AVAILABLE"
+msgstr "ACTUALIZACIÓN DISPONIBLE"
+
+msgid "ETGold %s is available (you are running %s)."
+msgstr "ETGold %s está disponible (tienes instalada la versión %s)."
+
+msgid "Open release page"
+msgstr "Abrir página de lanzamientos"
+
+msgid "Dismiss"
+msgstr "Descartar"
+
+msgid "Message of the day"
+msgstr "Mensaje del día"
+
+msgid "ETGOLD CRASHED LAST TIME"
+msgstr "ETGOLD SE CERRÓ INESPERADAMENTE"
+
+msgid "Use safe settings"
+msgstr "Usar ajustes seguros"
+
+msgid "Keep my settings"
+msgstr "Mantener mis ajustes"
+
+msgid "A crash report was saved to:"
+msgstr "Se guardó un informe de fallo en:"
+
+msgid "Open folder"
+msgstr "Abrir carpeta"
+
+msgid "Programming"
+msgstr "Programación"
+
+msgid "Based on"
+msgstr "Basado en"
+
+msgid "Special thanks"
+msgstr "Agradecimientos especiales"

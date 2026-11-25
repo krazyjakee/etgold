@@ -1315,7 +1315,14 @@ fn tests_and_scripts_isolate_fs_homepath() {
             if active.contains("fs_homepath") {
                 has_homepath = true;
             }
-            if active.contains(".etgold") {
+            // Flag references to the user's home `.etgold` directory (e.g. `~/.etgold`,
+            // `$HOME/.etgold`), without false-positiving on reverse-DNS AppStream IDs like
+            // `com.cattrall.etgold.metainfo.xml`.
+            let touches_home_etgold = active.contains("/.etgold")
+                || active.contains("~/.etgold")
+                || active.contains("\".etgold")
+                || active.contains("'.etgold");
+            if touches_home_etgold {
                 violations.push(format!(
                     "{rel}:{}: touches user .etgold path: {active}",
                     idx + 1

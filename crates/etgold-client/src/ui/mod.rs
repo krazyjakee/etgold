@@ -2,6 +2,8 @@
 //! Fireteams, Server Browser & Download Modal, Drop-Down Console & Dev Tools, Settings UI &
 //! `etconfig.cfg` Importer, and First-Launch Data Wizard (Issues #18, #31, #32, #33, #34).
 
+pub mod asset_downloader;
+pub mod brand;
 pub mod browser;
 pub mod chat;
 pub mod command_map;
@@ -125,7 +127,9 @@ impl Plugin for EtUiPlugin {
             .add_systems(
                 Update,
                 (
+                    brand::set_primary_window_icon_system,
                     dispatch_ui_console_commands_system.after(CmdSystems::Execute),
+                    coordinate_frontend_modals_system.after(dispatch_ui_console_commands_system),
                     sync_gameplay_input_capture_system,
                     ingame_menu::release_gameplay_input_system
                         .after(sync_gameplay_input_capture_system)
@@ -134,6 +138,10 @@ impl Plugin for EtUiPlugin {
                     hud::handle_hud_interactive_input_system,
                     settings::capture_keybind_remap_system,
                 ),
+            )
+            .add_systems(
+                OnExit(UiScreen::MainMenu),
+                close_main_menu_modals_on_exit_system,
             )
             .add_systems(
                 Update,
@@ -155,6 +163,7 @@ impl Plugin for EtUiPlugin {
                 EguiPrimaryContextPass,
                 (
                     apply_et_theme_once_system,
+                    brand::render_branded_fallback_backdrop_system,
                     wizard::render_first_launch_wizard_system,
                     browser::render_main_menu_and_browser_system,
                     hud::render_map_explorer_overlay_system,
@@ -307,15 +316,188 @@ fn dispatch_ui_console_commands_system(
     }
 }
 
+/// Snapshot of which centered front-end modals were open on the previous frame.
+#[derive(Default, Clone, Copy)]
+struct FrontendModalSnapshot {
+    settings: bool,
+    map_explorer: bool,
+    profiles: bool,
+    demos: bool,
+    credits: bool,
+    changelog: bool,
+    irc: bool,
+}
+
+/// Ensures at most one centered front-end modal is open at a time on `UiScreen::MainMenu` so
+/// Options, Explore Map, Profiles, Replays, Credits, Changelog, and IRC Chat never stack on top
+/// of each other.
+#[allow(clippy::too_many_arguments)]
+fn coordinate_frontend_modals_system(
+    screen: Res<State<UiScreen>>,
+    mut overlays: ResMut<UiOverlays>,
+    mut map_explorer: Option<ResMut<MapExplorerState>>,
+    mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
+    mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
+    mut credits: Option<ResMut<credits::CreditsUiState>>,
+    mut irc: Option<ResMut<crate::irc::IrcClient>>,
+    mut prev: Local<FrontendModalSnapshot>,
+) {
+    if *screen.get() != UiScreen::MainMenu {
+        *prev = FrontendModalSnapshot::default();
+        return;
+    }
+
+    let cur = FrontendModalSnapshot {
+        settings: overlays.show_settings,
+        map_explorer: map_explorer.as_deref().is_some_and(|m| m.open),
+        profiles: profiles.as_deref().is_some_and(|p| p.open),
+        demos: demos.as_deref().is_some_and(|d| d.show_browser),
+        credits: credits.as_deref().is_some_and(|c| c.show_credits),
+        changelog: credits.as_deref().is_some_and(|c| c.show_changelog),
+        irc: irc.as_deref().is_some_and(|i| i.show_pane),
+    };
+
+    let open_count = usize::from(cur.settings)
+        + usize::from(cur.map_explorer)
+        + usize::from(cur.profiles)
+        + usize::from(cur.demos)
+        + usize::from(cur.credits)
+        + usize::from(cur.changelog)
+        + usize::from(cur.irc);
+
+    if open_count > 1 {
+        // Keep whichever modal was newly opened this frame (preferring the newest trigger).
+        let keep = if cur.settings && !prev.settings {
+            0
+        } else if cur.map_explorer && !prev.map_explorer {
+            1
+        } else if cur.profiles && !prev.profiles {
+            2
+        } else if cur.demos && !prev.demos {
+            3
+        } else if cur.credits && !prev.credits {
+            4
+        } else if cur.changelog && !prev.changelog {
+            5
+        } else if cur.irc && !prev.irc {
+            6
+        } else if cur.settings {
+            0
+        } else if cur.map_explorer {
+            1
+        } else if cur.profiles {
+            2
+        } else if cur.demos {
+            3
+        } else if cur.credits {
+            4
+        } else if cur.changelog {
+            5
+        } else {
+            6
+        };
+
+        if keep != 0 {
+            overlays.show_settings = false;
+        }
+        if keep != 1
+            && let Some(m) = map_explorer.as_deref_mut()
+        {
+            m.close_modal();
+        }
+        if keep != 2
+            && let Some(p) = profiles.as_deref_mut()
+        {
+            p.open = false;
+        }
+        if keep != 3
+            && let Some(d) = demos.as_deref_mut()
+        {
+            d.show_browser = false;
+        }
+        if let Some(c) = credits.as_deref_mut() {
+            if keep != 4 {
+                c.show_credits = false;
+            }
+            if keep != 5 {
+                c.show_changelog = false;
+            }
+        }
+        if keep != 6
+            && let Some(i) = irc.as_deref_mut()
+        {
+            i.show_pane = false;
+        }
+    }
+
+    *prev = FrontendModalSnapshot {
+        settings: overlays.show_settings,
+        map_explorer: map_explorer.as_deref().is_some_and(|m| m.open),
+        profiles: profiles.as_deref().is_some_and(|p| p.open),
+        demos: demos.as_deref().is_some_and(|d| d.show_browser),
+        credits: credits.as_deref().is_some_and(|c| c.show_credits),
+        changelog: credits.as_deref().is_some_and(|c| c.show_changelog),
+        irc: irc.as_deref().is_some_and(|i| i.show_pane),
+    };
+}
+
+/// Closes Main Menu centered modals when transitioning away from `UiScreen::MainMenu` (e.g., to
+/// the Server Browser or InGame) so they never linger over the next screen.
+fn close_main_menu_modals_on_exit_system(
+    mut overlays: ResMut<UiOverlays>,
+    mut map_explorer: Option<ResMut<MapExplorerState>>,
+    mut profiles: Option<ResMut<crate::profile::ProfileManagerState>>,
+    mut demos: Option<ResMut<crate::demo_play::DemoUiState>>,
+    mut credits: Option<ResMut<credits::CreditsUiState>>,
+    mut irc: Option<ResMut<crate::irc::IrcClient>>,
+) {
+    overlays.show_settings = false;
+    if let Some(m) = map_explorer.as_deref_mut() {
+        m.close_modal();
+    }
+    if let Some(p) = profiles.as_deref_mut() {
+        p.open = false;
+    }
+    if let Some(d) = demos.as_deref_mut() {
+        d.show_browser = false;
+    }
+    if let Some(c) = credits.as_deref_mut() {
+        c.show_credits = false;
+        c.show_changelog = false;
+    }
+    if let Some(i) = irc.as_deref_mut() {
+        i.show_pane = false;
+    }
+}
+
 /// Synchronizes [`InputState::capture_gameplay_input`] and [`InputSettings`] from UI focus and cvars.
+#[allow(clippy::too_many_arguments)]
 fn sync_gameplay_input_capture_system(
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
     cvars: Res<CvarStore>,
+    profiles: Option<Res<crate::profile::ProfileManagerState>>,
+    demos: Option<Res<crate::demo_play::DemoUiState>>,
+    credits: Option<Res<credits::CreditsUiState>>,
+    irc: Option<Res<crate::irc::IrcClient>>,
+    connection: Option<Res<connection::ConnectionUiState>>,
+    video: Option<Res<video::VideoState>>,
     mut input_state: ResMut<InputState>,
     mut input_settings: ResMut<InputSettings>,
 ) {
-    let gameplay_active = *screen.get() == UiScreen::InGame && !overlays.captures_cursor_or_keys();
+    let extra_modal_open = profiles
+        .as_deref()
+        .is_some_and(|p| p.open || p.initial_create.is_some())
+        || demos.as_deref().is_some_and(|d| d.show_browser)
+        || credits
+            .as_deref()
+            .is_some_and(|c| c.show_credits || c.show_changelog)
+        || irc.as_deref().is_some_and(|i| i.show_pane)
+        || connection.as_deref().is_some_and(|c| c.dialog.is_some())
+        || video.as_deref().is_some_and(|v| v.pending.is_some());
+    let gameplay_active = *screen.get() == UiScreen::InGame
+        && !overlays.captures_cursor_or_keys()
+        && !extra_modal_open;
     input_state.capture_gameplay_input = gameplay_active;
     input_state.talking = overlays.show_chat_input;
 

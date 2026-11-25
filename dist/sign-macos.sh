@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Package, Developer-ID sign, notarize (`notarytool`), staple, and verify a
-# macOS ETGold.app bundle + DMG, adapted from daccord's fail-closed macOS release flow.
+# macOS ETGold.app bundle + styled DMG, adapted from daccord's fail-closed macOS release flow.
 #
 # Usage:
 #   dist/sign-macos.sh <binary_path> <app_version> <output_dmg>
@@ -15,6 +15,8 @@ APP_VERSION="${2:?missing app_version}"
 DMG_OUTPUT="${3:?missing output_dmg}"
 BUNDLE_ID="${APP_BUNDLE_ID:-com.cattrall.etgold}"
 ENTITLEMENTS="${MACOS_ENTITLEMENTS:-dist/macos/Release.entitlements}"
+ICON_ICNS="dist/icons/ETGold.icns"
+DMG_BG="dist/macos/dmg-background.png"
 
 : "${APPLE_TEAM_ID:?set APPLE_TEAM_ID}"
 : "${ASC_KEY_ID:?set ASC_KEY_ID}"
@@ -29,13 +31,33 @@ fi
 echo "Using signing identity: $IDENTITY"
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+cleanup() {
+  if [[ -n "${MOUNT:-}" ]] && [[ -d "$MOUNT" ]]; then
+    hdiutil detach "$MOUNT" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
 
 APP_DIR="$WORK/ETGold.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BINARY" "$APP_DIR/Contents/MacOS/etgold"
 chmod +x "$APP_DIR/Contents/MacOS/etgold"
-cp README.md "$APP_DIR/Contents/Resources/"
+
+if [[ -f "$ICON_ICNS" ]]; then
+  cp "$ICON_ICNS" "$APP_DIR/Contents/Resources/ETGold.icns"
+fi
+
+# Bundle legal compliance files and player-facing documentation
+for doc in LICENSE THIRD_PARTY_LICENSES.md CHANGELOG.md; do
+  [[ -f "$doc" ]] && cp "$doc" "$APP_DIR/Contents/Resources/"
+done
+if [[ -f crates/etgold-client/assets/fonts/OFL.txt ]]; then
+  cp crates/etgold-client/assets/fonts/OFL.txt "$APP_DIR/Contents/Resources/OFL.txt"
+fi
+if [[ -f docs/QUICKSTART.md ]]; then
+  cp docs/QUICKSTART.md "$APP_DIR/Contents/Resources/QUICKSTART.md"
+fi
 if [[ -f docs/html/index.html ]]; then
   cp docs/html/index.html "$APP_DIR/Contents/Resources/manual.html"
 fi
@@ -47,8 +69,12 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
 <dict>
   <key>CFBundleDevelopmentRegion</key>
   <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>ETGold</string>
   <key>CFBundleExecutable</key>
   <string>etgold</string>
+  <key>CFBundleIconFile</key>
+  <string>ETGold</string>
   <key>CFBundleIdentifier</key>
   <string>${BUNDLE_ID}</string>
   <key>CFBundleInfoDictionaryVersion</key>
@@ -61,13 +87,32 @@ cat > "$APP_DIR/Contents/Info.plist" <<PLIST
   <string>${APP_VERSION}</string>
   <key>CFBundleVersion</key>
   <string>${APP_VERSION}</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.games</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright © ETGold Contributors. Licensed under GNU GPL v3.0 or later.</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleURLName</key>
+      <string>Wolfenstein: Enemy Territory Server Link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>et</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST
+
+plutil -lint "$APP_DIR/Contents/Info.plist"
 
 echo "==> Signing ETGold.app with Developer ID + hardened runtime"
 codesign --force --deep --options runtime --timestamp \
@@ -76,13 +121,60 @@ codesign --force --deep --options runtime --timestamp \
   "$APP_DIR"
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 
-echo "==> Creating DMG: $DMG_OUTPUT"
+echo "==> Creating styled DMG: $DMG_OUTPUT"
+VOLNAME="ETGold ${APP_VERSION}"
 STAGING="$WORK/dmg"
 mkdir -p "$STAGING"
 cp -R "$APP_DIR" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"
-rm -f "$DMG_OUTPUT"
-hdiutil create -volname "ETGold ${APP_VERSION}" -srcfolder "$STAGING" -ov -format UDZO "$DMG_OUTPUT"
+if [[ -f "$DMG_BG" ]]; then
+  mkdir -p "$STAGING/.background"
+  cp "$DMG_BG" "$STAGING/.background/background.png"
+fi
+if [[ -f "$ICON_ICNS" ]]; then
+  cp "$ICON_ICNS" "$STAGING/.VolumeIcon.icns"
+fi
+
+RW_DMG="$WORK/etgold-rw.dmg"
+rm -f "$RW_DMG" "$DMG_OUTPUT"
+hdiutil create -volname "$VOLNAME" -srcfolder "$STAGING" -ov -format UDRW "$RW_DMG"
+
+# Apply Finder window geometry, background image, and icon layout (non-fatal on headless runners)
+MOUNT="$WORK/style-mount"
+mkdir -p "$MOUNT"
+if hdiutil attach -readwrite -noverify -noautoopen -mountpoint "$MOUNT" "$RW_DMG"; then
+  if command -v SetFile >/dev/null 2>&1 && [[ -f "$MOUNT/.VolumeIcon.icns" ]]; then
+    SetFile -a C "$MOUNT" || true
+  fi
+  if command -v osascript >/dev/null 2>&1; then
+    osascript <<APPLESCRIPT || true
+tell application "Finder"
+  tell disk "${VOLNAME}"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set bounds of container window to {160, 120, 820, 520}
+    set viewOptions to the icon view options of container window
+    set arrangement of viewOptions to not arranged
+    set icon size of viewOptions to 96
+    set background picture of viewOptions to file ".background:background.png"
+    set position of item "ETGold.app" of container window to {185, 220}
+    set position of item "Applications" of container window to {475, 220}
+    close
+    open
+    update without registering applications
+    delay 1
+  end tell
+end tell
+APPLESCRIPT
+  fi
+  sync
+  hdiutil detach "$MOUNT" || hdiutil detach -force "$MOUNT" || true
+fi
+MOUNT=""
+
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUTPUT"
 
 echo "==> Signing DMG"
 codesign --force --timestamp --sign "$IDENTITY" "$DMG_OUTPUT"
@@ -108,7 +200,6 @@ spctl -a -t open --context context:primary-signature -v "$DMG_OUTPUT"
 MOUNT="$WORK/verify-mount"
 mkdir -p "$MOUNT"
 hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" "$DMG_OUTPUT"
-trap 'hdiutil detach "$MOUNT" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 MOUNTED_APP=$(find "$MOUNT" -maxdepth 1 -name '*.app' -print -quit)
 test -n "$MOUNTED_APP"
 codesign --verify --deep --strict --verbose=2 "$MOUNTED_APP"

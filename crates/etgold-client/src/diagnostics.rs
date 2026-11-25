@@ -37,6 +37,10 @@ use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 /// This build's version (`Cargo.toml`).
 pub const CLIENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Default release update feed URL published alongside signed tagged releases (#136).
+/// Never contacted unless the user explicitly enables `com_updatecheck 1` or runs `update`.
+pub const DEFAULT_UPDATE_FEED_URL: &str =
+    "http://gitea.example.invalid:3030/krazyjakee/etgold/releases/download/latest/etgold-update.txt";
 /// Largest accepted feed body.
 pub const MAX_FEED_BYTES: u64 = 64 * 1024;
 /// Feed request timeout.
@@ -140,7 +144,11 @@ pub fn register_diagnostics_commands(reg: &mut CommandRegistry) {
 /// Registers `com_updatecheck`, `com_updatefeed` and `com_updateavailable`.
 pub fn register_update_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register("com_updatecheck", "0", CvarFlags::ARCHIVE);
-    let _ = reg.register("com_updatefeed", "", CvarFlags::ARCHIVE);
+    let _ = reg.register(
+        "com_updatefeed",
+        DEFAULT_UPDATE_FEED_URL,
+        CvarFlags::ARCHIVE,
+    );
     let _ = reg.register("com_updateavailable", "", CvarFlags::ROM);
 }
 

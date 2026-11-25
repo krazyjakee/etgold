@@ -1,0 +1,58 @@
+# ETGold — Quick Start Guide
+
+Welcome to **ETGold**, a modern desktop client for **Wolfenstein: Enemy Territory** built in Rust and Bevy.
+
+---
+
+## First Launch Setup
+
+1. **Launch ETGold** from your Applications folder, Start Menu, or desktop launcher.
+2. **Existing installation or automatic download:**
+   - If you already have Wolfenstein: Enemy Territory or ET:Legacy installed (including via Steam, GOG, or Flatpak), ETGold detects it automatically—click **Use Detected Installation** to jump straight in.
+   - Otherwise, review and accept the official id Software Wolfenstein: Enemy Territory license agreement (EULA), and ETGold will automatically download and SHA-256-verify the free official base game files (`pak0.pk3`, `pak1.pk3`, `pak2.pk3`).
+3. **Create your profile:** Enter your player name (Quake color codes like `^1Red ^3Gold` are supported), optionally import an existing `etkey` to keep your server XP/GUID, and click **Enter ETGold**.
+
+---
+
+## Essential Controls
+
+| Action | Default Key |
+| :--- | :--- |
+| Move / Sprint | `W` `A` `S` `D` / `Left Shift` |
+| Jump / Crouch / Prone | `Space` / `C` / `X` |
+| Lean Left / Right | `Q` / `E` |
+| Fire / Alternate (Scope / Deploy) | `Mouse 1` / `Mouse 2` |
+| Reload / Activate | `R` / `F` |
+| Limbo Menu (Team / Class / Spawn) | `L` |
+| Command Map | `G` |
+| Scoreboard | `Tab` |
+| Voice Quick-Chat (`vsay`) | `V` |
+| Vote Yes / No | `F1` / `F2` |
+| Drop-Down Console | `` ` `` / `~` |
+| Pause / Options Menu | `Esc` |
+
+---
+
+## Visual Presets
+
+Open **Options → Graphics** at any time to switch live between:
+- **Enhanced (Default):** Hybrid PBR + BSP lightmaps, real-time dynamic shadows, combat lights, and GPU particle effects.
+- **Ultra:** Maximum shadow resolution, SSAO, bloom, water, and particle density.
+- **Classic / Competitive:** Authentic high-FPS competitive readability matching classic W:ET.
+
+---
+
+## Useful Launch & Console Commands
+
+- Join a server via URI link: `et://server.example.org:27960`
+- Command-line help & version: `etgold --help`, `etgold --version`
+- Open your ETGold data/config folder from the in-game console (`~`): `/open_homepath`
+- Check client & GPU info from the console: `/versionInfo`
+
+---
+
+## Troubleshooting
+
+- **Crash logs:** Written automatically to your ETGold data folder (`etmain/crash-*.log`). Launching after a crash offers Safe Mode.
+- **Verify release integrity:** Compare downloaded archives against `SHA256SUMS.txt` and `checksums.asc` published with each release.
+- **Legal notice:** ETGold is licensed under GNU GPL v3.0 (`LICENSE`). Official W:ET `.pk3` assets remain subject to the id Software EULA accepted on first run.

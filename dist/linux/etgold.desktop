@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ETGold
+GenericName=Wolfenstein: Enemy Territory Client
+Comment=Modern Wolfenstein: Enemy Territory (Protocol 84) client in Rust and Bevy
+Exec=etgold %u
+Icon=etgold
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=et;wet;wolfenstein;enemy territory;etlegacy;fps;shooter;
+StartupNotify=true
+StartupWMClass=etgold
+MimeType=x-scheme-handler/et;
