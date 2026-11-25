@@ -321,11 +321,7 @@ pub fn pm_update_sprint(
         false
     };
 
-    if sprinting {
-        ps.pm_flags.insert(PmFlags::SPRINTING);
-    } else {
-        ps.pm_flags.remove(PmFlags::SPRINTING);
-    }
+    ps.sprinting = sprinting;
 
     ps.stats[STAT_SPRINTTIME] = ps.sprint_time;
     sprinting
@@ -391,7 +387,7 @@ pub fn pm_update_lean(
     let can_lean = ps.pm_type == PmType::Normal
         && !ps.eflags.contains(EntityFlags::PRONE)
         && !ps.eflags.contains(EntityFlags::MG42_ACTIVE)
-        && !ps.pm_flags.contains(PmFlags::SPRINTING)
+        && !ps.sprinting
         && !on_ladder
         && ps.water_level < 2;
 

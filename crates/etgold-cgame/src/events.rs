@@ -1,10 +1,14 @@
 //! Wolfenstein: Enemy Territory entity event decoding (`entity_event_t`), means-of-death
 //! (`MeansOfDeath`), and stateful deduplicated dispatch (`EventDispatcher`) into typed
 //! [`CGameOutput`] commands for Issue #26.
+//!
+//! The [`EntityEvent`] and [`MeansOfDeath`] tables are generated from ET:Legacy
+//! `src/game/bg_public.h` (`etlegacy/etlegacy@9a1318e`) and pinned by the golden test
+//! `tests/reference_tables.rs` against a vendored dump of that header.
 
 use std::collections::{BTreeMap, HashMap};
 
-use etgold_net::{EntityState, MAX_PS_EVENTS, PlayerState};
+use etgold_net::{EntityState, MAX_PS_EVENTS, PlayerState, ProtocolProfile};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -20,370 +24,325 @@ pub const EV_EVENT_BITS: i32 = 0x0000_0300;
 /// Mask returning the raw `entity_event_t` value without toggle bits.
 pub const EV_EVENT_MASK: i32 = !EV_EVENT_BITS;
 
-/// Entity event type matching Wolfenstein: Enemy Territory / ET:Legacy `entity_event_t`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum EntityEvent {
-    /// No event (`EV_NONE = 0`).
-    None,
-    /// Standard dirt/stone footstep (`EV_FOOTSTEP = 1`).
-    Footstep,
-    /// Metallic surface footstep (`EV_FOOTSTEP_METAL = 2`).
-    FootstepMetal,
-    /// Wood surface footstep (`EV_FOOTSTEP_WOOD = 3`).
-    FootstepWood,
-    /// Grass surface footstep (`EV_FOOTSTEP_GRASS = 4`).
-    FootstepGrass,
-    /// Gravel surface footstep (`EV_FOOTSTEP_GRAVEL = 5`).
-    FootstepGravel,
-    /// Roof surface footstep (`EV_FOOTSTEP_ROOF = 6`).
-    FootstepRoof,
-    /// Snow surface footstep (`EV_FOOTSTEP_SNOW = 7`).
-    FootstepSnow,
-    /// Carpet surface footstep (`EV_FOOTSTEP_CARPET = 8`).
-    FootstepCarpet,
-    /// Shallow water footstep splash (`EV_FOOTSPLASH = 9`).
-    Footsplash,
-    /// Wading water step (`EV_FOOTWADE = 10`).
-    Footwade,
-    /// Swimming stroke (`EV_SWIM = 11`).
-    Swim,
-    /// Small fall landing (`EV_FALL_SHORT = 16`).
-    FallShort,
-    /// Medium damaging fall (`EV_FALL_MEDIUM = 17`).
-    FallMedium,
-    /// Heavy damaging fall (`EV_FALL_FAR = 18`).
-    FallFar,
-    /// Jump effort sound (`EV_JUMP = 20`).
-    Jump,
-    /// Enter water surface (`EV_WATER_TOUCH = 21`).
-    WaterTouch,
-    /// Exit water surface (`EV_WATER_LEAVE = 22`).
-    WaterLeave,
-    /// Head submerges underwater (`EV_WATER_UNDER = 23`).
-    WaterUnder,
-    /// Head emerges from water (`EV_WATER_CLEAR = 24`).
-    WaterClear,
-    /// Item picked up (`EV_ITEM_PICKUP = 25`).
-    ItemPickup,
-    /// Quiet item pickup (`EV_ITEM_PICKUP_QUIET = 26`).
-    ItemPickupQuiet,
-    /// Global team item pickup (`EV_GLOBAL_ITEM_PICKUP = 27`).
-    GlobalItemPickup,
-    /// Out-of-ammo dry-fire click (`EV_NOAMMO = 28`).
-    NoAmmo,
-    /// Empty clip click (`EV_EMPTYCLIP = 30`).
-    EmptyClip,
-    /// Magazine filled (`EV_FILL_CLIP = 31`).
-    FillClip,
-    /// Primary weapon discharge (`EV_FIRE_WEAPON = 33`).
-    FireWeapon,
-    /// Secondary / alternate weapon discharge (`EV_FIRE_WEAPONB = 34`).
-    FireWeaponB,
-    /// Final shot in clip (`EV_FIRE_WEAPON_LASTSHOT = 35`).
-    FireWeaponLastShot,
-    /// Weapon blocked underwater (`EV_NOFIRE_UNDERWATER = 36`).
-    NoFireUnderwater,
-    /// Mounted/mobile MG42 fire (`EV_FIRE_WEAPON_MG42 = 37`).
-    Mg42Fire,
-    /// Emplaced MG42 fire (`EV_FIRE_WEAPON_MOUNTEDMG42 = 38`).
-    MountedMg42Fire,
-    /// Grenade bounce (`EV_GRENADE_BOUNCE = 43`).
-    GrenadeBounce,
-    /// Positional sound from `CS_SOUNDS[event_parm]` (`EV_GENERAL_SOUND = 44`).
-    GeneralSound,
-    /// Positional sound with volume (`EV_GENERAL_SOUND_VOLUME = 45`).
-    GeneralSoundVolume,
-    /// Non-positional global sound (`EV_GLOBAL_SOUND = 46`).
-    GlobalSound,
-    /// Client-targeted global sound (`EV_GLOBAL_CLIENT_SOUND = 47`).
-    GlobalClientSound,
-    /// Team-scoped global sound (`EV_GLOBAL_TEAM_SOUND = 48`).
-    GlobalTeamSound,
-    /// Bullet impact on player flesh (`EV_BULLET_HIT_FLESH = 50`).
-    BulletHitFlesh,
-    /// Bullet impact on solid geometry (`EV_BULLET_HIT_WALL = 51`).
-    BulletHitWall,
-    /// Missile direct hit (`EV_MISSILE_HIT = 52`).
-    MissileHit,
-    /// Missile surface impact (`EV_MISSILE_MISS = 53`).
-    MissileMiss,
-    /// Missile metal surface impact (`EV_MISSILE_MISS_METAL = 54`).
-    MissileMissMetal,
-    /// High-energy rail / sniper tracer trail (`EV_RAILTRAIL = 55`).
-    Railtrail,
-    /// Hitscan bullet tracer (`EV_BULLET = 56`).
-    Bullet,
-    /// Player pain grunt (`EV_PAIN = 57`).
-    Pain,
-    /// Player death animation/audio variant 1 (`EV_DEATH1 = 58`).
-    Death1,
-    /// Player death animation/audio variant 2 (`EV_DEATH2 = 59`).
-    Death2,
-    /// Player death animation/audio variant 3 (`EV_DEATH3 = 60`).
-    Death3,
-    /// Killfeed obituary event (`EV_OBITUARY = 61`).
-    Obituary,
-    /// Stop streaming sound on entity (`EV_STOPSTREAMINGSOUND = 62`).
-    StopStreamingSound,
-    /// Player gibs explosion (`EV_GIB_PLAYER = 63`).
-    GibPlayer,
-    /// Smoke cloud puff (`EV_SMOKE = 64`).
-    Smoke,
-    /// Metal/electrical spark burst (`EV_SPARK = 65`).
-    Spark,
-    /// Mortar shell impact explosion (`EV_MORTAR_IMPACT = 67`).
-    MortarImpact,
-    /// Mortar shell splash/dud (`EV_MORTAR_MISS = 68`).
-    MortarMiss,
-    /// Unmapped or mod-specific event ID.
-    Unknown(i32),
+/// `EV_MAX_EVENTS` for vanilla `etmain` 2.60b (the table ends at `EV_MEDIC_CALL = 127`).
+pub const EV_MAX_EVENTS_ETMAIN: i32 = 128;
+
+/// `EV_MAX_EVENTS` for ET:Legacy (`EV_SHOVE_SOUND` .. `EV_PLAYER_REVIVE` appended).
+pub const EV_MAX_EVENTS_LEGACY: i32 = 134;
+
+/// `ET_EVENTS` for vanilla `etmain` 2.60b (temp-entity `eType = ET_EVENTS + event`).
+pub const ET_EVENTS_ETMAIN: i32 = 61;
+
+/// `ET_EVENTS` for ET:Legacy (`ET_AIRSTRIKE_PLANE` is inserted before it).
+pub const ET_EVENTS_LEGACY: i32 = 62;
+
+/// `FOOTSTEP_TOTAL`: `EV_FOOTSTEP` / `EV_FALL_*` parm meaning "play no surface sound".
+const FOOTSTEP_TOTAL: i32 = 9;
+
+/// `ET_EVENTS` base for `profile`: temp entities carry `eType = ET_EVENTS + entity_event_t`.
+#[must_use]
+pub const fn et_events_base(profile: ProtocolProfile) -> i32 {
+    match profile {
+        ProtocolProfile::Et260b => ET_EVENTS_ETMAIN,
+        ProtocolProfile::EtLegacy => ET_EVENTS_LEGACY,
+    }
+}
+
+macro_rules! entity_events {
+    ($($variant:ident = $raw:literal => $cname:literal,)*) => {
+        /// Entity event type matching ET:Legacy `entity_event_t` (`bg_public.h`).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum EntityEvent {
+            $(
+                #[doc = concat!("`", $cname, " = ", stringify!($raw), "`.")]
+                $variant,
+            )*
+            /// Unmapped or mod-specific event ID.
+            Unknown(i32),
+        }
+
+        impl EntityEvent {
+            /// Every reference event in `entity_event_t` order (excluding [`Self::Unknown`]).
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            /// Decode a raw Protocol 84 `event` integer (stripping [`EV_EVENT_BITS`]).
+            ///
+            /// This uses the ET:Legacy superset table; see [`Self::from_raw_for_profile`].
+            #[must_use]
+            pub const fn from_raw(raw: i32) -> Self {
+                match raw & EV_EVENT_MASK {
+                    $($raw => Self::$variant,)*
+                    other => Self::Unknown(other),
+                }
+            }
+
+            /// Return the canonical raw `entity_event_t` number.
+            #[must_use]
+            pub const fn as_raw(self) -> i32 {
+                match self {
+                    $(Self::$variant => $raw,)*
+                    Self::Unknown(v) => v,
+                }
+            }
+
+            /// Reference C identifier (`EV_*`), or `None` for [`Self::Unknown`].
+            #[must_use]
+            pub const fn reference_name(self) -> Option<&'static str> {
+                match self {
+                    $(Self::$variant => Some($cname),)*
+                    Self::Unknown(_) => None,
+                }
+            }
+        }
+    };
+}
+
+entity_events! {
+    None = 0 => "EV_NONE",
+    Footstep = 1 => "EV_FOOTSTEP",
+    Footsplash = 9 => "EV_FOOTSPLASH",
+    Swim = 11 => "EV_SWIM",
+    Step4 = 12 => "EV_STEP_4",
+    Step8 = 13 => "EV_STEP_8",
+    Step12 = 14 => "EV_STEP_12",
+    Step16 = 15 => "EV_STEP_16",
+    FallShort = 16 => "EV_FALL_SHORT",
+    FallMedium = 17 => "EV_FALL_MEDIUM",
+    FallFar = 18 => "EV_FALL_FAR",
+    FallNdie = 19 => "EV_FALL_NDIE",
+    FallDmg10 = 20 => "EV_FALL_DMG_10",
+    FallDmg15 = 21 => "EV_FALL_DMG_15",
+    FallDmg25 = 22 => "EV_FALL_DMG_25",
+    FallDmg50 = 23 => "EV_FALL_DMG_50",
+    WaterTouch = 24 => "EV_WATER_TOUCH",
+    WaterLeave = 25 => "EV_WATER_LEAVE",
+    WaterUnder = 26 => "EV_WATER_UNDER",
+    WaterClear = 27 => "EV_WATER_CLEAR",
+    ItemPickup = 28 => "EV_ITEM_PICKUP",
+    ItemPickupQuiet = 29 => "EV_ITEM_PICKUP_QUIET",
+    GlobalItemPickup = 30 => "EV_GLOBAL_ITEM_PICKUP",
+    NoAmmo = 31 => "EV_NOAMMO",
+    WeaponSwitched = 32 => "EV_WEAPONSWITCHED",
+    FillClip = 34 => "EV_FILL_CLIP",
+    Mg42Fixed = 35 => "EV_MG42_FIXED",
+    WeapOverheat = 36 => "EV_WEAP_OVERHEAT",
+    ChangeWeapon = 37 => "EV_CHANGE_WEAPON",
+    ChangeWeapon2 = 38 => "EV_CHANGE_WEAPON_2",
+    FireWeapon = 39 => "EV_FIRE_WEAPON",
+    FireWeaponB = 40 => "EV_FIRE_WEAPONB",
+    FireWeaponLastShot = 41 => "EV_FIRE_WEAPON_LASTSHOT",
+    NoFireUnderwater = 42 => "EV_NOFIRE_UNDERWATER",
+    Mg42Fire = 43 => "EV_FIRE_WEAPON_MG42",
+    MountedMg42Fire = 44 => "EV_FIRE_WEAPON_MOUNTEDMG42",
+    GrenadeBounce = 49 => "EV_GRENADE_BOUNCE",
+    GeneralSound = 50 => "EV_GENERAL_SOUND",
+    GeneralSoundVolume = 51 => "EV_GENERAL_SOUND_VOLUME",
+    GlobalSound = 52 => "EV_GLOBAL_SOUND",
+    GlobalClientSound = 53 => "EV_GLOBAL_CLIENT_SOUND",
+    GlobalTeamSound = 54 => "EV_GLOBAL_TEAM_SOUND",
+    FxSound = 55 => "EV_FX_SOUND",
+    MissileHit = 58 => "EV_MISSILE_HIT",
+    MissileMiss = 59 => "EV_MISSILE_MISS",
+    Railtrail = 60 => "EV_RAILTRAIL",
+    Bullet = 61 => "EV_BULLET",
+    LoseHat = 62 => "EV_LOSE_HAT",
+    Pain = 63 => "EV_PAIN",
+    Obituary = 68 => "EV_OBITUARY",
+    StopStreamingSound = 69 => "EV_STOPSTREAMINGSOUND",
+    GibPlayer = 73 => "EV_GIB_PLAYER",
+    Smoke = 77 => "EV_SMOKE",
+    Spark = 78 => "EV_SPARKS",
+    SparksElectric = 79 => "EV_SPARKS_ELECTRIC",
+    Explode = 80 => "EV_EXPLODE",
+    Rubble = 81 => "EV_RUBBLE",
+    Effect = 82 => "EV_EFFECT",
+    MortarEfx = 83 => "EV_MORTAREFX",
+    Spinup = 84 => "EV_SPINUP",
+    MissileMissSmall = 87 => "EV_MISSILE_MISS_SMALL",
+    MissileMissLarge = 88 => "EV_MISSILE_MISS_LARGE",
+    MortarImpact = 89 => "EV_MORTAR_IMPACT",
+    MortarMiss = 90 => "EV_MORTAR_MISS",
+    Shard = 93 => "EV_SHARD",
+    Junk = 94 => "EV_JUNK",
+    Emitter = 95 => "EV_EMITTER",
+    OilParticles = 96 => "EV_OILPARTICLES",
+    OilSlick = 97 => "EV_OILSLICK",
+    OilSlickRemove = 98 => "EV_OILSLICKREMOVE",
+    SnowFlurry = 107 => "EV_SNOWFLURRY",
+    Dust = 109 => "EV_DUST",
+    RumbleEfx = 110 => "EV_RUMBLE_EFX",
+    GunSparks = 111 => "EV_GUNSPARKS",
+    FlamethrowerEffect = 112 => "EV_FLAMETHROWER_EFFECT",
+    Shake = 118 => "EV_SHAKE",
+    DisguiseSound = 119 => "EV_DISGUISE_SOUND",
+    BuildDecayedSound = 120 => "EV_BUILDDECAYED_SOUND",
+    FireWeaponAaGun = 121 => "EV_FIRE_WEAPON_AAGUN",
+    Debris = 122 => "EV_DEBRIS",
+    AlertSpeaker = 123 => "EV_ALERT_SPEAKER",
+    PopupMessage = 124 => "EV_POPUPMESSAGE",
+    ArtyMessage = 125 => "EV_ARTYMESSAGE",
+    AirstrikeMessage = 126 => "EV_AIRSTRIKEMESSAGE",
+    MedicCall = 127 => "EV_MEDIC_CALL",
+    ShoveSound = 128 => "EV_SHOVE_SOUND",
+    BodyDp = 129 => "EV_BODY_DP",
+    FlagIndicator = 130 => "EV_FLAG_INDICATOR",
+    MissileFalling = 131 => "EV_MISSILE_FALLING",
+    PlayerHit = 132 => "EV_PLAYER_HIT",
+    PlayerRevive = 133 => "EV_PLAYER_REVIVE",
 }
 
 impl EntityEvent {
-    /// Decode a raw Protocol 84 `event` integer (stripping [`EV_EVENT_BITS`]).
+    /// `EV_MAX_EVENTS` for the given server dialect.
+    ///
+    /// Vanilla `etmain` and ET:Legacy share numbering up to `EV_MEDIC_CALL`; only Legacy
+    /// defines IDs past it. If the two ever diverge further, extend this hook.
     #[must_use]
-    pub const fn from_raw(raw: i32) -> Self {
-        match raw & EV_EVENT_MASK {
-            0 => Self::None,
-            1 => Self::Footstep,
-            2 => Self::FootstepMetal,
-            3 => Self::FootstepWood,
-            4 => Self::FootstepGrass,
-            5 => Self::FootstepGravel,
-            6 => Self::FootstepRoof,
-            7 => Self::FootstepSnow,
-            8 => Self::FootstepCarpet,
-            9 => Self::Footsplash,
-            10 => Self::Footwade,
-            11 => Self::Swim,
-            16 => Self::FallShort,
-            17 => Self::FallMedium,
-            18 => Self::FallFar,
-            20 => Self::Jump,
-            21 => Self::WaterTouch,
-            22 => Self::WaterLeave,
-            23 => Self::WaterUnder,
-            24 => Self::WaterClear,
-            25 => Self::ItemPickup,
-            26 => Self::ItemPickupQuiet,
-            27 => Self::GlobalItemPickup,
-            28 => Self::NoAmmo,
-            30 => Self::EmptyClip,
-            31 => Self::FillClip,
-            33 => Self::FireWeapon,
-            34 => Self::FireWeaponB,
-            35 => Self::FireWeaponLastShot,
-            36 => Self::NoFireUnderwater,
-            37 => Self::Mg42Fire,
-            38 => Self::MountedMg42Fire,
-            43 => Self::GrenadeBounce,
-            44 => Self::GeneralSound,
-            45 => Self::GeneralSoundVolume,
-            46 => Self::GlobalSound,
-            47 => Self::GlobalClientSound,
-            48 => Self::GlobalTeamSound,
-            50 => Self::BulletHitFlesh,
-            51 => Self::BulletHitWall,
-            52 => Self::MissileHit,
-            53 => Self::MissileMiss,
-            54 => Self::MissileMissMetal,
-            55 => Self::Railtrail,
-            56 => Self::Bullet,
-            57 => Self::Pain,
-            58 => Self::Death1,
-            59 => Self::Death2,
-            60 => Self::Death3,
-            61 => Self::Obituary,
-            62 => Self::StopStreamingSound,
-            63 => Self::GibPlayer,
-            64 => Self::Smoke,
-            65 => Self::Spark,
-            67 => Self::MortarImpact,
-            68 => Self::MortarMiss,
-            other => Self::Unknown(other),
+    pub const fn max_events(profile: ProtocolProfile) -> i32 {
+        match profile {
+            ProtocolProfile::Et260b => EV_MAX_EVENTS_ETMAIN,
+            ProtocolProfile::EtLegacy => EV_MAX_EVENTS_LEGACY,
         }
     }
 
-    /// Return the canonical raw event number.
+    /// Decode a raw `event` integer for a specific server dialect; IDs beyond that dialect's
+    /// `EV_MAX_EVENTS` decode as [`Self::Unknown`].
     #[must_use]
-    pub const fn as_raw(self) -> i32 {
-        match self {
-            Self::None => 0,
-            Self::Footstep => 1,
-            Self::FootstepMetal => 2,
-            Self::FootstepWood => 3,
-            Self::FootstepGrass => 4,
-            Self::FootstepGravel => 5,
-            Self::FootstepRoof => 6,
-            Self::FootstepSnow => 7,
-            Self::FootstepCarpet => 8,
-            Self::Footsplash => 9,
-            Self::Footwade => 10,
-            Self::Swim => 11,
-            Self::FallShort => 16,
-            Self::FallMedium => 17,
-            Self::FallFar => 18,
-            Self::Jump => 20,
-            Self::WaterTouch => 21,
-            Self::WaterLeave => 22,
-            Self::WaterUnder => 23,
-            Self::WaterClear => 24,
-            Self::ItemPickup => 25,
-            Self::ItemPickupQuiet => 26,
-            Self::GlobalItemPickup => 27,
-            Self::NoAmmo => 28,
-            Self::EmptyClip => 30,
-            Self::FillClip => 31,
-            Self::FireWeapon => 33,
-            Self::FireWeaponB => 34,
-            Self::FireWeaponLastShot => 35,
-            Self::NoFireUnderwater => 36,
-            Self::Mg42Fire => 37,
-            Self::MountedMg42Fire => 38,
-            Self::GrenadeBounce => 43,
-            Self::GeneralSound => 44,
-            Self::GeneralSoundVolume => 45,
-            Self::GlobalSound => 46,
-            Self::GlobalClientSound => 47,
-            Self::GlobalTeamSound => 48,
-            Self::BulletHitFlesh => 50,
-            Self::BulletHitWall => 51,
-            Self::MissileHit => 52,
-            Self::MissileMiss => 53,
-            Self::MissileMissMetal => 54,
-            Self::Railtrail => 55,
-            Self::Bullet => 56,
-            Self::Pain => 57,
-            Self::Death1 => 58,
-            Self::Death2 => 59,
-            Self::Death3 => 60,
-            Self::Obituary => 61,
-            Self::StopStreamingSound => 62,
-            Self::GibPlayer => 63,
-            Self::Smoke => 64,
-            Self::Spark => 65,
-            Self::MortarImpact => 67,
-            Self::MortarMiss => 68,
-            Self::Unknown(v) => v,
+    pub const fn from_raw_for_profile(raw: i32, profile: ProtocolProfile) -> Self {
+        let ev = raw & EV_EVENT_MASK;
+        if ev >= Self::max_events(profile) {
+            Self::Unknown(ev)
+        } else {
+            Self::from_raw(ev)
         }
     }
 }
 
-/// W:ET means of death (`meansOfDeath_t`) carried in `EV_OBITUARY`'s `event_parm`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum MeansOfDeath {
-    /// Combat knife (`MOD_KNIFE = 1`).
-    Knife,
-    /// Luger pistol (`MOD_LUGER = 2`).
-    Luger,
-    /// Colt pistol (`MOD_COLT = 3`).
-    Colt,
-    /// MP40 SMG (`MOD_MP40 = 4`).
-    Mp40,
-    /// Thompson SMG (`MOD_THOMPSON = 5`).
-    Thompson,
-    /// Sten SMG (`MOD_STEN = 6`).
-    Sten,
-    /// FG42 rifle (`MOD_FG42 = 7`).
-    Fg42,
-    /// Garand rifle (`MOD_GARAND = 8`).
-    Garand,
-    /// K43 rifle (`MOD_K43 = 9`).
-    K43,
-    /// Panzerfaust rocket (`MOD_PANZERFAUST = 10`).
-    Panzerfaust,
-    /// Flamethrower (`MOD_FLAMETHROWER = 11`).
-    Flamethrower,
-    /// Hand grenade (`MOD_GRENADE_LAUNCHER = 12`).
-    Grenade,
-    /// Dynamite (`MOD_DYNAMITE = 13`).
-    Dynamite,
-    /// Airstrike (`MOD_AIRSTRIKE = 14`).
-    Airstrike,
-    /// Artillery (`MOD_ARTY = 15`).
-    Artillery,
-    /// Mobile or mounted MG42 (`MOD_MG42 = 16`).
-    Mg42,
-    /// Landmine (`MOD_LANDMINE = 17`).
-    Landmine,
-    /// Satchel charge (`MOD_SATCHEL = 18`).
-    Satchel,
-    /// Mortar shell (`MOD_MORTAR = 19`).
-    Mortar,
-    /// Water drowning (`MOD_WATER = 20`).
-    Water,
-    /// Falling impact (`MOD_FALLING = 21`).
-    Falling,
-    /// Crushed by door/tank (`MOD_CRUSH = 22`).
-    Crush,
-    /// Self-kill (`MOD_SUICIDE = 23`).
-    Suicide,
-    /// Unmapped / mod-specific MOD code.
-    Unknown(i32),
+macro_rules! means_of_death {
+    ($($variant:ident = $raw:literal => $cname:literal, $label:literal;)*) => {
+        /// Means of death matching ET:Legacy `meansOfDeath_t` (`bg_public.h`), carried in
+        /// `EV_OBITUARY`'s `eventParm`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum MeansOfDeath {
+            $(
+                #[doc = concat!("`", $cname, " = ", stringify!($raw), "`.")]
+                $variant,
+            )*
+            /// Unmapped / mod-specific MOD code.
+            Unknown(i32),
+        }
+
+        impl MeansOfDeath {
+            /// Every reference means of death in `meansOfDeath_t` order (excluding
+            /// [`Self::Unknown`]); its length equals `MOD_NUM_MODS`.
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)*];
+
+            /// Decode a wire `event_parm` into [`MeansOfDeath`].
+            #[must_use]
+            pub const fn from_i32(v: i32) -> Self {
+                match v {
+                    $($raw => Self::$variant,)*
+                    other => Self::Unknown(other),
+                }
+            }
+
+            /// Return the raw `meansOfDeath_t` value.
+            #[must_use]
+            pub const fn as_i32(self) -> i32 {
+                match self {
+                    $(Self::$variant => $raw,)*
+                    Self::Unknown(v) => v,
+                }
+            }
+
+            /// Reference C identifier (`MOD_*`), or `None` for [`Self::Unknown`].
+            #[must_use]
+            pub const fn reference_name(self) -> Option<&'static str> {
+                match self {
+                    $(Self::$variant => Some($cname),)*
+                    Self::Unknown(_) => None,
+                }
+            }
+
+            /// Short human-readable label for killfeed display.
+            #[must_use]
+            pub const fn display_name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)*
+                    Self::Unknown(_) => "Unknown",
+                }
+            }
+        }
+    };
 }
 
-impl MeansOfDeath {
-    /// Decode a wire `event_parm` into [`MeansOfDeath`].
-    #[must_use]
-    pub const fn from_i32(v: i32) -> Self {
-        match v {
-            1 => Self::Knife,
-            2 => Self::Luger,
-            3 => Self::Colt,
-            4 => Self::Mp40,
-            5 => Self::Thompson,
-            6 => Self::Sten,
-            7 => Self::Fg42,
-            8 => Self::Garand,
-            9 => Self::K43,
-            10 => Self::Panzerfaust,
-            11 => Self::Flamethrower,
-            12 => Self::Grenade,
-            13 => Self::Dynamite,
-            14 => Self::Airstrike,
-            15 => Self::Artillery,
-            16 => Self::Mg42,
-            17 => Self::Landmine,
-            18 => Self::Satchel,
-            19 => Self::Mortar,
-            20 => Self::Water,
-            21 => Self::Falling,
-            22 => Self::Crush,
-            23 => Self::Suicide,
-            other => Self::Unknown(other),
-        }
-    }
-
-    /// Short human-readable label for killfeed display.
-    #[must_use]
-    pub const fn display_name(self) -> &'static str {
-        match self {
-            Self::Knife => "Knife",
-            Self::Luger => "Luger",
-            Self::Colt => "Colt",
-            Self::Mp40 => "MP40",
-            Self::Thompson => "Thompson",
-            Self::Sten => "Sten",
-            Self::Fg42 => "FG42",
-            Self::Garand => "Garand",
-            Self::K43 => "K43",
-            Self::Panzerfaust => "Panzerfaust",
-            Self::Flamethrower => "Flamethrower",
-            Self::Grenade => "Grenade",
-            Self::Dynamite => "Dynamite",
-            Self::Airstrike => "Airstrike",
-            Self::Artillery => "Artillery",
-            Self::Mg42 => "MG42",
-            Self::Landmine => "Landmine",
-            Self::Satchel => "Satchel",
-            Self::Mortar => "Mortar",
-            Self::Water => "Drowned",
-            Self::Falling => "Falling",
-            Self::Crush => "Crushed",
-            Self::Suicide => "Suicide",
-            Self::Unknown(_) => "Unknown",
-        }
-    }
+means_of_death! {
+    ModUnknown = 0 => "MOD_UNKNOWN", "Unknown";
+    Machinegun = 1 => "MOD_MACHINEGUN", "Machinegun";
+    Browning = 2 => "MOD_BROWNING", "Browning";
+    Mg42 = 3 => "MOD_MG42", "MG42";
+    Grenade = 4 => "MOD_GRENADE", "Grenade";
+    Knife = 5 => "MOD_KNIFE", "Knife";
+    Luger = 6 => "MOD_LUGER", "Luger";
+    Colt = 7 => "MOD_COLT", "Colt";
+    Mp40 = 8 => "MOD_MP40", "MP40";
+    Thompson = 9 => "MOD_THOMPSON", "Thompson";
+    Sten = 10 => "MOD_STEN", "Sten";
+    Garand = 11 => "MOD_GARAND", "Garand";
+    Silencer = 12 => "MOD_SILENCER", "Silenced Luger";
+    Fg42 = 13 => "MOD_FG42", "FG42";
+    Fg42Scope = 14 => "MOD_FG42SCOPE", "FG42 Scope";
+    Panzerfaust = 15 => "MOD_PANZERFAUST", "Panzerfaust";
+    GrenadeLauncher = 16 => "MOD_GRENADE_LAUNCHER", "Grenade";
+    Flamethrower = 17 => "MOD_FLAMETHROWER", "Flamethrower";
+    GrenadePineapple = 18 => "MOD_GRENADE_PINEAPPLE", "Grenade";
+    MapMortar = 19 => "MOD_MAPMORTAR", "Mortar";
+    MapMortarSplash = 20 => "MOD_MAPMORTAR_SPLASH", "Mortar";
+    Kicked = 21 => "MOD_KICKED", "Kicked";
+    Dynamite = 22 => "MOD_DYNAMITE", "Dynamite";
+    Airstrike = 23 => "MOD_AIRSTRIKE", "Airstrike";
+    Syringe = 24 => "MOD_SYRINGE", "Syringe";
+    Ammo = 25 => "MOD_AMMO", "Ammo";
+    Artillery = 26 => "MOD_ARTY", "Artillery";
+    Water = 27 => "MOD_WATER", "Drowned";
+    Slime = 28 => "MOD_SLIME", "Slime";
+    Lava = 29 => "MOD_LAVA", "Lava";
+    Crush = 30 => "MOD_CRUSH", "Crushed";
+    Telefrag = 31 => "MOD_TELEFRAG", "Telefrag";
+    Falling = 32 => "MOD_FALLING", "Falling";
+    Suicide = 33 => "MOD_SUICIDE", "Suicide";
+    TargetLaser = 34 => "MOD_TARGET_LASER", "Laser";
+    TriggerHurt = 35 => "MOD_TRIGGER_HURT", "World";
+    Explosive = 36 => "MOD_EXPLOSIVE", "Explosion";
+    Carbine = 37 => "MOD_CARBINE", "Carbine";
+    Kar98 = 38 => "MOD_KAR98", "Kar98";
+    Gpg40 = 39 => "MOD_GPG40", "Rifle Grenade";
+    M7 = 40 => "MOD_M7", "Rifle Grenade";
+    Landmine = 41 => "MOD_LANDMINE", "Landmine";
+    Satchel = 42 => "MOD_SATCHEL", "Satchel";
+    SmokeBomb = 43 => "MOD_SMOKEBOMB", "Smoke Bomb";
+    MobileMg42 = 44 => "MOD_MOBILE_MG42", "MG42";
+    SilencedColt = 45 => "MOD_SILENCED_COLT", "Silenced Colt";
+    GarandScope = 46 => "MOD_GARAND_SCOPE", "Garand Scope";
+    CrushConstruction = 47 => "MOD_CRUSH_CONSTRUCTION", "Construction";
+    CrushConstructionDeath = 48 => "MOD_CRUSH_CONSTRUCTIONDEATH", "Construction";
+    CrushConstructionDeathNoAttacker = 49 => "MOD_CRUSH_CONSTRUCTIONDEATH_NOATTACKER", "Construction";
+    K43 = 50 => "MOD_K43", "K43";
+    K43Scope = 51 => "MOD_K43_SCOPE", "K43 Scope";
+    Mortar = 52 => "MOD_MORTAR", "Mortar";
+    AkimboColt = 53 => "MOD_AKIMBO_COLT", "Akimbo Colts";
+    AkimboLuger = 54 => "MOD_AKIMBO_LUGER", "Akimbo Lugers";
+    AkimboSilencedColt = 55 => "MOD_AKIMBO_SILENCEDCOLT", "Akimbo Silenced Colts";
+    AkimboSilencedLuger = 56 => "MOD_AKIMBO_SILENCEDLUGER", "Akimbo Silenced Lugers";
+    SmokeGrenade = 57 => "MOD_SMOKEGRENADE", "Smoke Grenade";
+    SwapPlaces = 58 => "MOD_SWAP_PLACES", "Swap Places";
+    SwitchTeam = 59 => "MOD_SWITCHTEAM", "Switch Team";
+    Shove = 60 => "MOD_SHOVE", "Shove";
+    KnifeKabar = 61 => "MOD_KNIFE_KABAR", "Knife";
+    MobileBrowning = 62 => "MOD_MOBILE_BROWNING", "Browning";
+    Mortar2 = 63 => "MOD_MORTAR2", "Mortar";
+    Bazooka = 64 => "MOD_BAZOOKA", "Bazooka";
+    Backstab = 65 => "MOD_BACKSTAB", "Backstab";
+    Mp34 = 66 => "MOD_MP34", "MP34";
 }
 
 /// Lookup context passed to [`EventDispatcher`] when decoding events.
@@ -400,8 +359,10 @@ pub struct EventContext<'a> {
 /// tracking sequence numbers to guarantee each event fires at most once across snapshots.
 #[derive(Debug, Clone, Default)]
 pub struct EventDispatcher {
+    profile: ProtocolProfile,
     last_entity_single_event: HashMap<i32, i32>,
     last_entity_sequence: HashMap<i32, i32>,
+    last_temp_event: HashMap<i32, (i32, i32, i32, i32)>,
     last_ps_sequence: Option<i32>,
 }
 
@@ -412,10 +373,30 @@ impl EventDispatcher {
         Self::default()
     }
 
+    /// Create a fresh [`EventDispatcher`] decoding events for a specific server dialect.
+    #[must_use]
+    pub fn with_profile(profile: ProtocolProfile) -> Self {
+        Self {
+            profile,
+            ..Self::default()
+        }
+    }
+
+    /// Server dialect used for `entity_event_t` / `ET_EVENTS` decoding.
+    #[must_use]
+    pub const fn profile(&self) -> ProtocolProfile {
+        self.profile
+    }
+
+    fn decode(&self, raw: i32) -> EntityEvent {
+        EntityEvent::from_raw_for_profile(raw, self.profile)
+    }
+
     /// Reset all tracked event sequence cursors (e.g. on level change).
     pub fn reset(&mut self) {
         self.last_entity_single_event.clear();
         self.last_entity_sequence.clear();
+        self.last_temp_event.clear();
         self.last_ps_sequence = None;
     }
 
@@ -427,12 +408,31 @@ impl EventDispatcher {
         ctx: &EventContext<'_>,
         out: &mut CGameOutput,
     ) {
+        // 0. Event-only temp entities (`G_TempEntity`): `eType = ET_EVENTS + event`, fired once
+        //    (`CG_CheckEvents`). Obituaries, gibs, bullets etc. arrive this way.
+        let et_events = et_events_base(self.profile);
+        if ent.e_type >= et_events {
+            let key = (
+                ent.e_type,
+                ent.event_parm,
+                ent.other_entity_num,
+                ent.other_entity_num2,
+            );
+            if self.last_temp_event.get(&ent.number) != Some(&key) {
+                self.last_temp_event.insert(ent.number, key);
+                let ev = self.decode(ent.e_type - et_events);
+                self.emit_event(ev, ent.event_parm, ent, origin, ctx, out);
+            }
+            return;
+        }
+        self.last_temp_event.remove(&ent.number);
+
         // 1. Single-shot `ent.event` (uses EV_EVENT_BITS toggle bits to detect repeated events).
         if ent.event != 0 {
             let prev = self.last_entity_single_event.get(&ent.number).copied();
             if prev != Some(ent.event) {
                 self.last_entity_single_event.insert(ent.number, ent.event);
-                let ev = EntityEvent::from_raw(ent.event);
+                let ev = self.decode(ent.event);
                 self.emit_event(ev, ent.event_parm, ent, origin, ctx, out);
             }
         } else {
@@ -457,7 +457,7 @@ impl EventDispatcher {
                 let slot = (seq as usize) & (MAX_PS_EVENTS - 1);
                 let raw = ent.events[slot];
                 if raw != 0 {
-                    let ev = EntityEvent::from_raw(raw);
+                    let ev = self.decode(raw);
                     self.emit_event(ev, ent.event_parms[slot], ent, origin, ctx, out);
                 }
             }
@@ -500,7 +500,7 @@ impl EventDispatcher {
             let slot = (seq as usize) & (MAX_PS_EVENTS - 1);
             let raw = ps.events[slot];
             if raw != 0 {
-                let ev = EntityEvent::from_raw(raw);
+                let ev = self.decode(raw);
                 self.emit_event(
                     ev,
                     ps.event_parms[slot],
@@ -526,28 +526,26 @@ impl EventDispatcher {
     ) {
         match event {
             EntityEvent::None => {}
-            EntityEvent::Footstep
-            | EntityEvent::FootstepMetal
-            | EntityEvent::FootstepWood
-            | EntityEvent::FootstepGrass
-            | EntityEvent::FootstepGravel
-            | EntityEvent::FootstepRoof
-            | EntityEvent::FootstepSnow
-            | EntityEvent::FootstepCarpet
-            | EntityEvent::Footsplash
-            | EntityEvent::Footwade
-            | EntityEvent::Swim => {
-                let sound_path = match event {
-                    EntityEvent::FootstepMetal => "sound/player/footsteps/metal1.wav",
-                    EntityEvent::FootstepWood => "sound/player/footsteps/wood1.wav",
-                    EntityEvent::FootstepGrass => "sound/player/footsteps/grass1.wav",
-                    EntityEvent::FootstepGravel => "sound/player/footsteps/gravel1.wav",
-                    EntityEvent::FootstepRoof => "sound/player/footsteps/roof1.wav",
-                    EntityEvent::FootstepSnow => "sound/player/footsteps/snow1.wav",
-                    EntityEvent::FootstepCarpet => "sound/player/footsteps/carpet1.wav",
-                    EntityEvent::Footsplash | EntityEvent::Footwade | EntityEvent::Swim => {
-                        "sound/player/footsteps/splash1.wav"
-                    }
+            EntityEvent::Footstep | EntityEvent::Footsplash | EntityEvent::Swim => {
+                // `EV_FOOTSTEP` carries the `footstep_t` surface in `eventParm`;
+                // `FOOTSTEP_TOTAL` means silent.
+                if event == EntityEvent::Footstep && parm == FOOTSTEP_TOTAL {
+                    return;
+                }
+                let surface = if event == EntityEvent::Footstep {
+                    parm
+                } else {
+                    5 // FOOTSTEP_SPLASH
+                };
+                let sound_path = match surface {
+                    1 => "sound/player/footsteps/metal1.wav",
+                    2 => "sound/player/footsteps/wood1.wav",
+                    3 => "sound/player/footsteps/grass1.wav",
+                    4 => "sound/player/footsteps/gravel1.wav",
+                    5 => "sound/player/footsteps/splash1.wav",
+                    6 => "sound/player/footsteps/roof1.wav",
+                    7 => "sound/player/footsteps/snow1.wav",
+                    8 => "sound/player/footsteps/carpet1.wav",
                     _ => "sound/player/footsteps/step1.wav",
                 };
                 out.audio.push(CGameAudioEvent::Spatial {
@@ -557,7 +555,7 @@ impl EventDispatcher {
                     volume: 0.65,
                     max_distance: 640.0,
                 });
-                if matches!(event, EntityEvent::FootstepSnow) {
+                if surface == 7 {
                     out.decals.push(CGameDecalEvent {
                         kind: DecalKind::Footprint,
                         origin,
@@ -566,20 +564,20 @@ impl EventDispatcher {
                     });
                 }
             }
-            EntityEvent::Jump => {
-                out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/player/jump1.wav".to_owned(),
-                    origin,
-                    entity_num: Some(ent.number),
-                    volume: 0.7,
-                    max_distance: 512.0,
-                });
-            }
-            EntityEvent::FallShort | EntityEvent::FallMedium | EntityEvent::FallFar => {
+            EntityEvent::FallShort
+            | EntityEvent::FallMedium
+            | EntityEvent::FallFar
+            | EntityEvent::FallNdie
+            | EntityEvent::FallDmg10
+            | EntityEvent::FallDmg15
+            | EntityEvent::FallDmg25
+            | EntityEvent::FallDmg50 => {
                 let sound = match event {
-                    EntityEvent::FallFar => "sound/player/land_hard.wav",
-                    EntityEvent::FallMedium => "sound/player/land_medium.wav",
-                    _ => "sound/player/land1.wav",
+                    EntityEvent::FallShort => "sound/player/land1.wav",
+                    EntityEvent::FallMedium | EntityEvent::FallDmg10 => {
+                        "sound/player/land_medium.wav"
+                    }
+                    _ => "sound/player/land_hard.wav",
                 };
                 out.audio.push(CGameAudioEvent::Spatial {
                     sound_path: sound.to_owned(),
@@ -626,7 +624,7 @@ impl EventDispatcher {
                     volume: 0.85,
                 });
             }
-            EntityEvent::NoAmmo | EntityEvent::EmptyClip => {
+            EntityEvent::NoAmmo | EntityEvent::WeaponSwitched => {
                 out.audio.push(CGameAudioEvent::Spatial {
                     sound_path: "sound/weapons/misc/fire_dry.wav".to_owned(),
                     origin,
@@ -742,54 +740,6 @@ impl EventDispatcher {
                     duration_ms: 200,
                 });
             }
-            EntityEvent::BulletHitWall => {
-                let normal = decode_byte_dir(parm);
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::ImpactSparks,
-                    origin,
-                    direction_or_end: normal,
-                    scale: 0.8,
-                    color: [1.0, 0.85, 0.5, 1.0],
-                    duration_ms: 180,
-                });
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BulletHole,
-                    origin,
-                    normal,
-                    radius: 3.0,
-                });
-                out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/weapons/impact/stone1.wav".to_owned(),
-                    origin,
-                    entity_num: None,
-                    volume: 0.7,
-                    max_distance: 768.0,
-                });
-            }
-            EntityEvent::BulletHitFlesh => {
-                let normal = decode_byte_dir(parm);
-                out.vfx.push(CGameVfxEvent {
-                    kind: VfxKind::BloodImpact,
-                    origin,
-                    direction_or_end: normal,
-                    scale: 1.0,
-                    color: [0.65, 0.05, 0.05, 0.95],
-                    duration_ms: 250,
-                });
-                out.decals.push(CGameDecalEvent {
-                    kind: DecalKind::BloodSplatter,
-                    origin,
-                    normal,
-                    radius: 10.0,
-                });
-                out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: "sound/weapons/impact/flesh1.wav".to_owned(),
-                    origin,
-                    entity_num: None,
-                    volume: 0.8,
-                    max_distance: 640.0,
-                });
-            }
             EntityEvent::Railtrail => {
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::RailTrail,
@@ -800,7 +750,10 @@ impl EventDispatcher {
                     duration_ms: 350,
                 });
             }
-            EntityEvent::MissileHit | EntityEvent::MissileMiss | EntityEvent::MissileMissMetal => {
+            EntityEvent::MissileHit
+            | EntityEvent::MissileMiss
+            | EntityEvent::MissileMissSmall
+            | EntityEvent::MissileMissLarge => {
                 let normal = decode_byte_dir(parm);
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::Explosion,
@@ -811,11 +764,7 @@ impl EventDispatcher {
                     duration_ms: 650,
                 });
                 out.decals.push(CGameDecalEvent {
-                    kind: if event == EntityEvent::MissileMissMetal {
-                        DecalKind::BulletHoleMetal
-                    } else {
-                        DecalKind::BlastScorch
-                    },
+                    kind: DecalKind::BlastScorch,
                     origin,
                     normal,
                     radius: 36.0,
@@ -919,20 +868,6 @@ impl EventDispatcher {
                     max_distance: 768.0,
                 });
             }
-            EntityEvent::Death1 | EntityEvent::Death2 | EntityEvent::Death3 => {
-                let sound = match event {
-                    EntityEvent::Death2 => "sound/player/death2.wav",
-                    EntityEvent::Death3 => "sound/player/death3.wav",
-                    _ => "sound/player/death1.wav",
-                };
-                out.audio.push(CGameAudioEvent::Spatial {
-                    sound_path: sound.to_owned(),
-                    origin,
-                    entity_num: Some(ent.number),
-                    volume: 0.9,
-                    max_distance: 1024.0,
-                });
-            }
             EntityEvent::GibPlayer => {
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::Gibs,
@@ -960,7 +895,7 @@ impl EventDispatcher {
                     duration_ms: 3000,
                 });
             }
-            EntityEvent::Spark => {
+            EntityEvent::Spark | EntityEvent::SparksElectric => {
                 out.vfx.push(CGameVfxEvent {
                     kind: VfxKind::ImpactSparks,
                     origin,
@@ -1010,7 +945,50 @@ impl EventDispatcher {
                     duration_ms: 4000,
                 });
             }
-            EntityEvent::Unknown(_) => {}
+            // Decodable, but not yet rendered by ETGold (later tickets wire these up).
+            EntityEvent::Step4
+            | EntityEvent::Step8
+            | EntityEvent::Step12
+            | EntityEvent::Step16
+            | EntityEvent::Mg42Fixed
+            | EntityEvent::WeapOverheat
+            | EntityEvent::ChangeWeapon
+            | EntityEvent::ChangeWeapon2
+            | EntityEvent::FxSound
+            | EntityEvent::LoseHat
+            | EntityEvent::Explode
+            | EntityEvent::Rubble
+            | EntityEvent::Effect
+            | EntityEvent::MortarEfx
+            | EntityEvent::Spinup
+            | EntityEvent::Shard
+            | EntityEvent::Junk
+            | EntityEvent::Emitter
+            | EntityEvent::OilParticles
+            | EntityEvent::OilSlick
+            | EntityEvent::OilSlickRemove
+            | EntityEvent::SnowFlurry
+            | EntityEvent::Dust
+            | EntityEvent::RumbleEfx
+            | EntityEvent::GunSparks
+            | EntityEvent::FlamethrowerEffect
+            | EntityEvent::Shake
+            | EntityEvent::DisguiseSound
+            | EntityEvent::BuildDecayedSound
+            | EntityEvent::FireWeaponAaGun
+            | EntityEvent::Debris
+            | EntityEvent::AlertSpeaker
+            | EntityEvent::PopupMessage
+            | EntityEvent::ArtyMessage
+            | EntityEvent::AirstrikeMessage
+            | EntityEvent::MedicCall
+            | EntityEvent::ShoveSound
+            | EntityEvent::BodyDp
+            | EntityEvent::FlagIndicator
+            | EntityEvent::MissileFalling
+            | EntityEvent::PlayerHit
+            | EntityEvent::PlayerRevive
+            | EntityEvent::Unknown(_) => {}
         }
     }
 }
@@ -1067,7 +1045,7 @@ mod tests {
         ent.events[0] = EntityEvent::GlobalSound.as_raw();
         ent.event_parms[0] = 5;
         ent.events[1] = EntityEvent::Obituary.as_raw();
-        ent.event_parms[1] = 4; // MOD_MP40
+        ent.event_parms[1] = MeansOfDeath::Mp40.as_i32(); // MOD_MP40 = 8
         ent.events[2] = EntityEvent::MortarImpact.as_raw();
         ent.event_parms[2] = 0;
 
@@ -1088,5 +1066,123 @@ mod tests {
         let mut out_dup = CGameOutput::new();
         dispatcher.dispatch_entity_events(&ent, Vec3::new(10.0, 20.0, 30.0), &ctx, &mut out_dup);
         assert!(out_dup.is_empty());
+    }
+
+    fn names_ctx<'a>(
+        sound_table: &'a BTreeMap<usize, String>,
+        player_names: &'a BTreeMap<i32, String>,
+    ) -> EventContext<'a> {
+        EventContext {
+            sound_table,
+            player_names,
+            server_time_ms: 34_000,
+        }
+    }
+
+    #[test]
+    fn ev_fire_weapon_39_routes_to_weapon_fire_sound() {
+        assert_eq!(EntityEvent::from_raw(39), EntityEvent::FireWeapon);
+        // Toggle bits must not affect decoding.
+        assert_eq!(EntityEvent::from_raw(39 | 0x200), EntityEvent::FireWeapon);
+
+        let sounds = BTreeMap::new();
+        let names = BTreeMap::new();
+        let ctx = names_ctx(&sounds, &names);
+        let mut dispatcher = EventDispatcher::new();
+        let ent = EntityState {
+            number: 7,
+            weapon: WeaponId::Thompson.as_i32(),
+            event: 39 | 0x100,
+            ..EntityState::default()
+        };
+        let mut out = CGameOutput::new();
+        dispatcher.dispatch_entity_events(&ent, Vec3::ZERO, &ctx, &mut out);
+
+        let expected = WeaponId::Thompson.def().fire_sound_path;
+        assert!(!expected.is_empty());
+        assert!(out.audio.iter().any(|a| matches!(
+            a,
+            CGameAudioEvent::Spatial { sound_path, entity_num: Some(7), .. } if sound_path == expected
+        )));
+        assert!(out.vfx.iter().any(|v| v.kind == VfxKind::MuzzleFlash));
+    }
+
+    #[test]
+    fn ev_obituary_temp_entity_decodes_victim_attacker_and_mod() {
+        // Synthetic `G_TempEntity(EV_OBITUARY)` as etlded sends it (g_combat.c `player_die`):
+        // eType = ET_EVENTS + EV_OBITUARY, otherEntityNum = victim, otherEntityNum2 = attacker,
+        // eventParm = meansOfDeath_t.
+        let sounds = BTreeMap::new();
+        let mut names = BTreeMap::new();
+        names.insert(3, "Victim".to_owned());
+        names.insert(9, "Attacker".to_owned());
+        let ctx = names_ctx(&sounds, &names);
+
+        for (profile, et_events) in [
+            (ProtocolProfile::EtLegacy, ET_EVENTS_LEGACY),
+            (ProtocolProfile::Et260b, ET_EVENTS_ETMAIN),
+        ] {
+            let mut dispatcher = EventDispatcher::with_profile(profile);
+            let ent = EntityState {
+                number: 200,
+                e_type: et_events + 68, // EV_OBITUARY
+                other_entity_num: 3,
+                other_entity_num2: 9,
+                event_parm: 50, // MOD_K43
+                ..EntityState::default()
+            };
+            let mut out = CGameOutput::new();
+            dispatcher.dispatch_entity_events(&ent, Vec3::ZERO, &ctx, &mut out);
+
+            assert_eq!(out.kill_feed.len(), 1, "{profile:?}");
+            let kill = &out.kill_feed[0];
+            assert_eq!(kill.victim_client_num, 3);
+            assert_eq!(kill.victim_name, "Victim");
+            assert_eq!(kill.attacker_client_num, Some(9));
+            assert_eq!(kill.attacker_name.as_deref(), Some("Attacker"));
+            assert_eq!(kill.means_of_death, MeansOfDeath::K43);
+            assert_eq!(kill.means_of_death.reference_name(), Some("MOD_K43"));
+            assert_eq!(kill.means_of_death.display_name(), "K43");
+            assert!(!kill.is_suicide);
+            assert_eq!(kill.timestamp_ms, 34_000);
+
+            // Temp events fire exactly once while the entity persists across snapshots.
+            let mut dup = CGameOutput::new();
+            dispatcher.dispatch_entity_events(&ent, Vec3::ZERO, &ctx, &mut dup);
+            assert!(dup.is_empty());
+        }
+    }
+
+    #[test]
+    fn obituary_mod_values_follow_bg_public() {
+        assert_eq!(MeansOfDeath::from_i32(1), MeansOfDeath::Machinegun);
+        assert_eq!(MeansOfDeath::from_i32(5), MeansOfDeath::Knife);
+        assert_eq!(MeansOfDeath::from_i32(8), MeansOfDeath::Mp40);
+        assert_eq!(MeansOfDeath::from_i32(67), MeansOfDeath::Unknown(67));
+        assert_eq!(MeansOfDeath::ALL.len(), 67); // MOD_NUM_MODS
+    }
+
+    #[test]
+    fn protocol_profile_hook_limits_legacy_only_events() {
+        assert_eq!(
+            EntityEvent::from_raw_for_profile(127, ProtocolProfile::Et260b),
+            EntityEvent::MedicCall
+        );
+        assert_eq!(
+            EntityEvent::from_raw_for_profile(128, ProtocolProfile::Et260b),
+            EntityEvent::Unknown(128)
+        );
+        assert_eq!(
+            EntityEvent::from_raw_for_profile(128, ProtocolProfile::EtLegacy),
+            EntityEvent::ShoveSound
+        );
+        assert_eq!(
+            EntityEvent::from_raw_for_profile(133, ProtocolProfile::EtLegacy),
+            EntityEvent::PlayerRevive
+        );
+        assert_eq!(
+            EntityEvent::from_raw_for_profile(134, ProtocolProfile::EtLegacy),
+            EntityEvent::Unknown(134)
+        );
     }
 }

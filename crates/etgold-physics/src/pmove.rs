@@ -42,7 +42,11 @@ pub enum PmType {
 }
 
 bitflags! {
-    /// Player movement flags (`PMF_*` in W:ET `q_shared.h`).
+    /// Player movement flags (`PMF_*` in ET:Legacy `src/game/bg_public.h`).
+    ///
+    /// This is the networked `playerState_t::pm_flags` bitfield, so every bit must match the
+    /// reference layout exactly; ETGold-only prediction state (e.g. sprinting) lives in
+    /// dedicated [`PmovePlayerState`] fields instead.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
     pub struct PmFlags: u32 {
         /// Player is crouched (`PMF_DUCKED`).
@@ -61,10 +65,21 @@ bitflags! {
         const TIME_KNOCKBACK = 0x0000_0040;
         /// `pm_time` is water-jump boost arc (`PMF_TIME_WATERJUMP`).
         const TIME_WATERJUMP = 0x0000_0100;
-        /// Player has not released attack/jump since respawn (`PMF_RESPAWNED`).
-        const RESPAWNED = 0x0000_0400;
-        /// Player is actively sprinting this tick.
-        const SPRINTING = 0x0000_8000;
+        /// Player has not released attack/jump since respawn (`PMF_RESPAWNED = 512`).
+        const RESPAWNED = 0x0000_0200;
+        /// Player is flailing (`PMF_FLAILING = 2048`).
+        const FLAILING = 0x0000_0800;
+        /// Spectator following another player (`PMF_FOLLOW = 4096`).
+        const FOLLOW = 0x0000_1000;
+        /// Limbo state; `pm_time` is time until reinforcement (`PMF_LIMBO = 16384`).
+        const LIMBO = 0x0000_4000;
+        /// Lock all movement and view changes (`PMF_TIME_LOCKPLAYER = 32768`).
+        const TIME_LOCKPLAYER = 0x0000_8000;
+        /// All `pm_time` timer flags (`PMF_ALL_TIMES`).
+        const ALL_TIMES = Self::TIME_WATERJUMP.bits()
+            | Self::TIME_LAND.bits()
+            | Self::TIME_KNOCKBACK.bits()
+            | Self::TIME_LOCKPLAYER.bits();
     }
 
     /// Entity state flags (`EF_*` in W:ET `bg_public.h`).
@@ -152,6 +167,9 @@ pub struct PmovePlayerState {
     pub water_type: u32,
     /// Remaining sprint stamina in milliseconds (`0..=20_000`).
     pub sprint_time: i32,
+    /// ETGold-only: player is actively sprinting this tick (not part of networked `pm_flags`).
+    #[serde(default)]
+    pub sprinting: bool,
     /// Entity state flags (`EF_PRONE`, `EF_MG42_ACTIVE`, ...).
     pub eflags: EntityFlags,
     /// Smooth lean factor in `-1.0..=1.0` (`-1.0` = full left, `+1.0` = full right).
@@ -191,6 +209,7 @@ impl Default for PmovePlayerState {
             water_level: 0,
             water_type: 0,
             sprint_time: MAX_SPRINT_TIME,
+            sprinting: false,
             eflags: EntityFlags::empty(),
             leanf: 0.0,
             stats,
@@ -865,8 +884,7 @@ pub fn pmove_single<W: PmoveWorld + ?Sized>(
         ps.pm_time -= msec;
         if ps.pm_time <= 0 {
             ps.pm_time = 0;
-            ps.pm_flags
-                .remove(PmFlags::TIME_LAND | PmFlags::TIME_KNOCKBACK | PmFlags::TIME_WATERJUMP);
+            ps.pm_flags.remove(PmFlags::ALL_TIMES);
         }
     }
 
