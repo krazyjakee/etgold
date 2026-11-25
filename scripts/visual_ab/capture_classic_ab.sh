@@ -57,18 +57,31 @@ BIN_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/target}/$([[ "$CARGO_PROFILE" == "--relea
 ETGOLD_BIN="$BIN_DIR/etgold-client"
 [[ -x "$ETGOLD_BIN" ]] || die "etgold-client binary not found at $ETGOLD_BIN"
 
+# Isolated temporary homepaths so neither $HOME/.etgold nor $HOME/.etlegacy is ever touched.
+etgold_home="$(mktemp -d -t etgold-ab-etgold-XXXXXX)"
+home="$(mktemp -d -t etgold-ab-etl-XXXXXX)"
+cleanup_homes() {
+  if [[ -z "${ETGOLD_KEEP_HOMEPATH:-}" ]]; then
+    rm -rf "$etgold_home" "$home"
+  fi
+}
+trap cleanup_homes EXIT
+
 # 1. ETGold: one process per viewpoint (it exits after writing the screenshot).
+# Disables 2D/gun/crosshair identically to etl.x86_64 below and isolates fs_homepath.
 while IFS=$'\t' read -r label map pos look _pitch _yaw; do
   [[ -z "$label" || "$label" == \#* ]] && continue
   echo "==> etgold $label"
   "$ETGOLD_BIN" --et-dir "$ET_DIR" --map "$map" --preset classic \
+    --width "$WIDTH" --height "$HEIGHT" \
     --screenshot "$OUT/etgold/$label.png" --cam-pos "$pos" --cam-look "$look" \
+    +set fs_homepath "$etgold_home" \
+    +set cg_draw2D 0 +set cg_drawGun 0 +set cg_drawCrosshair 0 \
     +set cg_fov "$FOV" +set r_gamma "$GAMMA" +set r_intensity "$INTENSITY" \
     +set r_mapOverBrightBits "$MAP_OVERBRIGHT" >"$OUT/etgold/$label.log" 2>&1 || echo "WARN: etgold failed for $label" >&2
 done <"$VIEWPOINTS"
 
 # 2. etl.x86_64: one process per map; spectator `setviewpos` (eye position) + screenshotJPEG.
-home="$(mktemp -d -t etgold-ab-XXXXXX)"
 mkdir -p "$home/$MOD"
 for map in $(awk -F'\t' '!/^#/ && NF >= 6 { print $2 }' "$VIEWPOINTS" | awk '!seen[$0]++'); do
   cfg="$home/$MOD/etgold_ab_$map.cfg"
@@ -95,7 +108,6 @@ for map in $(awk -F'\t' '!/^#/ && NF >= 6 { print $2 }' "$VIEWPOINTS" | awk '!se
       >"$OUT/etl/$map.log" 2>&1 || echo "WARN: etl exited non-zero for $map" >&2
 done
 find "$home" -name 'ab_*.jpg' -exec sh -c 'for f; do b=$(basename "$f" .jpg); cp "$f" "$0/${b#ab_}.jpg"; done' "$OUT/etl" {} +
-[[ -n "${ETGOLD_KEEP_HOMEPATH:-}" ]] || rm -rf "$home"
 
 # 3. Manifest + diff report / contact sheet.
 : >"$OUT/manifest.tsv"

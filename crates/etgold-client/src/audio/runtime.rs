@@ -3,6 +3,7 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy_egui::{EguiContext, egui};
 use bevy_seedling::context::SampleRate;
@@ -10,14 +11,15 @@ use bevy_seedling::prelude::{AudioSample, SamplePlayer};
 use etgold_cgame::{Team, VoiceChatMode};
 
 use crate::audio::announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerInput, AnnouncerState};
-use crate::audio::buses::{AudioBus, AudioMixGains};
+use crate::audio::buses::{AudioBus, AudioBusEnergyTracker, AudioBusVolumes, AudioMixGains};
 use crate::audio::cache::{AudioVfs, SoundCache, normalize_sound_path};
 use crate::audio::channels::{LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags};
 use crate::audio::et_pos_to_bevy;
 use crate::audio::music::{MusicAction, MusicCommand, MusicState};
 use crate::audio::playback::{
     ChannelRequest, ChannelSounds, ClearLoopingSoundsEvent, PlaySoundEvent, SoundLoader,
-    despawn_sound, resolve_sound, spawn_global_player, spawn_spatial_player, start_channel_sound,
+    despawn_sound, resolve_sound, resolve_vsay_sound_path, spawn_global_player,
+    spawn_spatial_player, start_channel_sound,
 };
 use crate::audio::scripts::{AudioRng, SoundScripts};
 use crate::audio::settings::voice_cvars;
@@ -35,6 +37,124 @@ use crate::input::ConsoleCommandEvent;
 use crate::render::LoadMapRequest;
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{ChatChannel, ChatEntry, CvarStore, HudViewModel, UiScreen};
+
+/// Fallback output rate used by [`AudioEnergyTap`] when `SampleRate` is absent (headless tests).
+const DEFAULT_TAP_SAMPLE_RATE: NonZeroU32 = NonZeroU32::new(48_000).unwrap();
+
+/// Optional diagnostic energy-tap resources bundled into a single [`SystemParam`].
+#[derive(SystemParam)]
+pub struct AudioEnergyTap<'w> {
+    vfs: Option<Res<'w, AudioVfs>>,
+    sample_rate: Option<Res<'w, SampleRate>>,
+    volumes: Option<Res<'w, AudioBusVolumes>>,
+    gains: Option<Res<'w, AudioMixGains>>,
+    tracker: Option<ResMut<'w, AudioBusEnergyTracker>>,
+}
+
+impl AudioEnergyTap<'_> {
+    /// Decodes `path` from VFS via [`StreamedWav`] and records output energy on `bus`.
+    pub fn tap_sound(&mut self, bus: AudioBus, path: &str, source_gain: f32) {
+        let Some(tracker) = self.tracker.as_deref_mut() else {
+            return;
+        };
+        let rate = self
+            .sample_rate
+            .as_deref()
+            .map_or(DEFAULT_TAP_SAMPLE_RATE, SampleRate::get);
+        let volumes = self.volumes.as_deref().copied().unwrap_or_default();
+        let gains = self.gains.as_deref().copied().unwrap_or_default();
+        tap_vfs_wav(
+            tracker,
+            self.vfs.as_deref(),
+            path,
+            rate,
+            bus,
+            source_gain,
+            &volumes,
+            &gains,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tap_vfs_wav(
+    tracker: &mut AudioBusEnergyTracker,
+    vfs: Option<&AudioVfs>,
+    path: &str,
+    out_rate: NonZeroU32,
+    bus: AudioBus,
+    source_gain: f32,
+    volumes: &AudioBusVolumes,
+    gains: &AudioMixGains,
+) {
+    let Some(vfs) = vfs else {
+        return;
+    };
+    let norm = normalize_sound_path(path);
+    if norm.is_empty() {
+        return;
+    }
+    let wav = if norm.ends_with(".wav") {
+        norm
+    } else if crate::audio::scripts::has_sound_extension(&norm) {
+        return;
+    } else {
+        format!("{norm}.wav")
+    };
+    if let Ok(bytes) = vfs.0.read_bytes(&wav) {
+        tracker.tap_wav_bytes(
+            bus,
+            Arc::from(bytes),
+            out_rate,
+            source_gain,
+            volumes,
+            gains,
+        );
+    }
+}
+
+/// Observes [`PlaySoundEvent`] messages and records real decoded PCM bus energy into
+/// [`AudioBusEnergyTracker`] across `Effects`, `Voice`, `Ui`, and `Music` buses.
+pub fn track_play_sound_bus_energy(
+    mut events: MessageReader<PlaySoundEvent>,
+    scripts: Res<SoundScripts>,
+    voices: Res<VoiceChatLists>,
+    mut tap: AudioEnergyTap<'_>,
+) {
+    for ev in events.read() {
+        match ev {
+            PlaySoundEvent::Global { path, volume, bus }
+            | PlaySoundEvent::Spatial {
+                path, volume, bus, ..
+            } => {
+                let resolved = resolve_sound(&scripts, path, 0);
+                tap.tap_sound(*bus, &resolved.file, *volume);
+            }
+            PlaySoundEvent::Entity {
+                path, volume, bus, ..
+            } => {
+                let resolved = resolve_sound(&scripts, path, 0);
+                tap.tap_sound(*bus, &resolved.file, *volume);
+            }
+            PlaySoundEvent::LoopingEntity {
+                path, active: true, ..
+            } => {
+                let resolved = resolve_sound(&scripts, path, 0);
+                tap.tap_sound(AudioBus::Effects, &resolved.file, 1.0);
+            }
+            PlaySoundEvent::Vsay { voice_id, .. } => {
+                let path = voices
+                    .allies
+                    .lookup(voice_id, 0.0, -1)
+                    .map(|v| v.sound.clone())
+                    .unwrap_or_else(|| resolve_vsay_sound_path(voice_id));
+                tap.tap_sound(AudioBus::Voice, &path, 1.0);
+            }
+            PlaySoundEvent::LoopingEntity { active: false, .. }
+            | PlaySoundEvent::StopEntity { .. } => {}
+        }
+    }
+}
 
 /// Seconds a voice chat line stays in the HUD chat.
 const VOICE_CHAT_TTL_SECS: f32 = 10.0;
@@ -226,6 +346,7 @@ pub fn load_map_audio_scripts(
 }
 
 /// `CG_AddScriptSpeakers`: spawns / stops looping emitters and fires timed one-shots.
+#[allow(clippy::too_many_arguments)]
 pub fn tick_script_speakers(
     mut commands: Commands,
     time: Res<Time<Real>>,
@@ -234,6 +355,7 @@ pub fn tick_script_speakers(
     mut loader: SoundLoader<'_>,
     mut rng: ResMut<AudioRng>,
     players: Query<(), With<SamplePlayer>>,
+    mut tap: AudioEnergyTap<'_>,
 ) {
     for t in triggers.read() {
         speakers.command(*t);
@@ -264,6 +386,7 @@ pub fn tick_script_speakers(
                     speakers.speakers[i].active = false;
                     continue;
                 };
+                tap.tap_sound(AudioBus::Effects, &def.noise, def.gain());
                 let range = if looping {
                     def.range as f32
                 } else {
@@ -311,6 +434,7 @@ pub fn handle_voice_chats(
     mut sprites: ResMut<VoiceSpriteTimers>,
     mut hud: ResMut<HudViewModel>,
     mut console: MessageWriter<ConsolePrintEvent>,
+    mut tap: AudioEnergyTap<'_>,
     mut frame: Local<u64>,
 ) {
     *frame += 1;
@@ -353,6 +477,7 @@ pub fn handle_voice_chats(
         };
         // New voice chats replace the previous one (`CG_AddBufferedVoiceChat` on CHAN_VOICE).
         if let Some(sound) = sound {
+            tap.tap_sound(AudioBus::Voice, &sound, 1.0);
             start_channel_sound(
                 &mut commands,
                 &mut channels.0,
@@ -435,6 +560,8 @@ pub fn drive_music(
     mut local_cmds: MessageReader<LocalCommandEvent>,
     mut player: ResMut<MusicPlayer>,
     mut gains: ResMut<AudioMixGains>,
+    volumes: Option<Res<AudioBusVolumes>>,
+    mut tracker: Option<ResMut<AudioBusEnergyTracker>>,
     mut assets: Option<ResMut<Assets<AudioSample>>>,
     sample_rate: Option<Res<SampleRate>>,
     vfs: Option<Res<AudioVfs>>,
@@ -535,6 +662,19 @@ pub fn drive_music(
                     p.state.current = None;
                     continue;
                 };
+                if let Some(tracker) = tracker.as_deref_mut() {
+                    let vols = volumes.as_deref().copied().unwrap_or_default();
+                    tap_vfs_wav(
+                        tracker,
+                        vfs.as_deref(),
+                        &path,
+                        rate,
+                        AudioBus::Music,
+                        1.0,
+                        &vols,
+                        &gains,
+                    );
+                }
                 p.cached = Some((path, rate, handle.clone()));
                 p.entity = Some(spawn_global_player(
                     &mut commands,
@@ -935,5 +1075,199 @@ mod tests {
                 ("sound/menu/cancel.wav".to_owned(), AudioBus::Ui),
             ]
         );
+    }
+
+    fn sine_samples(channels: u16, rate: u32, frames: usize, freq_hz: f32) -> Vec<i16> {
+        let mut out = Vec::with_capacity(frames * usize::from(channels));
+        for i in 0..frames {
+            let t = i as f32 / rate as f32;
+            let sample = ((2.0 * std::f32::consts::PI * freq_hz * t).sin() * 18_000.0) as i16;
+            for _ in 0..channels {
+                out.push(sample);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn audio_output_energy_reaches_all_four_buses() {
+        use crate::audio::playback::play_sound_from_cgame;
+        use etgold_cgame::{CGameAudioEvent, CGameVoiceChat, PlayerClass as CgPlayerClass};
+
+        let root = temp_vfs_dir("bus-energy-smoke");
+        let base = root.join("base");
+        let home = root.join("home");
+        for dir in [
+            "etmain/sound/music",
+            "etmain/sound/maps",
+            "etmain/sound/world",
+            "etmain/sound/weapons/mp40",
+            "etmain/sound/chat/allies",
+            "etmain/sound/menu",
+            "etmain/scripts",
+        ] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+
+        let music_wav = test_pcm_wav(2, 22_050, &sine_samples(2, 22_050, 441, 220.0));
+        let wind_wav = test_pcm_wav(1, 22_050, &sine_samples(1, 22_050, 441, 330.0));
+        let fire_wav = test_pcm_wav(1, 22_050, &sine_samples(1, 22_050, 441, 440.0));
+        let voice_wav = test_pcm_wav(1, 22_050, &sine_samples(1, 22_050, 441, 550.0));
+        let click_wav = test_pcm_wav(1, 22_050, &sine_samples(1, 22_050, 441, 880.0));
+
+        std::fs::write(base.join("etmain/sound/music/menu_server.wav"), &music_wav).unwrap();
+        std::fs::write(base.join("etmain/sound/world/wind.wav"), &wind_wav).unwrap();
+        std::fs::write(base.join("etmain/sound/weapons/mp40/mp40_fire.wav"), &fire_wav).unwrap();
+        std::fs::write(base.join("etmain/sound/chat/allies/medic.wav"), &voice_wav).unwrap();
+        std::fs::write(base.join("etmain/sound/menu/select.wav"), &click_wav).unwrap();
+        std::fs::write(
+            base.join("etmain/sound/maps/oasis.sps"),
+            r#"speakerScript {
+                speakerDef {
+                    noise "sound/world/wind.wav"
+                    origin 0 0 64
+                    looped "on"
+                    broadcast "global"
+                    volume 127
+                }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            base.join("etmain/scripts/wm_allies_chat.voice"),
+            r#"male
+            Medic {
+                sound/chat/allies/medic.wav "I need a Medic!"
+            }"#,
+        )
+        .unwrap();
+
+        let vfs = Arc::new(Vfs::mount(VfsConfig::new(&base, &home, "etmain")).unwrap());
+        let out_rate = NonZeroU32::new(48_000).unwrap();
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<Time<Real>>()
+            .init_resource::<Assets<AudioSample>>()
+            .init_resource::<SoundCache>()
+            .init_resource::<AudioBusVolumes>()
+            .init_resource::<AudioMixGains>()
+            .init_resource::<AudioBusEnergyTracker>()
+            .init_resource::<MusicPlayer>()
+            .init_resource::<PendingUiAudio>()
+            .init_resource::<SoundScripts>()
+            .init_resource::<ScriptSpeakers>()
+            .init_resource::<VoiceChatLists>()
+            .init_resource::<VoiceSpriteTimers>()
+            .init_resource::<ChannelSounds>()
+            .init_resource::<AudioRng>()
+            .init_resource::<CvarStore>()
+            .init_resource::<HudViewModel>()
+            .insert_resource(SampleRate::new(out_rate))
+            .insert_resource(AudioVfs::new(vfs))
+            .add_message::<MusicCommand>()
+            .add_message::<LocalCommandEvent>()
+            .add_message::<ClearLoopingSoundsEvent>()
+            .add_message::<PlaySoundEvent>()
+            .add_message::<LoadMapRequest>()
+            .add_message::<SpeakerScriptLoad>()
+            .add_message::<ScriptSpeakerCommand>()
+            .add_message::<VoiceChatEvent>()
+            .add_message::<ConsolePrintEvent>()
+            .add_systems(
+                Update,
+                (
+                    load_voice_lists,
+                    load_map_audio_scripts,
+                    flush_pending_ui_audio,
+                    track_play_sound_bus_energy,
+                    tick_script_speakers,
+                    handle_voice_chats,
+                    drive_music,
+                )
+                    .chain(),
+            );
+
+        // Pre-populate handle stubs so headless test systems (without AssetServer) spawn emitters.
+        {
+            let mut cache = app.world_mut().resource_mut::<SoundCache>();
+            cache.insert_preloaded("sound/world/wind.wav", Handle::default());
+            cache.insert_preloaded("sound/chat/allies/medic.wav", Handle::default());
+        }
+
+        // (a) Main Menu automatically starts `sound/music/menu_server.wav` -> Music bus.
+        app.update();
+        let music = app.world().resource::<AudioBusEnergyTracker>().music;
+        assert!(
+            music.is_audible(),
+            "Main Menu music must produce non-silent PCM energy on Music bus: {music:?}"
+        );
+
+        // (b) Offline map loads `sound/maps/oasis.sps` ambient speaker -> Effects bus.
+        app.world_mut()
+            .write_message(LoadMapRequest::new("oasis"));
+        app.update();
+        let fx_after_sps = app.world().resource::<AudioBusEnergyTracker>().effects;
+        assert!(
+            fx_after_sps.is_audible() && fx_after_sps.events >= 1,
+            "Map .sps ambient speaker must produce non-silent PCM energy on Effects bus: {fx_after_sps:?}"
+        );
+
+        // (c) Weapon fire, voice chat, and UI click -> Effects, Voice, and Ui buses.
+        let weapon_ev = play_sound_from_cgame(&CGameAudioEvent::Spatial {
+            sound_path: "sound/weapons/mp40/mp40_fire.wav".to_owned(),
+            origin: glam::Vec3::new(10.0, 20.0, 30.0),
+            entity_num: Some(1),
+            volume: 1.0,
+            max_distance: 2048.0,
+        })
+        .expect("weapon fire must map to PlaySoundEvent");
+        app.world_mut().write_message(weapon_ev);
+        app.world_mut().write_message(VoiceChatEvent {
+            chat: CGameVoiceChat {
+                mode: VoiceChatMode::Team,
+                client_num: 1,
+                voice_id: "Medic".to_owned(),
+                voice_only: false,
+                origin: None,
+                random: 0.0,
+                vsay_num: 0,
+                custom_message: String::new(),
+            },
+            sender_team: Team::Allies,
+            sender_name: "Miller".to_owned(),
+            sender_class: (CgPlayerClass::Soldier, CgPlayerClass::Soldier),
+            local_team: Team::Allies,
+            sender_pos: None,
+        });
+        app.world_mut()
+            .resource_mut::<PendingUiAudio>()
+            .push(UiAudioCue::Select);
+        app.update();
+
+        let tracker = app.world().resource::<AudioBusEnergyTracker>();
+        assert!(
+            tracker.effects.events >= 2 && tracker.effects.is_audible(),
+            "Effects bus must receive both .sps speaker and weapon fire energy: {:?}",
+            tracker.effects
+        );
+        assert!(
+            tracker.voice.is_audible(),
+            "Voice bus must receive non-silent PCM energy from voice chat: {:?}",
+            tracker.voice
+        );
+        assert!(
+            tracker.ui.is_audible(),
+            "Ui bus must receive non-silent PCM energy from UI click: {:?}",
+            tracker.ui
+        );
+        assert!(
+            tracker.all_sub_buses_audible(),
+            "All four audio buses (Music, Effects, Voice, Ui) + Master must be audible"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

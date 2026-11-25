@@ -28,9 +28,9 @@ use crate::cmd::CmdSystems;
 
 pub use announcer::{AnnouncerCue, AnnouncerEvent, AnnouncerState};
 pub use buses::{
-    AudioBus, AudioBusVolumes, AudioMixGains, EffectsBusNode, EffectsBusPool, EffectsSpatialPool,
-    MusicBusNode, MusicBusPool, UiBusNode, UiBusPool, VoiceBusNode, VoiceBusPool, VoiceSpatialPool,
-    setup_audio_buses, sync_bus_volumes,
+    AudioBus, AudioBusEnergy, AudioBusEnergyTracker, AudioBusVolumes, AudioMixGains,
+    EffectsBusNode, EffectsBusPool, EffectsSpatialPool, MusicBusNode, MusicBusPool, UiBusNode,
+    UiBusPool, VoiceBusNode, VoiceBusPool, VoiceSpatialPool, setup_audio_buses, sync_bus_volumes,
 };
 pub use cache::{AudioVfs, SoundCache, normalize_sound_path};
 pub use channels::{SOUND_RANGE_DEFAULT, SoundChannel, SoundFlags, et_distance_gain};
@@ -73,6 +73,7 @@ impl Plugin for EtAudioPlugin {
         app.insert_resource(DefaultSpatialScale(Vec3::splat(DEFAULT_ET_SPATIAL_SCALE)))
             .init_resource::<AudioBusVolumes>()
             .init_resource::<AudioMixGains>()
+            .init_resource::<AudioBusEnergyTracker>()
             .init_resource::<SoundCache>()
             .init_resource::<LoopingEntitySounds>()
             .init_resource::<ChannelSounds>()
@@ -116,6 +117,7 @@ impl Plugin for EtAudioPlugin {
                         runtime::load_map_audio_scripts,
                         runtime::play_announcer_events,
                         runtime::flush_pending_ui_audio,
+                        runtime::track_play_sound_bus_energy,
                         playback::handle_clear_looping_sounds,
                         playback::update_sound_entity_origins,
                         playback::follow_entity_sounds,

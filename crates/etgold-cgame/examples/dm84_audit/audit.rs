@@ -268,6 +268,230 @@ fn contains_ident(text: &str, ident: &str) -> bool {
     })
 }
 
+/// Strips everything starting from the first `#[cfg(test)]` line.
+fn strip_test_module(src: &str) -> &str {
+    let mut off = 0;
+    for line in src.split_inclusive('\n') {
+        if line.trim() == "#[cfg(test)]" {
+            return &src[..off];
+        }
+        off += line.len();
+    }
+    src
+}
+
+/// Removes line comments, nested block comments, and string/char literal bodies from Rust source.
+fn strip_comments_and_strings(src: &str) -> String {
+    let b = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let mut depth = 0;
+            while i < b.len() {
+                if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            out.push(' ');
+        } else if c == b'r'
+            && (b.get(i + 1) == Some(&b'"') || b.get(i + 1) == Some(&b'#'))
+            && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
+        {
+            let mut j = i + 1;
+            let mut hashes = 0;
+            while b.get(j) == Some(&b'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if b.get(j) != Some(&b'"') {
+                out.push('r');
+                i += 1;
+                continue;
+            }
+            let mut k = j + 1;
+            while k < b.len() {
+                if b[k] == b'"'
+                    && b[k + 1..]
+                        .iter()
+                        .take(hashes)
+                        .filter(|&&h| h == b'#')
+                        .count()
+                        == hashes
+                {
+                    break;
+                }
+                k += 1;
+            }
+            out.push_str("\"\"");
+            i = (k + 1 + hashes).min(b.len());
+        } else if c == b'"' {
+            let mut k = i + 1;
+            while k < b.len() && b[k] != b'"' {
+                if b[k] == b'\\' {
+                    k += 1;
+                }
+                k += 1;
+            }
+            out.push_str("\"\"");
+            i = (k + 1).min(b.len());
+        } else if c == b'\'' {
+            if b.get(i + 1) == Some(&b'\\') {
+                let mut k = i + 3;
+                while k < b.len() && b[k] != b'\'' {
+                    k += 1;
+                }
+                out.push_str("' '");
+                i = (k + 1).min(b.len());
+            } else if b.get(i + 2) == Some(&b'\'') {
+                out.push_str("' '");
+                i = (i + 3).min(b.len());
+            } else {
+                out.push('\'');
+                i += 1;
+            }
+        } else {
+            let ch = src[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Extracts `EntityEvent::<Variant>` variant names from a match arm pattern (ignoring any `if` guard).
+fn extract_entity_event_variants(pattern: &str) -> Vec<String> {
+    // Strip top-level `if <guard>` suffix if present.
+    let mut paren = 0i32;
+    let mut pat_end = pattern.len();
+    let bytes = pattern.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'i' if paren == 0
+                && bytes.get(i + 1) == Some(&b'f')
+                && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_'))
+                && bytes
+                    .get(i + 2)
+                    .is_some_and(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) =>
+            {
+                pat_end = i;
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    let pat = &pattern[..pat_end];
+    let needle = "EntityEvent::";
+    let mut variants = Vec::new();
+    for (idx, _) in pat.match_indices(needle) {
+        if idx > 0 {
+            let prev = pat.as_bytes()[idx - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'_' {
+                continue;
+            }
+        }
+        let rest = &pat[idx + needle.len()..];
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !name.is_empty() && name.chars().next().is_some_and(char::is_uppercase) {
+            variants.push(name);
+        }
+    }
+    variants
+}
+
+/// Statically scans non-test Rust source (e.g. `crates/etgold-cgame/src/events.rs`) for
+/// `EntityEvent::*` match arms whose body is an empty no-op (`{}` or `()`) and that have no
+/// non-empty handler arm elsewhere in the file.
+///
+/// `EntityEvent::None` (`EV_NONE`) and `EntityEvent::Unknown` (caught separately by
+/// [`AuditReport::unknown_events`]) are exempt.
+pub fn scan_noop_entity_events(src: &str) -> BTreeSet<String> {
+    let code = strip_comments_and_strings(strip_test_module(src));
+    let bytes = code.as_bytes();
+    let mut handled = BTreeSet::new();
+    let mut noop = BTreeSet::new();
+
+    for (arrow, _) in code.match_indices("=>") {
+        // Scan backwards to find the start of the match arm pattern.
+        let mut pat_start = arrow;
+        let mut paren = 0i32;
+        while pat_start > 0 {
+            let ch = bytes[pat_start - 1];
+            match ch {
+                b')' => paren += 1,
+                b'(' => paren -= 1,
+                b'{' | b'}' | b';' => break,
+                b',' if paren == 0 => break,
+                _ => {}
+            }
+            pat_start -= 1;
+        }
+        let variants = extract_entity_event_variants(&code[pat_start..arrow]);
+        if variants.is_empty() {
+            continue;
+        }
+
+        // Inspect the arm body immediately after `=>`.
+        let after = code[arrow + 2..].trim_start();
+        let is_noop = if let Some(rest) = after.strip_prefix('{') {
+            let mut depth = 1i32;
+            let mut close = None;
+            for (k, ch) in rest.char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            close = Some(k);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            close.is_some_and(|end| rest[..end].trim().is_empty())
+        } else if let Some(rest) = after.strip_prefix("()") {
+            let next = rest.trim_start().as_bytes().first().copied();
+            matches!(next, None | Some(b',' | b'}'))
+        } else {
+            false
+        };
+
+        for v in variants {
+            if is_noop {
+                noop.insert(v);
+            } else {
+                handled.insert(v);
+            }
+        }
+    }
+
+    noop.into_iter()
+        .filter(|v| v != "None" && v != "Unknown" && !handled.contains(v))
+        .collect()
+}
+
 /// Audit results.
 #[derive(Debug, Default, Clone)]
 pub struct AuditReport {
@@ -289,6 +513,8 @@ pub struct AuditReport {
     pub unreferenced_entity_types: BTreeSet<&'static str>,
     pub events: BTreeMap<&'static str, usize>,
     pub unknown_events: BTreeSet<i32>,
+    /// `EntityEvent::*` variants matched into empty `{}` / `()` no-op arms in `events.rs`.
+    pub noop_entity_events: BTreeSet<String>,
     pub weapons: BTreeMap<&'static str, usize>,
     pub unknown_weapons: BTreeSet<i32>,
     pub render_events: BTreeMap<String, usize>,
@@ -311,6 +537,12 @@ impl AuditReport {
         }
         if !self.unknown_events.is_empty() {
             f.push(format!("unknown EV_* values: {:?}", self.unknown_events));
+        }
+        if !self.noop_entity_events.is_empty() {
+            f.push(format!(
+                "dropped no-op EntityEvent arms in events.rs: {:?}",
+                self.noop_entity_events
+            ));
         }
         if !self.unknown_entity_types.is_empty() {
             f.push(format!(
@@ -836,6 +1068,17 @@ impl Auditor<'_> {
                 self.report.unreferenced_entity_types.insert(name);
             }
         }
+        // Static scan of `events.rs` for dropped no-op `EntityEvent::* => {}` arms (#133).
+        for root in &self.opts.source_roots {
+            let events_rs = root.join("events.rs");
+            if events_rs.is_file()
+                && let Ok(text) = std::fs::read_to_string(&events_rs)
+            {
+                self.report
+                    .noop_entity_events
+                    .extend(scan_noop_entity_events(&text));
+            }
+        }
         // Asset lookups.
         if let Some(assets) = self.assets.as_mut() {
             for (kind, path) in &self.asset_refs {
@@ -913,4 +1156,78 @@ pub fn audit_demo_bytes(bytes: &[u8], opts: &AuditOptions) -> Result<AuditReport
         }
     }
     Ok(a.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_events_rs_has_no_noop_entity_event_arms() {
+        let events_rs = default_source_roots()
+            .into_iter()
+            .map(|r| r.join("events.rs"))
+            .find(|p| p.is_file())
+            .expect("crates/etgold-cgame/src/events.rs should exist");
+        let text = std::fs::read_to_string(&events_rs).expect("read events.rs");
+        let noops = scan_noop_entity_events(&text);
+        assert!(
+            noops.is_empty(),
+            "events.rs must not contain dropped no-op EntityEvent arms: {noops:?}"
+        );
+    }
+
+    #[test]
+    fn synthetic_noop_entity_event_arm_is_flagged() {
+        let synthetic = r#"
+fn note_entity_event(ev: EntityEvent) {
+    match ev {
+        EntityEvent::Shake => { record_shake(); }
+        _ => {}
+    }
+}
+
+fn emit_event(ev: EntityEvent) {
+    match ev {
+        EntityEvent::None => {}
+        EntityEvent::FireWeapon => { emit_fire(); }
+        EntityEvent::Shake => {
+            // handled in note_entity_event
+        }
+        EntityEvent::Foo => {}
+        EntityEvent::Bar | EntityEvent::Baz => { /* silently dropped */ }
+        EntityEvent::Qux => (),
+        EntityEvent::Unknown(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn ignore_in_tests(ev: EntityEvent) {
+        match ev {
+            EntityEvent::TestOnly => {}
+            _ => {}
+        }
+    }
+}
+"#;
+        let noops = scan_noop_entity_events(synthetic);
+        assert_eq!(
+            noops,
+            BTreeSet::from([
+                "Bar".to_owned(),
+                "Baz".to_owned(),
+                "Foo".to_owned(),
+                "Qux".to_owned(),
+            ])
+        );
+
+        let report = AuditReport {
+            noop_entity_events: noops,
+            ..AuditReport::default()
+        };
+        let failures = report.unknown_failures();
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].contains("Foo"), "failure: {}", failures[0]);
+    }
 }
