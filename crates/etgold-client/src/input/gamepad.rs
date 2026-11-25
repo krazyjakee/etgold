@@ -50,29 +50,43 @@ const AXIS_KEYS: [(Option<PadKey>, Option<PadKey>); JOY_AXES] = [
     (None, Some(PadKey::RightTrigger)),
 ];
 
-/// Commands `IN_KeyToAxisAndSign` turns into analog axes.
-const ANALOG_COMMANDS: &[&str] = &[
-    "+forward",
-    "+back",
-    "+moveleft",
-    "+moveright",
-    "+left",
-    "+right",
-    "+moveup",
-    "+movedown",
-];
+/// `IN_KeyToAxisAndSign`: the `j_*_axis` index and `j_*` scale an analog `+command` maps to.
+fn analog_axis(command: &str, joy: &JoystickSettings) -> Option<(i32, f32)> {
+    let command = command.trim();
+    let is = |a: &str, b: &str| [a, b].iter().any(|c| command.eq_ignore_ascii_case(c));
+    if is("+forward", "+back") {
+        Some((joy.forward_axis, joy.forward))
+    } else if is("+moveleft", "+moveright") {
+        Some((joy.side_axis, joy.side))
+    } else if is("+left", "+right") {
+        Some((joy.yaw_axis, joy.yaw))
+    } else if is("+lookup", "+lookdown") {
+        Some((joy.pitch_axis, joy.pitch))
+    } else if is("+moveup", "+movedown") {
+        Some((joy.up_axis, joy.up))
+    } else {
+        None
+    }
+}
 
-/// Whether a stick-direction key's binding is replaced by analog `j_*` movement, so the
-/// key event is suppressed (`in_joystickUseAnalog 1`).
+/// Whether a stick-direction / trigger key's binding is already driven by analog `j_*`
+/// movement (`in_joystickUseAnalog 1`), so the key event is suppressed: only when the key's own
+/// axis is that command's `j_*_axis` with a non-zero `j_*` scale. A trigger bound to `+moveup`
+/// with the default `j_up 0` therefore still jumps.
 #[must_use]
 pub fn is_analog_translated(pad: PadKey, command: &str, joy: &JoystickSettings) -> bool {
-    joy.use_analog
-        && AXIS_KEYS
-            .iter()
-            .any(|&(neg, pos)| neg == Some(pad) || pos == Some(pad))
-        && ANALOG_COMMANDS
-            .iter()
-            .any(|c| command.trim().eq_ignore_ascii_case(c))
+    if !joy.use_analog {
+        return false;
+    }
+    let Some(axis) = AXIS_KEYS
+        .iter()
+        .position(|&(neg, pos)| neg == Some(pad) || pos == Some(pad))
+    else {
+        return false;
+    };
+    analog_axis(command, joy).is_some_and(|(j_axis, scale)| {
+        usize::try_from(j_axis).is_ok_and(|j| j == axis) && scale.is_finite() && scale != 0.0
+    })
 }
 
 /// Raw axis values in `[-1, 1]` using SDL's game-controller layout and signs (Y down).
@@ -96,8 +110,22 @@ pub fn deadzoned_axes(raw: [f32; JOY_AXES], threshold: f32) -> [f32; JOY_AXES] {
     raw.map(|v| apply_deadzone(v, threshold))
 }
 
+/// Axes for the digital `PAD0_*` stick and trigger keys: every stick axis on its own against
+/// `in_joystickThreshold` (axial, so a stick pushed almost straight up never also presses
+/// left / right), triggers against `in_joyTriggerThreshold`.
+#[must_use]
+pub fn digital_axes(raw: [f32; JOY_AXES], joy: &JoystickSettings) -> [f32; JOY_AXES] {
+    let mut axes = deadzoned_axes(raw, joy.threshold);
+    axes[4] = apply_deadzone(raw[4].max(0.0), joy.trigger_threshold);
+    axes[5] = apply_deadzone(raw[5].max(0.0), joy.trigger_threshold);
+    axes
+}
+
 /// Applies independent circular (radial) stick deadzones, aim response curve / outer-ring boost,
 /// and independent trigger actuation threshold from [`JoystickSettings`].
+///
+/// The aim curve applies per axis, only to the `j_yaw_axis` / `j_pitch_axis` axes, so the
+/// Legacy layouts (look and move split across both sticks) keep linear movement.
 ///
 /// Returns `(joystick_unit_axes, processed_left_stick, processed_right_stick)`.
 #[must_use]
@@ -105,32 +133,15 @@ pub fn process_controller_axes(
     raw: [f32; JOY_AXES],
     joy: &JoystickSettings,
 ) -> ([f32; JOY_AXES], [f32; 2], [f32; 2]) {
-    let left_is_look = matches!(joy.yaw_axis, 0 | 1) || matches!(joy.pitch_axis, 0 | 1);
-    let right_is_look = matches!(joy.yaw_axis, 2 | 3) || matches!(joy.pitch_axis, 2 | 3);
-
-    let left = if left_is_look {
-        apply_radial_stick(
-            raw[0],
-            raw[1],
-            joy.left_deadzone,
-            joy.response_curve,
-            joy.turn_accel,
-        )
-    } else {
-        apply_radial_stick(raw[0], raw[1], joy.left_deadzone, 1.0, 1.0)
+    let is_look = |axis: i32| joy.yaw_axis == axis || joy.pitch_axis == axis;
+    let stick = |x: f32, y: f32, deadzone: f32, x_axis: i32| {
+        let linear = apply_radial_stick(x, y, deadzone, 1.0, 1.0);
+        let aim = apply_radial_stick(x, y, deadzone, joy.response_curve, joy.turn_accel);
+        let pick = |i: usize, axis: i32| if is_look(axis) { aim[i] } else { linear[i] };
+        [pick(0, x_axis), pick(1, x_axis + 1)]
     };
-
-    let right = if right_is_look {
-        apply_radial_stick(
-            raw[2],
-            raw[3],
-            joy.right_deadzone,
-            joy.response_curve,
-            joy.turn_accel,
-        )
-    } else {
-        apply_radial_stick(raw[2], raw[3], joy.right_deadzone, 1.0, 1.0)
-    };
+    let left = stick(raw[0], raw[1], joy.left_deadzone, 0);
+    let right = stick(raw[2], raw[3], joy.right_deadzone, 2);
 
     let lt = apply_deadzone(raw[4].max(0.0), joy.trigger_threshold);
     let rt = apply_deadzone(raw[5].max(0.0), joy.trigger_threshold);
@@ -297,7 +308,7 @@ pub fn poll_gamepads_system(
     let buttons = PAD_BUTTONS
         .iter()
         .map(|&(button, key)| (key, gamepad.pressed(button)));
-    update_pad_keys(&mut keys.0, &axes, buttons);
+    update_pad_keys(&mut keys.0, &digital_axes(raw, joy), buttons);
 
     telemetry.active_entity = Some(entity);
     telemetry.active_index = Some(active_idx);
@@ -347,13 +358,18 @@ pub fn joystick_info_lines(
         return vec!["Joysticks disabled by cvar setting.".to_owned()];
     }
     let list = sorted_pads(pads.iter());
-    let Some((_, gamepad, name)) = list.get(joy.device).or_else(|| list.first()) else {
+    // `poll_gamepads_system` falls back to the first pad when `in_joystickNo` is out of range.
+    let index = if joy.device < list.len() {
+        joy.device
+    } else {
+        0
+    };
+    let Some((_, gamepad, name)) = list.get(index) else {
         return vec!["No joystick available.".to_owned()];
     };
     vec![
         format!(
-            "Joystick [{}] '{}' opened - {} devices available",
-            joy.device.min(list.len() - 1),
+            "Joystick [{index}] '{}' opened - {} devices available",
             name.map_or("unknown", |n| n.as_str()),
             list.len()
         ),
@@ -421,6 +437,95 @@ mod tests {
             "+forward",
             &digital
         ));
+        // `+lookup` on the pitch stick is analog look already.
+        assert!(is_analog_translated(PadKey::RightStickUp, "+lookup", &joy));
+        // A stick direction bound to a command its axis does not drive still fires.
+        assert!(!is_analog_translated(PadKey::LeftStickUp, "+moveup", &joy));
+    }
+
+    #[test]
+    fn trigger_jump_and_crouch_binds_fire_unless_j_up_drives_them() {
+        let joy = JoystickSettings::default();
+        assert_eq!(joy.up, 0.0);
+        for (pad, command) in [
+            (PadKey::LeftTrigger, "+moveup"),
+            (PadKey::RightTrigger, "+movedown"),
+            (PadKey::LeftTrigger, "+forward"),
+        ] {
+            assert!(!is_analog_translated(pad, command, &joy), "{command}");
+        }
+        let analog_up = JoystickSettings { up: 0.25, ..joy };
+        assert!(is_analog_translated(
+            PadKey::LeftTrigger,
+            "+moveup",
+            &analog_up
+        ));
+        assert!(!is_analog_translated(
+            PadKey::RightTrigger,
+            "+moveup",
+            &analog_up
+        ));
+    }
+
+    #[test]
+    fn digital_stick_keys_use_axial_in_joystick_threshold() {
+        let joy = JoystickSettings::default();
+        let mut input = ButtonInput::<PadKey>::default();
+        // Nearly straight up: only UP, never RIGHT as well.
+        update_pad_keys(
+            &mut input,
+            &digital_axes([0.02, -1.0, 0.0, 0.0, 0.0, 0.0], &joy),
+            std::iter::empty(),
+        );
+        assert!(input.pressed(PadKey::LeftStickUp));
+        assert!(!input.pressed(PadKey::LeftStickRight));
+        // `in_joystickThreshold` decides actuation.
+        let loose = JoystickSettings {
+            threshold: 0.6,
+            ..joy
+        };
+        let half = [0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+        assert_eq!(digital_axes(half, &loose)[0], 0.0);
+        assert!(digital_axes(half, &joy)[0] > 0.0);
+        // Triggers keep `in_joyTriggerThreshold`.
+        let pulled = digital_axes([0.0, 0.0, 0.0, 0.0, 0.3, 0.1], &joy);
+        assert!(pulled[4] > 0.0);
+        assert_eq!(pulled[5], 0.0);
+    }
+
+    #[test]
+    fn legacy_layouts_curve_only_the_look_axes() {
+        let legacy = JoystickSettings {
+            side_axis: 2,
+            forward_axis: 1,
+            yaw_axis: 0,
+            pitch_axis: 3,
+            ..JoystickSettings::default()
+        };
+        let linear = apply_radial_stick(0.6, 0.0, legacy.left_deadzone, 1.0, 1.0)[0];
+        let curved = apply_radial_stick(
+            0.6,
+            0.0,
+            legacy.left_deadzone,
+            legacy.response_curve,
+            legacy.turn_accel,
+        )[0];
+        assert!((linear - curved).abs() > 1e-3);
+        // Left X turns (curved), left Y moves forward (linear).
+        let (_, left, _) = process_controller_axes([0.6, 0.0, 0.0, 0.0, 0.0, 0.0], &legacy);
+        assert!((left[0] - curved).abs() < 1e-6);
+        let (_, left, _) = process_controller_axes([0.0, -0.6, 0.0, 0.0, 0.0, 0.0], &legacy);
+        assert!((left[1] + linear).abs() < 1e-6);
+        // Right X strafes (linear), right Y pitches (curved).
+        let (_, _, right) = process_controller_axes([0.0, 0.0, 0.6, 0.0, 0.0, 0.0], &legacy);
+        assert!((right[0] - linear).abs() < 1e-6);
+        let (_, _, right) = process_controller_axes([0.0, 0.0, 0.0, 0.6, 0.0, 0.0], &legacy);
+        assert!((right[1] - curved).abs() < 1e-6);
+        // Default layout: whole left stick linear, whole right stick curved.
+        let joy = JoystickSettings::default();
+        let (_, left, right) = process_controller_axes([0.6, 0.0, 0.6, 0.0, 0.0, 0.0], &joy);
+        assert!((left[0] - linear).abs() < 1e-6);
+        assert!((right[0] - curved).abs() < 1e-6);
     }
 
     #[test]

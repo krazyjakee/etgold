@@ -3,14 +3,19 @@
 use std::collections::HashMap;
 
 use bevy::prelude::{KeyCode, MouseButton, Resource};
+use etgold_cvar::parser::split_command_text;
+
+use super::keyboard;
 
 /// A bindable input: keyboard key, mouse button, scroll wheel direction or gamepad key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InputKey {
     /// Keyboard key, named after its US-layout position (`KeyA` is `A`).
     ///
-    /// With layout-aware mapping (`in_physicalKeys 0`) a key typing a letter is reported as
-    /// that letter's code, so `bind a` follows the key labelled A on AZERTY / QWERTZ.
+    /// With layout-aware mapping (`in_physicalKeys 0`) a key typing a letter or punctuation
+    /// character is reported as that character's code, so `bind a` follows the key labelled A
+    /// on AZERTY / QWERTZ; displaced punctuation positions use the `US_*` codes from
+    /// [`super::keyboard`].
     Key(KeyCode),
     /// Mouse button (`MOUSE1`..`MOUSE5`, extra buttons `MOUSE6`..`MOUSE16`).
     Mouse(MouseButton),
@@ -219,6 +224,18 @@ const KEY_NAMES: &[(&str, KeyCode)] = &[
     (",", KeyCode::Comma),
     (".", KeyCode::Period),
     ("/", KeyCode::Slash),
+    // Punctuation positions typing another character (ET:Legacy `K_MINUS`..), distinct from
+    // the key that types `-` etc. on that layout (`in_physicalKeys 0`).
+    ("US_MINUS", keyboard::US_MINUS),
+    ("US_EQUALS", keyboard::US_EQUALS),
+    ("US_LEFTBRACKET", keyboard::US_LEFTBRACKET),
+    ("US_RIGHTBRACKET", keyboard::US_RIGHTBRACKET),
+    ("US_BACKSLASH", keyboard::US_BACKSLASH),
+    ("US_SEMICOLON", keyboard::US_SEMICOLON),
+    ("US_APOSTROPHE", keyboard::US_APOSTROPHE),
+    ("US_COMMA", keyboard::US_COMMA),
+    ("US_PERIOD", keyboard::US_PERIOD),
+    ("US_SLASH", keyboard::US_SLASH),
 ];
 
 /// Extra parse-only aliases (old ETGold names, vanilla spellings and `US_*` positions).
@@ -270,17 +287,7 @@ const KEY_ALIASES: &[(&str, KeyCode)] = &[
     ("US_7", KeyCode::Digit7),
     ("US_8", KeyCode::Digit8),
     ("US_9", KeyCode::Digit9),
-    ("US_MINUS", KeyCode::Minus),
-    ("US_EQUALS", KeyCode::Equal),
-    ("US_LEFTBRACKET", KeyCode::BracketLeft),
-    ("US_RIGHTBRACKET", KeyCode::BracketRight),
-    ("US_BACKSLASH", KeyCode::Backslash),
-    ("US_SEMICOLON", KeyCode::Semicolon),
-    ("US_APOSTROPHE", KeyCode::Quote),
     ("US_GRAVE", KeyCode::Backquote),
-    ("US_COMMA", KeyCode::Comma),
-    ("US_PERIOD", KeyCode::Period),
-    ("US_SLASH", KeyCode::Slash),
 ];
 
 /// Named mouse buttons; `MOUSE6`.. are [`MOUSE_EXTRA_NAMES`].
@@ -407,6 +414,54 @@ pub fn complete_key_name(partial: &str) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// Rebuilds the command of `bind <key> <args..>` from its tokens (`Key_Bind_f`).
+///
+/// A single argument is the binding verbatim, so `bind w "+forward; +sprint"` stays a compound
+/// bind. With several arguments, those that need it are re-quoted so `bind k say "a; b"` binds
+/// one `say` command instead of `say a` followed by `b`.
+#[must_use]
+pub fn join_bind_command(args: &[String]) -> String {
+    let Some((head, rest)) = args.split_first() else {
+        return String::new();
+    };
+    let mut out = head.clone();
+    for arg in rest {
+        out.push(' ');
+        if needs_quotes(arg) {
+            out.push('"');
+            out.push_str(arg);
+            out.push('"');
+        } else {
+            out.push_str(arg);
+        }
+    }
+    out
+}
+
+/// Whether a token must be quoted to survive `Cbuf` splitting and `Cmd_TokenizeString`.
+fn needs_quotes(token: &str) -> bool {
+    token.is_empty()
+        || token.bytes().any(|b| b <= b' ' || b == b';')
+        || token.contains("//")
+        || token.contains("/*")
+}
+
+/// The command argument of a `.cfg` `bind` line. It is quoted as one argument like
+/// `Key_WriteBindings`, unless it holds quotes itself (`Cmd_TokenizeString` cannot nest them):
+/// a single command is then written as bare arguments, which [`join_bind_command`] re-quotes on
+/// load, and anything else has its quotes turned into `'` so the file never breaks. Line breaks
+/// end a command anyway and become `;`.
+fn cfg_bind_argument(cmd: &str) -> String {
+    let cmd = cmd.replace(['\r', '\n'], ";");
+    if !cmd.contains('"') {
+        return format!("\"{cmd}\"");
+    }
+    if split_command_text(&cmd).len() <= 1 {
+        return cmd;
+    }
+    format!("\"{}\"", cmd.replace('"', "'"))
 }
 
 /// Maps physical inputs ([`InputKey`]) to arbitrary Quake / W:ET command strings.
@@ -624,16 +679,17 @@ impl KeyBindTable {
         fallback
     }
 
-    /// Serializes all bindings as standard `bind <KEY> "<command>"` `.cfg` lines.
+    /// Serializes all bindings as standard `bind <KEY> "<command>"` `.cfg` lines that execute
+    /// back into the same bindings (see `cfg_bind_argument`).
     #[must_use]
     pub fn export_cfg(&self) -> String {
         let mut out = String::new();
         for (key, cmd) in self.sorted_entries() {
             out.push_str("bind ");
             out.push_str(key.to_quake_name());
-            out.push_str(" \"");
-            out.push_str(cmd);
-            out.push_str("\"\n");
+            out.push(' ');
+            out.push_str(&cfg_bind_argument(cmd));
+            out.push('\n');
         }
         out
     }
@@ -706,7 +762,15 @@ mod tests {
         );
         assert_eq!(
             InputKey::from_quake_name("US_SLASH"),
-            Some(InputKey::Key(KeyCode::Slash))
+            Some(InputKey::Key(keyboard::US_SLASH))
+        );
+        assert_ne!(
+            InputKey::from_quake_name("US_SLASH"),
+            InputKey::from_quake_name("/")
+        );
+        assert_eq!(
+            InputKey::from_quake_name("US_1"),
+            Some(InputKey::Key(KeyCode::Digit1))
         );
         assert_eq!(InputKey::Key(KeyCode::F13).to_quake_name(), "F13");
         // Every canonical name round-trips.
@@ -812,5 +876,52 @@ mod tests {
         assert_eq!(table.len(), 1);
         table.unbind_all();
         assert!(table.is_empty());
+    }
+
+    /// Runs `.cfg` text through `Cbuf` splitting + `Cmd_TokenizeString` + `bind` like `exec`.
+    fn exec_binds(cfg: &str, table: &mut KeyBindTable) {
+        for line in split_command_text(cfg) {
+            let args = etgold_cvar::CmdArgs::tokenize(line);
+            if args.argv(0).eq_ignore_ascii_case("bind") && args.argc() >= 3 {
+                assert!(table.bind_name(args.argv(1), join_bind_command(&args.tokens()[2..])));
+            }
+        }
+    }
+
+    #[test]
+    fn bind_command_and_export_round_trip_quotes() {
+        let console = |line: &str| {
+            let args = etgold_cvar::CmdArgs::tokenize(line);
+            join_bind_command(&args.tokens()[2..])
+        };
+        // `bind k say "hello; world"` keeps its quoted `;` inside one `say`.
+        let say = console(r#"bind k say "hello; world""#);
+        assert_eq!(say, r#"say "hello; world""#);
+        assert_eq!(split_command_text(&say), vec![say.as_str()]);
+        // A single quoted argument is still a compound bind.
+        assert_eq!(console(r#"bind w "+forward; +sprint""#), "+forward; +sprint");
+        assert_eq!(console("bind x weaponbank 3"), "weaponbank 3");
+
+        let mut table = KeyBindTable::empty();
+        table.bind_name("k", say.clone());
+        table.bind_name("w", "+forward; +sprint");
+        table.bind_name("n", "echo a\necho b");
+        table.bind_name("m", r#"say "a;b"; echo hi"#);
+        let cfg = table.write_bindings();
+        assert!(cfg.contains("bind K say \"hello; world\"\n"), "{cfg}");
+        assert!(cfg.contains("bind W \"+forward; +sprint\"\n"), "{cfg}");
+        assert!(cfg.contains("bind N \"echo a;echo b\"\n"), "{cfg}");
+        assert!(cfg.contains("bind M \"say 'a;b'; echo hi\"\n"), "{cfg}");
+        assert_eq!(cfg.lines().count(), 5, "no line breaks leak: {cfg}");
+
+        let mut reloaded = KeyBindTable::empty();
+        exec_binds(&cfg, &mut reloaded);
+        assert_eq!(reloaded.len(), 4);
+        assert_eq!(reloaded.get_by_name("k"), Some(say.as_str()));
+        assert_eq!(reloaded.get_by_name("w"), Some("+forward; +sprint"));
+        assert_eq!(reloaded.get_by_name("n"), Some("echo a;echo b"));
+        assert_eq!(reloaded.get_by_name("m"), Some("say 'a;b'; echo hi"));
+        // A second save is byte-identical.
+        assert_eq!(reloaded.write_bindings(), cfg);
     }
 }

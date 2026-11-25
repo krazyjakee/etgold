@@ -26,11 +26,12 @@ use crate::bridge::world::ET_MISSILE;
 use crate::cmd::{
     CmdContext, CmdSystems, CommandRegistry, ForwardToServerCommand, LocalCommandEvent,
 };
+use crate::input::{BindKeyInput, GameplayKeyGate, InputSets};
 use crate::render::SkyPortalCamera;
 use crate::render::multiview::MultiviewCamera;
 use crate::ui::command_map::register_local_command;
 use crate::ui::hud_layout::HudLayout;
-use crate::ui::state::{CvarStore, HudViewModel, UiOverlays, UiScreen};
+use crate::ui::state::{CvarStore, HudViewModel, UiOverlays};
 use crate::ui::theme::quake_colored_layout_job;
 use crate::ui::virtual_screen::{VRect, VirtualScreen};
 
@@ -149,43 +150,56 @@ fn is_local_shoutcaster(session: &ClientGameSession) -> bool {
     state.cast.is_shoutcaster(state.local_client_num)
 }
 
-/// `scfollow <slot>` and the F1-F12 keys (`CG_Shoutcast_KeyHandling`).
-#[allow(clippy::too_many_arguments)]
-fn shoutcaster_follow_system(
-    mut reader: MessageReader<LocalCommandEvent>,
+fn is_live_shoutcaster(session: &ClientGameSession, frame: &LiveFrame) -> bool {
+    frame.active && session.is_connected() && is_local_shoutcaster(session)
+}
+
+/// Whether a shoutcaster's F1-F12 follow players this frame: never while the console, chat, Esc
+/// / Limbo menu, a modal or the quick-message menu owns the keyboard.
+fn follow_keys_active(caster: bool, gate: &GameplayKeyGate<'_>) -> bool {
+    caster && gate.keys_free()
+}
+
+/// [`InputSets::Gate`]: decides [`ShoutcasterState::follow_keys_active`] before
+/// `poll_input_system` reads it, and follows players on F1-F12 (`CG_Shoutcast_KeyHandling`).
+fn shoutcaster_follow_keys_system(
     session: Res<ClientGameSession>,
     frame: Res<LiveFrame>,
-    overlays: Res<UiOverlays>,
-    screen: Option<Res<State<UiScreen>>>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
+    gate: GameplayKeyGate<'_>,
+    keys: Option<Res<BindKeyInput>>,
     mut sc: ResMut<ShoutcasterState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
 ) {
-    let players = &session.cgame.state.players;
-    let caster = frame.active && session.is_connected() && is_local_shoutcaster(&session);
-    let in_game = screen.is_none_or(|s| *s.get() == UiScreen::InGame);
-    let active = caster && in_game && !overlays.captures_cursor_or_keys();
+    let active = follow_keys_active(is_live_shoutcaster(&session, &frame), &gate);
     if sc.follow_keys_active != active {
         sc.follow_keys_active = active;
     }
+    let (true, Some(keys)) = (active, keys) else {
+        return;
+    };
+    let players = &session.cgame.state.players;
+    for key in keys.keys.get_just_pressed() {
+        if let Some(text) = fkey_slot(*key).and_then(|slot| follow_command(players, slot)) {
+            forward.write(ForwardToServerCommand(text));
+        }
+    }
+}
+
+/// `scfollow <slot>`.
+fn shoutcaster_follow_command_system(
+    mut reader: MessageReader<LocalCommandEvent>,
+    session: Res<ClientGameSession>,
+    frame: Res<LiveFrame>,
+    mut forward: MessageWriter<ForwardToServerCommand>,
+) {
+    let caster = is_live_shoutcaster(&session, &frame);
     for ev in reader.read() {
         if ev.name() != SC_FOLLOW_COMMAND.0 || !caster {
             continue;
         }
         if let Ok(slot) = ev.0.argv(1).trim().parse::<usize>()
-            && let Some(text) = follow_command(players, slot)
+            && let Some(text) = follow_command(&session.cgame.state.players, slot)
         {
-            forward.write(ForwardToServerCommand(text));
-        }
-    }
-    if !active {
-        return;
-    }
-    let Some(keys) = keys else {
-        return;
-    };
-    for key in keys.get_just_pressed() {
-        if let Some(text) = fkey_slot(*key).and_then(|slot| follow_command(players, slot)) {
             forward.write(ForwardToServerCommand(text));
         }
     }
@@ -489,7 +503,13 @@ impl Plugin for ShoutcasterPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ShoutcasterState>()
             .add_systems(Startup, register_shoutcaster_system)
-            .add_systems(Update, shoutcaster_follow_system.after(CmdSystems::Execute))
+            .add_systems(
+                Update,
+                (
+                    shoutcaster_follow_keys_system.in_set(InputSets::Gate),
+                    shoutcaster_follow_command_system.after(CmdSystems::Execute),
+                ),
+            )
             .add_systems(EguiPrimaryContextPass, render_shoutcaster_overlay_system);
     }
 }
@@ -525,6 +545,32 @@ mod tests {
         assert!(apply_score_command(&mut reg, "scResetBlueScore"));
         assert_eq!(reg.get_i32("cg_shoutcastTeamScoreBlue"), Some(0));
         assert!(!apply_score_command(&mut reg, "scores"));
+    }
+
+    #[test]
+    fn follow_keys_stay_off_behind_menus_and_quick_messages() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        use crate::input::InputState;
+        use crate::ui::quickmessage::QuickMessageMenu;
+
+        let mut app = App::new();
+        app.init_resource::<InputState>()
+            .init_resource::<QuickMessageMenu>();
+        let active = |app: &mut App, caster: bool| {
+            app.world_mut()
+                .run_system_once(move |gate: GameplayKeyGate| follow_keys_active(caster, &gate))
+                .unwrap()
+        };
+        // Esc / Limbo menu, console or a modal: gameplay input is not captured.
+        assert!(!active(&mut app, true));
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        assert!(active(&mut app, true));
+        assert!(!active(&mut app, false), "only shoutcasters follow with F-keys");
+        app.world_mut().resource_mut::<QuickMessageMenu>().open = Some("main".to_owned());
+        assert!(!active(&mut app, true));
     }
 
     #[test]

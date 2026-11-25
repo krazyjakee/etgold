@@ -588,6 +588,15 @@ pub enum WeaponAnimState {
     Overheated,
 }
 
+/// Wraps an angle difference to the shortest signed turn in `[-180, 180)` degrees.
+#[must_use]
+fn shortest_angle_delta(delta_deg: f32) -> f32 {
+    if !delta_deg.is_finite() {
+        return 0.0;
+    }
+    (delta_deg + 180.0).rem_euclid(360.0) - 180.0
+}
+
 /// Client-side first-person weapon viewmodel dynamics: bob, sway, recoil kick spring, reload/draw
 /// animation timers, overheat bar (`0.0..=1.0`), scoped FOV, and crosshair spread radius.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -837,7 +846,9 @@ impl ViewModelState {
             self.bob_offset *= decay;
         }
 
-        // Look sway (lagged spring damping toward 0).
+        // Look sway (lagged spring damping toward 0). The yaw delta takes the shortest way
+        // round so turning across the `±180°` seam never reads as a `±358°` swing.
+        let look_delta_deg = Vec2::new(look_delta_deg.x, shortest_angle_delta(look_delta_deg.y));
         let target_sway = Vec3::new(
             (look_delta_deg.x * 0.15).clamp(-4.0, 4.0),
             (-look_delta_deg.y * 0.15).clamp(-4.0, 4.0),
@@ -2859,6 +2870,26 @@ mod tests {
         vm.on_reload();
         assert_eq!(vm.anim_state, WeaponAnimState::Reloading);
         assert!(vm.reload_progress().is_some());
+    }
+
+    #[test]
+    fn look_sway_takes_shortest_turn_across_yaw_seam() {
+        assert!((shortest_angle_delta(-358.0) - 2.0).abs() < 1e-4);
+        assert!((shortest_angle_delta(358.0) + 2.0).abs() < 1e-4);
+        assert!((shortest_angle_delta(3.0) - 3.0).abs() < 1e-4);
+        assert_eq!(shortest_angle_delta(f32::NAN), 0.0);
+
+        let ps = PlayerState {
+            weapon: WeaponId::Mp40.as_i32(),
+            ..PlayerState::default()
+        };
+        // Turning left 2 degrees from yaw 179 to -179 reports a raw delta of -358.
+        let mut seam = ViewModelState::new(WeaponId::Mp40, 90.0);
+        seam.update(&ps, 0.016, Vec2::new(0.0, -358.0), 90.0);
+        let mut plain = ViewModelState::new(WeaponId::Mp40, 90.0);
+        plain.update(&ps, 0.016, Vec2::new(0.0, 2.0), 90.0);
+        assert!((seam.sway_angles - plain.sway_angles).length() < 1e-5);
+        assert!(seam.sway_angles.y < 0.0, "sway follows the small left turn");
     }
 
     #[test]
