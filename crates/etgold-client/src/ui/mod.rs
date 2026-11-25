@@ -56,7 +56,7 @@ pub use state::{
     LimboActionEvent, LimboViewModel, MapMarker, MapMarkerKind, ModCompatibility, NetGraphHistory,
     NetGraphSample, PlayerClass, RoundAward, ScoreboardPlayer, ScoreboardViewModel,
     ServerBrowserActionEvent, ServerBrowserState, ServerEntry, ServerSortColumn, SpawnPointPin,
-    Team, UiOverlays, UiScreen, VoteActionEvent, VsayEvent,
+    Team, UiOverlays, UiScreen, VoteActionEvent,
 };
 pub use wizard::{
     EtDataValidation, REQUIRED_ET_PAKS, WizardState, candidate_et_data_dirs, detect_et_data_dirs,
@@ -108,7 +108,6 @@ impl Plugin for EtUiPlugin {
             .init_resource::<hud::HudViewport>()
             .add_message::<LimboActionEvent>()
             .add_message::<ServerBrowserActionEvent>()
-            .add_message::<VsayEvent>()
             .add_message::<VoteActionEvent>()
             .add_message::<ChatSubmitEvent>()
             .add_message::<GraphicsPresetChangedEvent>()
@@ -243,12 +242,6 @@ fn dispatch_ui_console_commands_system(
             "-scores" => {
                 overlays.show_scoreboard = false;
             }
-            "mp_quickmessage" => {
-                if in_game {
-                    overlays.show_vsay = !overlays.show_vsay;
-                    hud.vsay_category = None;
-                }
-            }
             "messagemode" => {
                 if in_game {
                     overlays.chat_channel = ChatChannel::Global;
@@ -302,7 +295,6 @@ fn dispatch_ui_console_commands_system(
             "disconnect" => {
                 overlays.show_limbo = false;
                 overlays.show_scoreboard = false;
-                overlays.show_vsay = false;
                 overlays.show_chat_input = false;
                 next_screen.set(UiScreen::MainMenu);
             }

@@ -22,8 +22,7 @@ use etgold_vfs::{Vfs, VfsConfig};
 use tracing::{debug, info, warn};
 
 use crate::audio::{
-    AudioVfs, ClearLoopingSoundsEvent, MusicCommand, PlaySoundEvent, ScriptSpeakers,
-    is_menu_music_screen,
+    AudioVfs, ClearLoopingSoundsEvent, MusicCommand, ScriptSpeakers, is_menu_music_screen,
 };
 use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputSettings};
@@ -32,7 +31,7 @@ use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
     ChatChannel, ChatSubmitEvent, CvarStore, DownloadOverlayState, EtDataPathConfirmedEvent,
     GraphicsPreset, GraphicsPresetChangedEvent, LimboActionEvent, LimboViewModel, PlayerClass,
-    ServerBrowserActionEvent, ServerBrowserState, Team, UiScreen, VoteActionEvent, VsayEvent,
+    ServerBrowserActionEvent, ServerBrowserState, Team, UiScreen, VoteActionEvent,
 };
 use crate::vfx::VfxQuality;
 
@@ -438,10 +437,8 @@ fn forward_commands_to_server_system(
 fn handle_browser_and_match_actions_system(
     mut browser_reader: MessageReader<ServerBrowserActionEvent>,
     mut limbo_reader: MessageReader<LimboActionEvent>,
-    mut vsay_reader: MessageReader<VsayEvent>,
     mut vote_reader: MessageReader<VoteActionEvent>,
     mut chat_reader: MessageReader<ChatSubmitEvent>,
-    mut sound_writer: MessageWriter<PlaySoundEvent>,
     mut cmd_writer: MessageWriter<ConsoleCommandEvent>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut session: ResMut<ClientGameSession>,
@@ -502,18 +499,6 @@ fn handle_browser_and_match_actions_system(
             }
             other => debug!(action = ?other, "limbo selection"),
         }
-    }
-
-    for ev in vsay_reader.read() {
-        // When connected the server echoes `vtchat`, which plays the voice once.
-        if !session.is_connected() {
-            sound_writer.write(PlaySoundEvent::Vsay {
-                voice_id: ev.code.clone(),
-                sender_pos: None,
-                team_only: true,
-            });
-        }
-        queue(format!("vsay_team {}", quote_arg(&ev.code)));
     }
 
     for ev in chat_reader.read() {
@@ -673,10 +658,8 @@ mod tests {
             .init_resource::<CapturedCommands>()
             .add_message::<ServerBrowserActionEvent>()
             .add_message::<LimboActionEvent>()
-            .add_message::<VsayEvent>()
             .add_message::<VoteActionEvent>()
             .add_message::<ChatSubmitEvent>()
-            .add_message::<PlaySoundEvent>()
             .add_message::<ConsoleCommandEvent>()
             .add_systems(
                 Update,
