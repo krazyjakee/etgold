@@ -11,6 +11,11 @@ use super::exec::CmdContext;
 /// Command handler invoked with the tokenized command line.
 pub type CommandHandler = fn(&mut CmdContext<'_>, &CmdArgs);
 
+/// Standard handler for subsystem-owned commands that emit a [`super::LocalCommandEvent`].
+pub fn dispatch_local_command(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    ctx.dispatched.push(args.clone());
+}
+
 /// Argument completion hook (`completionFunc_t`): given the argument index being completed
 /// (`1` = first argument) and its partial text, returns candidates.
 pub type CompletionHook = fn(&CompletionContext<'_>, usize, &str) -> Vec<String>;
@@ -44,6 +49,20 @@ impl CommandRegistry {
     /// Registers `name`; returns `false` if a command with that name already exists.
     pub fn add(&mut self, name: &str, description: &str, handler: CommandHandler) -> bool {
         self.add_with_completion(name, description, handler, None)
+    }
+
+    /// Registers `name` as a subsystem-owned command dispatched via [`super::LocalCommandEvent`].
+    pub fn add_local(&mut self, name: &str, description: &str) -> bool {
+        self.add(name, description, dispatch_local_command)
+    }
+
+    /// Registers the cinematic playback console commands (`cinematic`, `stopcinematic`).
+    pub fn register_cinematic_commands(&mut self) {
+        self.add_local(
+            "cinematic",
+            "Plays a RoQ cinematic video: cinematic <file.roq>",
+        );
+        self.add_local("stopcinematic", "Stops the currently playing cinematic.");
     }
 
     /// Registers `name` with an argument completion hook.
@@ -127,5 +146,19 @@ impl CommandRegistry {
             .and_then(|def| def.completion)
             .map(|hook| hook(ctx, arg, partial))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_cinematic_commands() {
+        let mut reg = CommandRegistry::new();
+        reg.register_cinematic_commands();
+        assert!(reg.contains("cinematic"));
+        assert!(reg.contains("CINEMATIC"));
+        assert!(reg.contains("stopcinematic"));
     }
 }

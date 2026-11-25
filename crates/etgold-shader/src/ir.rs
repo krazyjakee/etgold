@@ -378,6 +378,8 @@ pub enum MapSource {
     ClampMap(String),
     /// Frame-animated texture sequence (`animMap <freq> <frames...>`).
     AnimMap { frequency: f32, frames: Vec<String> },
+    /// Streaming RoQ cinematic video texture (`videoMap <path>`).
+    VideoMap(String),
     /// Built-in BSP lightmap (`map $lightmap`).
     Lightmap,
     /// Built-in solid white 1x1 texture (`map $whiteimage`).
@@ -401,7 +403,16 @@ impl MapSource {
             | Self::ImplicitMask(p)
             | Self::ImplicitBlend(p) => Some(p.as_str()),
             Self::AnimMap { frames, .. } => frames.first().map(String::as_str),
-            Self::Lightmap | Self::WhiteImage => None,
+            Self::VideoMap(_) | Self::Lightmap | Self::WhiteImage => None,
+        }
+    }
+
+    /// Returns the RoQ video path if this map source is a `videoMap` stage.
+    #[must_use]
+    pub fn video_map(&self) -> Option<&str> {
+        match self {
+            Self::VideoMap(p) => Some(p.as_str()),
+            _ => None,
         }
     }
 }
@@ -712,5 +723,13 @@ impl ShaderDef {
             .iter()
             .find_map(|s| s.map.as_ref().and_then(MapSource::primary_texture))
             .or(self.editor_image.as_deref())
+    }
+
+    /// Returns the first `videoMap` RoQ path referenced by this shader, if any.
+    #[must_use]
+    pub fn first_video_map(&self) -> Option<&str> {
+        self.stages
+            .iter()
+            .find_map(|s| s.map.as_ref().and_then(MapSource::video_map))
     }
 }

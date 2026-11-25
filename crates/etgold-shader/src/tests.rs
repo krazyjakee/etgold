@@ -1095,3 +1095,64 @@ fn parses_fogvars_waterfogvars_and_distance_cull() {
     // ET disables a distanceCull whose outer radius does not exceed the inner one.
     assert!(defs[4].distance_cull.is_none());
 }
+
+#[test]
+fn parses_videomap_stages_cleanly() {
+    let script = r#"
+        textures/sfx/monitor_screen
+        {
+            qer_editorimage textures/sfx/monitor_ed.tga
+            {
+                videoMap video/etintro.roq
+                rgbGen identity
+            }
+            {
+                map textures/sfx/scanlines.tga
+                blendFunc add
+            }
+        }
+        ui/assets/cinematic_preview
+        {
+            {
+                VIDEOMAP \video\intro.roq
+                blendFunc blend
+            }
+        }
+    "#;
+    let mut warned = HashSet::new();
+    let defs = parse_shader_script_with_warnings(script, &mut warned);
+    assert!(warned.is_empty(), "unexpected warnings: {warned:?}");
+    assert_eq!(defs.len(), 2);
+
+    let monitor = &defs[0];
+    assert_eq!(monitor.stages.len(), 2);
+    assert_eq!(
+        monitor.stages[0].map,
+        Some(MapSource::VideoMap("video/etintro.roq".to_owned()))
+    );
+    assert_eq!(monitor.first_video_map(), Some("video/etintro.roq"));
+    assert_eq!(
+        monitor.stages[0]
+            .map
+            .as_ref()
+            .and_then(MapSource::video_map),
+        Some("video/etintro.roq")
+    );
+    // `videoMap` is not a static image path, so `primary_texture` returns None
+    // while `primary_diffuse_texture` falls back to stage 1 / editor image.
+    assert_eq!(
+        monitor.stages[0]
+            .map
+            .as_ref()
+            .and_then(MapSource::primary_texture),
+        None
+    );
+
+    let preview = &defs[1];
+    assert_eq!(preview.stages.len(), 1);
+    assert_eq!(
+        preview.stages[0].map,
+        Some(MapSource::VideoMap("video/intro.roq".to_owned()))
+    );
+    assert_eq!(preview.first_video_map(), Some("video/intro.roq"));
+}

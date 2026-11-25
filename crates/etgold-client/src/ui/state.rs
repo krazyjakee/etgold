@@ -104,10 +104,11 @@ impl Default for CvarStore {
         let _ = reg.register_f32("s_voiceVolume", 1.0, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("s_uiVolume", 0.75, CvarFlags::ARCHIVE);
 
-        // Filesystem paths
+        // Filesystem paths & startup intro cinematic
         let _ = reg.register("fs_basepath", "", CvarFlags::ARCHIVE);
         let _ = reg.register("fs_homepath", "", CvarFlags::ARCHIVE);
         let _ = reg.register("fs_game", "etmain", CvarFlags::INIT);
+        let _ = reg.register("com_introplayed", "0", CvarFlags::ARCHIVE);
 
         // Renderer & BSP dev debug cvars
         let _ = reg.register_bool("r_wireframe", false, CvarFlags::CHEAT);
@@ -1564,5 +1565,16 @@ mod tests {
             cvar.flags()
                 .contains(CvarFlags::ARCHIVE | CvarFlags::USERINFO)
         );
+    }
+
+    #[test]
+    fn com_introplayed_cvar_is_registered_as_archived_zero() {
+        let store = CvarStore::default();
+        assert_eq!(store.0.get_str("com_introplayed"), Some("0"));
+        let cvar = store
+            .0
+            .get("com_introplayed")
+            .expect("com_introplayed cvar must be registered");
+        assert!(cvar.flags().contains(CvarFlags::ARCHIVE));
     }
 }

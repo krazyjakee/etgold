@@ -18,6 +18,7 @@ pub mod motd;
 pub mod net_features;
 pub mod profile;
 pub mod render;
+pub mod roq;
 pub mod screenshot;
 pub mod ui;
 pub mod vfx;
@@ -233,7 +234,16 @@ fn main() {
         VisualPreset::Classic => VfxQuality::Classic,
     };
 
+    let suppress_intro = launch.screenshot_path.is_some()
+        || launch.map.is_some()
+        || launch.console_lines.iter().any(|l| {
+            let lower = l.trim_start().to_ascii_lowercase();
+            lower.starts_with("map ")
+                || lower.starts_with("devmap ")
+                || lower.starts_with("connect ")
+        });
     let mut app = App::new();
+    app.insert_resource(roq::CinematicLaunchConfig { suppress_intro });
     if let Some(et_dir) = &launch.et_dir {
         // `apply_launch_args_system` mounts this directory itself; tell the
         // wizard scan to skip its own auto-detect/confirm so the VFS and the
@@ -284,6 +294,7 @@ fn main() {
             EtMotdPlugin,
             net_features::EtNetFeaturesPlugin,
             demo_play::EtDemoPlaybackPlugin,
+            roq::EtCinematicPlugin,
         ))
         .insert_resource(initial_vfx)
         .add_systems(
