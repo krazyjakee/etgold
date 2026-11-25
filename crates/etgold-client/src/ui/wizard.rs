@@ -15,6 +15,7 @@ use etgold_net::etkey::{
 use etgold_vfs::VfsConfig;
 
 use crate::cmd::home_game_dir;
+use crate::config::{ConfigState, DEFAULT_GAME, StartupCommands};
 use crate::profile;
 use crate::ui::state::{CvarStore, EtDataPathConfirmedEvent, UiScreen};
 use crate::ui::theme::{egui_colors, monospace_quake_colored};
@@ -231,9 +232,8 @@ pub fn finalize_player_identity(
     ensure_cl_guid(cvars, home_path)
 }
 
-fn apply_player_identity(cvars: &mut CvarRegistry, import: Option<&Path>) {
-    let home_path = default_etgold_home_path();
-    match finalize_player_identity(cvars, &home_path, import) {
+fn apply_player_identity(cvars: &mut CvarRegistry, home_path: &Path, import: Option<&Path>) {
+    match finalize_player_identity(cvars, home_path, import) {
         Ok(guid) => info!(
             %guid,
             "cl_guid set from {}",
@@ -286,7 +286,7 @@ impl WizardIdentity {
             .to_owned();
         Self {
             profile_name: profile::sanitize_profile_name(&player_name)
-                .unwrap_or_else(|| profile::FALLBACK_PROFILE.to_owned()),
+                .unwrap_or_else(|| "ETPlayer".to_owned()),
             player_name,
             sensitivity: cvars.get_f32("sensitivity").unwrap_or(2.5),
             invert_mouse: cvars.get_f32("m_pitch").is_some_and(|p| p < 0.0),
@@ -298,6 +298,35 @@ impl WizardIdentity {
 #[must_use]
 pub fn needs_first_profile(home_path: &Path, game: &str) -> bool {
     profile::list_profiles(&home_path.join(game)).is_empty()
+}
+
+/// Returns `true` when the process was launched in automated `--screenshot` capture mode.
+#[must_use]
+pub fn is_screenshot_launch() -> bool {
+    std::env::args_os().any(|arg| arg == "--screenshot")
+}
+
+/// Returns `true` when the client should prompt for initial profile/name setup (matching
+/// ET:Legacy `ui/profile_create_initial.menu`): `fs_homepath/<fs_game>/profiles/` has no
+/// profiles yet, and neither `--screenshot` nor an explicit `+set cl_profile` was supplied.
+#[must_use]
+pub fn should_prompt_initial_profile(
+    home_path: &Path,
+    fs_game: &str,
+    startup: Option<&StartupCommands>,
+    is_screenshot: bool,
+) -> bool {
+    if is_screenshot {
+        return false;
+    }
+    if startup
+        .and_then(|s| s.variable("cl_profile"))
+        .and_then(|p| profile::sanitize_profile_name(&p))
+        .is_some()
+    {
+        return false;
+    }
+    needs_first_profile(home_path, fs_game)
 }
 
 /// Creates the wizard's profile in `fs_homepath/<fs_game>/` and applies its cvars.
@@ -327,7 +356,13 @@ impl WizardState {
     /// `true` when an existing identity could be imported and ETGold has no `etkey` yet.
     #[must_use]
     pub fn offers_etkey_import(&self) -> bool {
-        !self.etkey_candidates.is_empty() && !etkey_path(&default_etgold_home_path()).is_file()
+        self.offers_etkey_import_in(&default_etgold_home_path())
+    }
+
+    /// `true` when an existing identity could be imported into `home_path` (no `etkey` there yet).
+    #[must_use]
+    pub fn offers_etkey_import_in(&self, home_path: &Path) -> bool {
+        !self.etkey_candidates.is_empty() && !etkey_path(home_path).is_file()
     }
 
     /// Path of the `etkey` selected for import, if any.
@@ -340,12 +375,17 @@ impl WizardState {
 
     /// Re-scans all standard OS install locations.
     pub fn rescan(&mut self) {
+        self.rescan_for_home(&default_etgold_home_path());
+    }
+
+    /// Re-scans all standard OS install locations using `home_path` for `etkey` checks.
+    pub fn rescan_for_home(&mut self, home_path: &Path) {
         let home_dir = current_home_dir();
         let candidates = candidate_et_data_dirs(home_dir.as_deref());
         self.detected = detect_et_data_dirs(&candidates);
         self.etkey_candidates =
             detect_etkeys(&candidate_etkey_paths(home_dir.as_deref(), &self.detected));
-        self.etkey_import = self.offers_etkey_import().then_some(0);
+        self.etkey_import = self.offers_etkey_import_in(home_path).then_some(0);
         if let Some(first_valid) = self.detected.iter().find(|v| v.is_valid()) {
             self.manual_path = first_valid.base_path.display().to_string();
             self.manual_validation = Some(first_valid.clone());
@@ -368,48 +408,76 @@ impl WizardState {
 pub struct LaunchDataDirOverride(pub PathBuf);
 
 /// Runs at startup to scan standard OS paths and enter [`UiScreen::FirstLaunchWizard`] if no valid
-/// W:ET installation is configured yet.
+/// W:ET installation is configured yet, or opens the initial profile creation prompt when a data
+/// directory override is supplied but `fs_homepath` has no player profiles yet.
+#[allow(clippy::too_many_arguments)]
 pub fn init_wizard_scan_system(
     mut wizard: ResMut<WizardState>,
     mut cvars: ResMut<CvarStore>,
     mut next_screen: ResMut<NextState<UiScreen>>,
     mut confirmed_writer: MessageWriter<EtDataPathConfirmedEvent>,
     launch_override: Option<Res<LaunchDataDirOverride>>,
+    startup: Option<Res<StartupCommands>>,
+    mut profile_manager: Option<ResMut<profile::ProfileManagerState>>,
+    mut config_state: Option<ResMut<ConfigState>>,
 ) {
+    let home_path = startup
+        .as_deref()
+        .map(|s| s.home_path(default_etgold_home_path))
+        .unwrap_or_else(default_etgold_home_path);
+    let fs_game = startup
+        .as_deref()
+        .map(StartupCommands::fs_game)
+        .unwrap_or_else(|| DEFAULT_GAME.to_owned());
+    let is_screenshot = is_screenshot_launch();
+
     if let Some(dir) = launch_override {
-        // The launcher already mounts this directory; only record it.
+        // The launcher already mounts this directory; record its paths.
         let _ = cvars.0.set("fs_basepath", &dir.0.display().to_string());
-        let _ = cvars.0.set(
-            "fs_homepath",
-            &default_etgold_home_path().display().to_string(),
-        );
-        apply_player_identity(&mut cvars.0, None);
+        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
+        apply_player_identity(&mut cvars.0, &home_path, None);
         next_screen.set(UiScreen::MainMenu);
+        if should_prompt_initial_profile(
+            &home_path,
+            &fs_game,
+            startup.as_deref(),
+            is_screenshot,
+        ) {
+            if let Some(mut pm) = profile_manager {
+                pm.open_initial_create(&cvars.0);
+            }
+            if let Some(mut cfg) = config_state {
+                cfg.set_awaiting_initial_profile(true);
+            }
+        }
         return;
     }
 
-    wizard.rescan();
+    wizard.rescan_for_home(&home_path);
 
     // First launch with an importable identity or without a player profile: show the wizard
     // so the player can choose.
-    if wizard.offers_etkey_import() || needs_first_profile(&default_etgold_home_path(), "etmain") {
+    if wizard.offers_etkey_import_in(&home_path)
+        || should_prompt_initial_profile(&home_path, &fs_game, startup.as_deref(), is_screenshot)
+    {
+        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
         next_screen.set(UiScreen::FirstLaunchWizard);
         return;
     }
 
     if let Some(valid) = wizard.detected.iter().find(|v| v.is_valid()).cloned() {
         let base_str = valid.base_path.display().to_string();
-        let home_path = default_etgold_home_path();
         let _ = cvars.0.set("fs_basepath", &base_str);
         let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
         confirmed_writer.write(EtDataPathConfirmedEvent(VfsConfig::new(
             valid.base_path,
-            home_path,
-            "etmain",
+            home_path.clone(),
+            fs_game,
         )));
-        apply_player_identity(&mut cvars.0, None);
+        apply_player_identity(&mut cvars.0, &home_path, None);
         next_screen.set(UiScreen::MainMenu);
     } else {
+        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
         next_screen.set(UiScreen::FirstLaunchWizard);
     }
 }
@@ -443,6 +511,20 @@ pub fn render_first_launch_wizard_system(
     if wizard.identity.is_none() {
         wizard.identity = Some(WizardIdentity::from_cvars(&cvars.0));
     }
+    let home_path = cvars
+        .0
+        .get_str("fs_homepath")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_etgold_home_path);
+    let fs_game = cvars
+        .0
+        .get_str("fs_game")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(DEFAULT_GAME)
+        .to_owned();
 
     egui::Window::new("ETGOLD SETUP WIZARD — GAME DATA FOLDER")
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -472,7 +554,7 @@ pub fn render_first_launch_wizard_system(
                         .color(egui_colors::ACCENT_GOLD),
                 );
                 if ui.small_button("Rescan Standard Paths").clicked() {
-                    wizard.rescan();
+                    wizard.rescan_for_home(&home_path);
                 }
             });
 
@@ -565,7 +647,7 @@ pub fn render_first_launch_wizard_system(
                         .strong()
                         .color(egui_colors::ACCENT_GOLD),
                 );
-                if wizard.offers_etkey_import() {
+                if wizard.offers_etkey_import_in(&home_path) {
                     ui.label(
                         egui::RichText::new(
                             "Import your existing etkey to keep the same GUID (XP save, stats, admin levels) on servers.",
@@ -626,21 +708,21 @@ pub fn render_first_launch_wizard_system(
 
     if chosen_valid.is_some() || skipped {
         let import = wizard.selected_etkey().map(Path::to_path_buf);
-        apply_player_identity(&mut cvars.0, import.as_deref());
+        apply_player_identity(&mut cvars.0, &home_path, import.as_deref());
     }
 
     if let Some(base_path) = chosen_valid {
-        let home_path = default_etgold_home_path();
         let _ = cvars.0.set("fs_basepath", &base_path.display().to_string());
         let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
         if let Some(identity) = &wizard.identity {
             apply_wizard_profile(&mut cvars.0, identity);
         }
         confirmed_writer.write(EtDataPathConfirmedEvent(VfsConfig::new(
-            base_path, home_path, "etmain",
+            base_path, home_path, fs_game,
         )));
         next_screen.set(UiScreen::MainMenu);
     } else if skipped {
+        let _ = cvars.0.set("fs_homepath", &home_path.display().to_string());
         if let Some(identity) = &wizard.identity {
             apply_wizard_profile(&mut cvars.0, identity);
         }
@@ -829,6 +911,84 @@ mod tests {
         assert_eq!(cvars.get_str("cl_profile"), Some("Rambo"));
         assert_eq!(cvars.get_str("name"), Some("^4Blue^7Fox"));
         assert!(cvars.get_f32("m_pitch").unwrap() < 0.0);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn initial_profile_prompt_triggers_with_launch_data_dir_override() {
+        let home = unique_temp_dir("override_prompt");
+        let et_dir = unique_temp_dir("override_data");
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .add_message::<EtDataPathConfirmedEvent>()
+            .init_resource::<WizardState>()
+            .init_resource::<CvarStore>()
+            .init_resource::<profile::ProfileManagerState>()
+            .init_resource::<ConfigState>()
+            .insert_resource(LaunchDataDirOverride(et_dir.clone()))
+            .insert_resource(StartupCommands {
+                lines: vec![format!("set fs_homepath {}", home.display())],
+            })
+            .add_systems(Startup, init_wizard_scan_system);
+        app.update();
+
+        let pm = app.world().resource::<profile::ProfileManagerState>();
+        assert!(
+            pm.is_initial_create_open(),
+            "empty fs_homepath must prompt for initial profile even with LaunchDataDirOverride"
+        );
+        let draft = pm.initial_create.as_ref().unwrap();
+        assert_eq!(draft.player_name, "ETPlayer");
+        assert_eq!(draft.profile_name, "ETPlayer");
+
+        let cfg = app.world().resource::<ConfigState>();
+        assert!(cfg.is_awaiting_initial_profile());
+        assert!(
+            profile::list_profiles(&home.join(DEFAULT_GAME)).is_empty(),
+            "must not silently auto-create default profile"
+        );
+
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&et_dir);
+    }
+
+    #[test]
+    fn initial_profile_prompt_respects_screenshot_explicit_profile_and_existing_profiles() {
+        let home = unique_temp_dir("prompt_rules");
+        let empty_startup = StartupCommands::default();
+
+        assert!(should_prompt_initial_profile(
+            &home,
+            DEFAULT_GAME,
+            Some(&empty_startup),
+            false
+        ));
+        assert!(!should_prompt_initial_profile(
+            &home,
+            DEFAULT_GAME,
+            Some(&empty_startup),
+            true
+        ));
+
+        let explicit = StartupCommands {
+            lines: vec!["set cl_profile Custom".to_owned()],
+        };
+        assert!(!should_prompt_initial_profile(
+            &home,
+            DEFAULT_GAME,
+            Some(&explicit),
+            false
+        ));
+
+        profile::create_profile(&home.join(DEFAULT_GAME), "Existing").unwrap();
+        assert!(!should_prompt_initial_profile(
+            &home,
+            DEFAULT_GAME,
+            Some(&empty_startup),
+            false
+        ));
         let _ = fs::remove_dir_all(&home);
     }
 }

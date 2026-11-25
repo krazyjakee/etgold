@@ -19,13 +19,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, egui};
+use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cvar::{CvarRegistry, strip_colors};
 
-use crate::cmd::{LocalCommandEvent, home_game_dir};
+use crate::cmd::{CommandBuffer, LocalCommandEvent, home_game_dir};
 use crate::config::{CONFIG_NAME, ConfigState};
+use crate::i18n::tr;
+use crate::input::KeyBindTable;
 use crate::ui::CvarStore;
-use crate::ui::theme::egui_colors;
+use crate::ui::theme::{
+    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_primary_button, et_titlebar,
+    monospace_quake_colored,
+};
 
 /// Folder under `<fs_game>/` holding the profiles.
 pub const PROFILES_DIR: &str = "profiles";
@@ -287,7 +292,84 @@ pub fn remove_pid(profile_dir: &Path) {
     let _ = std::fs::remove_file(profile_dir.join(PID_FILE));
 }
 
-/// Profile manager window state (`profiles` command).
+/// Draft values for the initial profile creation prompt (`ui/profile_create_initial.menu`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InitialProfileDraft {
+    /// Player display name (`name`, supports Quake colour codes).
+    pub player_name: String,
+    /// Profile folder name (sanitized on save).
+    pub profile_name: String,
+    /// `true` once the user edits `profile_name` manually; until then it mirrors `player_name`.
+    pub profile_name_edited: bool,
+    /// Mouse sensitivity (`sensitivity`).
+    pub sensitivity: f32,
+    /// Negative `m_pitch`.
+    pub invert_mouse: bool,
+    /// Optional validation or I/O error message.
+    pub error: Option<String>,
+}
+
+impl InitialProfileDraft {
+    /// Initializes the prompt from current cvars (defaulting player and profile name to
+    /// `"ETPlayer"`).
+    #[must_use]
+    pub fn from_cvars(cvars: &CvarRegistry) -> Self {
+        let player_name = cvars
+            .get_str("name")
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or("ETPlayer")
+            .to_owned();
+        let profile_name =
+            sanitize_profile_name(&player_name).unwrap_or_else(|| "ETPlayer".to_owned());
+        Self {
+            player_name,
+            profile_name,
+            profile_name_edited: false,
+            sensitivity: cvars.get_f32("sensitivity").unwrap_or(2.5),
+            invert_mouse: cvars.get_f32("m_pitch").is_some_and(|p| p < 0.0),
+            error: None,
+        }
+    }
+}
+
+/// Creates the initial player profile from `draft`, applies its cvars, and resumes startup config
+/// loading so the new profile becomes active immediately.
+pub fn complete_initial_profile_creation(
+    draft: &InitialProfileDraft,
+    cvars: &mut CvarRegistry,
+    config: Option<&mut ConfigState>,
+) -> Result<String, ProfileError> {
+    let game_dir = home_game_dir(cvars).unwrap_or_else(|| {
+        crate::ui::wizard::default_etgold_home_path().join(crate::config::DEFAULT_GAME)
+    });
+    let player_name = if draft.player_name.trim().is_empty() {
+        "ETPlayer"
+    } else {
+        draft.player_name.trim()
+    };
+    let name = create_profile_with_settings(
+        &game_dir,
+        &draft.profile_name,
+        player_name,
+        draft.sensitivity,
+        draft.invert_mouse,
+    )?;
+    let _ = cvars.force_set("cl_profile", &name);
+    if let Some(default) = read_default_profile(&game_dir) {
+        let _ = cvars.force_set("cl_defaultProfile", &default);
+    }
+    let _ = cvars.set("name", player_name);
+    let _ = cvars.set_f32("sensitivity", draft.sensitivity);
+    let pitch = if draft.invert_mouse { -0.022 } else { 0.022 };
+    let _ = cvars.set_f32("m_pitch", pitch);
+    if let Some(config) = config {
+        config.set_awaiting_initial_profile(false);
+    }
+    info!(profile = %name, "Created initial player profile");
+    Ok(name)
+}
+
+/// Profile manager window state (`profiles` command) and initial profile onboarding modal.
 #[derive(Resource, Debug, Default)]
 pub struct ProfileManagerState {
     /// Window visible.
@@ -298,21 +380,41 @@ pub struct ProfileManagerState {
     pub name_input: String,
     /// Last result line (errors in red).
     pub status: Option<(String, bool)>,
+    /// Active initial profile creation modal (`ui/profile_create_initial.menu`), when open.
+    pub initial_create: Option<InitialProfileDraft>,
 }
 
-/// Bevy plugin: crash safe-mode prompt and the profile manager window.
+impl ProfileManagerState {
+    /// Opens the initial profile creation modal seeded from `cvars`.
+    pub fn open_initial_create(&mut self, cvars: &CvarRegistry) {
+        self.initial_create = Some(InitialProfileDraft::from_cvars(cvars));
+    }
+
+    /// Returns `true` while the initial profile creation modal is open.
+    #[must_use]
+    pub fn is_initial_create_open(&self) -> bool {
+        self.initial_create.is_some()
+    }
+}
+
+/// Bevy plugin: crash safe-mode prompt, initial profile prompt, and the profile manager window.
 pub struct EtProfilePlugin;
 
 impl Plugin for EtProfilePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ProfileManagerState>().add_systems(
-            Update,
-            (
+        app.init_resource::<ProfileManagerState>()
+            .add_systems(
+                Update,
                 open_profile_manager_system.after(crate::cmd::CmdSystems::Execute),
-                render_crash_prompt_system,
-                render_profile_manager_system,
-            ),
-        );
+            )
+            .add_systems(
+                EguiPrimaryContextPass,
+                (
+                    render_crash_prompt_system,
+                    render_initial_profile_modal_system,
+                    render_profile_manager_system,
+                ),
+            );
     }
 }
 
@@ -400,10 +502,166 @@ fn render_crash_prompt_system(
     }
 }
 
+/// Initial profile/identity setup prompt matching ET:Legacy `ui/profile_create_initial.menu`.
+fn render_initial_profile_modal_system(
+    mut contexts: EguiContexts,
+    mut state: ResMut<ProfileManagerState>,
+    mut cvars: ResMut<CvarStore>,
+    mut config: Option<ResMut<ConfigState>>,
+    mut app_exit: MessageWriter<AppExit>,
+) {
+    let Some(mut draft) = state.initial_create.clone() else {
+        return;
+    };
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+
+    let mut submit = false;
+    let mut quit = false;
+    egui::Window::new(tr("CREATE PROFILE"))
+        .id(egui::Id::new("etgold_initial_profile"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .order(egui::Order::Foreground)
+        .default_width(390.0)
+        .show(ctx, |ui| {
+            et_titlebar(ui, &tr("CREATE PROFILE"), |_| {});
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(tr(
+                    "Choose your player name and profile before entering the battlefield.",
+                ))
+                .size(12.0)
+                .color(egui_colors::TEXT_MUTED),
+            );
+            ui.add_space(8.0);
+
+            let valid_profile = sanitize_profile_name(&draft.profile_name).is_some();
+            egui::Grid::new("etgold_initial_profile_grid")
+                .num_columns(2)
+                .spacing([10.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label(tr("Player Name:"));
+                    let name_resp = ui.add(
+                        egui::TextEdit::singleline(&mut draft.player_name)
+                            .desired_width(220.0)
+                            .hint_text("ETPlayer"),
+                    );
+                    if name_resp.changed() {
+                        draft.error = None;
+                        if !draft.profile_name_edited {
+                            draft.profile_name =
+                                sanitize_profile_name(&draft.player_name).unwrap_or_default();
+                        }
+                    }
+                    if name_resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && valid_profile
+                    {
+                        submit = true;
+                    }
+                    ui.end_row();
+
+                    ui.label(tr("Preview:"));
+                    monospace_quake_colored(ui, &draft.player_name, 14.0);
+                    ui.end_row();
+
+                    ui.label(tr("Profile:"));
+                    let prof_resp = ui.add(
+                        egui::TextEdit::singleline(&mut draft.profile_name)
+                            .desired_width(220.0)
+                            .hint_text("ETPlayer"),
+                    );
+                    if prof_resp.changed() {
+                        draft.profile_name_edited = true;
+                        draft.error = None;
+                    }
+                    if prof_resp.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                        && valid_profile
+                    {
+                        submit = true;
+                    }
+                    ui.end_row();
+
+                    ui.label(tr("Sensitivity:"));
+                    ui.add(egui::Slider::new(&mut draft.sensitivity, 0.1..=20.0));
+                    ui.end_row();
+
+                    ui.label("");
+                    ui.checkbox(&mut draft.invert_mouse, tr("Invert mouse"));
+                    ui.end_row();
+                });
+
+            let can_create = sanitize_profile_name(&draft.profile_name).is_some();
+            if !can_create {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(tr(
+                        "Enter a valid profile name (letters, digits, _ - .).",
+                    ))
+                    .size(11.5)
+                    .color(egui_colors::ACCENT_CRIMSON),
+                );
+            } else if let Some(err) = &draft.error {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(err)
+                        .size(11.5)
+                        .color(egui_colors::ACCENT_CRIMSON),
+                );
+            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled_ui(can_create, |ui| {
+                        et_primary_button(ui, &tr("CREATE"), egui::vec2(120.0, 24.0))
+                    })
+                    .inner
+                    .clicked()
+                {
+                    submit = true;
+                }
+                if et_cancel_button(ui, &tr("EXIT"), egui::vec2(88.0, 24.0)).clicked() {
+                    quit = true;
+                }
+            });
+        });
+
+    if quit {
+        app_exit.write(AppExit::Success);
+        state.initial_create = Some(draft);
+        return;
+    }
+
+    if submit {
+        match complete_initial_profile_creation(&draft, &mut cvars.0, config.as_deref_mut()) {
+            Ok(_) => {
+                state.initial_create = None;
+            }
+            Err(err) => {
+                draft.error = Some(err.to_string());
+                state.initial_create = Some(draft);
+            }
+        }
+    } else {
+        state.initial_create = Some(draft);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_profile_manager_system(
     mut contexts: EguiContexts,
     mut state: ResMut<ProfileManagerState>,
     mut cvars: ResMut<CvarStore>,
+    mut config: Option<ResMut<ConfigState>>,
+    mut binds: Option<ResMut<KeyBindTable>>,
+    mut buffer: Option<ResMut<CommandBuffer>>,
 ) {
     if !state.open {
         return;
@@ -420,60 +678,105 @@ fn render_profile_manager_system(
     let mut open = state.open;
     let mut action: Option<&'static str> = None;
 
-    egui::Window::new("PLAYER PROFILES")
-        .open(&mut open)
+    egui::Window::new(tr("PROFILES"))
+        .id(egui::Id::new("etgold_profile_manager"))
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
-        .default_size([420.0, 320.0])
+        .default_size([440.0, 340.0])
         .show(ctx, |ui| {
+            et_titlebar(ui, &tr("PROFILES"), |ui| {
+                if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    open = false;
+                }
+            });
+            ui.add_space(6.0);
             egui::ScrollArea::vertical()
-                .max_height(180.0)
+                .max_height(175.0)
                 .show(ui, |ui| {
                     for name in &profiles {
+                        let is_active = active
+                            .as_deref()
+                            .is_some_and(|a| a.eq_ignore_ascii_case(name));
                         let mut label = name.clone();
-                        if active.as_deref() == Some(name.as_str()) {
+                        if is_active {
                             label.push_str("  (active)");
                         }
-                        if default.as_deref() == Some(name.as_str()) {
+                        if default
+                            .as_deref()
+                            .is_some_and(|d| d.eq_ignore_ascii_case(name))
+                        {
                             label.push_str("  (default)");
                         }
                         let selected = state.selected.as_deref() == Some(name.as_str());
-                        if ui.selectable_label(selected, label).clicked() {
+                        let resp = ui.selectable_label(selected, label);
+                        if resp.clicked() {
                             state.selected = Some(name.clone());
                             state.name_input.clone_from(name);
+                        }
+                        if resp.double_clicked() && !is_active {
+                            state.selected = Some(name.clone());
+                            state.name_input.clone_from(name);
+                            action = Some("load");
                         }
                     }
                 });
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Name:");
-                ui.text_edit_singleline(&mut state.name_input);
+                ui.label(tr("Name:"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.name_input)
+                        .desired_width(ui.available_width().max(180.0)),
+                );
             });
+            ui.add_space(6.0);
+            let has_sel = state.selected.is_some();
+            let sel_is_active = state
+                .selected
+                .as_deref()
+                .zip(active.as_deref())
+                .is_some_and(|(s, a)| s.eq_ignore_ascii_case(a));
+            let btn = egui::vec2(76.0, 24.0);
             ui.horizontal(|ui| {
-                if ui.button("Create").clicked() {
+                let can_load = has_sel && !sel_is_active;
+                if ui
+                    .add_enabled_ui(can_load, |ui| et_primary_button(ui, &tr("LOAD"), btn))
+                    .inner
+                    .clicked()
+                {
+                    action = Some("load");
+                }
+                if et_button(ui, &tr("CREATE"), btn).clicked() {
                     action = Some("create");
                 }
-                let has_sel = state.selected.is_some();
                 if ui
-                    .add_enabled(has_sel, egui::Button::new("Rename"))
+                    .add_enabled_ui(has_sel, |ui| et_button(ui, &tr("RENAME"), btn))
+                    .inner
                     .clicked()
                 {
                     action = Some("rename");
                 }
                 if ui
-                    .add_enabled(has_sel, egui::Button::new("Delete"))
+                    .add_enabled_ui(has_sel, |ui| et_button(ui, &tr("DELETE"), btn))
+                    .inner
                     .clicked()
                 {
                     action = Some("delete");
                 }
                 if ui
-                    .add_enabled(has_sel, egui::Button::new("Set default"))
+                    .add_enabled_ui(has_sel, |ui| {
+                        et_button(ui, &tr("DEFAULT"), egui::vec2(84.0, 24.0))
+                    })
+                    .inner
                     .clicked()
                 {
                     action = Some("default");
                 }
             });
             if let Some((text, error)) = &state.status {
+                ui.add_space(6.0);
                 let color = if *error {
                     egui_colors::ACCENT_CRIMSON
                 } else {
@@ -481,6 +784,12 @@ fn render_profile_manager_system(
                 };
                 ui.label(egui::RichText::new(text).color(color));
             }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if et_cancel_button(ui, &tr("BACK"), egui::vec2(96.0, 24.0)).clicked() {
+                    open = false;
+                }
+            });
         });
     state.open = open;
 
@@ -490,26 +799,115 @@ fn render_profile_manager_system(
     let selected = state.selected.clone().unwrap_or_default();
     let input = state.name_input.clone();
     let result = match action {
-        "create" => create_profile(&game_dir, &input).map(|n| format!("Created profile \"{n}\".")),
-        "rename" => rename_profile(&game_dir, &selected, &input, active.as_deref())
-            .map(|n| format!("Renamed \"{selected}\" to \"{n}\".")),
-        "delete" => delete_profile(&game_dir, &selected, active.as_deref())
-            .map(|n| format!("Deleted profile \"{n}\".")),
+        "load" => {
+            if let Some(cfg) = config.as_deref_mut() {
+                let mut fallback_binds;
+                let binds_ref = match binds.as_deref_mut() {
+                    Some(b) => b,
+                    None => {
+                        fallback_binds = KeyBindTable::default_et();
+                        &mut fallback_binds
+                    }
+                };
+                let mut fallback_buffer;
+                let buffer_ref = match buffer.as_deref_mut() {
+                    Some(b) => b,
+                    None => {
+                        fallback_buffer = CommandBuffer::new();
+                        &mut fallback_buffer
+                    }
+                };
+                cfg.switch_profile(&selected, &mut cvars.0, binds_ref, buffer_ref)
+                    .map(|n| format!("Switched to profile \"{n}\"."))
+                    .map_err(|err| err.to_string())
+            } else {
+                Err(ProfileError::NotFound(selected).to_string())
+            }
+        }
+        "create" => create_profile(&game_dir, &input)
+            .map(|n| {
+                state.selected = Some(n.clone());
+                state.name_input.clone_from(&n);
+                format!("Created profile \"{n}\". Click LOAD to switch to it.")
+            })
+            .map_err(|err| err.to_string()),
+        "rename" => {
+            let res = if let Some(cfg) = config.as_deref_mut() {
+                let fallback_binds;
+                let binds_ref = match binds.as_deref() {
+                    Some(b) => b,
+                    None => {
+                        fallback_binds = KeyBindTable::default_et();
+                        &fallback_binds
+                    }
+                };
+                cfg.rename_profile(&selected, &input, &mut cvars.0, binds_ref)
+            } else {
+                rename_profile(&game_dir, &selected, &input, active.as_deref())
+            };
+            res.map(|n| {
+                state.selected = Some(n.clone());
+                state.name_input.clone_from(&n);
+                format!("Renamed \"{selected}\" to \"{n}\".")
+            })
+            .map_err(|err| err.to_string())
+        }
+        "delete" => {
+            if let Some(cfg) = config.as_deref_mut() {
+                let mut fallback_binds;
+                let binds_ref = match binds.as_deref_mut() {
+                    Some(b) => b,
+                    None => {
+                        fallback_binds = KeyBindTable::default_et();
+                        &mut fallback_binds
+                    }
+                };
+                let mut fallback_buffer;
+                let buffer_ref = match buffer.as_deref_mut() {
+                    Some(b) => b,
+                    None => {
+                        fallback_buffer = CommandBuffer::new();
+                        &mut fallback_buffer
+                    }
+                };
+                cfg.delete_profile(&selected, &mut cvars.0, binds_ref, buffer_ref)
+                    .map(|(deleted, switched)| match switched {
+                        Some(next) => {
+                            state.selected = Some(next.clone());
+                            state.name_input.clone_from(&next);
+                            format!("Deleted \"{deleted}\" and switched to \"{next}\".")
+                        }
+                        None => {
+                            state.selected = None;
+                            format!("Deleted profile \"{deleted}\".")
+                        }
+                    })
+                    .map_err(|err| match err {
+                        ProfileError::Active { name, .. } => format!(
+                            "Create another profile before deleting the last active profile \
+                             \"{name}\"."
+                        ),
+                        other => other.to_string(),
+                    })
+            } else {
+                delete_profile(&game_dir, &selected, active.as_deref())
+                    .map(|n| {
+                        state.selected = None;
+                        format!("Deleted profile \"{n}\".")
+                    })
+                    .map_err(|err| err.to_string())
+            }
+        }
         _ => write_default_profile(&game_dir, &selected)
-            .map_err(ProfileError::from)
+            .map_err(|err| ProfileError::from(err).to_string())
             .map(|()| {
                 let _ = cvars.0.force_set("cl_defaultProfile", &selected);
-                format!("\"{selected}\" loads on the next start.")
+                format!("\"{selected}\" set as default profile.")
             }),
     };
     state.status = Some(match result {
-        Ok(text) => {
-            if action == "delete" {
-                state.selected = None;
-            }
-            (text, false)
-        }
-        Err(err) => (err.to_string(), true),
+        Ok(text) => (text, false),
+        Err(err) => (err, true),
     });
 }
 
@@ -639,5 +1037,42 @@ mod tests {
         assert!(cfg.contains("seta m_pitch \"-0.022\""));
         assert_eq!(read_default_profile(&game).as_deref(), Some("Sniper"));
         let _ = std::fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
+    fn initial_profile_creation_defaults_to_etplayer_and_resumes_config() {
+        let game = temp_game_dir("initial_create");
+        let home = game.parent().unwrap();
+        let mut store = CvarStore::default();
+        crate::config::register_profile_cvars(&mut store.0);
+        store
+            .0
+            .set("fs_homepath", home.to_str().unwrap())
+            .unwrap();
+
+        let mut manager = ProfileManagerState::default();
+        manager.open_initial_create(&store.0);
+        let mut draft = manager.initial_create.clone().unwrap();
+        assert_eq!(draft.player_name, "ETPlayer");
+        assert_eq!(draft.profile_name, "ETPlayer");
+        assert!(!draft.invert_mouse);
+
+        draft.player_name = "^3Medic^7One".to_owned();
+        draft.profile_name = "MedicOne".to_owned();
+        draft.sensitivity = 3.2;
+        draft.invert_mouse = true;
+
+        let mut cfg = ConfigState::default();
+        cfg.set_awaiting_initial_profile(true);
+        let created =
+            complete_initial_profile_creation(&draft, &mut store.0, Some(&mut cfg)).unwrap();
+        assert_eq!(created, "MedicOne");
+        assert!(!cfg.is_awaiting_initial_profile());
+        assert_eq!(store.0.get_str("cl_profile"), Some("MedicOne"));
+        assert_eq!(store.0.get_str("cl_defaultProfile"), Some("MedicOne"));
+        assert_eq!(store.0.get_str("name"), Some("^3Medic^7One"));
+        assert!(store.0.get_f32("m_pitch").unwrap() < 0.0);
+        assert_eq!(list_profiles(&game), vec!["MedicOne"]);
+        let _ = std::fs::remove_dir_all(home);
     }
 }

@@ -70,12 +70,12 @@ pub mod egui_colors {
 
     /// ET:Legacy `background_1` base fill (`.70 .63 .49 1`).
     pub const ET_BACKDROP_TAN: Color32 = Color32::from_rgb(0xb3, 0xa1, 0x7d);
-    /// ET:Legacy front-end menu window fill (`WINDOW_FUI` translucent dark box).
-    pub const ET_WINDOW_BG: Color32 = rgba(12, 14, 12, 185);
+    /// Original W:ET / ET:Legacy front-end menu window fill (`ui/menumacros.h` `0 0 0 .2`).
+    pub const ET_WINDOW_BG: Color32 = rgba(0, 0, 0, 51);
     /// ET:Legacy in-game menu/overlay window fill (`WINDOW_INGAME` `0 0 0 .88`).
     pub const ET_WINDOW_INGAME_BG: Color32 = rgba(8, 10, 8, 226);
-    /// ET:Legacy `SUBWINDOW` inset fill (`0 0 0 .25`).
-    pub const ET_SUBWINDOW_BG: Color32 = rgba(0, 0, 0, 82);
+    /// Original W:ET / ET:Legacy `SUBWINDOW` subtle inset fill (`0 0 0 .15`).
+    pub const ET_SUBWINDOW_BG: Color32 = rgba(0, 0, 0, 38);
     /// ET:Legacy crisp 1px panel/button border (`.5 .5 .5 .5`).
     pub const ET_BORDER: Color32 = rgba(128, 128, 128, 140);
     /// ET:Legacy titlebar / subwindow header olive-slate fill (`.16 .20 .17 .85`).
@@ -243,6 +243,34 @@ pub fn et_titlebar(ui: &mut egui::Ui, title: &str, right_content: impl FnOnce(&m
     child_ui.label(
         egui::RichText::new(title)
             .size(15.0)
+            .strong()
+            .color(egui_colors::ET_TEXT_HEADER),
+    );
+    child_ui.with_layout(
+        egui::Layout::right_to_left(egui::Align::Center),
+        right_content,
+    );
+}
+
+/// Draws a compact W:ET / ET:Legacy header strip (`21px` tall) for the top-left main menu box.
+pub fn et_compact_titlebar(
+    ui: &mut egui::Ui,
+    title: &str,
+    right_content: impl FnOnce(&mut egui::Ui),
+) {
+    let height = 21.0;
+    let width = ui.available_width().max(60.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    paint_et_titlebar_bg(ui.painter(), rect, 0.42);
+
+    let mut child_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect.shrink2(egui::vec2(5.0, 1.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child_ui.label(
+        egui::RichText::new(title)
+            .size(13.0)
             .strong()
             .color(egui_colors::ET_TEXT_HEADER),
     );
@@ -477,6 +505,12 @@ mod tests {
             assert_eq!(frame.stroke.color, egui_colors::ET_BORDER);
             assert!((frame.stroke.width - 1.0).abs() < f32::EPSILON);
         }
+        // Original W:ET `ui/menumacros.h` translucent `0 0 0 .2` (`rgba(0, 0, 0, 51)`).
+        assert_eq!(
+            et_menu_frame().fill,
+            egui::Color32::from_rgba_premultiplied(0, 0, 0, 51)
+        );
+        assert_eq!(et_menu_frame().fill.a(), 51);
         assert!(et_ingame_frame().fill.a() > et_menu_frame().fill.a());
         assert!(et_menu_frame().fill.a() > et_subwindow_frame().fill.a());
     }

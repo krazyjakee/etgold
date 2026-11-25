@@ -1,8 +1,9 @@
 //! Credits and changelog screens plus the main-menu extras bar (#107), after ET:Legacy
 //! `credits_*.menu`, `changelog.menu` and `options_system_language.menu`.
 //!
-//! The extras bar (bottom-left of the main menu) opens the credits, the changelog and the IRC
-//! chat pane, and selects the UI language (`cl_lang`, applied live by [`crate::i18n`]).
+//! The extras bar (bottom-center of the main menu) opens the changelog and the IRC chat pane,
+//! and selects the UI language (`cl_lang`, applied live by [`crate::i18n`]); `CREDITS` lives in
+//! the primary top-left main menu matching original W:ET `ui/main.menu`.
 //! Commands: `credits`, `changelog`.
 
 use bevy::prelude::*;
@@ -101,7 +102,7 @@ fn credits_command_system(
     }
 }
 
-/// Bottom-left main-menu bar: credits, changelog, IRC chat and the language selector.
+/// Bottom-center main-menu extras bar: changelog, IRC chat, and the language selector.
 fn render_extras_bar_system(
     mut contexts: EguiContexts,
     screen: Res<State<UiScreen>>,
@@ -127,10 +128,6 @@ fn render_extras_bar_system(
         .show(ctx, |ui| {
             et_menu_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let btn = egui::vec2(76.0, 22.0);
-                    if et_button(ui, &tr("CREDITS"), btn).clicked() {
-                        state.show_credits = !state.show_credits;
-                    }
                     if et_button(ui, &tr("CHANGELOG"), egui::vec2(92.0, 22.0)).clicked() {
                         state.show_changelog = !state.show_changelog;
                     }

@@ -27,8 +27,9 @@ use crate::ui::state::{
     ServerBrowserState, ServerEntry, ServerSortColumn, UiOverlays, UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_ingame_frame, et_menu_frame, et_primary_button, et_subwindow,
-    et_subwindow_with_header, et_titlebar, label_quake_colored, quake_colored_layout_job,
+    egui_colors, et_button, et_compact_titlebar, et_ingame_frame, et_menu_frame, et_primary_button,
+    et_subwindow, et_subwindow_with_header, et_titlebar, label_quake_colored,
+    quake_colored_layout_job,
 };
 use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded, mod_icon_path};
 
@@ -195,6 +196,27 @@ pub fn render_main_menu_and_browser_system(
     }
 }
 
+/// Returns the active profile label displayed under the Main Menu `WELCOME` header, if any.
+///
+/// Never displays the synthetic `"default"` fallback profile name: when `cl_profile` is unset
+/// (such as while initial profile setup is pending) returns `None`, and if `cl_profile` is the
+/// fallback `"default"` returns the active player `name` (default `"ETPlayer"`).
+#[must_use]
+pub fn main_menu_profile_label(cvars: &etgold_cvar::CvarRegistry) -> Option<String> {
+    let active = cvars
+        .get_str("cl_profile")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    if active.eq_ignore_ascii_case(profile::FALLBACK_PROFILE) {
+        return cvars
+            .get_str("name")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+    }
+    Some(active.to_owned())
+}
+
 fn render_main_menu(
     ctx: &egui::Context,
     cvars: &CvarStore,
@@ -204,70 +226,59 @@ fn render_main_menu(
     app_exit: &mut MessageWriter<AppExit>,
     console_cmds: &mut MessageWriter<crate::input::ConsoleCommandEvent>,
 ) {
-    let active_profile = cvars
-        .0
-        .get_str("cl_profile")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(profile::FALLBACK_PROFILE);
+    let profile_label = main_menu_profile_label(&cvars.0);
 
     egui::Window::new("etgold_main_menu")
         .id(egui::Id::new("etgold_main_menu"))
-        .anchor(egui::Align2::LEFT_TOP, egui::vec2(24.0, 24.0))
+        .anchor(egui::Align2::LEFT_TOP, egui::vec2(16.0, 16.0))
         .collapsible(false)
         .resizable(false)
         .title_bar(false)
         .frame(et_menu_frame())
-        .default_width(220.0)
-        .min_width(220.0)
-        .max_width(220.0)
+        .default_width(192.0)
+        .min_width(192.0)
+        .max_width(192.0)
         .show(ctx, |ui| {
-            et_titlebar(ui, &tr("WELCOME"), |_| {});
-            ui.add_space(6.0);
-            ui.vertical_centered(|ui| {
-                ui.label(quake_colored_layout_job(
-                    active_profile,
-                    egui::FontId::proportional(13.0),
-                    egui_colors::ACCENT_GOLD,
-                ));
-            });
-            ui.add_space(6.0);
+            et_compact_titlebar(ui, &tr("WELCOME"), |_| {});
+            if let Some(label) = profile_label.as_deref() {
+                ui.add_space(4.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(quake_colored_layout_job(
+                        label,
+                        egui::FontId::proportional(12.5),
+                        egui_colors::ACCENT_GOLD,
+                    ));
+                });
+            }
+            ui.add_space(5.0);
 
-            let btn_size = egui::vec2(ui.available_width().max(180.0), 26.0);
+            let btn_size = egui::vec2(ui.available_width().max(168.0), 23.0);
             if et_primary_button(ui, &tr("PLAY"), btn_size).clicked() {
                 next_screen.set(UiScreen::ServerBrowser);
             }
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             if et_button(ui, &tr("EXPLORE MAP"), btn_size).clicked() {
                 next_screen.set(UiScreen::InGame);
             }
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             if et_button(ui, &tr("REPLAYS"), btn_size).clicked() {
                 console_cmds.write(crate::input::ConsoleCommandEvent("demobrowser".to_owned()));
             }
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             if et_button(ui, &tr("OPTIONS"), btn_size).clicked() {
                 overlays.show_settings = true;
             }
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             if et_button(ui, &tr("PROFILE"), btn_size).clicked() {
                 console_cmds.write(crate::input::ConsoleCommandEvent("profiles".to_owned()));
             }
-            ui.add_space(4.0);
-            if et_button(ui, &tr("DATA WIZARD"), btn_size).clicked() {
-                next_screen.set(UiScreen::FirstLaunchWizard);
-            }
-            ui.add_space(4.0);
-            if et_button(ui, &tr("CONSOLE (~)"), btn_size).clicked() {
-                overlays.show_console = !overlays.show_console;
-            }
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             if et_button(ui, &tr("CREDITS"), btn_size).clicked()
                 && let Some(credits) = credits.as_mut()
             {
                 credits.show_credits = !credits.show_credits;
             }
-            ui.add_space(8.0);
+            ui.add_space(7.0);
             if et_button(ui, &tr("EXIT"), btn_size).clicked() {
                 app_exit.write(AppExit::Success);
             }
@@ -2699,5 +2710,24 @@ mod tests {
         extras.close_modals();
         assert!(!extras.show_connect_to_ip);
         assert!(!extras.show_server_info);
+    }
+
+    #[test]
+    fn main_menu_profile_label_never_shows_default_fallback() {
+        let mut store = CvarStore::default();
+        crate::config::register_profile_cvars(&mut store.0);
+        // Unset `cl_profile` returns `None` rather than "default".
+        assert_eq!(main_menu_profile_label(&store.0), None);
+
+        // Synthetic "default" fallback shows player `name` ("ETPlayer") instead of "default".
+        store.0.force_set("cl_profile", "default").unwrap();
+        assert_eq!(
+            main_menu_profile_label(&store.0).as_deref(),
+            Some("ETPlayer")
+        );
+
+        // Named user profile displays cleanly.
+        store.0.force_set("cl_profile", "Sniper").unwrap();
+        assert_eq!(main_menu_profile_label(&store.0).as_deref(), Some("Sniper"));
     }
 }
