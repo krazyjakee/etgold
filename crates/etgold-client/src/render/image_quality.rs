@@ -438,29 +438,6 @@ pub fn lightmap_overbright_from_bits(bits: i32) -> f32 {
     DEFAULT_LIGHTMAP_OVERBRIGHT * 2.0_f32.powi(bits - DEFAULT_MAP_OVERBRIGHT_BITS)
 }
 
-/// CPU reference of ET's `R_SetColorMappings` gamma × intensity tables applied to an 8-bit
-/// display value (`s_gammatable[s_intensitytable[i]]`).
-#[must_use]
-pub fn gamma_lut(gamma: f32, intensity: f32) -> [u8; 256] {
-    let b = BrightnessSettings {
-        gamma,
-        intensity,
-        map_overbright_bits: DEFAULT_MAP_OVERBRIGHT_BITS,
-    }
-    .clamped();
-    let mut lut = [0_u8; 256];
-    for (i, slot) in lut.iter_mut().enumerate() {
-        let j = ((i as f32) * b.intensity).min(255.0);
-        let g = if (b.gamma - 1.0).abs() < 1e-6 {
-            j
-        } else {
-            255.0 * (j / 255.0).powf(1.0 / b.gamma) + 0.5
-        };
-        *slot = g.clamp(0.0, 255.0) as u8;
-    }
-    lut
-}
-
 /// Snapshot of the renderer cvars, mirrored from [`CvarStore`] each frame.
 #[derive(Resource, Debug, Clone, PartialEq, Reflect)]
 #[reflect(Resource)]
@@ -747,20 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn gamma_lut_and_overbright_bits() {
-        let identity = gamma_lut(1.0, 1.0);
-        assert!(
-            identity
-                .iter()
-                .enumerate()
-                .all(|(i, &v)| usize::from(v) == i)
-        );
-        let bright = gamma_lut(1.5, 1.0);
-        assert!(bright[128] > 128 && bright[0] == 0 && bright[255] == 255);
-        let intense = gamma_lut(1.0, 2.0);
-        assert_eq!(intense[100], 200);
-        assert_eq!(intense[200], 255);
-
+    fn overbright_bits_and_color_grading() {
         assert!((lightmap_overbright_from_bits(2) - DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6);
         assert!(
             (lightmap_overbright_from_bits(3) - 2.0 * DEFAULT_LIGHTMAP_OVERBRIGHT).abs() < 1e-6

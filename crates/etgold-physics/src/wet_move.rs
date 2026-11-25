@@ -758,11 +758,25 @@ pub fn pm_freeze_move(ps: &mut PmovePlayerState) {
     ps.velocity = Vec3::ZERO;
 }
 
-/// `PM_UpdateViewAngles` without world collision (the prone wall check is skipped): used where
-/// only the view angles are refreshed (`cg_nopredict`, intermission).
+/// `PM_UpdateViewAngles` against `world`, including the prone legs/head wall trace check that
+/// nudges or reverts yaw next to walls.
+pub fn pm_update_view_angles_with_world<W: PmoveWorld + ?Sized>(
+    ps: &mut PmovePlayerState,
+    input: &PmoveInput,
+    frametime: f32,
+    world: &W,
+    tracemask: u32,
+) {
+    crate::bg_move::update_view_angles(ps, input, frametime, world, tracemask);
+}
+
+/// Collision-free `PM_UpdateViewAngles` helper (empty world; no walls to block prone yaw).
+///
+/// Use [`pm_update_view_angles_with_world`] whenever a [`crate::ClipMap`] or [`PmoveWorld`] is
+/// available so prone players next to walls match `etlded` view-angle clamping.
 pub fn pm_update_view_angles(ps: &mut PmovePlayerState, input: &PmoveInput, frametime: f32) {
     let world = crate::clipmap::ClipMap::empty();
-    crate::bg_move::update_view_angles(ps, input, frametime, &world, MASK_PLAYERSOLID);
+    pm_update_view_angles_with_world(ps, input, frametime, &world, MASK_PLAYERSOLID);
 }
 
 /// Shortest signed angular difference `target - current` in degrees, normalized to `(-180, 180]`.

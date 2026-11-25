@@ -1,8 +1,9 @@
 //! `weapons/<name>.weap` weapon definitions (`CG_RegisterWeaponFromWeaponFile`) and
 //! `weapon.cfg` first-person animation tables (`CG_ParseWeaponConfig`).
 //!
-//! Only the render-relevant `client { ... }` keys are kept (models, skins, flash colour, the
-//! `weaponLink` parts); sounds and icons are skipped.
+//! Parses the `client { ... }` keys including models, skins, flash colour, `weaponLink` parts,
+//! weapon sounds (`flashSound`, `reloadSound`, `overheatSound`, ...), and HUD/limbo icons
+//! (`weaponIcon`, `weaponSelectedIcon`, `weaponSimpleIcon`, `weaponCardIcon`, ...).
 
 use etgold_vfs::Vfs;
 
@@ -79,7 +80,65 @@ pub struct WeaponViewModel {
     pub parts: Vec<WeaponPart>,
 }
 
-/// Render-relevant contents of a `.weap` file.
+/// Sound paths declared in a `.weap` `client { ... }` block (`weaponInfo_t` sound handles).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WeaponSounds {
+    /// `pickupSound`.
+    pub pickup: Option<String>,
+    /// `flashSound` entries (primary fire; ET supports up to 4 variants).
+    pub flash: Vec<String>,
+    /// `flashEchoSound` entries (distant fire echo; ET supports up to 4 variants).
+    pub flash_echo: Vec<String>,
+    /// `lastShotSound` entries (final clip round; ET supports up to 4 variants).
+    pub last_shot: Vec<String>,
+    /// `readySound` (looping idle hum).
+    pub ready: Option<String>,
+    /// `firingSound` (looping firing hum).
+    pub firing: Option<String>,
+    /// `overheatSound`.
+    pub overheat: Option<String>,
+    /// `reloadSound`.
+    pub reload: Option<String>,
+    /// `reloadFastSound` (skill-accelerated reload).
+    pub reload_fast: Option<String>,
+    /// `spinupSound`.
+    pub spinup: Option<String>,
+    /// `spindownSound`.
+    pub spindown: Option<String>,
+    /// `switchSound`.
+    pub switch: Option<String>,
+    /// `noAmmoSound` (dry-fire click).
+    pub no_ammo: Option<String>,
+    /// `missileSound` (projectile flight loop).
+    pub missile: Option<String>,
+    /// `missileFallSound` (falling shell whistle).
+    pub missile_fall: Option<String>,
+}
+
+/// HUD and limbo icon shaders / scales declared in a `.weap` `client { ... }` block.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WeaponIcons {
+    /// `weaponIcon`.
+    pub icon: Option<String>,
+    /// `weaponIconScale` (`1` or `2` in stock data).
+    pub icon_scale: Option<f32>,
+    /// `weaponSelectedIcon`.
+    pub selected_icon: Option<String>,
+    /// `weaponSimpleIcon`.
+    pub simple_icon: Option<String>,
+    /// `weaponSimpleIconScale` (`[w, h]`).
+    pub simple_icon_scale: Option<[f32; 2]>,
+    /// `weaponCardIcon`.
+    pub card_icon: Option<String>,
+    /// `weaponCardScale` (`[w, h]`).
+    pub card_scale: Option<[f32; 2]>,
+    /// `weaponCardPointS` (`[s0, s1]`).
+    pub card_point_s: Option<[f32; 2]>,
+    /// `weaponCardPointT` (`[t0, t1]`).
+    pub card_point_t: Option<[f32; 2]>,
+}
+
+/// Parsed `client { ... }` contents of a `.weap` file.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WeaponFile {
     /// `standModel` (dropped weapons are placed on its `tag_stand`).
@@ -96,6 +155,10 @@ pub struct WeaponFile {
     pub flash_dlight_color: Option<[f32; 3]>,
     /// `droppedAnglesHack` (roll dropped weapons onto their side).
     pub dropped_angles_hack: bool,
+    /// Weapon sound overrides declared in `client { ... }`.
+    pub sounds: WeaponSounds,
+    /// HUD / limbo weapon icon overrides declared in `client { ... }`.
+    pub icons: WeaponIcons,
     /// `firstPerson { ... }`.
     pub first_person: WeaponViewModel,
     /// `thirdPerson { ... }`.
@@ -245,6 +308,10 @@ impl Tokens {
             .map_err(|_| self.err(format!("expected number after '{key}', found '{s}'")))
     }
 
+    fn vec2(&mut self, key: &str) -> Result<[f32; 2], ModelError> {
+        Ok([self.float(key)?, self.float(key)?])
+    }
+
     fn expect_open(&mut self) -> Result<(), ModelError> {
         if self.next() == Some("{") {
             Ok(())
@@ -392,6 +459,116 @@ fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError>
                 let g = t.float("flashDlightColor")?;
                 let b = t.float("flashDlightColor")?;
                 weap.flash_dlight_color = Some([r, g, b]);
+            }
+            "pickupsound" => {
+                if let Some(s) = opt_model(t.string("pickupSound")?) {
+                    weap.sounds.pickup = Some(s);
+                }
+            }
+            "flashsound" => {
+                if let Some(s) = opt_model(t.string("flashSound")?) {
+                    weap.sounds.flash.push(s);
+                }
+            }
+            "flashechosound" => {
+                if let Some(s) = opt_model(t.string("flashEchoSound")?) {
+                    weap.sounds.flash_echo.push(s);
+                }
+            }
+            "lastshotsound" => {
+                if let Some(s) = opt_model(t.string("lastShotSound")?) {
+                    weap.sounds.last_shot.push(s);
+                }
+            }
+            "readysound" => {
+                if let Some(s) = opt_model(t.string("readySound")?) {
+                    weap.sounds.ready = Some(s);
+                }
+            }
+            "firingsound" => {
+                if let Some(s) = opt_model(t.string("firingSound")?) {
+                    weap.sounds.firing = Some(s);
+                }
+            }
+            "overheatsound" => {
+                if let Some(s) = opt_model(t.string("overheatSound")?) {
+                    weap.sounds.overheat = Some(s);
+                }
+            }
+            "reloadsound" => {
+                if let Some(s) = opt_model(t.string("reloadSound")?) {
+                    weap.sounds.reload = Some(s);
+                }
+            }
+            "reloadfastsound" => {
+                if let Some(s) = opt_model(t.string("reloadFastSound")?) {
+                    weap.sounds.reload_fast = Some(s);
+                }
+            }
+            "spinupsound" => {
+                if let Some(s) = opt_model(t.string("spinupSound")?) {
+                    weap.sounds.spinup = Some(s);
+                }
+            }
+            "spindownsound" => {
+                if let Some(s) = opt_model(t.string("spindownSound")?) {
+                    weap.sounds.spindown = Some(s);
+                }
+            }
+            "switchsound" => {
+                if let Some(s) = opt_model(t.string("switchSound")?) {
+                    weap.sounds.switch = Some(s);
+                }
+            }
+            "noammosound" => {
+                if let Some(s) = opt_model(t.string("noAmmoSound")?) {
+                    weap.sounds.no_ammo = Some(s);
+                }
+            }
+            "missilesound" => {
+                if let Some(s) = opt_model(t.string("missileSound")?) {
+                    weap.sounds.missile = Some(s);
+                }
+            }
+            "missilefallsound" => {
+                if let Some(s) = opt_model(t.string("missileFallSound")?) {
+                    weap.sounds.missile_fall = Some(s);
+                }
+            }
+            "weaponicon" => {
+                if let Some(s) = opt_model(t.string("weaponIcon")?) {
+                    weap.icons.icon = Some(s);
+                }
+            }
+            "weaponiconscale" => {
+                weap.icons.icon_scale = Some(t.float("weaponIconScale")?);
+            }
+            "weaponselectedicon" => {
+                if let Some(s) = opt_model(t.string("weaponSelectedIcon")?) {
+                    weap.icons.selected_icon = Some(s);
+                }
+            }
+            "weaponsimpleicon" => {
+                if let Some(s) = opt_model(t.string("weaponSimpleIcon")?) {
+                    weap.icons.simple_icon = Some(s);
+                }
+            }
+            "weaponsimpleiconscale" => {
+                weap.icons.simple_icon_scale = Some(t.vec2("weaponSimpleIconScale")?);
+            }
+            "weaponcardicon" => {
+                if let Some(s) = opt_model(t.string("weaponCardIcon")?) {
+                    weap.icons.card_icon = Some(s);
+                }
+            }
+            "weaponcardscale" => {
+                weap.icons.card_scale = Some(t.vec2("weaponCardScale")?);
+            }
+            "weaponcardpoints" => {
+                weap.icons.card_point_s = Some(t.vec2("weaponCardPointS")?);
+            }
+            "weaponcardpointt" => {
+                weap.icons.card_point_t = Some(t.vec2("weaponCardPointT")?);
             }
             "modmodel" => {
                 // `modModel <n> "<path>"`.
@@ -667,6 +844,14 @@ mod tests {
         assert_eq!(w.missile_model, None);
         assert_eq!(w.flash_dlight_color, Some([1.0, 0.6, 0.23]));
         assert_eq!(
+            w.sounds.flash,
+            vec!["sound/weapons/mp40/mp40_fire.wav".to_owned()]
+        );
+        assert_eq!(
+            w.icons.selected_icon.as_deref(),
+            Some("icons/iconw_mp40_1_select")
+        );
+        assert_eq!(
             w.first_person.model.as_deref(),
             Some("models/weapons2/mp40/v_mp40.md3")
         );
@@ -704,6 +889,87 @@ mod tests {
             WeaponFile::parse("weaponDef { client { firstPerson { weaponLink { part 9 { } } } } }")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn parses_all_sound_and_icon_fields_and_ignores_empty_strings() {
+        let script = r#"weaponDef
+        {
+            client {
+                pickupSound         "sound/misc/w_pkup.wav"
+                flashSound          "sound/mod/mp40_fire1.wav"
+                flashSound          "sound/mod/mp40_fire2.wav"
+                flashSound          ""
+                flashEchoSound      "sound/mod/mp40_far1.wav"
+                lastShotSound       "sound/mod/mp40_last.wav"
+                readySound          "sound/mod/idle.wav"
+                firingSound         "sound/mod/firing.wav"
+                overheatSound       "sound/mod/heat.wav"
+                reloadSound         "sound/mod/reload.wav"
+                reloadFastSound     "sound/mod/reload_fast.wav"
+                spinupSound         "sound/mod/spinup.wav"
+                spindownSound       "sound/mod/spindown.wav"
+                switchSound         "sound/mod/switch.wav"
+                noAmmoSound         "sound/mod/dry.wav"
+                missileSound        "sound/mod/fly.wav"
+                missileFallSound    "sound/mod/fall.wav"
+                weaponIcon          "icons/mod_mp40"
+                weaponIconScale     2
+                weaponSelectedIcon  "icons/mod_mp40_select"
+                weaponSimpleIcon    "simpleicons/mod_mp40"
+                weaponSimpleIconScale 2 1
+                weaponCardIcon      "gfx/limbo/mod_card"
+                weaponCardScale     1 1
+                weaponCardPointS    0 1
+                weaponCardPointT    0.625 0.75
+                impactSound {
+                    default 5 "sound/weapons/impact/stone"
+                }
+            }
+        }"#;
+        let w = WeaponFile::parse(script).unwrap();
+        assert_eq!(w.sounds.pickup.as_deref(), Some("sound/misc/w_pkup.wav"));
+        assert_eq!(
+            w.sounds.flash,
+            vec![
+                "sound/mod/mp40_fire1.wav".to_owned(),
+                "sound/mod/mp40_fire2.wav".to_owned(),
+            ]
+        );
+        assert_eq!(
+            w.sounds.flash_echo,
+            vec!["sound/mod/mp40_far1.wav".to_owned()]
+        );
+        assert_eq!(
+            w.sounds.last_shot,
+            vec!["sound/mod/mp40_last.wav".to_owned()]
+        );
+        assert_eq!(w.sounds.ready.as_deref(), Some("sound/mod/idle.wav"));
+        assert_eq!(w.sounds.firing.as_deref(), Some("sound/mod/firing.wav"));
+        assert_eq!(w.sounds.overheat.as_deref(), Some("sound/mod/heat.wav"));
+        assert_eq!(w.sounds.reload.as_deref(), Some("sound/mod/reload.wav"));
+        assert_eq!(
+            w.sounds.reload_fast.as_deref(),
+            Some("sound/mod/reload_fast.wav")
+        );
+        assert_eq!(w.sounds.spinup.as_deref(), Some("sound/mod/spinup.wav"));
+        assert_eq!(w.sounds.spindown.as_deref(), Some("sound/mod/spindown.wav"));
+        assert_eq!(w.sounds.switch.as_deref(), Some("sound/mod/switch.wav"));
+        assert_eq!(w.sounds.no_ammo.as_deref(), Some("sound/mod/dry.wav"));
+        assert_eq!(w.sounds.missile.as_deref(), Some("sound/mod/fly.wav"));
+        assert_eq!(w.sounds.missile_fall.as_deref(), Some("sound/mod/fall.wav"));
+        assert_eq!(w.icons.icon.as_deref(), Some("icons/mod_mp40"));
+        assert_eq!(w.icons.icon_scale, Some(2.0));
+        assert_eq!(
+            w.icons.selected_icon.as_deref(),
+            Some("icons/mod_mp40_select")
+        );
+        assert_eq!(w.icons.simple_icon.as_deref(), Some("simpleicons/mod_mp40"));
+        assert_eq!(w.icons.simple_icon_scale, Some([2.0, 1.0]));
+        assert_eq!(w.icons.card_icon.as_deref(), Some("gfx/limbo/mod_card"));
+        assert_eq!(w.icons.card_scale, Some([1.0, 1.0]));
+        assert_eq!(w.icons.card_point_s, Some([0.0, 1.0]));
+        assert_eq!(w.icons.card_point_t, Some([0.625, 0.75]));
     }
 
     const CFG: &str = "newfmt\n// header\n0 1 20 1 0 0 0 // IDLE1\n0 1 20 1 0 0 0\n1 3 20 2 1 0 0\n1 3 20 2 0 0 0\n1 3 20 2 0 0 0\n7 5 20 0 0 0 0\n12 4 16 0 0 0 0\n17 48 20 1 3 0 4\n";

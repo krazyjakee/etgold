@@ -863,7 +863,13 @@ impl PredictionState {
                 let cmd = self.cmd_buffer[(self.cmd_number as usize) & CMD_MASK];
                 let input = usercmd_to_pmove_input(&cmd);
                 let mut pm = player_state_to_pmove(&ps);
-                etgold_physics::wet_move::pm_update_view_angles(&mut pm, &input, 0.0);
+                etgold_physics::wet_move::pm_update_view_angles_with_world(
+                    &mut pm,
+                    &input,
+                    0.0,
+                    clipmap,
+                    etgold_physics::MASK_PLAYERSOLID,
+                );
                 ps.viewangles = pm.view_angles;
             }
             self.predicted_pmove = player_state_to_pmove(&ps);
