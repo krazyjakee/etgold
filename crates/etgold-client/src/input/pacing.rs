@@ -4,14 +4,19 @@
 //! The limiter waits on whole-millisecond boundaries of the same clock that feeds
 //! [`Time<Real>`] (via [`TimeUpdateStrategy::ManualInstant`]), so every frame lasts an integer
 //! number of msec exactly like the C client: `com_maxfps 125` gives 8 msec frames (usercmd
-//! `serverTime` deltas of 8), `com_maxfps 333` gives 3 msec frames.
+//! `serverTime` deltas of 8), `com_maxfps 333` gives 3 msec frames. `com_maxfps 0` keeps ET's
+//! 1 msec floor, so a frame never lasts 0 msec.
+//!
+//! With VSync (`r_swapInterval 1` / `-1`) at or below the cap, the swapchain already paces
+//! frames and the CPU wait is skipped (see [`limiter_msec`]). While a demo video is captured the
+//! capture owns the clock; the limiter only naps through its held-back steps.
 
 use std::time::Duration;
 
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::{PresentMode, PrimaryWindow, WindowOccluded};
+use bevy::window::{Monitor, PresentMode, PrimaryWindow, WindowOccluded};
 
 use crate::demo_play::VideoCapture;
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
@@ -21,10 +26,11 @@ const DEFAULT_MINIMIZED_MSEC: u32 = 100;
 /// Sleep until this close to the target, then spin for sub-millisecond accuracy.
 const SPIN_MARGIN: Duration = Duration::from_micros(250);
 
-/// Minimum frame msec for the current window state (`Com_Frame`); `0` is uncapped.
+/// Minimum frame msec for the current window state (`Com_Frame` `minMsec`), at least `1`.
 ///
-/// `maxfps <= 0` is uncapped. `unfocused` / `minimized` caps follow ET:Legacy: `-1` is the
-/// default (half `com_maxfps` unfocused, 10 fps minimized), `0` falls back to `com_maxfps`.
+/// `maxfps <= 0` is uncapped up to ET's 1 msec floor (`minMsec = 1`), so usercmd `serverTime`
+/// deltas are never 0. `unfocused` / `minimized` caps follow ET:Legacy: `-1` is the default
+/// (half `com_maxfps` unfocused, 10 fps minimized), `0` falls back to `com_maxfps`.
 #[must_use]
 pub fn min_frame_msec(
     maxfps: i32,
@@ -48,7 +54,38 @@ pub fn min_frame_msec(
             _ => {}
         }
     }
-    if maxfps > 0 { per_fps(maxfps) } else { 0 }
+    if maxfps > 0 { per_fps(maxfps) } else { 1 }
+}
+
+/// Whether `mode` waits for vertical blank.
+fn is_vsync(mode: PresentMode) -> bool {
+    matches!(mode, PresentMode::Fifo | PresentMode::FifoRelaxed | PresentMode::AutoVsync)
+}
+
+/// The limiter's frame msec once VSync is taken into account.
+///
+/// When the swapchain already waits for vblank and the fastest display refreshes at or below
+/// the `min_msec` cap, a CPU sleep on top only fights the present wait (missed refreshes, extra
+/// input-to-photon latency), so the limiter keeps just the 1 msec floor. Without a known
+/// refresh rate the cap is kept.
+#[must_use]
+pub fn limiter_msec(
+    min_msec: u32,
+    present_mode: PresentMode,
+    refresh_millihertz: Option<u32>,
+) -> u32 {
+    let min_msec = min_msec.max(1);
+    match refresh_millihertz.filter(|&mhz| mhz > 0) {
+        Some(mhz) if is_vsync(present_mode) => {
+            let refresh_period_us = 1_000_000_000 / u64::from(mhz);
+            if refresh_period_us >= u64::from(min_msec) * 1000 {
+                1
+            } else {
+                min_msec
+            }
+        }
+        _ => min_msec,
+    }
 }
 
 /// Maps `r_swapInterval` onto a present mode: `0` no vsync, `1` vsync, `-1` adaptive.
@@ -100,7 +137,7 @@ impl FrameLimiter {
 pub struct FrameTimings {
     /// Integer msec of the last frame.
     pub frame_msec: u32,
-    /// Current minimum frame msec (`0` uncapped).
+    /// Current minimum frame msec (at least `1`; `1` when VSync paces the frames).
     pub min_msec: u32,
     /// Milliseconds of work in the last frame (before the limiter).
     pub work_ms: f32,
@@ -168,6 +205,7 @@ fn frame_limiter_system(
     screen: Option<Res<State<UiScreen>>>,
     video: Option<Res<VideoCapture>>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    monitors: Query<&Monitor>,
     mut occluded: MessageReader<WindowOccluded>,
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut pacer: ResMut<FramePacer>,
@@ -176,7 +214,13 @@ fn frame_limiter_system(
     for ev in occluded.read() {
         pacer.minimized = ev.occluded;
     }
-    if video.as_deref().is_some_and(VideoCapture::recording) {
+    if let Some(video) = video.as_deref().filter(|v| v.recording()) {
+        // The capture runs its own fixed step. While it holds a step back (audio pacing or
+        // encoder backpressure) nap instead of rendering identical frames flat out.
+        let stall = video.stall();
+        if !stall.is_zero() {
+            std::thread::sleep(stall);
+        }
         return;
     }
     let Some(origin) = real_time.first_update() else {
@@ -189,12 +233,23 @@ fn frame_limiter_system(
             w.physical_width() == 0 || w.physical_height() == 0,
         )
     });
-    let min_msec = min_frame_msec(
-        cvar_i32(cvars, "com_maxfps", 125),
-        cvar_i32(cvars, "com_maxfpsUnfocused", -1),
-        cvar_i32(cvars, "com_maxfpsMinimized", -1),
-        focused,
-        pacer.minimized || zero_size,
+    let present_mode = windows
+        .single()
+        .map_or(PresentMode::AutoNoVsync, |w| w.present_mode);
+    let refresh_millihertz = monitors
+        .iter()
+        .filter_map(|m| m.refresh_rate_millihertz)
+        .max();
+    let min_msec = limiter_msec(
+        min_frame_msec(
+            cvar_i32(cvars, "com_maxfps", 125),
+            cvar_i32(cvars, "com_maxfpsUnfocused", -1),
+            cvar_i32(cvars, "com_maxfpsMinimized", -1),
+            focused,
+            pacer.minimized || zero_size,
+        ),
+        present_mode,
+        refresh_millihertz,
     );
     let in_game = screen
         .as_deref()
@@ -289,12 +344,15 @@ mod tests {
         assert_eq!(min_frame_msec(125, -1, -1, true, false), 8);
         assert_eq!(min_frame_msec(333, -1, -1, true, false), 3);
         assert_eq!(min_frame_msec(76, -1, -1, true, false), 13);
-        assert_eq!(min_frame_msec(0, -1, -1, true, false), 0);
+        // Uncapped keeps ET's 1 msec floor (`minMsec = 1`): never 0 msec usercmd deltas.
+        assert_eq!(min_frame_msec(0, -1, -1, true, false), 1);
+        assert_eq!(min_frame_msec(-5, -1, -1, true, false), 1);
         // Unfocused: default half of com_maxfps, explicit cap, or 0 = same as focused.
         assert_eq!(min_frame_msec(125, -1, -1, false, false), 16);
         assert_eq!(min_frame_msec(125, 30, -1, false, false), 33);
         assert_eq!(min_frame_msec(125, 0, -1, false, false), 8);
-        assert_eq!(min_frame_msec(0, -1, -1, false, false), 0);
+        assert_eq!(min_frame_msec(0, -1, -1, false, false), 1);
+        assert_eq!(min_frame_msec(0, 0, 0, false, true), 1);
         // Minimized wins over unfocused.
         assert_eq!(min_frame_msec(125, 30, -1, false, true), 100);
         assert_eq!(min_frame_msec(125, 30, 5, false, true), 200);
@@ -348,6 +406,46 @@ mod tests {
             state.advance_frame_time(now_ms);
             assert_eq!(state.server_time_ms - last, 8);
             last = state.server_time_ms;
+        }
+    }
+
+    #[test]
+    fn vsync_at_or_below_the_cap_skips_the_cpu_wait() {
+        let hz60 = Some(60_000);
+        let hz144 = Some(144_000);
+        // VSync at 60 Hz already holds frames below com_maxfps 125 / 60: only the 1 msec floor.
+        assert_eq!(limiter_msec(8, PresentMode::Fifo, hz60), 1);
+        assert_eq!(limiter_msec(16, PresentMode::Fifo, hz60), 1);
+        assert_eq!(limiter_msec(16, PresentMode::AutoVsync, Some(59_940)), 1);
+        assert_eq!(limiter_msec(16, PresentMode::FifoRelaxed, hz60), 1);
+        // A faster display than the cap still needs the limiter.
+        assert_eq!(limiter_msec(8, PresentMode::Fifo, hz144), 8);
+        assert_eq!(limiter_msec(33, PresentMode::Fifo, hz60), 33);
+        // No VSync, or an unknown refresh rate: the cap stays.
+        assert_eq!(limiter_msec(8, PresentMode::AutoNoVsync, hz60), 8);
+        assert_eq!(limiter_msec(8, PresentMode::Immediate, hz60), 8);
+        assert_eq!(limiter_msec(8, PresentMode::Fifo, None), 8);
+        assert_eq!(limiter_msec(8, PresentMode::Fifo, Some(0)), 8);
+        // Never 0 msec.
+        assert_eq!(limiter_msec(0, PresentMode::AutoNoVsync, None), 1);
+        assert_eq!(limiter_msec(0, PresentMode::Fifo, hz60), 1);
+
+        // Simulated 60 Hz VSync (16.67 ms frames) with com_maxfps 60: the limiter never waits
+        // against the swapchain and every frame lasts 16-17 msec.
+        let cap = limiter_msec(
+            min_frame_msec(60, -1, -1, true, false),
+            PresentMode::Fifo,
+            hz60,
+        );
+        let mut limiter = FrameLimiter::default();
+        let mut now_us = 5_000_000u64;
+        limiter.release(now_us / 1000);
+        for _ in 0..120 {
+            now_us += 16_667;
+            let target = limiter.target_ms(cap).unwrap();
+            assert!(now_us / 1000 >= target, "no CPU wait under VSync");
+            let msec = limiter.release(now_us / 1000);
+            assert!((16..=17).contains(&msec));
         }
     }
 

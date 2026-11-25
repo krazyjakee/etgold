@@ -508,9 +508,49 @@ pub fn shot_filename(number: u32, ext: &str) -> String {
 }
 
 /// The first `n >= start` whose `shotNNNN.<ext>` does not exist in `dir`.
+///
+/// `start` is normally the cached next number, so this is one `stat()`. Only when that name
+/// is taken is the folder listed once (instead of probing up to 10 000 names).
 #[must_use]
 pub fn next_free_shot(dir: &Path, ext: &str, start: u32) -> Option<u32> {
-    (start..=MAX_SHOT_NUMBER).find(|&n| !dir.join(shot_filename(n, ext)).exists())
+    if start > MAX_SHOT_NUMBER {
+        return None;
+    }
+    if !dir.join(shot_filename(start, ext)).exists() {
+        return Some(start);
+    }
+    match taken_shot_numbers(dir, ext) {
+        Some(taken) => (start..=MAX_SHOT_NUMBER).find(|&n| !taken[n as usize]),
+        None => (start..=MAX_SHOT_NUMBER).find(|&n| !dir.join(shot_filename(n, ext)).exists()),
+    }
+}
+
+/// Which `shotNNNN.<ext>` numbers exist in `dir` (case-insensitive, one `read_dir`).
+fn taken_shot_numbers(dir: &Path, ext: &str) -> Option<Vec<bool>> {
+    let mut taken = vec![false; MAX_SHOT_NUMBER as usize + 1];
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let name = entry.file_name();
+        if let Some(n) = name.to_str().and_then(|n| shot_number(n, ext)) {
+            taken[n] = true;
+        }
+    }
+    Some(taken)
+}
+
+/// `NNNN` of a `shotNNNN.<ext>` file name (ASCII case-insensitive).
+fn shot_number(name: &str, ext: &str) -> Option<usize> {
+    let (stem, file_ext) = name.split_once('.')?;
+    if stem.len() != 8
+        || !file_ext.eq_ignore_ascii_case(ext)
+        || !stem.get(..4)?.eq_ignore_ascii_case("shot")
+    {
+        return None;
+    }
+    let digits = &stem[4..];
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
 }
 
 /// `CG_generateFilename`: `YYYY-MM-DD-HHMMSS-<map>` (UTC).
@@ -768,8 +808,10 @@ fn capture_screenshot_system(
         let silent = req.silent;
         let levelshot = req.levelshot;
         commands.spawn(Screenshot::primary_window()).observe(
-            move |captured: On<ScreenshotCaptured>| {
-                let image = captured.image.clone();
+            move |mut captured: On<ScreenshotCaptured>| {
+                // Move the readback out instead of cloning the whole framebuffer.
+                let image =
+                    std::mem::replace(&mut captured.event_mut().image, Image::default_uninit());
                 let path = path.clone();
                 let rel = rel.clone();
                 let finished = Arc::clone(&finished);
@@ -819,6 +861,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join(SCREENSHOT_DIR)).unwrap();
         dir
+    }
+
+    #[test]
+    fn crowded_screenshot_folders_are_listed_once() {
+        let game = temp_game_dir("crowded");
+        let shots = game.join(SCREENSHOT_DIR);
+        for n in 0..300 {
+            std::fs::write(shots.join(shot_filename(n, "jpg")), b"x").unwrap();
+        }
+        std::fs::write(shots.join("shot0301.jpg"), b"x").unwrap();
+        std::fs::write(shots.join("SHOT0302.JPG"), b"x").unwrap();
+        std::fs::write(shots.join("shot0303.jpg.bak"), b"x").unwrap();
+        std::fs::write(shots.join("myshot.jpg"), b"x").unwrap();
+        // One `read_dir` finds the first gap (and honours other-case names) ...
+        assert_eq!(next_free_shot(&shots, "jpg", 0), Some(300));
+        assert_eq!(next_free_shot(&shots, "jpg", 301), Some(303));
+        assert_eq!(next_free_shot(&shots, "png", 0), Some(0));
+        // ... and the cached next number costs a single `stat()` afterwards.
+        let request = ScreenshotRequest::from_command(&CmdArgs::tokenize("screenshotJPEG"));
+        let mut next = 0;
+        let first = resolve_target(&game, &request, ScreenshotFormat::Png, "", &mut next);
+        assert_eq!(first.unwrap().0, "screenshots/shot0300.jpg");
+        assert_eq!(next, 301);
+        std::fs::write(shots.join("shot0300.jpg"), b"x").unwrap();
+        let second = resolve_target(&game, &request, ScreenshotFormat::Png, "", &mut next);
+        assert_eq!(second.unwrap().0, "screenshots/shot0303.jpg");
+        assert_eq!(next_free_shot(&shots, "jpg", 304), Some(304));
+        assert_eq!(next_free_shot(&shots, "jpg", MAX_SHOT_NUMBER + 1), None);
+
+        assert_eq!(shot_number("Shot0042.TGA", "tga"), Some(42));
+        assert_eq!(shot_number("shot0042.tga", "jpg"), None);
+        assert_eq!(shot_number("shot42.tga", "tga"), None);
+        assert_eq!(shot_number("shot00x2.tga", "tga"), None);
+        let _ = std::fs::remove_dir_all(&game);
     }
 
     #[test]

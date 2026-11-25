@@ -453,16 +453,37 @@ impl RoqDecoder {
     }
 
     fn decode_vq(&mut self, start: usize, end: usize, chunk_arg: u16) {
+        // Every 4×4 unit is written by its block (skips copy from `prev_frame`), so the previous
+        // frame is only copied where a truncated chunk stopped early, which degrades cleanly
+        // instead of leaving stale/black blocks.
+        let mut done = 0usize;
+        if self.decode_vq_blocks(start, end, chunk_arg, &mut done).is_some() {
+            return;
+        }
+        let (width, height) = (self.width, self.height);
+        let (prev, curr) = (&self.prev_frame, &mut self.curr_frame);
+        let mut unit = 0usize;
+        for_each_vq_unit(width, height, |x, y| {
+            if unit >= done {
+                copy_block(prev, curr, width, height, x as isize, y as isize, x, y, 4);
+            }
+            unit += 1;
+        });
+    }
+
+    /// Decodes the VQ blocks into `curr_frame`, counting finished 4×4 units (in
+    /// [`for_each_vq_unit`] order) in `done`; `None` when the chunk is truncated.
+    fn decode_vq_blocks(
+        &mut self,
+        start: usize,
+        end: usize,
+        chunk_arg: u16,
+        done: &mut usize,
+    ) -> Option<()> {
         let mx_mean = i32::from((chunk_arg >> 8) as i8);
         let my_mean = i32::from((chunk_arg & 0xFF) as i8);
         let width = self.width;
         let height = self.height;
-
-        // Start from a copy of `prev_frame` so truncated VQ chunks degrade cleanly instead of
-        // leaving stale/black blocks.
-        if self.curr_frame.len() == self.prev_frame.len() {
-            self.curr_frame.copy_from_slice(&self.prev_frame);
-        }
 
         let mut reader = VqBitReader::new(&self.data[start..end]);
 
@@ -474,18 +495,24 @@ impl RoqDecoder {
                     if x >= width || y >= height {
                         continue;
                     }
-                    let Some(code) = reader.next_code() else {
-                        return;
-                    };
-                    match code {
+                    match reader.next_code()? {
                         0 => {
-                            // ROQ_ID_MOT: skip (`curr_frame` already starts as a copy of `prev_frame`).
+                            // ROQ_ID_MOT: unchanged 8×8 block from prev_frame.
+                            copy_block(
+                                &self.prev_frame,
+                                &mut self.curr_frame,
+                                width,
+                                height,
+                                x as isize,
+                                y as isize,
+                                x,
+                                y,
+                                8,
+                            );
                         }
                         1 => {
                             // ROQ_ID_FCC: motion-compensated 8×8 copy from prev_frame.
-                            let Some(arg) = reader.next_u8() else {
-                                return;
-                            };
+                            let arg = reader.next_u8()?;
                             let dx = 8 - i32::from(arg >> 4) - mx_mean;
                             let dy = 8 - i32::from(arg & 0x0F) - my_mean;
                             copy_block(
@@ -502,9 +529,7 @@ impl RoqDecoder {
                         }
                         2 => {
                             // ROQ_ID_SLD: 4×4 codebook entry upscaled 2× to fill 8×8.
-                            let Some(idx) = reader.next_u8() else {
-                                return;
-                            };
+                            let idx = reader.next_u8()?;
                             blit_4x4_doubled(
                                 &mut self.curr_frame,
                                 width,
@@ -520,17 +545,23 @@ impl RoqDecoder {
                             for sub4 in 0..4usize {
                                 let sx = x + if (sub4 & 1) != 0 { 4 } else { 0 };
                                 let sy = y + if (sub4 & 2) != 0 { 4 } else { 0 };
-                                let Some(sub_code) = reader.next_code() else {
-                                    return;
-                                };
-                                match sub_code {
+                                match reader.next_code()? {
                                     0 => {
-                                        // ROQ_ID_MOT: skip (`curr_frame` already starts as a copy of `prev_frame`).
+                                        // ROQ_ID_MOT: unchanged 4×4 block from prev_frame.
+                                        copy_block(
+                                            &self.prev_frame,
+                                            &mut self.curr_frame,
+                                            width,
+                                            height,
+                                            sx as isize,
+                                            sy as isize,
+                                            sx,
+                                            sy,
+                                            4,
+                                        );
                                     }
                                     1 => {
-                                        let Some(arg) = reader.next_u8() else {
-                                            return;
-                                        };
+                                        let arg = reader.next_u8()?;
                                         let dx = 8 - i32::from(arg >> 4) - mx_mean;
                                         let dy = 8 - i32::from(arg & 0x0F) - my_mean;
                                         copy_block(
@@ -546,9 +577,7 @@ impl RoqDecoder {
                                         );
                                     }
                                     2 => {
-                                        let Some(idx) = reader.next_u8() else {
-                                            return;
-                                        };
+                                        let idx = reader.next_u8()?;
                                         blit_4x4(
                                             &mut self.curr_frame,
                                             width,
@@ -560,55 +589,47 @@ impl RoqDecoder {
                                         );
                                     }
                                     _ => {
-                                        let Some(b0) = reader.next_u8() else {
-                                            return;
-                                        };
-                                        let Some(b1) = reader.next_u8() else {
-                                            return;
-                                        };
-                                        let Some(b2) = reader.next_u8() else {
-                                            return;
-                                        };
-                                        let Some(b3) = reader.next_u8() else {
-                                            return;
-                                        };
-                                        blit_2x2(
+                                        let b0 = reader.next_u8()?;
+                                        let b1 = reader.next_u8()?;
+                                        let b2 = reader.next_u8()?;
+                                        let b3 = reader.next_u8()?;
+                                        blit_4x4(
                                             &mut self.curr_frame,
                                             width,
                                             height,
                                             sx,
                                             sy,
-                                            &self.cb2[usize::from(b0)],
-                                        );
-                                        blit_2x2(
-                                            &mut self.curr_frame,
-                                            width,
-                                            height,
-                                            sx + 2,
-                                            sy,
-                                            &self.cb2[usize::from(b1)],
-                                        );
-                                        blit_2x2(
-                                            &mut self.curr_frame,
-                                            width,
-                                            height,
-                                            sx,
-                                            sy + 2,
-                                            &self.cb2[usize::from(b2)],
-                                        );
-                                        blit_2x2(
-                                            &mut self.curr_frame,
-                                            width,
-                                            height,
-                                            sx + 2,
-                                            sy + 2,
-                                            &self.cb2[usize::from(b3)],
+                                            &self.cb2,
+                                            &[b0, b1, b2, b3],
                                         );
                                     }
                                 }
+                                *done += 1;
                             }
+                            continue;
                         }
                     }
+                    *done += 4;
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+/// Calls `f(x, y)` for every 4×4 unit of a `width`×`height` frame in VQ decode order
+/// (16×16 macroblocks, their 8×8 blocks, then their 4×4 sub-blocks).
+fn for_each_vq_unit(width: usize, height: usize, mut f: impl FnMut(usize, usize)) {
+    for ypos in (0..height).step_by(16) {
+        for xpos in (0..width).step_by(16) {
+            for sub8 in 0..4usize {
+                let x = xpos + (sub8 & 1) * 8;
+                let y = ypos + ((sub8 >> 1) & 1) * 8;
+                if x >= width || y >= height {
+                    continue;
+                }
+                for sub4 in 0..4usize {
+                    f(x + (sub4 & 1) * 4, y + ((sub4 >> 1) & 1) * 4);
                 }
             }
         }
@@ -662,13 +683,16 @@ fn clear_opaque_black(buf: &mut [u8]) {
     }
 }
 
+/// Writes a row of pixels starting at `(x, y)` with one slice copy, clipped to the frame.
 #[inline]
-fn put_px(dst: &mut [u8], width: usize, height: usize, x: usize, y: usize, rgba: [u8; 4]) {
-    if x < width && y < height {
-        let base = (y * width + x) * 4;
-        if let Some(slot) = dst.get_mut(base..base + 4) {
-            slot.copy_from_slice(&rgba);
-        }
+fn put_row(dst: &mut [u8], width: usize, height: usize, x: usize, y: usize, row: &[[u8; 4]]) {
+    if y >= height || x >= width {
+        return;
+    }
+    let n = row.len().min(width - x);
+    let base = (y * width + x) * 4;
+    if let Some(slot) = dst.get_mut(base..base + n * 4) {
+        slot.copy_from_slice(row[..n].as_flattened());
     }
 }
 
@@ -733,14 +757,7 @@ fn copy_block(
     }
 }
 
-#[inline]
-fn blit_2x2(dst: &mut [u8], width: usize, height: usize, x: usize, y: usize, cell: &[[u8; 4]; 4]) {
-    put_px(dst, width, height, x, y, cell[0]);
-    put_px(dst, width, height, x + 1, y, cell[1]);
-    put_px(dst, width, height, x, y + 1, cell[2]);
-    put_px(dst, width, height, x + 1, y + 1, cell[3]);
-}
-
+/// Four 2×2 codebook cells `[tl, tr, bl, br]` forming a 4×4 block, written as rows.
 #[inline]
 fn blit_4x4(
     dst: &mut [u8],
@@ -751,12 +768,18 @@ fn blit_4x4(
     cb2: &[[[u8; 4]; 4]; 256],
     quad: &[u8; 4],
 ) {
-    blit_2x2(dst, width, height, x, y, &cb2[usize::from(quad[0])]);
-    blit_2x2(dst, width, height, x + 2, y, &cb2[usize::from(quad[1])]);
-    blit_2x2(dst, width, height, x, y + 2, &cb2[usize::from(quad[2])]);
-    blit_2x2(dst, width, height, x + 2, y + 2, &cb2[usize::from(quad[3])]);
+    for half in 0..2 {
+        let left = &cb2[usize::from(quad[half * 2])];
+        let right = &cb2[usize::from(quad[half * 2 + 1])];
+        for cell_row in 0..2 {
+            let i = cell_row * 2;
+            let row = [left[i], left[i + 1], right[i], right[i + 1]];
+            put_row(dst, width, height, x, y + half * 2 + cell_row, &row);
+        }
+    }
 }
 
+/// [`blit_4x4`] scaled 2× into an 8×8 block, written as rows.
 #[inline]
 fn blit_4x4_doubled(
     dst: &mut [u8],
@@ -767,19 +790,16 @@ fn blit_4x4_doubled(
     cb2: &[[[u8; 4]; 4]; 256],
     quad: &[u8; 4],
 ) {
-    const QUAD_OFF: [(usize, usize); 4] = [(0, 0), (4, 0), (0, 4), (4, 4)];
-    const CELL_OFF: [(usize, usize); 4] = [(0, 0), (2, 0), (0, 2), (2, 2)];
-
-    for (q, &(qx, qy)) in QUAD_OFF.iter().enumerate() {
-        let cell = &cb2[usize::from(quad[q])];
-        for (p, &(px, py)) in CELL_OFF.iter().enumerate() {
-            let rgba = cell[p];
-            let bx = x + qx + px;
-            let by = y + qy + py;
-            put_px(dst, width, height, bx, by, rgba);
-            put_px(dst, width, height, bx + 1, by, rgba);
-            put_px(dst, width, height, bx, by + 1, rgba);
-            put_px(dst, width, height, bx + 1, by + 1, rgba);
+    for half in 0..2 {
+        let left = &cb2[usize::from(quad[half * 2])];
+        let right = &cb2[usize::from(quad[half * 2 + 1])];
+        for cell_row in 0..2 {
+            let i = cell_row * 2;
+            let (a, b, c, d) = (left[i], left[i + 1], right[i], right[i + 1]);
+            let row = [a, a, b, b, c, c, d, d];
+            let row_y = y + half * 4 + cell_row * 2;
+            put_row(dst, width, height, x, row_y, &row);
+            put_row(dst, width, height, x, row_y + 1, &row);
         }
     }
 }
@@ -1827,6 +1847,176 @@ mod tests {
         assert_eq!(dec.frames_decoded(), 2);
         let f2 = dec.current_frame_rgba();
         assert_eq!(&f2[b2_off..b2_off + 4], &[200, 200, 200, 255]);
+        assert!(!dec.advance_to_next_video_frame());
+    }
+
+    /// The previous decoder (`prev_frame` pre-copy, per-pixel bounds-checked writes), kept as
+    /// the parity reference for the row-copy decoder.
+    mod reference {
+        use super::super::VqBitReader;
+
+        type Cb2 = [[[u8; 4]; 4]; 256];
+
+        /// Frame being written: `(pixels, width, height)`.
+        type Out<'a> = (&'a mut [u8], usize, usize);
+
+        fn px(out: &mut Out<'_>, x: usize, y: usize, rgba: [u8; 4]) {
+            let (buf, w, h) = (&mut *out.0, out.1, out.2);
+            if x < w && y < h {
+                let base = (y * w + x) * 4;
+                buf[base..base + 4].copy_from_slice(&rgba);
+            }
+        }
+
+        fn motion(prev: &[u8], out: &mut Out<'_>, at: (usize, usize), size: usize, d: (i32, i32)) {
+            let (w, h) = (out.1 as isize, out.2 as isize);
+            for j in 0..size {
+                for i in 0..size {
+                    let sx = (at.0 as isize + d.0 as isize + i as isize).clamp(0, w - 1);
+                    let sy = (at.1 as isize + d.1 as isize + j as isize).clamp(0, h - 1);
+                    let s = (sy * w + sx) as usize * 4;
+                    let rgba = [prev[s], prev[s + 1], prev[s + 2], prev[s + 3]];
+                    px(out, at.0 + i, at.1 + j, rgba);
+                }
+            }
+        }
+
+        /// Four 2×2 cells at `scale` (1: a 4×4 block, 2: the doubled 8×8 block).
+        fn quad(out: &mut Out<'_>, at: (usize, usize), scale: usize, cb2: &Cb2, q: [u8; 4]) {
+            const OFFSETS: [(usize, usize); 4] = [(0, 0), (1, 0), (0, 1), (1, 1)];
+            for (k, (qx, qy)) in OFFSETS.into_iter().enumerate() {
+                let cell = &cb2[usize::from(q[k])];
+                for (p, (cx, cy)) in OFFSETS.into_iter().enumerate() {
+                    for j in 0..scale {
+                        for i in 0..scale {
+                            let x = at.0 + (qx * 2 + cx) * scale + i;
+                            let y = at.1 + (qy * 2 + cy) * scale + j;
+                            px(out, x, y, cell[p]);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn blocks(
+            prev: &[u8],
+            out: &mut Out<'_>,
+            books: (&Cb2, &[[u8; 4]; 256]),
+            r: &mut VqBitReader<'_>,
+            mean: (i32, i32),
+        ) -> Option<()> {
+            let (cb2, cb4) = books;
+            let (w, h) = (out.1, out.2);
+            let mv = |arg: u8| {
+                (
+                    8 - i32::from(arg >> 4) - mean.0,
+                    8 - i32::from(arg & 0x0F) - mean.1,
+                )
+            };
+            for ypos in (0..h).step_by(16) {
+                for xpos in (0..w).step_by(16) {
+                    for sub8 in 0..4usize {
+                        let at = (xpos + (sub8 & 1) * 8, ypos + (sub8 >> 1) * 8);
+                        if at.0 >= w || at.1 >= h {
+                            continue;
+                        }
+                        match r.next_code()? {
+                            0 => {}
+                            1 => motion(prev, out, at, 8, mv(r.next_u8()?)),
+                            2 => quad(out, at, 2, cb2, cb4[usize::from(r.next_u8()?)]),
+                            _ => {
+                                for sub4 in 0..4usize {
+                                    let sub = (at.0 + (sub4 & 1) * 4, at.1 + (sub4 >> 1) * 4);
+                                    match r.next_code()? {
+                                        0 => {}
+                                        1 => motion(prev, out, sub, 4, mv(r.next_u8()?)),
+                                        2 => {
+                                            let q = cb4[usize::from(r.next_u8()?)];
+                                            quad(out, sub, 1, cb2, q);
+                                        }
+                                        _ => {
+                                            let mut q = [0u8; 4];
+                                            for b in &mut q {
+                                                *b = r.next_u8()?;
+                                            }
+                                            quad(out, sub, 1, cb2, q);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Some(())
+        }
+
+        pub(super) fn decode_vq(
+            prev: &[u8],
+            size: (usize, usize),
+            books: (&Cb2, &[[u8; 4]; 256]),
+            payload: &[u8],
+            arg: u16,
+        ) -> Vec<u8> {
+            let mut pixels = prev.to_vec();
+            let mean = (i32::from((arg >> 8) as i8), i32::from((arg & 0xFF) as i8));
+            let mut r = VqBitReader::new(payload);
+            let mut out = (pixels.as_mut_slice(), size.0, size.1);
+            let _ = blocks(prev, &mut out, books, &mut r, mean);
+            pixels
+        }
+    }
+
+    #[test]
+    fn row_copy_vq_decoder_matches_the_per_pixel_reference() {
+        let mut seed = 0x2468_ace1_u32;
+        let mut rand = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        // 40×24: partial 16×16 macroblocks exercise the out-of-frame skips and edge clipping.
+        let (w, h) = (40u16, 24u16);
+        let mut stream = roq_header(30);
+        let mut info = Vec::new();
+        info.extend_from_slice(&w.to_le_bytes());
+        info.extend_from_slice(&h.to_le_bytes());
+        info.extend_from_slice(&[8, 0, 4, 0]);
+        push_chunk(&mut stream, ROQ_INFO, 0, &info);
+        let codebook: Vec<u8> = (0..256 * 6 + 256 * 4).map(|_| rand() as u8).collect();
+        push_chunk(&mut stream, ROQ_QUAD_CODEBOOK, 0, &codebook);
+        let mut frames = Vec::new();
+        for f in 0..64 {
+            // Every fourth frame is complete; the rest are cut short at random points.
+            let len = if f % 4 == 0 {
+                400
+            } else {
+                (rand() % 120) as usize
+            };
+            let payload: Vec<u8> = (0..len).map(|_| rand() as u8).collect();
+            let arg = rand() as u16;
+            push_chunk(&mut stream, ROQ_QUAD_VQ, arg, &payload);
+            frames.push((payload, arg));
+        }
+
+        let mut dec = RoqDecoder::new(Arc::from(stream)).expect("valid RoQ");
+        let mut expected = Vec::new();
+        for (payload, arg) in &frames {
+            assert!(dec.advance_to_next_video_frame());
+            if expected.is_empty() {
+                expected = vec![0u8; usize::from(w) * usize::from(h) * 4];
+                clear_opaque_black(&mut expected);
+            }
+            expected = reference::decode_vq(
+                &expected,
+                (usize::from(w), usize::from(h)),
+                (&dec.cb2, &dec.cb4),
+                payload,
+                *arg,
+            );
+            assert_eq!(dec.current_frame_rgba(), expected.as_slice());
+        }
         assert!(!dec.advance_to_next_video_frame());
     }
 

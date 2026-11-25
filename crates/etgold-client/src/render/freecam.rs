@@ -174,12 +174,17 @@ pub fn freecam_movement_system(
     let max_pitch = FRAC_PI_2 - 0.02;
 
     for (mut transform, mut controller) in &mut cam_query {
+        // Only write on change so `FreeCamController` isn't marked changed every frame.
         if !controller.enabled {
-            controller.cursor_locked = false;
+            if controller.cursor_locked {
+                controller.cursor_locked = false;
+            }
             continue;
         }
 
-        controller.cursor_locked = mouse_enabled;
+        if controller.cursor_locked != mouse_enabled {
+            controller.cursor_locked = mouse_enabled;
+        }
         let mut rotated = false;
         if mouse_enabled && look_delta.length_squared() > 0.0 {
             let dy = if invert_y {
@@ -439,6 +444,46 @@ mod tests {
             ctrl.pitch.abs() > 1e-4,
             "mouselook pitch must work without right-click"
         );
+    }
+
+    #[test]
+    fn idle_freecam_does_not_mark_controller_changed() {
+        #[derive(Resource, Default)]
+        struct ChangedFrames(u32);
+
+        fn record_changes(
+            query: Query<Ref<FreeCamController>>,
+            mut changed: ResMut<ChangedFrames>,
+        ) {
+            if query.iter().any(|c| c.is_changed()) {
+                changed.0 += 1;
+            }
+        }
+
+        let (mut app, cam) = freecam_test_app();
+        app.init_resource::<ChangedFrames>()
+            .add_systems(Update, record_changes.after(freecam_movement_system));
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::InGame);
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = true;
+        app.update();
+        app.update();
+        assert!(
+            app.world()
+                .get::<FreeCamController>(cam)
+                .unwrap()
+                .cursor_locked
+        );
+
+        // Idle frames (no keys, no mouse motion) leave the controller untouched.
+        app.world_mut().resource_mut::<ChangedFrames>().0 = 0;
+        for _ in 0..3 {
+            step_with_input(&mut app, KeyCode::F24, Vec2::ZERO);
+        }
+        assert_eq!(app.world().resource::<ChangedFrames>().0, 0);
     }
 
     #[test]

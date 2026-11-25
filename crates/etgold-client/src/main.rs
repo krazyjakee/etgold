@@ -32,7 +32,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 use bevy::render::view::window::screenshot::{Screenshot, save_to_disk};
-use bevy::window::{MonitorSelection, PrimaryWindow, WindowPosition, WindowResolution};
+use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowPosition, WindowResolution};
 use etgold_cgame::{GameStateKind, PlayerInfo, Team as CgTeam};
 use etgold_vfs::VfsConfig;
 use tracing::{info, warn};
@@ -343,6 +343,17 @@ fn resolve_initial_window_size(launch: &LaunchArgs, startup: &StartupCommands) -
     )
 }
 
+/// The present mode for `r_swapInterval` from `+set`, so the window is created with it instead
+/// of being reconfigured on its first frame (`apply_swap_interval_system`).
+fn initial_present_mode(startup: &StartupCommands) -> PresentMode {
+    crate::input::pacing::present_mode_for_swap_interval(
+        startup
+            .variable("r_swapInterval")
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0),
+    )
+}
+
 fn preset_label(preset: VisualPreset) -> &'static str {
     match preset {
         VisualPreset::Ultra => "ultra",
@@ -430,6 +441,7 @@ fn main() {
         lines.push("set r_fullscreen 0".to_owned());
     }
     let startup = StartupCommands { lines };
+    let present_mode = initial_present_mode(&startup);
     launch.home_path = startup.home_path(crate::ui::wizard::default_etgold_home_path);
     launch.fs_game = startup.fs_game();
     crash::set_log_dir(launch.home_path.join(&launch.fs_game));
@@ -492,6 +504,7 @@ fn main() {
                         resolution: WindowResolution::new(win_w, win_h),
                         position: WindowPosition::Centered(MonitorSelection::Primary),
                         resize_constraints: crate::ui::brand::primary_window_resize_constraints(),
+                        present_mode,
                         ..default()
                     }),
                     ..default()
@@ -1339,6 +1352,22 @@ mod tests {
         assert_eq!(resolve_initial_window_size(&args, &startup), (2560, 1080));
         let plain = parse(&[]);
         assert_eq!(resolve_initial_window_size(&plain, &startup), (1920, 1080));
+    }
+
+    #[test]
+    fn initial_window_present_mode_follows_startup_swap_interval() {
+        // The default `r_swapInterval 0` window starts without vsync, matching what
+        // `apply_swap_interval_system` applies, so frame 1 doesn't reconfigure the swapchain.
+        let none = StartupCommands { lines: Vec::new() };
+        assert_eq!(initial_present_mode(&none), PresentMode::AutoNoVsync);
+        let vsync = StartupCommands {
+            lines: vec!["set r_swapInterval 1".to_owned()],
+        };
+        assert_eq!(initial_present_mode(&vsync), PresentMode::Fifo);
+        let adaptive = StartupCommands {
+            lines: vec!["set r_swapInterval -1".to_owned()],
+        };
+        assert_eq!(initial_present_mode(&adaptive), PresentMode::AutoVsync);
     }
 
     #[test]

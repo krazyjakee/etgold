@@ -506,16 +506,27 @@ pub fn apply_video_settings_system(
         scale = settings.scale,
         "vid_restart: applying display mode"
     );
-    window.mode = plan.mode;
-    window.decorations = plan.decorations;
-    if let Some((w, h)) = plan.size {
+    // Only touch fields that differ: any write marks the window changed and unchanged
+    // values would still cost a swapchain / render-target reconfigure.
+    if window.mode != plan.mode {
+        window.mode = plan.mode;
+    }
+    if window.decorations != plan.decorations {
+        window.decorations = plan.decorations;
+    }
+    if let Some((w, h)) = plan.size
+        && (window.physical_width(), window.physical_height()) != (w, h)
+    {
         window.resolution.set_physical_resolution(w, h);
     }
-    let base_scale = window.resolution.base_scale_factor();
-    window
-        .resolution
-        .set_scale_factor_override(scale_factor_override_for(base_scale, settings.scale));
-    window.position = plan.position;
+    let scale_override =
+        scale_factor_override_for(window.resolution.base_scale_factor(), settings.scale);
+    if window.resolution.scale_factor_override() != scale_override {
+        window.resolution.set_scale_factor_override(scale_override);
+    }
+    if window.position != plan.position {
+        window.position = plan.position;
+    }
     state.applied = Some(settings);
     if is_explicit_restart {
         vid_restart.write(VidRestartEvent);
@@ -786,5 +797,70 @@ mod tests {
         let window = app.world().get::<Window>(win).unwrap();
         assert_eq!(window.resolution.scale_factor_override(), None);
         assert_eq!(app.world().resource::<RestartCount>().0, 2);
+    }
+
+    #[test]
+    fn reapplying_unchanged_settings_leaves_the_window_untouched() {
+        #[derive(Resource, Default)]
+        struct WindowChanges(usize);
+
+        fn record_window_changes(
+            windows: Query<Ref<Window>, With<PrimaryWindow>>,
+            mut changes: ResMut<WindowChanges>,
+        ) {
+            changes.0 += windows.iter().filter(|w| w.is_changed()).count();
+        }
+
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        register_video_cvars(&mut store.0);
+        store.0.set("r_scale", "1.5").unwrap();
+        app.insert_resource(store)
+            .insert_resource(VideoState {
+                startup_done: true,
+                restart_requested: true,
+                monitor_wait_frames: 120,
+                ..Default::default()
+            })
+            .init_resource::<WindowChanges>()
+            .add_message::<VidRestartEvent>()
+            .add_systems(
+                Update,
+                (apply_video_settings_system, record_window_changes).chain(),
+            );
+        let win = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        app.update();
+        let applied = app.world().get::<Window>(win).unwrap().clone();
+        assert_eq!(applied.resolution.scale_factor_override(), Some(1.5));
+
+        // `vid_restart` with the same cvars must not write a single window field.
+        app.world_mut().resource_mut::<WindowChanges>().0 = 0;
+        app.world_mut()
+            .resource_mut::<VideoState>()
+            .restart_requested = true;
+        app.update();
+        assert!(!app.world().resource::<VideoState>().restart_requested);
+        assert_eq!(app.world().resource::<WindowChanges>().0, 0);
+        let window = app.world().get::<Window>(win).unwrap();
+        assert_eq!(window.mode, applied.mode);
+        assert_eq!(window.position, applied.position);
+        assert_eq!(window.resolution, applied.resolution);
+
+        // A real change is still applied.
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("r_scale", "1")
+            .unwrap();
+        app.world_mut()
+            .resource_mut::<VideoState>()
+            .restart_requested = true;
+        app.update();
+        assert_eq!(app.world().resource::<WindowChanges>().0, 1);
+        let window = app.world().get::<Window>(win).unwrap();
+        assert_eq!(window.resolution.scale_factor_override(), None);
     }
 }
