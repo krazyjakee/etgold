@@ -5,12 +5,40 @@
 //! Z-up `f32`** Quake units across all collision queries, Bezier patch facets, and movement
 //! physics.
 
+pub mod body;
 pub mod clipmap;
 pub mod contents;
 pub mod patch_collide;
+pub mod pm_events;
 pub mod pmove;
 pub mod slide;
+pub mod weapon;
 pub mod wet_move;
+
+pub use body::{
+    PLAYER_HEAD_PRONE_MAXS, PLAYER_HEAD_PRONE_MINS, PLAYER_LEGS_PRONE_MAXS,
+    PLAYER_LEGS_PRONE_MINS, head_collision_box_offset, legs_collision_box_offset,
+    pm_check_prone, pm_correct_all_solid, pm_trace_all, pm_trace_all_parts, pm_trace_head,
+    pm_trace_legs,
+};
+pub use pm_events::{
+    EV_CHANGE_WEAPON, EV_CHANGE_WEAPON_2, EV_FALL_DMG_10, EV_FALL_DMG_15, EV_FALL_DMG_25,
+    EV_FALL_DMG_50, EV_FALL_FAR, EV_FALL_MEDIUM, EV_FALL_NDIE, EV_FALL_SHORT, EV_FILL_CLIP,
+    EV_FIRE_WEAPON, EV_FIRE_WEAPON_AAGUN, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPON_MG42,
+    EV_FIRE_WEAPON_MOUNTEDMG42, EV_FIRE_WEAPONB, EV_FOOTSPLASH, EV_FOOTSTEP, EV_NOAMMO,
+    EV_NOFIRE_UNDERWATER, EV_NONE, EV_SPINUP, EV_STEP_4, EV_STEP_8, EV_STEP_12, EV_STEP_16,
+    EV_SWIM, EV_WATER_CLEAR, EV_WATER_LEAVE, EV_WATER_TOUCH, EV_WATER_UNDER, EV_WEAP_OVERHEAT,
+    FOOTSTEP_CARPET, FOOTSTEP_GRASS, FOOTSTEP_GRAVEL, FOOTSTEP_METAL, FOOTSTEP_NORMAL,
+    FOOTSTEP_ROOF, FOOTSTEP_SNOW, FOOTSTEP_SPLASH, FOOTSTEP_TOTAL, FOOTSTEP_WOOD,
+    bg_add_predictable_event, footstep_for_surface, pm_crash_land, pm_footsteps,
+    pm_set_movement_dir, pm_water_events,
+};
+pub use weapon::{
+    AIMSPREAD_MAXSPREAD, WEAPON_TABLE, WP_DUMMY_MG42, WP_NUM_WEAPONS, WeaponState,
+    WeaponTableEntry, is_valid_weapon, owns_weapon, pm_adjust_aim_spread_scale,
+    pm_cool_weapons, pm_weapon, pm_weapon_ammo_available, weapon_entry, weapon_has_all_types,
+    weapon_has_type,
+};
 
 pub use clipmap::{ClipMap, ClipPlane, TraceResult, angle_vectors};
 pub use contents::{
@@ -30,13 +58,20 @@ pub use contents::{
 };
 pub use patch_collide::{DEFAULT_COLLISION_PATCH_SUBDIVISIONS, PatchCollide, PatchFacet};
 pub use pmove::{
-    BUTTON_LEANLEFT, BUTTON_LEANRIGHT, Buttons, CompositeWorld, DynamicEntityCollider, EntityFlags,
-    GroundState, MAX_POWERUPS, MAX_STATS, PmFlags, PmType, PmoveConfig, PmoveInput,
-    PmovePlayerState, PmoveWorld, WButtons, pm_accelerate, pm_air_move, pm_check_jump,
-    pm_cmd_scale, pm_cmd_scale_2d, pm_friction, pm_ground_trace, pm_walk_move, pmove, pmove_single,
+    BUTTON_LEANLEFT, BUTTON_LEANRIGHT, Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD,
+    DynamicEntityCollider, EXTENDEDPRONE_TIME, EntityFlags, GroundState, HOLDBREATHTIME,
+    INV_BINOCS, MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS, MAX_STATS, MAX_WEAPONS,
+    PERS_HWEAPON_USE, PERS_TEAM, PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags,
+    PmType, PmoveConfig, PmoveExt, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld,
+    STAT_AIRLEFT, STAT_HEALTH, STAT_KEYS, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons,
+    pm_accelerate, pm_air_move, pm_check_jump, pm_cmd_scale, pm_cmd_scale_2d, pm_drop_timers,
+    pm_friction, pm_ground_trace, pm_ground_trace_full, pm_walk_move, pmove, pmove_single,
     snap_vector,
 };
-pub use slide::{MAX_CLIP_PLANES, OVERCLIP, pm_clip_velocity, pm_slide_move, pm_step_slide_move};
+pub use slide::{
+    DEAD_SQUARE_MAXS, MAX_CLIP_PLANES, OVERCLIP, pm_clip_velocity, pm_slide_move,
+    pm_step_slide_move,
+};
 pub use wet_move::{
     BACK_MOVE_SCALE, CROUCH_MAXS, CROUCH_MINS, CROUCH_MOVE_SCALE, CROUCH_VIEWHEIGHT, DEAD_MAXS,
     DEAD_VIEWHEIGHT, FLY_ACCELERATE, FLY_FRICTION, JUMP_STAMINA_COST, LADDER_ACCELERATE,
@@ -747,13 +782,15 @@ mod tests {
         let cm = b.build();
         let config = PmoveConfig::default();
 
-        // Start crouched under the 56u ceiling at x = 32.
+        // Start crouched under the 56u ceiling at x = 32. Server times start well past the
+        // reference `pronedelay` (750ms) so the first prone request is honoured.
         let mut ps = PmovePlayerState {
             origin: Vec3::new(32.0, 0.0, 24.125),
             mins: CROUCH_MINS,
             maxs: CROUCH_MAXS,
             view_height: CROUCH_VIEWHEIGHT,
             pm_flags: PmFlags::DUCKED,
+            command_time: 10_000,
             ..PmovePlayerState::default()
         };
 
@@ -761,7 +798,7 @@ mod tests {
         pmove(
             &mut ps,
             &PmoveInput {
-                server_time: 16,
+                server_time: 10_016,
                 ..PmoveInput::default()
             },
             &cm,
@@ -775,7 +812,7 @@ mod tests {
         pmove(
             &mut ps,
             &PmoveInput {
-                server_time: 32,
+                server_time: 10_032,
                 wbuttons: WButtons::PRONE,
                 ..PmoveInput::default()
             },
@@ -791,7 +828,7 @@ mod tests {
         pmove(
             &mut ps,
             &PmoveInput {
-                server_time: 48,
+                server_time: 10_048,
                 angles: Vec3::new(80.0, 90.0, 0.0),
                 ..PmoveInput::default()
             },
@@ -809,11 +846,12 @@ mod tests {
             ps.view_angles.x
         );
 
-        // Try to stand up from prone under the 56u ceiling -> falls back to crouch!
+        // Holding prone past the 750ms prone delay leaves prone; standing is blocked by the
+        // 56u ceiling, so the player ends up crouched (`PM_CheckProne` -> `PM_CheckDuck`).
         pmove(
             &mut ps,
             &PmoveInput {
-                server_time: 64,
+                server_time: 10_800,
                 wbuttons: WButtons::PRONE,
                 ..PmoveInput::default()
             },
@@ -836,7 +874,7 @@ mod tests {
         pmove(
             &mut ps,
             &PmoveInput {
-                server_time: 80,
+                server_time: 10_816,
                 wbuttons: WButtons::PRONE,
                 ..PmoveInput::default()
             },

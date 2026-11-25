@@ -28,7 +28,7 @@ use crate::objectives::{
     TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS, c_atof, parse_map_entities,
     parse_shader_state,
 };
-use crate::predict::PredictionState;
+use crate::predict::{PredictionFrame, PredictionState};
 use crate::weapons::{ViewModelState, WeaponId};
 
 /// Maximum retained entries in the rolling HUD kill feed.
@@ -998,8 +998,13 @@ impl CGameRuntime {
             if self.state.local_client_num == 0 && auth_ps.client_num != 0 {
                 self.state.local_client_num = auth_ps.client_num;
             }
+            let frame = PredictionFrame {
+                physics_time: snap.server_time,
+                cg_time: input.cg_time_ms,
+                entities: &snap.entities,
+            };
             self.prediction
-                .predict_player_state(&auth_ps, input.cg_time_ms, clipmap, &dynamic_colliders)
+                .predict(&auth_ps, &frame, clipmap, &dynamic_colliders)
                 .clone()
         } else {
             self.prediction.predicted_player_state().clone()
@@ -1113,6 +1118,19 @@ impl CGameModule for CGameRuntime {
             .and_then(|s| s.parse::<i32>().ok())
         {
             self.prediction.pmove_config.pmove_msec = msec.clamp(8, 33);
+        }
+        let int_cvar = |name: &str| engine.get_cvar(name).and_then(|s| s.parse::<i32>().ok());
+        if let Some(v) = int_cvar("cg_optimizePrediction") {
+            self.prediction.config.optimize_prediction = v != 0;
+        }
+        if let Some(v) = int_cvar("cg_nopredict") {
+            self.prediction.config.no_predict = v != 0;
+        }
+        if let Some(v) = int_cvar("cg_showmiss") {
+            self.prediction.config.show_miss = v;
+        }
+        if let Some(v) = int_cvar("cg_autoReload") {
+            self.prediction.pmove_config.auto_reload = v != 0;
         }
         self.initialized = true;
         debug!("etgold-cgame initialized");

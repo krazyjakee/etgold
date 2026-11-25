@@ -363,7 +363,66 @@ pub struct EventDispatcher {
     last_entity_single_event: HashMap<i32, i32>,
     last_entity_sequence: HashMap<i32, i32>,
     last_temp_event: HashMap<i32, (i32, i32, i32, i32)>,
-    last_ps_sequence: Option<i32>,
+    /// Previous local playerstate event window (`ops` in `CG_CheckPlayerstateEvents`).
+    last_ps: Option<PlayerEventWindow>,
+    /// Events issued per predicted sequence (`cg.predictableEvents[MAX_PREDICTED_EVENTS]`).
+    predictable_events: [i32; MAX_PREDICTED_EVENTS],
+    /// Number of local playerstate events issued (`cg.eventSequence`).
+    issued_event_sequence: i32,
+}
+
+/// Remembered predicted events (`MAX_PREDICTED_EVENTS`).
+pub const MAX_PREDICTED_EVENTS: usize = 16;
+
+/// The parts of a playerstate the predictable-event reconciliation compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerEventWindow {
+    /// `clientNum` (a change means a follow / limbo switch: no transition events).
+    pub client_num: i32,
+    /// `eventSequence`.
+    pub event_sequence: i32,
+    /// `events[MAX_EVENTS]`.
+    pub events: [i32; MAX_PS_EVENTS],
+    /// `eventParms[MAX_EVENTS]`.
+    pub event_parms: [i32; MAX_PS_EVENTS],
+}
+
+impl PlayerEventWindow {
+    /// Capture the event window of `ps`.
+    #[must_use]
+    pub fn of(ps: &PlayerState) -> Self {
+        let mut events = [0; MAX_PS_EVENTS];
+        let mut event_parms = [0; MAX_PS_EVENTS];
+        events.copy_from_slice(&ps.events[..MAX_PS_EVENTS]);
+        event_parms.copy_from_slice(&ps.event_parms[..MAX_PS_EVENTS]);
+        Self {
+            client_num: ps.client_num,
+            event_sequence: ps.event_sequence,
+            events,
+            event_parms,
+        }
+    }
+}
+
+/// Predictable events of `ps` that must be (re)issued given the previous state `ops`
+/// (`CG_CheckPlayerstateEvents`): new sequence numbers, plus events the server (or a corrected
+/// prediction) changed inside the still-visible window. Returns `(sequence, event, parm)`.
+#[must_use]
+pub fn check_playerstate_events(
+    ps: &PlayerEventWindow,
+    ops: &PlayerEventWindow,
+) -> Vec<(i32, i32, i32)> {
+    let max = MAX_PS_EVENTS as i32;
+    let mut out = Vec::new();
+    for i in ps.event_sequence - max..ps.event_sequence {
+        let slot = (i & (max - 1)) as usize;
+        if i >= ops.event_sequence
+            || (i > ops.event_sequence - max && ps.events[slot] != ops.events[slot])
+        {
+            out.push((i, ps.events[slot], ps.event_parms[slot]));
+        }
+    }
+    out
 }
 
 impl EventDispatcher {
@@ -397,7 +456,9 @@ impl EventDispatcher {
         self.last_entity_single_event.clear();
         self.last_entity_sequence.clear();
         self.last_temp_event.clear();
-        self.last_ps_sequence = None;
+        self.last_ps = None;
+        self.predictable_events = [0; MAX_PREDICTED_EVENTS];
+        self.issued_event_sequence = 0;
     }
 
     /// Decode and dispatch any new single-shot or ring-buffered events on `ent`.
@@ -466,25 +527,24 @@ impl EventDispatcher {
         }
     }
 
-    /// Decode and dispatch any new ring-buffered events on the local [`PlayerState`].
+    /// Decode and dispatch the local player's predictable events (`CG_CheckPlayerstateEvents`).
+    ///
+    /// Feed the *predicted* playerstate every frame: events raised by local prediction
+    /// (footsteps, landings, weapon fire) play immediately, replays of already-issued sequence
+    /// numbers are suppressed when the snapshot catches up, and an event the server changed
+    /// inside the visible window is issued again. The first state seen (or a `clientNum`
+    /// change) only primes the window, like `CG_TransitionPlayerState`.
     pub fn dispatch_player_events(
         &mut self,
         ps: &PlayerState,
         ctx: &EventContext<'_>,
         out: &mut CGameOutput,
     ) {
-        let prev_seq = self
-            .last_ps_sequence
-            .unwrap_or_else(|| (ps.event_sequence - MAX_PS_EVENTS as i32).max(0));
-
-        let start_seq = if ps.event_sequence - prev_seq > MAX_PS_EVENTS as i32 {
-            ps.event_sequence - MAX_PS_EVENTS as i32
-        } else {
-            prev_seq
+        let window = PlayerEventWindow::of(ps);
+        let Some(ops) = self.last_ps.replace(window) else {
+            return;
         };
-
-        if ps.event_sequence <= start_seq {
-            self.last_ps_sequence = Some(ps.event_sequence);
+        if ops.client_num != window.client_num {
             return;
         }
 
@@ -496,23 +556,27 @@ impl EventDispatcher {
             ..EntityState::default()
         };
 
-        for seq in start_seq..ps.event_sequence {
-            let slot = (seq as usize) & (MAX_PS_EVENTS - 1);
-            let raw = ps.events[slot];
+        for (seq, raw, parm) in check_playerstate_events(&window, &ops) {
+            let slot = (seq as usize) & (MAX_PREDICTED_EVENTS - 1);
+            self.predictable_events[slot] = raw;
+            self.issued_event_sequence = self.issued_event_sequence.wrapping_add(1);
             if raw != 0 {
                 let ev = self.decode(raw);
-                self.emit_event(
-                    ev,
-                    ps.event_parms[slot],
-                    &synthetic_ent,
-                    ps.origin,
-                    ctx,
-                    out,
-                );
+                self.emit_event(ev, parm, &synthetic_ent, ps.origin, ctx, out);
             }
         }
+    }
 
-        self.last_ps_sequence = Some(ps.event_sequence);
+    /// Number of local playerstate events issued so far (`cg.eventSequence`).
+    #[must_use]
+    pub const fn issued_player_event_count(&self) -> i32 {
+        self.issued_event_sequence
+    }
+
+    /// Event last issued for predicted sequence number `seq` (`cg.predictableEvents[]`).
+    #[must_use]
+    pub const fn predictable_event(&self, seq: i32) -> i32 {
+        self.predictable_events[(seq as usize) & (MAX_PREDICTED_EVENTS - 1)]
     }
 
     fn emit_event(
@@ -1184,5 +1248,58 @@ mod tests {
             EntityEvent::from_raw_for_profile(134, ProtocolProfile::EtLegacy),
             EntityEvent::Unknown(134)
         );
+    }
+
+    fn window(seq: i32, events: [i32; MAX_PS_EVENTS]) -> PlayerEventWindow {
+        PlayerEventWindow {
+            client_num: 0,
+            event_sequence: seq,
+            events,
+            event_parms: [0; MAX_PS_EVENTS],
+        }
+    }
+
+    #[test]
+    fn predictable_events_fire_once_and_reissue_server_corrections() {
+        // Predicted footstep (seq 0) and landing (seq 1).
+        let ops = window(0, [0; 4]);
+        let ps = window(2, [1, 16, 0, 0]);
+        assert_eq!(check_playerstate_events(&ps, &ops), vec![(0, 1, 0), (1, 16, 0)]);
+
+        // Re-predicting the same commands from an older snapshot yields the same window:
+        // nothing fires again.
+        assert!(check_playerstate_events(&ps, &ps).is_empty());
+
+        // The server says seq 1 was a fall-damage landing instead: reissued once.
+        let corrected = window(2, [1, 20, 0, 0]);
+        assert_eq!(check_playerstate_events(&corrected, &ps), vec![(1, 20, 0)]);
+        assert!(check_playerstate_events(&corrected, &corrected).is_empty());
+    }
+
+    #[test]
+    fn dispatcher_primes_on_first_state_and_counts_issued_events() {
+        let sounds = BTreeMap::new();
+        let names = BTreeMap::new();
+        let ctx = EventContext {
+            sound_table: &sounds,
+            player_names: &names,
+            server_time_ms: 0,
+        };
+        let mut dispatcher = EventDispatcher::new();
+        let mut ps = PlayerState {
+            event_sequence: 3,
+            events: [1, 1, 1, 0],
+            ..PlayerState::default()
+        };
+        let mut out = CGameOutput::new();
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
+        assert_eq!(dispatcher.issued_player_event_count(), 0, "first state only primes");
+
+        ps.event_sequence = 4;
+        ps.events[3] = 16;
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
+        dispatcher.dispatch_player_events(&ps, &ctx, &mut out);
+        assert_eq!(dispatcher.issued_player_event_count(), 1);
+        assert_eq!(dispatcher.predictable_event(3), 16);
     }
 }

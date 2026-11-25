@@ -24,19 +24,19 @@ use crate::slide::{pm_slide_move, pm_step_slide_move};
 pub const STAND_MINS: Vec3 = Vec3::new(-18.0, -18.0, -24.0);
 /// Standing bounding box maximum (`[18, 18, 48]`).
 pub const STAND_MAXS: Vec3 = Vec3::new(18.0, 18.0, 48.0);
-/// Standing eye height above origin (`DEFAULT_VIEWHEIGHT`).
-pub const STAND_VIEWHEIGHT: i32 = 38;
+/// Standing eye height above origin (`DEFAULT_VIEWHEIGHT = 40`).
+pub const STAND_VIEWHEIGHT: i32 = 40;
 
 /// Crouched bounding box minimum (`[-18, -18, -24]`).
 pub const CROUCH_MINS: Vec3 = Vec3::new(-18.0, -18.0, -24.0);
 /// Crouched bounding box maximum (`[18, 18, 24]`).
 pub const CROUCH_MAXS: Vec3 = Vec3::new(18.0, 18.0, 24.0);
-/// Crouched eye height above origin.
-pub const CROUCH_VIEWHEIGHT: i32 = 12;
+/// Crouched eye height above origin (`CROUCH_VIEWHEIGHT = 16`).
+pub const CROUCH_VIEWHEIGHT: i32 = 16;
 
 /// Prone bounding box minimum (`[-18, -18, -24]`).
 pub const PRONE_MINS: Vec3 = Vec3::new(-18.0, -18.0, -24.0);
-/// Prone bounding box maximum (`[18, 18, 16]`).
+/// Prone bounding box maximum (`[18, 18, PRONE_BODYHEIGHT_BBOX = 16]`).
 pub const PRONE_MAXS: Vec3 = Vec3::new(18.0, 18.0, 16.0);
 /// Prone eye height above origin.
 pub const PRONE_VIEWHEIGHT: i32 = -8;
@@ -149,13 +149,15 @@ pub struct LadderState {
     pub normal: Vec3,
 }
 
-/// Update player stance (`STAND` / `CROUCH` / `PRONE` / `DEAD`), bounding box, and view height
-/// with solid-world clearance traces before expanding from prone or crouch (`PM_CheckDuck`).
+/// Update crouch stance, bounding box, and view height (`PM_CheckDuck`).
+///
+/// Prone transitions are handled first by [`crate::body::pm_check_prone`]; this only runs when
+/// the player is not prone. Standing up requires a clear standing box (`PM_TraceAll`).
 pub fn pm_check_duck<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     input: &PmoveInput,
     world: &W,
-    ground: &GroundState,
+    msec: i32,
 ) {
     ps.mins = STAND_MINS;
 
@@ -163,7 +165,7 @@ pub fn pm_check_duck<W: PmoveWorld + ?Sized>(
         ps.maxs = DEAD_MAXS;
         ps.view_height = DEAD_VIEWHEIGHT;
         ps.pm_flags.insert(PmFlags::DUCKED);
-        ps.eflags.remove(EntityFlags::PRONE);
+        ps.eflags.remove(EntityFlags::PRONE | EntityFlags::PRONE_MOVING);
         return;
     }
 
@@ -171,99 +173,37 @@ pub fn pm_check_duck<W: PmoveWorld + ?Sized>(
         ps.maxs = STAND_MAXS;
         ps.view_height = STAND_VIEWHEIGHT;
         ps.pm_flags.remove(PmFlags::DUCKED);
-        ps.eflags.remove(EntityFlags::PRONE);
+        ps.eflags.remove(EntityFlags::PRONE | EntityFlags::PRONE_MOVING);
         return;
     }
 
-    // Handle prone toggle / hold requests via `WButtons::PRONE`.
-    let prone_pressed =
-        input.wbuttons.contains(WButtons::PRONE) && !ps.old_wbuttons.contains(WButtons::PRONE);
-    let wants_crouch = input.up_move < 0;
-    let wants_jump = input.up_move > 0;
-
-    let currently_prone = ps.eflags.contains(EntityFlags::PRONE);
-
-    // Enter prone when toggle is pressed on dry ground (not submerged, not mounted MG42).
-    if prone_pressed
-        && !currently_prone
-        && ground.walking
-        && ps.water_level < 2
-        && !ps.eflags.contains(EntityFlags::MG42_ACTIVE)
+    if (input.up_move < 0
+        && !ps.eflags.contains(EntityFlags::MOUNTEDTANK)
+        && !ps.pm_flags.contains(PmFlags::LADDER))
+        || crate::weapon::weapon_has_all_types(
+            ps.weapon,
+            crate::weapon::WEAPON_TYPE_MORTAR | crate::weapon::WEAPON_TYPE_SET,
+        )
     {
-        ps.eflags.insert(EntityFlags::PRONE);
-        ps.pm_flags.remove(PmFlags::DUCKED);
-        ps.mins = PRONE_MINS;
-        ps.maxs = PRONE_MAXS;
-        ps.view_height = PRONE_VIEWHEIGHT;
-        return;
-    }
-
-    // Exiting prone (via second prone press, crouch key, jump key, or entering deep water).
-    if currently_prone {
-        let wants_exit_prone = prone_pressed || wants_crouch || wants_jump || ps.water_level >= 2;
-        if wants_exit_prone {
-            if wants_crouch {
-                // Prone -> Crouch requires crouch-box clearance.
-                if has_clearance(ps.origin, CROUCH_MINS, CROUCH_MAXS, world) {
-                    ps.eflags.remove(EntityFlags::PRONE);
-                    ps.pm_flags.insert(PmFlags::DUCKED);
-                    ps.mins = CROUCH_MINS;
-                    ps.maxs = CROUCH_MAXS;
-                    ps.view_height = CROUCH_VIEWHEIGHT;
-                    return;
-                }
-            } else {
-                // Prone -> Stand first; fall back to Crouch if ceiling blocks standing.
-                if has_clearance(ps.origin, STAND_MINS, STAND_MAXS, world) {
-                    ps.eflags.remove(EntityFlags::PRONE);
-                    ps.pm_flags.remove(PmFlags::DUCKED);
-                    if wants_jump {
-                        ps.pm_flags.insert(PmFlags::JUMP_HELD);
-                    }
-                    ps.mins = STAND_MINS;
-                    ps.maxs = STAND_MAXS;
-                    ps.view_height = STAND_VIEWHEIGHT;
-                    return;
-                }
-                if has_clearance(ps.origin, CROUCH_MINS, CROUCH_MAXS, world) {
-                    ps.eflags.remove(EntityFlags::PRONE);
-                    ps.pm_flags.insert(PmFlags::DUCKED);
-                    if wants_jump {
-                        ps.pm_flags.insert(PmFlags::JUMP_HELD);
-                    }
-                    ps.mins = CROUCH_MINS;
-                    ps.maxs = CROUCH_MAXS;
-                    ps.view_height = CROUCH_VIEWHEIGHT;
-                    return;
-                }
-            }
-        }
-
-        // Remain prone.
-        ps.mins = PRONE_MINS;
-        ps.maxs = PRONE_MAXS;
-        ps.view_height = PRONE_VIEWHEIGHT;
-        return;
-    }
-
-    // Crouch / Stand transitions.
-    if wants_crouch {
         ps.pm_flags.insert(PmFlags::DUCKED);
     } else if ps.pm_flags.contains(PmFlags::DUCKED) {
-        // Attempt to stand up: require full standing-box clearance overhead.
-        if has_clearance(ps.origin, STAND_MINS, STAND_MAXS, world) {
+        // Stand up if possible.
+        let trace = world.trace(ps.origin, ps.origin, STAND_MINS, STAND_MAXS, MASK_PLAYERSOLID);
+        if !trace.all_solid && !trace.start_solid && trace.fraction == 1.0 {
             ps.pm_flags.remove(PmFlags::DUCKED);
         }
     }
 
     if ps.pm_flags.contains(PmFlags::DUCKED) {
-        ps.mins = CROUCH_MINS;
         ps.maxs = CROUCH_MAXS;
         ps.view_height = CROUCH_VIEWHEIGHT;
+        if ps.ext.extend_prone_time > 0 {
+            ps.ext.extend_prone_time -= msec;
+        }
     } else {
-        ps.mins = STAND_MINS;
         ps.maxs = STAND_MAXS;
         ps.view_height = STAND_VIEWHEIGHT;
+        ps.ext.extend_prone_time = crate::pmove::EXTENDEDPRONE_TIME;
     }
 }
 

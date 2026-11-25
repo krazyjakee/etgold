@@ -1,21 +1,37 @@
-//! Client-side movement prediction, 64-slot `UserCmd` replay (`CMD_BACKUP = 64`), and
-//! `cg_errordecay` smoothing for Issue #23.
+//! Client-side movement prediction (`CG_PredictPlayerState`), 64-slot `UserCmd` replay
+//! (`CMD_BACKUP = 64`), and `cg_errordecay` smoothing.
 //!
-//! Converts `etgold_net::PlayerState` ↔ `etgold_physics::PmovePlayerState`, replays all
-//! unacknowledged `UserCmd` frames (`server_time > ps.command_time`) through
-//! `etgold_physics::pmove` against `&ClipMap` + dynamic entity colliders, and smoothly decays
-//! reconciliation errors over `100ms` (snapping immediately on `EF_TELEPORT_BIT` or errors
-//! `> 128` Quake units).
+//! Converts `etgold_net::PlayerState` ↔ `etgold_physics::PmovePlayerState` (movement, events,
+//! weapon state), replays all unacknowledged `UserCmd` frames through `etgold_physics::pmove`
+//! against `&ClipMap` + dynamic entity colliders, and decays reconciliation errors over `100ms`
+//! (snapping immediately on `EF_TELEPORT_BIT` or errors `> 128` Quake units).
+//!
+//! ET:Legacy parity features:
+//! - per-command `pmoveExt_t` history (`oldpmext[]`, bug #166) so replays start from the same
+//!   jump / prone / heat state the first prediction saw;
+//! - `CG_AdjustPositionForMover` for the predicted player (lifts, tanks) — movers collide at the
+//!   snapshot time and the result is carried along to `cg.time`;
+//! - `cg_optimizePrediction` (`backupStates` + [`prediction_ok`]), `cg_nopredict`, and
+//!   `cg_showmiss` diagnostics, configured through [`PredictionConfig`];
+//! - `CG_TouchTriggerPrediction` via [`touch_trigger_prediction`].
 
-use etgold_net::{CMD_BACKUP, CMD_MASK, PlayerState, UserCmd, short2angle};
+use etgold_net::{
+    CMD_BACKUP, CMD_MASK, EntityState, MAX_PS_EVENTS, PlayerState, UserCmd, angle2short,
+    short2angle,
+};
 use etgold_physics::{
-    Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, MAX_STATS, PmFlags,
-    PmType, PmoveConfig, PmoveInput, PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT,
-    STAT_SPRINTTIME, WButtons, pmove,
+    Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, MAX_PERSISTANT,
+    MAX_STATS, MAX_WEAPONS, PmFlags, PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState,
+    STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, WButtons,
+    WP_NUM_WEAPONS, pmove, weapon_has_type,
 };
 use glam::Vec3;
+use tracing::info;
 
-use crate::interp::EF_TELEPORT_BIT;
+use crate::interp::{
+    EF_TELEPORT_BIT, ET_MOVER, SOLID_BMODEL, adjust_position_for_mover_num,
+    bg_evaluate_trajectory,
+};
 
 /// Default prediction error decay window in milliseconds (`cg_errordecay = 100`).
 pub const DEFAULT_ERROR_DECAY_MS: i32 = 100;
@@ -26,6 +42,98 @@ pub const MAX_PREDICT_ERROR_UNITS: f32 = 128.0;
 
 /// Minimum reconciliation mismatch (Quake units) below which tiny float noise is ignored.
 pub const MIN_PREDICT_ERROR_UNITS: f32 = 0.1;
+
+/// Saved predicted states for `cg_optimizePrediction` (`MAX_BACKUP_STATES = CMD_BACKUP + 2`).
+pub const MAX_BACKUP_STATES: usize = CMD_BACKUP + 2;
+
+/// `stats[STAT_ANTIWARP_DELAY]`, ignored by [`prediction_ok`].
+const STAT_ANTIWARP_DELAY: usize = 9;
+
+/// `WEAPON_TYPE_MELEE`.
+const WEAPON_TYPE_MELEE: i32 = 1;
+
+/// `entityType_t::ET_OID_TRIGGER`.
+pub const ET_OID_TRIGGER: i32 = 12;
+/// `entityType_t::ET_CONSTRUCTIBLE`.
+pub const ET_CONSTRUCTIBLE: i32 = 33;
+
+/// `cg_showmiss` bit: report prediction misses, errors and resets.
+pub const SHOWMISS_ERRORS: i32 = 1;
+/// `cg_showmiss` bit: report predicted / played-back command counts per frame.
+pub const SHOWMISS_COUNTS: i32 = 2;
+/// `cg_showmiss` bit: trace `[cmd serverTime : cg.time]` per frame.
+pub const SHOWMISS_TIMES: i32 = 4;
+/// `cg_showmiss` bit: detail which `CG_PredictionOk` check failed.
+pub const SHOWMISS_DETAIL: i32 = 8;
+
+/// Human-readable [`prediction_ok`] codes (`predictionStrings[]`).
+pub const PREDICTION_STRINGS: [&str; 28] = [
+    "OK",
+    "PM TYPE FLAGS TIME",
+    "origin",
+    "velocity",
+    "eFlags",
+    "weapon time",
+    "groundEntityNum",
+    "--",
+    "speed || delta_angles",
+    "anim || timer",
+    "--",
+    "eventSequence",
+    "events || eventParms",
+    "externalEvent",
+    "clientNum",
+    "weapon || weaponState",
+    "viewangles",
+    "viewheight",
+    "damage event ...",
+    "stats",
+    "persistant",
+    "powerups",
+    "ammo",
+    "viewlocked",
+    "onFireStart",
+    "--",
+    "--",
+    "grenadeTimeLeft",
+];
+
+/// Prediction cvars (`cg_optimizePrediction`, `cg_nopredict`, `cg_showmiss`), set by callers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PredictionConfig {
+    /// `cg_optimizePrediction`: reuse saved states and only predict new commands.
+    pub optimize_prediction: bool,
+    /// `cg_nopredict`: show the snapshot state with the latest command's view angles.
+    pub no_predict: bool,
+    /// `cg_showmiss` bitmask ([`SHOWMISS_ERRORS`] ...); messages go to `tracing` and
+    /// [`PredictionStats::messages`].
+    pub show_miss: i32,
+}
+
+/// Per-pass diagnostics (`numPredicted`, `numPlayedBack`, `cg_showmiss` output).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PredictionStats {
+    /// Commands simulated with `Pmove` on the last pass.
+    pub num_predicted: usize,
+    /// Commands restored from `backupStates` on the last pass.
+    pub num_played_back: usize,
+    /// Last non-zero [`prediction_ok`] code that forced a full predict (`0` if none).
+    pub last_mismatch: i32,
+    /// `cg_showmiss` messages produced by the last pass.
+    pub messages: Vec<String>,
+}
+
+/// Inputs describing the frame being predicted.
+#[derive(Debug, Clone, Copy)]
+pub struct PredictionFrame<'a> {
+    /// `cg.physicsTime`: server time of the snapshot the authoritative state came from.
+    pub physics_time: i32,
+    /// `cg.time`.
+    pub cg_time: i32,
+    /// Snapshot entities; `ET_MOVER`s are used for collision at `physics_time` and for
+    /// `CG_AdjustPositionForMover`.
+    pub entities: &'a [EntityState],
+}
 
 /// Convert a wire `playerState_t.pm_type` integer into [`PmType`].
 #[must_use]
@@ -53,35 +161,50 @@ pub const fn physics_pm_type_to_net(pm_type: PmType) -> i32 {
     }
 }
 
+fn delta_angles_of(ps: &PlayerState) -> Vec3 {
+    Vec3::new(
+        short2angle(ps.delta_angles[0] as i16),
+        short2angle(ps.delta_angles[1] as i16),
+        short2angle(ps.delta_angles[2] as i16),
+    )
+}
+
 /// Convert a networked [`etgold_net::PlayerState`] into an [`etgold_physics::PmovePlayerState`].
+///
+/// Non-networked state (`pmoveExt_t`, water level, previous command) starts at defaults; the
+/// predictor restores [`PmovePlayerState::ext`] from its per-command history.
 #[must_use]
 pub fn player_state_to_pmove(ps: &PlayerState) -> PmovePlayerState {
     let mut stats = [0_i32; MAX_STATS];
     for (dst, &src) in stats.iter_mut().zip(ps.stats.iter()) {
         *dst = i32::from(src);
     }
+    let mut persistant = [0_i32; MAX_PERSISTANT];
+    for (dst, &src) in persistant.iter_mut().zip(ps.persistant.iter()) {
+        *dst = i32::from(src);
+    }
+    let mut ammo = [0_i32; MAX_WEAPONS];
+    let mut ammoclip = [0_i32; MAX_WEAPONS];
+    for (dst, &src) in ammo.iter_mut().zip(ps.ammo.iter()) {
+        *dst = i32::from(src);
+    }
+    for (dst, &src) in ammoclip.iter_mut().zip(ps.ammoclip.iter()) {
+        *dst = i32::from(src);
+    }
 
-    let mins = if ps.mins == Vec3::ZERO && ps.maxs == Vec3::ZERO {
-        STAND_MINS
-    } else {
-        ps.mins
-    };
-    let maxs = if ps.mins == Vec3::ZERO && ps.maxs == Vec3::ZERO {
-        STAND_MAXS
-    } else {
-        ps.maxs
-    };
-    let view_height = if ps.viewheight == 0 && ps.mins == Vec3::ZERO && ps.maxs == Vec3::ZERO {
+    let unset_bounds = ps.mins == Vec3::ZERO && ps.maxs == Vec3::ZERO;
+    let mins = if unset_bounds { STAND_MINS } else { ps.mins };
+    let maxs = if unset_bounds { STAND_MAXS } else { ps.maxs };
+    let view_height = if ps.viewheight == 0 && unset_bounds {
         STAND_VIEWHEIGHT
     } else {
         ps.viewheight
     };
 
-    let delta_angles = Vec3::new(
-        short2angle(ps.delta_angles[0] as i16),
-        short2angle(ps.delta_angles[1] as i16),
-        short2angle(ps.delta_angles[2] as i16),
-    );
+    let mut events = [0_i32; MAX_PS_EVENTS];
+    let mut event_parms = [0_i32; MAX_PS_EVENTS];
+    events.copy_from_slice(&ps.events[..MAX_PS_EVENTS]);
+    event_parms.copy_from_slice(&ps.event_parms[..MAX_PS_EVENTS]);
 
     PmovePlayerState {
         origin: ps.origin,
@@ -91,7 +214,7 @@ pub fn player_state_to_pmove(ps: &PlayerState) -> PmovePlayerState {
         maxs,
         view_height,
         pm_type: net_pm_type_to_physics(ps.pm_type),
-        // Retain every reference `PMF_*` bit (including any not modelled locally) so a
+        // Retain every reference `PMF_*` / `EF_*` bit (including any not modelled locally) so a
         // predict/apply round-trip never drops server-owned flags.
         pm_flags: PmFlags::from_bits_retain(ps.pm_flags as u32),
         pm_time: ps.pm_time,
@@ -101,19 +224,49 @@ pub fn player_state_to_pmove(ps: &PlayerState) -> PmovePlayerState {
         water_type: 0,
         sprint_time: stats[STAT_SPRINTTIME],
         sprinting: false,
-        eflags: EntityFlags::from_bits_truncate(ps.e_flags as u32),
+        eflags: EntityFlags::from_bits_retain(ps.e_flags as u32),
         leanf: ps.leanf,
         stats,
         speed: if ps.speed <= 0 { 320 } else { ps.speed },
         gravity: if ps.gravity == 0 { 800 } else { ps.gravity },
         powerups: ps.powerups,
-        delta_angles,
+        delta_angles: delta_angles_of(ps),
         old_buttons: Buttons::empty(),
         old_wbuttons: WButtons::empty(),
+        bob_cycle: ps.bob_cycle,
+        movement_dir: ps.movement_dir,
+        event_sequence: ps.event_sequence,
+        events,
+        event_parms,
+        weapon: ps.weapon,
+        weaponstate: ps.weaponstate,
+        next_weapon: ps.next_weapon,
+        weapon_time: ps.weapon_time,
+        weapon_delay: ps.weapon_delay,
+        grenade_time_left: ps.grenade_time_left,
+        weap_anim: ps.weap_anim,
+        weapons: ps.weapons,
+        ammo,
+        ammoclip,
+        aim_spread_scale: ps.aim_spread_scale,
+        // `aimSpreadScaleFloat` is not networked; resume from the integer value.
+        aim_spread_scale_float: ps.aim_spread_scale as f32,
+        cur_weap_heat: ps.cur_weap_heat,
+        viewlocked: ps.viewlocked,
+        class_weapon_time: ps.class_weapon_time,
+        last_fire_time: 0,
+        persistant,
+        old_cmd: None,
+        ext: PmoveExt::default(),
     }
 }
 
-/// Write simulated [`PmovePlayerState`] physics fields back into a [`PlayerState`].
+#[inline]
+fn clamp_i16(v: i32) -> i16 {
+    v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+}
+
+/// Write simulated [`PmovePlayerState`] fields back into a [`PlayerState`].
 pub fn apply_pmove_to_player_state(pm: &PmovePlayerState, ps: &mut PlayerState) {
     ps.origin = pm.origin;
     ps.velocity = pm.velocity;
@@ -129,19 +282,45 @@ pub fn apply_pmove_to_player_state(pm: &PmovePlayerState, ps: &mut PlayerState) 
     ps.leanf = pm.leanf;
     ps.speed = pm.speed;
     ps.gravity = pm.gravity;
+    ps.e_flags = pm.eflags.bits() as i32;
 
-    // Preserve non-pmove eFlags bits (e.g. EF_TELEPORT_BIT) while syncing physics-owned flags.
-    let pmove_owned_mask = (EntityFlags::DEAD
-        | EntityFlags::MG42_ACTIVE
-        | EntityFlags::PRONE
-        | EntityFlags::PRONE_MOVING)
-        .bits();
-    let preserved = (ps.e_flags as u32) & !pmove_owned_mask;
-    ps.e_flags = (preserved | (pm.eflags.bits() & pmove_owned_mask)) as i32;
+    // Only rewrite `delta_angles` when pmove changed them (recoil / mover yaw), keeping the
+    // server's exact wire encoding otherwise.
+    if pm.delta_angles != delta_angles_of(ps) {
+        for (dst, angle) in ps.delta_angles.iter_mut().zip(pm.delta_angles.to_array()) {
+            *dst = i32::from(angle2short(angle));
+        }
+    }
 
-    ps.stats[STAT_SPRINTTIME] = pm
-        .sprint_time
-        .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    ps.bob_cycle = pm.bob_cycle;
+    ps.movement_dir = pm.movement_dir;
+    ps.event_sequence = pm.event_sequence;
+    ps.events[..MAX_PS_EVENTS].copy_from_slice(&pm.events);
+    ps.event_parms[..MAX_PS_EVENTS].copy_from_slice(&pm.event_parms);
+
+    ps.weapon = pm.weapon;
+    ps.weaponstate = pm.weaponstate;
+    ps.next_weapon = pm.next_weapon;
+    ps.weapon_time = pm.weapon_time;
+    ps.weapon_delay = pm.weapon_delay;
+    ps.grenade_time_left = pm.grenade_time_left;
+    ps.weap_anim = pm.weap_anim;
+    ps.weapons = pm.weapons;
+    for (dst, &src) in ps.ammo.iter_mut().zip(pm.ammo.iter()) {
+        *dst = clamp_i16(src);
+    }
+    for (dst, &src) in ps.ammoclip.iter_mut().zip(pm.ammoclip.iter()) {
+        *dst = clamp_i16(src);
+    }
+    ps.aim_spread_scale = pm.aim_spread_scale;
+    ps.cur_weap_heat = pm.cur_weap_heat;
+    ps.viewlocked = pm.viewlocked;
+    ps.class_weapon_time = pm.class_weapon_time;
+
+    for (dst, &src) in ps.stats.iter_mut().zip(pm.stats.iter()) {
+        *dst = clamp_i16(src);
+    }
+    ps.stats[STAT_SPRINTTIME] = clamp_i16(pm.sprint_time);
 }
 
 /// Convert a wire [`UserCmd`] into an [`etgold_physics::PmoveInput`].
@@ -159,11 +338,13 @@ pub fn usercmd_to_pmove_input(cmd: &UserCmd) -> PmoveInput {
             short2angle(cmd.angles[1] as i16),
             short2angle(cmd.angles[2] as i16),
         ),
+        weapon: i32::from(cmd.weapon),
+        double_tap: i32::from(cmd.double_tap),
     }
 }
 
 /// Convert a [`PmoveInput`] into a quantized wire [`UserCmd`] (useful for client input sampling
-/// and deterministic tests).
+/// and deterministic tests). `weapon` overrides [`PmoveInput::weapon`].
 #[must_use]
 pub fn pmove_input_to_usercmd(input: &PmoveInput, weapon: u8) -> UserCmd {
     let mut cmd = UserCmd {
@@ -176,11 +357,165 @@ pub fn pmove_input_to_usercmd(input: &PmoveInput, weapon: u8) -> UserCmd {
         forward_move: input.forward_move,
         right_move: input.right_move,
         up_move: input.up_move,
-        double_tap: 0,
+        double_tap: input.double_tap.clamp(0, 255) as u8,
         ident_client: 0,
     };
     cmd.set_view_angles(input.angles.x, input.angles.y, input.angles.z);
     cmd
+}
+
+/// Compare a snapshot playerstate with a saved prediction (`CG_PredictionOk`).
+///
+/// Returns `0` when the saved state can be reused, otherwise the reference's mismatch code
+/// (see [`PREDICTION_STRINGS`]).
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
+    if ps2.pm_type != ps1.pm_type || ps2.pm_flags != ps1.pm_flags || ps2.pm_time != ps1.pm_time {
+        return 1;
+    }
+    if (ps2.origin - ps1.origin).length_squared() > 0.01 {
+        return 2;
+    }
+    if (ps2.velocity - ps1.velocity).length_squared() > 0.01 {
+        return 3;
+    }
+    if ps2.e_flags != ps1.e_flags {
+        return 4;
+    }
+    if ps2.weapon_time != ps1.weapon_time {
+        return 5;
+    }
+    if ps2.ground_entity_num != ps1.ground_entity_num {
+        return 6;
+    }
+    if ps2.speed != ps1.speed || ps2.delta_angles != ps1.delta_angles {
+        return 8;
+    }
+    if ps2.legs_timer != ps1.legs_timer
+        || ps2.legs_anim != ps1.legs_anim
+        || ps2.torso_timer != ps1.torso_timer
+        || ps2.torso_anim != ps1.torso_anim
+    {
+        return 9;
+    }
+    if ps2.event_sequence != ps1.event_sequence {
+        return 11;
+    }
+    if ps2.events != ps1.events || ps2.event_parms != ps1.event_parms {
+        return 12;
+    }
+    if ps2.client_num != ps1.client_num {
+        return 14;
+    }
+    if ps2.weapon != ps1.weapon || ps2.weaponstate != ps1.weaponstate {
+        return 15;
+    }
+    if (ps2.viewangles - ps1.viewangles).abs().max_element() > 1.0 {
+        return 16;
+    }
+    if ps2.viewheight != ps1.viewheight {
+        return 17;
+    }
+    if ps2.damage_event != ps1.damage_event
+        || ps2.damage_yaw != ps1.damage_yaw
+        || ps2.damage_pitch != ps1.damage_pitch
+        || ps2.damage_count != ps1.damage_count
+    {
+        return 18;
+    }
+    if ps2
+        .stats
+        .iter()
+        .zip(ps1.stats.iter())
+        .enumerate()
+        .any(|(i, (a, b))| a != b && i != STAT_ANTIWARP_DELAY)
+    {
+        return 19;
+    }
+    if ps2.persistant != ps1.persistant {
+        return 20;
+    }
+    if ps2.powerups != ps1.powerups {
+        return 21;
+    }
+    let ammo_differs = ps2
+        .ammo
+        .iter()
+        .zip(ps1.ammo.iter())
+        .zip(ps2.ammoclip.iter().zip(ps1.ammoclip.iter()))
+        .enumerate()
+        .any(|(i, ((a2, a1), (c2, c1)))| {
+            (a2 != a1 || c2 != c1)
+                && i < WP_NUM_WEAPONS
+                && !weapon_has_type(i as i32, WEAPON_TYPE_MELEE)
+        });
+    if ammo_differs {
+        return 22;
+    }
+    if ps1.viewlocked != ps2.viewlocked || ps1.viewlocked_ent_num != ps2.viewlocked_ent_num {
+        return 23;
+    }
+    if ps1.on_fire_start != ps2.on_fire_start {
+        return 24;
+    }
+    if ps1.grenade_time_left != ps2.grenade_time_left {
+        return 27;
+    }
+    0
+}
+
+/// A trigger volume considered by [`touch_trigger_prediction`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TriggerVolume {
+    /// Entity number.
+    pub entity_num: i32,
+    /// `entityType_t`.
+    pub e_type: i32,
+    /// World-space bounds minimum (model bounds + lerp origin).
+    pub mins: Vec3,
+    /// World-space bounds maximum.
+    pub maxs: Vec3,
+    /// `ET_CONSTRUCTIBLE` already built (`aiState`); skipped.
+    pub constructed: bool,
+}
+
+/// Predicted trigger contacts (`CG_TouchTriggerPrediction`): objective / constructible trigger
+/// volumes (expanded by 48 units) overlapping the predicted player box.
+///
+/// Returns the touched trigger entity numbers. Dead players and non-normal, non-spectator
+/// movement modes touch nothing.
+#[must_use]
+pub fn touch_trigger_prediction(ps: &PlayerState, triggers: &[TriggerVolume]) -> Vec<i32> {
+    if ps.stats[STAT_HEALTH] <= 0 {
+        return Vec::new();
+    }
+    let spectator =
+        ps.pm_type == 2 || PmFlags::from_bits_retain(ps.pm_flags as u32).contains(PmFlags::LIMBO);
+    if ps.pm_type != 0 && !spectator {
+        return Vec::new();
+    }
+
+    let pmins = ps.origin + ps.mins;
+    let pmaxs = ps.origin + ps.maxs;
+    triggers
+        .iter()
+        .filter(|t| t.e_type == ET_OID_TRIGGER || (t.e_type == ET_CONSTRUCTIBLE && !t.constructed))
+        .filter(|t| {
+            let mins = t.mins - Vec3::splat(48.0);
+            let maxs = t.maxs + Vec3::splat(48.0);
+            // `BG_BBoxCollision`.
+            pmins.cmple(maxs).all() && pmaxs.cmpge(mins).all()
+        })
+        .map(|t| t.entity_num)
+        .collect()
+}
+
+/// One `cg_optimizePrediction` saved state (`cg.backupStates[]`).
+#[derive(Debug, Clone)]
+struct BackupState {
+    ps: PlayerState,
+    pm: PmovePlayerState,
 }
 
 /// Client-side movement predictor with a 64-slot `UserCmd` ring buffer (`CMD_BACKUP = 64`),
@@ -188,9 +523,10 @@ pub fn pmove_input_to_usercmd(input: &PmoveInput, weapon: u8) -> UserCmd {
 #[derive(Debug, Clone)]
 pub struct PredictionState {
     cmd_buffer: [UserCmd; CMD_BACKUP],
-    /// Predicted origin stored after each simulated `UserCmd` (`(server_time, origin)`), used to
-    /// measure exact reconciliation error when the server acknowledges that `command_time`.
-    predicted_history: [(i32, Vec3); CMD_BACKUP],
+    /// `oldpmext[]`: `pmoveExt_t` as it was just before each buffered command first ran.
+    ext_history: Box<[PmoveExt; CMD_BACKUP]>,
+    ext_captured_cmd: i32,
+    latest_ext: PmoveExt,
     cmd_number: i32,
     predicted_ps: PlayerState,
     predicted_pmove: PmovePlayerState,
@@ -202,9 +538,20 @@ pub struct PredictionState {
     pub last_prediction_error: f32,
     /// Physics configuration (`pmove_fixed`, `pmove_msec`, gravity, etc.).
     pub pmove_config: PmoveConfig,
+    /// Prediction cvars (`cg_optimizePrediction`, `cg_nopredict`, `cg_showmiss`).
+    pub config: PredictionConfig,
+    /// Diagnostics of the latest prediction pass.
+    pub stats: PredictionStats,
     last_snapshot_command_time: i32,
     last_snapshot_eflags: i32,
     last_replayed_count: usize,
+    last_cg_time: i32,
+    // `cg_optimizePrediction` state.
+    backup_states: Vec<Option<BackupState>>,
+    backup_state_top: usize,
+    backup_state_tail: usize,
+    last_predicted_command: i32,
+    last_physics_time: i32,
     valid: bool,
 }
 
@@ -220,7 +567,9 @@ impl PredictionState {
     pub fn new(pmove_config: PmoveConfig) -> Self {
         Self {
             cmd_buffer: [UserCmd::default(); CMD_BACKUP],
-            predicted_history: [(i32::MIN, Vec3::ZERO); CMD_BACKUP],
+            ext_history: Box::new([PmoveExt::default(); CMD_BACKUP]),
+            ext_captured_cmd: i32::MIN,
+            latest_ext: PmoveExt::default(),
             cmd_number: 0,
             predicted_ps: PlayerState::default(),
             predicted_pmove: PmovePlayerState::default(),
@@ -229,27 +578,29 @@ impl PredictionState {
             error_decay_ms: DEFAULT_ERROR_DECAY_MS,
             last_prediction_error: 0.0,
             pmove_config,
+            config: PredictionConfig::default(),
+            stats: PredictionStats::default(),
             last_snapshot_command_time: i32::MIN,
             last_snapshot_eflags: 0,
             last_replayed_count: 0,
+            last_cg_time: 0,
+            backup_states: vec![None; MAX_BACKUP_STATES],
+            backup_state_top: 0,
+            backup_state_tail: 0,
+            last_predicted_command: 0,
+            last_physics_time: i32::MIN,
             valid: false,
         }
     }
 
     /// Reset all prediction buffers and error smoothing state (e.g. on map load / disconnect).
     pub fn reset(&mut self) {
-        self.cmd_buffer = [UserCmd::default(); CMD_BACKUP];
-        self.predicted_history = [(i32::MIN, Vec3::ZERO); CMD_BACKUP];
-        self.cmd_number = 0;
-        self.predicted_ps = PlayerState::default();
-        self.predicted_pmove = PmovePlayerState::default();
-        self.predicted_error = Vec3::ZERO;
-        self.predicted_error_time = 0;
-        self.last_prediction_error = 0.0;
-        self.last_snapshot_command_time = i32::MIN;
-        self.last_snapshot_eflags = 0;
-        self.last_replayed_count = 0;
-        self.valid = false;
+        let pmove_config = self.pmove_config;
+        let config = self.config;
+        let error_decay_ms = self.error_decay_ms;
+        *self = Self::new(pmove_config);
+        self.config = config;
+        self.error_decay_ms = error_decay_ms;
     }
 
     /// Record a locally generated [`UserCmd`] into the 64-slot ring buffer, returning its
@@ -267,7 +618,7 @@ impl PredictionState {
         self.cmd_number
     }
 
-    /// Number of unacknowledged `UserCmd`s replayed on the most recent prediction pass.
+    /// Number of `UserCmd`s simulated with `Pmove` on the most recent prediction pass.
     #[must_use]
     pub const fn last_replayed_count(&self) -> usize {
         self.last_replayed_count
@@ -294,8 +645,8 @@ impl PredictionState {
     /// Reconcile against `authoritative_ps` and replay all buffered `UserCmd`s with
     /// `cmd.server_time > authoritative_ps.command_time` through `etgold_physics::pmove`.
     ///
-    /// Updates [`Self::last_prediction_error`] and the `cg_errordecay` smoothing offset when a new
-    /// authoritative snapshot arrives.
+    /// Compatibility wrapper around [`Self::predict`] without mover information; the snapshot
+    /// time is approximated by `authoritative_ps.command_time`.
     pub fn predict_player_state(
         &mut self,
         authoritative_ps: &PlayerState,
@@ -303,92 +654,378 @@ impl PredictionState {
         clipmap: &ClipMap,
         dynamic_colliders: &[DynamicEntityCollider],
     ) -> &PlayerState {
+        let frame = PredictionFrame {
+            physics_time: authoritative_ps.command_time,
+            cg_time: cg_time_ms,
+            entities: &[],
+        };
+        self.predict(authoritative_ps, &frame, clipmap, dynamic_colliders)
+    }
+
+    fn miss(&mut self, bit: i32, msg: String) {
+        if self.config.show_miss & bit != 0 {
+            info!(target: "cg_showmiss", "{msg}");
+            self.stats.messages.push(msg);
+        }
+    }
+
+    /// Full `CG_PredictPlayerState`: replay unacknowledged commands from `authoritative_ps`,
+    /// reuse saved states with `cg_optimizePrediction`, measure and decay prediction errors, and
+    /// carry the result along with the ground mover to `frame.cg_time`.
+    #[allow(clippy::too_many_lines)]
+    pub fn predict(
+        &mut self,
+        authoritative_ps: &PlayerState,
+        frame: &PredictionFrame<'_>,
+        clipmap: &ClipMap,
+        dynamic_colliders: &[DynamicEntityCollider],
+    ) -> &PlayerState {
+        let cg_time = frame.cg_time;
+        let cg_old_time = if self.valid { self.last_cg_time } else { cg_time };
+        self.last_cg_time = cg_time;
+        self.stats = PredictionStats::default();
+
         let new_snapshot = authoritative_ps.command_time != self.last_snapshot_command_time;
         let teleported = self.valid
+            && new_snapshot
             && ((authoritative_ps.e_flags ^ self.last_snapshot_eflags) & EF_TELEPORT_BIT) != 0;
-
-        // Reconcile when a new server-acknowledged PlayerState arrives.
         if new_snapshot {
-            if teleported || !self.valid {
-                self.predicted_error = Vec3::ZERO;
-                self.predicted_error_time = cg_time_ms;
-                self.last_prediction_error = 0.0;
-            } else if let Some(prev_predicted_origin) =
-                self.find_predicted_origin_at(authoritative_ps.command_time)
-            {
-                // Error vector added to the new authoritative origin so the visual camera starts
-                // at `prev_predicted_origin` and decays smoothly to the corrected trajectory.
-                let delta = prev_predicted_origin - authoritative_ps.origin;
-                let err_len = delta.length();
-                self.last_prediction_error = err_len;
-
-                if err_len > MAX_PREDICT_ERROR_UNITS {
-                    // Large warp / respawn / teleport: snap immediately.
-                    self.predicted_error = Vec3::ZERO;
-                    self.predicted_error_time = cg_time_ms;
-                } else if err_len > MIN_PREDICT_ERROR_UNITS {
-                    let current_offset = self.decayed_error_offset(cg_time_ms);
-                    self.predicted_error = current_offset + delta;
-                    self.predicted_error_time = cg_time_ms;
-                }
-            } else {
-                // Authoritative command_time fell outside the 64-slot ring; check against current
-                // predicted origin only if no newer commands were simulated.
-                let delta = self.predicted_ps.origin - authoritative_ps.origin;
-                let err_len = delta.length();
-                self.last_prediction_error = err_len;
-                if err_len > MAX_PREDICT_ERROR_UNITS {
-                    self.predicted_error = Vec3::ZERO;
-                    self.predicted_error_time = cg_time_ms;
-                } else if err_len > MIN_PREDICT_ERROR_UNITS {
-                    let current_offset = self.decayed_error_offset(cg_time_ms);
-                    self.predicted_error = current_offset + delta;
-                    self.predicted_error_time = cg_time_ms;
-                }
-            }
-
             self.last_snapshot_command_time = authoritative_ps.command_time;
             self.last_snapshot_eflags = authoritative_ps.e_flags;
         }
 
-        // Start from the server-confirmed PlayerState and replay all unacknowledged commands.
-        let mut next_ps = authoritative_ps.clone();
-        let mut pm_state = player_state_to_pmove(authoritative_ps);
-        let world = CompositeWorld {
-            clipmap,
-            entities: dynamic_colliders,
-        };
-
-        let mut replayed = 0usize;
-        if self.cmd_number > 0 {
-            let oldest = (self.cmd_number - CMD_BACKUP as i32 + 1).max(1);
-            for seq in oldest..=self.cmd_number {
-                let idx = (seq as usize) & CMD_MASK;
-                let cmd = self.cmd_buffer[idx];
-                if cmd.server_time < pm_state.command_time {
-                    continue;
-                }
-                if cmd.server_time == pm_state.command_time {
-                    // Seed edge-triggered button state from the exact server-acknowledged command.
-                    let acked_input = usercmd_to_pmove_input(&cmd);
-                    pm_state.old_buttons = acked_input.buttons;
-                    pm_state.old_wbuttons = acked_input.wbuttons;
-                    continue;
-                }
-                let input = usercmd_to_pmove_input(&cmd);
-                pmove(&mut pm_state, &input, &world, &self.pmove_config);
-                self.predicted_history[idx] = (pm_state.command_time, pm_state.origin);
-                replayed += 1;
-            }
+        // First frame: guarantee a valid predicted state (`cg.validPPS`).
+        if !self.valid {
+            self.predicted_ps = authoritative_ps.clone();
+            self.predicted_pmove = player_state_to_pmove(authoritative_ps);
+            self.predicted_error = Vec3::ZERO;
+            self.predicted_error_time = cg_time;
+            self.last_prediction_error = 0.0;
+        }
+        if teleported {
+            self.predicted_error = Vec3::ZERO;
+            self.predicted_error_time = cg_time;
+            self.last_prediction_error = 0.0;
+            self.miss(SHOWMISS_ERRORS, "CG_PredictPlayerState: PredictionTeleport".into());
         }
 
-        apply_pmove_to_player_state(&pm_state, &mut next_ps);
-        self.predicted_pmove = pm_state;
-        self.predicted_ps = next_ps;
+        let pm_flags = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32);
+
+        // Following another player just shows the snapshot; `cg_nopredict` and intermission
+        // use the snapshot with the latest command's view angles.
+        if pm_flags.contains(PmFlags::FOLLOW)
+            || self.config.no_predict
+            || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Intermission)
+        {
+            let mut ps = authoritative_ps.clone();
+            if !pm_flags.contains(PmFlags::FOLLOW) && self.cmd_number > 0 {
+                let cmd = self.cmd_buffer[(self.cmd_number as usize) & CMD_MASK];
+                let input = usercmd_to_pmove_input(&cmd);
+                let mut pm = player_state_to_pmove(&ps);
+                etgold_physics::wet_move::pm_update_view_angles(&mut pm, &input, 0.0);
+                ps.viewangles = pm.view_angles;
+            }
+            self.predicted_pmove = player_state_to_pmove(&ps);
+            self.predicted_ps = ps;
+            self.last_replayed_count = 0;
+            self.valid = true;
+            return &self.predicted_ps;
+        }
+
+        // Save the state before the pmove so we can detect transitions.
+        let old_ps = self.predicted_ps.clone();
+        let current = self.cmd_number;
+
+        // Fill in the current cmd with the latest prediction from `cg.pmext` (#166), once per
+        // command number.
+        if current > 0 && self.ext_captured_cmd != current {
+            self.ext_history[(current as usize) & CMD_MASK] = self.latest_ext;
+            self.ext_captured_cmd = current;
+        }
+
+        // Movers collide at the snapshot time (`CG_ClipMoveToEntities` uses `cg.physicsTime`).
+        let mover_colliders;
+        let colliders: &[DynamicEntityCollider] = if frame.entities.is_empty() {
+            dynamic_colliders
+        } else {
+            mover_colliders = colliders_with_movers_at(
+                dynamic_colliders,
+                frame.entities,
+                frame.physics_time,
+                authoritative_ps.client_num,
+            );
+            &mover_colliders
+        };
+        let world = CompositeWorld {
+            clipmap,
+            entities: colliders,
+        };
+
+        let mut cfg = self.pmove_config;
+        cfg.client_prediction = true;
+
+        let mut pm_state = player_state_to_pmove(authoritative_ps);
+        pm_state.ext = self.latest_ext;
+        let physics_time = frame.physics_time;
+
+        // `cg_optimizePrediction`: decide which command to start predicting from.
+        let mut predict_cmd = 0;
+        let mut state_index = 0;
+        let full_predict_from = current - CMD_BACKUP as i32 + 1;
+        if self.config.optimize_prediction {
+            if teleported {
+                self.last_predicted_command = 0;
+                self.backup_state_tail = self.backup_state_top;
+                predict_cmd = full_predict_from;
+            } else if physics_time == self.last_physics_time {
+                // No new information: incremental predict.
+                predict_cmd = self.last_predicted_command + 1;
+            } else {
+                let mut error = true;
+                let mut i = self.backup_state_top;
+                while i != self.backup_state_tail {
+                    let matched = self.backup_states[i]
+                        .as_ref()
+                        .filter(|saved| saved.ps.command_time == authoritative_ps.command_time)
+                        .map(|saved| (prediction_ok(authoritative_ps, &saved.ps), saved.pm.clone()));
+                    if let Some((code, saved_pm)) = matched {
+                        if code != 0 {
+                            self.stats.last_mismatch = code;
+                            let what = PREDICTION_STRINGS.get(code as usize).unwrap_or(&"--");
+                            self.miss(
+                                SHOWMISS_ERRORS,
+                                format!(
+                                    "CG_PredictPlayerState: errorcode {code} '{what}' at cg.time: {cg_time}"
+                                ),
+                            );
+                            break;
+                        }
+                        // Almost exact: use it as the starting point.
+                        pm_state = saved_pm;
+                        self.backup_state_top = (i + 1) % MAX_BACKUP_STATES;
+                        predict_cmd = self.last_predicted_command + 1;
+                        error = false;
+                        break;
+                    }
+                    i = (i + 1) % MAX_BACKUP_STATES;
+                }
+                if error {
+                    self.last_predicted_command = 0;
+                    self.backup_state_tail = self.backup_state_top;
+                    predict_cmd = full_predict_from;
+                }
+            }
+            self.last_physics_time = physics_time;
+            state_index = self.backup_state_top;
+        }
+
+        // The latest command tells us which commands are from a previous map_restart.
+        let latest_server_time = self.cmd_buffer[(current.max(0) as usize) & CMD_MASK].server_time;
+
+        // Run cmds.
+        let mut moved = false;
+        let mut predict_error = self.valid && !teleported;
+        let mut error_checked = false;
+        let mut replayed = 0usize;
+        let mut snapshot_ps = authoritative_ps.clone();
+        let oldest = full_predict_from.max(1);
+        for cmd_num in oldest..=current.max(0) {
+            let idx = (cmd_num as usize) & CMD_MASK;
+            let cmd = self.cmd_buffer[idx];
+
+            // Check for a prediction error from last frame once the replay reaches the time
+            // the previous prediction ended at.
+            if predict_error && pm_state.command_time == old_ps.command_time {
+                predict_error = false;
+                error_checked = true;
+                self.measure_error(&pm_state, &old_ps, frame, authoritative_ps, cg_old_time);
+            }
+
+            // Don't do anything if the time is before the snapshot player time.
+            if cmd.server_time <= pm_state.command_time {
+                pm_state.ext = self.ext_history[idx];
+                if cmd.server_time == pm_state.command_time {
+                    // Seed edge-triggered state from the acknowledged command.
+                    let acked = usercmd_to_pmove_input(&cmd);
+                    pm_state.old_buttons = acked.buttons;
+                    pm_state.old_wbuttons = acked.wbuttons;
+                    pm_state.old_cmd = Some((acked.server_time, acked.angles));
+                }
+                continue;
+            }
+            // Don't do anything if the command was from a previous map_restart.
+            if cmd.server_time > latest_server_time {
+                continue;
+            }
+
+            pm_state.ext = self.ext_history[idx];
+            let input = usercmd_to_pmove_input(&cmd);
+
+            let run = !self.config.optimize_prediction
+                || cmd_num >= predict_cmd
+                || (state_index + 1) % MAX_BACKUP_STATES == self.backup_state_top;
+            if run {
+                if pm_state.old_cmd.is_none() && cmd_num > 1 {
+                    let prev = usercmd_to_pmove_input(&self.cmd_buffer[(idx + CMD_MASK) & CMD_MASK]);
+                    pm_state.old_cmd = Some((prev.server_time, prev.angles));
+                }
+                pmove(&mut pm_state, &input, &world, &cfg);
+                pm_state.old_buttons = input.buttons;
+                pm_state.old_wbuttons = input.wbuttons;
+                replayed += 1;
+                self.stats.num_predicted += 1;
+
+                if self.config.optimize_prediction {
+                    self.last_predicted_command = cmd_num;
+                    if (state_index + 1) % MAX_BACKUP_STATES != self.backup_state_top {
+                        apply_pmove_to_player_state(&pm_state, &mut snapshot_ps);
+                        self.backup_states[state_index] = Some(BackupState {
+                            ps: snapshot_ps.clone(),
+                            pm: pm_state.clone(),
+                        });
+                        state_index = (state_index + 1) % MAX_BACKUP_STATES;
+                        self.backup_state_tail = state_index;
+                    }
+                }
+            } else {
+                self.stats.num_played_back += 1;
+                let saved = self.backup_states[state_index]
+                    .as_ref()
+                    .map(|saved| (saved.ps.command_time, saved.pm.clone()));
+                match saved {
+                    Some((saved_time, saved_pm)) => {
+                        if saved_time != input.server_time {
+                            // This should only happen just after changing pmove_fixed.
+                            self.miss(SHOWMISS_ERRORS, "saved state miss".to_owned());
+                        }
+                        pm_state = saved_pm;
+                    }
+                    None => {
+                        pmove(&mut pm_state, &input, &world, &cfg);
+                    }
+                }
+                state_index = (state_index + 1) % MAX_BACKUP_STATES;
+            }
+            moved = true;
+        }
+
+        // A snapshot that acknowledges commands beyond everything we predicted (no overlap)
+        // is compared directly against the last prediction.
+        if new_snapshot
+            && self.valid
+            && !teleported
+            && !error_checked
+            && authoritative_ps.command_time > old_ps.command_time
+        {
+            let delta = old_ps.origin - authoritative_ps.origin;
+            self.apply_error(delta, cg_time, cg_old_time);
+        }
+
+        let stats = (self.stats.num_predicted, self.stats.num_played_back);
+        self.miss(
+            SHOWMISS_COUNTS,
+            format!(
+                "cg.time: {cg_time}, numPredicted: {}, numPlayedBack: {}",
+                stats.0, stats.1
+            ),
+        );
+        self.miss(
+            SHOWMISS_TIMES,
+            format!("[{} : {cg_time}]", pm_state.command_time),
+        );
+
         self.last_replayed_count = replayed;
         self.valid = true;
 
+        if !moved {
+            self.miss(SHOWMISS_ERRORS, "CG_PredictPlayerState: not moved".into());
+            self.predicted_ps = authoritative_ps.clone();
+            self.predicted_pmove = pm_state;
+            return &self.predicted_ps;
+        }
+
+        // Restore pmext.
+        self.latest_ext = pm_state.ext;
+
+        // Adjust for the movement of the ground entity.
+        if !frame.entities.is_empty() {
+            let (origin, delta_angles) = adjust_position_for_mover_num(
+                pm_state.origin,
+                pm_state.ground_entity_num,
+                frame.entities,
+                physics_time,
+                cg_time,
+                authoritative_ps.origin,
+            );
+            pm_state.origin = origin;
+            if delta_angles.y != 0.0 {
+                pm_state.delta_angles.y += delta_angles.y;
+                pm_state.view_angles.y += delta_angles.y;
+            }
+        }
+
+        let mut next_ps = authoritative_ps.clone();
+        apply_pmove_to_player_state(&pm_state, &mut next_ps);
+        self.predicted_pmove = pm_state;
+        self.predicted_ps = next_ps;
         &self.predicted_ps
+    }
+
+    /// `cg_errordecay` bookkeeping shared by both error paths.
+    fn apply_error(&mut self, delta: Vec3, cg_time: i32, cg_old_time: i32) {
+        let len = delta.length();
+        self.last_prediction_error = len;
+        if len > MAX_PREDICT_ERROR_UNITS {
+            // Large warp / respawn: snap immediately.
+            self.predicted_error = Vec3::ZERO;
+            self.predicted_error_time = cg_time;
+            return;
+        }
+        if len > MIN_PREDICT_ERROR_UNITS {
+            self.miss(SHOWMISS_ERRORS, format!("Prediction miss: {len}"));
+            if self.error_decay_ms > 0 {
+                let t = cg_time - self.predicted_error_time;
+                let f = ((self.error_decay_ms - t) as f32 / self.error_decay_ms as f32).max(0.0);
+                if f > 0.0 {
+                    self.miss(SHOWMISS_ERRORS, format!("Double prediction decay: {f}"));
+                }
+                self.predicted_error *= f;
+            } else {
+                self.predicted_error = Vec3::ZERO;
+            }
+            self.predicted_error += delta;
+            self.predicted_error_time = cg_old_time;
+        }
+    }
+
+    /// Compare last frame's final prediction with the replay at the same command time,
+    /// adjusted for the ground mover (`CG_PredictPlayerState` error check).
+    fn measure_error(
+        &mut self,
+        pm_state: &PmovePlayerState,
+        old_ps: &PlayerState,
+        frame: &PredictionFrame<'_>,
+        authoritative_ps: &PlayerState,
+        cg_old_time: i32,
+    ) {
+        if pm_state.is_mounted() {
+            // No prediction errors here, we're locked in place.
+            self.predicted_error = Vec3::ZERO;
+            self.last_prediction_error = 0.0;
+            return;
+        }
+        let (adjusted, _) = adjust_position_for_mover_num(
+            pm_state.origin,
+            pm_state.ground_entity_num,
+            frame.entities,
+            frame.physics_time,
+            cg_old_time,
+            authoritative_ps.origin,
+        );
+        if old_ps.origin != adjusted {
+            self.miss(SHOWMISS_ERRORS, "Prediction error.".into());
+        }
+        self.apply_error(old_ps.origin - adjusted, frame.cg_time, cg_old_time);
     }
 
     /// Compute the remaining linear `cg_errordecay` visual offset at `cg_time_ms`.
@@ -413,22 +1050,42 @@ impl PredictionState {
     pub fn smoothed_origin(&self, cg_time_ms: i32) -> Vec3 {
         self.predicted_ps.origin + self.decayed_error_offset(cg_time_ms)
     }
+}
 
-    /// Look up the previously predicted origin recorded for a specific `command_time`.
-    fn find_predicted_origin_at(&self, command_time: i32) -> Option<Vec3> {
-        if self.cmd_number <= 0 {
-            return None;
-        }
-        let oldest = (self.cmd_number - CMD_BACKUP as i32 + 1).max(1);
-        for seq in (oldest..=self.cmd_number).rev() {
-            let idx = (seq as usize) & CMD_MASK;
-            let (recorded_time, origin) = self.predicted_history[idx];
-            if recorded_time == command_time {
-                return Some(origin);
-            }
-        }
-        None
-    }
+/// Replace / add colliders for `ET_MOVER` brush entities positioned at `time`.
+fn colliders_with_movers_at(
+    base: &[DynamicEntityCollider],
+    entities: &[EntityState],
+    time: i32,
+    local_client: i32,
+) -> Vec<DynamicEntityCollider> {
+    let movers: Vec<&EntityState> = entities
+        .iter()
+        .filter(|e| {
+            e.e_type == ET_MOVER
+                && e.solid == SOLID_BMODEL
+                && e.modelindex > 0
+                && e.number != local_client
+        })
+        .collect();
+    let mut out: Vec<DynamicEntityCollider> = base
+        .iter()
+        .filter(|c| {
+            let num = match c {
+                DynamicEntityCollider::TempBox { entity_num, .. }
+                | DynamicEntityCollider::InlineModel { entity_num, .. } => *entity_num,
+            };
+            !movers.iter().any(|m| m.number == num)
+        })
+        .copied()
+        .collect();
+    out.extend(movers.iter().map(|m| DynamicEntityCollider::InlineModel {
+        entity_num: m.number,
+        model_idx: m.modelindex as usize,
+        origin: bg_evaluate_trajectory(&m.pos, time),
+        angles_deg: bg_evaluate_trajectory(&m.apos, time),
+    }));
+    out
 }
 
 #[cfg(test)]
@@ -559,5 +1216,115 @@ mod tests {
         predictor.predict_player_state(&tp_ps, 1250, &cm, &[]);
         assert_eq!(predictor.last_prediction_error, 0.0);
         assert_eq!(predictor.decayed_error_offset(1250), Vec3::ZERO);
+    }
+
+    #[test]
+    fn prediction_ok_reports_reference_codes() {
+        let a = standing_player_state(Vec3::ZERO, 100);
+        assert_eq!(prediction_ok(&a, &a.clone()), 0);
+
+        let mut b = a.clone();
+        b.origin.x += 0.2;
+        assert_eq!(prediction_ok(&a, &b), 2);
+
+        let mut c = a.clone();
+        c.weapon_time = 50;
+        assert_eq!(prediction_ok(&a, &c), 5);
+
+        let mut d = a.clone();
+        d.event_sequence += 1;
+        assert_eq!(prediction_ok(&a, &d), 11);
+
+        let mut e = a.clone();
+        e.stats[STAT_ANTIWARP_DELAY] = 5;
+        assert_eq!(prediction_ok(&a, &e), 0, "STAT_ANTIWARP_DELAY is ignored");
+
+        let mut f = a.clone();
+        f.ammoclip[1] = 3; // WP_KNIFE is melee and not predicted.
+        assert_eq!(prediction_ok(&a, &f), 0);
+        f.ammoclip[3] = 3; // WP_MP40.
+        assert_eq!(prediction_ok(&a, &f), 22);
+    }
+
+    #[test]
+    fn nopredict_shows_snapshot_with_latest_command_angles() {
+        let cm = ClipMap::empty();
+        let mut predictor = PredictionState::new(PmoveConfig::default());
+        predictor.config.no_predict = true;
+        let base = standing_player_state(Vec3::new(0.0, 0.0, 500.0), 1000);
+        let mut cmd = UserCmd {
+            server_time: 1050,
+            forward_move: 127,
+            ..UserCmd::default()
+        };
+        cmd.set_view_angles(0.0, 90.0, 0.0);
+        predictor.record_usercmd(cmd);
+        let ps = predictor.predict_player_state(&base, 1050, &cm, &[]).clone();
+        assert_eq!(ps.origin, base.origin, "no movement is predicted");
+        assert!((ps.viewangles.y - 90.0).abs() < 0.01);
+        assert_eq!(predictor.last_replayed_count(), 0);
+    }
+
+    #[test]
+    fn showmiss_reports_prediction_misses() {
+        let cm = ClipMap::empty();
+        let mut predictor = PredictionState::new(PmoveConfig::default());
+        predictor.config.show_miss = SHOWMISS_ERRORS | SHOWMISS_COUNTS;
+        let base = standing_player_state(Vec3::new(0.0, 0.0, 500.0), 1000);
+        predictor.predict_player_state(&base, 1000, &cm, &[]);
+        let mut cmd = UserCmd {
+            server_time: 1050,
+            ..UserCmd::default()
+        };
+        cmd.set_view_angles(0.0, 0.0, 0.0);
+        predictor.record_usercmd(cmd);
+        predictor.predict_player_state(&base, 1050, &cm, &[]);
+        let mut nudged = predictor.predicted_player_state().clone();
+        nudged.origin.y += 5.0;
+        predictor.predict_player_state(&nudged, 1050, &cm, &[]);
+        assert!(
+            predictor
+                .stats
+                .messages
+                .iter()
+                .any(|m| m.starts_with("Prediction miss")),
+            "{:?}",
+            predictor.stats.messages
+        );
+        assert!(
+            predictor
+                .stats
+                .messages
+                .iter()
+                .any(|m| m.contains("numPredicted"))
+        );
+    }
+
+    #[test]
+    fn touch_trigger_prediction_expands_objective_triggers() {
+        let mut ps = standing_player_state(Vec3::new(0.0, 0.0, 24.0), 0);
+        ps.stats[STAT_HEALTH] = 100;
+        let near = TriggerVolume {
+            entity_num: 70,
+            e_type: ET_OID_TRIGGER,
+            mins: Vec3::new(60.0, -8.0, 0.0),
+            maxs: Vec3::new(80.0, 8.0, 64.0),
+            constructed: false,
+        };
+        let far = TriggerVolume {
+            entity_num: 71,
+            mins: Vec3::new(200.0, -8.0, 0.0),
+            maxs: Vec3::new(220.0, 8.0, 64.0),
+            ..near
+        };
+        let built = TriggerVolume {
+            entity_num: 72,
+            e_type: ET_CONSTRUCTIBLE,
+            constructed: true,
+            ..near
+        };
+        assert_eq!(touch_trigger_prediction(&ps, &[near, far, built]), vec![70]);
+        ps.stats[STAT_HEALTH] = 0;
+        assert!(touch_trigger_prediction(&ps, &[near]).is_empty());
     }
 }
