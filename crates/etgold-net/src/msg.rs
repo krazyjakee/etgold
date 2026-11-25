@@ -265,7 +265,9 @@ impl MsgWriter {
     }
 
     fn write_bounded_string(&mut self, s: &str, limit: usize) -> Result<(), NetError> {
-        let bytes = s.as_bytes();
+        // C `MSG_WriteString` measures with `strlen`: an embedded NUL ends the string, so
+        // trailing bytes after it must never reach the wire.
+        let bytes = s.as_bytes().split(|&b| b == 0).next().unwrap_or(&[]);
         if bytes.len() >= limit {
             return self.write_byte(0);
         }
@@ -544,7 +546,10 @@ impl<'a> MsgReader<'a> {
 
     /// Read `len` raw bytes (`MSG_ReadData`).
     pub fn read_data(&mut self, len: usize) -> Result<Vec<u8>, NetError> {
-        let mut out = Vec::with_capacity(len);
+        // `len` may come from the wire: never pre-allocate more than the remaining message
+        // could possibly decode to (Huffman symbols are at least one bit each).
+        let upper_bound = self.remaining_bytes().len().saturating_mul(8);
+        let mut out = Vec::with_capacity(len.min(upper_bound));
         for _ in 0..len {
             out.push(self.read_byte()?);
         }
@@ -582,11 +587,12 @@ impl<'a> MsgReader<'a> {
                 if b == 0 || (stop_at_newline && b == b'\n') {
                     break;
                 }
-                let safe = sanitize_net_byte(b, self.strip_high_ascii);
+                // Keep consuming until the terminator even past `max_len` so an over-long
+                // string cannot leave its tail (and NUL) behind to desync later fields.
                 if len >= max_len {
-                    break;
+                    continue;
                 }
-                buf[len] = safe;
+                buf[len] = sanitize_net_byte(b, self.strip_high_ascii);
                 len += 1;
             }
             let slice = &buf[..len];
@@ -604,11 +610,10 @@ impl<'a> MsgReader<'a> {
             if b == 0 || (stop_at_newline && b == b'\n') {
                 break;
             }
-            let safe = sanitize_net_byte(b, self.strip_high_ascii);
             if bytes.len() >= max_len {
-                break;
+                continue;
             }
-            bytes.push(safe);
+            bytes.push(sanitize_net_byte(b, self.strip_high_ascii));
         }
         Ok(match String::from_utf8(bytes) {
             Ok(s) => s,
@@ -624,14 +629,31 @@ impl<'a> MsgReader<'a> {
     /// Read a keyed delta integer (`MSG_ReadDeltaKey`).
     pub fn read_delta_key(&mut self, key: i32, old_val: i32, bits: i32) -> Result<i32, NetError> {
         if self.read_bits(1)? != 0 {
-            let raw = self.read_bits(bits)?;
-            let width = bits.unsigned_abs();
+            // Read the scrambled bits unsigned, un-XOR, and only then sign-extend: extending
+            // first would smear the key's top bit across the result for negative widths.
+            let unsigned_bits = if bits < 0 {
+                bits.checked_neg().ok_or(NetError::InvalidBitCount(bits))?
+            } else {
+                bits
+            };
+            let raw = self.read_bits(unsigned_bits)?;
+            let width = if unsigned_bits == 0 {
+                32
+            } else {
+                unsigned_bits.unsigned_abs()
+            };
             let mask: i32 = if width >= 32 {
                 -1
             } else {
                 ((1u32 << width) - 1) as i32
             };
-            Ok(raw ^ (key & mask))
+            let value = raw ^ (key & mask);
+            if bits < 0 && width < 32 {
+                let shift = 32 - width;
+                Ok((value << shift) >> shift)
+            } else {
+                Ok(value)
+            }
         } else {
             Ok(old_val)
         }
@@ -736,6 +758,75 @@ mod tests {
         assert_eq!(r.read_big_string().unwrap(), "big_string_value");
         assert_eq!(r.read_delta_key(0x55AA_1234, 10, 16).unwrap(), 10);
         assert_eq!(r.read_delta_key(0x55AA_1234, 10, 16).unwrap(), 999);
+    }
+
+    #[test]
+    fn delta_key_negative_width_unxors_before_sign_extension() {
+        // Regression for #177: new_val 5 with key 0x80 at -8 bits used to read back as -251.
+        for (key, new_val, bits) in [
+            (0x80, 5, -8),
+            (0x80, -5, -8),
+            (0x55AA_1234, -1234, -16),
+            (0x55AA_9234, 1234, -16),
+            (0x7, -3, -3),
+            (0x55AA_1234, -42, -8),
+        ] {
+            let mut w = MsgWriter::new(64);
+            w.write_delta_key(key, 0, new_val, bits).unwrap();
+            let bytes = w.into_bytes();
+            let mut r = MsgReader::new(&bytes);
+            assert_eq!(
+                r.read_delta_key(key, 0, bits).unwrap(),
+                new_val,
+                "key {key:#x} new {new_val} bits {bits}"
+            );
+        }
+    }
+
+    #[test]
+    fn over_long_strings_are_consumed_up_to_the_terminator() {
+        // Build a raw (Huffman) stream: 1100 non-NUL bytes, NUL, then a sentinel long.
+        let mut w = MsgWriter::new(4096);
+        for _ in 0..1100 {
+            w.write_byte(b'a').unwrap();
+        }
+        w.write_byte(0).unwrap();
+        w.write_long(0x1234_5678).unwrap();
+        let bytes = w.into_bytes();
+
+        let mut r = MsgReader::new(&bytes);
+        let s = r.read_string().unwrap();
+        assert_eq!(s.len(), MAX_STRING_CHARS - 1);
+        assert_eq!(r.read_long().unwrap(), 0x1234_5678, "bitstream must stay in sync");
+
+        let mut w = MsgWriter::new(16_384);
+        for _ in 0..(BIG_INFO_STRING + 10) {
+            w.write_byte(b'b').unwrap();
+        }
+        w.write_byte(0).unwrap();
+        w.write_short(-77).unwrap();
+        let bytes = w.into_bytes();
+        let mut r = MsgReader::new(&bytes);
+        assert_eq!(r.read_big_string().unwrap().len(), BIG_INFO_STRING - 1);
+        assert_eq!(r.read_short().unwrap(), -77);
+    }
+
+    #[test]
+    fn write_string_stops_at_embedded_nul() {
+        let mut w = MsgWriter::new(256);
+        w.write_string("abc\0def").unwrap();
+        w.write_long(99).unwrap();
+        let bytes = w.into_bytes();
+        let mut r = MsgReader::new(&bytes);
+        assert_eq!(r.read_string().unwrap(), "abc");
+        assert_eq!(r.read_long().unwrap(), 99);
+    }
+
+    #[test]
+    fn read_data_with_huge_len_fails_without_huge_allocation() {
+        let bytes = [0u8; 4];
+        let mut r = MsgReader::new(&bytes);
+        assert!(r.read_data(usize::MAX).is_err());
     }
 
     #[test]

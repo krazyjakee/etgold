@@ -252,7 +252,9 @@ impl Netchan {
             return Ok(None);
         }
 
-        self.dropped = sequence - (self.incoming_sequence + 1);
+        // `sequence > incoming_sequence` here; wrapping arithmetic keeps a hostile or
+        // externally-set `incoming_sequence` near the `i32` limits from panicking.
+        self.dropped = sequence.wrapping_sub(self.incoming_sequence.wrapping_add(1));
 
         if fragmented {
             if sequence != self.fragment_sequence {
@@ -306,13 +308,16 @@ impl Netchan {
 /// `message_acknowledge`, `reliable_acknowledge`).
 ///
 /// XORs bytes from [`CL_ENCODE_START`] (`12`) through the end of `payload` using
-/// `challenge ^ server_id ^ message_acknowledge` mixed with `server_command`.
+/// `challenge ^ server_id ^ message_acknowledge` mixed with `server_command`. Command bytes are
+/// sanitized exactly like the server's `SV_Netchan_Decode` (`'%'` and, when
+/// `strip_high_ascii`, bytes `> 127` become `'.'`) so both ends derive the same key stream.
 pub fn netchan_encode(
     payload: &mut [u8],
     challenge: i32,
     server_id: i32,
     message_acknowledge: i32,
     server_command: &str,
+    strip_high_ascii: bool,
 ) {
     if payload.len() <= CL_ENCODE_START {
         return;
@@ -331,7 +336,8 @@ pub fn netchan_encode(
             if index >= cmd_bytes.len() {
                 index = 0;
             }
-            key ^= cmd_bytes[index].wrapping_shl((i & 1) as u32);
+            let safe = sanitize_net_byte(cmd_bytes[index], strip_high_ascii);
+            key ^= safe.wrapping_shl((i & 1) as u32);
             index += 1;
         }
         *byte ^= key;
@@ -344,6 +350,7 @@ pub fn netchan_encode(
 pub fn netchan_encode_from_header<'a, F>(
     payload: &mut [u8],
     challenge: i32,
+    strip_high_ascii: bool,
     lookup_server_command: F,
 ) -> Result<(), NetError>
 where
@@ -360,7 +367,14 @@ where
         (sid, msg_ack, rel_ack)
     };
     let cmd = lookup_server_command(reliable_acknowledge);
-    netchan_encode(payload, challenge, server_id, message_acknowledge, cmd);
+    netchan_encode(
+        payload,
+        challenge,
+        server_id,
+        message_acknowledge,
+        cmd,
+        strip_high_ascii,
+    );
     Ok(())
 }
 
@@ -443,12 +457,26 @@ mod tests {
         assert!(original.len() > CL_ENCODE_START);
 
         let mut buf = original.clone();
-        netchan_encode(&mut buf, 0x1357_2468, 42, 7, "cs 0 \"\\mapname\\oasis\"");
+        netchan_encode(
+            &mut buf,
+            0x1357_2468,
+            42,
+            7,
+            "cs 0 \"\\mapname\\oasis\"",
+            false,
+        );
         assert_eq!(&buf[..CL_ENCODE_START], &original[..CL_ENCODE_START]);
         assert_ne!(&buf[CL_ENCODE_START..], &original[CL_ENCODE_START..]);
 
         // XOR is self-inverse with identical inputs.
-        netchan_encode(&mut buf, 0x1357_2468, 42, 7, "cs 0 \"\\mapname\\oasis\"");
+        netchan_encode(
+            &mut buf,
+            0x1357_2468,
+            42,
+            7,
+            "cs 0 \"\\mapname\\oasis\"",
+            false,
+        );
         assert_eq!(buf, original);
 
         // Server->Client decode roundtrip (starts at CL_DECODE_START = 4).
@@ -458,6 +486,52 @@ mod tests {
         assert_ne!(&sv_buf[CL_DECODE_START..], &original[CL_DECODE_START..]);
         netchan_decode(&mut sv_buf, 0x1357_2468, 19, "team r 1 8", false);
         assert_eq!(sv_buf, original);
+    }
+
+    #[test]
+    fn encode_sanitizes_percent_and_high_ascii_like_sv_netchan_decode() {
+        let mut msg = MsgWriter::new(256);
+        msg.write_long(42).unwrap();
+        msg.write_long(7).unwrap();
+        msg.write_long(3).unwrap();
+        msg.write_string("cp 42 111 222 333 some more bytes")
+            .unwrap();
+        let original = msg.into_bytes();
+
+        // '%' is always replaced with '.', on both protocol profiles.
+        let mut a = original.clone();
+        netchan_encode(&mut a, 99, 42, 7, "say 100%", false);
+        let mut b = original.clone();
+        netchan_encode(&mut b, 99, 42, 7, "say 100.", false);
+        assert_eq!(a, b);
+
+        // High-ASCII bytes are replaced only when `strip_high_ascii` (vanilla 2.60b).
+        let high = "say caf\u{e9}";
+        let mut c = original.clone();
+        netchan_encode(&mut c, 99, 42, 7, high, true);
+        let mut d = original.clone();
+        netchan_encode(&mut d, 99, 42, 7, "say caf..", true);
+        assert_eq!(c, d);
+        let mut e = original.clone();
+        netchan_encode(&mut e, 99, 42, 7, high, false);
+        assert_ne!(c, e);
+
+        // The header variant forwards the flag.
+        let mut f = original.clone();
+        netchan_encode_from_header(&mut f, 99, true, |_| high).unwrap();
+        assert_eq!(f, c);
+    }
+
+    #[test]
+    fn dropped_count_does_not_overflow_at_sequence_limits() {
+        let mut chan = Netchan::new_client(1);
+        chan.incoming_sequence = i32::MIN;
+        let mut pkt = 5u32.to_le_bytes().to_vec();
+        pkt.push(0);
+        let res = chan.process(&pkt).unwrap().unwrap();
+        assert_eq!(res.sequence, 5);
+        chan.incoming_sequence = i32::MAX;
+        assert!(chan.process(&pkt).unwrap().is_none());
     }
 
     #[test]

@@ -81,15 +81,15 @@ fn fuzz_netchan(payload: &[u8]) {
         assert_eq!(buf, body, "netchan_decode must be an exact XOR involution");
 
         let mut enc_buf = body.to_vec();
-        netchan_encode(&mut enc_buf, challenge, seq, seq.wrapping_add(1), "cs 0 \"\"");
-        netchan_encode(&mut enc_buf, challenge, seq, seq.wrapping_add(1), "cs 0 \"\"");
+        netchan_encode(&mut enc_buf, challenge, seq, seq.wrapping_add(1), "cs 0 \"\"", false);
+        netchan_encode(&mut enc_buf, challenge, seq, seq.wrapping_add(1), "cs 0 \"\"", false);
         assert_eq!(enc_buf, body, "netchan_encode must be an exact XOR involution");
 
         let mut hdr_dec = body.to_vec();
         let _ = netchan_decode_from_header(&mut hdr_dec, challenge, seq, true, |_| "score");
 
         let mut hdr_enc = body.to_vec();
-        let _ = netchan_encode_from_header(&mut hdr_enc, challenge, |_| "print \"hi\"");
+        let _ = netchan_encode_from_header(&mut hdr_enc, challenge, false, |_| "print \"hi\"");
     }
 }
 

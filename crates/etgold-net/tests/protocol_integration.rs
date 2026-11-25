@@ -134,7 +134,7 @@ fn golden_protocol_field_counts_and_oob_packets() {
     ui.set("challenge", "424242").unwrap();
     ui.set("qport", "27961").unwrap();
     ui.set("name", "Tester").unwrap();
-    let connect = build_connect_packet(&ui);
+    let connect = build_connect_packet(&ui).unwrap();
     assert_eq!(parse_connect_packet(&connect).unwrap(), ui);
 }
 
@@ -307,7 +307,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
     let mut cp_pkt = sv_netchan.process(&sbuf[..n]).unwrap().unwrap();
     assert!(cp_pkt.payload.len() > CL_ENCODE_START);
     // Descramble client payload using server_id, message_ack (gs_seq), and server_commands[1] ("").
-    netchan_encode(&mut cp_pkt.payload, challenge, server_id, gs_seq, "");
+    netchan_encode(&mut cp_pkt.payload, challenge, server_id, gs_seq, "", false);
     let mut cr = MsgReader::new(&cp_pkt.payload);
     assert_eq!(cr.read_long().unwrap(), server_id);
     assert_eq!(cr.read_long().unwrap(), gs_seq);
@@ -525,6 +525,7 @@ fn synthetic_full_protocol84_handshake_gamestate_snapshots_usercmd_and_download(
         server_id,
         snap2_seq,
         server_cmd_2,
+        false,
     );
 
     let mut mr = MsgReader::new(&mv_pkt.payload);

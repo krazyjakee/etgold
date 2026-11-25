@@ -198,7 +198,7 @@ impl ServerClock {
     /// `cl.serverTimeDelta - cl.baselineDelta` (`cl_showTimeDelta` drift column).
     #[must_use]
     pub fn drift(&self) -> i32 {
-        self.server_time_delta - self.baseline_delta
+        self.server_time_delta.saturating_sub(self.baseline_delta)
     }
 
     /// Latest `cl.serverTime`.
@@ -268,7 +268,8 @@ impl ServerClock {
             .config
             .time_nudge
             .clamp(-CL_TIMENUDGE_LIMIT, CL_TIMENUDGE_LIMIT);
-        self.server_time = realtime + self.server_time_delta - tn;
+        self.server_time =
+            saturate_i32(i64::from(realtime) + i64::from(self.server_time_delta) - i64::from(tn));
         // Time never flows backwards, even if serverTimeDelta or cl_timeNudge changed.
         if self.server_time < self.old_server_time {
             self.server_time = self.old_server_time;
@@ -276,7 +277,10 @@ impl ServerClock {
         self.old_server_time = self.server_time;
 
         let margin = self.config.extrapolation_margin;
-        let spare_time = self.snap_server_time - (realtime + self.server_time_delta);
+        let spare_time = saturate_i32(
+            i64::from(self.snap_server_time)
+                - (i64::from(realtime) + i64::from(self.server_time_delta)),
+        );
         let extrapolating = spare_time <= margin;
         if extrapolating {
             self.extrapolated_snapshot = true;
@@ -329,7 +333,8 @@ impl ServerClock {
             return false;
         }
         self.active = true;
-        self.server_time_delta = self.snap_server_time - realtime;
+        self.server_time_delta =
+            saturate_i32(i64::from(self.snap_server_time) - i64::from(realtime));
         self.baseline_delta = self.server_time_delta;
         self.old_server_time = self.snap_server_time;
         true
@@ -344,8 +349,11 @@ impl ServerClock {
     ) -> (TimeDeltaAdjustment, i32) {
         self.new_snapshots = false;
 
-        let new_delta = self.snap_server_time - realtime;
-        let delta_delta = (new_delta - self.server_time_delta).abs();
+        // Server times are untrusted wire values: widen to i64 so crafted extremes
+        // (`i32::MIN` / `i32::MAX`) can neither panic nor wrap.
+        let new_delta = saturate_i32(i64::from(self.snap_server_time) - i64::from(realtime));
+        let delta_delta =
+            saturate_i32((i64::from(new_delta) - i64::from(self.server_time_delta)).abs());
 
         let adj = if delta_delta > RESET_TIME {
             self.server_time_delta = new_delta;
@@ -354,28 +362,33 @@ impl ServerClock {
             self.server_time = self.snap_server_time;
             TimeDeltaAdjustment::Reset
         } else if delta_delta > HALVE_TIME {
-            self.server_time_delta = (self.server_time_delta + new_delta) >> 1;
+            self.server_time_delta =
+                saturate_i32((i64::from(self.server_time_delta) + i64::from(new_delta)) >> 1);
             TimeDeltaAdjustment::Halve
         } else if timescale == 0.0 || timescale == 1.0 {
             if self.extrapolated_snapshot {
                 self.extrapolated_snapshot = false;
-                self.server_time_delta -= 2;
+                self.server_time_delta = self.server_time_delta.saturating_sub(2);
                 self.cgame_flags |= MASK_CGAMEFLAGS_SERVERTIMEDELTA_BACKWARD;
                 TimeDeltaAdjustment::Backward
             } else {
                 let sv_old_frame_time = self.sv_frame_time;
-                self.sv_frame_time = self.snap_server_time - self.prev_snap_server_time;
+                self.sv_frame_time = saturate_i32(
+                    i64::from(self.snap_server_time) - i64::from(self.prev_snap_server_time),
+                );
                 if self.threshold == -1
                     || self.sv_frame_time != sv_old_frame_time
                     || self.cl_frame_time != frame_msec
                 {
                     self.threshold = self.find_increment_threshold(frame_msec);
                 }
-                let spare_time = self.snap_server_time
-                    - (realtime + self.server_time_delta)
-                    - self.config.extrapolation_margin;
+                let spare_time = saturate_i32(
+                    i64::from(self.snap_server_time)
+                        - (i64::from(realtime) + i64::from(self.server_time_delta))
+                        - i64::from(self.config.extrapolation_margin),
+                );
                 if spare_time > self.threshold {
-                    self.server_time_delta += 1;
+                    self.server_time_delta = self.server_time_delta.saturating_add(1);
                     self.cgame_flags |= MASK_CGAMEFLAGS_SERVERTIMEDELTA_FORWARD;
                     TimeDeltaAdjustment::Forward
                 } else {
@@ -390,6 +403,11 @@ impl ServerClock {
 
     /// `CL_FindIncrementThreshold`: worst client over-run across one LCM period of client and
     /// server frame times, so `+1` steps never eat into `cl_extrapolationMargin`.
+    ///
+    /// The C loop takes `min((k * cl / sv) * sv - k * cl) = -max((k * cl) % sv)` over one LCM
+    /// period; the multiples of `cl` modulo `sv` cover every multiple of `gcd(cl, sv)` below
+    /// `sv`, so the result is the closed form `sv - gcd(cl, sv)`. Computing it in O(1) keeps a
+    /// hostile `sv_frame_time` (two snapshots ~1e9 ms apart) from hanging the main thread.
     fn find_increment_threshold(&mut self, frame_msec: i32) -> i32 {
         self.cl_frame_time = frame_msec;
         let cl = self.cl_frame_time;
@@ -397,15 +415,7 @@ impl ServerClock {
         if cl <= 0 || sv <= 0 {
             return 0;
         }
-        let lcm = i64::from(cl) / i64::from(gcd(cl, sv)) * i64::from(sv);
-        let mut min = 0i64;
-        let mut cl_time = 0i64;
-        while cl_time <= lcm {
-            let sv_time = (cl_time / i64::from(sv)) * i64::from(sv);
-            min = min.min(sv_time - cl_time);
-            cl_time += i64::from(cl);
-        }
-        min.unsigned_abs() as i32
+        sv - gcd(cl, sv)
     }
 
     /// Replace the cgame-owned flag bits (`CL_SetUserCmdValue` `flags`/`mask`).
@@ -432,6 +442,11 @@ impl ServerClock {
         cmd.flags = (cmd.flags & !MASK_CGAMEFLAGS_SERVERTIMEDELTA) | self.cgame_flags;
         self.cgame_flags &= !MASK_CGAMEFLAGS_SERVERTIMEDELTA;
     }
+}
+
+/// Clamp a widened intermediate back into `i32` range.
+fn saturate_i32(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
 fn gcd(mut a: i32, mut b: i32) -> i32 {
@@ -671,6 +686,83 @@ mod tests {
         ] {
             clock.sv_frame_time = sv;
             assert_eq!(clock.find_increment_threshold(cl), want, "sv {sv} cl {cl}");
+        }
+    }
+
+    /// Brute-force port of the C loop, used to cross-check the closed form.
+    fn c_find_increment_threshold(cl: i32, sv: i32) -> i32 {
+        if cl <= 0 || sv <= 0 {
+            return 0;
+        }
+        let lcm = i64::from(cl) / i64::from(gcd(cl, sv)) * i64::from(sv);
+        let mut min = 0i64;
+        let mut cl_time = 0i64;
+        while cl_time <= lcm {
+            let sv_time = (cl_time / i64::from(sv)) * i64::from(sv);
+            min = min.min(sv_time - cl_time);
+            cl_time += i64::from(cl);
+        }
+        min.unsigned_abs() as i32
+    }
+
+    #[test]
+    fn increment_threshold_closed_form_matches_c_loop() {
+        let mut clock = ServerClock::default();
+        for sv in 1..=120 {
+            for cl in 1..=60 {
+                clock.sv_frame_time = sv;
+                assert_eq!(
+                    clock.find_increment_threshold(cl),
+                    c_find_increment_threshold(cl, sv),
+                    "sv {sv} cl {cl}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn huge_server_frame_time_is_constant_time() {
+        // Regression for #174: two snapshots ~1e9 ms apart used to spin ~1e9 iterations.
+        let mut clock = ServerClock::default();
+        clock.sv_frame_time = 1_000_000_007;
+        assert_eq!(clock.find_increment_threshold(16), 1_000_000_006);
+        clock.sv_frame_time = i32::MAX;
+        assert_eq!(clock.find_increment_threshold(i32::MAX), 0);
+
+        let mut clock = ServerClock::default();
+        clock.on_snapshot(1000, 0);
+        clock.set_cgame_time(0, 16, 1.0).unwrap(); // first snapshot, delta 1000
+        clock.on_snapshot(1050, 0);
+        let f = clock.set_cgame_time(10, 16, 1.0).unwrap().unwrap();
+        assert_eq!(f.adjustment, Some(TimeDeltaAdjustment::Backward));
+        // Two snapshots in one poll: a hostile far-past one, then a plausible one.
+        clock.on_snapshot(-1_000_000_000, 0);
+        clock.on_snapshot(1100, 0);
+        let start = std::time::Instant::now();
+        let f = clock.set_cgame_time(60, 16, 1.0).unwrap().unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(f.adjustment, Some(TimeDeltaAdjustment::None));
+        // sv_frame_time = 1_000_001_100, gcd(16, sv) = 4.
+        assert_eq!(clock.increment_threshold(), 1_000_001_096);
+    }
+
+    #[test]
+    fn extreme_snapshot_times_do_not_overflow() {
+        // Regression for #174: untrusted `i32::MIN` / `i32::MAX` server times.
+        for (first, second, realtime) in [
+            (i32::MAX, i32::MAX, i32::MIN),
+            (i32::MIN, i32::MAX, i32::MAX),
+            (i32::MAX, i32::MIN, 0),
+            (0, i32::MAX, i32::MIN),
+        ] {
+            let mut clock = ServerClock::default();
+            clock.on_snapshot(first, 0);
+            let _ = clock.set_cgame_time(realtime, 16, 1.0);
+            clock.on_snapshot(second, 0);
+            let _ = clock.set_cgame_time(realtime.wrapping_add(16), 16, 1.0);
+            clock.on_snapshot(second, 0);
+            let _ = clock.set_cgame_time(i32::MAX, 16, 1.0);
+            let _ = clock.drift();
         }
     }
 

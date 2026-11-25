@@ -574,6 +574,7 @@ pub fn parse_packet_entities(
     };
 
     let mut old_num = next_old_num(old_index);
+    let mut last_new_num = -1i32;
 
     loop {
         let new_num = reader.read_bits(GENTITYNUM_BITS)?;
@@ -583,6 +584,19 @@ pub fn parse_packet_entities(
         if reader.is_eof() {
             return Err(NetError::UnexpectedEof(
                 "parse_packet_entities: end of message",
+            ));
+        }
+        // Servers emit entity numbers strictly ascending; repeats or reordering would let a
+        // hostile packet amplify memory (thousands of 12-bit records) and break the merge.
+        if new_num <= last_new_num {
+            return Err(NetError::Protocol(format!(
+                "parse_packet_entities: entity {new_num} not after {last_new_num}"
+            )));
+        }
+        last_new_num = new_num;
+        if out.len() >= MAX_GENTITIES {
+            return Err(NetError::Protocol(
+                "parse_packet_entities: too many entities".to_owned(),
             ));
         }
 
@@ -730,4 +744,50 @@ pub fn write_snapshot(
 
     writer.write_bits(ENTITYNUM_NONE, GENTITYNUM_BITS)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entity_stream(numbers: &[i32]) -> Vec<u8> {
+        let mut w = MsgWriter::new(MAX_MSGLEN);
+        let base = EntityState::default();
+        for &number in numbers {
+            let to = EntityState {
+                number,
+                ..EntityState::default()
+            };
+            write_delta_entity(&mut w, &base, Some(&to), true, ProtocolProfile::EtLegacy)
+                .unwrap();
+        }
+        w.write_bits(ENTITYNUM_NONE, GENTITYNUM_BITS).unwrap();
+        w.write_long(0).unwrap(); // trailing data so the stream is not at EOF
+        w.into_bytes()
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Vec<EntityState>, NetError> {
+        let mut r = MsgReader::new(bytes);
+        parse_packet_entities(&mut r, None, &BTreeMap::new(), ProtocolProfile::EtLegacy)
+    }
+
+    #[test]
+    fn packet_entities_accept_ascending_numbers() {
+        let ents = parse(&entity_stream(&[0, 5, 1022])).unwrap();
+        let nums: Vec<i32> = ents.iter().map(|e| e.number).collect();
+        assert_eq!(nums, vec![0, 5, 1022]);
+    }
+
+    #[test]
+    fn packet_entities_reject_duplicate_or_descending_numbers() {
+        // Regression for #179: repeated `new_num = 0` records amplified memory.
+        assert!(matches!(
+            parse(&entity_stream(&[0, 0, 0, 0])),
+            Err(NetError::Protocol(_))
+        ));
+        assert!(matches!(
+            parse(&entity_stream(&[7, 3])),
+            Err(NetError::Protocol(_))
+        ));
+    }
 }
