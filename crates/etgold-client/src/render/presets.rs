@@ -7,7 +7,9 @@ use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityL
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
 use bevy::prelude::*;
 
+use super::image_quality::{BrightnessSettings, RenderCvarState};
 use super::lighting::{MapPointLight, MapSunLight};
+use super::sky::SkyPortalCamera;
 
 /// Selectable visual quality presets for ETGold's hybrid renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
@@ -242,24 +244,57 @@ pub fn apply_preset_to_camera(entity_commands: &mut EntityCommands<'_>, profile:
     }
 }
 
+/// Applies the live `r_gamma` / `r_intensity` brightness grading (#64) to a camera after its
+/// preset. Classic (SDR, `Tonemapping::None`) cameras switch to HDR + `Tonemapping::Linear`
+/// while grading is non-neutral, because Bevy only applies sectional colour grading in the
+/// tonemapping post pass.
+pub fn apply_brightness_to_camera(
+    entity_commands: &mut EntityCommands<'_>,
+    profile: &PresetProfile,
+    brightness: &BrightnessSettings,
+) {
+    entity_commands.insert(brightness.color_grading());
+    if !profile.hdr_enabled && !brightness.is_neutral_grading() {
+        entity_commands.insert((Hdr, Tonemapping::Linear));
+    }
+}
+
 /// Live-apply system synchronizing [`RenderSettings`] changes to cameras, shadows,
 /// ambient lighting, and atmospheric point lights without restarting.
+#[allow(clippy::too_many_arguments)]
 pub fn apply_render_settings_system(
     mut commands: Commands,
     settings: Res<RenderSettings>,
+    cvars: Option<Res<RenderCvarState>>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
-    cameras: Query<(Entity, Ref<Camera3d>)>,
+    cameras: Query<(Entity, Ref<Camera3d>), Without<SkyPortalCamera>>,
     mut sun_lights: Query<(&mut DirectionalLight, &MapSunLight)>,
     mut point_lights: Query<(&MapPointLight, &mut Visibility)>,
 ) {
     let settings_changed = settings.is_changed();
+    let brightness = cvars
+        .as_ref()
+        .map_or_else(BrightnessSettings::default, |c| c.brightness);
+    let brightness_changed = cvars.as_ref().is_some_and(|c| c.is_changed());
     let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
-    if !settings_changed && !has_new_camera {
+    if !settings_changed && !has_new_camera && !brightness_changed {
         return;
     }
 
     let profile = settings.profile();
+
+    if brightness_changed && !settings_changed {
+        // Brightness only: re-apply preset + grading so Classic can toggle HDR cleanly.
+        for (cam_entity, _) in &cameras {
+            let mut ec = commands.entity(cam_entity);
+            apply_preset_to_camera(&mut ec, &profile);
+            apply_brightness_to_camera(&mut ec, &profile, &brightness);
+        }
+        if !has_new_camera {
+            return;
+        }
+    }
 
     if settings_changed {
         ambient.brightness = profile.ambient_brightness;
@@ -285,6 +320,7 @@ pub fn apply_render_settings_system(
         for (cam_entity, _) in &cameras {
             let mut ec = commands.entity(cam_entity);
             apply_preset_to_camera(&mut ec, &profile);
+            apply_brightness_to_camera(&mut ec, &profile, &brightness);
         }
 
         tracing::info!(
@@ -301,6 +337,7 @@ pub fn apply_render_settings_system(
             if cam_ref.is_added() {
                 let mut ec = commands.entity(cam_entity);
                 apply_preset_to_camera(&mut ec, &profile);
+                apply_brightness_to_camera(&mut ec, &profile, &brightness);
             }
         }
     }

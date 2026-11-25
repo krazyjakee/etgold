@@ -206,6 +206,9 @@ impl ShaderLibrary {
             sun_light: None,
             fog_parms: None,
             sky_fog: None,
+            fog_vars: None,
+            water_fog_vars: None,
+            distance_cull: None,
             base_shader: None,
             deform_vertexes: Vec::new(),
             polygon_offset: false,
@@ -264,6 +267,15 @@ fn inherit_from_base(derived: &mut ShaderDef, base: &ShaderDef) {
     }
     if derived.sky_fog.is_none() {
         derived.sky_fog = base.sky_fog;
+    }
+    if derived.fog_vars.is_none() {
+        derived.fog_vars = base.fog_vars;
+    }
+    if derived.water_fog_vars.is_none() {
+        derived.water_fog_vars = base.water_fog_vars;
+    }
+    if derived.distance_cull.is_none() {
+        derived.distance_cull = base.distance_cull;
     }
     if derived.editor_image.is_none() {
         derived.editor_image.clone_from(&base.editor_image);

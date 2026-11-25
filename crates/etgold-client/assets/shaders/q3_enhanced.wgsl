@@ -52,6 +52,8 @@ struct Q3EnhancedUniform {
     base_color_mod: vec4<f32>,
     // x = ET unit light scale (lightmap exposure), y = active layer count
     light_params: vec4<f32>,
+    // distanceCull: x = outer, y = 1 / (outer - inner), z = alpha threshold
+    fade_params: vec4<f32>,
     layers: array<Q3StageLayer, 3>,
 };
 
@@ -80,6 +82,7 @@ const Q3_FLAG_BASE_ALPHA_VERTEX: u32 = 1u << 8u;
 const Q3_FLAG_BASE_TCGEN_ENV: u32 = 1u << 9u;
 const Q3_FLAG_FULLBRIGHT: u32 = 1u << 10u;
 const Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX: u32 = 1u << 11u;
+const Q3_FLAG_DISTANCE_CULL: u32 = 1u << 12u;
 
 const Q3_LAYER_ACTIVE: u32 = 1u << 0u;
 const Q3_LAYER_RGB_VERTEX: u32 = 1u << 1u;
@@ -332,6 +335,18 @@ fn fragment(
     }
     if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
         base.a *= 1.0 - vcol.a;
+    }
+    // `distanceCull` foliage fade (ET `RB_SurfaceFoliage`): alpha from view depth, with the
+    // per-instance radix thinning factor carried in UV_1.x; culled below the threshold.
+    if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
+        let view_forward = -normalize(view.world_from_view[2].xyz);
+        let radix = max(uv_lm.x, 1.0);
+        let z = dot(in.world_position.xyz - view.world_position, view_forward) * radix;
+        let fade = (q3.fade_params.x - z) * q3.fade_params.y;
+        if fade < q3.fade_params.z {
+            discard;
+        }
+        base.a *= min(fade, 1.0);
     }
     if (q3.flags & Q3_FLAG_IS_EMISSIVE) != 0u {
         pbr_input.material.emissive = vec4<f32>(

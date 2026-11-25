@@ -1,0 +1,890 @@
+//! W:ET skies (#38) and sky portals (#66).
+//!
+//! - [`SkyMaterial`] (`q3_sky.wgsl`) renders the map's sky shader analytically from the view
+//!   direction: `skyParms` farbox (6 faces packed into a 3×2 atlas), curved cloud-dome stages
+//!   with their `tcMod scale/scroll/transform`, `blendFunc` and `rgbGen`, `skyfogvars` fog and
+//!   `r_fastsky`. A huge inward-facing cube follows the camera, so world geometry always
+//!   occludes it; sky BSP faces stay skipped exactly like ET's sky-clipped polygons.
+//! - Sky portals: a `props_skyportal` entity (offline) or `CS_SKYBOXORG` (server) enables a
+//!   [`SkyPortalCamera`] rendering the portal scene from the portal origin with the main view's
+//!   rotation into an HDR image, which the main sky samples in screen space.
+//!
+//! Bridge API (#41): the [`SkyPortalState`] resource —
+//! [`SkyPortalState::set_from_configstring`] for `CS_SKYBOXORG` (= 19), and
+//! [`SkyPortalState::clear_server`] on disconnect.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
+use bevy::camera::{Hdr, RenderTarget};
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::prelude::*;
+use bevy::render::render_resource::{AsBindGroup, ShaderType, TextureFormat};
+use bevy::shader::ShaderRef;
+use bevy::window::PrimaryWindow;
+use etgold_bsp::{BspEntity, BspMap};
+use etgold_shader::sky::{SKYBOX_SUFFIXES, skybox_atlas_cell, skybox_face_paths};
+use etgold_shader::{MapSource, ShaderDef, ShaderLibrary, ShaderStage};
+use etgold_vfs::Vfs;
+use image::RgbaImage;
+
+use super::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache, decode_rgba_from_vfs};
+use super::coords::et_to_bevy_pos;
+use super::image_quality::{RenderCvarState, TextureLoadFlags, build_texture_image};
+use super::lighting::MapEntity;
+use super::material::{
+    Q3_LAYER_ACTIVE, Q3StageLayerUniform, build_stage_layer, stage_color_mod,
+};
+
+/// Stable handle of the embedded `q3_sky.wgsl` shader.
+pub const Q3_SKY_SHADER_HANDLE: Handle<Shader> =
+    uuid_handle!("e7601d00-93a1-4b22-8f64-000000001102");
+
+/// Embedded sky shader source (WESL).
+pub const Q3_SKY_SHADER_SOURCE: &str = include_str!("../../assets/shaders/q3_sky.wgsl");
+
+/// Number of sky shader stages composited on the cloud dome.
+pub const SKY_MAX_LAYERS: usize = 3;
+/// Sky flag: a farbox atlas is bound.
+pub const SKY_FLAG_FARBOX: u32 = 1 << 0;
+/// Sky flag: show the sky-portal render instead of the sky.
+pub const SKY_FLAG_PORTAL: u32 = 1 << 1;
+/// Sky flag: `r_fastsky` flat colour.
+pub const SKY_FLAG_FAST: u32 = 1 << 2;
+/// Sky flag: `skyfogvars` fog.
+pub const SKY_FLAG_FOG: u32 = 1 << 3;
+
+/// Render layer of the main view's sky (seen only by non-portal cameras).
+pub const SKY_MAIN_LAYER: usize = 21;
+/// Render layer of the portal scene's sky (seen only by the portal camera).
+pub const SKY_PORTAL_LAYER: usize = 22;
+
+/// Half extent of the camera-following sky cube (inside the infinite reverse-Z frustum and
+/// beyond any stock map's playable distance).
+pub const SKY_CUBE_HALF_EXTENT: f32 = 24_000.0;
+
+/// Largest farbox face edge kept in the atlas.
+const MAX_FARBOX_FACE: u32 = 1024;
+
+/// GPU parameters of [`SkyMaterial`] (mirrors `SkyUniform` in `q3_sky.wgsl`).
+#[derive(Clone, Copy, Debug, Reflect, ShaderType)]
+pub struct SkyUniform {
+    /// `x` = time (s), `y` = cloud height, `z` = farbox texel inset, `w` = layer count.
+    pub params: Vec4,
+    /// `rgb` = `skyfogvars` / fast-sky colour (linear), `a` = `skyfogvars` density.
+    pub fog: Vec4,
+    /// `SKY_FLAG_*`.
+    pub flags: u32,
+    /// Padding.
+    pub _pad0: u32,
+    /// Padding.
+    pub _pad1: u32,
+    /// Padding.
+    pub _pad2: u32,
+    /// Cloud-dome stage layers.
+    pub layers: [Q3StageLayerUniform; SKY_MAX_LAYERS],
+}
+
+impl Default for SkyUniform {
+    fn default() -> Self {
+        Self {
+            params: Vec4::new(0.0, 128.0, 0.0, 0.0),
+            fog: Vec4::ZERO,
+            flags: 0,
+            _pad0: 0,
+            _pad1: 0,
+            _pad2: 0,
+            layers: [Q3StageLayerUniform::default(); SKY_MAX_LAYERS],
+        }
+    }
+}
+
+/// Material drawing a W:ET sky shader (see module docs).
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct SkyMaterial {
+    /// Sky parameters.
+    #[uniform(0)]
+    pub params: SkyUniform,
+    /// 3×2 farbox atlas (`_rt _bk _lf` / `_ft _up _dn`).
+    #[texture(1)]
+    #[sampler(2)]
+    pub farbox: Option<Handle<Image>>,
+    /// Cloud stage 0 texture.
+    #[texture(3)]
+    #[sampler(4)]
+    pub layer0: Option<Handle<Image>>,
+    /// Cloud stage 1 texture.
+    #[texture(5)]
+    #[sampler(6)]
+    pub layer1: Option<Handle<Image>>,
+    /// Cloud stage 2 texture.
+    #[texture(7)]
+    #[sampler(8)]
+    pub layer2: Option<Handle<Image>>,
+    /// Sky-portal camera render (portal mode only).
+    #[texture(9)]
+    #[sampler(10)]
+    pub portal: Option<Handle<Image>>,
+}
+
+impl Material for SkyMaterial {
+    fn fragment_shader() -> ShaderRef {
+        Q3_SKY_SHADER_HANDLE.into()
+    }
+
+    // The sky must never write depth in a prepass (it would occlude the world) nor cast
+    // shadows.
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
+/// Picks the map's sky shader: the sky shader used by the most worldspawn faces.
+#[must_use]
+pub fn select_sky_shader(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<ShaderDef> {
+    const SURF_SKY: i32 = 0x4;
+    let mut counts: HashMap<usize, usize> = HashMap::new();
+    for face in &bsp.faces {
+        if let Ok(idx) = usize::try_from(face.shader_num) {
+            *counts.entry(idx).or_default() += 1;
+        }
+    }
+    let mut best: Option<(usize, ShaderDef)> = None;
+    for (idx, bsp_shader) in bsp.shaders.iter().enumerate() {
+        let def = shaders.get_or_default(&bsp_shader.name);
+        let is_sky = def.sky_parms.is_some()
+            || (def.is_sky() && !def.stages.is_empty())
+            || ((bsp_shader.surface_flags & SURF_SKY) != 0 && shaders.get(&bsp_shader.name).is_some());
+        if !is_sky || (def.is_nodraw() && def.sky_parms.is_none()) {
+            continue;
+        }
+        let n = counts.get(&idx).copied().unwrap_or(0);
+        if best.as_ref().is_none_or(|(c, _)| n > *c) {
+            best = Some((n, def));
+        }
+    }
+    best.map(|(_, def)| def)
+}
+
+/// Visible cloud-dome stages of a sky shader (texture stages, in draw order).
+#[must_use]
+pub fn sky_cloud_stages(def: &ShaderDef) -> Vec<&ShaderStage> {
+    def.stages
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.map,
+                Some(MapSource::Map(_) | MapSource::ClampMap(_) | MapSource::AnimMap { .. })
+            )
+        })
+        .take(SKY_MAX_LAYERS)
+        .collect()
+}
+
+/// Builds the [`SkyUniform`] of a sky shader (time 0, no portal / fast flags).
+#[must_use]
+pub fn sky_uniform_for_shader(def: &ShaderDef, has_farbox: bool) -> SkyUniform {
+    let mut u = SkyUniform::default();
+    if let Some(parms) = &def.sky_parms {
+        u.params.y = parms.cloud_height;
+    }
+    let stages = sky_cloud_stages(def);
+    for (slot, stage) in u.layers.iter_mut().zip(stages.iter()) {
+        *slot = build_stage_layer(stage, 0.0);
+    }
+    u.params.w = stages.len() as f32;
+    if has_farbox {
+        u.flags |= SKY_FLAG_FARBOX;
+    }
+    if let Some(fog) = def.sky_fog {
+        let c = Color::srgb(fog.color.x, fog.color.y, fog.color.z).to_linear();
+        u.fog = Vec4::new(c.red, c.green, c.blue, fog.density.clamp(0.0, 1.0));
+        u.flags |= SKY_FLAG_FOG;
+    }
+    u
+}
+
+/// Packs six farbox faces (in [`SKYBOX_SUFFIXES`] order) into a 3×2 atlas of square cells.
+/// Missing faces are left black; returns `None` if every face is missing.
+#[must_use]
+pub fn build_farbox_atlas(faces: &[Option<RgbaImage>; 6]) -> Option<RgbaImage> {
+    let cell = faces
+        .iter()
+        .flatten()
+        .map(|f| f.width().max(f.height()))
+        .max()?
+        .clamp(1, MAX_FARBOX_FACE);
+    let mut atlas = RgbaImage::from_pixel(cell * 3, cell * 2, image::Rgba([0, 0, 0, 255]));
+    for (idx, face) in faces.iter().enumerate() {
+        let Some(face) = face else {
+            continue;
+        };
+        let resized;
+        let src = if face.width() == cell && face.height() == cell {
+            face
+        } else {
+            resized =
+                image::imageops::resize(face, cell, cell, image::imageops::FilterType::Triangle);
+            &resized
+        };
+        let (col, row) = skybox_atlas_cell(idx);
+        image::imageops::replace(&mut atlas, src, i64::from(col * cell), i64::from(row * cell));
+    }
+    Some(atlas)
+}
+
+/// An inward-facing cube mesh (front faces visible from inside), half extent `1`.
+#[must_use]
+pub fn inward_cube_mesh() -> Mesh {
+    // (outward normal, u, v) with u × v = -normal so corners wind CCW seen from inside.
+    let faces = [
+        (Vec3::X, Vec3::Z, Vec3::Y),
+        (Vec3::NEG_X, Vec3::Y, Vec3::Z),
+        (Vec3::Y, Vec3::X, Vec3::Z),
+        (Vec3::NEG_Y, Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::Y, Vec3::X),
+        (Vec3::NEG_Z, Vec3::X, Vec3::Y),
+    ];
+    let mut positions = Vec::with_capacity(24);
+    let mut normals = Vec::with_capacity(24);
+    let mut indices = Vec::with_capacity(36);
+    for (n, u, v) in faces {
+        let base = positions.len() as u32;
+        for (su, sv) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            positions.push((n + u * su + v * sv).to_array());
+            normals.push((-n).to_array());
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+        .with_inserted_indices(Indices::U32(indices))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sky portals
+// ---------------------------------------------------------------------------------------------
+
+/// Fog of the sky-portal view (`FOG_PORTALVIEW`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyPortalFog {
+    /// Fog colour (`0..1`).
+    pub color: Vec3,
+    /// Linear fog start.
+    pub near: f32,
+    /// Linear fog end.
+    pub far: f32,
+}
+
+/// One sky portal (`CS_SKYBOXORG` / `props_skyportal`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkyPortal {
+    /// Portal view origin in ET Z-up space.
+    pub origin: Vec3,
+    /// Portal horizontal FOV in degrees (informational: ET uses the player's FOV).
+    pub fov: f32,
+    /// Optional portal view fog.
+    pub fog: Option<SkyPortalFog>,
+}
+
+impl SkyPortal {
+    /// Parses `CS_SKYBOXORG` (`"x y z fov isfog r g b near far"`, `CG_ParseSkyBox`). An empty
+    /// string disables the portal.
+    #[must_use]
+    pub fn parse_configstring(configstring: &str) -> Option<Self> {
+        let tokens: Vec<&str> = configstring.split_whitespace().collect();
+        if tokens.len() < 3 {
+            return None;
+        }
+        let f = |i: usize| -> f32 {
+            tokens
+                .get(i)
+                .and_then(|t| t.parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(0.0)
+        };
+        let fov = f(3).trunc();
+        let fog = (f(4) as i32 != 0).then(|| SkyPortalFog {
+            color: Vec3::new(f(5), f(6), f(7)),
+            near: f(8).trunc(),
+            far: f(9).trunc(),
+        });
+        Some(Self {
+            origin: Vec3::new(f(0), f(1), f(2)),
+            fov: if fov == 0.0 { 90.0 } else { fov },
+            fog: fog.filter(|fog| fog.far > fog.near),
+        })
+    }
+
+    /// Builds the portal from a `props_skyportal` entity (`SP_skyportal` semantics).
+    #[must_use]
+    pub fn from_entity(ent: &BspEntity) -> Option<Self> {
+        let origin = ent.origin()?;
+        let fov = ent.get_f32("fov").unwrap_or(90.0);
+        let has_fog =
+            ent.get("fogcolor").is_some() || ent.get("fognear").is_some() || ent.get("fogfar").is_some();
+        let fog = has_fog
+            .then(|| SkyPortalFog {
+                color: ent.get_vec3("fogcolor").unwrap_or(Vec3::ZERO),
+                near: ent.get_f32("fognear").unwrap_or(0.0),
+                far: ent.get_f32("fogfar").unwrap_or(300.0),
+            })
+            .filter(|fog| fog.far > fog.near);
+        Some(Self {
+            origin,
+            fov: if fov == 0.0 { 90.0 } else { fov },
+            fog,
+        })
+    }
+}
+
+/// Sky-portal sources; the server configstring overrides the map entity once received.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct SkyPortalState {
+    /// Portal from the loaded BSP's `props_skyportal` entity.
+    pub map: Option<SkyPortal>,
+    /// Portal from `CS_SKYBOXORG` (`Some(None)` = server says "no portal").
+    pub server: Option<Option<SkyPortal>>,
+}
+
+impl SkyPortalState {
+    /// Applies a `CS_SKYBOXORG` configstring.
+    pub fn set_from_configstring(&mut self, configstring: &str) {
+        self.server = Some(SkyPortal::parse_configstring(configstring));
+    }
+
+    /// Forgets the server portal (disconnect).
+    pub fn clear_server(&mut self) {
+        self.server = None;
+    }
+
+    /// Active portal.
+    #[must_use]
+    pub fn effective(&self) -> Option<SkyPortal> {
+        match self.server {
+            Some(server) => server,
+            None => self.map,
+        }
+    }
+}
+
+/// Marker of the sky-portal camera.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct SkyPortalCamera;
+
+/// Marker of a camera-following sky cube (`portal_view` = drawn by the portal camera).
+#[derive(Component, Debug, Clone)]
+pub struct SkySurface {
+    /// `true` for the portal scene's own sky.
+    pub portal_view: bool,
+    /// Cloud stages, for per-frame `rgbGen` / `alphaGen` wave evaluation.
+    pub stages: Vec<ShaderStage>,
+}
+
+/// Runtime sky resources of the loaded map.
+#[derive(Resource, Debug, Default)]
+pub struct SkyRenderState {
+    /// Sky material of the main view.
+    pub main_material: Option<Handle<SkyMaterial>>,
+    /// Sky material of the portal view.
+    pub portal_material: Option<Handle<SkyMaterial>>,
+    /// HDR render target of the portal camera.
+    pub portal_target: Option<Handle<Image>>,
+    /// Size of [`Self::portal_target`].
+    pub portal_target_size: UVec2,
+    /// Portal camera entity.
+    pub portal_camera: Option<Entity>,
+    /// Portal fog last applied to the portal camera.
+    portal_fog_applied: Option<Option<SkyPortalFog>>,
+}
+
+fn load_farbox(vfs: &Vfs, base: &str) -> Option<RgbaImage> {
+    let paths = skybox_face_paths(base);
+    let faces: [Option<RgbaImage>; 6] =
+        std::array::from_fn(|i| decode_rgba_from_vfs(vfs, &paths[i]));
+    if faces.iter().all(Option::is_none) {
+        tracing::debug!(farbox = base, suffixes = ?SKYBOX_SUFFIXES, "sky farbox images missing");
+    }
+    build_farbox_atlas(&faces)
+}
+
+/// Spawns the sky (main + portal-view cubes) whenever a new BSP is loaded.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_map_sky_system(
+    mut commands: Commands,
+    loaded_map: Res<LoadedMapAssets>,
+    vfs_res: Option<Res<MapVfsResource>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut sky_materials: ResMut<Assets<SkyMaterial>>,
+    mut texture_cache: ResMut<TextureCache>,
+    mut sky_state: ResMut<SkyRenderState>,
+    mut portal_state: ResMut<SkyPortalState>,
+    mut last_bsp: Local<Option<usize>>,
+) {
+    if !loaded_map.is_changed() {
+        return;
+    }
+    let (Some(bsp), Some(vfs_res)) = (loaded_map.bsp.as_ref(), vfs_res) else {
+        return;
+    };
+    let ptr = Arc::as_ptr(bsp) as usize;
+    if *last_bsp == Some(ptr) {
+        return;
+    }
+    *last_bsp = Some(ptr);
+
+    portal_state.map = bsp
+        .entities
+        .iter()
+        .find(|e| {
+            e.classname()
+                .is_some_and(|c| c.eq_ignore_ascii_case("props_skyportal"))
+        })
+        .and_then(SkyPortal::from_entity);
+    sky_state.main_material = None;
+    sky_state.portal_material = None;
+
+    let Some(def) = select_sky_shader(bsp, &vfs_res.shaders) else {
+        tracing::info!("map has no sky shader; keeping clear colour");
+        return;
+    };
+
+    let farbox = def
+        .sky_parms
+        .as_ref()
+        .and_then(|p| p.farbox.as_deref())
+        .and_then(|base| load_farbox(&vfs_res.vfs, base))
+        .map(|atlas| {
+            let cell = (atlas.width() / 3).max(1);
+            let mut image = build_texture_image(&atlas, TextureFormat::Rgba8UnormSrgb, false);
+            image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+                label: Some("sky_farbox_atlas".into()),
+                address_mode_u: ImageAddressMode::ClampToEdge,
+                address_mode_v: ImageAddressMode::ClampToEdge,
+                mag_filter: ImageFilterMode::Linear,
+                min_filter: ImageFilterMode::Linear,
+                ..default()
+            });
+            (images.add(image), 0.5 / cell as f32)
+        });
+
+    let mut params = sky_uniform_for_shader(&def, farbox.is_some());
+    if let Some((_, inset)) = &farbox {
+        params.params.z = *inset;
+    }
+    let flags = TextureLoadFlags {
+        allow_picmip: !def.no_picmip,
+        mipmaps: !def.no_mipmaps,
+    };
+    let stages: Vec<ShaderStage> = sky_cloud_stages(&def).into_iter().cloned().collect();
+    let mut layers: [Option<Handle<Image>>; SKY_MAX_LAYERS] = Default::default();
+    for (i, (slot, stage)) in layers.iter_mut().zip(stages.iter()).enumerate() {
+        let clamped = matches!(stage.map, Some(MapSource::ClampMap(_)));
+        let loaded = stage
+            .map
+            .as_ref()
+            .and_then(MapSource::primary_texture)
+            .map(|path| {
+                texture_cache.load_diffuse_with(&vfs_res.vfs, &mut images, path, clamped, flags)
+            });
+        match loaded {
+            Some((handle, Some(_))) => *slot = Some(handle),
+            // Missing cloud image: drop the stage instead of drawing the checkerboard.
+            _ => params.layers[i].modes.z &= !Q3_LAYER_ACTIVE,
+        }
+    }
+    let [layer0, layer1, layer2] = layers;
+    let material = SkyMaterial {
+        params,
+        farbox: farbox.map(|(h, _)| h),
+        layer0,
+        layer1,
+        layer2,
+        portal: None,
+    };
+    let main = sky_materials.add(material.clone());
+    let portal = sky_materials.add(material);
+    let mesh = meshes.add(inward_cube_mesh());
+
+    for (portal_view, handle, layer) in [
+        (false, main.clone(), SKY_MAIN_LAYER),
+        (true, portal.clone(), SKY_PORTAL_LAYER),
+    ] {
+        commands.spawn((
+            Name::new(if portal_view { "SkyPortalViewSky" } else { "Sky" }),
+            MapEntity,
+            SkySurface {
+                portal_view,
+                stages: stages.clone(),
+            },
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(handle),
+            Transform::from_scale(Vec3::splat(SKY_CUBE_HALF_EXTENT)),
+            Visibility::Inherited,
+            RenderLayers::layer(layer),
+            NoFrustumCulling,
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+    }
+    sky_state.main_material = Some(main);
+    sky_state.portal_material = Some(portal);
+    tracing::info!(
+        sky = %def.name,
+        farbox = (params.flags & SKY_FLAG_FARBOX) != 0,
+        cloud_layers = stages.len(),
+        cloud_height = params.params.y,
+        sky_fog = (params.flags & SKY_FLAG_FOG) != 0,
+        portal = portal_state.effective().is_some(),
+        "spawned map sky"
+    );
+}
+
+/// Gives main cameras the [`SKY_MAIN_LAYER`] (in addition to the default layer 0).
+pub fn ensure_camera_sky_layers_system(
+    mut commands: Commands,
+    cameras: Query<Entity, (With<Camera3d>, Without<RenderLayers>, Without<SkyPortalCamera>)>,
+) {
+    for entity in &cameras {
+        commands
+            .entity(entity)
+            .insert(RenderLayers::from_layers(&[0, SKY_MAIN_LAYER]));
+    }
+}
+
+/// Spawns / updates / despawns the sky-portal camera and its HDR render target.
+#[allow(clippy::too_many_arguments)]
+pub fn update_sky_portal_camera_system(
+    mut commands: Commands,
+    portal_state: Res<SkyPortalState>,
+    cvars: Res<RenderCvarState>,
+    map_fog: Option<Res<crate::vfx::MapFogSettings>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    main_cameras: Query<
+        (&GlobalTransform, &Projection),
+        (With<Camera3d>, Without<SkyPortalCamera>),
+    >,
+    mut portal_cameras: Query<(&mut Transform, &mut Projection), With<SkyPortalCamera>>,
+    mut images: ResMut<Assets<Image>>,
+    mut state: ResMut<SkyRenderState>,
+) {
+    let portal = portal_state
+        .effective()
+        .filter(|_| cvars.sky_portal && !cvars.fast_sky && state.main_material.is_some());
+    let Some(portal) = portal else {
+        if let Some(entity) = state.portal_camera.take() {
+            commands.entity(entity).despawn();
+        }
+        return;
+    };
+    let Some((main_transform, main_projection)) = main_cameras.iter().next() else {
+        return;
+    };
+
+    // (Re)create the render target at the window's physical size.
+    let size = windows
+        .iter()
+        .next()
+        .map_or(UVec2::new(1280, 720), |w| {
+            UVec2::new(w.physical_width().max(1), w.physical_height().max(1))
+        });
+    if state.portal_target.is_none() || state.portal_target_size != size {
+        let mut image =
+            Image::new_target_texture(size.x, size.y, TextureFormat::Rgba16Float, None);
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            label: Some("sky_portal_target".into()),
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            ..default()
+        });
+        let handle = images.add(image);
+        state.portal_target = Some(handle.clone());
+        state.portal_target_size = size;
+        if let Some(entity) = state.portal_camera.take() {
+            commands.entity(entity).despawn();
+        }
+    }
+    let Some(target) = state.portal_target.clone() else {
+        return;
+    };
+
+    let transform = Transform::from_translation(et_to_bevy_pos(portal.origin))
+        .with_rotation(main_transform.rotation());
+    let fog = portal.fog.map(|fog| DistanceFog {
+        color: Color::srgb(fog.color.x, fog.color.y, fog.color.z),
+        directional_light_color: Color::NONE,
+        directional_light_exponent: 8.0,
+        falloff: FogFalloff::Linear {
+            start: fog.near,
+            end: fog.far,
+        },
+    });
+
+    if let Some(entity) = state.portal_camera
+        && let Ok((mut cam_transform, mut projection)) = portal_cameras.get_mut(entity)
+    {
+        *cam_transform = transform;
+        *projection = main_projection.clone();
+        // Keep the portal's own fog (`FOG_PORTALVIEW`), re-applying it after the map fog sync
+        // (which targets every camera) changed.
+        let map_fog_changed = map_fog.as_ref().is_some_and(|f| f.is_changed());
+        if state.portal_fog_applied != Some(portal.fog) || map_fog_changed {
+            match &fog {
+                Some(f) => {
+                    commands.entity(entity).insert(f.clone());
+                }
+                None => {
+                    commands.entity(entity).remove::<DistanceFog>();
+                }
+            }
+            state.portal_fog_applied = Some(portal.fog);
+        }
+        return;
+    }
+
+    let mut ec = commands.spawn((
+        Name::new("SkyPortalCamera"),
+        SkyPortalCamera,
+        Camera3d::default(),
+        Camera {
+            order: -1,
+            clear_color: ClearColorConfig::Custom(Color::BLACK),
+            ..default()
+        },
+        RenderTarget::Image(target.into()),
+        Hdr,
+        Tonemapping::None,
+        Msaa::Off,
+        main_projection.clone(),
+        transform,
+        RenderLayers::from_layers(&[0, SKY_PORTAL_LAYER]),
+    ));
+    if let Some(fog) = fog {
+        ec.insert(fog);
+    }
+    state.portal_fog_applied = Some(portal.fog);
+    state.portal_camera = Some(ec.id());
+    tracing::info!(origin = ?portal.origin, "sky portal camera enabled");
+}
+
+/// Per-frame sky update: follow cameras, clock / wave stages, `r_fastsky`, portal mode.
+#[allow(clippy::type_complexity)]
+pub fn update_sky_system(
+    time: Res<Time>,
+    cvars: Res<RenderCvarState>,
+    state: Res<SkyRenderState>,
+    main_cameras: Query<&GlobalTransform, (With<Camera3d>, Without<SkyPortalCamera>)>,
+    portal_cameras: Query<&GlobalTransform, With<SkyPortalCamera>>,
+    mut skies: Query<(&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>)>,
+    mut materials: ResMut<Assets<SkyMaterial>>,
+) {
+    let elapsed = time.elapsed_secs();
+    let main_pos = main_cameras.iter().next().map(GlobalTransform::translation);
+    let portal_pos = portal_cameras.iter().next().map(GlobalTransform::translation);
+    let portal_active = state.portal_camera.is_some() && state.portal_target.is_some();
+
+    for (surface, mut transform, material) in &mut skies {
+        let follow = if surface.portal_view {
+            portal_pos
+        } else {
+            main_pos
+        };
+        if let Some(pos) = follow
+            && transform.translation != pos
+        {
+            transform.translation = pos;
+        }
+
+        let Some(mut mat) = materials.get_mut(&material.0) else {
+            continue;
+        };
+        let p = &mut mat.params;
+        p.params.x = elapsed;
+        for (slot, stage) in p.layers.iter_mut().zip(surface.stages.iter()) {
+            slot.color = stage_color_mod(stage, elapsed);
+        }
+        set_flag(&mut p.flags, SKY_FLAG_FAST, cvars.fast_sky);
+        let portal_mode = !surface.portal_view && portal_active && !cvars.fast_sky;
+        set_flag(&mut p.flags, SKY_FLAG_PORTAL, portal_mode);
+        if (p.flags & SKY_FLAG_FOG) == 0 && cvars.fast_sky {
+            p.fog = Vec4::ZERO;
+        }
+        let portal_tex = if portal_mode {
+            state.portal_target.clone()
+        } else {
+            None
+        };
+        if mat.portal != portal_tex {
+            mat.portal = portal_tex;
+        }
+    }
+}
+
+fn set_flag(flags: &mut u32, flag: u32, on: bool) {
+    if on {
+        *flags |= flag;
+    } else {
+        *flags &= !flag;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lib(script: &str) -> ShaderLibrary {
+        let mut lib = ShaderLibrary::default();
+        lib.add_script(script);
+        lib
+    }
+
+    const GOLDRUSH_SKY: &str = r#"
+textures/skies/sd_goldrush
+{
+	skyparms - 200 -
+	surfaceparm sky
+	skyparms textures/skies_sd/wurzburg_env/sky 512 -
+	skyfogvars ( 0.5 0.5 0.6 ) 0.2
+	{
+		fog off
+		map textures/skies_sd/goldrush_clouds.tga
+		tcMod scale 5 5
+		tcMod scroll 0.0015 -0.003
+		rgbGen identityLighting
+	}
+	{
+		fog off
+		map textures/skies/nightsky1.jpg
+		tcMod scale 10 10
+		blendfunc add
+		rgbGen identityLighting
+	}
+	{
+		fog off
+		clampmap textures/skies_sd/goldrush_mask.tga
+		blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+		tcMod scale 0.956 0.956
+		tcMod transform 1 0 0 1 -1 -1
+		rgbGen const ( 0.4 0.4 0.4 )
+	}
+}
+"#;
+
+    #[test]
+    fn goldrush_sky_resolves_farbox_clouds_and_fog() {
+        let lib = lib(GOLDRUSH_SKY);
+        let def = lib.get_or_default("textures/skies/sd_goldrush");
+        // The last `skyparms` wins (stock goldrush declares two).
+        let parms = def.sky_parms.clone().expect("skyparms");
+        assert_eq!(parms.farbox.as_deref(), Some("textures/skies_sd/wurzburg_env/sky"));
+        assert_eq!(
+            skybox_face_paths(parms.farbox.as_deref().unwrap_or_default())[3],
+            "textures/skies_sd/wurzburg_env/sky_ft"
+        );
+
+        let u = sky_uniform_for_shader(&def, true);
+        assert_eq!(u.params.y, 512.0);
+        assert_eq!(u.params.w, 3.0);
+        assert_ne!(u.flags & SKY_FLAG_FARBOX, 0);
+        assert_ne!(u.flags & SKY_FLAG_FOG, 0);
+        assert!((u.fog.w - 0.2).abs() < 1e-6);
+        // Stage 0 replaces (GL_ONE, GL_ZERO) and scrolls; stage 1 is additive.
+        assert_eq!((u.layers[0].modes.x, u.layers[0].modes.y), (1, 0));
+        assert_eq!(u.layers[0].tc_matrix, Vec4::new(5.0, 0.0, 0.0, 5.0));
+        assert_eq!(u.layers[0].tc_offset.z, 0.0015);
+        assert_eq!(u.layers[0].tc_offset.w, -0.003);
+        assert_eq!((u.layers[1].modes.x, u.layers[1].modes.y), (1, 1));
+        // Mask stage: scale then transform translation -1.
+        assert!((u.layers[2].tc_offset.x + 1.0).abs() < 1e-6);
+        assert!((u.layers[2].color.x - 0.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn farbox_atlas_packs_faces_in_suffix_order() {
+        let face = |v: u8, size: u32| Some(RgbaImage::from_pixel(size, size, image::Rgba([v, v, v, 255])));
+        let faces = [face(10, 8), face(20, 8), face(30, 4), None, face(50, 8), face(60, 8)];
+        let atlas = build_farbox_atlas(&faces).expect("atlas");
+        assert_eq!(atlas.dimensions(), (24, 16));
+        assert_eq!(atlas.get_pixel(1, 1).0[0], 10); // rt at (0, 0)
+        assert_eq!(atlas.get_pixel(9, 1).0[0], 20); // bk at (1, 0)
+        assert_eq!(atlas.get_pixel(17, 1).0[0], 30); // lf (upscaled) at (2, 0)
+        assert_eq!(atlas.get_pixel(1, 9).0[0], 0); // missing ft stays black
+        assert_eq!(atlas.get_pixel(9, 9).0[0], 50); // up
+        assert_eq!(atlas.get_pixel(17, 9).0[0], 60); // dn
+        assert!(build_farbox_atlas(&Default::default()).is_none());
+    }
+
+    #[test]
+    fn inward_cube_faces_wind_towards_the_centre() {
+        let mesh = inward_cube_mesh();
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        let Some(Indices::U32(idx)) = mesh.indices() else {
+            panic!("indices");
+        };
+        assert_eq!(idx.len(), 36);
+        for tri in idx.chunks(3) {
+            let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(pos[i as usize]));
+            let centroid = (a + b + c) / 3.0;
+            let n = (b - a).cross(c - a);
+            // CCW normal points at the viewer inside the cube (towards the origin).
+            assert!(n.dot(-centroid) > 0.0, "triangle {tri:?} faces outwards");
+        }
+    }
+
+    #[test]
+    fn sky_portal_configstring_and_entity_parse() {
+        // `SP_skyportal`: "%.2f %.2f %.2f %.1f %i %.2f %.2f %.2f %i %i".
+        let p = SkyPortal::parse_configstring("2104.00 -1248.00 -8.00 90.0 3 0.50 0.60 0.70 64 2048")
+            .expect("portal");
+        assert_eq!(p.origin, Vec3::new(2104.0, -1248.0, -8.0));
+        assert_eq!(p.fov, 90.0);
+        assert_eq!(
+            p.fog,
+            Some(SkyPortalFog {
+                color: Vec3::new(0.5, 0.6, 0.7),
+                near: 64.0,
+                far: 2048.0
+            })
+        );
+        let no_fog = SkyPortal::parse_configstring("1 2 3 0 0 0 0 0 0 0").expect("portal");
+        assert_eq!(no_fog.fov, 90.0);
+        assert!(no_fog.fog.is_none());
+        assert!(SkyPortal::parse_configstring("").is_none());
+
+        let ents = etgold_bsp::parse_entities(
+            "{\n\"origin\" \"2104 -1248 -8\"\n\"classname\" \"props_skyportal\"\n}\n",
+        )
+        .expect("entities");
+        let from_ent = SkyPortal::from_entity(&ents[0]).expect("entity portal");
+        assert_eq!(from_ent.origin, Vec3::new(2104.0, -1248.0, -8.0));
+        assert!(from_ent.fog.is_none());
+
+        let mut state = SkyPortalState {
+            map: Some(from_ent),
+            ..default()
+        };
+        assert_eq!(state.effective(), Some(from_ent));
+        state.set_from_configstring("");
+        assert_eq!(state.effective(), None);
+        state.set_from_configstring("1 2 3 75 0 0 0 0 0 0");
+        assert_eq!(state.effective().map(|p| p.fov), Some(75.0));
+        state.clear_server();
+        assert_eq!(state.effective(), Some(from_ent));
+    }
+}

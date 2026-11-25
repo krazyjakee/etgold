@@ -63,6 +63,8 @@ pub const Q3_FLAG_BASE_TCGEN_ENV: u32 = 1 << 9;
 pub const Q3_FLAG_FULLBRIGHT: u32 = 1 << 10;
 /// Uniform flag: base alpha is modulated by `1 - vertex alpha` (`alphaGen oneMinusVertex`).
 pub const Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX: u32 = 1 << 11;
+/// Uniform flag: `distanceCull` foliage fade (`fade_params`, radix in `UV_1.x`).
+pub const Q3_FLAG_DISTANCE_CULL: u32 = 1 << 12;
 
 /// Maximum number of extra (non-base, non-lightmap) stages composited per material.
 pub const Q3_MAX_STAGE_LAYERS: usize = 3;
@@ -148,6 +150,9 @@ pub struct Q3EnhancedUniform {
     /// `x`: "ET unit light" scale (preset lightmap exposure) for baked vertex lighting and
     /// additive post-light layers, `y`: active layer count, `zw`: reserved.
     pub light_params: Vec4,
+    /// `distanceCull` fade: `x` = outer distance, `y` = `1 / (outer - inner)`, `z` = alpha
+    /// threshold, `w` reserved.
+    pub fade_params: Vec4,
     /// Extra composited stage layers.
     pub layers: [Q3StageLayerUniform; Q3_MAX_STAGE_LAYERS],
 }
@@ -166,6 +171,7 @@ impl Default for Q3EnhancedUniform {
             _pad1: 0.0,
             base_color_mod: Vec4::ONE,
             light_params: Vec4::new(1.0, 0.0, 0.0, 0.0),
+            fade_params: Vec4::ZERO,
             layers: [Q3StageLayerUniform::default(); Q3_MAX_STAGE_LAYERS],
         }
     }
@@ -706,6 +712,10 @@ pub fn extract_q3_uniform(
         Q3LightingModel::Lightmap | Q3LightingModel::Realtime => {}
     }
     u.light_params.x = settings.lightmap_exposure();
+    if let Some(cull) = shader.distance_cull {
+        u.flags |= Q3_FLAG_DISTANCE_CULL;
+        u.fade_params = Vec4::new(cull.outer, cull.inv_range(), cull.alpha_threshold, 0.0);
+    }
 
     let plan = plan_stage_layers(shader);
     if let Some(base) = plan.base {

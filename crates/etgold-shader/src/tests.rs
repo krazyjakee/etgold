@@ -977,3 +977,65 @@ fn q3map_baseshader_inheritance_fills_missing_properties() {
     lib.resolve_base_shaders();
     assert_eq!(lib.get("textures/terrain/lm_0to1").cloned(), before);
 }
+
+#[test]
+fn parses_fogvars_waterfogvars_and_distance_cull() {
+    let script = r#"
+        textures/liquids/water_murky
+        {
+            waterfogvars ( 0.11 0.13 0.15 ) 0.2
+            surfaceparm water
+        }
+        textures/liquids/pool
+        {
+            waterfogvars ( 0.1 0.1 0.1 ) 300
+        }
+        textures/skies/hazy
+        {
+            fogvars ( 0.5 0.6 0.7 ) 8000
+            surfaceparm sky
+        }
+        models/foliage/grassfoliage1
+        {
+            nopicmip
+            distanceCull 512 1792 0.49
+            {
+                map models/foliage/grassfoliage1.tga
+                alphaFunc GE128
+                rgbGen exactVertex
+                alphaGen vertex
+            }
+        }
+        models/foliage/broken
+        {
+            distanceCull 512 256 0.5
+        }
+    "#;
+    let mut warned = HashSet::new();
+    let defs = parse_shader_script_with_warnings(script, &mut warned);
+    assert!(warned.is_empty(), "unexpected warnings: {warned:?}");
+    assert_eq!(defs.len(), 5);
+
+    let murky = defs[0].water_fog_vars.expect("waterfogvars");
+    assert!(approx_eq(murky.color.y, 0.13, 1e-6));
+    assert_eq!(murky.exp_density(), Some(0.2));
+    assert_eq!(murky.linear_far(), None);
+
+    let pool = defs[1].water_fog_vars.expect("waterfogvars");
+    assert_eq!(pool.linear_far(), Some(300.0));
+
+    let hazy = defs[2].fog_vars.expect("fogvars");
+    assert!(hazy.is_linear());
+    assert_eq!(hazy.color, Vec3::new(0.5, 0.6, 0.7));
+
+    let cull = defs[3].distance_cull.expect("distanceCull");
+    assert_eq!((cull.inner, cull.outer, cull.alpha_threshold), (512.0, 1792.0, 0.49));
+    assert!(cull.is_visible_at(0.0));
+    assert!(cull.is_visible_at(1000.0));
+    assert!(!cull.is_visible_at(1500.0));
+    assert!(approx_eq(cull.alpha_at(512.0), 1.0, 1e-6));
+    assert!(defs[3].no_picmip);
+
+    // ET disables a distanceCull whose outer radius does not exceed the inner one.
+    assert!(defs[4].distance_cull.is_none());
+}
