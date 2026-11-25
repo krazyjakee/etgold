@@ -1,1 +1,61 @@
-//! Protocol 84 & ET:Legacy UDP networking: OOB, Netchan/XOR, adaptive Huffman, and delta snapshots.
+//! Protocol 84 & ET:Legacy UDP networking: OOB queries/handshake, Netchan fragmentation & XOR
+//! scrambling, id Tech 3 adaptive Huffman bitstream, delta-compressed snapshots, `svc_download`,
+//! and `clc_move` / `usercmd_t` streaming.
+//!
+//! This crate is 100% pure Rust (Bevy-free) and targets wire-level compatibility with
+//! Wolfenstein: Enemy Territory 2.60b (`etmain`) and ET:Legacy (`etlded`, `legacy`).
+
+pub mod client;
+pub mod error;
+pub mod huffman;
+pub mod msg;
+pub mod netchan;
+pub mod oob;
+pub mod protocol;
+pub mod snapshot;
+pub mod transport;
+
+pub use client::{
+    ClientEvent, ConnectionState, DEFAULT_RETRANSMIT_INTERVAL, NetClient, NetClientConfig,
+    build_move_message,
+};
+pub use error::NetError;
+pub use huffman::{
+    HMAX, HuffTree, INTERNAL_NODE, MAX_HUFF_NODES, MSG_HDATA, NYT, compress_at_offset,
+    compress_slice, decompress_at_offset, decompress_slice, get_bit, msg_huffman, put_bit,
+};
+pub use msg::{
+    BIG_INFO_STRING, BitReader, BitWriter, MAX_MSGLEN, MAX_STRING_CHARS, MsgReader, MsgWriter,
+    angle2short, msg_hash_key, short2angle,
+};
+pub use netchan::{
+    CL_DECODE_START, CL_ENCODE_START, FRAGMENT_BIT, FRAGMENT_SIZE, FRGMNT_BIT, MAX_PACKETLEN,
+    NetSource, Netchan, NetchanPacket, netchan_decode, netchan_decode_from_header, netchan_encode,
+    netchan_encode_from_header,
+};
+pub use oob::{
+    CONNECT_HUFFMAN_OFFSET, ChallengeResponse, OOB_HEADER, OobPacket, ServerInfo, ServerStatus,
+    StatusPlayer, build_connect_packet, build_getchallenge, build_getinfo, build_getservers_84,
+    build_getservers_ext_query, build_getservers_query, build_getstatus, build_oob_print,
+    is_oob_packet, parse_challenge_response, parse_connect_packet, parse_connect_response,
+    parse_disconnect, parse_getservers_response, parse_info_response, parse_oob_packet,
+    parse_status_response,
+};
+pub use protocol::{
+    ANIM_BITS, CMD_BACKUP, CMD_MASK, ClcOp, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,
+    FLOAT_INT_BIAS, FLOAT_INT_BITS, GENTITYNUM_BITS, MAX_CONFIGSTRINGS, MAX_GENTITIES,
+    MAX_HOLDABLE, MAX_MAP_AREA_BYTES, MAX_PACKET_USERCMDS, MAX_PERSISTANT, MAX_POWERUPS,
+    MAX_PS_EVENTS, MAX_RELIABLE_COMMANDS, MAX_STATS, MAX_WEAPONS, NetFieldSpec, PACKET_BACKUP,
+    PACKET_MASK, PLAYER_STATE_FIELDS, PROTOCOL_VERSION, PlayerState, ProtocolProfile, SvcOp,
+    Trajectory, TrajectoryType, UserCmd, buttons, read_delta_entity, read_delta_playerstate,
+    read_delta_usercmd_key, write_delta_entity, write_delta_playerstate, write_delta_usercmd_key,
+};
+pub use snapshot::{
+    DL_FLAG_DISCON, DL_FLAG_URL, DLTYPE_WWW, DownloadBlock, DownloadMessage, Gamestate,
+    ServerEvent, ServerMessage, Snapshot, SnapshotHistory, parse_download, parse_gamestate,
+    parse_packet_entities, parse_server_message, write_download_block, write_gamestate,
+    write_snapshot,
+};
+pub use transport::{
+    DEFAULT_RECV_BUFFER_SIZE, DEFAULT_SEND_BUFFER_SIZE, UdpTransport, UdpTransportConfig,
+};
