@@ -3,8 +3,9 @@
 //!
 //! When the server browser opens (and `com_motd 1`), a `getmotd` query goes to
 //! `com_motdServer` (default `motd.etlegacy.com:27951`) from a background thread; the reply's
-//! `motd` value, checked against the random challenge, lands in `com_motdString` and is shown at
-//! the bottom of the browser and printed to the console. One request per session.
+//! `motd` value, checked against the random challenge, lands in `com_motdString`, is printed to
+//! the console, and is embedded inside the Server Browser's `MESSAGE OF THE DAY` subwindow.
+//! One request per session.
 
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Mutex;
@@ -12,13 +13,10 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
-use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_net::oob::{MOTD_SERVER_NAME, PORT_MOTD, build_getmotd, parse_motd_response};
 use tracing::debug;
 
-use crate::i18n::tr;
-use crate::ui::theme::{egui_colors, quake_colored_layout_job};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 /// How long to wait for the reply.
@@ -104,7 +102,8 @@ pub struct MotdState {
     pub text: Option<String>,
 }
 
-/// `com_motd*` cvars, the request on browser open and the browser footer.
+/// `com_motd*` cvars and the MOTD request on server browser open (rendered inside the browser's
+/// `MESSAGE OF THE DAY` subwindow).
 pub struct EtMotdPlugin;
 
 impl Plugin for EtMotdPlugin {
@@ -112,8 +111,7 @@ impl Plugin for EtMotdPlugin {
         app.init_resource::<MotdState>()
             .add_systems(Startup, register_motd_system)
             .add_systems(OnEnter(UiScreen::ServerBrowser), request_motd_system)
-            .add_systems(Update, poll_motd_system)
-            .add_systems(EguiPrimaryContextPass, render_motd_system);
+            .add_systems(Update, poll_motd_system);
     }
 }
 
@@ -168,43 +166,6 @@ fn poll_motd_system(
         Ok(_) => {}
         Err(err) => debug!("MOTD: {err}"),
     }
-}
-
-/// Footer line under the server browser.
-fn render_motd_system(
-    mut contexts: EguiContexts,
-    screen: Res<State<UiScreen>>,
-    state: Res<MotdState>,
-) {
-    if *screen.get() != UiScreen::ServerBrowser {
-        return;
-    }
-    let Some(text) = &state.text else {
-        return;
-    };
-    let Ok(ctx) = contexts.ctx_mut() else {
-        return;
-    };
-    egui::Area::new(egui::Id::new("etgold_motd"))
-        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -8.0))
-        .order(egui::Order::Foreground)
-        .interactable(false)
-        .show(ctx, |ui| {
-            egui::Frame::window(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!("{}:", tr("Message of the day")))
-                            .strong()
-                            .color(egui_colors::ACCENT_GOLD),
-                    );
-                    ui.label(quake_colored_layout_job(
-                        text,
-                        egui::FontId::proportional(13.5),
-                        egui_colors::TEXT_PARCHMENT,
-                    ));
-                });
-            });
-        });
 }
 
 #[cfg(test)]
