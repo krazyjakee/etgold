@@ -1,0 +1,906 @@
+//! Exact id Tech 3 / Wolfenstein: Enemy Territory adaptive Huffman coding (`qcommon/huffman.c`).
+//!
+//! Two distinct modes exist in Protocol 84 / ET:Legacy:
+//! 1. **Pre-seeded static tree** ([`msg_huffman`]): initialized with [`HuffTree::new`] and fed the
+//!    canonical 256-symbol [`MSG_HDATA`] frequency table via [`HuffTree::add_ref`]. Used without
+//!    further mutation by [`crate::MsgWriter`] / [`crate::MsgReader`] (`Huff_offsetTransmit` /
+//!    `Huff_offsetReceive`).
+//! 2. **Dynamic per-packet adaptive compression** ([`compress_slice`] / [`decompress_slice`]):
+//!    starts from a fresh NYT-only tree and updates after each byte. Used by OOB `connect` packets
+//!    starting at byte offset 12 (`Huff_Compress` / `Huff_Decompress`).
+
+use std::sync::OnceLock;
+
+use crate::error::NetError;
+
+/// Number of byte symbols (`0..=255`).
+pub const HMAX: usize = 256;
+/// Not-Yet-Transmitted sentinel symbol (`HMAX`).
+pub const NYT: usize = HMAX;
+/// Internal tree node sentinel (`HMAX + 1`).
+pub const INTERNAL_NODE: usize = HMAX + 1;
+/// Maximum node pool capacity matching id Tech 3 `nodeList[768]`.
+pub const MAX_HUFF_NODES: usize = 768;
+
+/// Canonical static 256-symbol frequency table (`msg_hData`) from Wolfenstein: ET / ET:Legacy
+/// `qcommon/msg.c`.
+pub const MSG_HDATA: [u32; HMAX] = [
+    250315, // 0
+    41193,  // 1
+    6292,   // 2
+    7106,   // 3
+    3730,   // 4
+    3750,   // 5
+    6110,   // 6
+    23283,  // 7
+    33317,  // 8
+    6950,   // 9
+    7838,   // 10
+    9714,   // 11
+    9257,   // 12
+    17259,  // 13
+    3949,   // 14
+    1778,   // 15
+    8288,   // 16
+    1604,   // 17
+    1590,   // 18
+    1663,   // 19
+    1100,   // 20
+    1213,   // 21
+    1238,   // 22
+    1134,   // 23
+    1749,   // 24
+    1059,   // 25
+    1246,   // 26
+    1149,   // 27
+    1273,   // 28
+    4486,   // 29
+    2805,   // 30
+    3472,   // 31
+    21819,  // 32
+    1159,   // 33
+    1670,   // 34
+    1066,   // 35
+    1043,   // 36
+    1012,   // 37
+    1053,   // 38
+    1070,   // 39
+    1726,   // 40
+    888,    // 41
+    1180,   // 42
+    850,    // 43
+    960,    // 44
+    780,    // 45
+    1752,   // 46
+    3296,   // 47
+    10630,  // 48
+    4514,   // 49
+    5881,   // 50
+    2685,   // 51
+    4650,   // 52
+    3837,   // 53
+    2093,   // 54
+    1867,   // 55
+    2584,   // 56
+    1949,   // 57
+    1972,   // 58
+    940,    // 59
+    1134,   // 60
+    1788,   // 61
+    1670,   // 62
+    1206,   // 63
+    5719,   // 64
+    6128,   // 65
+    7222,   // 66
+    6654,   // 67
+    3710,   // 68
+    3795,   // 69
+    1492,   // 70
+    1524,   // 71
+    2215,   // 72
+    1140,   // 73
+    1355,   // 74
+    971,    // 75
+    2180,   // 76
+    1248,   // 77
+    1328,   // 78
+    1195,   // 79
+    1770,   // 80
+    1078,   // 81
+    1264,   // 82
+    1266,   // 83
+    1168,   // 84
+    965,    // 85
+    1155,   // 86
+    1186,   // 87
+    1347,   // 88
+    1228,   // 89
+    1529,   // 90
+    1600,   // 91
+    2617,   // 92
+    2048,   // 93
+    2546,   // 94
+    3275,   // 95
+    2410,   // 96
+    3585,   // 97
+    2504,   // 98
+    2800,   // 99
+    2675,   // 100
+    6146,   // 101
+    3663,   // 102
+    2840,   // 103
+    14253,  // 104
+    3164,   // 105
+    2221,   // 106
+    1687,   // 107
+    3208,   // 108
+    2739,   // 109
+    3512,   // 110
+    4796,   // 111
+    4091,   // 112
+    3515,   // 113
+    5288,   // 114
+    4016,   // 115
+    7937,   // 116
+    6031,   // 117
+    5360,   // 118
+    3924,   // 119
+    4892,   // 120
+    3743,   // 121
+    4566,   // 122
+    4807,   // 123
+    5852,   // 124
+    6400,   // 125
+    6225,   // 126
+    8291,   // 127
+    23243,  // 128
+    7838,   // 129
+    7073,   // 130
+    8935,   // 131
+    5437,   // 132
+    4483,   // 133
+    3641,   // 134
+    5256,   // 135
+    5312,   // 136
+    5328,   // 137
+    5370,   // 138
+    3492,   // 139
+    2458,   // 140
+    1694,   // 141
+    1821,   // 142
+    2121,   // 143
+    1916,   // 144
+    1149,   // 145
+    1516,   // 146
+    1367,   // 147
+    1236,   // 148
+    1029,   // 149
+    1258,   // 150
+    1104,   // 151
+    1245,   // 152
+    1006,   // 153
+    1149,   // 154
+    1025,   // 155
+    1241,   // 156
+    952,    // 157
+    1287,   // 158
+    997,    // 159
+    1713,   // 160
+    1009,   // 161
+    1187,   // 162
+    879,    // 163
+    1099,   // 164
+    929,    // 165
+    1078,   // 166
+    951,    // 167
+    1656,   // 168
+    930,    // 169
+    1153,   // 170
+    1030,   // 171
+    1262,   // 172
+    1062,   // 173
+    1214,   // 174
+    1060,   // 175
+    1621,   // 176
+    930,    // 177
+    1106,   // 178
+    912,    // 179
+    1034,   // 180
+    892,    // 181
+    1158,   // 182
+    990,    // 183
+    1175,   // 184
+    850,    // 185
+    1121,   // 186
+    903,    // 187
+    1087,   // 188
+    920,    // 189
+    1144,   // 190
+    1056,   // 191
+    3462,   // 192
+    2240,   // 193
+    4397,   // 194
+    12136,  // 195
+    7758,   // 196
+    1345,   // 197
+    1307,   // 198
+    3278,   // 199
+    1950,   // 200
+    886,    // 201
+    1023,   // 202
+    1112,   // 203
+    1077,   // 204
+    1042,   // 205
+    1061,   // 206
+    1071,   // 207
+    1484,   // 208
+    1001,   // 209
+    1096,   // 210
+    915,    // 211
+    1052,   // 212
+    995,    // 213
+    1070,   // 214
+    876,    // 215
+    1111,   // 216
+    851,    // 217
+    1059,   // 218
+    805,    // 219
+    1112,   // 220
+    923,    // 221
+    1103,   // 222
+    817,    // 223
+    1899,   // 224
+    1872,   // 225
+    976,    // 226
+    841,    // 227
+    1127,   // 228
+    956,    // 229
+    1159,   // 230
+    950,    // 231
+    7791,   // 232
+    954,    // 233
+    1289,   // 234
+    933,    // 235
+    1127,   // 236
+    3207,   // 237
+    1020,   // 238
+    927,    // 239
+    1355,   // 240
+    768,    // 241
+    1040,   // 242
+    745,    // 243
+    952,    // 244
+    805,    // 245
+    1073,   // 246
+    740,    // 247
+    1013,   // 248
+    805,    // 249
+    1008,   // 250
+    796,    // 251
+    996,    // 252
+    1057,   // 253
+    11457,  // 254
+    13504,  // 255
+];
+
+#[derive(Debug, Clone, Copy, Default)]
+struct HuffNode {
+    left: Option<usize>,
+    right: Option<usize>,
+    parent: Option<usize>,
+    next: Option<usize>,
+    prev: Option<usize>,
+    /// Index into `HuffTree::node_ptrs`, modeling id Tech 3's `node_t **head`.
+    head: Option<usize>,
+    weight: u32,
+    symbol: usize,
+}
+
+/// Adaptive Huffman tree implementing id Tech 3's `huff_t` (`Huff_Init`, `Huff_addRef`,
+/// `Huff_offsetTransmit`, `Huff_offsetReceive`).
+#[derive(Debug, Clone)]
+pub struct HuffTree {
+    nodes: Vec<HuffNode>,
+    node_ptrs: Vec<Option<usize>>,
+    free_ptrs: Vec<usize>,
+    tree: usize,
+    lhead: usize,
+    loc: [Option<usize>; HMAX + 1],
+}
+
+impl Default for HuffTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl HuffTree {
+    /// Initialize a fresh adaptive Huffman tree containing only the NYT node (`Huff_Init`).
+    #[must_use]
+    pub fn new() -> Self {
+        let mut nodes = Vec::with_capacity(MAX_HUFF_NODES);
+        nodes.push(HuffNode {
+            left: None,
+            right: None,
+            parent: None,
+            next: None,
+            prev: None,
+            head: None,
+            weight: 0,
+            symbol: NYT,
+        });
+        let mut loc = [None; HMAX + 1];
+        loc[NYT] = Some(0);
+        Self {
+            nodes,
+            node_ptrs: Vec::with_capacity(MAX_HUFF_NODES),
+            free_ptrs: Vec::new(),
+            tree: 0,
+            lhead: 0,
+            loc,
+        }
+    }
+
+    /// Build the canonical pre-seeded Protocol 84 message Huffman tree (`MSG_initHuffman`).
+    #[must_use]
+    pub fn from_msg_hdata() -> Self {
+        let mut tree = Self::new();
+        for (sym, &count) in MSG_HDATA.iter().enumerate() {
+            for _ in 0..count {
+                tree.add_ref(sym as u8);
+            }
+        }
+        tree
+    }
+
+    /// Update the tree after observing symbol `ch` (`Huff_addRef`).
+    pub fn add_ref(&mut self, ch: u8) {
+        let sym = usize::from(ch);
+        if let Some(existing) = self.loc[sym] {
+            self.increment(existing);
+            return;
+        }
+
+        let tnode = self.alloc_node();
+        let tnode2 = self.alloc_node();
+
+        let lhead = self.lhead;
+
+        // Insert internal node `tnode2` directly after `lhead` (NYT).
+        self.nodes[tnode2].symbol = INTERNAL_NODE;
+        self.nodes[tnode2].weight = 1;
+        let old_next = self.nodes[lhead].next;
+        self.nodes[tnode2].next = old_next;
+        if let Some(next_idx) = old_next {
+            self.nodes[next_idx].prev = Some(tnode2);
+            if self.nodes[next_idx].weight == 1 {
+                self.nodes[tnode2].head = self.nodes[next_idx].head;
+            } else {
+                let ptr = self.get_ppnode();
+                self.node_ptrs[ptr] = Some(tnode2);
+                self.nodes[tnode2].head = Some(ptr);
+            }
+        } else {
+            let ptr = self.get_ppnode();
+            self.node_ptrs[ptr] = Some(tnode2);
+            self.nodes[tnode2].head = Some(ptr);
+        }
+        self.nodes[lhead].next = Some(tnode2);
+        self.nodes[tnode2].prev = Some(lhead);
+
+        // Insert leaf node `tnode` directly after `lhead` (before `tnode2`).
+        self.nodes[tnode].symbol = sym;
+        self.nodes[tnode].weight = 1;
+        let after_lhead = self.nodes[lhead].next;
+        self.nodes[tnode].next = after_lhead;
+        if let Some(next_idx) = after_lhead {
+            self.nodes[next_idx].prev = Some(tnode);
+            if self.nodes[next_idx].weight == 1 {
+                self.nodes[tnode].head = self.nodes[next_idx].head;
+            } else {
+                let ptr = self.get_ppnode();
+                self.node_ptrs[ptr] = Some(tnode2);
+                self.nodes[tnode].head = Some(ptr);
+            }
+        } else {
+            let ptr = self.get_ppnode();
+            self.node_ptrs[ptr] = Some(tnode);
+            self.nodes[tnode].head = Some(ptr);
+        }
+        self.nodes[lhead].next = Some(tnode);
+        self.nodes[tnode].prev = Some(lhead);
+        self.nodes[tnode].left = None;
+        self.nodes[tnode].right = None;
+
+        // Splice `tnode2` into the tree where `lhead` (NYT) previously sat.
+        let lhead_parent = self.nodes[lhead].parent;
+        if let Some(par) = lhead_parent {
+            if self.nodes[par].left == Some(lhead) {
+                self.nodes[par].left = Some(tnode2);
+            } else {
+                self.nodes[par].right = Some(tnode2);
+            }
+        } else {
+            self.tree = tnode2;
+        }
+
+        self.nodes[tnode2].right = Some(tnode);
+        self.nodes[tnode2].left = Some(lhead);
+        self.nodes[tnode2].parent = lhead_parent;
+        self.nodes[lhead].parent = Some(tnode2);
+        self.nodes[tnode].parent = Some(tnode2);
+
+        self.loc[sym] = Some(tnode);
+
+        if let Some(parent) = self.nodes[tnode2].parent {
+            self.increment(parent);
+        }
+    }
+
+    /// Transmit a pre-seeded symbol into `out` at bit cursor `*offset` (`Huff_offsetTransmit`).
+    ///
+    /// Returns `Err(NetError::BufferOverflow)` if the code would exceed `max_bits`.
+    pub fn offset_transmit(
+        &self,
+        ch: u8,
+        out: &mut [u8],
+        offset: &mut usize,
+        max_bits: usize,
+    ) -> Result<(), NetError> {
+        let node = self.loc[usize::from(ch)]
+            .ok_or(NetError::Huffman("symbol missing from Huffman tree"))?;
+        self.send_node(node, out, offset, max_bits)
+    }
+
+    /// Decode a symbol from `input` at bit cursor `*offset` (`Huff_offsetReceive`).
+    ///
+    /// Returns `Ok(None)` if decoding exceeds `max_bits` (setting `*offset = max_bits + 1` to
+    /// match id Tech 3 overflow signaling).
+    pub fn offset_receive(
+        &self,
+        input: &[u8],
+        offset: &mut usize,
+        max_bits: usize,
+    ) -> Result<Option<u8>, NetError> {
+        let mut node = self.tree;
+        while self.nodes[node].symbol == INTERNAL_NODE {
+            if *offset >= max_bits {
+                *offset = max_bits + 1;
+                return Ok(None);
+            }
+            let bit = get_bit(input, offset);
+            let next = if bit != 0 {
+                self.nodes[node].right
+            } else {
+                self.nodes[node].left
+            };
+            match next {
+                Some(child) => node = child,
+                None => return Err(NetError::Huffman("illegal Huffman tree traversal")),
+            }
+        }
+        let sym = self.nodes[node].symbol;
+        if sym >= HMAX {
+            return Err(NetError::Huffman("unexpected NYT symbol in static receive"));
+        }
+        Ok(Some(sym as u8))
+    }
+
+    /// Transmit a symbol in dynamic adaptive mode (`Huff_transmit`): if unseen, emits the NYT
+    /// prefix code followed by 8 raw MSB-first bits.
+    fn transmit_adaptive(
+        &self,
+        sym: usize,
+        out: &mut [u8],
+        offset: &mut usize,
+        max_bits: usize,
+    ) -> Result<(), NetError> {
+        if let Some(node) = self.loc[sym] {
+            self.send_node(node, out, offset, max_bits)
+        } else {
+            let nyt_node = self.loc[NYT]
+                .ok_or(NetError::Huffman("NYT missing from Huffman tree"))?;
+            self.send_node(nyt_node, out, offset, max_bits)?;
+            for shift in (0..8).rev() {
+                if *offset >= max_bits {
+                    *offset = max_bits + 1;
+                    return Err(NetError::BufferOverflow { max: max_bits >> 3 });
+                }
+                put_bit(((sym >> shift) & 1) as u8, out, offset);
+            }
+            Ok(())
+        }
+    }
+
+    /// Decode a symbol (either `0..=255` or `NYT`) in dynamic adaptive mode (`Huff_Receive`).
+    fn receive_adaptive(
+        &self,
+        input: &[u8],
+        offset: &mut usize,
+        max_bits: usize,
+    ) -> Result<usize, NetError> {
+        let mut node = self.tree;
+        while self.nodes[node].symbol == INTERNAL_NODE {
+            if *offset >= max_bits {
+                return Err(NetError::UnexpectedEof("truncated adaptive Huffman stream"));
+            }
+            let bit = get_bit(input, offset);
+            let next = if bit != 0 {
+                self.nodes[node].right
+            } else {
+                self.nodes[node].left
+            };
+            match next {
+                Some(child) => node = child,
+                None => return Err(NetError::Huffman("illegal adaptive Huffman tree")),
+            }
+        }
+        Ok(self.nodes[node].symbol)
+    }
+
+    /// Emit the root-to-leaf bit sequence for `leaf` (`send` in `qcommon/huffman.c`).
+    fn send_node(
+        &self,
+        leaf: usize,
+        out: &mut [u8],
+        offset: &mut usize,
+        max_bits: usize,
+    ) -> Result<(), NetError> {
+        let mut bits = [0u8; MAX_HUFF_NODES];
+        let mut count = 0usize;
+        let mut cur = leaf;
+        while let Some(parent) = self.nodes[cur].parent {
+            bits[count] = u8::from(self.nodes[parent].right == Some(cur));
+            count += 1;
+            cur = parent;
+        }
+        for &bit in bits[..count].iter().rev() {
+            if *offset >= max_bits {
+                *offset = max_bits + 1;
+                return Err(NetError::BufferOverflow { max: max_bits >> 3 });
+            }
+            put_bit(bit, out, offset);
+        }
+        Ok(())
+    }
+
+    /// Return the root-to-leaf bit code of a byte symbol (useful for deterministic golden tests).
+    #[must_use]
+    pub fn symbol_code(&self, ch: u8) -> Option<Vec<u8>> {
+        let mut cur = self.loc[usize::from(ch)]?;
+        let mut bits = Vec::new();
+        while let Some(parent) = self.nodes[cur].parent {
+            bits.push(u8::from(self.nodes[parent].right == Some(cur)));
+            cur = parent;
+        }
+        bits.reverse();
+        Some(bits)
+    }
+
+    fn alloc_node(&mut self) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(HuffNode::default());
+        idx
+    }
+
+    fn get_ppnode(&mut self) -> usize {
+        if let Some(idx) = self.free_ptrs.pop() {
+            idx
+        } else {
+            let idx = self.node_ptrs.len();
+            self.node_ptrs.push(None);
+            idx
+        }
+    }
+
+    fn free_ppnode(&mut self, ptr: usize) {
+        self.node_ptrs[ptr] = None;
+        self.free_ptrs.push(ptr);
+    }
+
+    /// Swap two nodes' parent/child links in the tree, matching `swap()` in `qcommon/huffman.c`.
+    fn swap(&mut self, node1: usize, node2: usize) {
+        let par1 = self.nodes[node1].parent;
+        let par2 = self.nodes[node2].parent;
+
+        if let Some(p1) = par1 {
+            if self.nodes[p1].left == Some(node1) {
+                self.nodes[p1].left = Some(node2);
+            } else {
+                self.nodes[p1].right = Some(node2);
+            }
+        } else {
+            self.tree = node2;
+        }
+
+        if let Some(p2) = par2 {
+            if self.nodes[p2].left == Some(node2) {
+                self.nodes[p2].left = Some(node1);
+            } else {
+                self.nodes[p2].right = Some(node1);
+            }
+        } else {
+            self.tree = node1;
+        }
+
+        self.nodes[node1].parent = par2;
+        self.nodes[node2].parent = par1;
+    }
+
+    /// Swap two nodes in the weight-ordered doubly-linked list (`swaplist()` in `qcommon/huffman.c`).
+    fn swaplist(&mut self, node1: usize, node2: usize) {
+        let next1 = self.nodes[node1].next;
+        self.nodes[node1].next = self.nodes[node2].next;
+        self.nodes[node2].next = next1;
+
+        let prev1 = self.nodes[node1].prev;
+        self.nodes[node1].prev = self.nodes[node2].prev;
+        self.nodes[node2].prev = prev1;
+
+        if self.nodes[node1].next == Some(node1) {
+            self.nodes[node1].next = Some(node2);
+        }
+        if self.nodes[node2].next == Some(node2) {
+            self.nodes[node2].next = Some(node1);
+        }
+        if let Some(n1) = self.nodes[node1].next {
+            self.nodes[n1].prev = Some(node1);
+        }
+        if let Some(n2) = self.nodes[node2].next {
+            self.nodes[n2].prev = Some(node2);
+        }
+        if let Some(p1) = self.nodes[node1].prev {
+            self.nodes[p1].next = Some(node1);
+        }
+        if let Some(p2) = self.nodes[node2].prev {
+            self.nodes[p2].next = Some(node2);
+        }
+    }
+
+    /// Increment `node`'s weight and rebalance up to the root (`increment()` in `qcommon/huffman.c`).
+    fn increment(&mut self, node: usize) {
+        let weight = self.nodes[node].weight;
+        if let Some(next_idx) = self.nodes[node].next
+            && self.nodes[next_idx].weight == weight
+            && let Some(head_ptr) = self.nodes[node].head
+            && let Some(lnode) = self.node_ptrs[head_ptr]
+        {
+            if Some(lnode) != self.nodes[node].parent {
+                self.swap(lnode, node);
+            }
+            self.swaplist(lnode, node);
+        }
+
+        if let Some(head_ptr) = self.nodes[node].head {
+            if let Some(prev_idx) = self.nodes[node].prev
+                && self.nodes[prev_idx].weight == weight
+            {
+                self.node_ptrs[head_ptr] = Some(prev_idx);
+            } else {
+                self.node_ptrs[head_ptr] = None;
+                self.free_ppnode(head_ptr);
+            }
+        }
+
+        self.nodes[node].weight += 1;
+        let new_weight = self.nodes[node].weight;
+
+        if let Some(next_idx) = self.nodes[node].next
+            && self.nodes[next_idx].weight == new_weight
+        {
+            self.nodes[node].head = self.nodes[next_idx].head;
+        } else {
+            let ptr = self.get_ppnode();
+            self.node_ptrs[ptr] = Some(node);
+            self.nodes[node].head = Some(ptr);
+        }
+
+        if let Some(parent) = self.nodes[node].parent {
+            self.increment(parent);
+            if self.nodes[node].prev == Some(parent) {
+                self.swaplist(node, parent);
+                if let Some(head_ptr) = self.nodes[node].head
+                    && self.node_ptrs[head_ptr] == Some(node)
+                {
+                    self.node_ptrs[head_ptr] = Some(parent);
+                }
+            }
+        }
+    }
+}
+
+/// Write a single bit LSB-first into `out` at bit position `*offset` (`Huff_putBit`).
+#[inline]
+pub fn put_bit(bit: u8, out: &mut [u8], offset: &mut usize) {
+    let byte_idx = *offset >> 3;
+    let bit_idx = *offset & 7;
+    if bit_idx == 0 {
+        out[byte_idx] = 0;
+    }
+    out[byte_idx] |= (bit & 1) << bit_idx;
+    *offset += 1;
+}
+
+/// Read a single bit LSB-first from `input` at bit position `*offset` (`Huff_getBit`).
+#[inline]
+pub fn get_bit(input: &[u8], offset: &mut usize) -> u8 {
+    let byte_idx = *offset >> 3;
+    let bit_idx = *offset & 7;
+    let bit = (input[byte_idx] >> bit_idx) & 1;
+    *offset += 1;
+    bit
+}
+
+/// Shared lazily-initialized canonical Protocol 84 [`HuffTree`] (`msgHuff` from `MSG_initHuffman`).
+#[must_use]
+pub fn msg_huffman() -> &'static HuffTree {
+    static MSG_HUFF: OnceLock<HuffTree> = OnceLock::new();
+    MSG_HUFF.get_or_init(HuffTree::from_msg_hdata)
+}
+
+/// Dynamically compress a byte slice using id Tech 3 `Huff_Compress` framing (2-byte big-endian
+/// uncompressed length followed by adaptive Huffman bitstream starting at bit 16).
+///
+/// Used by Protocol 84 OOB `connect` packets for bytes after `"\xff\xff\xff\xffconnect "`.
+pub fn compress_slice(input: &[u8]) -> Result<Vec<u8>, NetError> {
+    let size = input.len();
+    if size == 0 {
+        return Ok(Vec::new());
+    }
+    if size > u16::MAX as usize {
+        return Err(NetError::BufferOverflow {
+            max: u16::MAX as usize,
+        });
+    }
+
+    let mut huff = HuffTree::new();
+    // Worst-case expansion is at most ~2 bytes per input byte plus 2-byte length header.
+    let mut seq = vec![0u8; size.saturating_mul(2) + 16];
+    seq[0] = ((size >> 8) & 0xff) as u8;
+    seq[1] = (size & 0xff) as u8;
+
+    let max_bits = seq.len() << 3;
+    let mut bloc = 16usize;
+
+    for &ch in input {
+        huff.transmit_adaptive(usize::from(ch), &mut seq, &mut bloc, max_bits)?;
+        huff.add_ref(ch);
+    }
+
+    // Matches `bloc += 8; cursize = (bloc >> 3)` in `qcommon/huffman.c`.
+    bloc += 8;
+    seq.truncate(bloc >> 3);
+    Ok(seq)
+}
+
+/// Dynamically decompress a byte slice produced by id Tech 3 `Huff_Compress` (`Huff_Decompress`).
+pub fn decompress_slice(input: &[u8], max_output: usize) -> Result<Vec<u8>, NetError> {
+    if input.is_empty() {
+        return Ok(Vec::new());
+    }
+    if input.len() < 2 {
+        return Err(NetError::UnexpectedEof(
+            "compressed Huffman buffer shorter than 2-byte header",
+        ));
+    }
+
+    let cch = ((usize::from(input[0]) << 8) | usize::from(input[1])).min(max_output);
+    let mut huff = HuffTree::new();
+    let mut out = Vec::with_capacity(cch);
+    let max_bits = input.len() << 3;
+    let mut bloc = 16usize;
+
+    for _ in 0..cch {
+        if (bloc >> 3) >= input.len() {
+            out.push(0);
+            break;
+        }
+        let mut sym = huff.receive_adaptive(input, &mut bloc, max_bits)?;
+        if sym == NYT {
+            sym = 0;
+            for _ in 0..8 {
+                if bloc >= max_bits {
+                    return Err(NetError::UnexpectedEof("truncated NYT raw byte"));
+                }
+                sym = (sym << 1) | usize::from(get_bit(input, &mut bloc));
+            }
+        }
+        let ch = sym as u8;
+        out.push(ch);
+        huff.add_ref(ch);
+    }
+
+    Ok(out)
+}
+
+/// Compress `buf[offset..]` in place (`Huff_Compress(&mbuf, offset)`).
+pub fn compress_at_offset(buf: &[u8], offset: usize) -> Result<Vec<u8>, NetError> {
+    if offset >= buf.len() {
+        return Ok(buf.to_vec());
+    }
+    let compressed = compress_slice(&buf[offset..])?;
+    let mut out = Vec::with_capacity(offset + compressed.len());
+    out.extend_from_slice(&buf[..offset]);
+    out.extend_from_slice(&compressed);
+    Ok(out)
+}
+
+/// Decompress `buf[offset..]` in place (`Huff_Decompress(&mbuf, offset)`).
+pub fn decompress_at_offset(
+    buf: &[u8],
+    offset: usize,
+    max_total_len: usize,
+) -> Result<Vec<u8>, NetError> {
+    if offset >= buf.len() {
+        return Ok(buf.to_vec());
+    }
+    let max_out = max_total_len.saturating_sub(offset);
+    let decompressed = decompress_slice(&buf[offset..], max_out)?;
+    let mut out = Vec::with_capacity(offset + decompressed.len());
+    out.extend_from_slice(&buf[..offset]);
+    out.extend_from_slice(&decompressed);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msg_huffman_tree_encodes_all_256_symbols_and_roundtrips() {
+        let huff = msg_huffman();
+        let mut buf = vec![0u8; 1024];
+        let mut write_bit = 0usize;
+        for b in 0u8..=255 {
+            huff.offset_transmit(b, &mut buf, &mut write_bit, buf.len() << 3)
+                .unwrap();
+        }
+        let mut read_bit = 0usize;
+        for expected in 0u8..=255 {
+            let got = huff
+                .offset_receive(&buf, &mut read_bit, write_bit)
+                .unwrap()
+                .unwrap();
+            assert_eq!(got, expected);
+        }
+        assert_eq!(read_bit, write_bit);
+    }
+
+    #[test]
+    fn msg_huffman_zero_is_shortest_code() {
+        let huff = msg_huffman();
+        let code_zero = huff.symbol_code(0).unwrap();
+        let code_rare = huff.symbol_code(247).unwrap();
+        // Byte 0 has frequency 250315 (~35% of all weight), so its code must be much shorter than
+        // rare byte 247 (weight 740).
+        assert!(code_zero.len() <= 3, "code_zero={code_zero:?}");
+        assert!(code_rare.len() > code_zero.len());
+    }
+
+    #[test]
+    fn adaptive_compress_decompress_roundtrip_connect_payload() {
+        let plain =
+            br#""\challenge\123456789\qport\27961\protocol\84\name\ETGold\rate\25000\snaps\20""#;
+        let compressed = compress_slice(plain).unwrap();
+        // Big-endian length header matches uncompressed length.
+        assert_eq!(
+            u16::from_be_bytes([compressed[0], compressed[1]]) as usize,
+            plain.len()
+        );
+        let decompressed = decompress_slice(&compressed, 4096).unwrap();
+        assert_eq!(decompressed, plain);
+    }
+
+    #[test]
+    fn compress_at_offset_12_preserves_connect_prefix() {
+        let mut packet = Vec::new();
+        packet.extend_from_slice(&[0xFF, 0xFF, 0xFF, 0xFF]);
+        packet.extend_from_slice(b"connect ");
+        packet.extend_from_slice(br#""\protocol\84\qport\1234\challenge\42""#);
+
+        let compressed = compress_at_offset(&packet, 12).unwrap();
+        assert_eq!(&compressed[..12], b"\xff\xff\xff\xffconnect ");
+        let restored = decompress_at_offset(&compressed, 12, 4096).unwrap();
+        assert_eq!(restored, packet);
+    }
+}

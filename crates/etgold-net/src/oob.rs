@@ -1,0 +1,587 @@
+//! Out-of-band (OOB) connectionless UDP packets (`0xFFFFFFFF` header) for Protocol 84 / ET:Legacy.
+//!
+//! Covers:
+//! - Master server queries (`getservers 84 full empty`, `getserversExt`) & binary response parser
+//! - Server browser queries (`getstatus`, `getinfo`) & response parsers
+//! - Client connection handshake (`getchallenge`, `challengeResponse`, Huffman-compressed
+//!   `connect`, `connectResponse`, `disconnect`, `print`)
+
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
+
+use etgold_cvar::InfoString;
+use serde::{Deserialize, Serialize};
+
+use crate::error::NetError;
+use crate::huffman;
+
+/// Connectionless OOB packet 4-byte prefix (`-1i32` / `0xFFFFFFFF`).
+pub const OOB_HEADER: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+/// Byte offset where Huffman compression begins in a `connect` packet (`"\xff\xff\xff\xffconnect "`).
+pub const CONNECT_HUFFMAN_OFFSET: usize = 12;
+
+/// A single player entry parsed from a server `statusResponse` OOB packet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusPlayer {
+    /// Player score / XP.
+    pub score: i32,
+    /// Player ping in milliseconds (`0` for bots).
+    pub ping: i32,
+    /// Player name (may include W:ET color codes such as `^1`).
+    pub name: String,
+}
+
+/// Parsed server `statusResponse` OOB packet (`getstatus` reply).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerStatus {
+    /// Server socket address that sent the reply.
+    pub address: SocketAddr,
+    /// Server cvar key-value info (`sv_hostname`, `mapname`, `g_gametype`, etc.).
+    pub info: InfoString,
+    /// Connected player entries.
+    pub players: Vec<StatusPlayer>,
+    /// Measured round-trip ping in milliseconds.
+    pub ping_ms: u32,
+}
+
+/// Parsed server `infoResponse` OOB packet (`getinfo` reply).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerInfo {
+    /// Server socket address that sent the reply.
+    pub address: SocketAddr,
+    /// Server info key-value pairs (`hostname`, `mapname`, `clients`, `sv_maxclients`, etc.).
+    pub info: InfoString,
+    /// Measured round-trip ping in milliseconds.
+    pub ping_ms: u32,
+}
+
+/// Parsed `challengeResponse` OOB packet from a game server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChallengeResponse {
+    /// Server-issued challenge integer to echo in the `connect` packet and XOR keys.
+    pub challenge: i32,
+    /// Optional ET:Legacy `onlyVisibleClients` flag (`Cmd_Argv(2)`).
+    pub only_visible_clients: bool,
+}
+
+/// Decoded connectionless OOB packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OobPacket {
+    /// `challengeResponse <challenge> [onlyVisibleClients]`
+    ChallengeResponse(ChallengeResponse),
+    /// `connectResponse`
+    ConnectResponse,
+    /// `infoResponse\n\key\val...`
+    InfoResponse(ServerInfo),
+    /// `statusResponse\n\key\val...\n<players...>`
+    StatusResponse(ServerStatus),
+    /// `getserversResponse` or `getserversExtResponse` server address list.
+    GetServersResponse(Vec<SocketAddr>),
+    /// `disconnect [reason]`
+    Disconnect(Option<String>),
+    /// `print\n<message>`
+    Print(String),
+    /// `echo <payload>`
+    Echo(String),
+    /// Unrecognized OOB command and raw payload after `0xFFFFFFFF`.
+    Unknown {
+        /// First command token.
+        command: String,
+        /// Raw body text after `0xFFFFFFFF`.
+        body: String,
+    },
+}
+
+/// Returns `true` if `packet` starts with the 4-byte `0xFFFFFFFF` OOB header.
+#[must_use]
+#[inline]
+pub fn is_oob_packet(packet: &[u8]) -> bool {
+    packet.len() >= 4 && packet[..4] == OOB_HEADER
+}
+
+/// Build a generic ASCII OOB packet (`0xFFFFFFFF` + `text`).
+#[must_use]
+pub fn build_oob_print(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + text.len());
+    out.extend_from_slice(&OOB_HEADER);
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+/// Build a master server `getservers <protocol> [flags]` OOB query.
+#[must_use]
+pub fn build_getservers_query(protocol: u32, extra_flags: &str) -> Vec<u8> {
+    let flags = extra_flags.trim();
+    if flags.is_empty() {
+        build_oob_print(&format!("getservers {protocol}"))
+    } else {
+        build_oob_print(&format!("getservers {protocol} {flags}"))
+    }
+}
+
+/// Build the canonical Protocol 84 master server query (`getservers 84 full empty`).
+#[must_use]
+pub fn build_getservers_84() -> Vec<u8> {
+    build_getservers_query(84, "full empty")
+}
+
+/// Build an extended ET:Legacy / dpmaster `getserversExt` OOB query.
+#[must_use]
+pub fn build_getservers_ext_query(
+    game_name: &str,
+    protocol: u32,
+    ipv6: bool,
+    extra_flags: &str,
+) -> Vec<u8> {
+    let mut cmd = format!("getserversExt {game_name} {protocol}");
+    if ipv6 {
+        cmd.push_str(" ipv6");
+    }
+    let flags = extra_flags.trim();
+    if !flags.is_empty() {
+        cmd.push(' ');
+        cmd.push_str(flags);
+    }
+    build_oob_print(&cmd)
+}
+
+/// Parse a master server `getserversResponse` or `getserversExtResponse` OOB packet.
+///
+/// Extracts 6-byte IPv4 (`\xxxxpp`) entries and, for extended responses, 18-byte IPv6 (`/x*16pp`)
+/// entries until `EOT`/`EOF` or the end of the datagram.
+pub fn parse_getservers_response(packet: &[u8]) -> Result<Vec<SocketAddr>, NetError> {
+    if !is_oob_packet(packet) {
+        return Err(NetError::InvalidOob(
+            "missing 0xFFFFFFFF OOB header".to_owned(),
+        ));
+    }
+
+    let body = &packet[4..];
+    let (extended, header_len) = if body.starts_with(b"getserversExtResponse") {
+        (true, b"getserversExtResponse".len())
+    } else if body.starts_with(b"getserversResponse") {
+        (false, b"getserversResponse".len())
+    } else {
+        return Err(NetError::InvalidOob(
+            "expected getserversResponse or getserversExtResponse".to_owned(),
+        ));
+    };
+
+    let mut pos = header_len;
+    while pos < body.len() && body[pos] != b'\\' && (!extended || body[pos] != b'/') {
+        pos += 1;
+    }
+
+    let mut servers = Vec::new();
+    while pos < body.len() {
+        let delim = body[pos];
+        if delim == b'\\' {
+            pos += 1;
+            if is_eot_marker(&body[pos..]) || pos + 6 > body.len() {
+                break;
+            }
+            let ip = Ipv4Addr::new(body[pos], body[pos + 1], body[pos + 2], body[pos + 3]);
+            let port = u16::from_be_bytes([body[pos + 4], body[pos + 5]]);
+            pos += 6;
+            servers.push(SocketAddr::V4(SocketAddrV4::new(ip, port)));
+        } else if extended && delim == b'/' {
+            pos += 1;
+            if is_eot_marker(&body[pos..]) || pos + 18 > body.len() {
+                break;
+            }
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&body[pos..pos + 16]);
+            let ip = Ipv6Addr::from(octets);
+            let port = u16::from_be_bytes([body[pos + 16], body[pos + 17]]);
+            pos += 18;
+            servers.push(SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)));
+        } else {
+            break;
+        }
+    }
+
+    Ok(servers)
+}
+
+fn is_eot_marker(slice: &[u8]) -> bool {
+    if !(slice.starts_with(b"EOT") || slice.starts_with(b"EOF")) {
+        return false;
+    }
+    // `EOT` is either followed by NUL padding (`EOT\0\0\0`) or ends the packet; guard against a
+    // literal IPv4 address whose first three octets happen to be `69.79.84.x` (`"EOT"`).
+    slice.len() < 6 || (slice[3] == 0 && slice[4] == 0 && slice[5] == 0)
+}
+
+/// Build a `getstatus` OOB server query.
+#[must_use]
+pub fn build_getstatus(challenge: Option<&str>) -> Vec<u8> {
+    match challenge {
+        Some(ch) if !ch.is_empty() => build_oob_print(&format!("getstatus {ch}")),
+        _ => build_oob_print("getstatus"),
+    }
+}
+
+/// Build a `getinfo` OOB server query.
+#[must_use]
+pub fn build_getinfo(challenge: Option<&str>) -> Vec<u8> {
+    match challenge {
+        Some(ch) if !ch.is_empty() => build_oob_print(&format!("getinfo {ch}")),
+        _ => build_oob_print("getinfo"),
+    }
+}
+
+/// Parse a `statusResponse` OOB packet into [`ServerStatus`].
+pub fn parse_status_response(
+    packet: &[u8],
+    address: SocketAddr,
+    ping_ms: u32,
+) -> Result<ServerStatus, NetError> {
+    let text = strip_oob_text(packet)?;
+    let mut lines = text.split('\n');
+    let first = lines
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['\r', '\0']);
+    if !first.eq_ignore_ascii_case("statusResponse") {
+        return Err(NetError::InvalidOob(format!(
+            "expected statusResponse, got '{first}'"
+        )));
+    }
+
+    let info_line = lines
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['\r', '\0']);
+    let info = InfoString::parse(info_line);
+
+    let mut players = Vec::new();
+    for raw_line in lines {
+        let line = raw_line.trim_matches(['\r', '\0', ' ', '\t']);
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(player) = parse_status_player_line(line) {
+            players.push(player);
+        }
+    }
+
+    Ok(ServerStatus {
+        address,
+        info,
+        players,
+        ping_ms,
+    })
+}
+
+fn parse_status_player_line(line: &str) -> Option<StatusPlayer> {
+    let mut parts = line.splitn(3, ' ');
+    let score: i32 = parts.next()?.parse().ok()?;
+    let ping: i32 = parts.next()?.parse().ok()?;
+    let rest = parts.next().unwrap_or_default().trim();
+    let name = if let Some(after_open) = rest.strip_prefix('"') {
+        after_open
+            .split('"')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    } else {
+        rest.to_owned()
+    };
+    Some(StatusPlayer { score, ping, name })
+}
+
+/// Parse an `infoResponse` OOB packet into [`ServerInfo`].
+pub fn parse_info_response(
+    packet: &[u8],
+    address: SocketAddr,
+    ping_ms: u32,
+) -> Result<ServerInfo, NetError> {
+    let text = strip_oob_text(packet)?;
+    let mut lines = text.split('\n');
+    let first = lines
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['\r', '\0']);
+    if !first.eq_ignore_ascii_case("infoResponse") {
+        return Err(NetError::InvalidOob(format!(
+            "expected infoResponse, got '{first}'"
+        )));
+    }
+
+    let info_line = lines
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(['\r', '\0']);
+    let info = InfoString::parse(info_line);
+
+    Ok(ServerInfo {
+        address,
+        info,
+        ping_ms,
+    })
+}
+
+/// Build a `getchallenge` OOB handshake initiation packet.
+#[must_use]
+pub fn build_getchallenge() -> Vec<u8> {
+    build_oob_print("getchallenge")
+}
+
+/// Parse a server `challengeResponse <challenge> [onlyVisibleClients]` OOB packet.
+pub fn parse_challenge_response(packet: &[u8]) -> Result<ChallengeResponse, NetError> {
+    let text = strip_oob_text(packet)?;
+    let first_line = text
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(['\r', '\0', ' ', '\t']);
+    let mut tokens = first_line.split_whitespace();
+    let cmd = tokens.next().unwrap_or_default();
+    if !cmd.eq_ignore_ascii_case("challengeResponse") {
+        return Err(NetError::InvalidOob(format!(
+            "expected challengeResponse, got '{cmd}'"
+        )));
+    }
+    let challenge_str = tokens
+        .next()
+        .ok_or_else(|| NetError::InvalidOob("challengeResponse missing challenge number".into()))?;
+    let challenge = challenge_str.parse::<i32>().map_err(|_| {
+        NetError::InvalidOob(format!("invalid challenge number '{challenge_str}'"))
+    })?;
+    let only_visible_clients = tokens
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .is_some_and(|v| v != 0);
+
+    Ok(ChallengeResponse {
+        challenge,
+        only_visible_clients,
+    })
+}
+
+/// Build a Protocol 84 `connect` OOB packet with adaptive Huffman compression starting at byte 12
+/// (immediately after `"\xff\xff\xff\xffconnect "`), matching `CL_CheckForResend` ->
+/// `NET_OutOfBandData` -> `Huff_Compress(&mbuf, 12)`.
+#[must_use]
+pub fn build_connect_packet(userinfo: &InfoString) -> Vec<u8> {
+    let wire = userinfo.to_wire_string();
+    let mut plain = Vec::with_capacity(CONNECT_HUFFMAN_OFFSET + wire.len() + 2);
+    plain.extend_from_slice(&OOB_HEADER);
+    plain.extend_from_slice(b"connect ");
+    plain.push(b'"');
+    plain.extend_from_slice(wire.as_bytes());
+    plain.push(b'"');
+
+    huffman::compress_at_offset(&plain, CONNECT_HUFFMAN_OFFSET)
+        .expect("InfoString connect payload always fits within u16 Huffman length")
+}
+
+/// Decompress and parse a Protocol 84 `connect` OOB packet back into its [`InfoString`]
+/// (matching `SV_ConnectionlessPacket` -> `Huff_Decompress(msg, 12)`).
+pub fn parse_connect_packet(packet: &[u8]) -> Result<InfoString, NetError> {
+    if !is_oob_packet(packet) {
+        return Err(NetError::InvalidOob(
+            "missing 0xFFFFFFFF OOB header".to_owned(),
+        ));
+    }
+    if packet.len() < CONNECT_HUFFMAN_OFFSET || &packet[4..CONNECT_HUFFMAN_OFFSET] != b"connect " {
+        return Err(NetError::InvalidOob(
+            "expected '\\xff\\xff\\xff\\xffconnect ' prefix".to_owned(),
+        ));
+    }
+    let decompressed = huffman::decompress_at_offset(packet, CONNECT_HUFFMAN_OFFSET, 4096)?;
+    let body = String::from_utf8_lossy(&decompressed[CONNECT_HUFFMAN_OFFSET..]);
+    let trimmed = body
+        .trim_matches(['\0', '\r', '\n', ' ', '\t'])
+        .trim_matches('"');
+    Ok(InfoString::parse(trimmed))
+}
+
+/// Validate a `connectResponse` OOB packet from the server.
+pub fn parse_connect_response(packet: &[u8]) -> Result<(), NetError> {
+    let text = strip_oob_text(packet)?;
+    let cmd = text
+        .split(['\n', '\r', '\0', ' ', '\t'])
+        .next()
+        .unwrap_or_default();
+    if cmd.eq_ignore_ascii_case("connectResponse") {
+        Ok(())
+    } else {
+        Err(NetError::InvalidOob(format!(
+            "expected connectResponse, got '{cmd}'"
+        )))
+    }
+}
+
+/// Parse an OOB `disconnect` packet, returning `Ok(Some(reason))` if a reason is included, or
+/// `Ok(None)` if it is a bare `disconnect` packet.
+pub fn parse_disconnect(packet: &[u8]) -> Result<Option<String>, NetError> {
+    let text = strip_oob_text(packet)?;
+    let first_line = text
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(['\r', '\0']);
+    let mut parts = first_line.splitn(2, char::is_whitespace);
+    let cmd = parts.next().unwrap_or_default();
+    if !cmd.eq_ignore_ascii_case("disconnect") {
+        return Err(NetError::InvalidOob(format!(
+            "expected disconnect, got '{cmd}'"
+        )));
+    }
+    let reason = parts
+        .next()
+        .map(|s| s.trim().trim_matches('"').to_owned())
+        .filter(|s| !s.is_empty());
+    Ok(reason)
+}
+
+/// Parse any connectionless OOB packet (`0xFFFFFFFF` prefix) into [`OobPacket`].
+pub fn parse_oob_packet(
+    packet: &[u8],
+    from: SocketAddr,
+    ping_ms: u32,
+) -> Result<OobPacket, NetError> {
+    if !is_oob_packet(packet) {
+        return Err(NetError::InvalidOob(
+            "packet does not start with 0xFFFFFFFF".to_owned(),
+        ));
+    }
+
+    let body = &packet[4..];
+    if body.starts_with(b"getserversResponse") || body.starts_with(b"getserversExtResponse") {
+        return Ok(OobPacket::GetServersResponse(parse_getservers_response(
+            packet,
+        )?));
+    }
+
+    let text = strip_oob_text(packet)?;
+    let first_line = text
+        .split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(['\r', '\0']);
+    let cmd = first_line
+        .split_whitespace()
+        .next()
+        .unwrap_or_default();
+
+    if cmd.eq_ignore_ascii_case("challengeResponse") {
+        Ok(OobPacket::ChallengeResponse(parse_challenge_response(
+            packet,
+        )?))
+    } else if cmd.eq_ignore_ascii_case("connectResponse") {
+        Ok(OobPacket::ConnectResponse)
+    } else if cmd.eq_ignore_ascii_case("infoResponse") {
+        Ok(OobPacket::InfoResponse(parse_info_response(
+            packet, from, ping_ms,
+        )?))
+    } else if cmd.eq_ignore_ascii_case("statusResponse") {
+        Ok(OobPacket::StatusResponse(parse_status_response(
+            packet, from, ping_ms,
+        )?))
+    } else if cmd.eq_ignore_ascii_case("disconnect") {
+        Ok(OobPacket::Disconnect(parse_disconnect(packet)?))
+    } else if cmd.eq_ignore_ascii_case("print") {
+        let msg = text
+            .split_once('\n')
+            .map(|(_, rest)| rest.trim_end_matches('\0').to_owned())
+            .unwrap_or_default();
+        Ok(OobPacket::Print(msg))
+    } else if cmd.eq_ignore_ascii_case("echo") {
+        let payload = first_line
+            .split_once(char::is_whitespace)
+            .map(|(_, rest)| rest.trim().to_owned())
+            .unwrap_or_default();
+        Ok(OobPacket::Echo(payload))
+    } else {
+        Ok(OobPacket::Unknown {
+            command: cmd.to_owned(),
+            body: text.trim_end_matches('\0').to_owned(),
+        })
+    }
+}
+
+fn strip_oob_text(packet: &[u8]) -> Result<String, NetError> {
+    if !is_oob_packet(packet) {
+        return Err(NetError::InvalidOob(
+            "missing 0xFFFFFFFF OOB header".to_owned(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&packet[4..]).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_master_getservers_response_ipv4_and_eot() {
+        let mut pkt = Vec::new();
+        pkt.extend_from_slice(&OOB_HEADER);
+        pkt.extend_from_slice(b"getserversResponse");
+        // Entry 1: 192.168.1.10:27960
+        pkt.push(b'\\');
+        pkt.extend_from_slice(&[192, 168, 1, 10]);
+        pkt.extend_from_slice(&27960u16.to_be_bytes());
+        // Entry 2: 10.0.0.5:27969
+        pkt.push(b'\\');
+        pkt.extend_from_slice(&[10, 0, 0, 5]);
+        pkt.extend_from_slice(&27969u16.to_be_bytes());
+        // Terminator
+        pkt.extend_from_slice(b"\\EOT\0\0\0");
+
+        let addrs = parse_getservers_response(&pkt).unwrap();
+        assert_eq!(
+            addrs,
+            vec![
+                SocketAddr::from(([192, 168, 1, 10], 27960)),
+                SocketAddr::from(([10, 0, 0, 5], 27969)),
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_status_and_info_responses() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 27969));
+        let raw = b"\xff\xff\xff\xffstatusResponse\n\\sv_hostname\\ETGold Test\\mapname\\oasis\\sv_maxclients\\16\n120 25 \"^1Medic\"\n0 0 \"^2OmniBot\"\n";
+        let status = parse_status_response(raw, addr, 14).unwrap();
+        assert_eq!(status.address, addr);
+        assert_eq!(status.ping_ms, 14);
+        assert_eq!(status.info.get("mapname"), Some("oasis"));
+        assert_eq!(status.players.len(), 2);
+        assert_eq!(status.players[0].score, 120);
+        assert_eq!(status.players[0].ping, 25);
+        assert_eq!(status.players[0].name, "^1Medic");
+        assert_eq!(status.players[1].name, "^2OmniBot");
+
+        let raw_info = b"\xff\xff\xff\xffinfoResponse\n\\protocol\\84\\hostname\\ETGold\\mapname\\goldrush\\clients\\4";
+        let info = parse_info_response(raw_info, addr, 9).unwrap();
+        assert_eq!(info.info.get("protocol"), Some("84"));
+        assert_eq!(info.info.get("mapname"), Some("goldrush"));
+    }
+
+    #[test]
+    fn handshake_oob_builders_and_parsers_roundtrip() {
+        assert_eq!(build_getchallenge(), b"\xff\xff\xff\xffgetchallenge");
+        let ch = parse_challenge_response(b"\xff\xff\xff\xffchallengeResponse -987654321 1").unwrap();
+        assert_eq!(ch.challenge, -987654321);
+        assert!(ch.only_visible_clients);
+
+        let mut userinfo = InfoString::new();
+        userinfo.set("protocol", "84").unwrap();
+        userinfo.set("qport", "27961").unwrap();
+        userinfo.set("challenge", "-987654321").unwrap();
+        userinfo.set("name", "^3ETGold").unwrap();
+
+        let connect_pkt = build_connect_packet(&userinfo);
+        assert_eq!(&connect_pkt[..12], b"\xff\xff\xff\xffconnect ");
+        let parsed = parse_connect_packet(&connect_pkt).unwrap();
+        assert_eq!(parsed, userinfo);
+
+        parse_connect_response(b"\xff\xff\xff\xffconnectResponse").unwrap();
+        assert_eq!(
+            parse_disconnect(b"\xff\xff\xff\xffdisconnect \"Server full\"").unwrap(),
+            Some("Server full".to_owned())
+        );
+    }
+}
