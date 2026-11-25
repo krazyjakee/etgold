@@ -247,24 +247,77 @@ fn safe_pak_name(name: &str, fs_game: &str) -> Option<String> {
     Some(format!("{dir}/{file}"))
 }
 
+/// Paks fetched on one connection (kept across `DL_FLAG_DISCON` reconnects).
+///
+/// A batch is only mounted once every file in it has finished, so a gamestate the server
+/// resends mid-batch (`wwwdl fail` / `chkfail` fallback to UDP) still sees the old mount: paks
+/// verified in the running batch count as present until then.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadHistory {
+    /// Remote names of paks installed by a finished (remounted) batch.
+    mounted: Vec<String>,
+    /// `(remote name, checksum)` of paks verified and installed in the running batch.
+    unmounted: Vec<(String, i32)>,
+}
+
+impl DownloadHistory {
+    /// Whether nothing was fetched.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.mounted.is_empty() && self.unmounted.is_empty()
+    }
+
+    /// Remote names of every fetched pak, in download order.
+    #[must_use]
+    pub fn names(&self) -> Vec<&str> {
+        self.mounted
+            .iter()
+            .map(String::as_str)
+            .chain(self.unmounted.iter().map(|(name, _)| name.as_str()))
+            .collect()
+    }
+
+    /// Whether a pak with `checksum` was verified in the running batch (on disk, not mounted).
+    #[must_use]
+    pub fn awaits_mount(&self, checksum: i32) -> bool {
+        self.unmounted.iter().any(|&(_, sum)| sum == checksum)
+    }
+
+    /// Whether `remote` was installed by a batch that has since been remounted.
+    #[must_use]
+    pub fn was_mounted(&self, remote: &str) -> bool {
+        self.mounted.iter().any(|name| name == remote)
+    }
+
+    fn record(&mut self, file: PendingDownload) {
+        self.unmounted.push((file.remote, file.checksum));
+    }
+
+    /// The batch finished: the caller remounts the VFS with every installed pak.
+    fn mark_mounted(&mut self) {
+        self.mounted.extend(self.unmounted.drain(..).map(|(name, _)| name));
+    }
+}
+
 /// `FS_ComparePaks(dlstring = qtrue)`: the paks to download, in server order.
 ///
 /// `have` holds the checksums of mounted paks; `fs_game` is the server's mounted game folder
 /// (downloads may only target it or `etmain`); `exists(local)` reports whether a file named
 /// `<mod>/<file>.pk3` already exists in `fs_homepath`, in which case the download goes to
-/// `<name>.<checksum hex>.pk3` instead. `already_downloaded` lists remote names fetched earlier
-/// on this connection (kept across `DL_FLAG_DISCON` reconnects): needing one of them again means
-/// the server's checksum never matched, which is reported as an error instead of looping forever.
+/// `<name>.<checksum hex>.pk3` instead. `history` holds the paks fetched earlier on this
+/// connection: one verified in the still-running batch counts as present (it is mounted with the
+/// rest of the batch), while needing a pak again after its batch was mounted means the server's
+/// checksum never matched, which is reported as an error instead of looping forever.
 pub fn missing_downloads(
     referenced: &[(i32, String)],
     have: &HashSet<i32>,
     fs_game: &str,
     exists: impl Fn(&str) -> bool,
-    already_downloaded: &[String],
+    history: &DownloadHistory,
 ) -> Result<Vec<PendingDownload>, String> {
     let mut out = Vec::new();
     for (checksum, name) in referenced {
-        if is_id_pak(name) || have.contains(checksum) {
+        if is_id_pak(name) || have.contains(checksum) || history.awaits_mount(*checksum) {
             continue;
         }
         let Some(local_name) = safe_pak_name(name, fs_game) else {
@@ -272,7 +325,7 @@ pub fn missing_downloads(
             continue;
         };
         let remote = format!("{name}.pk3");
-        if already_downloaded.contains(&remote) {
+        if history.was_mounted(&remote) {
             return Err(format!(
                 "Downloaded {remote}, but it does not match the server's checksum."
             ));
@@ -435,7 +488,7 @@ pub struct DownloadStep {
 pub struct DownloadDriver {
     queue: VecDeque<PendingDownload>,
     current: Option<ActiveDownload>,
-    downloaded: Vec<String>,
+    downloaded: DownloadHistory,
     home: PathBuf,
     /// Game server address of the current batch.
     server: Option<SocketAddr>,
@@ -466,9 +519,9 @@ impl DownloadDriver {
         self.current.is_some() || !self.queue.is_empty() || self.complete
     }
 
-    /// Remote names fetched on this connection (checksum loop guard).
+    /// Paks fetched on this connection (pending mount / checksum loop guard).
     #[must_use]
-    pub fn downloaded(&self) -> &[String] {
+    pub fn downloaded(&self) -> &DownloadHistory {
         &self.downloaded
     }
 
@@ -555,7 +608,7 @@ impl DownloadDriver {
             }
             None => {
                 self.current = None;
-                self.complete = true;
+                self.complete_batch();
                 Vec::new()
             }
         }
@@ -563,9 +616,15 @@ impl DownloadDriver {
 
     fn finish_current(&mut self) -> Vec<String> {
         if let Some(cur) = self.current.take() {
-            self.downloaded.push(cur.file.remote);
+            self.downloaded.record(cur.file);
         }
         self.next()
+    }
+
+    /// Every queued file finished; the caller remounts the VFS (`Com_DownloadsComplete`).
+    fn complete_batch(&mut self) {
+        self.complete = true;
+        self.downloaded.mark_mounted();
     }
 
     /// `CL_ParseDownload`.
@@ -741,10 +800,10 @@ impl DownloadDriver {
                 // `DL_FLAG_DISCON`: the server already dropped us, so `download <next>` could
                 // never be sent. Finish the batch here; the reconnect fetches the remaining paks.
                 if let Some(cur) = self.current.take() {
-                    self.downloaded.push(cur.file.remote);
+                    self.downloaded.record(cur.file);
                 }
                 self.queue.clear();
-                self.complete = true;
+                self.complete_batch();
             }
             Some(Ok(())) if mirror => {
                 // The server stopped its UDP transfer (`stopdl`); just ask for the next file.
@@ -969,6 +1028,11 @@ mod tests {
 
     use super::*;
 
+    const NO_HISTORY: &DownloadHistory = &DownloadHistory {
+        mounted: Vec::new(),
+        unmounted: Vec::new(),
+    };
+
     fn refs() -> Vec<(i32, String)> {
         let info = InfoString::parse(
             r"\sv_referencedPaks\111 222 -333 \sv_referencedPakNames\etmain/pak0 etmain/goldrush_te legacy/legacy_v2.83",
@@ -1032,7 +1096,7 @@ mod tests {
     #[test]
     fn missing_downloads_skip_id_paks_and_mounted_checksums() {
         let have: HashSet<i32> = [222].into();
-        let missing = missing_downloads(&refs(), &have, "legacy", |_| false, &[]).unwrap();
+        let missing = missing_downloads(&refs(), &have, "legacy", |_| false, NO_HISTORY).unwrap();
         assert_eq!(
             missing,
             vec![PendingDownload {
@@ -1059,7 +1123,8 @@ mod tests {
             (1, "etmain/mp_bin".to_owned()),
             (2, "etmain/pak3".to_owned()),
         ];
-        let missing = missing_downloads(&refs, &HashSet::new(), "etmain", |_| false, &[]).unwrap();
+        let missing =
+            missing_downloads(&refs, &HashSet::new(), "etmain", |_| false, NO_HISTORY).unwrap();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].remote, "etmain/pak3.pk3");
     }
@@ -1072,7 +1137,8 @@ mod tests {
             (3, "etpro/other".to_owned()),
             (4, "LEGACY/mod_c".to_owned()),
         ];
-        let missing = missing_downloads(&refs, &HashSet::new(), "legacy", |_| false, &[]).unwrap();
+        let missing =
+            missing_downloads(&refs, &HashSet::new(), "legacy", |_| false, NO_HISTORY).unwrap();
         let locals: Vec<&str> = missing.iter().map(|m| m.local.as_str()).collect();
         assert_eq!(
             locals,
@@ -1081,7 +1147,8 @@ mod tests {
         // The server-side name is requested verbatim.
         assert_eq!(missing[2].remote, "LEGACY/mod_c.pk3");
         // Without a mod only `etmain` is writable.
-        let missing = missing_downloads(&refs, &HashSet::new(), "etmain", |_| false, &[]).unwrap();
+        let missing =
+            missing_downloads(&refs, &HashSet::new(), "etmain", |_| false, NO_HISTORY).unwrap();
         assert_eq!(missing.len(), 1);
     }
 
@@ -1092,7 +1159,7 @@ mod tests {
             &HashSet::new(),
             "legacy",
             |p| p.contains("goldrush"),
-            &[],
+            NO_HISTORY,
         )
         .unwrap();
         assert_eq!(missing[0].local, "etmain/goldrush_te.000000de.pk3");
@@ -1107,7 +1174,10 @@ mod tests {
             &HashSet::new(),
             "legacy",
             |_| false,
-            &["etmain/goldrush_te.pk3".to_owned()],
+            &DownloadHistory {
+                mounted: vec!["etmain/goldrush_te.pk3".to_owned()],
+                unmounted: Vec::new(),
+            },
         )
         .unwrap_err();
         assert!(err.contains("checksum"));
@@ -1117,7 +1187,7 @@ mod tests {
             (7, "../etmain".to_owned()),
         ];
         assert!(
-            missing_downloads(&evil, &HashSet::new(), "etmain", |_| false, &[])
+            missing_downloads(&evil, &HashSet::new(), "etmain", |_| false, NO_HISTORY)
                 .unwrap()
                 .is_empty()
         );
@@ -1195,7 +1265,7 @@ mod tests {
         assert_eq!(step.commands, vec!["nextdl 2".to_owned()]);
         assert!(step.error.is_none());
         assert!(driver.complete);
-        assert_eq!(driver.downloaded(), ["etmain/test_dl.pk3".to_owned()]);
+        assert_eq!(driver.downloaded().names(), ["etmain/test_dl.pk3"]);
         let installed = std::fs::read(home.join("etmain/test_dl.pk3")).unwrap();
         assert_eq!(installed, payload);
         let _ = std::fs::remove_dir_all(&home);
@@ -1316,7 +1386,7 @@ mod tests {
         assert!(step.error.is_none());
         assert!(driver.complete);
         assert!(driver.is_active());
-        assert_eq!(driver.downloaded(), ["etmain/one.pk3".to_owned()]);
+        assert_eq!(driver.downloaded().names(), ["etmain/one.pk3"]);
     }
 
     #[test]
@@ -1329,7 +1399,7 @@ mod tests {
         driver.poll_http();
         driver.prepare_reconnect();
         driver.reset();
-        assert_eq!(driver.downloaded(), ["etmain/one.pk3".to_owned()]);
+        assert_eq!(driver.downloaded().names(), ["etmain/one.pk3"]);
         assert!(!driver.is_active());
         // The reconnect's gamestate still references a mismatching one.pk3: error, no loop.
         let refs = vec![(0, "etmain/one".to_owned()), (1, "etmain/two".to_owned())];
@@ -1385,6 +1455,88 @@ mod tests {
         let step = driver.poll_http();
         assert!(step.commands.is_empty());
         assert!(step.error.is_some());
+    }
+
+    #[test]
+    fn udp_fallback_for_a_later_file_keeps_earlier_verified_downloads() {
+        let home = temp_home("fallback-batch");
+        let two = pk3_bytes(&[("maps/two.bsp", b"two-data")]);
+        let two_sum = pk3_checksum(&two, &home);
+        let one_sum = 77;
+        let pending = |name: &str, checksum: i32| PendingDownload {
+            remote: name.to_owned(),
+            local: name.to_owned(),
+            checksum,
+        };
+        let mut driver = DownloadDriver::default();
+        driver.start(
+            vec![
+                pending("etmain/one.pk3", one_sum),
+                pending("etmain/two.pk3", two_sum),
+            ],
+            home.clone(),
+            None,
+        );
+        // one.pk3 arrives (verified) over HTTP; two.pk3 is missing from the FastDL host.
+        fake_http(&mut driver, Ok(()));
+        let step = driver.poll_http();
+        assert_eq!(
+            step.commands,
+            vec![
+                "wwwdl done".to_owned(),
+                "download etmain/two.pk3".to_owned(),
+            ]
+        );
+        fake_http(&mut driver, Err(failure("404")));
+        let step = driver.poll_http();
+        assert_eq!(step.commands, vec!["wwwdl fail".to_owned()]);
+        assert!(step.error.is_none());
+        assert!(!driver.complete);
+
+        // `SV_WWWDownload_f` resends the gamestate; the VFS is not remounted mid-batch, so
+        // one.pk3 is on disk but not mounted. It must not read as a checksum mismatch.
+        let refs = vec![
+            (one_sum, "etmain/one".to_owned()),
+            (two_sum, "etmain/two".to_owned()),
+        ];
+        let files = missing_downloads(
+            &refs,
+            &HashSet::new(),
+            "etmain",
+            |rel| rel == "etmain/one.pk3",
+            driver.downloaded(),
+        )
+        .unwrap();
+        assert_eq!(files, vec![pending("etmain/two.pk3", two_sum)]);
+
+        // `Com_NextDownload` again: the server falls back to UDP for two.pk3.
+        assert_eq!(
+            driver.start(files, home.clone(), None),
+            vec!["download etmain/two.pk3".to_owned()]
+        );
+        let total = i32::try_from(two.len()).unwrap();
+        let step = driver.on_message(block(0, Some(total), &two));
+        assert_eq!(step.commands, vec!["nextdl 0".to_owned()]);
+        let step = driver.on_message(block(1, None, &[]));
+        assert!(step.error.is_none());
+        assert!(driver.complete);
+        assert_eq!(
+            driver.downloaded().names(),
+            ["etmain/one.pk3", "etmain/two.pk3"]
+        );
+        assert_eq!(std::fs::read(home.join("etmain/two.pk3")).unwrap(), two);
+
+        // Once the batch is mounted, still needing one.pk3 is a real checksum mismatch.
+        let err = missing_downloads(
+            &refs,
+            &HashSet::new(),
+            "etmain",
+            |_| true,
+            driver.downloaded(),
+        )
+        .unwrap_err();
+        assert!(err.contains("etmain/one.pk3"));
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
@@ -1603,7 +1755,7 @@ mod tests {
         fake_mirror(&mut driver, Ok(()));
         let step = driver.poll_http();
         assert_eq!(step.commands, vec!["download etmain/two.pk3".to_owned()]);
-        assert_eq!(driver.downloaded(), ["etmain/one.pk3".to_owned()]);
+        assert_eq!(driver.downloaded().names(), ["etmain/one.pk3"]);
         assert_eq!(driver.file_number(), 2);
         driver.cancel();
     }
@@ -1626,7 +1778,7 @@ mod tests {
         let step = driver.poll_http();
         assert!(step.commands.is_empty());
         assert!(driver.complete);
-        assert_eq!(driver.downloaded(), ["etmain/one.pk3".to_owned()]);
+        assert_eq!(driver.downloaded().names(), ["etmain/one.pk3"]);
 
         // Without a mirror copy the disconnected failure still drops the connection.
         let mut driver = DownloadDriver::default();

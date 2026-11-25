@@ -2,6 +2,10 @@
 
 use std::path::PathBuf;
 
+/// Longest `cp` command a client sends: `CL_SendPureChecksums` formats it into
+/// `cMsg[MAX_INFO_VALUE]` (1024 bytes including the terminator).
+pub const MAX_CP_COMMAND_LEN: usize = 1023;
+
 /// Metadata and id Tech 3 checksums for a mounted `.pk3` archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PakInfo {
@@ -178,7 +182,10 @@ impl PureState {
         }
         digest ^= self.referenced_pure_checksums.len() as i32;
         tokens.push(digest.to_string());
-        format!("cp {server_id} {}", tokens.join(" "))
+        let mut command = format!("cp {server_id} {}", tokens.join(" "));
+        // `CL_SendPureChecksums` formats into `cMsg[MAX_INFO_VALUE]`; the command is ASCII.
+        command.truncate(MAX_CP_COMMAND_LEN);
+        command
     }
 
     /// Build the W:ET client `cp` pure-checksum verification command for the given `server_id`.

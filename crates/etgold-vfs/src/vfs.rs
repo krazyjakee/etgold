@@ -437,7 +437,8 @@ impl Vfs {
     ///
     /// When `sv_pure 1` is active, loose files and non-pure `.pk3` archives are ignored; if the
     /// file exists only outside the pure pak list, [`VfsError::PureViolation`] is returned.
-    /// Reading from a `.pk3` records that archive in `referenced_paks`.
+    /// Reading an asset from a `.pk3` records that archive in `referenced_paks`; script, config,
+    /// text and levelshot reads do not (ET `FS_FOpenFileReadDir` blacklist).
     pub fn read_bytes(&self, path: &str) -> Result<Vec<u8>, VfsError> {
         let normalized = normalize_vfs_path(path)?;
 
@@ -446,7 +447,7 @@ impl Vfs {
                 let pk3 = &self.pk3_layers[idx];
                 if let Some(meta) = pk3.entries.get(&normalized) {
                     let bytes = read_pk3_entry(pk3, meta.zip_index)?;
-                    self.record_pk3_referenced(pk3);
+                    self.record_pk3_referenced(pk3, &normalized);
                     return Ok(bytes);
                 }
             }
@@ -469,7 +470,7 @@ impl Vfs {
                     let pk3 = &self.pk3_layers[idx];
                     if let Some(meta) = pk3.entries.get(&normalized) {
                         let bytes = read_pk3_entry(pk3, meta.zip_index)?;
-                        self.record_pk3_referenced(pk3);
+                        self.record_pk3_referenced(pk3, &normalized);
                         return Ok(bytes);
                     }
                 }
@@ -480,8 +481,9 @@ impl Vfs {
     }
 
     #[inline]
-    fn record_pk3_referenced(&self, pk3: &Pk3Layer) {
-        if !pk3.referenced.load(Ordering::Acquire)
+    fn record_pk3_referenced(&self, pk3: &Pk3Layer, normalized: &str) {
+        if read_references_pak(normalized)
+            && !pk3.referenced.load(Ordering::Acquire)
             && !pk3.referenced.swap(true, Ordering::AcqRel)
             && let Ok(mut pure) = self.pure.write()
         {
@@ -818,6 +820,45 @@ fn read_bounded<R: Read>(
     Ok(buf)
 }
 
+/// File extensions whose reads never mark a pak as referenced.
+///
+/// ET:Legacy `FS_FOpenFileReadDir` blacklist: these are loaded from every pk3 (`.campaign` only
+/// counts while the client itself runs the campaign gametype, which a remote client never does).
+const NON_REFERENCING_EXTENSIONS: [&str; 8] = [
+    ".shader",
+    ".txt",
+    ".cfg",
+    ".config",
+    ".bot",
+    ".arena",
+    ".menu",
+    ".campaign",
+];
+
+/// Whether reading the normalized (lowercase) VFS path `normalized` from a pak marks that pak as
+/// referenced (`FS_GENERAL_REF`) for the `cp` pure checksum list.
+///
+/// Mirrors `FS_FOpenFileReadDir`: shader scripts, text, configs, bot/arena/menu/campaign files,
+/// the `qagame` module and anything under `levelshots` are loaded from all paks and so do not
+/// count as a reference by themselves; real asset reads (BSP, models, textures, sounds, cgame /
+/// ui modules) do.
+fn read_references_pak(normalized: &str) -> bool {
+    if NON_REFERENCING_EXTENSIONS
+        .iter()
+        .any(|ext| normalized.ends_with(ext))
+    {
+        return false;
+    }
+    if normalized.contains("levelshots") {
+        return false;
+    }
+    // `Sys_GetDLLName("qagame")`: `qagame.mp.<arch>.<ext>` (ET:Legacy) / `qagame_mp_<arch>.<ext>`
+    // (2.60b), only at the archive root.
+    let is_qagame_module = !normalized.contains('/')
+        && (normalized.starts_with("qagame.mp.") || normalized.starts_with("qagame_mp_"));
+    !is_qagame_module
+}
+
 /// `FS_LoadZipFile` adds an entry's CRC32 to `fs_headerLongs` only when it has data
 /// (`uncompressed_size > 0`); directories and 0-byte files are excluded.
 #[inline]
@@ -1094,6 +1135,37 @@ mod tests {
         let len = data.len() as u64;
         let out = read_bounded(Cursor::new(data.clone()), len, len, || "ok".into()).unwrap();
         assert_eq!(out, data);
+    }
+
+    #[test]
+    fn only_asset_reads_reference_a_pak() {
+        for path in [
+            "maps/oasis.bsp",
+            "models/players/hud/head.md3",
+            "textures/common/caulk.tga",
+            "sound/world/alarm.wav",
+            "cgame.mp.x86_64.so",
+            "ui_mp_x86.dll",
+            "maps/oasis.script",
+        ] {
+            assert!(read_references_pak(path), "{path} should reference its pak");
+        }
+        for path in [
+            "scripts/common.shader",
+            "scripts/oasis.arena",
+            "maps/oasis_tc.txt",
+            "autoexec.cfg",
+            "ui/hud.config",
+            "botfiles/bot.bot",
+            "ui/main.menu",
+            "scripts/oasis.campaign",
+            "levelshots/oasis.tga",
+            "levelshots/oasis_cc_automap.tga",
+            "qagame.mp.x86_64.so",
+            "qagame_mp_x86.dll",
+        ] {
+            assert!(!read_references_pak(path), "{path} must not reference its pak");
+        }
     }
 
     #[test]
