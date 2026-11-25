@@ -6,13 +6,13 @@
 //! `upper(md5_seed(0x00051a56, md5_seed(0x00b684a3, etkey[10..28])))`.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use etgold_cvar::{CvarError, CvarFlags, CvarRegistry, InfoString};
 
-use crate::entropy::random_u32;
+use crate::entropy::{random_u32, random_u64};
 use crate::error::NetError;
 use crate::md5::{Md5, to_hex_lower};
 
@@ -28,6 +28,9 @@ pub const ETKEY_GAME_DIR: &str = "etmain";
 pub const UNKNOWN_GUID: &str = "unknown";
 /// Name of the read-only userinfo cvar holding the GUID.
 pub const CL_GUID_CVAR: &str = "cl_guid";
+/// Largest etkey file read; real keys are [`ETKEY_SIZE`] bytes, so anything bigger is rejected
+/// instead of being loaded into memory.
+pub const ETKEY_MAX_FILE_SIZE: usize = 1024;
 
 const GUID_SEED_1: u32 = 0x00b6_84a3;
 const GUID_SEED_2: u32 = 0x0005_1a56;
@@ -116,7 +119,7 @@ pub fn guid_from_etkey(etkey: &[u8]) -> Option<String> {
 /// empty (`CL_GenerateETKey`). Returns the key bytes as stored.
 pub fn load_or_generate_etkey(home_path: &Path) -> Result<Vec<u8>, NetError> {
     let path = etkey_path(home_path);
-    match fs::read(&path) {
+    match read_etkey_file(&path) {
         Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
         Ok(_) => {}
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
@@ -138,7 +141,7 @@ pub fn load_guid(home_path: &Path) -> Result<String, NetError> {
 /// identity. Fails if the source is shorter than [`ETKEY_SIZE`] bytes, or if a different key is
 /// already present and `overwrite` is `false`. Returns the GUID of the imported key.
 pub fn import_etkey(source: &Path, home_path: &Path, overwrite: bool) -> Result<String, NetError> {
-    let bytes = fs::read(source)?;
+    let bytes = read_etkey_file(source)?;
     let guid = guid_from_etkey(&bytes).ok_or_else(|| {
         NetError::InvalidEtkey(format!(
             "{} is {} bytes, expected at least {ETKEY_SIZE}",
@@ -148,7 +151,7 @@ pub fn import_etkey(source: &Path, home_path: &Path, overwrite: bool) -> Result<
     })?;
     let target = etkey_path(home_path);
     if !overwrite
-        && let Ok(existing) = fs::read(&target)
+        && let Ok(existing) = read_etkey_file(&target)
         && !existing.is_empty()
         && existing != bytes
     {
@@ -164,17 +167,80 @@ pub fn import_etkey(source: &Path, home_path: &Path, overwrite: bool) -> Result<
 /// Return the GUID of the etkey at `path`, if it exists and is valid.
 #[must_use]
 pub fn read_etkey_guid(path: &Path) -> Option<String> {
-    fs::read(path).ok().and_then(|b| guid_from_etkey(&b))
+    read_etkey_file(path).ok().and_then(|b| guid_from_etkey(&b))
+}
+
+/// Reads an etkey file, refusing files larger than [`ETKEY_MAX_FILE_SIZE`] bytes.
+fn read_etkey_file(path: &Path) -> io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
+    let mut bytes = Vec::with_capacity(ETKEY_SIZE);
+    file.take(ETKEY_MAX_FILE_SIZE as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > ETKEY_MAX_FILE_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is larger than {ETKEY_MAX_FILE_SIZE} bytes", path.display()),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn write_etkey(path: &Path, bytes: &[u8]) -> Result<(), NetError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    fs::rename(&tmp, path)?;
+    write_private_file(path, bytes)?;
     Ok(())
+}
+
+fn write_and_sync(file: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Atomically replaces `path` with `bytes`, readable by the owner only (`0600` on Unix).
+///
+/// The data goes to a uniquely named temp file next to `path` (created exclusively, so
+/// concurrent writers never share one) and is then renamed over `path`. Used for secrets such
+/// as `etkey` and `cl-token.dat`.
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .map_or_else(|| "secret".to_owned(), |n| n.to_string_lossy().into_owned());
+    let mut last_err = None;
+    for _ in 0..8 {
+        let tmp = parent.join(format!(
+            ".{name}.{}.{:016x}.tmp",
+            std::process::id(),
+            random_u64()
+        ));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = match options.open(&tmp) {
+            Ok(file) => file,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let written = write_and_sync(&mut file, bytes);
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&tmp, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        return result;
+    }
+    Err(last_err.unwrap_or_else(|| {
+        io::Error::new(io::ErrorKind::AlreadyExists, "no free temporary file name")
+    }))
 }
 
 /// Register `cl_guid` as a `USERINFO | ROM` cvar holding `guid` (`Cvar_Get` + `Cvar_Set` in
@@ -311,6 +377,45 @@ mod tests {
 
         let _ = fs::remove_dir_all(&legacy_home);
         let _ = fs::remove_dir_all(&etgold_home);
+    }
+
+    #[test]
+    fn import_rejects_oversized_source() {
+        let src_home = temp_home("bigsrc");
+        let home = temp_home("bigdst");
+        let src = src_home.join("etkey");
+        let mut big = b"0000001002201101011230451234".to_vec();
+        big.resize(ETKEY_MAX_FILE_SIZE + 1, b'0');
+        fs::write(&src, &big).unwrap();
+        assert!(import_etkey(&src, &home, true).is_err());
+        assert!(!etkey_path(&home).exists());
+        assert_eq!(read_etkey_guid(&src), None);
+        let _ = fs::remove_dir_all(&src_home);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn etkey_is_written_atomically_and_privately() {
+        let home = temp_home("private");
+        load_guid(&home).unwrap();
+        let path = etkey_path(&home);
+        // No temp files are left behind next to the key.
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Overwriting a world-readable file also tightens it.
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            write_private_file(&path, b"0000001002201101011230451234").unwrap();
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]

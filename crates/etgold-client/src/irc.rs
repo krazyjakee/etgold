@@ -1,20 +1,25 @@
 //! In-client IRC chat (#107), after ET:Legacy `src/irc/irc_client.c` (`irc_server`,
 //! `irc_channel`, `irc_nickname`, `IRC_Connect`, `IRC_InitiateShutdown`, `IRC_Say`).
 //!
-//! A minimal RFC 1459 client over plain TCP on a background thread: `NICK` / `USER`
-//! registration, `JOIN` after the `001` welcome, `PING` -> `PONG`, nick-in-use retries and
-//! `PRIVMSG` / `ACTION` chat. Messages are printed to the console (`^5IRC`) and kept for the chat
-//! pane (`ui/irc.rs`).
+//! A minimal RFC 1459 client over TCP (TLS with `irc_tls 1` or on port 6697) on a background
+//! thread: `NICK` / `USER` registration, `JOIN` after the `001` welcome, `PING` -> `PONG`, bounded
+//! nick-in-use retries and `PRIVMSG` / `ACTION` chat. Messages are printed to the console
+//! (`^5IRC`) and kept for the chat pane (`ui/irc.rs`).
 //!
-//! Cvars: `irc_server`, `irc_port`, `irc_channel`, `irc_nick` (empty = the player name).
+//! The thread has write and idle (`PING`) timeouts, discards oversized lines whole, throttles
+//! CTCP replies, and hands events to the frame loop through a bounded queue (chat lines are
+//! dropped, not buffered without limit, when the UI falls behind).
+//!
+//! Cvars: `irc_server`, `irc_port`, `irc_channel`, `irc_nick` (empty = the player name),
+//! `irc_tls`.
 //! Commands: `irc_connect`, `irc_quit` (alias `irc_disconnect`), `irc_say <text>`, `irc_chat`.
 
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bevy::prelude::*;
 use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry, strip_colors};
@@ -38,6 +43,26 @@ pub const MAX_SAY_LEN: usize = 400;
 pub const MAX_PANE_LINES: usize = 500;
 /// Console prefix of IRC lines.
 pub const CONSOLE_PREFIX: &str = "^5IRC^7 ";
+/// Standard IRC-over-TLS port; TLS is always used on it.
+pub const TLS_PORT: u16 = 6697;
+/// Nick retries (`433` / `432`) before giving up on registration.
+pub const MAX_NICK_RETRIES: u32 = 5;
+/// Minimum interval between CTCP `VERSION` replies.
+pub const CTCP_REPLY_INTERVAL: Duration = Duration::from_secs(10);
+/// Events queued between the IRC thread and the frame loop.
+pub const EVENT_QUEUE_LEN: usize = 1024;
+/// Longest line accepted (IRCv3 tags included); longer lines are discarded whole.
+pub const MAX_LINE_BYTES: usize = 16 * 1024;
+/// Connect and TLS handshake timeout.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Socket write timeout; a peer that stops reading for this long is dropped.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Silence from the server after which the client sends a `PING`.
+pub const IDLE_PING_AFTER: Duration = Duration::from_secs(120);
+/// Further silence after that `PING` before the connection is considered dead.
+pub const PING_TIMEOUT: Duration = Duration::from_secs(60);
+/// Socket read poll interval (how often queued commands are serviced).
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 // ---------------------------------------------------------------------------------------------
 // Protocol
@@ -199,10 +224,12 @@ pub struct IrcConfig {
     pub channel: String,
     /// Nickname.
     pub nick: String,
+    /// Connect over TLS (`irc_tls`, or always on [`TLS_PORT`]).
+    pub tls: bool,
 }
 
 impl IrcConfig {
-    /// Reads `irc_server`, `irc_port`, `irc_channel`, `irc_nick` (else `name`).
+    /// Reads `irc_server`, `irc_port`, `irc_channel`, `irc_nick` (else `name`), `irc_tls`.
     #[must_use]
     pub fn from_cvars(cvars: &CvarRegistry) -> Self {
         let server = cvars
@@ -222,11 +249,13 @@ impl IrcConfig {
             .filter(|n| !n.trim().is_empty())
             .or_else(|| cvars.get_str("name"))
             .unwrap_or(FALLBACK_NICK);
+        let tls = port == TLS_PORT || cvars.get_i32("irc_tls").is_some_and(|v| v != 0);
         Self {
             server,
             port,
             channel,
             nick: sanitize_nick(nick_raw),
+            tls,
         }
     }
 }
@@ -238,6 +267,8 @@ pub enum IrcEvent {
     Line(String),
     /// Joined the channel.
     Joined(String),
+    /// Left the channel (own `PART`, or kicked).
+    Parted(String),
     /// The connection ended.
     Disconnected(String),
 }
@@ -252,6 +283,12 @@ pub struct IrcSession {
     pub registered: bool,
     /// Channel joined.
     pub joined: bool,
+    /// Base the nick-in-use retries are derived from.
+    nick_base: String,
+    /// `433` / `432` replies seen during registration.
+    nick_retries: u32,
+    /// Last CTCP reply sent (throttle).
+    last_ctcp_reply: Option<Instant>,
 }
 
 impl IrcSession {
@@ -261,9 +298,12 @@ impl IrcSession {
         let nick = config.nick.clone();
         Self {
             config,
+            nick_base: nick.clone(),
             nick,
             registered: false,
             joined: false,
+            nick_retries: 0,
+            last_ctcp_reply: None,
         }
     }
 
@@ -296,6 +336,11 @@ impl IrcSession {
 
     /// Handles one server line: returns lines to send and events for the UI.
     pub fn handle(&mut self, msg: &IrcMessage) -> (Vec<String>, Vec<IrcEvent>) {
+        self.handle_at(msg, Instant::now())
+    }
+
+    /// [`Self::handle`] at time `now` (for the CTCP throttle).
+    pub fn handle_at(&mut self, msg: &IrcMessage, now: Instant) -> (Vec<String>, Vec<IrcEvent>) {
         let mut out = Vec::new();
         let mut events = Vec::new();
         let from = msg.nick().unwrap_or("").to_owned();
@@ -311,14 +356,26 @@ impl IrcSession {
                 out.push(format_line("JOIN", &[channel.as_str()], None));
             }
             "433" | "432" if !self.registered => {
-                // Nickname in use / erroneous: retry with a suffix.
-                let base = truncate_bytes(&self.nick, MAX_NICK_LEN - 1).to_owned();
-                self.nick = if msg.command == "432" {
-                    FALLBACK_NICK.to_owned()
+                self.nick_retries += 1;
+                if self.nick_retries > MAX_NICK_RETRIES {
+                    out.push(format_line("QUIT", &[], Some("ETGold")));
+                    events.push(IrcEvent::Disconnected(format!(
+                        "no usable nickname after {MAX_NICK_RETRIES} retries"
+                    )));
                 } else {
-                    format!("{base}_")
-                };
-                out.push(format_line("NICK", &[self.nick.as_str()], None));
+                    if msg.command == "432" && self.nick_base != FALLBACK_NICK {
+                        // Erroneous nickname: switch to the fallback.
+                        FALLBACK_NICK.clone_into(&mut self.nick_base);
+                        self.nick = FALLBACK_NICK.to_owned();
+                    } else {
+                        // In use: one more `_` per retry, so every attempt is a new nickname
+                        // even at `MAX_NICK_LEN`.
+                        let suffix = "_".repeat(self.nick_retries as usize);
+                        let keep = MAX_NICK_LEN.saturating_sub(suffix.len());
+                        self.nick = format!("{}{suffix}", truncate_bytes(&self.nick_base, keep));
+                    }
+                    out.push(format_line("NICK", &[self.nick.as_str()], None));
+                }
             }
             "332" => events.push(IrcEvent::Line(format!("Topic: {}", msg.param(2)))),
             "JOIN" => {
@@ -331,7 +388,14 @@ impl IrcSession {
                     events.push(IrcEvent::Line(format!("^9{from} joined {target}")));
                 }
             }
-            "PART" => events.push(IrcEvent::Line(format!("^9{from} left {}", msg.param(0)))),
+            "PART" => {
+                let target = msg.param(0);
+                if from.eq_ignore_ascii_case(&self.nick) {
+                    self.joined = false;
+                    events.push(IrcEvent::Parted(target.to_owned()));
+                }
+                events.push(IrcEvent::Line(format!("^9{from} left {target}")));
+            }
             "QUIT" => events.push(IrcEvent::Line(format!("^9{from} quit ({})", msg.param(0)))),
             "NICK" => {
                 let new = msg.param(0);
@@ -344,6 +408,7 @@ impl IrcSession {
                 let victim = msg.param(1);
                 if victim.eq_ignore_ascii_case(&self.nick) {
                     self.joined = false;
+                    events.push(IrcEvent::Parted(msg.param(0).to_owned()));
                 }
                 events.push(IrcEvent::Line(format!(
                     "^1{victim} was kicked by {from} ({})",
@@ -358,7 +423,17 @@ impl IrcSession {
                     let ctcp = ctcp.trim_end_matches('\u{1}');
                     if let Some(action) = ctcp.strip_prefix("ACTION ") {
                         events.push(IrcEvent::Line(format!("^6* {from} {action}")));
-                    } else if ctcp == "VERSION" && msg.command == "PRIVMSG" && !from.is_empty() {
+                    } else if ctcp == "VERSION"
+                        && msg.command == "PRIVMSG"
+                        && private
+                        && !from.is_empty()
+                        && self
+                            .last_ctcp_reply
+                            .is_none_or(|t| now.duration_since(t) >= CTCP_REPLY_INTERVAL)
+                    {
+                        // Only direct requests, at most one reply per interval (no flood
+                        // amplification via channel broadcasts).
+                        self.last_ctcp_reply = Some(now);
                         let reply = format!("\u{1}VERSION {}\u{1}", crate::crash::version_string());
                         out.push(format_line("NOTICE", &[from.as_str()], Some(&reply)));
                     }
@@ -392,102 +467,272 @@ enum Outgoing {
     Quit,
 }
 
-fn write(stream: &mut TcpStream, line: &str) -> io::Result<()> {
-    stream.write_all(line.as_bytes())
+/// Splits a byte stream into `\n`-terminated lines. A line longer than [`MAX_LINE_BYTES`] is
+/// discarded whole, up to and including its `\n`, so its tail is never parsed as a command.
+#[derive(Debug, Default)]
+pub struct LineFramer {
+    pending: Vec<u8>,
+    /// Dropping the rest of an oversized line.
+    discarding: bool,
 }
 
-fn run_connection(config: IrcConfig, commands: &Receiver<Outgoing>, events: &Sender<IrcEvent>) {
-    let send_event = |e: IrcEvent| {
-        let _ = events.send(e);
+impl LineFramer {
+    /// Feeds received bytes; returns the complete lines (with their line endings).
+    pub fn push(&mut self, mut data: &[u8]) -> Vec<Vec<u8>> {
+        let mut lines = Vec::new();
+        while let Some(pos) = data.iter().position(|b| *b == b'\n') {
+            let (line, rest) = data.split_at(pos + 1);
+            data = rest;
+            if std::mem::take(&mut self.discarding) {
+                // Tail of an oversized line.
+                continue;
+            }
+            if self.pending.len() + line.len() <= MAX_LINE_BYTES {
+                let mut full = std::mem::take(&mut self.pending);
+                full.extend_from_slice(line);
+                lines.push(full);
+            } else {
+                self.pending.clear();
+            }
+        }
+        if !self.discarding {
+            if self.pending.len() + data.len() > MAX_LINE_BYTES {
+                self.pending.clear();
+                self.discarding = true;
+            } else {
+                self.pending.extend_from_slice(data);
+            }
+        }
+        lines
+    }
+}
+
+/// Bounded event queue to the frame loop. Chat lines are dropped (and counted) while it is
+/// full; state changes (`Joined` / `Parted` / `Disconnected`) wait for room.
+struct EventSink<'a> {
+    tx: &'a SyncSender<IrcEvent>,
+    dropped: u64,
+}
+
+impl<'a> EventSink<'a> {
+    fn new(tx: &'a SyncSender<IrcEvent>) -> Self {
+        Self { tx, dropped: 0 }
+    }
+
+    /// Queues a line without blocking; `false` when the queue is full (or closed).
+    fn try_line(&self, text: String) -> bool {
+        self.tx.try_send(IrcEvent::Line(text)).is_ok()
+    }
+
+    fn send(&mut self, event: IrcEvent) {
+        match event {
+            IrcEvent::Line(text) => {
+                if self.dropped > 0 {
+                    let notice = format!("^3({} lines dropped: too much traffic)", self.dropped);
+                    if !self.try_line(notice) {
+                        // Still full: this line is dropped too.
+                        self.dropped += 1;
+                        return;
+                    }
+                    self.dropped = 0;
+                }
+                if !self.try_line(text) {
+                    self.dropped += 1;
+                }
+            }
+            other => {
+                let _ = self.tx.send(other);
+            }
+        }
+    }
+}
+
+/// Plain or TLS connection.
+enum IrcStream {
+    Plain(TcpStream),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+}
+
+impl Read for IrcStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.read(buf),
+            Self::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for IrcStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(s) => s.write(buf),
+            Self::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(s) => s.flush(),
+            Self::Tls(s) => s.flush(),
+        }
+    }
+}
+
+/// Writes and flushes a line (a TLS write only buffers until flushed).
+fn write(stream: &mut IrcStream, line: &str) -> io::Result<()> {
+    stream.write_all(line.as_bytes())?;
+    stream.flush()
+}
+
+/// rustls client config (ring provider, Mozilla roots from `webpki-roots`).
+fn tls_config() -> io::Result<Arc<rustls::ClientConfig>> {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
     };
-    send_event(IrcEvent::Line(format!(
-        "Connecting to {}:{}...",
-        config.server, config.port
-    )));
-    let stream = (config.server.as_str(), config.port)
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+/// Connects (and completes the TLS handshake) with timeouts set.
+fn open_stream(config: &IrcConfig) -> io::Result<IrcStream> {
+    let mut tcp = (config.server.as_str(), config.port)
         .to_socket_addrs()
         .and_then(|mut addrs| {
             addrs
-                .find_map(|a| TcpStream::connect_timeout(&a, Duration::from_secs(10)).ok())
+                .find_map(|a| TcpStream::connect_timeout(&a, CONNECT_TIMEOUT).ok())
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no address reachable"))
-        });
-    let mut stream = match stream {
-        Ok(s) => s,
-        Err(err) => {
-            send_event(IrcEvent::Disconnected(format!("couldn't connect: {err}")));
-            return;
+        })?;
+    tcp.set_write_timeout(Some(WRITE_TIMEOUT))?;
+    if !config.tls {
+        tcp.set_read_timeout(Some(POLL_INTERVAL))?;
+        return Ok(IrcStream::Plain(tcp));
+    }
+    let name = rustls::pki_types::ServerName::try_from(config.server.clone())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    let mut conn = rustls::ClientConnection::new(tls_config()?, name).map_err(io::Error::other)?;
+    tcp.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+    let started = Instant::now();
+    while conn.is_handshaking() {
+        let (read, written) = conn.complete_io(&mut tcp)?;
+        if read == 0 && written == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "connection closed during TLS handshake",
+            ));
         }
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
-    let mut session = IrcSession::new(config);
-    for line in session.registration() {
-        if let Err(err) = write(&mut stream, &line) {
-            send_event(IrcEvent::Disconnected(err.to_string()));
-            return;
+        if started.elapsed() > CONNECT_TIMEOUT * 2 {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out"));
         }
     }
-    let mut pending = Vec::<u8>::new();
+    tcp.set_read_timeout(Some(POLL_INTERVAL))?;
+    Ok(IrcStream::Tls(Box::new(rustls::StreamOwned::new(conn, tcp))))
+}
+
+fn run_connection(
+    config: IrcConfig,
+    commands: &Receiver<Outgoing>,
+    events: &SyncSender<IrcEvent>,
+) {
+    let mut sink = EventSink::new(events);
+    sink.send(IrcEvent::Line(format!(
+        "Connecting to {}:{}{}...",
+        config.server,
+        config.port,
+        if config.tls { " (TLS)" } else { "" }
+    )));
+    let reason = match open_stream(&config) {
+        Ok(mut stream) => session_loop(&mut stream, config, commands, &mut sink),
+        Err(err) => format!("couldn't connect: {err}"),
+    };
+    sink.send(IrcEvent::Disconnected(reason));
+}
+
+/// Runs the session until it ends; returns the disconnect reason.
+fn session_loop(
+    stream: &mut IrcStream,
+    config: IrcConfig,
+    commands: &Receiver<Outgoing>,
+    sink: &mut EventSink<'_>,
+) -> String {
+    let mut session = IrcSession::new(config);
+    for line in session.registration() {
+        if let Err(err) = write(stream, &line) {
+            return format!("write failed: {err}");
+        }
+    }
+    let mut framer = LineFramer::default();
     let mut buf = [0u8; 4096];
+    let mut last_rx = Instant::now();
+    let mut ping_sent = false;
     loop {
         loop {
             match commands.try_recv() {
                 Ok(Outgoing::Say(text)) => {
                     if let Some((line, echo)) = session.say(&text) {
-                        if write(&mut stream, &line).is_err() {
-                            break;
+                        if let Err(err) = write(stream, &line) {
+                            return format!("write failed: {err}");
                         }
-                        send_event(echo);
+                        sink.send(echo);
                     } else {
-                        send_event(IrcEvent::Line("^3Not in a channel yet.".to_owned()));
+                        sink.send(IrcEvent::Line("^3Not in a channel yet.".to_owned()));
                     }
                 }
                 Ok(Outgoing::Quit) | Err(TryRecvError::Disconnected) => {
-                    let _ = write(&mut stream, &format_line("QUIT", &[], Some("ETGold")));
-                    send_event(IrcEvent::Disconnected("quit".to_owned()));
-                    return;
+                    let _ = write(stream, &format_line("QUIT", &[], Some("ETGold")));
+                    return "quit".to_owned();
                 }
                 Err(TryRecvError::Empty) => break,
             }
         }
         match stream.read(&mut buf) {
-            Ok(0) => {
-                send_event(IrcEvent::Disconnected("connection closed".to_owned()));
-                return;
+            Ok(0) => return "connection closed".to_owned(),
+            Ok(n) => {
+                last_rx = Instant::now();
+                ping_sent = false;
+                for raw in framer.push(&buf[..n]) {
+                    let line = String::from_utf8_lossy(&raw);
+                    let Some(msg) = IrcMessage::parse(&line) else {
+                        continue;
+                    };
+                    let (out, evs) = session.handle(&msg);
+                    for line in out {
+                        if let Err(err) = write(stream, &line) {
+                            return format!("write failed: {err}");
+                        }
+                    }
+                    for ev in evs {
+                        if let IrcEvent::Disconnected(reason) = ev {
+                            return reason;
+                        }
+                        sink.send(ev);
+                    }
+                }
             }
-            Ok(n) => pending.extend_from_slice(&buf[..n]),
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) =>
             {
-                continue;
-            }
-            Err(e) => {
-                send_event(IrcEvent::Disconnected(e.to_string()));
-                return;
-            }
-        }
-        while let Some(pos) = pending.iter().position(|b| *b == b'\n') {
-            let raw: Vec<u8> = pending.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&raw);
-            let Some(msg) = IrcMessage::parse(&line) else {
-                continue;
-            };
-            let (out, evs) = session.handle(&msg);
-            for line in out {
-                let _ = write(&mut stream, &line);
-            }
-            for ev in evs {
-                let done = matches!(ev, IrcEvent::Disconnected(_));
-                send_event(ev);
-                if done {
-                    return;
+                // Idle: probe half-open connections with a PING, then give up.
+                let idle = last_rx.elapsed();
+                if !ping_sent && idle >= IDLE_PING_AFTER {
+                    if let Err(err) = write(stream, &format_line("PING", &[], Some("etgold"))) {
+                        return format!("write failed: {err}");
+                    }
+                    ping_sent = true;
+                } else if ping_sent && idle >= IDLE_PING_AFTER + PING_TIMEOUT {
+                    return format!("ping timeout ({}s)", idle.as_secs());
                 }
             }
-        }
-        if pending.len() > 64 * 1024 {
-            pending.clear();
+            Err(e) => return e.to_string(),
         }
     }
 }
@@ -526,7 +771,7 @@ impl IrcClient {
             return Err("already connected; irc_quit first".to_owned());
         }
         let (cmd_tx, cmd_rx) = mpsc::channel();
-        let (ev_tx, ev_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::sync_channel(EVENT_QUEUE_LEN);
         std::thread::Builder::new()
             .name("etgold-irc".to_owned())
             .spawn(move || run_connection(config, &cmd_rx, &ev_tx))
@@ -618,6 +863,7 @@ pub fn register_irc_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register("irc_port", &DEFAULT_PORT.to_string(), CvarFlags::ARCHIVE);
     let _ = reg.register("irc_channel", DEFAULT_CHANNEL, CvarFlags::ARCHIVE);
     let _ = reg.register("irc_nick", "", CvarFlags::ARCHIVE);
+    let _ = reg.register("irc_tls", "0", CvarFlags::ARCHIVE);
 }
 
 fn cmd_dispatch_local(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
@@ -697,6 +943,10 @@ fn pump_irc_system(mut irc: ResMut<IrcClient>, mut console: ResMut<ConsoleState>
                 irc.channel = Some(channel);
                 continue;
             }
+            IrcEvent::Parted(_) => {
+                irc.channel = None;
+                continue;
+            }
             IrcEvent::Disconnected(reason) => format!("^1Disconnected: {reason}"),
         };
         console.push_line(format!("{CONSOLE_PREFIX}{line}"));
@@ -714,6 +964,7 @@ mod tests {
             port: DEFAULT_PORT,
             channel: normalize_channel("etlegacy"),
             nick: "Tester".to_owned(),
+            tls: false,
         })
     }
 
@@ -829,6 +1080,118 @@ mod tests {
         reg.set("irc_port", "70000").unwrap();
         let cfg = IrcConfig::from_cvars(&reg);
         assert_eq!((cfg.nick.as_str(), cfg.port), ("Other", DEFAULT_PORT));
+        assert!(!cfg.tls);
+        reg.set("irc_port", "6697").unwrap();
+        assert!(IrcConfig::from_cvars(&reg).tls, "6697 is always TLS");
+        reg.set("irc_port", "7000").unwrap();
+        reg.set("irc_tls", "1").unwrap();
+        assert!(IrcConfig::from_cvars(&reg).tls);
+        assert!(tls_config().is_ok());
+    }
+
+    #[test]
+    fn nick_retries_change_the_nick_and_terminate() {
+        let mut s = IrcSession::new(IrcConfig {
+            server: DEFAULT_SERVER.to_owned(),
+            port: DEFAULT_PORT,
+            channel: normalize_channel("etlegacy"),
+            nick: "abcdefghijklmnop".to_owned(),
+            tls: false,
+        });
+        assert_eq!(s.nick.len(), MAX_NICK_LEN);
+        let mut tried = vec![s.nick.clone()];
+        for _ in 0..MAX_NICK_RETRIES {
+            let (out, ev) = handle(&mut s, ":srv 433 * x :Nickname is already in use");
+            assert!(ev.is_empty());
+            assert_eq!(out, vec![format!("NICK {}\r\n", s.nick)]);
+            assert!(s.nick.len() <= MAX_NICK_LEN);
+            assert!(!tried.contains(&s.nick), "{} was already tried", s.nick);
+            tried.push(s.nick.clone());
+        }
+        let (out, ev) = handle(&mut s, ":srv 433 * x :Nickname is already in use");
+        assert_eq!(out, vec!["QUIT :ETGold\r\n"]);
+        assert!(matches!(ev.as_slice(), [IrcEvent::Disconnected(_)]));
+
+        // Erroneous nicknames fall back once, then are bounded too.
+        let mut s = session();
+        let (out, _) = handle(&mut s, ":srv 432 * Tester :Erroneous Nickname");
+        assert_eq!(out, vec![format!("NICK {FALLBACK_NICK}\r\n")]);
+        let mut ended = false;
+        for _ in 0..=MAX_NICK_RETRIES {
+            let (_, ev) = handle(&mut s, ":srv 432 * x :Erroneous Nickname");
+            ended |= ev.iter().any(|e| matches!(e, IrcEvent::Disconnected(_)));
+        }
+        assert!(ended, "432 loop must end");
+    }
+
+    #[test]
+    fn framer_discards_oversized_lines_whole() {
+        let mut f = LineFramer::default();
+        assert_eq!(f.push(b"PING :a\r\nPRIV"), vec![b"PING :a\r\n".to_vec()]);
+        assert_eq!(f.push(b"MSG #c :x\r\n"), vec![b"PRIVMSG #c :x\r\n".to_vec()]);
+        // Oversized line split across reads: its tail must not become a command.
+        assert!(f.push(&vec![b'a'; MAX_LINE_BYTES]).is_empty());
+        assert!(f.push(b"aaaa QUIT :tail").is_empty());
+        assert_eq!(f.push(b" more\r\nPING :b\r\n"), vec![b"PING :b\r\n".to_vec()]);
+        // Oversized line within one read.
+        let mut big = vec![b'x'; MAX_LINE_BYTES + 1];
+        big.extend_from_slice(b"\r\nPING :c\r\n");
+        assert_eq!(f.push(&big), vec![b"PING :c\r\n".to_vec()]);
+    }
+
+    #[test]
+    fn part_and_kick_clear_the_channel() {
+        let mut s = session();
+        handle(&mut s, ":srv 001 Tester :Welcome");
+        handle(&mut s, ":Tester!u@h JOIN #etlegacy");
+        assert!(s.joined);
+        let (_, ev) = handle(&mut s, ":bob!b@h PART #etlegacy");
+        assert!(s.joined, "someone else left");
+        assert!(!ev.iter().any(|e| matches!(e, IrcEvent::Parted(_))));
+        let (_, ev) = handle(&mut s, ":Tester!u@h PART #etlegacy :bye");
+        assert!(!s.joined);
+        assert!(ev.contains(&IrcEvent::Parted("#etlegacy".to_owned())));
+
+        handle(&mut s, ":Tester!u@h JOIN #etlegacy");
+        let (_, ev) = handle(&mut s, ":op!o@h KICK #etlegacy Tester :spam");
+        assert!(!s.joined);
+        assert!(ev.contains(&IrcEvent::Parted("#etlegacy".to_owned())));
+    }
+
+    #[test]
+    fn ctcp_version_is_throttled_and_private_only() {
+        let mut s = session();
+        let version = IrcMessage::parse(":bob!b@h PRIVMSG Tester :\u{1}VERSION\u{1}").unwrap();
+        let channel = IrcMessage::parse(":bob!b@h PRIVMSG #etlegacy :\u{1}VERSION\u{1}").unwrap();
+        let t0 = Instant::now();
+        assert!(s.handle_at(&channel, t0).0.is_empty(), "channel requests are ignored");
+        assert_eq!(s.handle_at(&version, t0).0.len(), 1);
+        assert!(s.handle_at(&version, t0 + Duration::from_secs(1)).0.is_empty());
+        assert_eq!(
+            s.handle_at(&version, t0 + CTCP_REPLY_INTERVAL).0.len(),
+            1,
+            "allowed again after the interval"
+        );
+    }
+
+    #[test]
+    fn event_queue_drops_lines_but_keeps_state_events() {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut sink = EventSink::new(&tx);
+        for i in 0..5 {
+            sink.send(IrcEvent::Line(i.to_string()));
+        }
+        assert_eq!(sink.dropped, 3);
+        assert_eq!(rx.try_recv().unwrap(), IrcEvent::Line("0".to_owned()));
+        assert_eq!(rx.try_recv().unwrap(), IrcEvent::Line("1".to_owned()));
+        sink.send(IrcEvent::Line("5".to_owned()));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            IrcEvent::Line("^3(3 lines dropped: too much traffic)".to_owned())
+        );
+        assert_eq!(rx.try_recv().unwrap(), IrcEvent::Line("5".to_owned()));
+        sink.send(IrcEvent::Parted("#c".to_owned()));
+        assert_eq!(rx.try_recv().unwrap(), IrcEvent::Parted("#c".to_owned()));
     }
 
     #[test]
