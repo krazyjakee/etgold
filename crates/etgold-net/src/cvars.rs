@@ -28,6 +28,9 @@ pub const CL_PACKETDUP: &str = "cl_packetdup";
 pub const RCON_PASSWORD: &str = "rconPassword";
 /// `rconAddress` (target for `rcon` while not connected).
 pub const RCON_ADDRESS: &str = "rconAddress";
+/// `password` (`CVAR_USERINFO`, not archived): sent in the `connect` / `userinfo` string for
+/// `g_password` and private slots (`sv_privatePassword`). `et://host/password` targets set it.
+pub const PASSWORD: &str = "password";
 /// `net_qport` (randomised once per process, `CVAR_INIT`).
 pub const NET_QPORT: &str = "net_qport";
 
@@ -46,6 +49,9 @@ pub fn register_net_cvars(cvars: &mut CvarRegistry) -> Result<(), CvarError> {
     cvars.register(CL_SHOWTIMEDELTA, "0", CvarFlags::TEMP)?;
     cvars.register(RCON_PASSWORD, "", CvarFlags::TEMP)?;
     cvars.register(RCON_ADDRESS, "", CvarFlags::empty())?;
+    // `cl_cvars.c`: `Cvar_Get("password", "", CVAR_USERINFO)` so `/password x`, cfg files and
+    // `+set password x` reach the server (#233).
+    cvars.register(PASSWORD, "", CvarFlags::USERINFO)?;
     cvars.register(CL_PACKETLOSS, "0", CvarFlags::CHEAT)?;
     cvars.register(CL_PACKETDELAY, "0", CvarFlags::CHEAT)?;
     cvars.register(CL_PACKETDUP, "1", CvarFlags::ARCHIVE)?;
@@ -138,6 +144,7 @@ mod tests {
 
         let cfg = NetClientConfig::from_cvars(&cvars);
         assert_eq!(cfg.timeout, Duration::from_secs(30));
+        assert_eq!(cfg.userinfo.get(PASSWORD), Some(""));
         assert_eq!(cfg.clock.time_nudge, -50, "clamped only when applied");
         assert_eq!(cfg.userinfo.get("name"), Some("^1Tester"));
         assert_eq!(
@@ -148,5 +155,22 @@ mod tests {
             u32::from(cfg.qport),
             cvars.get_i32(NET_QPORT).unwrap() as u32 & 0xffff
         );
+    }
+
+    #[test]
+    fn password_is_a_userinfo_cvar_that_is_not_archived() {
+        let mut cvars = CvarRegistry::new();
+        // `set password x` before the engine registers it (cfg / `+set`) keeps the value.
+        cvars.set(PASSWORD, "early").unwrap();
+        register_net_cvars(&mut cvars).unwrap();
+        let flags = cvars.get(PASSWORD).unwrap().flags();
+        assert!(flags.contains(CvarFlags::USERINFO));
+        assert!(!flags.contains(CvarFlags::ARCHIVE));
+        assert_eq!(cvars.get_str(PASSWORD), Some("early"));
+
+        cvars.set(PASSWORD, "scrim123").unwrap();
+        let cfg = NetClientConfig::from_cvars(&cvars);
+        assert_eq!(cfg.userinfo.get(PASSWORD), Some("scrim123"));
+        assert!(cfg.userinfo.to_wire_string().contains(r"\password\scrim123"));
     }
 }

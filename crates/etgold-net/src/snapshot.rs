@@ -367,8 +367,13 @@ pub enum ServerEvent {
     ServerCommand {
         /// Monotonic server command sequence number.
         sequence: i32,
-        /// Command text (e.g. `cs ...`, `print ...`, `disconnect ...`).
+        /// Command text (e.g. `cs ...`, `print ...`, `disconnect ...`), lossily decoded from
+        /// `raw` for parsing and display.
         command: String,
+        /// Exact command bytes as stored by `CL_ParseCommandString` (`clc.serverCommands`). They
+        /// key `MSG_HashKey` and `CL_Netchan_Encode` against the server's raw copy, so they must
+        /// not round-trip through UTF-8 (#229).
+        raw: Vec<u8>,
     },
     /// Download chunk or WWW redirect (`svc_download`).
     Download(DownloadMessage),
@@ -421,12 +426,13 @@ pub fn parse_server_message(
             }
             SvcOp::ServerCommand => {
                 let seq = reader.read_long()?;
-                let cmd = reader.read_string()?;
+                let raw = reader.read_string_bytes()?;
                 if seq > *server_command_sequence {
                     *server_command_sequence = seq;
                     events.push(ServerEvent::ServerCommand {
                         sequence: seq,
-                        command: cmd,
+                        command: String::from_utf8_lossy(&raw).into_owned(),
+                        raw,
                     });
                 }
             }
@@ -1175,7 +1181,11 @@ mod tests {
         events
             .iter()
             .filter_map(|ev| match ev {
-                ServerEvent::ServerCommand { sequence, command } => Some((*sequence, &**command)),
+                ServerEvent::ServerCommand {
+                    sequence,
+                    command,
+                    ..
+                } => Some((*sequence, &**command)),
                 _ => None,
             })
             .collect()
@@ -1222,6 +1232,32 @@ mod tests {
             assert_eq!(commands_of(&msg.events), vec![(5, say), (6, "100.")]);
             assert_eq!(cmd_seq, 6);
         }
+    }
+
+    #[test]
+    fn server_command_keeps_raw_bytes_of_invalid_utf8() {
+        // A 2.60b player named `J\xf6rg` on an ET:Legacy server, which does not strip
+        // high-ASCII for a compatible client (#229).
+        let raw: &[u8] = b"cs 689 \"n\\J\xf6rg\"";
+        let msg = server_message(ProtocolProfile::EtLegacy, |w| {
+            w.write_byte(SvcOp::ServerCommand as u8).unwrap();
+            w.write_long(1).unwrap();
+            w.write_data(raw).unwrap();
+            w.write_byte(0).unwrap();
+            w.write_byte(SvcOp::Eof as u8).unwrap();
+        })
+        .unwrap();
+        assert_eq!(msg.events.len(), 1, "{:?}", msg.events);
+        let ServerEvent::ServerCommand {
+            command,
+            raw: got,
+            ..
+        } = &msg.events[0]
+        else {
+            panic!("expected a server command, got {:?}", msg.events);
+        };
+        assert_eq!(got.as_slice(), raw);
+        assert_eq!(command, "cs 689 \"n\\J\u{fffd}rg\"");
     }
 
     #[test]

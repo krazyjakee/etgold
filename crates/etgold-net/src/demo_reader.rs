@@ -128,7 +128,11 @@ impl Cursor {
                     self.gamestate = Some(gs.clone());
                     out.push(ClientEvent::Gamestate(gs));
                 }
-                ServerEvent::ServerCommand { sequence, command } => {
+                ServerEvent::ServerCommand {
+                    sequence,
+                    command,
+                    ..
+                } => {
                     match self.filter.process(sequence, &command) {
                         ServerCommandAction::Ignore => {}
                         ServerCommandAction::Forward { command }
@@ -176,7 +180,11 @@ impl Cursor {
                     self.on_gamestate(&gs);
                     self.gamestate = Some(gs);
                 }
-                ServerEvent::ServerCommand { sequence, command } => {
+                ServerEvent::ServerCommand {
+                    sequence,
+                    command,
+                    ..
+                } => {
                     match self.filter.process(sequence, &command) {
                         ServerCommandAction::Ignore
                         | ServerCommandAction::Forward { .. }
@@ -728,7 +736,11 @@ fn track_bcs(pending: &mut Vec<(i32, String)>, events: &[ServerEvent]) {
     for ev in events {
         match ev {
             ServerEvent::Gamestate(_) => pending.clear(),
-            ServerEvent::ServerCommand { sequence, command } => {
+            ServerEvent::ServerCommand {
+                sequence,
+                command,
+                ..
+            } => {
                 match CmdArgs::tokenize(command).argv(0) {
                     "bcs0" => {
                         pending.clear();
@@ -766,7 +778,11 @@ fn encode_uncompressed(
     }
     for ev in &msg.events {
         match ev {
-            ServerEvent::ServerCommand { sequence, command } => {
+            ServerEvent::ServerCommand {
+                sequence,
+                command,
+                ..
+            } => {
                 w.write_byte(SvcOp::ServerCommand as u8)?;
                 w.write_long(*sequence)?;
                 w.write_string(command)?;
@@ -914,6 +930,7 @@ mod tests {
         let cmd = |sequence: i32, command: &str| ServerEvent::ServerCommand {
             sequence,
             command: command.to_owned(),
+            raw: command.as_bytes().to_vec(),
         };
         let mut pending = Vec::new();
         track_bcs(&mut pending, &[cmd(1, "bcs1 3 \"orphan\"")]);

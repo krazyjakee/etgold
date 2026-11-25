@@ -316,7 +316,7 @@ pub fn netchan_encode(
     challenge: i32,
     server_id: i32,
     message_acknowledge: i32,
-    server_command: &str,
+    server_command: impl AsRef<[u8]>,
     strip_high_ascii: bool,
 ) {
     if payload.len() <= CL_ENCODE_START {
@@ -324,7 +324,7 @@ pub fn netchan_encode(
     }
 
     let cmd_bytes = server_command
-        .as_bytes()
+        .as_ref()
         .split(|&b| b == 0)
         .next()
         .unwrap_or(&[]);
@@ -346,15 +346,16 @@ pub fn netchan_encode(
 
 /// Convenience variant of [`netchan_encode`] that reads the Huffman-encoded `(server_id,
 /// message_acknowledge, reliable_acknowledge)` header directly from `payload` and looks up the
-/// corresponding server command via `lookup_server_command`.
-pub fn netchan_encode_from_header<'a, F>(
+/// corresponding server command via `lookup_server_command` (raw bytes or text).
+pub fn netchan_encode_from_header<'a, S, F>(
     payload: &mut [u8],
     challenge: i32,
     strip_high_ascii: bool,
     lookup_server_command: F,
 ) -> Result<(), NetError>
 where
-    F: FnOnce(i32) -> &'a str,
+    S: AsRef<[u8]> + ?Sized + 'a,
+    F: FnOnce(i32) -> &'a S,
 {
     if payload.len() <= CL_ENCODE_START {
         return Ok(());
@@ -387,7 +388,7 @@ pub fn netchan_decode(
     payload: &mut [u8],
     challenge: i32,
     sequence: i32,
-    client_command: &str,
+    client_command: impl AsRef<[u8]>,
     strip_high_ascii: bool,
 ) {
     if payload.len() <= CL_DECODE_START {
@@ -395,7 +396,7 @@ pub fn netchan_decode(
     }
 
     let cmd_bytes = client_command
-        .as_bytes()
+        .as_ref()
         .split(|&b| b == 0)
         .next()
         .unwrap_or(&[]);
@@ -422,7 +423,7 @@ pub fn netchan_decode(
 /// Convenience variant of [`netchan_decode`] that reads the Huffman-encoded `reliable_acknowledge`
 /// long at byte 0 of `payload`, looks up the client command via `lookup_client_command`, and
 /// descrambles `payload[CL_DECODE_START..]` in place.
-pub fn netchan_decode_from_header<'a, F>(
+pub fn netchan_decode_from_header<'a, S, F>(
     payload: &mut [u8],
     challenge: i32,
     sequence: i32,
@@ -430,7 +431,8 @@ pub fn netchan_decode_from_header<'a, F>(
     lookup_client_command: F,
 ) -> Result<i32, NetError>
 where
-    F: FnOnce(i32) -> &'a str,
+    S: AsRef<[u8]> + ?Sized + 'a,
+    F: FnOnce(i32) -> &'a S,
 {
     let reliable_acknowledge = {
         let mut r = MsgReader::new(payload);
@@ -643,7 +645,8 @@ mod tests {
 
         // Short client payloads are not scrambled and never consult the command table.
         let mut tiny = vec![1u8; CL_ENCODE_START];
-        netchan_encode_from_header(&mut tiny, 77, false, |_| panic!("no lookup")).unwrap();
+        let no_lookup = |_: i32| -> &'static str { panic!("no lookup") };
+        netchan_encode_from_header(&mut tiny, 77, false, no_lookup).unwrap();
         assert_eq!(tiny, vec![1u8; CL_ENCODE_START]);
         // A server payload too short for its reliable acknowledge is an error.
         let res = netchan_decode_from_header(&mut [], 77, 5, false, |_| "x");

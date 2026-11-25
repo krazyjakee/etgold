@@ -681,6 +681,7 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
         None
     };
 
+    let mut cp_queued = false;
     while Instant::now() < deadline && snapshot_count < 3 {
         let events = client.poll().unwrap();
         for ev in events {
@@ -712,26 +713,27 @@ fn live_etlded_handshake_and_snapshots_if_configured() {
                             ))
                             .unwrap();
                     }
-                    client.push_usercmd(UserCmd {
-                        server_time: 100,
-                        ..UserCmd::default()
-                    });
-                    client.send_packet(true).unwrap();
+                    cp_queued = true;
                 }
                 ClientEvent::Snapshot(snap) if snap.valid => {
                     snapshot_count += 1;
-                    let cmd = UserCmd {
-                        server_time: snap.server_time + 16,
-                        ..UserCmd::default()
-                    };
-                    client.push_usercmd(cmd);
-                    client.send_packet(false).unwrap();
                 }
                 ClientEvent::Disconnected(reason) => {
                     panic!("live etlded unexpectedly disconnected: {reason:?}");
                 }
                 _ => {}
             }
+        }
+        // `CL_CreateNewCommands` + `CL_WritePacket` exactly as the game loop does once `cp` is
+        // queued: one usercmd per frame from `usercmd_server_time`, also while primed with no
+        // snapshot. etlded only puts us into the world (and starts sending snapshots) when the
+        // first usercmd arrives (#225); there is deliberately no primed-only pump here.
+        if cp_queued && let Some(server_time) = client.usercmd_server_time() {
+            client.push_usercmd(UserCmd {
+                server_time,
+                ..UserCmd::default()
+            });
+            client.send_packet(false).unwrap();
         }
         std::thread::sleep(Duration::from_millis(10));
     }
