@@ -14,14 +14,19 @@ use etgold_net::StatusPlayer;
 use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputState};
+use crate::render::{LoadMapRequest, RenderSettings, VisualPreset};
 use crate::ui::browser::{BrowserExtras, GAMETYPES, render_server_details};
 use crate::ui::settings::SettingsDraft;
-use crate::ui::state::{CvarStore, ServerBrowserState, UiOverlays, UiScreen};
+use crate::ui::state::{
+    CvarStore, GraphicsPreset, GraphicsPresetChangedEvent, ServerBrowserState, UiOverlays, UiScreen,
+};
 use crate::ui::theme::{
     egui_colors, et_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
     label_quake_colored,
 };
-use crate::ui::vfs_assets::{UiVfsImages, egui_texture, preferred_small_logo};
+use crate::ui::vfs_assets::{
+    UiVfsImages, egui_texture, ensure_levelshot_loaded, preferred_small_logo,
+};
 use crate::ui::vote_menu::{
     self, CS_SERVERTOGGLES, MAP_VOTES, MISC_VOTES, PLAYER_REF_ACTIONS, PLAYER_VOTES,
     REFEREE_ACTIONS, callvote_command, clean_player_name, ref_command, vote_button,
@@ -52,6 +57,8 @@ pub enum IngamePage {
     Referee,
     /// `ingame_serverinfo.menu`.
     ServerInfo,
+    /// Offline map switcher for Map Explorer sessions (#120).
+    SwitchMap,
     /// `ingame_disconnect.menu`.
     ConfirmDisconnect,
     /// `quit.menu`.
@@ -338,8 +345,12 @@ pub fn render_ingame_menu_system(
     mut browser: ResMut<ServerBrowserState>,
     mut extras: ResMut<BrowserExtras>,
     session: Option<Res<ClientGameSession>>,
-    ui_images: Option<Res<UiVfsImages>>,
+    mut ui_images: Option<ResMut<UiVfsImages>>,
+    mut images: Option<ResMut<Assets<Image>>>,
     mut cvars: ResMut<CvarStore>,
+    mut render_settings: Option<ResMut<RenderSettings>>,
+    mut preset_events: MessageWriter<GraphicsPresetChangedEvent>,
+    mut load_map: MessageWriter<LoadMapRequest>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsoleCommandEvent>,
 ) {
@@ -350,8 +361,20 @@ pub fn render_ingame_menu_system(
         return;
     };
 
-    // Register stock small logo (`ui/assets/etl_logo` fallback `ui/assets/et_logo`) before
-    // borrowing the egui context.
+    if menu.page == IngamePage::SwitchMap && !menu.lists_loaded {
+        load_map_lists(&mut menu, &session);
+        if menu.selected_map.is_none() {
+            menu.selected_map = menu
+                .maps
+                .iter()
+                .find(|m| m.eq_ignore_ascii_case("oasis"))
+                .cloned()
+                .or_else(|| menu.maps.first().cloned());
+        }
+    }
+
+    // Register stock small logo (`ui/assets/etl_logo` fallback `ui/assets/et_logo`) or offline
+    // map levelshot before borrowing the egui context.
     let small_logo = (menu.page == IngamePage::Main)
         .then(|| {
             ui_images.as_deref().and_then(|imgs| {
@@ -360,13 +383,29 @@ pub fn render_ingame_menu_system(
             })
         })
         .flatten();
+    let switch_map_levelshot = (menu.page == IngamePage::SwitchMap)
+        .then(|| {
+            let map_name = menu.selected_map.as_deref()?;
+            let vfs = session.vfs.as_deref()?;
+            let imgs = ui_images.as_deref_mut()?;
+            let asset_imgs = images.as_deref_mut()?;
+            let key = ensure_levelshot_loaded(vfs, map_name, asset_imgs, imgs)?;
+            egui_texture(&mut contexts, imgs, &key)
+        })
+        .flatten();
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
+    let connected = session.is_connected();
+    let active_preset = render_settings
+        .as_deref()
+        .map_or(VisualPreset::Enhanced, |s| s.preset);
     let live = live_server(&session);
     let mut send: Vec<String> = Vec::new();
     let mut local: Vec<String> = Vec::new();
+    let mut load_map_target: Option<String> = None;
+    let mut chosen_preset: Option<(VisualPreset, GraphicsPreset)> = None;
     let mut close = false;
     let menu = &mut *menu;
 
@@ -378,15 +417,38 @@ pub fn render_ingame_menu_system(
             &mut browser,
             &mut extras,
             &live,
+            connected,
+            active_preset,
             small_logo,
+            &mut local,
+            &mut chosen_preset,
             &mut close,
         );
     } else {
         render_subpage_window(
-            ctx, menu, &session, &live, &mut cvars, &mut send, &mut local, &mut close,
+            ctx,
+            menu,
+            &session,
+            &live,
+            switch_map_levelshot,
+            &mut cvars,
+            &mut send,
+            &mut local,
+            &mut load_map_target,
+            &mut close,
         );
     }
 
+    if let Some((vp, gp)) = chosen_preset {
+        if let Some(settings) = render_settings.as_deref_mut() {
+            settings.set_preset(vp);
+        }
+        let _ = cvars.0.set("r_visualPreset", gp.cvar_value());
+        preset_events.write(GraphicsPresetChangedEvent(gp));
+    }
+    if let Some(map_name) = load_map_target {
+        load_map.write(LoadMapRequest::new(map_name));
+    }
     for text in send {
         forward.write(ForwardToServerCommand(text));
     }
@@ -407,7 +469,11 @@ fn render_main_docked(
     browser: &mut ServerBrowserState,
     extras: &mut BrowserExtras,
     live: &LiveServer,
+    connected: bool,
+    active_preset: VisualPreset,
     small_logo: Option<(egui::TextureId, egui::Vec2)>,
+    local: &mut Vec<String>,
+    chosen_preset: &mut Option<(VisualPreset, GraphicsPreset)>,
     close: &mut bool,
 ) {
     egui::Area::new(egui::Id::new("ingame_menu_main"))
@@ -416,48 +482,92 @@ fn render_main_docked(
         .show(ctx, |ui| {
             et_ingame_frame().show(ui, |ui| {
                 ui.set_width(MAIN_MENU_INNER_WIDTH);
-                et_titlebar(ui, "MENU", |_| {});
+                et_titlebar(ui, if connected { "MENU" } else { "MAP EXPLORER" }, |_| {});
                 ui.add_space(6.0);
 
                 if et_primary_button(ui, "RESUME", MAIN_BUTTON_SIZE).clicked() {
                     *close = true;
                 }
-                ui.add_space(3.0);
-                if et_button(ui, "LIMBO MENU", MAIN_BUTTON_SIZE).clicked() {
-                    overlays.show_limbo = true;
-                    *close = true;
-                }
-                ui.add_space(3.0);
-                if et_button(ui, "VOTE", MAIN_BUTTON_SIZE).clicked() {
-                    menu.page = IngamePage::Vote;
-                }
-                ui.add_space(3.0);
-                if et_button(ui, "SERVER INFO", MAIN_BUTTON_SIZE).clicked() {
-                    menu.page = IngamePage::ServerInfo;
-                }
-                ui.add_space(3.0);
-                if et_button(ui, "OPTIONS", MAIN_BUTTON_SIZE).clicked() {
-                    overlays.show_settings = true;
-                }
-                if let Some(addr) = live.address {
+                if connected {
                     ui.add_space(3.0);
-                    let fav = browser.is_favorite(addr);
-                    if et_button(ui, favorite_button_label(fav), MAIN_BUTTON_SIZE).clicked() {
-                        if browser.toggle_favorite(addr) {
-                            let name = live.serverinfo.get("sv_hostname").unwrap_or_default();
-                            extras.favourite_names.insert(addr, name.to_owned());
-                        } else {
-                            extras.favourite_names.remove(&addr);
+                    if et_button(ui, "LIMBO MENU", MAIN_BUTTON_SIZE).clicked() {
+                        overlays.show_limbo = true;
+                        *close = true;
+                    }
+                    ui.add_space(3.0);
+                    if et_button(ui, "VOTE", MAIN_BUTTON_SIZE).clicked() {
+                        menu.page = IngamePage::Vote;
+                    }
+                    ui.add_space(3.0);
+                    if et_button(ui, "SERVER INFO", MAIN_BUTTON_SIZE).clicked() {
+                        menu.page = IngamePage::ServerInfo;
+                    }
+                    ui.add_space(3.0);
+                    if et_button(ui, "OPTIONS", MAIN_BUTTON_SIZE).clicked() {
+                        overlays.show_settings = true;
+                    }
+                    if let Some(addr) = live.address {
+                        ui.add_space(3.0);
+                        let fav = browser.is_favorite(addr);
+                        if et_button(ui, favorite_button_label(fav), MAIN_BUTTON_SIZE).clicked() {
+                            if browser.toggle_favorite(addr) {
+                                let name = live.serverinfo.get("sv_hostname").unwrap_or_default();
+                                extras.favourite_names.insert(addr, name.to_owned());
+                            } else {
+                                extras.favourite_names.remove(&addr);
+                            }
                         }
                     }
-                }
-                ui.add_space(3.0);
-                if et_button(ui, "REFEREE / RCON", MAIN_BUTTON_SIZE).clicked() {
-                    menu.page = IngamePage::Referee;
-                }
-                ui.add_space(3.0);
-                if et_button(ui, "DISCONNECT", MAIN_BUTTON_SIZE).clicked() {
-                    menu.page = IngamePage::ConfirmDisconnect;
+                    ui.add_space(3.0);
+                    if et_button(ui, "REFEREE / RCON", MAIN_BUTTON_SIZE).clicked() {
+                        menu.page = IngamePage::Referee;
+                    }
+                    ui.add_space(3.0);
+                    if et_button(ui, "DISCONNECT", MAIN_BUTTON_SIZE).clicked() {
+                        menu.page = IngamePage::ConfirmDisconnect;
+                    }
+                } else {
+                    ui.add_space(3.0);
+                    if et_button(ui, "SWITCH MAP", MAIN_BUTTON_SIZE).clicked() {
+                        menu.page = IngamePage::SwitchMap;
+                    }
+                    ui.add_space(3.0);
+                    if et_button(ui, "OPTIONS", MAIN_BUTTON_SIZE).clicked() {
+                        overlays.show_settings = true;
+                    }
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("VISUAL PRESET")
+                            .size(10.5)
+                            .strong()
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                    ui.add_space(2.0);
+                    let p_gap = 3.0;
+                    let p_w = ((MAIN_MENU_INNER_WIDTH - 2.0 * p_gap) / 3.0).floor();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = p_gap;
+                        for (vp, gp) in [
+                            (VisualPreset::Classic, GraphicsPreset::CompetitiveClassic),
+                            (VisualPreset::Enhanced, GraphicsPreset::Enhanced),
+                            (VisualPreset::Ultra, GraphicsPreset::Ultra),
+                        ] {
+                            let size = egui::vec2(p_w, 20.0);
+                            let resp = if active_preset == vp {
+                                et_primary_button(ui, vp.label(), size)
+                            } else {
+                                et_button(ui, vp.label(), size)
+                            };
+                            if resp.clicked() && active_preset != vp {
+                                *chosen_preset = Some((vp, gp));
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    if et_button(ui, "MAIN MENU", MAIN_BUTTON_SIZE).clicked() {
+                        local.push("disconnect".to_owned());
+                        *close = true;
+                    }
                 }
                 ui.add_space(3.0);
                 if et_button(ui, "EXIT", MAIN_BUTTON_SIZE).clicked() {
@@ -494,9 +604,11 @@ fn render_subpage_window(
     menu: &mut IngameMenuState,
     session: &ClientGameSession,
     live: &LiveServer,
+    switch_map_levelshot: Option<(egui::TextureId, egui::Vec2)>,
     cvars: &mut CvarStore,
     send: &mut Vec<String>,
     local: &mut Vec<String>,
+    load_map_target: &mut Option<String>,
     close: &mut bool,
 ) {
     let title = match menu.page {
@@ -507,6 +619,7 @@ fn render_subpage_window(
         IngamePage::VoteMisc => "CALL VOTE — MISC",
         IngamePage::Referee => "REFEREE / RCON",
         IngamePage::ServerInfo => "SERVER INFO",
+        IngamePage::SwitchMap => "SWITCH MAP",
         IngamePage::ConfirmDisconnect => "DISCONNECT",
         IngamePage::ConfirmQuit => "EXIT",
     };
@@ -926,6 +1039,124 @@ fn render_subpage_window(
                         );
                     });
                 }
+                IngamePage::SwitchMap => {
+                    if !menu.lists_loaded {
+                        load_map_lists(menu, session);
+                    }
+                    ui.set_min_width(540.0);
+                    let needle = menu.map_filter.trim().to_ascii_lowercase();
+                    ui.columns(2, |cols| {
+                        et_subwindow(&mut cols[0], "MAPS", |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut menu.map_filter)
+                                    .desired_width(ui.available_width())
+                                    .hint_text("filter maps..."),
+                            );
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("offline_switch_maps")
+                                .min_scrolled_height(210.0)
+                                .max_height(210.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    if menu.maps.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("No maps found in the game data.")
+                                                .color(egui_colors::TEXT_MUTED),
+                                        );
+                                    }
+                                    for map in menu
+                                        .maps
+                                        .iter()
+                                        .filter(|m| needle.is_empty() || m.contains(&needle))
+                                    {
+                                        let sel =
+                                            menu.selected_map.as_deref() == Some(map.as_str());
+                                        let resp = ui.selectable_label(
+                                            sel,
+                                            egui::RichText::new(map).monospace().size(12.0),
+                                        );
+                                        if resp.clicked() {
+                                            menu.selected_map = Some(map.clone());
+                                        }
+                                        if resp.double_clicked() {
+                                            menu.selected_map = Some(map.clone());
+                                            *load_map_target = Some(map.clone());
+                                            *close = true;
+                                        }
+                                    }
+                                });
+                        });
+
+                        et_subwindow(&mut cols[1], "MAP PREVIEW", |ui| {
+                            let preview_w = ui.available_width().max(180.0);
+                            let preview_h = (preview_w * 0.60).clamp(130.0, 180.0);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(preview_w, preview_h),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui_colors::BG_DARK,
+                            );
+                            if let Some((tex_id, _)) = switch_map_levelshot {
+                                ui.painter().image(
+                                    tex_id,
+                                    rect.shrink(1.0),
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+                            } else {
+                                let label = menu
+                                    .selected_map
+                                    .as_deref()
+                                    .unwrap_or("NO LEVELSHOT");
+                                ui.painter().text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    label,
+                                    egui::FontId::monospace(12.5),
+                                    egui_colors::TEXT_MUTED,
+                                );
+                            }
+                            ui.painter().rect_stroke(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.add_space(6.0);
+                            if let Some(map) = menu.selected_map.as_deref() {
+                                ui.label(
+                                    egui::RichText::new(format!("maps/{map}.bsp"))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(egui_colors::TEXT_PARCHMENT),
+                                );
+                            }
+                            ui.add_space(6.0);
+                            let can_load = menu.selected_map.is_some();
+                            let clicked = ui
+                                .add_enabled_ui(can_load, |ui| {
+                                    et_primary_button(
+                                        ui,
+                                        "LOAD MAP",
+                                        egui::vec2(ui.available_width().max(120.0), 26.0),
+                                    )
+                                })
+                                .inner
+                                .clicked();
+                            if clicked && let Some(map) = menu.selected_map.clone() {
+                                *load_map_target = Some(map);
+                                *close = true;
+                            }
+                        });
+                    });
+                }
                 IngamePage::ConfirmDisconnect => {
                     et_subwindow(ui, "CONFIRM DISCONNECT", |ui| {
                         ui.set_min_width(280.0);
@@ -1024,6 +1255,7 @@ mod tests {
         assert_eq!(parent_page(IngamePage::VoteMisc), IngamePage::Vote);
         assert_eq!(parent_page(IngamePage::Vote), IngamePage::Main);
         assert_eq!(parent_page(IngamePage::ServerInfo), IngamePage::Main);
+        assert_eq!(parent_page(IngamePage::SwitchMap), IngamePage::Main);
         assert_eq!(parent_page(IngamePage::ConfirmQuit), IngamePage::Main);
 
         assert_eq!(favorite_button_label(false), "FAVORITE");

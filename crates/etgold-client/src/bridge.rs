@@ -509,9 +509,12 @@ fn handle_browser_and_match_actions_system(
         queue(format!("{cmd} {}", quote_arg(&ev.text)));
     }
 
-    // Vote keys/buttons already run `vote yes|no` through the buffer via the F1/F2 binds.
     for ev in vote_reader.read() {
-        debug!(vote = ?ev, "Vote action dispatched");
+        let cmd = match ev {
+            VoteActionEvent::Yes => "vote yes",
+            VoteActionEvent::No => "vote no",
+        };
+        queue(cmd.to_owned());
     }
 }
 
@@ -627,5 +630,50 @@ mod tests {
             ..LimboViewModel::default()
         };
         assert_eq!(limbo_commit_commands(&spectator), vec!["team s".to_owned()]);
+    }
+
+    #[test]
+    fn vote_action_event_dispatches_console_vote_commands() {
+        #[derive(Resource, Default)]
+        struct CapturedCommands(Vec<String>);
+
+        fn collect(
+            mut reader: MessageReader<ConsoleCommandEvent>,
+            mut out: ResMut<CapturedCommands>,
+        ) {
+            for ev in reader.read() {
+                out.0.push(ev.0.clone());
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<ClientGameSession>()
+            .init_resource::<LimboViewModel>()
+            .init_resource::<MasterRefresh>()
+            .init_resource::<ServerBrowserState>()
+            .init_resource::<CvarStore>()
+            .init_resource::<CapturedCommands>()
+            .add_message::<ServerBrowserActionEvent>()
+            .add_message::<LimboActionEvent>()
+            .add_message::<VsayEvent>()
+            .add_message::<VoteActionEvent>()
+            .add_message::<ChatSubmitEvent>()
+            .add_message::<PlaySoundEvent>()
+            .add_message::<ConsoleCommandEvent>()
+            .add_systems(
+                Update,
+                (handle_browser_and_match_actions_system, collect).chain(),
+            );
+
+        app.world_mut().write_message(VoteActionEvent::Yes);
+        app.world_mut().write_message(VoteActionEvent::No);
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<CapturedCommands>().0,
+            vec!["vote yes".to_owned(), "vote no".to_owned()]
+        );
     }
 }

@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use super::image_quality::{BrightnessSettings, RenderCvarState};
 use super::lighting::{MapPointLight, MapSunLight};
 use super::sky::SkyPortalCamera;
+use crate::ui::UiOverlays;
 
 /// Material `lightmap_exposure` that cancels the camera's default [`bevy::camera::Exposure`]
 /// (`EV100` 9.7: `2^-9.7 / 1.2`), so baked light decoded by
@@ -356,14 +357,21 @@ pub fn apply_render_settings_system(
     }
 }
 
-/// Optional Map Viewer keyboard shortcuts for live preset switching (`F1` Classic, `F2` Enhanced, `F3` Ultra).
-pub fn preset_hotkey_system(keys: Res<ButtonInput<KeyCode>>, mut settings: ResMut<RenderSettings>) {
-    if keys.just_pressed(KeyCode::F1) {
-        settings.set_preset(VisualPreset::Classic);
-    } else if keys.just_pressed(KeyCode::F2) {
-        settings.set_preset(VisualPreset::Enhanced);
-    } else if keys.just_pressed(KeyCode::F3) {
-        settings.set_preset(VisualPreset::Ultra);
+/// Debug shortcut cycling the active [`VisualPreset`] on `Ctrl+Shift+F9` outside text/menu
+/// capture. `F1`, `F2`, and `F3` are reserved for W:ET binds (`vote yes`, `vote no`, `ready`)
+/// and never alter the visual preset; use `r_visualPreset` or the Settings UI instead.
+pub fn preset_hotkey_system(
+    keys: Res<ButtonInput<KeyCode>>,
+    overlays: Option<Res<UiOverlays>>,
+    mut settings: ResMut<RenderSettings>,
+) {
+    if overlays.is_some_and(|o| o.captures_cursor_or_keys()) {
+        return;
+    }
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+    if ctrl && shift && keys.just_pressed(KeyCode::F9) {
+        settings.cycle_preset();
     }
 }
 
@@ -427,5 +435,84 @@ mod tests {
         assert_eq!(settings.cycle_preset(), VisualPreset::Enhanced);
         assert_eq!(settings.cycle_preset(), VisualPreset::Ultra);
         assert_eq!(settings.cycle_preset(), VisualPreset::Classic);
+    }
+
+    #[test]
+    fn f1_f2_f3_do_not_mutate_render_settings_preset() {
+        for initial in [
+            VisualPreset::Classic,
+            VisualPreset::Enhanced,
+            VisualPreset::Ultra,
+        ] {
+            let mut app = App::new();
+            app.init_resource::<ButtonInput<KeyCode>>()
+                .init_resource::<UiOverlays>()
+                .insert_resource(RenderSettings::with_preset(initial))
+                .add_systems(Update, preset_hotkey_system);
+
+            for key in [KeyCode::F1, KeyCode::F2, KeyCode::F3] {
+                {
+                    let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+                    keys.clear();
+                    keys.press(key);
+                }
+                app.update();
+                assert_eq!(
+                    app.world().resource::<RenderSettings>().preset,
+                    initial,
+                    "pressing {key:?} must never mutate VisualPreset"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ctrl_shift_f9_cycles_preset_only_outside_ui_capture() {
+        let mut app = App::new();
+        app.init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<UiOverlays>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .add_systems(Update, preset_hotkey_system);
+
+        // Plain F9 without Ctrl+Shift does nothing.
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::F9);
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<RenderSettings>().preset,
+            VisualPreset::Enhanced
+        );
+
+        // Blocked while console captures input.
+        app.world_mut().resource_mut::<UiOverlays>().show_console = true;
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            keys.press(KeyCode::ControlLeft);
+            keys.press(KeyCode::ShiftLeft);
+            keys.press(KeyCode::F9);
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<RenderSettings>().preset,
+            VisualPreset::Enhanced
+        );
+
+        // Uncaptured Ctrl+Shift+F9 cycles Enhanced -> Ultra.
+        app.world_mut().resource_mut::<UiOverlays>().show_console = false;
+        {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.clear();
+            keys.press(KeyCode::ControlLeft);
+            keys.press(KeyCode::ShiftLeft);
+            keys.press(KeyCode::F9);
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<RenderSettings>().preset,
+            VisualPreset::Ultra
+        );
     }
 }

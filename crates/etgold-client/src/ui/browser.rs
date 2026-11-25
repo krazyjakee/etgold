@@ -6,7 +6,8 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
@@ -20,11 +21,13 @@ use crate::config::ConfigState;
 use crate::i18n::tr;
 use crate::motd::MotdState;
 use crate::profile;
+use crate::render::{LoadMapRequest, RenderSettings, VisualPreset};
 use crate::ui::connection::{ConnectionDialog, ConnectionUiState, connect_target};
 use crate::ui::credits::CreditsUiState;
 use crate::ui::state::{
-    CvarStore, DownloadOverlayState, ModCompatibility, ServerBrowserActionEvent,
-    ServerBrowserState, ServerEntry, ServerSortColumn, UiOverlays, UiScreen,
+    CvarStore, DownloadOverlayState, GraphicsPreset, GraphicsPresetChangedEvent, ModCompatibility,
+    ServerBrowserActionEvent, ServerBrowserState, ServerEntry, ServerSortColumn, UiOverlays,
+    UiScreen,
 };
 use crate::ui::theme::{
     egui_colors, et_button, et_compact_titlebar, et_ingame_frame, et_menu_frame, et_primary_button,
@@ -66,13 +69,113 @@ const BROWSER_ICON_PATHS: &[&str] = &[
 /// Fallback MOTD line displayed before a master MOTD reply arrives.
 const DEFAULT_MOTD: &str = "Welcome to ETGold — Protocol 84 / ET:Legacy";
 
-/// Bundled optional VFS, texture, and MOTD resources for [`render_main_menu_and_browser_system`].
+/// Duration after which returning to [`UiScreen::ServerBrowser`] triggers an automatic
+/// master-server refresh.
+pub const SERVER_LIST_STALE_AFTER: Duration = Duration::from_secs(60);
+
+/// State for the ET:Legacy-styled Offline Map Explorer / Map Picker modal (#120).
+#[derive(Resource, Debug, Default)]
+pub struct MapExplorerState {
+    /// Whether the map picker modal is currently visible on the Main Menu.
+    pub open: bool,
+    /// All `maps/*.bsp` short names scanned from the mounted VFS.
+    pub maps: Vec<String>,
+    /// Substring filter for narrowing the map list.
+    pub filter: String,
+    /// Currently selected map name.
+    pub selected_map: Option<String>,
+    /// Pointer address of the mounted `Arc<Vfs>` last scanned (triggers rescan on remount).
+    scanned_vfs: Option<usize>,
+}
+
+impl MapExplorerState {
+    /// Opens the Map Explorer modal.
+    pub fn open_modal(&mut self) {
+        self.open = true;
+    }
+
+    /// Closes the Map Explorer modal.
+    pub fn close_modal(&mut self) {
+        self.open = false;
+    }
+
+    /// Populates [`Self::maps`] from a mounted VFS (reusing `vote_menu::map_names_from_paths`)
+    /// whenever a new VFS mount is detected.
+    pub fn scan_if_needed(&mut self, vfs: Option<&Arc<etgold_vfs::Vfs>>) {
+        let Some(vfs) = vfs else {
+            self.scanned_vfs = None;
+            return;
+        };
+        let key = Arc::as_ptr(vfs) as usize;
+        if self.scanned_vfs == Some(key) {
+            return;
+        }
+        self.scanned_vfs = Some(key);
+        let maps = vfs
+            .list_files("maps", Some("bsp"))
+            .map(|paths| crate::ui::vote_menu::map_names_from_paths(&paths))
+            .unwrap_or_default();
+        self.set_maps(maps);
+    }
+
+    /// Replaces the discovered map list and ensures [`Self::selected_map`] points to a valid
+    /// map (preferring `"oasis"` when available, otherwise the first entry).
+    pub fn set_maps(&mut self, maps: Vec<String>) {
+        self.maps = maps;
+        let valid = self
+            .selected_map
+            .as_deref()
+            .is_some_and(|sel| self.maps.iter().any(|m| m == sel));
+        if !valid {
+            self.selected_map = self
+                .maps
+                .iter()
+                .find(|m| m.eq_ignore_ascii_case("oasis"))
+                .cloned()
+                .or_else(|| self.maps.first().cloned());
+        }
+    }
+
+    /// Maps matching [`Self::filter`] (case-insensitive substring match).
+    #[must_use]
+    pub fn filtered_maps(&self) -> Vec<&str> {
+        let needle = self.filter.trim().to_ascii_lowercase();
+        self.maps
+            .iter()
+            .map(String::as_str)
+            .filter(|m| needle.is_empty() || m.contains(&needle))
+            .collect()
+    }
+
+    /// Emits [`LoadMapRequest`] for [`Self::selected_map`], transitions to [`UiScreen::InGame`],
+    /// and closes the modal. Returns `true` if a load request was emitted.
+    pub fn load_selected(
+        &mut self,
+        load_map: &mut MessageWriter<LoadMapRequest>,
+        next_screen: &mut NextState<UiScreen>,
+    ) -> bool {
+        let Some(map_name) = self.selected_map.clone().filter(|m| !m.is_empty()) else {
+            return false;
+        };
+        load_map.write(LoadMapRequest::new(map_name));
+        next_screen.set(UiScreen::InGame);
+        self.open = false;
+        true
+    }
+}
+
+/// Bundled optional VFS, texture, MOTD, and Map Explorer resources for
+/// [`render_main_menu_and_browser_system`].
 #[derive(SystemParam)]
 pub struct BrowserRenderAssets<'w> {
     session: Option<Res<'w, ClientGameSession>>,
     images: Option<ResMut<'w, Assets<Image>>>,
     ui_images: Option<ResMut<'w, UiVfsImages>>,
     motd: Option<Res<'w, MotdState>>,
+    map_explorer: ResMut<'w, MapExplorerState>,
+    render_settings: Option<ResMut<'w, RenderSettings>>,
+    preset_events: MessageWriter<'w, GraphicsPresetChangedEvent>,
+    load_map: MessageWriter<'w, LoadMapRequest>,
 }
 
 /// Registered egui texture handles for the current Server Browser frame.
@@ -120,7 +223,7 @@ pub fn render_main_menu_and_browser_system(
     mut extras: ResMut<BrowserExtras>,
     mut pings: MessageWriter<BrowserPingRequest>,
     mut console_cmds: MessageWriter<crate::input::ConsoleCommandEvent>,
-    cvars: Res<CvarStore>,
+    mut cvars: ResMut<CvarStore>,
     mut credits: Option<ResMut<CreditsUiState>>,
     mut assets: BrowserRenderAssets,
 ) {
@@ -128,7 +231,19 @@ pub fn render_main_menu_and_browser_system(
 
     // Register egui textures (and lazily load selected map levelshot) before borrowing `ctx_mut()`.
     let mut textures = BrowserTextures::default();
-    if current_screen == UiScreen::ServerBrowser
+    let mut explorer_levelshot: Option<(egui::TextureId, egui::Vec2)> = None;
+    if current_screen == UiScreen::MainMenu && assets.map_explorer.open {
+        let vfs = assets.session.as_deref().and_then(|s| s.vfs.as_ref());
+        assets.map_explorer.scan_if_needed(vfs);
+        if let Some(map_name) = assets.map_explorer.selected_map.as_deref()
+            && let Some(vfs) = vfs
+            && let Some(images) = assets.images.as_deref_mut()
+            && let Some(ui_images) = assets.ui_images.as_deref_mut()
+            && let Some(key) = ensure_levelshot_loaded(vfs, map_name, images, ui_images)
+        {
+            explorer_levelshot = egui_texture(&mut contexts, ui_images, &key);
+        }
+    } else if current_screen == UiScreen::ServerBrowser
         && let Some(ui_images) = assets.ui_images.as_deref_mut()
     {
         let levelshot_key = browser
@@ -164,11 +279,24 @@ pub fn render_main_menu_and_browser_system(
                 ctx,
                 &cvars,
                 credits.as_deref_mut(),
+                &mut assets.map_explorer,
                 &mut next_screen,
                 &mut overlays,
                 &mut app_exit,
                 &mut console_cmds,
             );
+            if assets.map_explorer.open {
+                render_map_explorer_modal(
+                    ctx,
+                    &mut assets.map_explorer,
+                    explorer_levelshot,
+                    assets.render_settings.as_deref_mut(),
+                    &mut cvars,
+                    &mut assets.preset_events,
+                    &mut assets.load_map,
+                    &mut next_screen,
+                );
+            }
         }
         UiScreen::ServerBrowser => {
             let motd_text = assets.motd.as_deref().and_then(|m| m.text.as_deref());
@@ -217,10 +345,12 @@ pub fn main_menu_profile_label(cvars: &etgold_cvar::CvarRegistry) -> Option<Stri
     Some(active.to_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_main_menu(
     ctx: &egui::Context,
     cvars: &CvarStore,
     mut credits: Option<&mut CreditsUiState>,
+    map_explorer: &mut MapExplorerState,
     next_screen: &mut NextState<UiScreen>,
     overlays: &mut UiOverlays,
     app_exit: &mut MessageWriter<AppExit>,
@@ -258,7 +388,7 @@ fn render_main_menu(
             }
             ui.add_space(3.0);
             if et_button(ui, &tr("EXPLORE MAP"), btn_size).clicked() {
-                next_screen.set(UiScreen::InGame);
+                map_explorer.open_modal();
             }
             ui.add_space(3.0);
             if et_button(ui, &tr("REPLAYS"), btn_size).clicked() {
@@ -299,6 +429,277 @@ fn render_main_menu(
                 .extend(),
             );
         });
+}
+
+/// Renders the ET:Legacy-styled Offline Map Explorer / Map Picker modal (#120).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn render_map_explorer_modal(
+    ctx: &egui::Context,
+    map_explorer: &mut MapExplorerState,
+    levelshot: Option<(egui::TextureId, egui::Vec2)>,
+    render_settings: Option<&mut RenderSettings>,
+    cvars: &mut CvarStore,
+    preset_events: &mut MessageWriter<GraphicsPresetChangedEvent>,
+    load_map: &mut MessageWriter<LoadMapRequest>,
+    next_screen: &mut NextState<UiScreen>,
+) {
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    let mut trigger_load = false;
+    let mut chosen_preset: Option<(VisualPreset, GraphicsPreset)> = None;
+
+    let active_preset = render_settings
+        .as_ref()
+        .map_or(VisualPreset::Enhanced, |s| s.preset);
+    let viewport_w = ctx.content_rect().width();
+    let win_w = (viewport_w - 24.0).clamp(440.0, 660.0);
+    let filtered: Vec<String> = map_explorer
+        .filtered_maps()
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+
+    egui::Window::new("etgold_map_explorer_modal")
+        .id(egui::Id::new("etgold_map_explorer_modal"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .title_bar(false)
+        .frame(et_ingame_frame())
+        .default_width(win_w)
+        .min_width(win_w)
+        .max_width(win_w)
+        .show(ctx, |ui| {
+            et_titlebar(ui, &tr("EXPLORE MAP"), |ui| {
+                if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    close = true;
+                }
+            });
+            ui.add_space(6.0);
+
+            let total_w = ui.available_width();
+            let gap = 8.0;
+            let left_w = ((total_w - gap) * 0.40).clamp(170.0, 250.0);
+            let right_w = (total_w - gap - left_w).max(200.0);
+
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+
+                // Left column: VFS map list + filter
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(left_w);
+                        let count_badge =
+                            format!("{} / {}", filtered.len(), map_explorer.maps.len());
+                        et_subwindow_with_header(
+                            ui,
+                            &tr("MAPS"),
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new(&count_badge)
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(egui_colors::ET_TEXT_BUTTON),
+                                );
+                            },
+                            |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut map_explorer.filter)
+                                        .desired_width(ui.available_width())
+                                        .hint_text("filter maps..."),
+                                );
+                                ui.add_space(4.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("map_explorer_list")
+                                    .min_scrolled_height(248.0)
+                                    .max_height(248.0)
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        if map_explorer.maps.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(tr(
+                                                    "No maps found in mounted ET data.",
+                                                ))
+                                                .size(11.5)
+                                                .color(egui_colors::TEXT_MUTED),
+                                            );
+                                        } else if filtered.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new(tr(
+                                                    "No maps match the filter.",
+                                                ))
+                                                .size(11.5)
+                                                .color(egui_colors::TEXT_MUTED),
+                                            );
+                                        }
+                                        for map in &filtered {
+                                            let selected = map_explorer.selected_map.as_deref()
+                                                == Some(map.as_str());
+                                            let resp = ui.selectable_label(
+                                                selected,
+                                                egui::RichText::new(map).monospace().size(12.0),
+                                            );
+                                            if resp.clicked() {
+                                                map_explorer.selected_map = Some(map.clone());
+                                            }
+                                            if resp.double_clicked() {
+                                                map_explorer.selected_map = Some(map.clone());
+                                                trigger_load = true;
+                                            }
+                                        }
+                                    });
+                            },
+                        );
+                    },
+                );
+
+                ui.add_space(gap);
+
+                // Right column: Levelshot preview + visual preset selector
+                ui.allocate_ui_with_layout(
+                    egui::vec2(right_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(right_w);
+                        et_subwindow(ui, &tr("MAP PREVIEW"), |ui| {
+                            let preview_w = ui.available_width().max(160.0);
+                            let preview_h = (preview_w * 0.56).clamp(132.0, 196.0);
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(preview_w, preview_h),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui_colors::BG_DARK,
+                            );
+                            if let Some((tex_id, _)) = levelshot {
+                                ui.painter().image(
+                                    tex_id,
+                                    rect.shrink(1.0),
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    egui::Color32::WHITE,
+                                );
+                            } else {
+                                let label = map_explorer
+                                    .selected_map
+                                    .as_deref()
+                                    .unwrap_or("NO LEVELSHOT");
+                                ui.painter().text(
+                                    rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    label,
+                                    egui::FontId::monospace(13.0),
+                                    egui_colors::TEXT_MUTED,
+                                );
+                            }
+                            ui.painter().rect_stroke(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+                                egui::StrokeKind::Inside,
+                            );
+                            ui.add_space(4.0);
+                            if let Some(map) = map_explorer.selected_map.as_deref() {
+                                ui.label(
+                                    egui::RichText::new(format!("maps/{map}.bsp"))
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(egui_colors::TEXT_PARCHMENT),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(tr("Select a map to explore offline"))
+                                        .size(11.5)
+                                        .color(egui_colors::TEXT_MUTED),
+                                );
+                            }
+                        });
+
+                        ui.add_space(6.0);
+
+                        et_subwindow(ui, &tr("VISUAL PRESET"), |ui| {
+                            let btn_gap = 4.0;
+                            let btn_w = ((ui.available_width() - 2.0 * btn_gap) / 3.0).max(60.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = btn_gap;
+                                for (vp, gp) in [
+                                    (VisualPreset::Classic, GraphicsPreset::CompetitiveClassic),
+                                    (VisualPreset::Enhanced, GraphicsPreset::Enhanced),
+                                    (VisualPreset::Ultra, GraphicsPreset::Ultra),
+                                ] {
+                                    let size = egui::vec2(btn_w, 22.0);
+                                    let resp = if active_preset == vp {
+                                        et_primary_button(ui, vp.label(), size)
+                                    } else {
+                                        et_button(ui, vp.label(), size)
+                                    };
+                                    if resp.clicked() && active_preset != vp {
+                                        chosen_preset = Some((vp, gp));
+                                    }
+                                }
+                            });
+                            ui.add_space(3.0);
+                            let desc = match active_preset {
+                                VisualPreset::Classic => {
+                                    "Faithful W:ET SDR baked lightmaps and classic water."
+                                }
+                                VisualPreset::Enhanced => {
+                                    "Balanced HDR, ACES tonemapping, Bloom, 4x MSAA, 2K shadows."
+                                }
+                                VisualPreset::Ultra => {
+                                    "Maximum fidelity HDR, SSAO, Bloom, 4K CSM shadows."
+                                }
+                            };
+                            ui.label(
+                                egui::RichText::new(desc)
+                                    .size(11.0)
+                                    .color(egui_colors::TEXT_MUTED),
+                            );
+                        });
+                    },
+                );
+            });
+
+            ui.add_space(8.0);
+            let btn_gap = 6.0;
+            let btn_w = ((ui.available_width() - btn_gap) / 2.0).max(110.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = btn_gap;
+                if et_button(ui, &tr("CANCEL"), egui::vec2(btn_w, 26.0)).clicked() {
+                    close = true;
+                }
+                let can_load = map_explorer.selected_map.is_some();
+                let load_clicked = ui
+                    .add_enabled_ui(can_load, |ui| {
+                        et_primary_button(ui, &tr("LOAD MAP"), egui::vec2(btn_w, 26.0))
+                    })
+                    .inner
+                    .clicked();
+                if load_clicked && can_load {
+                    trigger_load = true;
+                }
+            });
+        });
+
+    if let Some((vp, gp)) = chosen_preset {
+        if let Some(settings) = render_settings {
+            settings.set_preset(vp);
+        }
+        let _ = cvars.0.set("r_visualPreset", gp.cvar_value());
+        preset_events.write(GraphicsPresetChangedEvent(gp));
+    }
+
+    if trigger_load {
+        map_explorer.load_selected(load_map, next_screen);
+    } else if close {
+        map_explorer.close_modal();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -669,14 +1070,23 @@ impl BrowserExtras {
     }
 }
 
-/// Bevy plugin for the extended server browser (#87).
+/// Bevy plugin for the extended server browser (#87) and offline Map Explorer (#120).
 pub struct BrowserUiPlugin;
 
 impl Plugin for BrowserUiPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BrowserExtras>()
+            .init_resource::<MapExplorerState>()
             .add_message::<BrowserPingRequest>()
             .add_systems(Startup, register_browser_commands_system)
+            .add_systems(
+                OnEnter(UiScreen::ServerBrowser),
+                auto_refresh_server_browser_on_enter_system,
+            )
+            .add_systems(
+                OnExit(UiScreen::MainMenu),
+                close_map_explorer_on_exit_main_menu_system,
+            )
             .add_systems(
                 Update,
                 (
@@ -687,6 +1097,42 @@ impl Plugin for BrowserUiPlugin {
                     .chain(),
             );
     }
+}
+
+/// Returns `true` when entering [`UiScreen::ServerBrowser`] should automatically request a
+/// fresh master server list (Internet tab and either empty or older than
+/// [`SERVER_LIST_STALE_AFTER`]).
+#[must_use]
+pub fn should_auto_refresh_master_list(
+    source: BrowserSource,
+    servers_empty: bool,
+    elapsed_since_refresh: Option<Duration>,
+) -> bool {
+    if source != BrowserSource::Internet {
+        return false;
+    }
+    servers_empty || elapsed_since_refresh.is_some_and(|d| d >= SERVER_LIST_STALE_AFTER)
+}
+
+/// `OnEnter(UiScreen::ServerBrowser)`: automatically triggers a master server list refresh when
+/// the server list is empty or stale so clicking `PLAY` never opens an empty browser (#120).
+pub fn auto_refresh_server_browser_on_enter_system(
+    mut browser: ResMut<ServerBrowserState>,
+    extras: Res<BrowserExtras>,
+    mut actions: MessageWriter<ServerBrowserActionEvent>,
+) {
+    if should_auto_refresh_master_list(
+        extras.source,
+        browser.servers.is_empty(),
+        extras.last_refresh.map(|at| at.elapsed()),
+    ) {
+        browser.status_message = "Querying Protocol 84 master servers...".to_owned();
+        actions.write(ServerBrowserActionEvent::RefreshMasterList);
+    }
+}
+
+fn close_map_explorer_on_exit_main_menu_system(mut map_explorer: ResMut<MapExplorerState>) {
+    map_explorer.close_modal();
 }
 
 fn cmd_dispatch_browser(ctx: &mut crate::cmd::CmdContext<'_>, args: &etgold_cvar::CmdArgs) {
@@ -2729,5 +3175,162 @@ mod tests {
         // Named user profile displays cleanly.
         store.0.force_set("cl_profile", "Sniper").unwrap();
         assert_eq!(main_menu_profile_label(&store.0).as_deref(), Some("Sniper"));
+    }
+
+    #[test]
+    fn entering_server_browser_triggers_master_refresh_when_empty_or_stale() {
+        #[derive(Resource, Default)]
+        struct CapturedActions(Vec<ServerBrowserActionEvent>);
+
+        fn collect(
+            mut reader: MessageReader<ServerBrowserActionEvent>,
+            mut out: ResMut<CapturedActions>,
+        ) {
+            for ev in reader.read() {
+                out.0.push(ev.clone());
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<ServerBrowserState>()
+            .init_resource::<BrowserExtras>()
+            .init_resource::<CapturedActions>()
+            .add_message::<ServerBrowserActionEvent>()
+            .add_systems(
+                OnEnter(UiScreen::ServerBrowser),
+                auto_refresh_server_browser_on_enter_system,
+            )
+            .add_systems(Update, collect);
+
+        // Initial entry with empty server list triggers RefreshMasterList.
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::ServerBrowser);
+        app.update();
+        app.update();
+        assert_eq!(
+            app.world().resource::<CapturedActions>().0,
+            vec![ServerBrowserActionEvent::RefreshMasterList]
+        );
+
+        // Populate a fresh list and re-enter: must not spam refresh.
+        app.world_mut().resource_mut::<CapturedActions>().0.clear();
+        app.world_mut()
+            .resource_mut::<ServerBrowserState>()
+            .servers
+            .push(entry("192.0.2.1:27960", "Fresh", 4, 0));
+        app.world_mut().resource_mut::<BrowserExtras>().last_refresh = Some(Instant::now());
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::MainMenu);
+        app.update();
+        app.world_mut()
+            .resource_mut::<NextState<UiScreen>>()
+            .set(UiScreen::ServerBrowser);
+        app.update();
+        app.update();
+        assert!(app.world().resource::<CapturedActions>().0.is_empty());
+
+        // Staleness predicate holds deterministically regardless of host boot uptime.
+        assert!(!should_auto_refresh_master_list(
+            BrowserSource::Internet,
+            false,
+            Some(Duration::from_secs(10)),
+        ));
+        assert!(should_auto_refresh_master_list(
+            BrowserSource::Internet,
+            false,
+            Some(SERVER_LIST_STALE_AFTER),
+        ));
+        assert!(!should_auto_refresh_master_list(
+            BrowserSource::Favourites,
+            true,
+            None,
+        ));
+
+        // Mark list stale and re-enter when host uptime allows subtracting the window.
+        if let Some(stale_at) =
+            Instant::now().checked_sub(SERVER_LIST_STALE_AFTER + Duration::from_secs(1))
+        {
+            app.world_mut().resource_mut::<BrowserExtras>().last_refresh = Some(stale_at);
+            app.world_mut()
+                .resource_mut::<NextState<UiScreen>>()
+                .set(UiScreen::MainMenu);
+            app.update();
+            app.world_mut()
+                .resource_mut::<NextState<UiScreen>>()
+                .set(UiScreen::ServerBrowser);
+            app.update();
+            app.update();
+            assert_eq!(
+                app.world().resource::<CapturedActions>().0,
+                vec![ServerBrowserActionEvent::RefreshMasterList]
+            );
+        }
+    }
+
+    #[test]
+    fn map_explorer_picker_selects_and_emits_load_map_request() {
+        #[derive(Resource, Default)]
+        struct TriggerLoad(bool);
+
+        #[derive(Resource, Default)]
+        struct CapturedLoads(Vec<String>);
+
+        fn drive_picker(
+            mut trigger: ResMut<TriggerLoad>,
+            mut explorer: ResMut<MapExplorerState>,
+            mut load_map: MessageWriter<LoadMapRequest>,
+            mut next_screen: ResMut<NextState<UiScreen>>,
+        ) {
+            if std::mem::take(&mut trigger.0) {
+                assert!(explorer.load_selected(&mut load_map, &mut next_screen));
+            }
+        }
+
+        fn collect(mut reader: MessageReader<LoadMapRequest>, mut out: ResMut<CapturedLoads>) {
+            for ev in reader.read() {
+                out.0.push(ev.map_name.clone());
+            }
+        }
+
+        let mut app = App::new();
+        app.add_plugins(bevy::state::app::StatesPlugin)
+            .init_state::<UiScreen>()
+            .init_resource::<MapExplorerState>()
+            .init_resource::<TriggerLoad>()
+            .init_resource::<CapturedLoads>()
+            .add_message::<LoadMapRequest>()
+            .add_systems(Update, (drive_picker, collect).chain());
+
+        {
+            let mut explorer = app.world_mut().resource_mut::<MapExplorerState>();
+            explorer.open_modal();
+            explorer.set_maps(vec![
+                "battery".to_owned(),
+                "goldrush".to_owned(),
+                "oasis".to_owned(),
+            ]);
+            assert_eq!(explorer.selected_map.as_deref(), Some("oasis"));
+            explorer.filter = "gold".to_owned();
+            assert_eq!(explorer.filtered_maps(), vec!["goldrush"]);
+            explorer.filter.clear();
+        }
+
+        app.world_mut().resource_mut::<TriggerLoad>().0 = true;
+        app.update();
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<CapturedLoads>().0,
+            vec!["oasis".to_owned()]
+        );
+        assert_eq!(
+            *app.world().resource::<State<UiScreen>>().get(),
+            UiScreen::InGame
+        );
+        assert!(!app.world().resource::<MapExplorerState>().open);
     }
 }
