@@ -1,9 +1,13 @@
-//! First-Launch W:ET Game Data Discovery & Setup Wizard (Issue #34).
+//! First-Launch W:ET Game Data Discovery & Setup Wizard (Issue #34), including the optional
+//! import of an existing ET / ET:Legacy `etkey` player identity (Issue #58).
 
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, egui};
+use etgold_cvar::CvarRegistry;
+use etgold_net::NetError;
+use etgold_net::etkey::{ETKEY_GAME_DIR, ensure_cl_guid, etkey_path, import_etkey, read_etkey_guid};
 use etgold_vfs::VfsConfig;
 
 use crate::ui::state::{CvarStore, EtDataPathConfirmedEvent, UiScreen};
@@ -151,6 +155,88 @@ pub fn current_home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// An existing ET / ET:Legacy `etkey` found on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EtKeyCandidate {
+    /// Path of the `etkey` file.
+    pub path: PathBuf,
+    /// `cl_guid` the key produces.
+    pub guid: String,
+}
+
+/// Standard ET / ET:Legacy homepath and install locations that may hold an `etmain/etkey`.
+#[must_use]
+pub fn candidate_etkey_paths(
+    home_dir: Option<&Path>,
+    installs: &[EtDataValidation],
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = home_dir {
+        dirs.push(home.join(".etlegacy"));
+        dirs.push(home.join(".local/share/etlegacy"));
+        dirs.push(home.join(".etwolf"));
+        dirs.push(home.join("Library/Application Support/etlegacy"));
+        dirs.push(home.join("Library/Application Support/Wolfenstein ET"));
+        dirs.push(home.join("Documents").join("ETLegacy"));
+        dirs.push(home.join("etlegacy"));
+    }
+    // Vanilla Windows installs keep the key next to the game data.
+    dirs.extend(installs.iter().map(|v| v.base_path.clone()));
+
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for dir in dirs {
+        let path = etkey_path(&dir);
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+/// Returns the valid `etkey` files among `paths`, skipping duplicates of the same identity.
+#[must_use]
+pub fn detect_etkeys(paths: &[PathBuf]) -> Vec<EtKeyCandidate> {
+    let mut found: Vec<EtKeyCandidate> = Vec::new();
+    for path in paths {
+        if let Some(guid) = read_etkey_guid(path)
+            && !found.iter().any(|c| c.guid == guid)
+        {
+            found.push(EtKeyCandidate {
+                path: path.clone(),
+                guid,
+            });
+        }
+    }
+    found
+}
+
+/// Sets up the player identity in `home_path`: imports `import` as the ETGold `etkey` when ETGold
+/// has none yet, otherwise keeps/generates the local key; then registers the ROM `cl_guid`.
+pub fn finalize_player_identity(
+    cvars: &mut CvarRegistry,
+    home_path: &Path,
+    import: Option<&Path>,
+) -> Result<String, NetError> {
+    if let Some(source) = import
+        && !etkey_path(home_path).is_file()
+    {
+        import_etkey(source, home_path, false)?;
+    }
+    ensure_cl_guid(cvars, home_path)
+}
+
+fn apply_player_identity(cvars: &mut CvarRegistry, import: Option<&Path>) {
+    let home_path = default_etgold_home_path();
+    match finalize_player_identity(cvars, &home_path, import) {
+        Ok(guid) => info!(
+            %guid,
+            "cl_guid set from {}",
+            home_path.join(ETKEY_GAME_DIR).display()
+        ),
+        Err(err) => warn!("Failed to set up etkey / cl_guid: {err}"),
+    }
+}
+
 /// State backing the first-launch W:ET data directory wizard.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct WizardState {
@@ -162,13 +248,35 @@ pub struct WizardState {
     pub manual_validation: Option<EtDataValidation>,
     /// Optional status feedback message.
     pub status_message: String,
+    /// Existing `etkey` identities found on this machine.
+    pub etkey_candidates: Vec<EtKeyCandidate>,
+    /// Index into [`Self::etkey_candidates`] to import; `None` generates a new identity.
+    pub etkey_import: Option<usize>,
 }
 
 impl WizardState {
+    /// `true` when an existing identity could be imported and ETGold has no `etkey` yet.
+    #[must_use]
+    pub fn offers_etkey_import(&self) -> bool {
+        !self.etkey_candidates.is_empty() && !etkey_path(&default_etgold_home_path()).is_file()
+    }
+
+    /// Path of the `etkey` selected for import, if any.
+    #[must_use]
+    pub fn selected_etkey(&self) -> Option<&Path> {
+        self.etkey_import
+            .and_then(|i| self.etkey_candidates.get(i))
+            .map(|c| c.path.as_path())
+    }
+
     /// Re-scans all standard OS install locations.
     pub fn rescan(&mut self) {
-        let candidates = candidate_et_data_dirs(current_home_dir().as_deref());
+        let home_dir = current_home_dir();
+        let candidates = candidate_et_data_dirs(home_dir.as_deref());
         self.detected = detect_et_data_dirs(&candidates);
+        self.etkey_candidates =
+            detect_etkeys(&candidate_etkey_paths(home_dir.as_deref(), &self.detected));
+        self.etkey_import = self.offers_etkey_import().then_some(0);
         if let Some(first_valid) = self.detected.iter().find(|v| v.is_valid()) {
             self.manual_path = first_valid.base_path.display().to_string();
             self.manual_validation = Some(first_valid.clone());
@@ -205,11 +313,18 @@ pub fn init_wizard_scan_system(
         let _ = cvars
             .0
             .set("fs_homepath", &default_etgold_home_path().display().to_string());
+        apply_player_identity(&mut cvars.0, None);
         next_screen.set(UiScreen::MainMenu);
         return;
     }
 
     wizard.rescan();
+
+    // First launch with an importable identity: show the wizard so the player can choose.
+    if wizard.offers_etkey_import() {
+        next_screen.set(UiScreen::FirstLaunchWizard);
+        return;
+    }
 
     if let Some(valid) = wizard.detected.iter().find(|v| v.is_valid()).cloned() {
         let base_str = valid.base_path.display().to_string();
@@ -221,6 +336,7 @@ pub fn init_wizard_scan_system(
             home_path,
             "etmain",
         )));
+        apply_player_identity(&mut cvars.0, None);
         next_screen.set(UiScreen::MainMenu);
     } else {
         next_screen.set(UiScreen::FirstLaunchWizard);
@@ -252,6 +368,7 @@ pub fn render_first_launch_wizard_system(
     };
 
     let mut chosen_valid: Option<PathBuf> = None;
+    let mut skipped = false;
 
     egui::Window::new("ETGOLD SETUP WIZARD — GAME DATA FOLDER")
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -367,6 +484,37 @@ pub fn render_first_launch_wizard_system(
                 }
             }
 
+            if !wizard.etkey_candidates.is_empty() {
+                ui.separator();
+                ui.label(
+                    egui::RichText::new("PLAYER IDENTITY (ETKEY)")
+                        .strong()
+                        .color(egui_colors::ACCENT_GOLD),
+                );
+                if wizard.offers_etkey_import() {
+                    ui.label(
+                        egui::RichText::new(
+                            "Import your existing etkey to keep the same GUID (XP save, stats, admin levels) on servers.",
+                        )
+                        .size(12.0)
+                        .color(egui_colors::TEXT_MUTED),
+                    );
+                    let candidates = wizard.etkey_candidates.clone();
+                    for (i, cand) in candidates.iter().enumerate() {
+                        let label =
+                            format!("Import {}  (GUID {})", cand.path.display(), cand.guid);
+                        ui.radio_value(&mut wizard.etkey_import, Some(i), label);
+                    }
+                    ui.radio_value(&mut wizard.etkey_import, None, "Generate a new identity");
+                } else {
+                    ui.label(
+                        egui::RichText::new("ETGold already has an etkey; it will be kept.")
+                            .size(12.0)
+                            .color(egui_colors::TEXT_MUTED),
+                    );
+                }
+            }
+
             ui.add_space(12.0);
             ui.separator();
             ui.horizontal(|ui| {
@@ -392,10 +540,15 @@ pub fn render_first_launch_wizard_system(
                 }
 
                 if ui.button("Skip to Main Menu (Limited)").clicked() {
-                    next_screen.set(UiScreen::MainMenu);
+                    skipped = true;
                 }
             });
         });
+
+    if chosen_valid.is_some() || skipped {
+        let import = wizard.selected_etkey().map(Path::to_path_buf);
+        apply_player_identity(&mut cvars.0, import.as_deref());
+    }
 
     if let Some(base_path) = chosen_valid {
         let home_path = default_etgold_home_path();
@@ -404,6 +557,8 @@ pub fn render_first_launch_wizard_system(
         confirmed_writer.write(EtDataPathConfirmedEvent(VfsConfig::new(
             base_path, home_path, "etmain",
         )));
+        next_screen.set(UiScreen::MainMenu);
+    } else if skipped {
         next_screen.set(UiScreen::MainMenu);
     }
 }
@@ -462,6 +617,43 @@ mod tests {
         let direct_etmain_check = validate_et_data_dir(&valid_etmain);
         assert!(direct_etmain_check.is_valid());
         assert_eq!(direct_etmain_check.base_path, valid_install);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn etkey_detection_and_import_keep_identity() {
+        let root = unique_temp_dir("etkey");
+        let legacy_home = root.join(".etlegacy");
+        fs::create_dir_all(legacy_home.join("etmain")).unwrap();
+        fs::write(
+            legacy_home.join("etmain").join("etkey"),
+            b"0000001002201101011230451234",
+        )
+        .unwrap();
+        // A truncated key elsewhere is ignored.
+        fs::create_dir_all(root.join(".etwolf").join("etmain")).unwrap();
+        fs::write(root.join(".etwolf").join("etmain").join("etkey"), b"short").unwrap();
+
+        let paths = candidate_etkey_paths(Some(&root), &[]);
+        assert!(paths.contains(&legacy_home.join("etmain").join("etkey")));
+        let found = detect_etkeys(&paths);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].guid, "101C78A2CF5FAAFA3B38855362F6F579");
+
+        let etgold_home = root.join(".etgold");
+        let mut cvars = CvarRegistry::new();
+        let guid =
+            finalize_player_identity(&mut cvars, &etgold_home, Some(&found[0].path)).unwrap();
+        assert_eq!(guid, "101C78A2CF5FAAFA3B38855362F6F579");
+        assert_eq!(cvars.get_str("cl_guid"), Some(guid.as_str()));
+
+        // Without an import, a fresh home generates its own identity.
+        let other_home = root.join(".etgold2");
+        let other =
+            finalize_player_identity(&mut CvarRegistry::new(), &other_home, None).unwrap();
+        assert_eq!(other.len(), 32);
+        assert_ne!(other, guid);
 
         let _ = fs::remove_dir_all(&root);
     }

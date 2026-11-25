@@ -1,0 +1,342 @@
+//! `etkey` persistence and ET-compatible `cl_guid` derivation (issue #58).
+//!
+//! Mirrors ET:Legacy `CL_GenerateETKey` / `CL_UpdateGUID` (`client/cl_main.c`) and
+//! `Com_MD5FileETCompat` (`qcommon/md5.c`): the 28-byte `etkey` lives at
+//! `<fs_homepath>/etmain/etkey`, and the GUID is
+//! `upper(md5_seed(0x00051a56, md5_seed(0x00b684a3, etkey[10..28])))`.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use etgold_cvar::{CvarError, CvarFlags, CvarRegistry, InfoString};
+
+use crate::entropy::random_u32;
+use crate::error::NetError;
+use crate::md5::{Md5, to_hex_lower};
+
+/// Key file name (`ETKEY_FILE`).
+pub const ETKEY_FILE: &str = "etkey";
+/// Exact number of bytes written / minimum number required (`ETKEY_SIZE`).
+pub const ETKEY_SIZE: usize = 28;
+/// Fixed prefix of generated keys.
+pub const ETKEY_PREFIX: &str = "0000001002";
+/// Mod directory the key is stored under (`BASEGAME`).
+pub const ETKEY_GAME_DIR: &str = "etmain";
+/// `cl_guid` value used when the key is missing or too short.
+pub const UNKNOWN_GUID: &str = "unknown";
+/// Name of the read-only userinfo cvar holding the GUID.
+pub const CL_GUID_CVAR: &str = "cl_guid";
+
+const GUID_SEED_1: u32 = 0x00b6_84a3;
+const GUID_SEED_2: u32 = 0x0005_1a56;
+
+/// `<home_path>/etmain/etkey` (`FS_SV_FOpenFileRead(BASEGAME "/" ETKEY_FILE)`).
+#[must_use]
+pub fn etkey_path(home_path: &Path) -> PathBuf {
+    home_path.join(ETKEY_GAME_DIR).join(ETKEY_FILE)
+}
+
+/// Format an etkey (`"0000001002%04i%02i%02i%02i%02i%02i%04i"`), always [`ETKEY_SIZE`] bytes for
+/// four-digit years.
+#[must_use]
+pub fn format_etkey(
+    year: i32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    last: u32,
+) -> String {
+    format!(
+        "{ETKEY_PREFIX}{year:04}{month:02}{day:02}{hour:02}{minute:02}{second:02}{:04}",
+        last % 10_000
+    )
+}
+
+/// Generate a fresh etkey from the current (UTC) time and a random four-digit suffix.
+///
+/// ET:Legacy uses local time; the date part only serves as an entropy/uniqueness source.
+#[must_use]
+pub fn generate_etkey() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let tod = secs % 86_400;
+    format_etkey(
+        year,
+        month,
+        day,
+        (tod / 3600) as u32,
+        ((tod / 60) % 60) as u32,
+        (tod % 60) as u32,
+        random_u32() % 10_000,
+    )
+}
+
+/// Convert days since 1970-01-01 to a proleptic Gregorian `(year, month, day)`.
+fn civil_from_days(days: i64) -> (i32, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = (yoe + era * 400 + i64::from(month <= 2)) as i32;
+    (year, month, day)
+}
+
+fn md5_seed_hex(seed: u32, data: &[u8]) -> String {
+    let mut h = Md5::with_seed(seed);
+    h.update(data);
+    to_hex_lower(&h.finalize())
+}
+
+/// Derive the 32-char uppercase GUID from raw etkey bytes (`Com_MD5FileETCompat`).
+///
+/// Returns `None` when fewer than [`ETKEY_SIZE`] bytes are supplied. Only bytes `10..28` are
+/// hashed; the C code copies them into a NUL-terminated buffer, so an embedded NUL truncates.
+#[must_use]
+pub fn guid_from_etkey(etkey: &[u8]) -> Option<String> {
+    if etkey.len() < ETKEY_SIZE {
+        return None;
+    }
+    let key = &etkey[10..28];
+    let key = key.split(|&b| b == 0).next().unwrap_or_default();
+    let first = md5_seed_hex(GUID_SEED_1, key);
+    Some(md5_seed_hex(GUID_SEED_2, first.as_bytes()).to_ascii_uppercase())
+}
+
+/// Read the etkey under `home_path`, generating and writing a new one if the file is missing or
+/// empty (`CL_GenerateETKey`). Returns the key bytes as stored.
+pub fn load_or_generate_etkey(home_path: &Path) -> Result<Vec<u8>, NetError> {
+    let path = etkey_path(home_path);
+    match fs::read(&path) {
+        Ok(bytes) if !bytes.is_empty() => return Ok(bytes),
+        Ok(_) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
+    }
+    let key = generate_etkey();
+    write_etkey(&path, key.as_bytes())?;
+    Ok(key.into_bytes())
+}
+
+/// Resolve `cl_guid` for `home_path` (`CL_GenerateETKey` + `CL_UpdateGUID`): generate the key if
+/// needed, then derive the GUID, or [`UNKNOWN_GUID`] if the stored key is too short.
+pub fn load_guid(home_path: &Path) -> Result<String, NetError> {
+    let key = load_or_generate_etkey(home_path)?;
+    Ok(guid_from_etkey(&key).unwrap_or_else(|| UNKNOWN_GUID.to_owned()))
+}
+
+/// Copy an existing ET / ET:Legacy etkey from `source` into `home_path` so the player keeps their
+/// identity. Fails if the source is shorter than [`ETKEY_SIZE`] bytes, or if a different key is
+/// already present and `overwrite` is `false`. Returns the GUID of the imported key.
+pub fn import_etkey(source: &Path, home_path: &Path, overwrite: bool) -> Result<String, NetError> {
+    let bytes = fs::read(source)?;
+    let guid = guid_from_etkey(&bytes).ok_or_else(|| {
+        NetError::InvalidEtkey(format!(
+            "{} is {} bytes, expected at least {ETKEY_SIZE}",
+            source.display(),
+            bytes.len()
+        ))
+    })?;
+    let target = etkey_path(home_path);
+    if !overwrite
+        && let Ok(existing) = fs::read(&target)
+        && !existing.is_empty()
+        && existing != bytes
+    {
+        return Err(NetError::InvalidEtkey(format!(
+            "{} already exists",
+            target.display()
+        )));
+    }
+    write_etkey(&target, &bytes)?;
+    Ok(guid)
+}
+
+/// Return the GUID of the etkey at `path`, if it exists and is valid.
+#[must_use]
+pub fn read_etkey_guid(path: &Path) -> Option<String> {
+    fs::read(path).ok().and_then(|b| guid_from_etkey(&b))
+}
+
+fn write_etkey(path: &Path, bytes: &[u8]) -> Result<(), NetError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Register `cl_guid` as a `USERINFO | ROM` cvar holding `guid` (`Cvar_Get` + `Cvar_Set` in
+/// `CL_Init`). Any user/config-provided value is overridden.
+pub fn register_cl_guid(cvars: &mut CvarRegistry, guid: &str) -> Result<(), CvarError> {
+    cvars.register(CL_GUID_CVAR, guid, CvarFlags::USERINFO | CvarFlags::ROM)?;
+    if cvars.get_str(CL_GUID_CVAR) != Some(guid) {
+        cvars.force_set(CL_GUID_CVAR, guid)?;
+    }
+    Ok(())
+}
+
+/// Load/generate the etkey under `home_path` and register the derived `cl_guid`. Returns the GUID.
+pub fn ensure_cl_guid(cvars: &mut CvarRegistry, home_path: &Path) -> Result<String, NetError> {
+    let guid = load_guid(home_path)?;
+    register_cl_guid(cvars, &guid)?;
+    Ok(guid)
+}
+
+/// Build the connect/`userinfo` string from all `USERINFO` cvars (`Cvar_InfoString(CVAR_USERINFO)`),
+/// falling back to `defaults` for keys the registry does not define.
+#[must_use]
+pub fn userinfo_from_cvars(cvars: &CvarRegistry, defaults: &InfoString) -> InfoString {
+    let mut info = defaults.clone();
+    let from_cvars = cvars.userinfo_string();
+    for (key, value) in from_cvars.iter() {
+        let _ = info.set(key, value);
+    }
+    info
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_home(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "etgold_etkey_{label}_{}_{:x}",
+            std::process::id(),
+            crate::entropy::random_u64()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn guid_matches_etlegacy_golden_values() {
+        // Golden values produced by ET:Legacy `Com_MD5FileETCompat` (qcommon/md5.c @ 9a1318e).
+        let cases = [
+            (
+                "0000001002201101011230451234",
+                "101C78A2CF5FAAFA3B38855362F6F579",
+            ),
+            (
+                "0000001002202611251230459999",
+                "6E6BDDB8A188B7BB4A607B9C3A530F01",
+            ),
+            (
+                "0000001002200001010000000000",
+                "9F4105D3F4CD05CF4379184B10067B3F",
+            ),
+        ];
+        for (key, guid) in cases {
+            assert_eq!(guid_from_etkey(key.as_bytes()).as_deref(), Some(guid));
+        }
+        assert_eq!(guid_from_etkey(b"0000001002short"), None);
+    }
+
+    #[test]
+    fn generated_key_has_etlegacy_format() {
+        let key = generate_etkey();
+        assert_eq!(key.len(), ETKEY_SIZE);
+        assert!(key.starts_with(ETKEY_PREFIX));
+        assert!(key.bytes().all(|b| b.is_ascii_digit()));
+        assert_eq!(
+            format_etkey(2011, 1, 1, 12, 30, 45, 1234),
+            "0000001002201101011230451234"
+        );
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(20_782), (2026, 11, 25));
+    }
+
+    #[test]
+    fn guid_survives_restart_and_fresh_installs_differ() {
+        let home_a = temp_home("a");
+        let home_b = temp_home("b");
+
+        let guid_a = load_guid(&home_a).unwrap();
+        assert_eq!(guid_a.len(), 32);
+        assert_eq!(fs::read(etkey_path(&home_a)).unwrap().len(), ETKEY_SIZE);
+        // "Restart": same homepath, same GUID.
+        assert_eq!(load_guid(&home_a).unwrap(), guid_a);
+
+        // Independent installs get different keys (random suffix + regenerated timestamp).
+        let mut guid_b = load_guid(&home_b).unwrap();
+        let mut attempts = 0;
+        while guid_b == guid_a && attempts < 5 {
+            // 1-in-10000 suffix collision within the same second: regenerate.
+            fs::remove_file(etkey_path(&home_b)).unwrap();
+            guid_b = load_guid(&home_b).unwrap();
+            attempts += 1;
+        }
+        assert_ne!(guid_a, guid_b);
+
+        let _ = fs::remove_dir_all(&home_a);
+        let _ = fs::remove_dir_all(&home_b);
+    }
+
+    #[test]
+    fn short_key_yields_unknown_guid() {
+        let home = temp_home("short");
+        fs::create_dir_all(home.join(ETKEY_GAME_DIR)).unwrap();
+        fs::write(etkey_path(&home), b"0000001002").unwrap();
+        assert_eq!(load_guid(&home).unwrap(), UNKNOWN_GUID);
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn import_copies_existing_key_and_keeps_identity() {
+        let legacy_home = temp_home("legacy");
+        let etgold_home = temp_home("etgold");
+        let key = b"0000001002201101011230451234";
+        fs::create_dir_all(legacy_home.join(ETKEY_GAME_DIR)).unwrap();
+        fs::write(etkey_path(&legacy_home), key).unwrap();
+
+        let guid = import_etkey(&etkey_path(&legacy_home), &etgold_home, false).unwrap();
+        assert_eq!(guid, "101C78A2CF5FAAFA3B38855362F6F579");
+        assert_eq!(load_guid(&etgold_home).unwrap(), guid);
+
+        // Refuses to clobber a different existing key unless asked to.
+        fs::write(etkey_path(&etgold_home), b"0000001002200001010000000000").unwrap();
+        assert!(import_etkey(&etkey_path(&legacy_home), &etgold_home, false).is_err());
+        assert!(import_etkey(&etkey_path(&legacy_home), &etgold_home, true).is_ok());
+
+        let _ = fs::remove_dir_all(&legacy_home);
+        let _ = fs::remove_dir_all(&etgold_home);
+    }
+
+    #[test]
+    fn cl_guid_is_rom_userinfo_and_feeds_connect_userinfo() {
+        let mut cvars = CvarRegistry::new();
+        // A stale value from etconfig.cfg must not win over the derived GUID.
+        let _ = cvars.set("cl_guid", "E7601D00000000000000000000000001");
+        cvars.register("name", "^3Gold", CvarFlags::USERINFO | CvarFlags::ARCHIVE).unwrap();
+        register_cl_guid(&mut cvars, "101C78A2CF5FAAFA3B38855362F6F579").unwrap();
+
+        let cvar = cvars.get("cl_guid").unwrap();
+        assert!(cvar.flags().contains(CvarFlags::USERINFO | CvarFlags::ROM));
+        assert_eq!(cvar.value(), "101C78A2CF5FAAFA3B38855362F6F579");
+        // ROM: user writes are rejected.
+        let _ = cvars.set("cl_guid", "DEADBEEF");
+        assert_eq!(
+            cvars.get_str("cl_guid"),
+            Some("101C78A2CF5FAAFA3B38855362F6F579")
+        );
+
+        let mut defaults = InfoString::new();
+        defaults.set("name", "ETGoldPlayer").unwrap();
+        defaults.set("rate", "25000").unwrap();
+        let info = userinfo_from_cvars(&cvars, &defaults);
+        assert_eq!(info.get("cl_guid"), Some("101C78A2CF5FAAFA3B38855362F6F579"));
+        assert_eq!(info.get("name"), Some("^3Gold"));
+        assert_eq!(info.get("rate"), Some("25000"));
+    }
+}
