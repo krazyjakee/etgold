@@ -1,0 +1,58 @@
+[package]
+name = "etgold-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+glam = "0.33.2"
+zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+etgold-bsp = { path = "../crates/etgold-bsp" }
+etgold-cvar = { path = "../crates/etgold-cvar" }
+etgold-models = { path = "../crates/etgold-models" }
+etgold-net = { path = "../crates/etgold-net" }
+etgold-shader = { path = "../crates/etgold-shader" }
+etgold-vfs = { path = "../crates/etgold-vfs" }
+
+[[bin]]
+name = "fuzz_net_packets"
+path = "fuzz_targets/fuzz_net_packets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_vfs_paths_pk3"
+path = "fuzz_targets/fuzz_vfs_paths_pk3.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_bsp_parser"
+path = "fuzz_targets/fuzz_bsp_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_models_parser"
+path = "fuzz_targets/fuzz_models_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_shader_cvar"
+path = "fuzz_targets/fuzz_shader_cvar.rs"
+test = false
+doc = false
+bench = false
