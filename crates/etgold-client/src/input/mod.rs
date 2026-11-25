@@ -1060,7 +1060,10 @@ impl Plugin for EtInputPlugin {
                 Update,
                 (
                     poll_input_system.in_set(InputSets::Poll),
-                    build_usercmd_system.after(CmdSystems::Execute),
+                    // The offline free-cam flies with this frame's usercmd and view angles.
+                    build_usercmd_system
+                        .after(CmdSystems::Execute)
+                        .before(crate::render::freecam_movement_system),
                     cursor::input_local_commands_system.after(CmdSystems::Execute),
                     controller::gamepad_rumble_system.after(build_usercmd_system),
                 ),

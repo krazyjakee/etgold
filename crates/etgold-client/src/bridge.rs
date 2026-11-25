@@ -7,6 +7,7 @@ pub mod download;
 pub mod lifecycle;
 pub mod master;
 pub mod net_loop;
+pub mod offline;
 pub mod render_sync;
 pub mod viewmodels;
 pub mod world;
@@ -27,7 +28,7 @@ use crate::audio::{
 use crate::cmd::{CmdSystems, ForwardToServerCommand, LocalCommandEvent};
 use crate::input::{ConsoleCommandEvent, InputSettings};
 use crate::net_features::SystemInfoState;
-use crate::render::{LoadMapRequest, MapVfsResource, RenderSettings, VisualPreset};
+use crate::render::{LoadMapRequest, LoadedMapAssets, MapVfsResource, RenderSettings, VisualPreset};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::{
     ChatChannel, ChatSubmitEvent, CvarStore, DownloadOverlayState, EtDataPathConfirmedEvent,
@@ -38,6 +39,7 @@ use crate::vfx::VfxQuality;
 
 use self::master::MasterRefresh;
 use self::net_loop::{LinkPhase, LinkState, LiveFrame};
+use self::offline::OfflinePlayer;
 use self::world::LiveWorld;
 
 /// Active client gameplay runtime hosting `etgold-cgame` state and the live network client.
@@ -79,9 +81,13 @@ impl Plugin for EtBridgePlugin {
             .init_resource::<MasterRefresh>()
             .init_resource::<auto_actions::AutoActionState>()
             .init_resource::<world::ZoomOverlayState>()
+            .init_resource::<OfflinePlayer>()
             .add_systems(
                 Startup,
                 (
+                    // Claims `noclip` before the cgame's forward-only server command.
+                    offline::register_offline_commands_system
+                        .before(cgame_cmds::register_cgame_commands_system),
                     cgame_cmds::register_cgame_commands_system,
                     register_cgame_cvars_system,
                 ),
@@ -129,6 +135,12 @@ impl Plugin for EtBridgePlugin {
                 )
                     .chain()
                     .before(crate::render::animate_characters_system)
+                    .before(TransformSystems::Propagate),
+            )
+            .add_systems(
+                PostUpdate,
+                offline::offline_pmove_system
+                    .after(world::sync_live_camera_system)
                     .before(TransformSystems::Propagate),
             );
     }
@@ -354,15 +366,24 @@ fn handle_bridge_local_commands_system(
     mut clear_sounds: MessageWriter<ClearLoopingSoundsEvent>,
     mut music: MessageWriter<MusicCommand>,
     mut console: MessageWriter<ConsolePrintEvent>,
+    mut offline: ResMut<OfflinePlayer>,
+    loaded: Option<Res<LoadedMapAssets>>,
 ) {
     let now = time.elapsed_secs_f64();
     for ev in reader.read() {
         let args = &ev.0;
         let arg = args.argv(1);
-        let result = match ev.name().as_str() {
+        let name = ev.name();
+        let result = match name.as_str() {
             "map" | "devmap" if !arg.is_empty() => {
                 info!(map = arg, "Loading map via console command");
                 net_loop::disconnect(&mut session);
+                // Local `pmove` exploration once the map loads; `devmap` enables cheats.
+                offline.start(
+                    arg,
+                    name == "devmap",
+                    loaded.as_deref().and_then(|l| l.bsp.clone()),
+                );
                 if let Some(speakers) = speakers.as_deref_mut() {
                     speakers.clear(&mut commands);
                 }
@@ -375,11 +396,13 @@ fn handle_bridge_local_commands_system(
                 Ok(())
             }
             "connect" => net_loop::connect(&mut session, &cvars.0, args, now).map(|addr| {
+                offline.stop();
                 info!(server = %addr, "Connecting");
                 console.write(ConsolePrintEvent(format!("Connecting to {addr}...")));
                 next_screen.set(UiScreen::Connecting);
             }),
             "reconnect" => net_loop::reconnect(&mut session, &cvars.0, now).map(|addr| {
+                offline.stop();
                 console.write(ConsolePrintEvent(format!("Reconnecting to {addr}...")));
                 next_screen.set(UiScreen::Connecting);
             }),
@@ -388,6 +411,7 @@ fn handle_bridge_local_commands_system(
                     || session.link.phase != LinkPhase::Idle
                     || !is_menu_music_screen(*screen.get());
                 net_loop::disconnect(&mut session);
+                offline.stop();
                 if let Some(speakers) = speakers.as_deref_mut() {
                     speakers.clear(&mut commands);
                 }
@@ -405,6 +429,14 @@ fn handle_bridge_local_commands_system(
                 net_loop::print_console(&mut console, &net_loop::clientinfo_text(&session));
                 Ok(())
             }
+            // Offline only: connected sessions forward `noclip` to the server.
+            "noclip" => offline
+                .toggle_noclip()
+                .map(|on| {
+                    let state = if on { "ON" } else { "OFF" };
+                    console.write(ConsolePrintEvent(format!("noclip {state}")));
+                })
+                .map_err(str::to_owned),
             "configstrings" => {
                 net_loop::print_console(&mut console, &net_loop::configstrings_text(&session));
                 Ok(())
