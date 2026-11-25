@@ -71,7 +71,7 @@ impl Default for CvarStore {
         // Player identity & input
         let _ = reg.register(
             "name",
-            "^7ETGold^3Player",
+            "ETPlayer",
             CvarFlags::ARCHIVE | CvarFlags::USERINFO,
         );
         let _ = reg.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE);
@@ -1553,5 +1553,16 @@ mod tests {
         assert!((history.max_latency_ms() - 60.0).abs() < 1e-4);
         assert!((history.avg_packet_loss_pct() - 2.0).abs() < 1e-4);
         assert!((history.max_prediction_error() - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn default_name_cvar_is_etplayer() {
+        let store = CvarStore::default();
+        assert_eq!(store.0.get_str("name"), Some("ETPlayer"));
+        let cvar = store.0.get("name").expect("name cvar must be registered");
+        assert!(
+            cvar.flags()
+                .contains(CvarFlags::ARCHIVE | CvarFlags::USERINFO)
+        );
     }
 }

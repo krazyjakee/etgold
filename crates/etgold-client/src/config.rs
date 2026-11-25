@@ -241,6 +241,8 @@ pub struct ConfigState {
     pub phase: ConfigPhase,
     profile: Option<ActiveProfile>,
     profile_ready: bool,
+    awaiting_initial_profile: bool,
+    suppress_startup_vars_once: bool,
     crash_prompt: Option<String>,
     safe_mode: bool,
     frames_waiting: u32,
@@ -257,6 +259,17 @@ impl ConfigState {
     #[must_use]
     pub fn is_loaded(&self) -> bool {
         self.phase == ConfigPhase::Loaded
+    }
+
+    /// Whether startup config/profile activation is paused waiting for the initial profile prompt.
+    #[must_use]
+    pub fn is_awaiting_initial_profile(&self) -> bool {
+        self.awaiting_initial_profile
+    }
+
+    /// Pauses or resumes initial startup profile activation (used by `profile_create_initial`).
+    pub fn set_awaiting_initial_profile(&mut self, awaiting: bool) {
+        self.awaiting_initial_profile = awaiting;
     }
 
     /// Records the VFS currently mounted (used to detect `fs_game` changes).
@@ -361,6 +374,206 @@ impl ConfigState {
         }
     }
 
+    /// Live-switches to an existing profile without restarting the client: saves the current
+    /// profile's config, hands off `profile.pid`, resets mutable cvars/binds to defaults, sets
+    /// `cl_profile`, and queues `default.cfg` / `profiles/<target>/etconfig.cfg` / `autoexec.cfg`.
+    pub fn switch_profile(
+        &mut self,
+        target: &str,
+        cvars: &mut CvarRegistry,
+        binds: &mut KeyBindTable,
+        buffer: &mut CommandBuffer,
+    ) -> Result<String, profile::ProfileError> {
+        self.switch_profile_inner(target, cvars, binds, buffer, true)
+    }
+
+    fn switch_profile_inner(
+        &mut self,
+        target: &str,
+        cvars: &mut CvarRegistry,
+        binds: &mut KeyBindTable,
+        buffer: &mut CommandBuffer,
+        save_current: bool,
+    ) -> Result<String, profile::ProfileError> {
+        let game_dir = home_game_dir(cvars)
+            .ok_or_else(|| profile::ProfileError::NotFound(target.to_owned()))?;
+        let canonical = profile::find_profile(&game_dir, target)
+            .ok_or_else(|| profile::ProfileError::NotFound(target.to_owned()))?;
+
+        if save_current && self.is_loaded() && self.profile.is_some() {
+            self.write_if_changed(cvars, binds);
+        }
+
+        let mount_values: Vec<(String, String)> = MOUNT_CVARS
+            .iter()
+            .filter_map(|&n| {
+                let value = cvars.get_str(n).filter(|v| !v.is_empty())?;
+                Some((n.to_owned(), value.to_owned()))
+            })
+            .collect();
+        let default_profile = profile::read_default_profile(&game_dir);
+
+        let new_dir = profile::ensure_profile(&game_dir, &canonical)?;
+        if let Some(old) = self.profile.take()
+            && old.dir != new_dir
+        {
+            profile::remove_pid(&old.dir);
+        }
+        if let Err(err) = profile::write_pid(&new_dir, std::process::id()) {
+            warn!("couldn't write {}: {err}", profile::PID_FILE);
+        }
+
+        cvars.reset_all();
+        *binds = KeyBindTable::default_et();
+        for (name, value) in &mount_values {
+            let _ = cvars.force_set(name, value);
+        }
+        let _ = cvars.force_set("cl_profile", &canonical);
+        if let Some(default) = default_profile {
+            let _ = cvars.force_set("cl_defaultProfile", &default);
+        }
+
+        self.mount_values = mount_values;
+        self.profile = Some(ActiveProfile {
+            name: canonical.clone(),
+            dir: new_dir,
+        });
+        self.profile_ready = true;
+        self.awaiting_initial_profile = false;
+        self.crash_prompt = None;
+        self.safe_mode = false;
+        self.last_written = None;
+        self.suppress_startup_vars_once = true;
+        for line in startup_execs(Some(&canonical)) {
+            buffer.add_line(&line);
+        }
+        self.phase = ConfigPhase::Executing;
+        info!(profile = %canonical, "Switched active player profile");
+        Ok(canonical)
+    }
+
+    /// Renames any profile — inactive or currently active — updating `cl_profile`,
+    /// `cl_defaultProfile`, `defaultprofile.dat`, and `profile.pid` live without restart.
+    pub fn rename_profile(
+        &mut self,
+        from: &str,
+        to: &str,
+        cvars: &mut CvarRegistry,
+        binds: &KeyBindTable,
+    ) -> Result<String, profile::ProfileError> {
+        let game_dir = home_game_dir(cvars)
+            .ok_or_else(|| profile::ProfileError::NotFound(from.to_owned()))?;
+        let canonical_from = profile::find_profile(&game_dir, from)
+            .ok_or_else(|| profile::ProfileError::NotFound(from.to_owned()))?;
+        let is_active = self
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.name.eq_ignore_ascii_case(&canonical_from))
+            || profile::active_profile(cvars)
+                .is_some_and(|a| a.eq_ignore_ascii_case(&canonical_from));
+
+        if !is_active {
+            let renamed = profile::rename_profile(&game_dir, &canonical_from, to, None)?;
+            if let Some(default) = profile::read_default_profile(&game_dir) {
+                let _ = cvars.force_set("cl_defaultProfile", &default);
+            }
+            return Ok(renamed);
+        }
+
+        let to_name = profile::sanitize_profile_name(to)
+            .ok_or_else(|| profile::ProfileError::InvalidName(to.to_owned()))?;
+        if !to_name.eq_ignore_ascii_case(&canonical_from)
+            && let Some(existing) = profile::find_profile(&game_dir, &to_name)
+        {
+            return Err(profile::ProfileError::Exists(existing));
+        }
+        if canonical_from == to_name {
+            return Ok(to_name);
+        }
+
+        if self.is_loaded() {
+            self.write_if_changed(cvars, binds);
+        }
+
+        let old_dir = profile::profile_dir(&game_dir, &canonical_from);
+        let new_dir = profile::profile_dir(&game_dir, &to_name);
+        profile::remove_pid(&old_dir);
+        if let Err(err) = std::fs::rename(&old_dir, &new_dir) {
+            let _ = profile::write_pid(&old_dir, std::process::id());
+            return Err(err.into());
+        }
+        if let Err(err) = profile::write_pid(&new_dir, std::process::id()) {
+            warn!("couldn't write {}: {err}", profile::PID_FILE);
+        }
+        if profile::read_default_profile(&game_dir)
+            .is_some_and(|d| d.eq_ignore_ascii_case(&canonical_from))
+        {
+            profile::write_default_profile(&game_dir, &to_name)?;
+            let _ = cvars.force_set("cl_defaultProfile", &to_name);
+        }
+        let _ = cvars.force_set("cl_profile", &to_name);
+        self.profile = Some(ActiveProfile {
+            name: to_name.clone(),
+            dir: new_dir,
+        });
+        self.last_written = None;
+        info!(from = %canonical_from, to = %to_name, "Renamed active player profile");
+        Ok(to_name)
+    }
+
+    /// Deletes a profile. When deleting the active profile and at least one other profile exists,
+    /// switches live to another profile first and returns `(deleted, Some(switched_to))`.
+    /// Returns [`profile::ProfileError::Active`] if it is the sole remaining profile.
+    pub fn delete_profile(
+        &mut self,
+        name: &str,
+        cvars: &mut CvarRegistry,
+        binds: &mut KeyBindTable,
+        buffer: &mut CommandBuffer,
+    ) -> Result<(String, Option<String>), profile::ProfileError> {
+        let game_dir = home_game_dir(cvars)
+            .ok_or_else(|| profile::ProfileError::NotFound(name.to_owned()))?;
+        let canonical = profile::find_profile(&game_dir, name)
+            .ok_or_else(|| profile::ProfileError::NotFound(name.to_owned()))?;
+        let is_active = self
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.name.eq_ignore_ascii_case(&canonical))
+            || profile::active_profile(cvars)
+                .is_some_and(|a| a.eq_ignore_ascii_case(&canonical));
+
+        if !is_active {
+            let deleted = profile::delete_profile(&game_dir, &canonical, None)?;
+            let next_default = profile::read_default_profile(&game_dir).unwrap_or_default();
+            let _ = cvars.force_set("cl_defaultProfile", &next_default);
+            return Ok((deleted, None));
+        }
+
+        let fallback = profile::read_default_profile(&game_dir)
+            .filter(|d| !d.eq_ignore_ascii_case(&canonical))
+            .and_then(|d| profile::find_profile(&game_dir, &d))
+            .or_else(|| {
+                profile::list_profiles(&game_dir)
+                    .into_iter()
+                    .find(|p| !p.eq_ignore_ascii_case(&canonical))
+            });
+        let Some(next_profile) = fallback else {
+            return Err(profile::ProfileError::Active {
+                action: "delete",
+                name: canonical,
+            });
+        };
+
+        let switched = self.switch_profile_inner(&next_profile, cvars, binds, buffer, false)?;
+        let deleted = profile::delete_profile(&game_dir, &canonical, Some(&switched))?;
+        if profile::read_default_profile(&game_dir).is_none()
+            && profile::write_default_profile(&game_dir, &switched).is_ok()
+        {
+            let _ = cvars.force_set("cl_defaultProfile", &switched);
+        }
+        Ok((deleted, Some(switched)))
+    }
+
     /// Advances startup by one frame. Returns `true` on the frame the configs finished.
     pub fn step(
         &mut self,
@@ -405,8 +618,12 @@ impl ConfigState {
                 for (name, value) in &self.mount_values {
                     let _ = cvars.force_set(name, value);
                 }
-                // Override anything from the config files with command line args.
-                apply_startup_variables(cvars, startup);
+                if self.suppress_startup_vars_once {
+                    self.suppress_startup_vars_once = false;
+                } else {
+                    // Override anything from the config files with command line args.
+                    apply_startup_variables(cvars, startup);
+                }
                 if !self.startup_commands_queued {
                     for cmd in startup.commands() {
                         buffer.add_line(cmd);
@@ -550,10 +767,12 @@ fn config_startup_system(
 
     let data_ready = match state.phase {
         ConfigPhase::WaitingForData => {
-            state.frames_waiting = state.frames_waiting.saturating_add(1);
-            session.vfs.is_some()
-                || (*screen.get() != UiScreen::FirstLaunchWizard
-                    && state.frames_waiting > NO_DATA_GRACE_FRAMES)
+            if state.awaiting_initial_profile || *screen.get() == UiScreen::FirstLaunchWizard {
+                false
+            } else {
+                state.frames_waiting = state.frames_waiting.saturating_add(1);
+                session.vfs.is_some() || state.frames_waiting > NO_DATA_GRACE_FRAMES
+            }
         }
         ConfigPhase::Executing => buffer.is_empty(),
         ConfigPhase::Loaded => false,
@@ -927,6 +1146,125 @@ mod tests {
         assert!(!profile_dir.join(profile::PID_FILE).exists());
         let next = Client::launch(&home, &startup, "");
         assert_eq!(next.state.crash_prompt(), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn live_profile_switch_saves_old_and_loads_new_without_restart() {
+        let home = temp_home("live_switch");
+        let game = home.join(DEFAULT_GAME);
+        profile::create_profile_with_settings(&game, "Alice", "^1Alice", 4.0, false).unwrap();
+        profile::create_profile_with_settings(&game, "Bob", "^4Bob", 1.8, true).unwrap();
+
+        let startup = StartupCommands {
+            lines: vec!["set cl_profile Alice".into(), "set name StartupOverride".into()],
+        };
+        let mut client = Client::launch(&home, &startup, "/mounted");
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("Alice"));
+        assert_eq!(client.cvars.get_str("name"), Some("StartupOverride"));
+        client.cvars.set("name", "^1AliceLive").unwrap();
+        client.binds.bind_name("k", "say alice_live");
+
+        let switched = client
+            .state
+            .switch_profile(
+                "bob",
+                &mut client.cvars,
+                &mut client.binds,
+                &mut client.buffer,
+            )
+            .unwrap();
+        assert_eq!(switched, "Bob");
+        client.frames(&startup, 8);
+        assert!(client.state.is_loaded());
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("Bob"));
+        assert_eq!(client.cvars.get_str("name"), Some("^4Bob"));
+        assert_eq!(client.cvars.get_f32("sensitivity"), Some(1.8));
+        assert!(client.cvars.get_f32("m_pitch").unwrap() < 0.0);
+        assert_eq!(client.cvars.get_str("fs_basepath"), Some("/mounted"));
+        assert_eq!(client.binds.get_by_name("k"), None);
+        assert!(
+            !profile::profile_dir(&game, "Alice")
+                .join(profile::PID_FILE)
+                .exists()
+        );
+        assert!(
+            profile::profile_dir(&game, "Bob")
+                .join(profile::PID_FILE)
+                .exists()
+        );
+
+        // Switching back to Alice restores the live edits saved before leaving Alice.
+        client
+            .state
+            .switch_profile(
+                "Alice",
+                &mut client.cvars,
+                &mut client.binds,
+                &mut client.buffer,
+            )
+            .unwrap();
+        client.frames(&startup, 8);
+        assert_eq!(client.cvars.get_str("name"), Some("^1AliceLive"));
+        assert_eq!(client.binds.get_by_name("k"), Some("say alice_live"));
+        client.quit();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn live_rename_and_delete_active_profile() {
+        let home = temp_home("live_rename_delete");
+        let game = home.join(DEFAULT_GAME);
+        let startup = StartupCommands::default();
+        let mut client = Client::launch(&home, &startup, "");
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("default"));
+
+        // Rename active "default" profile live without restart.
+        let renamed = client
+            .state
+            .rename_profile("default", "Commander", &mut client.cvars, &client.binds)
+            .unwrap();
+        assert_eq!(renamed, "Commander");
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("Commander"));
+        assert_eq!(client.cvars.get_str("cl_defaultProfile"), Some("Commander"));
+        assert_eq!(profile::list_profiles(&game), vec!["Commander"]);
+        assert!(
+            profile::profile_dir(&game, "Commander")
+                .join(profile::PID_FILE)
+                .exists()
+        );
+
+        // Cannot delete the sole remaining active profile.
+        assert!(matches!(
+            client.state.delete_profile(
+                "Commander",
+                &mut client.cvars,
+                &mut client.binds,
+                &mut client.buffer,
+            ),
+            Err(profile::ProfileError::Active { .. })
+        ));
+
+        // Once another profile exists, deleting the active profile switches live and removes it.
+        profile::create_profile_with_settings(&game, "Scout", "^2Scout", 3.0, false).unwrap();
+        let (deleted, switched) = client
+            .state
+            .delete_profile(
+                "Commander",
+                &mut client.cvars,
+                &mut client.binds,
+                &mut client.buffer,
+            )
+            .unwrap();
+        assert_eq!(deleted, "Commander");
+        assert_eq!(switched.as_deref(), Some("Scout"));
+        client.frames(&startup, 8);
+        assert_eq!(client.cvars.get_str("cl_profile"), Some("Scout"));
+        assert_eq!(client.cvars.get_str("cl_defaultProfile"), Some("Scout"));
+        assert_eq!(client.cvars.get_str("name"), Some("^2Scout"));
+        assert_eq!(profile::list_profiles(&game), vec!["Scout"]);
+
+        client.quit();
         let _ = std::fs::remove_dir_all(&home);
     }
 }
