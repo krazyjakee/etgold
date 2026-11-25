@@ -88,7 +88,12 @@ capture_one() {
     FAILURES=$((FAILURES + 1))
     return 1
   fi
-  if ! "$AB_DIFF_BIN" assert-not-blank "$png" --max-clear-frac "$MAX_CLEAR_FRAC"; then
+  local max_clear="$MAX_CLEAR_FRAC"
+  if [[ "$screen" == "wizard" ]]; then
+    # Centered first-launch modal over dark pre-VFS background has >80% uniform surround at 1080p/21:9.
+    max_clear="0.92"
+  fi
+  if ! "$AB_DIFF_BIN" assert-not-blank "$png" --max-clear-frac "$max_clear"; then
     FAILURES=$((FAILURES + 1))
   fi
   TILES+=("${label}=${png}")

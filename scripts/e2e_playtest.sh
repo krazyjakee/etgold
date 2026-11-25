@@ -110,6 +110,7 @@ cat >"$CLIENT_HOME/$MOD/e2e_session.cfg" <<'EOF'
 set name "ETGold_E2E"
 set cl_allowDownload 0
 set s_volume 0
+wait 120
 team b 0 8
 +forward
 +attack
@@ -122,6 +123,9 @@ run_stage() {
   local stage="$1"
   local delay="$2"
   shift 2
+  local stage_home="$CLIENT_HOME/$stage"
+  mkdir -p "$stage_home/$MOD"
+  cp "$CLIENT_HOME/$MOD/e2e_session.cfg" "$stage_home/$MOD/e2e_session.cfg"
   local png="$OUT/shots/${stage}.png"
   local log="$OUT/logs/client_${stage}.log"
   echo "==> E2E stage: $stage"
@@ -133,7 +137,7 @@ run_stage() {
       --height "$HEIGHT" \
       --screenshot "$png" \
       --screenshot-delay-secs "$delay" \
-      +set fs_homepath "$CLIENT_HOME" \
+      +set fs_homepath "$stage_home" \
       +set fs_game "$MOD" \
       +set cl_profile e2e_playtest \
       +set s_volume 0 \
@@ -150,8 +154,8 @@ run_stage "01_limbo" "2.5" --screenshot-screen limbo
 # Stage B: Connect -> Deploy Allies Soldier (Thompson), move & fire, capture live gameplay HUD.
 run_stage "02_gameplay" "3.5" +exec e2e_session.cfg
 
-# Stage C: Connect -> Live Scoreboard overlay + clean disconnect.
-run_stage "03_scoreboard" "2.5" --screenshot-screen scoreboard +disconnect
+# Stage C: Connect -> Live Scoreboard overlay over active server match.
+run_stage "03_scoreboard" "2.5" --screenshot-screen scoreboard
 
 # 3. Build a contact sheet of the live E2E captures.
 "$AB_DIFF_BIN" contact-sheet "$OUT/e2e_contact_sheet.png" --cols 3 --thumb 480 \

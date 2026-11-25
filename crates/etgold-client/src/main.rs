@@ -851,6 +851,10 @@ fn apply_screenshot_screen_system(
     if screen == ScreenshotScreen::Debrief {
         populate_sample_debrief(&mut ui.debrief, &mut ui.session, map_name);
     }
+    if screen == ScreenshotScreen::Explore && launch.map.is_none() {
+        ui.map_explorer.open_modal();
+        ui.map_explorer.scan_if_needed(ui.session.vfs.as_ref());
+    }
 
     if state.screen_configured {
         return;

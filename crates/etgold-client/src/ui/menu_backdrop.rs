@@ -633,6 +633,9 @@ pub fn update_menu_backdrop_system(
     ui_images: Res<UiVfsImages>,
     ui_scale: Res<UiScale>,
     mut fade_trigger: Option<ResMut<MenuFadeTrigger>>,
+    overlays: Option<Res<crate::ui::UiOverlays>>,
+    map_explorer: Option<Res<crate::ui::MapExplorerState>>,
+    profile_manager: Option<Res<crate::profile::ProfileManagerState>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut roots: Query<&mut Visibility, With<MenuBackdropRoot>>,
     mut layers: Query<
@@ -815,9 +818,19 @@ pub fn update_menu_backdrop_system(
             vis.set_if_neq(Visibility::Hidden);
         }
 
-        // Logo is full-strength on the Main Menu and a 25% watermark behind the Server Browser.
+        // Logo is full-strength on the unobstructed Main Menu and a 25% watermark behind the
+        // Server Browser or front-end center modals (Options, Map Explorer, Profile Manager).
         if *layer == BackdropLayer::Logo {
-            let alpha = if on_main { 1.0 } else { WATERMARK_ALPHA };
+            let center_modal_open = overlays.as_deref().is_some_and(|o| o.show_settings)
+                || map_explorer.as_deref().is_some_and(|m| m.open)
+                || profile_manager
+                    .as_deref()
+                    .is_some_and(|p| p.open || p.initial_create.is_some());
+            let alpha = if on_main && !center_modal_open {
+                1.0
+            } else {
+                WATERMARK_ALPHA
+            };
             let desired_color = Color::srgba(1.0, 1.0, 1.0, alpha);
             if img_node.color != desired_color {
                 img_node.color = desired_color;
