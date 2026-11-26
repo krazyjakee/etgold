@@ -56,7 +56,7 @@ pub use flares::{FlareBillboard, FlareFade, FlareSource};
 pub use fog::{FogMode, FogSpec, GlobalFogState, MapCollision};
 pub use freecam::{
     DEFAULT_CAMERA_FAR, DEFAULT_CAMERA_NEAR, DEFAULT_VIEWER_FOV_DEG, FreeCamController,
-    freecam_movement_system, spawn_freecam_camera,
+    freecam_movement_system, launch_view_transform, spawn_freecam_camera,
 };
 pub use gamemodels::{
     MiscGameModel, ModelLodSettings, ModelLods, extract_misc_gamemodels, spawn_md3_lod_model,
