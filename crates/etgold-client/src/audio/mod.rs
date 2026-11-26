@@ -40,11 +40,11 @@ pub use music::{
     MusicCommand, music_from_configstring, music_from_configstrings, parse_music_server_command,
 };
 pub use playback::{
-    ActiveLoopingSound, ChannelSounds, ClearLoopingSoundsEvent, DEFAULT_ET_SPATIAL_SCALE,
-    DEFAULT_VSAY_MAX_DISTANCE, LoopingEntitySounds, PlaySoundEvent, SPATIAL_REFERENCE_DISTANCE,
-    SoundEntityOrigins, attach_spatial_listener_to_camera, compute_spatial_scale,
-    handle_clear_looping_sounds, handle_play_sound_events, play_sound_from_cgame,
-    resolve_vsay_sound_path,
+    ActiveLoopingSound, BufferedSoundScripts, ChannelSounds, ClearLoopingSoundsEvent,
+    DEFAULT_ET_SPATIAL_SCALE, DEFAULT_VSAY_MAX_DISTANCE, LoopingEntitySounds, PlaySoundEvent,
+    SPATIAL_REFERENCE_DISTANCE, SoundEntityOrigins, attach_spatial_listener_to_camera,
+    compute_spatial_scale, handle_clear_looping_sounds, handle_play_sound_events,
+    play_sound_from_cgame, resolve_vsay_sound_path,
 };
 pub use runtime::{
     MENU_MUSIC_TRACK, MusicPlayer, PendingUiAudio, UiAudioCue, drain_egui_ui_audio,
@@ -87,6 +87,7 @@ impl Plugin for EtAudioPlugin {
         .init_resource::<SoundCache>()
         .init_resource::<LoopingEntitySounds>()
         .init_resource::<ChannelSounds>()
+        .init_resource::<BufferedSoundScripts>()
         .init_resource::<SoundEntityOrigins>()
         .init_resource::<SoundScripts>()
         .init_resource::<ScriptSpeakers>()
@@ -116,6 +117,7 @@ impl Plugin for EtAudioPlugin {
                 (
                     playback::attach_spatial_listener_to_camera,
                     settings::sync_volume_cvars,
+                    settings::sync_voice_alias_cvars,
                     settings::update_focus_mute,
                     settings::apply_output_device,
                     runtime::clear_sound_cache_on_vfs_change,
@@ -134,6 +136,7 @@ impl Plugin for EtAudioPlugin {
                     playback::follow_entity_sounds,
                     playback::handle_play_sound_events,
                     runtime::handle_voice_chats,
+                    playback::play_buffered_sound_scripts,
                     runtime::tick_script_speakers,
                     runtime::drive_music.after(CmdSystems::Execute),
                     buses::sync_bus_volumes,

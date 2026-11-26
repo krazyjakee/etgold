@@ -23,7 +23,7 @@ use crate::audio::channels::{
     SoundChannel, SoundFlags, et_spatial_node,
 };
 use crate::audio::et_pos_to_bevy;
-use crate::audio::scripts::{AudioRng, SoundScripts};
+use crate::audio::scripts::{AudioRng, SoundScripts, has_sound_extension};
 use crate::audio::voice::VoiceChatLists;
 use crate::bridge::net_loop::LiveFrame;
 use crate::render::SkyPortalCamera;
@@ -62,13 +62,18 @@ pub enum PlaySoundEvent {
         sender_pos: Option<Vec3>,
         team_only: bool,
     },
-    /// Continuous entity-bound looping sound (`entityState.loopSound`).
+    /// Continuous entity-bound looping sound (`entityState.loopSound`,
+    /// `trap_S_AddLoopingSound` / `trap_S_AddRealLoopingSound`): `volume` is the linear loop
+    /// volume (`onFireStart / 255`), `range` the attenuation range (`dmgFlags` of
+    /// `ET_SPEAKER`, else `SOUND_RANGE_DEFAULT`). A `global` `.sounds` script plays unattenuated.
     ///
     /// Setting `active = false` stops and despawns the looping sound for `entity_num`.
     LoopingEntity {
         entity_num: u16,
         path: String,
         pos: Vec3,
+        volume: f32,
+        range: f32,
         active: bool,
     },
     /// `S_StartSoundEx`: a sound on an `(entity, channel)` slot. A new sound replaces the one on
@@ -89,9 +94,10 @@ pub enum PlaySoundEvent {
     StopEntity { entity_num: i32 },
 }
 
-/// Maps a cgame audio event to playback. Entity-attached sounds use the channel inferred by
-/// [`infer_channel`] until the cgame reports channels. Returns `None` for non-playback control
-/// events routed elsewhere (such as [`CGameAudioEvent::AlertSpeaker`]).
+/// Maps a cgame audio event to playback. Until the cgame reports `soundChannel_t` / `SND_*`
+/// flags, entity-attached sounds use the stock-asset channel table of [`infer_channel`].
+/// Returns `None` for non-playback control events routed elsewhere (such as
+/// [`CGameAudioEvent::AlertSpeaker`]).
 #[must_use]
 pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
     match ev {
@@ -101,22 +107,23 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
             entity_num: Some(entity_num),
             volume,
             max_distance,
-        } => Some(PlaySoundEvent::Entity {
-            entity_num: *entity_num,
-            channel: infer_channel(sound_path),
-            flags: SoundFlags::NONE,
-            path: sound_path.clone(),
-            origin: Some(et_pos_to_bevy(*origin)),
-            volume: *volume,
-            range: *max_distance,
-            bus: AudioBus::Effects,
-        }),
+            ..
+        } => Some(cgame_channel_sound(
+            *entity_num,
+            infer_channel(sound_path),
+            SoundFlags::NONE,
+            sound_path,
+            Some(*origin),
+            *volume,
+            *max_distance,
+        )),
         CGameAudioEvent::Spatial {
             sound_path,
             origin,
             entity_num: None,
             volume,
             max_distance,
+            ..
         } => Some(PlaySoundEvent::Spatial {
             path: sound_path.clone(),
             pos: et_pos_to_bevy(*origin),
@@ -124,7 +131,9 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
             max_distance: *max_distance,
             bus: AudioBus::Effects,
         }),
-        CGameAudioEvent::Global { sound_path, volume } => Some(PlaySoundEvent::Global {
+        CGameAudioEvent::Global {
+            sound_path, volume, ..
+        } => Some(PlaySoundEvent::Global {
             path: sound_path.clone(),
             volume: *volume,
             bus: AudioBus::Effects,
@@ -133,10 +142,13 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
             entity_num,
             sound_path,
             origin,
+            ..
         } => Some(PlaySoundEvent::LoopingEntity {
             entity_num: u16::try_from(*entity_num).unwrap_or(u16::MAX),
             path: sound_path.clone(),
             pos: et_pos_to_bevy(*origin),
+            volume: 1.0,
+            range: SOUND_RANGE_DEFAULT,
             active: true,
         }),
         CGameAudioEvent::StopEntity { entity_num } => Some(PlaySoundEvent::StopEntity {
@@ -146,18 +158,77 @@ pub fn play_sound_from_cgame(ev: &CGameAudioEvent) -> Option<PlaySoundEvent> {
     }
 }
 
-/// Channel the ET cgame uses for a sound file: weapon sounds play on `CHAN_WEAPON`
-/// (`CG_FireWeapon`), player voice sounds on `CHAN_VOICE`, the rest on `CHAN_AUTO`.
+/// `trap_S_StartSoundEx(origin, entnum, channel, sfx, flags)` from the cgame: a sound on an
+/// explicit `(entity, channel)` slot with `SND_*` cut flags. `origin: None` follows the entity
+/// (`origin == NULL`); the mixing bus follows the channel and sound (see `bus_for`).
+#[must_use]
+pub fn cgame_channel_sound(
+    entity_num: i32,
+    channel: SoundChannel,
+    flags: SoundFlags,
+    sound_path: &str,
+    origin: Option<glam::Vec3>,
+    volume: f32,
+    range: f32,
+) -> PlaySoundEvent {
+    PlaySoundEvent::Entity {
+        entity_num,
+        channel,
+        flags,
+        path: sound_path.to_owned(),
+        origin: origin.map(et_pos_to_bevy),
+        volume,
+        range,
+        bus: AudioBus::Effects,
+    }
+}
+
+/// Fallback channel for a stock sound file when the cgame does not report one, following the
+/// `trap_S_StartSound*` channels of ET:Legacy `cg_event.c`: footsteps on `CHAN_BODY`; landing,
+/// water transitions, gibs, bullet impacts, helmet pings, overheat, grenade bounces,
+/// explosions and medic calls on `CHAN_AUTO`; pain / death / drowning vocals on `CHAN_VOICE`;
+/// other weapon sounds (fire, reload, switch) on `CHAN_WEAPON`.
 #[must_use]
 pub fn infer_channel(path: &str) -> SoundChannel {
     let p = normalize_sound_path(path);
-    if p.starts_with("sound/weapons/") {
-        SoundChannel::Weapon
-    } else if p.starts_with("sound/player/") && !p.contains("footstep") {
+    let file = p.rsplit('/').next().unwrap_or(&p);
+    if let Some(rest) = p.strip_prefix("sound/weapons/") {
+        let world_fx = rest.starts_with("impact/")
+            || ["bounce", "expl", "heat"].iter().any(|k| file.contains(k));
+        if world_fx {
+            SoundChannel::Auto
+        } else {
+            SoundChannel::Weapon
+        }
+    } else if p.starts_with("sound/player/footsteps/") {
+        SoundChannel::Body
+    } else if p.starts_with("sound/player/") && is_vocal_file(file) {
         SoundChannel::Voice
     } else {
         SoundChannel::Auto
     }
+}
+
+/// Player vocalisation file names (`CG_PainEvent`, death / drown / gasp cues).
+fn is_vocal_file(file: &str) -> bool {
+    ["pain", "death", "drown", "gasp", "gurp", "burn", "scream"]
+        .iter()
+        .any(|k| file.starts_with(k))
+}
+
+/// Whether a sound file is speech: voice chats and medic calls (`sound/chat/`), HQ / announcer
+/// voice-overs (`sound/vo/`, `sound/osp/`), and player vocals. Speech mixes on
+/// [`AudioBus::Voice`] (`s_voiceVolume`); everything else stays on the effects bus.
+#[must_use]
+pub fn is_speech_sound(path: &str) -> bool {
+    let p = normalize_sound_path(path);
+    let file = p.rsplit('/').next().unwrap_or(&p);
+    p.starts_with("sound/chat/")
+        || p.starts_with("sound/vo/")
+        || p.starts_with("sound/osp/")
+        || (p.starts_with("sound/player/")
+            && !p.starts_with("sound/player/footsteps/")
+            && is_vocal_file(file))
 }
 
 /// Buffered Bevy message instructing the audio system to stop and despawn all active
@@ -171,6 +242,10 @@ pub struct ActiveLoopingSound {
     pub entity: Entity,
     pub path: String,
     pub pos: Vec3,
+    /// Linear loop volume.
+    pub volume: f32,
+    /// Attenuation range.
+    pub range: f32,
     /// Playback frame counter on which this looping entity was last refreshed.
     pub last_seen_frame: u64,
 }
@@ -312,9 +387,11 @@ pub fn handle_clear_looping_sounds(
     mut events: MessageReader<ClearLoopingSoundsEvent>,
     mut loops: ResMut<LoopingEntitySounds>,
     mut channels: ResMut<ChannelSounds>,
+    mut buffered: ResMut<BufferedSoundScripts>,
 ) {
     if !events.is_empty() {
         events.clear();
+        buffered.clear();
         let cleared = loops.despawn_all(&mut commands);
         for e in channels.0.drain() {
             despawn_sound(&mut commands, e);
@@ -386,6 +463,12 @@ pub struct SoundLoader<'w> {
 }
 
 impl SoundLoader<'_> {
+    /// The mounted VFS, if any.
+    #[must_use]
+    pub fn vfs(&self) -> Option<&AudioVfs> {
+        self.vfs.as_deref()
+    }
+
     /// Loads `path` (graceful `None` + one warning when missing).
     pub fn load(&mut self, path: &str) -> Option<Handle<AudioSample>> {
         self.cache.load_or_get(
@@ -408,6 +491,8 @@ pub struct ResolvedSound {
     pub attenuate: bool,
     /// Script `looping` flag.
     pub looping: bool,
+    /// Script `streaming` flag (`trap_S_StartStreamingSound`).
+    pub streaming: bool,
 }
 
 /// Resolves script names through `.sounds`; plain file names pass through.
@@ -419,23 +504,135 @@ pub fn resolve_sound(scripts: &SoundScripts, path: &str, random: u32) -> Resolve
             channel: Some(script.channel),
             attenuate: script.attenuate,
             looping: script.looping,
+            streaming: script.streaming,
         },
         None => ResolvedSound {
             file: path.to_owned(),
             channel: None,
             attenuate: true,
             looping: false,
+            streaming: false,
         },
     }
 }
 
-/// Script/announcer channels route to the voice bus.
-fn bus_for(channel: SoundChannel, requested: AudioBus) -> AudioBus {
-    match channel {
-        SoundChannel::Announcer | SoundChannel::Voice if requested == AudioBus::Effects => {
-            AudioBus::Voice
+/// Mixing bus of a sound requested on the effects bus: `CHAN_ANNOUNCER` and speech
+/// ([`is_speech_sound`]) mix on [`AudioBus::Voice`]; everything else — including world sounds
+/// the cgame plays on `CHAN_VOICE` (`EV_GENERAL_SOUND`) and landing / water / gib cues — stays on
+/// [`AudioBus::Effects`], so `s_voiceVolume` only scales speech. Other requested buses are kept.
+fn bus_for(channel: SoundChannel, file: &str, requested: AudioBus) -> AudioBus {
+    if requested == AudioBus::Effects
+        && (channel == SoundChannel::Announcer || is_speech_sound(file))
+    {
+        AudioBus::Voice
+    } else {
+        requested
+    }
+}
+
+/// `MAX_BUFFERED_SOUNDSCRIPTS`.
+pub const MAX_BUFFERED_SOUND_SCRIPTS: usize = 16;
+
+/// Length assumed for a buffered script sound whose duration cannot be read (non-PCM files).
+pub const BUFFERED_SOUND_FALLBACK_MS: f64 = 2000.0;
+
+/// `CG_AddBufferedSoundScript` / `CG_UpdateBufferedSoundScripts`: global sound scripts (HQ /
+/// objective announcements of `EV_GLOBAL_SOUND`, `vschat`) play one after another, each once
+/// the previous one's length has elapsed, instead of talking over each other.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct BufferedSoundScripts {
+    queue: std::collections::VecDeque<String>,
+    /// End time of the sound playing at the queue front (`bufferedSoundScriptEndTime`).
+    until_ms: Option<f64>,
+}
+
+impl BufferedSoundScripts {
+    /// Queues a script name; dropped when [`MAX_BUFFERED_SOUND_SCRIPTS`] are already queued.
+    pub fn push(&mut self, name: &str) -> bool {
+        if self.queue.len() >= MAX_BUFFERED_SOUND_SCRIPTS {
+            return false;
         }
-        _ => requested,
+        self.queue.push_back(name.to_owned());
+        true
+    }
+
+    /// The script to start now: the queue front when nothing plays yet, or the next one once
+    /// the playing sound ended (`cg.time > bufferedSoundScriptEndTime`). Call
+    /// [`Self::started`] after starting it.
+    pub fn poll(&mut self, now_ms: f64) -> Option<String> {
+        if let Some(until) = self.until_ms {
+            if now_ms <= until {
+                return None;
+            }
+            self.queue.pop_front();
+            self.until_ms = None;
+        }
+        self.queue.front().cloned()
+    }
+
+    /// Records that the front script started at `now_ms` and lasts `length_ms`.
+    pub fn started(&mut self, now_ms: f64, length_ms: f64) {
+        self.until_ms = Some(now_ms + length_ms.max(0.0));
+    }
+
+    /// Queued scripts, including the playing one.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Whether nothing is queued.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Drops every queued script (`cg.numbufferedSoundScripts = 0` on map restart).
+    pub fn clear(&mut self) {
+        self.queue.clear();
+        self.until_ms = None;
+    }
+}
+
+/// `trap_S_GetSoundLength` for a PCM WAV in the VFS, in milliseconds.
+#[must_use]
+pub fn sound_length_ms(vfs: Option<&AudioVfs>, file: &str) -> Option<f64> {
+    let bytes = vfs?.0.read_bytes(&wav_file_name(file)?).ok()?;
+    let info = crate::audio::stream::parse_wav_header(&bytes)?;
+    Some(info.frames() as f64 * 1000.0 / f64::from(info.sample_rate))
+}
+
+/// The `.wav` VFS path of a sound file (`None` for other formats).
+fn wav_file_name(file: &str) -> Option<String> {
+    let norm = normalize_sound_path(file);
+    if norm.ends_with(".wav") {
+        Some(norm)
+    } else if crate::audio::scripts::has_sound_extension(&norm) {
+        None
+    } else {
+        Some(format!("{norm}.wav"))
+    }
+}
+
+/// Builds streamed samples for `streaming` sound scripts (`trap_S_StartStreamingSound`): the
+/// PCM WAV is decoded block by block ([`crate::audio::stream::StreamedWav`]) instead of being
+/// expanded into memory up front.
+#[derive(SystemParam)]
+pub struct SampleStreamer<'w> {
+    assets: Option<ResMut<'w, Assets<AudioSample>>>,
+    rate: Option<Res<'w, bevy_seedling::context::SampleRate>>,
+}
+
+impl SampleStreamer<'_> {
+    /// A streamed sample of `file`, or `None` (not PCM WAV / no output rate yet) so callers fall
+    /// back to the cached loader.
+    pub fn load(&mut self, vfs: Option<&AudioVfs>, file: &str) -> Option<Handle<AudioSample>> {
+        let rate = self.rate.as_deref()?.get();
+        let assets = self.assets.as_deref_mut()?;
+        let bytes = vfs?.0.read_bytes(&wav_file_name(file)?).ok()?;
+        let sample =
+            crate::audio::runtime::build_streamed_music_sample(std::sync::Arc::from(bytes), rate)?;
+        Some(assets.add(sample))
     }
 }
 
@@ -445,8 +642,10 @@ pub fn handle_play_sound_events(
     mut commands: Commands,
     mut events: MessageReader<PlaySoundEvent>,
     mut loader: SoundLoader<'_>,
+    mut streamer: SampleStreamer<'_>,
     mut loops: ResMut<LoopingEntitySounds>,
     mut channels: ResMut<ChannelSounds>,
+    mut buffered: ResMut<BufferedSoundScripts>,
     scripts: Res<SoundScripts>,
     voices: Res<VoiceChatLists>,
     mut rng: ResMut<AudioRng>,
@@ -468,10 +667,10 @@ pub fn handle_play_sound_events(
                 bus,
             } => {
                 let r = resolve_sound(&scripts, path, rng.next_u32());
-                let Some(handle) = loader.load(&r.file) else {
+                let Some(handle) = load_resolved(&mut loader, &mut streamer, &r) else {
                     continue;
                 };
-                let bus = r.channel.map_or(*bus, |c| bus_for(c, *bus));
+                let bus = bus_for(r.channel.unwrap_or_default(), &r.file, *bus);
                 if r.attenuate {
                     spawn_spatial_player(
                         &mut commands,
@@ -487,12 +686,38 @@ pub fn handle_play_sound_events(
                 }
             }
             PlaySoundEvent::Global { path, volume, bus } => {
-                let r = resolve_sound(&scripts, path, rng.next_u32());
-                let Some(handle) = loader.load(&r.file) else {
+                // `CG_PlayGlobalSound`: script names are buffered (`CG_SoundPlaySoundScript(..,
+                // qtrue)`), files play locally on `CHAN_AUTO`.
+                if !has_sound_extension(path) && scripts.get(path).is_some() {
+                    if !buffered.push(path) {
+                        tracing::debug!(script = %path, "buffered sound script queue full");
+                    }
                     continue;
-                };
-                let bus = r.channel.map_or(*bus, |c| bus_for(c, *bus));
-                spawn_global_player(&mut commands, handle, *volume, bus, r.looping);
+                }
+                let r = resolve_sound(&scripts, path, rng.next_u32());
+                let channel = r.channel.unwrap_or_default();
+                let handle = r
+                    .streaming
+                    .then(|| streamer.load(loader.vfs(), &r.file))
+                    .flatten();
+                start_channel_sound(
+                    &mut commands,
+                    &mut channels.0,
+                    &mut loader,
+                    ChannelRequest {
+                        entity_num: LOCAL_SOUND_ENTITY,
+                        channel,
+                        flags: SoundFlags::NONE,
+                        file: &r.file,
+                        origin: None,
+                        volume: *volume,
+                        range: SOUND_RANGE_DEFAULT,
+                        bus: bus_for(channel, &r.file, *bus),
+                        looping: r.looping,
+                        frame,
+                        handle,
+                    },
+                );
             }
             PlaySoundEvent::Vsay {
                 voice_id,
@@ -520,6 +745,7 @@ pub fn handle_play_sound_events(
                         bus: AudioBus::Voice,
                         looping: false,
                         frame,
+                        handle: None,
                     },
                 );
             }
@@ -535,6 +761,11 @@ pub fn handle_play_sound_events(
             } => {
                 let r = resolve_sound(&scripts, path, rng.next_u32());
                 let channel = r.channel.unwrap_or(*channel);
+                let handle = r
+                    .streaming
+                    .then(|| streamer.load(loader.vfs(), &r.file))
+                    .flatten();
+                let attenuate = r.attenuate && !flags.contains(SoundFlags::NO_ATTENUATION);
                 start_channel_sound(
                     &mut commands,
                     &mut channels.0,
@@ -544,12 +775,13 @@ pub fn handle_play_sound_events(
                         channel,
                         flags: *flags,
                         file: &r.file,
-                        origin: if r.attenuate { *origin } else { None },
+                        origin: if attenuate { *origin } else { None },
                         volume: *volume,
                         range: *range,
-                        bus: bus_for(channel, *bus),
+                        bus: bus_for(channel, &r.file, *bus),
                         looping: r.looping,
                         frame,
+                        handle,
                     },
                 );
             }
@@ -565,6 +797,8 @@ pub fn handle_play_sound_events(
                 entity_num,
                 path,
                 pos,
+                volume,
+                range,
                 active,
             } => {
                 if !*active {
@@ -574,7 +808,10 @@ pub fn handle_play_sound_events(
 
                 let normalized = normalize_sound_path(path);
                 if let Some(existing) = loops.active.get_mut(entity_num) {
-                    if existing.path == normalized {
+                    if existing.path == normalized
+                        && existing.volume == *volume
+                        && existing.range == *range
+                    {
                         existing.pos = *pos;
                         existing.last_seen_frame = frame;
                         if let Ok(mut tf) = transforms.get_mut(existing.entity)
@@ -590,24 +827,24 @@ pub fn handle_play_sound_events(
                 }
 
                 let r = resolve_sound(&scripts, &normalized, rng.next_u32());
-                let Some(handle) = loader.load(&r.file) else {
+                let Some(handle) = load_resolved(&mut loader, &mut streamer, &r) else {
                     continue;
                 };
-                let entity = spawn_spatial_player(
-                    &mut commands,
-                    handle,
-                    *pos,
-                    1.0,
-                    SOUND_RANGE_DEFAULT,
-                    AudioBus::Effects,
-                    true,
-                );
+                let bus = bus_for(r.channel.unwrap_or_default(), &r.file, AudioBus::Effects);
+                let entity = if r.attenuate {
+                    spawn_spatial_player(&mut commands, handle, *pos, *volume, *range, bus, true)
+                } else {
+                    // `global` script: `attenuation 0`.
+                    spawn_global_player(&mut commands, handle, *volume, bus, true)
+                };
                 loops.active.insert(
                     *entity_num,
                     ActiveLoopingSound {
                         entity,
                         path: normalized,
                         pos: *pos,
+                        volume: *volume,
+                        range: *range,
                         last_seen_frame: frame,
                     },
                 );
@@ -617,6 +854,75 @@ pub fn handle_play_sound_events(
     if !loops.is_empty() {
         loops.prune_stale(&mut commands, frame);
     }
+}
+
+/// Loads a resolved sound: streamed for `streaming` scripts when possible, else cached.
+fn load_resolved(
+    loader: &mut SoundLoader<'_>,
+    streamer: &mut SampleStreamer<'_>,
+    r: &ResolvedSound,
+) -> Option<Handle<AudioSample>> {
+    if r.streaming
+        && let Some(handle) = streamer.load(loader.vfs(), &r.file)
+    {
+        return Some(handle);
+    }
+    loader.load(&r.file)
+}
+
+/// `CG_UpdateBufferedSoundScripts`: starts the next buffered global sound script once the
+/// previous one finished (`CG_SoundPickOldestRandomSound(sound, NULL, -1)`: unpositioned, on the
+/// script's channel).
+#[allow(clippy::too_many_arguments)]
+pub fn play_buffered_sound_scripts(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    mut buffered: ResMut<BufferedSoundScripts>,
+    mut channels: ResMut<ChannelSounds>,
+    mut loader: SoundLoader<'_>,
+    mut streamer: SampleStreamer<'_>,
+    scripts: Res<SoundScripts>,
+    mut rng: ResMut<AudioRng>,
+    mut frame: Local<u64>,
+) {
+    *frame += 1;
+    if buffered.is_empty() {
+        return;
+    }
+    let now = time.elapsed_secs_f64() * 1000.0;
+    let Some(name) = buffered.poll(now) else {
+        return;
+    };
+    let r = resolve_sound(&scripts, &name, rng.next_u32());
+    let channel = r.channel.unwrap_or_default();
+    let handle = r
+        .streaming
+        .then(|| streamer.load(loader.vfs(), &r.file))
+        .flatten();
+    let played = start_channel_sound(
+        &mut commands,
+        &mut channels.0,
+        &mut loader,
+        ChannelRequest {
+            entity_num: LOCAL_SOUND_ENTITY,
+            channel,
+            flags: SoundFlags::NONE,
+            file: &r.file,
+            origin: None,
+            volume: 1.0,
+            range: SOUND_RANGE_DEFAULT,
+            bus: bus_for(channel, &r.file, AudioBus::Effects),
+            looping: false,
+            frame: *frame,
+            handle,
+        },
+    );
+    let length = if played.is_some() {
+        sound_length_ms(loader.vfs(), &r.file).unwrap_or(BUFFERED_SOUND_FALLBACK_MS)
+    } else {
+        0.0
+    };
+    buffered.started(now, length);
 }
 
 /// Parameters of one channel-slot sound start.
@@ -631,9 +937,12 @@ pub(crate) struct ChannelRequest<'a> {
     pub bus: AudioBus,
     pub looping: bool,
     pub frame: u64,
+    /// Pre-built sample (streamed scripts); `None` loads `file` through the cache.
+    pub handle: Option<Handle<AudioSample>>,
 }
 
-/// `S_StartSoundEx`: applies channel cut rules, then spawns and records the sound.
+/// `S_StartSoundEx`: applies channel cut rules, then spawns and records the sound. An empty
+/// `file` only applies the cut (`trap_S_StartSoundEx(NULL, n, CHAN_WEAPON, 0, SND_CUTOFF_ALL)`).
 pub(crate) fn start_channel_sound(
     commands: &mut Commands,
     slots: &mut ChannelSlots<Entity>,
@@ -649,7 +958,13 @@ pub(crate) fn start_channel_sound(
     for e in cut {
         despawn_sound(commands, e);
     }
-    let handle = loader.load(&file)?;
+    if file.is_empty() {
+        return None;
+    }
+    let handle = match req.handle {
+        Some(h) => h,
+        None => loader.load(&file)?,
+    };
     let entity = match req.origin {
         Some(pos) => spawn_spatial_player(
             commands,
@@ -799,6 +1114,259 @@ mod tests {
     }
 
     #[test]
+    fn stock_sounds_take_cg_event_channels_and_effects_bus() {
+        // (path, channel of the ET:Legacy `trap_S_StartSound*` call, mixing bus)
+        let cases = [
+            (
+                "sound/player/footsteps/step1.wav",
+                SoundChannel::Body,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/player/land1.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/player/land_hurt.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/player/watr_in.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/player/watr_un.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/player/gib.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/player/pain50_1.wav",
+                SoundChannel::Voice,
+                AudioBus::Voice,
+            ),
+            (
+                "sound/chat/allies/medic.wav",
+                SoundChannel::Auto,
+                AudioBus::Voice,
+            ),
+            (
+                "sound/weapons/mp40/mp40_fire.wav",
+                SoundChannel::Weapon,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/weapons/impact/metal1.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/weapons/grenade/gren_bounce1.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/weapons/mg42/mg42_overheat.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+            (
+                "sound/weapons/grenade/gren_expl1.wav",
+                SoundChannel::Auto,
+                AudioBus::Effects,
+            ),
+        ];
+        for (path, channel, bus) in cases {
+            let ev = CGameAudioEvent::Spatial {
+                sound_path: path.into(),
+                origin: glam::Vec3::ZERO,
+                entity_num: Some(3),
+                volume: 1.0,
+                max_distance: 0.0,
+            };
+            let Some(PlaySoundEvent::Entity {
+                channel: got,
+                bus: requested,
+                ..
+            }) = play_sound_from_cgame(&ev)
+            else {
+                panic!("{path}: expected entity sound");
+            };
+            assert_eq!(got, channel, "{path}");
+            assert_eq!(bus_for(got, path, requested), bus, "{path}");
+        }
+        // A world sound the cgame plays on CHAN_VOICE (EV_GENERAL_SOUND) stays on Effects, so
+        // `s_voiceVolume 0` never silences it; announcer cues always mix as speech.
+        assert_eq!(
+            bus_for(
+                SoundChannel::Voice,
+                "sound/world/alarm.wav",
+                AudioBus::Effects
+            ),
+            AudioBus::Effects
+        );
+        assert_eq!(
+            bus_for(
+                SoundChannel::Announcer,
+                "sound/misc/x.wav",
+                AudioBus::Effects
+            ),
+            AudioBus::Voice
+        );
+        assert_eq!(
+            bus_for(SoundChannel::Voice, "sound/chat/x.wav", AudioBus::Ui),
+            AudioBus::Ui
+        );
+        // Explicit channel and flags pass through (the cgame `trap_S_StartSoundEx` path).
+        let PlaySoundEvent::Entity { channel, flags, .. } = cgame_channel_sound(
+            4,
+            SoundChannel::Weapon,
+            SoundFlags::CUTOFF_ALL,
+            "",
+            None,
+            1.0,
+            0.0,
+        ) else {
+            panic!("expected entity sound");
+        };
+        assert_eq!(channel, SoundChannel::Weapon);
+        assert_eq!(flags, SoundFlags::CUTOFF_ALL);
+    }
+
+    #[test]
+    fn buffered_sound_scripts_play_back_to_back() {
+        let mut q = BufferedSoundScripts::default();
+        assert!(q.push("axis_hq_objective_taken"));
+        assert!(q.push("axis_hq_dynamite_planted"));
+        // First plays immediately.
+        assert_eq!(q.poll(0.0).as_deref(), Some("axis_hq_objective_taken"));
+        q.started(0.0, 1500.0);
+        // Nothing new while it plays (`cg.time <= bufferedSoundScriptEndTime`).
+        assert_eq!(q.poll(1000.0), None);
+        assert_eq!(q.poll(1500.0), None);
+        assert_eq!(q.poll(1501.0).as_deref(), Some("axis_hq_dynamite_planted"));
+        q.started(1501.0, 0.0);
+        assert_eq!(q.poll(1502.0), None);
+        assert!(q.is_empty());
+        for i in 0..MAX_BUFFERED_SOUND_SCRIPTS {
+            assert!(q.push(&format!("s{i}")));
+        }
+        assert!(!q.push("overflow"), "MAX_BUFFERED_SOUNDSCRIPTS");
+        q.clear();
+        assert!(q.is_empty() && q.poll(0.0).is_none());
+    }
+
+    fn playback_test_app(script: &str) -> App {
+        let mut app = App::new();
+        let mut scripts = SoundScripts::default();
+        scripts.extend(parse_sound_scripts(script));
+        app.init_resource::<SoundCache>()
+            .init_resource::<LoopingEntitySounds>()
+            .init_resource::<ChannelSounds>()
+            .init_resource::<BufferedSoundScripts>()
+            .init_resource::<VoiceChatLists>()
+            .init_resource::<AudioRng>()
+            .init_resource::<Time<Real>>()
+            .insert_resource(scripts)
+            .add_message::<PlaySoundEvent>()
+            .add_systems(
+                Update,
+                (handle_play_sound_events, play_buffered_sound_scripts).chain(),
+            );
+        app
+    }
+
+    #[test]
+    fn global_hq_scripts_queue_instead_of_overlapping() {
+        let mut app = playback_test_app(
+            "hq_a { sound sound/vo/a.wav announcer global }
+             hq_b { sound sound/vo/b.wav announcer global }",
+        );
+        {
+            let mut cache = app.world_mut().resource_mut::<SoundCache>();
+            cache.insert_preloaded("sound/vo/a.wav", Handle::default());
+            cache.insert_preloaded("sound/vo/b.wav", Handle::default());
+        }
+        for name in ["hq_a", "hq_b"] {
+            app.world_mut().write_message(PlaySoundEvent::Global {
+                path: name.to_owned(),
+                volume: 1.0,
+                bus: AudioBus::Effects,
+            });
+        }
+        app.update();
+        let playing = |app: &mut App| {
+            app.world_mut()
+                .query::<(&SamplePlayer, Has<VoiceBusPool>)>()
+                .iter(app.world())
+                .map(|(_, voice)| voice)
+                .collect::<Vec<_>>()
+        };
+        // Only the first announcement starts, on the voice bus (CHAN_ANNOUNCER).
+        assert_eq!(playing(&mut app), vec![true]);
+        assert_eq!(app.world().resource::<BufferedSoundScripts>().len(), 2);
+        app.update();
+        assert_eq!(
+            playing(&mut app).len(),
+            1,
+            "second waits for the first to end"
+        );
+        // Once the first ended (fallback length without a VFS), the second starts.
+        let past = BUFFERED_SOUND_FALLBACK_MS / 1000.0 + 0.1;
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .advance_by(std::time::Duration::from_secs_f64(past));
+        app.update();
+        assert_eq!(playing(&mut app).len(), 2);
+        assert_eq!(app.world().resource::<BufferedSoundScripts>().len(), 1);
+    }
+
+    #[test]
+    fn looping_entity_honours_volume_range_and_global_scripts() {
+        let mut app = playback_test_app("amb_global { sound sound/world/wind.wav global looping }");
+        {
+            let mut cache = app.world_mut().resource_mut::<SoundCache>();
+            cache.insert_preloaded("sound/world/wind.wav", Handle::default());
+            cache.insert_preloaded("sound/world/gen.wav", Handle::default());
+        }
+        app.world_mut()
+            .write_message(PlaySoundEvent::LoopingEntity {
+                entity_num: 7,
+                path: "amb_global".to_owned(),
+                pos: Vec3::new(100.0, 0.0, 0.0),
+                volume: 0.5,
+                range: 2000.0,
+                active: true,
+            });
+        app.world_mut()
+            .write_message(PlaySoundEvent::LoopingEntity {
+                entity_num: 8,
+                path: "sound/world/gen.wav".to_owned(),
+                pos: Vec3::new(5.0, 0.0, 0.0),
+                volume: 0.25,
+                range: 600.0,
+                active: true,
+            });
+        app.update();
+        let loops = app.world().resource::<LoopingEntitySounds>();
+        let global = loops.get(7).unwrap().entity;
+        let spatial = loops.get(8).unwrap();
+        assert_eq!((spatial.volume, spatial.range), (0.25, 600.0));
+        let spatial = spatial.entity;
+        // `global` scripts are unattenuated: no spatial transform / pool.
+        assert!(app.world().get::<Transform>(global).is_none());
+        assert!(app.world().get::<EffectsBusPool>(global).is_some());
+        assert!(app.world().get::<EffectsSpatialPool>(spatial).is_some());
+    }
+
+    #[test]
     fn script_names_resolve_and_files_pass_through() {
         let mut scripts = SoundScripts::default();
         scripts.extend(parse_sound_scripts(
@@ -809,7 +1377,7 @@ mod tests {
         assert_eq!(r.channel, Some(SoundChannel::Announcer));
         assert!(!r.attenuate);
         assert_eq!(
-            bus_for(SoundChannel::Announcer, AudioBus::Effects),
+            bus_for(SoundChannel::Announcer, &r.file, AudioBus::Effects),
             AudioBus::Voice
         );
         let plain = resolve_sound(&scripts, "sound/world/a.wav", 0);
@@ -830,6 +1398,8 @@ mod tests {
                 entity: e1,
                 path: "sound/world/generator.wav".to_owned(),
                 pos: Vec3::ZERO,
+                volume: 1.0,
+                range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 1,
             },
         );
@@ -839,6 +1409,8 @@ mod tests {
                 entity: e2,
                 path: "sound/vehicles/tank/idle.wav".to_owned(),
                 pos: Vec3::new(10.0, 0.0, 0.0),
+                volume: 1.0,
+                range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 1,
             },
         );
@@ -870,6 +1442,8 @@ mod tests {
                 entity: stale_ent,
                 path: "sound/weapons/dynamite/dynamite_timer.wav".to_owned(),
                 pos: Vec3::ZERO,
+                volume: 1.0,
+                range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 4,
             },
         );
@@ -879,6 +1453,8 @@ mod tests {
                 entity: fresh_ent,
                 path: "sound/vehicles/tank/tank_move.wav".to_owned(),
                 pos: Vec3::new(5.0, 0.0, 0.0),
+                volume: 1.0,
+                range: SOUND_RANGE_DEFAULT,
                 last_seen_frame: 5,
             },
         );

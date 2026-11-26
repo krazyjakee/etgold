@@ -32,15 +32,80 @@ pub fn register_audio_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register_f32("s_musicvolume", 0.25, a);
     let _ = reg.register_bool("s_muteWhenUnfocused", false, a);
     let _ = reg.register_bool("s_muteWhenMinimized", true, a);
-    let _ = reg.register("s_device", "", a);
+    // `CVAR_LATCH`: a new device applies on `snd_restart` (`apply_restart_latches`).
+    let _ = reg.register("s_device", "", a | CvarFlags::LATCH);
     let _ = reg.register_bool("cg_announcer", true, a);
     let _ = reg.register_i32("cg_reinforceWarningTime", 0, a);
     let _ = reg.register_bool("cg_reinforceWarningAudio", false, a);
     let _ = reg.register_bool("cg_voiceChats", true, a);
     let _ = reg.register_bool("cg_voiceText", true, a);
+    // W:ET 2.60b names (inverted): kept in sync by `sync_voice_alias_cvars`.
+    let _ = reg.register_bool(VOICE_ALIASES[0].1, false, a);
+    let _ = reg.register_bool(VOICE_ALIASES[1].1, false, a);
     let _ = reg.register_bool("cg_teamVoiceChatsOnly", false, a);
     let _ = reg.register_i32("cg_voiceSpriteTime", 6000, a);
     let _ = reg.register_bool("cg_quickMessageAlt", false, a);
+}
+
+/// ET:Legacy voice cvars and their inverted W:ET 2.60b counterparts (`cg_noVoiceChats`,
+/// `cg_noVoiceText`).
+pub const VOICE_ALIASES: [(&str, &str); 2] = [
+    ("cg_voiceChats", "cg_noVoiceChats"),
+    ("cg_voiceText", "cg_noVoiceText"),
+];
+
+/// Keeps a boolean cvar and its inverted alias consistent; whichever changed since `last`
+/// (modification counts) wins, and on the first pass a non-default alias (an imported 2.60b
+/// config) wins. Returns the new modification counts.
+fn sync_inverse_pair(
+    reg: &mut CvarRegistry,
+    positive: &str,
+    negated: &str,
+    last: Option<(u64, u64)>,
+) -> Option<(u64, u64)> {
+    let mc = |reg: &CvarRegistry, n: &str| reg.get(n).map(|c| c.modification_count());
+    let (Some(pos_mc), Some(neg_mc)) = (mc(reg, positive), mc(reg, negated)) else {
+        return last;
+    };
+    let (Some(pos), Some(neg)) = (reg.get_bool(positive), reg.get_bool(negated)) else {
+        return last;
+    };
+    if pos == neg {
+        // Inconsistent: `cg_voiceChats 1` + `cg_noVoiceChats 1` (or both 0).
+        let use_negated = match last {
+            None => reg
+                .get(negated)
+                .is_some_and(|c| c.value() != c.reset_value()),
+            Some((lp, ln)) => ln != neg_mc && lp == pos_mc,
+        };
+        if use_negated {
+            let _ = reg.set(positive, if neg { "0" } else { "1" });
+        } else {
+            let _ = reg.set(negated, if pos { "0" } else { "1" });
+        }
+    }
+    Some((mc(reg, positive)?, mc(reg, negated)?))
+}
+
+/// Mirrors `cg_noVoiceChats` / `cg_noVoiceText` (W:ET 2.60b) onto `cg_voiceChats` /
+/// `cg_voiceText` and back, so imported 2.60b configs mute voice audio / text.
+pub fn sync_voice_alias_cvars(
+    mut cvars: ResMut<CvarStore>,
+    mut last: Local<[Option<(u64, u64)>; 2]>,
+) {
+    if !cvars.is_changed() && last.iter().all(Option::is_some) {
+        return;
+    }
+    let reg = &mut cvars.bypass_change_detection().0;
+    let mut changed = false;
+    for (i, (positive, negated)) in VOICE_ALIASES.iter().enumerate() {
+        let before = (reg.get_bool(positive), reg.get_bool(negated));
+        last[i] = sync_inverse_pair(reg, positive, negated, last[i]);
+        changed |= before != (reg.get_bool(positive), reg.get_bool(negated));
+    }
+    if changed {
+        cvars.set_changed();
+    }
 }
 
 /// Voice cvars from the registry.
@@ -324,6 +389,58 @@ mod tests {
         assert!(ctx.forwarded.is_empty(), "forwarded: {:?}", ctx.forwarded);
         assert_eq!(ctx.dispatched.len(), 1);
         assert_eq!(ctx.dispatched[0].argv(0), "snd_restart");
+    }
+
+    #[test]
+    fn legacy_no_voice_cvars_alias_cg_voice_chats_and_text() {
+        let mut app = App::new();
+        app.insert_resource(CvarStore::default())
+            .add_systems(Update, sync_voice_alias_cvars);
+        {
+            let mut cvars = app.world_mut().resource_mut::<CvarStore>();
+            // An imported W:ET 2.60b etconfig.cfg (`seta` before the cvars are registered).
+            let _ = cvars
+                .0
+                .set_with_flags("cg_noVoiceChats", "1", CvarFlags::ARCHIVE);
+            let _ = cvars
+                .0
+                .set_with_flags("cg_noVoiceText", "1", CvarFlags::ARCHIVE);
+            register_audio_cvars(&mut cvars.0);
+        }
+        app.update();
+        let cv = voice_cvars(&app.world().resource::<CvarStore>().0);
+        assert!(!cv.voice_chats && !cv.voice_text);
+
+        // Re-enabling with the ET:Legacy cvar clears the 2.60b one.
+        let _ = app
+            .world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("cg_voiceChats", "1");
+        app.update();
+        let reg = &app.world().resource::<CvarStore>().0;
+        assert_eq!(reg.get_bool("cg_noVoiceChats"), Some(false));
+        assert!(voice_cvars(reg).voice_chats);
+        assert!(!voice_cvars(reg).voice_text);
+
+        // `cg_noVoiceText 0` (2.60b) turns the text back on.
+        let _ = app
+            .world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("cg_noVoiceText", "0");
+        app.update();
+        assert!(voice_cvars(&app.world().resource::<CvarStore>().0).voice_text);
+    }
+
+    #[test]
+    fn s_device_is_latched_until_snd_restart() {
+        let mut reg = CvarRegistry::new();
+        register_audio_cvars(&mut reg);
+        let _ = reg.set("s_device", "USB Headset");
+        assert_eq!(reg.get_str("s_device"), Some(""));
+        let _ = crate::cmd::exec::apply_restart_latches(&mut reg, "snd_restart");
+        assert_eq!(reg.get_str("s_device"), Some("USB Headset"));
     }
 
     #[test]
