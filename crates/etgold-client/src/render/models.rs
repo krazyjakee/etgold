@@ -22,7 +22,7 @@ use crate::render::material::{
     LightgridVariantKey, ModelMaterialCache, Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT,
     Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE, Q3_FLAG_VERTEX_LIGHT, Q3EnhancedMaterial,
     Q3LightingModel, Q3MaterialAnimations, Q3MaterialBuildInputs, build_q3_enhanced_material,
-    lighting_model, map_alpha_mode, map_cull_mode, plain_q3_material, shader_uses_lightmap,
+    lighting_model, map_alpha_mode, map_cull_mode, plain_q3_material,
 };
 use crate::render::presets::RenderSettings;
 
@@ -423,16 +423,16 @@ fn build_model_material_q3(
             ctx.q3_materials.add(mat)
         };
 
-        // Dynamic models do not carry BSP lightmaps or baked world vertex colours: for implicit
-        // lightmap shaders (`implicitMap -`, `implicitMask -`, `implicitBlend -`), use real-time
-        // lighting + BSP lightgrid modulation rather than unlit vertex lighting.
+        // Dynamic models (`.md3`/`.mdc`/`.mdm`) do not carry BSP lightmaps or baked world
+        // vertex colours (`Mesh::ATTRIBUTE_COLOR` is absent/white): switch every `VertexLight`
+        // shader (`implicitMap`, `rgbGen vertex`, `rgbGen exactVertex`, e.g. `c_box_allied`,
+        // `blitz_sd_arches`, `jagdpanther_additions_des_s`) to real-time + BSP lightgrid lighting
+        // rather than unlit fullbright vertex light (#317).
         if let Some(mut mat) = ctx.q3_materials.get_mut(&handle) {
             mat.extension.params.exp_info.z |= super::material::Q3_META_IS_DYNAMIC_MODEL;
             // Dynamic models are never static architectural POM walls.
             mat.extension.params.exp_info.z &= !super::material::Q3_META_ALLOW_POM;
-            if shader_uses_lightmap(def)
-                && lighting_model(def, false) == Q3LightingModel::VertexLight
-            {
+            if lighting_model(def, false) == Q3LightingModel::VertexLight {
                 mat.base.unlit = false;
                 mat.extension.params.flags &=
                     !(Q3_FLAG_VERTEX_LIGHT | Q3_FLAG_BAKED_LIGHT | Q3_FLAG_ET_GAMMA_LIGHT);
