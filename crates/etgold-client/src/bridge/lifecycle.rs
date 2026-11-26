@@ -168,7 +168,11 @@ pub fn parse_arena(text: &str, map: &str) -> Option<(String, String)> {
 }
 
 fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
-    if let Ok(text) = vfs.read_string(&format!("scripts/{map}.arena"))
+    // Stock arena files contain stray Windows-1252 bytes (e.g. 0x92 in oasis.arena), so read
+    // bytes and decode lossily instead of failing on invalid UTF-8.
+    if let Ok(text) = vfs
+        .read_bytes(&format!("scripts/{map}.arena"))
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         && let Some(found) = parse_arena(&text, map)
     {
         return Some(found);
@@ -176,7 +180,11 @@ fn load_arena(vfs: &Vfs, map: &str) -> Option<(String, String)> {
     vfs.list_files("scripts", Some("arena"))
         .ok()?
         .iter()
-        .filter_map(|path| vfs.read_string(path).ok())
+        .filter_map(|path| {
+            vfs.read_bytes(path)
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        })
         .find_map(|text| parse_arena(&text, map))
 }
 
@@ -563,6 +571,28 @@ mod tests {
             Some(("Siwa Oasis".to_owned(), "Axis\ndefend.".to_owned()))
         );
         assert_eq!(parse_arena(text, "fueldump"), None);
+    }
+
+    /// Stock `oasis.arena` contains a stray Windows-1252 byte (0x92); the arena must still load.
+    #[test]
+    fn arena_with_non_utf8_bytes_still_loads() {
+        let tmp = std::env::temp_dir().join(format!("etgold_arena_{}", std::process::id()));
+        let scripts = tmp.join("base/etmain/scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let mut bytes = b"{\n map \"oasis\"\n longname \"Siwa Oasis\"\n briefing \"Axis".to_vec();
+        bytes.push(0x92);
+        bytes.extend_from_slice(b"s defend.\"\n}\n");
+        std::fs::write(scripts.join("oasis.arena"), &bytes).unwrap();
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(
+            tmp.join("base"),
+            tmp.join("home"),
+            "etmain",
+        ))
+        .unwrap();
+        let (title, briefing) = load_arena(&vfs, "oasis").expect("arena loads");
+        assert_eq!(title, "Siwa Oasis");
+        assert!(briefing.starts_with("Axis"), "{briefing}");
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -21,7 +21,7 @@ use bevy::prelude::*;
 use etgold_models::animscript::{cond, movetype};
 use etgold_models::character::angle_subtract;
 use etgold_models::{
-    AccessoryKind, AnimConditions, LerpFrame, LerpPart, LoadedCharacter, MdmModel,
+    AccessoryKind, AnimConditions, BodyPart, LerpFrame, LerpPart, LoadedCharacter, MdmModel,
     PlayerAngleInput, PlayerAngles, SkeletonCache, SkeletonPose, Swing, TagPose, angles_to_axis,
     lod_indices_into, project_radius, skin_surface, skin_surface_into,
 };
@@ -256,6 +256,11 @@ pub fn sync_character_cache_vfs_system(
         cache.sync_vfs(&vfs.vfs);
     }
 }
+
+/// Marks an off-screen preview rig (the limbo character, #297): it is skinned at full rate
+/// and full detail whatever the main camera's distance, since only its own camera sees it.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct CharacterPreview;
 
 /// Networked inputs and runtime animation state of one player character.
 #[derive(Component, Debug, Clone)]
@@ -998,6 +1003,82 @@ pub fn spawn_player_character(
     true
 }
 
+/// Client number of preview rigs: matches no server entity (muzzle anchors, shooters).
+pub const PREVIEW_CLIENT_NUM: i32 = -1;
+
+/// `BG_AnimScriptAnimation(ANIM_MT_IDLE)` for a standing body holding `weapon`:
+/// `(legs, torso)` animation indices (`0` when the script has none).
+#[must_use]
+pub fn preview_idle_animations(character: &LoadedCharacter, weapon: i32) -> (i32, i32) {
+    let Some(script) = &character.script else {
+        return (0, 0);
+    };
+    let mut conds = AnimConditions::default();
+    conds.set(cond::WEAPON, weapon);
+    let Some(command) = script.script_animation(&conds, 0, movetype::IDLE, 0) else {
+        return (0, 0);
+    };
+    let (mut legs, mut torso) = (0, 0);
+    for part in command.parts.iter().flatten() {
+        let index = i32::try_from(part.anim_index).unwrap_or(0);
+        match part.body_part {
+            BodyPart::Legs => legs = index,
+            BodyPart::Torso => torso = index,
+            BodyPart::Both => (legs, torso) = (index, index),
+        }
+    }
+    (legs, torso)
+}
+
+/// Spawns an idle preview body (`CG_DrawPlayer`-style limbo character, #297) for `char_path`
+/// under `root`, holding `weapon` in `team`'s uniform. It is lit by the preview's own lights
+/// (no lightgrid sample) and skinned as [`CharacterPreview`]. Returns `false` when the
+/// character cannot be loaded.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_character_preview(
+    commands: &mut Commands,
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    cache: &mut CharacterCache,
+    root: Entity,
+    char_path: &str,
+    rank: u8,
+    team: i32,
+    weapon: i32,
+) -> bool {
+    if !spawn_player_character(
+        commands,
+        ctx,
+        cache,
+        root,
+        char_path,
+        PREVIEW_CLIENT_NUM,
+        rank,
+        false,
+    ) {
+        return false;
+    }
+    let (legs, torso) = ctx
+        .vfs
+        .and_then(|vfs| cache.get_or_load(vfs, char_path))
+        .map_or((0, 0), |c| preview_idle_animations(&c, weapon));
+    let mut state = CharacterAnimState::new(char_path, PREVIEW_CLIENT_NUM);
+    state.set_entity_state(
+        legs,
+        torso,
+        glam::Vec3::ZERO,
+        0.0,
+        0,
+        weapon,
+        glam::Vec3::ZERO,
+    );
+    state.set_presentation(team, false, LeanInput::None);
+    commands
+        .entity(root)
+        .insert((state, CharacterPreview))
+        .remove::<LightgridLit>();
+    true
+}
+
 /// Reusable scratch buffers for zero-allocation skeletal pose evaluation and CPU skinning.
 pub struct CharacterSkinScratch {
     pose: SkeletonPose,
@@ -1037,6 +1118,7 @@ pub fn animate_characters_system(
         &mut CharacterRig,
         Option<&InheritedVisibility>,
         Option<&GlobalTransform>,
+        Has<CharacterPreview>,
     )>,
     cameras: Query<
         (&GlobalTransform, &Projection, &Frustum),
@@ -1078,13 +1160,14 @@ pub fn animate_characters_system(
     let lod_settings = lod_settings.as_deref().copied().unwrap_or_default();
     let camera = cameras.iter().next().map(MainCameraView::new);
 
-    for (mut state, mut rig, inh_vis, root_transform) in &mut rigs {
+    for (mut state, mut rig, inh_vis, root_transform, preview) in &mut rigs {
         if inh_vis.is_some_and(|v| !v.get()) {
             continue;
         }
         // Skip characters no view (main camera or shadow cascade) sees after their initial pose
         // has been evaluated at least once.
-        if rig.last_pose.is_some()
+        if !preview
+            && rig.last_pose.is_some()
             && !rig.surfaces.is_empty()
             && rig
                 .surfaces
@@ -1200,6 +1283,7 @@ pub fn animate_characters_system(
         let body_mesh = rig_mesh(ch, rig.undressed);
         // `R_MDM`: LOD and culling from `refent->origin + frame->localOrigin`, `frame->radius`.
         let view = match (&camera, root_transform, ch.frame_bounds(&state.legs)) {
+            _ if preview => RigView::FULL,
             (Some(camera), Some(root), Some((local_origin, radius))) => camera.rig_view(
                 root.translation() + et_to_bevy_pos(local_origin),
                 radius,

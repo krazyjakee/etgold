@@ -27,6 +27,7 @@ use crate::ui::command_map::{
     CommandMapData, LiveMapView, MapTextures, collect_map_icons, limbo_command_map,
 };
 use crate::ui::fireteam::{FireteamTable, fireteam_of};
+use crate::ui::limbo_preview::{LIMBO_PREVIEW_SIZE, LimboPreview, preview_key};
 use crate::ui::state::{
     LimboActionEvent, LimboViewModel, MapMarkerKind, PlayerClass, Team, UiOverlays, UiScreen,
 };
@@ -139,10 +140,16 @@ pub fn render_limbo_menu_system(
     fireteams: Res<FireteamTable>,
     ui_images: Option<Res<UiVfsImages>>,
     mut console_cmds: MessageWriter<ConsoleCommandEvent>,
+    mut preview: Option<ResMut<LimboPreview>>,
     mut was_open: Local<bool>,
 ) {
     if *screen.get() != UiScreen::InGame || !overlays.show_limbo {
         *was_open = false;
+        if let Some(preview) = preview.as_deref_mut()
+            && preview.wanted.is_some()
+        {
+            preview.wanted = None;
+        }
         return;
     }
     if !*was_open && frame.active {
@@ -185,6 +192,19 @@ pub fn render_limbo_menu_system(
     let skills: &[u8] = live_state
         .and_then(CGameState::local_player)
         .map_or(&[], |p| p.skill_levels.as_slice());
+
+    // 3D character preview (`CG_LimboPanel_RenderHead`): request this frame's selection and
+    // register last frame's render target.
+    let preview_tex = preview.as_deref_mut().and_then(|preview| {
+        let rank = live_state
+            .and_then(CGameState::local_player)
+            .map_or(0, |p| p.rank);
+        let weapon = weapon_number_in_game(&limbo, &limbo.selected_weapon).map(WeaponId::as_i32);
+        preview.wanted = preview_key(&limbo, weapon, rank);
+        preview
+            .texture(&mut contexts)
+            .filter(|_| preview.wanted.is_some())
+    });
 
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
@@ -294,14 +314,27 @@ pub fn render_limbo_menu_system(
                     });
                     ui.add_space(5.0);
                     et_subwindow(ui, "CLASS", |ui| {
-                        ui.add_enabled_ui(!is_spectator, |ui| {
-                            render_class_selector(
-                                ui,
-                                &mut limbo,
-                                &icons,
-                                availability.as_ref(),
-                                &mut actions,
-                            );
+                        ui.horizontal_top(|ui| {
+                            let card_w = if preview_tex.is_some() {
+                                PREVIEW_CARD_WIDTH + ui.spacing().item_spacing.x
+                            } else {
+                                0.0
+                            };
+                            ui.vertical(|ui| {
+                                ui.set_width((ui.available_width() - card_w).max(160.0));
+                                ui.add_enabled_ui(!is_spectator, |ui| {
+                                    render_class_selector(
+                                        ui,
+                                        &mut limbo,
+                                        &icons,
+                                        availability.as_ref(),
+                                        &mut actions,
+                                    );
+                                });
+                            });
+                            if let Some(tex) = preview_tex {
+                                render_character_preview(ui, tex, &limbo);
+                            }
                         });
                     });
                     ui.add_space(5.0);
@@ -1016,6 +1049,33 @@ fn render_secondary_selector(ui: &mut egui::Ui, limbo: &mut LimboViewModel, skil
                 limbo.secondary_manually_set = true;
             }
         }
+    });
+}
+
+/// Width of the 3D character preview card beside the class list.
+const PREVIEW_CARD_WIDTH: f32 = 132.0;
+
+/// `CG_LimboPanel_RenderHead`: the selected team / class body holding the selected weapon,
+/// rendered by [`crate::ui::limbo_preview`], in a dark bordered card.
+fn render_character_preview(ui: &mut egui::Ui, tex: egui::TextureId, limbo: &LimboViewModel) {
+    let aspect = LIMBO_PREVIEW_SIZE.y as f32 / LIMBO_PREVIEW_SIZE.x as f32;
+    let size = egui::vec2(PREVIEW_CARD_WIDTH, PREVIEW_CARD_WIDTH * aspect);
+    ui.vertical(|ui| {
+        ui.set_width(PREVIEW_CARD_WIDTH);
+        let response = ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, size)));
+        ui.painter().rect_stroke(
+            response.rect,
+            egui::CornerRadius::ZERO,
+            egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+            egui::StrokeKind::Outside,
+        );
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(&limbo.selected_weapon)
+                    .size(10.5)
+                    .color(egui_colors::ACCENT_GOLD),
+            );
+        });
     });
 }
 
