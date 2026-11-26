@@ -6,15 +6,24 @@
 //! debriefing window: team result & campaign progress, the player list (XP, kills, deaths,
 //! accuracy, time), per-player weapon stats, awards, and the map vote (`mapvote <id>` /
 //! `mapvote <a> <b> <c>`). `cg_autoAction & 4` requests a `statsdump` once per intermission.
+//!
+//! Skill XP: the selected player's per-skill points come from the `gstats` reply to
+//! `sgstats <cid>` (`ci->skillpoints`, `CG_parseWeaponStats_cmd`), drawn as bars towards the
+//! next `CS_UPGRADERANGE` level; team XP per skill comes from `CS_AXIS_MAPS_XP` /
+//! `CS_ALLIED_MAPS_XP` (`CG_Debriefing_TeamSkillXP_Draw`). In campaign mode the map list is
+//! the `scripts/*.campaign` entry named by `g_currentCampaign` with `.arena` long names and
+//! each played map's winner (`CG_LocateCampaign`, `CG_Debriefing_Maps_Draw`).
 
 use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPrimaryContextPass, egui};
 use etgold_cgame::{
-    CGameState, CS_SERVERINFO, GameStateKind, SK_NUM_SKILLS, Team as CgTeam, rank_title,
+    CGameState, CS_SERVERINFO, CS_WOLFINFO, GameStateKind, SK_NUM_SKILLS, SKILL_XP_THRESHOLDS,
+    SkillLevelTable, Team as CgTeam, rank_title,
 };
 use etgold_cvar::{CmdArgs, InfoString};
+use etgold_vfs::Vfs;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
@@ -24,7 +33,7 @@ use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only}
 use crate::ui::fireteam::FireteamUiState;
 use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, UiScreen};
 use crate::ui::stats::{
-    SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
+    PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
 };
 use crate::ui::theme::{
     egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
@@ -35,8 +44,16 @@ use crate::ui::theme::{
 pub const CS_ENDGAME_STATS: u16 = 37;
 /// `GT_WOLF_CAMPAIGN`.
 pub const GT_WOLF_CAMPAIGN: i32 = 4;
+/// `GT_WOLF_LMS` (no team skill XP).
+pub const GT_WOLF_LMS: i32 = 5;
 /// `GT_WOLF_MAPVOTE`.
 pub const GT_WOLF_MAPVOTE: i32 = 6;
+/// `MAX_MAPS_PER_CAMPAIGN`.
+pub const MAX_MAPS_PER_CAMPAIGN: usize = 10;
+/// `sgstats` requests per selected player before the debriefing gives up on its skill XP.
+const MAX_GSTATS_REQUESTS: u8 = 3;
+/// Short skill headers of the team XP table (`skillPics` order).
+const SKILL_SHORT: [&str; SK_NUM_SKILLS] = ["BS", "EN", "FA", "SI", "LW", "HW", "CO"];
 /// `cg_autoAction` bit: dump stats at intermission (`AA_STATSDUMP`).
 pub const AA_STATSDUMP: i32 = 4;
 
@@ -293,6 +310,226 @@ pub fn mapvote_command(multi: bool, picks: &[i32]) -> Option<String> {
     Some(format!("mapvote {}", ids.join(" ")))
 }
 
+/// `COM_Parse`-style tokens of a `.campaign` script: quoted strings, `{` / `}`, bare words,
+/// with `//` and `/* */` comments skipped.
+fn script_tokens(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {}
+            '/' if chars.peek() == Some(&'/') => {
+                chars.by_ref().find(|&c| c == '\n');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut prev = '\0';
+                for c in chars.by_ref() {
+                    if prev == '*' && c == '/' {
+                        break;
+                    }
+                    prev = c;
+                }
+            }
+            '"' => out.push(chars.by_ref().take_while(|&c| c != '"').collect()),
+            '{' | '}' => out.push(c.to_string()),
+            c => {
+                let mut word = c.to_string();
+                while let Some(&n) = chars.peek() {
+                    if n.is_whitespace() || matches!(n, '"' | '{' | '}') {
+                        break;
+                    }
+                    word.push(n);
+                    chars.next();
+                }
+                out.push(word);
+            }
+        }
+    }
+    out
+}
+
+/// One `.campaign` entry (`cg_campaignInfo_t`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CampaignDef {
+    /// `name`.
+    pub name: String,
+    /// `maps` (`;`-separated BSP names, at most [`MAX_MAPS_PER_CAMPAIGN`]).
+    pub maps: Vec<String>,
+}
+
+/// `CG_FindCampaignInFile`: the block of `text` whose `shortname` is `shortname`.
+#[must_use]
+pub fn parse_campaign(text: &str, shortname: &str) -> Option<CampaignDef> {
+    let tokens = script_tokens(text);
+    let mut iter = tokens.iter().map(String::as_str);
+    let mut def = CampaignDef::default();
+    let mut found = false;
+    while let Some(tok) = iter.next() {
+        match tok.to_ascii_lowercase().as_str() {
+            "}" => {
+                if found {
+                    return Some(def);
+                }
+                def = CampaignDef::default();
+            }
+            "shortname" => found |= iter.next()?.eq_ignore_ascii_case(shortname),
+            "name" => iter.next()?.clone_into(&mut def.name),
+            "maps" => {
+                def.maps = iter
+                    .next()?
+                    .split(';')
+                    .filter(|m| !m.is_empty())
+                    .take(MAX_MAPS_PER_CAMPAIGN)
+                    .map(str::to_owned)
+                    .collect();
+            }
+            "maptc" => {
+                iter.next()?;
+                iter.next()?;
+            }
+            "description" | "next" | "image" => {
+                iter.next()?;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A located campaign: its name and `(bsp, .arena longname)` per map.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CampaignInfo {
+    /// `g_currentCampaign` it was located for.
+    pub shortname: String,
+    /// Campaign `name`.
+    pub name: String,
+    /// `(bsp, longname)` per map (`longname` falls back to the BSP name).
+    pub maps: Vec<(String, String)>,
+}
+
+/// A script file as text; stock `.arena` files carry stray Latin-1 bytes (`oasis.arena`), so
+/// invalid UTF-8 is replaced rather than rejected.
+fn read_script(vfs: &Vfs, path: &str) -> Option<String> {
+    vfs.read_bytes(path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// `CG_LocateCampaign`: the `scripts/*.campaign` entry named `shortname`, with each map's
+/// `scripts/<map>.arena` long name.
+#[must_use]
+pub fn locate_campaign(vfs: &Vfs, shortname: &str) -> Option<CampaignInfo> {
+    let def = vfs
+        .list_files("scripts", Some("campaign"))
+        .ok()?
+        .iter()
+        .filter_map(|path| read_script(vfs, path))
+        .find_map(|text| parse_campaign(&text, shortname))?;
+    let maps = def
+        .maps
+        .into_iter()
+        .map(|bsp| {
+            let longname = read_script(vfs, &format!("scripts/{bsp}.arena"))
+                .and_then(|text| crate::bridge::lifecycle::parse_arena(&text, &bsp))
+                .map(|(longname, _)| longname)
+                .filter(|l| !l.trim().is_empty())
+                .unwrap_or_else(|| bsp.clone());
+            (bsp, longname)
+        })
+        .collect();
+    Some(CampaignInfo {
+        shortname: shortname.to_owned(),
+        name: def.name,
+        maps,
+    })
+}
+
+/// `CG_Debriefing_WinStringForTeam`.
+#[must_use]
+pub const fn win_string(team: Option<CgTeam>) -> &'static str {
+    match team {
+        Some(CgTeam::Allies) => "ALLIES WIN!",
+        Some(CgTeam::Axis) => "AXIS WIN!",
+        _ => "IT'S A TIE!",
+    }
+}
+
+/// `CG_Debriefing_Maps_Draw` rows: `(longname, result)` per campaign map, the result only for
+/// maps up to `g_currentCampaignMap`.
+#[must_use]
+pub fn campaign_map_rows(
+    campaign: &CampaignInfo,
+    current_map: i32,
+    state: &CGameState,
+) -> Vec<(String, Option<&'static str>)> {
+    campaign
+        .maps
+        .iter()
+        .enumerate()
+        .map(|(i, (_, longname))| {
+            let played = i32::try_from(i).is_ok_and(|i| i <= current_map);
+            let result = played.then(|| win_string(state.objective_cs.campaign_map_winner(i)));
+            (longname.clone(), result)
+        })
+        .collect()
+}
+
+/// `CG_TeamDebriefing_CalcXP` over every map (`tdbSelectedMap == 0`): per-skill team XP plus
+/// the total, from `CS_AXIS_MAPS_XP` / `CS_ALLIED_MAPS_XP` (campaigns sum their maps, other
+/// gametypes use map `0`).
+#[must_use]
+pub fn team_skill_xp(state: &CGameState, team: CgTeam, gametype: i32) -> [i32; SK_NUM_SKILLS + 1] {
+    let cs = &state.objective_cs;
+    let per_skill = if gametype == GT_WOLF_CAMPAIGN {
+        cs.team_campaign_xp(team)
+    } else if team == CgTeam::Allies {
+        cs.allied_maps_xp[0]
+    } else {
+        cs.axis_maps_xp[0]
+    };
+    let mut out = [0; SK_NUM_SKILLS + 1];
+    out[..SK_NUM_SKILLS].copy_from_slice(&per_skill);
+    out[SK_NUM_SKILLS] = per_skill.iter().fold(0_i32, |a, &b| a.saturating_add(b));
+    out
+}
+
+/// One skill's XP bar: points, the next level's threshold (`None` at the top level or when
+/// the server disables it) and the fill fraction within the current level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkillXpBar {
+    /// Skill points.
+    pub xp: i32,
+    /// XP needed for the next level.
+    pub next: Option<i32>,
+    /// Bar fill (`0..=1`).
+    pub fraction: f32,
+}
+
+/// XP bar of a skill at `level` with `xp` points against `CS_UPGRADERANGE` thresholds
+/// (`skillLevels[level + 1]`, stock `20/50/90/140` when the server sent none).
+#[must_use]
+pub fn skill_xp_bar(
+    skill: usize,
+    level: u8,
+    xp: i32,
+    table: Option<&SkillLevelTable>,
+) -> SkillXpBar {
+    let thresholds = table
+        .and_then(|t| t.get(skill))
+        .copied()
+        .unwrap_or(SKILL_XP_THRESHOLDS);
+    let level = usize::from(level.min(4));
+    let prev = level.checked_sub(1).map_or(0, |l| thresholds[l].max(0));
+    let next = thresholds.get(level).copied().filter(|&n| n > 0);
+    let fraction = match next {
+        Some(n) if n > prev => ((xp - prev) as f32 / (n - prev) as f32).clamp(0.0, 1.0),
+        Some(_) => 0.0,
+        None => 1.0,
+    };
+    SkillXpBar { xp, next, fraction }
+}
+
 /// Map vote state.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MapVoteState {
@@ -331,8 +568,10 @@ pub struct DebriefingState {
     pub selected_client: i32,
     /// Raw `CS_ENDGAME_STATS`.
     pub endgame: String,
-    /// Raw `CS_SERVERINFO` (campaign / map vote / rating flags).
+    /// Raw `CS_SERVERINFO` (map vote / rating flags).
     pub serverinfo: String,
+    /// Raw `CS_WOLFINFO` (`g_currentCampaign` / `g_currentCampaignMap`, `CG_ParseWolfinfo`).
+    pub wolfinfo: String,
     /// Map vote.
     pub map_vote: MapVoteState,
     /// Chat received during this intermission (formatted, Quake colours), oldest first.
@@ -343,6 +582,13 @@ pub struct DebriefingState {
     pub chat_channel: ChatChannel,
     /// Local skill levels when the map started, for the promotions column.
     pub map_start_skills: Option<[u8; SK_NUM_SKILLS]>,
+    /// Per-skill XP by client (`gstats` replies to `sgstats <cid>`).
+    pub skill_points: BTreeMap<i32, [i32; SK_NUM_SKILLS]>,
+    /// Campaign located for `g_currentCampaign` (campaign gametype only).
+    pub campaign: Option<CampaignInfo>,
+    /// `gstats` uses the ET:Legacy `G_createStats` layout (else vanilla `etmain`).
+    pub legacy_stats: bool,
+    gstats_requests: u8,
     got_maplist: bool,
     got_history: bool,
     got_tally: bool,
@@ -357,24 +603,57 @@ pub struct DebriefingState {
 
 impl DebriefingState {
     fn reset_round(&mut self, local: i32) {
-        let (endgame, serverinfo, key, start_skills) = (
+        let (endgame, serverinfo, wolfinfo, key, start_skills, campaign) = (
             std::mem::take(&mut self.endgame),
             std::mem::take(&mut self.serverinfo),
+            std::mem::take(&mut self.wolfinfo),
             self.gamestate_key,
             self.map_start_skills,
+            self.campaign.take(),
         );
         *self = Self {
             endgame,
             serverinfo,
+            wolfinfo,
             gamestate_key: key,
             map_start_skills: start_skills,
+            campaign,
+            legacy_stats: self.legacy_stats,
             selected_client: local,
             ..Self::default()
         };
     }
 
+    /// Shows `client`'s weapon stats and skill XP, returning the requests to send.
+    pub fn select_client(&mut self, client: i32) -> Vec<String> {
+        if self.selected_client == client {
+            return Vec::new();
+        }
+        self.selected_client = client;
+        self.weapon_stats = None;
+        self.gstats_requests = 0;
+        let mut out = vec![format!("imws {client}")];
+        if !self.skill_points.contains_key(&client) {
+            self.gstats_requests = 1;
+            out.push(format!("sgstats {client}"));
+        }
+        out
+    }
+
     fn serverinfo_i32(&self, key: &str) -> i32 {
         InfoString::parse(&self.serverinfo).get(key).map_or(0, atoi)
+    }
+
+    /// `(g_currentCampaign, g_currentCampaignMap)` from `CS_WOLFINFO`.
+    #[must_use]
+    pub fn campaign_progress(&self) -> (String, i32) {
+        let info = InfoString::parse(&self.wolfinfo);
+        (
+            info.get("g_currentCampaign")
+                .map_or("", str::trim)
+                .to_owned(),
+            info.get("g_currentCampaignMap").map_or(0, atoi),
+        )
     }
 
     /// Next `CG_Debriefing_InfoRequests` command, if any data is still missing.
@@ -398,9 +677,21 @@ impl DebriefingState {
         } else if !self.got_score {
             // `cgs.dbLastScoreReceived`: with nothing else pending, ask for the final scores.
             "score".to_owned()
+        } else if !self.skill_points.contains_key(&self.selected_client)
+            && self.gstats_requests < MAX_GSTATS_REQUESTS
+        {
+            // Skill XP bars: `sgstats` (answered by `gstats`), retried a few times at most.
+            format!("sgstats {}", self.selected_client)
         } else {
             return None;
         })
+    }
+
+    /// Records that `cmd` (from [`Self::next_info_request`]) was sent.
+    pub fn note_request(&mut self, cmd: &str) {
+        if cmd.starts_with("sgstats ") {
+            self.gstats_requests = self.gstats_requests.saturating_add(1);
+        }
     }
 
     /// Applies one server command.
@@ -409,6 +700,7 @@ impl DebriefingState {
             "cs" => match args.argv(1).parse::<u16>() {
                 Ok(CS_ENDGAME_STATS) => self.endgame = args.args_from(2),
                 Ok(CS_SERVERINFO) => self.serverinfo = args.args_from(2),
+                Ok(CS_WOLFINFO) => self.wolfinfo = args.args_from(2),
                 _ => {}
             },
             "imwa" => {
@@ -437,6 +729,16 @@ impl DebriefingState {
                 self.map_vote.votes = vec![0; maps.len()];
                 self.map_vote.maps = maps;
                 self.got_maplist = true;
+            }
+            "gstats" => {
+                let stats = PlayerStats::parse_for(args, 1, self.legacy_stats);
+                let mut points = [0; SK_NUM_SKILLS];
+                for &(skill, xp) in &stats.skills {
+                    if let Some(slot) = points.get_mut(skill) {
+                        *slot = xp;
+                    }
+                }
+                self.skill_points.insert(stats.client, points);
             }
             "immaphistory" => self.got_history = true,
             "imvotetally" => {
@@ -480,8 +782,14 @@ pub fn update_debriefing_system(
                 .get(&CS_SERVERINFO)
                 .cloned()
                 .unwrap_or_default();
+            db.wolfinfo = gs
+                .configstrings
+                .get(&CS_WOLFINFO)
+                .cloned()
+                .unwrap_or_default();
         }
     }
+    db.legacy_stats = state.game_profile.is_legacy();
     for UiServerCommand(text) in reader.read() {
         db.apply_server_command(&CmdArgs::tokenize(text));
     }
@@ -495,6 +803,7 @@ pub fn update_debriefing_system(
         db.reset_round(state.local_client_num);
         db.intermission = true;
         db.show = true;
+        refresh_campaign(&mut db, state.match_info.gametype, session.vfs.as_deref());
         if cvars.0.get_i32("cg_autoAction").unwrap_or(0) & AA_STATSDUMP != 0 {
             request_statsdump(&mut stats, now, &mut forward);
         }
@@ -505,9 +814,33 @@ pub fn update_debriefing_system(
     if db.intermission && now >= db.next_request {
         db.next_request = now + 1.0;
         if let Some(cmd) = db.next_info_request(state.match_info.gametype) {
+            db.note_request(&cmd);
             forward.write(ForwardToServerCommand(cmd));
         }
     }
+}
+
+/// `CG_LocateCampaign` for the debriefing's campaign map list (campaign gametype only; kept
+/// while `g_currentCampaign` is unchanged).
+fn refresh_campaign(db: &mut DebriefingState, gametype: i32, vfs: Option<&Vfs>) {
+    if gametype != GT_WOLF_CAMPAIGN {
+        db.campaign = None;
+        return;
+    }
+    let (shortname, _) = db.campaign_progress();
+    let shortname = shortname.as_str();
+    if shortname.is_empty() {
+        db.campaign = None;
+        return;
+    }
+    if db
+        .campaign
+        .as_ref()
+        .is_some_and(|c| c.shortname.eq_ignore_ascii_case(shortname))
+    {
+        return;
+    }
+    db.campaign = vfs.and_then(|vfs| locate_campaign(vfs, shortname));
 }
 
 /// Longest intermission chat history kept.
@@ -648,8 +981,9 @@ fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
     let promoted = (p.client_num == state.local_client_num)
         .then_some(db.map_start_skills)
         .flatten();
+    let points = db.skill_points.get(&p.client_num);
     egui::Grid::new("db_skills_grid")
-        .num_columns(3)
+        .num_columns(4)
         .spacing([8.0, 2.0])
         .show(ui, |ui| {
             for (i, name) in SKILL_NAMES.iter().enumerate() {
@@ -672,6 +1006,7 @@ fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
                         ui.label(egui::RichText::new("★").size(12.0).color(color));
                     }
                 });
+                skill_xp_cell(ui, i, level, points, state.skill_levels.as_ref());
                 let gained = promoted.map_or(0, |start| level.saturating_sub(start[i]));
                 ui.label(if gained > 0 {
                     egui::RichText::new(format!("PROMOTED +{gained}"))
@@ -683,6 +1018,107 @@ fn skills_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
                         .size(10.5)
                         .color(egui_colors::TEXT_MUTED)
                 });
+                ui.end_row();
+            }
+        });
+}
+
+/// One skill's XP bar (`skillpoints` towards the next level), or a dash before `gstats`.
+fn skill_xp_cell(
+    ui: &mut egui::Ui,
+    skill: usize,
+    level: u8,
+    points: Option<&[i32; SK_NUM_SKILLS]>,
+    table: Option<&SkillLevelTable>,
+) {
+    let Some(&xp) = points.and_then(|p| p.get(skill)) else {
+        ui.label(
+            egui::RichText::new("-")
+                .size(10.5)
+                .color(egui_colors::TEXT_MUTED),
+        );
+        return;
+    };
+    let bar = skill_xp_bar(skill, level, xp, table);
+    let text = match bar.next {
+        Some(next) => format!("{}/{next} XP", bar.xp),
+        None => format!("{} XP", bar.xp),
+    };
+    ui.add(
+        egui::ProgressBar::new(bar.fraction)
+            .desired_width(120.0)
+            .desired_height(13.0)
+            .fill(egui_colors::ACCENT_GOLD.gamma_multiply(0.55))
+            .text(egui::RichText::new(text).size(10.0)),
+    );
+}
+
+/// `CG_Debriefing_TeamSkillXP_Draw`: per-skill XP of both teams (winner first) and the total.
+fn team_xp_panel(ui: &mut egui::Ui, state: &CGameState) {
+    let gametype = state.match_info.gametype;
+    let winner = state.match_info.winner;
+    let order = if winner == Some(CgTeam::Allies) {
+        [CgTeam::Allies, CgTeam::Axis]
+    } else {
+        [CgTeam::Axis, CgTeam::Allies]
+    };
+    egui::Grid::new("db_team_xp_grid")
+        .spacing([6.0, 2.0])
+        .show(ui, |ui| {
+            ui.label("");
+            for h in SKILL_SHORT.iter().chain(["Total"].iter()) {
+                ui.label(
+                    egui::RichText::new(*h)
+                        .size(10.5)
+                        .color(egui_colors::TEXT_MUTED),
+                );
+            }
+            ui.end_row();
+            for team in order {
+                let (name, color) = team_label(team);
+                let size = if winner == Some(team) { 12.0 } else { 11.0 };
+                ui.label(egui::RichText::new(name).size(size).strong().color(color));
+                for xp in team_skill_xp(state, team, gametype) {
+                    ui.label(egui::RichText::new(xp.to_string()).size(size));
+                }
+                ui.end_row();
+            }
+        });
+}
+
+/// `CG_Debriefing_Maps_Draw`: the campaign's maps with each played map's result.
+fn campaign_panel(ui: &mut egui::Ui, state: &CGameState, db: &DebriefingState) {
+    let Some(campaign) = &db.campaign else {
+        return;
+    };
+    let (_, current) = db.campaign_progress();
+    ui.label(
+        egui::RichText::new(format!("Campaign: {}", campaign.name))
+            .size(11.5)
+            .strong()
+            .color(egui_colors::TEXT_PARCHMENT),
+    );
+    egui::Grid::new("db_campaign_grid")
+        .num_columns(2)
+        .spacing([12.0, 1.0])
+        .show(ui, |ui| {
+            for (i, (name, result)) in campaign_map_rows(campaign, current, state)
+                .into_iter()
+                .enumerate()
+            {
+                let is_current = i32::try_from(i).is_ok_and(|i| i == current);
+                let color = if is_current {
+                    egui_colors::ACCENT_GOLD
+                } else {
+                    egui_colors::TEXT_PARCHMENT
+                };
+                let marker = if is_current { ">" } else { " " };
+                label_quake_colored(ui, &format!("{marker} {}. {name}", i + 1));
+                ui.label(
+                    egui::RichText::new(result.unwrap_or("-"))
+                        .size(11.0)
+                        .color(color),
+                );
                 ui.end_row();
             }
         });
@@ -776,15 +1212,16 @@ pub fn render_debriefing_system(
                 };
                 ui.label(egui::RichText::new(text).strong().size(20.0).color(color));
                 if state.match_info.gametype == GT_WOLF_CAMPAIGN {
-                    let campaign = InfoString::parse(&db.serverinfo);
-                    let cname = campaign
-                        .get("g_currentCampaign")
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty());
-                    let map_num = campaign.get("g_currentCampaignMap").map_or(0, atoi) + 1;
-                    let summary = match cname {
-                        Some(name) => format!("  •  Campaign {name}  -  Map {map_num}"),
-                        None => format!("  •  Campaign  -  Map {map_num}"),
+                    let (shortname, map) = db.campaign_progress();
+                    let name = db
+                        .campaign
+                        .as_ref()
+                        .map_or(shortname.as_str(), |c| c.name.as_str());
+                    let map_num = map + 1;
+                    let summary = if name.is_empty() {
+                        format!("  •  Campaign  -  Map {map_num}")
+                    } else {
+                        format!("  •  Campaign {name}  -  Map {map_num}")
                     };
                     ui.label(egui::RichText::new(summary).color(egui_colors::TEXT_PARCHMENT));
                 }
@@ -806,6 +1243,18 @@ pub fn render_debriefing_system(
                 et_subwindow(&mut cols[0], "SKILLS", |ui| {
                     skills_panel(ui, state, db);
                 });
+                if db.campaign.is_some() {
+                    et_subwindow(&mut cols[1], "CAMPAIGN", |ui| {
+                        campaign_panel(ui, state, db);
+                    });
+                    cols[1].add_space(6.0);
+                }
+                if state.match_info.gametype != GT_WOLF_LMS {
+                    et_subwindow(&mut cols[1], "TEAM XP", |ui| {
+                        team_xp_panel(ui, state);
+                    });
+                    cols[1].add_space(6.0);
+                }
                 et_subwindow(&mut cols[1], "AWARDS", |ui| {
                     awards_panel(ui, state, db);
                 });
@@ -882,9 +1331,7 @@ fn player_list(
                             .clicked()
                             && !selected
                         {
-                            db.selected_client = p.client_num;
-                            db.weapon_stats = None;
-                            sends.push(format!("imws {}", p.client_num));
+                            sends.extend(db.select_client(p.client_num));
                         }
                         ui.label(
                             egui::RichText::new(rank_title(p.team, p.rank))
@@ -1176,9 +1623,20 @@ mod tests {
         );
         db.intermission = true;
         db.apply_server_command(&tok("sc0 1 0 0"));
+        // Then the selected player's skill XP (`sgstats` -> `gstats`).
+        assert_eq!(db.next_info_request(2).as_deref(), Some("sgstats 2"));
+        db.apply_server_command(&tok("gstats 2 1 0 0"));
         assert_eq!(db.next_info_request(2), None);
         db.apply_server_command(&tok("cs 37 1 2 3"));
         assert_eq!(db.endgame, "1 2 3");
+        db.apply_server_command(&tok(
+            r"cs 21 \gamestate\3\g_currentCampaign\cmpgn_northafrica\g_currentCampaignMap\1",
+        ));
+        assert_eq!(
+            db.campaign_progress(),
+            ("cmpgn_northafrica".to_owned(), 1),
+            "campaign progress comes from CS_WOLFINFO"
+        );
     }
 
     #[test]
@@ -1201,6 +1659,151 @@ mod tests {
         assert!(send(&mut app, "+scores \"TAB\""));
         app.world_mut().resource_mut::<DebriefingState>().show = false;
         assert!(send(&mut app, "openlimbomenu"));
+    }
+
+    #[test]
+    fn campaign_script_and_map_results() {
+        let text = r#"
+// stock campaigns
+{
+    name "Central Europe"
+    shortname "cmpgn_centraleurope"
+    description "x"
+    maps "fueldump;radar;railgun"
+    maptc 357 251
+    type "wolfmp"
+}
+/* second */
+{
+    name "North Africa"
+    shortname "cmpgn_northafrica"
+    maps "oasis;battery;goldrush"
+    maptc 0 0
+}
+"#;
+        let def = parse_campaign(text, "CMPGN_NORTHAFRICA").expect("found");
+        assert_eq!(def.name, "North Africa");
+        assert_eq!(def.maps, vec!["oasis", "battery", "goldrush"]);
+        assert_eq!(
+            parse_campaign(text, "cmpgn_centraleurope").map(|d| d.maps.len()),
+            Some(3)
+        );
+        assert_eq!(parse_campaign(text, "missing"), None);
+
+        let mut state = CGameState::new();
+        // `CS_ROUNDSCORES1` (Axis won map 0), `CS_ROUNDSCORES2` (Allies won map 1).
+        state.apply_configstring(etgold_cgame::objectives::CS_ROUNDSCORES1, "1");
+        state.apply_configstring(etgold_cgame::objectives::CS_ROUNDSCORES2, "2");
+        let campaign = CampaignInfo {
+            shortname: "cmpgn_northafrica".into(),
+            name: def.name,
+            maps: def
+                .maps
+                .iter()
+                .map(|m| (m.clone(), m.to_ascii_uppercase()))
+                .collect(),
+        };
+        let rows = campaign_map_rows(&campaign, 1, &state);
+        assert_eq!(
+            rows,
+            vec![
+                ("OASIS".to_owned(), Some("AXIS WIN!")),
+                ("BATTERY".to_owned(), Some("ALLIES WIN!")),
+                ("GOLDRUSH".to_owned(), None),
+            ],
+            "maps after g_currentCampaignMap have no result yet"
+        );
+    }
+
+    #[test]
+    fn locate_campaign_reads_scripts_with_latin1_bytes() {
+        let root = std::env::temp_dir().join(format!("etgold_db_campaign_{}", std::process::id()));
+        let scripts = root.join("etmain").join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(
+            scripts.join("na.campaign"),
+            "{\n name \"North Africa\"\n shortname \"cmpgn_na\"\n maps \"oasis;battery\"\n}\n",
+        )
+        .unwrap();
+        // Stock `oasis.arena` has a stray Windows-1252 apostrophe (0x92).
+        let mut arena =
+            b"{\n map \"oasis\"\n longname \"Siwa Oasis\"\n alliedwintext \"High Command".to_vec();
+        arena.extend_from_slice(b"\x92s\"\n}\n");
+        std::fs::write(scripts.join("oasis.arena"), arena).unwrap();
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&root, &root, "etmain")).unwrap();
+        let campaign = locate_campaign(&vfs, "cmpgn_na").expect("campaign");
+        assert_eq!(campaign.name, "North Africa");
+        assert_eq!(
+            campaign.maps,
+            vec![
+                ("oasis".to_owned(), "Siwa Oasis".to_owned()),
+                ("battery".to_owned(), "battery".to_owned()),
+            ],
+            "a missing .arena falls back to the BSP name"
+        );
+        assert_eq!(locate_campaign(&vfs, "nope"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn team_and_skill_xp_follow_cg_debriefing() {
+        let mut state = CGameState::new();
+        state.apply_configstring(
+            etgold_cgame::objectives::CS_AXIS_MAPS_XP,
+            "1 2 3 4 5 6 7 10 0 0 0 0 0 0",
+        );
+        state.apply_configstring(etgold_cgame::objectives::CS_ALLIED_MAPS_XP, "8 0 0 0 0 0 1");
+        // Campaigns sum every map; other gametypes use map 0.
+        assert_eq!(
+            team_skill_xp(&state, CgTeam::Axis, GT_WOLF_CAMPAIGN),
+            [11, 2, 3, 4, 5, 6, 7, 38]
+        );
+        assert_eq!(
+            team_skill_xp(&state, CgTeam::Axis, 2),
+            [1, 2, 3, 4, 5, 6, 7, 28]
+        );
+        assert_eq!(team_skill_xp(&state, CgTeam::Allies, 2)[7], 9);
+
+        // Level 1 (20 XP) with 35 XP: half way to level 2 (50 XP).
+        let bar = skill_xp_bar(0, 1, 35, None);
+        assert_eq!(bar.next, Some(50));
+        assert!((bar.fraction - 0.5).abs() < 1e-6);
+        // Top level: full bar, no next threshold.
+        let top = skill_xp_bar(4, 4, 999, None);
+        assert_eq!((top.next, top.fraction), (None, 1.0));
+        // `CS_UPGRADERANGE` thresholds win; a disabled next level (`-1`) ends the bar.
+        let mut table = [[20, 50, 90, 140]; SK_NUM_SKILLS];
+        table[2] = [10, -1, -1, -1];
+        let capped = skill_xp_bar(2, 1, 12, Some(&table));
+        assert_eq!((capped.next, capped.fraction), (None, 1.0));
+        assert_eq!(skill_xp_bar(1, 0, 5, Some(&table)).next, Some(20));
+    }
+
+    #[test]
+    fn gstats_fills_skill_xp_and_selection_requests_it() {
+        let mut db = DebriefingState {
+            legacy_stats: true,
+            got_times: true,
+            got_kd: true,
+            got_acc: true,
+            got_ws: true,
+            got_score: true,
+            ..DebriefingState::default()
+        };
+        // Nothing else pending: the selected player's skill XP is requested a few times.
+        for _ in 0..MAX_GSTATS_REQUESTS {
+            let cmd = db.next_info_request(2).expect("sgstats");
+            assert_eq!(cmd, "sgstats 0");
+            db.note_request(&cmd);
+        }
+        assert_eq!(db.next_info_request(2), None, "gives up after the retries");
+        // `gstats <client> <rounds> <weaponmask=0> <skillmask> <xp...>` (no weapons).
+        db.apply_server_command(&tok("gstats 3 1 0 17 12 30"));
+        assert_eq!(db.skill_points.get(&3), Some(&[12, 0, 0, 0, 30, 0, 0]));
+        // Selecting a player asks for weapon stats and, when unknown, skill XP.
+        assert_eq!(db.select_client(5), vec!["imws 5", "sgstats 5"]);
+        assert_eq!(db.select_client(3), vec!["imws 3"]);
+        assert!(db.select_client(3).is_empty());
     }
 
     #[test]

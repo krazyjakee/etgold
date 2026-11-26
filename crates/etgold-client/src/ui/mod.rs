@@ -26,6 +26,7 @@ pub mod hud_timers;
 pub mod ingame_menu;
 pub mod irc;
 pub mod limbo;
+pub mod limbo_preview;
 pub mod menu_backdrop;
 pub mod overlays;
 pub mod popups;
@@ -188,6 +189,7 @@ impl Plugin for EtUiPlugin {
             fireteam::FireteamPlugin,
             stats::StatsPlugin,
             debriefing::DebriefingPlugin,
+            limbo_preview::LimboPreviewPlugin,
         ))
         .add_systems(
             Update,
