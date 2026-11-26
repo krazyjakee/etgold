@@ -56,6 +56,7 @@ use super::material::{
     procedural_roughness_rgba, repeating_linear_sampler, shader_uses_lightmap,
     stage_texture_frames, standard_pbr_scalars,
 };
+use super::models::HasModelDeform;
 use super::multiview::MULTIVIEW_SCENE_LAYER;
 use super::presets::RenderSettings;
 use super::shader_remap::ShaderRemapState;
@@ -1886,12 +1887,16 @@ impl ShadowCasterBuilder {
     }
 }
 
-/// Largest distance any vertex of `capture` can move under `deforms` (see
+/// Largest distance any vertex can move under `deforms` (see
 /// [`MeshBatchBuilder::deform_aabb`]); always finite.
-fn deform_padding(deforms: &[DeformVertexes], capture: &DeformCapture) -> f32 {
+fn deform_padding_parts(
+    deforms: &[DeformVertexes],
+    et_positions: &[glam::Vec3],
+    et_normals: &[glam::Vec3],
+    quads: &[u32],
+) -> f32 {
     const MAX_PAD: f32 = 16_384.0;
-    let max_normal = capture
-        .et_normals
+    let max_normal = et_normals
         .iter()
         .map(|n| n.length())
         .fold(1.0_f32, f32::max);
@@ -1907,8 +1912,7 @@ fn deform_padding(deforms: &[DeformVertexes], capture: &DeformCapture) -> f32 {
             // Projection shadows flatten onto `z = 0` (world entity): at most `2 * |z|` away.
             DeformVertexes::ProjectionShadow => {
                 pad += 2.0
-                    * capture
-                        .et_positions
+                    * et_positions
                         .iter()
                         .map(|p| p.z.abs())
                         .fold(0.0_f32, f32::max);
@@ -1919,12 +1923,11 @@ fn deform_padding(deforms: &[DeformVertexes], capture: &DeformCapture) -> f32 {
     }
     if sprite {
         // Stamps are rebuilt around each quad's centroid within its corner radius.
-        let radius = capture
-            .quads
+        let radius = quads
             .iter()
             .filter_map(|&first| {
                 let i = first as usize;
-                let corners = capture.et_positions.get(i..i + 4)?;
+                let corners = et_positions.get(i..i + 4)?;
                 let mid = (corners[0] + corners[1] + corners[2] + corners[3]) * 0.25;
                 corners.iter().map(|c| (*c - mid).length()).reduce(f32::max)
             })
@@ -1937,6 +1940,17 @@ fn deform_padding(deforms: &[DeformVertexes], capture: &DeformCapture) -> f32 {
     } else {
         MAX_PAD
     }
+}
+
+/// Largest distance any vertex of `capture` can move under `deforms` (see
+/// [`MeshBatchBuilder::deform_aabb`]); always finite.
+fn deform_padding(deforms: &[DeformVertexes], capture: &DeformCapture) -> f32 {
+    deform_padding_parts(
+        deforms,
+        &capture.et_positions,
+        &capture.et_normals,
+        &capture.quads,
+    )
 }
 
 /// Lightmap binding of `face`: only shaders that ET modulates by a lightmap get one attached;
@@ -2230,6 +2244,27 @@ impl Q3DeformedSurface {
         })
     }
 
+    /// Conservative Bevy mesh-space bounds padded by the maximum deform displacement, suitable
+    /// for inserting alongside [`NoAutoAabb`] on deformed model entities so Bevy skips per-frame
+    /// AABB recomputation.
+    #[must_use]
+    pub fn conservative_aabb(&self) -> Option<Aabb> {
+        let first = et_to_bevy_pos(*self.et_positions.first()?);
+        let (mut min, mut max) = (first, first);
+        for &p in &self.et_positions[1..] {
+            let b = et_to_bevy_pos(p);
+            min = min.min(b);
+            max = max.max(b);
+        }
+        let pad = deform_padding_parts(
+            &self.deforms,
+            &self.et_positions,
+            &self.et_normals,
+            &self.quads,
+        );
+        Some(Aabb::from_min_max(min - pad, max + pad))
+    }
+
     /// Evaluates all deforms at `time_sec` into caller-provided Z-up scratch buffers, avoiding
     /// per-frame allocations. Returns `true` when `normals` were written (autosprite or
     /// `deformVertexes normal`).
@@ -2414,8 +2449,9 @@ pub struct Q3DeformScratch {
 
 /// Per-frame system re-evaluating CPU `deformVertexes` on visible deformed world and inline brush
 /// submodel batches using reusable scratch buffers.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_q3_deforms_system(
+    mut commands: Commands,
     time: Res<Time>,
     camera_query: Query<
         &GlobalTransform,
@@ -2436,7 +2472,21 @@ pub fn update_q3_deforms_system(
     )>,
     model_meshes: Query<
         (&Mesh3d, Option<&ViewVisibility>, Option<&InheritedVisibility>),
-        Without<Q3DeformedSurface>,
+        (With<HasModelDeform>, Without<Q3DeformedSurface>),
+    >,
+    added_model_meshes: Query<
+        (
+            Entity,
+            &Mesh3d,
+            Option<&ViewVisibility>,
+            Option<&InheritedVisibility>,
+            Option<&NoAutoAabb>,
+        ),
+        (
+            Added<Mesh3d>,
+            Without<Q3DeformedSurface>,
+            Without<HasModelDeform>,
+        ),
     >,
     mut meshes: ResMut<Assets<Mesh>>,
     mut scratch: Local<Q3DeformScratch>,
@@ -2448,6 +2498,23 @@ pub fn update_q3_deforms_system(
     {
         let time_sec = time.elapsed_secs();
         visible_model_meshes.clear();
+        for (entity, mesh3d, view_vis, inh_vis, no_auto_aabb) in &added_model_meshes {
+            let mesh_id = mesh3d.0.id();
+            if let Some(deform) = registry.model_deforms.get(&mesh_id) {
+                let mut ec = commands.entity(entity);
+                ec.insert(HasModelDeform);
+                if no_auto_aabb.is_none()
+                    && let Some(aabb) = deform.surface.conservative_aabb()
+                {
+                    ec.insert((aabb, NoAutoAabb));
+                }
+                let visible =
+                    inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
+                if visible {
+                    visible_model_meshes.insert(mesh_id);
+                }
+            }
+        }
         for (mesh3d, view_vis, inh_vis) in &model_meshes {
             let visible =
                 inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
@@ -5933,6 +6000,7 @@ mod tests {
         app.world_mut()
             .resource_mut::<crate::render::material::Q3MaterialAnimations>()
             .register_model_deform(&handle, surface);
+        let mesh_entity = app.world_mut().spawn(Mesh3d(handle.clone())).id();
         let position = |app: &App| -> glam::Vec3 {
             match app
                 .world()
@@ -5944,8 +6012,10 @@ mod tests {
                 _ => panic!("positions"),
             }
         };
-        // No entity carries `Q3DeformedSurface`: the registry alone drives the model mesh.
+        // No entity carries `Q3DeformedSurface`: the registry drives the model mesh and tags
+        // `HasModelDeform` on the spawned `Mesh3d` entity automatically.
         app.update();
+        assert!(app.world().get::<HasModelDeform>(mesh_entity).is_some());
         assert!((position(&app) - glam::Vec3::new(1.0, 2.0, 7.0)).length() < 1e-4);
         app.update();
         assert!((position(&app) - glam::Vec3::new(1.0, 2.0, 7.0)).length() < 1e-4);

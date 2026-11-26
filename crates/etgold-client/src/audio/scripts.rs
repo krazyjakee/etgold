@@ -182,7 +182,19 @@ impl SoundScripts {
     /// Looks up a script by name (case-insensitive).
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&SoundScript> {
-        self.scripts.get(&name.trim().to_ascii_lowercase())
+        if let Some(script) = self.scripts.get(name) {
+            return Some(script);
+        }
+        let trimmed = name.trim();
+        if trimmed.len() != name.len()
+            && let Some(script) = self.scripts.get(trimmed)
+        {
+            return Some(script);
+        }
+        if !trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        self.scripts.get(&trimmed.to_ascii_lowercase())
     }
 
     /// Number of scripts.

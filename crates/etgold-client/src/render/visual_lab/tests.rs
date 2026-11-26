@@ -677,3 +677,48 @@ fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
             .is_empty()
     );
 }
+
+#[test]
+fn cached_effective_visual_lab_refreshes_on_change_and_normalizes_disabled_maps() {
+    let mut reg = CvarRegistry::new();
+    for &(name, val) in VISUAL_LAB_CVARS {
+        let _ = reg.register(name, val, CvarFlags::ARCHIVE);
+    }
+    reg.set("r_expEnabled", "1").unwrap();
+    reg.set("r_expIbl", "1").unwrap();
+    reg.set("r_expDisabledMaps", "maps/Oasis.bsp, FUEL_DUMP; oasis")
+        .unwrap();
+    let cfg = VisualLabConfig::from_registry(&reg);
+    assert_eq!(cfg.disabled_maps, "fuel_dump,oasis");
+    assert!(cfg.is_map_disabled(Some("maps/OASIS.BSP")));
+    assert!(cfg.is_map_disabled(Some("fuel_dump")));
+    assert!(!cfg.is_map_disabled(Some("goldrush")));
+
+    let mut app = App::new();
+    app.insert_resource(cfg)
+        .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+        .init_resource::<LoadedMapAssets>()
+        .init_resource::<CachedEffectiveVisualLab>()
+        .add_systems(Update, refresh_effective_visual_lab_system);
+
+    app.update();
+    assert!(app.world().resource::<CachedEffectiveVisualLab>().0.active);
+    assert!(app.world().resource::<CachedEffectiveVisualLab>().0.ibl);
+
+    // Loading an opted-out map refreshes the cache to all-off.
+    app.world_mut().resource_mut::<LoadedMapAssets>().map_name = Some("maps/oasis.bsp".to_owned());
+    app.update();
+    assert!(!app.world().resource::<CachedEffectiveVisualLab>().0.active);
+
+    // Switching to an allowed map re-enables cached effective state; Classic bypasses again.
+    app.world_mut().resource_mut::<LoadedMapAssets>().map_name =
+        Some("maps/goldrush.bsp".to_owned());
+    app.update();
+    assert!(app.world().resource::<CachedEffectiveVisualLab>().0.active);
+
+    app.world_mut()
+        .resource_mut::<RenderSettings>()
+        .set_preset(VisualPreset::Classic);
+    app.update();
+    assert!(!app.world().resource::<CachedEffectiveVisualLab>().0.active);
+}

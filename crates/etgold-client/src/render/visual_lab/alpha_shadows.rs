@@ -15,7 +15,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use etgold_shader::ShaderDef;
 
-use super::{VisualLabConfig, VisualLabRuntimeAssets};
+use super::{CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets};
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::material::map_alpha_mode;
 use crate::render::multiview::MultiviewCamera;
@@ -81,6 +81,7 @@ pub fn update_alpha_shadows_system(
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     runtime: Option<ResMut<VisualLabRuntimeAssets>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
@@ -99,7 +100,12 @@ pub fn update_alpha_shadows_system(
     mut eyes: Local<Vec<Vec3>>,
     mut was_active: Local<bool>,
 ) {
-    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
     let profile = settings.profile();
     let has_sun = runtime.as_deref().is_some_and(|rt| rt.has_sun);
     let active = eff.active

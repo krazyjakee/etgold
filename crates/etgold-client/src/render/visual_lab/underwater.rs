@@ -30,7 +30,7 @@ use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ExtractedView, ViewTarget};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
-use super::VisualLabConfig;
+use super::{CachedEffectiveVisualLab, EffectiveVisualLab, VisualLabConfig};
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::fog::GlobalFogState;
 use crate::render::presets::RenderSettings;
@@ -65,19 +65,16 @@ pub struct UnderwaterLensRipple {
     pub tint: Vec4,
 }
 
-/// Resolves the ripple a camera should carry this frame (`None` = no pass).
+/// Resolves the ripple a camera should carry this frame from an already-resolved
+/// [`EffectiveVisualLab`] (`None` = no pass).
 #[must_use]
-pub fn underwater_ripple_for(
-    config: &VisualLabConfig,
+fn underwater_ripple_from_effective(
+    eff: EffectiveVisualLab,
     settings: &RenderSettings,
-    map_name: Option<&str>,
     fog: &GlobalFogState,
     time: f32,
 ) -> Option<UnderwaterLensRipple> {
-    if !fog.underwater {
-        return None;
-    }
-    if !config.effective(settings.preset, map_name).underwater_fx {
+    if !fog.underwater || !eff.underwater_fx {
         return None;
     }
     let water_quality = settings.water_quality();
@@ -96,14 +93,35 @@ pub fn underwater_ripple_for(
     })
 }
 
+/// Resolves the ripple a camera should carry this frame (`None` = no pass).
+#[must_use]
+pub fn underwater_ripple_for(
+    config: &VisualLabConfig,
+    settings: &RenderSettings,
+    map_name: Option<&str>,
+    fog: &GlobalFogState,
+    time: f32,
+) -> Option<UnderwaterLensRipple> {
+    if !fog.underwater {
+        return None;
+    }
+    underwater_ripple_from_effective(
+        config.effective(settings.preset, map_name),
+        settings,
+        fog,
+        time,
+    )
+}
+
 /// Attaches / updates / removes [`UnderwaterLensRipple`] on the main camera (`#196`).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_underwater_lens_ripple_system(
     mut commands: Commands,
     time: Res<Time>,
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     fog_state: Res<GlobalFogState>,
     mut cameras: Query<
         (Entity, Option<&mut UnderwaterLensRipple>),
@@ -114,13 +132,17 @@ pub fn sync_underwater_lens_ripple_system(
         ),
     >,
 ) {
-    let want = underwater_ripple_for(
-        &config,
-        &settings,
-        loaded_map.map_name.as_deref(),
-        &fog_state,
-        time.elapsed_secs_wrapped(),
-    );
+    let want = if fog_state.underwater {
+        let eff = CachedEffectiveVisualLab::resolve(
+            cached_eff.as_deref(),
+            &config,
+            &settings,
+            &loaded_map,
+        );
+        underwater_ripple_from_effective(eff, &settings, &fog_state, time.elapsed_secs_wrapped())
+    } else {
+        None
+    };
     for (entity, current) in &mut cameras {
         match (want, current) {
             (Some(next), Some(mut cur)) => {

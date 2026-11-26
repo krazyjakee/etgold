@@ -99,14 +99,15 @@ pub use sky::{
     SkyMaterial, SkyPortal, SkyPortalCamera, SkyPortalFog, SkyPortalState, SkyRenderState,
 };
 pub use visual_lab::{
-    EffectiveVisualLab, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES, MAX_DYNAMIC_SHADOW_LIGHTS,
-    VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics, VisualLabFoliageSway,
-    VisualLabMoodPreset, VisualLabRuntimeAssets, VisualLabShadowFilter,
-    adaptive_patch_subdivisions, apply_visual_lab_camera_system,
-    refresh_visual_lab_map_assets_system, register_visual_lab_cvars_system,
-    reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image, sync_visual_lab_cvars_system,
-    sync_visual_lab_materials_system, toggle_map_disabled_in_cvars, update_foliage_sway_system,
-    update_visual_lab_diagnostics_system, update_visual_lab_lights_system,
+    CachedEffectiveVisualLab, EffectiveVisualLab, IblProbeMode, MAX_ADAPTIVE_PATCH_VERTICES,
+    MAX_DYNAMIC_SHADOW_LIGHTS, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig,
+    VisualLabDiagnostics, VisualLabFoliageSway, VisualLabMoodPreset, VisualLabRuntimeAssets,
+    VisualLabShadowFilter, adaptive_patch_subdivisions, apply_visual_lab_camera_system,
+    refresh_effective_visual_lab_system, refresh_visual_lab_map_assets_system,
+    register_visual_lab_cvars_system, reset_all_visual_lab_cvars, resolve_cosmetic_sidecar_image,
+    sync_visual_lab_cvars_system, sync_visual_lab_materials_system, toggle_map_disabled_in_cvars,
+    update_foliage_sway_system, update_visual_lab_diagnostics_system,
+    update_visual_lab_lights_system,
 };
 
 /// Main Bevy 0.20 plugin wiring ETGold's BSP renderer, hybrid lighting, `Q3EnhancedMaterial`,
@@ -174,6 +175,7 @@ impl Plugin for EtRenderPlugin {
             .init_resource::<ModelMaterialCache>()
             .init_resource::<ModelLodSettings>()
             .init_resource::<VisualLabConfig>()
+            .init_resource::<CachedEffectiveVisualLab>()
             .init_resource::<VisualLabDiagnostics>()
             .init_resource::<VisualLabRuntimeAssets>()
             .init_resource::<visual_lab::TintedGlassProjections>()
@@ -254,6 +256,15 @@ impl Plugin for EtRenderPlugin {
                 Update,
                 (
                     gamemodels::spawn_misc_gamemodels_system.after(handle_load_map_requests_system),
+                    visual_lab::refresh_effective_visual_lab_system
+                        .after(visual_lab::sync_visual_lab_cvars_system)
+                        .after(sync_graphics_cvars_system)
+                        .after(handle_load_map_requests_system)
+                        .before(visual_lab::refresh_visual_lab_map_assets_system)
+                        .before(visual_lab::update_visual_lab_lights_system)
+                        .before(visual_lab::apply_visual_lab_camera_system)
+                        .before(visual_lab::update_tinted_glass_shadows_system)
+                        .before(visual_lab::update_visual_lab_diagnostics_system),
                     visual_lab::refresh_visual_lab_map_assets_system
                         .after(handle_load_map_requests_system)
                         .after(fog::refresh_map_fog_system)
@@ -316,6 +327,12 @@ impl Plugin for EtRenderPlugin {
             .add_systems(
                 PostUpdate,
                 (
+                    visual_lab::refresh_effective_visual_lab_system
+                        .before(fog::sync_global_fog_system)
+                        .before(sky::update_sky_system)
+                        .before(visual_lab::sync_visual_lab_materials_system)
+                        .before(visual_lab::underwater::sync_underwater_lens_ripple_system)
+                        .before(TransformSystems::Propagate),
                     visual_lab::sync_visual_lab_materials_system
                         .after(fog::update_underwater_system),
                     pipeline_warmup::spawn_map_pipeline_warmup_system

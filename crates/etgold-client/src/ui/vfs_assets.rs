@@ -5,7 +5,7 @@
 //! override) when a [`MapVfsResource`] is mounted. Missing files simply leave the slot empty
 //! and the procedural `bevy_ui` / egui fallback visible.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock};
 
 use bevy::asset::RenderAssetUsages;
@@ -14,9 +14,10 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_egui::{EguiContexts, EguiTextureHandle, EguiUserTextures, egui};
 use etgold_vfs::Vfs;
-use image::{ImageFormat, RgbaImage};
+use image::{ImageFormat, ImageReader, Limits, RgbaImage};
 
 use crate::render::MapVfsResource;
+use crate::render::image_quality::build_texture_image_from_raw;
 use crate::ui::fonts::{
     ET_HUD_FONT_DAT, ET_HUD_SMALL_FONT_DAT, ET_MENU_FONT_DAT, ET_MENU_SMALL_FONT_DAT, EtVfsFonts,
     LoadedEtFont, parse_et_font_dat,
@@ -401,6 +402,13 @@ impl UiVfsImage {
     }
 }
 
+/// Maximum decoded UI image width or height (pixels) from untrusted VFS assets (#360).
+const MAX_DECODED_IMAGE_DIM: u32 = 4096;
+/// Maximum memory budget (bytes) allowed when decoding a single UI image (#360).
+const MAX_DECODED_IMAGE_ALLOC: u64 = 64 * 1024 * 1024;
+/// Maximum number of lazily loaded `levelshots/*` previews retained in [`UiVfsImages`] (#373).
+pub const MAX_CACHED_LEVELSHOTS: usize = 48;
+
 /// Stock UI images decoded from the currently mounted VFS (keyed by [`image_key`]).
 #[derive(Resource, Debug, Default)]
 pub struct UiVfsImages {
@@ -412,6 +420,8 @@ pub struct UiVfsImages {
     /// Separate egui handles whose premultiplied texture is built on first egui use, with the
     /// image key to re-decode from the VFS.
     egui_queue: HashMap<AssetId<Image>, String>,
+    /// LRU order of lazily loaded `levelshots/*` keys for bounded VRAM eviction (#373).
+    levelshot_order: VecDeque<String>,
 }
 
 impl UiVfsImages {
@@ -480,6 +490,33 @@ impl UiVfsImages {
             return true;
         }
         !is_canonical_key(path) && self.missing.contains(&image_key(path))
+    }
+
+    fn touch_levelshot(&mut self, key: &str) {
+        if let Some(pos) = self.levelshot_order.iter().position(|k| k == key) {
+            self.levelshot_order.remove(pos);
+            self.levelshot_order.push_back(key.to_owned());
+        }
+    }
+
+    fn insert_levelshot(&mut self, key: &str, image: UiVfsImage, images: &mut Assets<Image>) {
+        let canonical = image_key(key);
+        self.insert(&canonical, image);
+        if let Some(pos) = self.levelshot_order.iter().position(|k| k == &canonical) {
+            self.levelshot_order.remove(pos);
+        }
+        self.levelshot_order.push_back(canonical);
+        while self.levelshot_order.len() > MAX_CACHED_LEVELSHOTS {
+            if let Some(evicted_key) = self.levelshot_order.pop_front()
+                && let Some(evicted) = self.images.remove(&evicted_key)
+            {
+                self.egui_queue.remove(&evicted.egui_handle.id());
+                images.remove(evicted.handle.id());
+                if evicted.egui_handle != evicted.handle {
+                    images.remove(evicted.egui_handle.id());
+                }
+            }
+        }
     }
 }
 
@@ -563,6 +600,8 @@ pub fn mod_icon_path(fs_game: &str) -> &'static str {
 
 /// Lazily loads and caches a map preview levelshot (`levelshots/<map>`, falling back to
 /// `levelshots/<map>_cc`) in [`UiVfsImages`], returning the cache key if available.
+///
+/// The cache is bounded to [`MAX_CACHED_LEVELSHOTS`] entries with LRU eviction (#373).
 pub fn ensure_levelshot_loaded(
     vfs: &Vfs,
     map_name: &str,
@@ -581,13 +620,14 @@ pub fn ensure_levelshot_loaded(
         format!("levelshots/{clean}_cc"),
     ] {
         if ui_images.contains(&candidate) {
+            ui_images.touch_levelshot(&candidate);
             return Some(candidate);
         }
         if ui_images.is_known_missing(&candidate) {
             continue;
         }
         if let Some(loaded) = load_vfs_image(vfs, &candidate, images) {
-            ui_images.insert(&candidate, loaded);
+            ui_images.insert_levelshot(&candidate, loaded, images);
             return Some(candidate);
         }
         ui_images.mark_missing(&candidate);
@@ -595,18 +635,44 @@ pub fn ensure_levelshot_loaded(
     None
 }
 
-/// Decodes `.tga` / `.jpg` / `.png` bytes to RGBA8 (TGA has no magic, so use the extension).
+fn ui_image_decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_DECODED_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_DECODED_IMAGE_DIM);
+    limits.max_alloc = Some(MAX_DECODED_IMAGE_ALLOC);
+    limits
+}
+
+fn decode_with_limits(bytes: &[u8], format: Option<ImageFormat>) -> Option<RgbaImage> {
+    let mut reader = match format {
+        Some(fmt) => ImageReader::with_format(std::io::Cursor::new(bytes), fmt),
+        None => ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?,
+    };
+    reader.limits(ui_image_decode_limits());
+    let rgba = reader.decode().ok()?.to_rgba8();
+    if rgba.width() == 0
+        || rgba.height() == 0
+        || rgba.width() > MAX_DECODED_IMAGE_DIM
+        || rgba.height() > MAX_DECODED_IMAGE_DIM
+    {
+        return None;
+    }
+    Some(rgba)
+}
+
+/// Decodes `.tga` / `.jpg` / `.png` bytes to RGBA8 (TGA has no magic, so use the extension),
+/// enforcing dimension and allocation limits on untrusted assets (#360).
 #[must_use]
 pub fn decode_rgba(bytes: &[u8], path: &str) -> Option<RgbaImage> {
     if let Some((_, ext)) = path.rsplit_once('.')
         && let Some(format) = ImageFormat::from_extension(ext)
-        && let Ok(img) = image::load_from_memory_with_format(bytes, format)
+        && let Some(img) = decode_with_limits(bytes, Some(format))
     {
-        return Some(img.to_rgba8());
+        return Some(img);
     }
-    image::load_from_memory(bytes)
-        .ok()
-        .map(|img| img.to_rgba8())
+    decode_with_limits(bytes, None)
 }
 
 /// `sRGB -> linear` for every 8-bit channel value (the exact `powf(2.4)` curve, computed once).
@@ -682,14 +748,22 @@ pub fn premultiply_srgb_for_egui(rgba: &RgbaImage) -> Option<Vec<u8>> {
 }
 
 fn build_ui_image(size: UVec2, pixels: Vec<u8>) -> Image {
+    let expected = (size.x as usize)
+        .saturating_mul(size.y as usize)
+        .saturating_mul(4);
+    let (width, height, data) = if size.x > 0 && size.y > 0 && pixels.len() == expected {
+        (size.x, size.y, pixels)
+    } else {
+        (1, 1, vec![0, 0, 0, 0])
+    };
     let mut image = Image::new(
         Extent3d {
-            width: size.x.max(1),
-            height: size.y.max(1),
+            width,
+            height,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        pixels,
+        data,
         TextureFormat::Rgba8UnormSrgb,
         // GPU-only: nothing reads UI art back on the CPU, so the pixels are freed after upload.
         RenderAssetUsages::RENDER_WORLD,
@@ -743,9 +817,41 @@ fn sharpen_command_map(img: &mut RgbaImage, strength: f32) {
     }
 }
 
+/// Loads a main-menu `et_clouds` backdrop texture as non-sRGB `Rgba8Unorm` with a full mip chain
+/// and hardware linear filtering (`Repeat` for clouds/lightning, `ClampToEdge` for the vignette
+/// mask), allowing `et_clouds.wgsl` to filter and blend directly in sRGB-encoded space (#373).
+pub fn load_et_clouds_image(
+    vfs: &Vfs,
+    path: &str,
+    repeat: bool,
+    images: &mut Assets<Image>,
+) -> Option<UiVfsImage> {
+    let resolved = resolve_image_path(path, |p| vfs.exists(p))?;
+    let bytes = vfs.read_bytes(&resolved).ok()?;
+    let rgba = decode_rgba(&bytes, &resolved)?;
+    let size = UVec2::new(rgba.width(), rgba.height());
+    let mut image = build_texture_image_from_raw(
+        size.x,
+        size.y,
+        rgba.into_raw(),
+        TextureFormat::Rgba8Unorm,
+        true,
+    );
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    let mut sampler = ImageSamplerDescriptor::linear();
+    sampler.set_address_mode(if repeat {
+        ImageAddressMode::Repeat
+    } else {
+        ImageAddressMode::ClampToEdge
+    });
+    image.sampler = ImageSampler::Descriptor(sampler);
+    Some(UiVfsImage::shared(images.add(image), size))
+}
+
 /// Loads a tactical command-map / compass background (`levelshots/<map>_cc`) exempt from
 /// `r_picmip`, upscaling classic 512px maps 2× via Catmull-Rom with gentle luminance
-/// sharpening and clamped linear/anisotropic filtering so the rotated compass stays crisp (#324).
+/// sharpening, a full mipmap chain, and clamped linear/anisotropic filtering so the rotated
+/// compass stays crisp without shimmering (#324, #373).
 pub fn load_command_map_image(
     vfs: &Vfs,
     path: &str,
@@ -765,7 +871,14 @@ pub fn load_command_map_image(
     }
     let size = UVec2::new(rgba.width(), rgba.height());
     let pixels = premultiply_srgb_for_egui(&rgba).unwrap_or_else(|| rgba.into_raw());
-    let mut image = build_ui_image(size, pixels);
+    let mut image = build_texture_image_from_raw(
+        size.x,
+        size.y,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        true,
+    );
+    image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         label: Some("etgold_command_map".to_owned()),
         address_mode_u: ImageAddressMode::ClampToEdge,
@@ -964,6 +1077,7 @@ pub fn load_ui_vfs_assets_system(
     ui_images.images.clear();
     ui_images.missing.clear();
     ui_images.egui_queue.clear();
+    ui_images.levelshot_order.clear();
     ui_images.source = source;
     fonts.hud = None;
     fonts.hud_small = None;
@@ -974,7 +1088,14 @@ pub fn load_ui_vfs_assets_system(
         return;
     };
     for path in UI_VFS_IMAGE_PATHS {
-        if let Some(image) = load_vfs_image(&vfs.vfs, path, &mut images) {
+        let loaded = match *path {
+            "textures/skies_sd/wurzburg_clouds" | "ui/assets/clouds" => {
+                load_et_clouds_image(&vfs.vfs, path, true, &mut images)
+            }
+            "ui/assets/background_mask" => load_et_clouds_image(&vfs.vfs, path, false, &mut images),
+            _ => load_vfs_image(&vfs.vfs, path, &mut images),
+        };
+        if let Some(image) = loaded {
             ui_images.insert(path, image);
         }
     }
@@ -1425,6 +1546,122 @@ mod tests {
         assert!(ui.is_known_missing("gfx/missing"));
         assert!(ensure_ui_image(&res, "gfx/missing", &mut assets, &mut ui).is_none());
         assert_eq!(assets.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn decode_rgba_enforces_dimension_limits_and_rejects_empty() {
+        let make_tga_header = |w: u16, h: u16| -> Vec<u8> {
+            let mut hdr = vec![0u8; 18];
+            hdr[2] = 2; // uncompressed true-color
+            hdr[12..14].copy_from_slice(&w.to_le_bytes());
+            hdr[14..16].copy_from_slice(&h.to_le_bytes());
+            hdr[16] = 32;
+            hdr[17] = 0x28;
+            hdr
+        };
+
+        assert!(decode_rgba(&make_tga_header(0, 0), "empty.tga").is_none());
+        assert!(decode_rgba(&make_tga_header(4097, 1), "wide.tga").is_none());
+        assert!(decode_rgba(&make_tga_header(1, 4097), "tall.tga").is_none());
+
+        let mut valid = make_tga_header(1, 1);
+        valid.extend_from_slice(&[10, 20, 30, 255]);
+        let decoded = decode_rgba(&valid, "ok.tga").expect("1x1 TGA within limits");
+        assert_eq!(decoded.dimensions(), (1, 1));
+    }
+
+    #[test]
+    fn build_ui_image_falls_back_on_invalid_dimensions_or_buffer() {
+        let zero = build_ui_image(UVec2::ZERO, Vec::new());
+        assert_eq!(zero.texture_descriptor.size.width, 1);
+        assert_eq!(zero.texture_descriptor.size.height, 1);
+        assert_eq!(zero.data.as_deref().map(<[u8]>::len), Some(4));
+
+        let mismatch = build_ui_image(UVec2::new(4, 4), vec![0u8; 8]);
+        assert_eq!(mismatch.texture_descriptor.size.width, 1);
+        assert_eq!(mismatch.texture_descriptor.size.height, 1);
+        assert_eq!(mismatch.data.as_deref().map(<[u8]>::len), Some(4));
+    }
+
+    #[test]
+    fn command_map_and_et_clouds_loaders_build_mipmaps_and_expected_formats() {
+        let (root, res, _) = temp_ui_vfs("mips");
+        let mut assets = Assets::<Image>::default();
+
+        let cmd = load_command_map_image(&res.vfs, "gfx/solid", &mut assets).expect("cmd map");
+        // 2x2 upscaled 2x -> 4x4 => 3 mip levels (4, 2, 1).
+        assert_eq!(cmd.size, UVec2::new(4, 4));
+        let cmd_img = assets.get(&cmd.handle).expect("cmd map asset");
+        assert_eq!(cmd_img.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
+        assert_eq!(cmd_img.texture_descriptor.mip_level_count, 3);
+        assert_eq!(cmd_img.asset_usage, RenderAssetUsages::RENDER_WORLD);
+
+        let clouds = load_et_clouds_image(&res.vfs, "gfx/solid", true, &mut assets)
+            .expect("clouds texture");
+        let clouds_img = assets.get(&clouds.handle).expect("clouds asset");
+        assert_eq!(clouds_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        assert_eq!(clouds_img.texture_descriptor.mip_level_count, 2);
+        let ImageSampler::Descriptor(desc) = &clouds_img.sampler else {
+            panic!("expected sampler descriptor");
+        };
+        assert_eq!(desc.address_mode_u, ImageAddressMode::Repeat);
+
+        let mask = load_et_clouds_image(&res.vfs, "gfx/solid", false, &mut assets)
+            .expect("mask texture");
+        let mask_img = assets.get(&mask.handle).expect("mask asset");
+        assert_eq!(mask_img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        let ImageSampler::Descriptor(mask_desc) = &mask_img.sampler else {
+            panic!("expected sampler descriptor");
+        };
+        assert_eq!(mask_desc.address_mode_u, ImageAddressMode::ClampToEdge);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn levelshot_cache_evicts_lru_entries_beyond_cap() {
+        let root =
+            std::env::temp_dir().join(format!("etgold-levelshot-lru-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (base, home) = (root.join("base"), root.join("home"));
+        std::fs::create_dir_all(base.join("etmain/levelshots")).unwrap();
+        std::fs::create_dir_all(home.join("etmain")).unwrap();
+
+        let total = MAX_CACHED_LEVELSHOTS + 4;
+        let sample = RgbaImage::from_pixel(2, 2, image::Rgba([64, 96, 128, 255]));
+        for i in 0..total {
+            sample
+                .save(base.join(format!("etmain/levelshots/map{i}.png")))
+                .unwrap();
+        }
+        let vfs = Vfs::mount(etgold_vfs::VfsConfig::new(&base, &home, "etmain")).unwrap();
+        let mut assets = Assets::<Image>::default();
+        let mut ui = UiVfsImages::default();
+
+        for i in 0..MAX_CACHED_LEVELSHOTS {
+            let key = ensure_levelshot_loaded(&vfs, &format!("map{i}"), &mut assets, &mut ui);
+            assert_eq!(key.as_deref(), Some(format!("levelshots/map{i}").as_str()));
+        }
+        assert_eq!(ui.len(), MAX_CACHED_LEVELSHOTS);
+        assert_eq!(assets.len(), MAX_CACHED_LEVELSHOTS);
+
+        // Touch `map0` so `map1` becomes the least recently used entry.
+        assert_eq!(
+            ensure_levelshot_loaded(&vfs, "map0", &mut assets, &mut ui).as_deref(),
+            Some("levelshots/map0")
+        );
+
+        for i in MAX_CACHED_LEVELSHOTS..total {
+            let loaded = ensure_levelshot_loaded(&vfs, &format!("map{i}"), &mut assets, &mut ui);
+            assert!(loaded.is_some());
+        }
+        assert_eq!(ui.len(), MAX_CACHED_LEVELSHOTS);
+        assert_eq!(assets.len(), MAX_CACHED_LEVELSHOTS);
+        assert!(ui.contains("levelshots/map0"), "touched entry must stay cached");
+        assert!(!ui.contains("levelshots/map1"), "LRU entry must be evicted");
+        assert!(!ui.is_known_missing("levelshots/map1"), "evicted entry must remain reloadable");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

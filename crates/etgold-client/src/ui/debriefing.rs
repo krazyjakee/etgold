@@ -1481,21 +1481,29 @@ pub fn render_debriefing_system(
     mut db: ResMut<DebriefingState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut chat_writer: MessageWriter<ChatSubmitEvent>,
+    mut cached_icons: Local<Option<DebriefIcons>>,
 ) {
+    if ui_images.as_ref().is_some_and(|u| u.is_changed()) {
+        *cached_icons = None;
+    }
     if *screen.get() != UiScreen::InGame || !db.intermission {
         return;
     }
-    let icons = ui_images
-        .as_deref()
-        .map(|imgs| DebriefIcons::register(&mut contexts, imgs))
-        .unwrap_or_default();
+    if !db.show {
+        if let Ok(ctx) = contexts.ctx_mut() {
+            render_reopen_hint(ctx);
+        }
+        return;
+    }
+    let icons = *cached_icons.get_or_insert_with(|| {
+        ui_images
+            .as_deref()
+            .map(|imgs| DebriefIcons::register(&mut contexts, imgs))
+            .unwrap_or_default()
+    });
     let Ok(ctx) = contexts.ctx_mut() else {
         return;
     };
-    if !db.show {
-        render_reopen_hint(ctx);
-        return;
-    }
     let mut chat_out: Vec<ChatSubmitEvent> = Vec::new();
     let state = &session.cgame.state;
     let viewport = ctx.content_rect().size();

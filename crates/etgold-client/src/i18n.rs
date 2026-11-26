@@ -20,6 +20,7 @@ use etgold_vfs::Vfs;
 use tracing::{info, warn};
 
 use crate::bridge::ClientGameSession;
+use crate::render::MapVfsResource;
 use crate::ui::CvarStore;
 
 /// Folder of the client catalogs (`locale/client`).
@@ -811,16 +812,22 @@ fn register_i18n_cvars_system(mut cvars: ResMut<CvarStore>) {
 fn apply_language_system(
     cvars: Res<CvarStore>,
     session: Res<ClientGameSession>,
+    vfs: Option<Res<MapVfsResource>>,
+    mut last_cvar_gen: Local<Option<u64>>,
     mut applied: Local<Option<(String, bool)>>,
     mut debug_log: Local<Option<PathBuf>>,
 ) {
-    let lang = cvars
-        .0
-        .get_str("cl_lang")
-        .unwrap_or(DEFAULT_LANGUAGE)
-        .trim()
-        .to_owned();
-    let log_path = missing_translation_log_path(&cvars.0, &lang);
+    let cvar_gen = cvars.0.generation();
+    let has_vfs = session.vfs.is_some();
+    let vfs_reloaded = vfs.as_ref().is_some_and(|v| v.is_changed());
+    let vfs_presence_changed = applied.as_ref().is_some_and(|(_, prev)| *prev != has_vfs);
+    if *last_cvar_gen == Some(cvar_gen) && !vfs_reloaded && !vfs_presence_changed {
+        return;
+    }
+    *last_cvar_gen = Some(cvar_gen);
+
+    let lang = cvars.0.get_str("cl_lang").map_or(DEFAULT_LANGUAGE, str::trim);
+    let log_path = missing_translation_log_path(&cvars.0, lang);
     if *debug_log != log_path {
         set_missing_translation_log(log_path.clone().map(MissingTranslationLog::new));
         if let Some(path) = &log_path {
@@ -828,14 +835,17 @@ fn apply_language_system(
         }
         *debug_log = log_path;
     }
-    let key = (lang.clone(), session.vfs.is_some());
-    if applied.as_ref() == Some(&key) {
+    if !vfs_reloaded
+        && applied
+            .as_ref()
+            .is_some_and(|(prev_lang, prev_vfs)| prev_lang.as_str() == lang && *prev_vfs == has_vfs)
+    {
         return;
     }
     let vfs = session.vfs.as_deref();
-    let catalog = load_catalog(&lang, |path| crate::cmd::read_script(&cvars.0, vfs, path));
+    let catalog = load_catalog(lang, |path| crate::cmd::read_script(&cvars.0, vfs, path));
     match &catalog {
-        None if !is_english(&lang) => {
+        None if !is_english(lang) => {
             warn!(language = %lang, "no {LOCALE_DIR} catalog for cl_lang; using English");
         }
         Some(c) if c.is_empty() => warn!(language = %c.language, "UI catalog has no entries"),
@@ -843,7 +853,7 @@ fn apply_language_system(
         None => {}
     }
     set_catalog(catalog);
-    *applied = Some(key);
+    *applied = Some((lang.to_owned(), has_vfs));
 }
 
 #[cfg(test)]

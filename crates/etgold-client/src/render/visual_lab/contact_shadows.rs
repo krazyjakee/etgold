@@ -6,16 +6,18 @@
 //! While `r_expContactShadows 1` is effective (Visual Lab on, not Classic, not opted out) AND
 //! the loaded map has a `q3map_sun` AND directional shadows are enabled (`r_shadowQuality > 0`),
 //! the main 3D camera gets a [`ContactShadowsSettings`] component. Its render-world pass runs
-//! in `Core3d` (`Core3dSystems::PostProcess`, before motion blur, bloom and tonemapping) on the
-//! view target via `post_process_write()`, reading `ViewPrepassTextures::depth_only_view()` with
-//! single-sampled and `MULTISAMPLED` specialization. When disabled or bypassed, the component is
-//! removed cleanly so the pass costs nothing.
+//! in `Core3d` (`Core3dSystems::MainPass`, right after `main_transparent_pass_3d` and strictly
+//! before `volumetric_fog`, `Core3dSystems::EarlyPostProcess` / TAA, motion blur, bloom, and
+//! tonemapping) on the view target via `post_process_write()`, reading
+//! `ViewPrepassTextures::depth_only_view()` with single-sampled and `MULTISAMPLED` specialization
+//! and Bevy's TAA-jittered `ViewUniform` projection matrices (`#368`). When disabled or bypassed,
+//! the component is removed cleanly so the pass costs nothing.
 
 use bevy::asset::uuid_handle;
 use bevy::core_pipeline::FullscreenShader;
+use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
 use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
-use bevy::core_pipeline::tonemapping::tonemapping;
 use bevy::prelude::*;
 use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
@@ -33,10 +35,12 @@ use bevy::render::render_resource::{
     TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{
+    ExtractedView, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
+};
 use bevy::render::{GpuResourceAppExt, Render, RenderApp, RenderStartup, RenderSystems};
 
-use super::{VisualLabConfig, VisualLabRuntimeAssets};
+use super::{CachedEffectiveVisualLab, EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets};
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
@@ -88,22 +92,17 @@ pub struct ContactShadowsSettings {
     pub view_from_clip: Mat4,
 }
 
-/// Resolves the [`ContactShadowsSettings`] a main camera should carry this frame (`None` = pass
-/// disabled or auto-bypassed).
-///
-/// Auto-bypasses when Visual Lab is off, on `VisualPreset::Classic`, on `r_expDisabledMaps`,
-/// when `r_expContactShadows == 0`, when the map has no `q3map_sun`, or when directional shadows
-/// are disabled (`r_shadowQuality 0` or preset without directional shadows).
+/// Resolves [`ContactShadowsSettings`] from an already-resolved [`EffectiveVisualLab`] (`#337`),
+/// optionally reusing `cached_view_from_clip` when the projection matrix is unchanged.
 #[must_use]
-pub fn contact_shadows_for(
-    config: &VisualLabConfig,
+fn contact_shadows_from_effective(
+    eff: EffectiveVisualLab,
     settings: &RenderSettings,
-    map_name: Option<&str>,
     runtime: &VisualLabRuntimeAssets,
     camera_transform: &GlobalTransform,
     clip_from_view: Mat4,
+    cached_view_from_clip: Option<Mat4>,
 ) -> Option<ContactShadowsSettings> {
-    let eff = config.effective(settings.preset, map_name);
     if !eff.contact_shadows || !runtime.has_sun {
         return None;
     }
@@ -114,10 +113,16 @@ pub fn contact_shadows_for(
     if !clip_from_view.is_finite() {
         return None;
     }
-    let view_from_clip = clip_from_view.inverse();
-    if !view_from_clip.is_finite() {
-        return None;
-    }
+    let view_from_clip = match cached_view_from_clip {
+        Some(inv) if inv.is_finite() => inv,
+        _ => {
+            let inv = clip_from_view.inverse();
+            if !inv.is_finite() {
+                return None;
+            }
+            inv
+        }
+    };
 
     let sun_dir_world = runtime.sun_dir_bevy.normalize_or(Vec3::Y);
     let sun_dir_view =
@@ -142,20 +147,48 @@ pub fn contact_shadows_for(
     })
 }
 
+/// Resolves the [`ContactShadowsSettings`] a main camera should carry this frame (`None` = pass
+/// disabled or auto-bypassed).
+///
+/// Auto-bypasses when Visual Lab is off, on `VisualPreset::Classic`, on `r_expDisabledMaps`,
+/// when `r_expContactShadows == 0`, when the map has no `q3map_sun`, or when directional shadows
+/// are disabled (`r_shadowQuality 0` or preset without directional shadows).
+#[must_use]
+pub fn contact_shadows_for(
+    config: &VisualLabConfig,
+    settings: &RenderSettings,
+    map_name: Option<&str>,
+    runtime: &VisualLabRuntimeAssets,
+    camera_transform: &GlobalTransform,
+    clip_from_view: Mat4,
+) -> Option<ContactShadowsSettings> {
+    let eff = config.effective(settings.preset, map_name);
+    contact_shadows_from_effective(eff, settings, runtime, camera_transform, clip_from_view, None)
+}
+
+/// Cached inputs for [`sync_contact_shadows_system`] (`#337`) so unchanged frames skip
+/// `Mat4::inverse()` and `Quat::inverse()`.
+#[derive(Default)]
+pub struct ContactShadowsSyncCache {
+    was_enabled: bool,
+    last_sun: Option<(bool, Vec3)>,
+}
+
 /// Attaches, updates, or removes [`ContactShadowsSettings`] on the main 3D camera (`#313`).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn sync_contact_shadows_system(
     mut commands: Commands,
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     runtime: Res<VisualLabRuntimeAssets>,
     mut cameras: Query<
         (
             Entity,
-            Option<&Camera>,
-            Option<&Projection>,
-            Option<&GlobalTransform>,
+            Option<Ref<Camera>>,
+            Option<Ref<Projection>>,
+            Option<Ref<GlobalTransform>>,
             Option<&mut ContactShadowsSettings>,
         ),
         (
@@ -164,21 +197,75 @@ pub fn sync_contact_shadows_system(
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
+    mut cache: Local<ContactShadowsSyncCache>,
 ) {
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
+    let profile = settings.profile();
+    let enabled = eff.contact_shadows
+        && runtime.has_sun
+        && profile.directional_shadows
+        && settings.overrides.shadow_quality != Some(0);
+
+    if !enabled {
+        for (entity, _, _, _, current) in &mut cameras {
+            if current.is_some() {
+                commands.entity(entity).remove::<ContactShadowsSettings>();
+            }
+        }
+        cache.was_enabled = false;
+        cache.last_sun = None;
+        return;
+    }
+
+    let sun_dir_world = runtime.sun_dir_bevy.normalize_or(Vec3::Y);
+    let global_changed = !cache.was_enabled
+        || cache.last_sun != Some((runtime.has_sun, sun_dir_world))
+        || config.is_changed()
+        || settings.is_changed()
+        || loaded_map.is_changed()
+        || runtime.is_changed()
+        || cached_eff.as_ref().is_some_and(|c| c.is_changed());
+    cache.was_enabled = true;
+    cache.last_sun = Some((runtime.has_sun, sun_dir_world));
+
     let default_proj = Projection::default();
     for (entity, camera, projection, transform, current) in &mut cameras {
+        let camera_changed = camera.as_ref().is_some_and(|c| c.is_changed())
+            || projection.as_ref().is_some_and(|p| p.is_changed())
+            || transform.as_ref().is_some_and(|t| t.is_changed());
+        if !global_changed && !camera_changed && current.is_some() {
+            continue;
+        }
         let clip_from_view = camera
+            .as_deref()
             .map(Camera::clip_from_view)
             .filter(|m| *m != Mat4::IDENTITY && m.is_finite())
-            .unwrap_or_else(|| projection.unwrap_or(&default_proj).get_clip_from_view());
-        let tf = transform.copied().unwrap_or(GlobalTransform::IDENTITY);
-        let want = contact_shadows_for(
-            &config,
+            .unwrap_or_else(|| {
+                projection
+                    .as_deref()
+                    .unwrap_or(&default_proj)
+                    .get_clip_from_view()
+            });
+        let cached_inv = current
+            .as_deref()
+            .filter(|cur| cur.clip_from_view == clip_from_view && cur.view_from_clip.is_finite())
+            .map(|cur| cur.view_from_clip);
+        let tf = transform
+            .as_deref()
+            .copied()
+            .unwrap_or(GlobalTransform::IDENTITY);
+        let want = contact_shadows_from_effective(
+            eff,
             &settings,
-            loaded_map.map_name.as_deref(),
             &runtime,
             &tf,
             clip_from_view,
+            cached_inv,
         );
         match (want, current) {
             (Some(next), Some(mut cur)) => {
@@ -234,10 +321,9 @@ impl Plugin for ContactShadowsPlugin {
             .add_systems(
                 Core3d,
                 contact_shadows_pass
-                    .before(bevy::post_process::motion_blur::motion_blur)
-                    .before(bevy::post_process::bloom::bloom)
-                    .before(tonemapping)
-                    .in_set(Core3dSystems::PostProcess),
+                    .after(main_transparent_pass_3d)
+                    .in_set(Core3dSystems::MainPass)
+                    .before(Core3dSystems::EarlyPostProcess),
             );
     }
 }
@@ -265,6 +351,7 @@ fn init_contact_shadows_pipeline(
                 sampler(SamplerBindingType::Filtering),
                 texture_depth_2d(),
                 uniform_buffer::<ContactShadowsSettings>(true),
+                uniform_buffer::<ViewUniform>(true),
             ),
         ),
     );
@@ -277,6 +364,7 @@ fn init_contact_shadows_pipeline(
                 sampler(SamplerBindingType::Filtering),
                 texture_depth_2d_multisampled(),
                 uniform_buffer::<ContactShadowsSettings>(true),
+                uniform_buffer::<ViewUniform>(true),
             ),
         ),
     );
@@ -368,16 +456,18 @@ fn contact_shadows_pass(
             &ViewPrepassTextures,
             &ViewContactShadowsPipeline,
             &DynamicUniformIndex<ContactShadowsSettings>,
+            &ViewUniformOffset,
         ),
         With<ContactShadowsSettings>,
     >,
     shadow_pipeline: Res<ContactShadowsPipeline>,
     pipeline_cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<ContactShadowsSettings>>,
+    view_uniforms: Res<ViewUniforms>,
     mut ctx: RenderContext,
-    mut cached: Local<Option<(BufferId, TextureViewId, TextureViewId, bool, BindGroup)>>,
+    mut cached: Local<Option<(BufferId, BufferId, TextureViewId, TextureViewId, bool, BindGroup)>>,
 ) {
-    let (target, prepass, view_pipeline, uniform_index) = view.into_inner();
+    let (target, prepass, view_pipeline, uniform_index, view_uniform_offset) = view.into_inner();
     let Some(depth_view) = prepass.depth_only_view() else {
         return;
     };
@@ -390,7 +480,14 @@ fn contact_shadows_pass(
     let Some(uniform_binding) = uniforms.binding() else {
         return;
     };
+    let Some(view_buffer) = view_uniforms.uniforms.buffer() else {
+        return;
+    };
+    let Some(view_binding) = view_uniforms.uniforms.binding() else {
+        return;
+    };
     let buffer_id = buffer.id();
+    let view_buffer_id = view_buffer.id();
     let multisampled = view_pipeline.1;
     let layout = if multisampled {
         &shadow_pipeline.layout_multisampled
@@ -400,8 +497,9 @@ fn contact_shadows_pass(
 
     let post = target.post_process_write();
     let bind_group = match &mut *cached {
-        Some((b, src, depth, ms, bg))
+        Some((b, vb, src, depth, ms, bg))
             if *b == buffer_id
+                && *vb == view_buffer_id
                 && *src == post.source.id()
                 && *depth == depth_view.id()
                 && *ms == multisampled =>
@@ -417,17 +515,19 @@ fn contact_shadows_pass(
                     &shadow_pipeline.sampler,
                     depth_view,
                     uniform_binding,
+                    view_binding,
                 )),
             );
             &mut slot
                 .insert((
                     buffer_id,
+                    view_buffer_id,
                     post.source.id(),
                     depth_view.id(),
                     multisampled,
                     bg,
                 ))
-                .4
+                .5
         }
     };
 
@@ -446,7 +546,11 @@ fn contact_shadows_pass(
     };
     let mut pass = ctx.command_encoder().begin_render_pass(&pass_descriptor);
     pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, bind_group, &[uniform_index.index()]);
+    pass.set_bind_group(
+        0,
+        bind_group,
+        &[uniform_index.index(), view_uniform_offset.offset],
+    );
     pass.draw(0..3, 0..1);
 }
 

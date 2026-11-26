@@ -134,6 +134,9 @@ pub fn render_compass_system(
     mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
     mut cache: Local<CompassCache>,
 ) {
+    if data.is_changed() {
+        cache.textures.synced = None;
+    }
     let state = &session.cgame.state;
     if *screen.get() != UiScreen::InGame
         || !frame.active
@@ -156,7 +159,9 @@ pub fn render_compass_system(
         icons,
         scratch,
     } = &mut *cache;
-    textures.sync(&mut contexts, &data);
+    if data.is_changed() || textures.synced.is_none() {
+        textures.sync(&mut contexts, &data);
+    }
     let textures = &*textures;
     let Ok(ctx) = contexts.ctx_mut() else {
         return;

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::ecs::message::MessageCursor;
-use bevy::image::ImageSampler;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
@@ -116,10 +116,13 @@ pub struct DecalSlot {
     pub fade_bucket: u8,
 }
 
-/// Alpha quantization of the decal fade-out (vertex colours are only rewritten per bucket).
-/// Quantized fade-out steps per decal (8 steps cuts GPU vertex re-uploads 4× while keeping
-/// the 1/16-lifetime fade-out visually smooth).
+/// Alpha quantization of the decal fade-out (cached materials are swapped per bucket).
+/// Quantized fade-out steps per decal (8 steps eliminates GPU vertex buffer re-uploads while
+/// keeping the 1/16-lifetime fade-out visually smooth, #371).
 pub const FADE_BUCKETS: u8 = 8;
+
+/// Total cached material buckets (`0..=FADE_BUCKETS`, where `FADE_BUCKETS` is full opacity).
+const FADE_BUCKET_COUNT: usize = FADE_BUCKETS as usize + 1;
 
 /// `R_ProjectDecal` fade window: the last 1/16 of the mark's lifetime (`lifeTime >> 4`).
 #[must_use]
@@ -270,6 +273,14 @@ impl DecalPool {
         self.slots.iter_mut().flatten()
     }
 
+    /// Mutable access to every occupied slot together with its ring slot index.
+    pub fn slots_enumerated_mut(&mut self) -> impl Iterator<Item = (usize, &mut DecalSlot)> {
+        self.slots
+            .iter_mut()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.as_mut().map(|s| (i, s)))
+    }
+
     /// Returns the decal slot at `index`, if occupied.
     #[must_use]
     pub fn get(&self, index: usize) -> Option<&DecalSlot> {
@@ -342,8 +353,10 @@ pub struct DecalAssets {
     pub footprint_mat: Handle<StandardMaterial>,
     pub blood_mat: Handle<StandardMaterial>,
     blood_variants: Vec<Handle<StandardMaterial>>,
+    blood_fade_variants: Vec<[Handle<StandardMaterial>; FADE_BUCKET_COUNT]>,
     vfs_source: Option<usize>,
     cached_materials: HashMap<DecalKind, Handle<StandardMaterial>>,
+    cached_fade_materials: HashMap<DecalKind, [Handle<StandardMaterial>; FADE_BUCKET_COUNT]>,
 }
 
 impl DecalAssets {
@@ -378,6 +391,29 @@ impl DecalAssets {
         self.material_for(kind)
     }
 
+    /// Returns the cached quantized-alpha material handle for `(kind, slot_index)` at fade
+    /// `bucket` (`0` = transparent, [`FADE_BUCKETS`] = full base opacity, `#371`).
+    #[must_use]
+    pub fn faded_material_for_slot(
+        &self,
+        kind: DecalKind,
+        slot_index: usize,
+        bucket: u8,
+    ) -> Handle<StandardMaterial> {
+        let idx = usize::from(bucket.min(FADE_BUCKETS));
+        if idx == FADE_BUCKETS as usize {
+            return self.material_for_slot(kind, slot_index);
+        }
+        if kind == DecalKind::Blood && !self.blood_fade_variants.is_empty() {
+            return self.blood_fade_variants[slot_index % self.blood_fade_variants.len()][idx]
+                .clone();
+        }
+        if let Some(buckets) = self.cached_fade_materials.get(&kind) {
+            return buckets[idx].clone();
+        }
+        self.material_for_slot(kind, slot_index)
+    }
+
     /// Number of cached per-kind decal materials.
     #[must_use]
     pub fn cached_material_count(&self) -> usize {
@@ -404,18 +440,28 @@ impl DecalAssets {
         }
         self.vfs_source = ptr;
         self.cached_materials.clear();
+        self.cached_fade_materials.clear();
 
         let blood_variants = build_blood_decal_materials(vfs, Some(images), materials);
+        let blood_fade_variants: Vec<_> = blood_variants
+            .iter()
+            .map(|h| build_fade_material_buckets(h.clone(), materials))
+            .collect();
         let blood_primary = blood_variants[0].clone();
+        let blood_primary_fade = blood_fade_variants[0].clone();
         self.blood_variants = blood_variants;
+        self.blood_fade_variants = blood_fade_variants;
 
         for kind in DecalKind::ALL {
-            let mat = if kind == DecalKind::Blood {
-                blood_primary.clone()
+            let (mat, fade_buckets) = if kind == DecalKind::Blood {
+                (blood_primary.clone(), blood_primary_fade.clone())
             } else {
-                build_decal_material(kind, vfs, Some(images), materials)
+                let mat = build_decal_material(kind, vfs, Some(images), materials);
+                let buckets = build_fade_material_buckets(mat.clone(), materials);
+                (mat, buckets)
             };
             self.cached_materials.insert(kind, mat.clone());
+            self.cached_fade_materials.insert(kind, fade_buckets);
             match kind {
                 DecalKind::BulletHole => self.bullet_hole_mat = mat,
                 DecalKind::BulletHoleWood | DecalKind::BulletHoleGlass => {}
@@ -427,6 +473,30 @@ impl DecalAssets {
         }
         true
     }
+}
+
+/// Allocates `FADE_BUCKETS` quantized-alpha clones of `base_handle` (bucket `FADE_BUCKETS` reuses
+/// `base_handle` directly), sharing its `base_color_texture` so `fade_decals` swaps materials
+/// without touching GPU mesh buffers (#371).
+fn build_fade_material_buckets(
+    base_handle: Handle<StandardMaterial>,
+    materials: &mut Assets<StandardMaterial>,
+) -> [Handle<StandardMaterial>; FADE_BUCKET_COUNT] {
+    let template = materials.get(&base_handle).cloned();
+    let base_srgba = template
+        .as_ref()
+        .map_or(Srgba::WHITE, |m| m.base_color.to_srgba());
+    std::array::from_fn(|bucket| {
+        if bucket == FADE_BUCKETS as usize {
+            base_handle.clone()
+        } else if let Some(mut mat) = template.clone() {
+            let scale = bucket as f32 / f32::from(FADE_BUCKETS);
+            mat.base_color = Color::Srgba(base_srgba.with_alpha(base_srgba.alpha * scale));
+            materials.add(mat)
+        } else {
+            base_handle.clone()
+        }
+    })
 }
 
 /// Lifts crushed dark-red stock W:ET blood TGAs (`sprites/blood_dot1..5.tga` have mean sRGB red
@@ -514,6 +584,127 @@ fn blood_hash(mut x: u32) -> f32 {
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+fn srgb_u8_to_linear(v: u8) -> f32 {
+    let s = f32::from(v) / 255.0;
+    if s <= 0.04045 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb_u8(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Builds a GPU-only sRGB decal [`Image`] with a full alpha-weighted linear-space mipmap chain
+/// (preventing dark halos along transparent margins) and 4× anisotropic trilinear filtering (#371).
+fn build_decal_image(width: u32, height: u32, level0_srgba: Vec<u8>) -> Image {
+    let w = width.max(1);
+    let h = height.max(1);
+    let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    let levels = crate::render::image_quality::mip_level_count(w, h);
+    let total_bytes = crate::render::image_quality::mip_chain_total_bytes(w, h);
+
+    let mut data = Vec::with_capacity(total_bytes);
+    if level0_srgba.len() == expected {
+        data.extend_from_slice(&level0_srgba);
+    } else {
+        data.resize(expected, 0);
+    }
+
+    // Working buffer in linear RGB + linear alpha for halo-free alpha-weighted mip generation.
+    let mut cur_w = w as usize;
+    let mut cur_h = h as usize;
+    let mut cur_lin: Vec<[f32; 4]> = data
+        .chunks_exact(4)
+        .map(|px| {
+            [
+                srgb_u8_to_linear(px[0]),
+                srgb_u8_to_linear(px[1]),
+                srgb_u8_to_linear(px[2]),
+                f32::from(px[3]) / 255.0,
+            ]
+        })
+        .collect();
+
+    for _ in 1..levels {
+        let next_w = (cur_w / 2).max(1);
+        let next_h = (cur_h / 2).max(1);
+        let max_x = cur_w - 1;
+        let max_y = cur_h - 1;
+        let mut next_lin = Vec::with_capacity(next_w * next_h);
+        for y in 0..next_h {
+            let y0 = (y * 2).min(max_y) * cur_w;
+            let y1 = (y * 2 + 1).min(max_y) * cur_w;
+            for x in 0..next_w {
+                let x0 = (x * 2).min(max_x);
+                let x1 = (x * 2 + 1).min(max_x);
+                let s00 = cur_lin[y0 + x0];
+                let s01 = cur_lin[y0 + x1];
+                let s10 = cur_lin[y1 + x0];
+                let s11 = cur_lin[y1 + x1];
+                let sum_a = s00[3] + s01[3] + s10[3] + s11[3];
+                let avg_a = sum_a * 0.25;
+                let (r, g, b) = if sum_a > 1e-6 {
+                    let inv = 1.0 / sum_a;
+                    (
+                        (s00[0] * s00[3] + s01[0] * s01[3] + s10[0] * s10[3] + s11[0] * s11[3])
+                            * inv,
+                        (s00[1] * s00[3] + s01[1] * s01[3] + s10[1] * s10[3] + s11[1] * s11[3])
+                            * inv,
+                        (s00[2] * s00[3] + s01[2] * s01[3] + s10[2] * s10[3] + s11[2] * s11[3])
+                            * inv,
+                    )
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                next_lin.push([r, g, b, avg_a]);
+                data.extend_from_slice(&[
+                    linear_to_srgb_u8(r),
+                    linear_to_srgb_u8(g),
+                    linear_to_srgb_u8(b),
+                    (avg_a.clamp(0.0, 1.0) * 255.0).round() as u8,
+                ]);
+            }
+        }
+        cur_lin = next_lin;
+        cur_w = next_w;
+        cur_h = next_h;
+    }
+
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8UnormSrgb,
+        // GPU-only: decal textures are never read back on the CPU after upload.
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.texture_descriptor.mip_level_count = levels;
+    image.data = Some(data);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        address_mode_w: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 4,
+        ..default()
+    });
+    image
 }
 
 /// Builds a crisp `128x128` organic procedural blood splatter decal for `variant` (`0..4`):
@@ -651,19 +842,7 @@ pub fn procedural_blood_decal_image(variant: usize) -> Image {
         }
     }
 
-    let mut image = Image::new(
-        Extent3d {
-            width: SIZE,
-            height: SIZE,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::linear();
-    image
+    build_decal_image(SIZE, SIZE, data)
 }
 
 /// Builds a crisp `128x128` production-grade procedural fallback texture for `kind` so decals
@@ -797,20 +976,7 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
             data.extend_from_slice(&px);
         }
     }
-    let mut image = Image::new(
-        Extent3d {
-            width: SIZE,
-            height: SIZE,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        data,
-        TextureFormat::Rgba8UnormSrgb,
-        // GPU-only: decal textures are never read back on the CPU after upload.
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::linear();
-    image
+    build_decal_image(SIZE, SIZE, data)
 }
 
 fn load_vfs_image_candidate(
@@ -825,19 +991,7 @@ fn load_vfs_image_candidate(
     prepare_decal_rgba(&mut rgba, kind);
     let width = rgba.width().max(1);
     let height = rgba.height().max(1);
-    let mut image = Image::new(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        rgba.into_raw(),
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
-    image.sampler = ImageSampler::linear();
-    Some(images.add(image))
+    Some(images.add(build_decal_image(width, height, rgba.into_raw())))
 }
 
 fn load_vfs_decal_texture(
@@ -990,16 +1144,25 @@ pub fn init_decal_assets(
 
     let blood_variants =
         build_blood_decal_materials(vfs_ref, images.as_deref_mut(), &mut materials);
+    let blood_fade_variants: Vec<_> = blood_variants
+        .iter()
+        .map(|h| build_fade_material_buckets(h.clone(), &mut materials))
+        .collect();
     let blood_mat = blood_variants[0].clone();
+    let blood_primary_fade = blood_fade_variants[0].clone();
 
     let mut cached_materials = HashMap::with_capacity(DecalKind::ALL.len());
+    let mut cached_fade_materials = HashMap::with_capacity(DecalKind::ALL.len());
     for kind in DecalKind::ALL {
-        let mat = if kind == DecalKind::Blood {
-            blood_mat.clone()
+        let (mat, fade_buckets) = if kind == DecalKind::Blood {
+            (blood_mat.clone(), blood_primary_fade.clone())
         } else {
-            build_decal_material(kind, vfs_ref, images.as_deref_mut(), &mut materials)
+            let mat = build_decal_material(kind, vfs_ref, images.as_deref_mut(), &mut materials);
+            let buckets = build_fade_material_buckets(mat.clone(), &mut materials);
+            (mat, buckets)
         };
         cached_materials.insert(kind, mat);
+        cached_fade_materials.insert(kind, fade_buckets);
     }
 
     let bullet_hole_mat = cached_materials[&DecalKind::BulletHole].clone();
@@ -1015,8 +1178,10 @@ pub fn init_decal_assets(
         footprint_mat,
         blood_mat,
         blood_variants,
+        blood_fade_variants,
         vfs_source,
         cached_materials,
+        cached_fade_materials,
     });
 }
 
@@ -1071,19 +1236,22 @@ pub fn handle_spawn_decal_events(
         };
         let slot_index = pool.write_cursor();
         let mat = assets.material_for_slot(event.kind, slot_index);
-        // World-space projected mark mesh (identity transform), or the shared unit quad when no
-        // mesh storage exists (headless tests without `Assets<Mesh>`).
-        let (transform, mesh) = match meshes.as_deref_mut() {
+        // World-space projected mark mesh (identity transform) with exact bounds, or the shared
+        // unit quad when no mesh storage exists (headless tests without `Assets<Mesh>`).
+        let (transform, mesh, aabb) = match meshes.as_deref_mut() {
             Some(meshes) => {
                 let fragments = project_decal(bsp, &mut patches, event, slot_index);
+                let (decal_mesh, aabb) = build_decal_mesh_with_aabb(&fragments, slot_index);
                 (
                     Transform::IDENTITY,
-                    MeshSlot::Fresh(meshes, Box::new(build_decal_mesh(&fragments, slot_index))),
+                    MeshSlot::Fresh(meshes, Box::new(decal_mesh)),
+                    aabb,
                 )
             }
             None => (
                 compute_decal_transform(event.pos, event.normal, event.radius, slot_index),
                 MeshSlot::Shared(assets.quad_mesh.clone()),
+                bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
             ),
         };
         // Cluster `-1` (no BSP loaded) is always PVS-visible, matching an unculled decal while
@@ -1100,12 +1268,6 @@ pub fn handle_spawn_decal_events(
             .and_then(|s| s.entity)
             .or_else(|| pool.pop_free_entity());
 
-        let half_ext = Vec3::splat(event.radius.max(4.0) + 8.0);
-        let aabb = if transform == Transform::IDENTITY {
-            bevy::camera::primitives::Aabb::from_min_max(event.pos - half_ext, event.pos + half_ext)
-        } else {
-            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0))
-        };
         let entity = match reuse_candidate {
             Some(reused) => {
                 if let Ok((
@@ -1284,11 +1446,14 @@ fn project_decal(
         .unwrap_or_else(|| flat_mark(&projector))
 }
 
-/// Bevy mesh for a projected mark: lifted off the surface (z-fight offset + per-slot
-/// stagger), counter-clockwise towards the viewer, with white vertex colours whose alpha
-/// [`fade_decals`] lowers during the fade-out.
+/// Bevy mesh and exact world-space [`bevy::camera::primitives::Aabb`] for a projected mark:
+/// lifted off the surface (z-fight offset + per-slot stagger), counter-clockwise towards the
+/// viewer, uploaded GPU-only (`RenderAssetUsages::RENDER_WORLD`, `#371`).
 #[must_use]
-pub fn build_decal_mesh(fragments: &MarkFragments, slot_index: usize) -> Mesh {
+pub fn build_decal_mesh_with_aabb(
+    fragments: &MarkFragments,
+    slot_index: usize,
+) -> (Mesh, bevy::camera::primitives::Aabb) {
     let offset = DECAL_SURFACE_OFFSET + ((slot_index % 16) as f32) * DECAL_SLOT_STAGGER;
     let positions: Vec<[f32; 3]> = fragments
         .positions
@@ -1296,13 +1461,24 @@ pub fn build_decal_mesh(fragments: &MarkFragments, slot_index: usize) -> Mesh {
         .zip(&fragments.normals)
         .map(|(p, n)| et_pos_to_bevy(*p + *n * offset).to_array())
         .collect();
+    let aabb = if positions.is_empty() {
+        bevy::camera::primitives::Aabb::default()
+    } else {
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for &p in &positions {
+            let v = Vec3::from_array(p);
+            min = min.min(v);
+            max = max.max(v);
+        }
+        bevy::camera::primitives::Aabb::from_min_max(min, max)
+    };
     let normals: Vec<[f32; 3]> = fragments
         .normals
         .iter()
         .map(|n| et_dir_to_bevy(*n).to_array())
         .collect();
     let uvs: Vec<[f32; 2]> = fragments.uvs.iter().map(|uv| uv.to_array()).collect();
-    let colors = vec![[1.0_f32; 4]; positions.len()];
     let mut indices = fragments.indices.clone();
     for tri in indices.as_chunks_mut::<3>().0 {
         let [a, b, c] = [tri[0], tri[1], tri[2]].map(|i| Vec3::from_array(positions[i as usize]));
@@ -1311,34 +1487,40 @@ pub fn build_decal_mesh(fragments: &MarkFragments, slot_index: usize) -> Mesh {
             tri.swap(1, 2);
         }
     }
-    Mesh::new(
+    let mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
-        RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
+        RenderAssetUsages::RENDER_WORLD,
     )
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
     .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-    .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
-    .with_inserted_indices(Indices::U32(indices))
+    .with_inserted_indices(Indices::U32(indices));
+    (mesh, aabb)
+}
+
+/// Bevy mesh for a projected mark (delegates to [`build_decal_mesh_with_aabb`]).
+#[must_use]
+pub fn build_decal_mesh(fragments: &MarkFragments, slot_index: usize) -> Mesh {
+    build_decal_mesh_with_aabb(fragments, slot_index).0
 }
 
 /// `Update`: fades marks out over the final 1/16 of their lifetime (`R_ProjectDecal`
-/// `fadeTime = lifeTime >> 4`) by lowering their vertex alpha instead of popping them out.
+/// `fadeTime = lifeTime >> 4`) by swapping cached quantized-alpha materials instead of mutating
+/// decal meshes on the CPU (`#371`).
 pub fn fade_decals(
     time: Res<Time>,
     mut pool: ResMut<DecalPool>,
-    meshes: Option<ResMut<Assets<Mesh>>>,
-    decal_meshes: Query<&Mesh3d, With<PooledDecal>>,
+    mut decal_materials: Query<&mut MeshMaterial3d<StandardMaterial>, With<PooledDecal>>,
     assets: Option<Res<DecalAssets>>,
 ) {
-    let (Some(mut meshes), Some(assets)) = (meshes, assets) else {
+    let Some(assets) = assets else {
         return;
     };
     if pool.is_empty() {
         return;
     }
     let now = time.elapsed_secs_f64();
-    for slot in pool.slots_mut() {
+    for (slot_index, slot) in pool.slots_enumerated_mut() {
         let (Some(fade_start), Some(expires), Some(entity)) =
             (slot.fade_start_secs, slot.expires_at_secs, slot.entity)
         else {
@@ -1353,20 +1535,12 @@ pub fn fade_decals(
             continue;
         }
         slot.fade_bucket = bucket;
-        let Ok(handle) = decal_meshes.get(entity) else {
+        let Ok(mut mat) = decal_materials.get_mut(entity) else {
             continue;
         };
-        if handle.0 == assets.quad_mesh {
-            continue;
-        }
-        if let Some(mut mesh) = meshes.get_mut(&handle.0)
-            && let Some(bevy::mesh::VertexAttributeValues::Float32x4(colors)) =
-                mesh.attribute_mut(Mesh::ATTRIBUTE_COLOR)
-        {
-            let a = f32::from(bucket) / f32::from(FADE_BUCKETS);
-            for c in colors.iter_mut() {
-                c[3] = a;
-            }
+        let next = assets.faded_material_for_slot(slot.kind, slot_index, bucket);
+        if mat.0 != next {
+            mat.0 = next;
         }
     }
 }
@@ -1575,6 +1749,11 @@ mod tests {
         let blood_img = procedural_blood_decal_image(0);
         assert_eq!(blood_img.texture_descriptor.size.width, 128);
         assert_eq!(blood_img.texture_descriptor.size.height, 128);
+        assert_eq!(blood_img.texture_descriptor.mip_level_count, 8);
+        match &blood_img.sampler {
+            ImageSampler::Descriptor(desc) => assert_eq!(desc.anisotropy_clamp, 4),
+            other => panic!("expected anisotropic descriptor sampler, got {other:?}"),
+        }
         let blood_px = blood_img.data.as_ref().unwrap();
         assert_eq!(blood_px[3], 0, "blood corner must be transparent");
         let center_idx = ((64 * 128 + 64) * 4) as usize;
@@ -1802,23 +1981,28 @@ mod tests {
         let alpha = |app: &mut App| {
             let mut q = app
                 .world_mut()
-                .query_filtered::<&Mesh3d, With<PooledDecal>>();
+                .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<PooledDecal>>();
             let handle = q.iter(app.world()).next().expect("decal").0.clone();
-            let meshes = app.world().resource::<Assets<Mesh>>();
-            let mesh = meshes.get(&handle).expect("own world-space mark mesh");
-            match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
-                Some(bevy::mesh::VertexAttributeValues::Float32x4(c)) => c[0][3],
-                _ => panic!("decal mesh carries vertex colours"),
-            }
+            let materials = app.world().resource::<Assets<StandardMaterial>>();
+            materials
+                .get(&handle)
+                .expect("cached decal material")
+                .base_color
+                .to_srgba()
+                .alpha
         };
-        assert_eq!(alpha(&mut app), 1.0);
+        let initial = alpha(&mut app);
+        assert!(initial > 0.9, "initial opaque mark, got {initial}");
         // `cg_markTime 1000`: the fade starts at 937.5 ms.
         app.world_mut()
             .resource_mut::<Time>()
             .advance_by(std::time::Duration::from_millis(970));
         app.update();
         let a = alpha(&mut app);
-        assert!(a > 0.2 && a < 0.8, "half-faded mark, got {a}");
+        assert!(
+            a > 0.2 * initial && a < 0.8 * initial,
+            "half-faded mark, got {a} (initial {initial})"
+        );
     }
 
     #[test]
@@ -1829,7 +2013,8 @@ mod tests {
             4.0,
             0.3,
         ));
-        let mesh = build_decal_mesh(&fragments, 0);
+        let (mesh, aabb) = build_decal_mesh_with_aabb(&fragments, 0);
+        assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
         let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -1838,6 +2023,17 @@ mod tests {
         for p in pos {
             // ET +X wall normal is Bevy +X; the mark floats just off the wall.
             assert!((p[0] - 64.0 - DECAL_SURFACE_OFFSET).abs() < 1e-4);
+            let v = Vec3::from_array(*p);
+            assert!(
+                v.cmpge(Vec3::from(aabb.min()) - Vec3::splat(1e-4)).all()
+                    && v.cmple(Vec3::from(aabb.max()) + Vec3::splat(1e-4)).all(),
+                "exact decal AABB must enclose every projected vertex"
+            );
         }
+        assert!(
+            aabb.half_extents.x < 0.01,
+            "planar wall decal AABB should hug the impact plane (got {:?})",
+            aabb.half_extents
+        );
     }
 }

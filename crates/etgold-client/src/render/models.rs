@@ -6,6 +6,7 @@
 //! weapons, heads, helmets, and backpacks cast real-time CSM shadows and sample the BSP lightgrid.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
@@ -556,6 +557,30 @@ pub fn md3_parts_q3_custom(
     parts
 }
 
+/// Marker component attached to mesh entities whose [`Mesh3d`] asset has registered CPU
+/// `deformVertexes` in [`Q3MaterialAnimations::model_deforms`], so
+/// [`crate::render::bsp_loader::update_q3_deforms_system`] only checks deformed model entities
+/// instead of scanning every `Mesh3d` in the world.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct HasModelDeform;
+
+/// Attaches [`HasModelDeform`] (plus conservative [`bevy::camera::primitives::Aabb`] and
+/// [`NoAutoAabb`]) to `entity` when `mesh` has registered CPU `deformVertexes` in `animations`.
+pub fn tag_model_deform_entity(
+    commands: &mut Commands,
+    entity: Entity,
+    mesh: &Handle<Mesh>,
+    animations: &Q3MaterialAnimations,
+) {
+    if let Some(deform) = animations.model_deforms.get(&mesh.id()) {
+        let mut ec = commands.entity(entity);
+        ec.insert(HasModelDeform);
+        if let Some(aabb) = deform.surface.conservative_aabb() {
+            ec.insert((aabb, NoAutoAabb));
+        }
+    }
+}
+
 /// Registers CPU `deformVertexes` (#283) for a model surface mesh whose shader animates its
 /// vertices (e.g. `models/mapobjects/cmarker/cflag_*` checkpoint flags).
 fn register_model_deform(
@@ -740,6 +765,9 @@ pub fn update_bevy_mesh_skinned_prefix_in_place(
     let count = positions.len();
     if unit_normals.len() != count {
         return false;
+    }
+    if count == 0 {
+        return true;
     }
     let Some(VertexAttributeValues::Float32x3(buf)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
     else {

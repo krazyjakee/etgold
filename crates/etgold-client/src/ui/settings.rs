@@ -901,6 +901,7 @@ fn is_safe_import_cvar(
         "b_",
         "pmove_",
         "com_maxfps",
+        "r_maxfps",
         "com_motd",
         "demo_",
         "r_visualpreset",
@@ -2978,21 +2979,27 @@ pub const KEYBIND_CATEGORIES: &[(&str, &[(&str, &str)])] = &[
 /// Keys bound to `command` (ASCII case-insensitive), ordered by key name.
 #[must_use]
 pub fn keys_for_command(binds: &KeyBindTable, command: &str) -> Vec<InputKey> {
-    binds
-        .sorted_entries()
-        .into_iter()
+    let mut keys: Vec<InputKey> = binds
+        .iter()
         .filter(|(_, cmd)| cmd.trim().eq_ignore_ascii_case(command))
         .map(|(key, _)| key)
-        .collect()
+        .collect();
+    keys.sort_unstable_by_key(|k| k.to_quake_name());
+    keys
 }
 
 /// Non-gamepad (keyboard & mouse) keys bound to `command`, ordered by key name.
 #[must_use]
 pub fn keyboard_keys_for_command(binds: &KeyBindTable, command: &str) -> Vec<InputKey> {
-    keys_for_command(binds, command)
-        .into_iter()
-        .filter(|k| !matches!(k, InputKey::Pad(_)))
-        .collect()
+    let mut keys: Vec<InputKey> = binds
+        .iter()
+        .filter(|(k, cmd)| {
+            !matches!(k, InputKey::Pad(_)) && cmd.trim().eq_ignore_ascii_case(command)
+        })
+        .map(|(key, _)| key)
+        .collect();
+    keys.sort_unstable_by_key(|k| k.to_quake_name());
+    keys
 }
 
 /// Binds `key` as the `slot`-th key of `command`, replacing the key currently in that slot.
@@ -3617,7 +3624,25 @@ fn render_display_tab(
                 ui.label("Vertical sync (r_swapInterval)");
                 cvar_checkbox(ui, cvars, "r_swapInterval", "Enabled");
                 ui.end_row();
-                ui.label("FPS cap (com_maxfps)");
+                ui.label("Render FPS cap (r_maxfps)");
+                ui.horizontal(|ui| {
+                    cvar_choice(
+                        ui,
+                        cvars,
+                        "r_maxfps",
+                        &[
+                            ("60", 60),
+                            ("120", 120),
+                            ("144", 144),
+                            ("240", 240),
+                            ("360", 360),
+                            ("Unlimited", 0),
+                        ],
+                    );
+                    cvar_slider_i32(ui, cvars, "r_maxfps", 0..=1000);
+                });
+                ui.end_row();
+                ui.label("Physics / Tick rate (com_maxfps)");
                 ui.horizontal(|ui| {
                     cvar_choice(
                         ui,
@@ -3636,6 +3661,14 @@ fn render_display_tab(
                 });
                 ui.end_row();
             });
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                "Decoupled: rendering interpolates smoothly up to Render FPS while physics and server usercmds stay locked to com_maxfps.",
+            )
+            .size(11.0)
+            .color(egui_colors::TEXT_MUTED),
+        );
     });
 
     ui.add_space(6.0);

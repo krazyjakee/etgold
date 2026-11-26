@@ -25,7 +25,7 @@ use etgold_physics::{ClipMap, MASK_SOLID, SURF_NODRAW, SURF_SKY};
 use etgold_shader::{RgbGen, ShaderDef, SurfaceParms};
 use image::RgbaImage;
 
-use super::{VisualLabConfig, VisualLabRuntimeAssets};
+use super::{CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets};
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster, all_scene_layers};
 use crate::render::coords::{et_to_bevy_normal, et_to_bevy_pos};
 use crate::render::lighting::MapEntity;
@@ -483,6 +483,7 @@ pub fn update_tinted_glass_shadows_system(
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     projections: Option<Res<TintedGlassProjections>>,
     runtime: Option<ResMut<VisualLabRuntimeAssets>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -492,7 +493,12 @@ pub fn update_tinted_glass_shadows_system(
     mut cache: Local<TintedGlassRenderCache>,
     mut was_active: Local<bool>,
 ) {
-    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
     let profile = settings.profile();
     let has_sun = runtime.as_deref().is_some_and(|rt| rt.has_sun);
     let want_active = eff.active

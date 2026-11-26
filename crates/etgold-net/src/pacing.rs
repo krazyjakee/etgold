@@ -42,27 +42,41 @@ pub struct UserCmdPacing {
     held_up: i8,
 }
 
+/// Maximum number of fixed-interval usercmds emitted during a single slow render frame (e.g.
+/// 60 Hz VSync with `com_maxfps 125` emits 2 ticks/frame; caps catch-up after hitches).
+pub const MAX_USERCMDS_PER_FRAME: usize = 8;
+
+/// Maximum elapsed catch-up window (ms) before resyncing the fixed-tick accumulator after a hitch.
+const MAX_TICK_CATCHUP_MS: i32 = 200;
+
 impl UserCmdPacing {
-    /// Returns the usercmd to push for this frame, or `None` when `cmd.server_time` repeats the
-    /// last pushed usercmd's (its buttons are then held for the next one).
-    pub fn next(&mut self, mut cmd: UserCmd) -> Option<UserCmd> {
-        if self.last_server_time == Some(cmd.server_time) {
-            self.held_buttons |= cmd.buttons;
-            self.held_wbuttons |= cmd.wbuttons;
-            if cmd.double_tap != 0 {
-                self.held_double_tap = cmd.double_tap;
-            }
-            // Movement taps (a wheel `+moveup` jump) last one frame; keep the strongest move.
-            let keep = |held: &mut i8, v: i8| {
-                if v.unsigned_abs() > held.unsigned_abs() {
-                    *held = v;
-                }
-            };
-            keep(&mut self.held_forward, cmd.forward_move);
-            keep(&mut self.held_right, cmd.right_move);
-            keep(&mut self.held_up, cmd.up_move);
-            return None;
+    /// Server time of the last emitted usercmd, if any.
+    #[must_use]
+    pub const fn last_server_time(&self) -> Option<i32> {
+        self.last_server_time
+    }
+
+    /// Latches transient button/movement inputs from a skipped render frame so short taps
+    /// (e.g. a scroll-wheel `+moveup` jump or single-frame `+attack`) reach the next tick.
+    fn latch_skipped(&mut self, cmd: &UserCmd) {
+        self.held_buttons |= cmd.buttons;
+        self.held_wbuttons |= cmd.wbuttons;
+        if cmd.double_tap != 0 {
+            self.held_double_tap = cmd.double_tap;
         }
+        // Movement taps (a wheel `+moveup` jump) last one frame; keep the strongest move.
+        let keep = |held: &mut i8, v: i8| {
+            if v.unsigned_abs() > held.unsigned_abs() {
+                *held = v;
+            }
+        };
+        keep(&mut self.held_forward, cmd.forward_move);
+        keep(&mut self.held_right, cmd.right_move);
+        keep(&mut self.held_up, cmd.up_move);
+    }
+
+    /// Merges any latched inputs into `cmd` and clears the latches.
+    fn merge_latched(&mut self, cmd: &mut UserCmd) {
         cmd.buttons |= std::mem::take(&mut self.held_buttons);
         cmd.wbuttons |= std::mem::take(&mut self.held_wbuttons);
         let double_tap = std::mem::take(&mut self.held_double_tap);
@@ -79,8 +93,98 @@ impl UserCmdPacing {
                 *v = held;
             }
         }
+    }
+
+    /// Returns the usercmd to push for this frame, or `None` when `cmd.server_time` repeats the
+    /// last pushed usercmd's (its buttons are then held for the next one).
+    pub fn next(&mut self, mut cmd: UserCmd) -> Option<UserCmd> {
+        if self.last_server_time == Some(cmd.server_time) {
+            self.latch_skipped(&cmd);
+            return None;
+        }
+        self.merge_latched(&mut cmd);
         self.last_server_time = Some(cmd.server_time);
         Some(cmd)
+    }
+
+    /// Decoupled fixed-interval usercmd generator: emits 0..=[`MAX_USERCMDS_PER_FRAME`] usercmds
+    /// spaced by exact `tick_interval_ms` (`1000 / com_maxfps`, e.g. `8 ms` at `com_maxfps 125`),
+    /// independent of render FPS.
+    ///
+    /// - When rendering faster than `com_maxfps` (e.g. 300 FPS render / 125 Hz tick), intermediate
+    ///   render frames latch transient button/movement taps and return `0` without emitting a
+    ///   usercmd until the next `tick_interval_ms` boundary.
+    /// - When rendering slower than `com_maxfps` (e.g. 60 Hz VSync / 125 Hz tick), multiple exact
+    ///   `tick_interval_ms` usercmds are emitted to preserve authentic tick physics.
+    /// - Returns the number of usercmds passed to `emit`.
+    pub fn emit_fixed_interval(
+        &mut self,
+        target_server_time: i32,
+        tick_interval_ms: i32,
+        base_cmd: UserCmd,
+        mut emit: impl FnMut(UserCmd),
+    ) -> usize {
+        let interval = tick_interval_ms.max(1);
+        if interval <= 1 {
+            let mut cmd = base_cmd;
+            cmd.server_time = target_server_time;
+            if let Some(cmd) = self.next(cmd) {
+                emit(cmd);
+                return 1;
+            }
+            return 0;
+        }
+
+        let Some(mut last) = self.last_server_time else {
+            let mut cmd = base_cmd;
+            cmd.server_time = target_server_time;
+            self.merge_latched(&mut cmd);
+            self.last_server_time = Some(target_server_time);
+            emit(cmd);
+            return 1;
+        };
+
+        let elapsed = target_server_time.wrapping_sub(last);
+        if elapsed < -1000 {
+            // Clock jumped backwards (e.g. map_restart / reconnect): resync cleanly.
+            let mut cmd = base_cmd;
+            cmd.server_time = target_server_time;
+            self.merge_latched(&mut cmd);
+            self.last_server_time = Some(target_server_time);
+            emit(cmd);
+            return 1;
+        }
+        if elapsed < interval {
+            self.latch_skipped(&base_cmd);
+            return 0;
+        }
+        if elapsed > MAX_TICK_CATCHUP_MS {
+            // Large hitch: snap the grid forward rather than bursting stale catch-up ticks.
+            last = target_server_time.wrapping_sub(interval);
+        }
+
+        let mut emitted = 0usize;
+        while emitted < MAX_USERCMDS_PER_FRAME {
+            let next_time = last.wrapping_add(interval);
+            if target_server_time.wrapping_sub(next_time) < 0 {
+                break;
+            }
+            let mut cmd = base_cmd;
+            cmd.server_time = next_time;
+            if emitted == 0 {
+                self.merge_latched(&mut cmd);
+            }
+            self.last_server_time = Some(next_time);
+            emit(cmd);
+            last = next_time;
+            emitted += 1;
+        }
+        if emitted == MAX_USERCMDS_PER_FRAME
+            && target_server_time.wrapping_sub(last) > MAX_TICK_CATCHUP_MS
+        {
+            self.last_server_time = Some(target_server_time);
+        }
+        emitted
     }
 }
 
@@ -158,6 +262,39 @@ pub fn create_new_usercmd(
         }
         None => NewUserCmd::None,
     }
+}
+
+/// Decoupled `CL_CreateNewCommands`: queues fixed-interval usercmds spaced by `tick_interval_ms`
+/// (`1000 / com_maxfps`) onto `net` and invokes `on_predicted` for each predicted usercmd.
+///
+/// While primed before the first active snapshot (`cg_time.is_none()`), behaves identically to
+/// [`create_new_usercmd`] (emitting one unpredicted usercmd so the server enters us into the
+/// world). Returns the number of usercmds queued onto `net`.
+pub fn create_new_usercmds_with_interval(
+    net: &mut NetClient,
+    pacing: &mut UserCmdPacing,
+    cgame_running: bool,
+    cg_time: Option<i32>,
+    tick_interval_ms: i32,
+    build: impl FnOnce(i32) -> UserCmd,
+    mut on_predicted: impl FnMut(UserCmd),
+) -> usize {
+    if !cgame_running {
+        return 0;
+    }
+    let Some(server_time) = cg_time.or_else(|| net.usercmd_server_time()) else {
+        return 0;
+    };
+    let mut cmd = build(server_time);
+    cmd.server_time = server_time;
+    if cg_time.is_none() {
+        net.push_usercmd(cmd);
+        return 1;
+    }
+    pacing.emit_fixed_interval(server_time, tick_interval_ms, cmd, |tick_cmd| {
+        net.push_usercmd(tick_cmd);
+        on_predicted(tick_cmd);
+    })
 }
 
 /// `CL_ReadyToSendPacket`: whether a client packet may be sent this frame.
@@ -292,6 +429,42 @@ mod tests {
             .filter(|i| pacing.next(cmd(5_000 + i / 100, 0)).is_some())
             .count();
         assert_eq!(pushed, 10);
+    }
+
+    #[test]
+    fn fixed_interval_decouples_usercmds_from_fast_and_slow_render_rates() {
+        // 300 FPS rendering (~3.33 ms/frame) with `com_maxfps 125` (8 ms tick):
+        // every emitted usercmd is spaced by exactly 8 ms and skipped-frame taps survive.
+        let mut pacing = UserCmdPacing::default();
+        let mut emitted = Vec::new();
+        for frame in 0..30 {
+            let t_ms = 1_000 + (frame * 10) / 3;
+            let mut cmd = UserCmd::default();
+            if frame == 1 {
+                cmd.up_move = 127; // 1-frame scroll-wheel jump on a skipped render frame
+                cmd.buttons = 1;
+            }
+            pacing.emit_fixed_interval(t_ms, 8, cmd, |c| emitted.push(c));
+        }
+        assert!(emitted.len() >= 10);
+        for w in emitted.windows(2) {
+            assert_eq!(w[1].server_time - w[0].server_time, 8);
+        }
+        assert_eq!(emitted[1].up_move, 127, "latched wheel jump reaches next tick");
+        assert_eq!(emitted[1].buttons, 1, "latched button reaches next tick");
+        assert_eq!(emitted[2].up_move, 0, "latched tap consumed once");
+
+        // 60 FPS rendering (16 ms/frame) with `com_maxfps 125` (8 ms tick):
+        // emits 2 exact 8 ms usercmds per slow render frame.
+        let mut slow = UserCmdPacing::default();
+        let mut slow_times = Vec::new();
+        for frame in 0..5 {
+            let t_ms = 2_000 + frame * 16;
+            slow.emit_fixed_interval(t_ms, 8, UserCmd::default(), |c| {
+                slow_times.push(c.server_time);
+            });
+        }
+        assert_eq!(slow_times, vec![2000, 2008, 2016, 2024, 2032, 2040, 2048, 2056, 2064]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use bitflags::bitflags;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
-use crate::clipmap::{ClipMap, TraceResult, conservative_model_world_bounds};
+use crate::clipmap::{ClipMap, ModelWorldBounds, TraceResult};
 use crate::contents::ENTITYNUM_NONE;
 use crate::game_profile::GameProfile;
 use crate::wet_move::{
@@ -998,6 +998,8 @@ impl CompositeWorld<'_> {
         let end_c = end + offset;
         let trace_mins = start_c.min(end_c) - half_ext - Vec3::splat(2.0);
         let trace_maxs = start_c.max(end_c) + half_ext + Vec3::splat(2.0);
+        let model_trace_mins = trace_mins - Vec3::splat(2.0);
+        let model_trace_maxs = trace_maxs + Vec3::splat(2.0);
 
         for entity in self.entities {
             let mut candidate = match *entity {
@@ -1040,47 +1042,35 @@ impl CompositeWorld<'_> {
                     origin,
                     angles_deg,
                 } => {
-                    match self.clipmap.model_bounds(model_idx) {
-                        Some((model_mins, model_maxs)) if model_mins.cmple(model_maxs).all() => {
-                            let (wmin, wmax) = conservative_model_world_bounds(
-                                model_mins, model_maxs, origin, angles_deg,
-                            );
-                            if trace_maxs.x < wmin.x - 2.0
-                                || trace_mins.x > wmax.x + 2.0
-                                || trace_maxs.y < wmin.y - 2.0
-                                || trace_mins.y > wmax.y + 2.0
-                                || trace_maxs.z < wmin.z - 2.0
-                                || trace_mins.z > wmax.z + 2.0
+                    match self
+                        .clipmap
+                        .model_conservative_world_bounds(model_idx, origin, angles_deg)
+                    {
+                        ModelWorldBounds::Bounds(wmin, wmax) => {
+                            if model_trace_maxs.x < wmin.x
+                                || model_trace_mins.x > wmax.x
+                                || model_trace_maxs.y < wmin.y
+                                || model_trace_mins.y > wmax.y
+                                || model_trace_maxs.z < wmin.z
+                                || model_trace_mins.z > wmax.z
                             {
                                 continue;
                             }
                         }
-                        None if model_idx > 0 => continue,
-                        _ => {}
+                        ModelWorldBounds::Missing => continue,
+                        ModelWorldBounds::Unbounded => {}
                     }
-                    let mut tr = if capsule {
-                        self.clipmap.transformed_capsule_trace(
-                            start,
-                            end,
-                            mins,
-                            maxs,
-                            model_idx,
-                            content_mask,
-                            origin,
-                            angles_deg,
-                        )
-                    } else {
-                        self.clipmap.transformed_box_trace(
-                            start,
-                            end,
-                            mins,
-                            maxs,
-                            model_idx,
-                            content_mask,
-                            origin,
-                            angles_deg,
-                        )
-                    };
+                    let mut tr = self.clipmap.transformed_trace_unchecked_bounds(
+                        start,
+                        end,
+                        mins,
+                        maxs,
+                        model_idx,
+                        content_mask,
+                        origin,
+                        angles_deg,
+                        capsule,
+                    );
                     if tr.fraction < 1.0 || tr.start_solid || tr.all_solid {
                         tr.entity_num = entity_num;
                     }
@@ -1120,6 +1110,11 @@ impl PmoveWorld for CompositeWorld<'_> {
 
     fn point_contents(&self, point: Vec3) -> u32 {
         let mut contents = self.clipmap.point_contents(point, 0);
+        if self.entities.is_empty() {
+            return contents;
+        }
+        let point_min = point - Vec3::splat(2.0);
+        let point_max = point + Vec3::splat(2.0);
         for entity in self.entities {
             match *entity {
                 DynamicEntityCollider::TempBox {
@@ -1150,27 +1145,29 @@ impl PmoveWorld for CompositeWorld<'_> {
                     angles_deg,
                     ..
                 } => {
-                    match self.clipmap.model_bounds(model_idx) {
-                        Some((model_mins, model_maxs)) if model_mins.cmple(model_maxs).all() => {
-                            let (wmin, wmax) = conservative_model_world_bounds(
-                                model_mins, model_maxs, origin, angles_deg,
-                            );
-                            if point.x < wmin.x - 2.0
-                                || point.x > wmax.x + 2.0
-                                || point.y < wmin.y - 2.0
-                                || point.y > wmax.y + 2.0
-                                || point.z < wmin.z - 2.0
-                                || point.z > wmax.z + 2.0
+                    match self
+                        .clipmap
+                        .model_conservative_world_bounds(model_idx, origin, angles_deg)
+                    {
+                        ModelWorldBounds::Bounds(wmin, wmax) => {
+                            if point_max.x < wmin.x
+                                || point_min.x > wmax.x
+                                || point_max.y < wmin.y
+                                || point_min.y > wmax.y
+                                || point_max.z < wmin.z
+                                || point_min.z > wmax.z
                             {
                                 continue;
                             }
                         }
-                        None if model_idx > 0 => continue,
-                        _ => {}
+                        ModelWorldBounds::Missing => continue,
+                        ModelWorldBounds::Unbounded => {}
                     }
                     contents |= self
                         .clipmap
-                        .transformed_point_contents(point, model_idx, origin, angles_deg);
+                        .transformed_point_contents_unchecked_bounds(
+                            point, model_idx, origin, angles_deg,
+                        );
                 }
             }
         }

@@ -830,10 +830,10 @@ impl IrcClient {
         }
     }
 
-    /// Drains thread events.
-    fn drain(&mut self) -> Vec<IrcEvent> {
+    /// Drains thread events without mutably borrowing `self`; returns `(events, disconnected)`.
+    fn poll_events(&self) -> (Vec<IrcEvent>, bool) {
         let Some(conn) = &self.connection else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let mut out = Vec::new();
         let mut closed = false;
@@ -849,11 +849,8 @@ impl IrcClient {
                 }
             }
         }
-        if closed || out.iter().any(|e| matches!(e, IrcEvent::Disconnected(_))) {
-            self.connection = None;
-            self.channel = None;
-        }
-        out
+        let disconnected = closed || out.iter().any(|e| matches!(e, IrcEvent::Disconnected(_)));
+        (out, disconnected)
     }
 }
 
@@ -990,8 +987,19 @@ fn pump_irc_system(
     mut console: ResMut<ConsoleState>,
     cvars: Res<CvarStore>,
 ) {
+    if !irc.is_connected() {
+        return;
+    }
+    let (events, disconnected) = irc.poll_events();
+    if events.is_empty() && !disconnected {
+        return;
+    }
+    if disconnected {
+        irc.connection = None;
+        irc.channel = None;
+    }
     let muted = irc_mode(&cvars.0) & IRCM_MUTE_CHANNEL != 0;
-    for ev in irc.drain() {
+    for ev in events {
         let line = match ev {
             IrcEvent::Line(text) => text,
             IrcEvent::Joined(channel) => {

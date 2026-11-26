@@ -83,6 +83,12 @@ struct OfflineSession {
 #[derive(Debug)]
 struct SpawnedPlayer {
     ps: PmovePlayerState,
+    /// Previous tick pose for smooth sub-tick interpolation when rendering faster than `com_maxfps`.
+    prev_origin: glam::Vec3,
+    prev_view_height: f32,
+    prev_leanf: f32,
+    /// Fractional accumulator (seconds) for decoupled fixed-step offline `pmove`.
+    tick_accum_secs: f32,
     bsp: Arc<BspMap>,
     clip: Arc<ClipMap>,
     /// The map's solid inline brush entities ([`offline_brush_colliders`]).
@@ -415,15 +421,31 @@ fn movement_sounds(player: &mut SpawnedPlayer, time: i32, sounds: &mut Vec<PlayS
 /// Camera transform at the player's eye (`CG_OffsetFirstPersonView`): `origin + viewheight`
 /// plus the step / landing offset `view_z`, rolled by `leanf / 2` and moved `leanf` along the
 /// rolled right vector.
-fn eye_transform(ps: &PmovePlayerState, view_z: f32) -> Transform {
-    let mut eye = ps.origin + glam::Vec3::new(0.0, 0.0, ps.view_height as f32 + view_z);
-    let mut angles = ps.view_angles;
-    if ps.leanf != 0.0 {
-        angles.z += ps.leanf / 2.0;
+fn eye_transform_interpolated(
+    origin: glam::Vec3,
+    view_height: f32,
+    leanf: f32,
+    mut angles: glam::Vec3,
+    view_z: f32,
+) -> Transform {
+    let mut eye = origin + glam::Vec3::new(0.0, 0.0, view_height + view_z);
+    if leanf != 0.0 {
+        angles.z += leanf / 2.0;
         let (_, right, _) = angle_vectors(angles);
-        eye += right * ps.leanf;
+        eye += right * leanf;
     }
     Transform::from_translation(et_to_bevy_pos(eye)).with_rotation(et_angles_to_bevy_quat(angles))
+}
+
+#[cfg(test)]
+fn eye_transform(ps: &PmovePlayerState, view_z: f32) -> Transform {
+    eye_transform_interpolated(
+        ps.origin,
+        ps.view_height as f32,
+        ps.leanf,
+        ps.view_angles,
+        view_z,
+    )
 }
 
 /// Whether something other than this module moved the camera (map load, scripted placement).
@@ -446,6 +468,7 @@ pub fn offline_pmove_system(
     collision: Option<Res<MapCollision>>,
     input: Res<InputState>,
     cvars: Option<Res<CvarStore>>,
+    real_time: Option<Res<Time<Real>>>,
     mut cameras: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
     // Optional: headless apps without the audio plugin.
     sound_writer: Option<ResMut<Messages<PlaySoundEvent>>>,
@@ -462,6 +485,7 @@ pub fn offline_pmove_system(
         offline.stop();
     }
 
+    let dt_secs = real_time.as_deref().map(Time::delta_secs);
     let held = drive_player(
         &mut offline,
         screen.as_deref().map(State::get),
@@ -469,6 +493,7 @@ pub fn offline_pmove_system(
         collision.as_deref(),
         &input,
         cvars.as_deref().map(|c| &c.0),
+        dt_secs,
         &mut cameras,
         &mut scratch,
     );
@@ -500,6 +525,7 @@ fn drive_player(
     collision: Option<&MapCollision>,
     input: &InputState,
     cvars: Option<&CvarRegistry>,
+    dt_secs: Option<f32>,
     cameras: &mut Query<'_, '_, (&mut Transform, &mut FreeCamController), With<Camera3d>>,
     sounds: &mut Vec<PlaySoundEvent>,
 ) -> bool {
@@ -559,8 +585,15 @@ fn drive_player(
             brushes = brushes.len(),
             "offline player spawned"
         );
+        let init_origin = ps.origin;
+        let init_vh = ps.view_height as f32;
+        let init_lean = ps.leanf;
         session.player = Some(SpawnedPlayer {
             ps,
+            prev_origin: init_origin,
+            prev_view_height: init_vh,
+            prev_leanf: init_lean,
+            tick_accum_secs: 0.0,
             bsp: Arc::clone(bsp),
             clip,
             brushes,
@@ -580,14 +613,63 @@ fn drive_player(
         let (origin, angles) = player_from_camera(&current, player.ps.view_height);
         player.ps.origin = origin;
         player.ps.velocity = glam::Vec3::ZERO;
+        player.prev_origin = origin;
+        player.prev_view_height = player.ps.view_height as f32;
+        player.prev_leanf = player.ps.leanf;
+        player.tick_accum_secs = 0.0;
         set_view_angles(&mut player.ps, angles, cmd.angles);
     }
 
+    let tick_msec = crate::input::pacing::tick_interval_msec(
+        cvars.and_then(|c| c.get_i32("com_maxfps")).unwrap_or(125),
+    );
+    let tick_secs = tick_msec as f32 / 1000.0;
     let paused = screen.is_some_and(|s| *s != UiScreen::InGame) || !input.capture_gameplay_input;
-    if paused {
+    let alpha = if paused {
         // Menus and the console pause the local game (`cl_paused`).
         player.ps.command_time = cmd.server_time;
+        player.prev_origin = player.ps.origin;
+        player.prev_view_height = player.ps.view_height as f32;
+        player.prev_leanf = player.ps.leanf;
+        player.tick_accum_secs = 0.0;
+        1.0
+    } else if let Some(dt) = dt_secs.filter(|&d| d.is_finite() && d > 0.0)
+        && tick_msec > 1
+    {
+        // Decoupled fixed-tick offline physics: step `pmove` in exact `tick_msec` increments
+        // (`com_maxfps`) and interpolate translation smoothly across intermediate render frames.
+        player.tick_accum_secs = (player.tick_accum_secs + dt).min(0.2);
+        let pmove_cfg = offline_pmove_config(cvars);
+        let mut steps = 0usize;
+        while player.tick_accum_secs >= tick_secs && steps < etgold_net::MAX_USERCMDS_PER_FRAME {
+            player.tick_accum_secs -= tick_secs;
+            player.prev_origin = player.ps.origin;
+            player.prev_view_height = player.ps.view_height as f32;
+            player.prev_leanf = player.ps.leanf;
+            let mut step_cmd = cmd;
+            step_cmd.weapon = player.ps.weapon;
+            step_cmd.server_time = player.ps.command_time.wrapping_add(tick_msec as i32);
+            let world = CompositeWorld {
+                clipmap: player.clip.as_ref(),
+                entities: &player.brushes,
+            };
+            let event_sequence = player.ps.event_sequence;
+            pmove(&mut player.ps, &step_cmd, &world, &pmove_cfg);
+            smooth_view_height(
+                &mut player.view,
+                &player.ps,
+                event_sequence,
+                step_cmd.server_time,
+            );
+            movement_sounds(player, step_cmd.server_time, sounds);
+            steps += 1;
+        }
+        (player.tick_accum_secs / tick_secs).clamp(0.0, 1.0)
     } else {
+        // Headless test without `Time<Real>` or `com_maxfps 0`: step directly on `cmd.server_time`.
+        player.prev_origin = player.ps.origin;
+        player.prev_view_height = player.ps.view_height as f32;
+        player.prev_leanf = player.ps.leanf;
         let mut cmd = cmd;
         cmd.weapon = player.ps.weapon;
         let world = CompositeWorld {
@@ -603,10 +685,32 @@ fn drive_player(
             cmd.server_time,
         );
         movement_sounds(player, cmd.server_time, sounds);
-    }
+        1.0
+    };
 
+    // Instantaneous 0 ms mouse look on every render frame; smooth sub-tick translation.
+    let render_origin = player.prev_origin.lerp(player.ps.origin, alpha);
+    let render_vh = player.prev_view_height
+        + (player.ps.view_height as f32 - player.prev_view_height) * alpha;
+    let render_lean = player.prev_leanf + (player.ps.leanf - player.prev_leanf) * alpha;
+    let render_angles = if paused {
+        player.ps.view_angles
+    } else {
+        let pitch_short = (etgold_net::angle2short(cmd.angles.x) as i32
+            + etgold_net::angle2short(player.ps.delta_angles.x) as i32) as i16;
+        let yaw_short = (etgold_net::angle2short(cmd.angles.y) as i32
+            + etgold_net::angle2short(player.ps.delta_angles.y) as i32) as i16;
+        let roll_short = (etgold_net::angle2short(cmd.angles.z) as i32
+            + etgold_net::angle2short(player.ps.delta_angles.z) as i32) as i16;
+        glam::Vec3::new(
+            etgold_net::short2angle(pitch_short.clamp(-16000, 16000)),
+            etgold_net::short2angle(yaw_short),
+            etgold_net::short2angle(roll_short),
+        )
+    };
     let view_z = player.view.step_and_land_offset(player.ps.command_time);
-    let eye = eye_transform(&player.ps, view_z);
+    let eye =
+        eye_transform_interpolated(render_origin, render_vh, render_lean, render_angles, view_z);
     for (mut transform, _) in cameras.iter_mut() {
         if transform.translation != eye.translation || transform.rotation != eye.rotation {
             transform.translation = eye.translation;

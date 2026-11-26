@@ -28,6 +28,90 @@ const DEFAULT_MINIMIZED_MSEC: u32 = 100;
 /// Sleep until this close to the target, then spin for sub-millisecond accuracy.
 const SPIN_MARGIN: Duration = Duration::from_micros(250);
 
+/// Fixed simulation / `usercmd` tick interval in milliseconds for `com_maxfps` (`1000 / com_maxfps`,
+/// at least `1 ms`).
+///
+/// Decoupled from the render loop: `com_maxfps 125` produces exact `8 ms` physics/usercmd steps
+/// (`com_maxfps 333` -> `3 ms`, `com_maxfps 0` -> `1 ms`) regardless of whether rendering runs at
+/// 60, 144, 240, or 500 FPS.
+#[must_use]
+pub fn tick_interval_msec(com_maxfps: i32) -> u32 {
+    if com_maxfps > 0 {
+        (1000 / com_maxfps.clamp(1, 1000) as u32).max(1)
+    } else {
+        1
+    }
+}
+
+/// Default unfocused render cap (60 FPS) when `r_maxfps` is `0` (unlimited) and
+/// `com_maxfpsUnfocused` is `-1` (auto), so an unfocused window doesn't spin the GPU flat out.
+const DEFAULT_UNFOCUSED_RENDER_FPS: u64 = 60;
+
+/// Target render frame interval in microseconds (`0` = uncapped / paced only by VSync).
+///
+/// Uses `r_maxfps` for the render loop (decoupled from `com_maxfps` physics/usercmd ticks),
+/// `com_maxfpsUnfocused` when unfocused, and `com_maxfpsMinimized` when minimized/occluded.
+/// When VSync is enabled and the fastest monitor refreshes at or slower than the target cap,
+/// returns `0` so the swapchain paces directly without a competing CPU sleep.
+#[must_use]
+pub fn render_target_interval_us(
+    r_maxfps: i32,
+    maxfps_unfocused: i32,
+    maxfps_minimized: i32,
+    focused: bool,
+    minimized: bool,
+    present_mode: PresentMode,
+    refresh_millihertz: Option<u32>,
+) -> u64 {
+    let us_for_fps = |fps: i32| 1_000_000u64 / u64::from(fps.clamp(1, 2000) as u32);
+    let mut target_us = if minimized {
+        match maxfps_minimized {
+            v if v < 0 => u64::from(DEFAULT_MINIMIZED_MSEC) * 1000,
+            v if v > 0 => us_for_fps(v),
+            _ => {
+                if r_maxfps > 0 {
+                    us_for_fps(r_maxfps)
+                } else {
+                    0
+                }
+            }
+        }
+    } else if !focused {
+        match maxfps_unfocused {
+            v if v < 0 => {
+                if r_maxfps > 1 {
+                    us_for_fps(r_maxfps / 2)
+                } else {
+                    1_000_000 / DEFAULT_UNFOCUSED_RENDER_FPS
+                }
+            }
+            v if v > 0 => us_for_fps(v),
+            _ => {
+                if r_maxfps > 0 {
+                    us_for_fps(r_maxfps)
+                } else {
+                    0
+                }
+            }
+        }
+    } else if r_maxfps > 0 {
+        us_for_fps(r_maxfps)
+    } else {
+        0
+    };
+
+    if target_us > 0
+        && let Some(mhz) = refresh_millihertz.filter(|&m| m > 0)
+        && is_vsync(present_mode)
+    {
+        let refresh_period_us = 1_000_000_000 / u64::from(mhz);
+        if refresh_period_us >= target_us {
+            target_us = 0;
+        }
+    }
+    target_us
+}
+
 /// Minimum frame msec for the current window state (`Com_Frame` `minMsec`), at least `1`.
 ///
 /// `maxfps <= 0` is uncapped up to ET's 1 msec floor (`minMsec = 1`), so usercmd `serverTime`
@@ -171,11 +255,11 @@ pub struct FramePacer {
 enum RenderPaceRequest {
     /// Video capture owns `TimeUpdateStrategy`; nap through its backpressure stall only.
     VideoStall(Duration),
-    /// Wait until `frame_start + min_msec` on whole-msec boundaries from `origin`.
+    /// Wait until `frame_start + target_us` (`0` = uncapped, no sleep and native `Time<Real>`).
     Pace {
         origin: Instant,
         frame_start: Instant,
-        min_msec: u32,
+        target_us: u64,
         spin_margin: Duration,
     },
 }
@@ -187,9 +271,11 @@ struct RenderPaceResult {
     release: Instant,
     release_ms: u64,
     frame_msec: u32,
+    frame_secs: f32,
     min_msec: u32,
     work_ms: f32,
     wait_ms: f32,
+    paced: bool,
 }
 
 #[derive(Debug, Default)]
@@ -269,22 +355,22 @@ fn cvar_i32(cvars: Option<&CvarStore>, name: &str, default: i32) -> i32 {
     cvars.and_then(|c| c.0.get_i32(name)).unwrap_or(default)
 }
 
-/// Runs the whole-millisecond sleep/spin loop and returns the release timestamp and timings.
+/// Runs the sub-millisecond render sleep/spin loop (no-op when `target_us == 0`) and returns
+/// timing measurements.
 fn run_pace_wait(
     origin: Instant,
     frame_start: Instant,
-    min_msec: u32,
+    target_us: u64,
     spin_margin: Duration,
 ) -> RenderPaceResult {
     let ms_since = |instant: Instant| instant.saturating_duration_since(origin).as_millis() as u64;
     let work_start = Instant::now();
-    let mut limiter = FrameLimiter::starting_at(ms_since(frame_start));
 
-    if let Some(target_ms) = limiter.target_ms(min_msec) {
-        let target = origin + Duration::from_millis(target_ms);
+    if target_us > 0 {
+        let target = frame_start + Duration::from_micros(target_us);
         loop {
             let now = Instant::now();
-            if ms_since(now) >= target_ms {
+            if now >= target {
                 break;
             }
             let remaining = target.saturating_duration_since(now);
@@ -299,7 +385,9 @@ fn run_pace_wait(
 
     let release = Instant::now();
     let release_ms = ms_since(release);
-    let frame_msec = limiter.release(release_ms);
+    let elapsed = release.saturating_duration_since(frame_start);
+    let frame_secs = elapsed.as_secs_f32();
+    let frame_msec = elapsed.as_millis().min(u128::from(u32::MAX)) as u32;
     let work_ms = work_start
         .saturating_duration_since(frame_start)
         .as_secs_f32()
@@ -310,9 +398,11 @@ fn run_pace_wait(
         release,
         release_ms,
         frame_msec,
-        min_msec,
+        frame_secs,
+        min_msec: (target_us / 1000) as u32,
         work_ms,
         wait_ms,
+        paced: target_us > 0,
     }
 }
 
@@ -326,10 +416,15 @@ fn record_pace_result(
     console: Option<&mut ConsoleState>,
 ) {
     pacer.limiter = FrameLimiter::starting_at(res.release_ms);
-    *strategy = TimeUpdateStrategy::ManualInstant(res.release);
+    if res.paced {
+        *strategy = TimeUpdateStrategy::ManualInstant(res.release);
+    } else if matches!(*strategy, TimeUpdateStrategy::ManualInstant(_)) {
+        // Uncapped decoupled rendering uses Bevy's native sub-microsecond clock directly.
+        *strategy = TimeUpdateStrategy::Automatic;
+    }
 
-    let fps = if res.frame_msec > 0 {
-        1000.0 / res.frame_msec as f32
+    let fps = if res.frame_secs > 1e-6 {
+        1.0 / res.frame_secs
     } else {
         pacer.timings.fps
     };
@@ -401,14 +496,12 @@ fn build_pace_request(
         .iter()
         .filter_map(|m| m.refresh_rate_millihertz)
         .max();
-    let min_msec = limiter_msec(
-        min_frame_msec(
-            cvar_i32(cvars, "com_maxfps", 125),
-            cvar_i32(cvars, "com_maxfpsUnfocused", -1),
-            cvar_i32(cvars, "com_maxfpsMinimized", -1),
-            focused,
-            pacer.minimized || zero_size,
-        ),
+    let target_us = render_target_interval_us(
+        cvar_i32(cvars, "r_maxfps", 0),
+        cvar_i32(cvars, "com_maxfpsUnfocused", -1),
+        cvar_i32(cvars, "com_maxfpsMinimized", -1),
+        focused,
+        pacer.minimized || zero_size,
         present_mode,
         refresh_millihertz,
     );
@@ -422,7 +515,7 @@ fn build_pace_request(
     Some(RenderPaceRequest::Pace {
         origin,
         frame_start,
-        min_msec,
+        target_us,
         spin_margin,
     })
 }
@@ -510,10 +603,10 @@ fn render_frame_limiter_system(bridge: Res<RenderPaceBridge>) {
         RenderPaceRequest::Pace {
             origin,
             frame_start,
-            min_msec,
+            target_us,
             spin_margin,
         } => {
-            let res = run_pace_wait(origin, frame_start, min_msec, spin_margin);
+            let res = run_pace_wait(origin, frame_start, target_us, spin_margin);
             bridge
                 .0
                 .lock()
@@ -561,10 +654,10 @@ fn frame_limiter_system(
         RenderPaceRequest::Pace {
             origin,
             frame_start,
-            min_msec,
+            target_us,
             spin_margin,
         } => {
-            let res = run_pace_wait(origin, frame_start, min_msec, spin_margin);
+            let res = run_pace_wait(origin, frame_start, target_us, spin_margin);
             record_pace_result(
                 res,
                 cvars.as_deref(),
@@ -708,5 +801,42 @@ mod tests {
         assert_eq!(present_mode_for_swap_interval(1), PresentMode::Fifo);
         assert_eq!(present_mode_for_swap_interval(2), PresentMode::Fifo);
         assert_eq!(present_mode_for_swap_interval(-1), PresentMode::AutoVsync);
+    }
+
+    #[test]
+    fn decoupled_render_pacing_and_tick_interval() {
+        assert_eq!(tick_interval_msec(125), 8);
+        assert_eq!(tick_interval_msec(333), 3);
+        assert_eq!(tick_interval_msec(0), 1);
+
+        // Focused uncapped (`r_maxfps 0`): 0 us target (no CPU sleep / no 1 ms quantization).
+        assert_eq!(
+            render_target_interval_us(0, -1, -1, true, false, PresentMode::AutoNoVsync, None),
+            0
+        );
+        // Focused capped at 240 FPS: exact microsecond interval (~4166 us).
+        assert_eq!(
+            render_target_interval_us(240, -1, -1, true, false, PresentMode::AutoNoVsync, None),
+            4_166
+        );
+        // VSync at 60 Hz skips CPU sleep when `r_maxfps 144` is faster than refresh.
+        assert_eq!(
+            render_target_interval_us(144, -1, -1, true, false, PresentMode::Fifo, Some(60_000)),
+            0
+        );
+        // Unfocused with `r_maxfps 0` and `com_maxfpsUnfocused -1` defaults to 60 FPS; `0` stays uncapped.
+        assert_eq!(
+            render_target_interval_us(0, -1, -1, false, false, PresentMode::AutoNoVsync, None),
+            16_666
+        );
+        assert_eq!(
+            render_target_interval_us(0, 0, -1, false, false, PresentMode::AutoNoVsync, None),
+            0
+        );
+        // Minimized defaults to 10 FPS (100_000 us).
+        assert_eq!(
+            render_target_interval_us(0, -1, -1, false, true, PresentMode::AutoNoVsync, None),
+            100_000
+        );
     }
 }

@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use crate::render::SkyPortalCamera;
 use crate::render::lighting::f32_to_f16_bits;
 use crate::render::occlusion::WorldViewOcclusion;
-use crate::vfx::et_pos_to_bevy;
 use crate::vfx::particles::VfxQuality;
+use crate::vfx::{HanabiTextureBindGeneration, et_pos_to_bevy};
 
 /// Default horizontal cell size (world units) for [`SkyCeilingMap`].
 pub const DEFAULT_SKY_CELL_SIZE: f32 = 32.0;
@@ -876,8 +876,8 @@ impl RainStreakRenderModifier {
     {
         let rain_across = max(0.0, 1.0 - abs(uv.y * 2.0 - 1.0));
         let rain_width = rain_across * rain_across;
-        let rain_length = smoothstep(0.0, 0.72, uv.x) * smoothstep(1.0, 0.84, uv.x);
-        let rain_core = pow(rain_across, 4.0) * smoothstep(0.45, 0.92, uv.x);
+        let rain_length = smoothstep(0.0, 0.72, uv.x) * (1.0 - smoothstep(0.84, 1.0, uv.x));
+        let rain_core = rain_width * rain_width * smoothstep(0.45, 0.92, uv.x);
         let rain_alpha = color.a * rain_width * rain_length;
         if (rain_alpha < 0.004) {
             discard;
@@ -946,16 +946,22 @@ impl RenderModifier for RainStreakRenderModifier {
     }
 }
 
-/// Encodes `ceiling` into a 2D `Rgba16Float` image (`R = ceiling_y`, `G = 1` valid / `0` open)
-/// plus `(origin_x, origin_z, inv_world_width, inv_world_depth)` bounds for GPU clipping.
-/// Falls back to a 1x1 open-sky (`G = 0`) texture when `ceiling` is empty.
+/// Fixed side length of the persistent GPU ceiling heightfield texture (`256x256` `Rgba16Float`)
+/// so map-change updates via `Assets<Image>::get_mut` preserve the exact `TextureDescriptor` and
+/// Bevy's `GpuImage::prepare_asset` writes pixels in-place without recreating the `Texture` /
+/// `TextureView` cached in `bevy_hanabi`'s `@group(2)` bind groups (#352).
+const WEATHER_CEILING_TEX_SIZE: u32 = 256;
+
+/// Encodes `ceiling` into a fixed-size `256x256` 2D `Rgba16Float` image (`R = ceiling_y`,
+/// `G = 1` valid / `0` open) plus `(origin_x, origin_z, inv_world_width, inv_world_depth)` bounds
+/// for GPU clipping. Fills an open-sky (`G = 0`) texture when `ceiling` is empty.
 #[must_use]
 pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
-    let make_image = |width: u32, height: u32, bytes: Vec<u8>| {
+    let make_image = |bytes: Vec<u8>| {
         let mut image = Image::new(
             Extent3d {
-                width,
-                height,
+                width: WEATHER_CEILING_TEX_SIZE,
+                height: WEATHER_CEILING_TEX_SIZE,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
@@ -976,38 +982,60 @@ pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
         image
     };
 
+    let tex_side = WEATHER_CEILING_TEX_SIZE as usize;
     let zero_f16 = f32_to_f16_bits(0.0).to_le_bytes();
     let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
+    let mut bytes = Vec::with_capacity(tex_side * tex_side * 8);
 
     if let Some((width, depth, origin_x, origin_z, cell_size, heights)) = ceiling.raw_grid()
+        && width > 0
+        && depth > 0
         && heights.iter().any(|h| h.is_finite())
     {
-        let mut bytes = Vec::with_capacity(width * depth * 8);
-        for &h in heights {
-            if h.is_finite() {
-                bytes.extend_from_slice(
-                    &f32_to_f16_bits(h.clamp(-60_000.0, 60_000.0)).to_le_bytes(),
-                );
+        for ty in 0..tex_side {
+            let gy0 = (ty * depth) / tex_side;
+            let gy1 = (((ty + 1) * depth) / tex_side).max(gy0 + 1).min(depth);
+            for tx in 0..tex_side {
+                let gx0 = (tx * width) / tex_side;
+                let gx1 = (((tx + 1) * width) / tex_side).max(gx0 + 1).min(width);
+                // Conservative max height over the source cells mapped to this texel so
+                // raindrops never leak through roofs on maps wider than 256 cells.
+                let mut best_h = f32::NEG_INFINITY;
+                for gy in gy0..gy1 {
+                    let row = gy * width;
+                    for gx in gx0..gx1 {
+                        let h = heights[row + gx];
+                        if h.is_finite() && h > best_h {
+                            best_h = h;
+                        }
+                    }
+                }
+                if best_h.is_finite() {
+                    bytes.extend_from_slice(
+                        &f32_to_f16_bits(best_h.clamp(-60_000.0, 60_000.0)).to_le_bytes(),
+                    );
+                    bytes.extend_from_slice(&one_f16);
+                } else {
+                    bytes.extend_from_slice(&zero_f16);
+                    bytes.extend_from_slice(&zero_f16);
+                }
+                bytes.extend_from_slice(&zero_f16);
                 bytes.extend_from_slice(&one_f16);
-            } else {
-                bytes.extend_from_slice(&zero_f16);
-                bytes.extend_from_slice(&zero_f16);
             }
-            bytes.extend_from_slice(&zero_f16);
-            bytes.extend_from_slice(&one_f16);
         }
         let world_w = (width as f32 * cell_size).max(1.0);
         let world_d = (depth as f32 * cell_size).max(1.0);
         let bounds = Vec4::new(origin_x, origin_z, 1.0 / world_w, 1.0 / world_d);
-        return (make_image(width as u32, depth as u32, bytes), bounds);
+        return (make_image(bytes), bounds);
     }
 
-    let mut fallback = Vec::with_capacity(8);
-    fallback.extend_from_slice(&zero_f16);
-    fallback.extend_from_slice(&zero_f16);
-    fallback.extend_from_slice(&zero_f16);
-    fallback.extend_from_slice(&one_f16);
-    (make_image(1, 1, fallback), Vec4::ZERO)
+    for _ in 0..(tex_side * tex_side) {
+        bytes.extend_from_slice(&zero_f16);
+        bytes.extend_from_slice(&zero_f16);
+        bytes.extend_from_slice(&zero_f16);
+        bytes.extend_from_slice(&one_f16);
+    }
+    (make_image(bytes), Vec4::ZERO)
 }
 
 /// Cached GPU texture state for [`SkyCeilingMap`] inside [`tick_weather_particles`].
@@ -1318,6 +1346,7 @@ pub fn tick_weather_particles(
     ceiling: Res<SkyCeilingMap>,
     assets: Option<Res<WeatherAssets>>,
     mut images: Option<ResMut<Assets<Image>>>,
+    mut bind_gen: Option<ResMut<HanabiTextureBindGeneration>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
         (
@@ -1369,15 +1398,31 @@ pub fn tick_weather_particles(
         return;
     }
 
-    // Keep the GPU ceiling heightfield texture synchronized whenever SkyCeilingMap loads/changes.
+    // Keep the persistent GPU ceiling heightfield texture synchronized in-place whenever
+    // SkyCeilingMap loads/changes so Hanabi's cached bind group never dangles on a replaced
+    // Handle<Image> (#352).
     let dims = ceiling.dimensions();
     if let Some(images) = images.as_deref_mut()
         && (ceiling_gpu.image.is_none() || ceiling_gpu.dims != dims || ceiling.is_changed())
     {
         let (img, bounds) = build_weather_ceiling_texture(&ceiling);
-        ceiling_gpu.image = Some(images.add(img));
+        match ceiling_gpu.image.as_ref() {
+            Some(handle) => {
+                if let Some(mut slot) = images.get_mut(handle) {
+                    *slot = img;
+                } else {
+                    ceiling_gpu.image = Some(images.add(img));
+                }
+            }
+            None => {
+                ceiling_gpu.image = Some(images.add(img));
+            }
+        }
         ceiling_gpu.bounds = bounds;
         ceiling_gpu.dims = dims;
+        if let Some(bind_gen) = bind_gen.as_deref_mut() {
+            bind_gen.bump();
+        }
     }
 
     let viewer = cameras
@@ -1971,7 +2016,10 @@ mod tests {
         assert!(clip_wgsl.contains("textureLoad(material_texture_0"));
         assert!(clip_wgsl.contains("wc_sample.r + 18.00"));
         assert!(clip_wgsl.contains("is_alive = false;"));
-        assert!(RainStreakRenderModifier::fragment_code().contains("rain_length"));
+        let rain_frag = RainStreakRenderModifier::fragment_code();
+        assert!(rain_frag.contains("rain_length"));
+        assert!(!rain_frag.contains("smoothstep(1.0, 0.84"));
+        assert!(!rain_frag.contains("pow("));
 
         // Switching to WeatherKind::None despawns the GPU emitter cleanly.
         app.world_mut()

@@ -76,8 +76,8 @@ pub use msg::{
 };
 pub use netchan::{
     CL_DECODE_START, CL_ENCODE_START, FRAGMENT_BIT, FRAGMENT_SIZE, FRGMNT_BIT, MAX_PACKETLEN,
-    NetSource, Netchan, NetchanPacket, netchan_decode, netchan_decode_from_header, netchan_encode,
-    netchan_encode_from_header,
+    NetSource, Netchan, NetchanHeader, NetchanPacket, netchan_decode, netchan_decode_from_header,
+    netchan_encode, netchan_encode_from_header,
 };
 pub use netsim::PacketSimulator;
 pub use oob::{
@@ -90,9 +90,9 @@ pub use oob::{
     parse_oob_packet, parse_server_list, parse_status_response,
 };
 pub use pacing::{
-    DEFAULT_MAX_PACKETS, MAX_MAX_PACKETS, MIN_MAX_PACKETS, NewUserCmd,
-    PRE_GAMESTATE_PACKET_INTERVAL_MS, UserCmdPacing, create_new_usercmd, is_lan_address,
-    ready_to_send_packet, send_packet_if_ready,
+    DEFAULT_MAX_PACKETS, MAX_MAX_PACKETS, MAX_USERCMDS_PER_FRAME, MIN_MAX_PACKETS, NewUserCmd,
+    PRE_GAMESTATE_PACKET_INTERVAL_MS, UserCmdPacing, create_new_usercmd,
+    create_new_usercmds_with_interval, is_lan_address, ready_to_send_packet, send_packet_if_ready,
 };
 pub use protocol::{
     ANIM_BITS, CMD_BACKUP, CMD_MASK, ClcOp, ENTITY_STATE_FIELDS, ENTITYNUM_NONE, EntityState,

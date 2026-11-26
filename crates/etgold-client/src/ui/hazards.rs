@@ -269,7 +269,7 @@ impl EnvIcon {
 
 /// Entity fields `CG_GetCompassIcon` looks at.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct EnvEntity {
+pub struct EnvEntity<'a> {
     /// `eType`.
     pub e_type: i32,
     /// `eFlags`.
@@ -287,7 +287,7 @@ pub struct EnvEntity {
     /// `powerups` (players).
     pub powerups: i32,
     /// Player's active voice sprite shader.
-    pub voice_sprite: Option<String>,
+    pub voice_sprite: Option<&'a str>,
     /// Main objective of its team (`CS_MAIN_*_OBJECTIVE` / oid spawnflags; not yet exposed).
     pub primary: bool,
 }
@@ -296,7 +296,11 @@ pub struct EnvEntity {
 /// flags & 2, flags & 1, drawDynamic = false)`, plus spotted landmines / armed dynamite under the
 /// secondary bit (ETGold, #83).
 #[must_use]
-pub fn env_awareness_icon(ent: &EnvEntity, viewer: &SpriteViewer, flags: i32) -> Option<EnvIcon> {
+pub fn env_awareness_icon(
+    ent: &EnvEntity<'_>,
+    viewer: &SpriteViewer,
+    flags: i32,
+) -> Option<EnvIcon> {
     let primary = flags & ENV_PRIMARY != 0;
     let secondary = flags & ENV_SECONDARY != 0;
     let class = viewer.class;
@@ -317,7 +321,7 @@ pub fn env_awareness_icon(ent: &EnvEntity, viewer: &SpriteViewer, flags: i32) ->
             if ent.e_flags & EF_DEAD != 0 {
                 return None;
             }
-            let voice = ent.voice_sprite.as_deref()?;
+            let voice = ent.voice_sprite?;
             let wanted = (class == Some(PlayerClass::Medic)
                 && voice.eq_ignore_ascii_case(VOICE_MEDIC_SHADER))
                 || (class == Some(PlayerClass::FieldOps)
@@ -460,6 +464,7 @@ pub fn render_env_awareness_system(
     mut images: ResMut<Assets<Image>>,
     mut ui_images: ResMut<UiVfsImages>,
     mut resolved_textures: Local<Vec<Option<egui::TextureId>>>,
+    mut found: Local<Vec<(EnvIcon, GVec3, f32)>>,
 ) {
     if *screen.get() != UiScreen::InGame || !frame.active {
         return;
@@ -479,7 +484,7 @@ pub fn render_env_awareness_system(
     }
     let now = time.elapsed_secs_f64();
 
-    let mut found = Vec::new();
+    found.clear();
     for ent in cg.interpolated_entities() {
         if ent.e_type == et::PLAYER && ent.client_num == frame.local_client_num {
             continue;
@@ -508,7 +513,7 @@ pub fn render_env_awareness_system(
             frame: ent.state.frame,
             powerups: ent.state.powerups,
             voice_sprite: is_player
-                .then(|| voice.active(ent.client_num, now).map(str::to_owned))
+                .then(|| voice.active(ent.client_num, now))
                 .flatten(),
             primary: false,
         };
@@ -527,7 +532,7 @@ pub fn render_env_awareness_system(
         icons.images.clear();
     }
     resolved_textures.clear();
-    for (icon, ..) in &found {
+    for (icon, ..) in found.iter() {
         let shader = icon.shader();
         let cached = if let Some(entry) = icons.images.get(shader) {
             entry.as_ref()
@@ -794,7 +799,7 @@ mod tests {
         let call = EnvEntity {
             e_type: et::PLAYER,
             team: Team::Allies,
-            voice_sprite: Some(VOICE_MEDIC_SHADER.to_owned()),
+            voice_sprite: Some(VOICE_MEDIC_SHADER),
             ..default()
         };
         assert_eq!(

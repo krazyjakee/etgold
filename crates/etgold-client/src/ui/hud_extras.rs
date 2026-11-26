@@ -534,9 +534,19 @@ impl MortarTracker {
         client: i32,
         team: i32,
     ) {
+        let _ = self.scan_snapshot_inner(snap, profile, client, team);
+    }
+
+    fn scan_snapshot_inner(
+        &mut self,
+        snap: &Snapshot,
+        profile: ProtocolProfile,
+        client: i32,
+        team: i32,
+    ) -> bool {
         let key = (snap.server_time, snap.message_num);
         if self.last_snap == Some(key) {
-            return;
+            return false;
         }
         self.last_snap = Some(key);
         let events_base = et_events_base(profile);
@@ -544,6 +554,7 @@ impl MortarTracker {
             let raw = e_type - events_base;
             (raw > 0).then(|| EntityEvent::from_raw_for_profile(raw, profile))
         };
+        let mut changed = false;
         let mut seen = Vec::new();
         for e in &snap.entities {
             match profile_event(e.e_type) {
@@ -553,7 +564,9 @@ impl MortarTracker {
                     seen.push(e.number);
                     if !self.prev_impacts.contains(&e.number) {
                         let out = ev == EntityEvent::MortarMiss && e.density != 0;
+                        let prev_time = self.impact_time;
                         self.impact(e.pos.tr_base, out, self.now_ms);
+                        changed |= self.impact_time != prev_time || self.impact_time >= 0;
                     }
                 }
                 _ => {}
@@ -566,10 +579,15 @@ impl MortarTracker {
                     .ok()
                     .and_then(|c| self.requests.get_mut(c))
             {
-                *slot = (e.pos.tr_base, self.now_ms);
+                let next = (e.pos.tr_base, self.now_ms);
+                if *slot != next {
+                    *slot = next;
+                    changed = true;
+                }
             }
         }
         self.prev_impacts = seen;
+        changed
     }
 
     /// Checks the playerstate event ring for a new fire event of the followed player.
@@ -683,6 +701,32 @@ pub struct HudExtrasState {
     pub clip_fraction: Option<f32>,
 }
 
+impl HudExtrasState {
+    fn reset_in_place(&mut self, player_hud: bool) {
+        self.player_hud = player_hud;
+        self.charge = ChargeBar::default();
+        self.skills = None;
+        self.rank_text.clear();
+        self.sprint_text.clear();
+        self.breath_text.clear();
+        self.charge_text.clear();
+        self.hint_text.clear();
+        self.clip_fraction = None;
+    }
+
+    fn copy_from(&mut self, src: &Self) {
+        self.player_hud = src.player_hud;
+        self.charge = src.charge;
+        self.skills = src.skills;
+        self.rank_text.clone_from(&src.rank_text);
+        self.sprint_text.clone_from(&src.sprint_text);
+        self.breath_text.clone_from(&src.breath_text);
+        self.charge_text.clone_from(&src.charge_text);
+        self.hint_text.clone_from(&src.hint_text);
+        self.clip_fraction = src.clip_fraction;
+    }
+}
+
 /// Team index into `CS_CHARGETIMES` (`[Axis, Allies]`).
 fn team_slot(team: i32) -> Option<usize> {
     match team {
@@ -740,6 +784,7 @@ fn update_hud_extras_state_system(
     mut mortar: ResMut<MortarTracker>,
     mut banner: ResMut<BannerPrint>,
     mut was_live: Local<bool>,
+    mut next: Local<HudExtrasState>,
 ) {
     let now_real = time.elapsed_secs_f64() * 1000.0;
     let (Some(frame), Some(session)) = (frame, session) else {
@@ -799,34 +844,70 @@ fn update_hud_extras_state_system(
     let shoutcaster = gs.cast.is_shoutcaster(gs.local_client_num);
     let player_hud = team_slot(team).is_some() && stat(STAT_HEALTH) > 0 && !shoutcaster;
 
-    // Mortar memory (avoid mutably borrowing `MortarTracker` when unchanged).
-    let mortar_active = is_set_mortar(pred.weapon) || mortar.mounted_angles.is_some();
-    if mortar_active || mortar.now_ms != now {
-        mortar.now_ms = now;
-        if mortar.origin != pred.origin {
-            mortar.origin = pred.origin;
-        }
-        mortar.weapon_changed(ps.weapon);
-        let profile = cg.events.profile();
-        mortar.scan_player_events(ps, profile, (pred.viewangles.x, pred.viewangles.y));
-        mortar.scan_snapshot(snap, profile, ps.client_num, team);
-        let next_mounted = is_set_mortar(pred.weapon).then(|| {
-            let a = cg
-                .prediction
-                .predicted_pmove_state()
-                .ext
-                .mounted_weapon_angles;
-            (a.x, a.y)
-        });
-        if mortar.mounted_angles != next_mounted {
-            mortar.mounted_angles = next_mounted;
+    // Mortar memory: update `now_ms` via `bypass_change_detection()` and skip `scan_snapshot`
+    // while the followed/local player does not own or have a mortar deployed.
+    let set_mortar = is_set_mortar(pred.weapon);
+    let has_mortar = set_mortar
+        || is_set_mortar(ps.weapon)
+        || owns_weapon(ps.weapons, WeaponId::Mortar.as_i32())
+        || owns_weapon(ps.weapons, WeaponId::Mortar2.as_i32())
+        || owns_weapon(ps.weapons, WeaponId::MortarSet.as_i32())
+        || owns_weapon(ps.weapons, WeaponId::Mortar2Set.as_i32());
+    let mortar_active =
+        has_mortar || mortar.mounted_angles.is_some() || is_set_mortar(mortar.weapon);
+    let mut mortar_changed = false;
+    {
+        let m = mortar.bypass_change_detection();
+        m.now_ms = now;
+        if mortar_active {
+            let prev_impact_time = m.impact_time;
+            let prev_impact_pos = m.impact_pos;
+            let prev_impact_oom = m.impact_out_of_map;
+            let prev_fire_angles = m.fire_angles;
+            let prev_fired_time = m.fired_time;
+            let prev_last_fired = m.last_fired_weapon;
+            let prev_weapon = m.weapon;
+            let prev_mounted = m.mounted_angles;
+            let prev_origin = m.origin;
+
+            if m.origin != pred.origin {
+                m.origin = pred.origin;
+            }
+            m.weapon_changed(ps.weapon);
+            let profile = cg.events.profile();
+            m.scan_player_events(ps, profile, (pred.viewangles.x, pred.viewangles.y));
+            let snap_updated = m.scan_snapshot_inner(snap, profile, ps.client_num, team);
+            let next_mounted = set_mortar.then(|| {
+                let a = cg
+                    .prediction
+                    .predicted_pmove_state()
+                    .ext
+                    .mounted_weapon_angles;
+                (a.x, a.y)
+            });
+            if m.mounted_angles != next_mounted {
+                m.mounted_angles = next_mounted;
+            }
+            mortar_changed = snap_updated
+                || m.impact_time != prev_impact_time
+                || m.impact_pos != prev_impact_pos
+                || m.impact_out_of_map != prev_impact_oom
+                || m.fire_angles != prev_fire_angles
+                || m.fired_time != prev_fired_time
+                || m.last_fired_weapon != prev_last_fired
+                || m.weapon != prev_weapon
+                || m.mounted_angles != prev_mounted
+                || (set_mortar && m.origin != prev_origin);
+        } else {
+            m.last_event_sequence = Some((ps.client_num, ps.event_sequence));
         }
     }
+    if mortar_changed {
+        mortar.set_changed();
+    }
 
-    let mut next = HudExtrasState {
-        player_hud,
-        ..HudExtrasState::default()
-    };
+    let next = &mut *next;
+    next.reset_in_place(player_hud);
     if player_hud {
         let ps_class = CgClass::from_i32(stat(STAT_PLAYER_CLASS)).unwrap_or_default();
         let info_class = info.map_or(ps_class, |p| p.class);
@@ -901,8 +982,8 @@ fn update_hud_extras_state_system(
         }
         next.clip_fraction = clip_fraction(ps);
     }
-    if *state != next {
-        *state = next;
+    if *state != *next {
+        state.copy_from(next);
     }
 }
 

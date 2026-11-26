@@ -38,6 +38,15 @@ pub enum NetSource {
     Server,
 }
 
+/// Header metadata for a complete, reassembled payload delivered by [`Netchan::process_into`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetchanHeader {
+    /// Sequence number (with [`FRGMNT_BIT`] stripped).
+    pub sequence: i32,
+    /// Number of dropped sequence numbers preceding this packet.
+    pub dropped: i32,
+}
+
 /// A complete, reassembled Netchan payload delivered by [`Netchan::process`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetchanPacket {
@@ -125,11 +134,12 @@ impl Netchan {
         Ok(datagrams)
     }
 
-    /// Begin transmitting `payload`, returning the first datagram (`Netchan_Transmit`).
+    /// Begin transmitting `payload`, writing the first datagram into `out` (`Netchan_Transmit`).
     ///
-    /// If `payload.len() >= FRAGMENT_SIZE`, remaining chunks are staged and emitted via
-    /// [`Self::transmit_next_fragment`].
-    pub fn transmit(&mut self, payload: &[u8]) -> Result<Vec<u8>, NetError> {
+    /// Returns `Ok(true)` if additional fragments remain queued (emit them with
+    /// [`Self::transmit_next_fragment_into`]), or `Ok(false)` if the message fit in a single
+    /// unfragmented datagram.
+    pub fn transmit_into(&mut self, payload: &[u8], out: &mut Vec<u8>) -> Result<bool, NetError> {
         if payload.len() > MAX_MSGLEN {
             return Err(NetError::InvalidNetchan(format!(
                 "transmit length {} exceeds MAX_MSGLEN ({})",
@@ -145,26 +155,42 @@ impl Netchan {
             self.unsent_length = payload.len();
             self.unsent_buffer.clear();
             self.unsent_buffer.extend_from_slice(payload);
-            return self.transmit_next_fragment().ok_or_else(|| {
-                NetError::InvalidNetchan("failed to build initial fragment".to_owned())
-            });
+            if !self.transmit_next_fragment_into(out) {
+                return Err(NetError::InvalidNetchan(
+                    "failed to build initial fragment".to_owned(),
+                ));
+            }
+            return Ok(self.unsent_fragments);
         }
 
         let header_len = if self.sock == NetSource::Client { 6 } else { 4 };
-        let mut out = Vec::with_capacity(header_len + payload.len());
+        out.clear();
+        out.reserve(header_len + payload.len());
         out.extend_from_slice(&(self.outgoing_sequence as u32).to_le_bytes());
         self.outgoing_sequence = self.outgoing_sequence.wrapping_add(1);
         if self.sock == NetSource::Client {
             out.extend_from_slice(&self.qport.to_le_bytes());
         }
         out.extend_from_slice(payload);
+        Ok(false)
+    }
+
+    /// Begin transmitting `payload`, returning the first datagram (`Netchan_Transmit`).
+    ///
+    /// If `payload.len() >= FRAGMENT_SIZE`, remaining chunks are staged and emitted via
+    /// [`Self::transmit_next_fragment`].
+    pub fn transmit(&mut self, payload: &[u8]) -> Result<Vec<u8>, NetError> {
+        let mut out = Vec::new();
+        self.transmit_into(payload, &mut out)?;
         Ok(out)
     }
 
-    /// Emit the next queued fragment datagram (`Netchan_TransmitNextFragment`).
-    pub fn transmit_next_fragment(&mut self) -> Option<Vec<u8>> {
+    /// Emit the next queued fragment datagram into `out` (`Netchan_TransmitNextFragment`).
+    ///
+    /// Returns `true` if a fragment was written into `out`, or `false` if no fragments remain.
+    pub fn transmit_next_fragment_into(&mut self, out: &mut Vec<u8>) -> bool {
         if !self.unsent_fragments {
-            return None;
+            return false;
         }
 
         let mut fragment_len = FRAGMENT_SIZE;
@@ -177,7 +203,8 @@ impl Netchan {
         } else {
             8
         };
-        let mut out = Vec::with_capacity(header_len + fragment_len);
+        out.clear();
+        out.reserve(header_len + fragment_len);
         let seq_with_flag = (self.outgoing_sequence as u32) | FRGMNT_BIT;
         out.extend_from_slice(&seq_with_flag.to_le_bytes());
         if self.sock == NetSource::Client {
@@ -199,14 +226,26 @@ impl Netchan {
             self.unsent_fragments = false;
         }
 
-        Some(out)
+        true
     }
 
-    /// Process a received Netchan datagram (`Netchan_Process`).
+    /// Emit the next queued fragment datagram (`Netchan_TransmitNextFragment`).
+    pub fn transmit_next_fragment(&mut self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        self.transmit_next_fragment_into(&mut out).then_some(out)
+    }
+
+    /// Process a received Netchan datagram (`Netchan_Process`), writing the complete reassembled
+    /// payload into `out` when ready.
     ///
-    /// Returns `Ok(None)` if the packet is out of order, duplicate, or an incomplete fragment.
-    /// Returns `Ok(Some(NetchanPacket))` once a complete message is available.
-    pub fn process(&mut self, datagram: &[u8]) -> Result<Option<NetchanPacket>, NetError> {
+    /// Returns `Ok(None)` if the packet is out of order, duplicate, or an incomplete fragment
+    /// (`out` is left untouched in those cases). Returns `Ok(Some(NetchanHeader))` once a complete
+    /// message has been written into `out`.
+    pub fn process_into(
+        &mut self,
+        datagram: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<Option<NetchanHeader>, NetError> {
         if datagram.len() < 4 {
             return Err(NetError::InvalidNetchan(format!(
                 "runt packet ({} bytes)",
@@ -284,21 +323,38 @@ impl Netchan {
                 return Ok(None);
             }
 
-            let payload = self.fragment_buffer[..self.fragment_length].to_vec();
+            out.clear();
+            out.extend_from_slice(&self.fragment_buffer[..self.fragment_length]);
             self.fragment_length = 0;
             self.incoming_sequence = sequence;
-            return Ok(Some(NetchanPacket {
+            return Ok(Some(NetchanHeader {
                 sequence,
                 dropped: self.dropped,
-                payload,
             }));
         }
 
         self.incoming_sequence = sequence;
-        Ok(Some(NetchanPacket {
+        out.clear();
+        out.extend_from_slice(&datagram[cursor..]);
+        Ok(Some(NetchanHeader {
             sequence,
             dropped: self.dropped,
-            payload: datagram[cursor..].to_vec(),
+        }))
+    }
+
+    /// Process a received Netchan datagram (`Netchan_Process`).
+    ///
+    /// Returns `Ok(None)` if the packet is out of order, duplicate, or an incomplete fragment.
+    /// Returns `Ok(Some(NetchanPacket))` once a complete message is available.
+    pub fn process(&mut self, datagram: &[u8]) -> Result<Option<NetchanPacket>, NetError> {
+        let mut payload = Vec::new();
+        let Some(header) = self.process_into(datagram, &mut payload)? else {
+            return Ok(None);
+        };
+        Ok(Some(NetchanPacket {
+            sequence: header.sequence,
+            dropped: header.dropped,
+            payload,
         }))
     }
 }
@@ -819,5 +875,44 @@ mod tests {
         assert!(invalid(res));
         assert!(start + FRAGMENT_SIZE > MAX_MSGLEN);
         assert_eq!(client.incoming_sequence, 0);
+    }
+
+    #[test]
+    fn scratch_buffer_transmit_and_process_reuse_allocations() {
+        let mut client = Netchan::new_client(0x1234);
+        let mut server = Netchan::new(NetSource::Server, 0);
+        let mut tx_buf = Vec::with_capacity(MAX_PACKETLEN);
+        let mut rx_buf = Vec::with_capacity(MAX_MSGLEN);
+        let tx_ptr = tx_buf.as_ptr();
+        let rx_ptr = rx_buf.as_ptr();
+
+        // Unfragmented roundtrip reuses both buffers.
+        let small = b"hello world";
+        assert!(!client.transmit_into(small, &mut tx_buf).unwrap());
+        let hdr = server.process_into(&tx_buf, &mut rx_buf).unwrap().unwrap();
+        assert_eq!(hdr, NetchanHeader { sequence: 1, dropped: 0 });
+        assert_eq!(rx_buf.as_slice(), small);
+        assert_eq!(tx_buf.as_ptr(), tx_ptr);
+        assert_eq!(rx_buf.as_ptr(), rx_ptr);
+
+        // Fragmented roundtrip (including exact multiple of FRAGMENT_SIZE) reuses both buffers.
+        let big: Vec<u8> = (0..FRAGMENT_SIZE * 2).map(|i| (i & 0xff) as u8).collect();
+        let mut more = client.transmit_into(&big, &mut tx_buf).unwrap();
+        assert!(more);
+        let mut frames = 1usize;
+        let mut done = server.process_into(&tx_buf, &mut rx_buf).unwrap();
+        while more {
+            assert!(done.is_none());
+            assert!(client.transmit_next_fragment_into(&mut tx_buf));
+            frames += 1;
+            done = server.process_into(&tx_buf, &mut rx_buf).unwrap();
+            more = client.unsent_fragments;
+        }
+        assert_eq!(frames, 3);
+        let hdr = done.expect("final fragment must complete");
+        assert_eq!(hdr, NetchanHeader { sequence: 2, dropped: 0 });
+        assert_eq!(rx_buf, big);
+        assert_eq!(tx_buf.as_ptr(), tx_ptr);
+        assert_eq!(rx_buf.as_ptr(), rx_ptr);
     }
 }

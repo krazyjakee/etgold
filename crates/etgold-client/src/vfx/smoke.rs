@@ -19,8 +19,8 @@ use crate::vfx::particle_lighting::{
     build_particle_light_color_expr,
 };
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
-use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle};
-use crate::vfx::sprites::{VfxSpriteTextures, attach_sprite_slot};
+use crate::vfx::soft_particles::{AlphaDiscardModifier, SoftDepthParams, SoftDepthParticle};
+use crate::vfx::sprites::{VfxSpriteKind, VfxSpriteTextures, attach_sprite_slot};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
 /// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
@@ -286,7 +286,7 @@ pub fn build_covert_smoke_effect_with_depth(
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 12.0, 0.0)).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::SmokePuff);
 
     let name = match (spec.soft_edge_fade, depth.is_some()) {
         (true, false) => "et_covert_smoke_enhanced",
@@ -320,7 +320,8 @@ pub fn build_covert_smoke_effect_with_depth(
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(sprite_tex);
+        .render(sprite_tex)
+        .render(AlphaDiscardModifier);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {
@@ -377,7 +378,7 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
     let update_wind = AccelModifier::new(writer.lit(Vec3::new(14.0, 18.0, 6.0)).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::SmokePuff);
 
     let asset = EffectAsset::new(192, SpawnerSettings::rate(16.0.into()), module)
         .with_name(if depth_fade.is_some() {
@@ -406,7 +407,8 @@ pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(sprite_tex);
+        .render(sprite_tex)
+        .render(AlphaDiscardModifier);
     if let Some(fade) = depth_fade {
         asset.render(fade)
     } else {

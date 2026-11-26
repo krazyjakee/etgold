@@ -2,6 +2,7 @@
 //! `svc_download`) and 32-entry delta snapshot history ring (`client/cl_parse.c`).
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use etgold_cvar::InfoString;
 use etgold_vfs::{UdpBlockStatus, UdpDownloadSession, Vfs};
@@ -195,11 +196,18 @@ pub struct Snapshot {
     pub valid: bool,
 }
 
-/// 32-entry circular snapshot history buffer (`PACKET_BACKUP = 32`) + entity baselines.
+/// Shared default entity baseline table (`MAX_GENTITIES` zeroed entries) so fresh or cleared
+/// [`SnapshotHistory`] instances avoid allocating ~295 KiB until baselines are populated.
+fn default_baselines() -> Arc<[EntityState]> {
+    static EMPTY: OnceLock<Arc<[EntityState]>> = OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::from(vec![EntityState::default(); MAX_GENTITIES])))
+}
+
+/// 32-entry circular snapshot history buffer (`PACKET_BACKUP = 32`) + flat entity baselines.
 #[derive(Debug, Clone)]
 pub struct SnapshotHistory {
-    snapshots: Vec<Option<Snapshot>>,
-    baselines: BTreeMap<u16, EntityState>,
+    snapshots: Box<[Option<Arc<Snapshot>>]>,
+    baselines: Arc<[EntityState]>,
     latest_message_num: i32,
 }
 
@@ -214,8 +222,8 @@ impl SnapshotHistory {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            snapshots: vec![None; PACKET_BACKUP],
-            baselines: BTreeMap::new(),
+            snapshots: vec![None; PACKET_BACKUP].into_boxed_slice(),
+            baselines: default_baselines(),
             latest_message_num: 0,
         }
     }
@@ -223,18 +231,49 @@ impl SnapshotHistory {
     /// Clear all stored snapshots and entity baselines.
     pub fn clear(&mut self) {
         self.snapshots.fill(None);
-        self.baselines.clear();
+        self.baselines = default_baselines();
         self.latest_message_num = 0;
+    }
+
+    /// Populate the flat entity baseline table from a sparse map without cloning the map.
+    pub(crate) fn load_baselines(&mut self, baselines: &BTreeMap<u16, EntityState>) {
+        if baselines.is_empty() {
+            self.baselines = default_baselines();
+            return;
+        }
+        if let Some(slice) = Arc::get_mut(&mut self.baselines) {
+            slice.fill(EntityState::default());
+            for (&num, &state) in baselines {
+                if let Some(slot) = slice.get_mut(usize::from(num)) {
+                    *slot = state;
+                }
+            }
+        } else {
+            let mut table = vec![EntityState::default(); MAX_GENTITIES];
+            for (&num, &state) in baselines {
+                if let Some(slot) = table.get_mut(usize::from(num)) {
+                    *slot = state;
+                }
+            }
+            self.baselines = Arc::from(table);
+        }
+    }
+
+    /// Clear snapshots and replace baselines in one step (reusing the flat buffer when unshared).
+    pub(crate) fn reset_with_baselines(&mut self, baselines: &BTreeMap<u16, EntityState>) {
+        self.snapshots.fill(None);
+        self.latest_message_num = 0;
+        self.load_baselines(baselines);
     }
 
     /// Replace entity baselines (typically called when a new [`Gamestate`] arrives).
     pub fn set_baselines(&mut self, baselines: BTreeMap<u16, EntityState>) {
-        self.baselines = baselines;
+        self.load_baselines(&baselines);
     }
 
-    /// Borrow the current entity baselines map.
+    /// Borrow the flat `MAX_GENTITIES`-entry entity baselines table.
     #[must_use]
-    pub fn baselines(&self) -> &BTreeMap<u16, EntityState> {
+    pub fn baselines(&self) -> &[EntityState] {
         &self.baselines
     }
 
@@ -244,9 +283,23 @@ impl SnapshotHistory {
         if message_num < 0 {
             return None;
         }
-        let slot = self.snapshots[(message_num as usize) & PACKET_MASK].as_ref()?;
+        let slot = self.snapshots[(message_num as usize) & PACKET_MASK].as_deref()?;
         if slot.valid && slot.message_num == message_num {
             Some(slot)
+        } else {
+            None
+        }
+    }
+
+    /// Look up a valid cached snapshot by its exact `message_num` as a shared [`Arc`].
+    #[must_use]
+    pub fn get_arc(&self, message_num: i32) -> Option<Arc<Snapshot>> {
+        if message_num < 0 {
+            return None;
+        }
+        let slot = self.snapshots[(message_num as usize) & PACKET_MASK].as_ref()?;
+        if slot.valid && slot.message_num == message_num {
+            Some(Arc::clone(slot))
         } else {
             None
         }
@@ -261,9 +314,27 @@ impl SnapshotHistory {
         self.get(self.latest_message_num)
     }
 
+    /// Return the most recently recorded valid snapshot as a shared [`Arc`], if any.
+    #[must_use]
+    pub fn latest_arc(&self) -> Option<Arc<Snapshot>> {
+        if self.latest_message_num <= 0 {
+            return None;
+        }
+        self.get_arc(self.latest_message_num)
+    }
+
     /// Record a valid snapshot into the 32-entry ring buffer, invalidating any skipped slots
     /// between the previous snapshot and `snap.message_num`.
     pub fn record(&mut self, snap: Snapshot) {
+        if !snap.valid {
+            return;
+        }
+        self.record_arc(Arc::new(snap));
+    }
+
+    /// Record a valid shared snapshot into the 32-entry ring buffer without deep-cloning it,
+    /// invalidating any skipped slots between the previous snapshot and `snap.message_num`.
+    pub fn record_arc(&mut self, snap: Arc<Snapshot>) {
         if !snap.valid {
             return;
         }
@@ -276,9 +347,7 @@ impl SnapshotHistory {
         while old_msg < new_msg {
             if old_msg >= 0 {
                 let idx = (old_msg as usize) & PACKET_MASK;
-                if let Some(existing) = &mut self.snapshots[idx] {
-                    existing.valid = false;
-                }
+                self.snapshots[idx] = None;
             }
             old_msg += 1;
         }
@@ -288,14 +357,15 @@ impl SnapshotHistory {
     }
 
     /// Parse an `svc_snapshot` body from `reader`, delta-reconstructing against the ring buffer
-    /// and baselines (`CL_ParseSnapshot` + `CL_ParsePacketEntities`).
-    pub fn parse_snapshot(
+    /// and baselines (`CL_ParseSnapshot` + `CL_ParsePacketEntities`), and return it in a shared
+    /// [`Arc`] so recording into the history ring does not deep-clone the snapshot.
+    pub fn parse_snapshot_arc(
         &mut self,
         reader: &mut MsgReader<'_>,
         message_num: i32,
         server_command_num: i32,
         profile: ProtocolProfile,
-    ) -> Result<Snapshot, NetError> {
+    ) -> Result<Arc<Snapshot>, NetError> {
         let server_time = reader.read_long()?;
         let delta_byte = i32::from(reader.read_byte()?);
         let delta_num = if delta_byte == 0 {
@@ -327,17 +397,17 @@ impl SnapshotHistory {
             let player_state =
                 read_delta_playerstate(reader, old_snap.map(|s| &s.player_state), profile)?;
 
-            let entities = parse_packet_entities(
+            let entities = parse_packet_entities_with(
                 reader,
                 old_snap.map(|s| s.entities.as_slice()),
-                &self.baselines,
+                |num| self.baselines.get(num as usize),
                 profile,
             )?;
 
             (valid, area_mask, player_state, entities)
         };
 
-        let snap = Snapshot {
+        let snap = Arc::new(Snapshot {
             server_time,
             message_num,
             delta_num,
@@ -347,13 +417,26 @@ impl SnapshotHistory {
             entities,
             server_command_num,
             valid,
-        };
+        });
 
         if snap.valid {
-            self.record(snap.clone());
+            self.record_arc(Arc::clone(&snap));
         }
 
         Ok(snap)
+    }
+
+    /// Parse an `svc_snapshot` body from `reader`, delta-reconstructing against the ring buffer
+    /// and baselines (`CL_ParseSnapshot` + `CL_ParsePacketEntities`).
+    pub fn parse_snapshot(
+        &mut self,
+        reader: &mut MsgReader<'_>,
+        message_num: i32,
+        server_command_num: i32,
+        profile: ProtocolProfile,
+    ) -> Result<Snapshot, NetError> {
+        self.parse_snapshot_arc(reader, message_num, server_command_num, profile)
+            .map(Arc::unwrap_or_clone)
     }
 }
 
@@ -390,17 +473,40 @@ pub struct ServerMessage {
     pub events: Vec<ServerEvent>,
 }
 
+/// Crate-internal variant of [`ServerEvent`] carrying shared [`Arc<Snapshot>`]s so internal
+/// callers (demo scanning/clipping and `NetClient`) avoid unnecessary snapshot deep-clones.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SharedServerEvent {
+    Gamestate(Gamestate),
+    ServerCommand {
+        sequence: i32,
+        command: String,
+        raw: Vec<u8>,
+    },
+    Download(DownloadMessage),
+    Snapshot(Arc<Snapshot>),
+}
+
+/// Crate-internal variant of [`ServerMessage`] carrying [`SharedServerEvent`]s.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SharedServerMessage {
+    pub(crate) reliable_acknowledge: i32,
+    pub(crate) events: Vec<SharedServerEvent>,
+}
+
 /// Maximum number of top-level events decoded from a single server message.
 const MAX_EVENTS_PER_MSG: usize = 256;
 
-/// Parse a full descrambled server message payload (`CL_ParseServerMessage`).
-pub fn parse_server_message(
+/// Parse a full descrambled server message payload (`CL_ParseServerMessage`), sharing decoded
+/// snapshots via [`Arc`] with `history`.
+pub(crate) fn parse_server_message_shared(
     reader: &mut MsgReader<'_>,
     message_num: i32,
     server_command_sequence: &mut i32,
     history: &mut SnapshotHistory,
     profile: ProtocolProfile,
-) -> Result<ServerMessage, NetError> {
+) -> Result<SharedServerMessage, NetError> {
     reader.set_bitstream();
     reader.set_strip_high_ascii(profile.strip_high_ascii());
 
@@ -436,9 +542,8 @@ pub fn parse_server_message(
                 seen_gamestate = true;
                 let gs = parse_gamestate(reader, profile)?;
                 *server_command_sequence = gs.server_command_sequence;
-                history.clear();
-                history.set_baselines(gs.baselines.clone());
-                events.push(ServerEvent::Gamestate(gs));
+                history.reset_with_baselines(&gs.baselines);
+                events.push(SharedServerEvent::Gamestate(gs));
             }
             SvcOp::ServerCommand => {
                 let seq = reader.read_long()?;
@@ -450,7 +555,7 @@ pub fn parse_server_message(
                         )));
                     }
                     *server_command_sequence = seq;
-                    events.push(ServerEvent::ServerCommand {
+                    events.push(SharedServerEvent::ServerCommand {
                         sequence: seq,
                         command: String::from_utf8_lossy(&raw).into_owned(),
                         raw,
@@ -464,7 +569,7 @@ pub fn parse_server_message(
                     )));
                 }
                 let dl = parse_download(reader)?;
-                events.push(ServerEvent::Download(dl));
+                events.push(SharedServerEvent::Download(dl));
             }
             SvcOp::Snapshot => {
                 if seen_snapshot {
@@ -478,13 +583,13 @@ pub fn parse_server_message(
                     )));
                 }
                 seen_snapshot = true;
-                let snap = history.parse_snapshot(
+                let snap = history.parse_snapshot_arc(
                     reader,
                     message_num,
                     *server_command_sequence,
                     profile,
                 )?;
-                events.push(ServerEvent::Snapshot(snap));
+                events.push(SharedServerEvent::Snapshot(snap));
             }
             SvcOp::Bad | SvcOp::Configstring | SvcOp::Baseline => {
                 return Err(NetError::Protocol(format!(
@@ -494,8 +599,47 @@ pub fn parse_server_message(
         }
     }
 
-    Ok(ServerMessage {
+    Ok(SharedServerMessage {
         reliable_acknowledge,
+        events,
+    })
+}
+
+/// Parse a full descrambled server message payload (`CL_ParseServerMessage`).
+pub fn parse_server_message(
+    reader: &mut MsgReader<'_>,
+    message_num: i32,
+    server_command_sequence: &mut i32,
+    history: &mut SnapshotHistory,
+    profile: ProtocolProfile,
+) -> Result<ServerMessage, NetError> {
+    let shared = parse_server_message_shared(
+        reader,
+        message_num,
+        server_command_sequence,
+        history,
+        profile,
+    )?;
+    let events = shared
+        .events
+        .into_iter()
+        .map(|ev| match ev {
+            SharedServerEvent::Gamestate(gs) => ServerEvent::Gamestate(gs),
+            SharedServerEvent::ServerCommand {
+                sequence,
+                command,
+                raw,
+            } => ServerEvent::ServerCommand {
+                sequence,
+                command,
+                raw,
+            },
+            SharedServerEvent::Download(dl) => ServerEvent::Download(dl),
+            SharedServerEvent::Snapshot(snap) => ServerEvent::Snapshot(Arc::unwrap_or_clone(snap)),
+        })
+        .collect();
+    Ok(ServerMessage {
+        reliable_acknowledge: shared.reliable_acknowledge,
         events,
     })
 }
@@ -604,6 +748,20 @@ pub fn parse_packet_entities(
     baselines: &BTreeMap<u16, EntityState>,
     profile: ProtocolProfile,
 ) -> Result<Vec<EntityState>, NetError> {
+    parse_packet_entities_with(
+        reader,
+        old_entities,
+        |num| baselines.get(&(num as u16)),
+        profile,
+    )
+}
+
+fn parse_packet_entities_with<'a>(
+    reader: &mut MsgReader<'_>,
+    old_entities: Option<&[EntityState]>,
+    baseline_for: impl Fn(i32) -> Option<&'a EntityState>,
+    profile: ProtocolProfile,
+) -> Result<Vec<EntityState>, NetError> {
     let old_slice = old_entities.unwrap_or(&[]);
     let mut old_index = 0usize;
     let mut out = Vec::with_capacity(old_slice.len());
@@ -657,9 +815,7 @@ pub fn parse_packet_entities(
             old_index += 1;
             old_num = next_old_num(old_index);
         } else {
-            let base = baselines
-                .get(&(new_num as u16))
-                .unwrap_or(&default_baseline);
+            let base = baseline_for(new_num).unwrap_or(&default_baseline);
             if let Some(state) = read_delta_entity_opt(reader, base, new_num, profile)? {
                 out.push(state);
             }
@@ -724,6 +880,39 @@ pub fn write_snapshot(
     baselines: &BTreeMap<u16, EntityState>,
     profile: ProtocolProfile,
 ) -> Result<(), NetError> {
+    write_snapshot_with(
+        writer,
+        snap,
+        old_snap,
+        |num| baselines.get(&(num as u16)),
+        profile,
+    )
+}
+
+/// Write an `svc_snapshot` using a flat `MAX_GENTITIES`-indexed entity baseline slice.
+pub(crate) fn write_snapshot_with_slice(
+    writer: &mut MsgWriter,
+    snap: &Snapshot,
+    old_snap: Option<&Snapshot>,
+    baselines: &[EntityState],
+    profile: ProtocolProfile,
+) -> Result<(), NetError> {
+    write_snapshot_with(
+        writer,
+        snap,
+        old_snap,
+        |num| baselines.get(num as usize),
+        profile,
+    )
+}
+
+fn write_snapshot_with<'a>(
+    writer: &mut MsgWriter,
+    snap: &Snapshot,
+    old_snap: Option<&Snapshot>,
+    baseline_for: impl Fn(i32) -> Option<&'a EntityState>,
+    profile: ProtocolProfile,
+) -> Result<(), NetError> {
     writer.write_byte(SvcOp::Snapshot as u8)?;
     writer.write_long(snap.server_time)?;
 
@@ -773,9 +962,7 @@ pub fn write_snapshot(
             old_idx += 1;
             new_idx += 1;
         } else if new_num < old_num {
-            let base = baselines
-                .get(&(new_num as u16))
-                .unwrap_or(&default_baseline);
+            let base = baseline_for(new_num).unwrap_or(&default_baseline);
             write_delta_entity(writer, base, Some(&new_ents[new_idx]), true, profile)?;
             new_idx += 1;
         } else {

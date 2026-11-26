@@ -285,7 +285,7 @@ pub fn update_particle_lighting_system(
     combat_lights: Option<Res<CombatLightPool>>,
     mut emitters: Query<
         (
-            &Transform,
+            &GlobalTransform,
             &mut EffectProperties,
             Option<&LitParticleEmitter>,
             Option<&EntityFx>,
@@ -330,7 +330,7 @@ pub fn update_particle_lighting_system(
         .as_deref()
         .map_or(&[], CombatLightPool::active_lights);
 
-    for (tf, props, lit, entity_fx, view_vis, inh_vis) in &mut emitters {
+    for (gtf, props, lit, entity_fx, view_vis, inh_vis) in &mut emitters {
         // Skip PVS-culled, hidden, or off-screen emitters (including idle pooled burst emitters).
         if inh_vis.is_some_and(|v| !v.get()) || view_vis.is_some_and(|v| !v.get()) {
             continue;
@@ -341,7 +341,7 @@ pub fn update_particle_lighting_system(
         else {
             continue;
         };
-        let tint = compute_particle_light_tint(tf.translation, kind, bsp, sun, active_lights);
+        let tint = compute_particle_light_tint(gtf.translation(), kind, bsp, sun, active_lights);
         let target = particle_light_vec4(tint);
         if stored_particle_light(&props)
             .is_some_and(|cur| (cur - target).abs().max_element() < PARTICLE_LIGHT_EPSILON)
@@ -656,7 +656,7 @@ mod tests {
         let indoor = app
             .world_mut()
             .spawn((
-                Transform::from_translation(Vec3::ZERO),
+                GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
                 EffectProperties::default()
                     .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
                 LitParticleEmitter::new(LitParticleKind::CovertSmoke),
@@ -665,7 +665,7 @@ mod tests {
         let outdoor = app
             .world_mut()
             .spawn((
-                Transform::from_translation(Vec3::new(64.0, 0.0, 0.0)),
+                GlobalTransform::from(Transform::from_translation(Vec3::new(64.0, 0.0, 0.0))),
                 EffectProperties::default()
                     .with_properties([(PARTICLE_LIGHT_PROP.to_owned(), Vec4::ONE.into())]),
                 LitParticleEmitter::new(LitParticleKind::DustOrDebris),
@@ -674,7 +674,7 @@ mod tests {
         let entity_smoke = app
             .world_mut()
             .spawn((
-                Transform::from_translation(Vec3::ZERO),
+                GlobalTransform::from(Transform::from_translation(Vec3::ZERO)),
                 EffectProperties::default(),
                 EntityFx {
                     entity_num: 12,

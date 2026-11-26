@@ -40,10 +40,13 @@ pub use assets::{
     ensure_neutral_fallback_image, refresh_visual_lab_map_assets_system,
     resolve_cosmetic_sidecar_image,
 };
-pub use camera::{VisualLabFogVolume, apply_visual_lab_camera_system, resolved_mip_bias};
+pub use camera::{
+    IblBakeState, VisualLabFogVolume, apply_visual_lab_camera_system, resolved_mip_bias,
+};
 pub use config::{
-    EffectiveVisualLab, VISUAL_LAB_CVARS, VisualLabAaMode, VisualLabConfig, VisualLabMoodPreset,
-    VisualLabShadowFilter, canonical_map_stem, register_visual_lab_cvars_system,
+    CachedEffectiveVisualLab, EffectiveVisualLab, VISUAL_LAB_CVARS, VisualLabAaMode,
+    VisualLabConfig, VisualLabMoodPreset, VisualLabShadowFilter, canonical_map_stem,
+    refresh_effective_visual_lab_system, register_visual_lab_cvars_system,
     reset_all_visual_lab_cvars, sync_visual_lab_cvars_system, toggle_map_disabled_in_cvars,
 };
 pub use contact_shadows::{

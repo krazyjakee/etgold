@@ -16,11 +16,13 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::mesh::{MeshTag, MeshVertexBufferLayoutRef};
 use bevy::pbr::{
     ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline,
+    MeshPipelineKey,
 };
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, ColorWrites, CompareFunction, Extent3d, Face, RenderPipelineDescriptor,
-    ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat,
+    AsBindGroup, ColorWrites, CompareFunction, Extent3d, Face, FragmentState,
+    RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension,
+    TextureFormat,
 };
 use bevy::shader::{ShaderDefVal, ShaderRef};
 use std::collections::HashMap;
@@ -545,12 +547,14 @@ pub struct Q3EnhancedExtension {
     #[sampler(106)]
     pub layer2_texture: Option<Handle<Image>>,
     /// Visual Lab (`#194`): `SkyCeilingMap` `Rgba16Float` texture for rain wetness / snow glint.
+    /// Read via `textureLoad` at mip 0 (no sampler binding; avoids bilinear sentinel bleed and
+    /// saves a sampler slot under Metal/WebGPU's 16-sampler limit, `#343`).
     #[texture(107)]
-    #[sampler(108)]
     pub ceiling_texture: Option<Handle<Image>>,
     /// Visual Lab (`#193` / `#202`): height map for optional Parallax Occlusion Mapping.
+    /// Shares `pbr_bindings::base_color_sampler` (repeating linear) to save a sampler slot
+    /// (`#343`).
     #[texture(109)]
-    #[sampler(110)]
     pub height_texture: Option<Handle<Image>>,
 }
 
@@ -588,15 +592,41 @@ impl MaterialExtension for Q3EnhancedExtension {
         _layout: &MeshVertexBufferLayoutRef,
         key: MaterialExtensionKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
+        let mesh_key = key.mesh_key;
         let key = key.bind_group_data;
-        let mut main_pass = false;
+        let has_def = |defs: &[ShaderDefVal], name: &str| {
+            defs.iter()
+                .any(|d| matches!(d, ShaderDefVal::Bool(n, true) if n == name))
+        };
+        let is_prepass = has_def(&descriptor.vertex.shader_defs, "PREPASS_PIPELINE")
+            && !has_def(&descriptor.vertex.shader_defs, "DEFERRED_PREPASS");
+        let is_shadow_pass = is_prepass
+            && (mesh_key.contains(MeshPipelineKey::UNCLIPPED_DEPTH_ORTHO)
+                || (mesh_key.intersection(MeshPipelineKey::VIEW_PROJECTION_RESERVED_BITS)
+                    != MeshPipelineKey::VIEW_PROJECTION_NONSTANDARD
+                    && !mesh_key.intersects(
+                        MeshPipelineKey::NORMAL_PREPASS | MeshPipelineKey::MOTION_VECTOR_PREPASS,
+                    )));
+        // Opaque `distanceCull` materials have no `MAY_DISCARD`, so Bevy omits the fragment
+        // stage on depth-only camera prepasses (`targets.is_empty()`). Attach our prepass
+        // fragment shader so `q3_prepass_alpha_discard` still culls faded geometry in the camera
+        // depth prepass (the material bind group is already bound via `prepass_reads_material`).
+        if is_prepass
+            && !is_shadow_pass
+            && descriptor.fragment.is_none()
+            && key.contains(Q3EnhancedKey::DISTANCE_CULL)
+        {
+            descriptor.fragment = Some(FragmentState {
+                shader: Q3_ENHANCED_SHADER_HANDLE,
+                shader_defs: descriptor.vertex.shader_defs.clone(),
+                targets: Vec::new(),
+                ..default()
+            });
+        }
+        let mut main_pass = !is_prepass;
         if let Some(fragment) = descriptor.fragment.as_mut()
             && fragment.shader == Q3_ENHANCED_SHADER_HANDLE
         {
-            let has_def = |defs: &[ShaderDefVal], name: &str| {
-                defs.iter()
-                    .any(|d| matches!(d, ShaderDefVal::Bool(n, true) if n == name))
-            };
             // Main forward pass or the deferred G-buffer pass (the full material shader).
             main_pass = !has_def(&fragment.shader_defs, "PREPASS_PIPELINE")
                 || has_def(&fragment.shader_defs, "DEFERRED_PREPASS");
@@ -610,17 +640,12 @@ impl MaterialExtension for Q3EnhancedExtension {
                         !matches!(d, ShaderDefVal::Bool(n, _) if n == "STANDARD_MATERIAL_NORMAL_MAP")
                     });
                 }
-                // Only the main / deferred pass evaluates `Q3_DISTANCE_CULL`, and `MAY_DISCARD`
-                // pipelines already compile that block in (`@if(Q3_DISTANCE_CULL || MAY_DISCARD)`).
-                if !has_def(&fragment.shader_defs, "MAY_DISCARD") {
-                    fragment
-                        .shader_defs
-                        .extend(key.shader_defs().map(Into::into));
-                }
             } else if !has_def(&fragment.shader_defs, "NORMAL_PREPASS") {
                 // Depth-only / shadow prepasses only run `q3_prepass_alpha_discard`, which never
-                // reads lightmaps, normal maps, tangents, or UV_1 (explicit `@location`s in
+                // reads lightmaps, normal maps, or tangents (explicit `@location`s in
                 // `prepass::io::VertexOutput` stay aligned when unused inputs are omitted).
+                // Keep `VERTEX_UVS_B` so `distanceCull` radix (`UV_1.x`) and `tcGen lightmap`
+                // work in depth and shadow prepasses (#345).
                 fragment.shader_defs.retain(|d| {
                     !matches!(
                         d,
@@ -630,7 +655,6 @@ impl MaterialExtension for Q3EnhancedExtension {
                                 "STANDARD_MATERIAL_NORMAL_MAP"
                                     | "LIGHTMAP"
                                     | "VERTEX_TANGENTS"
-                                    | "VERTEX_UVS_B"
                                     | "RELIEF_MAPPING"
                                     | "STANDARD_MATERIAL_DIFFUSE_TRANSMISSION"
                                     | "STANDARD_MATERIAL_SPECULAR_TRANSMISSION"
@@ -650,11 +674,24 @@ impl MaterialExtension for Q3EnhancedExtension {
                     }
                 });
             }
+            // Emit `Q3_DISTANCE_CULL` on both main/deferred and camera prepass pipelines when
+            // `MAY_DISCARD` is not already present (`@if(Q3_DISTANCE_CULL || MAY_DISCARD)`).
+            if !is_shadow_pass && !has_def(&fragment.shader_defs, "MAY_DISCARD") {
+                fragment
+                    .shader_defs
+                    .extend(key.shader_defs().map(Into::into));
+            }
         }
-        // Stage `depthWrite` / `depthFunc` (#278), main / deferred pass only: prepass and shadow
-        // pipelines keep Bevy's depth state.
-        if main_pass && let Some(depth) = descriptor.depth_stencil.as_mut() {
-            apply_q3_depth_state(key, depth);
+        // Stage `depthWrite` / `depthFunc` (#278, #345): main / deferred passes apply the full
+        // depth state; camera depth prepasses also honour `DEPTH_WRITE_OFF` so non-depth-writing
+        // opaque surfaces never pollute the scene depth buffer, while shadow passes keep Bevy's
+        // depth state.
+        if let Some(depth) = descriptor.depth_stencil.as_mut() {
+            if main_pass {
+                apply_q3_depth_state(key, depth);
+            } else if !is_shadow_pass && key.contains(Q3EnhancedKey::DEPTH_WRITE_OFF) {
+                depth.depth_write_enabled = Some(false);
+            }
         }
         if key.contains(Q3EnhancedKey::NODRAW) {
             apply_q3_nodraw_state(descriptor);

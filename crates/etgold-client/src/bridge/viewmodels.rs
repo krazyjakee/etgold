@@ -842,6 +842,7 @@ pub struct FeedbackTracker {
     last_target_scan_ms: Option<i32>,
     last_damage_event: Option<i32>,
     last_levels: Option<(i32, u8, [u8; 7])>,
+    last_hud_hash: Option<u64>,
     last_scoreboard_hash: Option<u64>,
     last_limbo_hash: Option<u64>,
     last_fireteam_hash: Option<u64>,
@@ -961,7 +962,6 @@ pub fn sync_view_models_system(
     // Write through `bypass_change_detection` and flag the HUD changed only when a value
     // drawn behind the `hud.is_changed()` guards differs (`hud_signature`), so those guards
     // hold between snapshots instead of firing every frame.
-    let before = hud_signature(&hud);
     let feeds = sync_hud(
         hud.bypass_change_detection(),
         &mut tracker,
@@ -969,7 +969,9 @@ pub fn sync_view_models_system(
         &session,
         &cvars,
     );
-    if hud_signature(&hud) != before {
+    let hud_hash = hud_signature(&hud);
+    if tracker.last_hud_hash != Some(hud_hash) {
+        tracker.last_hud_hash = Some(hud_hash);
         hud.set_changed();
     }
     for line in feeds.console {

@@ -6,9 +6,9 @@ use bevy::ecs::change_detection::Tick;
 use bevy::prelude::*;
 
 use super::{
-    EffectiveVisualLab, MAX_ADAPTIVE_PATCH_VERTICES, MAX_DYNAMIC_SHADOW_LIGHTS, VisualLabAaMode,
-    VisualLabConfig, VisualLabFoliageSway, VisualLabMoodPreset, VisualLabRuntimeAssets,
-    VisualLabShadowFilter,
+    CachedEffectiveVisualLab, EffectiveVisualLab, MAX_ADAPTIVE_PATCH_VERTICES,
+    MAX_DYNAMIC_SHADOW_LIGHTS, VisualLabAaMode, VisualLabConfig, VisualLabFoliageSway,
+    VisualLabMoodPreset, VisualLabRuntimeAssets, VisualLabShadowFilter,
 };
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::render::fog::GlobalFogState;
@@ -924,56 +924,44 @@ impl VisualLabDiagnostics {
     }
 }
 
+/// Minimum interval (seconds) between periodic entity-count / feature-note refreshes while
+/// Visual Lab is active and no config/map/runtime resources changed (`#337`). Any state change
+/// still refreshes notes immediately on the same frame.
+const DIAGNOSTICS_NOTES_INTERVAL: f32 = 0.25;
+
 /// Change-tracking state of [`update_visual_lab_diagnostics_system`].
-#[derive(Default)]
 pub struct DiagnosticsTracker {
     last_map: Option<usize>,
     last_preset: Option<VisualPreset>,
     last_eff: Option<EffectiveVisualLab>,
     loaded_with: Option<ReloadOnlySnapshot>,
     last_inputs: Option<(FeatureNoteInputs, Tick)>,
+    last_notes_time: f32,
 }
 
-/// Updates smoothed FPS / frame-time, the measured Visual Lab frame-time delta, and live
-/// per-feature bypass notes for the Visual Lab Options screen (`#187`).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub fn update_visual_lab_diagnostics_system(
-    time: Res<Time>,
-    config: Res<VisualLabConfig>,
-    settings: Res<RenderSettings>,
-    loaded_map: Res<LoadedMapAssets>,
-    weather: Option<Res<WeatherConfig>>,
-    portal_state: Res<SkyPortalState>,
-    runtime: Res<VisualLabRuntimeAssets>,
-    fog_state: Option<Res<GlobalFogState>>,
-    point_lights: Query<(&MapPointLight, &PointLight)>,
-    foliage: Query<(), With<VisualLabFoliageSway>>,
-    mut diag: ResMut<VisualLabDiagnostics>,
-    mut tracker: Local<DiagnosticsTracker>,
-) {
-    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
-    let map_ptr = loaded_map
-        .bsp
-        .as_ref()
-        .map(|b| std::sync::Arc::as_ptr(b) as usize);
-    let state_changed = tracker.last_map != map_ptr
-        || tracker.last_preset != Some(settings.preset)
-        || tracker.last_eff != Some(eff)
-        || config.is_changed()
-        || settings.is_changed()
-        || loaded_map.is_changed()
-        || runtime.is_changed()
-        || weather.as_ref().is_some_and(|w| w.is_changed())
-        || portal_state.is_changed()
-        || fog_state.as_ref().is_some_and(|f| f.is_changed());
-
-    if !eff.active && !state_changed && tracker.last_inputs.is_some() {
-        // Visual Lab is off and no diagnostic inputs changed: avoid mutating
-        // `ResMut<VisualLabDiagnostics>` or scanning `MapPointLight`/`foliage` every frame.
-        return;
+impl Default for DiagnosticsTracker {
+    fn default() -> Self {
+        Self {
+            last_map: None,
+            last_preset: None,
+            last_eff: None,
+            loaded_with: None,
+            last_inputs: None,
+            last_notes_time: f32::NEG_INFINITY,
+        }
     }
+}
 
-    let dt = time.delta_secs();
+/// Lightweight per-frame FPS / frame-time EMA smoothing and before/after [`FrameTimeDelta`]
+/// tracking, separated from [`FeatureNoteInputs`] rebuilds (`#337`).
+fn update_diagnostics_frame_timing(
+    dt: f32,
+    map_ptr: Option<usize>,
+    preset: VisualPreset,
+    eff: EffectiveVisualLab,
+    diag: &mut VisualLabDiagnostics,
+    tracker: &mut DiagnosticsTracker,
+) {
     if dt > 1e-5 && dt < 1.0 {
         let inst_ms = dt * 1000.0;
         let inst_fps = 1.0 / dt;
@@ -986,15 +974,17 @@ pub fn update_visual_lab_diagnostics_system(
         }
     }
 
-    diag.effective_active = eff.active;
+    if diag.effective_active != eff.active {
+        diag.effective_active = eff.active;
+    }
 
     // Frame-time delta: reset per map / preset, restart the measured side on any change.
-    if tracker.last_map != map_ptr || tracker.last_preset != Some(settings.preset) {
+    if tracker.last_map != map_ptr || tracker.last_preset != Some(preset) {
         if tracker.last_map != map_ptr {
             tracker.loaded_with = map_ptr.map(|_| ReloadOnlySnapshot::from_effective(&eff));
         }
         tracker.last_map = map_ptr;
-        tracker.last_preset = Some(settings.preset);
+        tracker.last_preset = Some(preset);
         tracker.last_eff = Some(eff);
         diag.frame_delta.reset();
     } else if tracker.last_eff != Some(eff) {
@@ -1004,15 +994,95 @@ pub fn update_visual_lab_diagnostics_system(
     if map_ptr.is_some() {
         diag.frame_delta.sample(dt * 1000.0, eff.active);
     }
+}
+
+/// Updates smoothed FPS / frame-time, the measured Visual Lab frame-time delta, and live
+/// per-feature bypass notes for the Visual Lab Options screen (`#187`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn update_visual_lab_diagnostics_system(
+    time: Res<Time>,
+    config: Res<VisualLabConfig>,
+    settings: Res<RenderSettings>,
+    loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
+    weather: Option<Res<WeatherConfig>>,
+    portal_state: Res<SkyPortalState>,
+    runtime: Res<VisualLabRuntimeAssets>,
+    fog_state: Option<Res<GlobalFogState>>,
+    point_lights: Query<(&MapPointLight, &PointLight)>,
+    foliage: Query<(), With<VisualLabFoliageSway>>,
+    mut diag: ResMut<VisualLabDiagnostics>,
+    mut tracker: Local<DiagnosticsTracker>,
+) {
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
+    let map_ptr = loaded_map
+        .bsp
+        .as_ref()
+        .map(|b| std::sync::Arc::as_ptr(b) as usize);
+    let state_changed = tracker.last_inputs.is_none()
+        || tracker.last_map != map_ptr
+        || tracker.last_preset != Some(settings.preset)
+        || tracker.last_eff != Some(eff)
+        || config.is_changed()
+        || settings.is_changed()
+        || loaded_map.is_changed()
+        || runtime.is_changed()
+        || weather.as_ref().is_some_and(|w| w.is_changed())
+        || portal_state.is_changed()
+        || fog_state.as_ref().is_some_and(|f| f.is_changed())
+        || cached_eff.as_ref().is_some_and(|c| c.is_changed());
+
+    if !eff.active && !state_changed {
+        // Visual Lab is off and no diagnostic inputs changed: avoid mutating
+        // `ResMut<VisualLabDiagnostics>` or scanning `MapPointLight`/`foliage` every frame.
+        return;
+    }
+
+    let dt = time.delta_secs();
+    let needs_timing_update = (dt > 1e-5 && dt < 1.0)
+        || diag.effective_active != eff.active
+        || tracker.last_map != map_ptr
+        || tracker.last_preset != Some(settings.preset)
+        || tracker.last_eff != Some(eff)
+        || (map_ptr.is_some() && dt > 0.0 && dt < 1.0);
+    if needs_timing_update {
+        update_diagnostics_frame_timing(
+            dt,
+            map_ptr,
+            settings.preset,
+            eff,
+            &mut diag,
+            &mut tracker,
+        );
+    }
+
+    let now = time.elapsed_secs();
+    let notes_due =
+        state_changed || (now - tracker.last_notes_time).abs() >= DIAGNOSTICS_NOTES_INTERVAL;
+    if !notes_due {
+        return;
+    }
+    tracker.last_notes_time = now;
 
     let w_kind = weather.as_ref().map_or(WeatherKind::None, |w| w.kind);
     let has_sky_portal = portal_state.effective().is_some();
     if diag.weather_kind != w_kind {
         diag.weather_kind = w_kind;
     }
-    diag.sky_ceiling_valid = runtime.ceiling_valid;
-    diag.has_sky_portal = has_sky_portal;
-    diag.sidecar_hits = runtime.sidecar_hits;
+    if diag.sky_ceiling_valid != runtime.ceiling_valid {
+        diag.sky_ceiling_valid = runtime.ceiling_valid;
+    }
+    if diag.has_sky_portal != has_sky_portal {
+        diag.has_sky_portal = has_sky_portal;
+    }
+    if diag.sidecar_hits != runtime.sidecar_hits {
+        diag.sidecar_hits = runtime.sidecar_hits;
+    }
 
     let profile = settings.profile();
     let mut fire_lights = 0;

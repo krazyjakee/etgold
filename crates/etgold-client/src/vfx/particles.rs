@@ -38,9 +38,9 @@ use crate::vfx::smoke::{
     smoke_fairness_spec, smoke_pvs_cluster, spawn_smoke_plume_with,
 };
 use crate::vfx::soft_particles::{
-    SoftDepthParams, SoftDepthParticle, SoftParticleDepth, SoftPuffModifier,
+    AlphaDiscardModifier, SoftDepthParams, SoftDepthParticle, SoftParticleDepth, SoftPuffModifier,
 };
-use crate::vfx::sprites::{VfxSpriteTextures, attach_sprite_slot};
+use crate::vfx::sprites::{VfxSpriteKind, VfxSpriteTextures, attach_sprite_slot};
 
 /// Global VFX fidelity tier controlling particle density, soft-fade blending,
 /// combat dynamic-light budgets, and weather density.
@@ -411,6 +411,19 @@ pub enum BrassModel {
 }
 
 impl BrassModel {
+    /// All three brass casing variants.
+    pub const ALL: [Self; 3] = [Self::SmallGun, Self::MachineGun, Self::Panzerfaust];
+
+    /// Dense array index in `0..3`.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::SmallGun => 0,
+            Self::MachineGun => 1,
+            Self::Panzerfaust => 2,
+        }
+    }
+
     /// Model path (`.md3`, the stock assets ship `.mdc`).
     #[must_use]
     pub const fn model_path(self) -> &'static str {
@@ -647,6 +660,19 @@ pub struct TracerFlight {
     pub velocity: Vec3,
 }
 
+/// Lifetime and active state for pooled [`TracerBeam`] entities reused in place (#340).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PooledTracer {
+    pub remaining_sec: f32,
+    pub active: bool,
+}
+
+/// Active state for pooled ejected brass casing entities reused in place (#340).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct PooledShellCasing {
+    pub active: bool,
+}
+
 /// Startup system registering all `bevy_hanabi` [`EffectAsset`] presets and helper meshes.
 pub fn init_vfx_presets(
     mut commands: Commands,
@@ -699,7 +725,8 @@ pub fn init_vfx_presets(
     let smoke_burning_tank = effects.add(build_burning_tank_smoke_effect_with_depth(None));
 
     let shell_casing_mesh = meshes.add(Cuboid::new(0.8, 0.8, 2.2));
-    let shell_casing_cylinder_mesh = meshes.add(Cylinder::new(0.36, 2.2));
+    let shell_casing_cylinder_mesh =
+        meshes.add(Cylinder::new(0.36, 2.2).mesh().resolution(8).build());
     let shell_casing_material = materials.add(StandardMaterial {
         base_color: Color::srgb(0.88, 0.71, 0.28),
         metallic: 0.92,
@@ -723,7 +750,12 @@ pub fn init_vfx_presets(
         perceptual_roughness: 0.72,
         ..default()
     });
-    let bubble_mesh = meshes.add(Sphere::new(0.9));
+    let bubble_mesh = meshes.add(
+        Sphere::new(0.9)
+            .mesh()
+            .ico(1)
+            .expect("ico(1) sphere mesh"),
+    );
     let bubble_material = materials.add(StandardMaterial {
         base_color: Color::srgba(0.75, 0.92, 0.98, 0.42),
         emissive: LinearRgba::rgb(0.18, 0.32, 0.40),
@@ -833,7 +865,7 @@ pub fn build_explosion_fireball_effect_variant(
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 65.0, 0.0)).expr());
     let mut module = writer.finish();
     let depth_fade = depth.map(|d| d.attach(&mut module, false));
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::ExplosionFire);
 
     let asset = EffectAsset::new(256, SpawnerSettings::once(72.0.into()), module)
         .with_name(match (soft, depth.is_some()) {
@@ -859,7 +891,8 @@ pub fn build_explosion_fireball_effect_variant(
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(sprite_tex);
+        .render(sprite_tex)
+        .render(AlphaDiscardModifier);
 
     if let Some(fade) = depth_fade {
         asset.render(fade)
@@ -898,7 +931,7 @@ pub fn build_explosion_embers_effect() -> EffectAsset {
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -320.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(1.2).expr());
     let mut module = writer.finish();
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::Spark);
 
     EffectAsset::new(256, SpawnerSettings::once(96.0.into()), module)
         .with_name("et_explosion_embers")
@@ -1024,7 +1057,7 @@ pub fn build_impact_sparks_effect() -> EffectAsset {
     );
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -340.0, 0.0)).expr());
     let mut module = writer.finish();
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::Spark);
 
     EffectAsset::new(96, SpawnerSettings::once(24.0.into()), module)
         .with_name("et_impact_sparks")
@@ -1081,7 +1114,7 @@ pub fn build_tool_sparks_effect() -> EffectAsset {
     );
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -280.0, 0.0)).expr());
     let mut module = writer.finish();
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::Spark);
 
     EffectAsset::new(32, SpawnerSettings::once(7.0.into()), module)
         .with_name("et_tool_sparks")
@@ -1153,7 +1186,7 @@ pub fn build_blood_puff_effect(soft: bool) -> EffectAsset {
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -140.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(3.2).expr());
     let mut module = writer.finish();
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::BloodCloud);
 
     EffectAsset::new(96, SpawnerSettings::once(18.0.into()), module)
         .with_name(if soft {
@@ -1222,7 +1255,7 @@ pub fn build_blood_droplets_effect() -> EffectAsset {
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -560.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(0.6).expr());
     let mut module = writer.finish();
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::BloodSplat);
 
     EffectAsset::new(128, SpawnerSettings::once(22.0.into()), module)
         .with_name("et_blood_droplets")
@@ -1291,7 +1324,7 @@ pub fn build_gib_burst_effect(soft: bool) -> EffectAsset {
     let update_gravity = AccelModifier::new(writer.lit(Vec3::new(0.0, -340.0, 0.0)).expr());
     let update_drag = LinearDragModifier::new(writer.lit(1.9).expr());
     let mut module = writer.finish();
-    let sprite_tex = attach_sprite_slot(&mut module);
+    let sprite_tex = attach_sprite_slot(&mut module, VfxSpriteKind::BloodCloud);
 
     EffectAsset::new(192, SpawnerSettings::once(42.0.into()), module)
         .with_name(if soft {
@@ -1417,8 +1450,13 @@ pub fn build_flamethrower_jet_effect_variant(
 
 /// Marker component for pooled one-shot `bevy_hanabi` burst emitter entities reused across
 /// combat events via [`EffectSpawner::reset`] to avoid GPU slab reallocation churn.
-#[derive(Component, Debug, Clone, Copy)]
-pub struct PooledBurstEffect;
+///
+/// Tracks `expires_at_secs` so idle burst emitters are hidden by [`tick_ephemeral_vfx`] once
+/// their particles expire and restored on [`emit_pooled_burst`] reuse (#371).
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct PooledBurstEffect {
+    pub expires_at_secs: f64,
+}
 
 /// Keeps a local first-person muzzle flash burst (`SimulationSpace::Local`) anchored to the
 /// live viewmodel `tag_flash` across its short lifetime so strafing does not leave it behind.
@@ -1502,6 +1540,30 @@ impl BurstArchetype {
             | Self::ImpactWood
             | Self::ImpactGlass
             | Self::Bubbles => None,
+        }
+    }
+
+    /// Maximum particle lifetime (with a small margin) before the pooled burst emitter becomes
+    /// idle and can be hidden (#371).
+    const fn max_lifetime_secs(self) -> f32 {
+        match self {
+            Self::ExplosionFireball => 1.1,
+            Self::ExplosionEmbers => 1.5,
+            Self::MuzzleFlash => 0.15,
+            Self::ImpactSparks => 0.55,
+            Self::ToolSparks => 0.4,
+            Self::BloodPuff | Self::BloodDroplets => 0.65,
+            Self::GibBurst => 0.95,
+            Self::FlamethrowerJet => 0.8,
+            Self::ImpactDust => 1.2,
+            Self::ImpactDirt => 1.1,
+            Self::ImpactWood => 0.9,
+            Self::ImpactSnow => 1.3,
+            Self::ImpactGlass => 1.0,
+            Self::Shockwave => 0.6,
+            Self::BlastSmoke => 4.8,
+            Self::BlastDirt => 1.85,
+            Self::Bubbles => 1.65,
         }
     }
 }
@@ -1620,12 +1682,12 @@ impl VfxEntityRing {
     }
 }
 
-/// Fixed-cap rings for every unpooled transient combat VFX entity kind.
+/// Fixed-cap rings for unpooled transient combat VFX entity kinds (gibs, smoke plumes, tinted
+/// bursts). Tracers and shell casings use dedicated in-place pools ([`TracerPool`],
+/// [`ShellCasingPool`]).
 #[derive(Debug, Clone)]
 pub struct TransientVfxRings {
-    pub shells: VfxEntityRing,
     pub gib_chunks: VfxEntityRing,
-    pub tracers: VfxEntityRing,
     pub smoke_plumes: VfxEntityRing,
     pub tinted: VfxEntityRing,
 }
@@ -1633,9 +1695,7 @@ pub struct TransientVfxRings {
 impl Default for TransientVfxRings {
     fn default() -> Self {
         Self {
-            shells: VfxEntityRing::new(MAX_SHELL_CASINGS),
             gib_chunks: VfxEntityRing::new(MAX_GIB_CHUNKS),
-            tracers: VfxEntityRing::new(MAX_TRACERS),
             smoke_plumes: VfxEntityRing::new(MAX_ACTIVE_SMOKE_PLUMES),
             tinted: VfxEntityRing::new(MAX_TINTED_BURSTS),
         }
@@ -1644,20 +1704,69 @@ impl Default for TransientVfxRings {
 
 impl TransientVfxRings {
     fn retain_alive(&mut self, mut alive: impl FnMut(Entity) -> bool) {
-        self.shells.retain_alive(&mut alive);
         self.gib_chunks.retain_alive(&mut alive);
-        self.tracers.retain_alive(&mut alive);
         self.smoke_plumes.retain_alive(&mut alive);
         self.tinted.retain_alive(&mut alive);
     }
 
     fn drain_all(&mut self) -> Vec<Entity> {
-        let mut all = self.shells.drain();
-        all.extend(self.gib_chunks.drain());
-        all.extend(self.tracers.drain());
+        let mut all = self.gib_chunks.drain();
         all.extend(self.smoke_plumes.drain());
         all.extend(self.tinted.drain());
         all
+    }
+}
+
+/// Fixed-cap ring pool of reusable [`TracerBeam`] entities (#340).
+#[derive(Debug)]
+struct TracerPool {
+    entities: Vec<Entity>,
+    cursor: usize,
+    capacity: usize,
+}
+
+impl Default for TracerPool {
+    fn default() -> Self {
+        Self {
+            entities: Vec::with_capacity(MAX_TRACERS),
+            cursor: 0,
+            capacity: MAX_TRACERS,
+        }
+    }
+}
+
+impl TracerPool {
+    fn drain_entities(&mut self) -> Vec<Entity> {
+        self.cursor = 0;
+        std::mem::take(&mut self.entities)
+    }
+}
+
+/// Archetype identity for a pooled shell casing entity (matching slots reuse components in place
+/// with zero archetype transitions or mesh/child churn).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShellArchetypeKey {
+    model: BrassModel,
+    combat_debris: bool,
+    vfs_id: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ShellPoolEntry {
+    entity: Entity,
+    key: ShellArchetypeKey,
+}
+
+/// Fixed-cap FIFO pool of reusable shell casing entities capped at [`MAX_SHELL_CASINGS`] (#340).
+#[derive(Debug, Default)]
+struct ShellCasingPool {
+    /// Ordered oldest-to-newest by most recent activation.
+    entries: VecDeque<ShellPoolEntry>,
+}
+
+impl ShellCasingPool {
+    fn drain_entities(&mut self) -> Vec<Entity> {
+        self.entries.drain(..).map(|e| e.entity).collect()
     }
 }
 
@@ -1665,9 +1774,63 @@ impl TransientVfxRings {
 #[derive(Default)]
 pub struct VfxSpawnState {
     bursts: BurstEffectPool,
+    tracers: TracerPool,
+    shells: ShellCasingPool,
     rings: TransientVfxRings,
     reset: VfxResetWatch,
+    spawned_tracers_this_run: Vec<Entity>,
+    spawned_shells_this_run: Vec<Entity>,
 }
+
+type PooledBurstQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static ParticleEffect,
+        &'static mut EffectSpawner,
+        &'static mut Transform,
+        &'static mut PooledBurstEffect,
+        &'static mut Visibility,
+        Option<&'static mut LocalMuzzleFollow>,
+    ),
+    (Without<TracerBeam>, Without<PooledShellCasing>),
+>;
+
+type TracerPoolQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut MeshMaterial3d<StandardMaterial>,
+        &'static mut TracerFlight,
+        &'static mut PooledTracer,
+        &'static mut Visibility,
+    ),
+    (
+        With<TracerBeam>,
+        Without<PooledBurstEffect>,
+        Without<PooledShellCasing>,
+    ),
+>;
+
+type ShellPoolQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static mut Transform,
+        &'static mut Visibility,
+        &'static mut ShellCasingPhysics,
+        &'static mut EphemeralVfx,
+        &'static mut PooledShellCasing,
+        Option<&'static mut ExpCombatDebris>,
+        Option<&'static mut WorldBounce>,
+    ),
+    (
+        With<PooledShellCasing>,
+        Without<PooledBurstEffect>,
+        Without<TracerBeam>,
+    ),
+>;
 
 /// Pushes `entity` into `ring`, despawning the evicted oldest entry when the ring is full.
 fn track_capped(commands: &mut Commands, ring: &mut VfxEntityRing, entity: Entity) {
@@ -1680,19 +1843,20 @@ fn track_capped(commands: &mut Commands, ring: &mut VfxEntityRing, entity: Entit
 fn emit_pooled_burst(
     commands: &mut Commands,
     pool: &mut BurstEffectPool,
-    pooled: &mut Query<
-        (&ParticleEffect, &mut EffectSpawner, &mut Transform),
-        With<PooledBurstEffect>,
-    >,
+    pooled: &mut PooledBurstQuery<'_, '_>,
     archetype: BurstArchetype,
     handle: Handle<EffectAsset>,
     sprites: &VfxSpriteTextures,
     depth_material: Option<&EffectMaterial>,
     count: f32,
     transform: Transform,
-) -> Entity {
+    muzzle_follow: Option<LocalMuzzleFollow>,
+    now_secs: f64,
+) {
     let settings = SpawnerSettings::once(count.into());
-    let material = match (archetype.sprite(sprites), depth_material) {
+    let expires_at_secs = now_secs + f64::from(archetype.max_lifetime_secs());
+    // Deferred so the pooled-reuse fast path avoids allocating `EffectMaterial::images`.
+    let build_material = || match (archetype.sprite(sprites), depth_material) {
         (Some(sprite), depth) => Some(VfxSpriteTextures::material(sprite, depth)),
         (None, Some(depth)) => Some(depth.clone()),
         (None, None) => None,
@@ -1707,9 +1871,13 @@ fn emit_pooled_burst(
             ParticleEffect::new(handle),
             EffectSpawner::new(&settings),
             transform,
-            PooledBurstEffect,
+            Visibility::Inherited,
+            PooledBurstEffect { expires_at_secs },
         ));
-        if let Some(material) = material {
+        if let Some(follow) = muzzle_follow {
+            ec.insert(follow);
+        }
+        if let Some(material) = build_material() {
             ec.insert(material);
         }
         if depth_material.is_some() {
@@ -1722,9 +1890,8 @@ fn emit_pooled_burst(
                 LitParticleEmitter::new(lit_kind),
             ));
         }
-        let id = ec.id();
-        ring.entities.push(id);
-        return id;
+        ring.entities.push(ec.id());
+        return;
     }
 
     let slot = ring.cursor;
@@ -1735,7 +1902,8 @@ fn emit_pooled_burst(
     // entity instead: swapping `ParticleEffect::handle` in place while the deferred
     // `EffectMaterial` insert / remove lands a frame apart let Hanabi dispatch the old
     // pipeline with the new material's bind group (wgpu validation error, client quits).
-    if let Ok((pe, mut spawner, mut tf)) = pooled.get_mut(entity)
+    if let Ok((pe, mut spawner, mut tf, mut burst, mut vis, existing_follow)) =
+        pooled.get_mut(entity)
         && pe.handle == handle
     {
         if spawner.settings != settings {
@@ -1744,16 +1912,28 @@ fn emit_pooled_burst(
         spawner.active = true;
         spawner.reset();
         *tf = transform;
-        entity
+        burst.expires_at_secs = expires_at_secs;
+        vis.set_if_neq(Visibility::Inherited);
+        if let Some(follow) = muzzle_follow {
+            if let Some(mut existing) = existing_follow {
+                *existing = follow;
+            } else {
+                commands.entity(entity).insert(follow);
+            }
+        }
     } else {
         commands.entity(entity).try_despawn();
         let mut ec = commands.spawn((
             ParticleEffect::new(handle),
             EffectSpawner::new(&settings),
             transform,
-            PooledBurstEffect,
+            Visibility::Inherited,
+            PooledBurstEffect { expires_at_secs },
         ));
-        if let Some(material) = material {
+        if let Some(follow) = muzzle_follow {
+            ec.insert(follow);
+        }
+        if let Some(material) = build_material() {
             ec.insert(material);
         }
         if depth_material.is_some() {
@@ -1766,18 +1946,506 @@ fn emit_pooled_burst(
                 LitParticleEmitter::new(lit_kind),
             ));
         }
-        let id = ec.id();
-        ring.entities[slot] = id;
-        id
+        ring.entities[slot] = ec.id();
+    }
+}
+
+fn spawn_tracer_entity(
+    commands: &mut Commands,
+    mesh: Handle<Mesh>,
+    mat: Handle<StandardMaterial>,
+    transform: Transform,
+    velocity: Vec3,
+    flight_sec: f32,
+) -> Entity {
+    commands
+        .spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(mat),
+            transform,
+            Visibility::Inherited,
+            NotShadowCaster,
+            NotShadowReceiver,
+            TracerBeam,
+            TracerFlight { velocity },
+            PooledTracer {
+                remaining_sec: flight_sec,
+                active: true,
+            },
+        ))
+        .id()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_pooled_tracer(
+    commands: &mut Commands,
+    pool: &mut TracerPool,
+    spawned_this_run: &mut Vec<Entity>,
+    tracers: &mut TracerPoolQuery<'_, '_>,
+    mesh: &Handle<Mesh>,
+    mat: Handle<StandardMaterial>,
+    transform: Transform,
+    velocity: Vec3,
+    flight_sec: f32,
+) {
+    // 1. Prefer an expired (hidden) slot so steady gunfire reuses a small set of entities.
+    let len = pool.entities.len();
+    for offset in 0..len {
+        let idx = (pool.cursor + offset) % len;
+        let entity = pool.entities[idx];
+        if let Ok((mut tf, mut mat_handle, mut flight, mut pooled, mut vis)) =
+            tracers.get_mut(entity)
+            && !pooled.active
+        {
+            *tf = transform;
+            if mat_handle.0 != mat {
+                mat_handle.0 = mat;
+            }
+            flight.velocity = velocity;
+            pooled.remaining_sec = flight_sec;
+            pooled.active = true;
+            vis.set_if_neq(Visibility::Inherited);
+            pool.cursor = (idx + 1) % len;
+            return;
+        }
+    }
+
+    // 2. Grow lazily up to `pool.capacity`.
+    if pool.entities.len() < pool.capacity {
+        let entity =
+            spawn_tracer_entity(commands, mesh.clone(), mat, transform, velocity, flight_sec);
+        pool.entities.push(entity);
+        spawned_this_run.push(entity);
+        return;
+    }
+
+    // 3. Full and all active: reuse the oldest slot in place.
+    let slot = pool.cursor;
+    pool.cursor = (pool.cursor + 1) % pool.capacity;
+    let entity = pool.entities[slot];
+    if let Ok((mut tf, mut mat_handle, mut flight, mut pooled, mut vis)) = tracers.get_mut(entity) {
+        *tf = transform;
+        if mat_handle.0 != mat {
+            mat_handle.0 = mat;
+        }
+        flight.velocity = velocity;
+        pooled.remaining_sec = flight_sec;
+        pooled.active = true;
+        vis.set_if_neq(Visibility::Inherited);
+    } else if spawned_this_run.contains(&entity) {
+        commands.entity(entity).insert((
+            MeshMaterial3d(mat),
+            transform,
+            Visibility::Inherited,
+            TracerFlight { velocity },
+            PooledTracer {
+                remaining_sec: flight_sec,
+                active: true,
+            },
+        ));
+    } else {
+        commands.entity(entity).try_despawn();
+        let fresh =
+            spawn_tracer_entity(commands, mesh.clone(), mat, transform, velocity, flight_sec);
+        pool.entities[slot] = fresh;
+        spawned_this_run.push(fresh);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reset_shell_casing_in_place(
+    tf: &mut Transform,
+    vis: &mut Mut<'_, Visibility>,
+    phys: &mut ShellCasingPhysics,
+    vfx: &mut EphemeralVfx,
+    pooled: &mut PooledShellCasing,
+    debris: Option<Mut<'_, ExpCombatDebris>>,
+    bounce: Option<Mut<'_, WorldBounce>>,
+    pos: Vec3,
+    vel: Vec3,
+    model: BrassModel,
+    lifetime: f32,
+) {
+    *tf = Transform::from_translation(pos).with_scale(Vec3::splat(model.size_scale()));
+    vis.set_if_neq(Visibility::Inherited);
+    phys.velocity = vel;
+    phys.angular_velocity = Vec3::new(14.0, 9.0, 18.0);
+    vfx.remaining_sec = lifetime;
+    pooled.active = true;
+    if let Some(mut d) = debris {
+        d.bounces_remaining = 3;
+    }
+    if let Some(mut b) = bounce {
+        b.bounces_remaining = 3;
+        b.bounce_factor = 0.4;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_shell_casing_entity(
+    commands: &mut Commands,
+    presets: &VfxEffectPresets,
+    brass_parts: Option<&crate::render::weapons::ModelParts>,
+    pos: Vec3,
+    vel: Vec3,
+    model: BrassModel,
+    lifetime: f32,
+    combat_debris: bool,
+) -> Entity {
+    let tf = Transform::from_translation(pos).with_scale(Vec3::splat(model.size_scale()));
+    let phys = ShellCasingPhysics {
+        velocity: vel,
+        angular_velocity: Vec3::new(14.0, 9.0, 18.0),
+    };
+    let vfx = EphemeralVfx {
+        remaining_sec: lifetime,
+    };
+    let pooled = PooledShellCasing { active: true };
+
+    match brass_parts.map(|p| p.as_slice()) {
+        Some([(mesh, crate::render::models::ModelMaterial::Standard(mat))]) => {
+            if combat_debris {
+                commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        tf,
+                        Visibility::Inherited,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        phys,
+                        vfx,
+                        pooled,
+                        ExpCombatDebris {
+                            bounces_remaining: 3,
+                        },
+                    ))
+                    .id()
+            } else {
+                commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        tf,
+                        Visibility::Inherited,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        phys,
+                        vfx,
+                        pooled,
+                        WorldBounce {
+                            bounces_remaining: 3,
+                            bounce_factor: 0.4,
+                        },
+                    ))
+                    .id()
+            }
+        }
+        Some([(mesh, crate::render::models::ModelMaterial::Enhanced(mat))]) => {
+            if combat_debris {
+                commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        tf,
+                        Visibility::Inherited,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        phys,
+                        vfx,
+                        pooled,
+                        ExpCombatDebris {
+                            bounces_remaining: 3,
+                        },
+                    ))
+                    .id()
+            } else {
+                commands
+                    .spawn((
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(mat.clone()),
+                        tf,
+                        Visibility::Inherited,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        phys,
+                        vfx,
+                        pooled,
+                        WorldBounce {
+                            bounces_remaining: 3,
+                            bounce_factor: 0.4,
+                        },
+                    ))
+                    .id()
+            }
+        }
+        Some(parts) if !parts.is_empty() => {
+            let root = if combat_debris {
+                commands
+                    .spawn((
+                        tf,
+                        Visibility::Inherited,
+                        phys,
+                        vfx,
+                        pooled,
+                        ExpCombatDebris {
+                            bounces_remaining: 3,
+                        },
+                    ))
+                    .id()
+            } else {
+                commands
+                    .spawn((
+                        tf,
+                        Visibility::Inherited,
+                        phys,
+                        vfx,
+                        pooled,
+                        WorldBounce {
+                            bounces_remaining: 3,
+                            bounce_factor: 0.4,
+                        },
+                    ))
+                    .id()
+            };
+            for (mesh, material) in parts {
+                material
+                    .spawn_mesh(commands, mesh.clone(), Transform::IDENTITY, root)
+                    .insert((NotShadowCaster, NotShadowReceiver));
+            }
+            root
+        }
+        _ => {
+            let mesh = if combat_debris {
+                presets.shell_casing_cylinder_mesh.clone()
+            } else {
+                presets.shell_casing_mesh.clone()
+            };
+            let mat = presets.shell_casing_material.clone();
+            if combat_debris {
+                commands
+                    .spawn((
+                        Mesh3d(mesh),
+                        MeshMaterial3d(mat),
+                        tf,
+                        Visibility::Inherited,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        phys,
+                        vfx,
+                        pooled,
+                        ExpCombatDebris {
+                            bounces_remaining: 3,
+                        },
+                    ))
+                    .id()
+            } else {
+                commands
+                    .spawn((
+                        Mesh3d(mesh),
+                        MeshMaterial3d(mat),
+                        tf,
+                        Visibility::Inherited,
+                        NotShadowCaster,
+                        NotShadowReceiver,
+                        phys,
+                        vfx,
+                        pooled,
+                        WorldBounce {
+                            bounces_remaining: 3,
+                            bounce_factor: 0.4,
+                        },
+                    ))
+                    .id()
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_pooled_shell_casing(
+    commands: &mut Commands,
+    pool: &mut ShellCasingPool,
+    spawned_this_run: &mut Vec<Entity>,
+    shells: &mut ShellPoolQuery<'_, '_>,
+    presets: &VfxEffectPresets,
+    brass_parts: Option<&crate::render::weapons::ModelParts>,
+    pos: Vec3,
+    vel: Vec3,
+    model: BrassModel,
+    lifetime: f32,
+    combat_debris: bool,
+    vfs_id: usize,
+    debris_count: &mut usize,
+) {
+    let key = ShellArchetypeKey {
+        model,
+        combat_debris,
+        vfs_id,
+    };
+
+    // 1. Prefer an expired (hidden) casing slot with the same archetype key.
+    if let Some(idx) = pool.entries.iter().position(|entry| {
+        entry.key == key
+            && shells
+                .get(entry.entity)
+                .is_ok_and(|(_, _, _, _, pooled, _, _)| !pooled.active)
+    }) {
+        if combat_debris && *debris_count >= MAX_EXP_COMBAT_DEBRIS {
+            return;
+        }
+        let entry = pool.entries.remove(idx).expect("checked index");
+        if let Ok((mut tf, mut vis, mut phys, mut vfx, mut pooled, debris, bounce)) =
+            shells.get_mut(entry.entity)
+        {
+            reset_shell_casing_in_place(
+                &mut tf,
+                &mut vis,
+                &mut phys,
+                &mut vfx,
+                &mut pooled,
+                debris,
+                bounce,
+                pos,
+                vel,
+                model,
+                lifetime,
+            );
+            pool.entries.push_back(entry);
+            if combat_debris {
+                *debris_count += 1;
+            }
+            return;
+        }
+        commands.entity(entry.entity).try_despawn();
+    }
+
+    // 2. Grow lazily up to `MAX_SHELL_CASINGS`.
+    if pool.entries.len() < MAX_SHELL_CASINGS {
+        if combat_debris && *debris_count >= MAX_EXP_COMBAT_DEBRIS {
+            return;
+        }
+        let entity = spawn_shell_casing_entity(
+            commands,
+            presets,
+            brass_parts,
+            pos,
+            vel,
+            model,
+            lifetime,
+            combat_debris,
+        );
+        pool.entries.push_back(ShellPoolEntry { entity, key });
+        spawned_this_run.push(entity);
+        if combat_debris {
+            *debris_count += 1;
+        }
+        return;
+    }
+
+    // 3. Full: evict/reuse the oldest casing (FIFO).
+    let Some(&oldest) = pool.entries.front() else {
+        return;
+    };
+    let oldest_is_active_debris = oldest.key.combat_debris
+        && (spawned_this_run.contains(&oldest.entity)
+            || shells
+                .get(oldest.entity)
+                .is_ok_and(|(_, _, _, _, pooled, _, _)| pooled.active));
+    if combat_debris && *debris_count >= MAX_EXP_COMBAT_DEBRIS && !oldest_is_active_debris {
+        return;
+    }
+
+    let oldest = pool.entries.pop_front().expect("checked non-empty");
+    if oldest.key == key {
+        if let Ok((mut tf, mut vis, mut phys, mut vfx, mut pooled, debris, bounce)) =
+            shells.get_mut(oldest.entity)
+        {
+            let was_active = pooled.active;
+            reset_shell_casing_in_place(
+                &mut tf,
+                &mut vis,
+                &mut phys,
+                &mut vfx,
+                &mut pooled,
+                debris,
+                bounce,
+                pos,
+                vel,
+                model,
+                lifetime,
+            );
+            pool.entries.push_back(oldest);
+            if combat_debris && !was_active {
+                *debris_count += 1;
+            }
+            return;
+        }
+        if spawned_this_run.contains(&oldest.entity) {
+            let tf = Transform::from_translation(pos).with_scale(Vec3::splat(model.size_scale()));
+            let phys = ShellCasingPhysics {
+                velocity: vel,
+                angular_velocity: Vec3::new(14.0, 9.0, 18.0),
+            };
+            let vfx = EphemeralVfx {
+                remaining_sec: lifetime,
+            };
+            if combat_debris {
+                commands.entity(oldest.entity).insert((
+                    tf,
+                    Visibility::Inherited,
+                    phys,
+                    vfx,
+                    PooledShellCasing { active: true },
+                    ExpCombatDebris {
+                        bounces_remaining: 3,
+                    },
+                ));
+            } else {
+                commands.entity(oldest.entity).insert((
+                    tf,
+                    Visibility::Inherited,
+                    phys,
+                    vfx,
+                    PooledShellCasing { active: true },
+                    WorldBounce {
+                        bounces_remaining: 3,
+                        bounce_factor: 0.4,
+                    },
+                ));
+            }
+            pool.entries.push_back(oldest);
+            return;
+        }
+    }
+
+    commands.entity(oldest.entity).try_despawn();
+    if oldest_is_active_debris {
+        *debris_count = debris_count.saturating_sub(1);
+    }
+    let entity = spawn_shell_casing_entity(
+        commands,
+        presets,
+        brass_parts,
+        pos,
+        vel,
+        model,
+        lifetime,
+        combat_debris,
+    );
+    pool.entries.push_back(ShellPoolEntry { entity, key });
+    spawned_this_run.push(entity);
+    if combat_debris {
+        *debris_count += 1;
     }
 }
 
 /// Consumes [`SpawnVfxEvent`] messages and spawns Hanabi effects, tracers, shell casings,
 /// smoke plumes, and companion combat lights.
 ///
-/// Shell casings, gib chunks, tracers, and smoke plumes are held in fixed-cap rings that evict
-/// the oldest entry when full; pooled burst emitters and every ring are cleared on map change
-/// or disconnect (#215).
+/// Burst emitters, tracers, and shell casings are pooled in place to eliminate per-shot entity
+/// and archetype churn (#340); gib chunks, smoke plumes, and tinted bursts stay in fixed-cap
+/// rings. Every pool and ring is cleared on map change or disconnect (#215).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn handle_spawn_vfx_events(
     mut commands: Commands,
@@ -1787,23 +2455,26 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     gore: Option<Res<GoreSettings>>,
-    (visual_lab, render_settings): (Option<Res<VisualLabConfig>>, Option<Res<RenderSettings>>),
-    loaded_map: Option<Res<LoadedMapAssets>>,
-    soft_depth: Option<Res<SoftParticleDepth>>,
-    existing_debris: Query<Entity, With<ExpCombatDebris>>,
-    mut pooled: Query<
-        (&ParticleEffect, &mut EffectSpawner, &mut Transform),
-        With<PooledBurstEffect>,
-    >,
+    (visual_lab, render_settings, loaded_map, soft_depth, time): (
+        Option<Res<VisualLabConfig>>,
+        Option<Res<RenderSettings>>,
+        Option<Res<LoadedMapAssets>>,
+        Option<Res<SoftParticleDepth>>,
+        Option<Res<Time>>,
+    ),
     session: Option<Res<ClientGameSession>>,
-    alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>)>>,
     mut state: Local<VfxSpawnState>,
-    (mut weapons, vfs, gib_rigs, anchors): (
+    (mut weapons, vfs, brass_cache, anchors): (
         Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
         Option<Res<crate::render::bsp_loader::MapVfsResource>>,
-        Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
+        Option<Res<super::fragments::BrassModelCache>>,
         Option<Res<crate::render::weapons::MuzzleAnchors>>,
     ),
+    existing_debris: Query<(), (With<ExpCombatDebris>, Without<PooledShellCasing>)>,
+    alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>)>>,
+    gib_rigs: Query<(&crate::render::characters::CharacterRig, &GlobalTransform)>,
+    mut pooled: PooledBurstQuery<'_, '_>,
+    (mut pooled_tracers, mut pooled_shells): (TracerPoolQuery<'_, '_>, ShellPoolQuery<'_, '_>),
 ) {
     let state = &mut *state;
     let connected = session
@@ -1814,6 +2485,8 @@ pub fn handle_spawn_vfx_events(
             .bursts
             .drain_entities()
             .into_iter()
+            .chain(state.tracers.drain_entities())
+            .chain(state.shells.drain_entities())
             .chain(state.rings.drain_all())
         {
             commands.entity(entity).try_despawn();
@@ -1822,8 +2495,18 @@ pub fn handle_spawn_vfx_events(
     // Spawn commands from the previous run are applied by now, so anything missing from
     // `alive` already expired on its own.
     state.rings.retain_alive(|e| alive.contains(e));
+    if events.is_empty() {
+        return;
+    }
+
     let burst_pool = &mut state.bursts;
+    let tracer_pool = &mut state.tracers;
+    let shell_pool = &mut state.shells;
     let rings = &mut state.rings;
+    state.spawned_tracers_this_run.clear();
+    state.spawned_shells_this_run.clear();
+    let spawned_tracers_this_run = &mut state.spawned_tracers_this_run;
+    let spawned_shells_this_run = &mut state.spawned_shells_this_run;
 
     let gore = gore.map(|g| *g).unwrap_or_default();
     let Some(presets) = presets.as_deref_mut() else {
@@ -1849,7 +2532,18 @@ pub fn handle_spawn_vfx_events(
         .as_deref()
         .filter(|_| eff_vl.soft_particles)
         .and_then(SoftParticleDepth::material);
-    let mut debris_count = existing_debris.iter().count();
+    let mut debris_count = if eff_vl.combat_debris {
+        existing_debris.iter().count()
+            + pooled_shells
+                .iter()
+                .filter(|(_, _, _, _, pooled, debris, _)| pooled.active && debris.is_some())
+                .count()
+    } else {
+        0
+    };
+    let brass_cache = brass_cache.as_deref();
+    let brass_vfs_id = brass_cache.map_or(0, super::fragments::BrassModelCache::vfs_id);
+    let now_secs = time.as_deref().map_or(0.0, Time::elapsed_secs_f64);
 
     for event in events.read() {
         match event {
@@ -1870,6 +2564,8 @@ pub fn handle_spawn_vfx_events(
                     depth_material.as_ref(),
                     fireball_count,
                     Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
+                    None,
+                    now_secs,
                 );
                 if *quality != VfxQuality::Classic
                     || matches!(
@@ -1890,6 +2586,8 @@ pub fn handle_spawn_vfx_events(
                         None,
                         ember_count,
                         Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
+                        None,
+                        now_secs,
                     );
                 }
                 // Layered blast stages (`CG_MissileHitWall` impact particles): heavy ordnance
@@ -1935,6 +2633,8 @@ pub fn handle_spawn_vfx_events(
                             mat,
                             count,
                             tf,
+                            None,
+                            now_secs,
                         );
                     }
                 }
@@ -1984,7 +2684,7 @@ pub fn handle_spawn_vfx_events(
                 let forward = spawn_dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
                 let flash_count = scaled_burst_count(18.0, *quality, 64);
-                let flash_entity = emit_pooled_burst(
+                emit_pooled_burst(
                     &mut commands,
                     burst_pool,
                     &mut pooled,
@@ -1994,11 +2694,12 @@ pub fn handle_spawn_vfx_events(
                     None,
                     flash_count,
                     Transform::from_translation(spawn_pos).with_rotation(rot),
+                    Some(LocalMuzzleFollow {
+                        active: *follow_local_muzzle,
+                        remaining_sec: if *follow_local_muzzle { 0.15 } else { 0.0 },
+                    }),
+                    now_secs,
                 );
-                commands.entity(flash_entity).insert(LocalMuzzleFollow {
-                    active: *follow_local_muzzle,
-                    remaining_sec: if *follow_local_muzzle { 0.15 } else { 0.0 },
-                });
                 light_writer.write(SpawnCombatLightEvent {
                     pos: spawn_pos + forward * 8.0,
                     color: flash_color,
@@ -2021,6 +2722,8 @@ pub fn handle_spawn_vfx_events(
                     None,
                     scaled_burst_count(7.0, *quality, 32),
                     Transform::from_translation(*pos).with_rotation(rot),
+                    None,
+                    now_secs,
                 );
             }
             SpawnVfxEvent::ImpactSparks {
@@ -2045,6 +2748,8 @@ pub fn handle_spawn_vfx_events(
                         None,
                         scaled_burst_count(18.0, *quality, 96),
                         tf,
+                        None,
+                        now_secs,
                     );
                     emit_pooled_burst(
                         &mut commands,
@@ -2056,6 +2761,8 @@ pub fn handle_spawn_vfx_events(
                         None,
                         scaled_burst_count(22.0, *quality, 128),
                         tf,
+                        None,
+                        now_secs,
                     );
                     continue;
                 }
@@ -2073,6 +2780,8 @@ pub fn handle_spawn_vfx_events(
                         None,
                         scaled_burst_count(base, *quality, 96),
                         Transform::from_translation(*pos).with_rotation(rot),
+                        None,
+                        now_secs,
                     );
                 }
                 // #200 Surface-matched 3D impact debris bursts (wood splinters, stone chips, snow).
@@ -2118,6 +2827,7 @@ pub fn handle_spawn_vfx_events(
                             MeshMaterial3d(mat.clone()),
                             Transform::from_translation(*pos + up * 1.5),
                             NotShadowCaster,
+                            NotShadowReceiver,
                             ShellCasingPhysics {
                                 velocity: vel,
                                 angular_velocity: Vec3::new(11.0, 8.0 + i as f32 * 2.0, 14.0),
@@ -2151,6 +2861,8 @@ pub fn handle_spawn_vfx_events(
                     None,
                     scaled_burst_count(18.0, *quality, 96),
                     tf,
+                    None,
+                    now_secs,
                 );
                 emit_pooled_burst(
                     &mut commands,
@@ -2162,6 +2874,8 @@ pub fn handle_spawn_vfx_events(
                     None,
                     scaled_burst_count(22.0, *quality, 128),
                     tf,
+                    None,
+                    now_secs,
                 );
             }
             SpawnVfxEvent::GibBurst { pos, normal, scale } => {
@@ -2184,6 +2898,8 @@ pub fn handle_spawn_vfx_events(
                     None,
                     scaled_burst_count(42.0, *quality, 192),
                     tf,
+                    None,
+                    now_secs,
                 );
                 emit_pooled_burst(
                     &mut commands,
@@ -2195,6 +2911,8 @@ pub fn handle_spawn_vfx_events(
                     None,
                     scaled_burst_count(48.0, *quality, 128),
                     tf,
+                    None,
+                    now_secs,
                 );
 
                 // `CG_GibPlayer`: the gibbed character's `.gibs` models from its body tags,
@@ -2284,7 +3002,7 @@ pub fn handle_spawn_vfx_events(
                 let forward = spawn_dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
                 let count = scaled_burst_count(22.0, *quality, 128);
-                let jet_entity = emit_pooled_burst(
+                emit_pooled_burst(
                     &mut commands,
                     burst_pool,
                     &mut pooled,
@@ -2298,11 +3016,12 @@ pub fn handle_spawn_vfx_events(
                     depth_material.as_ref(),
                     count,
                     Transform::from_translation(spawn_pos).with_rotation(rot),
+                    Some(LocalMuzzleFollow {
+                        active: *follow_local_muzzle,
+                        remaining_sec: if *follow_local_muzzle { 0.05 } else { 0.0 },
+                    }),
+                    now_secs,
                 );
-                commands.entity(jet_entity).insert(LocalMuzzleFollow {
-                    active: *follow_local_muzzle,
-                    remaining_sec: if *follow_local_muzzle { 0.05 } else { 0.0 },
-                });
                 light_writer.write(SpawnCombatLightEvent {
                     pos: spawn_pos + forward * 32.0,
                     color: Color::srgb(1.0, 0.52, 0.14),
@@ -2320,46 +3039,22 @@ pub fn handle_spawn_vfx_events(
                 let roll = (pos.x.abs() * 7.31 + pos.z.abs() * 3.17).fract();
                 let lifetime = model.lifetime_secs(brass_secs, roll);
                 // `cg_brassTime > 0` ejects brass on every preset (Classic included).
-                if eff_vl.combat_debris && debris_count >= MAX_EXP_COMBAT_DEBRIS {
-                    continue;
-                }
-                let mesh = if eff_vl.combat_debris {
-                    presets.shell_casing_cylinder_mesh.clone()
-                } else {
-                    presets.shell_casing_mesh.clone()
-                };
-                let mut ec = commands.spawn((
-                    Mesh3d(mesh),
-                    MeshMaterial3d(presets.shell_casing_material.clone()),
-                    Transform::from_translation(*pos).with_scale(Vec3::splat(model.size_scale())),
-                    NotShadowCaster,
-                    ShellCasingPhysics {
-                        velocity: *vel,
-                        angular_velocity: Vec3::new(14.0, 9.0, 18.0),
-                    },
-                    EphemeralVfx {
-                        remaining_sec: lifetime,
-                    },
-                    // The casing model replaces the placeholder once it loads.
-                    super::fragments::FragmentModel {
-                        path: model.model_path().to_owned(),
-                        skin: None,
-                    },
-                ));
-                if eff_vl.combat_debris {
-                    ec.insert(ExpCombatDebris {
-                        bounces_remaining: 3,
-                    });
-                    debris_count += 1;
-                } else {
-                    // `LE_FRAGMENT` brass bounces off the world by default (`bounceFactor 0.4`).
-                    ec.insert(WorldBounce {
-                        bounces_remaining: 3,
-                        bounce_factor: 0.4,
-                    });
-                }
-                let shell = ec.id();
-                track_capped(&mut commands, &mut rings.shells, shell);
+                let brass_parts = brass_cache.and_then(|cache| cache.parts(*model));
+                emit_pooled_shell_casing(
+                    &mut commands,
+                    shell_pool,
+                    spawned_shells_this_run,
+                    &mut pooled_shells,
+                    presets,
+                    brass_parts,
+                    *pos,
+                    *vel,
+                    *model,
+                    lifetime,
+                    eff_vl.combat_debris,
+                    brass_vfs_id,
+                    &mut debris_count,
+                );
             }
             SpawnVfxEvent::SmokePlume {
                 pos,
@@ -2400,23 +3095,20 @@ pub fn handle_spawn_vfx_events(
                 let mat = presets
                     .tracer_materials
                     .get_or_insert(*color, &mut materials);
-                let tracer = commands
-                    .spawn((
-                        Mesh3d(presets.tracer_mesh.clone()),
-                        MeshMaterial3d(mat),
-                        Transform::from_translation(midpoint)
-                            .with_rotation(rot)
-                            .with_scale(Vec3::new(width, width, streak)),
-                        NotShadowCaster,
-                        NotShadowReceiver,
-                        TracerBeam,
-                        TracerFlight { velocity },
-                        EphemeralVfx {
-                            remaining_sec: flight_sec,
-                        },
-                    ))
-                    .id();
-                track_capped(&mut commands, &mut rings.tracers, tracer);
+                let transform = Transform::from_translation(midpoint)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::new(width, width, streak));
+                emit_pooled_tracer(
+                    &mut commands,
+                    tracer_pool,
+                    spawned_tracers_this_run,
+                    &mut pooled_tracers,
+                    &presets.tracer_mesh,
+                    mat,
+                    transform,
+                    velocity,
+                    flight_sec,
+                );
             }
             SpawnVfxEvent::SmokePuff {
                 pos,
@@ -2518,6 +3210,8 @@ pub fn handle_spawn_vfx_events(
                         None,
                         scaled_burst_count(3.0, *quality, 16),
                         Transform::from_translation(*start + delta * t),
+                        None,
+                        now_secs,
                     );
                 }
             }
@@ -2659,21 +3353,31 @@ pub fn sync_local_muzzle_vfx_system(
     }
 }
 
-/// Despawns transient VFX entities once their [`EphemeralVfx::remaining_sec`] timer expires and
-/// keeps active local first-person muzzle flashes anchored to the live viewmodel `tag_flash`.
+/// Despawns transient VFX entities once their [`EphemeralVfx::remaining_sec`] timer expires,
+/// hides idle [`PooledBurstEffect`] emitters once their burst expires (#371), and keeps active
+/// local first-person muzzle flashes anchored to the live viewmodel `tag_flash`.
+/// Pooled shell casings ([`PooledShellCasing`]) are retired by [`tick_shell_casings`] instead of
+/// despawned.
 pub fn tick_ephemeral_vfx(
     mut commands: Commands,
     time: Res<Time>,
-    mut query: Query<(Entity, &mut EphemeralVfx)>,
+    mut query: Query<(Entity, &mut EphemeralVfx), Without<PooledShellCasing>>,
     mut muzzle_followers: Query<(&mut Transform, &mut LocalMuzzleFollow), Without<EphemeralVfx>>,
+    mut pooled_bursts: Query<(&PooledBurstEffect, &mut Visibility), Without<EphemeralVfx>>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
 ) {
     let dt = time.delta_secs();
+    let now_secs = time.elapsed_secs_f64();
     for (entity, mut vfx) in &mut query {
         vfx.remaining_sec -= dt;
         if vfx.remaining_sec <= 0.0 {
             // `try_despawn`: ring-cap eviction or a level reset may despawn it the same frame.
             commands.entity(entity).try_despawn();
+        }
+    }
+    for (burst, mut vis) in &mut pooled_bursts {
+        if now_secs >= burst.expires_at_secs {
+            vis.set_if_neq(Visibility::Hidden);
         }
     }
     let live_muzzle = anchors
@@ -2697,14 +3401,36 @@ pub fn tick_ephemeral_vfx(
     }
 }
 
-/// Moves tracer streaks along their bullet path. Instant full-length beams (zero velocity) are
-/// skipped so their [`Transform`] is never marked changed.
-pub fn tick_tracers(time: Res<Time>, mut query: Query<(&mut Transform, &TracerFlight)>) {
+/// Moves tracer streaks along their bullet path and hides expired pooled tracers in place.
+/// Instant full-length beams (zero velocity) and inactive pooled tracers are skipped so their
+/// [`Transform`] is never marked changed.
+pub fn tick_tracers(
+    time: Res<Time>,
+    mut query: Query<(
+        &mut Transform,
+        &TracerFlight,
+        Option<&mut PooledTracer>,
+        Option<&mut Visibility>,
+    )>,
+) {
     let dt = time.delta_secs();
     if dt <= 0.0 {
         return;
     }
-    for (mut transform, flight) in &mut query {
+    for (mut transform, flight, pooled, vis) in &mut query {
+        if let Some(mut pooled) = pooled {
+            if !pooled.active {
+                continue;
+            }
+            pooled.remaining_sec -= dt;
+            if pooled.remaining_sec <= 0.0 {
+                pooled.active = false;
+                if let Some(mut vis) = vis {
+                    vis.set_if_neq(Visibility::Hidden);
+                }
+                continue;
+            }
+        }
         if flight.velocity != Vec3::ZERO {
             transform.translation += flight.velocity * dt;
         }
@@ -2712,7 +3438,7 @@ pub fn tick_tracers(time: Res<Time>, mut query: Query<(&mut Transform, &TracerFl
 }
 
 /// Integrates ballistic gravity, spin, and optional ground-bounce physics (`#200`) for ejected
-/// shell casings and surface-matched combat debris.
+/// shell casings and surface-matched combat debris, hiding expired pooled casings in place.
 #[allow(clippy::type_complexity)]
 pub fn tick_shell_casings(
     time: Res<Time>,
@@ -2725,13 +3451,27 @@ pub fn tick_shell_casings(
         Option<&mut ExpCombatDebris>,
         Option<&mut WorldBounce>,
         Has<GibChunk>,
+        Option<(&mut PooledShellCasing, &mut EphemeralVfx, &mut Visibility)>,
     )>,
     children: Query<&Children>,
     mut spawners: Query<&mut EffectSpawner>,
 ) {
     let dt = time.delta_secs();
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
-    for (entity, mut transform, mut phys, debris, world_bounce, gib) in &mut query {
+    for (entity, mut transform, mut phys, debris, world_bounce, gib, pooled_shell) in &mut query {
+        if let Some((mut pooled, mut vfx, mut vis)) = pooled_shell {
+            if !pooled.active {
+                continue;
+            }
+            vfx.remaining_sec -= dt;
+            if vfx.remaining_sec <= 0.0 {
+                pooled.active = false;
+                vis.set_if_neq(Visibility::Hidden);
+                phys.velocity = Vec3::ZERO;
+                phys.angular_velocity = Vec3::ZERO;
+                continue;
+            }
+        }
         // A fragment that used up its bounces rests where it landed until it expires.
         if (world_bounce
             .as_ref()
@@ -4099,6 +4839,143 @@ mod tests {
         assert!(
             (tf.translation - post_update_muzzle).length() < 1e-4,
             "PostUpdate muzzle sync must lock emitter to same-frame viewmodel anchor"
+        );
+    }
+
+    #[test]
+    fn pooled_tracers_and_shells_reuse_entities_in_place_and_clear_on_map_change() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        app.init_resource::<Time>()
+            .add_message::<SpawnDecalEvent>()
+            .insert_resource(LoadedMapAssets {
+                bsp: Some(std::sync::Arc::new(empty_bsp())),
+                ..Default::default()
+            })
+            .add_systems(
+                Update,
+                (tick_tracers, tick_shell_casings, tick_ephemeral_vfx)
+                    .after(handle_spawn_vfx_events),
+            );
+        app.update();
+
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            msgs.write(SpawnVfxEvent::Tracer {
+                start: Vec3::ZERO,
+                end: Vec3::new(0.0, 0.0, 50.0),
+                color: Color::WHITE,
+            });
+            msgs.write(SpawnVfxEvent::ShellCasing {
+                pos: Vec3::new(1.0, 2.0, 3.0),
+                vel: Vec3::Y * 40.0,
+                model: BrassModel::SmallGun,
+            });
+        }
+        app.update();
+
+        let tracer_id = app
+            .world_mut()
+            .query_filtered::<Entity, With<PooledTracer>>()
+            .single(app.world())
+            .expect("one pooled tracer");
+        let shell_id = app
+            .world_mut()
+            .query_filtered::<Entity, With<PooledShellCasing>>()
+            .single(app.world())
+            .expect("one pooled shell casing");
+        assert!(
+            app.world()
+                .get::<super::fragments::FragmentModel>(shell_id)
+                .is_none(),
+            "pooled shell casings must not queue FragmentModel placeholder replacement"
+        );
+
+        // Expire both: they hide in place rather than despawning.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(10));
+        app.update();
+        assert_eq!(
+            app.world().get::<Visibility>(tracer_id),
+            Some(&Visibility::Hidden)
+        );
+        assert!(!app.world().get::<PooledTracer>(tracer_id).unwrap().active);
+        assert_eq!(
+            app.world().get::<Visibility>(shell_id),
+            Some(&Visibility::Hidden)
+        );
+        assert!(
+            !app.world()
+                .get::<PooledShellCasing>(shell_id)
+                .unwrap()
+                .active
+        );
+
+        // Next shot reuses the exact same entities in place.
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            msgs.write(SpawnVfxEvent::Tracer {
+                start: Vec3::X * 10.0,
+                end: Vec3::new(10.0, 0.0, 80.0),
+                color: Color::srgb(1.0, 0.5, 0.2),
+            });
+            msgs.write(SpawnVfxEvent::ShellCasing {
+                pos: Vec3::new(20.0, 30.0, 40.0),
+                vel: Vec3::X * 50.0,
+                model: BrassModel::SmallGun,
+            });
+        }
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(1));
+        app.update();
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<PooledTracer>>()
+                .single(app.world())
+                .unwrap(),
+            tracer_id
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(tracer_id),
+            Some(&Visibility::Inherited)
+        );
+        assert_eq!(
+            app.world_mut()
+                .query_filtered::<Entity, With<PooledShellCasing>>()
+                .single(app.world())
+                .unwrap(),
+            shell_id
+        );
+        assert_eq!(
+            app.world().get::<Visibility>(shell_id),
+            Some(&Visibility::Inherited)
+        );
+
+        // Map swap despawns pooled tracers and pooled shell casings cleanly.
+        app.world_mut().resource_mut::<LoadedMapAssets>().bsp =
+            Some(std::sync::Arc::new(empty_bsp()));
+        app.update();
+        assert_eq!(count_with::<TracerBeam>(&mut app), 0);
+        assert_eq!(count_with::<PooledShellCasing>(&mut app), 0);
+    }
+
+    #[test]
+    fn idle_vfx_frame_does_not_mark_presets_changed() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        app.update();
+        let before = app
+            .world()
+            .resource_ref::<VfxEffectPresets>()
+            .last_changed();
+        app.update();
+        let after = app
+            .world()
+            .resource_ref::<VfxEffectPresets>()
+            .last_changed();
+        assert_eq!(
+            before, after,
+            "empty SpawnVfxEvent frames must not dereference ResMut<VfxEffectPresets>"
         );
     }
 }

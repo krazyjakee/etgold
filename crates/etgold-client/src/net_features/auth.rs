@@ -350,11 +350,25 @@ pub fn auth_system(
     }
 
     // `CL_GetServerCommand` → `Auth_Server_Command_f`.
-    let commands = session
+    // Check read-only before mutably touching `session`, and avoid triggering
+    // `ClientGameSession` change detection on frames with no pending auth commands.
+    let commands = if session
         .net
-        .as_mut()
-        .map(etgold_net::NetClient::take_auth_commands)
-        .unwrap_or_default();
+        .as_ref()
+        .is_some_and(|n| n.state() >= ConnectionState::Connected)
+    {
+        session
+            .bypass_change_detection()
+            .net
+            .as_mut()
+            .map(etgold_net::NetClient::take_auth_commands)
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !commands.is_empty() {
+        session.set_changed();
+    }
     for command in commands {
         let action = auth.state.server_command(&command);
         let auth = &mut *auth;

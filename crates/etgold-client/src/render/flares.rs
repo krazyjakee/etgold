@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -165,6 +166,31 @@ const VIEW_CONE_MARGIN_RAD: f32 = 0.21;
 /// Fraction of `cg_coronafardist` where coronas begin smoothly attenuating toward zero.
 const CORONA_FAR_FADE_START: f32 = 0.75;
 
+#[inline]
+fn view_cone_cos_bounds(fov_x: f32, fov_y: f32) -> (f32, f32) {
+    let tan_x = (fov_x * 0.5).tan().max(1e-3);
+    let tan_y = (fov_y * 0.5).tan().max(1e-3);
+    let inner = (tan_x * tan_x + tan_y * tan_y).sqrt().atan();
+    let outer = (inner + VIEW_CONE_MARGIN_RAD).min(std::f32::consts::FRAC_PI_2 - 0.02);
+    (inner.cos(), outer.cos())
+}
+
+#[inline]
+fn cone_weight_from_cos(dir: Vec3, fwd: Vec3, cos_inner: f32, cos_outer: f32) -> f32 {
+    if dir == Vec3::ZERO || fwd == Vec3::ZERO {
+        return 0.0;
+    }
+    let cos_angle = dir.dot(fwd);
+    if cos_angle >= cos_inner {
+        1.0
+    } else if cos_angle <= cos_outer || cos_inner <= cos_outer {
+        0.0
+    } else {
+        let t = ((cos_angle - cos_outer) / (cos_inner - cos_outer)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
 /// Smooth `[0, 1]` view-cone weight for a flare at `to_flare` (ET space) covering the full
 /// viewport diagonal (`fov_x`, `fov_y`) plus a soft outer feather margin so streetlamp glows
 /// never pop out at screen corners or grazing viewing angles.
@@ -175,21 +201,8 @@ pub fn flare_view_cone_weight(to_flare: Vec3, forward: Vec3, fov_x: f32, fov_y: 
     if dir == Vec3::ZERO || fwd == Vec3::ZERO {
         return 0.0;
     }
-    let tan_x = (fov_x * 0.5).tan().max(1e-3);
-    let tan_y = (fov_y * 0.5).tan().max(1e-3);
-    let inner = (tan_x * tan_x + tan_y * tan_y).sqrt().atan();
-    let outer = (inner + VIEW_CONE_MARGIN_RAD).min(std::f32::consts::FRAC_PI_2 - 0.02);
-    let cos_inner = inner.cos();
-    let cos_outer = outer.cos();
-    let cos_angle = dir.dot(fwd);
-    if cos_angle >= cos_inner {
-        1.0
-    } else if cos_angle <= cos_outer || cos_inner <= cos_outer {
-        0.0
-    } else {
-        let t = ((cos_angle - cos_outer) / (cos_inner - cos_outer)).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
+    let (cos_inner, cos_outer) = view_cone_cos_bounds(fov_x, fov_y);
+    cone_weight_from_cos(dir, fwd, cos_inner, cos_outer)
 }
 
 /// Smooth `[0, 1]` distance weight for a corona at `dist` against `cg_coronafardist`.
@@ -315,6 +328,8 @@ pub fn corona_billboard_bundle(
         MeshMaterial3d(material),
         Transform::IDENTITY,
         Visibility::Hidden,
+        // Billboards face and size for the main camera only; keep them off multiview PIPs (#357).
+        RenderLayers::layer(0),
         NotShadowCaster,
         NotShadowReceiver,
     )
@@ -485,6 +500,8 @@ pub fn spawn_map_flares_system(
             MeshMaterial3d(material),
             Transform::from_translation(et_to_bevy_pos(source.origin)),
             Visibility::Hidden,
+            // Billboards face and size for the main camera only; keep them off PIPs (#357).
+            RenderLayers::layer(0),
             NotShadowCaster,
             NotShadowReceiver,
         ));
@@ -546,6 +563,8 @@ pub fn update_flares_system(
     let eye_bevy = cam.translation();
     let eye = bevy_to_et_pos(eye_bevy);
     let forward = bevy_to_et_pos(eye_bevy + *cam.forward()) - eye;
+    let forward_norm = forward.normalize_or_zero();
+    let (cone_cos_inner, cone_cos_outer) = view_cone_cos_bounds(fov_x, fov_y);
     let cam_rotation = cam.rotation();
     let dt = time.delta_secs();
     let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
@@ -556,52 +575,67 @@ pub fn update_flares_system(
     for (mut flare, mut transform, global, mut visibility, pvs, mesh_material, parent) in
         &mut flares
     {
+        let kind = flare.source.kind;
+        let enabled = match kind {
+            FlareKind::Corona => cvars.coronas > 0,
+            FlareKind::Surface { .. } => cvars.flares,
+        };
+        let trace_all = cvars.coronas == 2 && kind == FlareKind::Corona;
+        let pvs_visible = trace_all
+            || match (bsp, pvs) {
+                (Some(b), Some(c)) => c.is_visible_from(b, cam_cluster),
+                _ => true,
+            };
+        if !enabled || !pvs_visible {
+            if flare.fade != FlareFade::default() {
+                flare.fade.reset();
+            }
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+
         // Dynamic coronas follow their networked entity (origin and `scale`).
         if let Some(parent_tf) = parent.and_then(|p| parents.get(p.parent()).ok()) {
-            let (scale, _, translation) = parent_tf.to_scale_rotation_translation();
+            let translation = parent_tf.translation();
+            let scale_x = parent_tf.affine().matrix3.x_axis.length();
             let origin = bevy_to_et_pos(translation);
-            if flare.source.origin != origin || flare.source.scale != scale.x {
+            if flare.source.origin != origin || flare.source.scale != scale_x {
                 flare.source.origin = origin;
-                flare.source.scale = scale.x;
+                flare.source.scale = scale_x;
                 flare.last_trace = None;
             }
         }
         let source = flare.source;
-        let enabled = match source.kind {
-            FlareKind::Corona => cvars.coronas > 0,
-            FlareKind::Surface { .. } => cvars.flares,
-        };
         let to_flare = source.origin - eye;
         let dist = to_flare.length();
-        let to_flare_dir = to_flare.normalize_or_zero();
-        // Surfaces fade out as they turn away from the viewer (ET `RB_AddFlare`).
-        let facing = match source.kind {
-            FlareKind::Surface { normal } => (-to_flare_dir).dot(normal).max(0.0),
-            FlareKind::Corona => 1.0,
-        };
-        let trace_all = cvars.coronas == 2 && source.kind == FlareKind::Corona;
-        let cone_weight = if trace_all {
-            1.0
-        } else {
-            flare_view_cone_weight(to_flare, forward, fov_x, fov_y)
-        };
         let dist_weight = if matches!(source.kind, FlareKind::Corona) && !trace_all {
             corona_distance_weight(dist, cvars.corona_far_dist)
         } else {
             1.0
         };
-        let pvs_visible = match (bsp, pvs) {
-            (Some(b), Some(c)) => c.is_visible_from(b, cam_cluster),
-            _ => true,
+        if !trace_all && dist_weight <= 0.0 && flare.fade == FlareFade::default() {
+            visibility.set_if_neq(Visibility::Hidden);
+            continue;
+        }
+        let to_flare_dir = to_flare.normalize_or_zero();
+        let cone_weight = if trace_all {
+            1.0
+        } else {
+            cone_weight_from_cos(to_flare_dir, forward_norm, cone_cos_inner, cone_cos_outer)
+        };
+        // Surfaces fade out as they turn away from the viewer (ET `RB_AddFlare`).
+        let facing = match source.kind {
+            FlareKind::Surface { normal } => (-to_flare_dir).dot(normal).max(0.0),
+            FlareKind::Corona => 1.0,
         };
 
         let mut fade = flare.fade;
         let mut last_trace = flare.last_trace;
-        if !enabled || (!trace_all && !pvs_visible) {
-            fade.reset();
-        } else if !trace_all && (cone_weight <= 0.0 || dist_weight <= 0.0) {
+        if !trace_all && (cone_weight <= 0.0 || dist_weight <= 0.0) {
             // Smoothly fade out across view-cone and far-distance edges instead of popping.
-            fade.step_toward(0.0, dt, cvars.flare_fade);
+            if fade.intensity > 0.0 || fade.visible {
+                fade.step_toward(0.0, dt, cvars.flare_fade);
+            }
         } else if facing > 0.0 {
             let world_vis = match (collision.clip.as_ref(), last_trace) {
                 (None, _) => 1.0,
@@ -614,7 +648,8 @@ pub fn update_flares_system(
                     vis
                 }
             };
-            let smoke_occluded = !plumes.is_empty()
+            let smoke_occluded = world_vis > 0.0
+                && !plumes.is_empty()
                 && smoke_occludes_sightline(&plumes, eye_bevy, et_to_bevy_pos(source.origin));
             let target = if smoke_occluded { 0.0 } else { world_vis };
             fade.step_toward(target, dt, cvars.flare_fade);
@@ -658,7 +693,7 @@ pub fn update_flares_system(
 
         // Camera-facing volumetric halo centered on the bulb with minimal clearance pull so it
         // hugs the lamp fixture instead of floating detached in mid-air at close range.
-        let depth = to_flare.dot(forward.normalize_or_zero()).max(1.0);
+        let depth = to_flare.dot(forward_norm).max(1.0);
         let half = flare_world_half_size(depth, cvars.flare_size, source.scale, fov_x)
             * CORONA_HALO_EXPANSION;
         let surface_offset = match source.kind {

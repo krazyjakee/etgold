@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use etgold_cvar::{CmdArgs, CvarRegistry, InfoString};
@@ -25,7 +26,9 @@ use crate::cvars::random_qport;
 use crate::demo::{DemoRecorder, DemoStatus};
 use crate::error::NetError;
 use crate::msg::{MAX_MSGLEN, MsgReader, MsgWriter, msg_hash_key};
-use crate::netchan::{Netchan, netchan_decode_from_header, netchan_encode_from_header};
+use crate::netchan::{
+    MAX_PACKETLEN, Netchan, netchan_decode_from_header, netchan_encode_from_header,
+};
 use crate::netsim::{PacketSimulator, SimVerdict};
 use crate::oob::{
     ChallengeResponse, OobPacket, ServerInfo, ServerPrint, ServerStatus, build_connect_packet,
@@ -39,7 +42,8 @@ use crate::protocol::{
 };
 use crate::server_cmd::{ServerCommandAction, ServerCommandFilter};
 use crate::snapshot::{
-    DownloadMessage, Gamestate, ServerEvent, Snapshot, SnapshotHistory, parse_server_message,
+    DownloadMessage, Gamestate, SharedServerEvent, Snapshot, SnapshotHistory,
+    parse_server_message_shared,
 };
 use crate::transport::{UdpTransport, UdpTransportConfig};
 
@@ -348,6 +352,8 @@ pub struct NetClient {
     last_packet_recv: Instant,
     recv_buf: Vec<u8>,
     tx_writer: MsgWriter,
+    tx_dgram_buf: Vec<u8>,
+    rx_payload_buf: Vec<u8>,
 }
 
 impl NetClient {
@@ -402,6 +408,8 @@ impl NetClient {
             last_packet_recv: now,
             recv_buf: vec![0u8; MAX_MSGLEN],
             tx_writer: MsgWriter::new(MAX_MSGLEN),
+            tx_dgram_buf: Vec::with_capacity(MAX_PACKETLEN),
+            rx_payload_buf: Vec::with_capacity(MAX_MSGLEN),
         })
     }
 
@@ -935,27 +943,51 @@ impl NetClient {
     /// Saves one parsed server message to the active demo. While waiting for the first
     /// uncompressed snapshot only a new gamestate (map change) is saved: it is a complete
     /// resync point that supersedes the header's configstrings and baselines.
-    fn record_demo_message(&mut self, sequence: i32, payload: &[u8], events: &[ServerEvent]) {
-        let Some(demo) = self.demo.as_mut() else {
+    fn record_demo_message_flags(
+        demo_slot: &mut Option<DemoRecorder>,
+        sequence: i32,
+        payload: &[u8],
+        has_uncompressed_snapshot: bool,
+        has_gamestate: bool,
+    ) {
+        let Some(demo) = demo_slot.as_mut() else {
             return;
         };
-        if demo.waiting
-            && events
-                .iter()
-                .any(|ev| matches!(ev, ServerEvent::Snapshot(snap) if snap.delta_num <= 0))
-        {
+        if demo.waiting && has_uncompressed_snapshot {
             demo.waiting = false;
         }
-        let gamestate = events
-            .iter()
-            .any(|ev| matches!(ev, ServerEvent::Gamestate(_)));
-        if demo.waiting && !gamestate {
+        if demo.waiting && !has_gamestate {
             return;
         }
         if let Err(err) = demo.writer.write_message(sequence, payload) {
             warn!(%err, path = %demo.path.display(), "demo write failed; recording stopped");
-            self.demo = None;
+            *demo_slot = None;
         }
+    }
+
+    #[cfg(test)]
+    fn record_demo_message(
+        &mut self,
+        sequence: i32,
+        payload: &[u8],
+        events: &[crate::snapshot::ServerEvent],
+    ) {
+        let has_uncompressed_snapshot = events.iter().any(|ev| {
+            matches!(
+                ev,
+                crate::snapshot::ServerEvent::Snapshot(snap) if snap.delta_num <= 0
+            )
+        });
+        let has_gamestate = events
+            .iter()
+            .any(|ev| matches!(ev, crate::snapshot::ServerEvent::Gamestate(_)));
+        Self::record_demo_message_flags(
+            &mut self.demo,
+            sequence,
+            payload,
+            has_uncompressed_snapshot,
+            has_gamestate,
+        );
     }
 
     /// Build and XOR-scramble a client message payload directly inside `self.tx_writer`.
@@ -1063,15 +1095,37 @@ impl NetClient {
             .server_addr
             .ok_or(NetError::InvalidState("not connected to a server"))?;
         self.build_client_packet_in_scratch(force_no_delta)?;
-        let datagrams = {
+        let mut more = {
             let netchan = self
                 .netchan
                 .as_mut()
                 .ok_or(NetError::InvalidState("netchan not initialized"))?;
-            netchan.transmit_all(self.tx_writer.as_bytes())?
+            netchan.transmit_into(self.tx_writer.as_bytes(), &mut self.tx_dgram_buf)?
         };
-        for dgram in datagrams {
-            self.send_raw(&dgram, server_addr)?;
+        Self::send_raw_parts(
+            &self.transport,
+            &mut self.net_sim,
+            &self.tx_dgram_buf,
+            server_addr,
+        )?;
+        while more {
+            let emitted = {
+                let netchan = self
+                    .netchan
+                    .as_mut()
+                    .ok_or(NetError::InvalidState("netchan not initialized"))?;
+                netchan.transmit_next_fragment_into(&mut self.tx_dgram_buf)
+            };
+            if !emitted {
+                break;
+            }
+            Self::send_raw_parts(
+                &self.transport,
+                &mut self.net_sim,
+                &self.tx_dgram_buf,
+                server_addr,
+            )?;
+            more = self.netchan.as_ref().is_some_and(|n| n.unsent_fragments);
         }
         self.last_packet_sent = Instant::now();
         self.last_packet_realtime_ms = self.frame_realtime_ms;
@@ -1263,23 +1317,22 @@ impl NetClient {
             return Ok(());
         }
 
-        let packet = {
+        let sequence = {
             let Some(netchan) = self.netchan.as_mut() else {
                 return Ok(());
             };
-            match netchan.process(datagram)? {
-                Some(pkt) => pkt,
+            match netchan.process_into(datagram, &mut self.rx_payload_buf)? {
+                Some(header) => header.sequence,
                 None => return Ok(()),
             }
         };
 
-        let mut payload = packet.payload;
         let strip_high_ascii = self.config.profile.strip_high_ascii();
         let reliable_cmds = &self.reliable_commands;
         let _header_rel_ack = netchan_decode_from_header(
-            &mut payload,
+            &mut self.rx_payload_buf,
             self.challenge,
-            packet.sequence,
+            sequence,
             strip_high_ascii,
             |rel_ack| reliable_cmds[(rel_ack as usize) & (MAX_RELIABLE_COMMANDS - 1)].as_str(),
         )?;
@@ -1288,16 +1341,18 @@ impl NetClient {
         // duplicates and incomplete fragments must not extend `cl_timeout` or the OOB
         // `disconnect` anti-spoof window.
         self.last_packet_recv = Instant::now();
-        self.server_message_sequence = packet.sequence;
+        self.server_message_sequence = sequence;
 
-        let mut reader = MsgReader::new(&payload);
-        let parsed = parse_server_message(
-            &mut reader,
-            packet.sequence,
-            &mut self.server_command_sequence,
-            &mut self.snapshot_history,
-            self.config.profile,
-        )?;
+        let parsed = {
+            let mut reader = MsgReader::new(&self.rx_payload_buf);
+            parse_server_message_shared(
+                &mut reader,
+                sequence,
+                &mut self.server_command_sequence,
+                &mut self.snapshot_history,
+                self.config.profile,
+            )?
+        };
 
         // A server can never acknowledge more than we sent; clamping also keeps the
         // retransmit range in `build_client_packet_in_scratch` bounded.
@@ -1310,14 +1365,28 @@ impl NetClient {
         }
 
         // `CL_PacketEvent` → `CL_WriteDemoMessage` once the message has been parsed.
-        self.record_demo_message(packet.sequence, &payload, &parsed.events);
+        let has_uncompressed_snapshot = parsed
+            .events
+            .iter()
+            .any(|ev| matches!(ev, SharedServerEvent::Snapshot(snap) if snap.delta_num <= 0));
+        let has_gamestate = parsed
+            .events
+            .iter()
+            .any(|ev| matches!(ev, SharedServerEvent::Gamestate(_)));
+        Self::record_demo_message_flags(
+            &mut self.demo,
+            sequence,
+            &self.rx_payload_buf,
+            has_uncompressed_snapshot,
+            has_gamestate,
+        );
 
-        // `parse_server_message` already advanced `self.server_command_sequence` past every
-        // gamestate / server command in this packet; event dispatch must not rewind it.
+        // `parse_server_message_shared` already advanced `self.server_command_sequence` past
+        // every gamestate / server command in this packet; event dispatch must not rewind it.
         let mut send_cp = false;
         for ev in parsed.events {
             match ev {
-                ServerEvent::Gamestate(gs) => {
+                SharedServerEvent::Gamestate(gs) => {
                     self.server_id = gs.server_id();
                     self.client_num = gs.client_num;
                     self.checksum_feed = gs.checksum_feed;
@@ -1354,7 +1423,7 @@ impl NetClient {
                         send_cp = true;
                     }
                 }
-                ServerEvent::ServerCommand {
+                SharedServerEvent::ServerCommand {
                     sequence,
                     command,
                     raw,
@@ -1367,10 +1436,10 @@ impl NetClient {
                         return Ok(());
                     }
                 }
-                ServerEvent::Download(dl) => {
+                SharedServerEvent::Download(dl) => {
                     self.dispatch_download_event(dl, events);
                 }
-                ServerEvent::Snapshot(snap) => {
+                SharedServerEvent::Snapshot(snap) => {
                     if snap.valid {
                         self.record_snapshot_stats(&snap);
                         self.clock.on_snapshot(snap.server_time, snap.snap_flags);
@@ -1381,7 +1450,7 @@ impl NetClient {
                             self.transition(ConnectionState::Active, events);
                         }
                     }
-                    events.push(ClientEvent::Snapshot(snap));
+                    events.push(ClientEvent::Snapshot(Arc::unwrap_or_clone(snap)));
                 }
             }
         }
@@ -1723,15 +1792,26 @@ impl NetClient {
 
     /// Send a datagram through the simulated loss / delay hook (`NET_SendPacket`).
     fn send_raw(&mut self, data: &[u8], to: SocketAddr) -> Result<(), NetError> {
-        if self.net_sim.is_passthrough() {
-            self.transport.send_to(data, to)?;
+        Self::send_raw_parts(&self.transport, &mut self.net_sim, data, to)
+    }
+
+    fn send_raw_parts(
+        transport: &UdpTransport,
+        net_sim: &mut PacketSimulator,
+        data: &[u8],
+        to: SocketAddr,
+    ) -> Result<(), NetError> {
+        if net_sim.is_passthrough() {
+            transport.send_to(data, to)?;
             return Ok(());
         }
         let now = Instant::now();
-        self.flush_delayed_packets(now)?;
-        match self.net_sim.submit(data, to, now) {
+        for (delayed, dst) in net_sim.take_due(now) {
+            transport.send_to(&delayed, dst)?;
+        }
+        match net_sim.submit(data, to, now) {
             SimVerdict::Send => {
-                self.transport.send_to(data, to)?;
+                transport.send_to(data, to)?;
             }
             SimVerdict::Drop => trace!(len = data.len(), "cl_packetloss: dropped packet"),
             SimVerdict::Delayed => {}
@@ -2043,6 +2123,7 @@ mod tests {
     #[test]
     fn demo_recording_waits_for_uncompressed_snapshot_and_frames_messages() {
         use crate::demo::read_demo_messages;
+        use crate::snapshot::ServerEvent;
 
         let mut client = test_client();
         let path = std::env::temp_dir()

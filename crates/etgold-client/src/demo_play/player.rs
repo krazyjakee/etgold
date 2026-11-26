@@ -219,6 +219,19 @@ impl ClientEngineApi for DemoEngine<'_> {
         self.cvars.get(name).map(|c| c.value().to_owned())
     }
 
+    fn get_cvar_cow(&self, name: &str) -> Option<std::borrow::Cow<'_, str>> {
+        if name.eq_ignore_ascii_case("cg_nopredict") {
+            return Some(std::borrow::Cow::Borrowed("1"));
+        }
+        self.cvars
+            .get_str(name)
+            .map(std::borrow::Cow::Borrowed)
+    }
+
+    fn cvar_generation(&self) -> Option<u64> {
+        Some(self.cvars.generation())
+    }
+
     fn set_cvar(&mut self, _name: &str, _value: &str) {}
 
     fn get_configstring(&self, _index: u16) -> Option<&str> {
@@ -230,6 +243,10 @@ impl ClientEngineApi for DemoEngine<'_> {
     }
 
     fn send_client_command(&mut self, _command: &str) {}
+
+    fn wants_submit_output(&self) -> bool {
+        false
+    }
 
     fn submit_output(&mut self, _output: CGameOutput) {}
 }
@@ -683,10 +700,8 @@ pub fn demo_frame_system(
     mut demo: ResMut<DemoPlayback>,
     mut session: ResMut<ClientGameSession>,
     mut frame: ResMut<LiveFrame>,
-    mut last_cvar_gen: Local<Option<u64>>,
 ) {
     if demo.phase != DemoPhase::Playing {
-        *last_cvar_gen = None;
         return;
     }
     let Some(clipmap) = demo.clipmap.clone() else {
@@ -700,19 +715,21 @@ pub fn demo_frame_system(
         );
     }
     let cvar_gen = cvars.0.generation();
-    if *last_cvar_gen != Some(cvar_gen) {
-        let reg = &cvars.0;
-        // `cg_uinfo` only matters to a server; nothing is sent during playback.
-        let _ = session
-            .cgame
-            .update_cvars(&|name: &str| reg.get(name).map(|c| c.value().to_owned()));
-        *last_cvar_gen = Some(cvar_gen);
-    }
+    let reg = &cvars.0;
+    // `cg_uinfo` only matters to a server; nothing is sent during playback.
+    let _ = session.cgame.update_cvars_if_changed(cvar_gen, |name| {
+        if name.eq_ignore_ascii_case("cg_nopredict") {
+            Some("1")
+        } else {
+            reg.get_str(name)
+        }
+    });
     let input = CGameFrameInput {
         cg_time_ms: demo.clock.server_time(),
         dt_sec: demo.frame_ms as f32 / 1000.0,
         look_delta_deg: glam::Vec2::ZERO,
         base_fov_deg: cvars.0.get_f32("cg_fov").unwrap_or(90.0),
+        ..CGameFrameInput::default()
     };
     let mut out = std::mem::take(&mut demo.pending_output);
     match session.cgame.tick_frame(&clipmap, input) {

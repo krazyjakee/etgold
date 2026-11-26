@@ -178,15 +178,31 @@ pub fn adjust_position_for_mover_num(
     pivot: Vec3,
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
+    adjust_position_for_mover_num_sorted(
+        input, mover_num, entities, false, from_time, to_time, pivot, splines,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn adjust_position_for_mover_num_sorted(
+    input: Vec3,
+    mover_num: i32,
+    entities: &[EntityState],
+    sorted: bool,
+    from_time: i32,
+    to_time: i32,
+    pivot: Vec3,
+    splines: &SplinePaths,
+) -> (Vec3, Vec3) {
     if mover_num <= 0 || mover_num >= ENTITYNUM_MAX_NORMAL {
         return (input, Vec3::ZERO);
     }
-    match find_entity(entities, mover_num).filter(|e| e.e_type == ET_MOVER) {
+    match find_entity_sorted(entities, mover_num, sorted).filter(|e| e.e_type == ET_MOVER) {
         // `CG_AddLinkedEntity(cent, qtrue, fromTime / toTime)` for train cars.
         Some(mover) if mover.e_flags & EF_PATH_LINK != 0 => carry_with_mover(
             input,
-            entity_transform_at(mover, from_time, entities, splines),
-            entity_transform_at(mover, to_time, entities, splines),
+            entity_transform_at_sorted(mover, from_time, entities, sorted, splines),
+            entity_transform_at_sorted(mover, to_time, entities, sorted, splines),
             pivot,
         ),
         Some(mover) => adjust_position_for_mover(input, mover, from_time, to_time, pivot, splines),
@@ -195,9 +211,17 @@ pub fn adjust_position_for_mover_num(
 }
 
 /// Entity `number` in a snapshot's entity list.
-fn find_entity(entities: &[EntityState], number: i32) -> Option<&EntityState> {
+///
+/// When `sorted` is `true`, `entities` is already known to be sorted by ascending `number`, so
+/// a binary-search miss returns `None` immediately without a linear fallback scan.
+fn find_entity_sorted(
+    entities: &[EntityState],
+    number: i32,
+    sorted: bool,
+) -> Option<&EntityState> {
     match entities.binary_search_by_key(&number, |e| e.number) {
         Ok(idx) => Some(&entities[idx]),
+        Err(_) if sorted => None,
         // Network snapshots are always sorted by ascending `number`; fall back to a linear
         // lookup only if a synthetic caller passed an unsorted slice.
         Err(_) => entities.iter().find(|e| e.number == number),
@@ -215,8 +239,18 @@ pub fn entity_transform_at(
     entities: &[EntityState],
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
+    entity_transform_at_sorted(ent, at_time_ms, entities, false, splines)
+}
+
+fn entity_transform_at_sorted(
+    ent: &EntityState,
+    at_time_ms: i32,
+    entities: &[EntityState],
+    sorted: bool,
+    splines: &SplinePaths,
+) -> (Vec3, Vec3) {
     splines
-        .linked_entity_transform(ent, at_time_ms, |n| find_entity(entities, n))
+        .linked_entity_transform(ent, at_time_ms, |n| find_entity_sorted(entities, n, sorted))
         .unwrap_or_else(|| {
             (
                 entity_origin_at(ent, at_time_ms, splines),
@@ -774,6 +808,12 @@ impl SnapshotInterpolator {
     /// Advance `cg_time` to `target_cg_time`, rolling `(snap, next_snap)` forward through queued
     /// snapshots and recomputing [`Self::frame_interpolation`] in `0.0..=1.0`.
     pub fn advance_time(&mut self, target_cg_time: i32) {
+        self.advance_time_sub_ms(target_cg_time, 0.0);
+    }
+
+    /// Advances interpolation time to `target_cg_time + sub_ms` (`sub_ms` in `[0.0, 1.0)`),
+    /// eliminating 1 ms staircase quantization on remote entities at high render FPS (`> 200 FPS`).
+    pub fn advance_time_sub_ms(&mut self, target_cg_time: i32, sub_ms: f32) {
         self.cg_time = target_cg_time;
         self.this_frame_teleport = false;
         self.skipped_snaps.clear();
@@ -801,11 +841,16 @@ impl SnapshotInterpolator {
             }
         }
 
+        let sub = if sub_ms.is_finite() {
+            sub_ms.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         match (&self.snap, &self.next_snap) {
             (Some(s0), Some(s1)) => {
                 let span = s1.server_time - s0.server_time;
                 if span > 0 {
-                    let frac = (self.cg_time - s0.server_time) as f32 / span as f32;
+                    let frac = ((self.cg_time - s0.server_time) as f32 + sub) / span as f32;
                     self.frame_interpolation = frac.clamp(0.0, 1.0);
                 } else {
                     self.frame_interpolation = 0.0;
@@ -862,11 +907,12 @@ impl SnapshotInterpolator {
             .is_some_and(|ns| server_count_changed(snap, ns));
 
         // Network snapshots are always sorted by ascending `number`, enabling an O(N)
-        // zero-allocation two-pointer merge; fall back to linear lookup only if a synthetic
-        // caller supplied unsorted entities.
+        // zero-allocation two-pointer merge and O(log N) miss-fast `find_entity_sorted` lookups;
+        // fall back to linear lookup only if a synthetic caller supplied unsorted entities.
+        let snap_sorted = snap.entities.windows(2).all(|w| w[0].number < w[1].number);
         let use_two_pointer = !restarted
             && !next_entities.is_empty()
-            && snap.entities.windows(2).all(|w| w[0].number < w[1].number)
+            && snap_sorted
             && next_entities.windows(2).all(|w| w[0].number < w[1].number);
         let mut next_idx = 0usize;
 
@@ -917,10 +963,11 @@ impl SnapshotInterpolator {
                 let mut origin = eval(&ent.pos, cg_time, false);
                 // Adjust for riding a mover if it wasn't rolled into the predicted player state.
                 if ent.number != snap.player_state.client_num {
-                    origin = adjust_position_for_mover_num(
+                    origin = adjust_position_for_mover_num_sorted(
                         origin,
                         ent.ground_entity_num,
                         &snap.entities,
+                        snap_sorted,
                         snap.server_time,
                         cg_time,
                         snap.player_state.origin,
@@ -935,8 +982,9 @@ impl SnapshotInterpolator {
             };
 
             // `CG_AddLinkedEntity(cent, qfalse, cg.time)`: train cars follow their parents.
-            let linked =
-                splines.linked_entity_transform(ent, cg_time, |n| find_entity(&snap.entities, n));
+            let linked = splines.linked_entity_transform(ent, cg_time, |n| {
+                find_entity_sorted(&snap.entities, n, snap_sorted)
+            });
             let origin = linked.map_or(origin, |(o, _)| o);
 
             let angles = if let Some((_, raw)) = linked {

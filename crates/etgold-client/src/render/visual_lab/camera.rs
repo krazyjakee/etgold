@@ -18,15 +18,38 @@ use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 
 use super::{
-    EffectiveVisualLab, IblProbeMode, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics,
-    VisualLabRuntimeAssets, VisualLabShadowFilter,
+    CachedEffectiveVisualLab, EffectiveVisualLab, IblProbeMode, VisualLabAaMode, VisualLabConfig,
+    VisualLabDiagnostics, VisualLabRuntimeAssets, VisualLabShadowFilter,
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapLoadState};
 use crate::render::fog::{FogSpec, GlobalFogState};
 use crate::render::lighting::{MapEntity, MapSunLight};
-use crate::render::pipeline_warmup::WarmupPlaceholderIbl;
+use crate::render::pipeline_warmup::{RenderPipelinesReady, WarmupPlaceholderIbl};
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
+
+/// Number of completed render frames observed after `EnvironmentMapLight` is present and
+/// `PipelineCache` has compiled the startup compute pipelines before detaching
+/// `GeneratedEnvironmentMapLight` (`#349`).
+///
+/// Frame 1 uploads new `Image` assets into `RenderAssets<GpuImage>`; Frame 2 extracts
+/// `RenderEnvironmentMap` and dispatches all 5 generator compute passes (`copy`,
+/// `downsample_first`, `downsample_second`, `radiance`, `irradiance`) into the persistent
+/// `EnvironmentMapLight` cubemap targets.
+const IBL_BAKE_READY_RENDER_FRAMES: u32 = 2;
+
+/// Tracks one-shot GPU prefiltering of the active sky IBL cubemap so
+/// `GeneratedEnvironmentMapLight` is removed once `EnvironmentMapLight` has been populated
+/// (`#349`).
+#[derive(Debug, Default)]
+pub struct IblBakeState {
+    cubemap_id: Option<AssetId<Image>>,
+    pending_bake: bool,
+    env_present_render_frame: Option<u64>,
+    saw_pipelines_ready: bool,
+    completed_ready_frames: u32,
+    last_render_frame: u64,
+}
 
 /// Marker for the Visual Lab volumetric fog volume entity (`#190`).
 #[derive(Component, Debug, Clone, Copy)]
@@ -128,7 +151,9 @@ pub fn apply_visual_lab_camera_system(
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     map_load: Option<Res<MapLoadState>>,
+    pipelines_ready: Option<Res<RenderPipelinesReady>>,
     fog_state: Res<GlobalFogState>,
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut diag: ResMut<VisualLabDiagnostics>,
@@ -138,6 +163,7 @@ pub fn apply_visual_lab_camera_system(
             Ref<Camera3d>,
             Has<WarmupPlaceholderIbl>,
             Option<&mut EnvironmentMapLight>,
+            Has<GeneratedEnvironmentMapLight>,
         ),
         (
             Without<SkyPortalCamera>,
@@ -155,10 +181,66 @@ pub fn apply_visual_lab_camera_system(
             Option<AssetId<Image>>,
         )>,
     >,
+    mut ibl_bake: Local<IblBakeState>,
 ) {
-    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
     let profile = settings.profile();
     let ibl_id = runtime.ibl_cubemap.as_ref().map(Handle::id);
+    let current_render_frame = pipelines_ready
+        .as_deref()
+        .map_or(0, RenderPipelinesReady::frames_rendered);
+    if pipelines_ready
+        .as_deref()
+        .is_some_and(|r| r.frames_rendered() > 0 && r.is_ready())
+    {
+        ibl_bake.saw_pipelines_ready = true;
+    }
+
+    // #349: Once Bevy's compute generator has filtered the static sky cubemap into the camera's
+    // persistent `EnvironmentMapLight` targets, detach `GeneratedEnvironmentMapLight` so Bevy
+    // stops running 5 compute passes and allocating 7 placeholder textures every frame.
+    if ibl_bake.pending_bake
+        && eff.ibl
+        && ibl_id.is_some()
+        && ibl_id == ibl_bake.cubemap_id
+        && !cameras.is_empty()
+        && cameras.iter().all(|(_, _, _, env, _)| env.is_some())
+    {
+        let bake_complete = if pipelines_ready.is_some() {
+            let env_rf = *ibl_bake
+                .env_present_render_frame
+                .get_or_insert(current_render_frame);
+            if current_render_frame > ibl_bake.last_render_frame {
+                ibl_bake.last_render_frame = current_render_frame;
+                if ibl_bake.saw_pipelines_ready && current_render_frame > env_rf {
+                    ibl_bake.completed_ready_frames =
+                        ibl_bake.completed_ready_frames.saturating_add(1);
+                }
+            }
+            ibl_bake.completed_ready_frames >= IBL_BAKE_READY_RENDER_FRAMES
+        } else {
+            // Headless / test world without `PipelineWarmupPlugin`: advance once per update tick
+            // after `EnvironmentMapLight` is present.
+            ibl_bake.completed_ready_frames = ibl_bake.completed_ready_frames.saturating_add(1);
+            ibl_bake.completed_ready_frames >= IBL_BAKE_READY_RENDER_FRAMES
+        };
+        if bake_complete {
+            for (cam_entity, _, _, _, has_gen_env) in &cameras {
+                if has_gen_env {
+                    commands
+                        .entity(cam_entity)
+                        .remove::<GeneratedEnvironmentMapLight>();
+                }
+            }
+            ibl_bake.pending_bake = false;
+        }
+    }
+
     let has_local_volumetric = runtime.volumetric_local_lights_active > 0;
     let state_key = (
         eff,
@@ -167,7 +249,7 @@ pub fn apply_visual_lab_camera_system(
         has_local_volumetric,
         ibl_id,
     );
-    let has_new_camera = cameras.iter().any(|(_, cam, _, _)| cam.is_added());
+    let has_new_camera = cameras.iter().any(|(_, cam, _, _, _)| cam.is_added());
     // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
     let volume_lost = runtime
         .volumetric_volume
@@ -241,7 +323,7 @@ pub fn apply_visual_lab_camera_system(
         }
     }
     // The volume rides on the (first) game camera so it always surrounds the view.
-    let fog_anchor = cameras.iter().next().map(|(e, _, _, _)| e);
+    let fog_anchor = cameras.iter().next().map(|(e, _, _, _, _)| e);
     if any_volumetric_eligible && let Some(anchor) = fog_anchor {
         let density = volumetric_density(eff.volumetric_intensity, fog_state.effective());
         // Pure scattering (air): out-scattering only, white albedo (each light's own colour tints
@@ -301,7 +383,10 @@ pub fn apply_visual_lab_camera_system(
 
     // Apply per-camera Visual Lab components cleanly.
     let map_loading = map_load.as_deref().is_some_and(MapLoadState::is_loading);
-    for (cam_entity, _, has_placeholder_ibl, mut env_map_light) in &mut cameras {
+    let new_cubemap = ibl_id.is_some() && ibl_bake.cubemap_id != ibl_id;
+    let mut ibl_cubemap_applied = false;
+    let mut any_camera_needs_bake = false;
+    for (cam_entity, _, has_placeholder_ibl, mut env_map_light, has_gen_env) in &mut cameras {
         let mut ec = commands.entity(cam_entity);
 
         if needs_hdr {
@@ -310,10 +395,11 @@ pub fn apply_visual_lab_camera_system(
             ec.remove::<Hdr>();
         }
 
-        // #188 Sky-derived IBL
+        // #188 / #349 Sky-derived IBL (one-shot GPU prefilter per cubemap)
         if eff.ibl
             && let Some(cubemap) = runtime.ibl_cubemap.clone()
         {
+            ibl_cubemap_applied = true;
             // Calibrated for Quake-unit exposure (~300–1200 cd/m^2).
             let intensity = (eff.ibl_intensity * 650.0).clamp(0.0, 2000.0);
             // Keep pre-allocated 32x32 `EnvironmentMapLight` targets in place so Bevy never drops
@@ -322,21 +408,35 @@ pub fn apply_visual_lab_camera_system(
             if has_placeholder_ibl {
                 ec.remove::<WarmupPlaceholderIbl>();
             }
-            if let Some(env) = env_map_light.as_deref_mut() {
+            let camera_needs_bake = new_cubemap || ibl_bake.pending_bake || env_map_light.is_none();
+            if let Some(env) = env_map_light.as_deref_mut()
+                && ((env.intensity - intensity).abs() > 1e-4
+                    || env.rotation != Quat::IDENTITY
+                    || env.affects_lightmapped_mesh_diffuse)
+            {
                 env.intensity = intensity;
                 env.rotation = Quat::IDENTITY;
                 env.affects_lightmapped_mesh_diffuse = false;
             }
-            ec.insert(GeneratedEnvironmentMapLight {
-                environment_map: cubemap,
-                intensity,
-                rotation: Quat::IDENTITY,
-                affects_lightmapped_mesh_diffuse: false,
-            });
+            if camera_needs_bake {
+                if !has_gen_env || new_cubemap || env_map_light.is_none() {
+                    ec.insert(GeneratedEnvironmentMapLight {
+                        environment_map: cubemap,
+                        intensity,
+                        rotation: Quat::IDENTITY,
+                        affects_lightmapped_mesh_diffuse: false,
+                    });
+                }
+                any_camera_needs_bake = true;
+            } else if has_gen_env {
+                ec.remove::<GeneratedEnvironmentMapLight>();
+            }
         } else if eff.ibl && has_placeholder_ibl && map_loading {
             // Keep the zero-intensity pre-allocated `EnvironmentMapLight` while the background map
             // load is still running so prewarmed pipelines keep `ENVIRONMENT_MAP` enabled.
-            ec.remove::<GeneratedEnvironmentMapLight>();
+            if has_gen_env {
+                ec.remove::<GeneratedEnvironmentMapLight>();
+            }
         } else {
             ec.remove::<(
                 GeneratedEnvironmentMapLight,
@@ -466,6 +566,22 @@ pub fn apply_visual_lab_camera_system(
         } else {
             ec.remove::<ContrastAdaptiveSharpening>();
         }
+    }
+
+    if !eff.ibl || ibl_id.is_none() {
+        ibl_bake.cubemap_id = None;
+        ibl_bake.pending_bake = false;
+        ibl_bake.env_present_render_frame = None;
+        ibl_bake.completed_ready_frames = 0;
+    } else if ibl_cubemap_applied
+        && any_camera_needs_bake
+        && (new_cubemap || !ibl_bake.pending_bake)
+    {
+        ibl_bake.cubemap_id = ibl_id;
+        ibl_bake.pending_bake = true;
+        ibl_bake.env_present_render_frame = None;
+        ibl_bake.completed_ready_frames = 0;
+        ibl_bake.last_render_frame = current_render_frame;
     }
 }
 
@@ -1159,5 +1275,102 @@ mod tests {
         let w = app.world();
         assert!(w.get::<ShadowFilteringMethod>(cam).is_none());
         assert!(w.get::<DepthPrepass>(cam).is_none());
+    }
+
+    #[test]
+    fn sky_ibl_detaches_generator_after_bake_and_updates_intensity_in_place() {
+        let mut app = camera_app(VisualPreset::Enhanced);
+        app.init_resource::<Assets<Image>>();
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        let cube1 = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let cube2 = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let diffuse = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+        let specular = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::default());
+
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .ibl_cubemap = Some(cube1.clone());
+        set_config(&mut app, |c| {
+            c.enabled = true;
+            c.ibl = true;
+            c.ibl_intensity = 1.0;
+        });
+
+        // Frame 0: attaches `GeneratedEnvironmentMapLight` for the new cubemap.
+        app.update();
+        assert!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(cam)
+                .is_some()
+        );
+
+        // Simulate Bevy's `generate_environment_map_light` inserting `EnvironmentMapLight`.
+        app.world_mut().entity_mut(cam).insert(EnvironmentMapLight {
+            diffuse_map: diffuse.clone(),
+            specular_map: specular.clone(),
+            intensity: 650.0,
+            rotation: Quat::IDENTITY,
+            affects_lightmapped_mesh_diffuse: false,
+        });
+
+        // After `IBL_BAKE_READY_RENDER_FRAMES` ticks with `EnvironmentMapLight` present,
+        // `GeneratedEnvironmentMapLight` is removed while `EnvironmentMapLight` stays attached.
+        for _ in 0..IBL_BAKE_READY_RENDER_FRAMES {
+            app.update();
+        }
+        assert!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(cam)
+                .is_none(),
+            "static sky IBL generator must be removed after baking"
+        );
+        assert!(app.world().get::<EnvironmentMapLight>(cam).is_some());
+
+        // Adjusting `r_expIblIntensity` updates `EnvironmentMapLight::intensity` in place
+        // without re-attaching `GeneratedEnvironmentMapLight`.
+        set_config(&mut app, |c| c.ibl_intensity = 0.5);
+        app.update();
+        assert!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(cam)
+                .is_none()
+        );
+        let env = app.world().get::<EnvironmentMapLight>(cam).unwrap();
+        assert!((env.intensity - 325.0).abs() < 1e-4);
+
+        // Switching to a new map cubemap re-attaches `GeneratedEnvironmentMapLight`, keeps
+        // `EnvironmentMapLight`, and removes the generator again once filtered.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .ibl_cubemap = Some(cube2.clone());
+        app.update();
+        assert_eq!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(cam)
+                .map(|g| g.environment_map.id()),
+            Some(cube2.id())
+        );
+        assert!(app.world().get::<EnvironmentMapLight>(cam).is_some());
+        for _ in 0..IBL_BAKE_READY_RENDER_FRAMES {
+            app.update();
+        }
+        assert!(
+            app.world()
+                .get::<GeneratedEnvironmentMapLight>(cam)
+                .is_none()
+        );
+        assert!(app.world().get::<EnvironmentMapLight>(cam).is_some());
     }
 }

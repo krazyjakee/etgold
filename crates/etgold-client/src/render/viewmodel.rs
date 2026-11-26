@@ -15,6 +15,7 @@
 
 use std::sync::Arc;
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use etgold_cgame::{CGameModule, CGameRenderEvent};
@@ -33,7 +34,8 @@ use super::lighting::{lightgrid_et_tint, sample_viewmodel_lightgrid_et};
 use super::material::{LightgridVariantKey, Q3EnhancedMaterial, Q3MaterialAnimations};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
-    md3_parts_q3, model_material_q3, tag_pose_to_bevy, update_bevy_mesh_positions_normals_in_place,
+    md3_parts_q3, model_material_q3, tag_model_deform_entity, tag_pose_to_bevy,
+    update_bevy_mesh_positions_normals_in_place,
 };
 use super::presets::RenderSettings;
 use super::weapons::{
@@ -547,10 +549,12 @@ fn spawn_animated(
             None,
         );
         // Viewmodel meshes are updated in place every animation substep and always stay near
-        // the camera: skip Bevy's automatic per-mutation AABB recomputation.
+        // the camera: skip Bevy's automatic per-mutation AABB recomputation. Keep them on
+        // layer 0 so multiview PIP tagging never leaks first-person arms/weapons into PIPs (#357).
         commands.entity(child).insert((
             bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-64.0), Vec3::splat(64.0)),
             bevy::camera::visibility::NoAutoAabb,
+            RenderLayers::layer(0),
         ));
         surfaces.push((idx, mesh));
     }
@@ -807,7 +811,16 @@ impl ViewModelRig {
         if let Some(model) = &gun_model {
             for (mesh, material) in md3_parts_q3(model, 0, None, ctx) {
                 collect_lit_material(&material, ctx, &mut lit_materials);
-                material.spawn_child(commands, mesh, Transform::IDENTITY, gun_node, false, None);
+                let child = material.spawn_child(
+                    commands,
+                    mesh.clone(),
+                    Transform::IDENTITY,
+                    gun_node,
+                    false,
+                    None,
+                );
+                commands.entity(child).insert(RenderLayers::layer(0));
+                tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
             }
         }
         let flash_tag = gun_model
@@ -843,7 +856,16 @@ impl ViewModelRig {
             .or_else(|| cache.model(vfs, "models/weapons2/mp40/f_mp40.md3"));
         if let Some(flash_model) = flash_model {
             for (mesh, material) in md3_parts_q3(&flash_model, 0, None, ctx) {
-                material.spawn_child(commands, mesh, Transform::IDENTITY, flash_node, false, None);
+                let child = material.spawn_child(
+                    commands,
+                    mesh.clone(),
+                    Transform::IDENTITY,
+                    flash_node,
+                    false,
+                    None,
+                );
+                commands.entity(child).insert(RenderLayers::layer(0));
+                tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
             }
         }
         Some(ViewModelContent {
@@ -923,7 +945,16 @@ impl ViewModelRig {
             let parts = md3_parts_q3(model, 0, gun_skin.as_deref(), ctx);
             for (mesh, material) in parts {
                 collect_lit_material(&material, ctx, &mut lit_materials);
-                material.spawn_child(commands, mesh, Transform::IDENTITY, gun_node, false, None);
+                let child = material.spawn_child(
+                    commands,
+                    mesh.clone(),
+                    Transform::IDENTITY,
+                    gun_node,
+                    false,
+                    None,
+                );
+                commands.entity(child).insert(RenderLayers::layer(0));
+                tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
             }
         }
         let flash_tag = gun_model
@@ -952,7 +983,16 @@ impl ViewModelRig {
                     .id();
                 for (mesh, material) in md3_parts_q3(&model, 0, gun_skin.as_deref(), ctx) {
                     collect_lit_material(&material, ctx, &mut lit_materials);
-                    material.spawn_child(commands, mesh, Transform::IDENTITY, node, false, None);
+                    let child = material.spawn_child(
+                        commands,
+                        mesh.clone(),
+                        Transform::IDENTITY,
+                        node,
+                        false,
+                        None,
+                    );
+                    commands.entity(child).insert(RenderLayers::layer(0));
+                    tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
                 }
             }
         }
@@ -970,7 +1010,16 @@ impl ViewModelRig {
             // and are intentionally excluded from `lit_materials` so they stay fullbright.
             let parts = md3_parts_q3(&flash_model, 0, None, ctx);
             for (mesh, material) in parts {
-                material.spawn_child(commands, mesh, Transform::IDENTITY, flash_node, false, None);
+                let child = material.spawn_child(
+                    commands,
+                    mesh.clone(),
+                    Transform::IDENTITY,
+                    flash_node,
+                    false,
+                    None,
+                );
+                commands.entity(child).insert(RenderLayers::layer(0));
+                tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
             }
         }
 
@@ -991,14 +1040,16 @@ impl ViewModelRig {
                     fp.flash_model.as_deref().and_then(|p| cache.model(vfs, p))
                 {
                     for (mesh, material) in md3_parts_q3(&flash_model, 0, None, ctx) {
-                        material.spawn_child(
+                        let child = material.spawn_child(
                             commands,
-                            mesh,
+                            mesh.clone(),
                             Transform::IDENTITY,
                             node,
                             false,
                             None,
                         );
+                        commands.entity(child).insert(RenderLayers::layer(0));
+                        tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
                     }
                 }
                 node
@@ -1031,7 +1082,16 @@ impl ViewModelRig {
                 .id();
             for (mesh, material) in md3_parts_q3(&model, 0, gun_skin.as_deref(), ctx) {
                 collect_lit_material(&material, ctx, &mut lit_materials);
-                material.spawn_child(commands, mesh, Transform::IDENTITY, node, false, None);
+                let child = material.spawn_child(
+                    commands,
+                    mesh.clone(),
+                    Transform::IDENTITY,
+                    node,
+                    false,
+                    None,
+                );
+                commands.entity(child).insert(RenderLayers::layer(0));
+                tag_model_deform_entity(commands, child, &mesh, ctx.material_animations);
             }
             Some((hands_tag("tag_scope"), node))
         } else {
@@ -1436,7 +1496,11 @@ pub fn sync_viewmodel_system(
     }
 
     // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing.
-    let fired_event = entity_fired_this_frame(&frame.output, ps.client_num);
+    let fired_event = if anchors.frame_shooters_recorded {
+        anchors.frame_shooters.contains(&ps.client_num)
+    } else {
+        entity_fired_this_frame(&frame.output, ps.client_num)
+    };
     let tank_firing = mounted_tank && (ps.e_flags & EF_FIRING != 0);
     if fired_event
         || (tank_firing

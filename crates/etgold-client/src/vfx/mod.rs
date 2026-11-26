@@ -25,7 +25,9 @@ use std::sync::Arc;
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::prelude::*;
-use bevy_hanabi::HanabiPlugin;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy_hanabi::{EffectSystems, HanabiPlugin};
 
 use crate::render::bsp_loader::LoadedMapAssets;
 use crate::ui::CvarStore;
@@ -55,7 +57,7 @@ pub use smoke::{
     COVERT_SMOKE_FADE_OUT_SEC, COVERT_SMOKE_RADIUS_RATIO, MAX_ACTIVE_SMOKE_PLUMES,
     SmokeFairnessSpec, smoke_fairness_spec,
 };
-pub use sprites::VfxSpriteTextures;
+pub use sprites::{VfxSpriteKind, VfxSpriteTextures};
 pub use weather::{
     DEFAULT_SKY_CELL_SIZE, MapFogSettings, SkyCeilingMap, WeatherConfig, WeatherKind,
     WeatherParticle, build_map_fog_settings, build_map_fog_settings_with_shaders,
@@ -231,6 +233,43 @@ pub fn sync_particle_quality_system(
     }
 }
 
+/// Monotonic generation counter incremented whenever a `bevy_hanabi`-bound [`Image`] is created
+/// or updated in place (`sprites`, `weather`, `soft_particles`, `#352`).
+///
+/// Extracted into `RenderApp` and observed before [`EffectSystems::PrepareBindGroups`].
+/// Note: `bevy_hanabi 0.20` keeps `PropertyBindGroups` private (`pub(crate)` inside its non-public
+/// `render` module), so external crates cannot clear it directly; pairing this generation tracker
+/// with fixed-descriptor in-place `GpuImage` uploads (`render_queue.write_texture`, reusing the
+/// existing `Texture` and `TextureView`) and deferred real-size depth allocation guarantees cached
+/// `@group(2)` bind groups never reference a stale or destroyed `TextureView`.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq, ExtractResource)]
+#[extract_app(RenderApp)]
+pub struct HanabiTextureBindGeneration(pub u64);
+
+impl HanabiTextureBindGeneration {
+    /// Advances the texture bind generation counter by one.
+    #[inline]
+    pub fn bump(&mut self) {
+        self.0 = self.0.wrapping_add(1);
+    }
+}
+
+fn observe_hanabi_texture_bind_generation(
+    generation: Option<Res<HanabiTextureBindGeneration>>,
+    mut last_seen: Local<u64>,
+) {
+    let Some(generation) = generation else {
+        return;
+    };
+    if generation.0 != *last_seen {
+        *last_seen = generation.0;
+        tracing::debug!(
+            generation = generation.0,
+            "hanabi-bound texture generation advanced before PrepareBindGroups"
+        );
+    }
+}
+
 /// Top-level Bevy plugin wiring all ETGold VFX subsystems:
 /// - `bevy_hanabi` GPU particles & explosions ([`particles`])
 /// - Gameplay-fair tactical smoke plumes ([`smoke`])
@@ -245,12 +284,15 @@ impl Plugin for EtVfxPlugin {
         if !app.is_plugin_added::<HanabiPlugin>() {
             app.add_plugins(HanabiPlugin);
         }
-        app.add_plugins(soft_particles::SoftParticleDepthPlugin);
+        app.add_plugins(soft_particles::SoftParticleDepthPlugin)
+            .add_plugins(ExtractResourcePlugin::<HanabiTextureBindGeneration>::default());
 
-        app.init_resource::<VfxQuality>()
+        app.init_resource::<HanabiTextureBindGeneration>()
+            .init_resource::<VfxQuality>()
             .init_resource::<ParticleQualityBudget>()
             .init_resource::<CombatLightPool>()
             .init_resource::<DecalPool>()
+            .init_resource::<fragments::BrassModelCache>()
             .init_resource::<GoreSettings>()
             .init_resource::<WeatherConfig>()
             .init_resource::<SkyCeilingMap>()
@@ -332,6 +374,15 @@ impl Plugin for EtVfxPlugin {
                     fragments::attach_fragment_models_system,
                 ),
             );
+
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                Render,
+                observe_hanabi_texture_bind_generation
+                    .in_set(RenderSystems::PrepareBindGroups)
+                    .before(EffectSystems::PrepareBindGroups),
+            );
+        }
     }
 }
 

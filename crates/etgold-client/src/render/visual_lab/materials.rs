@@ -4,7 +4,8 @@
 use bevy::prelude::*;
 
 use super::{
-    EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets, ensure_neutral_fallback_image,
+    CachedEffectiveVisualLab, EffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets,
+    ensure_neutral_fallback_image,
 };
 use crate::render::bsp_loader::{LoadedMapAssets, MapVfsResource, TextureCache};
 use crate::render::fog::GlobalFogState;
@@ -187,6 +188,7 @@ pub fn sync_visual_lab_materials_system(
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
+    cached_eff: Option<Res<CachedEffectiveVisualLab>>,
     fog_state: Res<GlobalFogState>,
     weather: Option<Res<WeatherConfig>>,
     mut runtime: ResMut<VisualLabRuntimeAssets>,
@@ -197,7 +199,12 @@ pub fn sync_visual_lab_materials_system(
     mut state: Local<VisualLabMaterialSyncState>,
     mut added_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
 ) {
-    let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    let eff = CachedEffectiveVisualLab::resolve(
+        cached_eff.as_deref(),
+        &config,
+        &settings,
+        &loaded_map,
+    );
     added_ids.clear();
     for ev in material_events.read() {
         if let AssetEvent::Added { id } = ev {

@@ -75,15 +75,27 @@ pub fn sharetimer_command(
     format!("{cmd} {nol}{text}")
 }
 
-/// `CG_DrawSpeed` text for `cg_drawUnit` (`0` ups, `1` km/h, `2` mph).
-#[must_use]
-pub fn format_speed(speed_ups: f32, max_ups: f32, unit: i32) -> String {
+/// Formats `CG_DrawSpeed` text for `cg_drawUnit` (`0` ups, `1` km/h, `2` mph) into `out`.
+pub fn format_speed_into(out: &mut String, speed_ups: f32, max_ups: f32, unit: i32) {
     let (div, label) = match unit {
         1 => (SPEED_US_TO_KPH, "KPH"),
         2 => (SPEED_US_TO_MPH, "MPH"),
         _ => (1.0, "UPS"),
     };
-    format!("{:.1} {label}\n{:.1} MAX", speed_ups / div, max_ups / div)
+    let _ = write!(
+        out,
+        "{:.1} {label}\n{:.1} MAX",
+        speed_ups / div,
+        max_ups / div
+    );
+}
+
+/// `CG_DrawSpeed` text for `cg_drawUnit` (`0` ups, `1` km/h, `2` mph).
+#[must_use]
+pub fn format_speed(speed_ups: f32, max_ups: f32, unit: i32) -> String {
+    let mut out = String::new();
+    format_speed_into(&mut out, speed_ups, max_ups, unit);
+    out
 }
 
 /// Reinforcement text colour: red in the last `warn_s` seconds, team colour otherwise.
@@ -100,11 +112,18 @@ pub const fn reinforce_color_code(secs: u32, warn_s: u32, team: Team) -> char {
     }
 }
 
+/// Formats `hh:mm:ss` of a UNIX time (UTC; no time zone database is bundled) into `out`.
+pub fn format_clock_utc_into(out: &mut String, unix_secs: u64) {
+    let s = unix_secs % 86_400;
+    let _ = write!(out, "{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+}
+
 /// `hh:mm:ss` of a UNIX time (UTC; no time zone database is bundled).
 #[must_use]
 pub fn format_clock_utc(unix_secs: u64) -> String {
-    let s = unix_secs % 86_400;
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    let mut out = String::new();
+    format_clock_utc_into(&mut out, unix_secs);
+    out
 }
 
 /// Lagometer column heights (fractions of the box): `(frame, snapshot)` where `frame > 0` is
@@ -521,6 +540,49 @@ struct FpsReadout {
     fps: Option<f32>,
 }
 
+/// Cached HUD timer/readout cvars, refreshed only when `CvarRegistry::generation` changes.
+#[derive(Default)]
+struct TimerCvarCache {
+    generation: Option<u64>,
+    spawn_timer_set: i32,
+    spawn_timer_period: i32,
+    warn_secs: u32,
+    draw_reinforcement: bool,
+    draw_time: bool,
+    draw_fps: bool,
+    draw_ping: bool,
+    draw_speed: bool,
+    draw_unit: i32,
+    draw_snapshot: bool,
+    draw_lives_left: bool,
+}
+
+impl TimerCvarCache {
+    fn refresh(&mut self, reg: &etgold_cvar::CvarRegistry) {
+        let generation = reg.generation();
+        if self.generation == Some(generation) {
+            return;
+        }
+        self.generation = Some(generation);
+        let on = |name: &str, d: i32| reg.get_i32(name).unwrap_or(d) != 0;
+        self.spawn_timer_set = reg.get_i32("cg_spawnTimer_set").unwrap_or(-1);
+        self.spawn_timer_period = reg.get_i32("cg_spawnTimer_period").unwrap_or(0);
+        self.warn_secs = reg
+            .get_i32("cg_reinforceWarningTime")
+            .filter(|w| *w > 0)
+            .unwrap_or(5)
+            .unsigned_abs();
+        self.draw_reinforcement = on("cg_drawReinforcementTime", 0);
+        self.draw_time = on("cg_drawTime", 0);
+        self.draw_fps = on("cg_drawFPS", 0);
+        self.draw_ping = on("cg_drawPing", 0);
+        self.draw_speed = on("cg_drawSpeed", 0);
+        self.draw_unit = reg.get_i32("cg_drawUnit").unwrap_or(0);
+        self.draw_snapshot = on("cg_drawSnapshot", 0);
+        self.draw_lives_left = on("cg_drawLivesLeft", 1);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn update_timer_readouts_system(
     mut commands: Commands,
@@ -534,6 +596,7 @@ fn update_timer_readouts_system(
     mut frame_times: Local<VecDeque<f32>>,
     mut fps_readout: Local<FpsReadout>,
     mut scratch: Local<String>,
+    mut cvar_cache: Local<TimerCvarCache>,
     mut readouts: Query<(Entity, &Readout, &mut ReadoutText, &mut Node)>,
     children_q: Query<&Children>,
     mut spans_q: Query<(&mut TextSpan, &mut TextColor)>,
@@ -541,10 +604,10 @@ fn update_timer_readouts_system(
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
         return;
     }
-    let reg = &cvars.0;
+    let flags = &mut *cvar_cache;
+    flags.refresh(&cvars.0);
     let fb = &hud.feedback;
     let now_ms = time.elapsed_secs_f64() * 1000.0;
-    let on = |name: &str, d: i32| reg.get_i32(name).unwrap_or(d) != 0;
 
     // `CG_DrawFPS` (average over `FPS_FRAMES`).
     frame_times.push_back(time.delta_secs());
@@ -566,13 +629,22 @@ fn update_timer_readouts_system(
         speed.max = speed.max.max(fb.speed_ups);
         speed.last_sample_ms = now_ms;
     }
-    let warn = reg
-        .get_i32("cg_reinforceWarningTime")
-        .filter(|w| *w > 0)
-        .unwrap_or(5)
-        .unsigned_abs();
-    let spawn_timer = current_spawn_timer(&hud, &cvars);
     let in_game = hud.team != Team::Spectator;
+    let spawn_timer = if fb.playing && in_game {
+        let period = if flags.spawn_timer_period > 0 {
+            flags.spawn_timer_period
+        } else {
+            fb.enemy_limbo_secs as i32
+        };
+        spawn_timer_secs(
+            fb.time_limit_ms,
+            fb.level_elapsed_ms,
+            flags.spawn_timer_set,
+            period,
+        )
+    } else {
+        None
+    };
 
     // Readouts are formatted into a reused scratch buffer; only a changed string touches the
     // text entities (and re-shapes).
@@ -584,11 +656,11 @@ fn update_timer_readouts_system(
             Readout::Reinforcement => {
                 in_game
                     && fb.playing
-                    && on("cg_drawReinforcementTime", 0)
+                    && flags.draw_reinforcement
                     && write!(
                         text,
                         "^{}{}^7 / ^9{}",
-                        reinforce_color_code(hud.reinforce_secs, warn, hud.team),
+                        reinforce_color_code(hud.reinforce_secs, flags.warn_secs, hud.team),
                         hud.reinforce_secs,
                         fb.enemy_reinforce_secs
                     )
@@ -601,41 +673,41 @@ fn update_timer_readouts_system(
                 _ => false,
             },
             Readout::LocalTime => {
-                on("cg_drawTime", 0) && {
+                if flags.draw_time {
                     let secs = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
-                    write!(text, "^7{}", format_clock_utc(secs)).is_ok()
+                    text.push_str("^7");
+                    format_clock_utc_into(text, secs);
+                    true
+                } else {
+                    false
                 }
             }
             Readout::Fps => {
-                on("cg_drawFPS", 0)
+                flags.draw_fps
                     && fps_readout
                         .fps
                         .is_some_and(|fps| write!(text, "^7{fps:.0} FPS").is_ok())
             }
             Readout::Ping => {
-                on("cg_drawPing", 0)
+                flags.draw_ping
                     && match fb.ping_ms {
                         Some(p) => write!(text, "^7{p} MS").is_ok(),
                         None => write!(text, "^7- MS").is_ok(),
                     }
             }
             Readout::Speed => {
-                on("cg_drawSpeed", 0)
-                    && write!(
-                        text,
-                        "^7{}",
-                        format_speed(
-                            speed.speed,
-                            speed.max,
-                            reg.get_i32("cg_drawUnit").unwrap_or(0)
-                        )
-                    )
-                    .is_ok()
+                if flags.draw_speed {
+                    text.push_str("^7");
+                    format_speed_into(text, speed.speed, speed.max, flags.draw_unit);
+                    true
+                } else {
+                    false
+                }
             }
             Readout::Snapshot => {
-                on("cg_drawSnapshot", 0)
+                flags.draw_snapshot
                     && write!(
                         text,
                         "^7time:{}\nping:{}",
@@ -645,7 +717,7 @@ fn update_timer_readouts_system(
                     .is_ok()
             }
             Readout::LivesLeft => {
-                on("cg_drawLivesLeft", 1)
+                flags.draw_lives_left
                     && in_game
                     && fb
                         .lives_left

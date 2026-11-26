@@ -1051,7 +1051,7 @@ pub struct MapTextures {
     /// Icon art by path.
     pub icons: HashMap<&'static str, egui::TextureId>,
     /// [`map_textures_signature`] of the data last synced (`None` = never synced).
-    synced: Option<u64>,
+    pub(crate) synced: Option<u64>,
 }
 
 /// Identity of the egui-relevant [`CommandMapData`] images (levelshot + icon handles), so
@@ -1501,13 +1501,32 @@ pub fn limbo_command_map(
     textures: &MapTextures,
     icons: &[MapIcon],
 ) -> Option<u8> {
+    limbo_command_map_with(
+        ui,
+        size,
+        coords,
+        textures,
+        icons,
+        &mut MapPaintScratch::default(),
+    )
+}
+
+/// [`limbo_command_map`] reusing `scratch` across frames to avoid per-frame allocations.
+pub fn limbo_command_map_with(
+    ui: &mut egui::Ui,
+    size: egui::Vec2,
+    coords: Option<&MapCoords>,
+    textures: &MapTextures,
+    icons: &[MapIcon],
+    scratch: &mut MapPaintScratch,
+) -> Option<u8> {
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
     let painter = ui.painter_at(rect);
     let shape = MapShape::Rect(rect);
     let size_px = Vec2::new(rect.width(), rect.height());
     let Some(coords) = coords else {
         let proj = MapProjection::full_map(&MapCoords::default(), vec(rect.min), size_px);
-        paint_map_background(&painter, shape, &proj, None, textures, 1.0);
+        paint_map_background_with(&painter, shape, &proj, None, textures, 1.0, scratch);
         painter.text(
             rect.center(),
             egui::Align2::CENTER_CENTER,
@@ -1518,9 +1537,11 @@ pub fn limbo_command_map(
         return None;
     };
     let proj = MapProjection::full_map(coords, vec(rect.min), size_px);
-    paint_map_background(&painter, shape, &proj, Some(coords), textures, 1.0);
+    paint_map_background_with(&painter, shape, &proj, Some(coords), textures, 1.0, scratch);
     let icon_px = (rect.width() / 352.0 * 6.0 * 2.0).max(8.0);
-    let flags = paint_map_icons(&painter, shape, &proj, textures, icons, icon_px, None, true);
+    paint_map_icons_with(
+        &painter, shape, &proj, textures, icons, icon_px, None, true, scratch,
+    );
     painter.rect_stroke(
         rect,
         2.0,
@@ -1532,7 +1553,7 @@ pub fn limbo_command_map(
         .then(|| response.interact_pointer_pos())
         .flatten()?;
     let half = FLAGSIZE_NORMAL * 0.5 * (rect.width() / 352.0).max(0.5);
-    hit_spawn(&flags, vec(click), half)
+    hit_spawn(&scratch.flags, vec(click), half)
 }
 
 /// Bevy plugin: map asset loading, automap commands/cvars.

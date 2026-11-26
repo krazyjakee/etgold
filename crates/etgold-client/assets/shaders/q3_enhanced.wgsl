@@ -260,12 +260,8 @@ var q3_layer2_texture: texture_2d<f32>;
 var q3_layer2_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(107)
 var q3_ceiling_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(108)
-var q3_ceiling_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(109)
 var q3_height_texture: texture_2d<f32>;
-@group(constants::MATERIAL_BIND_GROUP) @binding(110)
-var q3_height_sampler: sampler;
 
 // Prepass / deferred view layout: globals live at binding 1 (`prepass_view_layout_*`), not at
 // the forward pass's `mesh_view_bindings::globals` slot.
@@ -359,13 +355,22 @@ fn q3_bevy_to_et(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(v.x, -v.z, v.y);
 }
 
+// NaN-safe normalization for untrusted/degenerate geometry vectors (#346).
+fn q3_safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let len_sq = dot(v, v);
+    if !(len_sq > 1e-8) {
+        return fallback;
+    }
+    return v * inverseSqrt(len_sq);
+}
+
 // ET:Legacy `RB_CalcEnvironmentTexCoords` for world surfaces
 // (CPU reference: `etgold_shader::eval::environment_tex_coord`).
 fn q3_environment_uv(world_position: vec3<f32>, world_normal: vec3<f32>) -> vec2<f32> {
     let p = q3_bevy_to_et(world_position);
-    let n = normalize(q3_bevy_to_et(world_normal));
+    let n = q3_safe_normalize(q3_bevy_to_et(world_normal), vec3<f32>(0.0, 0.0, 1.0));
     let eye = q3_bevy_to_et(view.world_position);
-    let viewer = normalize(eye - p);
+    let viewer = q3_safe_normalize(eye - p, vec3<f32>(1.0, 0.0, 0.0));
     let d2 = 2.0 * dot(n, viewer);
     let reflected = n * d2 - viewer;
     return vec2<f32>(0.5 + reflected.y * 0.5, 0.5 - reflected.z * 0.5);
@@ -570,10 +575,13 @@ fn q3_ext_gen(
         return c;
     }
     let eye = q3_bevy_to_et(view.world_position);
-    let n_unit = normalize(n_et);
+    let n_unit = q3_safe_normalize(n_et, vec3<f32>(0.0, 0.0, 1.0));
     if (f & Q3_EXT_ALPHA_SPECULAR) != 0u {
         // `RB_CalcSpecularAlpha` with its fixed light origin.
-        let light_dir = normalize(vec3<f32>(-960.0, 1980.0, 96.0) - pos_et);
+        let light_dir = q3_safe_normalize(
+            vec3<f32>(-960.0, 1980.0, 96.0) - pos_et,
+            vec3<f32>(0.0, 0.0, 1.0),
+        );
         let reflected = n_unit * (2.0 * dot(n_unit, light_dir)) - light_dir;
         let viewer = eye - pos_et;
         let l = dot(reflected, viewer) / max(length(viewer), 1e-4);
@@ -859,7 +867,12 @@ fn q3_noise2(p: vec2<f32>) -> f32 {
 }
 
 // #192 World-space procedural micro-detail grain + normal perturbation keyed by surface category.
-fn q3_micro_detail(world_pos: vec3<f32>, n: vec3<f32>, cat: u32) -> vec4<f32> {
+fn q3_micro_detail(
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    cat: u32,
+    compute_normals: bool,
+) -> vec4<f32> {
     let an = abs(n);
     var p = world_pos.xz;
     if an.x >= an.y && an.x >= an.z {
@@ -891,10 +904,14 @@ fn q3_micro_detail(world_pos: vec3<f32>, n: vec3<f32>, cat: u32) -> vec4<f32> {
     }
     let sp = p * scale;
     let h0 = q3_noise2(sp) * 0.65 + q3_noise2(sp * 2.37) * 0.35;
-    let hx = q3_noise2(sp + vec2<f32>(0.08, 0.0));
-    let hy = q3_noise2(sp + vec2<f32>(0.0, 0.08));
-    let dx = (hx - h0) * amp;
-    let dy = (hy - h0) * amp;
+    var dx = 0.0;
+    var dy = 0.0;
+    if compute_normals {
+        let hx = q3_noise2(sp + vec2<f32>(0.08, 0.0));
+        let hy = q3_noise2(sp + vec2<f32>(0.0, 0.08));
+        dx = (hx - h0) * amp;
+        dy = (hy - h0) * amp;
+    }
     return vec4<f32>(dx, dy, (h0 - 0.5) * amp * 1.4, (h0 - 0.5) * amp);
 }
 
@@ -953,11 +970,21 @@ fn q3_pom_uv_offset(
     world_tangent: vec4<f32>,
     scale: f32,
 ) -> vec2<f32> {
-    let n = normalize(world_normal);
-    let t = normalize(world_tangent.xyz);
-    let b = normalize(cross(n, t)) * world_tangent.w;
+    let n_len_sq = dot(world_normal, world_normal);
+    let t_len_sq = dot(world_tangent.xyz, world_tangent.xyz);
+    if !(n_len_sq > 1e-8) || !(t_len_sq > 1e-8) {
+        return vec2<f32>(0.0);
+    }
+    let n = world_normal * inverseSqrt(n_len_sq);
+    let t = world_tangent.xyz * inverseSqrt(t_len_sq);
+    let b_raw = cross(n, t);
+    let b_len_sq = dot(b_raw, b_raw);
+    if !(b_len_sq > 1e-8) {
+        return vec2<f32>(0.0);
+    }
+    let b = (b_raw * inverseSqrt(b_len_sq)) * world_tangent.w;
     let view_ts = vec3<f32>(dot(view_dir_world, t), dot(view_dir_world, b), dot(view_dir_world, n));
-    if view_ts.z <= 0.22 {
+    if !(view_ts.z > 0.22) {
         return vec2<f32>(0.0);
     }
     let grazing_fade = smoothstep(0.22, 0.55, view_ts.z);
@@ -968,13 +995,13 @@ fn q3_pom_uv_offset(
 
     var cur_uv = uv;
     var cur_layer = 0.0;
-    var cur_h = 1.0 - textureSampleLevel(q3_height_texture, q3_height_sampler, cur_uv, 0.0).r;
+    var cur_h = 1.0 - textureSampleLevel(q3_height_texture, pbr_bindings::base_color_sampler, cur_uv, 0.0).r;
     for (var i = 0u; i < 6u; i = i + 1u) {
         if cur_layer >= cur_h {
             break;
         }
         cur_uv -= step_uv;
-        cur_h = 1.0 - textureSampleLevel(q3_height_texture, q3_height_sampler, cur_uv, 0.0).r;
+        cur_h = 1.0 - textureSampleLevel(q3_height_texture, pbr_bindings::base_color_sampler, cur_uv, 0.0).r;
         cur_layer += step_layer;
     }
     return clamp(cur_uv - uv, vec2<f32>(-0.04), vec2<f32>(0.04));
@@ -1018,7 +1045,7 @@ fn fragment(
     var culled = false;
 @if(Q3_DISTANCE_CULL || MAY_DISCARD) {
     if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
-        let view_forward = -normalize(view.world_from_view[2].xyz);
+        let view_forward = -q3_safe_normalize(view.world_from_view[2].xyz, vec3<f32>(0.0, 0.0, -1.0));
         let radix = max(uv_lm.x, 1.0);
         let z = dot(in.world_position.xyz - view.world_position, view_forward) * radix;
         cull_fade = (q3.fade_params.x - z) * q3.fade_params.y;
@@ -1053,7 +1080,10 @@ fn fragment(
     // #193 Optional Parallax Occlusion Mapping (distance-faded, opaque static walls only).
     if (exp_flags & Q3_EXP_POM) != 0u && cam_dist < 384.0 {
 @if(VERTEX_TANGENTS) {
-        let view_dir = normalize(view.world_position - in.world_position.xyz);
+        let view_dir = q3_safe_normalize(
+            view.world_position - in.world_position.xyz,
+            vec3<f32>(0.0, 1.0, 0.0),
+        );
         let dist_fade = 1.0 - smoothstep(180.0, 384.0, cam_dist);
         let pom_delta = q3_pom_uv_offset(
             in.uv,
@@ -1212,18 +1242,25 @@ fn fragment(
 }
 
     // #188 Local IBL weight (1 = full sky probe) from this fragment's baked light.
+    let is_pbr_lit = (pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u
+        && !et_gamma_light;
     var ibl_w = 1.0;
     if exp_flags != 0u {
         // #192 World-space procedural micro-detail grain (close range only, excluded on decals/signs/HD).
         if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < 340.0 {
             let dist_fade = (1.0 - smoothstep(110.0, 340.0, cam_dist)) * q3.exp_params.x;
-            let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, q3.exp_info.y);
-            pbr_input.N = normalize(pbr_input.N + vec3<f32>(md.x, 0.0, md.y) * dist_fade * 2.2);
-            pbr_input.material.perceptual_roughness = clamp(
-                pbr_input.material.perceptual_roughness + md.z * dist_fade,
-                0.089,
-                1.0,
-            );
+            let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, q3.exp_info.y, is_pbr_lit);
+            if is_pbr_lit {
+                pbr_input.N = q3_safe_normalize(
+                    pbr_input.N + vec3<f32>(md.x, 0.0, md.y) * dist_fade * 2.2,
+                    pbr_input.N,
+                );
+                pbr_input.material.perceptual_roughness = clamp(
+                    pbr_input.material.perceptual_roughness + md.z * dist_fade,
+                    0.089,
+                    1.0,
+                );
+            }
             pbr_input.material.base_color = vec4<f32>(
                 clamp(pbr_input.material.base_color.rgb * (1.0 + md.w * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
                 pbr_input.material.base_color.a,
@@ -1234,42 +1271,54 @@ fn fragment(
         if (exp_flags & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW)) != 0u
             && (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
         {
-            // Explicit-LOD sample: valid after the discards above.
-            let ceil_uv = vec2<f32>(
-                (in.world_position.x - q3.exp_ceiling_bounds.x) * q3.exp_ceiling_bounds.z,
-                (in.world_position.z - q3.exp_ceiling_bounds.y) * q3.exp_ceiling_bounds.w,
+            // Direct texel load at mip 0: valid after discards, requires no sampler (#343),
+            // and prevents bilinear blending across 0.0 open-sky sentinel cells.
+            let ceil_dims = vec2<i32>(textureDimensions(q3_ceiling_texture));
+            let ceil_uv = clamp(
+                vec2<f32>(
+                    (in.world_position.x - q3.exp_ceiling_bounds.x) * q3.exp_ceiling_bounds.z,
+                    (in.world_position.z - q3.exp_ceiling_bounds.y) * q3.exp_ceiling_bounds.w,
+                ),
+                vec2<f32>(0.0),
+                vec2<f32>(1.0),
             );
-            let ceiling_sample = textureSampleLevel(
-                q3_ceiling_texture,
-                q3_ceiling_sampler,
-                clamp(ceil_uv, vec2<f32>(0.0), vec2<f32>(1.0)),
-                0.0,
+            let ceil_coord = clamp(
+                vec2<i32>(floor(ceil_uv * vec2<f32>(ceil_dims))),
+                vec2<i32>(0),
+                max(ceil_dims - vec2<i32>(1), vec2<i32>(0)),
             );
+            let ceiling_sample = textureLoad(q3_ceiling_texture, ceil_coord, 0);
             // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
             let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
             let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
             if exposed && up_mask > 0.01 {
                 let w_amt = up_mask * clamp(q3.exp_params.z, 0.0, 1.0);
                 if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u {
-                    // Darken wet stone/dirt up to 18%, lower roughness to wet sheen, add ripple rings.
-                    let puddle = smoothstep(0.42, 0.68, q3_noise2(in.world_position.xz * 0.012));
+                    // Darken wet stone/dirt up to 16%; lower roughness to wet sheen and add
+                    // ripple normals on PBR-lit surfaces only (#347).
                     pbr_input.material.base_color = vec4<f32>(
                         pbr_input.material.base_color.rgb * (1.0 - 0.16 * w_amt),
                         pbr_input.material.base_color.a,
                     );
-                    let target_rough = mix(0.24, 0.09, puddle);
-                    pbr_input.material.perceptual_roughness = mix(
-                        pbr_input.material.perceptual_roughness,
-                        target_rough,
-                        w_amt * 0.85,
-                    );
-                    pbr_input.material.reflectance = mix(
-                        pbr_input.material.reflectance,
-                        vec3<f32>(0.72),
-                        w_amt * 0.6,
-                    );
-                    let rip = q3_rain_ripples(in.world_position.xz, time_sec) * w_amt * (0.4 + 0.6 * puddle);
-                    pbr_input.N = normalize(vec3<f32>(pbr_input.N.x + rip.x, pbr_input.N.y, pbr_input.N.z + rip.y));
+                    if is_pbr_lit {
+                        let puddle = smoothstep(0.42, 0.68, q3_noise2(in.world_position.xz * 0.012));
+                        let target_rough = mix(0.24, 0.09, puddle);
+                        pbr_input.material.perceptual_roughness = mix(
+                            pbr_input.material.perceptual_roughness,
+                            target_rough,
+                            w_amt * 0.85,
+                        );
+                        pbr_input.material.reflectance = mix(
+                            pbr_input.material.reflectance,
+                            vec3<f32>(0.72),
+                            w_amt * 0.6,
+                        );
+                        let rip = q3_rain_ripples(in.world_position.xz, time_sec) * w_amt * (0.4 + 0.6 * puddle);
+                        pbr_input.N = q3_safe_normalize(
+                            vec3<f32>(pbr_input.N.x + rip.x, pbr_input.N.y, pbr_input.N.z + rip.y),
+                            pbr_input.N,
+                        );
+                    }
                 } else if (exp_flags & Q3_EXP_WEATHER_SNOW) != 0u {
                     // Subtle view-dependent ice/frost sparkle glint on exposed upward surfaces.
                     let sparkle_cell = floor(in.world_position.xyz * 1.45);
@@ -1280,11 +1329,13 @@ fn fragment(
                         pbr_input.material.emissive.rgb + vec3<f32>(0.65, 0.78, 0.95) * glint * 0.55,
                         pbr_input.material.emissive.a,
                     );
-                    pbr_input.material.perceptual_roughness = mix(
-                        pbr_input.material.perceptual_roughness,
-                        0.42,
-                        w_amt * 0.35,
-                    );
+                    if is_pbr_lit {
+                        pbr_input.material.perceptual_roughness = mix(
+                            pbr_input.material.perceptual_roughness,
+                            0.42,
+                            w_amt * 0.35,
+                        );
+                    }
                 }
             }
         }
@@ -1316,7 +1367,7 @@ fn fragment(
             );
         }
 
-        if (exp_flags & Q3_EXP_IBL) != 0u {
+        if (exp_flags & Q3_EXP_IBL) != 0u && (is_pbr_lit || (q3.flags & Q3_FLAG_IS_WATER) != 0u) {
             ibl_w = q3_ibl_local_weight(pbr_input.lightmap_light, vcol.rgb);
         }
     }
@@ -1375,9 +1426,13 @@ fn fragment(
 @if(!PREPASS_PIPELINE) {
 @if(DEPTH_PREPASS) {
                 let scene_ndc = prepass_depth(in.position, 0u);
-                let scene_z = abs(depth_ndc_to_view_z(scene_ndc));
-                let water_z = abs(depth_ndc_to_view_z(in.position.z));
-                depth_units = max(scene_z - water_z, 0.0);
+                if scene_ndc > 1e-6 && in.position.z > 1e-6 {
+                    let scene_z = abs(depth_ndc_to_view_z(scene_ndc));
+                    let water_z = abs(depth_ndc_to_view_z(in.position.z));
+                    depth_units = max(scene_z - water_z, 0.0);
+                } else {
+                    depth_units = 2048.0;
+                }
 }
 }
                 let depth_scale = max(q3.exp_wind.w, 0.004);
@@ -1411,7 +1466,7 @@ fn fragment(
         // props: `LUMP_LIGHTGRID` is baked by `q3map2` in the same radiosity pass as wall
         // lightmaps (`LUMP_LIGHTMAPS`).
         if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && q3.exp_lg_ambient.a > 0.5 {
-            let lg_dir = normalize(q3.exp_lg_dir.xyz);
+            let lg_dir = q3_safe_normalize(q3.exp_lg_dir.xyz, vec3<f32>(0.0, 1.0, 0.0));
             // Clamped Lambert (`RB_CalcDiffuseColor`) so shadow faces stay deep and saturated
             // instead of washing out under a half-Lambert floor.
             let ndl = clamp(dot(pbr_input.N, lg_dir), 0.0, 1.0);
@@ -1456,7 +1511,7 @@ fn fragment(
         // #188 Attenuate the (camera-global) sky environment probe by local baked light: metal
         // props and glass in dark bunkers stop glowing, and the IBL metalness boost of baked-lit
         // metal falls back to the safe non-IBL value (`0.3 / 0.85` of the boost) in the dark.
-        if (exp_flags & Q3_EXP_IBL) != 0u {
+        if is_pbr_lit && (exp_flags & Q3_EXP_IBL) != 0u {
             // Specular only: environment diffuse never reaches lightmapped surfaces (the lightmap
             // wins in `apply_pbr_lighting`) and is already darkened by the lightgrid tint on models,
             // while `diffuse_occlusion` would also dim `AmbientLight` (player readability).
@@ -1554,7 +1609,7 @@ fn fragment(
 @if(!PREPASS_PIPELINE)
     var out: FragmentOutput;
 @if(!PREPASS_PIPELINE)
-    if (pbr_input.material.flags & STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u && !et_gamma_light {
+    if is_pbr_lit {
         out.color = apply_pbr_lighting(pbr_input);
         if use_lg_irradiance {
             let lg_diffuse_color =
@@ -1575,6 +1630,12 @@ fn fragment(
         }
     } else {
         out.color = pbr_input.material.base_color;
+        if !et_gamma_light && (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) == 0u {
+            out.color = vec4<f32>(
+                out.color.rgb + pbr_input.material.emissive.rgb,
+                out.color.a,
+            );
+        }
     }
 @if(!PREPASS_PIPELINE)
     let straight_alpha = out.color.a;
@@ -1584,7 +1645,7 @@ fn fragment(
     // `RB_FogPass`: blend the volume's fog colour over the finished surface in display space.
     if (q3.flags & Q3_FLAG_FOG_PASS) != 0u && q3.fog_info.x > 0u {
         let eye_et = q3_bevy_to_et(view.world_position);
-        let forward_et = q3_bevy_to_et(-normalize(view.world_from_view[2].xyz));
+        let forward_et = q3_bevy_to_et(-q3_safe_normalize(view.world_from_view[2].xyz, vec3<f32>(0.0, 0.0, -1.0)));
         let brush_fog = q3_brush_fog(pos_et, eye_et, forward_et);
         if (q3.flags & Q3_FLAG_FOG_ONLY) != 0u {
             // Stageless fog shader surface: nothing but the fog pass.
@@ -1613,11 +1674,44 @@ fn fragment(
 
 @if(PREPASS_PIPELINE && !DEFERRED_PREPASS)
 fn q3_prepass_alpha_discard(in: VertexOutput) {
+@if(Q3_DISTANCE_CULL || MAY_DISCARD) {
+    var cull_fade = 1.0;
+    var culled = false;
+@if(VIEW_PROJECTION_NONSTANDARD) {
+    if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
+        let view_forward = -q3_safe_normalize(
+            view.world_from_view[2].xyz,
+            vec3<f32>(0.0, 0.0, -1.0),
+        );
+        var radix = 1.0;
+@if(VERTEX_UVS_B) {
+        radix = max(in.uv_b.x, 1.0);
+}
+        let z = dot(in.world_position.xyz - view.world_position, view_forward) * radix;
+        cull_fade = (q3.fade_params.x - z) * q3.fade_params.y;
+        culled = cull_fade < q3.fade_params.z;
+    }
+}
 @if(MAY_DISCARD) {
+    let time_sec = q3_stage_time();
+    let pos_et = q3_bevy_to_et(in.world_position.xyz);
+    var prepass_normal = vec3<f32>(0.0, 1.0, 0.0);
+@if(NORMAL_PREPASS_OR_DEFERRED_PREPASS) {
+    prepass_normal = in.world_normal;
+}
+@else {
+    let dpdx_p = dpdx(in.world_position.xyz);
+    let dpdy_p = dpdy(in.world_position.xyz);
+    prepass_normal = q3_safe_normalize(cross(dpdy_p, dpdx_p), vec3<f32>(0.0, 1.0, 0.0));
+}
+    let n_et = q3_bevy_to_et(prepass_normal);
     let flags = pbr_bindings::material.flags;
     var color = pbr_bindings::material.base_color;
 @if(VERTEX_UVS_A) {
     var uv = in.uv;
+    if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
+        uv = q3_environment_uv(in.world_position.xyz, prepass_normal);
+    }
     if (q3.flags & Q3_FLAG_HAS_TC_MOD) != 0u {
         let base_ext = q3.stage_ext[0].modes.x;
 @if(VERTEX_UVS_B) {
@@ -1626,9 +1720,9 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
         }
 }
         if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
-            uv = q3_tcgen_vector(q3.stage_ext[0], q3_bevy_to_et(in.world_position.xyz));
+            uv = q3_tcgen_vector(q3.stage_ext[0], pos_et);
         }
-        uv = apply_q3_tcmod(uv, q3_stage_time());
+        uv = apply_q3_tcmod(uv, time_sec);
     }
     uv = (pbr_bindings::material.uv_transform * vec3<f32>(uv, 1.0)).xy;
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
@@ -1640,40 +1734,51 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
         );
     }
 }
+    if culled {
+        discard;
+    }
     var base_mod = q3.base_color_mod;
     if q3.wave_funcs.x != 0u {
-        base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], q3_stage_time());
+        base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], time_sec);
     }
-    var a = color.a * base_mod.a;
+    var vcol = vec4<f32>(1.0);
 @if(VERTEX_COLORS) {
+    vcol = in.color;
+}
+    var ent = vec4<f32>(1.0);
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    ent = q3_entity_color(in.instance_index);
+}
+    var c = color * base_mod;
     if (q3.flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {
-        a *= in.color.a;
+        c.a *= vcol.a;
     }
     if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
-        a *= 1.0 - in.color.a;
+        c.a *= 1.0 - vcol.a;
     }
-}
-    let ext = q3.stage_ext[0].modes.x;
-@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
-    let ent = q3_entity_color(in.instance_index);
-    if (ext & Q3_EXT_ALPHA_ENTITY) != 0u {
-        a *= ent.a;
-    }
-    if (ext & Q3_EXT_ALPHA_ONE_MINUS_ENTITY) != 0u {
-        a *= 1.0 - ent.a;
+    c = q3_ext_gen(q3.stage_ext[0], c, vcol, pos_et, n_et, ent);
+@if(VIEW_PROJECTION_NONSTANDARD) {
+    if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
+        c.a *= min(cull_fade, 1.0);
     }
 }
     if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
-        a = 1.0 - a - 1e-6;
+        c.a = 1.0 - c.a - 1e-6;
     }
     if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
-        a = 1.0;
+        c.a = 1.0;
     }
     pbr_prepass_functions::prepass_alpha_discard(
         flags,
         pbr_bindings::material.alpha_cutoff,
-        vec4<f32>(color.rgb, a),
+        c,
     );
+}
+@else {
+    if culled {
+        discard;
+    }
+}
 }
 }
 
@@ -1710,10 +1815,31 @@ fn fragment(
 @if(VERTEX_UVS) {
 @if(VERTEX_TANGENTS) {
 @if(STANDARD_MATERIAL_NORMAL_MAP) {
-@if(STANDARD_MATERIAL_NORMAL_MAP_UV_B)
-        let uv = (uv_transform * vec3(in.uv_b, 1.0)).xy;
-@else
-        let uv = (uv_transform * vec3(in.uv, 1.0)).xy;
+        var base_uv = vec2<f32>(0.0);
+@if(STANDARD_MATERIAL_NORMAL_MAP_UV_B) {
+        base_uv = in.uv_b;
+}
+@else {
+@if(VERTEX_UVS_A) {
+        base_uv = in.uv;
+}
+        if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
+            base_uv = q3_environment_uv(in.world_position.xyz, in.world_normal);
+        }
+        if (q3.flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+            let base_ext = q3.stage_ext[0].modes.x;
+@if(VERTEX_UVS_B) {
+            if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
+                base_uv = in.uv_b;
+            }
+}
+            if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
+                base_uv = q3_tcgen_vector(q3.stage_ext[0], q3_bevy_to_et(in.world_position.xyz));
+            }
+            base_uv = apply_q3_tcmod(base_uv, q3_stage_time());
+        }
+}
+        let uv = (uv_transform * vec3(base_uv, 1.0)).xy;
         let Nt = textureSampleBias(
             pbr_bindings::normal_map_texture,
             pbr_bindings::normal_map_sampler,

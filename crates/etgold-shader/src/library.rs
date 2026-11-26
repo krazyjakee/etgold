@@ -92,16 +92,25 @@ impl ShaderLibrary {
             }
         };
 
-        let sources = script_paths
-            .iter()
-            .filter_map(|path| match vfs.read_bytes(path) {
-                Ok(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        let mut library = Self::new();
+        let mut warned = HashSet::new();
+        // Process scripts in reverse search order (matching `from_scripts_in_search_order`),
+        // reading and parsing one file at a time so each source buffer is dropped immediately.
+        for path in script_paths.iter().rev() {
+            let bytes = match vfs.read_bytes(path) {
+                Ok(bytes) => bytes,
                 Err(err) => {
                     tracing::warn!(path = %path, error = %err, "skipping unreadable shader script");
-                    None
+                    continue;
                 }
-            });
-        Self::from_scripts_in_search_order(sources)
+            };
+            let source = String::from_utf8_lossy(&bytes);
+            for shader in parse_shader_script_for_library(&source, &mut warned) {
+                library.insert_if_absent(shader);
+            }
+        }
+        library.resolve_base_shaders();
+        library
     }
 
     /// Builds a library from shader script sources listed in VFS search order (highest priority

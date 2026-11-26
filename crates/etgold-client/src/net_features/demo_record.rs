@@ -217,51 +217,71 @@ pub fn demo_record_system(
     mut console: ResMut<ConsoleState>,
     mut latch: ResMut<AutoRecordLatch>,
     mut indicator: ResMut<DemoRecordingState>,
+    mut cvar_cache: Local<Option<(u64, i32, bool)>>,
 ) {
     let now = time.elapsed_secs_f64();
     let in_game = session
         .net
         .as_ref()
         .is_some_and(|n| n.state() == ConnectionState::Active);
-    let recording = session
+    let mut status = session
         .net
         .as_ref()
-        .is_some_and(|n| n.demo_status().is_some());
+        .and_then(etgold_net::NetClient::demo_status);
+    let mut status_dirty = false;
     let game_state = session.cgame.state.match_info.game_state;
-    let auto_action = cvars.0.get_i32("cg_autoAction").unwrap_or(0);
+    let cvar_gen = cvars.0.generation();
+    let (auto_action, autorecord) = match *cvar_cache {
+        Some((cached_gen, aa, ar)) if cached_gen == cvar_gen => (aa, ar),
+        _ => {
+            let aa = cvars.0.get_i32("cg_autoAction").unwrap_or(0);
+            let ar = cvars.0.get_i32("cl_autorecord").unwrap_or(0) != 0;
+            *cvar_cache = Some((cvar_gen, aa, ar));
+            (aa, ar)
+        }
+    };
 
-    match latch.update(in_game, game_state, now, auto_action, recording) {
+    match latch.update(in_game, game_state, now, auto_action, status.is_some()) {
         Some(AutoRecordAction::Start) => {
             let name = auto_name(&session, &cvars.0);
             for line in start_recording(&mut session, &cvars.0, Some(name)) {
                 console.push_line(line);
             }
+            status_dirty = true;
         }
-        Some(AutoRecordAction::Stop) => console.push_line(stop_recording(&mut session)),
+        Some(AutoRecordAction::Stop) => {
+            console.push_line(stop_recording(&mut session));
+            status_dirty = true;
+        }
         None => {}
     }
 
     // `cl_autorecord` (`CL_ParseSnapshot`): record once per level entry when not recording.
-    let recording = session
-        .net
-        .as_ref()
-        .is_some_and(|n| n.demo_status().is_some());
+    if status_dirty {
+        status = session
+            .net
+            .as_ref()
+            .and_then(etgold_net::NetClient::demo_status);
+        status_dirty = false;
+    }
     let level = session
         .net
         .as_ref()
         .map_or(0, etgold_net::NetClient::server_id);
-    let autorecord = cvars.0.get_i32("cl_autorecord").unwrap_or(0) != 0;
-    if latch.autorecord_due(in_game, level, autorecord, recording) {
+    if latch.autorecord_due(in_game, level, autorecord, status.is_some()) {
         let name = cl_autorecord_name(&session.cgame.state.match_info.map_name, unix_now());
         for line in start_recording(&mut session, &cvars.0, Some(name)) {
             console.push_line(line);
         }
+        status_dirty = true;
     }
 
-    let status = session
-        .net
-        .as_ref()
-        .and_then(etgold_net::NetClient::demo_status);
+    if status_dirty {
+        status = session
+            .net
+            .as_ref()
+            .and_then(etgold_net::NetClient::demo_status);
+    }
     let next = status.map_or_else(DemoRecordingState::default, |s| DemoRecordingState {
         recording: true,
         name: s.name,
@@ -276,6 +296,7 @@ pub fn demo_record_system(
         let _ = reg.force_set("cl_demorecording", if next.recording { "1" } else { "0" });
         let _ = reg.force_set("cl_demofilename", &next.name);
         let _ = reg.force_set("cl_demooffset", &next.bytes_written.to_string());
+        *cvar_cache = Some((reg.generation(), auto_action, autorecord));
     }
     if *indicator != next {
         *indicator = next;

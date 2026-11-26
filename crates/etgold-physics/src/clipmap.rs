@@ -157,7 +157,37 @@ struct ClipBrush {
 struct ClipModel {
     mins: Vec3,
     maxs: Vec3,
+    /// Precomputed `RadiusFromBounds(mins, maxs)` (`mins.abs().max(maxs.abs()).length()`) so
+    /// rotated conservative world-space AABB broadphase checks never invoke `sqrt` per query.
+    radius: f32,
+    /// Precomputed `mins.cmple(maxs).all()` (whether `[mins, maxs]` is a non-inverted AABB).
+    bounds_valid: bool,
     leaf: ClipLeaf,
+}
+
+impl ClipModel {
+    /// Conservative world-space AABB `(mins, maxs)` for this model placed at `origin` with Euler
+    /// angles `angles_deg`, using the precomputed bounding-sphere `radius` when rotated.
+    #[inline]
+    fn conservative_world_bounds(&self, origin: Vec3, angles_deg: Vec3) -> (Vec3, Vec3) {
+        if angles_deg == Vec3::ZERO {
+            (origin + self.mins, origin + self.maxs)
+        } else {
+            let ext = Vec3::splat(self.radius);
+            (origin - ext, origin + ext)
+        }
+    }
+}
+
+/// Broadphase lookup result for an inline model's conservative world-space AABB.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ModelWorldBounds {
+    /// Valid conservative world-space AABB `(mins, maxs)`.
+    Bounds(Vec3, Vec3),
+    /// Model exists (or `model_idx == 0` on an empty map) but has no valid AABB to cull with.
+    Unbounded,
+    /// `model_idx > 0` does not exist in `ClipMap::models` or has no brushes/patches to collide.
+    Missing,
 }
 
 /// `RADIUS_EPSILON` from `cm_trace.c`: extra radius used when solving capsule/sphere and
@@ -663,9 +693,18 @@ impl ClipMap {
                 }
                 let num_patches = (leaf_patches.len() as u32) - first_patch;
 
+                let bounds_valid = m.mins.cmple(m.maxs).all();
+                let radius = if bounds_valid {
+                    m.mins.abs().max(m.maxs.abs()).length()
+                } else {
+                    0.0
+                };
+
                 ClipModel {
                     mins: m.mins,
                     maxs: m.maxs,
+                    radius,
+                    bounds_valid,
                     leaf: ClipLeaf {
                         cluster: -1,
                         area: -1,
@@ -723,6 +762,35 @@ impl ClipMap {
     #[must_use]
     pub fn model_bounds(&self, model_idx: usize) -> Option<(Vec3, Vec3)> {
         self.models.get(model_idx).map(|m| (m.mins, m.maxs))
+    }
+
+    /// Return the conservative world-space broadphase AABB status for `model_idx` placed at
+    /// `origin` with Euler angles `angles_deg`, using precomputed model bounds/radius with no
+    /// per-query `sqrt`.
+    #[inline]
+    #[must_use]
+    pub(crate) fn model_conservative_world_bounds(
+        &self,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> ModelWorldBounds {
+        match self.models.get(model_idx) {
+            Some(model)
+                if model_idx > 0
+                    && model.leaf.num_brushes == 0
+                    && model.leaf.num_patches == 0 =>
+            {
+                ModelWorldBounds::Missing
+            }
+            Some(model) if model.bounds_valid => {
+                let (wmin, wmax) = model.conservative_world_bounds(origin, angles_deg);
+                ModelWorldBounds::Bounds(wmin, wmax)
+            }
+            Some(_) => ModelWorldBounds::Unbounded,
+            None if model_idx > 0 => ModelWorldBounds::Missing,
+            None => ModelWorldBounds::Unbounded,
+        }
     }
 
     /// Return the leaf cluster and area containing `point` in model `0`, if available.
@@ -802,6 +870,18 @@ impl ClipMap {
             return trace;
         }
 
+        let inline_model = if model_idx > 0 {
+            let Some(model) = self.models.get(model_idx) else {
+                return trace;
+            };
+            if model.leaf.num_brushes == 0 && model.leaf.num_patches == 0 {
+                return trace;
+            }
+            Some(model)
+        } else {
+            None
+        };
+
         // Symmetrize the bounding box around its center, shifting start/end by the offset.
         let offset = (mins + maxs) * 0.5;
         let size_mins = mins - offset;
@@ -817,30 +897,18 @@ impl ClipMap {
 
         let is_position_test = start == end;
 
-        TRACE_CHECK_COUNTS.with_borrow_mut(|check_counts| {
-            let checkcount = check_counts.begin_trace(self.brushes.len(), self.patches.len());
-
-            if model_idx > 0 {
-                if let Some(model) = self.models.get(model_idx) {
-                    if is_position_test {
-                        self.position_test_leaf(
-                            &model.leaf,
-                            &tw,
-                            &mut trace,
-                            check_counts,
-                            checkcount,
-                        );
-                    } else {
-                        self.trace_through_leaf(
-                            &model.leaf,
-                            &tw,
-                            &mut trace,
-                            check_counts,
-                            checkcount,
-                        );
-                    }
-                }
-            } else if !self.nodes.is_empty() {
+        if let Some(model) = inline_model {
+            // Inline brush models (`*1`, `*2`, ...) store strictly unique brush and patch indices
+            // directly from `bsp.models[model_idx]`, so they need neither TLS `RefCell` access nor
+            // `brush_checkcounts` / `patch_checkcounts` writes.
+            if is_position_test {
+                self.position_test_leaf_unique(&model.leaf, &tw, &mut trace);
+            } else {
+                self.trace_through_leaf_unique(&model.leaf, &tw, &mut trace);
+            }
+        } else if !self.nodes.is_empty() {
+            TRACE_CHECK_COUNTS.with_borrow_mut(|check_counts| {
+                let checkcount = check_counts.begin_trace(self.brushes.len(), self.patches.len());
                 if is_position_test {
                     self.position_test_tree(0, &tw, &mut trace, check_counts, checkcount);
                 } else {
@@ -856,27 +924,16 @@ impl ClipMap {
                         checkcount,
                     );
                 }
-            } else if let Some(model0) = self.models.first() {
-                // Fallback for degenerate maps without BSP nodes.
-                if is_position_test {
-                    self.position_test_leaf(
-                        &model0.leaf,
-                        &tw,
-                        &mut trace,
-                        check_counts,
-                        checkcount,
-                    );
-                } else {
-                    self.trace_through_leaf(
-                        &model0.leaf,
-                        &tw,
-                        &mut trace,
-                        check_counts,
-                        checkcount,
-                    );
-                }
+            });
+        } else if let Some(model0) = self.models.first() {
+            // Fallback for degenerate maps without BSP nodes: `model0.leaf` also contains strictly
+            // unique brush and patch indices directly from `bsp.models[0]`.
+            if is_position_test {
+                self.position_test_leaf_unique(&model0.leaf, &tw, &mut trace);
+            } else {
+                self.trace_through_leaf_unique(&model0.leaf, &tw, &mut trace);
             }
-        });
+        }
 
         // `CG_Trace` / `SV_Trace`: `entityNum = fraction != 1.0 ? ENTITYNUM_WORLD :
         // ENTITYNUM_NONE`, even when the trace started (but did not stay) in solid.
@@ -908,7 +965,7 @@ impl ClipMap {
         angles_deg: Vec3,
     ) -> TraceResult {
         self.transformed_trace_internal(
-            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, false,
+            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, false, true,
         )
     }
 
@@ -932,7 +989,29 @@ impl ClipMap {
         angles_deg: Vec3,
     ) -> TraceResult {
         self.transformed_trace_internal(
-            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, true,
+            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, true, true,
+        )
+    }
+
+    /// Transformed box/capsule trace when the caller has already tested the model's conservative
+    /// world-space AABB broadphase.
+    #[allow(clippy::too_many_arguments)]
+    #[inline]
+    #[must_use]
+    pub(crate) fn transformed_trace_unchecked_bounds(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        model_idx: usize,
+        brush_mask: u32,
+        origin: Vec3,
+        angles_deg: Vec3,
+        capsule: bool,
+    ) -> TraceResult {
+        self.transformed_trace_internal(
+            start, end, mins, maxs, model_idx, brush_mask, origin, angles_deg, capsule, false,
         )
     }
 
@@ -948,6 +1027,7 @@ impl ClipMap {
         origin: Vec3,
         angles_deg: Vec3,
         capsule: bool,
+        check_broadphase: bool,
     ) -> TraceResult {
         if brush_mask == 0 {
             return TraceResult::clear(end);
@@ -961,13 +1041,16 @@ impl ClipMap {
         let rotated = angles_deg != Vec3::ZERO;
 
         // Conservative world-space AABB broadphase check before computing rotation basis & trace.
-        if model_idx > 0 {
+        if check_broadphase && model_idx > 0 {
             let Some(model) = self.models.get(model_idx) else {
                 return TraceResult::clear(end);
             };
-            if model.mins.cmple(model.maxs).all() {
+            if model.leaf.num_brushes == 0 && model.leaf.num_patches == 0 {
+                return TraceResult::clear(end);
+            }
+            if model.bounds_valid {
                 let (model_wmins, model_wmaxs) =
-                    conservative_model_world_bounds(model.mins, model.maxs, origin, angles_deg);
+                    model.conservative_world_bounds(origin, angles_deg);
                 let start_c = start + offset;
                 let end_c = end + offset;
                 let pad = Vec3::splat(1.0 + RADIUS_EPSILON);
@@ -1099,9 +1182,11 @@ impl ClipMap {
             let Some(model) = self.models.get(model_idx) else {
                 return 0;
             };
-            if model.mins.cmple(model.maxs).all() {
-                let (wmin, wmax) =
-                    conservative_model_world_bounds(model.mins, model.maxs, origin, angles_deg);
+            if model.leaf.num_brushes == 0 {
+                return 0;
+            }
+            if model.bounds_valid {
+                let (wmin, wmax) = model.conservative_world_bounds(origin, angles_deg);
                 let pad = 1.0 + RADIUS_EPSILON;
                 if point.x < wmin.x - pad
                     || point.x > wmax.x + pad
@@ -1115,6 +1200,20 @@ impl ClipMap {
             }
         }
 
+        self.transformed_point_contents_unchecked_bounds(point, model_idx, origin, angles_deg)
+    }
+
+    /// [`Self::transformed_point_contents`] when the caller has already tested the model's
+    /// conservative world-space AABB broadphase.
+    #[inline]
+    #[must_use]
+    pub(crate) fn transformed_point_contents_unchecked_bounds(
+        &self,
+        point: Vec3,
+        model_idx: usize,
+        origin: Vec3,
+        angles_deg: Vec3,
+    ) -> u32 {
         let rel = point - origin;
         let local = if angles_deg != Vec3::ZERO {
             let (fwd, right, up) = angle_vectors(angles_deg);
@@ -1750,6 +1849,67 @@ impl ClipMap {
         }
     }
 
+    /// Direct leaf sweep for `ClipModel::leaf` (inline brush models and degenerate node-less
+    /// worldspawn), whose brush and patch slices are strictly unique by construction — avoiding
+    /// TLS `RefCell` borrows and `brush_checkcounts` / `patch_checkcounts` writes.
+    fn trace_through_leaf_unique(&self, leaf: &ClipLeaf, tw: &TraceWork, trace: &mut TraceResult) {
+        for &raw_idx in self.leaf_brush_slice(leaf) {
+            let Some(brush) = self.brushes.get(raw_idx as usize) else {
+                continue;
+            };
+            if (brush.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            self.trace_through_brush(brush, tw, trace);
+            if trace.fraction == 0.0 {
+                return;
+            }
+        }
+
+        for &raw_idx in self.leaf_patch_slice(leaf) {
+            let Some(patch) = self.patches.get(raw_idx as usize) else {
+                continue;
+            };
+            if (patch.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            patch.trace(tw, trace);
+            if trace.fraction == 0.0 {
+                return;
+            }
+        }
+    }
+
+    /// Direct leaf position test for `ClipModel::leaf`, whose brush and patch slices are strictly
+    /// unique by construction — avoiding TLS `RefCell` borrows and checkcount writes.
+    fn position_test_leaf_unique(&self, leaf: &ClipLeaf, tw: &TraceWork, trace: &mut TraceResult) {
+        for &raw_idx in self.leaf_brush_slice(leaf) {
+            let Some(brush) = self.brushes.get(raw_idx as usize) else {
+                continue;
+            };
+            if (brush.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            self.test_box_in_brush(brush, tw, trace);
+            if trace.all_solid {
+                return;
+            }
+        }
+
+        for &raw_idx in self.leaf_patch_slice(leaf) {
+            let Some(patch) = self.patches.get(raw_idx as usize) else {
+                continue;
+            };
+            if (patch.contents & tw.brush_mask) == 0 {
+                continue;
+            }
+            patch.position_test(tw, trace);
+            if trace.all_solid {
+                return;
+            }
+        }
+    }
+
     fn test_box_in_brush(&self, brush: &ClipBrush, tw: &TraceWork, trace: &mut TraceResult) {
         if brush.num_sides == 0 {
             return;
@@ -1871,27 +2031,6 @@ impl ClipMap {
             trace.surface_flags = hit_surface_flags;
             trace.contents = brush.contents;
         }
-    }
-}
-
-/// Compute a conservative world-space AABB `(mins, maxs)` for an inline model with local bounds
-/// `[model_mins, model_maxs]` placed at `origin` with Euler angles `angles_deg`.
-///
-/// When rotated (`angles_deg != Vec3::ZERO`), uses the `RadiusFromBounds` bounding-sphere radius
-/// around `origin` so arbitrary rotations about the model's local origin are always enclosed.
-#[inline]
-pub(crate) fn conservative_model_world_bounds(
-    model_mins: Vec3,
-    model_maxs: Vec3,
-    origin: Vec3,
-    angles_deg: Vec3,
-) -> (Vec3, Vec3) {
-    if angles_deg == Vec3::ZERO {
-        (origin + model_mins, origin + model_maxs)
-    } else {
-        let radius = model_mins.abs().max(model_maxs.abs()).length();
-        let ext = Vec3::splat(radius);
-        (origin - ext, origin + ext)
     }
 }
 

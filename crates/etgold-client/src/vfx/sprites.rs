@@ -20,20 +20,72 @@ use image::RgbaImage;
 
 use crate::render::bsp_loader::MapVfsResource;
 use crate::ui::vfs_assets::{decode_rgba, resolve_image_path};
+use crate::vfx::HanabiTextureBindGeneration;
 use crate::vfx::particles::VfxEffectPresets;
 
-/// Name of the particle sprite texture slot registered in textured `bevy_hanabi` modules.
-pub const VFX_SPRITE_SLOT: &str = "etgold_vfx_sprite";
+/// Fixed texture dimensions (`128x128`) shared by both procedural fallbacks and VFS-loaded
+/// sprites so in-place `Assets<Image>` updates preserve the exact `TextureDescriptor` and Bevy's
+/// `GpuImage::prepare_asset` uploads new pixels via `write_texture` without recreating the
+/// `Texture` / `TextureView` cached in `bevy_hanabi`'s `@group(2)` bind groups (#352).
+const VFX_SPRITE_SIZE: u32 = 128;
 
-/// Registers [`VFX_SPRITE_SLOT`] on `module` and returns the matching [`ParticleTextureModifier`].
+/// Distinct particle sprite categories bound to `bevy_hanabi` emitters (#351).
+///
+/// Each variant carries a unique `TextureSlot` name because `bevy_hanabi 0.20`'s
+/// `PropertyBindGroups` hashes `(slot.name, slot.dimension)` rather than `AssetId<Image>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VfxSpriteKind {
+    /// `sprites/bloodCloud.tga` — wispy blood mist / gib cloud mask.
+    BloodCloud,
+    /// `models/weaphits/blood201.tga` — crisp blood droplet / splatter mask.
+    BloodSplat,
+    /// `gfx/misc/smokepuff.tga` — billowing smoke, dust, snow and shockwave puff.
+    SmokePuff,
+    /// `models/weaphits/splash2_1.tga` — dirt / sand / ground-hit debris splash.
+    GroundSplash,
+    /// `sprites/spark.tga` — sharp metallic impact spark / explosion ember.
+    Spark,
+    /// `sprites/explode1/spr004.tga` — classic W:ET explosion fireball sprite.
+    ExplosionFire,
+}
+
+impl VfxSpriteKind {
+    /// All six distinct sprite categories.
+    pub const ALL: [Self; 6] = [
+        Self::BloodCloud,
+        Self::BloodSplat,
+        Self::SmokePuff,
+        Self::GroundSplash,
+        Self::Spark,
+        Self::ExplosionFire,
+    ];
+
+    /// Unique `bevy_hanabi` texture slot name for this sprite so every sprite produces a distinct
+    /// `PropertyBindGroupKey` (#351).
+    #[must_use]
+    pub const fn slot_name(self) -> &'static str {
+        match self {
+            Self::BloodCloud => "etgold_vfx_blood_cloud",
+            Self::BloodSplat => "etgold_vfx_blood_splat",
+            Self::SmokePuff => "etgold_vfx_smoke_puff",
+            Self::GroundSplash => "etgold_vfx_ground_splash",
+            Self::Spark => "etgold_vfx_spark",
+            Self::ExplosionFire => "etgold_vfx_explosion_fire",
+        }
+    }
+}
+
+/// Registers the unique [`VfxSpriteKind::slot_name`] on `module` and returns the matching
+/// [`ParticleTextureModifier`].
 ///
 /// Always call this *after* [`crate::vfx::soft_particles::SoftDepthParams::attach`] when an effect
 /// also uses scene-depth soft fading, so depth stays at slot `0` and the sprite binds to slot `1`.
-pub fn attach_sprite_slot(module: &mut Module) -> ParticleTextureModifier {
-    module.add_texture_slot(VFX_SPRITE_SLOT, SlotDimension::D2);
+pub fn attach_sprite_slot(module: &mut Module, kind: VfxSpriteKind) -> ParticleTextureModifier {
+    let slot_name = kind.slot_name();
+    module.add_texture_slot(slot_name, SlotDimension::D2);
     let slot = module
         .texture_layout()
-        .get_slot_by_name(VFX_SPRITE_SLOT)
+        .get_slot_by_name(slot_name)
         .unwrap_or(0) as u32;
     ParticleTextureModifier {
         texture_slot: slot,
@@ -90,10 +142,10 @@ impl VfxSpriteTextures {
     }
 }
 
-/// Generates a soft circular white-alpha fallback sprite (`64x64` sRGB RGBA8) used before a VFS
+/// Generates a soft circular white-alpha fallback sprite (`128x128` sRGB RGBA8) used before a VFS
 /// is mounted or in headless tests.
 fn procedural_radial_sprite(inner: f32) -> Image {
-    const SIZE: u32 = 64;
+    const SIZE: u32 = VFX_SPRITE_SIZE;
     let inner = inner.clamp(0.0, 0.95);
     let span = 1.0 - inner;
     let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
@@ -158,8 +210,19 @@ fn load_vfs_sprite(
         if tintable_mask {
             normalize_tintable_alpha_mask(&mut rgba);
         }
-        let (w, h) = rgba.dimensions();
-        return Some(build_sprite_image(w, h, rgba.into_raw()));
+        if rgba.dimensions() != (VFX_SPRITE_SIZE, VFX_SPRITE_SIZE) {
+            rgba = image::imageops::resize(
+                &rgba,
+                VFX_SPRITE_SIZE,
+                VFX_SPRITE_SIZE,
+                image::imageops::FilterType::Triangle,
+            );
+        }
+        return Some(build_sprite_image(
+            VFX_SPRITE_SIZE,
+            VFX_SPRITE_SIZE,
+            rgba.into_raw(),
+        ));
     }
     None
 }
@@ -170,6 +233,7 @@ pub fn sync_vfx_sprite_textures_system(
     vfs: Option<Res<MapVfsResource>>,
     presets: Option<Res<VfxEffectPresets>>,
     mut images: ResMut<Assets<Image>>,
+    mut bind_gen: Option<ResMut<HanabiTextureBindGeneration>>,
     mut loaded_from: Local<Option<usize>>,
 ) {
     let (Some(vfs), Some(presets)) = (vfs, presets) else {
@@ -222,11 +286,32 @@ pub fn sync_vfx_sprite_textures_system(
         ),
     ];
 
+    let mut updated = false;
     for (handle, candidates, tintable_mask) in slots {
         if let Some(img) = load_vfs_sprite(&vfs, candidates, tintable_mask)
             && let Some(mut slot) = images.get_mut(handle)
         {
             *slot = img;
+            updated = true;
         }
+    }
+    if updated && let Some(bind_gen) = bind_gen.as_deref_mut() {
+        bind_gen.bump();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn every_vfx_sprite_kind_has_unique_slot_name() {
+        let names: HashSet<&str> = VfxSpriteKind::ALL
+            .into_iter()
+            .map(VfxSpriteKind::slot_name)
+            .collect();
+        assert_eq!(names.len(), VfxSpriteKind::ALL.len());
     }
 }
