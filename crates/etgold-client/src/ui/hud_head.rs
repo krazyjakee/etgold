@@ -327,15 +327,15 @@ pub fn sync_hud_head_system(
 
         // Parse optional `hudheadanims` table (e.g. `animations/human/heads/base.anim`).
         if let Some(anims_path) = character.def.hud_head_anims.as_deref()
-            && let Ok(text) = vfs.vfs.read_to_string(anims_path)
+            && let Ok(text) = vfs.vfs.read_string(anims_path)
         {
             preview.clips = parse_hud_head_anims(&text);
         }
 
         // Compute framing center from frame 0 bounds.
         let (center_z, dist) = head_model.frames.first().map_or((4.2, 24.0), |f| {
-            let cz = (f.min_bounds.z + f.max_bounds.z) * 0.5 + 0.6;
-            let height = (f.max_bounds.z - f.min_bounds.z).max(10.0) + 3.0;
+            let cz = (f.mins.z + f.maxs.z) * 0.5 + 0.6;
+            let height = (f.maxs.z - f.mins.z).max(10.0) + 3.0;
             let half_fov = (HUD_HEAD_FOV_Y_DEG * 0.5).to_radians();
             let d = (height * 0.5) / half_fov.tan();
             (cz, d.clamp(18.0, 36.0))
@@ -529,9 +529,9 @@ pub fn sync_hud_head_system(
             let frac = f32::from(q) / 8.0;
             for (surf_idx, mesh_handle) in &preview.head_surfaces {
                 if let Ok(eval) = head_model.evaluate_surface(*surf_idx, f0, f1, frac)
-                    && let Some(mesh) = meshes.get_mut(mesh_handle)
+                    && let Some(mut mesh) = meshes.get_mut(mesh_handle)
                 {
-                    update_bevy_mesh_in_place(mesh, &eval);
+                    update_bevy_mesh_in_place(&mut mesh, &eval);
                 }
             }
             if let Some(pose) = head_model.interpolate_tag_pose("tag_mouth", f0, f1, frac) {

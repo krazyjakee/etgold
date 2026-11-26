@@ -166,8 +166,8 @@ fn load_lod_parts_with_skin(
         .map_err(|err| debug!(path, %err, "failed to load model"))
         .ok()?;
     let skin = skin_path
-        .and_then(|sp| vfs.read_to_string(sp).ok())
-        .map(|txt| etgold_models::SkinMapping::parse(&txt));
+        .and_then(|sp| vfs.read_string(sp).ok())
+        .and_then(|txt| etgold_models::SkinMapping::parse(&txt).ok());
     build_lod_parts_with_skin(Arc::new(set), skin.as_ref(), ctx)
 }
 

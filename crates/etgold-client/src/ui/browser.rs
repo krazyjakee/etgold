@@ -1815,7 +1815,7 @@ fn write_list(path: &Path, entries: &[(SocketAddr, String)]) {
 /// joined servers always persist across sessions (#318).
 fn browser_list_file(cvars: &etgold_cvar::CvarRegistry, file: &str) -> Option<PathBuf> {
     profile::active_profile_file(cvars, file)
-        .or_else(|| profile::home_game_dir(cvars).map(|dir| dir.join(file)))
+        .or_else(|| crate::cmd::home_game_dir(cvars).map(|dir| dir.join(file)))
 }
 
 /// `Update`: loads the active profile's favourites / recents once the configs have run, and

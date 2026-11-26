@@ -667,31 +667,34 @@ pub struct EffectLibrary {
 impl EffectLibrary {
     /// Builds and registers every effect.
     pub fn new(effects: &mut Assets<EffectAsset>) -> Self {
-        let mut add = |spec: &FxSpec| effects.add(build(spec));
-        let mut add_soft =
-            |spec: &FxSpec| effects.add(build_with_depth(spec, Some(SoftDepthParams::FIRE)));
+        fn add(effects: &mut Assets<EffectAsset>, spec: &FxSpec) -> Handle<EffectAsset> {
+            effects.add(build(spec))
+        }
+        fn add_soft(effects: &mut Assets<EffectAsset>, spec: &FxSpec) -> Handle<EffectAsset> {
+            effects.add(build_with_depth(spec, Some(SoftDepthParams::FIRE)))
+        }
         Self {
-            impact_dust: add(&IMPACT_DUST),
-            impact_dirt: add(&IMPACT_DIRT),
-            impact_wood: add(&IMPACT_WOOD),
-            impact_snow: add(&IMPACT_SNOW),
-            impact_glass: add(&IMPACT_GLASS),
-            debris_tinted: add(&DEBRIS_TINTED),
-            shockwave: add(&SHOCKWAVE),
-            blast_smoke: add(&BLAST_SMOKE),
-            blast_smoke_soft_depth: add_soft(&BLAST_SMOKE),
-            blast_dirt: add(&BLAST_DIRT),
-            smoke_puff: add(&SMOKE_PUFF),
-            smoke_puff_soft_depth: add_soft(&SMOKE_PUFF),
-            smoke_column: add(&SMOKE_COLUMN),
-            smoke_column_soft_depth: add_soft(&SMOKE_COLUMN),
-            rocket_trail: add(&ROCKET_TRAIL),
-            fire: add(&FIRE),
-            fire_soft_depth: add_soft(&FIRE),
-            flame_stream: add(&FLAME_STREAM),
-            flame_stream_soft_depth: add_soft(&FLAME_STREAM),
-            bubbles: add(&BUBBLES),
-            blood_trail: add(&BLOOD_TRAIL),
+            impact_dust: add(effects, &IMPACT_DUST),
+            impact_dirt: add(effects, &IMPACT_DIRT),
+            impact_wood: add(effects, &IMPACT_WOOD),
+            impact_snow: add(effects, &IMPACT_SNOW),
+            impact_glass: add(effects, &IMPACT_GLASS),
+            debris_tinted: add(effects, &DEBRIS_TINTED),
+            shockwave: add(effects, &SHOCKWAVE),
+            blast_smoke: add(effects, &BLAST_SMOKE),
+            blast_smoke_soft_depth: add_soft(effects, &BLAST_SMOKE),
+            blast_dirt: add(effects, &BLAST_DIRT),
+            smoke_puff: add(effects, &SMOKE_PUFF),
+            smoke_puff_soft_depth: add_soft(effects, &SMOKE_PUFF),
+            smoke_column: add(effects, &SMOKE_COLUMN),
+            smoke_column_soft_depth: add_soft(effects, &SMOKE_COLUMN),
+            rocket_trail: add(effects, &ROCKET_TRAIL),
+            fire: add(effects, &FIRE),
+            fire_soft_depth: add_soft(effects, &FIRE),
+            flame_stream: add(effects, &FLAME_STREAM),
+            flame_stream_soft_depth: add_soft(effects, &FLAME_STREAM),
+            bubbles: add(effects, &BUBBLES),
+            blood_trail: add(effects, &BLOOD_TRAIL),
         }
     }
 }

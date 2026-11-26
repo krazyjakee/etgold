@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use etgold_cgame::CGameRenderEvent;
+use etgold_cgame::{CGameModule, CGameRenderEvent};
 use etgold_models::weap::weap_anim;
 use etgold_models::{
     Md3Model, SkinMapping, TagPose, TagTransform, WeapLerpFrame, angles_to_axis, part_frame,

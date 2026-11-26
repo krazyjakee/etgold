@@ -324,17 +324,18 @@ pub fn corona_billboard_bundle(
 /// private material is only rewritten past a `1e-3` change, so this is visually identical).
 const FLARE_FULL_INTENSITY: f32 = 1.0 - 1e-3;
 
-/// Linear HDR radiance multiplier for the corona's hot incandescent core; outer exponential
-/// halo texels stay soft and translucent while the center engages subtle HDR bloom.
-const CORONA_HDR_GAIN: f32 = 2.0;
+/// Linear HDR radiance multiplier for the corona's hot incandescent core; calibrated against stock
+/// `gfx/misc/flare5.tga` so the bulb center engages subtle HDR bloom while the outer atmospheric
+/// tail stays delicate and never washes out multi-lamp streets (e.g. `goldrush`).
+const CORONA_HDR_GAIN: f32 = 1.35;
 
-/// Quad expansion factor around [`flare_world_half_size`] so the wide exponential atmospheric
-/// halo has room to decay to zero without clipping against the quad boundary.
-const CORONA_HALO_EXPANSION: f32 = 1.65;
+/// Quad scale factor relative to [`flare_world_half_size`]: `1.0` matches ET's native flare
+/// billboard extent so wide streetlamp coronas (`scale 2`) do not clip into floors and walls.
+const CORONA_HALO_EXPANSION: f32 = 1.0;
 
-/// Minimal pull toward the eye (ET units) so the glow clears the lamp bulb surface without
+/// Pull toward the eye (ET units) so the glow clears the lamp bulb/hood surface without
 /// detaching from the fixture like a floating billboard at close range.
-const MAX_BULB_PULL: f32 = 5.0;
+const MAX_BULB_PULL: f32 = 10.0;
 
 fn flare_base_color(color: Vec3, intensity: f32) -> Color {
     // Scale RGB directly (with alpha = 1.0) so `AlphaMode::Add` (`One + One` in Bevy PBR)
@@ -373,13 +374,13 @@ pub fn corona_halo_radiance(dx: f32, dy: f32) -> f32 {
     }
     let edge = ((1.0 - r) / 0.25).clamp(0.0, 1.0);
     let window = edge * edge * (3.0 - 2.0 * edge);
-    let core = (-r * r * 52.0).exp();
-    let inner = (-r * r * 10.0).exp();
-    let halo = (-r * 3.8).exp();
-    let glint = ((-dx.abs() * 14.0).exp() * (-dy * dy * 180.0).exp()
-        + (-dy.abs() * 14.0).exp() * (-dx * dx * 180.0).exp())
-        * 0.055;
-    ((core * 0.68 + inner * 0.22 + halo * 0.16 + glint) * window).clamp(0.0, 1.0)
+    let core = (-r * r * 140.0).exp();
+    let inner = (-r * r * 28.0).exp();
+    let halo = (-r * 7.5).exp();
+    let glint = ((-dx.abs() * 24.0).exp() * (-dy * dy * 360.0).exp()
+        + (-dy.abs() * 24.0).exp() * (-dx * dx * 360.0).exp())
+        * 0.04;
+    ((core * 0.78 + inner * 0.17 + halo * 0.05 + glint) * window).clamp(0.0, 1.0)
 }
 
 fn linear_to_srgb_u8(linear: f32) -> u8 {
@@ -1136,11 +1137,11 @@ mod tests {
     fn simulated_corona_profile_has_bright_core_smooth_halo_and_zero_edge() {
         let center = corona_halo_radiance(0.0, 0.0);
         let mid_core = corona_halo_radiance(0.15, 0.0);
-        let outer_halo = corona_halo_radiance(0.55, 0.0);
+        let outer_halo = corona_halo_radiance(0.45, 0.0);
         let edge = corona_halo_radiance(1.0, 0.0);
         let corner = corona_halo_radiance(0.85, 0.85);
         assert!((center - 1.0).abs() < 1e-5, "hot core center = {center}");
-        assert!(mid_core > outer_halo && outer_halo > 0.01);
+        assert!(mid_core > outer_halo && outer_halo > 0.001 && outer_halo < 0.02);
         assert!(mid_core < center);
         assert_eq!(edge, 0.0, "quad edge must be exact zero");
         assert_eq!(corner, 0.0, "quad corner must be exact zero");
