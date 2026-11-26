@@ -87,7 +87,17 @@ impl Plugin for EtDemoPlaybackPlugin {
         if app.is_plugin_added::<bevy_seedling::SeedlingCorePlugin>() {
             app.register_simple_node::<CaptureTapNode>();
         }
-        app.init_resource::<DemoPlayback>()
+        // Captured frames wait for the render world's pipeline cache (see
+        // [`video::CapturePipelinesReady`]).
+        let pipelines = video::CapturePipelinesReady::default();
+        if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render_app.insert_resource(pipelines.clone()).add_systems(
+                bevy::render::Render,
+                video::track_capture_pipelines_system.in_set(bevy::render::RenderSystems::Cleanup),
+            );
+        }
+        app.insert_resource(pipelines)
+            .init_resource::<DemoPlayback>()
             .init_resource::<VideoCapture>()
             .init_resource::<AudioTap>()
             .init_resource::<DemoUiState>()

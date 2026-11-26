@@ -167,7 +167,12 @@ pub struct FramePacingPlugin;
 
 impl Plugin for FramePacingPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<FramePacer>()
+        // The limiter owns every cap, unfocused and minimized included (`com_maxfpsUnfocused`,
+        // `com_maxfpsMinimized`). Bevy's default `WinitSettings::game()` would also drop an
+        // unfocused window to a 60 Hz low-power reactive loop, which ignores those cvars and
+        // beats against VSync.
+        app.insert_resource(bevy::winit::WinitSettings::continuous())
+            .init_resource::<FramePacer>()
             .add_systems(PostUpdate, apply_swap_interval_system)
             .add_systems(Last, frame_limiter_system);
     }
@@ -188,9 +193,18 @@ fn apply_swap_interval_system(
     let Ok(mut window) = windows.single_mut() else {
         return;
     };
-    *synced = true;
-    let mode = present_mode_for_swap_interval(cvars.0.get_i32("r_swapInterval").unwrap_or(0));
+    let swap_interval = cvars.0.get_i32("r_swapInterval").unwrap_or(0);
+    let mode = present_mode_for_swap_interval(swap_interval);
+    if !std::mem::replace(&mut *synced, true) {
+        // The window is created with its startup present mode (`main.rs`); one line here
+        // makes a startup reconfigure visible in the log.
+        info!(
+            present_mode = ?window.present_mode,
+            swap_interval, "Window present mode at startup"
+        );
+    }
     if window.present_mode != mode {
+        info!(from = ?window.present_mode, to = ?mode, swap_interval, "Changing present mode");
         window.present_mode = mode;
     }
 }
@@ -450,6 +464,18 @@ mod tests {
             let msec = limiter.release(now_us / 1000);
             assert!((16..=17).contains(&msec));
         }
+    }
+
+    #[test]
+    fn limiter_owns_unfocused_pacing() {
+        // Without this an unfocused window runs Bevy's 60 Hz low-power loop whatever
+        // `com_maxfpsUnfocused` says (measured: every unfocused benchmark sat at 16.7 ms).
+        use bevy::winit::{UpdateMode, WinitSettings};
+        let mut app = App::new();
+        app.add_plugins(FramePacingPlugin);
+        let settings = app.world().resource::<WinitSettings>();
+        assert_eq!(settings.focused_mode, UpdateMode::Continuous);
+        assert_eq!(settings.unfocused_mode, UpdateMode::Continuous);
     }
 
     #[test]

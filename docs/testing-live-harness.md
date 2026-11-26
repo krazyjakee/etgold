@@ -208,10 +208,25 @@ with a bad opcode, unknown event, entity type, weapon and CS index. It also need
 2 minutes of real demo time in total.
 
 To record reference demos, run `scripts/record_reference_demos.sh [OUT_DIR]`. This is a
-**manual step that needs a display and a GPU**. It runs `etl.x86_64` as a listen server with
-Omni-Bots and `cl_autorecord 1`, and the player spectates by following bots. The round ends on
-the timelimit and the next map loads inside the recording. Settings: `ETGOLD_DEMO_MAPS`,
-`ETGOLD_DEMO_MINUTES` (default 4), `ETGOLD_DEMO_BOTS` (default 12) and `ETGOLD_OMNIBOT_PATH`.
+**manual step that needs a display and a GPU**. Per map it starts `etlded.x86_64` with
+Omni-Bots and connects `etl.x86_64` with `cl_autorecord 1`; the client spectates and follows a
+bot. After `ETGOLD_DEMO_MINUTES` the script cuts the server's `timelimit` (map scripts set their
+own, 30 minutes on goldrush), so the recording also holds the intermission and the restart or
+next map. Settings: `ETGOLD_DEMO_MAPS`, `ETGOLD_DEMO_MINUTES` (default 4), `ETGOLD_DEMO_BOTS`
+(default 12), `ETGOLD_DEMO_PORT` (default 27975) and `ETGOLD_OMNIBOT_PATH`. Keep the demos out
+of the repository: point `ETGOLD_AUDIT_DEMOS` at the output directory.
+
+Known pitfalls, handled by the script:
+
+- The ET:Legacy 2.83 qagame crashes in `ETInterface::AddBot` (`std::ostream`) when Omni-Bot adds
+  a bot, unless the system `libstdc++.so.6` is preloaded (`ETGOLD_ETL_LD_PRELOAD`; `""` turns
+  it off).
+- An `etl.x86_64` listen server with bots stops sending snapshots about a minute into the
+  match. Endless `wait` loops in the command buffer freeze the match in warmup, because they
+  also hold back the game's and Omni-Bot's commands.
+- `bot minbots/maxbots` are saved into the install's `omni-bot.cfg`. The script restores the
+  file on exit.
+
 Without a desktop, try `xvfb-run -s '-screen 0 1280x720x24'` with a software GL.
 
 ### Producer to consumer wiring gate

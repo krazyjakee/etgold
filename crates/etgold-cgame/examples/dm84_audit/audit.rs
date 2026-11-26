@@ -831,6 +831,11 @@ impl Auditor<'_> {
         };
         match Vfs::mount(VfsConfig::new(et_dir, et_dir, fs_game)) {
             Ok(vfs) => {
+                // Like the client (`audio::runtime::load_weapon_scripts`): the mounted
+                // `weapons/*.weap` sounds replace the stock fallbacks, so only paths the
+                // client really requests are checked.
+                self.runtime
+                    .load_weapon_scripts(|path| vfs.read_string(path).ok());
                 self.assets = Some(Assets {
                     vfs,
                     shader_names: None,
