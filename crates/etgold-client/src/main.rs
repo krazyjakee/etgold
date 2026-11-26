@@ -366,8 +366,13 @@ fn preset_label(preset: VisualPreset) -> &'static str {
 
 /// Default log filter layered on top of Bevy's defaults. `RUST_LOG` directives
 /// are appended by [`LogPlugin`] and override these per target.
+///
+/// `bevy_core_pipeline::tonemapping` is capped at `error`: Classic (SDR) cameras deliberately
+/// keep a non-default `ColorGrading` with `Tonemapping::None` because `q3_enhanced.wgsl` applies
+/// it in-shader (#208), so Bevy's "grading has no effect" warning is a false positive that would
+/// otherwise land on the console overlay.
 fn default_log_filter() -> String {
-    format!("{DEFAULT_FILTER},wgpu=warn,naga=warn")
+    format!("{DEFAULT_FILTER},wgpu=warn,naga=warn,bevy_core_pipeline::tonemapping=error")
 }
 
 fn cli_version_text() -> String {
