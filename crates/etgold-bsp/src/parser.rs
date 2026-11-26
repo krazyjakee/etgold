@@ -1046,10 +1046,10 @@ mod tests {
             .collect();
         deep.nodes = (0..70)
             .map(|i| {
-                let next = if i + 1 < 70 { (i + 1) as i32 } else { !70 };
+                let next = if i + 1 < 70 { i + 1 } else { !70 };
                 BspNode {
-                    plane: i as i32,
-                    children: [!(i as i32), next],
+                    plane: i,
+                    children: [!i, next],
                     mins: [-128, -128, -128],
                     maxs: [128, 128, 128],
                 }

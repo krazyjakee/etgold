@@ -1219,13 +1219,23 @@ impl LocalTickInterp {
         *self = Self::default();
     }
 
+    /// `correction` is [`PredictionState::take_frame_correction`]: when this frame's replay moved the
+    /// prediction chain (snapshot reconciliation), the cached tick origins came from the old chain
+    /// and are shifted onto the new one. Without that, `prev` stays on the old chain while `curr`
+    /// and the `cg_errordecay` offset both account for the correction, popping the view by up to
+    /// the full error every corrected snapshot while moving.
     fn sample(
         &mut self,
         ps: &PlayerState,
         render_time_ms: i32,
         sub_ms: f32,
         tick_interval_ms: i32,
+        correction: Vec3,
     ) -> Vec3 {
+        if correction != Vec3::ZERO && correction.is_finite() {
+            self.prev_origin = self.prev_origin.map(|o| o - correction);
+            self.curr_origin = self.curr_origin.map(|o| o - correction);
+        }
         let raw_origin = ps.origin;
         let cmd_time = ps.command_time;
         let teleported = self.curr_origin.is_some()
@@ -1247,8 +1257,23 @@ impl LocalTickInterp {
         }
 
         if cmd_time > self.curr_time_ms {
-            self.prev_origin = self.curr_origin;
-            self.prev_time_ms = self.curr_time_ms;
+            // Always blend across exactly one tick (view = position at `render_time - tick`).
+            // A render frame longer than a tick (hitch, 60 Hz VSync) emits several usercmds at
+            // once; blending from the stale origin several ticks back made the view lag jump
+            // from one tick to 2-3 ticks and back (speed spikes while running). Reconstruct
+            // the origin one tick before `cmd_time` on the old->new segment instead.
+            let tick = tick_interval_ms.max(1);
+            let prev_time = cmd_time - tick;
+            let old_time = self.curr_time_ms;
+            let old_origin = self.curr_origin.unwrap_or(raw_origin);
+            if prev_time > old_time {
+                let f = (prev_time - old_time) as f32 / (cmd_time - old_time) as f32;
+                self.prev_origin = Some(old_origin.lerp(raw_origin, f));
+                self.prev_time_ms = prev_time;
+            } else {
+                self.prev_origin = Some(old_origin);
+                self.prev_time_ms = old_time;
+            }
             self.curr_origin = Some(raw_origin);
             self.curr_time_ms = cmd_time;
         } else {
@@ -2039,6 +2064,9 @@ impl CGameRuntime {
             }
         }
 
+        // Reconciliation shift from this frame's prediction pass (zero without one) for the
+        // sub-tick view interpolation below.
+        let frame_correction = self.prediction.take_frame_correction();
         let predicted_ps = self.prediction.predicted_player_state();
 
         // `CG_TouchTriggerPrediction`: next to an objective trigger or an unbuilt
@@ -2411,13 +2439,44 @@ impl CGameRuntime {
             })
             .flatten();
         let view_origin = if !interpolating && input.tick_interval_ms > 1 {
-            self.local_tick_interp
-                .sample(predicted_ps, time, input.sub_ms, input.tick_interval_ms)
-                + self.prediction.decayed_error_offset(time)
+            self.local_tick_interp.sample(
+                predicted_ps,
+                time,
+                input.sub_ms,
+                input.tick_interval_ms,
+                frame_correction,
+            ) + self.prediction.decayed_error_offset(time)
         } else {
             self.local_tick_interp.reset();
             self.prediction.smoothed_origin(time)
         };
+        // Prediction diagnostics: per-frame view trace
+        // (`RUST_LOG=etgold_cgame::predtrace=trace`; `cg_showmiss` is printed by the client).
+        if tracing::enabled!(target: "etgold_cgame::predtrace", tracing::Level::TRACE) {
+            let err = self.prediction.decayed_error_offset(time);
+            tracing::trace!(
+                target: "etgold_cgame::predtrace",
+                "t={time} sub={:.3} cmd={} snap={} raw={:.3},{:.3},{:.3} view={:.3},{:.3},{:.3} \
+                 vel={:.1},{:.1} err={:.3} corr={:.3} pred={} back={} mismatch={} interp={}",
+                input.sub_ms,
+                predicted_ps.command_time,
+                self.interpolator.snap().map_or(0, |s| s.server_time),
+                predicted_ps.origin.x,
+                predicted_ps.origin.y,
+                predicted_ps.origin.z,
+                view_origin.x,
+                view_origin.y,
+                view_origin.z,
+                predicted_ps.velocity.x,
+                predicted_ps.velocity.y,
+                err.length(),
+                frame_correction.length(),
+                self.prediction.stats.num_predicted,
+                self.prediction.stats.num_played_back,
+                self.prediction.stats.last_mismatch,
+                interpolating,
+            );
+        }
         let free_look = allow_free_look(interpolating, predicted_ps);
         let mut live_ps_storage;
         let view_ps = if free_look && let Some(live_angles) = input.live_view_angles_deg {
@@ -4382,7 +4441,7 @@ mod tests {
                 origin: Vec3::new(10.0, 0.0, 0.0),
                 ..PlayerState::default()
             },
-            entities: vec![rocket.clone(), early_rn.clone(), other_player.clone()],
+            entities: vec![rocket, early_rn, other_player],
             ..Snapshot::default()
         };
         rt.on_snapshot(snap1).expect("snap1");
