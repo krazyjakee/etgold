@@ -794,8 +794,17 @@ pub fn clip_fraction(ps: &PlayerState) -> Option<f32> {
             .map_or(0, i32::from),
     )
     .unwrap_or_default();
-    player_ammo_value_for(ps, GameProfile::Legacy, team, class, &[0; 7], None, None, -1)
-        .clip_fraction(ps.weapon)
+    player_ammo_value_for(
+        ps,
+        GameProfile::Legacy,
+        team,
+        class,
+        &[0; 7],
+        None,
+        None,
+        -1,
+    )
+    .clip_fraction(ps.weapon)
 }
 
 /// Skill- and game-manager-aware `CG_DrawClipBar` fraction derived from the shared
@@ -2037,33 +2046,18 @@ mod tests {
         // `mountedWeaponAngles` initializes once from `snap.viewangles` (mod 360) and stays
         // anchored for traverse bounds until leaving the set mortar or switching target.
         let mut tracker = MortarTracker::default();
-        let first = tracker.resolve_mounted_angles(
-            true,
-            4,
-            true,
-            Vec3::ZERO,
-            Vec3::new(-45.0, 120.0, 0.0),
-        );
+        let first =
+            tracker.resolve_mounted_angles(true, 4, true, Vec3::ZERO, Vec3::new(-45.0, 120.0, 0.0));
         assert_eq!(first, Some((315.0, 120.0)));
 
         // Subsequent aim sweeps keep the anchored mounted angles.
-        let second = tracker.resolve_mounted_angles(
-            true,
-            4,
-            true,
-            Vec3::ZERO,
-            Vec3::new(-60.0, 145.0, 0.0),
-        );
+        let second =
+            tracker.resolve_mounted_angles(true, 4, true, Vec3::ZERO, Vec3::new(-60.0, 145.0, 0.0));
         assert_eq!(second, Some((315.0, 120.0)));
 
         // Switching to another spectated mortar player re-anchors from their viewangles.
-        let other = tracker.resolve_mounted_angles(
-            true,
-            7,
-            true,
-            Vec3::ZERO,
-            Vec3::new(-30.0, -20.0, 0.0),
-        );
+        let other =
+            tracker.resolve_mounted_angles(true, 7, true, Vec3::ZERO, Vec3::new(-30.0, -20.0, 0.0));
         assert_eq!(other, Some((330.0, 340.0)));
 
         // Leaving set mortar clears the anchor.

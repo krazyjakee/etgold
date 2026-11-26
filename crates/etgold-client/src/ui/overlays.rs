@@ -290,7 +290,13 @@ pub fn resolve_local_cursor_hint(
         clipmap: clip,
         entities: colliders,
     };
-    let tr = world.box_trace(start, end, glam::Vec3::ZERO, glam::Vec3::ZERO, MASK_PLAYERSOLID);
+    let tr = world.box_trace(
+        start,
+        end,
+        glam::Vec3::ZERO,
+        glam::Vec3::ZERO,
+        MASK_PLAYERSOLID,
+    );
     let dist = tr.fraction * CH_DIST;
     if tr.fraction >= 1.0 {
         if (clip.point_contents(tr.endpos, 0) & CONTENTS_WATER != 0)
@@ -312,7 +318,10 @@ pub fn resolve_local_cursor_hint(
     }
     let ent = entities.iter().find(|e| e.number == tr.entity_num)?;
     if tr.entity_num >= i32::from(MAX_CLIENTS)
-        && matches!(ent.state.powerups, STATE_INVISIBLE | STATE_UNDERCONSTRUCTION)
+        && matches!(
+            ent.state.powerups,
+            STATE_INVISIBLE | STATE_UNDERCONSTRUCTION
+        )
     {
         return None;
     }
@@ -1139,9 +1148,17 @@ fn mortar_marker_quads(
             flip_x,
         });
     };
-    image_slot(left_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW, false);
+    image_slot(
+        left_arrow,
+        crate::ui::hud_extras::MORTAR_TARGET_ARROW,
+        false,
+    );
     // Right-side out-of-traverse arrow mirrors horizontally (`-8` width in `cg_draw.c`).
-    image_slot(right_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW, true);
+    image_slot(
+        right_arrow,
+        crate::ui::hud_extras::MORTAR_TARGET_ARROW,
+        true,
+    );
     for i in 0..MORTAR_REQUEST_SLOTS {
         image_slot(
             targets.get(i).copied(),
@@ -1413,34 +1430,32 @@ fn resolve_cursor_hint_system(
         let pred = session.cgame.prediction.predicted_player_state();
         let team = ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from);
         let health = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from);
-        let local_fallback = if hints_enabled
-            && team != TEAM_SPECTATOR
-            && ps.server_cursor_hint == hint::NONE
-        {
-            let view = crosshair_view_from_render(&frame.output.render, pred);
-            if view.third_person {
-                None
+        let local_fallback =
+            if hints_enabled && team != TEAM_SPECTATOR && ps.server_cursor_hint == hint::NONE {
+                let view = crosshair_view_from_render(&frame.output.render, pred);
+                if view.third_person {
+                    None
+                } else {
+                    let entities = session.cgame.interpolated_entities();
+                    session.cgame.interpolator.build_dynamic_colliders_into(
+                        entities,
+                        ps.client_num,
+                        &mut colliders,
+                    );
+                    resolve_local_cursor_hint(
+                        view,
+                        ps.weapon,
+                        ps.pm_flags,
+                        ps.viewangles.y,
+                        fade_ms,
+                        session.link.clipmap.as_deref(),
+                        entities,
+                        &colliders,
+                    )
+                }
             } else {
-                let entities = session.cgame.interpolated_entities();
-                session.cgame.interpolator.build_dynamic_colliders_into(
-                    entities,
-                    ps.client_num,
-                    &mut colliders,
-                );
-                resolve_local_cursor_hint(
-                    view,
-                    ps.weapon,
-                    ps.pm_flags,
-                    ps.viewangles.y,
-                    fade_ms,
-                    session.link.clipmap.as_deref(),
-                    entities,
-                    &colliders,
-                )
-            }
-        } else {
-            None
-        };
+                None
+            };
         resolver.update(&CursorHintInput {
             active: true,
             now_ms: f64::from(frame.cg_time_ms),

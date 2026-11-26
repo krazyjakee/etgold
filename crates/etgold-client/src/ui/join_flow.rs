@@ -890,7 +890,9 @@ pub fn sync_join_flow_lifecycle_system(
         if let Some(state) = cgame_state {
             let local = state.local_player();
             let cg_team_cur = local.map_or(CgTeam::Spectator, |p| p.team);
-            let cg_time_ms = frame.as_deref().map_or(state.server_time_ms, |f| f.cg_time_ms);
+            let cg_time_ms = frame
+                .as_deref()
+                .map_or(state.server_time_ms, |f| f.cg_time_ms);
             (
                 local.map(|p| ui_team(p.team)),
                 local.map(|p| ui_class(p.latched_class)),
@@ -1187,7 +1189,12 @@ fn render_step_progress_bar(ui: &mut egui::Ui, join_flow: &mut JoinFlowState) {
                 .show(ui, |ui| {
                     ui.set_width((chip_w - 14.0).max(70.0));
                     ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new(text).size(11.0).strong().color(text_color));
+                        ui.label(
+                            egui::RichText::new(text)
+                                .size(11.0)
+                                .strong()
+                                .color(text_color),
+                        );
                     });
                 })
                 .response
@@ -1250,9 +1257,17 @@ fn render_step_team(
 
         ui.horizontal_top(|ui| {
             for (team, accent, subtitle) in [
-                (Team::Allies, egui_colors::ACCENT_ALLIES, "Join Allied Forces"),
+                (
+                    Team::Allies,
+                    egui_colors::ACCENT_ALLIES,
+                    "Join Allied Forces",
+                ),
                 (Team::Axis, egui_colors::ACCENT_CRIMSON, "Join Axis Forces"),
-                (Team::Spectator, egui_colors::ACCENT_GOLD, "Watch the match first"),
+                (
+                    Team::Spectator,
+                    egui_colors::ACCENT_GOLD,
+                    "Watch the match first",
+                ),
             ] {
                 let status = avail.status(team);
                 let blocked = status.is_some_and(|s| s.blocked);
@@ -1745,7 +1760,11 @@ fn render_step_deploy(
                 ui.add(egui::Image::new(egui::load::SizedTexture::new(tex, sz)));
             }
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new("TEAM").size(9.5).color(egui_colors::TEXT_MUTED));
+                ui.label(
+                    egui::RichText::new("TEAM")
+                        .size(9.5)
+                        .color(egui_colors::TEXT_MUTED),
+                );
                 ui.label(
                     egui::RichText::new(chosen_team.label().to_ascii_uppercase())
                         .size(13.5)
@@ -1769,7 +1788,11 @@ fn render_step_deploy(
                 );
             }
             ui.vertical(|ui| {
-                ui.label(egui::RichText::new("CLASS").size(9.5).color(egui_colors::TEXT_MUTED));
+                ui.label(
+                    egui::RichText::new("CLASS")
+                        .size(9.5)
+                        .color(egui_colors::TEXT_MUTED),
+                );
                 ui.label(
                     egui::RichText::new(limbo.selected_class.label())
                         .size(13.5)
@@ -1786,7 +1809,9 @@ fn render_step_deploy(
         ui.horizontal_wrapped(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    egui::RichText::new("PRIMARY WEAPON").size(9.5).color(egui_colors::TEXT_MUTED),
+                    egui::RichText::new("PRIMARY WEAPON")
+                        .size(9.5)
+                        .color(egui_colors::TEXT_MUTED),
                 );
                 ui.horizontal(|ui| {
                     render_weapon_graphic_or_fallback(
@@ -1830,7 +1855,11 @@ fn render_step_deploy(
         } else {
             "Ready to deploy on the next available spawn".to_owned()
         };
-        ui.label(egui::RichText::new(wave_hint).size(11.0).color(egui_colors::TEXT_MUTED));
+        ui.label(
+            egui::RichText::new(wave_hint)
+                .size(11.0)
+                .color(egui_colors::TEXT_MUTED),
+        );
     });
 
     if let Some(reason) = &blocker {
@@ -1941,7 +1970,9 @@ fn render_selected_team_strip(
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("SELECTED:").size(10.5).color(egui_colors::TEXT_MUTED),
+                    egui::RichText::new("SELECTED:")
+                        .size(10.5)
+                        .color(egui_colors::TEXT_MUTED),
                 );
                 if let Some((tex, nat)) = icons.team_flag(team) {
                     let sz = fit_image_size(nat, egui::vec2(24.0, 16.0));
@@ -2015,7 +2046,12 @@ fn render_notice_banner(ui: &mut egui::Ui, accent: egui::Color32, message: &str)
         .inner_margin(egui::Margin::symmetric(8, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(message).size(11.5).strong().color(accent));
+            ui.label(
+                egui::RichText::new(message)
+                    .size(11.5)
+                    .strong()
+                    .color(accent),
+            );
         });
 }
 
@@ -2074,7 +2110,10 @@ mod tests {
 
     fn conn(challenge: i32) -> LiveConnectionId {
         LiveConnectionId {
-            server_addr: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)), 27960)),
+            server_addr: Some(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+                27960,
+            )),
             local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 40000),
             challenge,
         }
@@ -2155,7 +2194,10 @@ mod tests {
         assert_eq!(flow.handled_connection, Some(c1));
 
         flow.sync_lifecycle(&ready, &mut limbo, None);
-        assert!(!flow.open, "same connection map transition must not re-open");
+        assert!(
+            !flow.open,
+            "same connection map transition must not re-open"
+        );
 
         // Disconnect resets connection tracking; a fresh connection auto-opens again.
         let disconnected = base_snap(None);
@@ -2298,7 +2340,13 @@ mod tests {
         assert_eq!(avail.allies.count, 1);
         assert_eq!(avail.spectator_count, 1);
         assert!(avail.axis.blocked);
-        assert!(avail.axis.reason.as_deref().is_some_and(|r| r.contains("full")));
+        assert!(
+            avail
+                .axis
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("full"))
+        );
         assert!(!avail.allies.blocked);
 
         let mut flow = JoinFlowState {
@@ -2326,7 +2374,13 @@ mod tests {
         );
         let balanced = TeamJoinAvailability::compute(&uncap, CV_SVS_BALANCEDTEAMS, false);
         assert!(balanced.axis.blocked);
-        assert!(balanced.axis.reason.as_deref().is_some_and(|r| r.contains("balance")));
+        assert!(
+            balanced
+                .axis
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("balance"))
+        );
         assert!(!balanced.allies.blocked);
 
         // Locked teams flag is surfaced as an advisory notice.

@@ -1373,7 +1373,9 @@ fn missile_loop_sound<'a>(
         return None;
     }
     let weapon = WeaponId::from_i32(ent.weapon)?;
-    let sound = weapon_assets.missile_sound(weapon).filter(|s| !s.is_empty())?;
+    let sound = weapon_assets
+        .missile_sound(weapon)
+        .filter(|s| !s.is_empty())?;
     if weapon_has_type(ent.weapon, WEAPON_TYPE_RIFLENADE) {
         if ent.state.effect1_time != 0 {
             return None;
@@ -2363,9 +2365,7 @@ impl CGameRuntime {
             }
             if !following {
                 let mounted = EntityFlags::from_bits_truncate(rec.e_flags as u32).intersects(
-                    EntityFlags::MG42_ACTIVE
-                        | EntityFlags::AAGUN_ACTIVE
-                        | EntityFlags::MOUNTEDTANK,
+                    EntityFlags::MG42_ACTIVE | EntityFlags::AAGUN_ACTIVE | EntityFlags::MOUNTEDTANK,
                 ) || matches!(
                     event,
                     EntityEvent::Mg42Fire
@@ -3572,14 +3572,10 @@ mod tests {
         );
 
         // Becoming unarmed clears the emitted weapon instead of retaining MP40.
-        let (unarmed_weapon, unarmed_offset, unarmed_angles) = viewmodel_update(&frame_with_event(
-            &mut rt,
-            5,
-            EntityEvent::None,
-            |ps| {
+        let (unarmed_weapon, unarmed_offset, unarmed_angles) =
+            viewmodel_update(&frame_with_event(&mut rt, 5, EntityEvent::None, |ps| {
                 ps.weapon = WeaponId::None.as_i32();
-            },
-        ));
+            }));
         assert_eq!(unarmed_weapon, WeaponId::None);
         assert_eq!(unarmed_offset, Vec3::ZERO);
         assert_eq!(unarmed_angles, Vec3::ZERO);
@@ -3751,7 +3747,9 @@ mod tests {
 
         // Mode 0 (Off): swapping the currently held weapon via `+activate` (`selectedWeaponDropped`)
         // still updates `weapon_select` to the newly picked weapon (#408).
-        let thompson_item = crate::items::item_by_classname("weapon_thompson").unwrap().0 as i32;
+        let thompson_item = crate::items::item_by_classname("weapon_thompson")
+            .unwrap()
+            .0 as i32;
         assert_eq!(
             run_pickup(
                 0,
@@ -4408,7 +4406,10 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(loops(&out1, 1), ["sound/weapons/flamethrower/flame_ready.wav"]);
+        assert_eq!(
+            loops(&out1, 1),
+            ["sound/weapons/flamethrower/flame_ready.wav"]
+        );
         assert_eq!(
             loops(&out1, 3),
             [
@@ -4448,7 +4449,10 @@ mod tests {
                 },
             )
             .expect("frame 2");
-        assert_eq!(loops(&out2, 2), ["sound/weapons/flamethrower/flame_fire.wav"]);
+        assert_eq!(
+            loops(&out2, 2),
+            ["sound/weapons/flamethrower/flame_fire.wav"]
+        );
         assert_eq!(
             loops(&out2, 3),
             [
@@ -4559,7 +4563,10 @@ mod tests {
             .expect("batched tick");
         assert_eq!(batched_out.shots.len(), 1);
         assert_eq!(batched_out.shots[0].weapon, WeaponId::Mp40);
-        assert_eq!(rt.weapon_selection.last_fired_weapon, WeaponId::Mp40.as_i32());
+        assert_eq!(
+            rt.weapon_selection.last_fired_weapon,
+            WeaponId::Mp40.as_i32()
+        );
         assert!(rt.viewmodel.recoil_angles.x < 0.0);
     }
 

@@ -18,9 +18,7 @@ use crate::audio::buses::{
     AmbientSpatialPool, AudioBus, EffectsBusPool, EffectsSpatialPool, MusicBusPool, UiBusPool,
     VoiceBusPool, VoiceSpatialPool, linear_to_seedling_volume,
 };
-use crate::audio::cache::{
-    AudioVfs, SoundCache, is_normalized_sound_path, normalize_sound_path,
-};
+use crate::audio::cache::{AudioVfs, SoundCache, is_normalized_sound_path, normalize_sound_path};
 use crate::audio::channels::{
     ChannelSlots, ChannelSound, ChannelStart, LOCAL_SOUND_ENTITY, SOUND_RANGE_DEFAULT,
     SoundChannel, SoundFlags, et_spatial_node,
@@ -1733,7 +1731,9 @@ mod tests {
             .write_message(PlaySoundEvent::StopEntity { entity_num: 4 });
         app.update();
         assert_eq!(
-            app.world().resource::<LoopingEntitySounds>().entity_count(4),
+            app.world()
+                .resource::<LoopingEntitySounds>()
+                .entity_count(4),
             0
         );
     }

@@ -1083,9 +1083,7 @@ impl ModelFrameLerp {
                 old_frame_time: now_ms,
                 active: Some(next_active),
             };
-        } else if !stop_at_end
-            && let Some(active) = &mut self.active
-        {
+        } else if !stop_at_end && let Some(active) = &mut self.active {
             active.restart_token = restart_token;
         }
         // Guard against clock rewind (demo seek / server restart).
@@ -6721,22 +6719,24 @@ mod tests {
         let mut queue = CommandQueue::default();
         let (full_root, partial_root, empty_root, bounded_root, missing_item_root) = {
             let mut commands = Commands::new(&mut queue, &ecs);
-            let spawn_case =
-                |commands: &mut Commands, item: &LiveModelParts, tags: &[Transform], stock: usize| {
-                    let root = commands.spawn(Transform::IDENTITY).id();
-                    let packs = spawn_cabinet_parts(
-                        commands,
-                        root,
-                        &ctx,
-                        &stand_parts,
-                        item,
-                        tags,
-                        stock,
-                        Vec3::ONE,
-                        true,
-                    );
-                    (root, packs)
-                };
+            let spawn_case = |commands: &mut Commands,
+                              item: &LiveModelParts,
+                              tags: &[Transform],
+                              stock: usize| {
+                let root = commands.spawn(Transform::IDENTITY).id();
+                let packs = spawn_cabinet_parts(
+                    commands,
+                    root,
+                    &ctx,
+                    &stand_parts,
+                    item,
+                    tags,
+                    stock,
+                    Vec3::ONE,
+                    true,
+                );
+                (root, packs)
+            };
             let (full_root, full_packs) = spawn_case(&mut commands, &item_parts, &six_tags, 6);
             assert_eq!(full_packs, 6);
             let (partial_root, partial_packs) =
@@ -6744,8 +6744,7 @@ mod tests {
             assert_eq!(partial_packs, 3);
             let (empty_root, empty_packs) = spawn_case(&mut commands, &item_parts, &six_tags, 0);
             assert_eq!(empty_packs, 0);
-            let (bounded_root, bounded_packs) =
-                spawn_case(&mut commands, &item_parts, two_tags, 6);
+            let (bounded_root, bounded_packs) = spawn_case(&mut commands, &item_parts, two_tags, 6);
             assert_eq!(bounded_packs, 2, "stock bounded to available tags");
             let (missing_item_root, missing_packs) =
                 spawn_case(&mut commands, &missing_parts, &six_tags, 6);
@@ -6852,10 +6851,10 @@ mod tests {
     #[test]
     fn brush_movers_and_breakables_resolve_one_visual_model_while_constructibles_keep_two_stages() {
         let mut session = ClientGameSession::default();
-        session
-            .cgame
-            .state
-            .set_model_path(7, Some("models/mapobjects/tanks_sd/jagdtiger.md3".to_owned()));
+        session.cgame.state.set_model_path(
+            7,
+            Some("models/mapobjects/tanks_sd/jagdtiger.md3".to_owned()),
+        );
         session
             .cgame
             .state

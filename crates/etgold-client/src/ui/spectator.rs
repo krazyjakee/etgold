@@ -22,9 +22,7 @@ use crate::render::SkyPortalCamera;
 use crate::render::multiview::{MultiviewCamera, MultiviewViews};
 use crate::ui::CvarStore;
 use crate::ui::join_flow::JoinFlowState;
-use crate::ui::theme::{
-    egui_colors, et_ingame_frame, et_primary_button, quake_colored_layout_job,
-};
+use crate::ui::theme::{egui_colors, et_ingame_frame, et_primary_button, quake_colored_layout_job};
 
 /// `persEnum_t::PERS_RESPAWNS_LEFT` (`-1` = unlimited).
 pub const PERS_RESPAWNS_LEFT: usize = 7;
@@ -436,10 +434,7 @@ pub fn show_spectator_deploy_prompt(
     live_connected: bool,
     demo_active: bool,
 ) -> bool {
-    live_connected
-        && !demo_active
-        && !view.shoutcaster
-        && view.local_team == CgTeam::Spectator
+    live_connected && !demo_active && !view.shoutcaster && view.local_team == CgTeam::Spectator
 }
 
 /// Optional UI/session resources grouped for [`render_spectator_hud_system`] so it stays compact.
@@ -695,7 +690,10 @@ fn render_spectator_hud_system(
                                 );
                             }
                             crate::ui::input_hints::render_input_hint(
-                                ui, &keys.limbo, "Limbo", hint_size,
+                                ui,
+                                &keys.limbo,
+                                "Limbo",
+                                hint_size,
                             );
                         });
                     });

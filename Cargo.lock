@@ -2971,6 +2971,7 @@ version = "0.1.2"
 dependencies = [
  "etgold-bsp",
  "etgold-cvar",
+ "etgold-models",
  "etgold-net",
  "etgold-physics",
  "etgold-vfs",

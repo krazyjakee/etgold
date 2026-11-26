@@ -1184,9 +1184,9 @@ pub fn check_weapon_selectable(ps: &PlayerState, weapon: i32) -> WeaponSelectChe
         // When a player throws their last grenade, the server clears its weapon bit; still report
         // an ammo failure when explicitly selecting the player's team grenade.
         let team = i32::from(ps.persistant[PERS_TEAM]);
-        let spent_team_grenade =
-            (team == TEAM_AXIS && weapon == WeaponId::GrenadeLauncher.as_i32())
-                || (team == TEAM_ALLIES && weapon == WeaponId::GrenadePineapple.as_i32());
+        let spent_team_grenade = (team == TEAM_AXIS
+            && weapon == WeaponId::GrenadeLauncher.as_i32())
+            || (team == TEAM_ALLIES && weapon == WeaponId::GrenadePineapple.as_i32());
         return if spent_team_grenade {
             WeaponSelectCheck::NoAmmo(weapon)
         } else {
@@ -3327,7 +3327,13 @@ mod tests {
             table.impact_sound(WeaponId::GrenadeLauncher, SoundSurface::Far, 0, false),
             Some("sound/custom/impact_far.wav")
         );
-        assert_eq!(table.impact_sound_range(WeaponId::GrenadeLauncher), Some(600));
-        assert_eq!(table.impact_sound_volume(WeaponId::GrenadeLauncher), Some(96));
+        assert_eq!(
+            table.impact_sound_range(WeaponId::GrenadeLauncher),
+            Some(600)
+        );
+        assert_eq!(
+            table.impact_sound_volume(WeaponId::GrenadeLauncher),
+            Some(96)
+        );
     }
 }

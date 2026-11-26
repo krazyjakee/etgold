@@ -201,7 +201,10 @@ fn shared_weap_parser_keeps_visual_audio_and_hud_views_consistent() {
     let (parsed_override, override_diags) =
         WeaponAssetOverride::parse_weap_with_diagnostics(script).unwrap();
 
-    assert_eq!(parsed_override, WeaponAssetOverride::from(&parsed_file.file));
+    assert_eq!(
+        parsed_override,
+        WeaponAssetOverride::from(&parsed_file.file)
+    );
     assert_eq!(override_diags, parsed_file.diagnostics);
     assert!(
         !parsed_file.diagnostics.is_empty(),
@@ -227,10 +230,22 @@ fn shared_weap_parser_keeps_visual_audio_and_hud_views_consistent() {
     let mut table_b = WeaponAssetTable::new();
     table_b.set_from_weapon_file(WeaponId::Mp40, &parsed_file.file);
     assert_eq!(table_a, table_b);
-    assert_eq!(table_a.fire_sound_variant(WeaponId::Mp40, 0), Some("sound/mod/fire1.wav"));
-    assert_eq!(table_a.fire_sound_variant(WeaponId::Mp40, 1), Some("sound/mod/fire2.wav"));
-    assert_eq!(table_a.fire_sound_variant(WeaponId::Mp40, 2), Some("sound/mod/fire extra.wav"));
-    assert_eq!(table_a.reload_sound(WeaponId::Mp40), Some("sound/mod/reload custom.wav"));
+    assert_eq!(
+        table_a.fire_sound_variant(WeaponId::Mp40, 0),
+        Some("sound/mod/fire1.wav")
+    );
+    assert_eq!(
+        table_a.fire_sound_variant(WeaponId::Mp40, 1),
+        Some("sound/mod/fire2.wav")
+    );
+    assert_eq!(
+        table_a.fire_sound_variant(WeaponId::Mp40, 2),
+        Some("sound/mod/fire extra.wav")
+    );
+    assert_eq!(
+        table_a.reload_sound(WeaponId::Mp40),
+        Some("sound/mod/reload custom.wav")
+    );
     assert_eq!(table_a.weapon_icon(WeaponId::Mp40), Some("icons/mod_mp40"));
     // Malformed weaponIconScale keeps the stock fallback scale instead of failing the file.
     assert_eq!(table_a.weapon_icon_scale(WeaponId::Mp40), 2.0);

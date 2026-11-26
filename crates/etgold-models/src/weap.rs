@@ -1065,7 +1065,10 @@ fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError>
                 }
             }
             "reloadfastsound" => {
-                if let Some(s) = t.opt_string("reloadFastSound", key_line).and_then(opt_model) {
+                if let Some(s) = t
+                    .opt_string("reloadFastSound", key_line)
+                    .and_then(opt_model)
+                {
                     weap.sounds.reload_fast = Some(s);
                 }
             }
@@ -1135,12 +1138,18 @@ fn parse_client(t: &mut Tokens, weap: &mut WeaponFile) -> Result<(), ModelError>
                 }
             }
             "weaponselectedicon" => {
-                if let Some(s) = t.opt_string("weaponSelectedIcon", key_line).and_then(opt_model) {
+                if let Some(s) = t
+                    .opt_string("weaponSelectedIcon", key_line)
+                    .and_then(opt_model)
+                {
                     weap.icons.selected_icon = Some(s);
                 }
             }
             "weaponsimpleicon" => {
-                if let Some(s) = t.opt_string("weaponSimpleIcon", key_line).and_then(opt_model) {
+                if let Some(s) = t
+                    .opt_string("weaponSimpleIcon", key_line)
+                    .and_then(opt_model)
+                {
                     weap.icons.simple_icon = Some(s);
                 }
             }
@@ -1732,19 +1741,31 @@ mod tests {
             w.sounds.missile_fall.as_deref(),
             Some("sound/weapons/artillery/artillery_fly_1.wav")
         );
-        assert_eq!(w.sounds.reload.as_deref(), Some("sound/mod/custom reload.wav"));
+        assert_eq!(
+            w.sounds.reload.as_deref(),
+            Some("sound/mod/custom reload.wav")
+        );
         assert_eq!(w.flash_dlight_color, None);
         assert_eq!(w.icons.icon_scale, None);
         assert_eq!(w.icons.icon.as_deref(), Some("icons/mod_custom"));
-        assert_eq!(w.icons.selected_icon.as_deref(), Some("icons/mod_custom_sel"));
+        assert_eq!(
+            w.icons.selected_icon.as_deref(),
+            Some("icons/mod_custom_sel")
+        );
         assert_eq!(w.mod_models[0].as_deref(), Some("models/valid_mod.md3"));
-        assert_eq!(w.first_person.model.as_deref(), Some("models/weapons2/mod/v_mod.md3"));
+        assert_eq!(
+            w.first_person.model.as_deref(),
+            Some("models/weapons2/mod/v_mod.md3")
+        );
         assert_eq!(w.first_person.flash_scale, None);
         assert_eq!(w.first_person.eject_brass_offset, None);
         assert_eq!(w.first_person.parts.len(), 1);
         assert_eq!(w.first_person.parts[0].index, 0);
         assert_eq!(w.first_person.parts[0].tag, "tag_barrel");
-        assert_eq!(w.first_person.parts[0].model, "models/weapons2/mod/v_barrel.md3");
+        assert_eq!(
+            w.first_person.parts[0].model,
+            "models/weapons2/mod/v_barrel.md3"
+        );
         assert_eq!(w.third_person.model, None);
         assert!(
             parsed.diagnostics.len() >= 7,

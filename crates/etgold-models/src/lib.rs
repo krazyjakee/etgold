@@ -60,7 +60,6 @@ pub use types::{
 };
 pub use weap::{
     MAX_WEAPON_SOUNDS, MAX_WP_ANIMATIONS, ParsedWeaponFile, SoundSurface, W_MAX_PARTS,
-    W_MAX_SND_SURF, WeapLerpFrame, WeaponAnimation, WeaponFile, WeaponIcons,
-    WeaponParseDiagnostic, WeaponPart, WeaponSounds, WeaponViewModel, load_weapon_config,
-    parse_weapon_config, part_frame,
+    W_MAX_SND_SURF, WeapLerpFrame, WeaponAnimation, WeaponFile, WeaponIcons, WeaponParseDiagnostic,
+    WeaponPart, WeaponSounds, WeaponViewModel, load_weapon_config, parse_weapon_config, part_frame,
 };

@@ -210,16 +210,10 @@ impl MissileTrailFunc {
     pub const fn stock_default(weapon: i32) -> Option<Self> {
         match weapon {
             WP_PANZERFAUST | WP_BAZOOKA => Some(Self::RocketTrail),
-            WP_GRENADE_LAUNCHER
-            | WP_GRENADE_PINEAPPLE
-            | WP_MAPMORTAR
-            | WP_SMOKE_BOMB
-            | WP_MORTAR
-            | WP_GPG40
-            | WP_M7
-            | WP_MORTAR_SET
-            | WP_MORTAR2
-            | WP_MORTAR2_SET => Some(Self::GrenadeTrail),
+            WP_GRENADE_LAUNCHER | WP_GRENADE_PINEAPPLE | WP_MAPMORTAR | WP_SMOKE_BOMB
+            | WP_MORTAR | WP_GPG40 | WP_M7 | WP_MORTAR_SET | WP_MORTAR2 | WP_MORTAR2_SET => {
+                Some(Self::GrenadeTrail)
+            }
             WP_ARTY | WP_SMOKE_MARKER | WP_LANDMINE => Some(Self::PyroSmokeTrail),
             WP_DYNAMITE => Some(Self::DynamiteTrail),
             _ => None,
@@ -1526,7 +1520,15 @@ mod tests {
         // Underwater firing -> suppressed (no FlameStream, no firelight, no pilot).
         let firing = entity(ET_PLAYER, WP_FLAMETHROWER, |s| s.e_flags = EF_FIRING);
         let mut out = Vec::new();
-        entity_fx_desires_full(&firing, 1000, Some(&water), None, None, Some(true), &mut out);
+        entity_fx_desires_full(
+            &firing,
+            1000,
+            Some(&water),
+            None,
+            None,
+            Some(true),
+            &mut out,
+        );
         assert!(
             out.is_empty(),
             "underwater flamethrower must emit no flame jet or light: {out:?}"

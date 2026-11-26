@@ -1131,7 +1131,12 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
         HudTextRole::Weapon => hud.weapon_name.to_ascii_uppercase(),
         HudTextRole::Ammo => {
             if hud.ammo_akimbo >= 0 {
-                format!("{}:{}/{}", hud.ammo_akimbo, hud.ammo_clip.max(0), hud.ammo_reserve.max(0))
+                format!(
+                    "{}:{}/{}",
+                    hud.ammo_akimbo,
+                    hud.ammo_clip.max(0),
+                    hud.ammo_reserve.max(0)
+                )
             } else if hud.ammo_clip < 0
                 || (hud.ammo_clip == 0 && hud.ammo_reserve == 0 && hud.weapon_name.is_empty())
             {

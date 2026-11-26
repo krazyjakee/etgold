@@ -1798,12 +1798,12 @@ impl ViewModelRig {
                 &mut lit_materials,
             );
             // `WP_GARAND` part 5 is re-parented onto `tag_barrel4` (`cg_weapons.c:1982`, #403).
-            let part_hands_tag =
-                if matches!(weapon, WP_GARAND | WP_GARAND_SCOPE) && part.index == 5 {
-                    hands_tag("tag_barrel4").or_else(|| hands_tag(&part.tag))
-                } else {
-                    hands_tag(&part.tag)
-                };
+            let part_hands_tag = if matches!(weapon, WP_GARAND | WP_GARAND_SCOPE) && part.index == 5
+            {
+                hands_tag("tag_barrel4").or_else(|| hands_tag(&part.tag))
+            } else {
+                hands_tag(&part.tag)
+            };
             // Deployed mortar `W_PART_3` carries `tag_barrel4` / `tag_barrel5` for bipod legs
             // (`cg_weapons.c:2165-2171`, #400).
             let mortar_leg_tags = if is_set_mortar(weapon) && part.index == 2 {
@@ -1820,7 +1820,9 @@ impl ViewModelRig {
                 let tag_rlight = anim.model.find_tag_index("tag_rlight");
                 let tag_glight = anim.model.find_tag_index("tag_glight");
                 let tag_needle = anim.model.find_tag_index("tag_needle");
-                let light_model = file.mod_models[0].as_deref().and_then(|p| cache.model(vfs, p));
+                let light_model = file.mod_models[0]
+                    .as_deref()
+                    .and_then(|p| cache.model(vfs, p));
                 let rlight_nodes = light_model.as_ref().map(|m| {
                     let in_node = spawn_static_mod_node(
                         commands,
@@ -1863,8 +1865,7 @@ impl ViewModelRig {
                     );
                     (in_node, out_node)
                 });
-                let needle_node = file
-                    .mod_models[1]
+                let needle_node = file.mod_models[1]
                     .as_deref()
                     .and_then(|p| cache.model(vfs, p))
                     .map(|m| {
@@ -2037,10 +2038,9 @@ pub fn sync_viewmodel_system(
         if scratch.last_cvar_gen != Some(cvar_gen) {
             scratch.draw_gun = c.0.get_i32("cg_drawGun").unwrap_or(1);
             scratch.gun_offset = gun_offset_cvars(&c.0);
-            scratch.gun_fov_offset = c
-                .0
-                .get_i32("cg_gunFovOffset")
-                .unwrap_or(DEFAULT_GUN_FOV_OFFSET);
+            scratch.gun_fov_offset =
+                c.0.get_i32("cg_gunFovOffset")
+                    .unwrap_or(DEFAULT_GUN_FOV_OFFSET);
             scratch.cg_fov = c.0.get_f32("cg_fov").filter(|v| v.is_finite());
             scratch.last_cvar_gen = Some(cvar_gen);
         }
@@ -2343,8 +2343,7 @@ pub fn sync_viewmodel_system(
             ps.leanf,
             weapon,
         );
-        hand_origin +=
-            view_axis * (offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z));
+        hand_origin += view_axis * (offset + scratch.gun_offset + glam::Vec3::new(0.0, 0.0, fov_z));
         hand_angles += sway;
         let hand_axis = angles_to_axis(hand_angles);
         if scratch.gun_fov_offset == 0 {
@@ -2484,10 +2483,8 @@ pub fn sync_viewmodel_system(
                 && part.index == 0
                 && let Some(sd) = content.satchel_det
             {
-                let (in_range, needle_yaw) = satchel_det_indicator(
-                    session.cgame.state.satchel_charge_origin,
-                    ps.origin,
-                );
+                let (in_range, needle_yaw) =
+                    satchel_det_indicator(session.cgame.state.satchel_charge_origin, ps.origin);
                 if let Some((in_node, out_node)) = sd.rlight_nodes {
                     let rtag = part.anim.tag(sd.tag_rlight, po, pf, backlerp);
                     if let Ok((mut t, mut v)) = nodes.get_mut(in_node) {
@@ -2649,8 +2646,7 @@ pub fn sync_viewmodel_system(
 
     let flash_tag = content.flash_tag;
     let flash_on = (mounted_tank || weapon_draws_muzzle_flash_model(weapon))
-        && fired_ms
-            .is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
+        && fired_ms.is_some_and(|t| t == now_ms || now_ms.wrapping_sub(t) < MUZZLE_FLASH_TIME_MS);
     // `cent->akimboFire`: `EV_FIRE_WEAPONB` fired the hands' `tag_flash` / `tag_brass`.
     let fire_hand = match direct_shot {
         Some(shot) if shot.hand == etgold_cgame::ShotHand::AkimboLeft => 1,
@@ -3043,11 +3039,25 @@ mod tests {
     fn part_blend_outs() {
         // Pistol left hand only while reloading.
         assert!(part_hidden(7, 3, 0, weap_anim::IDLE1, 0, None));
-        assert!(!part_hidden(7, 3, WEAPON_RELOADING, weap_anim::RELOAD1, 20, None));
+        assert!(!part_hidden(
+            7,
+            3,
+            WEAPON_RELOADING,
+            weap_anim::RELOAD1,
+            20,
+            None
+        ));
         assert!(!part_hidden(7, 0, 0, weap_anim::IDLE1, 0, None));
         // Panzerfaust right hand only while dropping; visor part 1 hides 700 ms after firing (#403).
         assert!(part_hidden(5, 4, 0, weap_anim::IDLE1, 0, None));
-        assert!(!part_hidden(5, 4, WEAPON_DROPPING, weap_anim::DROP, 0, None));
+        assert!(!part_hidden(
+            5,
+            4,
+            WEAPON_DROPPING,
+            weap_anim::DROP,
+            0,
+            None
+        ));
         assert!(!part_hidden(
             WP_PANZERFAUST,
             1,
@@ -3064,7 +3074,14 @@ mod tests {
             0,
             Some(701)
         ));
-        assert!(!part_hidden(WP_PANZERFAUST, 1, 0, weap_anim::IDLE1, 0, Some(1200)));
+        assert!(!part_hidden(
+            WP_PANZERFAUST,
+            1,
+            0,
+            weap_anim::IDLE1,
+            0,
+            Some(1200)
+        ));
         // Garand / Garand Scope parts 3 & 5 hidden outside `WEAPON_RELOADING` (#403).
         for garand in [WP_GARAND, WP_GARAND_SCOPE] {
             for part in [3, 5] {
@@ -3080,8 +3097,22 @@ mod tests {
             }
         }
         // Thompson reload pop.
-        assert!(part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 30, None));
-        assert!(!part_hidden(8, 1, WEAPON_RELOADING, weap_anim::RELOAD1, 40, None));
+        assert!(part_hidden(
+            8,
+            1,
+            WEAPON_RELOADING,
+            weap_anim::RELOAD1,
+            30,
+            None
+        ));
+        assert!(!part_hidden(
+            8,
+            1,
+            WEAPON_RELOADING,
+            weap_anim::RELOAD1,
+            40,
+            None
+        ));
         assert!(!part_hidden(3, 2, 0, weap_anim::IDLE1, 0, None));
     }
 
@@ -3783,7 +3814,10 @@ mod tests {
         apply_lean_weapon_adjust(&mut origin, &mut angles, glam::Vec3::ZERO, 28.0, 3);
         assert!(angles.z.abs() < 1e-4, "counter-rolled level: {}", angles.z);
         assert!((angles.x - 14.0).abs() < 1e-4, "pitched down: {}", angles.x);
-        assert!(origin.y > 0.0, "peek shift moves left (+Y) when leaning right");
+        assert!(
+            origin.y > 0.0,
+            "peek shift moves left (+Y) when leaning right"
+        );
 
         // Binocular zoom override toggles `weap_anim` cleanly and ignores non-binoc / dead states.
         let raised = effective_weap_anim(
