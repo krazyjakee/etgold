@@ -8,8 +8,12 @@
 //! - `rgbGen` / `alphaGen` evaluation ([`evaluate_rgb_gen`], [`evaluate_alpha_gen`]);
 //! - `animMap` frame selection ([`anim_map_frame`]);
 //! - `tcGen environment` ([`environment_tex_coord`]);
-//! - `deformVertexes wave/move/bulge` ([`apply_vertex_deforms`]) and `autosprite` /
-//!   `autosprite2` re-orientation ([`autosprite_quad`], [`autosprite2_quad`]).
+//! - full per-vertex `rgbGen` / `alphaGen` semantics including entity colours, `lightingSpecular`,
+//!   `portal` and `normalzfade` ([`evaluate_rgb_gen_with`], [`evaluate_alpha_gen_with`]);
+//! - `deformVertexes wave/move/bulge/normal/projectionShadow` ([`apply_vertex_deforms`],
+//!   [`apply_vertex_deforms_with_normals`], [`projection_shadow_deform`]), `text0..7`
+//!   ([`deform_hides_surface`]) and `autosprite` / `autosprite2` re-orientation
+//!   ([`autosprite_quad`], [`autosprite2_quad`]).
 //!
 //! All vectors are in id Tech 3 Z-up world space unless noted otherwise; the autosprite helpers
 //! are coordinate-system agnostic as long as all inputs share one space.
@@ -72,10 +76,12 @@ pub fn apply_blend(func: Option<BlendFunc>, src: Vec4, dst: Vec4) -> Vec4 {
     out.clamp(Vec4::ZERO, Vec4::ONE)
 }
 
-/// Evaluates a stage `rgbGen` for one vertex (`vertex_rgb` in `[0, 1]`) at `time_sec`.
+/// Evaluates the constant (per-material) part of a stage `rgbGen` for one vertex (`vertex_rgb`
+/// in `[0, 1]`) at `time_sec`.
 ///
-/// Entity colours are assumed white (world surfaces). View-dependent lighting modes
-/// (`lightingDiffuse`) evaluate to white; the renderer lights them with real-time lights.
+/// Entity colours are assumed white (the usual model `shaderRGBA`) and `tr.identityLight` is
+/// `1` (ETGold has no hardware-gamma overbright); see [`evaluate_rgb_gen_with`] for the full
+/// per-entity semantics. `lightingDiffuse` evaluates to white (lit with real-time lights).
 #[must_use]
 pub fn evaluate_rgb_gen(rgb_gen: &RgbGen, vertex_rgb: Vec3, time_sec: f32) -> Vec3 {
     match *rgb_gen {
@@ -93,9 +99,12 @@ pub fn evaluate_rgb_gen(rgb_gen: &RgbGen, vertex_rgb: Vec3, time_sec: f32) -> Ve
     }
 }
 
-/// Evaluates a stage `alphaGen` for one vertex (`vertex_alpha` in `[0, 1]`) at `time_sec`.
+/// Evaluates the constant (per-material) part of a stage `alphaGen` for one vertex
+/// (`vertex_alpha` in `[0, 1]`) at `time_sec`.
 ///
-/// View-dependent modes (`lightingSpecular`, `portal`, `normalzfade`) evaluate to opaque.
+/// View-dependent modes (`lightingSpecular`, `portal`, `normalzfade`) evaluate to `1`: the
+/// renderer multiplies them in per fragment ([`evaluate_alpha_gen_with`] is the CPU reference).
+/// Entity alpha is assumed opaque.
 #[must_use]
 pub fn evaluate_alpha_gen(alpha_gen: &AlphaGen, vertex_alpha: f32, time_sec: f32) -> f32 {
     match *alpha_gen {
@@ -110,6 +119,153 @@ pub fn evaluate_alpha_gen(alpha_gen: &AlphaGen, vertex_alpha: f32, time_sec: f32
         AlphaGen::OneMinusVertex => 1.0 - vertex_alpha.clamp(0.0, 1.0),
         AlphaGen::Const(a) => a.clamp(0.0, 1.0),
     }
+}
+
+/// ET:Legacy `RB_CalcSpecularAlpha` light origin ("FIXME: track dynamically" in the reference).
+pub const SPECULAR_LIGHT_ORIGIN: Vec3 = Vec3::new(-960.0, 1980.0, 96.0);
+
+/// Per-vertex inputs of the entity- and view-dependent `rgbGen` / `alphaGen` modes
+/// (ET:Legacy `ComputeColors`). All vectors are in the space of the tessellated vertices
+/// (world space for world surfaces).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StageGenInputs {
+    /// Vertex colour (`tess.vertexColors`) in `[0, 1]`.
+    pub vertex: Vec4,
+    /// Entity `shaderRGBA` in `[0, 1]` (`refEntity_t::shaderRGBA`).
+    pub entity_rgba: Vec4,
+    /// `tr.identityLight` (`1 / (1 << overbrightBits)`).
+    pub identity_light: f32,
+    /// Vertex position.
+    pub position: Vec3,
+    /// Vertex normal.
+    pub normal: Vec3,
+    /// Viewer origin.
+    pub view_origin: Vec3,
+    /// `refEntity_t::fireRiseDir` (`alphaGen normalzfade` up axis; zero means `+Z`).
+    pub fire_rise_dir: Vec3,
+    /// Shader time in seconds.
+    pub time_sec: f32,
+}
+
+impl StageGenInputs {
+    /// Inputs of the world entity (`tr.worldEntity`: zeroed `shaderRGBA`, no overbright) for a
+    /// vertex at `position` with `normal`, seen from `view_origin`.
+    #[must_use]
+    pub fn world(position: Vec3, normal: Vec3, view_origin: Vec3, time_sec: f32) -> Self {
+        Self {
+            vertex: Vec4::ONE,
+            entity_rgba: Vec4::ZERO,
+            identity_light: 1.0,
+            position,
+            normal,
+            view_origin,
+            fire_rise_dir: Vec3::Z,
+            time_sec,
+        }
+    }
+}
+
+/// Evaluates a stage `rgbGen` exactly like ET:Legacy `ComputeColors` (`CGEN_*`).
+///
+/// `rgbGen lightingDiffuse` needs the entity light grid; it evaluates to white here (the
+/// renderer lights such stages with real-time lights).
+#[must_use]
+pub fn evaluate_rgb_gen_with(rgb_gen: &RgbGen, inputs: &StageGenInputs) -> Vec3 {
+    let vertex = inputs.vertex.truncate().clamp(Vec3::ZERO, Vec3::ONE);
+    let entity = inputs.entity_rgba.truncate().clamp(Vec3::ZERO, Vec3::ONE);
+    match *rgb_gen {
+        RgbGen::Identity | RgbGen::Environment | RgbGen::LightingDiffuse => Vec3::ONE,
+        RgbGen::IdentityLighting => Vec3::splat(inputs.identity_light.clamp(0.0, 1.0)),
+        RgbGen::Entity => entity,
+        RgbGen::OneMinusEntity => Vec3::ONE - entity,
+        // `RB_CalcWaveColor` scales the clamped wave by `tr.identityLight`.
+        RgbGen::Wave(wave) => Vec3::splat(
+            clamped_wave(&wave, inputs.time_sec) * inputs.identity_light.clamp(0.0, 1.0),
+        ),
+        RgbGen::Vertex => vertex * inputs.identity_light.clamp(0.0, 1.0),
+        RgbGen::ExactVertex => vertex,
+        RgbGen::OneMinusVertex => (Vec3::ONE - vertex) * inputs.identity_light.clamp(0.0, 1.0),
+        RgbGen::Const(c) => c.clamp(Vec3::ZERO, Vec3::ONE),
+    }
+}
+
+/// Evaluates a stage `alphaGen` exactly like ET:Legacy `ComputeColors` (`AGEN_*`), including
+/// `lightingSpecular` (`RB_CalcSpecularAlpha`), `portal` and `normalzfade`.
+#[must_use]
+pub fn evaluate_alpha_gen_with(alpha_gen: &AlphaGen, inputs: &StageGenInputs) -> f32 {
+    match *alpha_gen {
+        AlphaGen::Identity => 1.0,
+        AlphaGen::Entity => inputs.entity_rgba.w.clamp(0.0, 1.0),
+        AlphaGen::OneMinusEntity => 1.0 - inputs.entity_rgba.w.clamp(0.0, 1.0),
+        AlphaGen::Wave(wave) => clamped_wave(&wave, inputs.time_sec),
+        AlphaGen::Vertex => inputs.vertex.w.clamp(0.0, 1.0),
+        AlphaGen::OneMinusVertex => 1.0 - inputs.vertex.w.clamp(0.0, 1.0),
+        AlphaGen::Const(a) => a.clamp(0.0, 1.0),
+        AlphaGen::LightingSpecular => {
+            specular_alpha(inputs.position, inputs.normal, inputs.view_origin)
+        }
+        AlphaGen::Portal(range) => portal_alpha(inputs.position, inputs.view_origin, range),
+        AlphaGen::NormalZFade {
+            alpha,
+            threshold,
+            range,
+        } => {
+            let up = if inputs.fire_rise_dir == Vec3::ZERO {
+                Vec3::Z
+            } else {
+                inputs.fire_rise_dir
+            };
+            normal_z_fade_alpha(inputs.normal.dot(up), alpha, threshold, range)
+        }
+    }
+}
+
+/// ET:Legacy `RB_CalcSpecularAlpha` for one vertex: `(reflect(light) . viewer)^4`, clamped.
+#[must_use]
+pub fn specular_alpha(position: Vec3, normal: Vec3, view_origin: Vec3) -> f32 {
+    let light_dir = (SPECULAR_LIGHT_ORIGIN - position).normalize_or_zero();
+    let d = normal.dot(light_dir);
+    let reflected = normal * (2.0 * d) - light_dir;
+    let viewer = view_origin - position;
+    let len = viewer.length();
+    if len <= f32::EPSILON {
+        return 0.0;
+    }
+    let l = reflected.dot(viewer) / len;
+    if l < 0.0 {
+        0.0
+    } else {
+        (l * l * l * l).min(1.0)
+    }
+}
+
+/// ET:Legacy `AGEN_PORTAL`: `distance(position, view_origin) / range`, clamped to `[0, 1]`.
+#[must_use]
+pub fn portal_alpha(position: Vec3, view_origin: Vec3, range: f32) -> f32 {
+    if range <= 0.0 {
+        return 1.0;
+    }
+    ((position - view_origin).length() / range).clamp(0.0, 1.0)
+}
+
+/// ET `AGEN_NORMALZFADE` for `dot = normal . up`: a triangle ramp from `lowest` to `highest`
+/// peaking at `alpha` (entity alpha assumed opaque; the `-1000` zombie fade is entity-driven).
+#[must_use]
+pub fn normal_z_fade_alpha(dot: f32, alpha: f32, lowest: f32, highest: f32) -> f32 {
+    if dot >= highest || dot <= lowest {
+        return 0.0;
+    }
+    let half = (highest - lowest) * 0.5;
+    if half <= 0.0 {
+        return 0.0;
+    }
+    let peak = alpha.clamp(0.0, 1.0);
+    let a = if dot < lowest + half {
+        peak * ((dot - lowest) / half)
+    } else {
+        peak * (1.0 - (dot - lowest - half) / half)
+    };
+    a.clamp(0.0, 1.0)
 }
 
 fn clamped_wave(wave: &WaveForm, time_sec: f32) -> f32 {
@@ -186,6 +342,32 @@ pub fn has_autosprite(deforms: &[DeformVertexes]) -> bool {
         .any(|d| matches!(d, DeformVertexes::AutoSprite | DeformVertexes::AutoSprite2))
 }
 
+/// Returns `true` if `deforms` contains a time-varying deform the CPU deform system must
+/// re-evaluate every frame (`wave`, `move`, `bulge`, `normal`).
+#[must_use]
+pub fn has_animated_deform(deforms: &[DeformVertexes]) -> bool {
+    has_positional_deform(deforms)
+        || deforms
+            .iter()
+            .any(|d| matches!(d, DeformVertexes::Normal { .. }))
+}
+
+/// Returns `true` if `deforms` perturbs vertex normals (`deformVertexes normal`).
+#[must_use]
+pub fn has_normal_deform(deforms: &[DeformVertexes]) -> bool {
+    deforms
+        .iter()
+        .any(|d| matches!(d, DeformVertexes::Normal { .. }))
+}
+
+/// Returns `true` if the stock renderer draws nothing for a surface with `deforms`:
+/// `deformVertexes text0..7` replaces the quad with `refdef.text[n]` glyphs (`DeformText`), and
+/// the ET cgame never fills `refdef.text`, so the tessellation is cleared.
+#[must_use]
+pub fn deform_hides_surface(deforms: &[DeformVertexes]) -> bool {
+    deforms.iter().any(|d| matches!(d, DeformVertexes::Text(_)))
+}
+
 /// Returns `true` if `deforms` contains a time-varying positional deform (`wave`, `move`, `bulge`).
 #[must_use]
 pub fn has_positional_deform(deforms: &[DeformVertexes]) -> bool {
@@ -199,10 +381,13 @@ pub fn has_positional_deform(deforms: &[DeformVertexes]) -> bool {
     })
 }
 
-/// Applies the positional `deformVertexes` (`wave`, `move`, `bulge`) in declaration order to
-/// `positions` (Z-up world space), matching `RB_CalcDeformVertexes`, `RB_CalcMoveVertexes`
-/// and `RB_CalcBulgeVertexes`. `normals`/`uvs` are indexed like `positions`; missing entries
-/// default to `+Z` / `(0, 0)`. Camera-dependent deforms are ignored here.
+/// Applies the positional `deformVertexes` in declaration order to `positions` (Z-up world
+/// space), matching `RB_CalcDeformVertexes`, `RB_CalcMoveVertexes`, `RB_CalcBulgeVertexes`
+/// and `RB_ProjectionShadowDeform` (world entity). `normals`/`uvs` are indexed like
+/// `positions`; missing entries default to `+Z` / `(0, 0)`. A `deformVertexes normal` pass
+/// perturbs a scratch copy of `normals` that later passes use (use
+/// [`apply_vertex_deforms_with_normals`] to keep the perturbed normals). Camera-dependent
+/// deforms (`autosprite*`) are ignored here.
 pub fn apply_vertex_deforms(
     deforms: &[DeformVertexes],
     positions: &mut [Vec3],
@@ -210,123 +395,260 @@ pub fn apply_vertex_deforms(
     uvs: &[Vec2],
     time_sec: f32,
 ) {
+    if has_normal_deform(deforms) {
+        let mut scratch = normals.to_vec();
+        apply_vertex_deforms_with_normals(deforms, positions, &mut scratch, uvs, time_sec);
+        return;
+    }
     for deform in deforms {
-        match *deform {
-            DeformVertexes::Wave { div, wave } => {
-                if wave.freq == 0.0 {
-                    let scale = wave.evaluate(time_sec);
-                    if scale.is_finite() {
-                        for (i, p) in positions.iter_mut().enumerate() {
-                            let n = normals.get(i).copied().unwrap_or(Vec3::Z);
-                            *p += n * scale;
-                        }
-                    }
-                } else {
-                    // ET `ParseDeform`: spread = 1 / div, with div == 0 mapped to 100.
-                    let spread = if div == 0.0 { 100.0 } else { 1.0 / div };
-                    let time_phase = time_sec * wave.freq;
-                    match wave.func {
-                        WaveFunc::Sin => {
-                            apply_wave_deform_loop(
-                                positions,
-                                normals,
-                                spread,
-                                time_phase,
-                                wave,
-                                |raw| (raw.rem_euclid(1.0) * std::f32::consts::TAU).sin(),
-                            );
-                        }
-                        WaveFunc::Triangle => {
-                            apply_wave_deform_loop(
-                                positions,
-                                normals,
-                                spread,
-                                time_phase,
-                                wave,
-                                |raw| {
-                                    let t = raw.rem_euclid(1.0);
-                                    if t < 0.25 {
-                                        4.0 * t
-                                    } else if t < 0.75 {
-                                        2.0 - 4.0 * t
-                                    } else {
-                                        4.0 * t - 4.0
-                                    }
-                                },
-                            );
-                        }
-                        WaveFunc::Square => {
-                            apply_wave_deform_loop(
-                                positions,
-                                normals,
-                                spread,
-                                time_phase,
-                                wave,
-                                |raw| if raw.rem_euclid(1.0) < 0.5 { 1.0 } else { -1.0 },
-                            );
-                        }
-                        WaveFunc::Sawtooth => {
-                            apply_wave_deform_loop(
-                                positions,
-                                normals,
-                                spread,
-                                time_phase,
-                                wave,
-                                |raw| raw.rem_euclid(1.0),
-                            );
-                        }
-                        WaveFunc::InverseSawtooth => {
-                            apply_wave_deform_loop(
-                                positions,
-                                normals,
-                                spread,
-                                time_phase,
-                                wave,
-                                |raw| 1.0 - raw.rem_euclid(1.0),
-                            );
-                        }
-                        WaveFunc::Noise => {
-                            apply_wave_deform_loop(
-                                positions,
-                                normals,
-                                spread,
-                                time_phase,
-                                wave,
-                                crate::ir::smooth_value_noise_1d,
-                            );
-                        }
-                    }
-                }
-            }
-            DeformVertexes::Move { offset, wave } => {
+        apply_positional_deform(deform, positions, normals, uvs, time_sec);
+    }
+}
+
+/// [`apply_vertex_deforms`] writing `deformVertexes normal` perturbations into `normals`
+/// (ET:Legacy `RB_CalcDeformNormals`), so later passes and lighting see them.
+pub fn apply_vertex_deforms_with_normals(
+    deforms: &[DeformVertexes],
+    positions: &mut [Vec3],
+    normals: &mut [Vec3],
+    uvs: &[Vec2],
+    time_sec: f32,
+) {
+    for deform in deforms {
+        if let DeformVertexes::Normal {
+            amplitude,
+            frequency,
+        } = *deform
+        {
+            deform_normals(positions, normals, amplitude, frequency, time_sec);
+        } else {
+            apply_positional_deform(deform, positions, normals, uvs, time_sec);
+        }
+    }
+}
+
+/// ET:Legacy `RB_CalcDeformNormals`: adds 4D lattice noise of the vertex position and time to
+/// every normal component, then renormalizes.
+pub fn deform_normals(
+    positions: &[Vec3],
+    normals: &mut [Vec3],
+    amplitude: f32,
+    frequency: f32,
+    time_sec: f32,
+) {
+    const SCALE: f32 = 0.98;
+    let t = time_sec * frequency;
+    for (p, n) in positions.iter().zip(normals.iter_mut()) {
+        let q = *p * SCALE;
+        let dx = noise_4d(q.x, q.y, q.z, t);
+        let dy = noise_4d(100.0 + q.x, q.y, q.z, t);
+        let dz = noise_4d(200.0 + q.x, q.y, q.z, t);
+        let perturbed = *n + Vec3::new(dx, dy, dz) * amplitude;
+        if perturbed.is_finite() {
+            *n = perturbed.normalize_or(*n);
+        }
+    }
+}
+
+/// ET:Legacy `RB_ProjectionShadowDeform`: flattens `positions` onto the shadow plane along the
+/// entity light direction. `ground` is the entity-local world up axis and `ground_dist` the
+/// entity origin height above `shadowPlane`; light directions shallower than 60 degrees are
+/// steepened like the reference.
+pub fn projection_shadow_deform(
+    positions: &mut [Vec3],
+    light_dir: Vec3,
+    ground: Vec3,
+    ground_dist: f32,
+) {
+    let mut light_dir = light_dir;
+    let mut d = light_dir.dot(ground);
+    // Don't let the shadows get too long or go negative.
+    if d < 0.5 {
+        light_dir += ground * (0.5 - d);
+        d = light_dir.dot(ground);
+    }
+    if d.abs() <= f32::EPSILON {
+        return;
+    }
+    let light = light_dir / d;
+    for p in positions.iter_mut() {
+        let h = p.dot(ground) + ground_dist;
+        *p -= light * h;
+    }
+}
+
+/// Deterministic 4D lattice value noise in `[-1, 1]` with the structure of ET:Legacy
+/// `R_NoiseGet4f` (256-entry value table indexed through a permutation, quadrilinear blend).
+/// The reference tables come from the C library `rand()`, so the exact values are
+/// platform-specific; a fixed hash stands in for them.
+#[must_use]
+pub fn noise_4d(x: f32, y: f32, z: f32, t: f32) -> f32 {
+    fn perm(i: i64) -> i64 {
+        // `s_noise_perm[i & 255]`: a value in `0..=255`.
+        let h = crate::ir::smooth_value_noise_1d_hash(i & 255);
+        ((h + 1.0) * 127.5) as i64 & 255
+    }
+    fn value(ix: i64, iy: i64, iz: i64, it: i64) -> f32 {
+        let index = perm(ix + perm(iy + perm(iz + perm(it))));
+        crate::ir::smooth_value_noise_1d_hash(index + 4096)
+    }
+    let (fx, fy, fz, ft) = (x.floor(), y.floor(), z.floor(), t.floor());
+    if !(fx.is_finite() && fy.is_finite() && fz.is_finite() && ft.is_finite()) {
+        return 0.0;
+    }
+    let (ix, iy, iz, it) = (fx as i64, fy as i64, fz as i64, ft as i64);
+    let (dx, dy, dz, dt) = (x - fx, y - fy, z - fz, t - ft);
+    let lerp = |a: f32, b: f32, f: f32| a + (b - a) * f;
+    let mut layer = [0.0_f32; 2];
+    for (i, slot) in layer.iter_mut().enumerate() {
+        let it = it + i as i64;
+        let front = lerp(
+            lerp(value(ix, iy, iz, it), value(ix + 1, iy, iz, it), dx),
+            lerp(value(ix, iy + 1, iz, it), value(ix + 1, iy + 1, iz, it), dx),
+            dy,
+        );
+        let back = lerp(
+            lerp(value(ix, iy, iz + 1, it), value(ix + 1, iy, iz + 1, it), dx),
+            lerp(
+                value(ix, iy + 1, iz + 1, it),
+                value(ix + 1, iy + 1, iz + 1, it),
+                dx,
+            ),
+            dy,
+        );
+        *slot = lerp(front, back, dz);
+    }
+    lerp(layer[0], layer[1], dt)
+}
+
+fn apply_positional_deform(
+    deform: &DeformVertexes,
+    positions: &mut [Vec3],
+    normals: &[Vec3],
+    uvs: &[Vec2],
+    time_sec: f32,
+) {
+    match *deform {
+        DeformVertexes::Wave { div, wave } => {
+            if wave.freq == 0.0 {
                 let scale = wave.evaluate(time_sec);
                 if scale.is_finite() {
-                    let delta = offset * scale;
-                    for p in positions.iter_mut() {
-                        *p += delta;
-                    }
-                }
-            }
-            DeformVertexes::Bulge {
-                width,
-                height,
-                speed,
-            } => {
-                let now = time_sec * speed;
-                for (i, p) in positions.iter_mut().enumerate() {
-                    let n = normals.get(i).copied().unwrap_or(Vec3::Z);
-                    let s = uvs.get(i).map_or(0.0, |uv| uv.x);
-                    let scale = (s * width + now).sin() * height;
-                    if scale.is_finite() {
+                    for (i, p) in positions.iter_mut().enumerate() {
+                        let n = normals.get(i).copied().unwrap_or(Vec3::Z);
                         *p += n * scale;
                     }
                 }
+            } else {
+                // ET `ParseDeform`: spread = 1 / div, with div == 0 mapped to 100.
+                let spread = if div == 0.0 { 100.0 } else { 1.0 / div };
+                let time_phase = time_sec * wave.freq;
+                match wave.func {
+                    WaveFunc::Sin => {
+                        apply_wave_deform_loop(
+                            positions,
+                            normals,
+                            spread,
+                            time_phase,
+                            wave,
+                            |raw| (raw.rem_euclid(1.0) * std::f32::consts::TAU).sin(),
+                        );
+                    }
+                    WaveFunc::Triangle => {
+                        apply_wave_deform_loop(
+                            positions,
+                            normals,
+                            spread,
+                            time_phase,
+                            wave,
+                            |raw| {
+                                let t = raw.rem_euclid(1.0);
+                                if t < 0.25 {
+                                    4.0 * t
+                                } else if t < 0.75 {
+                                    2.0 - 4.0 * t
+                                } else {
+                                    4.0 * t - 4.0
+                                }
+                            },
+                        );
+                    }
+                    WaveFunc::Square => {
+                        apply_wave_deform_loop(
+                            positions,
+                            normals,
+                            spread,
+                            time_phase,
+                            wave,
+                            |raw| if raw.rem_euclid(1.0) < 0.5 { 1.0 } else { -1.0 },
+                        );
+                    }
+                    WaveFunc::Sawtooth => {
+                        apply_wave_deform_loop(
+                            positions,
+                            normals,
+                            spread,
+                            time_phase,
+                            wave,
+                            |raw| raw.rem_euclid(1.0),
+                        );
+                    }
+                    WaveFunc::InverseSawtooth => {
+                        apply_wave_deform_loop(
+                            positions,
+                            normals,
+                            spread,
+                            time_phase,
+                            wave,
+                            |raw| 1.0 - raw.rem_euclid(1.0),
+                        );
+                    }
+                    WaveFunc::Noise => {
+                        apply_wave_deform_loop(
+                            positions,
+                            normals,
+                            spread,
+                            time_phase,
+                            wave,
+                            crate::ir::smooth_value_noise_1d,
+                        );
+                    }
+                }
             }
-            DeformVertexes::AutoSprite
-            | DeformVertexes::AutoSprite2
-            | DeformVertexes::Normal { .. }
-            | DeformVertexes::ProjectionShadow => {}
         }
+        DeformVertexes::Move { offset, wave } => {
+            let scale = wave.evaluate(time_sec);
+            if scale.is_finite() {
+                let delta = offset * scale;
+                for p in positions.iter_mut() {
+                    *p += delta;
+                }
+            }
+        }
+        DeformVertexes::Bulge {
+            width,
+            height,
+            speed,
+        } => {
+            let now = time_sec * speed;
+            for (i, p) in positions.iter_mut().enumerate() {
+                let n = normals.get(i).copied().unwrap_or(Vec3::Z);
+                let s = uvs.get(i).map_or(0.0, |uv| uv.x);
+                let scale = (s * width + now).sin() * height;
+                if scale.is_finite() {
+                    *p += n * scale;
+                }
+            }
+        }
+        // World entity: zero light direction (steepened to straight down), shadow plane 0.
+        DeformVertexes::ProjectionShadow => {
+            projection_shadow_deform(positions, Vec3::ZERO, Vec3::Z, 0.0);
+        }
+        // `normal` is handled by `apply_vertex_deforms_with_normals`; `text*` clears the
+        // surface (`deform_hides_surface`); autosprites need the camera.
+        DeformVertexes::AutoSprite
+        | DeformVertexes::AutoSprite2
+        | DeformVertexes::Normal { .. }
+        | DeformVertexes::Text(_) => {}
     }
 }
 
@@ -797,5 +1119,172 @@ mod tests {
             speed: 1.0
         }]));
         assert!(!has_positional_deform(&[DeformVertexes::AutoSprite]));
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn deform_normals_perturbs_and_renormalizes_deterministically() {
+        let deforms = [DeformVertexes::Normal {
+            amplitude: 0.5,
+            frequency: 2.0,
+        }];
+        let base_positions = vec![Vec3::new(10.3, -4.2, 7.9), Vec3::new(100.0, 50.5, -3.0)];
+        let mut positions = base_positions.clone();
+        let mut normals = vec![Vec3::Z; 2];
+        apply_vertex_deforms_with_normals(&deforms, &mut positions, &mut normals, &[], 1.25);
+        assert_eq!(
+            positions, base_positions,
+            "normal deform never moves vertices"
+        );
+        for n in &normals {
+            assert!((n.length() - 1.0).abs() < 1e-4);
+        }
+        assert!(normals.iter().any(|n| (*n - Vec3::Z).length() > 1e-3));
+        let mut again = vec![Vec3::Z; 2];
+        apply_vertex_deforms_with_normals(&deforms, &mut positions, &mut again, &[], 1.25);
+        assert_eq!(normals, again);
+        // Noise stays within the lattice value range.
+        for i in 0..64 {
+            let v = noise_4d(
+                i as f32 * 0.37,
+                i as f32 * 1.1,
+                -(i as f32),
+                i as f32 * 0.05,
+            );
+            assert!((-1.0..=1.0).contains(&v));
+        }
+    }
+
+    #[test]
+    fn normal_deform_feeds_later_wave_passes() {
+        // `wave` after `normal` displaces along the perturbed normal (declaration order).
+        let deforms = [
+            DeformVertexes::Normal {
+                amplitude: 1.0,
+                frequency: 1.0,
+            },
+            DeformVertexes::Wave {
+                div: 0.0,
+                wave: WaveForm {
+                    func: WaveFunc::Sin,
+                    base: 4.0,
+                    amplitude: 0.0,
+                    phase: 0.0,
+                    freq: 0.0,
+                },
+            },
+        ];
+        let mut positions = vec![Vec3::new(3.3, 1.7, 0.2)];
+        apply_vertex_deforms(&deforms, &mut positions, &[Vec3::Z], &[], 0.6);
+        let moved = positions[0] - Vec3::new(3.3, 1.7, 0.2);
+        assert!((moved.length() - 4.0).abs() < 1e-3);
+        assert!(moved.normalize().dot(Vec3::Z) < 0.9999);
+    }
+
+    #[test]
+    fn projection_shadow_flattens_onto_the_shadow_plane() {
+        let mut positions = vec![Vec3::new(1.0, 2.0, 30.0), Vec3::new(-5.0, 0.0, 12.0)];
+        // Straight-down light, entity origin 8 units above the shadow plane.
+        projection_shadow_deform(&mut positions, Vec3::Z, Vec3::Z, 8.0);
+        for p in &positions {
+            assert!((p.z + 8.0).abs() < 1e-4, "{p}");
+        }
+        assert!((positions[0].truncate() - glam::Vec2::new(1.0, 2.0)).length() < 1e-4);
+        // A grazing light is steepened (d >= 0.5) and shifts XY along the light.
+        let mut slanted = vec![Vec3::new(0.0, 0.0, 10.0)];
+        projection_shadow_deform(&mut slanted, Vec3::X, Vec3::Z, 0.0);
+        assert!(slanted[0].z.abs() < 1e-4);
+        assert!((slanted[0].x + 20.0).abs() < 1e-3);
+        // World surfaces (world entity) collapse to z = 0 through the generic entry point.
+        let mut world = vec![Vec3::new(4.0, 4.0, 64.0)];
+        apply_vertex_deforms(
+            &[DeformVertexes::ProjectionShadow],
+            &mut world,
+            &[],
+            &[],
+            0.0,
+        );
+        assert!(world[0].z.abs() < 1e-4);
+    }
+
+    #[test]
+    fn entity_and_identity_lighting_gens_follow_compute_colors() {
+        let mut inputs = StageGenInputs::world(Vec3::ZERO, Vec3::Z, Vec3::new(0.0, 0.0, 64.0), 0.0);
+        // World entity: zeroed shaderRGBA.
+        assert_eq!(evaluate_rgb_gen_with(&RgbGen::Entity, &inputs), Vec3::ZERO);
+        assert_eq!(
+            evaluate_rgb_gen_with(&RgbGen::OneMinusEntity, &inputs),
+            Vec3::ONE
+        );
+        inputs.entity_rgba = Vec4::new(1.0, 0.5, 0.25, 0.75);
+        assert_eq!(
+            evaluate_rgb_gen_with(&RgbGen::Entity, &inputs),
+            Vec3::new(1.0, 0.5, 0.25)
+        );
+        assert_eq!(
+            evaluate_rgb_gen_with(&RgbGen::OneMinusEntity, &inputs),
+            Vec3::new(0.0, 0.5, 0.75)
+        );
+        assert!((evaluate_alpha_gen_with(&AlphaGen::Entity, &inputs) - 0.75).abs() < 1e-6);
+        assert!((evaluate_alpha_gen_with(&AlphaGen::OneMinusEntity, &inputs) - 0.25).abs() < 1e-6);
+        inputs.identity_light = 0.5;
+        inputs.vertex = Vec4::new(0.2, 0.4, 1.0, 1.0);
+        assert_eq!(
+            evaluate_rgb_gen_with(&RgbGen::IdentityLighting, &inputs),
+            Vec3::splat(0.5)
+        );
+        assert_eq!(
+            evaluate_rgb_gen_with(&RgbGen::OneMinusVertex, &inputs),
+            Vec3::new(0.4, 0.3, 0.0)
+        );
+        assert_eq!(
+            evaluate_rgb_gen_with(&RgbGen::ExactVertex, &inputs),
+            Vec3::new(0.2, 0.4, 1.0)
+        );
+    }
+
+    #[test]
+    fn view_dependent_alpha_gens_follow_tr_shade_calc() {
+        // Portal: distance / range, clamped.
+        let near = StageGenInputs::world(Vec3::ZERO, Vec3::Z, Vec3::new(64.0, 0.0, 0.0), 0.0);
+        assert!((evaluate_alpha_gen_with(&AlphaGen::Portal(256.0), &near) - 0.25).abs() < 1e-6);
+        let far = StageGenInputs::world(Vec3::ZERO, Vec3::Z, Vec3::new(1024.0, 0.0, 0.0), 0.0);
+        assert_eq!(evaluate_alpha_gen_with(&AlphaGen::Portal(256.0), &far), 1.0);
+
+        // lightingSpecular: viewer on the mirror direction of the fixed light sees a full
+        // highlight, a viewer behind the reflection none.
+        let p = Vec3::ZERO;
+        let n = Vec3::Z;
+        let l = (SPECULAR_LIGHT_ORIGIN - p).normalize();
+        let mirror = n * (2.0 * n.dot(l)) - l;
+        let on_axis = StageGenInputs::world(p, n, p + mirror * 100.0, 0.0);
+        assert!(evaluate_alpha_gen_with(&AlphaGen::LightingSpecular, &on_axis) > 0.99);
+        let behind = StageGenInputs::world(p, n, p - mirror * 100.0, 0.0);
+        assert_eq!(
+            evaluate_alpha_gen_with(&AlphaGen::LightingSpecular, &behind),
+            0.0
+        );
+
+        // normalzfade: triangle ramp of dot(normal, up) between the bounds.
+        let fade = AlphaGen::NormalZFade {
+            alpha: 1.0,
+            threshold: -1.0,
+            range: 1.0,
+        };
+        let up = StageGenInputs::world(Vec3::ZERO, Vec3::Z, Vec3::ZERO, 0.0);
+        let side = StageGenInputs::world(Vec3::ZERO, Vec3::X, Vec3::ZERO, 0.0);
+        assert_eq!(evaluate_alpha_gen_with(&fade, &up), 0.0);
+        assert!((evaluate_alpha_gen_with(&fade, &side) - 1.0).abs() < 1e-6);
+        let tilted = StageGenInputs::world(
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.866_025_4, 0.5),
+            Vec3::ZERO,
+            0.0,
+        );
+        assert!((evaluate_alpha_gen_with(&fade, &tilted) - 0.5).abs() < 1e-4);
     }
 }

@@ -560,6 +560,64 @@ impl Vfs {
         self.list_files_inner(dir, ext, true)
     }
 
+    /// List normalized file paths directly inside `dir` in W:ET search-path priority order
+    /// (ET `FS_ListFilteredFiles`): highest-precedence layer first, loose files in sorted order,
+    /// `.pk3` entries in archive (central directory) order; each path is listed once, at its
+    /// highest-precedence layer. Honours `sv_pure 1` like [`Self::list_files`] (pure paks only,
+    /// in search order).
+    pub fn list_files_in_search_order(
+        &self,
+        dir: &str,
+        ext: Option<&str>,
+    ) -> Result<Vec<String>, VfsError> {
+        let norm_dir = normalize_vfs_dir(dir)?;
+        let norm_ext = normalize_extension(ext);
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for &layer in &self.ordered_layers {
+            match layer {
+                LayerIndex::Dir(idx) => {
+                    if self.is_pure {
+                        continue;
+                    }
+                    let mut files = BTreeSet::new();
+                    collect_loose_dir_files(
+                        &self.dir_layers[idx].root,
+                        &norm_dir,
+                        norm_ext.as_deref(),
+                        false,
+                        &mut files,
+                    )?;
+                    for path in files {
+                        if seen.insert(path.clone()) {
+                            out.push(path);
+                        }
+                    }
+                }
+                LayerIndex::Pk3(idx) => {
+                    if self.is_pure && !self.pure_pk3_indices.contains(&idx) {
+                        continue;
+                    }
+                    let mut entries: Vec<(&String, usize)> = self.pk3_layers[idx]
+                        .entries
+                        .iter()
+                        .filter(|(path, _)| {
+                            matches_dir_and_ext(path, &norm_dir, norm_ext.as_deref(), false)
+                        })
+                        .map(|(path, meta)| (path, meta.zip_index))
+                        .collect();
+                    entries.sort_by_key(|&(_, zip_index)| zip_index);
+                    for (path, _) in entries {
+                        if seen.insert(path.clone()) {
+                            out.push(path.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn list_files_inner(
         &self,
         dir: &str,

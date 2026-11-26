@@ -345,6 +345,11 @@ pub(crate) fn smooth_value_noise_1d(x: f32) -> f32 {
     v0 + (v1 - v0) * u
 }
 
+/// Deterministic hash of `n` mapped to `[-1.0, 1.0]` (shared by the noise helpers).
+pub(crate) fn smooth_value_noise_1d_hash(n: i64) -> f32 {
+    hash_to_signed_unit(n)
+}
+
 fn hash_to_signed_unit(n: i64) -> f32 {
     let mut x = (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     x ^= x >> 30;
@@ -360,13 +365,29 @@ fn hash_to_signed_unit(n: i64) -> f32 {
 /// Procedural vertex deformation from `deformVertexes <kind> ...`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DeformVertexes {
-    Wave { div: f32, wave: WaveForm },
+    Wave {
+        div: f32,
+        wave: WaveForm,
+    },
     AutoSprite,
     AutoSprite2,
-    Bulge { width: f32, height: f32, speed: f32 },
-    Move { offset: Vec3, wave: WaveForm },
-    Normal { amplitude: f32, frequency: f32 },
+    Bulge {
+        width: f32,
+        height: f32,
+        speed: f32,
+    },
+    Move {
+        offset: Vec3,
+        wave: WaveForm,
+    },
+    Normal {
+        amplitude: f32,
+        frequency: f32,
+    },
     ProjectionShadow,
+    /// `deformVertexes text0` .. `text7`: replaces the quad with `refdef.text[n]` glyphs
+    /// (ET:Legacy `DeformText`); the index is `0..=7`.
+    Text(u8),
 }
 
 /// Texture source for a [`ShaderStage`].
@@ -549,7 +570,10 @@ pub enum AlphaGen {
     LightingSpecular,
     Portal(f32),
     Const(f32),
-    /// Wolfenstein: Enemy Territory `alphaGen normalzfade <alpha> <threshold> <range>`.
+    /// Wolfenstein: Enemy Territory `alphaGen normalzfade <alpha> <lowest> <highest>`.
+    ///
+    /// `threshold` / `range` hold ET's `zFadeBounds[0]` / `zFadeBounds[1]`: the lower and upper
+    /// bounds of `dot(normal, up)` across which the alpha ramps up to `alpha` and back to `0`.
     NormalZFade {
         alpha: f32,
         threshold: f32,

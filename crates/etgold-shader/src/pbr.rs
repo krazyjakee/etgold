@@ -56,24 +56,26 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         || shader.polygon_offset
         || contains_any(name, &["ice", "riverbed", "puddle"]);
 
+    let has_translucent_stage = shader.stages.iter().any(|s| {
+        s.blend_func
+            .is_some_and(|b| b.is_translucent() && !b.is_filter())
+    });
+    // Name heuristics only classify surfaces that are actually see-through (#278): an opaque
+    // shader merely *named* `water` / `glass` must not be forced translucent and tinted.
+    let see_through = parms.contains(SurfaceParms::TRANSLUCENT) || has_translucent_stage;
+
     let is_water = parms.contains(SurfaceParms::WATER)
         || (!is_lava
             && !is_slime
             && !is_ice_or_non_water
+            && see_through
             && contains_any(
                 name,
                 &["water", "liquids/", "ocean", "river", "lake", "pond"],
             ));
 
-    let has_translucent_stage = shader.stages.iter().any(|s| {
-        s.blend_func
-            .is_some_and(|b| b.is_translucent() && !b.is_filter())
-    });
-
     let is_glass = parms.contains(SurfaceParms::GLASS)
-        || contains_any(name, &["glass", "windshield"])
-        || (contains_any(name, &["window"])
-            && (parms.contains(SurfaceParms::TRANSLUCENT) || has_translucent_stage));
+        || (see_through && contains_any(name, &["glass", "windshield", "window"]));
 
     let has_env_map = shader
         .stages

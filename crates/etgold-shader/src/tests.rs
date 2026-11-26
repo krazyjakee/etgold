@@ -1225,3 +1225,149 @@ fn parses_videomap_stages_cleanly() {
     );
     assert_eq!(preview.first_video_map(), Some("video/intro.roq"));
 }
+
+#[test]
+fn deform_text_parses_all_eight_slots_without_warnings() {
+    let script = r"
+        textures/test/sign
+        {
+            deformVertexes text0
+            deformVertexes text7
+            deformVertexes TEXT3
+            deformVertexes text9
+            { map textures/test/sign.tga }
+        }
+    ";
+    let mut warned = HashSet::new();
+    let shaders = parse_shader_script_with_warnings(script, &mut warned);
+    assert!(warned.is_empty(), "unexpected warnings: {warned:?}");
+    assert_eq!(
+        shaders[0].deform_vertexes,
+        vec![
+            DeformVertexes::Text(0),
+            DeformVertexes::Text(7),
+            DeformVertexes::Text(3),
+            // ET:Legacy maps an out-of-range digit to `text0`.
+            DeformVertexes::Text(0),
+        ]
+    );
+    assert!(crate::eval::deform_hides_surface(
+        &shaders[0].deform_vertexes
+    ));
+}
+
+#[test]
+fn normalzfade_defaults_match_et_legacy_bounds() {
+    let shaders = parse_shader_script(
+        r"
+        fx/a
+        {
+            {
+                map fx/a.tga
+                alphaGen normalzfade 0.5
+            }
+        }
+        fx/b
+        {
+            {
+                map fx/b.tga
+                alphaGen normalzfade 1.0 -0.2 0.8
+            }
+        }
+    ",
+    );
+    assert_eq!(
+        shaders[0].stages[0].alpha_gen,
+        AlphaGen::NormalZFade {
+            alpha: 0.5,
+            threshold: -1.0,
+            range: 1.0
+        }
+    );
+    assert_eq!(
+        shaders[1].stages[0].alpha_gen,
+        AlphaGen::NormalZFade {
+            alpha: 1.0,
+            threshold: -0.2,
+            range: 0.8
+        }
+    );
+}
+
+#[test]
+fn opaque_shader_named_water_or_glass_is_not_classified_translucent() {
+    let shaders = parse_shader_script(
+        r"
+        textures/test/water_tower_wall
+        {
+            { map textures/test/water_tower_wall.tga }
+            {
+                map $lightmap
+                blendFunc filter
+            }
+        }
+        textures/test/glass_bottle_label
+        {
+            { map textures/test/label.tga }
+        }
+        textures/test/water_blend
+        {
+            {
+                map textures/test/water.tga
+                blendFunc blend
+            }
+        }
+        textures/test/stained_glass
+        {
+            surfaceparm trans
+            { map textures/test/stained.tga }
+        }
+    ",
+    );
+    assert!(!shaders[0].pbr_hint.is_water);
+    assert!(!shaders[1].pbr_hint.is_glass);
+    assert!(shaders[2].pbr_hint.is_water);
+    assert!(shaders[3].pbr_hint.is_glass);
+}
+
+#[test]
+fn shader_scripts_resolve_name_collisions_like_find_shader_in_shader_text() {
+    // Search order (highest priority first): a custom map pk3 sorting *below* pak0.pk3 lists
+    // its scripts after pak0's, so ET concatenates them first and its definition wins.
+    let z_stock = r"
+        textures/test/crate { { map textures/test/stock.tga } }
+        textures/test/only_stock { { map textures/test/only.tga } }
+    ";
+    let a_override = r"
+        textures/test/crate { { map textures/test/override.tga } }
+        textures/test/crate { { map textures/test/second_block.tga } }
+    ";
+    let lib = ShaderLibrary::from_scripts_in_search_order([z_stock, a_override]);
+    let crate_def = lib.get("textures/test/crate").expect("crate");
+    assert_eq!(
+        crate_def.stages[0].map,
+        Some(MapSource::Map("textures/test/override.tga".into())),
+        "the script listed last (lowest search priority) is first in the shader text",
+    );
+    assert!(lib.get("textures/test/only_stock").is_some());
+
+    // A higher-priority (earlier listed) script loses the collision, regardless of its name.
+    let lib = ShaderLibrary::from_scripts_in_search_order([a_override, z_stock]);
+    assert_eq!(
+        lib.get("textures/test/crate").expect("crate").stages[0].map,
+        Some(MapSource::Map("textures/test/stock.tga".into())),
+    );
+
+    // Duplicate blocks inside one script keep the first definition.
+    let lib = ShaderLibrary::from_scripts_in_search_order([a_override]);
+    assert_eq!(
+        lib.get("textures/test/crate").expect("crate").stages[0].map,
+        Some(MapSource::Map("textures/test/override.tga".into())),
+    );
+    let mut dynamic = ShaderLibrary::new();
+    dynamic.add_script(a_override);
+    assert_eq!(
+        dynamic.get("textures/test/crate").expect("crate").stages[0].map,
+        Some(MapSource::Map("textures/test/override.tga".into())),
+    );
+}
