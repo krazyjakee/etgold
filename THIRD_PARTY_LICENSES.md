@@ -24,12 +24,12 @@ Wolfenstein: Enemy Territory is a trademark of id Software LLC / ZeniMax Media I
 
 ## Key Rust & Engine Dependencies
 
-ETGold is built with open-source Rust crates (all permissively licensed under MIT, Apache-2.0, BSD, or Zlib unless noted), including:
+ETGold is built with open-source Rust crates (all permissively licensed under MIT, Apache-2.0, BSD, Zlib, ISC, CDLA-Permissive-2.0, or MPL-2.0 unless noted), including:
 
 - **Bevy** (`bevy`, `bevy_winit`, `wgpu`, `naga`, `winit`) — MIT / Apache-2.0
 - **egui / bevy_egui** — MIT / Apache-2.0
 - **bevy_hanabi** — MIT / Apache-2.0
 - **bevy_seedling** (Firewheel audio) — MIT / Apache-2.0
-- **glam**, **bytemuck**, **bitflags**, **serde**, **thiserror**, **tracing**, **winnow**, **image**, **zip**, **flate2**, **ureq**, **sha2**, **md4**, **crc32fast**, **socket2** — MIT / Apache-2.0 / Zlib
+- **glam**, **bitflags**, **serde**, **thiserror**, **tracing**, **tracing-subscriber**, **winnow**, **image**, **zip**, **flate2**, **ruzstd**, **ureq**, **rustls**, **webpki-roots**, **sha2**, **md4**, **crc32fast**, **socket2** — MIT / Apache-2.0 / Zlib / ISC / CDLA-Permissive-2.0 / MPL-2.0
 
 See `Cargo.lock` for the complete exact dependency graph and versions.
