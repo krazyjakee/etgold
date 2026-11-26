@@ -166,11 +166,15 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: Build macOS Intel (x86_64) & Apple Silicon (aarch64) DMGs
+    name: Build macOS ${{ matrix.arch }} (cross)
     needs: [verify]
     if: always() && (needs.verify.result == 'success' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
     steps:
       - name: Checkout
         uses: https://github.com/actions/checkout@v4
@@ -229,24 +233,14 @@ jobs:
           echo "ETGOLD_DMG=$DMG_BIN" >> "$GITHUB_ENV"
           echo "ETGOLD_HFSPLUS=$HFS_BIN" >> "$GITHUB_ENV"
 
-      - name: Build & package Intel Mac (x86_64) DMG + ZIP
+      - name: Build & package macOS DMG + ZIP
         env:
           APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
+          TARGET_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           ./scripts/package_macos_cross.sh \
-            --arch x86_64 \
-            --version "$APP_VERSION" \
-            --min-macos 12.0 \
-            --out-dir "$GITHUB_WORKSPACE/macos-out"
-
-      - name: Build & package Apple Silicon Mac (aarch64) DMG + ZIP
-        env:
-          APP_VERSION: ${{ steps.version.outputs.APP_VERSION }}
-        run: |
-          set -euo pipefail
-          ./scripts/package_macos_cross.sh \
-            --arch aarch64 \
+            --arch "$TARGET_ARCH" \
             --version "$APP_VERSION" \
             --min-macos 12.0 \
             --out-dir "$GITHUB_WORKSPACE/macos-out"
@@ -254,12 +248,10 @@ jobs:
       - name: Upload macOS artifacts
         uses: https://github.com/actions/upload-artifact@v3
         with:
-          name: etgold-macos
+          name: etgold-macos-${{ matrix.arch }}
           path: |
-            macos-out/etgold-macos-x86_64.dmg
-            macos-out/etgold-macos-x86_64.zip
-            macos-out/etgold-macos-aarch64.dmg
-            macos-out/etgold-macos-aarch64.zip
+            macos-out/etgold-macos-${{ matrix.arch }}.dmg
+            macos-out/etgold-macos-${{ matrix.arch }}.zip
           if-no-files-found: error
 
   release:
