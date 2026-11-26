@@ -60,6 +60,13 @@ pub const EV_WATER_UNDER: i32 = 26;
 pub const EV_WATER_CLEAR: i32 = 27;
 /// `EV_NOAMMO`.
 pub const EV_NOAMMO: i32 = 31;
+/// Vanilla `etmain` `EV_JUMP` (wire 24 there; ET:Legacy dropped it). ETGold's internal
+/// numbering is ET:Legacy's, so the event gets a number past ET:Legacy's `EV_MAX_EVENTS`
+/// ([`crate::GameProfile::event_from_wire`]); it never goes out on the wire.
+pub const EV_JUMP: i32 = 134;
+/// Vanilla `etmain` `EV_VENOM` (wire 62 there; ET:Legacy dropped it), internal number like
+/// [`EV_JUMP`].
+pub const EV_VENOM: i32 = 135;
 /// `EV_FILL_CLIP`.
 pub const EV_FILL_CLIP: i32 = 34;
 /// `EV_WEAP_OVERHEAT`.
@@ -319,8 +326,11 @@ pub fn pm_footsteps(
         return;
     }
 
+    // ET:Legacy only bobs prone once the prone transition (`extendProneTime`) is over; vanilla
+    // `etmain` treats every prone frame as prone.
     let prone_settled = ps.eflags.contains(EntityFlags::PRONE)
-        && input.server_time - ps.ext.prone_time > ps.ext.extend_prone_time;
+        && (!config.game.is_legacy()
+            || input.server_time - ps.ext.prone_time > ps.ext.extend_prone_time);
     let walking = input.buttons.contains(Buttons::WALKING);
     let (bobmove, footstep) = if prone_settled {
         (0.2_f32, false) // Prone characters bob slower.
@@ -333,17 +343,27 @@ pub fn pm_footsteps(
     };
 
     // Check for footstep / splash sounds.
-    // `fmodf` keeps the fractional part that the integer `ps->bobCycle` cannot carry.
-    let old = ps.bob_cycle as f32 + ps.ext.bob_cycle % 1.0;
-    ps.ext.bob_cycle = old + bobmove * pml.msec as f32;
-    ps.bob_cycle = ps.ext.bob_cycle as i32;
-    if ps.bob_cycle > 255 {
-        ps.bob_cycle &= 255;
+    let old = if config.game.is_legacy() {
+        // ET:Legacy: `fmodf` keeps the fractional part the integer `ps->bobCycle` cannot carry.
+        let old = ps.bob_cycle as f32 + ps.ext.bob_cycle % 1.0;
+        ps.ext.bob_cycle = old + bobmove * pml.msec as f32;
+        ps.bob_cycle = ps.ext.bob_cycle as i32;
+        if ps.bob_cycle > 255 {
+            ps.bob_cycle &= 255;
+            ps.ext.bob_cycle = ps.bob_cycle as f32;
+        }
+        old as i32
+    } else {
+        // Vanilla `etmain`: `ps->bobCycle = (int)(old + bobmove * pml.msec) & 255`, dropping
+        // the fraction every slice.
+        let old = ps.bob_cycle;
+        ps.bob_cycle = (old as f32 + bobmove * pml.msec as f32) as i32 & 255;
         ps.ext.bob_cycle = ps.bob_cycle as f32;
-    }
+        old
+    };
 
     // If we just crossed a cycle boundary, play an appropriate footstep event.
-    if ((old as i32 + 64) ^ (ps.bob_cycle + 64)) & 128 != 0 {
+    if ((old + 64) ^ (ps.bob_cycle + 64)) & 128 != 0 {
         match ps.water_level {
             0 => {
                 // On ground will only play sounds if running.
@@ -361,7 +381,7 @@ pub fn pm_footsteps(
 
 /// Generate water transition events (`PM_WaterEvents`). ET:Legacy keeps the breath left in
 /// `stats[STAT_AIRLEFT]`; vanilla `etmain` has no such stat, so it lives in
-/// [`crate::PmoveExt::air_left`] there.
+/// [`crate::PmoveExt::air_left`] there (mirrored into the internal `stats[STAT_AIRLEFT]` slot).
 pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: GameProfile) {
     let prev = pml.previous_waterlevel;
     let now = ps.water_level;
@@ -393,11 +413,14 @@ pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: GameP
         // Holding breath.
         (air_left - pml.msec).max(0)
     } else {
-        return;
+        air_left
     };
     if legacy {
         ps.stats[STAT_AIRLEFT] = new_air_left;
     } else {
         ps.ext.air_left = new_air_left;
+        // Publish the predicted breath in the internal stat slot (the snapshot only carries a
+        // full one) for the breath bar and the underwater checks.
+        ps.stats[STAT_AIRLEFT] = new_air_left;
     }
 }

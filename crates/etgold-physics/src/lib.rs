@@ -27,11 +27,11 @@ pub use pm_events::{
     EV_CHANGE_WEAPON, EV_CHANGE_WEAPON_2, EV_FALL_DMG_10, EV_FALL_DMG_15, EV_FALL_DMG_25,
     EV_FALL_DMG_50, EV_FALL_FAR, EV_FALL_MEDIUM, EV_FALL_NDIE, EV_FALL_SHORT, EV_FILL_CLIP,
     EV_FIRE_WEAPON, EV_FIRE_WEAPON_AAGUN, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPON_MG42,
-    EV_FIRE_WEAPON_MOUNTEDMG42, EV_FIRE_WEAPONB, EV_FOOTSPLASH, EV_FOOTSTEP, EV_NOAMMO,
+    EV_FIRE_WEAPON_MOUNTEDMG42, EV_FIRE_WEAPONB, EV_FOOTSPLASH, EV_FOOTSTEP, EV_JUMP, EV_NOAMMO,
     EV_NOFIRE_UNDERWATER, EV_NONE, EV_SPINUP, EV_STEP_4, EV_STEP_8, EV_STEP_12, EV_STEP_16,
-    EV_SWIM, EV_WATER_CLEAR, EV_WATER_LEAVE, EV_WATER_TOUCH, EV_WATER_UNDER, EV_WEAP_OVERHEAT,
-    FOOTSTEP_CARPET, FOOTSTEP_GRASS, FOOTSTEP_GRAVEL, FOOTSTEP_METAL, FOOTSTEP_NORMAL,
-    FOOTSTEP_ROOF, FOOTSTEP_SNOW, FOOTSTEP_SPLASH, FOOTSTEP_TOTAL, FOOTSTEP_WOOD,
+    EV_SWIM, EV_VENOM, EV_WATER_CLEAR, EV_WATER_LEAVE, EV_WATER_TOUCH, EV_WATER_UNDER,
+    EV_WEAP_OVERHEAT, FOOTSTEP_CARPET, FOOTSTEP_GRASS, FOOTSTEP_GRAVEL, FOOTSTEP_METAL,
+    FOOTSTEP_NORMAL, FOOTSTEP_ROOF, FOOTSTEP_SNOW, FOOTSTEP_SPLASH, FOOTSTEP_TOTAL, FOOTSTEP_WOOD,
     bg_add_predictable_event, footstep_for_surface, pm_crash_land, pm_footsteps,
     pm_set_movement_dir, pm_water_events,
 };
@@ -44,7 +44,10 @@ pub use weapon::{
 
 pub use game_profile::GameProfile;
 
-pub use clipmap::{ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};
+pub use clipmap::{
+    ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors,
+    vanilla_patch_planes_for_server,
+};
 pub use contents::{
     CONTENTS_AREAPORTAL, CONTENTS_BODY, CONTENTS_CLUSTERPORTAL, CONTENTS_CORPSE, CONTENTS_DETAIL,
     CONTENTS_DONOTENTER, CONTENTS_DONOTENTER_LARGE, CONTENTS_FOG, CONTENTS_ITEM, CONTENTS_JUMPPAD,
@@ -894,6 +897,21 @@ mod tests {
         let tr = world.trace(start, end, STAND_MINS, STAND_MAXS, MASK_PLAYERSOLID);
         assert!((tr.end_pos.z - 28.656_25).abs() < 1e-3, "{tr:?}");
         assert_eq!(tr.entity_num, ENTITYNUM_WORLD);
+    }
+
+    #[test]
+    fn vanilla_patch_planes_follow_the_server_systeminfo() {
+        // ET:Legacy servers always send the key; vanilla 2.60b servers never do.
+        assert!(!vanilla_patch_planes_for_server(
+            "\\cm_optimizePatchPlanes\\0\\sv_pure\\1"
+        ));
+        assert!(vanilla_patch_planes_for_server(
+            "\\sv_pure\\1\\CM_OPTIMIZEPATCHPLANES\\1"
+        ));
+        assert!(vanilla_patch_planes_for_server(
+            "\\sv_pure\\1\\fs_game\\etmain"
+        ));
+        assert!(vanilla_patch_planes_for_server(""));
     }
 
     #[test]

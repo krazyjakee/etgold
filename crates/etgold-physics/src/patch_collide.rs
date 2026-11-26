@@ -1666,6 +1666,39 @@ mod tests {
         assert_eq!(pc.maxs.z, 17.0);
     }
 
+    /// #261: `cm_optimizePatchPlanes 1` (vanilla 2.60b servers) treats any border plane within
+    /// 0.0001 of an axis as that axial bevel, so a facet whose edge is a hair off axis gets
+    /// fewer bevels than with ET:Legacy's exact `CM_PlaneEqual` dedupe.
+    #[test]
+    fn vanilla_patch_planes_skip_near_axial_bevels() {
+        let mut pts = Vec::new();
+        for r in 0..3 {
+            for c in 0..3 {
+                // The +X edge leans 0.5 units over 64 (normal.x ~ 0.99997).
+                let x = c as f32 * (32.0 + r as f32 * 0.125);
+                pts.push(Vec3::new(x, r as f32 * 32.0, 0.0));
+            }
+        }
+        let optimized =
+            PatchCollide::generate(&pts, 3, 3, true, false, 1, 0).expect("optimized patch");
+        let vanilla = PatchCollide::generate(&pts, 3, 3, true, true, 1, 0).expect("vanilla patch");
+        let borders = |pc: &PatchCollide| {
+            pc.facets
+                .iter()
+                .map(|f| usize::from(f.num_borders))
+                .sum::<usize>()
+        };
+        assert!(
+            borders(&vanilla) < borders(&optimized),
+            "vanilla {} vs optimized {}",
+            borders(&vanilla),
+            borders(&optimized)
+        );
+        // `from_control_points` is the ET:Legacy default.
+        let default = PatchCollide::from_control_points(&pts, 3, 3, 1, 0).expect("patch");
+        assert_eq!(borders(&default), borders(&optimized));
+    }
+
     #[test]
     fn rejects_even_or_small_dimensions() {
         let pts = vec![Vec3::ZERO; 16];

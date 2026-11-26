@@ -27,7 +27,7 @@ use etgold_physics::{
     Buttons, ClipMap, CompositeWorld, DynamicEntityCollider, EntityFlags, ForcedWeaponSelect,
     GameProfile, HOLDBREATHTIME, MAX_PERSISTANT, MAX_SPRINT_TIME, MAX_STATS, MAX_WEAPONS, PmFlags,
     PmType, PmoveConfig, PmoveExt, PmoveInput, PmovePlayerState, STAND_MAXS, STAND_MINS,
-    STAND_VIEWHEIGHT, STAT_HEALTH, STAT_SPRINTTIME, WButtons, WP_NUM_WEAPONS, pmove,
+    STAND_VIEWHEIGHT, STAT_AIRLEFT, STAT_HEALTH, STAT_SPRINTTIME, WButtons, WP_NUM_WEAPONS, pmove,
     pmove_final_time, weapon_has_type,
 };
 use glam::Vec3;
@@ -586,11 +586,12 @@ pub fn prediction_ok(ps1: &PlayerState, ps2: &PlayerState) -> i32 {
 /// the reference's code `9` would then fail on every animation transition. Those fields are
 /// taken from the snapshot (as the final predicted state does) before comparing.
 ///
-/// On vanilla `etmain` the stamina slot is prediction-only (the server never sends it), so it is
-/// taken from the snapshot too.
+/// On vanilla `etmain` the stamina and breath slots are prediction-only (the server never sends
+/// them), so they are taken from the snapshot too.
 fn saved_prediction_ok(snap: &PlayerState, saved: &PlayerState, game: GameProfile) -> i32 {
-    let predicted_only_stamina =
-        !game.is_legacy() && saved.stats[STAT_SPRINTTIME] != snap.stats[STAT_SPRINTTIME];
+    let predicted_only_stamina = !game.is_legacy()
+        && (saved.stats[STAT_SPRINTTIME] != snap.stats[STAT_SPRINTTIME]
+            || saved.stats[STAT_AIRLEFT] != snap.stats[STAT_AIRLEFT]);
     if saved.legs_anim == snap.legs_anim
         && saved.legs_timer == snap.legs_timer
         && saved.torso_anim == snap.torso_anim
@@ -606,6 +607,7 @@ fn saved_prediction_ok(snap: &PlayerState, saved: &PlayerState, game: GameProfil
     saved.torso_timer = snap.torso_timer;
     if predicted_only_stamina {
         saved.stats[STAT_SPRINTTIME] = snap.stats[STAT_SPRINTTIME];
+        saved.stats[STAT_AIRLEFT] = snap.stats[STAT_AIRLEFT];
     }
     prediction_ok(snap, &saved)
 }
@@ -711,6 +713,8 @@ pub struct PredictionState {
     forced_weapon_select: Option<ForcedWeaponSelect>,
     /// The previous snapshot's local player was dead (vanilla stamina reset on respawn).
     last_snapshot_dead: bool,
+    /// Whether the last snapshot's playerstate had `PMF_RESPAWNED`.
+    last_snapshot_respawned: bool,
 }
 
 /// Mounted-weapon view limits refreshed before every command (`CG_PredictPlayerState` sets
@@ -799,6 +803,7 @@ impl PredictionState {
             local_tag_parent: None,
             forced_weapon_select: None,
             last_snapshot_dead: false,
+            last_snapshot_respawned: false,
         }
     }
 
@@ -1001,19 +1006,26 @@ impl PredictionState {
         self.forced_weapon_select = None;
         let game = self.pmove_config.game;
 
-        // Vanilla `etmain` stamina and breath only live in the predicted `pmext`; the server
-        // restores them when the player (re)spawns, so do the same when the snapshot shows the
-        // player alive again.
+        // Vanilla `etmain` stamina, breath and the jump delay only live in the predicted
+        // `pmext`; `ClientSpawn` clears the server's (`memset(client, 0, ...)`, then a full
+        // `sprintTime`), so do the same when the snapshot shows the player alive again or
+        // freshly spawned (`PMF_RESPAWNED`, also after `map_restart`).
         let dead = authoritative_ps.stats[STAT_HEALTH] <= 0
             || authoritative_ps.pm_type == physics_pm_type_to_net(PmType::Dead)
             || PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32).contains(PmFlags::LIMBO);
-        if !game.is_legacy() && self.last_snapshot_dead && !dead {
+        let respawned = PmFlags::from_bits_retain(authoritative_ps.pm_flags as u32)
+            .contains(PmFlags::RESPAWNED);
+        if !game.is_legacy()
+            && ((self.last_snapshot_dead && !dead) || (respawned && !self.last_snapshot_respawned))
+        {
             for ext in std::iter::once(&mut self.latest_ext).chain(self.ext_history.iter_mut()) {
                 ext.sprint_time = MAX_SPRINT_TIME as f32;
                 ext.air_left = HOLDBREATHTIME;
+                ext.jump_time = 0;
             }
         }
         self.last_snapshot_dead = dead;
+        self.last_snapshot_respawned = respawned;
 
         // First frame: guarantee a valid predicted state (`cg.validPPS`).
         if !self.valid {
@@ -1043,8 +1055,11 @@ impl PredictionState {
         {
             let mut ps = match next {
                 Some((next_ps, next_time)) if next_time > frame.physics_time => {
-                    let frac = (cg_time - frame.physics_time) as f32
-                        / (next_time - frame.physics_time) as f32;
+                    // `cg.frameInterpolation` stays inside the snapshot pair: never
+                    // extrapolate a followed / demo / nopredict playerstate.
+                    let frac = ((cg_time - frame.physics_time) as f32
+                        / (next_time - frame.physics_time) as f32)
+                        .clamp(0.0, 1.0);
                     interpolate_player_state(authoritative_ps, next_ps, frac, !following)
                 }
                 _ => authoritative_ps.clone(),
@@ -1813,6 +1828,32 @@ mod tests {
         assert!(touch_trigger_prediction(&ps, &[near]).is_empty());
     }
 
+    /// #262: a followed playerstate is blended inside the snapshot pair, never extrapolated
+    /// when `cg.time` falls outside `[snap, nextSnap]`.
+    #[test]
+    fn followed_playerstate_lerp_is_clamped_to_the_snapshot_pair() {
+        let clipmap = ClipMap::empty();
+        let mut prev = standing_player_state(Vec3::ZERO, 1000);
+        prev.pm_flags = PmFlags::FOLLOW.bits() as i32;
+        let mut next = prev.clone();
+        next.origin = Vec3::new(100.0, 0.0, 0.0);
+        let mut predictor = PredictionState::new(PmoveConfig::default());
+        for (cg_time, x) in [(1025, 50.0), (1100, 100.0), (900, 0.0)] {
+            let frame = PredictionFrame {
+                physics_time: 1000,
+                cg_time,
+                entities: &[],
+            };
+            let ps =
+                predictor.predict_interpolated(&prev, Some((&next, 1050)), &frame, &clipmap, &[]);
+            assert!(
+                (ps.origin.x - x).abs() < 1e-3,
+                "cg_time {cg_time}: {:?}",
+                ps.origin
+            );
+        }
+    }
+
     /// Hold fire with the mobile MG42 (`WP_MOBILE_MG42 = 30`) at `tick * 8` ms.
     fn mg42_fire(tick: i32) -> UserCmd {
         let input = PmoveInput {
@@ -2125,6 +2166,35 @@ mod tests {
         }
         let legacy = pred.predict_player_state(&ps, 1400, &clipmap, &[]).stats[STAT_SPRINTTIME];
         assert!(legacy < first, "{legacy}");
+    }
+
+    /// #306: vanilla `ClientSpawn` zeroes the server's `pmext`, so after a (re)spawn, e.g. a
+    /// `map_restart`, the predicted jump delay starts over too (ET:Legacy keeps its rules).
+    #[test]
+    fn etmain_respawn_clears_the_predicted_jump_delay() {
+        let clipmap = ClipMap::empty();
+        for (game, cleared) in [(GameProfile::Etmain, true), (GameProfile::Legacy, false)] {
+            let mut pred = PredictionState::new(PmoveConfig {
+                game,
+                ..PmoveConfig::default()
+            });
+            let ps = standing_player_state(Vec3::new(0.0, 0.0, 24.0), 1000);
+            pred.predict_player_state(&ps, 1000, &clipmap, &[]);
+            pred.latest_ext.jump_time = 990;
+            pred.ext_history.iter_mut().for_each(|e| e.jump_time = 990);
+
+            // Same life: the delay is kept.
+            let ps = standing_player_state(Vec3::new(0.0, 0.0, 24.0), 1050);
+            pred.predict_player_state(&ps, 1050, &clipmap, &[]);
+            assert_eq!(pred.latest_ext.jump_time, 990, "{game:?}");
+
+            let mut spawn = standing_player_state(Vec3::new(0.0, 0.0, 24.0), 1100);
+            spawn.pm_flags = PmFlags::RESPAWNED.bits() as i32;
+            pred.predict_player_state(&spawn, 1100, &clipmap, &[]);
+            let expected = if cleared { 0 } else { 990 };
+            assert_eq!(pred.latest_ext.jump_time, expected, "{game:?}");
+            assert!(pred.ext_history.iter().all(|e| e.jump_time == expected));
+        }
     }
 
     #[test]

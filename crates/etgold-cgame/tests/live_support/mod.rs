@@ -1504,7 +1504,12 @@ impl LiveSession {
         let bsp = BspMap::load_from_vfs(&vfs, &map)
             .unwrap_or_else(|e| panic!("load stock BSP maps/{map}.bsp: {e}"));
         if self.bsp.is_none() || !self.map.eq_ignore_ascii_case(&map) {
-            self.engine.clipmap = ClipMap::from_bsp(&bsp);
+            // #261: vanilla 2.60b servers (no `cm_optimizePatchPlanes 0` in the systeminfo)
+            // build their patch bevels with the vanilla optimization.
+            let vanilla_patches = etgold_physics::vanilla_patch_planes_for_server(
+                gs.configstrings.get(&1).map_or("", String::as_str),
+            );
+            self.engine.clipmap = ClipMap::from_bsp_for_server(&bsp, vanilla_patches);
             self.bsp = Some(bsp);
         }
         self.server_pure_paks = sys

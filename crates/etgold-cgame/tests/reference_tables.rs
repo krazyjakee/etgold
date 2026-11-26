@@ -4,7 +4,8 @@
 //! from) the wire is checked against `tests/fixtures/bg_public_9a1318e.txt`, a vendored dump of
 //! ET:Legacy `src/game/bg_public.h` / `src/qcommon/q_shared.h` at `etlegacy/etlegacy@9a1318e`.
 //! These tests compare ETGold against the reference, never against itself, so any future drift
-//! fails CI.
+//! fails CI. The vanilla 2.60b `entity_event_t` (#306) is checked against
+//! `tests/fixtures/entity_event_t_etmain_260b.txt`, dumped from the W:ET GPL source.
 
 use std::collections::BTreeMap;
 
@@ -15,13 +16,20 @@ use etgold_cgame::events::{
 };
 use etgold_cgame::objectives as cs;
 use etgold_net::ProtocolProfile;
-use etgold_physics::PmFlags;
+use etgold_physics::{GameProfile, PmFlags};
 
 const REFERENCE_DUMP: &str = include_str!("fixtures/bg_public_9a1318e.txt");
 
+/// Vanilla W:ET 2.60b `entity_event_t` (GPL source `bg_public.h`), the `etmain` dialect.
+const ETMAIN_EVENTS_DUMP: &str = include_str!("fixtures/entity_event_t_etmain_260b.txt");
+
 fn reference() -> BTreeMap<&'static str, i64> {
+    parse_dump(REFERENCE_DUMP)
+}
+
+fn parse_dump(dump: &'static str) -> BTreeMap<&'static str, i64> {
     let mut map = BTreeMap::new();
-    for line in REFERENCE_DUMP.lines() {
+    for line in dump.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -66,19 +74,65 @@ fn entity_event_matches_bg_public_entity_event_t() {
             .unwrap_or_else(|| panic!("{name} has no EntityEvent variant"));
         assert_eq!(i64::from(ev.as_raw()), value, "{name} as_raw");
         assert_eq!(EntityEvent::from_raw(value as i32), ev, "{name} from_raw");
+        assert_eq!(
+            EntityEvent::from_raw_for_profile(value as i32, ProtocolProfile::EtLegacy),
+            ev,
+            "{name} on an ET:Legacy server"
+        );
+        assert!(!ev.is_etmain_only(), "{name}");
         checked += 1;
     }
-    // Every ETGold variant must be backed by the reference (no invented IDs such as EV_JUMP).
-    assert_eq!(checked, EntityEvent::ALL.len());
-    for ev in EntityEvent::ALL {
+    // Every other ETGold variant is a vanilla event ET:Legacy dropped (checked below).
+    let etmain_only = EntityEvent::ALL
+        .iter()
+        .filter(|e| e.is_etmain_only())
+        .count();
+    assert_eq!(checked + etmain_only, EntityEvent::ALL.len());
+    for ev in EntityEvent::ALL.iter().filter(|e| !e.is_etmain_only()) {
         let name = ev.reference_name().expect("named");
         assert_eq!(reference.get(name).copied(), Some(i64::from(ev.as_raw())));
     }
-    // Vanilla etmain ends at EV_MEDIC_CALL.
-    assert_eq!(
-        i64::from(EV_MAX_EVENTS_ETMAIN),
-        reference["EV_MEDIC_CALL"] + 1
-    );
+}
+
+/// #306: every vanilla 2.60b event decodes to the variant of the same name, vanilla-only
+/// events stay unknown on ET:Legacy servers, and the internal number goes back out unchanged.
+#[test]
+fn etmain_entity_events_match_vanilla_entity_event_t() {
+    let vanilla = parse_dump(ETMAIN_EVENTS_DUMP);
+    let legacy = reference();
+    let mut checked = 0;
+    for (name, value) in &vanilla {
+        let wire = *value as i32;
+        if *name == "EV_MAX_EVENTS" {
+            assert_eq!(EV_MAX_EVENTS_ETMAIN, wire);
+            assert_eq!(
+                EntityEvent::from_raw_for_profile(wire, ProtocolProfile::Et260b),
+                EntityEvent::Unknown(wire)
+            );
+            continue;
+        }
+        let ev = EntityEvent::from_raw_for_profile(wire, ProtocolProfile::Et260b);
+        assert_eq!(ev.reference_name(), Some(*name), "vanilla {name} = {wire}");
+        assert_eq!(
+            GameProfile::Etmain.event_to_wire(ev.as_raw()),
+            Some(wire),
+            "{name} back to the wire"
+        );
+        assert_eq!(ev.is_etmain_only(), !legacy.contains_key(name), "{name}");
+        if ev.is_etmain_only() {
+            assert_eq!(
+                EntityEvent::from_raw_for_profile(ev.as_raw(), ProtocolProfile::EtLegacy),
+                EntityEvent::Unknown(ev.as_raw()),
+                "{name} on an ET:Legacy server"
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 130);
+    // Every vanilla-only variant comes from the vanilla table.
+    for ev in EntityEvent::ALL.iter().filter(|e| e.is_etmain_only()) {
+        assert!(vanilla.contains_key(ev.reference_name().expect("named")));
+    }
 }
 
 #[test]

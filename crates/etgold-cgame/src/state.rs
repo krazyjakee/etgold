@@ -8,7 +8,8 @@ use std::sync::Arc;
 use etgold_cvar::CmdArgs;
 use etgold_net::{Gamestate, PlayerState, SNAPFLAG_SERVERCOUNT, Snapshot, UserCmd};
 use etgold_physics::{
-    ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, PERS_TEAM, PmFlags, PmoveConfig,
+    ChargeTimes, ClipMap, CompositeWorld, DynamicEntityCollider, PERS_TEAM, PmFlags, PmType,
+    PmoveConfig, STAT_HEALTH,
 };
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -23,7 +24,7 @@ use crate::engine_api::{
     CGameVoiceChat, CGameXpGain, ClientEngineApi, HudAlertChannel, PopupIcon, VoiceChatMode,
 };
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base};
-use crate::interp::{InterpolatedEntity, SnapshotInterpolator};
+use crate::interp::{EF_FAKEBMODEL, InterpolatedEntity, SOLID_BMODEL, SnapshotInterpolator};
 use crate::items::{ItemDef, ItemType, item_by_index_for};
 use crate::lightstyles::{DLIGHT_STYLE_RADIUS, LightStyles, ScreenFadeState};
 use crate::locations::{LOC_TCHAT, MapLocations};
@@ -35,8 +36,11 @@ use crate::objectives::{
     parse_map_entities, parse_shader_state, parse_team_chat, parse_team_info, parse_voice_chat,
     strip_localization_markers,
 };
-use crate::predict::{PredictionFrame, PredictionState};
-use crate::profile::{GameProfile, event_profile, normalize_snapshot};
+use crate::predict::{
+    ET_CONSTRUCTIBLE, ET_OID_TRIGGER, PredictionFrame, PredictionState, TriggerVolume,
+    net_pm_type_to_physics, touch_trigger_prediction,
+};
+use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
 use crate::view::{ViewInput, ViewState};
 use crate::weapons::{
@@ -1162,6 +1166,86 @@ fn sync_prediction_inputs(state: &CGameState, prediction: &mut PredictionState, 
     prediction.local_tag_parent = state.tag_parents.get(&ps.client_num).copied();
 }
 
+/// `GIB_HEALTH`: at or below it the body is gone.
+const GIB_HEALTH: i16 = -175;
+
+/// Whether `BG_PlayerStateToEntityState` makes the playerstate client an `ET_PLAYER` (drawn by
+/// `CG_AddCEntity(&cg.predictedPlayerEntity)`) rather than `ET_INVISIBLE`: not for
+/// intermission, spectators (including limbo without anyone to follow), gibbed bodies, and on
+/// ET:Legacy noclip.
+fn predicted_entity_visible(ps: &PlayerState, game: GameProfile) -> bool {
+    let pm_type = net_pm_type_to_physics(ps.pm_type);
+    !(matches!(pm_type, PmType::Intermission | PmType::Spectator)
+        || (game.is_legacy() && pm_type == PmType::Noclip)
+        || ps.stats[STAT_HEALTH] <= GIB_HEALTH)
+}
+
+/// `CG_DrawOIDPrint` fade after the last `CG_ObjectivePrint`.
+const OBJECTIVE_PRINT_FADE_MS: i32 = 250;
+
+/// The trigger volume of an `ET_OID_TRIGGER` / `ET_CONSTRUCTIBLE` entity
+/// (`CG_TouchTriggerPrediction`): its inline model's bounds, or for etpro fake brush models the
+/// box packed into `solid`, around the lerped origin.
+fn objective_trigger_volume(ent: &InterpolatedEntity, clipmap: &ClipMap) -> Option<TriggerVolume> {
+    if ent.e_type != ET_OID_TRIGGER && ent.e_type != ET_CONSTRUCTIBLE {
+        return None;
+    }
+    let es = &ent.state;
+    let model_bounds = || {
+        usize::try_from(es.modelindex)
+            .ok()
+            .filter(|&m| m > 0)
+            .and_then(|m| clipmap.model_bounds(m))
+    };
+    let (mins, maxs) = if es.e_flags & EF_FAKEBMODEL != 0 && es.solid != SOLID_BMODEL {
+        let x = (es.solid & 255) as f32;
+        let zd = ((es.solid >> 8) & 255) as f32;
+        let zu = ((es.solid >> 16) & 255) as f32 - 32.0;
+        (Vec3::new(-x, -x, -zd), Vec3::new(x, x, zu))
+    } else if es.solid == SOLID_BMODEL {
+        model_bounds()?
+    } else {
+        return None;
+    };
+    Some(TriggerVolume {
+        entity_num: ent.number,
+        e_type: ent.e_type,
+        mins: ent.origin + mins,
+        maxs: ent.origin + maxs,
+        constructed: ent.e_type == ET_CONSTRUCTIBLE && es.ai_state != 0,
+    })
+}
+
+/// "You are near <objective>" for the last objective trigger / constructible the predicted
+/// player touches (`CS_OID_TRIGGERS + teamNum`, constructibles `+ otherEntityNum2`).
+fn objective_near_print(
+    state: &CGameState,
+    ps: &PlayerState,
+    entities: &[InterpolatedEntity],
+    clipmap: &ClipMap,
+) -> Option<String> {
+    let triggers: Vec<TriggerVolume> = entities
+        .iter()
+        .filter_map(|ent| objective_trigger_volume(ent, clipmap))
+        .collect();
+    if triggers.is_empty() {
+        return None;
+    }
+    touch_trigger_prediction(ps, &triggers)
+        .into_iter()
+        .rev()
+        .find_map(|num| {
+            let ent = entities.iter().find(|e| e.number == num)?;
+            let index = if ent.e_type == ET_OID_TRIGGER {
+                ent.state.team_num
+            } else {
+                ent.state.other_entity_num2
+            };
+            let name = &state.objectives.get(&u8::try_from(index).ok()?)?.name;
+            (!name.is_empty()).then(|| format!("You are near {name}"))
+        })
+}
+
 /// `usercmd_t` values owned by the cgame (`trap_SetUserCmdValue`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UserCmdValue {
@@ -1230,14 +1314,10 @@ impl CGameRuntime {
         self.state.game_profile
     }
 
-    /// Hand [`CGameState::game_profile`] to prediction and the event dispatcher.
+    /// Hand [`CGameState::game_profile`] to prediction. The event dispatcher keeps decoding the
+    /// internal numbering: [`normalize_snapshot`] converts a vanilla server's events.
     fn sync_game_profile(&mut self) {
-        let game = self.state.game_profile;
-        self.prediction.pmove_config.game = game;
-        let events = event_profile(game);
-        if self.events.profile() != events {
-            self.events = EventDispatcher::with_profile(events);
-        }
+        self.prediction.pmove_config.game = self.state.game_profile;
     }
 
     /// `cg.demoPlayback`: set while a demo plays (`CG_DrawActiveFrame(.., demoPlayback)`) so
@@ -1572,6 +1652,24 @@ impl CGameRuntime {
         }
 
         let predicted_ps = self.prediction.predicted_player_state();
+
+        // `CG_TouchTriggerPrediction`: next to an objective trigger or an unbuilt
+        // constructible the predicted player reads "You are near <objective>"
+        // (`CG_ObjectivePrint`). Item pickups are not predicted: vanilla `CG_TouchItem` returns
+        // at once and ET:Legacy skips `ET_ITEM` there; neither predicts teleporters.
+        if !self.demo_playback
+            && let Some(message) =
+                objective_near_print(&self.state, predicted_ps, &interpolated, clipmap)
+        {
+            out.alerts.push(CGameHudAlert {
+                channel: HudAlertChannel::ObjectivePrint,
+                message,
+                team: None,
+                duration_ms: OBJECTIVE_PRINT_FADE_MS,
+                icon: None,
+            });
+        }
+
         let snap_ps = self
             .interpolator
             .snap()
@@ -1665,6 +1763,17 @@ impl CGameRuntime {
             if let Some(view_event) = event.view_height_event() {
                 self.view
                     .on_view_height_event(view_event, time, interpolating);
+            }
+            // `CG_FireWeapon` / `EV_FILL_CLIP` (`PM_BeginWeaponReload`) for the playerstate
+            // client: the first-person weapon kicks, and starts its reload cycle.
+            match event {
+                EntityEvent::FireWeapon
+                | EntityEvent::FireWeaponB
+                | EntityEvent::FireWeaponLastShot
+                | EntityEvent::Mg42Fire
+                | EntityEvent::MountedMg42Fire => self.viewmodel.on_fire(),
+                EntityEvent::FillClip => self.viewmodel.on_reload(),
+                _ => {}
             }
         }
         for (event, parm) in player_events {
@@ -1762,7 +1871,7 @@ impl CGameRuntime {
                 reload_progress: self.viewmodel.reload_progress(),
                 crosshair_spread: self.viewmodel.crosshair_spread_radius,
             });
-        } else {
+        } else if predicted_entity_visible(predicted_ps, self.state.game_profile) {
             // The playerstate client has no snapshot entity (`BG_PlayerStateToEntityState`):
             // derive it so third-person, death and follow cameras show the body.
             out.render.push(CGameRenderEvent::EntitySync {
@@ -2280,6 +2389,83 @@ mod tests {
         assert_eq!(state.players[&2].fireteam_id, None);
     }
 
+    /// #262: `CG_TouchTriggerPrediction` runs every frame: next to an objective trigger the
+    /// predicted player reads "You are near <objective>".
+    #[test]
+    fn touching_an_objective_trigger_prints_you_are_near() {
+        use crate::interp::EF_FAKEBMODEL;
+        use crate::objectives::CS_OID_TRIGGERS;
+        use crate::predict::ET_OID_TRIGGER;
+
+        let mut rt = CGameRuntime::default();
+        let mut gs = Gamestate {
+            client_num: 0,
+            ..Gamestate::default()
+        };
+        gs.configstrings
+            .insert(CS_OID_TRIGGERS + 3, "the Old City Wall".to_owned());
+        rt.on_gamestate(&gs).expect("gamestate");
+
+        let snapshot = |trigger_x: f32| {
+            let mut ps = PlayerState {
+                command_time: 1000,
+                ..PlayerState::default()
+            };
+            ps.stats[0] = 100;
+            ps.mins = Vec3::new(-15.0, -15.0, -24.0);
+            ps.maxs = Vec3::new(15.0, 15.0, 32.0);
+            Snapshot {
+                server_time: 1000,
+                message_num: 1,
+                valid: true,
+                player_state: ps,
+                entities: vec![EntityState {
+                    number: 80,
+                    e_type: ET_OID_TRIGGER,
+                    // An etpro fake brush model: a 32-unit box packed into `solid`
+                    // (`x | zd << 8 | (zu + 32) << 16`).
+                    e_flags: EF_FAKEBMODEL,
+                    solid: 16 | 16 << 8 | 48 << 16,
+                    team_num: 3,
+                    pos: Trajectory {
+                        tr_type: TrajectoryType::Stationary,
+                        tr_base: Vec3::new(trigger_x, 0.0, 0.0),
+                        ..Trajectory::default()
+                    },
+                    ..EntityState::default()
+                }],
+                ..Snapshot::default()
+            }
+        };
+        let clipmap = ClipMap::empty();
+        for (message_num, x, near) in [(1, 60.0, true), (2, 400.0, false)] {
+            let mut snap = snapshot(x);
+            snap.message_num = message_num;
+            snap.server_time = 1000 + message_num * 50;
+            rt.on_snapshot(snap).expect("snapshot");
+            let out = rt
+                .tick_frame(
+                    &clipmap,
+                    CGameFrameInput {
+                        cg_time_ms: 1000 + message_num * 50,
+                        ..CGameFrameInput::default()
+                    },
+                )
+                .expect("frame");
+            let prints: Vec<_> = out
+                .alerts
+                .iter()
+                .filter(|a| a.channel == HudAlertChannel::ObjectivePrint)
+                .map(|a| a.message.as_str())
+                .collect();
+            if near {
+                assert_eq!(prints, ["You are near the Old City Wall"], "x {x}");
+            } else {
+                assert!(prints.is_empty(), "x {x}: {prints:?}");
+            }
+        }
+    }
+
     #[test]
     fn game_profile_follows_the_server_and_converts_snapshots_and_usercmds() {
         use etgold_net::ProtocolProfile;
@@ -2300,7 +2486,8 @@ mod tests {
         .unwrap();
         assert_eq!(rt.game_profile(), GameProfile::Etmain);
         assert_eq!(rt.prediction.pmove_config.game, GameProfile::Etmain);
-        assert_eq!(rt.events.profile(), ProtocolProfile::Et260b);
+        // #306: snapshots are normalized, so the dispatcher stays on the internal numbering.
+        assert_eq!(rt.events.profile(), ProtocolProfile::EtLegacy);
 
         // #227 / #228: a vanilla snapshot is stored in the internal numbering.
         let mut ps = PlayerState {
@@ -2572,6 +2759,134 @@ mod tests {
             out3.audio
                 .contains(&CGameAudioEvent::StopEntity { entity_num: 20 })
         );
+    }
+
+    /// #273: frames of a playerstate with `event` as its newest predictable event (`seq`).
+    fn frame_with_event(
+        rt: &mut CGameRuntime,
+        seq: i32,
+        event: EntityEvent,
+        tweak: impl Fn(&mut PlayerState),
+    ) -> CGameOutput {
+        let mut ps = PlayerState {
+            client_num: 0,
+            command_time: 1000 + seq * 50,
+            weapon: WeaponId::Mp40.as_i32(),
+            event_sequence: seq,
+            ..PlayerState::default()
+        };
+        ps.stats[0] = 100;
+        let id = WeaponId::Mp40.as_i32() as usize;
+        ps.weapons[id / 32] |= 1 << (id % 32);
+        ps.ammo[id] = 30;
+        ps.ammoclip[id] = 30;
+        if seq > 0 {
+            ps.events[((seq - 1) & 3) as usize] = event.as_raw();
+        }
+        tweak(&mut ps);
+        rt.on_snapshot(Snapshot {
+            server_time: 1000 + seq * 50,
+            message_num: seq + 1,
+            valid: true,
+            player_state: ps,
+            ..Snapshot::default()
+        })
+        .unwrap();
+        rt.tick_frame(
+            &ClipMap::empty(),
+            CGameFrameInput {
+                cg_time_ms: 1000 + seq * 50,
+                dt_sec: 0.016,
+                ..CGameFrameInput::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn viewmodel_update(out: &CGameOutput) -> (Vec3, Vec3, Option<f32>) {
+        out.render
+            .iter()
+            .find_map(|r| match r {
+                CGameRenderEvent::ViewModelUpdate {
+                    offset,
+                    angles_deg,
+                    reload_progress,
+                    ..
+                } => Some((*offset, *angles_deg, *reload_progress)),
+                _ => None,
+            })
+            .expect("first-person viewmodel")
+    }
+
+    /// #273: weapon fire kicks the first-person weapon and `EV_FILL_CLIP` starts its reload.
+    #[test]
+    fn local_fire_and_reload_events_drive_the_viewmodel() {
+        let mut rt = CGameRuntime::default();
+        for seq in 0..3 {
+            frame_with_event(&mut rt, seq, EntityEvent::None, |_| {});
+        }
+        let (offset, angles, reload) =
+            viewmodel_update(&frame_with_event(&mut rt, 3, EntityEvent::None, |_| {}));
+        assert!(reload.is_none());
+        let (fired_offset, fired_angles, _) = viewmodel_update(&frame_with_event(
+            &mut rt,
+            4,
+            EntityEvent::FireWeapon,
+            |_| {},
+        ));
+        assert!(
+            fired_offset != offset || fired_angles != angles,
+            "recoil: {fired_offset:?} {fired_angles:?}"
+        );
+        let (_, _, reload) =
+            viewmodel_update(&frame_with_event(&mut rt, 5, EntityEvent::FillClip, |_| {}));
+        assert!(
+            reload.is_some_and(|p| (0.0..1.0).contains(&p)),
+            "{reload:?}"
+        );
+    }
+
+    /// #273: limbo without anyone to follow (`PM_SPECTATOR`) keeps the third-person death
+    /// camera but draws no local body (`BG_PlayerStateToEntityState` makes it `ET_INVISIBLE`);
+    /// a dead (not yet limbo) player still shows the body.
+    #[test]
+    fn limbo_spectator_draws_no_local_body() {
+        use crate::predict::physics_pm_type_to_net;
+
+        let local_body = |out: &CGameOutput| {
+            out.render.iter().any(|r| {
+                matches!(
+                    r,
+                    CGameRenderEvent::EntitySync {
+                        entity_num: 0,
+                        e_type: ET_PLAYER,
+                        ..
+                    }
+                )
+            })
+        };
+        let mut rt = CGameRuntime::default();
+        let dead = |ps: &mut PlayerState| {
+            ps.stats[0] = 0;
+            ps.pm_type = physics_pm_type_to_net(PmType::Dead);
+        };
+        frame_with_event(&mut rt, 0, EntityEvent::None, dead);
+        assert!(local_body(&frame_with_event(
+            &mut rt,
+            0,
+            EntityEvent::None,
+            dead
+        )));
+
+        let limbo = |ps: &mut PlayerState| {
+            ps.stats[0] = 0;
+            ps.pm_type = physics_pm_type_to_net(PmType::Spectator);
+            ps.pm_flags = PmFlags::LIMBO.bits() as i32;
+        };
+        let out = frame_with_event(&mut rt, 0, EntityEvent::None, limbo);
+        let snap_ps = rt.prediction.predicted_player_state().clone();
+        assert!(rt.view.rendering_third_person(&snap_ps));
+        assert!(!local_body(&out));
     }
 
     #[test]

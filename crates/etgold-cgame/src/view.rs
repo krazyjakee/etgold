@@ -395,8 +395,9 @@ impl ViewState {
     }
 
     /// `CG_OffsetFirstPersonView` fall height and `CG_StepOffset`: the vertical eye offset of
-    /// the landing dip and the remaining stair step.
-    fn step_and_land_offset(&mut self, time: i32) -> f32 {
+    /// the landing dip and the remaining stair step at `time` (events from
+    /// [`Self::on_view_height_event`]). Offline exploration uses it without the full view.
+    pub fn step_and_land_offset(&mut self, time: i32) -> f32 {
         let mut z = 0.0;
         let delta = (time - self.land_time) as f32;
         if delta < 0.0 {
