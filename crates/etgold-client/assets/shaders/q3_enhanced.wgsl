@@ -19,19 +19,11 @@
 //   #195 Foliage sun backlight wrap translucency
 //   #196 Depth-aware water absorption/shoreline foam & underwater caustics
 //
-// Pipeline permutations (#203, `Q3EnhancedKey` in `render/material.rs`): optional feature
-// blocks are compiled out unless their shader def is set, so plain opaque walls get a lean,
-// `discard`-free shader (full Early-Z) without the extra layer bindings:
-//   Q3_DISTANCE_CULL  `distanceCull` foliage fade (the only Q3-specific `discard`)
-//   Q3_EXTRA_LAYERS   composited stage layers 0..2 (bindings 101..106)
-//   Q3_WATER_GLASS    reflective water / glass Fresnel
-//   Q3_TC_MOD         base stage `tcMod` scale / scroll / rotate / turb
-//   Q3_CLASSIC_GAMMA  Classic ET gamma-space `texture * light`
-//   Q3_VISUAL_LAB     any Visual Lab (M7) experimental feature active on the material
-//   Q3_SDR_GRADING    `r_gamma` / `r_intensity` graded in-shader for SDR (Classic) cameras (#208)
-//   Q3_GPU_WAVES      `rgbGen wave` / `alphaGen wave` evaluated from `globals.time`
-//   Q3_FOG_VOLUMES    localized BSP fog volumes projected onto the surface (`RB_FogPass`, #279)
-//   Q3_ENTITY_COLOR   `rgbGen` / `alphaGen entity` from the instance `MeshTag` (#278)
+// Pipeline permutations (`Q3EnhancedKey` in `render/material.rs`):
+// Only `Q3_DISTANCE_CULL` (for non-`Mask` surfaces using `distanceCull`) introduces an extra
+// `discard` shader def so plain opaque walls keep hardware Early-Z. Every other Q3 / Visual Lab
+// feature is selected by uniform control flow (`var<uniform> q3`) to avoid shader compilation
+// stalls and chunk pop-in when opening maps.
 //
 // The same module is the material's prepass shader (depth / normal prepass and shadows): the
 // prepass entry points at the end cut alpha-tested surfaces out exactly like the main pass.
@@ -188,9 +180,11 @@ const Q3_FLAG_BASE_OPAQUE_ALPHA: u32 = 1u << 14u;
 const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1u << 15u;
 const Q3_FLAG_BAKED_LIGHT: u32 = 1u << 16u;
 const Q3_FLAG_NEEDS_ENV_UV: u32 = 1u << 17u;
+const Q3_FLAG_SDR_GRADING: u32 = 1u << 18u;
 const Q3_FLAG_ALPHA_LT128: u32 = 1u << 19u;
 const Q3_FLAG_FOG_PASS: u32 = 1u << 23u;
 const Q3_FLAG_FOG_ONLY: u32 = 1u << 25u;
+const Q3_FLAG_HAS_TC_MOD: u32 = 1u << 26u;
 
 const Q3_EXT_TCGEN_VECTOR: u32 = 1u << 0u;
 const Q3_EXT_TCGEN_LIGHTMAP: u32 = 1u << 1u;
@@ -204,6 +198,10 @@ const Q3_EXT_RGB_ENTITY: u32 = 1u << 8u;
 const Q3_EXT_RGB_ONE_MINUS_ENTITY: u32 = 1u << 9u;
 const Q3_EXT_ALPHA_ENTITY: u32 = 1u << 10u;
 const Q3_EXT_ALPHA_ONE_MINUS_ENTITY: u32 = 1u << 11u;
+const Q3_EXT_ENTITY_MASK: u32 = Q3_EXT_RGB_ENTITY
+    | Q3_EXT_RGB_ONE_MINUS_ENTITY
+    | Q3_EXT_ALPHA_ENTITY
+    | Q3_EXT_ALPHA_ONE_MINUS_ENTITY;
 
 const Q3_EXP_IBL: u32                 = 1u << 0u;
 const Q3_EXP_DIR_LIGHTGRID: u32       = 1u << 1u;
@@ -287,8 +285,15 @@ fn q3_stage_time() -> f32 {
 // opaque white; CPU mirror: `entity_color_from_mesh_tag`).
 fn q3_entity_color(instance_index: u32) -> vec4<f32> {
     var c = vec4<f32>(1.0);
-@if(Q3_ENTITY_COLOR && VERTEX_OUTPUT_INSTANCE_INDEX)
-    c = unpack4x8unorm(~mesh_functions::get_tag(instance_index));
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    if ((q3.stage_ext[0].modes.x
+        | q3.stage_ext[1].modes.x
+        | q3.stage_ext[2].modes.x
+        | q3.stage_ext[3].modes.x)
+        & Q3_EXT_ENTITY_MASK) != 0u
+    {
+        c = unpack4x8unorm(~mesh_functions::get_tag(instance_index));
+    }
     return c;
 }
 
@@ -614,15 +619,16 @@ fn q3_wave_color(
 
 fn q3_layer_color(index: u32, time_sec: f32) -> vec4<f32> {
     var c = q3.layers[index].color;
-@if(Q3_GPU_WAVES) {
-    c = q3_wave_color(
-        c,
-        q3.wave_funcs[index + 1u],
-        q3.rgb_waves[index + 1u],
-        q3.alpha_waves[index + 1u],
-        time_sec,
-    );
-}
+    let funcs = q3.wave_funcs[index + 1u];
+    if funcs != 0u {
+        c = q3_wave_color(
+            c,
+            funcs,
+            q3.rgb_waves[index + 1u],
+            q3.alpha_waves[index + 1u],
+            time_sec,
+        );
+    }
     return c;
 }
 
@@ -979,10 +985,7 @@ fn fragment(
 ) -> FragmentOutput {
     var in = vertex_output;
     let time_sec = q3_stage_time();
-    var exp_flags = 0u;
-@if(Q3_VISUAL_LAB) {
-    exp_flags = q3.exp_info.x;
-}
+    let exp_flags = q3.exp_info.x;
     let cam_dist = length(view.world_position - in.world_position.xyz);
 
     // BSP vertex colours are consumed here according to the Q3 stage semantics instead of
@@ -1007,7 +1010,7 @@ fn fragment(
     // `discard`), before compositing, Visual Lab and lighting math.
     var cull_fade = 1.0;
     var culled = false;
-@if(Q3_DISTANCE_CULL) {
+@if(Q3_DISTANCE_CULL || MAY_DISCARD) {
     if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         let view_forward = -normalize(view.world_from_view[2].xyz);
         let radix = max(uv_lm.x, 1.0);
@@ -1029,18 +1032,17 @@ fn fragment(
     if (q3.flags & Q3_FLAG_BASE_TCGEN_ENV) != 0u {
         in.uv = env_uv;
     }
-@if(Q3_TC_MOD) {
-    let base_ext = q3.stage_ext[0].modes.x;
-    if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
-        in.uv = uv_lm;
+    if (q3.flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+        let base_ext = q3.stage_ext[0].modes.x;
+        if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
+            in.uv = uv_lm;
+        }
+        if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
+            in.uv = q3_tcgen_vector(q3.stage_ext[0], pos_et);
+        }
+        in.uv = apply_q3_tcmod(in.uv, time_sec);
     }
-    if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
-        in.uv = q3_tcgen_vector(q3.stage_ext[0], pos_et);
-    }
-    in.uv = apply_q3_tcmod(in.uv, time_sec);
-}
 
-@if(Q3_VISUAL_LAB) {
     // #193 Optional Parallax Occlusion Mapping (distance-faded, opaque static walls only).
     if (exp_flags & Q3_EXP_POM) != 0u && cam_dist < 384.0 {
 @if(VERTEX_TANGENTS) {
@@ -1057,14 +1059,12 @@ fn fragment(
 }
     }
 }
-}
 
     // Sample only active layers under uniform control flow (q3 is var<uniform>) before any
     // non-uniform discard.
     var texel0 = vec4<f32>(1.0);
     var texel1 = vec4<f32>(1.0);
     var texel2 = vec4<f32>(1.0);
-@if(Q3_EXTRA_LAYERS) {
     if q3.light_params.y > 0.5 {
         if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
             texel0 = textureSample(
@@ -1088,11 +1088,10 @@ fn fragment(
             );
         }
     }
-}
 
     var pbr_input = pbr_input_from_standard_material(in, is_front);
 
-@if(Q3_DISTANCE_CULL) {
+@if(Q3_DISTANCE_CULL || MAY_DISCARD) {
     if culled {
         discard;
     }
@@ -1103,9 +1102,9 @@ fn fragment(
 
     // Base stage rgbGen / alphaGen: constant terms CPU-baked, waves evaluated from the clock.
     var base_mod = q3.base_color_mod;
-@if(Q3_GPU_WAVES) {
-    base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], time_sec);
-}
+    if q3.wave_funcs.x != 0u {
+        base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], time_sec);
+    }
     var base = pbr_input.material.base_color * base_mod;
     if (q3.flags & Q3_FLAG_VERTEX_TINT) != 0u {
         base = vec4<f32>(base.rgb * min(vcol.rgb, vec3<f32>(1.0)), base.a);
@@ -1117,7 +1116,7 @@ fn fragment(
         base.a *= 1.0 - vcol.a;
     }
     base = q3_ext_gen(q3.stage_ext[0], base, vcol, pos_et, n_et, ent_rgba);
-@if(Q3_DISTANCE_CULL) {
+@if(Q3_DISTANCE_CULL || MAY_DISCARD) {
     if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         base.a *= min(cull_fade, 1.0);
     }
@@ -1136,7 +1135,6 @@ fn fragment(
     // Layer source colours, kept for the ordered post-light blends.
     var layer_srcs = array<vec4<f32>, 3>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
     var post_blend = false;
-@if(Q3_EXTRA_LAYERS) {
     if q3.light_params.y > 0.5 {
         if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
             layer_srcs[0] = q3_layer_src(q3.layers[0], q3.stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et, ent_rgba);
@@ -1152,16 +1150,16 @@ fn fragment(
         }
         post_blend = q3_has_post_blend();
     }
-}
     // The surface coverage is the base stage alpha (layer blends update the emulated
     // framebuffer alpha only).
     composite.a = base.a;
     // Classic gamma-space lighting consumes the gamma composite directly when nothing between
     // here and the ET light block touches the albedo (no Visual Lab, no water/glass).
-    var base_is_gamma = false;
-@if(Q3_CLASSIC_GAMMA && !Q3_VISUAL_LAB && !Q3_WATER_GLASS) {
-    base_is_gamma = in_gamma;
-}
+    let et_gamma_light = (q3.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0u;
+    let base_is_gamma = in_gamma
+        && et_gamma_light
+        && exp_flags == 0u
+        && (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u;
     if in_gamma && !base_is_gamma {
         composite = vec4<f32>(q3_srgb_decode(composite.rgb), composite.a);
     }
@@ -1170,135 +1168,134 @@ fn fragment(
     // Alpha-tested foliage / fences: reject before Visual Lab, gamma and lighting math. Alpha is
     // final here unless water/glass adjusts it (`BASE_OPAQUE_ALPHA` is applied at the end), so
     // this is the same test as the trailing `alpha_discard`.
-@if(MAY_DISCARD && !Q3_WATER_GLASS) {
-    var test_alpha = pbr_input.material.base_color.a;
-    if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
-        // `alphaFunc LT128`: pass alpha < 0.5 through the Mask(0.5) test.
-        test_alpha = 1.0 - test_alpha - 1e-6;
-    }
-    if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
-        test_alpha = 1.0;
-    }
-    let early_alpha = alpha_discard(
-        pbr_input.material.flags,
-        pbr_input.material.alpha_cutoff,
-        vec4<f32>(pbr_input.material.base_color.rgb, test_alpha),
-    );
-}
-
-@if(Q3_VISUAL_LAB) {
-    // #192 World-space procedural micro-detail grain (close range only, excluded on decals/signs/HD).
-    if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < 340.0 {
-        let dist_fade = (1.0 - smoothstep(110.0, 340.0, cam_dist)) * q3.exp_params.x;
-        let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, q3.exp_info.y);
-        pbr_input.N = normalize(pbr_input.N + vec3<f32>(md.x, 0.0, md.y) * dist_fade * 2.2);
-        pbr_input.material.perceptual_roughness = clamp(
-            pbr_input.material.perceptual_roughness + md.z * dist_fade,
-            0.089,
-            1.0,
-        );
-        pbr_input.material.base_color = vec4<f32>(
-            clamp(pbr_input.material.base_color.rgb * (1.0 + md.w * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
-            pbr_input.material.base_color.a,
-        );
-    }
-
-    // #194 Weather-driven surface wetness / raindrop ripples & snow frost glint via SkyCeilingMap.
-    if (exp_flags & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW)) != 0u
-        && (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
-    {
-        // Explicit-LOD sample: valid after the discards above.
-        let ceil_uv = vec2<f32>(
-            (in.world_position.x - q3.exp_ceiling_bounds.x) * q3.exp_ceiling_bounds.z,
-            (in.world_position.z - q3.exp_ceiling_bounds.y) * q3.exp_ceiling_bounds.w,
-        );
-        let ceiling_sample = textureSampleLevel(
-            q3_ceiling_texture,
-            q3_ceiling_sampler,
-            clamp(ceil_uv, vec2<f32>(0.0), vec2<f32>(1.0)),
-            0.0,
-        );
-        // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
-        let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
-        let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
-        if exposed && up_mask > 0.01 {
-            let w_amt = up_mask * clamp(q3.exp_params.z, 0.0, 1.0);
-            if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u {
-                // Darken wet stone/dirt up to 18%, lower roughness to wet sheen, add ripple rings.
-                let puddle = smoothstep(0.42, 0.68, q3_noise2(in.world_position.xz * 0.012));
-                pbr_input.material.base_color = vec4<f32>(
-                    pbr_input.material.base_color.rgb * (1.0 - 0.16 * w_amt),
-                    pbr_input.material.base_color.a,
-                );
-                let target_rough = mix(0.24, 0.09, puddle);
-                pbr_input.material.perceptual_roughness = mix(
-                    pbr_input.material.perceptual_roughness,
-                    target_rough,
-                    w_amt * 0.85,
-                );
-                pbr_input.material.reflectance = mix(
-                    pbr_input.material.reflectance,
-                    vec3<f32>(0.72),
-                    w_amt * 0.6,
-                );
-                let rip = q3_rain_ripples(in.world_position.xz, time_sec) * w_amt * (0.4 + 0.6 * puddle);
-                pbr_input.N = normalize(vec3<f32>(pbr_input.N.x + rip.x, pbr_input.N.y, pbr_input.N.z + rip.y));
-            } else if (exp_flags & Q3_EXP_WEATHER_SNOW) != 0u {
-                // Subtle view-dependent ice/frost sparkle glint on exposed upward surfaces.
-                let sparkle_cell = floor(in.world_position.xyz * 1.45);
-                let sparkle_rnd = q3_hash31(sparkle_cell);
-                let view_phase = fract(dot(pbr_input.V, vec3<f32>(17.3, 31.7, 13.9)) + sparkle_rnd * 9.0);
-                let glint = select(0.0, 1.0, sparkle_rnd > 0.94 && view_phase > 0.88) * w_amt * (1.0 - smoothstep(140.0, 460.0, cam_dist));
-                pbr_input.material.emissive = vec4<f32>(
-                    pbr_input.material.emissive.rgb + vec3<f32>(0.65, 0.78, 0.95) * glint * 0.55,
-                    pbr_input.material.emissive.a,
-                );
-                pbr_input.material.perceptual_roughness = mix(
-                    pbr_input.material.perceptual_roughness,
-                    0.42,
-                    w_amt * 0.35,
-                );
-            }
+@if(MAY_DISCARD) {
+    if (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) == 0u {
+        var test_alpha = pbr_input.material.base_color.a;
+        if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
+            // `alphaFunc LT128`: pass alpha < 0.5 through the Mask(0.5) test.
+            test_alpha = 1.0 - test_alpha - 1e-6;
         }
-    }
-
-    // #195 Foliage sun backlight wrap translucency.
-    if (exp_flags & Q3_EXP_FOLIAGE_BACKLIGHT) != 0u && q3.exp_sun_dir.w > 0.5 {
-        let back = pow(clamp(dot(-pbr_input.V, q3.exp_sun_dir.xyz), 0.0, 1.0), 3.0);
-        let wrap = clamp(dot(pbr_input.N, q3.exp_sun_dir.xyz) * 0.5 + 0.5, 0.0, 1.0);
-        let glow = pbr_input.material.base_color.rgb * (back * 0.35 + wrap * 0.08);
-        pbr_input.material.emissive = vec4<f32>(
-            pbr_input.material.emissive.rgb + glow,
-            pbr_input.material.emissive.a,
-        );
-    }
-
-    // #196 Procedural sunlit caustics when camera is underwater.
-    if (exp_flags & Q3_EXP_UNDERWATER_CAUSTICS) != 0u
-        && q3.exp_sky_tint.a > 0.5
-        && q3.runtime.z > 0.05
-        && (q3.flags & Q3_FLAG_IS_WATER) == 0u
-        && cam_dist < 768.0
-    {
-        let c_fade = (1.0 - smoothstep(220.0, 768.0, cam_dist)) * clamp(pbr_input.N.y * 0.5 + 0.5, 0.15, 1.0);
-        let caust = q3_caustics(in.world_position.xz, time_sec) * c_fade * 0.28;
-        let tint = mix(vec3<f32>(0.35, 0.65, 0.75), max(q3.exp_water_fog.rgb * 1.8, vec3<f32>(0.25)), 0.5);
-        pbr_input.material.emissive = vec4<f32>(
-            pbr_input.material.emissive.rgb + tint * caust,
-            pbr_input.material.emissive.a,
+        if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
+            test_alpha = 1.0;
+        }
+        let early_alpha = alpha_discard(
+            pbr_input.material.flags,
+            pbr_input.material.alpha_cutoff,
+            vec4<f32>(pbr_input.material.base_color.rgb, test_alpha),
         );
     }
 }
 
     // #188 Local IBL weight (1 = full sky probe) from this fragment's baked light.
     var ibl_w = 1.0;
-@if(Q3_VISUAL_LAB) {
-    if (exp_flags & Q3_EXP_IBL) != 0u {
-        ibl_w = q3_ibl_local_weight(pbr_input.lightmap_light, vcol.rgb);
-    }
-}
+    if exp_flags != 0u {
+        // #192 World-space procedural micro-detail grain (close range only, excluded on decals/signs/HD).
+        if (exp_flags & Q3_EXP_MICRO_DETAIL) != 0u && cam_dist < 340.0 {
+            let dist_fade = (1.0 - smoothstep(110.0, 340.0, cam_dist)) * q3.exp_params.x;
+            let md = q3_micro_detail(in.world_position.xyz, pbr_input.N, q3.exp_info.y);
+            pbr_input.N = normalize(pbr_input.N + vec3<f32>(md.x, 0.0, md.y) * dist_fade * 2.2);
+            pbr_input.material.perceptual_roughness = clamp(
+                pbr_input.material.perceptual_roughness + md.z * dist_fade,
+                0.089,
+                1.0,
+            );
+            pbr_input.material.base_color = vec4<f32>(
+                clamp(pbr_input.material.base_color.rgb * (1.0 + md.w * dist_fade * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)),
+                pbr_input.material.base_color.a,
+            );
+        }
 
-@if(Q3_WATER_GLASS) {
+        // #194 Weather-driven surface wetness / raindrop ripples & snow frost glint via SkyCeilingMap.
+        if (exp_flags & (Q3_EXP_WEATHER_RAIN | Q3_EXP_WEATHER_SNOW)) != 0u
+            && (q3.flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS | Q3_FLAG_FULLBRIGHT)) == 0u
+        {
+            // Explicit-LOD sample: valid after the discards above.
+            let ceil_uv = vec2<f32>(
+                (in.world_position.x - q3.exp_ceiling_bounds.x) * q3.exp_ceiling_bounds.z,
+                (in.world_position.z - q3.exp_ceiling_bounds.y) * q3.exp_ceiling_bounds.w,
+            );
+            let ceiling_sample = textureSampleLevel(
+                q3_ceiling_texture,
+                q3_ceiling_sampler,
+                clamp(ceil_uv, vec2<f32>(0.0), vec2<f32>(1.0)),
+                0.0,
+            );
+            // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
+            let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
+            let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
+            if exposed && up_mask > 0.01 {
+                let w_amt = up_mask * clamp(q3.exp_params.z, 0.0, 1.0);
+                if (exp_flags & Q3_EXP_WEATHER_RAIN) != 0u {
+                    // Darken wet stone/dirt up to 18%, lower roughness to wet sheen, add ripple rings.
+                    let puddle = smoothstep(0.42, 0.68, q3_noise2(in.world_position.xz * 0.012));
+                    pbr_input.material.base_color = vec4<f32>(
+                        pbr_input.material.base_color.rgb * (1.0 - 0.16 * w_amt),
+                        pbr_input.material.base_color.a,
+                    );
+                    let target_rough = mix(0.24, 0.09, puddle);
+                    pbr_input.material.perceptual_roughness = mix(
+                        pbr_input.material.perceptual_roughness,
+                        target_rough,
+                        w_amt * 0.85,
+                    );
+                    pbr_input.material.reflectance = mix(
+                        pbr_input.material.reflectance,
+                        vec3<f32>(0.72),
+                        w_amt * 0.6,
+                    );
+                    let rip = q3_rain_ripples(in.world_position.xz, time_sec) * w_amt * (0.4 + 0.6 * puddle);
+                    pbr_input.N = normalize(vec3<f32>(pbr_input.N.x + rip.x, pbr_input.N.y, pbr_input.N.z + rip.y));
+                } else if (exp_flags & Q3_EXP_WEATHER_SNOW) != 0u {
+                    // Subtle view-dependent ice/frost sparkle glint on exposed upward surfaces.
+                    let sparkle_cell = floor(in.world_position.xyz * 1.45);
+                    let sparkle_rnd = q3_hash31(sparkle_cell);
+                    let view_phase = fract(dot(pbr_input.V, vec3<f32>(17.3, 31.7, 13.9)) + sparkle_rnd * 9.0);
+                    let glint = select(0.0, 1.0, sparkle_rnd > 0.94 && view_phase > 0.88) * w_amt * (1.0 - smoothstep(140.0, 460.0, cam_dist));
+                    pbr_input.material.emissive = vec4<f32>(
+                        pbr_input.material.emissive.rgb + vec3<f32>(0.65, 0.78, 0.95) * glint * 0.55,
+                        pbr_input.material.emissive.a,
+                    );
+                    pbr_input.material.perceptual_roughness = mix(
+                        pbr_input.material.perceptual_roughness,
+                        0.42,
+                        w_amt * 0.35,
+                    );
+                }
+            }
+        }
+
+        // #195 Foliage sun backlight wrap translucency.
+        if (exp_flags & Q3_EXP_FOLIAGE_BACKLIGHT) != 0u && q3.exp_sun_dir.w > 0.5 {
+            let back = pow(clamp(dot(-pbr_input.V, q3.exp_sun_dir.xyz), 0.0, 1.0), 3.0);
+            let wrap = clamp(dot(pbr_input.N, q3.exp_sun_dir.xyz) * 0.5 + 0.5, 0.0, 1.0);
+            let glow = pbr_input.material.base_color.rgb * (back * 0.35 + wrap * 0.08);
+            pbr_input.material.emissive = vec4<f32>(
+                pbr_input.material.emissive.rgb + glow,
+                pbr_input.material.emissive.a,
+            );
+        }
+
+        // #196 Procedural sunlit caustics when camera is underwater.
+        if (exp_flags & Q3_EXP_UNDERWATER_CAUSTICS) != 0u
+            && q3.exp_sky_tint.a > 0.5
+            && q3.runtime.z > 0.05
+            && (q3.flags & Q3_FLAG_IS_WATER) == 0u
+            && cam_dist < 768.0
+        {
+            let c_fade = (1.0 - smoothstep(220.0, 768.0, cam_dist)) * clamp(pbr_input.N.y * 0.5 + 0.5, 0.15, 1.0);
+            let caust = q3_caustics(in.world_position.xz, time_sec) * c_fade * 0.28;
+            let tint = mix(vec3<f32>(0.35, 0.65, 0.75), max(q3.exp_water_fog.rgb * 1.8, vec3<f32>(0.25)), 0.5);
+            pbr_input.material.emissive = vec4<f32>(
+                pbr_input.material.emissive.rgb + tint * caust,
+                pbr_input.material.emissive.a,
+            );
+        }
+
+        if (exp_flags & Q3_EXP_IBL) != 0u {
+            ibl_w = q3_ibl_local_weight(pbr_input.lightmap_light, vcol.rgb);
+        }
+    }
+
     // Animated dual-normal reflective Fresnel water (`surfaceparm water`).
     if (q3.flags & Q3_FLAG_IS_WATER) != 0u {
         let water_quality = q3.runtime.z;
@@ -1360,58 +1357,44 @@ fn fragment(
         pbr_input.material.base_color.a = clamp(pbr_input.material.base_color.a + fresnel * 0.30, 0.0, 1.0);
         pbr_input.material.reflectance = vec3<f32>(clamp(0.70 + fresnel * 0.25, 0.0, 1.0));
     }
-}
 
-@if(Q3_VISUAL_LAB) {
-    // #189 Directional BSP lightgrid shading for characters, viewmodels & dynamic props.
-    if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && q3.exp_lg_ambient.a > 0.5 {
-        let lg_dir = normalize(q3.exp_lg_dir.xyz);
-        let ndl = clamp(dot(pbr_input.N, lg_dir) * 0.5 + 0.5, 0.0, 1.0);
-        let lg_diffuse = max(
-            q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * ndl,
-            vec3<f32>(0.045),
-        );
-        let half_v = normalize(lg_dir + pbr_input.V);
-        let spec_pow = mix(36.0, 8.0, pbr_input.material.perceptual_roughness);
-        let lg_spec = pow(clamp(dot(pbr_input.N, half_v), 0.0, 1.0), spec_pow) * (1.0 - pbr_input.material.perceptual_roughness) * 0.22;
-        pbr_input.material.base_color = vec4<f32>(
-            clamp(pbr_input.material.base_color.rgb * lg_diffuse, vec3<f32>(0.0), vec3<f32>(1.5)),
-            pbr_input.material.base_color.a,
-        );
-        pbr_input.material.emissive = vec4<f32>(
-            pbr_input.material.emissive.rgb + q3.exp_lg_directed.rgb * lg_spec,
-            pbr_input.material.emissive.a,
-        );
-    }
-}
+    if exp_flags != 0u {
+        // #189 Directional BSP lightgrid shading for characters, viewmodels & dynamic props.
+        if (exp_flags & Q3_EXP_DIR_LIGHTGRID) != 0u && q3.exp_lg_ambient.a > 0.5 {
+            let lg_dir = normalize(q3.exp_lg_dir.xyz);
+            let ndl = clamp(dot(pbr_input.N, lg_dir) * 0.5 + 0.5, 0.0, 1.0);
+            let lg_diffuse = max(
+                q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * ndl,
+                vec3<f32>(0.045),
+            );
+            let half_v = normalize(lg_dir + pbr_input.V);
+            let spec_pow = mix(36.0, 8.0, pbr_input.material.perceptual_roughness);
+            let lg_spec = pow(clamp(dot(pbr_input.N, half_v), 0.0, 1.0), spec_pow) * (1.0 - pbr_input.material.perceptual_roughness) * 0.22;
+            pbr_input.material.base_color = vec4<f32>(
+                clamp(pbr_input.material.base_color.rgb * lg_diffuse, vec3<f32>(0.0), vec3<f32>(1.5)),
+                pbr_input.material.base_color.a,
+            );
+            pbr_input.material.emissive = vec4<f32>(
+                pbr_input.material.emissive.rgb + q3.exp_lg_directed.rgb * lg_spec,
+                pbr_input.material.emissive.a,
+            );
+        }
 
-@if(Q3_VISUAL_LAB) {
-    // #188 Attenuate the (camera-global) sky environment probe by local baked light: metal
-    // props and glass in dark bunkers stop glowing, and the IBL metalness boost of baked-lit
-    // metal falls back to the safe non-IBL value (`0.3 / 0.85` of the boost) in the dark.
-    if (exp_flags & Q3_EXP_IBL) != 0u {
-        // Specular only: environment diffuse never reaches lightmapped surfaces (the lightmap
-        // wins in `apply_pbr_lighting`) and is already darkened by the lightgrid tint on models,
-        // while `diffuse_occlusion` would also dim `AmbientLight` (player readability).
-        pbr_input.specular_occlusion *= ibl_w;
-        if (q3.exp_info.z & Q3_META_BAKED_METAL) != 0u {
-            pbr_input.material.metallic *= mix(0.3 / 0.85, 1.0, ibl_w);
+        // #188 Attenuate the (camera-global) sky environment probe by local baked light: metal
+        // props and glass in dark bunkers stop glowing, and the IBL metalness boost of baked-lit
+        // metal falls back to the safe non-IBL value (`0.3 / 0.85` of the boost) in the dark.
+        if (exp_flags & Q3_EXP_IBL) != 0u {
+            // Specular only: environment diffuse never reaches lightmapped surfaces (the lightmap
+            // wins in `apply_pbr_lighting`) and is already darkened by the lightgrid tint on models,
+            // while `diffuse_occlusion` would also dim `AmbientLight` (player readability).
+            pbr_input.specular_occlusion *= ibl_w;
+            if (q3.exp_info.z & Q3_META_BAKED_METAL) != 0u {
+                pbr_input.material.metallic *= mix(0.3 / 0.85, 1.0, ibl_w);
+            }
         }
     }
-}
 
     let et_unit_light = q3.light_params.x * view.exposure;
-    var et_gamma_light = false;
-@if(Q3_CLASSIC_GAMMA) {
-    et_gamma_light = (q3.flags & Q3_FLAG_ET_GAMMA_LIGHT) != 0u;
-}
-    if base_is_gamma && !et_gamma_light {
-        pbr_input.material.base_color = vec4<f32>(
-            q3_srgb_decode(pbr_input.material.base_color.rgb),
-            pbr_input.material.base_color.a,
-        );
-        base_is_gamma = false;
-    }
     // `r_overBrightBits` (#285): ET shifts baked light down by `tr.overbrightBits` and scales the
     // display back up by `2^bits` (`R_SetColorMappings`), so lit surfaces saturate at `2^bits`
     // instead of 1. Non-baked surfaces (`identityLighting` = `1 / 2^bits`) are unchanged.
@@ -1512,9 +1495,9 @@ fn fragment(
     let straight_alpha = out.color.a;
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
-@if(!PREPASS_PIPELINE && Q3_FOG_VOLUMES) {
+@if(!PREPASS_PIPELINE) {
     // `RB_FogPass`: blend the volume's fog colour over the finished surface in display space.
-    if (q3.flags & Q3_FLAG_FOG_PASS) != 0u {
+    if (q3.flags & Q3_FLAG_FOG_PASS) != 0u && q3.fog_info.x > 0u {
         let eye_et = q3_bevy_to_et(view.world_position);
         let forward_et = q3_bevy_to_et(-normalize(view.world_from_view[2].xyz));
         let brush_fog = q3_brush_fog(pos_et, eye_et, forward_et);
@@ -1529,9 +1512,10 @@ fn fragment(
             );
         }
     }
+    if (q3.flags & Q3_FLAG_SDR_GRADING) != 0u {
+        out.color = q3_apply_sdr_grading(out.color, straight_alpha, pbr_input.material.flags);
+    }
 }
-@if(!PREPASS_PIPELINE && Q3_SDR_GRADING)
-    out.color = q3_apply_sdr_grading(out.color, straight_alpha, pbr_input.material.flags);
 
     return out;
 }
@@ -1549,18 +1533,18 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
     var color = pbr_bindings::material.base_color;
 @if(VERTEX_UVS_A) {
     var uv = in.uv;
-@if(Q3_TC_MOD) {
-    let base_ext = q3.stage_ext[0].modes.x;
+    if (q3.flags & Q3_FLAG_HAS_TC_MOD) != 0u {
+        let base_ext = q3.stage_ext[0].modes.x;
 @if(VERTEX_UVS_B) {
-    if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
-        uv = in.uv_b;
-    }
+        if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
+            uv = in.uv_b;
+        }
 }
-    if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
-        uv = q3_tcgen_vector(q3.stage_ext[0], q3_bevy_to_et(in.world_position.xyz));
+        if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
+            uv = q3_tcgen_vector(q3.stage_ext[0], q3_bevy_to_et(in.world_position.xyz));
+        }
+        uv = apply_q3_tcmod(uv, q3_stage_time());
     }
-    uv = apply_q3_tcmod(uv, q3_stage_time());
-}
     uv = (pbr_bindings::material.uv_transform * vec3<f32>(uv, 1.0)).xy;
     if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
         color = color * textureSampleBias(
@@ -1572,9 +1556,9 @@ fn q3_prepass_alpha_discard(in: VertexOutput) {
     }
 }
     var base_mod = q3.base_color_mod;
-@if(Q3_GPU_WAVES) {
-    base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], q3_stage_time());
-}
+    if q3.wave_funcs.x != 0u {
+        base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], q3_stage_time());
+    }
     var a = color.a * base_mod.a;
 @if(VERTEX_COLORS) {
     if (q3.flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {

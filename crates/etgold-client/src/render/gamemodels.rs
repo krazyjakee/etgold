@@ -132,11 +132,7 @@ pub struct MiscGameModel {
 /// Shared per-path LOD parts (built once per map).
 pub type LodParts = Arc<(Vec<Vec<(Handle<Mesh>, ModelMaterial)>>, Arc<Md3LodSet>)>;
 
-fn load_lod_parts(path: &str, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
-    let vfs = ctx.vfs?;
-    let set = Md3LodSet::load_from_vfs(vfs, path)
-        .map_err(|err| debug!(path, %err, "failed to load model"))
-        .ok()?;
+fn build_lod_parts(set: Arc<Md3LodSet>, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
     let parts: Vec<_> = set
         .lods
         .iter()
@@ -145,7 +141,15 @@ fn load_lod_parts(path: &str, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts>
     parts
         .first()
         .is_some_and(|p| !p.is_empty())
-        .then(|| Arc::new((parts, Arc::new(set))))
+        .then(|| Arc::new((parts, set)))
+}
+
+fn load_lod_parts(path: &str, ctx: &mut Q3ModelAssetCtx<'_>) -> Option<LodParts> {
+    let vfs = ctx.vfs?;
+    let set = Md3LodSet::load_from_vfs(vfs, path)
+        .map_err(|err| debug!(path, %err, "failed to load model"))
+        .ok()?;
+    build_lod_parts(Arc::new(set), ctx)
 }
 
 /// Spawn a (possibly multi-LOD) `.md3`/`.mdc` model root at `transform`; missing models get a
@@ -291,7 +295,11 @@ pub fn spawn_misc_gamemodels_system(
         settings: &settings,
         material_cache: Some(&mut *material_cache),
     };
-    let mut cache = HashMap::new();
+    let mut cache: HashMap<String, Option<LodParts>> = loaded_map
+        .prefetched_gamemodels
+        .iter()
+        .map(|(lower, set)| (lower.clone(), build_lod_parts(Arc::clone(set), &mut ctx)))
+        .collect();
     for spawn in &spawns {
         let transform = et_model_transform(spawn.origin, spawn.angles, spawn.scale);
         let lightgrid_tint = Some(lightgrid_et_tint(bsp, spawn.origin));

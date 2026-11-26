@@ -393,14 +393,17 @@ pub fn sky_faces_mesh(bsp: &BspMap, faces: &[usize]) -> Option<Mesh> {
     )
 }
 
-/// Farbox atlas of a map's sky, decoded by the background map load (#211) and consumed by
-/// [`spawn_map_sky_system`] instead of decoding the six faces on the main thread.
+/// Farbox atlas and decoded faces of a map's sky, decoded by the background map load (#211)
+/// and consumed by [`spawn_map_sky_system`] and Visual Lab IBL synthesis instead of decoding
+/// the six faces twice on the main thread.
 #[derive(Resource, Debug, Default)]
 pub struct PrefetchedSkyFarbox {
     /// `skyParms` farbox base the atlas was built from.
     pub base: String,
     /// 3×2 atlas (`None` when every face is missing).
     pub atlas: Option<RgbaImage>,
+    /// Individual faces in [`SKYBOX_SUFFIXES`] order for Visual Lab IBL probe synthesis.
+    pub faces: Option<[Option<RgbaImage>; 6]>,
 }
 
 /// Decodes the farbox atlas and cloud-layer textures of `bsp`'s sky shader (worker side of
@@ -424,8 +427,18 @@ pub fn prefetch_sky_farbox(
         }
     }
     let base = def.sky_parms.as_ref()?.farbox.clone()?;
-    let atlas = load_farbox(vfs, &base);
-    Some(PrefetchedSkyFarbox { base, atlas })
+    let paths = skybox_face_paths(&base);
+    let faces: [Option<RgbaImage>; 6] =
+        std::array::from_fn(|i| decode_rgba_from_vfs(vfs, &paths[i]));
+    if faces.iter().all(Option::is_none) {
+        tracing::debug!(skybox = %base, suffixes = ?SKYBOX_SUFFIXES, "sky box images missing");
+    }
+    let atlas = build_farbox_atlas(&faces);
+    Some(PrefetchedSkyFarbox {
+        base,
+        atlas,
+        faces: Some(faces),
+    })
 }
 
 /// Visible cloud-dome stages of a sky shader (texture stages, in draw order).

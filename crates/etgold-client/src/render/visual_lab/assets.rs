@@ -22,7 +22,7 @@ use crate::render::coords::et_to_bevy_normal;
 use crate::render::fog::GlobalFogState;
 use crate::render::lighting::{f32_to_f16_bits, find_map_sun_light};
 use crate::render::presets::RenderSettings;
-use crate::render::sky::{SkyPortalState, select_sky_shader};
+use crate::render::sky::{PrefetchedSkyFarbox, SkyPortalState, select_sky_shader};
 use crate::vfx::{SkyCeilingMap, WeatherConfig, WeatherKind};
 
 /// Projected patch vertex budget ceiling for adaptive Bezier tessellation (`#199`).
@@ -531,6 +531,7 @@ pub fn refresh_visual_lab_map_assets_system(
     portal_state: Res<SkyPortalState>,
     weather: Option<Res<WeatherConfig>>,
     ceiling: Option<Res<SkyCeilingMap>>,
+    mut prefetched_sky: Option<ResMut<PrefetchedSkyFarbox>>,
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
     mut images: ResMut<Assets<Image>>,
@@ -659,6 +660,7 @@ pub fn refresh_visual_lab_map_assets_system(
             bsp,
             vfs_res.as_deref(),
             sky_def.as_ref(),
+            prefetched_sky.as_deref_mut(),
             &fog_state,
             &mut images,
             &mut runtime,
@@ -703,6 +705,7 @@ fn synthesize_sky_probe(
     bsp: &BspMap,
     vfs_res: Option<&MapVfsResource>,
     sky_def: Option<&etgold_shader::ShaderDef>,
+    prefetched_sky: Option<&mut PrefetchedSkyFarbox>,
     fog_state: &GlobalFogState,
     images: &mut Assets<Image>,
     runtime: &mut VisualLabRuntimeAssets,
@@ -710,13 +713,27 @@ fn synthesize_sky_probe(
     let has_sun = runtime.has_sun;
     let sun_dir_bevy = runtime.sun_dir_bevy;
     let sun_color_linear = runtime.sun_color_linear;
-    let farbox_result = vfs_res.and_then(|res| {
-        let base = sky_def?.sky_parms.as_ref()?.farbox.as_deref()?;
-        let paths = skybox_face_paths(base);
-        let faces: [Option<RgbaImage>; 6] =
-            std::array::from_fn(|i| decode_rgba_from_vfs(&res.vfs, &paths[i]));
-        build_sky_ibl_cubemap_from_farbox(&faces, has_sun.then_some(sun_dir_bevy), sun_color_linear)
-    });
+    let farbox_result = sky_def
+        .and_then(|d| d.sky_parms.as_ref()?.farbox.as_deref())
+        .and_then(|base| {
+            // Reuse the faces already decoded on the background map-load worker when available.
+            let faces = match prefetched_sky {
+                Some(pre) if pre.base == base => pre.faces.take(),
+                _ => None,
+            }
+            .or_else(|| {
+                let res = vfs_res?;
+                let paths = skybox_face_paths(base);
+                Some(std::array::from_fn(|i| {
+                    decode_rgba_from_vfs(&res.vfs, &paths[i])
+                }))
+            })?;
+            build_sky_ibl_cubemap_from_farbox(
+                &faces,
+                has_sun.then_some(sun_dir_bevy),
+                sun_color_linear,
+            )
+        });
 
     if let Some((cubemap, sky_tint, horizon_tint)) = farbox_result {
         runtime.ibl_cubemap = Some(images.add(cubemap));
