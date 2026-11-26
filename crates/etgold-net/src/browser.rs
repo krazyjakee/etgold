@@ -139,15 +139,27 @@ impl Default for BrowserConfig {
 /// Register `sv_master1..5`, `com_masterServer`, `cl_maxPing` and `net_enabled` with
 /// ET:Legacy defaults (existing values are kept).
 pub fn register_browser_cvars(cvars: &mut CvarRegistry) -> Result<(), CvarError> {
-    cvars.register(COM_MASTERSERVER, MASTER_SERVER_NAME, CvarFlags::INIT)?;
+    cvars.register(
+        COM_MASTERSERVER,
+        MASTER_SERVER_NAME,
+        CvarFlags::INIT | CvarFlags::PROTECTED,
+    )?;
     let master = cvars
         .get_str(COM_MASTERSERVER)
         .unwrap_or(MASTER_SERVER_NAME)
         .to_owned();
     cvars.register("sv_master1", ID_MASTER_SERVER_NAME, CvarFlags::PROTECTED)?;
-    cvars.register("sv_master2", &master, CvarFlags::INIT)?;
+    cvars.register(
+        "sv_master2",
+        &master,
+        CvarFlags::INIT | CvarFlags::PROTECTED,
+    )?;
     for i in 3..=MAX_MASTER_SERVERS {
-        cvars.register(&format!("sv_master{i}"), "", CvarFlags::ARCHIVE)?;
+        cvars.register(
+            &format!("sv_master{i}"),
+            "",
+            CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+        )?;
     }
     cvars.register(
         CL_MAXPING,
@@ -1743,6 +1755,17 @@ mod tests {
     fn config_from_cvars() {
         let mut cvars = CvarRegistry::new();
         register_browser_cvars(&mut cvars).unwrap();
+        for i in 1..=MAX_MASTER_SERVERS {
+            let name = format!("sv_master{i}");
+            assert!(
+                cvars
+                    .get(&name)
+                    .unwrap()
+                    .flags()
+                    .contains(CvarFlags::PROTECTED),
+                "{name} must be PROTECTED"
+            );
+        }
         let cfg = BrowserConfig::from_cvars(&cvars);
         assert_eq!(
             cfg.masters,

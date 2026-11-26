@@ -20,6 +20,7 @@ const MDM_HEADER_SIZE: usize = 100;
 const MDM_SURFACE_HEADER_SIZE: usize = 176;
 const MDM_TAG_HEADER_SIZE: usize = 128;
 const MDM_TRIANGLE_SIZE: usize = 12;
+const MDM_VERTEX_HEADER_SIZE: usize = 24;
 const MDM_WEIGHT_SIZE: usize = 20;
 const MAX_WEIGHTS_PER_VERTEX: usize = 64;
 
@@ -226,6 +227,13 @@ impl MdmModel {
         let ofs_surfaces = checked_offset(0, ofs_surfaces_raw, ofs_end, "mdm.ofs_surfaces")?;
         let ofs_tags = checked_offset(0, ofs_tags_raw, ofs_end, "mdm.ofs_tags")?;
 
+        checked_span(
+            ofs_surfaces,
+            num_surfaces,
+            MDM_SURFACE_HEADER_SIZE,
+            ofs_end,
+            "mdm.surfaces",
+        )?;
         let mut surfaces = Vec::with_capacity(num_surfaces);
         let mut surf_start = ofs_surfaces;
         for _ in 0..num_surfaces {
@@ -234,6 +242,7 @@ impl MdmModel {
             surf_start = next_offset;
         }
 
+        checked_span(ofs_tags, num_tags, MDM_TAG_HEADER_SIZE, ofs_end, "mdm.tags")?;
         let mut tags = Vec::with_capacity(num_tags);
         let mut tag_start = ofs_tags;
         for _ in 0..num_tags {
@@ -633,6 +642,13 @@ fn parse_mdm_surface(
 
     // Variable-length vertices within [ofs_verts..surf_end], flattened into one contiguous weights Vec
     let ofs_verts = checked_offset(surf_start, ofs_verts_rel, surf_end, "mdm.surface.ofs_verts")?;
+    checked_span(
+        ofs_verts,
+        num_verts,
+        MDM_VERTEX_HEADER_SIZE,
+        surf_end,
+        "mdm.surface.verts",
+    )?;
     let mut vert_reader = BinReader::at(&bytes[..surf_end], ofs_verts, "mdm.surface.verts")?;
     let mut vertices = Vec::with_capacity(num_verts);
     let mut weights = Vec::with_capacity(num_verts);
@@ -836,4 +852,29 @@ fn parse_mdm_tag(
         },
         tag_end,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forged_mdm_header(num_surfaces: i32, num_tags: i32) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(MDM_HEADER_SIZE);
+        bytes.extend_from_slice(MDM_MAGIC);
+        bytes.extend_from_slice(&MDM_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; MAX_QPATH]);
+        bytes.extend_from_slice(&1.0f32.to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        for field in [num_surfaces, 100, num_tags, 100, 100] {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        assert_eq!(bytes.len(), MDM_HEADER_SIZE);
+        bytes
+    }
+
+    #[test]
+    fn rejects_forged_counts_without_allocating() {
+        assert!(MdmModel::from_bytes(&forged_mdm_header(i32::MAX, 0)).is_err());
+        assert!(MdmModel::from_bytes(&forged_mdm_header(0, i32::MAX)).is_err());
+    }
 }

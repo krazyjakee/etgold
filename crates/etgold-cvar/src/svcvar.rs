@@ -6,7 +6,7 @@
 //! frame the client forces each listed cvar back into range; the user's original values are
 //! backed up the first time a cvar is restricted and restored on disconnect.
 
-use crate::{CvarError, CvarRegistry, InfoString};
+use crate::{CvarError, CvarFlags, CvarRegistry, InfoString};
 
 /// Maximum number of rules (`MAX_SVCVARS`).
 pub const MAX_SVCVARS: usize = 128;
@@ -134,8 +134,13 @@ fn fmt_float(v: f32) -> String {
 
 impl SvCvarRule {
     /// Parses a `V<n>` value: `<mode> <cvar> <val1> [val2]` (space separated, `strtok`).
+    ///
+    /// Rules containing console command separators or quotes (`;`, `"`, `\r`, `\n`) are rejected.
     #[must_use]
     pub fn parse(spec: &str) -> Option<Self> {
+        if spec.contains([';', '"', '\r', '\n']) {
+            return None;
+        }
         let mut tokens = spec.split(' ').filter(|t| !t.is_empty());
         let mode = SvCvarMode::from_i32(c_atoi(tokens.next()?))?;
         let name = tokens.next()?.to_owned();
@@ -313,9 +318,20 @@ impl SvCvarEnforcer {
     /// `CG_ProcessCvars`: forces every restricted cvar into range (`Cvar_SetSafe`). Returns the
     /// writes made.
     pub fn apply(&self, cvars: &mut CvarRegistry) -> Vec<(String, String)> {
+        let blocked = CvarFlags::PROTECTED | CvarFlags::ROM | CvarFlags::INIT;
         let writes = self.violations(cvars);
         let mut applied = Vec::with_capacity(writes.len());
         for (name, value) in writes {
+            if cvars
+                .get(&name)
+                .is_some_and(|c| c.flags().intersects(blocked))
+            {
+                tracing::warn!(
+                    cvar = %name,
+                    "sv_cvar restriction refused on protected/rom/init cvar"
+                );
+                continue;
+            }
             match cvars.set_safe(&name, &value) {
                 Ok(_) => applied.push((name, value)),
                 Err(err) => tracing::warn!(cvar = %name, %err, "sv_cvar restriction refused"),
@@ -327,11 +343,18 @@ impl SvCvarEnforcer {
     /// `CG_RestoreProfile`: restores the user's values, then forgets all rules and backups.
     /// Returns the restored `(cvar, value)` pairs.
     pub fn restore(&mut self, cvars: &mut CvarRegistry) -> Vec<(String, String)> {
+        let blocked = CvarFlags::PROTECTED | CvarFlags::ROM | CvarFlags::INIT;
         let mut restored = Vec::new();
         for (name, value) in self.backups.drain(..) {
             let Some(value) = value else {
                 continue;
             };
+            if cvars
+                .get(&name)
+                .is_some_and(|c| c.flags().intersects(blocked))
+            {
+                continue;
+            }
             let result: Result<_, CvarError> = cvars.set_safe(&name, &value).map(|_| ());
             if result.is_ok() {
                 restored.push((name, value));
@@ -346,7 +369,6 @@ impl SvCvarEnforcer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CvarFlags;
 
     fn rule(spec: &str) -> SvCvarRule {
         SvCvarRule::parse(spec).unwrap()
@@ -464,5 +486,54 @@ mod tests {
         assert!((c_atof(".25") - 0.25).abs() < f32::EPSILON);
         assert!(c_atof("abc").abs() < f32::EPSILON);
         assert!((c_atof("2e2") - 200.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn rejects_command_injection_characters_in_rules() {
+        for bad in [
+            "0 cg_fov;quit 90",
+            "0 cg_fov 90;quit",
+            "5 rate 15000 25000;quit",
+            "0 cg_fov\nquit 90",
+            "0 cg_fov 90\nquit",
+            "0 cg_fov 90\rquit",
+            "5 rate 15000\r\n 25000",
+        ] {
+            assert_eq!(SvCvarRule::parse(bad), None, "{bad:?}");
+        }
+
+        let rules = parse_sv_cvars("\\N\\2\\V0\\0 cg_fov 90\\V1\\0 cl_maxpackets 60\nquit");
+        assert_eq!(rules, vec![rule("0 cg_fov 90")]);
+    }
+
+    #[test]
+    fn enforcer_refuses_rom_init_and_protected_cvars() {
+        let mut cvars = CvarRegistry::new();
+        cvars
+            .register("version", "ET 2.60b", CvarFlags::ROM)
+            .unwrap();
+        cvars
+            .register("net_qport", "1234", CvarFlags::INIT)
+            .unwrap();
+        cvars
+            .register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO)
+            .unwrap();
+        cvars
+            .register("cl_guid", "GUID", CvarFlags::PROTECTED)
+            .unwrap();
+        cvars.register("cg_fov", "110", CvarFlags::ARCHIVE).unwrap();
+
+        let mut sv = SvCvarEnforcer::new();
+        let cs = concat!(
+            r"\N\5\V0\0 version 0\V1\0 net_qport 0",
+            r"\V2\0 fs_game evil\V3\0 cl_guid X\V4\0 cg_fov 90",
+        );
+        sv.update(cs, &cvars);
+        let applied = sv.apply(&mut cvars);
+        assert_eq!(applied, vec![("cg_fov".to_owned(), "90".to_owned())]);
+        assert_eq!(cvars.get_str("version"), Some("ET 2.60b"));
+        assert_eq!(cvars.get_str("net_qport"), Some("1234"));
+        assert_eq!(cvars.get_str("fs_game"), Some("etmain"));
+        assert_eq!(cvars.get_str("cl_guid"), Some("GUID"));
     }
 }

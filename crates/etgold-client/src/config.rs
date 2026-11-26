@@ -191,11 +191,16 @@ fn valid_game_dir(game: &str) -> bool {
     !game.is_empty() && !game.contains(['/', '\\']) && etgold_vfs::normalize_vfs_path(game).is_ok()
 }
 
-/// Quotes a command-line word for a console line when it would not survive tokenizing.
+/// Quotes a command-line word for a console line when it would not survive tokenizing,
+/// stripping embedded quotes and line breaks so a single argument cannot inject extra commands.
 #[must_use]
 pub fn quote_arg(arg: &str) -> String {
     if arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || c == ';' || c == '"') {
-        format!("\"{}\"", arg.replace('"', ""))
+        let clean: String = arg
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\r' | '\n'))
+            .collect();
+        format!("\"{clean}\"")
     } else {
         arg.to_owned()
     }
@@ -865,7 +870,8 @@ fn config_startup_system(
     {
         if state.is_loaded() {
             let old_dir = mounted.home_path.join(&mounted.fs_game);
-            let text = config_text(&cvars.0, &binds, false);
+            let restored = cvars_without_server_overrides(&cvars.0, sysinfo.as_deref());
+            let text = config_text(restored.as_ref().unwrap_or(&cvars.0), &binds, false);
             let rel = state.config_rel_path();
             if let Err(err) = write_file_in(&old_dir, &rel, &text) {
                 warn!("Couldn't write {rel}: {err}");
@@ -920,11 +926,36 @@ fn config_startup_system(
     }
 }
 
+/// Returns a copy of `cvars` with any server-forced `sv_cvar` values reverted to the user's
+/// backed-up values, or `None` when no `sv_cvar` backups are active.
+fn cvars_without_server_overrides(
+    cvars: &CvarRegistry,
+    sysinfo: Option<&SystemInfoState>,
+) -> Option<CvarRegistry> {
+    let backups = sysinfo?.sv_cvars.backups();
+    if backups.is_empty() {
+        return None;
+    }
+    let mut snapshot = cvars.clone();
+    for (name, original) in backups {
+        match original {
+            Some(value) => {
+                let _ = snapshot.set_safe(name, value);
+            }
+            None => {
+                let _ = snapshot.remove(name);
+            }
+        }
+    }
+    Some(snapshot)
+}
+
 fn persist_config_system(
     time: Res<Time>,
     mut state: ResMut<ConfigState>,
     cvars: Res<CvarStore>,
     binds: Res<KeyBindTable>,
+    sysinfo: Option<Res<SystemInfoState>>,
 ) {
     if !state.is_loaded() {
         return;
@@ -939,7 +970,8 @@ fn persist_config_system(
     state.write_now = false;
     state.dirty = false;
     state.next_write_check = now + WRITE_INTERVAL_SECS;
-    state.write_if_changed(&cvars.0, &binds);
+    let restored = cvars_without_server_overrides(&cvars.0, sysinfo.as_deref());
+    state.write_if_changed(restored.as_ref().unwrap_or(&cvars.0), &binds);
 }
 
 /// Console profile commands that act on the live session ([`run_profile_command`]).
@@ -997,13 +1029,19 @@ fn profile_command_system(
 fn write_config_on_exit_system(
     mut exits: MessageReader<AppExit>,
     mut state: ResMut<ConfigState>,
-    cvars: Res<CvarStore>,
+    mut cvars: ResMut<CvarStore>,
     binds: Res<KeyBindTable>,
+    mut sysinfo: Option<ResMut<SystemInfoState>>,
 ) {
     if exits.is_empty() {
         return;
     }
     exits.clear();
+    if let Some(sysinfo) = sysinfo.as_deref_mut()
+        && !sysinfo.sv_cvars.backups().is_empty()
+    {
+        sysinfo.sv_cvars.restore(&mut cvars.0);
+    }
     if state.is_loaded() {
         state.write_if_changed(&cvars.0, &binds);
     }
@@ -1680,6 +1718,66 @@ mod tests {
         assert!(!dir.join(profile::PID_FILE).exists());
         let written = std::fs::read_to_string(dir.join(CONFIG_NAME)).unwrap();
         assert!(written.contains("seta cg_fov \"123\""));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn quote_arg_strips_newlines_and_quotes() {
+        assert_eq!(quote_arg("plain"), "plain");
+        assert_eq!(quote_arg("a b"), "\"a b\"");
+        assert_eq!(quote_arg("foo\nquit"), "\"fooquit\"");
+        assert_eq!(quote_arg("foo\r\nquit"), "\"fooquit\"");
+        assert_eq!(quote_arg("a \"b\"\r\n; quit"), "\"a b; quit\"");
+        let parsed = CmdArgs::tokenize(&format!("set name {}", quote_arg("ET\r\nquit")));
+        assert_eq!(parsed.tokens(), ["set", "name", "ETquit"]);
+    }
+
+    #[test]
+    fn server_forced_sv_cvars_are_not_persisted_on_save_or_exit() {
+        let home = temp_home("svcvar_persist");
+        let startup = StartupCommands::default();
+        let mut client = Client::launch(&home, &startup, "");
+        let dir = client.state.profile().unwrap().dir.clone();
+
+        client.cvars.set("cg_fov", "110").unwrap();
+        let mut sysinfo = SystemInfoState::default();
+        sysinfo.sv_cvars.update(r"\N\1\V0\0 cg_fov 90", &client.cvars);
+        sysinfo.sv_cvars.apply(&mut client.cvars);
+        assert_eq!(client.cvars.get_str("cg_fov"), Some("90"));
+
+        // Periodic persistence must keep the user's original value, not the server-forced one.
+        let snapshot = cvars_without_server_overrides(&client.cvars, Some(&sysinfo))
+            .expect("active sv_cvar backups produce a restored snapshot");
+        assert_eq!(snapshot.get_str("cg_fov"), Some("110"));
+        assert!(client.state.write_if_changed(&snapshot, &client.binds));
+        let written = std::fs::read_to_string(dir.join(CONFIG_NAME)).unwrap();
+        assert!(written.contains("seta cg_fov \"110\""), "{written}");
+        assert!(!written.contains("seta cg_fov \"90\""), "{written}");
+
+        // Exit system restores live cvars before persisting `etconfig.cfg`.
+        let mut app = App::new();
+        app.add_message::<AppExit>()
+            .insert_resource(client.state)
+            .insert_resource(CvarStore(client.cvars))
+            .insert_resource(client.binds)
+            .insert_resource(sysinfo)
+            .add_systems(Last, write_config_on_exit_system);
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<CvarStore>().0.get_str("cg_fov"),
+            Some("110")
+        );
+        let written_on_exit = std::fs::read_to_string(dir.join(CONFIG_NAME)).unwrap();
+        assert!(
+            written_on_exit.contains("seta cg_fov \"110\""),
+            "{written_on_exit}"
+        );
+        assert!(
+            !written_on_exit.contains("seta cg_fov \"90\""),
+            "{written_on_exit}"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 }

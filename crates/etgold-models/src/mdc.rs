@@ -30,6 +30,8 @@ pub const MDC_TAG_ANGLE_SCALE: f32 = 360.0 / 32700.0;
 pub const MDC_MAX_OFS: f32 = 127.0;
 /// Compressed offset scale in world units (`MDC_DIST_SCALE`).
 pub const MDC_DIST_SCALE: f32 = 0.05;
+/// Maximum total expanded vertices permitted when decompressing an `.mdc` into an `.md3`.
+pub const MAX_EXPANDED_MDC_VERTS: usize = 2_000_000;
 
 const MDC_HEADER_SIZE: usize = 112;
 const MDC_SURFACE_HEADER_SIZE: usize = 124;
@@ -310,8 +312,15 @@ impl MdcModel {
             tags.push(MdcTag { xyz, angles });
         }
 
-        let mut surfaces = Vec::with_capacity(num_surfaces);
         let mut surf_start = checked_offset(0, ofs_surfaces_raw, ofs_end, "mdc.ofs_surfaces")?;
+        checked_span(
+            surf_start,
+            num_surfaces,
+            MDC_SURFACE_HEADER_SIZE,
+            ofs_end,
+            "mdc.surfaces",
+        )?;
+        let mut surfaces = Vec::with_capacity(num_surfaces);
         for _ in 0..num_surfaces {
             let (surface, next) = parse_mdc_surface(bytes, surf_start, ofs_end, num_frames)?;
             surfaces.push(surface);
@@ -499,11 +508,20 @@ impl MdcModel {
 
     /// Decompress into an [`Md3Model`] (positions re-quantized to `1/64`, error `<= 1/128`;
     /// normals re-encoded to `.md3` lat/long) so the shared `.md3` render path can be used.
-    #[must_use]
-    pub fn to_md3(&self) -> Md3Model {
+    ///
+    /// Rejects crafted models whose expanded vertex count overflows or exceeds
+    /// [`MAX_EXPANDED_MDC_VERTS`].
+    pub fn try_to_md3(&self) -> Result<Md3Model, ModelError> {
         let num_frames = self.frames.len();
         let num_tags = self.tag_names.len();
-        let mut tag_poses = Vec::with_capacity(num_frames * num_tags);
+        let total_tags = num_frames
+            .checked_mul(num_tags)
+            .filter(|&n| n <= MAX_EXPANDED_MDC_VERTS)
+            .ok_or(ModelError::InvalidCount {
+                context: "mdc.to_md3.tags",
+                count: i32::MAX,
+            })?;
+        let mut tag_poses = Vec::with_capacity(total_tags);
         for frame in 0..num_frames {
             for idx in 0..num_tags {
                 let pose = self
@@ -515,61 +533,72 @@ impl MdcModel {
         }
         let anorm_lut = mdc_anormal_encoded_lut();
         const INV_MD3_XYZ_SCALE: f32 = 1.0 / MD3_XYZ_SCALE;
-        let surfaces = self
-            .surfaces
-            .iter()
-            .map(|s| {
-                let frames = s.num_frames();
-                let mut vertices = Vec::with_capacity(frames * s.num_verts);
-                for f in 0..frames {
-                    let Some((base_verts, comp_verts)) = s.frame_slices(f) else {
-                        vertices.resize(
-                            vertices.len() + s.num_verts,
-                            Md3Vertex {
-                                xyz: [0; 3],
-                                normal_encoded: 0,
-                            },
-                        );
-                        continue;
-                    };
-                    match comp_verts {
-                        None => {
-                            vertices.extend_from_slice(base_verts);
-                        }
-                        Some(comp) => {
-                            for (bv, &packed) in base_verts.iter().zip(comp) {
-                                let dx = (((packed & 255) as f32) - MDC_MAX_OFS) * MDC_DIST_SCALE;
-                                let dy =
-                                    ((((packed >> 8) & 255) as f32) - MDC_MAX_OFS) * MDC_DIST_SCALE;
-                                let dz = ((((packed >> 16) & 255) as f32) - MDC_MAX_OFS)
-                                    * MDC_DIST_SCALE;
-                                let q = |base: i16, ofs: f32| {
-                                    (f32::from(base) + ofs * INV_MD3_XYZ_SCALE)
-                                        .round()
-                                        .clamp(-32768.0, 32767.0)
-                                        as i16
-                                };
-                                vertices.push(Md3Vertex {
-                                    xyz: [q(bv.xyz[0], dx), q(bv.xyz[1], dy), q(bv.xyz[2], dz)],
-                                    normal_encoded: anorm_lut[(packed >> 24) as usize],
-                                });
-                            }
+        let mut total_expanded_verts = 0usize;
+        let mut surfaces = Vec::with_capacity(self.surfaces.len());
+        for s in &self.surfaces {
+            let frames = s.num_frames();
+            let surface_verts =
+                frames
+                    .checked_mul(s.num_verts)
+                    .ok_or(ModelError::InvalidCount {
+                        context: "mdc.to_md3.vertices",
+                        count: i32::MAX,
+                    })?;
+            total_expanded_verts = total_expanded_verts
+                .checked_add(surface_verts)
+                .filter(|&n| n <= MAX_EXPANDED_MDC_VERTS)
+                .ok_or_else(|| ModelError::InvalidCount {
+                    context: "mdc.to_md3.vertices",
+                    count: i32::try_from(surface_verts).unwrap_or(i32::MAX),
+                })?;
+            let mut vertices = Vec::with_capacity(surface_verts);
+            for f in 0..frames {
+                let Some((base_verts, comp_verts)) = s.frame_slices(f) else {
+                    vertices.resize(
+                        vertices.len() + s.num_verts,
+                        Md3Vertex {
+                            xyz: [0; 3],
+                            normal_encoded: 0,
+                        },
+                    );
+                    continue;
+                };
+                match comp_verts {
+                    None => {
+                        vertices.extend_from_slice(base_verts);
+                    }
+                    Some(comp) => {
+                        for (bv, &packed) in base_verts.iter().zip(comp) {
+                            let dx = (((packed & 255) as f32) - MDC_MAX_OFS) * MDC_DIST_SCALE;
+                            let dy =
+                                ((((packed >> 8) & 255) as f32) - MDC_MAX_OFS) * MDC_DIST_SCALE;
+                            let dz =
+                                ((((packed >> 16) & 255) as f32) - MDC_MAX_OFS) * MDC_DIST_SCALE;
+                            let q = |base: i16, ofs: f32| {
+                                (f32::from(base) + ofs * INV_MD3_XYZ_SCALE)
+                                    .round()
+                                    .clamp(-32768.0, 32767.0) as i16
+                            };
+                            vertices.push(Md3Vertex {
+                                xyz: [q(bv.xyz[0], dx), q(bv.xyz[1], dy), q(bv.xyz[2], dz)],
+                                normal_encoded: anorm_lut[(packed >> 24) as usize],
+                            });
                         }
                     }
                 }
-                Md3Surface {
-                    name: s.name.clone(),
-                    flags: s.flags,
-                    num_frames: frames,
-                    num_verts: s.num_verts,
-                    shaders: s.shaders.clone(),
-                    triangles: s.triangles.clone(),
-                    uvs: s.uvs.clone(),
-                    vertices,
-                }
-            })
-            .collect();
-        Md3Model {
+            }
+            surfaces.push(Md3Surface {
+                name: s.name.clone(),
+                flags: s.flags,
+                num_frames: frames,
+                num_verts: s.num_verts,
+                shaders: s.shaders.clone(),
+                triangles: s.triangles.clone(),
+                uvs: s.uvs.clone(),
+                vertices,
+            });
+        }
+        Ok(Md3Model {
             name: self.name.clone(),
             flags: self.flags,
             num_tags,
@@ -577,7 +606,26 @@ impl MdcModel {
             tag_names: self.tag_names.clone(),
             tag_poses,
             surfaces,
-        }
+        })
+    }
+
+    /// Decompress into an [`Md3Model`] (positions re-quantized to `1/64`, error `<= 1/128`;
+    /// normals re-encoded to `.md3` lat/long) so the shared `.md3` render path can be used.
+    ///
+    /// Prefer [`Self::try_to_md3`] on untrusted inputs; if the expanded vertex budget
+    /// ([`MAX_EXPANDED_MDC_VERTS`]) would be exceeded, this returns a model with empty surfaces
+    /// rather than allocating unbounded memory.
+    #[must_use]
+    pub fn to_md3(&self) -> Md3Model {
+        self.try_to_md3().unwrap_or_else(|_| Md3Model {
+            name: self.name.clone(),
+            flags: self.flags,
+            num_tags: 0,
+            frames: self.frames.clone(),
+            tag_names: Vec::new(),
+            tag_poses: Vec::new(),
+            surfaces: Vec::new(),
+        })
     }
 }
 
@@ -951,5 +999,27 @@ mod tests {
             MdcModel::from_bytes(&bad_magic),
             Err(ModelError::InvalidMagic { .. })
         ));
+    }
+
+    #[test]
+    fn rejects_forged_surface_count_and_excessive_md3_expansion() {
+        // Forged num_surfaces = i32::MAX must fail before allocating.
+        let mut forged = build_mdc(1);
+        // Header offset 84 = num_surfaces (ident 4 + ver 4 + name 64 + flags 4 + frames 4 + tags 4)
+        forged[84..88].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert!(MdcModel::from_bytes(&forged).is_err());
+
+        // Expanding a surface past MAX_EXPANDED_MDC_VERTS returns Err instead of OOMing.
+        let mut model = MdcModel::from_bytes(&build_mdc(1)).unwrap();
+        let surf = &mut model.surfaces[0];
+        surf.num_verts = 5_000;
+        // 500 * 5_000 = 2_500_000 > MAX_EXPANDED_MDC_VERTS
+        surf.frame_base_frames = vec![0u16; 500];
+        surf.frame_comp_frames = vec![None; 500];
+        assert!(matches!(
+            model.try_to_md3(),
+            Err(ModelError::InvalidCount { .. })
+        ));
+        assert!(model.to_md3().surfaces.is_empty());
     }
 }

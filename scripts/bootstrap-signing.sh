@@ -45,14 +45,17 @@ fastlane run cert \
 
 RAW_P12="$(ls -t "$WORK"/*.p12 | head -1)"
 openssl pkcs12 -in "$RAW_P12" -nodes -passin pass: -out "$WORK/developer_id.pem" 2>/dev/null
-openssl pkcs12 -export -in "$WORK/developer_id.pem" -out "$WORK/developer_id.p12" \
-  -passout pass:"$CERT_PW" -name "developer_id"
+CERT_PW="$CERT_PW" openssl pkcs12 -export -in "$WORK/developer_id.pem" -out "$WORK/developer_id.p12" \
+  -passout env:CERT_PW -name "developer_id"
 rm -f "$RAW_P12" "$WORK/developer_id.pem"
 
 b64() { base64 < "$1" | tr -d '\n'; }
 
 if command -v gh >/dev/null 2>&1 && [[ -z "${ETGOLD_DRY_RUN:-}" ]]; then
-  set_secret() { echo "    - $1"; gh secret set "$1" --repo "$REPO" --body "$2" >/dev/null; }
+  set_secret() {
+    echo "    - $1"
+    printf '%s' "$2" | gh secret set "$1" --repo "$REPO" >/dev/null
+  }
   echo "==> Setting secrets on $REPO via gh"
   set_secret ASC_KEY_ID            "$ASC_KEY_ID"
   set_secret ASC_ISSUER_ID         "$ASC_ISSUER_ID"

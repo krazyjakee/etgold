@@ -25,8 +25,12 @@ pub const MOTD_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Registers `com_motd`, `com_motdServer` and `com_motdString`.
 pub fn register_motd_cvars(reg: &mut CvarRegistry) {
-    let _ = reg.register("com_motd", "1", CvarFlags::ARCHIVE);
-    let _ = reg.register("com_motdServer", MOTD_SERVER_NAME, CvarFlags::ARCHIVE);
+    let _ = reg.register("com_motd", "1", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+    let _ = reg.register(
+        "com_motdServer",
+        MOTD_SERVER_NAME,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
     let _ = reg.register("com_motdString", "", CvarFlags::ROM);
 }
 

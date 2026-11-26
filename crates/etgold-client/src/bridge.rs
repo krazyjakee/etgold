@@ -314,7 +314,7 @@ pub fn register_cgame_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register(
         "cl_wwwDownload",
         "1",
-        CvarFlags::ARCHIVE | CvarFlags::USERINFO,
+        CvarFlags::ARCHIVE | CvarFlags::USERINFO | CvarFlags::PROTECTED,
     );
 }
 

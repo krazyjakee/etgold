@@ -86,7 +86,7 @@ fn register_net_features_system(
     }
     let reg = &mut cvars.0;
     // `cl_demo.c` / `cl_cvars.c`.
-    let _ = reg.register("cl_autorecord", "0", CvarFlags::TEMP);
+    let _ = reg.register("cl_autorecord", "0", CvarFlags::TEMP | CvarFlags::PROTECTED);
     let _ = reg.register("cl_demorecording", "0", CvarFlags::ROM);
     let _ = reg.register("cl_demofilename", "", CvarFlags::ROM);
     let _ = reg.register("cl_demooffset", "0", CvarFlags::ROM);

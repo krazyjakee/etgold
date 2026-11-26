@@ -881,14 +881,30 @@ impl Plugin for EtIrcPlugin {
 
 /// Registers the `irc_*` cvars.
 pub fn register_irc_cvars(reg: &mut CvarRegistry) {
-    let _ = reg.register("irc_server", DEFAULT_SERVER, CvarFlags::ARCHIVE);
-    let _ = reg.register("irc_port", &DEFAULT_PORT.to_string(), CvarFlags::ARCHIVE);
-    let _ = reg.register("irc_channel", DEFAULT_CHANNEL, CvarFlags::ARCHIVE);
-    let _ = reg.register("irc_nickname", DEFAULT_NICKNAME, CvarFlags::ARCHIVE);
-    let _ = reg.register("irc_mode", "0", CvarFlags::ARCHIVE);
+    let _ = reg.register(
+        "irc_server",
+        DEFAULT_SERVER,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
+    let _ = reg.register(
+        "irc_port",
+        &DEFAULT_PORT.to_string(),
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
+    let _ = reg.register(
+        "irc_channel",
+        DEFAULT_CHANNEL,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
+    let _ = reg.register(
+        "irc_nickname",
+        DEFAULT_NICKNAME,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
+    let _ = reg.register("irc_mode", "0", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
     // ETGold's pre-`irc_nickname` override, still honoured when set.
-    let _ = reg.register("irc_nick", "", CvarFlags::ARCHIVE);
-    let _ = reg.register("irc_tls", "0", CvarFlags::ARCHIVE);
+    let _ = reg.register("irc_nick", "", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
+    let _ = reg.register("irc_tls", "0", CvarFlags::ARCHIVE | CvarFlags::PROTECTED);
 }
 
 fn cmd_dispatch_local(ctx: &mut CmdContext<'_>, args: &CmdArgs) {

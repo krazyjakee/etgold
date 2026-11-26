@@ -40,8 +40,16 @@ use tracing::{info, warn};
 /// Registers `cl_mirrorFallback` (1 = fall back to community mirrors) and `cl_mirrorURLs`
 /// (space/comma-separated mirror base URLs; empty disables mirrors).
 pub fn register_mirror_cvars(reg: &mut CvarRegistry) {
-    let _ = reg.register_i32("cl_mirrorFallback", 1, CvarFlags::ARCHIVE);
-    let _ = reg.register("cl_mirrorURLs", DEFAULT_MIRROR_URLS, CvarFlags::ARCHIVE);
+    let _ = reg.register_i32(
+        "cl_mirrorFallback",
+        1,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
+    let _ = reg.register(
+        "cl_mirrorURLs",
+        DEFAULT_MIRROR_URLS,
+        CvarFlags::ARCHIVE | CvarFlags::PROTECTED,
+    );
 }
 
 /// Mirror fallback configuration (`cl_mirrorFallback`, `cl_mirrorURLs`).

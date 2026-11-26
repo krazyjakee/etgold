@@ -683,14 +683,25 @@ impl CvarRegistry {
     }
 
     /// `Cvar_SetSafe`: a forced write from a restricted source (the cgame / server-enforced
-    /// `sv_cvar` rules), refused only for `PROTECTED` cvars. Unknown cvars are created
-    /// (`USER_CREATED`).
+    /// `sv_cvar` rules), refused for `PROTECTED` cvars as well as `ROM` and `INIT` cvars
+    /// (except server-managed `SYSTEMINFO` / `SERVER_CREATED` cvars updated by `CS_SYSTEMINFO`).
+    /// Unknown cvars are created (`USER_CREATED`).
     pub fn set_safe(&mut self, name: &str, value: &str) -> Result<&Cvar, CvarError> {
-        if self
-            .get(name)
-            .is_some_and(|c| c.flags().contains(CvarFlags::PROTECTED))
-        {
-            return Err(CvarError::Protected(name.to_string()));
+        if let Some(cvar) = self.get(name) {
+            let flags = cvar.flags();
+            if flags.contains(CvarFlags::PROTECTED) {
+                return Err(CvarError::Protected(cvar.name().to_string()));
+            }
+            let server_managed =
+                flags.intersects(CvarFlags::SYSTEMINFO | CvarFlags::SERVER_CREATED);
+            if !server_managed {
+                if flags.contains(CvarFlags::ROM) {
+                    return Err(CvarError::ReadOnly(cvar.name().to_string()));
+                }
+                if flags.contains(CvarFlags::INIT) {
+                    return Err(CvarError::WriteProtected(cvar.name().to_string()));
+                }
+            }
         }
         self.force_set(name, value)
     }
@@ -930,7 +941,11 @@ impl CvarRegistry {
             out.push_str("seta ");
             out.push_str(&cvar.name);
             out.push_str(" \"");
-            out.push_str(val);
+            for ch in val.chars() {
+                if !matches!(ch, '"' | '\r' | '\n') {
+                    out.push(ch);
+                }
+            }
             out.push('"');
             if cvar.flags.contains(CvarFlags::UNSAFE) {
                 out.push_str(" unsafe");
@@ -1633,5 +1648,61 @@ exec autoexec.cfg
         );
         assert_eq!(reg.generation(), generation);
         assert!(!reg.add_flags("missing", CvarFlags::UNSAFE));
+    }
+
+    #[test]
+    fn set_safe_blocks_protected_rom_and_init_cvars() {
+        let mut reg = CvarRegistry::new();
+        reg.register("cl_guid", "abc", CvarFlags::PROTECTED)
+            .unwrap();
+        reg.register(
+            "auth_server",
+            "https://example.invalid",
+            CvarFlags::PROTECTED | CvarFlags::SYSTEMINFO,
+        )
+        .unwrap();
+        reg.register("version", "ET 2.60b", CvarFlags::ROM).unwrap();
+        reg.register("net_qport", "1234", CvarFlags::INIT).unwrap();
+        reg.register("fs_game", "etmain", CvarFlags::INIT | CvarFlags::SYSTEMINFO)
+            .unwrap();
+        reg.register(
+            "sv_serverid",
+            "1",
+            CvarFlags::SERVER_CREATED | CvarFlags::ROM,
+        )
+        .unwrap();
+        reg.register("cg_fov", "90", CvarFlags::ARCHIVE).unwrap();
+
+        assert_eq!(
+            reg.set_safe("cl_guid", "spoofed").unwrap_err(),
+            CvarError::Protected("cl_guid".into())
+        );
+        assert_eq!(
+            reg.set_safe("auth_server", "https://evil.invalid")
+                .unwrap_err(),
+            CvarError::Protected("auth_server".into())
+        );
+        assert_eq!(
+            reg.set_safe("version", "spoofed").unwrap_err(),
+            CvarError::ReadOnly("version".into())
+        );
+        assert_eq!(
+            reg.set_safe("net_qport", "9999").unwrap_err(),
+            CvarError::WriteProtected("net_qport".into())
+        );
+        assert_eq!(reg.get_str("version"), Some("ET 2.60b"));
+        assert_eq!(reg.get_str("net_qport"), Some("1234"));
+
+        // Server-managed SYSTEMINFO / SERVER_CREATED cvars remain writable for CS_SYSTEMINFO.
+        reg.set_safe("fs_game", "legacy").unwrap();
+        assert_eq!(reg.get_str("fs_game"), Some("legacy"));
+        reg.set_safe("sv_serverid", "2").unwrap();
+        assert_eq!(reg.get_str("sv_serverid"), Some("2"));
+
+        // Regular and unknown cvars remain writable.
+        reg.set_safe("cg_fov", "100").unwrap();
+        assert_eq!(reg.get_str("cg_fov"), Some("100"));
+        reg.set_safe("custom_var", "42").unwrap();
+        assert_eq!(reg.get_str("custom_var"), Some("42"));
     }
 }

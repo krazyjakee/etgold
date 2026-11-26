@@ -1,6 +1,6 @@
 //! In-app updates from ETGold's GitHub Releases (#171), modeled on `worms2`'s `w2-update`.
 //!
-//! This crate is Bevy-free (`docs/technical-spec.md` workspace boundary); the client's cvars,
+//! This crate is Bevy-free (`CONTRIBUTING.md` workspace boundary); the client's cvars,
 //! console command and menus live in `etgold-client` (`diagnostics.rs`, `ui/update.rs`).
 //!
 //! - **Discovery** reads the `/{owner}/{repo}/releases/latest` redirect without following it, so
@@ -222,6 +222,9 @@ impl Releases {
     /// (`http://host:3030/owner/repo`) or a local test server. The last two path segments are
     /// the repository; everything before them is the origin.
     pub fn from_url(url: &str, client_version: &str) -> Result<Self, String> {
+        if url.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return Err("release repository URL contains control characters".to_owned());
+        }
         let url = url.trim().trim_end_matches('/');
         let invalid = || format!("{url} is not a release repository URL (https://host/owner/repo)");
         let rest = url
