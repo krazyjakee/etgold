@@ -301,7 +301,8 @@ const MAX_WEAPS_PER_CLASS: i64 = 8;
 /// `classSecondaryWeapons` (`bg_classes.c`) for an Axis / Allies class, with the skill and level
 /// each needs: the pistol, akimbo pistols (Light Weapons 4) and, for soldiers, the team's SMG
 /// (`SK_SOLDIER_SMG`, Heavy Weapons 4).
-fn secondary_weapons_for(team: Team, class: PlayerClass) -> Vec<(WeaponId, SkillCategory, u8)> {
+#[must_use]
+pub fn secondary_weapons_for(team: Team, class: PlayerClass) -> Vec<(WeaponId, SkillCategory, u8)> {
     let mut out = vec![
         (
             sidearm_for(team, class, false),
@@ -327,7 +328,8 @@ fn secondary_weapons_for(team: Team, class: PlayerClass) -> Vec<(WeaponId, Skill
 
 /// `BG_GetBestSecondaryWeapon`: the last secondary the skills allow that differs from the
 /// primary, else the first.
-fn best_secondary(
+#[must_use]
+pub fn best_secondary(
     secondaries: &[(WeaponId, SkillCategory, u8)],
     weapon1: WeaponId,
     skills: &[u8],
@@ -340,6 +342,12 @@ fn best_secondary(
         })
         .or_else(|| secondaries.first())
         .map_or(WeaponId::None, |(weapon, ..)| *weapon)
+}
+
+/// Whether `skills` (indexed by [`SkillCategory`]) unlock a `secondary_weapons_for` entry.
+#[must_use]
+pub fn secondary_unlocked(entry: &(WeaponId, SkillCategory, u8), skills: &[u8]) -> bool {
+    skills.get(entry.1 as usize).copied().unwrap_or(0) >= entry.2
 }
 
 /// `game`'s variant of a vanilla class primary weapon (`bg_classes.c`): ET:Legacy's `legacy`

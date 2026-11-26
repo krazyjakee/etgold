@@ -273,6 +273,23 @@ pub fn sync_connection_ui_system(
         ui.hostname = hostname;
     }
 
+    let gamestate = session.net.as_ref().and_then(|n| n.gamestate());
+    let (motd, pure) = connection_motd_and_pure(
+        gamestate.map(|gs| &gs.configstrings),
+        session
+            .net
+            .as_ref()
+            .and_then(|n| n.server_addr())
+            .and_then(|addr| browser.servers.iter().find(|s| s.address == addr))
+            .map(|s| s.pure),
+    );
+    if ui.motd != motd {
+        ui.motd = motd;
+    }
+    if ui.pure != pure {
+        ui.pure = pure;
+    }
+
     let map = match &session.link.phase {
         LinkPhase::Loading { map } => map.clone(),
         _ => String::new(),
@@ -292,6 +309,29 @@ pub fn sync_connection_ui_system(
             ui.levelshot = load_levelshot(vfs, &map);
         }
     }
+}
+
+/// `CS_MOTD` text and `sv_pure` for the connecting screen: the gamestate's configstrings when
+/// one arrived (`CS_SYSTEMINFO` `sv_pure`), else the browser row's `getinfo` `pure` flag.
+#[must_use]
+pub fn connection_motd_and_pure(
+    configstrings: Option<&std::collections::BTreeMap<u16, String>>,
+    browser_pure: Option<bool>,
+) -> (String, Option<bool>) {
+    let Some(cs) = configstrings else {
+        return (String::new(), browser_pure);
+    };
+    let motd = cs.get(&etgold_cgame::CS_MOTD).cloned().unwrap_or_default();
+    let pure = cs
+        .get(&etgold_cgame::CS_SYSTEMINFO)
+        .and_then(|info| {
+            etgold_cvar::InfoString::parse(info)
+                .get("sv_pure")
+                .and_then(|v| v.trim().parse::<i32>().ok())
+        })
+        .map(|v| v != 0)
+        .or(browser_pure);
+    (motd, pure)
 }
 
 /// Whether the server's audio (`CS_MUSIC`, map speakers) may be playing: a gamestate arrived.
@@ -523,5 +563,38 @@ mod tests {
             Some(("Siwa Oasis".to_owned(), "Axis\ndefend.".to_owned()))
         );
         assert_eq!(parse_arena(text, "fueldump"), None);
+    }
+
+    #[test]
+    fn connecting_screen_reads_cs_motd_and_systeminfo_pure() {
+        // No gamestate yet: only the browser row's `getinfo` pure flag is known.
+        assert_eq!(
+            connection_motd_and_pure(None, Some(true)),
+            (String::new(), Some(true))
+        );
+        assert_eq!(connection_motd_and_pure(None, None), (String::new(), None));
+
+        let mut cs = std::collections::BTreeMap::new();
+        cs.insert(
+            etgold_cgame::CS_SYSTEMINFO,
+            r"\sv_serverid\7\sv_pure\0".to_owned(),
+        );
+        cs.insert(etgold_cgame::CS_MOTD, "^3Welcome to ^1Gold".to_owned());
+        assert_eq!(
+            connection_motd_and_pure(Some(&cs), Some(true)),
+            ("^3Welcome to ^1Gold".to_owned(), Some(false)),
+            "the gamestate's sv_pure wins over the browser row"
+        );
+        cs.insert(etgold_cgame::CS_SYSTEMINFO, r"\sv_pure\1".to_owned());
+        cs.remove(&etgold_cgame::CS_MOTD);
+        assert_eq!(
+            connection_motd_and_pure(Some(&cs), None),
+            (String::new(), Some(true))
+        );
+        cs.insert(etgold_cgame::CS_SYSTEMINFO, r"\sv_fps\20".to_owned());
+        assert_eq!(
+            connection_motd_and_pure(Some(&cs), Some(false)).1,
+            Some(false)
+        );
     }
 }

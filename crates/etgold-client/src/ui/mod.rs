@@ -20,6 +20,7 @@ pub mod fonts;
 pub mod hazards;
 pub mod hud;
 pub mod hud_editor;
+pub mod hud_extras;
 pub mod hud_layout;
 pub mod hud_timers;
 pub mod ingame_menu;
@@ -479,6 +480,7 @@ fn sync_gameplay_input_capture_system(
     irc: Option<Res<crate::irc::IrcClient>>,
     connection: Option<Res<connection::ConnectionUiState>>,
     video: Option<Res<video::VideoState>>,
+    prompts: Option<Res<server_prompts::ServerPromptState>>,
     mut input_state: ResMut<InputState>,
     mut input_settings: ResMut<InputSettings>,
 ) {
@@ -491,7 +493,9 @@ fn sync_gameplay_input_capture_system(
             .is_some_and(|c| c.show_credits || c.show_changelog)
         || irc.as_deref().is_some_and(|i| i.show_pane)
         || connection.as_deref().is_some_and(|c| c.dialog.is_some())
-        || video.as_deref().is_some_and(|v| v.pending.is_some());
+        || video.as_deref().is_some_and(|v| v.pending.is_some())
+        // The tap-out question is a modal popup with a free cursor (`ingame_tapout.menu`).
+        || prompts.as_deref().is_some_and(server_prompts::ServerPromptState::is_modal);
     let gameplay_active = *screen.get() == UiScreen::InGame
         && !overlays.captures_cursor_or_keys()
         && !extra_modal_open;

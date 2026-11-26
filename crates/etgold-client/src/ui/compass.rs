@@ -131,6 +131,7 @@ pub fn render_compass_system(
     data: Res<CommandMapData>,
     fireteams: Res<FireteamTable>,
     layout: Res<crate::ui::hud_layout::HudLayout>,
+    mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
     mut cache: Local<CompassCache>,
 ) {
     let state = &session.cgame.state;
@@ -185,6 +186,10 @@ pub fn render_compass_system(
     let fireteam =
         fireteam_of(&fireteams, live.local_client).map_or(&[][..], |f| f.members.as_slice());
     collect_map_icons_into(icons, state, live, fireteam, spawns, false);
+    // `CG_DrawMortarMarker`: where the followed Soldier's last shell landed.
+    if let Some(marker) = mortar.as_deref().and_then(|m| m.impact_marker()) {
+        icons.push(MapIcon::mortar_impact(&marker, live.team));
+    }
     let icons = &*icons;
     let icon_px = vs.px(AUTOMAP_ICON_SIZE).max(4.0);
 

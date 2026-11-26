@@ -145,6 +145,10 @@ pub struct QuickMessageMenu {
     pub menus: HashMap<String, QmMenu>,
     /// Open menu (lowercase name).
     pub open: Option<String>,
+    /// Local player is a spectator: `QM_MENU_ITEM_TEAM` items are disabled (drawn dimmed, their
+    /// hotkeys ignored), as the team / fireteam voice commands refuse spectators
+    /// (`CG_TeamVoiceChat_f`: "Can't team voice chat as a spectator.").
+    pub spectator: bool,
 }
 
 impl QuickMessageMenu {
@@ -167,10 +171,22 @@ impl QuickMessageMenu {
         };
     }
 
+    /// Adds generated menus (the cgame-drawn fireteam menus) and opens `name`.
+    pub fn open_dynamic(&mut self, menus: Vec<QmMenu>, name: &str) {
+        self.extend(menus);
+        self.open_menu(name);
+    }
+
     /// The open menu.
     #[must_use]
     pub fn current(&self) -> Option<&QmMenu> {
         self.menus.get(self.open.as_deref()?)
+    }
+
+    /// Whether `item` can be invoked (team items are disabled for spectators).
+    #[must_use]
+    pub fn item_enabled(&self, item: &QmItem) -> bool {
+        !(item.team && self.spectator)
     }
 
     /// Handles a hotkey: returns the commands to execute, or `None` if no item matched.
@@ -179,7 +195,7 @@ impl QuickMessageMenu {
             .current()?
             .items
             .iter()
-            .find(|i| i.key.eq_ignore_ascii_case(key))?
+            .find(|i| i.key.eq_ignore_ascii_case(key) && self.item_enabled(i))?
             .clone();
         let mut execs = Vec::new();
         for action in item.actions {
@@ -252,6 +268,25 @@ fn handle_quick_message_commands(
         } else {
             qm.open_menu(ev.0.argv(1));
         }
+    }
+}
+
+/// Tracks whether the local player is a spectator (`QM_MENU_ITEM_TEAM` gating).
+fn sync_quick_message_team_system(
+    session: Option<Res<crate::bridge::ClientGameSession>>,
+    mut qm: ResMut<QuickMessageMenu>,
+) {
+    let spectator = session.is_some_and(|s| {
+        let state = &s.cgame.state;
+        !state.players.get(&state.local_client_num).is_some_and(|p| {
+            matches!(
+                p.team,
+                etgold_cgame::Team::Axis | etgold_cgame::Team::Allies
+            )
+        })
+    });
+    if qm.spectator != spectator {
+        qm.spectator = spectator;
     }
 }
 
@@ -407,11 +442,16 @@ fn render_quick_message_menu(
             et_compact_titlebar(ui, "MESSAGE", |_| {});
             ui.add_space(4.0);
             for item in &menu.items {
+                let color = if qm.item_enabled(item) {
+                    egui_colors::TEXT_PARCHMENT
+                } else {
+                    egui_colors::TEXT_MUTED
+                };
                 ui.label(
                     egui::RichText::new(&item.text)
                         .monospace()
                         .size(font_px)
-                        .color(egui_colors::TEXT_PARCHMENT),
+                        .color(color),
                 );
             }
         });
@@ -432,7 +472,11 @@ impl Plugin for QuickMessagePlugin {
             )
             .add_systems(
                 Update,
-                (load_quick_message_menus, handle_quick_message_commands),
+                (
+                    load_quick_message_menus,
+                    sync_quick_message_team_system,
+                    handle_quick_message_commands,
+                ),
             )
             .add_systems(EguiPrimaryContextPass, render_quick_message_menu);
     }
@@ -468,9 +512,60 @@ mod tests {
         qm.open_menu("wm_quickmessage");
         assert_eq!(qm.press("z"), None);
         assert_eq!(qm.press("f"), Some(vec!["wm_sayPlayerClass".to_owned()]));
-        // Missing Alt menu falls back to the classic one.
-        qm.open_menu("wm_quickmessageAlt");
+        // Missing menus fall back to the classic one.
+        qm.open_menu("wm_no_such_menu");
         assert_eq!(qm.open.as_deref(), Some("wm_quickmessage"));
+    }
+
+    #[test]
+    fn fallback_menus_cover_alt_and_fireteam_variants() {
+        // #301: `cg_quickMessageAlt 1` and `mp_fireteammsg` work without the stock menu files.
+        let mut qm = QuickMessageMenu::default();
+        qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
+        for name in [
+            "wm_quickmessagealt",
+            "wm_ftquickmessage",
+            "wm_ftquickmessagealt",
+            "wm_ftquickstatements_alt",
+        ] {
+            assert!(qm.menus.contains_key(name), "{name} missing");
+        }
+        qm.open_menu("wm_quickmessageAlt");
+        assert_eq!(qm.open.as_deref(), Some("wm_quickmessagealt"));
+        assert_eq!(qm.press("1"), Some(vec![]));
+        assert_eq!(
+            qm.press("1"),
+            Some(vec!["VoiceTeamChat PathCleared".to_owned()])
+        );
+        qm.open_menu("wm_ftquickmessage");
+        assert_eq!(qm.press("s"), Some(vec![]));
+        assert_eq!(
+            qm.press("p"),
+            Some(vec!["VoiceFireteamChat PathCleared".to_owned()])
+        );
+        assert!(qm.open.is_none());
+    }
+
+    #[test]
+    fn spectators_cannot_invoke_team_items() {
+        // #301: `QM_MENU_ITEM_TEAM` is checked against the local team.
+        let mut qm = QuickMessageMenu::default();
+        qm.extend(parse_quick_message_menus(DEFAULT_MENUS));
+        qm.spectator = true;
+        qm.open_menu("wm_quickmessage");
+        let main = qm.current().unwrap().clone();
+        assert!(
+            !qm.item_enabled(&main.items[0]),
+            "S. Statements is a team item"
+        );
+        assert!(qm.item_enabled(&main.items[4]), "G. Global stays available");
+        assert_eq!(qm.press("s"), None);
+        assert_eq!(qm.open.as_deref(), Some("wm_quickmessage"));
+        assert_eq!(qm.press("g"), Some(vec![]));
+        assert_eq!(qm.press("h"), Some(vec!["VoiceChat Hi".to_owned()]));
+        qm.spectator = false;
+        qm.open_menu("wm_quickmessage");
+        assert_eq!(qm.press("s"), Some(vec![]));
     }
 
     #[test]

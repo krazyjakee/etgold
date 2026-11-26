@@ -595,10 +595,34 @@ fn angle_normalize_180(a: f32) -> f32 {
 /// of the 20 pitch ticks.
 const MORTAR_LABELS: usize = 12 + 5;
 
-/// `CG_DrawMortarReticle` scales (yaw / pitch ticks with labels). The traverse extremes and
-/// last-fire / fire-request markers need `pmext.mountedWeaponAngles` and are not drawn.
+/// `AngleSubtract`: `a1 - a2` wrapped into `-180..=180`.
+fn angle_subtract(a1: f32, a2: f32) -> f32 {
+    let mut a = a1 - a2;
+    while a > 180.0 {
+        a -= 360.0;
+    }
+    while a < -180.0 {
+        a += 360.0;
+    }
+    a
+}
+
+/// In-range fire request target slots drawn by [`mortar_reticle_quads`].
+pub const MORTAR_REQUEST_SLOTS: usize = 4;
+
+/// `CG_DrawMortarReticle`: yaw / pitch scales with labels, then the traverse extremes
+/// (`pmext.mountedWeaponAngles`), the last-fire marks (fading 5-8 s after firing) and team fire
+/// requests (`mort_target`, or an edge `mort_targetarrow` when outside the traverse). Marker
+/// slots are always emitted (transparent when unused) so the quad topology stays fixed.
 #[must_use]
-pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec<ReticleQuad> {
+pub fn mortar_reticle_quads(
+    w: f32,
+    h: f32,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    markers: &crate::ui::hud_extras::MortarReticleMarkers,
+    target_art: bool,
+) -> Vec<ReticleQuad> {
     let vs = VirtualScreen::new(w, h, 1.0);
     let color = [1.0, 1.0, 1.0, 0.5];
     let back = [0.0, 0.0, 0.0, 0.25];
@@ -687,7 +711,141 @@ pub fn mortar_reticle_quads(w: f32, h: f32, yaw_deg: f32, pitch_deg: f32) -> Vec
             kind: QuadKind::Text(text, text_px),
         });
     }
+    mortar_marker_quads(&vs, &mut q, yaw_deg, pitch_deg, markers, target_art);
     q
+}
+
+/// Marker part of [`mortar_reticle_quads`] (fixed slot count).
+fn mortar_marker_quads(
+    vs: &VirtualScreen,
+    q: &mut Vec<ReticleQuad>,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    m: &crate::ui::hud_extras::MortarReticleMarkers,
+    target_art: bool,
+) {
+    const EXTENDS: [f32; 4] = [0.77, 0.73, 0.1, 1.0];
+    const NONE: [f32; 4] = [0.0; 4];
+    let mut slot = |r: Option<(VRect, [f32; 4])>| {
+        let (r, c) = r.unwrap_or((VRect::new(0.0, 0.0, 0.0, 0.0), NONE));
+        let s = centred(vs, r);
+        q.push(fill(s.x, s.y, s.w.max(1.0), s.h.max(1.0), c));
+    };
+    let yaw_angle = 360.0 - angle_normalize_360(yaw_deg - 90.0);
+    let pitch_angle = angle_normalize_180(360.0 - (pitch_deg - 60.0));
+
+    // Yaw extremes: 30 degrees plus a 15 degree border.
+    let yaw_limits = m.mounted_angles.map(|(_, myaw)| {
+        let base = 360.0 - (myaw - 90.0);
+        (
+            angle_normalize_360(base - 45.0),
+            angle_normalize_360(base + 45.0),
+        )
+    });
+    let (right, left) = match yaw_limits {
+        Some((min, max)) => {
+            let r = angle_normalize_360(yaw_angle - min) / 5.0 * 10.0;
+            let l = angle_normalize_360(max - yaw_angle) / 5.0 * 10.0;
+            (
+                Some((VRect::new(320.0 - r, 252.0, 2.0, 18.0), EXTENDS)),
+                Some((VRect::new(320.0 + l, 252.0, 2.0, 18.0), EXTENDS)),
+            )
+        }
+        None => (None, None),
+    };
+    slot(right);
+    slot(left);
+
+    // Pitch extremes: 30 degrees up, 20 degrees down.
+    let pitch_mark = |offset: f32, up: bool, color: [f32; 4]| {
+        let lo = angle_normalize_360(offset.max(0.0)) / 2.5 * 10.0;
+        (lo < 100.0).then(|| {
+            let y = if up { 264.0 - lo } else { 264.0 + lo };
+            [
+                (VRect::new(293.0, y, 6.0, 2.0), color),
+                (VRect::new(342.0, y, 6.0, 2.0), color),
+            ]
+        })
+    };
+    let (top, bottom) = match m.mounted_angles {
+        Some((mpitch, _)) => {
+            let base = angle_normalize_180(360.0 - (mpitch - 60.0));
+            (
+                pitch_mark(base + 30.0 - pitch_angle, true, EXTENDS),
+                pitch_mark(pitch_angle - (base - 20.0), false, EXTENDS),
+            )
+        }
+        None => (None, None),
+    };
+    for pair in [top, bottom] {
+        slot(pair.map(|p| p[0]));
+        slot(pair.map(|p| p[1]));
+    }
+
+    // Last fire position.
+    let (fire_yaw, fire_pitch) = match m.last_fire {
+        Some((fpitch, fyaw, alpha)) => {
+            let c = [0.77, 0.1, 0.1, alpha];
+            let last = angle_normalize_360(360.0 - (fyaw - 90.0));
+            let off = angle_subtract(yaw_angle, last) / 5.0 * 10.0;
+            let lp = angle_normalize_180(360.0 - (fpitch - 60.0));
+            let p = if lp > pitch_angle {
+                pitch_mark(lp - pitch_angle, true, c)
+            } else {
+                pitch_mark(pitch_angle - lp, false, c)
+            };
+            (Some((VRect::new(320.0 - off, 252.0, 2.0, 18.0), c)), p)
+        }
+        None => (None, None),
+    };
+    slot(fire_yaw);
+    slot(fire_pitch.map(|p| p[0]));
+    slot(fire_pitch.map(|p| p[1]));
+
+    // Fire requests.
+    let min_yaw = yaw_limits.map_or(yaw_angle - 45.0, |(min, _)| min);
+    let mut left_arrow = None;
+    let mut right_arrow = None;
+    let mut targets: Vec<(VRect, [f32; 4])> = Vec::new();
+    for &(world_yaw, alpha) in &m.requests {
+        let c = [1.0, 1.0, 1.0, alpha];
+        let attack = angle_normalize_360(360.0 - (world_yaw - 90.0));
+        let rel = angle_subtract(attack, min_yaw);
+        if rel < 0.0 {
+            left_arrow.get_or_insert((VRect::new(138.0, 265.0, 8.0, 8.0), c));
+        } else if rel > 90.0 {
+            right_arrow.get_or_insert((VRect::new(494.0, 265.0, 8.0, 8.0), c));
+        } else if targets.len() < MORTAR_REQUEST_SLOTS {
+            let off = angle_subtract(yaw_angle, attack) / 5.0 * 10.0;
+            targets.push((VRect::new(320.0 - off - 8.0, 256.0, 16.0, 16.0), c));
+        }
+    }
+    let mut image_slot = |r: Option<(VRect, [f32; 4])>, art: &'static str| {
+        let (r, c) = r.unwrap_or((VRect::new(0.0, 0.0, 0.0, 0.0), NONE));
+        let s = centred(vs, r);
+        q.push(ReticleQuad {
+            rect: ScreenRect {
+                x: s.x,
+                y: s.y,
+                w: s.w.max(1.0),
+                h: s.h.max(1.0),
+            },
+            color: c,
+            kind: if target_art {
+                QuadKind::Image(art)
+            } else {
+                QuadKind::Fill
+            },
+        });
+    };
+    image_slot(left_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW);
+    image_slot(right_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW);
+    for i in 0..MORTAR_REQUEST_SLOTS {
+        image_slot(
+            targets.get(i).copied(),
+            crate::ui::hud_extras::MORTAR_TARGET,
+        );
+    }
 }
 
 /// `reticleShaderSimple`.
@@ -1150,6 +1308,23 @@ struct ReticleKey {
     size: (u32, u32),
     cvar_generation: u64,
     aim: (u32, u32),
+    markers: u64,
+}
+
+/// Hash of the mortar markers (rebuilds the reticle while they move or fade).
+fn marker_signature(m: &crate::ui::hud_extras::MortarReticleMarkers) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some((p, y)) = m.mounted_angles {
+        (p.to_bits(), y.to_bits()).hash(&mut h);
+    }
+    if let Some((p, y, a)) = m.last_fire {
+        (p.to_bits(), y.to_bits(), a.to_bits()).hash(&mut h);
+    }
+    for (y, a) in &m.requests {
+        (y.to_bits(), a.to_bits()).hash(&mut h);
+    }
+    h.finish()
 }
 
 /// Rebuilds the reticle layer when the reticle (or the window) changes.
@@ -1163,6 +1338,7 @@ fn update_reticle_system(
     ui_images: Res<UiVfsImages>,
     zoom: Option<Res<ZoomOverlayState>>,
     session: Option<Res<ClientGameSession>>,
+    mortar: Option<Res<crate::ui::hud_extras::MortarTracker>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     mut root: Query<(Entity, &mut Visibility), With<ReticleRoot>>,
     children_q: Query<&Children>,
@@ -1214,11 +1390,16 @@ fn update_reticle_system(
         (Reticle::Mortar, Some(p)) => (p.yaw.to_bits(), p.pitch.to_bits()),
         _ => (0, 0),
     };
+    let markers = match (kind, mortar.as_deref()) {
+        (Reticle::Mortar, Some(t)) => t.reticle_markers(),
+        _ => crate::ui::hud_extras::MortarReticleMarkers::default(),
+    };
     let key = ReticleKey {
         kind,
         size: (w.to_bits(), h.to_bits()),
         cvar_generation: reg.generation(),
         aim,
+        markers: marker_signature(&markers),
     };
     if *last_key == Some(key)
         && !ui_images.is_changed()
@@ -1257,7 +1438,9 @@ fn update_reticle_system(
         Reticle::Binoculars => binocular_reticle_quads(w, h, ui_images.contains(RETICLE_BINOC)),
         Reticle::Mortar => {
             let p = ps.unwrap_or_default();
-            mortar_reticle_quads(w, h, p.yaw, p.pitch)
+            let art = ui_images.contains(crate::ui::hud_extras::MORTAR_TARGET)
+                && ui_images.contains(crate::ui::hud_extras::MORTAR_TARGET_ARROW);
+            mortar_reticle_quads(w, h, p.yaw, p.pitch, &markers, art)
         }
     };
     vis.set_if_neq(show(!quads.is_empty()));
@@ -1401,6 +1584,7 @@ impl Plugin for ContextOverlaysPlugin {
         if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
             register_overlay_cvars(&mut cvars.0);
         }
+        app.add_plugins(crate::ui::hud_extras::HudExtrasPlugin);
         app.add_systems(
             Startup,
             spawn_overlays_system.after(crate::ui::hud::spawn_hud_system),
@@ -1576,8 +1760,46 @@ mod tests {
                 assert_eq!(binoc.len(), 9);
             }
         }
-        let mortar = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0);
+        let none = crate::ui::hud_extras::MortarReticleMarkers::default();
+        let mortar = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0, &none, true);
         assert!(mortar.iter().any(|q| matches!(q.kind, QuadKind::Text(..))));
+    }
+
+    #[test]
+    fn mortar_reticle_markers_keep_topology_and_show_extremes() {
+        use crate::ui::hud_extras::MortarReticleMarkers;
+        let none = MortarReticleMarkers::default();
+        let empty = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0, &none, true);
+        let marked = MortarReticleMarkers {
+            mounted_angles: Some((0.0, 90.0)),
+            last_fire: Some((-10.0, 100.0, 1.0)),
+            requests: vec![(90.0, 1.0), (270.0, 0.5)],
+        };
+        let full = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0, &marked, true);
+        assert!(same_reticle_topology(&empty, &full));
+        let extends = [0.77, 0.73, 0.1, 1.0];
+        let vs = VirtualScreen::new(1280.0, 720.0, 1.0);
+        // Aiming straight at the deploy yaw: the yaw extremes sit 90 units either side.
+        let right = centred(&vs, VRect::new(230.0, 252.0, 2.0, 18.0));
+        let left = centred(&vs, VRect::new(410.0, 252.0, 2.0, 18.0));
+        let marks: Vec<_> = full.iter().filter(|q| q.color == extends).collect();
+        assert!(marks.iter().any(|q| (q.rect.x - right.x).abs() < 0.5));
+        assert!(marks.iter().any(|q| (q.rect.x - left.x).abs() < 0.5));
+        // Last fire mark (red) and a visible in-range target plus an out-of-range arrow.
+        assert!(full.iter().any(|q| q.color == [0.77, 0.1, 0.1, 1.0]));
+        let targets = full
+            .iter()
+            .filter(|q| matches!(q.kind, QuadKind::Image(p) if p == crate::ui::hud_extras::MORTAR_TARGET))
+            .filter(|q| q.color[3] > 0.0)
+            .count();
+        assert_eq!(targets, 1);
+        let arrows = full
+            .iter()
+            .filter(|q| matches!(q.kind, QuadKind::Image(p) if p == crate::ui::hud_extras::MORTAR_TARGET_ARROW))
+            .filter(|q| q.color[3] > 0.0)
+            .count();
+        assert_eq!(arrows, 1);
+        assert!(empty.iter().filter(|q| q.color == extends).count() == 0);
     }
 
     #[test]

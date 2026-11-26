@@ -170,6 +170,10 @@ pub struct ConnectionUiState {
     pub levelshot: Option<LevelshotImage>,
     /// Seconds since the connection attempt started.
     pub elapsed_secs: f64,
+    /// Server message of the day (`g_motd`, `CS_MOTD`), may contain color codes.
+    pub motd: String,
+    /// `sv_pure` (systeminfo, else the browser's `getinfo` row); `None` while unknown.
+    pub pure: Option<bool>,
     /// Open dialog.
     pub dialog: Option<ConnectionDialog>,
 }
@@ -200,6 +204,16 @@ impl Plugin for ConnectionUiPlugin {
                 render_connection_ui_system
                     .after(super::browser::render_main_menu_and_browser_system),
             );
+    }
+}
+
+/// `ui_loadpanel.c` pure server line (`"Pure Server"` / `"Unpure Server"`), `None` when unknown.
+#[must_use]
+pub const fn pure_status_text(pure: Option<bool>) -> Option<&'static str> {
+    match pure {
+        Some(true) => Some("Pure Server"),
+        Some(false) => Some("Unpure Server"),
+        None => None,
     }
 }
 
@@ -339,6 +353,19 @@ fn render_connecting_screen(
                             .size(11.5)
                             .color(egui_colors::TEXT_MUTED),
                     );
+                }
+                if let Some(text) = pure_status_text(state.pure) {
+                    ui.label(egui::RichText::new(text).size(11.5).color(
+                        if state.pure == Some(true) {
+                            egui_colors::ACCENT_COMPATIBLE
+                        } else {
+                            egui_colors::TEXT_MUTED
+                        },
+                    ));
+                }
+                if !state.motd.trim().is_empty() {
+                    ui.add_space(2.0);
+                    label_quake_colored(ui, state.motd.trim());
                 }
             });
             ui.add_space(6.0);
@@ -649,5 +676,14 @@ mod tests {
             prev = p;
         }
         assert!((prev - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn pure_status_line_matches_ui_loadpanel() {
+        assert_eq!(pure_status_text(Some(true)), Some("Pure Server"));
+        assert_eq!(pure_status_text(Some(false)), Some("Unpure Server"));
+        assert_eq!(pure_status_text(None), None);
+        let state = ConnectionUiState::default();
+        assert!(state.motd.is_empty() && state.pure.is_none());
     }
 }

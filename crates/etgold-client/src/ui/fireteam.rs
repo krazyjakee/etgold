@@ -6,9 +6,12 @@
 //!   fallback), `cg_fireteamOverlayStyle` `FT_*` flags, `cg_fireteamNameMaxChars` /
 //!   `cg_fireteamNameAlign`, `cg_locations` / `cg_locationMaxChars`.
 //! * `invitation` / `proposition` / `application` / `aft` / `aftc` / `aftj` prompts answered with
-//!   `vote yes` / `vote no` (the vote keys or the prompt buttons), and their status replies.
-//! * `mp_fireteamadmin` / `mp_fireteammsg`: create / apply / leave / disband / privacy / invite /
-//!   propose / kick / warn / admin and `vsay_buddy` messages to the selected members.
+//!   `vote yes` / `vote no` (the vote keys, keyboard-only), and their status replies.
+//! * `mp_fireteammsg` / `mp_fireteamadmin`: keyboard menus (`cg_fireteams.c` `ftMenuMode`,
+//!   letters or `cg_quickMessageAlt` digits) drawn by the quick-message menu without releasing
+//!   mouse look: `vsay_buddy` messages to the selected members (and the `wm_ftquickmessage[Alt]`
+//!   voice menu), create / apply / leave / disband / privacy / invite / propose / kick / warn /
+//!   admin. `mp_fireteamwindow` toggles the equivalent mouse-driven window.
 //! * `selectbuddy <0..7|-1|-2>` selection and overhead fireteam sprites (`cg_fireteamSprites`,
 //!   `cg_fireteamSpritesColor`, `cg_fireteamSpritesColorSelected`).
 
@@ -22,16 +25,18 @@ use etgold_cgame::{
     CGameModule, CGameState, CS_FIRETEAMS, FireteamInfo, PlayerClass as CgClass, PlayerInfo,
     Team as CgTeam,
 };
-use etgold_cvar::{CmdArgs, CvarFlags};
+use etgold_cvar::{CmdArgs, CvarFlags, strip_colors};
 use glam::Vec3;
 
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::bridge::viewmodels::ui_class;
 use crate::cmd::{CommandRegistry, ForwardToServerCommand, LocalCommandEvent};
+use crate::input::{InputKey, KeyBindTable};
 use crate::ui::command_map::{CommandMapData, LocationTable, register_local_command};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud_layout::HudLayout;
+use crate::ui::quickmessage::{QmAction, QmItem, QmMenu, QuickMessageMenu};
 use crate::ui::state::{CvarStore, FireteamViewModel, HudViewModel, UiOverlays, UiScreen};
 use crate::ui::stats::UiServerCommand;
 use crate::ui::theme::{
@@ -641,7 +646,8 @@ pub struct FireteamUiState {
     pub prompt: Option<(FireteamPromptKind, f64)>,
     /// Status line and its expiry.
     pub status: Option<(String, f64)>,
-    /// `mp_fireteamadmin` / `mp_fireteammsg` window open.
+    /// Mouse-driven fireteam window open (`mp_fireteamwindow`, or the `Z` / `0` item of the
+    /// keyboard `mp_fireteamadmin` menu).
     pub show_menu: bool,
 }
 
@@ -651,8 +657,18 @@ pub const FIRETEAM_COMMANDS: &[(&str, &str)] = &[
         "selectbuddy",
         "Selects fireteam members: selectbuddy <0-7|-1 none|-2 all>",
     ),
-    ("mp_fireteamadmin", "Opens the fireteam admin menu."),
-    ("mp_fireteammsg", "Opens the fireteam message menu."),
+    (
+        "mp_fireteamadmin",
+        "Opens the keyboard fireteam admin menu.",
+    ),
+    (
+        "mp_fireteammsg",
+        "Opens the keyboard fireteam message menu.",
+    ),
+    (
+        "mp_fireteamwindow",
+        "Toggles the mouse-driven fireteam window.",
+    ),
 ];
 
 /// `Startup`: fireteam commands and cvars.
@@ -692,6 +708,7 @@ pub fn handle_fireteam_system(
     mut ui: ResMut<FireteamUiState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
     mut console: MessageWriter<ConsolePrintEvent>,
+    (cvars, mut qm): (Option<Res<CvarStore>>, Option<ResMut<QuickMessageMenu>>),
 ) {
     // Fireteams only exist in a live match (`MainMenu` / `ServerBrowser` skip the work).
     if screen.is_some_and(|s| *s.get() != UiScreen::InGame) {
@@ -713,7 +730,32 @@ pub fn handle_fireteam_system(
                 let pos = etgold_cgame::objectives::c_atoi(ev.0.argv(1));
                 apply_selectbuddy(&mut ui.selected, &members, pos);
             }
-            "mp_fireteamadmin" | "mp_fireteammsg" => ui.show_menu = !ui.show_menu,
+            // Keyboard menus drawn and driven by the quick-message menu, so mouse look stays
+            // captured (`CG_EventHandling(CGAME_EVENT_FIRETEAMMSG)`); a second press closes.
+            name @ ("mp_fireteamadmin" | "mp_fireteammsg") => {
+                let Some(qm) = qm.as_deref_mut() else {
+                    continue;
+                };
+                if qm.open.is_some() {
+                    qm.open = None;
+                    continue;
+                }
+                let alt = cvars
+                    .as_deref()
+                    .and_then(|c| c.0.get_bool("cg_quickMessageAlt"))
+                    .unwrap_or(false);
+                let fireteams = table.fireteams(state);
+                if name == "mp_fireteammsg" {
+                    if let Some(menus) =
+                        fireteam_message_menus(state, &fireteams, &ui.selected, alt)
+                    {
+                        qm.open_dynamic(menus, FT_MSG_MENU);
+                    }
+                } else if let Some(menus) = fireteam_admin_menus(state, &fireteams, alt) {
+                    qm.open_dynamic(menus, FT_ADMIN_MENU);
+                }
+            }
+            "mp_fireteamwindow" => ui.show_menu = !ui.show_menu,
             // `VoiceFireTeamChat <id>` (also `wm_ftsayPlayerClass`), validated and dispatched by
             // the audio command handler.
             "voicefireteamchat" => {
@@ -871,7 +913,7 @@ pub fn render_fireteam_system(
     fallback: Res<FireteamViewModel>,
     // Paired to stay within Bevy's 16 system-parameter limit.
     (table, mut cache): (Res<FireteamTable>, Local<FireteamRenderCache>),
-    mut ui_state: ResMut<FireteamUiState>,
+    (mut ui_state, binds): (ResMut<FireteamUiState>, Option<Res<KeyBindTable>>),
     mut forward: MessageWriter<ForwardToServerCommand>,
     cameras: Query<
         (&Camera, &GlobalTransform),
@@ -916,6 +958,13 @@ pub fn render_fireteam_system(
     }
 
     let style = cv_i("cg_fireteamOverlayStyle", FT_HEALTH_TEXT);
+    let key_for = |command: &str, fallback: &'static str| {
+        binds
+            .as_deref()
+            .and_then(|b| b.key_for_command(command))
+            .map_or(fallback, InputKey::to_quake_name)
+    };
+    let prompt_keys = (key_for("vote yes", "F1"), key_for("vote no", "F2"));
     let ft_name: &str = ft.map_or(fallback.fireteam_name.as_str(), |f| f.name.as_str());
     let cache = &mut *cache;
     let fallback_rows: Vec<FireteamRow>;
@@ -1062,13 +1111,14 @@ pub fn render_fireteam_system(
             });
     }
 
-    // Prompt / status (vote text area).
+    // Prompt / status (vote text area). Keyboard-only like `CG_DrawVote`: answered with the
+    // vote keys while mouse look stays captured, so no unclickable buttons are drawn.
     if let Some((kind, _)) = ui_state.prompt {
         let r = vs.to_screen_auto(PROMPT_RECT);
-        let mut answer = None;
         egui::Area::new(egui::Id::new("etgold_fireteam_prompt"))
             .fixed_pos(egui::pos2(content.min.x + r.x, content.min.y + r.y))
             .order(egui::Order::Foreground)
+            .interactable(false)
             .show(ctx, |ui| {
                 et_ingame_frame().show(ui, |ui| {
                     ui.label(quake_colored_layout_job(
@@ -1077,27 +1127,16 @@ pub fn render_fireteam_system(
                         egui_colors::ACCENT_GOLD,
                     ));
                     ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new("Press your vote keys (F1 = YES, F2 = NO)")
-                                .size(10.5 * ts)
-                                .color(egui_colors::TEXT_MUTED),
-                        );
-                        if et_primary_button(ui, "ACCEPT", egui::vec2(64.0, 20.0)).clicked() {
-                            answer = Some(true);
-                        }
-                        if et_cancel_button(ui, "DECLINE", egui::vec2(64.0, 20.0)).clicked() {
-                            answer = Some(false);
-                        }
-                    });
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Press '{}' for YES, or '{}' for NO",
+                            prompt_keys.0, prompt_keys.1
+                        ))
+                        .size(10.5 * ts)
+                        .color(egui_colors::TEXT_MUTED),
+                    );
                 });
             });
-        if let Some(yes) = answer {
-            forward.write(ForwardToServerCommand(
-                if yes { "vote yes" } else { "vote no" }.to_owned(),
-            ));
-            ui_state.prompt = None;
-        }
     } else if let Some((line, _)) = &ui_state.status {
         let r = vs.to_screen_auto(PROMPT_RECT);
         let painter = ctx.layer_painter(egui::LayerId::new(
@@ -1385,6 +1424,377 @@ pub const FIRETEAM_MESSAGES: &[(i32, &str, &str)] = &[
     (4, "Provide Sniper Cover", "FTProvideSniperCover"),
 ];
 
+/// Generated keyboard fireteam message menu (`mp_fireteammsg`, `cg_fireteams.c` `ftMenuMode 0`).
+pub const FT_MSG_MENU: &str = "etgold_ftmsg";
+/// Generated keyboard fireteam admin menu (`mp_fireteamadmin`, `ftMenuMode 1`).
+pub const FT_ADMIN_MENU: &str = "etgold_ftadmin";
+/// Player-list page size of the admin sub-menus (`ftMenuMode 3` / `4`, 8 per page).
+pub const FT_ADMIN_LIST_MAX: usize = 8;
+
+/// `ftMenuRootStrings` / `ftMenuRootStringsAlphachars` / `ftMenuRootStringsMsg`.
+const FT_ROOT: [(&str, char, &str); 8] = [
+    ("Soldier", 'S', ""),
+    ("Medic", 'M', ""),
+    ("Engineer", 'E', ""),
+    ("Field Ops", 'F', ""),
+    ("Covert Ops", 'C', ""),
+    ("General", 'G', ""),
+    ("Attack", 'A', "FTAttack"),
+    ("Fall Back", 'B', "FTFallBack"),
+];
+
+/// `ftMenuStrings` / `ftMenuStringsAlphachars` / `ftMenuStringsMsg` per class.
+const FT_CLASS_MENUS: [&[(&str, char, &str)]; 5] = [
+    &[
+        ("Cover Me", 'C', "FTCoverMe"),
+        ("Covering Fire", 'F', "FTCoveringFire"),
+        ("Mortar", 'M', "FTMortar"),
+    ],
+    &[
+        ("Heal Squad", 'H', "FTHealSquad"),
+        ("Heal Me", 'M', "FTHealMe"),
+        ("Revive Team Mate", 'R', "FTReviveTeamMate"),
+        ("Revive Me", 'E', "FTReviveMe"),
+    ],
+    &[
+        ("Destroy Objective", 'D', "FTDestroyObjective"),
+        ("Repair Objective", 'R', "FTRepairObjective"),
+        ("Construct Objective", 'C', "FTConstructObjective"),
+        ("Disarm Dynamite", 'A', "FTDisarmDynamite"),
+        ("Deploy Landmines", 'L', "FTDeployLandmines"),
+        ("Disarm Landmines", 'M', "FTDisarmLandmines"),
+    ],
+    &[
+        ("Call Air-Strike", 'A', "FTCallAirStrike"),
+        ("Call Artillery", 'T', "FTCallArtillery"),
+        ("Resupply Squad", 'R', "FTResupplySquad"),
+        ("Resupply Me", 'S', "FTResupplyMe"),
+    ],
+    &[
+        ("Explore Area", 'E', "FTExploreArea"),
+        ("Destroy Objective", 'D', "FTSatchelObjective"),
+        ("Infiltrate", 'I', "FTInfiltrate"),
+        ("Go Undercover", 'U', "FTGoUndercover"),
+        ("Provide Sniper Cover", 'S', "FTProvideSniperCover"),
+    ],
+];
+
+/// One keyboard menu item: `cg_quickMessageAlt 1` numbers items `1..9, 0` by position
+/// (`((key - '0') + 9) % 10`), otherwise the item's letter is the hotkey.
+fn ft_item(alt: bool, pos: usize, alpha: char, label: &str, actions: Vec<QmAction>) -> QmItem {
+    let (key, prefix) = if alt {
+        let digit = ((pos + 1) % 10).to_string();
+        (digit.clone(), digit)
+    } else {
+        (
+            alpha.to_ascii_lowercase().to_string(),
+            alpha.to_ascii_uppercase().to_string(),
+        )
+    };
+    QmItem {
+        text: format!("{prefix}. {label}"),
+        key,
+        actions,
+        team: true,
+    }
+}
+
+fn exec_and_close(cmd: String) -> Vec<QmAction> {
+    vec![QmAction::Exec(cmd), QmAction::CloseAll]
+}
+
+/// `mp_fireteammsg` (`CG_QuickFireteams_f`): the keyboard fireteam message menu — class
+/// requests for selected members' classes (`CG_FireteamHasClass(i, qtrue)`), `General` (the
+/// `wm_ftquickmessage[Alt]` voice menu), `Attack` and `Fall Back`. `None` when the local player
+/// is not on a fireteam.
+#[must_use]
+pub fn fireteam_message_menus(
+    state: &CGameState,
+    fireteams: &BTreeMap<u8, FireteamInfo>,
+    selected: &BTreeSet<i32>,
+    alt: bool,
+) -> Option<Vec<QmMenu>> {
+    let local = state.local_client_num;
+    let ft = fireteam_of(fireteams, local)?;
+    let members = sorted_members(ft);
+    let targets = selected_buddy_string(&members, selected, local);
+    let has_class = |slot: usize| {
+        members.iter().any(|c| {
+            selected.contains(c)
+                && state
+                    .players
+                    .get(c)
+                    .is_some_and(|p| cg_class_slot(p.class) == slot)
+        })
+    };
+    let mut menus = Vec::new();
+    let mut root = Vec::new();
+    for (pos, (label, alpha, msg)) in FT_ROOT.iter().enumerate() {
+        let actions = match pos {
+            0..=4 => {
+                if !has_class(pos) {
+                    continue;
+                }
+                let name = format!("{FT_MSG_MENU}_{pos}");
+                menus.push(QmMenu {
+                    name: name.clone(),
+                    items: FT_CLASS_MENUS[pos]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (label, alpha, id))| {
+                            ft_item(
+                                alt,
+                                i,
+                                *alpha,
+                                label,
+                                exec_and_close(format!("vsay_buddy {pos} {targets} {id}")),
+                            )
+                        })
+                        .collect(),
+                });
+                vec![QmAction::Open(name)]
+            }
+            5 => vec![QmAction::Open(
+                if alt {
+                    "wm_ftquickmessageAlt"
+                } else {
+                    "wm_ftquickmessage"
+                }
+                .to_owned(),
+            )],
+            _ => exec_and_close(format!("vsay_buddy -1 {targets} {msg}")),
+        };
+        root.push(ft_item(alt, pos, *alpha, label, actions));
+    }
+    menus.push(QmMenu {
+        name: FT_MSG_MENU.to_owned(),
+        items: root,
+    });
+    Some(menus)
+}
+
+/// Player-list sub-menu of the admin menu (`ftMenuMode 3` / `4`): first
+/// [`FT_ADMIN_LIST_MAX`] players, `A..H` / `1..8`, each running `fireteam <verb> <client + 1>`.
+fn ft_player_list(
+    state: &CGameState,
+    name: String,
+    verb: &str,
+    players: &[i32],
+    alt: bool,
+) -> QmMenu {
+    QmMenu {
+        name,
+        items: players
+            .iter()
+            .take(FT_ADMIN_LIST_MAX)
+            .enumerate()
+            .map(|(i, cid)| {
+                let label = state
+                    .players
+                    .get(cid)
+                    .map_or_else(|| format!("#{cid}"), |p| strip_colors(&p.name));
+                ft_item(
+                    alt,
+                    i,
+                    char::from(b'A' + i as u8),
+                    &label,
+                    exec_and_close(format!("fireteam {verb} {}", cid + 1)),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// `mp_fireteamadmin` (`CG_QuickFireteamAdmin_f`): the keyboard fireteam admin menu —
+/// `Apply` / `Create` off a fireteam, `Propose` / `Leave` as a member, and `Disband` / `Leave` /
+/// `Invite` / `Kick` / `Warn` / `Change privacy` / `Change admin` as leader (entries needing
+/// players or fireteams only when there are any). A trailing `Z` / `0` item opens the
+/// mouse-driven fireteam window. `None` for spectators.
+#[must_use]
+pub fn fireteam_admin_menus(
+    state: &CGameState,
+    fireteams: &BTreeMap<u8, FireteamInfo>,
+    alt: bool,
+) -> Option<Vec<QmMenu>> {
+    let local = state.local_client_num;
+    let team = state.players.get(&local)?.team;
+    if !matches!(team, CgTeam::Axis | CgTeam::Allies) {
+        return None;
+    }
+    // `CG_CountPlayersNF`: same-team players on no fireteam.
+    let no_fireteam: Vec<i32> = state
+        .players
+        .values()
+        .filter(|p| {
+            p.team == team
+                && p.client_num != local
+                && fireteam_of(fireteams, p.client_num).is_none()
+        })
+        .map(|p| p.client_num)
+        .collect();
+    let sub = |tag: &str| format!("{FT_ADMIN_MENU}_{tag}");
+    let mut menus = Vec::new();
+    let mut items = Vec::new();
+    match fireteam_of(fireteams, local) {
+        None => {
+            // `ftOffMenuList`; Apply needs a fireteam on our team (`CG_CountFireteamsByTeam`).
+            let open: Vec<(&u8, &FireteamInfo)> = fireteams
+                .iter()
+                .filter(|(_, ft)| {
+                    state
+                        .players
+                        .get(&ft.leader_client_num)
+                        .map_or(ft.team, |p| p.team)
+                        == team
+                })
+                .collect();
+            if !open.is_empty() {
+                menus.push(QmMenu {
+                    name: sub("apply"),
+                    items: open
+                        .iter()
+                        .map(|(slot, ft)| {
+                            let ident = usize::from(ft.id);
+                            // `ftMenuMode 2`: `'a' + ident` / digit `(ident + 1) % 10`.
+                            ft_item(
+                                alt,
+                                ident,
+                                char::from(b'A' + (ident.min(25)) as u8),
+                                &ft.name,
+                                exec_and_close(format!("fireteam apply {}", u32::from(**slot) + 1)),
+                            )
+                        })
+                        .collect(),
+                });
+                items.push(ft_item(
+                    alt,
+                    0,
+                    'A',
+                    "Apply",
+                    vec![QmAction::Open(sub("apply"))],
+                ));
+            }
+            items.push(ft_item(
+                alt,
+                1,
+                'C',
+                "Create",
+                exec_and_close("fireteam create".to_owned()),
+            ));
+        }
+        Some(ft) if ft.leader_client_num != local => {
+            // `ftOnMenuList`.
+            if !no_fireteam.is_empty() {
+                menus.push(ft_player_list(
+                    state,
+                    sub("propose"),
+                    "propose",
+                    &no_fireteam,
+                    alt,
+                ));
+                items.push(ft_item(
+                    alt,
+                    0,
+                    'P',
+                    "Propose",
+                    vec![QmAction::Open(sub("propose"))],
+                ));
+            }
+            items.push(ft_item(
+                alt,
+                1,
+                'L',
+                "Leave",
+                exec_and_close("fireteam leave".to_owned()),
+            ));
+        }
+        Some(ft) => {
+            // `ftLeaderMenuList`; `CG_CountPlayersSF`: our fireteam, without us.
+            let same: Vec<i32> = sorted_members(ft)
+                .into_iter()
+                .filter(|&c| c != local)
+                .collect();
+            items.push(ft_item(
+                alt,
+                0,
+                'D',
+                "Disband",
+                exec_and_close("fireteam disband".to_owned()),
+            ));
+            items.push(ft_item(
+                alt,
+                1,
+                'L',
+                "Leave",
+                exec_and_close("fireteam leave".to_owned()),
+            ));
+            if !no_fireteam.is_empty() {
+                menus.push(ft_player_list(
+                    state,
+                    sub("invite"),
+                    "invite",
+                    &no_fireteam,
+                    alt,
+                ));
+                items.push(ft_item(
+                    alt,
+                    2,
+                    'I',
+                    "Invite",
+                    vec![QmAction::Open(sub("invite"))],
+                ));
+            }
+            if !same.is_empty() {
+                menus.push(ft_player_list(state, sub("kick"), "kick", &same, alt));
+                menus.push(ft_player_list(state, sub("warn"), "warn", &same, alt));
+                items.push(ft_item(
+                    alt,
+                    3,
+                    'K',
+                    "Kick",
+                    vec![QmAction::Open(sub("kick"))],
+                ));
+                items.push(ft_item(
+                    alt,
+                    4,
+                    'W',
+                    "Warn",
+                    vec![QmAction::Open(sub("warn"))],
+                ));
+            }
+            items.push(ft_item(
+                alt,
+                5,
+                'P',
+                "Change privacy",
+                exec_and_close("fireteam privacy".to_owned()),
+            ));
+            if !same.is_empty() {
+                menus.push(ft_player_list(state, sub("admin"), "admin", &same, alt));
+                items.push(ft_item(
+                    alt,
+                    6,
+                    'A',
+                    "Change admin",
+                    vec![QmAction::Open(sub("admin"))],
+                ));
+            }
+        }
+    }
+    items.push(ft_item(
+        alt,
+        9,
+        'Z',
+        "Fireteam window",
+        exec_and_close("mp_fireteamwindow".to_owned()),
+    ));
+    menus.push(QmMenu {
+        name: FT_ADMIN_MENU.to_owned(),
+        items,
+    });
+    Some(menus)
+}
+
 /// Builds the `fireteam …` / `vsay_buddy …` command lines offered by the menu.
 fn fireteam_menu(
     ui: &mut egui::Ui,
@@ -1576,6 +1986,7 @@ mod tests {
     use etgold_cgame::CS_PLAYERS;
 
     use super::*;
+    use crate::ui::quickmessage::parse_quick_message_menus;
 
     /// ET:Legacy `G_UpdateFireteamConfigString`: Allies fireteam ident 1, leader 7, members
     /// 2, 5, 7 (bitmask `0xa4`).
@@ -1591,6 +2002,118 @@ mod tests {
         table.set_configstring(CS_FIRETEAMS, FT_CS);
         table.set_configstring(CS_FIRETEAMS + 1, "\\id\\-1");
         (s, table)
+    }
+
+    fn keys(menu: &QmMenu) -> Vec<&str> {
+        menu.items.iter().map(|i| i.key.as_str()).collect()
+    }
+
+    #[test]
+    fn fireteammsg_builds_keyboard_menu_with_selected_classes_and_general_voice_menu() {
+        // #301: `mp_fireteammsg` is the keyboard `ftMenuMode 0` menu, not the mouse window.
+        let (s, table) = state_with_fireteam();
+        let fts = table.fireteams(&s);
+        let menus = fireteam_message_menus(&s, &fts, &BTreeSet::new(), false).unwrap();
+        let root = menus.iter().find(|m| m.name == FT_MSG_MENU).unwrap();
+        // No member selected: no class requests (`CG_FireteamHasClass(i, qtrue)`).
+        assert_eq!(keys(root), ["g", "a", "b"]);
+        assert_eq!(root.items[0].text, "G. General");
+        assert_eq!(
+            root.items[0].actions,
+            vec![QmAction::Open("wm_ftquickmessage".into())]
+        );
+        let alt = fireteam_message_menus(&s, &fts, &BTreeSet::new(), true).unwrap();
+        let alt_root = alt.iter().find(|m| m.name == FT_MSG_MENU).unwrap();
+        assert_eq!(keys(alt_root), ["6", "7", "8"]);
+        assert_eq!(
+            alt_root.items[0].actions,
+            vec![QmAction::Open("wm_ftquickmessageAlt".into())]
+        );
+
+        // Alice (medic) selected: `M. Medic` -> `H. Heal Squad` targets her and us.
+        let selected = BTreeSet::from([5]);
+        let mut qm = QuickMessageMenu::default();
+        qm.extend(parse_quick_message_menus(include_str!(
+            "quickmessage_default.menu"
+        )));
+        qm.open_dynamic(
+            fireteam_message_menus(&s, &fts, &selected, false).unwrap(),
+            FT_MSG_MENU,
+        );
+        assert_eq!(keys(qm.current().unwrap()), ["m", "g", "a", "b"]);
+        assert_eq!(qm.press("m"), Some(vec![]));
+        assert_eq!(
+            qm.press("h"),
+            Some(vec!["vsay_buddy 1 2 5 2 FTHealSquad".to_owned()])
+        );
+        assert!(qm.open.is_none());
+        qm.open_menu(FT_MSG_MENU);
+        assert_eq!(
+            qm.press("a"),
+            Some(vec!["vsay_buddy -1 2 5 2 FTAttack".to_owned()])
+        );
+        // `G. General` opens the stock fireteam voice menu.
+        qm.open_menu(FT_MSG_MENU);
+        assert_eq!(qm.press("g"), Some(vec![]));
+        assert_eq!(qm.open.as_deref(), Some("wm_ftquickmessage"));
+
+        // Not on a fireteam: nothing opens (`CG_QuickFireteams_f`).
+        let mut off = s.clone();
+        off.local_client_num = 9;
+        assert!(fireteam_message_menus(&off, &fts, &selected, false).is_none());
+    }
+
+    #[test]
+    fn fireteamadmin_keyboard_menu_matches_member_leader_and_loner_lists() {
+        let (mut s, table) = state_with_fireteam();
+        let fts = table.fireteams(&s).into_owned();
+        let find =
+            |menus: &[QmMenu], name: &str| menus.iter().find(|m| m.name == name).cloned().unwrap();
+        // Member (leader is 7): `ftOnMenuList` + the mouse-window item.
+        let menus = fireteam_admin_menus(&s, &fts, false).unwrap();
+        assert_eq!(keys(&find(&menus, FT_ADMIN_MENU)), ["p", "l", "z"]);
+        let propose = find(&menus, &format!("{FT_ADMIN_MENU}_propose"));
+        assert_eq!(propose.items[0].text, "A. Eve");
+        assert_eq!(
+            propose.items[0].actions[0],
+            QmAction::Exec("fireteam propose 10".into())
+        );
+
+        // Leader: `ftLeaderMenuList`; alt digits by position.
+        s.local_client_num = 7;
+        let menus = fireteam_admin_menus(&s, &fts, false).unwrap();
+        assert_eq!(
+            keys(&find(&menus, FT_ADMIN_MENU)),
+            ["d", "l", "i", "k", "w", "p", "a", "z"]
+        );
+        let kick = find(&menus, &format!("{FT_ADMIN_MENU}_kick"));
+        assert_eq!(kick.items.len(), 2);
+        assert_eq!(
+            kick.items[0].actions[0],
+            QmAction::Exec("fireteam kick 3".into())
+        );
+        let alt = fireteam_admin_menus(&s, &fts, true).unwrap();
+        assert_eq!(
+            keys(&find(&alt, FT_ADMIN_MENU)),
+            ["1", "2", "3", "4", "5", "6", "7", "0"]
+        );
+        let mut qm = QuickMessageMenu::default();
+        qm.open_dynamic(menus, FT_ADMIN_MENU);
+        assert_eq!(qm.press("z"), Some(vec!["mp_fireteamwindow".to_owned()]));
+
+        // Off a fireteam: `Apply` lists our team's fireteams (`fireteam apply <slot + 1>`).
+        s.local_client_num = 9;
+        let menus = fireteam_admin_menus(&s, &fts, false).unwrap();
+        assert_eq!(keys(&find(&menus, FT_ADMIN_MENU)), ["a", "c", "z"]);
+        let apply = find(&menus, &format!("{FT_ADMIN_MENU}_apply"));
+        assert_eq!(
+            apply.items[0].actions[0],
+            QmAction::Exec("fireteam apply 1".into())
+        );
+
+        // Spectators get no admin menu.
+        s.apply_configstring(CS_PLAYERS + 9, "n\\Eve\\t\\3\\c\\1");
+        assert!(fireteam_admin_menus(&s, &fts, false).is_none());
     }
 
     #[test]

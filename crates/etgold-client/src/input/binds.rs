@@ -513,10 +513,12 @@ impl KeyBindTable {
         table.bind(InputKey::Key(KeyCode::KeyD), "+moveright");
         table.bind(InputKey::Key(KeyCode::Space), "+moveup");
         table.bind(InputKey::Key(KeyCode::KeyC), "+movedown");
+        // ETGold keeps CTRL as a second crouch key (stock `default.cfg` binds it to
+        // `+topshots`, which moves to RIGHTCTRL).
         table.bind(InputKey::Key(KeyCode::ControlLeft), "+movedown");
         table.bind(InputKey::Key(KeyCode::KeyX), "+prone");
         table.bind(InputKey::Key(KeyCode::ShiftLeft), "+sprint");
-        table.bind(InputKey::Key(KeyCode::AltLeft), "+speed");
+        table.bind(InputKey::Key(KeyCode::CapsLock), "+speed");
         table.bind(InputKey::Key(KeyCode::KeyQ), "+leanleft");
         table.bind(InputKey::Key(KeyCode::KeyE), "+leanright");
 
@@ -528,7 +530,7 @@ impl KeyBindTable {
         table.bind(InputKey::Key(KeyCode::KeyF), "+activate");
         table.bind(InputKey::Key(KeyCode::KeyB), "+zoom");
 
-        // Weapon banks 1-7 & wheel cycling
+        // Weapon banks 1-10 (`0` = bank 10), scope zoom & wheel cycling
         table.bind(InputKey::Key(KeyCode::Digit1), "weaponbank 1");
         table.bind(InputKey::Key(KeyCode::Digit2), "weaponbank 2");
         table.bind(InputKey::Key(KeyCode::Digit3), "weaponbank 3");
@@ -536,10 +538,15 @@ impl KeyBindTable {
         table.bind(InputKey::Key(KeyCode::Digit5), "weaponbank 5");
         table.bind(InputKey::Key(KeyCode::Digit6), "weaponbank 6");
         table.bind(InputKey::Key(KeyCode::Digit7), "weaponbank 7");
+        table.bind(InputKey::Key(KeyCode::Digit8), "weaponbank 8");
+        table.bind(InputKey::Key(KeyCode::Digit9), "weaponbank 9");
+        table.bind(InputKey::Key(KeyCode::Digit0), "weaponbank 10");
+        table.bind(InputKey::Key(KeyCode::Equal), "zoomin");
+        table.bind(InputKey::Key(KeyCode::Minus), "zoomout");
         table.bind(InputKey::WheelUp, "weapprev");
         table.bind(InputKey::WheelDown, "weapnext");
 
-        // Tactical UI, communication, voting & console
+        // Tactical UI, communication, voting & console (`etmain/default.cfg`)
         table.bind(InputKey::Key(KeyCode::KeyL), "OpenLimboMenu");
         table.bind(InputKey::Key(KeyCode::Tab), "+scores");
         table.bind(InputKey::Key(KeyCode::KeyV), "mp_quickmessage");
@@ -547,9 +554,19 @@ impl KeyBindTable {
         table.bind(InputKey::Key(KeyCode::KeyY), "messagemode2");
         table.bind(InputKey::Key(KeyCode::KeyU), "messagemode3");
         table.bind(InputKey::Key(KeyCode::KeyG), "+mapexpand");
+        table.bind(InputKey::Key(KeyCode::Comma), "mapzoomout");
+        table.bind(InputKey::Key(KeyCode::Period), "mapzoomin");
+        table.bind(InputKey::Key(KeyCode::AltLeft), "+stats");
+        table.bind(InputKey::Key(KeyCode::ControlRight), "+topshots");
+        table.bind(InputKey::Key(KeyCode::KeyO), "+objectives");
+        table.bind(InputKey::Key(KeyCode::KeyZ), "mp_fireteammsg");
+        table.bind(InputKey::Key(KeyCode::KeyP), "classmenu");
+        table.bind(InputKey::Key(KeyCode::KeyJ), "teammenu");
+        table.bind(InputKey::Key(KeyCode::KeyH), "dropobj");
         table.bind(InputKey::Key(KeyCode::F1), "vote yes");
         table.bind(InputKey::Key(KeyCode::F2), "vote no");
         table.bind(InputKey::Key(KeyCode::F3), "ready");
+        table.bind(InputKey::Key(KeyCode::F4), "notready");
         table.bind(InputKey::Key(KeyCode::Backquote), "toggleconsole");
 
         // Out-of-the-box Standard FPS controller bindings (`PAD0_*`).
@@ -827,6 +844,24 @@ mod tests {
     #[test]
     fn default_et_binds_cover_core_muscle_memory() {
         let table = KeyBindTable::default_et();
+        // Stock `etmain/default.cfg` extras (#265).
+        for (key, command) in [
+            ("8", "weaponbank 8"),
+            ("9", "weaponbank 9"),
+            ("0", "weaponbank 10"),
+            ("=", "zoomin"),
+            ("-", "zoomout"),
+            (",", "mapzoomout"),
+            (".", "mapzoomin"),
+            ("ALT", "+stats"),
+            ("CAPSLOCK", "+speed"),
+            ("RIGHTCTRL", "+topshots"),
+            ("o", "+objectives"),
+            ("z", "mp_fireteammsg"),
+            ("F4", "notready"),
+        ] {
+            assert_eq!(table.get_by_name(key), Some(command), "{key}");
+        }
         assert_eq!(table.get_by_name("w"), Some("+forward"));
         assert_eq!(table.get_by_name("s"), Some("+back"));
         assert_eq!(table.get_by_name("a"), Some("+moveleft"));

@@ -72,8 +72,27 @@ fn cmd_dispatch_input(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     ctx.dispatched.push(args.clone());
 }
 
-/// Registers `in_restart` and `joystickInfo` (handled by [`super::cursor`]).
+/// Engine / cgame view commands registered by the input module: `centerview`
+/// (`CL_CenterView_f`, levelled by the bridge from `ps.delta_angles`) and ET:Legacy's weapon
+/// zoom (`CG_WeapzoomDown_f` / `CG_WeapzoomUp_f` / `CG_ToggleWeapzoom_f`, routed to the cgame).
+pub const VIEW_COMMANDS: &[(&str, &str)] = &[
+    ("centerview", "Levels the view pitch."),
+    (
+        "+weapzoom",
+        "Zooms the weapon view (cg_weapzoomFov) while held.",
+    ),
+    ("-weapzoom", "Releases the weapon zoom."),
+    ("toggleweapzoom", "Toggles the weapon zoom."),
+];
+
+/// Registers `in_restart` and `joystickInfo` (handled by [`super::cursor`]) and
+/// [`VIEW_COMMANDS`].
 pub fn register_input_commands(registry: &mut CommandRegistry) {
+    for (name, help) in VIEW_COMMANDS {
+        if !registry.contains(name) {
+            registry.add(name, help, cmd_dispatch_input);
+        }
+    }
     if !registry.contains("in_restart") {
         registry.add(
             "in_restart",
@@ -133,5 +152,8 @@ mod tests {
         assert!(registry.contains("+strafe"));
         assert!(registry.contains("-mlook"));
         assert!(registry.contains("+lookdown"));
+        for name in ["centerview", "+weapzoom", "-weapzoom", "toggleweapzoom"] {
+            assert!(registry.contains(name), "{name}");
+        }
     }
 }

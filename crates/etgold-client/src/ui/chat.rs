@@ -211,6 +211,113 @@ impl LocationGrid {
     }
 }
 
+/// Longest chat line the prompt accepts (characters).
+pub const MAX_CHAT_INPUT_CHARS: usize = 160;
+/// Sent lines kept for `Up` / `Down` recall.
+const MAX_CHAT_HISTORY: usize = 32;
+
+/// Byte offset of character `index` in `text` (clamped to the end).
+fn byte_at(text: &str, index: usize) -> usize {
+    text.char_indices()
+        .nth(index)
+        .map_or(text.len(), |(i, _)| i)
+}
+
+/// The chat prompt's editable line (`Field_KeyDownEvent` / `Field_CharEvent`): a cursor
+/// (character index) with `Left` / `Right` / `Home` / `End`, `Backspace` / `Delete` at the
+/// cursor, pasted text and recall of sent lines.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatLineEditor {
+    /// Sent lines, oldest first.
+    history: Vec<String>,
+    /// Position while browsing [`Self::history`] (`None` = editing a new line).
+    browse: Option<usize>,
+}
+
+impl ChatLineEditor {
+    /// Inserts `text` (control characters dropped) at `cursor`, up to
+    /// [`MAX_CHAT_INPUT_CHARS`].
+    pub fn insert(draft: &mut String, cursor: &mut usize, text: &str) {
+        for ch in text.chars().filter(|c| !c.is_control()) {
+            if draft.chars().count() >= MAX_CHAT_INPUT_CHARS {
+                break;
+            }
+            let at = byte_at(draft, *cursor);
+            draft.insert(at, ch);
+            *cursor += 1;
+        }
+    }
+
+    /// `Backspace`: deletes the character before the cursor.
+    pub fn backspace(draft: &mut String, cursor: &mut usize) {
+        if *cursor == 0 {
+            return;
+        }
+        *cursor -= 1;
+        let at = byte_at(draft, *cursor);
+        if at < draft.len() {
+            draft.remove(at);
+        }
+    }
+
+    /// `Delete`: deletes the character under the cursor.
+    pub fn delete(draft: &mut String, cursor: usize) {
+        let at = byte_at(draft, cursor);
+        if at < draft.len() {
+            draft.remove(at);
+        }
+    }
+
+    /// Clamps `cursor` to `draft`.
+    pub fn clamp(draft: &str, cursor: &mut usize) {
+        *cursor = (*cursor).min(draft.chars().count());
+    }
+
+    /// Records a sent line for recall (skipping repeats of the last one).
+    pub fn push_history(&mut self, line: &str) {
+        self.browse = None;
+        if line.is_empty() || self.history.last().is_some_and(|l| l == line) {
+            return;
+        }
+        if self.history.len() >= MAX_CHAT_HISTORY {
+            self.history.remove(0);
+        }
+        self.history.push(line.to_owned());
+    }
+
+    /// Starts a new line (prompt opened).
+    pub fn reset_browse(&mut self) {
+        self.browse = None;
+    }
+
+    /// `Up` (`older = true`) / `Down`: replaces the draft with a sent line; `Down` past the
+    /// newest one clears it.
+    pub fn recall(&mut self, older: bool, draft: &mut String, cursor: &mut usize) {
+        if self.history.is_empty() {
+            return;
+        }
+        let last = self.history.len() - 1;
+        self.browse = match (self.browse, older) {
+            (None, true) => Some(last),
+            (Some(i), true) => Some(i.saturating_sub(1)),
+            (Some(i), false) if i < last => Some(i + 1),
+            (_, false) => None,
+        };
+        draft.clear();
+        if let Some(i) = self.browse {
+            draft.push_str(&self.history[i]);
+        }
+        *cursor = draft.chars().count();
+    }
+}
+
+/// The prompt text with the cursor (`_`) drawn at `cursor`.
+#[must_use]
+pub fn draft_with_cursor(draft: &str, cursor: usize) -> String {
+    let at = byte_at(draft, cursor);
+    format!("{}_{}", &draft[..at], &draft[at..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +404,49 @@ mod tests {
         assert_eq!(grid.location(-9999.0, 9999.0), "A,0");
         let same = LocationGrid::from_bounds([-4200.0, -4200.0], [4200.0, 4200.0]);
         assert_eq!(same, grid);
+    }
+
+    #[test]
+    fn chat_line_editor_moves_the_cursor_and_edits_in_place() {
+        let (mut draft, mut cursor) = (String::new(), 0);
+        ChatLineEditor::insert(&mut draft, &mut cursor, "helo");
+        cursor -= 1; // Left
+        ChatLineEditor::insert(&mut draft, &mut cursor, "l");
+        assert_eq!((draft.as_str(), cursor), ("hello", 4));
+        assert_eq!(draft_with_cursor(&draft, cursor), "hell_o");
+        ChatLineEditor::delete(&mut draft, cursor); // Delete
+        assert_eq!(draft, "hell");
+        cursor = 0; // Home
+        ChatLineEditor::backspace(&mut draft, &mut cursor);
+        assert_eq!((draft.as_str(), cursor), ("hell", 0), "nothing before Home");
+        ChatLineEditor::insert(&mut draft, &mut cursor, "ä\n");
+        assert_eq!(
+            (draft.as_str(), cursor),
+            ("ähell", 1),
+            "multibyte, controls dropped"
+        );
+        ChatLineEditor::backspace(&mut draft, &mut cursor);
+        assert_eq!(draft, "hell");
+        let long = "x".repeat(400);
+        ChatLineEditor::insert(&mut draft, &mut cursor, &long);
+        assert_eq!(draft.chars().count(), MAX_CHAT_INPUT_CHARS);
+    }
+
+    #[test]
+    fn chat_history_recalls_sent_lines() {
+        let mut ed = ChatLineEditor::default();
+        ed.push_history("first");
+        ed.push_history("second");
+        ed.push_history("second");
+        let (mut draft, mut cursor) = (String::from("typing"), 2);
+        ed.recall(true, &mut draft, &mut cursor);
+        assert_eq!((draft.as_str(), cursor), ("second", 6));
+        ed.recall(true, &mut draft, &mut cursor);
+        ed.recall(true, &mut draft, &mut cursor);
+        assert_eq!(draft, "first", "stops at the oldest");
+        ed.recall(false, &mut draft, &mut cursor);
+        assert_eq!(draft, "second");
+        ed.recall(false, &mut draft, &mut cursor);
+        assert_eq!((draft.as_str(), cursor), ("", 0));
     }
 }

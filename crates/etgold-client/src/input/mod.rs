@@ -741,6 +741,13 @@ impl InputState {
         self.buttons.clear();
     }
 
+    /// `CL_CenterView_f`: levels the view, `cl.viewangles[PITCH] =
+    /// -SHORT2ANGLE(cl.snap.ps.delta_angles[PITCH])`. `delta_pitch_deg` is the player state's
+    /// `delta_angles[PITCH]` in degrees.
+    pub fn center_view(&mut self, delta_pitch_deg: f32) {
+        self.view_angles_deg[0] = -delta_pitch_deg;
+    }
+
     /// `CL_CreateCmd`: keyboard turning, key moves, mouse, joystick and double tap, then
     /// the view angles. Consumes [`Self::pending_mouse`].
     pub fn create_cmd(&mut self, settings: &InputSettings, frame_msec: i32) -> UserCmd {
@@ -1199,17 +1206,36 @@ fn poll_input_system(
         };
         state.pending_mouse += delta;
     }
-    if tracker.captured && !capture {
-        // `Key_ClearStates` once when a menu / console / focus loss takes the keyboard, so a
-        // `+forward` typed at the open console is not wiped on the next frame.
-        state.clear_held_actions();
-    }
-    tracker.captured = capture;
-
     // Like `CL_KeyEvent`, presses only fire bindings in gameplay, while `+cmd` releases are
     // always sent so nothing sticks.
     let mut pressed: Vec<InputKey> = Vec::new();
     let mut released: Vec<InputKey> = Vec::new();
+    if tracker.captured && !capture {
+        // `Key_ClearStates` once when a menu / console / focus loss takes the keyboard, so a
+        // `+forward` typed at the open console is not wiped on the next frame. Every held key
+        // gets its key-up event, so UI holds (`+scores`, `+mapexpand`, `+stats`, `+topshots`,
+        // `+objectives`) close like the movement buttons instead of sticking open.
+        state.clear_held_actions();
+        // Only keys whose press already ran its binding (held from earlier frames).
+        released.extend(held_keys_to_release(
+            bind_keys
+                .keys
+                .get_pressed()
+                .filter(|&&c| !bind_keys.keys.just_pressed(c))
+                .map(|&c| InputKey::Key(c)),
+            mouse_buttons
+                .get_pressed()
+                .filter(|&&b| !mouse_buttons.just_pressed(b))
+                .map(|&b| InputKey::Mouse(b).canonical()),
+            pad_keys
+                .0
+                .get_pressed()
+                .filter(|&&p| !pad_keys.0.just_pressed(p))
+                .map(|&p| InputKey::Pad(p)),
+        ));
+    }
+    tracker.captured = capture;
+
     pressed.extend(bind_keys.keys.get_just_pressed().map(|&c| InputKey::Key(c)));
     released.extend(
         bind_keys
@@ -1285,6 +1311,22 @@ fn poll_input_system(
             }
         }
     }
+}
+
+/// Keys still held when the keyboard leaves gameplay (`Key_ClearStates`): each is released so
+/// its `+cmd` bindings get their `-cmd`.
+fn held_keys_to_release(
+    keys: impl Iterator<Item = InputKey>,
+    mouse: impl Iterator<Item = InputKey>,
+    pads: impl Iterator<Item = InputKey>,
+) -> Vec<InputKey> {
+    let mut held: Vec<InputKey> = Vec::new();
+    for key in keys.chain(mouse).chain(pads) {
+        if !held.contains(&key) {
+            held.push(key);
+        }
+    }
+    held
 }
 
 /// `F1`-`F12`, which shoutcasters use to follow listed players.
@@ -1686,6 +1728,40 @@ mod tests {
 
     fn toggles(sent: &[String]) -> usize {
         sent.iter().filter(|c| *c == "toggleconsole").count()
+    }
+
+    #[test]
+    fn losing_capture_releases_held_ui_overlay_binds() {
+        // `Key_ClearStates`: Tab / G / Alt held when the console or a menu takes the keyboard
+        // get their key-up, so `+scores` / `+mapexpand` / `+stats` never stick open (#264).
+        let mut app = poll_app();
+        let sent = key_frame(
+            &mut app,
+            &[
+                (KeyCode::Tab, true),
+                (KeyCode::KeyG, true),
+                (KeyCode::AltLeft, true),
+            ],
+        );
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        // Still held (no new events) while a modal opens.
+        app.world_mut()
+            .resource_mut::<InputState>()
+            .capture_gameplay_input = false;
+        let sent = key_frame(&mut app, &[]);
+        for release in ["-scores \"TAB\"", "-mapexpand \"G\"", "-stats \"ALT\""] {
+            assert!(sent.iter().any(|c| c == release), "{release}: {sent:?}");
+        }
+        // Once only: the next frame sends nothing more.
+        assert!(key_frame(&mut app, &[]).is_empty());
+    }
+
+    #[test]
+    fn center_view_levels_pitch_against_delta_angles() {
+        let mut state = InputState::default();
+        state.view_angles_deg[0] = 37.0;
+        state.center_view(-12.5);
+        assert!((state.view_angles_deg[0] - 12.5).abs() < f32::EPSILON);
     }
 
     #[test]

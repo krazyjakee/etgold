@@ -274,6 +274,10 @@ pub fn render_update_menu_system(
     mut state: ResMut<UpdateState>,
     mut console: ResMut<ConsoleState>,
     mut exit: MessageWriter<AppExit>,
+    (mut config_state, binds): (
+        Option<ResMut<crate::config::ConfigState>>,
+        Option<Res<crate::input::binds::KeyBindTable>>,
+    ),
 ) {
     let screen = *screen.get();
     if screen != UiScreen::MainMenu {
@@ -357,13 +361,20 @@ pub fn render_update_menu_system(
             MenuAction::Cancel => {
                 state.cancel_download();
             }
-            MenuAction::Finish => match state.finish(screen) {
-                Ok(()) => {
-                    console.push_line("update: restarting into the new ETGold");
-                    exit.write(AppExit::Success);
+            MenuAction::Finish => {
+                // Write the config (and drop `profile.pid`) before the updater restarts us.
+                if let (Some(config), Some(binds)) = (config_state.as_deref_mut(), binds.as_deref())
+                {
+                    config.prepare_handoff(&cvars.0, binds);
                 }
-                Err(err) => console.push_line(format!("^1update: {err}")),
-            },
+                match state.finish(screen) {
+                    Ok(()) => {
+                        console.push_line("update: restarting into the new ETGold");
+                        exit.write(AppExit::Success);
+                    }
+                    Err(err) => console.push_line(format!("^1update: {err}")),
+                }
+            }
             MenuAction::OpenPage => {
                 let page = state.release_page();
                 if let Err(err) = open_external(&page) {
