@@ -146,15 +146,13 @@ impl PatchFacet {
     }
 }
 
-/// Build-time facet holding signed `-1` sentinels and `border_no_adjust` prior to validation and
-/// compaction into [`PatchFacet`].
+/// Build-time facet holding signed `-1` sentinels until validation and compaction into
+/// [`PatchFacet`].
 struct BuildFacet {
     surface_plane: i32,
     num_borders: usize,
     border_planes: [i32; MAX_FACET_BORDERS],
     border_inward: [bool; MAX_FACET_BORDERS],
-    #[allow(dead_code)]
-    border_no_adjust: [bool; MAX_FACET_BORDERS],
 }
 
 impl BuildFacet {
@@ -165,7 +163,6 @@ impl BuildFacet {
             num_borders: 0,
             border_planes: [0; MAX_FACET_BORDERS],
             border_inward: [false; MAX_FACET_BORDERS],
-            border_no_adjust: [false; MAX_FACET_BORDERS],
         }
     }
 
@@ -1047,7 +1044,6 @@ impl Builder {
                     let (num, flipped) = self.find_plane2(&plane)?;
                     let nb = facet.num_borders;
                     facet.border_planes[nb] = num;
-                    facet.border_no_adjust[nb] = false;
                     facet.border_inward[nb] = flipped;
                     facet.num_borders += 1;
                 }
@@ -1130,7 +1126,6 @@ impl Builder {
                     let (num, flipped) = self.find_plane2(&plane)?;
                     let nb = facet.num_borders;
                     facet.border_planes[nb] = num;
-                    facet.border_no_adjust[nb] = false;
                     facet.border_inward[nb] = flipped;
 
                     let mut newplane = self.planes[num as usize].plane;
@@ -1145,8 +1140,6 @@ impl Builder {
                     }
 
                     facet.num_borders += 1;
-                    // already got a bevel
-                    //break;
                 }
             }
         }
@@ -1159,7 +1152,6 @@ impl Builder {
 
         let nb = facet.num_borders;
         facet.border_planes[nb] = facet.surface_plane;
-        facet.border_no_adjust[nb] = false;
         facet.border_inward[nb] = true;
         facet.num_borders += 1;
         Ok(())
@@ -1190,15 +1182,12 @@ impl Builder {
         for i in 0..gw - 1 {
             for j in 0..gh - 1 {
                 let mut borders = [-1_i32; 4];
-                let mut no_adjust = [false; 4];
-
                 if j > 0 {
                     borders[EN_TOP] = gp[i][j - 1][1];
                 } else if grid.wrap_height {
                     borders[EN_TOP] = gp[i][gh - 2][1];
                 }
-                no_adjust[EN_TOP] = borders[EN_TOP] == gp[i][j][0];
-                if borders[EN_TOP] == -1 || no_adjust[EN_TOP] {
+                if borders[EN_TOP] == -1 || borders[EN_TOP] == gp[i][j][0] {
                     borders[EN_TOP] = self.edge_plane_num(grid, &gp, i, j, 0)?;
                 }
 
@@ -1207,8 +1196,7 @@ impl Builder {
                 } else if grid.wrap_height {
                     borders[EN_BOTTOM] = gp[i][0][0];
                 }
-                no_adjust[EN_BOTTOM] = borders[EN_BOTTOM] == gp[i][j][1];
-                if borders[EN_BOTTOM] == -1 || no_adjust[EN_BOTTOM] {
+                if borders[EN_BOTTOM] == -1 || borders[EN_BOTTOM] == gp[i][j][1] {
                     borders[EN_BOTTOM] = self.edge_plane_num(grid, &gp, i, j, 2)?;
                 }
 
@@ -1217,8 +1205,7 @@ impl Builder {
                 } else if grid.wrap_width {
                     borders[EN_LEFT] = gp[gw - 2][j][0];
                 }
-                no_adjust[EN_LEFT] = borders[EN_LEFT] == gp[i][j][1];
-                if borders[EN_LEFT] == -1 || no_adjust[EN_LEFT] {
+                if borders[EN_LEFT] == -1 || borders[EN_LEFT] == gp[i][j][1] {
                     borders[EN_LEFT] = self.edge_plane_num(grid, &gp, i, j, 3)?;
                 }
 
@@ -1227,8 +1214,7 @@ impl Builder {
                 } else if grid.wrap_width {
                     borders[EN_RIGHT] = gp[0][j][1];
                 }
-                no_adjust[EN_RIGHT] = borders[EN_RIGHT] == gp[i][j][0];
-                if borders[EN_RIGHT] == -1 || no_adjust[EN_RIGHT] {
+                if borders[EN_RIGHT] == -1 || borders[EN_RIGHT] == gp[i][j][0] {
                     borders[EN_RIGHT] = self.edge_plane_num(grid, &gp, i, j, 1)?;
                 }
 
@@ -1244,13 +1230,9 @@ impl Builder {
                     facet.surface_plane = gp[i][j][0];
                     facet.num_borders = 4;
                     facet.border_planes[0] = borders[EN_TOP];
-                    facet.border_no_adjust[0] = no_adjust[EN_TOP];
                     facet.border_planes[1] = borders[EN_RIGHT];
-                    facet.border_no_adjust[1] = no_adjust[EN_RIGHT];
                     facet.border_planes[2] = borders[EN_BOTTOM];
-                    facet.border_no_adjust[2] = no_adjust[EN_BOTTOM];
                     facet.border_planes[3] = borders[EN_LEFT];
-                    facet.border_no_adjust[3] = no_adjust[EN_LEFT];
                     self.set_border_inward(&mut facet, grid, i, j, -1);
                     if let Some(w) = self.validate_facet(&facet) {
                         if add_bevels {
@@ -1264,9 +1246,7 @@ impl Builder {
                     facet.surface_plane = gp[i][j][0];
                     facet.num_borders = 3;
                     facet.border_planes[0] = borders[EN_TOP];
-                    facet.border_no_adjust[0] = no_adjust[EN_TOP];
                     facet.border_planes[1] = borders[EN_RIGHT];
-                    facet.border_no_adjust[1] = no_adjust[EN_RIGHT];
                     facet.border_planes[2] = gp[i][j][1];
                     if facet.border_planes[2] == -1 {
                         facet.border_planes[2] = borders[EN_BOTTOM];
@@ -1289,9 +1269,7 @@ impl Builder {
                     facet.surface_plane = gp[i][j][1];
                     facet.num_borders = 3;
                     facet.border_planes[0] = borders[EN_BOTTOM];
-                    facet.border_no_adjust[0] = no_adjust[EN_BOTTOM];
                     facet.border_planes[1] = borders[EN_LEFT];
-                    facet.border_no_adjust[1] = no_adjust[EN_LEFT];
                     facet.border_planes[2] = gp[i][j][0];
                     if facet.border_planes[2] == -1 {
                         facet.border_planes[2] = borders[EN_TOP];
