@@ -106,6 +106,15 @@ pub fn spawn_freecam_camera(
     entity_commands.id()
 }
 
+/// Camera transform for a scripted `--cam-pos` / `--cam-look` launch viewpoint (ET Z-up
+/// coordinates); without a look target it faces ET `+X`, slightly down.
+#[must_use]
+pub fn launch_view_transform(pos_et: glam::Vec3, look_et: Option<glam::Vec3>) -> Transform {
+    let pos = super::et_to_bevy_pos(pos_et);
+    let look = look_et.map_or(pos + Vec3::new(100.0, -10.0, 0.0), super::et_to_bevy_pos);
+    Transform::from_translation(pos).looking_at(look, Vec3::Y)
+}
+
 /// Returns `true` when offline free-cam flight and mouselook may process input:
 /// strictly inside [`UiScreen::InGame`], disconnected from any server, with no modal/console/Esc
 /// menu capturing input, and gameplay input capture active (when [`InputState`] is present).
@@ -186,6 +195,9 @@ pub fn freecam_movement_system(
         .as_deref()
         .is_none_or(InputSettings::mouse_enabled);
     let pmove_owns_camera = offline.as_deref().is_some_and(OfflinePlayer::drives_camera);
+    // Scripted `--screenshot` / `--benchmark-frames` runs hold the launch viewpoint: stray mouse
+    // motion (host pointer, cursor re-centring), gamepad drift or held binds must not move it.
+    let fixed_view = offline.as_deref().is_some_and(|o| o.viewer_only);
     let max_pitch = FRAC_PI_2 - 0.02;
     let cmd = &input.last_user_cmd;
 
@@ -201,7 +213,7 @@ pub fn freecam_movement_system(
         if controller.cursor_locked != mouse_enabled {
             controller.cursor_locked = mouse_enabled;
         }
-        if pmove_owns_camera {
+        if pmove_owns_camera || fixed_view {
             continue;
         }
 
@@ -361,6 +373,42 @@ mod tests {
             .capture_gameplay_input = false;
         step_with_input(&mut app, Some("+movedown"), Vec2::new(25.0, 10.0));
         assert_eq!(*app.world().get::<Transform>(cam).unwrap(), initial_tf);
+    }
+
+    #[test]
+    fn scripted_launch_view_ignores_mouse_and_binds() {
+        // `--screenshot` / `--benchmark-frames` runs (`viewer_only`) hold the `--cam-pos` /
+        // `--cam-look` viewpoint: host mouse motion or held binds must not move it.
+        let (mut app, cam) = freecam_test_app();
+        let mut offline = OfflinePlayer::default();
+        offline.viewer_only = true;
+        app.insert_resource(offline);
+        let view = launch_view_transform(
+            glam::Vec3::new(8867.0, 4636.0, -328.0),
+            Some(glam::Vec3::new(8971.1, 4402.7, -344.9)),
+        );
+        *app.world_mut().get_mut::<Transform>(cam).unwrap() = view;
+        app.world_mut()
+            .get_mut::<FreeCamController>(cam)
+            .unwrap()
+            .sync_angles_from_transform(&view);
+        enter_game(&mut app);
+
+        for motion in [Vec2::new(40.0, 900.0), Vec2::new(-300.0, -50.0)] {
+            step_with_input(&mut app, Some("+forward"), motion);
+            assert_eq!(*app.world().get::<Transform>(cam).unwrap(), view);
+        }
+    }
+
+    #[test]
+    fn launch_view_transform_faces_the_look_target() {
+        let pos = glam::Vec3::new(2000.0, -664.0, -288.0);
+        let look = glam::Vec3::new(1868.9, -883.5, -301.1);
+        let tf = launch_view_transform(pos, Some(look));
+        let want =
+            (crate::render::et_to_bevy_pos(look) - crate::render::et_to_bevy_pos(pos)).normalize();
+        assert!(tf.forward().as_vec3().distance(want) < 1e-4, "{tf:?}");
+        assert_eq!(tf.translation, crate::render::et_to_bevy_pos(pos));
     }
 
     #[test]

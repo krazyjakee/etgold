@@ -549,7 +549,12 @@ fn main() {
             (
                 apply_screenshot_screen_system
                     .after(crate::ui::debriefing::update_debriefing_system),
-                screenshot_capture_system.after(apply_screenshot_screen_system),
+                apply_launch_camera_system
+                    .after(render::handle_load_map_requests_system)
+                    .after(render::freecam_movement_system),
+                screenshot_capture_system
+                    .after(apply_screenshot_screen_system)
+                    .after(apply_launch_camera_system),
                 benchmark_frames_system,
             ),
         )
@@ -1068,6 +1073,29 @@ fn measure_logo_layout(
     None
 }
 
+/// Holds the `--cam-pos` / `--cam-look` viewpoint of a scripted `--screenshot` /
+/// `--benchmark-frames` run. Runs every frame after the map loader's spawn relocation and the
+/// free-cam (which stands still in these runs), and only writes when the camera differs, so
+/// the requested view is exact whatever order the map load and the capture land in.
+fn apply_launch_camera_system(
+    launch: Res<LaunchArgs>,
+    mut cameras: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
+) {
+    if launch.screenshot_path.is_none() && launch.benchmark_frames.is_none() {
+        return;
+    }
+    let Some(pos_et) = launch.cam_pos_et else {
+        return;
+    };
+    let view = render::launch_view_transform(pos_et, launch.cam_look_et);
+    if let Ok((mut tf, mut ctrl)) = cameras.single_mut()
+        && *tf != view
+    {
+        *tf = view;
+        ctrl.sync_angles_from_transform(&view);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn screenshot_capture_system(
     mut commands: Commands,
@@ -1075,7 +1103,6 @@ fn screenshot_capture_system(
     time: Res<Time<Real>>,
     loaded: Res<LoadedMapAssets>,
     mut state: ResMut<ScreenshotCaptureState>,
-    mut cameras: Query<(&mut Transform, &mut FreeCamController), With<Camera3d>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     logos: Query<(&BackdropLayer, &VfsImageSlot, &Node, &Visibility)>,
     ui_images: Res<UiVfsImages>,
@@ -1095,20 +1122,6 @@ fn screenshot_capture_system(
     let map_ready = (launch.map.is_none() && !connecting) || loaded.bsp.is_some();
     if !map_ready {
         return;
-    }
-
-    // Apply optional CLI camera override once map is loaded.
-    if state.frames_after_ready == 0
-        && let Some(pos_et) = launch.cam_pos_et
-        && let Ok((mut tf, mut ctrl)) = cameras.single_mut()
-    {
-        let pos_bevy = render::et_to_bevy_pos(pos_et);
-        let look_bevy = launch
-            .cam_look_et
-            .map(render::et_to_bevy_pos)
-            .unwrap_or(pos_bevy + Vec3::new(100.0, -10.0, 0.0));
-        *tf = Transform::from_translation(pos_bevy).looking_at(look_bevy, Vec3::Y);
-        ctrl.sync_angles_from_transform(&tf);
     }
 
     if !state.captured {
