@@ -2279,6 +2279,15 @@ impl CGameModule for CGameRuntime {
             .get(&crate::objectives::CS_MODINFO)
             .map_or("", String::as_str);
         self.prediction.apply_modinfo(modinfo);
+        let serverinfo = gamestate
+            .configstrings
+            .get(&crate::objectives::CS_SERVERINFO)
+            .map_or("", String::as_str);
+        self.prediction.apply_serverinfo(
+            serverinfo,
+            self.state.server_gamename.as_deref(),
+            self.state.server_fs_game.as_deref(),
+        );
         Ok(())
     }
 
@@ -2287,6 +2296,12 @@ impl CGameModule for CGameRuntime {
         self.sync_game_profile();
         if index == crate::objectives::CS_MODINFO {
             self.prediction.apply_modinfo(value);
+        } else if index == crate::objectives::CS_SERVERINFO {
+            self.prediction.apply_serverinfo(
+                value,
+                self.state.server_gamename.as_deref(),
+                self.state.server_fs_game.as_deref(),
+            );
         }
         Ok(())
     }
@@ -2299,10 +2314,20 @@ impl CGameModule for CGameRuntime {
         } else {
             self.state.apply_server_args(&args, &mut out);
             self.sync_game_profile();
-            if args.argv(0) == "cs"
-                && args.argv(1).parse::<u16>().ok() == Some(crate::objectives::CS_MODINFO)
-            {
-                self.prediction.apply_modinfo(&args.args_from(2));
+            if args.argv(0) == "cs" {
+                match args.argv(1).parse::<u16>().ok() {
+                    Some(crate::objectives::CS_MODINFO) => {
+                        self.prediction.apply_modinfo(&args.args_from(2));
+                    }
+                    Some(crate::objectives::CS_SERVERINFO) => {
+                        self.prediction.apply_serverinfo(
+                            &args.args_from(2),
+                            self.state.server_gamename.as_deref(),
+                            self.state.server_fs_game.as_deref(),
+                        );
+                    }
+                    _ => {}
+                }
             }
         }
         Ok(out)

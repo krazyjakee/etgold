@@ -34,8 +34,8 @@ use crate::pm_events::{
 };
 use crate::pmove::{
     Buttons, EXTENDEDPRONE_TIME, EntityFlags, GroundState, INV_BINOCS, PERS_HWEAPON_USE, PERS_TEAM,
-    PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState,
-    PmoveWorld, STAT_HEALTH, STAT_KEYS, TEAM_SPECTATOR, WButtons, pm_drop_timers, snap_vector,
+    PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld,
+    STAT_HEALTH, STAT_KEYS, TEAM_SPECTATOR, WButtons, pm_drop_timers, snap_vector,
 };
 use crate::slide::{OVERCLIP, pm_clip_velocity, pm_slide_move, pm_step_slide_move};
 use crate::weapon::{
@@ -471,7 +471,9 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         if self.ps.eflags.contains(EntityFlags::PRONE) {
             return false;
         }
-        if self.cmd.server_time - self.ps.ext.jump_time < PM_JUMP_DELAY {
+        if self.config.jump_delay_ms > 0
+            && self.cmd.server_time - self.ps.ext.jump_time < self.config.jump_delay_ms
+        {
             return false;
         }
         if self.ps.pm_flags.contains(PmFlags::RESPAWNED) {
@@ -715,7 +717,9 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
             } else {
                 self.air_move();
             }
-            if self.cmd.server_time - self.ps.ext.jump_time >= 850 {
+            if self.config.jump_delay_ms <= 0
+                || self.cmd.server_time - self.ps.ext.jump_time >= self.config.jump_delay_ms
+            {
                 self.sprint_time -= 2500.0;
                 if self.sprint_time < 0.0 {
                     self.sprint_time = 0.0;

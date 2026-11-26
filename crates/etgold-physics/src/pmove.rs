@@ -756,10 +756,18 @@ pub struct PmoveConfig {
     /// (vanilla 2.60b `etmain` vs ET:Legacy `legacy`).
     #[serde(default)]
     pub game: GameProfile,
+    /// Minimum milliseconds between consecutive jumps (`PM_JUMP_DELAY`, default `850`).
+    /// Mods such as ETJump set this to `0` to allow continuous bunny hopping.
+    #[serde(default = "default_jump_delay_ms")]
+    pub jump_delay_ms: i32,
 }
 
 fn default_fixed_physics_fps() -> i32 {
     125
+}
+
+fn default_jump_delay_ms() -> i32 {
+    PM_JUMP_DELAY
 }
 
 fn default_true() -> bool {
@@ -816,6 +824,7 @@ impl Default for PmoveConfig {
             skills: [0; 7],
             activate_lean: false,
             game: GameProfile::Legacy,
+            jump_delay_ms: PM_JUMP_DELAY,
         }
     }
 }

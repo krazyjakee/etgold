@@ -19,10 +19,11 @@ use etgold_bsp::{BspEntity, BspMap};
 use etgold_cgame::{
     CGameOutput, EntityEvent, EventContext, EventDispatcher, ViewState, usercmd_to_pmove_input,
 };
-use etgold_cvar::{CmdArgs, CvarRegistry};
+use etgold_cvar::{CmdArgs, CvarFlags, CvarRegistry};
 use etgold_physics::{
-    ClipMap, CompositeWorld, DynamicEntityCollider, MASK_PLAYERSOLID, MAX_PS_EVENTS, PmType,
-    PmoveConfig, PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, angle_vectors, pmove,
+    ClipMap, CompositeWorld, DynamicEntityCollider, MASK_PLAYERSOLID, MAX_PS_EVENTS, PM_JUMP_DELAY,
+    PmType, PmoveConfig, PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, angle_vectors,
+    pmove,
 };
 use tracing::{info, warn};
 
@@ -207,9 +208,13 @@ impl OfflinePlayer {
     }
 }
 
-/// `Startup` (before the cgame command table): registers `noclip`, forwarded to the server
-/// while connected and handled by [`OfflinePlayer`] offline.
-pub fn register_offline_commands_system(registry: Option<ResMut<CommandRegistry>>) {
+/// `Startup` (before the cgame command table): registers `noclip` (forwarded to the server while
+/// connected and handled by [`OfflinePlayer`] offline) and the local offline physics cvars
+/// (`g_fixedphysics`, `g_fixedphysicsfps`, `g_jumpDelay`).
+pub fn register_offline_commands_system(
+    registry: Option<ResMut<CommandRegistry>>,
+    cvars: Option<ResMut<CvarStore>>,
+) {
     if let Some(mut registry) = registry
         && !registry.contains("noclip")
     {
@@ -218,6 +223,11 @@ pub fn register_offline_commands_system(registry: Option<ResMut<CommandRegistry>
             "Toggles noclip flight (needs cheats, e.g. /devmap).",
             cmd_noclip,
         );
+    }
+    if let Some(mut cvars) = cvars {
+        let _ = cvars.0.register("g_fixedphysics", "1", CvarFlags::empty());
+        let _ = cvars.0.register("g_fixedphysicsfps", "125", CvarFlags::empty());
+        let _ = cvars.0.register("g_jumpDelay", &PM_JUMP_DELAY.to_string(), CvarFlags::empty());
     }
 }
 
@@ -331,9 +341,13 @@ fn spawn_player_state(
 }
 
 /// `pmove_fixed` / `pmove_msec`, `cg_activateLean` and the local game's `g_fixedphysics` /
-/// `g_fixedphysicsfps` from the cvar store (defaults otherwise).
+/// `g_fixedphysicsfps` / `g_jumpDelay` from the cvar store (defaults to ET:Legacy's local server
+/// `g_fixedphysics 1` @ `125` fps so jumping and strafing aren't penalized at non-125 FPS).
 fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
-    let mut config = PmoveConfig::default();
+    let mut config = PmoveConfig {
+        fixed_physics: true,
+        ..PmoveConfig::default()
+    };
     if let Some(reg) = cvars {
         if let Some(fixed) = reg.get_bool("pmove_fixed") {
             config.pmove_fixed = fixed;
@@ -349,6 +363,9 @@ fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
         }
         if let Some(fps) = reg.get_i32("g_fixedphysicsfps").filter(|&fps| fps > 0) {
             config.fixed_physics_fps = fps;
+        }
+        if let Some(delay) = reg.get_i32("g_jumpDelay") {
+            config.jump_delay_ms = delay.max(0);
         }
     }
     config
@@ -608,7 +625,6 @@ mod tests {
         BSP_MAGIC, BSP_VERSION, BspBrush, BspBrushSide, BspHeader, BspLeaf, BspModel, BspNode,
         BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
     };
-    use etgold_cvar::CvarFlags;
     use etgold_physics::{CONTENTS_SOLID, ENTITYNUM_NONE, bg_add_predictable_event};
 
     use super::*;
@@ -1099,12 +1115,18 @@ mod tests {
         let _ = reg.register("cg_activateLean", "1", CvarFlags::ARCHIVE);
         let _ = reg.register("g_fixedphysics", "1", CvarFlags::empty());
         let _ = reg.register("g_fixedphysicsfps", "333", CvarFlags::empty());
+        let _ = reg.register("g_jumpDelay", "0", CvarFlags::empty());
         let config = offline_pmove_config(Some(&reg));
         assert!(config.activate_lean);
         assert!(config.fixed_physics);
         assert_eq!(config.fixed_physics_fps, 333);
+        assert_eq!(config.jump_delay_ms, 0);
+        let _ = reg.set("g_fixedphysics", "0");
+        assert!(!offline_pmove_config(Some(&reg)).fixed_physics);
         let defaults = offline_pmove_config(None);
-        assert!(!defaults.activate_lean && !defaults.fixed_physics);
+        assert!(!defaults.activate_lean && defaults.fixed_physics);
+        assert_eq!(defaults.fixed_physics_fps, 125);
+        assert_eq!(defaults.jump_delay_ms, PM_JUMP_DELAY);
     }
 
     #[test]
