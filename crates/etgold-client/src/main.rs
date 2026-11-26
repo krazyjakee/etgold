@@ -459,6 +459,7 @@ fn main() {
         lines.push(format!("set r_customwidth {win_w}"));
         lines.push(format!("set r_customheight {win_h}"));
         lines.push("set r_fullscreen 0".to_owned());
+        lines.push("set r_noborder 0".to_owned());
     }
     let startup = StartupCommands { lines };
     let present_mode = initial_present_mode(&startup);

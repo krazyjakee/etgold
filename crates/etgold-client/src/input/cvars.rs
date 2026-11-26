@@ -17,7 +17,9 @@ pub const INPUT_CVARS: &[(&str, &str, CvarFlags)] = &[
     ("m_forward", "0.25", ARCHIVE_ND),
     ("cl_freelook", "1", ARCHIVE_ND),
     ("in_mouse", "1", CvarFlags::ARCHIVE),
-    ("in_nograb", "0", CvarFlags::ARCHIVE),
+    // Debug-only cvar (never archived, matching ioq3 / W:ET): archiving it would
+    // permanently break mouse capture after a single `+set in_nograb 1` debug run.
+    ("in_nograb", "0", CvarFlags::empty()),
     // Keyboard.
     ("cl_yawspeed", "140", ARCHIVE_ND),
     ("cl_pitchspeed", "140", ARCHIVE_ND),

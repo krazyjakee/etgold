@@ -2576,33 +2576,27 @@ fn column_header_tab(
     } else {
         label.to_owned()
     };
-    let fill = if active {
-        egui_colors::ET_COLUMN_ACTIVE
-    } else {
-        egui_colors::ET_TAB_BG
+    let palette = crate::ui::theme::EtButtonPalette {
+        stroke: egui_colors::ET_BORDER,
+        text: if active {
+            egui_colors::TEXT_PARCHMENT
+        } else {
+            egui_colors::ET_TEXT_HEADER
+        },
+        ..crate::ui::theme::EtButtonPalette::tab(active)
     };
-    let text_color = if active {
-        egui_colors::TEXT_PARCHMENT
-    } else {
-        egui_colors::ET_TEXT_HEADER
-    };
-    let btn = egui::Button::new(
-        egui::RichText::new(text)
-            .size(11.0)
-            .strong()
-            .color(text_color),
-    )
-    .fill(fill)
-    .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-    .corner_radius(egui::CornerRadius::ZERO)
-    .min_size(egui::vec2(width, 20.0));
+    let resp = crate::ui::theme::et_styled_button(
+        ui,
+        &text,
+        11.0,
+        egui::vec2(width, 20.0),
+        palette,
+        (!sortable).then_some(egui::Sense::hover()),
+    );
     if sortable {
-        let resp = ui.add(btn);
         crate::ui::theme::wire_ui_button_audio(ui, &resp, crate::audio::UiAudioCue::Select);
-        resp
-    } else {
-        ui.add(btn.sense(egui::Sense::hover()))
     }
+    resp
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -2697,17 +2691,13 @@ fn render_server_browser(
                             ui,
                             &tr("FILTERS"),
                             |ui| {
-                                let reset_resp = ui.add(
-                                    egui::Button::new(
-                                        egui::RichText::new(tr("RESET"))
-                                            .size(10.5)
-                                            .strong()
-                                            .color(egui_colors::ET_TEXT_BUTTON),
-                                    )
-                                    .fill(egui_colors::ET_BUTTON_BG)
-                                    .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-                                    .corner_radius(egui::CornerRadius::ZERO)
-                                    .min_size(egui::vec2(48.0, 15.0)),
+                                let reset_resp = crate::ui::theme::et_styled_button(
+                                    ui,
+                                    &tr("RESET"),
+                                    10.5,
+                                    egui::vec2(48.0, 15.0),
+                                    crate::ui::theme::EtButtonPalette::STANDARD,
+                                    None,
                                 );
                                 crate::ui::theme::wire_ui_button_audio(
                                     ui,
@@ -3033,17 +3023,13 @@ fn render_server_browser(
                 &tr("SERVER BROWSER"),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    let refresh_resp = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new(tr("REFRESH"))
-                                .size(10.5)
-                                .strong()
-                                .color(egui_colors::ET_TEXT_BUTTON),
-                        )
-                        .fill(egui_colors::ET_BUTTON_BG)
-                        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-                        .corner_radius(egui::CornerRadius::ZERO)
-                        .min_size(egui::vec2(58.0, 15.0)),
+                    let refresh_resp = crate::ui::theme::et_styled_button(
+                        ui,
+                        &tr("REFRESH"),
+                        10.5,
+                        egui::vec2(58.0, 15.0),
+                        crate::ui::theme::EtButtonPalette::STANDARD,
+                        None,
                     );
                     crate::ui::theme::wire_ui_button_audio(
                         ui,

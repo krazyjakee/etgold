@@ -87,21 +87,31 @@ pub mod egui_colors {
     /// ET:Legacy `BUTTON` resting fill (`.3 .3 .3 .45`).
     pub const ET_BUTTON_BG: Color32 = rgba(76, 76, 76, 124);
     /// ET:Legacy `BUTTON` hover fill.
-    pub const ET_BUTTON_HOVER: Color32 = rgba(72, 88, 74, 195);
+    pub const ET_BUTTON_HOVER: Color32 = rgba(92, 114, 88, 225);
     /// ET:Legacy `BUTTON` active/pressed fill.
-    pub const ET_BUTTON_ACTIVE: Color32 = rgba(150, 42, 34, 215);
+    pub const ET_BUTTON_ACTIVE: Color32 = rgba(150, 42, 34, 225);
     /// ET:Legacy primary CTA tint (subtle olive-gold).
     pub const ET_BUTTON_PRIMARY: Color32 = rgba(64, 80, 62, 200);
+    /// ET:Legacy primary CTA hover tint.
+    pub const ET_BUTTON_PRIMARY_HOVER: Color32 = rgba(98, 124, 90, 235);
+    /// Brightened gold border used on hovered primary / active buttons.
+    pub const ET_BORDER_GOLD_HOVER: Color32 = Color32::from_rgb(0xf0, 0xc8, 0x60);
     /// ET:Legacy titlebar text (`.85 .85 .80`).
     pub const ET_TEXT_HEADER: Color32 = Color32::from_rgb(0xd8, 0xd8, 0xcc);
     /// ET:Legacy button label text (`.80 .80 .77`).
     pub const ET_TEXT_BUTTON: Color32 = Color32::from_rgb(0xcc, 0xcc, 0xc4);
+    /// Highlighted warm parchment text for hovered / active UI items.
+    pub const ET_TEXT_HOVER: Color32 = Color32::from_rgb(0xf4, 0xf0, 0xe2);
     /// ET:Legacy server-browser alternating zebra row tint (`.2 .2 .2 .4`).
     pub const ET_ROW_ALT: Color32 = rgba(51, 51, 51, 102);
     /// ET:Legacy column tab fill (`.1 .1 .1 .35`).
     pub const ET_TAB_BG: Color32 = rgba(26, 26, 26, 115);
+    /// ET:Legacy column tab hover fill.
+    pub const ET_TAB_HOVER: Color32 = rgba(82, 98, 78, 205);
     /// ET:Legacy active sort column / tab highlight (`.35 .35 .35 .28`).
     pub const ET_COLUMN_ACTIVE: Color32 = rgba(96, 106, 94, 82);
+    /// ET:Legacy active sort column / tab hover highlight.
+    pub const ET_COLUMN_ACTIVE_HOVER: Color32 = rgba(116, 130, 110, 155);
 }
 
 /// Converts a canonical Wolfenstein: Enemy Territory [`EtColor`] (`^0`–`^z`) to a Bevy [`Color`].
@@ -126,7 +136,8 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
     visuals.window_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
     visuals.window_corner_radius = egui::CornerRadius::ZERO;
     visuals.menu_corner_radius = egui::CornerRadius::ZERO;
-    visuals.override_text_color = Some(egui_colors::TEXT_PARCHMENT);
+    visuals.override_text_color = None;
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
 
     visuals.selection.bg_fill = egui::Color32::from_rgb(0x4a, 0x56, 0x38);
     visuals.selection.stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
@@ -137,22 +148,35 @@ pub fn apply_et_egui_theme(ctx: &egui::Context) {
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, egui_colors::TEXT_PARCHMENT);
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+    visuals.widgets.noninteractive.expansion = 0.0;
 
     visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(0x36, 0x3e, 0x36);
     visuals.widgets.inactive.weak_bg_fill = egui_colors::ET_BUTTON_BG;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, egui_colors::ET_BORDER);
-    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui_colors::TEXT_PARCHMENT);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_BUTTON);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
+    visuals.widgets.inactive.expansion = 0.0;
 
     visuals.widgets.hovered.bg_fill = egui_colors::ET_BUTTON_HOVER;
+    visuals.widgets.hovered.weak_bg_fill = egui_colors::ET_BUTTON_HOVER;
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui_colors::TEXT_PARCHMENT);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::ZERO;
+    visuals.widgets.hovered.expansion = 0.0;
 
     visuals.widgets.active.bg_fill = egui_colors::ET_BUTTON_ACTIVE;
+    visuals.widgets.active.weak_bg_fill = egui_colors::ET_BUTTON_ACTIVE;
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
-    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui_colors::TEXT_PARCHMENT);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
     visuals.widgets.active.corner_radius = egui::CornerRadius::ZERO;
+    visuals.widgets.active.expansion = 0.0;
+
+    visuals.widgets.open.bg_fill = egui_colors::ET_BUTTON_HOVER;
+    visuals.widgets.open.weak_bg_fill = egui_colors::ET_BUTTON_HOVER;
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD);
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, egui_colors::ET_TEXT_HOVER);
+    visuals.widgets.open.corner_radius = egui::CornerRadius::ZERO;
+    visuals.widgets.open.expansion = 0.0;
 
     ctx.set_visuals(visuals);
 }
@@ -351,39 +375,139 @@ pub fn wire_ui_button_audio(ui: &egui::Ui, response: &egui::Response, click_cue:
     }
 }
 
+/// Per-state color palette for ET:Legacy framed buttons, applied via egui widget visuals so
+/// inactive, hovered, active, and non-interactive states all respond cleanly.
+#[derive(Debug, Clone, Copy)]
+pub struct EtButtonPalette {
+    pub bg: egui::Color32,
+    pub bg_hover: egui::Color32,
+    pub bg_active: egui::Color32,
+    pub stroke: egui::Color32,
+    pub stroke_hover: egui::Color32,
+    pub text: egui::Color32,
+    pub text_hover: egui::Color32,
+}
+
+impl EtButtonPalette {
+    /// Standard ET:Legacy rectangular button palette.
+    pub const STANDARD: Self = Self {
+        bg: egui_colors::ET_BUTTON_BG,
+        bg_hover: egui_colors::ET_BUTTON_HOVER,
+        bg_active: egui_colors::ET_BUTTON_ACTIVE,
+        stroke: egui_colors::ET_BORDER,
+        stroke_hover: egui_colors::ACCENT_GOLD,
+        text: egui_colors::ET_TEXT_BUTTON,
+        text_hover: egui_colors::ET_TEXT_HOVER,
+    };
+
+    /// Primary CTA button palette (`PLAY`, `JOIN SERVER`, `OK`).
+    pub const PRIMARY: Self = Self {
+        bg: egui_colors::ET_BUTTON_PRIMARY,
+        bg_hover: egui_colors::ET_BUTTON_PRIMARY_HOVER,
+        bg_active: egui_colors::ET_BUTTON_ACTIVE,
+        stroke: egui_colors::ACCENT_GOLD,
+        stroke_hover: egui_colors::ET_BORDER_GOLD_HOVER,
+        text: egui_colors::TEXT_PARCHMENT,
+        text_hover: egui_colors::ET_TEXT_HOVER,
+    };
+
+    /// Resting / active tab or column header palette.
+    #[must_use]
+    pub const fn tab(active: bool) -> Self {
+        if active {
+            Self {
+                bg: egui_colors::ET_COLUMN_ACTIVE,
+                bg_hover: egui_colors::ET_COLUMN_ACTIVE_HOVER,
+                bg_active: egui_colors::ET_BUTTON_ACTIVE,
+                stroke: egui_colors::ACCENT_GOLD,
+                stroke_hover: egui_colors::ET_BORDER_GOLD_HOVER,
+                text: egui_colors::TEXT_PARCHMENT,
+                text_hover: egui_colors::ET_TEXT_HOVER,
+            }
+        } else {
+            Self {
+                bg: egui_colors::ET_TAB_BG,
+                bg_hover: egui_colors::ET_TAB_HOVER,
+                bg_active: egui_colors::ET_BUTTON_ACTIVE,
+                stroke: egui_colors::ET_BORDER,
+                stroke_hover: egui_colors::ACCENT_GOLD,
+                text: egui_colors::ET_TEXT_BUTTON,
+                text_hover: egui_colors::ET_TEXT_HOVER,
+            }
+        }
+    }
+}
+
+/// Renders an ET:Legacy framed rectangular button using stateful `egui` widget visuals (so hover
+/// and pressed states visibly highlight fill, border, and label text without layout jitter).
+pub fn et_styled_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    font_size: f32,
+    size: egui::Vec2,
+    palette: EtButtonPalette,
+    sense: Option<egui::Sense>,
+) -> egui::Response {
+    let prev_widgets = ui.style().visuals.widgets.clone();
+    let prev_override_text = ui.style().visuals.override_text_color;
+    {
+        let visuals = &mut ui.style_mut().visuals;
+        visuals.override_text_color = None;
+        let w = &mut visuals.widgets;
+        w.inactive.weak_bg_fill = palette.bg;
+        w.inactive.bg_fill = palette.bg;
+        w.inactive.bg_stroke = egui::Stroke::new(1.0, palette.stroke);
+        w.inactive.fg_stroke = egui::Stroke::new(1.0, palette.text);
+        w.inactive.corner_radius = egui::CornerRadius::ZERO;
+        w.inactive.expansion = 0.0;
+
+        w.hovered.weak_bg_fill = palette.bg_hover;
+        w.hovered.bg_fill = palette.bg_hover;
+        w.hovered.bg_stroke = egui::Stroke::new(1.0, palette.stroke_hover);
+        w.hovered.fg_stroke = egui::Stroke::new(1.0, palette.text_hover);
+        w.hovered.corner_radius = egui::CornerRadius::ZERO;
+        w.hovered.expansion = 0.0;
+
+        w.active.weak_bg_fill = palette.bg_active;
+        w.active.bg_fill = palette.bg_active;
+        w.active.bg_stroke = egui::Stroke::new(1.0, palette.stroke_hover);
+        w.active.fg_stroke = egui::Stroke::new(1.0, palette.text_hover);
+        w.active.corner_radius = egui::CornerRadius::ZERO;
+        w.active.expansion = 0.0;
+
+        w.noninteractive.weak_bg_fill = palette.bg;
+        w.noninteractive.bg_fill = palette.bg;
+        w.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.stroke);
+        w.noninteractive.fg_stroke = egui::Stroke::new(1.0, palette.text);
+        w.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+        w.noninteractive.expansion = 0.0;
+    }
+
+    let mut btn = egui::Button::new(egui::RichText::new(label).strong().size(font_size))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .min_size(size);
+    if let Some(sense) = sense {
+        btn = btn.sense(sense);
+    }
+    let response = ui.add(btn);
+
+    let visuals = &mut ui.style_mut().visuals;
+    visuals.widgets = prev_widgets;
+    visuals.override_text_color = prev_override_text;
+    response
+}
+
 /// Draws an ET:Legacy framed rectangular `BUTTON` (`ui/menumacros.h` `BUTTON`) with automatic
 /// W:ET hover and click/cancel UI audio cues.
 pub fn et_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .strong()
-                .size(12.5)
-                .color(egui_colors::ET_TEXT_BUTTON),
-        )
-        .fill(egui_colors::ET_BUTTON_BG)
-        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .min_size(size),
-    );
+    let response = et_styled_button(ui, label, 12.5, size, EtButtonPalette::STANDARD, None);
     wire_ui_button_audio(ui, &response, classify_button_click_cue(label));
     response
 }
 
 /// Draws an ET:Legacy cancel/back button explicitly wired to `sound/menu/cancel.wav`.
 pub fn et_cancel_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .strong()
-                .size(12.5)
-                .color(egui_colors::ET_TEXT_BUTTON),
-        )
-        .fill(egui_colors::ET_BUTTON_BG)
-        .stroke(egui::Stroke::new(1.0, egui_colors::ET_BORDER))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .min_size(size),
-    );
+    let response = et_styled_button(ui, label, 12.5, size, EtButtonPalette::STANDARD, None);
     wire_ui_button_audio(ui, &response, UiAudioCue::Cancel);
     response
 }
@@ -391,18 +515,7 @@ pub fn et_cancel_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egu
 /// Draws an accented ET:Legacy primary CTA button (`PLAY`, `JOIN SERVER`, `OK`) with automatic
 /// W:ET hover and selection UI audio cues.
 pub fn et_primary_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
-    let response = ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .strong()
-                .size(12.5)
-                .color(egui_colors::TEXT_PARCHMENT),
-        )
-        .fill(egui_colors::ET_BUTTON_PRIMARY)
-        .stroke(egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .min_size(size),
-    );
+    let response = et_styled_button(ui, label, 12.5, size, EtButtonPalette::PRIMARY, None);
     wire_ui_button_audio(ui, &response, UiAudioCue::Select);
     response
 }
@@ -414,33 +527,7 @@ pub fn et_tab_button(
     active: bool,
     size: egui::Vec2,
 ) -> egui::Response {
-    let fill = if active {
-        egui_colors::ET_COLUMN_ACTIVE
-    } else {
-        egui_colors::ET_TAB_BG
-    };
-    let stroke_color = if active {
-        egui_colors::ACCENT_GOLD
-    } else {
-        egui_colors::ET_BORDER
-    };
-    let text_color = if active {
-        egui_colors::TEXT_PARCHMENT
-    } else {
-        egui_colors::ET_TEXT_BUTTON
-    };
-    let response = ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .strong()
-                .size(12.0)
-                .color(text_color),
-        )
-        .fill(fill)
-        .stroke(egui::Stroke::new(1.0, stroke_color))
-        .corner_radius(egui::CornerRadius::ZERO)
-        .min_size(size),
-    );
+    let response = et_styled_button(ui, label, 12.0, size, EtButtonPalette::tab(active), None);
     wire_ui_button_audio(ui, &response, UiAudioCue::Select);
     response
 }
@@ -568,5 +655,74 @@ mod tests {
         assert!(lifted_black.r() >= 0x80);
         let gold = egui_colors::ACCENT_GOLD;
         assert_eq!(legible_dark_panel_color(gold), gold);
+    }
+
+    #[test]
+    fn et_buttons_paint_distinct_hover_visuals_without_hardcoded_override() {
+        let ctx = egui::Context::default();
+        apply_et_egui_theme(&ctx);
+
+        let visuals = ctx.style_of(ctx.theme()).visuals.clone();
+        assert_eq!(visuals.override_text_color, None);
+        assert_eq!(
+            visuals.interact_cursor,
+            Some(egui::CursorIcon::PointingHand)
+        );
+        assert_ne!(
+            visuals.widgets.inactive.weak_bg_fill,
+            visuals.widgets.hovered.weak_bg_fill
+        );
+        assert_ne!(
+            visuals.widgets.inactive.bg_stroke,
+            visuals.widgets.hovered.bg_stroke
+        );
+
+        let collect_rect_fills = |shapes: &[egui::epaint::ClippedShape]| -> Vec<egui::Color32> {
+            fn walk(shape: &egui::Shape, out: &mut Vec<egui::Color32>) {
+                match shape {
+                    egui::Shape::Rect(r) => out.push(r.fill),
+                    egui::Shape::Vec(v) => {
+                        for s in v {
+                            walk(s, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = Vec::new();
+            for clipped in shapes {
+                walk(&clipped.shape, &mut out);
+            }
+            out
+        };
+
+        let mut btn_rect = egui::Rect::NOTHING;
+        let resting = ctx.run_ui(egui::RawInput::default(), |ui| {
+            btn_rect = et_button(ui, "PLAY", egui::vec2(140.0, 26.0)).rect;
+        });
+        let resting_fills = collect_rect_fills(&resting.shapes);
+        assert!(
+            resting_fills.contains(&egui_colors::ET_BUTTON_BG),
+            "resting button should paint ET_BUTTON_BG, got {resting_fills:?}"
+        );
+        assert!(!resting_fills.contains(&egui_colors::ET_BUTTON_HOVER));
+
+        // Move pointer onto the button center: frame 1 registers hover on the response, frame 2
+        // paints the hovered widget state using the stored response.
+        let mut hover_input = egui::RawInput::default();
+        hover_input
+            .events
+            .push(egui::Event::PointerMoved(btn_rect.center()));
+        let _ = ctx.run_ui(hover_input.clone(), |ui| {
+            let _ = et_button(ui, "PLAY", egui::vec2(140.0, 26.0));
+        });
+        let hovered = ctx.run_ui(hover_input, |ui| {
+            let _ = et_button(ui, "PLAY", egui::vec2(140.0, 26.0));
+        });
+        let hovered_fills = collect_rect_fills(&hovered.shapes);
+        assert!(
+            hovered_fills.contains(&egui_colors::ET_BUTTON_HOVER),
+            "hovered button should paint ET_BUTTON_HOVER, got {hovered_fills:?}"
+        );
     }
 }

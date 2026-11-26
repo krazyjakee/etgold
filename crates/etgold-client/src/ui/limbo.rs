@@ -672,33 +672,13 @@ fn render_offline_command_map(
 }
 
 fn spawn_chip_button(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
-    let fill = if selected {
-        egui_colors::ET_BUTTON_PRIMARY
+    let palette = if selected {
+        crate::ui::theme::EtButtonPalette::PRIMARY
     } else {
-        egui_colors::ET_BUTTON_BG
+        crate::ui::theme::EtButtonPalette::STANDARD
     };
-    let stroke = if selected {
-        egui::Stroke::new(1.0, egui_colors::ACCENT_GOLD)
-    } else {
-        egui::Stroke::new(1.0, egui_colors::ET_BORDER)
-    };
-    let text_color = if selected {
-        egui_colors::TEXT_PARCHMENT
-    } else {
-        egui_colors::ET_TEXT_BUTTON
-    };
-    let resp = ui.add(
-        egui::Button::new(
-            egui::RichText::new(label)
-                .size(11.0)
-                .strong()
-                .color(text_color),
-        )
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(egui::CornerRadius::ZERO)
-        .min_size(egui::vec2(0.0, 20.0)),
-    );
+    let resp =
+        crate::ui::theme::et_styled_button(ui, label, 11.0, egui::vec2(0.0, 20.0), palette, None);
     wire_ui_button_audio(ui, &resp, UiAudioCue::Select);
     resp.clicked()
 }
