@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+pub use etgold_models::MAX_WEAPON_SOUNDS;
+use etgold_models::{WeaponFile, WeaponParseDiagnostic};
 use etgold_net::PlayerState;
 use etgold_physics::contents::ENTITYNUM_NONE;
 use etgold_physics::weapon::{
@@ -1115,13 +1117,22 @@ fn bank_slot(bank: usize, cycle: usize) -> i32 {
     WEAPON_BANKS_MP[bank % MAX_WEAP_BANKS_MP][cycle % MAX_WEAPS_IN_BANK_MP].as_i32()
 }
 
-/// `getNextWeapInBank`.
+fn bank_len(bank: usize) -> usize {
+    WEAPON_BANKS_MP[bank % MAX_WEAP_BANKS_MP]
+        .iter()
+        .take_while(|w| **w != WeaponId::None)
+        .count()
+}
+
+/// `getNextWeapInBank` over the populated slots of `bank`, wrapping cleanly without collapsing
+/// trailing empty slots onto slot 0 (#384).
 fn next_weap_in_bank(bank: usize, cycle: i32) -> i32 {
-    let cycle = (cycle + 1).rem_euclid(MAX_WEAPS_IN_BANK_MP as i32) as usize;
-    match bank_slot(bank, cycle) {
-        0 => bank_slot(bank, 0),
-        w => w,
+    let len = bank_len(bank);
+    if len == 0 {
+        return 0;
     }
+    let next = (cycle + 1).rem_euclid(len as i32) as usize;
+    bank_slot(bank, next)
 }
 
 /// `getNextWeapInBankBynum`.
@@ -1203,10 +1214,57 @@ pub fn weapon_has_ammo(ps: &PlayerState, weapon: i32) -> bool {
     ammo_at(&ps.ammo, e.ammo_index) != 0 || ammo_at(&ps.ammoclip, e.clip_index) != 0
 }
 
-/// `CG_WeaponSelectable` (without the no-ammo click sound).
+/// Default local dry-fire / unavailable-ammo sound (`cgs.media.noAmmoSound`).
+pub const DEFAULT_NO_AMMO_SOUND: &str = "sound/weapons/misc/fire_dry.wav";
+
+/// Classification of a `CG_WeaponSelectable` check, separating silent unavailability from
+/// explicit unavailable-ammo failures (#385).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WeaponSelectCheck {
+    /// Weapon can be selected.
+    Selectable,
+    /// Weapon cannot be selected and should not trigger a no-ammo cue (mounted, unowned
+    /// non-grenade, or a weapon with `use_ammo == false`).
+    UnavailableSilent,
+    /// Weapon cannot be selected because it has no ammo (or is the player's team grenade whose
+    /// ownership bit was cleared after the last throw).
+    NoAmmo(i32),
+}
+
+/// `CG_WeaponSelectable` check classifying whether `weapon` is selectable, silently unavailable,
+/// or unavailable due to exhausted ammo (matching ET:Legacy `CG_WeaponSelectable`, #385).
+#[must_use]
+pub fn check_weapon_selectable(ps: &PlayerState, weapon: i32) -> WeaponSelectCheck {
+    if player_mounted(ps.e_flags) {
+        return WeaponSelectCheck::UnavailableSilent;
+    }
+    if !owns_weapon(ps.weapons, weapon) {
+        // When a player throws their last grenade, the server clears its weapon bit; still report
+        // an ammo failure when explicitly selecting the player's team grenade.
+        let team = i32::from(ps.persistant[PERS_TEAM]);
+        let spent_team_grenade =
+            (team == TEAM_AXIS && weapon == WeaponId::GrenadeLauncher.as_i32())
+                || (team == TEAM_ALLIES && weapon == WeaponId::GrenadePineapple.as_i32());
+        return if spent_team_grenade {
+            WeaponSelectCheck::NoAmmo(weapon)
+        } else {
+            WeaponSelectCheck::UnavailableSilent
+        };
+    }
+    if !weapon_has_ammo(ps, weapon) {
+        return if weapon_entry(weapon).use_ammo {
+            WeaponSelectCheck::NoAmmo(weapon)
+        } else {
+            WeaponSelectCheck::UnavailableSilent
+        };
+    }
+    WeaponSelectCheck::Selectable
+}
+
+/// `CG_WeaponSelectable(weapon, qfalse)`: silent eligibility probe without audio feedback.
 #[must_use]
 pub fn weapon_selectable(ps: &PlayerState, weapon: i32) -> bool {
-    !player_mounted(ps.e_flags) && owns_weapon(ps.weapons, weapon) && weapon_has_ammo(ps, weapon)
+    check_weapon_selectable(ps, weapon) == WeaponSelectCheck::Selectable
 }
 
 fn is_rifle(weapon: i32) -> bool {
@@ -1334,6 +1392,7 @@ pub struct WeaponSelectContext<'a> {
 }
 
 const TEAM_AXIS: i32 = 1;
+const TEAM_ALLIES: i32 = 2;
 const PM_DEAD: i32 = 3;
 const PM_FREEZE: i32 = 4;
 const PERS_SPAWN_COUNT: usize = 4;
@@ -1432,6 +1491,30 @@ impl WeaponSelection {
 
     fn selectable(ctx: &WeaponSelectContext<'_>, weapon: i32) -> bool {
         weapon_selectable(ctx.ps, weapon)
+    }
+
+    /// `CG_WeaponSelectable(weapon, playSound)`: returns `(selectable, no_ammo_cue)`.
+    ///
+    /// Automatic eligibility probes pass `play_sound = false` and stay silent. Explicit selection
+    /// checks pass `play_sound = true` and return `Some(weapon)` when `cg_weapSwitchNoAmmoSounds`
+    /// is enabled and the weapon fails due to unavailable ammo (#385).
+    #[must_use]
+    pub fn check_selectable(
+        &self,
+        ctx: &WeaponSelectContext<'_>,
+        weapon: i32,
+        play_sound: bool,
+    ) -> (bool, Option<WeaponId>) {
+        match check_weapon_selectable(ctx.ps, weapon) {
+            WeaponSelectCheck::Selectable => (true, None),
+            WeaponSelectCheck::UnavailableSilent => (false, None),
+            WeaponSelectCheck::NoAmmo(failed) => {
+                let cue = (play_sound && self.config.weap_switch_no_ammo_sounds)
+                    .then(|| WeaponId::from_i32(failed))
+                    .flatten();
+                (false, cue)
+            }
+        }
     }
 
     /// `CG_CheckCanSwitch`.
@@ -1596,16 +1679,18 @@ impl WeaponSelection {
                 if let Some((nb, nc)) = weapon_bank_index(num) {
                     (newbank, newcycle) = (nb, nc);
                 }
-                for j in newcycle..MAX_WEAPS_IN_BANK_MP {
-                    num = next_weap_in_bank(newbank, j as i32);
-                    if Self::selectable(ctx, num) {
+                num = 0;
+                let len = bank_len(newbank);
+                for step in 0..len.saturating_sub(1) {
+                    let candidate = next_weap_in_bank(newbank, (newcycle + step) as i32);
+                    if Self::selectable(ctx, candidate) {
+                        num = candidate;
                         break;
                     }
-                    if is_rifle(num) && Self::selectable(ctx, alt_of(num)) {
-                        num = alt_of(num);
+                    if is_rifle(candidate) && Self::selectable(ctx, alt_of(candidate)) {
+                        num = alt_of(candidate);
                         break;
                     }
-                    num = 0;
                 }
                 if num != 0 {
                     break;
@@ -1765,13 +1850,25 @@ impl WeaponSelection {
         bank: i32,
         console: &mut Vec<String>,
     ) {
+        let _ = self.weapon_bank_with_feedback(ctx, bank, console);
+    }
+
+    /// `weaponbank <n>` (`CG_WeaponBank_f`), returning the failed weapon if the explicit bank
+    /// request could not switch because ammo was unavailable while `cg_weapSwitchNoAmmoSounds` is
+    /// enabled (#384, #385).
+    pub fn weapon_bank_with_feedback(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        bank: i32,
+        console: &mut Vec<String>,
+    ) -> Option<WeaponId> {
         if !self.can_switch(ctx) || !(1..MAX_WEAP_BANKS_MP as i32).contains(&bank) {
-            return;
+            return None;
         }
         let snap = ctx.snap_ps;
         let ws = self.weapon_select;
-        let (curbank, _) = weapon_bank_index(ws).unwrap_or((0, 0));
-        let mut bank = bank as usize;
+        let (curbank, curcycle) = weapon_bank_index(ws).unwrap_or((0, 0));
+        let bank = bank as usize;
 
         if bank == curbank {
             let anim = snap.weap_anim & !ANIM_TOGGLEBIT;
@@ -1780,7 +1877,7 @@ impl WeaponSelection {
                 || anim == WEAP_ALTSWITCHFROM
                 || anim == WEAP_ALTSWITCHTO
             {
-                return;
+                return None;
             }
         }
 
@@ -1797,7 +1894,7 @@ impl WeaponSelection {
                 let other_smg = if axis { W::Thompson } else { W::Mp40 };
                 let pick = if bank == 2 { own_smg } else { other_smg };
                 self.finish_weapon_change(ctx, ws, pick.as_i32(), console);
-                return;
+                return None;
             }
             let heavy = [
                 W::MobileMg42,
@@ -1816,31 +1913,31 @@ impl WeaponSelection {
                 };
                 if let Some(w) = order.iter().find(|w| Self::selectable(ctx, w.as_i32())) {
                     self.finish_weapon_change(ctx, ws, w.as_i32(), console);
-                    return;
+                    return None;
                 }
             }
         }
 
-        // Start one before the first weapon of the bank, or after the last one used in it.
-        let mut cycle: i32 = -1;
-        let last = self.last_weap_sel_in_bank[bank];
-        if last != 0 {
-            cycle = 0;
-            if let Some((b, c)) = weapon_bank_index(last) {
-                bank = b;
-                cycle = c as i32;
-            }
-            if bank != curbank {
-                cycle -= 1;
-            } else if cycle + 1 >= MAX_WEAPS_IN_BANK_MP as i32 {
-                cycle = 0;
-            } else {
-                cycle += 1;
-            }
+        let len = bank_len(bank);
+        if len == 0 {
+            return None;
         }
+        // Pressing the active bank again starts at the slot immediately after the current weapon;
+        // entering a different bank tries its last-used weapon first (or slot 0 if none), visiting
+        // every populated slot once and wrapping cleanly (#384).
+        let cycle: i32 = if bank == curbank {
+            curcycle as i32
+        } else {
+            let last = self.last_weap_sel_in_bank[bank];
+            match (last != 0).then(|| weapon_bank_index(last)).flatten() {
+                Some((b, c)) if b == bank => c as i32 - 1,
+                _ => -1,
+            }
+        };
 
         let mut found = None;
-        for i in 0..MAX_WEAPS_IN_BANK_MP as i32 {
+        let mut failed_no_ammo = None;
+        for i in 0..len as i32 {
             let mut new_weapon = next_weap_in_bank(bank, cycle + i);
             if !self.config.weapalt_switches && bank == curbank {
                 let cur_alt = alt_of(ws);
@@ -1849,49 +1946,76 @@ impl WeaponSelection {
                     continue;
                 }
             }
-            if Self::selectable(ctx, new_weapon) {
-                found = Some(new_weapon);
-                break;
+            match self.check_selectable(ctx, new_weapon, true) {
+                (true, _) => {
+                    found = Some(new_weapon);
+                    break;
+                }
+                (false, no_ammo) => {
+                    failed_no_ammo = failed_no_ammo.or(no_ammo);
+                }
             }
-            if is_rifle(new_weapon)
-                && self.config.weapalt_switches
-                && Self::selectable(ctx, alt_of(new_weapon))
-            {
-                new_weapon = alt_of(new_weapon);
-                found = Some(new_weapon);
-                break;
+            if is_rifle(new_weapon) && self.config.weapalt_switches {
+                let alt = alt_of(new_weapon);
+                match self.check_selectable(ctx, alt, true) {
+                    (true, _) => {
+                        new_weapon = alt;
+                        found = Some(new_weapon);
+                        break;
+                    }
+                    (false, no_ammo) => {
+                        failed_no_ammo = failed_no_ammo.or(no_ammo);
+                    }
+                }
             }
         }
         if let Some(new_weapon) = found {
             self.finish_weapon_change(ctx, ws, new_weapon, console);
+            if new_weapon == ws {
+                failed_no_ammo
+            } else {
+                None
+            }
+        } else {
+            failed_no_ammo
         }
     }
 
     /// `weapalt` (`CG_AltWeapon_f`; `cg_quickchat` voice chats are not modelled).
     pub fn alt_weapon(&mut self, ctx: &WeaponSelectContext<'_>, console: &mut Vec<String>) {
+        let _ = self.alt_weapon_with_feedback(ctx, console);
+    }
+
+    /// `weapalt` (`CG_AltWeapon_f`), returning the failed alternate weapon when switching fails
+    /// due to unavailable ammo while `cg_weapSwitchNoAmmoSounds` is enabled (#385).
+    pub fn alt_weapon_with_feedback(
+        &mut self,
+        ctx: &WeaponSelectContext<'_>,
+        console: &mut Vec<String>,
+    ) -> Option<WeaponId> {
         let snap = ctx.snap_ps;
         let snap_pm = PmFlags::from_bits_truncate(snap.pm_flags as u32);
         if snap_pm.contains(PmFlags::FOLLOW)
             || i32::from(snap.persistant[PERS_TEAM]) == TEAM_SPECTATOR
         {
             console.push("followprev".to_owned());
-            return;
+            return None;
         }
         if snap_pm.contains(PmFlags::RESPAWNED)
             || player_mounted(snap.e_flags)
             || snap.pm_type == PM_FREEZE
             || snap.pm_type == PM_DEAD
         {
-            return;
+            return None;
         }
         let eflags = EntityFlags::from_bits_truncate(ctx.ps.e_flags as u32);
         let ws = self.weapon_select;
         if eflags.contains(EntityFlags::ZOOMING) && ws != WeaponId::Binoculars.as_i32() {
-            return;
+            return None;
         }
         if ws == WeaponId::Binoculars.as_i32() {
             if eflags.contains(EntityFlags::PRONE_MOVING) {
-                return;
+                return None;
             }
             if eflags.contains(EntityFlags::ZOOMING) {
                 console.push("-zoom".to_owned());
@@ -1899,7 +2023,7 @@ impl WeaponSelection {
             } else if self.binoc_zoom_time == 0 {
                 self.binoc_zoom_time = ctx.time;
             }
-            return;
+            return None;
         }
 
         let we = weapon_entry(ws);
@@ -1908,19 +2032,19 @@ impl WeaponSelection {
                 console.push("+reload".to_owned());
                 console.push("-reload".to_owned());
             }
-            return;
+            return None;
         }
         if ctx.time - self.weapon_select_time < self.config.weapon_cycle_delay_ms
             || snap.weaponstate == STATE_RELOADING
         {
-            return;
+            return None;
         }
         let anim = snap.weap_anim & !ANIM_TOGGLEBIT;
         if anim == WEAP_ALTSWITCHFROM || anim == WEAP_ALTSWITCHTO {
-            return;
+            return None;
         }
         if snap.weapon != ws || (snap.next_weapon != 0 && snap.weapon != snap.next_weapon) {
-            return;
+            return None;
         }
 
         if we.kind & WEAPON_TYPE_SETTABLE != 0 {
@@ -1934,7 +2058,7 @@ impl WeaponSelection {
                         console.push("+prone".to_owned());
                         console.push("-prone".to_owned());
                     } else {
-                        return;
+                        return None;
                     }
                 }
             } else if ctx.ps.ground_entity_num == ENTITYNUM_NONE
@@ -1942,21 +2066,28 @@ impl WeaponSelection {
                 || eflags.contains(EntityFlags::PRONE)
                 || snap.velocity.length_squared() != 0.0
             {
-                return;
+                return None;
             }
         } else if we.kind & WEAPON_TYPE_SCOPABLE != 0 && eflags.contains(EntityFlags::PRONE_MOVING)
         {
-            return;
+            return None;
         }
 
         let alt = we.weap_alts;
-        if (weapon_entry(alt).kind & WEAPON_TYPE_RIFLENADE == 0 && owns_weapon(ctx.ps.weapons, alt))
-            || Self::selectable(ctx, alt)
-        {
+        if weapon_entry(alt).kind & WEAPON_TYPE_RIFLENADE == 0 && owns_weapon(ctx.ps.weapons, alt) {
             self.finish_weapon_change(ctx, ws, alt, console);
-        } else if self.config.weapalt_reloads {
-            console.push("+reload".to_owned());
-            console.push("-reload".to_owned());
+            return None;
+        }
+        let (selectable, failed_no_ammo) = self.check_selectable(ctx, alt, true);
+        if selectable {
+            self.finish_weapon_change(ctx, ws, alt, console);
+            None
+        } else {
+            if self.config.weapalt_reloads {
+                console.push("+reload".to_owned());
+                console.push("-reload".to_owned());
+            }
+            failed_no_ammo
         }
     }
 
@@ -2304,309 +2435,59 @@ pub struct WeaponAssetOverride {
     pub weapon_card_point_t: Option<[f32; 2]>,
 }
 
-fn tokenize_weap(text: &str) -> Vec<String> {
-    let b = text.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let c = b[i];
-        if c <= b' ' {
-            i += 1;
-        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
-            i += 2;
-            while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
-                i += 1;
-            }
-            i = (i + 2).min(b.len());
-        } else if c == b'"' {
-            let start = i + 1;
-            i += 1;
-            while i < b.len() && b[i] != b'"' && b[i] != b'\n' {
-                i += 1;
-            }
-            out.push(String::from_utf8_lossy(&b[start..i]).into_owned());
-            if i < b.len() && b[i] == b'"' {
-                i += 1;
-            }
-        } else {
-            let start = i;
-            while i < b.len() && b[i] > b' ' {
-                i += 1;
-            }
-            out.push(String::from_utf8_lossy(&b[start..i]).into_owned());
+impl From<WeaponFile> for WeaponAssetOverride {
+    fn from(file: WeaponFile) -> Self {
+        Self {
+            pickup_sound: file.sounds.pickup,
+            fire_sounds: file.sounds.flash,
+            flash_echo_sounds: file.sounds.flash_echo,
+            last_shot_sounds: file.sounds.last_shot,
+            ready_sound: file.sounds.ready,
+            firing_sound: file.sounds.firing,
+            overheat_sound: file.sounds.overheat,
+            reload_sound: file.sounds.reload,
+            reload_fast_sound: file.sounds.reload_fast,
+            spinup_sound: file.sounds.spinup,
+            spindown_sound: file.sounds.spindown,
+            switch_sound: file.sounds.switch,
+            no_ammo_sound: file.sounds.no_ammo,
+            missile_sound: file.sounds.missile,
+            missile_fall_sound: file.sounds.missile_fall,
+            weapon_icon: file.icons.icon,
+            weapon_icon_scale: file.icons.icon_scale,
+            weapon_selected_icon: file.icons.selected_icon,
+            weapon_simple_icon: file.icons.simple_icon,
+            weapon_simple_icon_scale: file.icons.simple_icon_scale,
+            weapon_card_icon: file.icons.card_icon,
+            weapon_card_scale: file.icons.card_scale,
+            weapon_card_point_s: file.icons.card_point_s,
+            weapon_card_point_t: file.icons.card_point_t,
         }
     }
-    out
 }
 
-/// `MAX_WEAPON_SOUNDS`: sound variants per `.weap` sound key (ET:Legacy `cg_local.h`).
-const MAX_WEAPON_SOUNDS: usize = 5;
-
-fn non_empty_owned(s: &str) -> Option<String> {
-    let trimmed = s.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-fn skip_weap_value(toks: &[String], pos: &mut usize) {
-    let Some(first) = toks.get(*pos).map(String::as_str) else {
-        return;
-    };
-    if first == "}" {
-        return;
-    }
-    if first != "{" {
-        *pos += 1;
-        while toks.get(*pos).is_some_and(|t| t.parse::<f32>().is_ok()) {
-            *pos += 1;
-        }
-        return;
-    }
-    let mut depth = 0_usize;
-    while let Some(tok) = toks.get(*pos).map(String::as_str) {
-        *pos += 1;
-        match tok {
-            "{" => depth += 1,
-            "}" => {
-                depth -= 1;
-                if depth == 0 {
-                    return;
-                }
-            }
-            _ => {}
-        }
+impl From<&WeaponFile> for WeaponAssetOverride {
+    fn from(file: &WeaponFile) -> Self {
+        Self::from(file.clone())
     }
 }
 
 impl WeaponAssetOverride {
-    /// Parse sound and icon keys from a `.weap` script (`weaponDef { client { ... } }`).
+    /// Parse sound and icon keys from a `.weap` script via the shared [`WeaponFile`] parser (#388).
     pub fn parse_weap(text: &str) -> Result<Self, String> {
-        let toks = tokenize_weap(text);
-        let mut pos = 0_usize;
-        let next_str = |pos: &mut usize, key: &str| -> Result<String, String> {
-            match toks.get(*pos) {
-                Some(s) if s != "{" && s != "}" => {
-                    *pos += 1;
-                    Ok(s.clone())
-                }
-                _ => Err(format!("expected value after '{key}'")),
-            }
-        };
-        let next_f32 = |pos: &mut usize, key: &str| -> Result<f32, String> {
-            let s = next_str(pos, key)?;
-            s.parse::<f32>()
-                .map_err(|_| format!("expected number after '{key}', found '{s}'"))
-        };
-        // `CG_RW_ParseWeaponSound`: either one file name, or ET:Legacy's counted form
-        // `<n> "<prefix>"` registering `<prefix>1.wav` .. `<prefix><n>.wav` (at most
-        // `MAX_WEAPON_SOUNDS`).
-        let next_sounds = |pos: &mut usize, key: &str| -> Result<Vec<String>, String> {
-            let first = next_str(pos, key)?;
-            if let Ok(n) = first.parse::<usize>() {
-                let prefix = next_str(pos, key)?;
-                return Ok((1..=n.min(MAX_WEAPON_SOUNDS))
-                    .map(|i| format!("{prefix}{i}.wav"))
-                    .collect());
-            }
-            Ok(non_empty_owned(&first).into_iter().collect())
-        };
-        let expect_open = |pos: &mut usize| -> Result<(), String> {
-            if toks.get(*pos).map(String::as_str) == Some("{") {
-                *pos += 1;
-                Ok(())
-            } else {
-                Err("expected '{'".to_owned())
-            }
-        };
+        WeaponFile::parse(text)
+            .map(Self::from)
+            .map_err(|err| err.to_string())
+    }
 
-        if !toks
-            .get(pos)
-            .is_some_and(|s| s.eq_ignore_ascii_case("weaponDef"))
-        {
-            return Err("expected 'weaponDef'".to_owned());
-        }
-        pos += 1;
-        expect_open(&mut pos)?;
-
-        let mut ov = Self::default();
-        while let Some(tok) = toks.get(pos).map(|s| s.to_ascii_lowercase()) {
-            pos += 1;
-            match tok.as_str() {
-                "}" => return Ok(ov),
-                "client" => {
-                    expect_open(&mut pos)?;
-                    loop {
-                        let Some(key) = toks.get(pos).map(|s| s.to_ascii_lowercase()) else {
-                            return Err("unexpected end of client block".to_owned());
-                        };
-                        pos += 1;
-                        match key.as_str() {
-                            "}" => break,
-                            "pickupsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "pickupSound")?)
-                                {
-                                    ov.pickup_sound = Some(s);
-                                }
-                            }
-                            "flashsound" => {
-                                ov.fire_sounds.extend(next_sounds(&mut pos, "flashSound")?);
-                            }
-                            "flashechosound" => {
-                                ov.flash_echo_sounds
-                                    .extend(next_sounds(&mut pos, "flashEchoSound")?);
-                            }
-                            "lastshotsound" => {
-                                ov.last_shot_sounds
-                                    .extend(next_sounds(&mut pos, "lastShotSound")?);
-                            }
-                            "readysound" => {
-                                if let Some(s) = non_empty_owned(&next_str(&mut pos, "readySound")?)
-                                {
-                                    ov.ready_sound = Some(s);
-                                }
-                            }
-                            "firingsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "firingSound")?)
-                                {
-                                    ov.firing_sound = Some(s);
-                                }
-                            }
-                            "overheatsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "overheatSound")?)
-                                {
-                                    ov.overheat_sound = Some(s);
-                                }
-                            }
-                            "reloadsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "reloadSound")?)
-                                {
-                                    ov.reload_sound = Some(s);
-                                }
-                            }
-                            "reloadfastsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "reloadFastSound")?)
-                                {
-                                    ov.reload_fast_sound = Some(s);
-                                }
-                            }
-                            "spinupsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "spinupSound")?)
-                                {
-                                    ov.spinup_sound = Some(s);
-                                }
-                            }
-                            "spindownsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "spindownSound")?)
-                                {
-                                    ov.spindown_sound = Some(s);
-                                }
-                            }
-                            "switchsound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "switchSound")?)
-                                {
-                                    ov.switch_sound = Some(s);
-                                }
-                            }
-                            "noammosound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "noAmmoSound")?)
-                                {
-                                    ov.no_ammo_sound = Some(s);
-                                }
-                            }
-                            "missilesound" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "missileSound")?)
-                                {
-                                    ov.missile_sound = Some(s);
-                                }
-                            }
-                            "missilefallsound" => {
-                                if let Some(s) = next_sounds(&mut pos, "missileFallSound")?
-                                    .into_iter()
-                                    .next()
-                                {
-                                    ov.missile_fall_sound = Some(s);
-                                }
-                            }
-                            "weaponicon" => {
-                                if let Some(s) = non_empty_owned(&next_str(&mut pos, "weaponIcon")?)
-                                {
-                                    ov.weapon_icon = Some(s);
-                                }
-                            }
-                            "weaponiconscale" => {
-                                ov.weapon_icon_scale = Some(next_f32(&mut pos, "weaponIconScale")?);
-                            }
-                            "weaponselectedicon" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "weaponSelectedIcon")?)
-                                {
-                                    ov.weapon_selected_icon = Some(s);
-                                }
-                            }
-                            "weaponsimpleicon" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "weaponSimpleIcon")?)
-                                {
-                                    ov.weapon_simple_icon = Some(s);
-                                }
-                            }
-                            "weaponsimpleiconscale" => {
-                                ov.weapon_simple_icon_scale = Some([
-                                    next_f32(&mut pos, "weaponSimpleIconScale")?,
-                                    next_f32(&mut pos, "weaponSimpleIconScale")?,
-                                ]);
-                            }
-                            "weaponcardicon" => {
-                                if let Some(s) =
-                                    non_empty_owned(&next_str(&mut pos, "weaponCardIcon")?)
-                                {
-                                    ov.weapon_card_icon = Some(s);
-                                }
-                            }
-                            "weaponcardscale" => {
-                                ov.weapon_card_scale = Some([
-                                    next_f32(&mut pos, "weaponCardScale")?,
-                                    next_f32(&mut pos, "weaponCardScale")?,
-                                ]);
-                            }
-                            "weaponcardpoints" => {
-                                ov.weapon_card_point_s = Some([
-                                    next_f32(&mut pos, "weaponCardPointS")?,
-                                    next_f32(&mut pos, "weaponCardPointS")?,
-                                ]);
-                            }
-                            "weaponcardpointt" => {
-                                ov.weapon_card_point_t = Some([
-                                    next_f32(&mut pos, "weaponCardPointT")?,
-                                    next_f32(&mut pos, "weaponCardPointT")?,
-                                ]);
-                            }
-                            "modmodel" => {
-                                next_str(&mut pos, "modModel")?;
-                                next_str(&mut pos, "modModel")?;
-                            }
-                            "droppedangleshack" => {}
-                            _ => skip_weap_value(&toks, &mut pos),
-                        }
-                    }
-                }
-                _ => skip_weap_value(&toks, &mut pos),
-            }
-        }
-        Err("unexpected end of weaponDef".to_owned())
+    /// Parse sound and icon keys from a `.weap` script via [`WeaponFile::parse_with_diagnostics`],
+    /// preserving non-fatal parser diagnostics for malformed optional fields (#388).
+    pub fn parse_weap_with_diagnostics(
+        text: &str,
+    ) -> Result<(Self, Vec<WeaponParseDiagnostic>), String> {
+        WeaponFile::parse_with_diagnostics(text)
+            .map(|parsed| (Self::from(parsed.file), parsed.diagnostics))
+            .map_err(|err| err.to_string())
     }
 }
 
@@ -2631,9 +2512,23 @@ impl WeaponAssetTable {
         self.overrides.insert(id, asset_override);
     }
 
-    /// Parse raw `.weap` script text and register its sound/icon overrides for `id`.
+    /// Project a shared [`WeaponFile`] into this table for `id` without re-parsing (#388).
+    pub fn set_from_weapon_file(&mut self, id: WeaponId, file: &WeaponFile) {
+        self.set_override(id, WeaponAssetOverride::from(file));
+    }
+
+    /// Parse raw `.weap` script text through the shared [`WeaponFile`] parser and register its
+    /// sound/icon overrides for `id`, logging any non-fatal diagnostics (#388).
     pub fn load_weap_text(&mut self, id: WeaponId, text: &str) -> Result<(), String> {
-        let parsed = WeaponAssetOverride::parse_weap(text)?;
+        let (parsed, diagnostics) = WeaponAssetOverride::parse_weap_with_diagnostics(text)?;
+        for diag in diagnostics {
+            tracing::debug!(
+                weapon = ?id,
+                line = diag.line,
+                message = %diag.message,
+                "weapon script diagnostic"
+            );
+        }
         self.set_override(id, parsed);
         Ok(())
     }

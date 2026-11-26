@@ -22,7 +22,7 @@ use crate::engine_api::{
     CGameAudioEvent, CGameChatMessage, CGameError, CGameFrameInput, CGameHudAlert,
     CGameKillFeedEntry, CGameModule, CGameOutput, CGamePrompt, CGameRenderEvent, CGameShaderRemap,
     CGameVoiceChat, CGameXpGain, CHAN_ITEM, CHAN_WEAPON, ClientEngineApi, HudAlertChannel,
-    PopupIcon, VoiceChatMode,
+    PopupIcon, SOUND_RANGE_DEFAULT, VoiceChatMode,
 };
 use crate::events::{EntityEvent, EventContext, EventDispatcher, et_events_base, game_sound};
 use crate::interp::{
@@ -48,8 +48,8 @@ use crate::profile::{GameProfile, normalize_snapshot};
 use crate::splines::SplinePaths;
 use crate::view::{ViewInput, ViewState};
 use crate::weapons::{
-    ViewModelState, WeaponAssetTable, WeaponCategory, WeaponId, WeaponSelectContext,
-    WeaponSelection, weap_file_path, weapon_selectable,
+    DEFAULT_NO_AMMO_SOUND, ViewModelState, WeaponAssetTable, WeaponCategory, WeaponId,
+    WeaponSelectContext, WeaponSelection, weap_file_path, weapon_selectable,
 };
 
 /// Maximum retained entries in the rolling HUD kill feed.
@@ -1817,10 +1817,11 @@ impl CGameRuntime {
         let console = &mut out.console_commands;
         let zoom_mode = sel.config.use_weaps_for_zoom;
         let follow = PmFlags::from_bits_truncate(snap_ps.pm_flags as u32).contains(PmFlags::FOLLOW);
+        let mut failed_no_ammo = None;
         match name.as_str() {
             "weaponbank" | "weapon" => {
                 let bank = args.argv(1).trim().parse::<i32>().unwrap_or(0);
-                sel.weapon_bank(&ctx, bank, console);
+                failed_no_ammo = sel.weapon_bank_with_feedback(&ctx, bank, console);
             }
             "weapnext" => {
                 if !follow && !self.view.zoom_required(true, zoom_mode, ps.weapon) {
@@ -1843,13 +1844,30 @@ impl CGameRuntime {
                 }
             }
             "weaplastused" => sel.last_weapon_used(&ctx, console),
-            "weapalt" => sel.alt_weapon(&ctx, console),
+            "weapalt" => {
+                failed_no_ammo = sel.alt_weapon_with_feedback(&ctx, console);
+            }
             "zoomin" => self.view.zoom_in(ps.weapon),
             "zoomout" => self.view.zoom_out(ps.weapon),
             "+weapzoom" | "-weapzoom" | "toggleweapzoom" => {
                 self.view.weapzoom_command(&name, snap_ps);
             }
             _ => {}
+        }
+        if let Some(failed_weapon) = failed_no_ammo {
+            let sound_path = self
+                .weapon_assets
+                .no_ammo_sound(failed_weapon)
+                .unwrap_or(DEFAULT_NO_AMMO_SOUND);
+            out.audio.push(CGameAudioEvent::ChannelSound {
+                entity_num: snap_ps.client_num,
+                channel: CHAN_WEAPON,
+                flags: 0,
+                sound_path: sound_path.to_owned(),
+                origin: None,
+                volume: 1.0,
+                max_distance: SOUND_RANGE_DEFAULT,
+            });
         }
         Some(out)
     }

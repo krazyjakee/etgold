@@ -10,7 +10,10 @@
 
 use std::path::PathBuf;
 
-use etgold_cgame::weapons::{WeaponAssetOverride, WeaponDef, WeaponId, weap_file_path};
+use etgold_cgame::weapons::{
+    WeaponAssetOverride, WeaponAssetTable, WeaponDef, WeaponId, weap_file_path,
+};
+use etgold_models::WeaponFile;
 use etgold_vfs::{Vfs, VfsConfig};
 
 /// The `(viewmodel, worldmodel, fire, reload, overheat)` paths of a weapon.
@@ -35,10 +38,11 @@ impl WeapPaths {
     }
 
     fn of_weap(text: &str) -> Result<Self, String> {
-        let sounds = WeaponAssetOverride::parse_weap(text)?;
+        let file = WeaponFile::parse(text).map_err(|err| err.to_string())?;
+        let sounds = WeaponAssetOverride::from(&file);
         Ok(Self {
-            view: view_model(text, "firstperson"),
-            world: view_model(text, "thirdperson"),
+            view: file.first_person.model.unwrap_or_default(),
+            world: file.third_person.model.unwrap_or_default(),
             fire: sounds.fire_sounds.first().cloned().unwrap_or_default(),
             reload: sounds.reload_sound.unwrap_or_default(),
             overheat: sounds.overheat_sound.unwrap_or_default(),
@@ -54,80 +58,6 @@ impl WeapPaths {
             &self.overheat,
         ]
     }
-}
-
-/// `.weap` tokens (`//` and `/* */` comments stripped, quotes removed).
-fn tokens(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            c if c.is_whitespace() => {}
-            '/' if chars.peek() == Some(&'/') => {
-                for c in chars.by_ref() {
-                    if c == '\n' {
-                        break;
-                    }
-                }
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                let mut prev = ' ';
-                for c in chars.by_ref() {
-                    if prev == '*' && c == '/' {
-                        break;
-                    }
-                    prev = c;
-                }
-            }
-            '"' => {
-                let mut s = String::new();
-                for c in chars.by_ref() {
-                    if c == '"' || c == '\n' {
-                        break;
-                    }
-                    s.push(c);
-                }
-                out.push(s);
-            }
-            '{' | '}' => out.push(c.to_string()),
-            c => {
-                let mut s = c.to_string();
-                while let Some(&n) = chars.peek() {
-                    if n.is_whitespace() || n == '{' || n == '}' || n == '"' {
-                        break;
-                    }
-                    s.push(n);
-                    chars.next();
-                }
-                out.push(s);
-            }
-        }
-    }
-    out
-}
-
-/// `model` inside the `client { <block> { ... } }` sub-block (`firstPerson` / `thirdPerson`).
-fn view_model(text: &str, block: &str) -> String {
-    let toks = tokens(text);
-    let mut stack: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < toks.len() {
-        let tok = toks[i].to_ascii_lowercase();
-        if tok == "}" {
-            stack.pop();
-        } else if toks.get(i + 1).map(String::as_str) == Some("{") {
-            stack.push(tok);
-            i += 1;
-        } else if tok == "model"
-            && stack.last().map(String::as_str) == Some(block)
-            && let Some(path) = toks.get(i + 1)
-        {
-            return path.clone();
-        }
-        i += 1;
-    }
-    String::new()
 }
 
 /// md3 / mdc and wav / ogg are interchangeable for the renderer and the sound system.
@@ -238,4 +168,70 @@ fn view_model_reads_first_and_third_person_blocks() {
     assert_eq!(paths.world, "models/multiplayer/knife/knife.md3");
     assert_eq!(paths.fire, "sound/weapons/knife/knife_slash1.wav");
     assert_eq!(paths.reload, "");
+}
+
+#[test]
+fn shared_weap_parser_keeps_visual_audio_and_hud_views_consistent() {
+    let script = r#"weaponDef {
+        client {
+            flashSound 2 "sound/mod/fire"
+            flashSound "sound/mod/fire extra.wav"
+            reloadSound "sound/mod/reload custom.wav"
+            weaponIcon "icons/mod_mp40"
+            weaponIconScale bogus
+            modModel 6 "models/out_of_range.md3"
+            unknownBlock {
+                nested { foo 1 2 3 }
+            }
+            firstPerson {
+                model "models/weapons2/mp40/v_mp40.md3"
+                flashScale nope
+                weaponLink {
+                    part 9 { tag "tag_bad" model "models/bad.md3" }
+                    part 0 { tag "tag_barrel" model "models/weapons2/mp40/v_barrel.md3" }
+                }
+            }
+            thirdPerson {
+                model "models/weapons2/mp40/ss_mp40.md3"
+            }
+        }
+    }"#;
+
+    let parsed_file = WeaponFile::parse_with_diagnostics(script).unwrap();
+    let (parsed_override, override_diags) =
+        WeaponAssetOverride::parse_weap_with_diagnostics(script).unwrap();
+
+    assert_eq!(parsed_override, WeaponAssetOverride::from(&parsed_file.file));
+    assert_eq!(override_diags, parsed_file.diagnostics);
+    assert!(
+        !parsed_file.diagnostics.is_empty(),
+        "malformed optional fields must produce diagnostics"
+    );
+    assert_eq!(
+        parsed_file.file.sounds.flash,
+        vec![
+            "sound/mod/fire1.wav".to_owned(),
+            "sound/mod/fire2.wav".to_owned(),
+            "sound/mod/fire extra.wav".to_owned(),
+        ]
+    );
+    assert_eq!(
+        parsed_file.file.first_person.model.as_deref(),
+        Some("models/weapons2/mp40/v_mp40.md3")
+    );
+    assert_eq!(parsed_file.file.first_person.parts.len(), 1);
+    assert_eq!(parsed_file.file.first_person.parts[0].index, 0);
+
+    let mut table_a = WeaponAssetTable::new();
+    table_a.load_weap_text(WeaponId::Mp40, script).unwrap();
+    let mut table_b = WeaponAssetTable::new();
+    table_b.set_from_weapon_file(WeaponId::Mp40, &parsed_file.file);
+    assert_eq!(table_a, table_b);
+    assert_eq!(table_a.fire_sound_variant(WeaponId::Mp40, 0), Some("sound/mod/fire1.wav"));
+    assert_eq!(table_a.fire_sound_variant(WeaponId::Mp40, 1), Some("sound/mod/fire2.wav"));
+    assert_eq!(table_a.fire_sound_variant(WeaponId::Mp40, 2), Some("sound/mod/fire extra.wav"));
+    assert_eq!(table_a.reload_sound(WeaponId::Mp40), Some("sound/mod/reload custom.wav"));
+    assert_eq!(table_a.weapon_icon(WeaponId::Mp40), Some("icons/mod_mp40"));
+    // Malformed weaponIconScale keeps the stock fallback scale instead of failing the file.
+    assert_eq!(table_a.weapon_icon_scale(WeaponId::Mp40), 2.0);
 }

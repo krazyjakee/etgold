@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 etgold-cvar.workspace = true
+etgold-models.workspace = true
 etgold-net.workspace = true
 etgold-physics.workspace = true
 glam.workspace = true
