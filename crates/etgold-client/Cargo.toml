@@ -36,8 +36,6 @@ tracing-subscriber.workspace = true
 ureq.workspace = true
 webpki-roots.workspace = true
 winit.workspace = true
-
-[dev-dependencies]
 zip.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]

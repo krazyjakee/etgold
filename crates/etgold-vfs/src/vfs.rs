@@ -198,7 +198,17 @@ impl Vfs {
     ///    adds them between `etmain` and `fs_game`; skipped when equal to either)
     /// 4. Unpacked files and `.pk3` archives in `home_path/etmain/`, then `base_path/etmain/`
     ///    in reverse lexicographical order.
-    pub fn mount(mut config: VfsConfig) -> Result<Self, VfsError> {
+    pub fn mount(config: VfsConfig) -> Result<Self, VfsError> {
+        Self::mount_with_home_etmain_paks(config, &[])
+    }
+
+    /// Mounts a client-managed PK3 group at the home `etmain` tier, using the archive names and
+    /// checksums for normal precedence and pure-server filtering. Skips the group if it cannot
+    /// be indexed in full.
+    pub fn mount_with_home_etmain_paks(
+        mut config: VfsConfig,
+        paths: &[PathBuf],
+    ) -> Result<Self, VfsError> {
         let game_dir = validate_game_dir(&config.fs_game)?;
         config.fs_game = game_dir.clone();
         let base_game = match config.fs_basegame.as_deref().map(str::trim) {
@@ -325,6 +335,18 @@ impl Vfs {
             LayerTier::BaseEtmainDir,
             LayerTier::BaseEtmainPk3,
         )?;
+
+        if !paths.is_empty() {
+            let group: Result<Vec<_>, _> = paths
+                .iter()
+                .filter(|path| seen_paks.insert(canonical_or_owned(path)))
+                .map(|path| index_pk3(path, "etmain", LayerTier::HomeEtmainPk3, 0))
+                .collect();
+            match group {
+                Ok(group) => pk3_layers.extend(group),
+                Err(err) => tracing::warn!(%err, "skipping unreadable client-managed PK3 group"),
+            }
+        }
 
         let mut vfs = Self {
             config,
