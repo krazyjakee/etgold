@@ -1003,14 +1003,16 @@ const LIGHTGRID_VARIANT_PRUNE_FRAMES: u32 = 256;
 /// `PostUpdate` (after `TransformSystems::Propagate`): samples the loaded BSP volumetric
 /// lightgrid once per moved or newly spawned [`LightgridLit`] root and swaps the
 /// [`MeshMaterial3d`] handle of every lit mesh under it for the shared [`ModelMaterialCache`]
-/// variant of its [`LightgridTemplate`] (flat tint, or Visual Lab directional lightgrid
-/// uniforms when `r_expDirLightgrid` is enabled, `#189`). Templates spawned later under an
+/// variant of its [`LightgridTemplate`]. Whenever the BSP carries a lightgrid lump, dynamic
+/// [`Q3EnhancedMaterial`]s use directional lightgrid irradiance (matching the baked BSP lightmap
+/// radiosity pass so characters, vehicles and props integrate seamlessly with world walls);
+/// maps without a lightgrid fall back to flat tinting. Templates spawned later under an
 /// already-lit root pick up its current variant. Unused variants are pruned periodically.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_dynamic_lightgrid_system(
     loaded_map: Res<LoadedMapAssets>,
-    visual_lab: Option<Res<VisualLabConfig>>,
-    settings: Option<Res<RenderSettings>>,
+    _visual_lab: Option<Res<VisualLabConfig>>,
+    _settings: Option<Res<RenderSettings>>,
     mut assets: LightgridMaterialAssets,
     mut roots: Query<(Entity, Ref<GlobalTransform>, &mut LightgridLit)>,
     added_templates: Query<Entity, Added<LightgridTemplate>>,
@@ -1027,13 +1029,10 @@ pub fn update_dynamic_lightgrid_system(
     let Some(bsp) = loaded_map.bsp.as_deref() else {
         return;
     };
-    let preset = settings
-        .as_deref()
-        .map_or(super::presets::VisualPreset::Enhanced, |s| s.preset);
-    let use_directional = visual_lab.as_deref().is_some_and(|cfg| {
-        cfg.effective(preset, loaded_map.map_name.as_deref())
-            .dir_lightgrid
-    });
+    // Always use directional BSP lightgrid irradiance when the map provides a lightgrid lump so
+    // characters, vehicles, crates and props share the exact baked radiosity lighting as walls
+    // rather than getting flooded by flat `GlobalAmbientLight`.
+    let use_directional = !bsp.light_grid.is_empty();
     let refresh_all = loaded_map.is_changed() || use_directional != *last_dir_mode;
     *last_dir_mode = use_directional;
 
@@ -1933,8 +1932,8 @@ mod tests {
     }
 
     #[test]
-    fn directional_lightgrid_toggles_live_on_lit_q3_models() {
-        use crate::render::material::{Q3_EXP_DIR_LIGHTGRID, Q3_LG_FLAT_HINT};
+    fn directional_lightgrid_is_active_by_default_on_lit_q3_models() {
+        use crate::render::material::Q3_EXP_DIR_LIGHTGRID;
         let mut app = lightgrid_app(two_cell_lightgrid_bsp());
         app.insert_resource(RenderSettings::with_preset(
             super::super::presets::VisualPreset::Enhanced,
@@ -1966,23 +1965,8 @@ mod tests {
                 .params
         };
 
-        // Off: flat tint, carrying the flat brightness hint for the IBL weight (#188).
-        app.update();
-        let p = params(&app);
-        assert_eq!(p.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
-        assert_eq!(p.exp_lg_ambient.w, Q3_LG_FLAT_HINT);
-        assert!(
-            p.exp_lg_ambient.x > 0.3,
-            "sunlit cell hint {:?}",
-            p.exp_lg_ambient
-        );
-
-        // r_expDirLightgrid on (live): directional uniforms without moving the entity.
-        {
-            let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
-            cfg.enabled = true;
-            cfg.dir_lightgrid = true;
-        }
+        // Unified directional lightgrid irradiance is active by default (even with Visual Lab off)
+        // across both Enhanced and Classic whenever the map provides a lightgrid lump.
         app.update();
         let p = params(&app);
         assert_ne!(p.exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
@@ -1990,22 +1974,12 @@ mod tests {
         assert!(p.exp_lg_dir.truncate().is_finite());
         assert!((p.exp_lg_dir.truncate().length() - 1.0).abs() < 0.02);
 
-        // Off again (or Classic): back to the flat tint.
-        app.world_mut()
-            .resource_mut::<VisualLabConfig>()
-            .dir_lightgrid = false;
-        app.update();
-        assert_eq!(params(&app).exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
-        app.world_mut()
-            .resource_mut::<VisualLabConfig>()
-            .dir_lightgrid = true;
-        app.update();
-        assert_ne!(params(&app).exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
         app.insert_resource(RenderSettings::with_preset(
             super::super::presets::VisualPreset::Classic,
         ));
         app.update();
-        assert_eq!(params(&app).exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+        assert_ne!(params(&app).exp_info.x & Q3_EXP_DIR_LIGHTGRID, 0);
+
         // The shared template itself is never modified.
         let t = app
             .world()

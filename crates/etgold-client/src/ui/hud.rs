@@ -1130,7 +1130,9 @@ fn role_text(role: HudTextRole, hud: &HudViewModel, overlays: &UiOverlays) -> Op
         HudTextRole::Xp => format!("{} XP", hud.xp),
         HudTextRole::Weapon => hud.weapon_name.to_ascii_uppercase(),
         HudTextRole::Ammo => {
-            if hud.ammo_clip <= 0 && hud.ammo_reserve <= 0 && hud.weapon_name.is_empty() {
+            if (hud.ammo_clip < 0 && hud.ammo_reserve < 0)
+                || (hud.ammo_clip <= 0 && hud.ammo_reserve <= 0 && hud.weapon_name.is_empty())
+            {
                 String::new()
             } else {
                 format!("{}/{}", hud.ammo_clip.max(0), hud.ammo_reserve.max(0))
@@ -1482,8 +1484,30 @@ pub fn update_hud_metrics_system(
     }
 }
 
+/// Resolves the VFS weapon icon path, falling back from the ET:Legacy Browning icon to the stock
+/// W:ET MG42 icon on vanilla 2.60b installs that lack `iconw_browning_1_select`.
+fn resolved_weapon_icon_path(
+    weapon_name: &str,
+    ui_images: Option<&UiVfsImages>,
+) -> Option<&'static str> {
+    let path = weapon_icon_path(weapon_name)?;
+    if path == "icons/iconw_browning_1_select"
+        && let Some(imgs) = ui_images
+        && !imgs.contains(path)
+        && imgs.contains("icons/iconw_mg42_1_select")
+    {
+        return Some("icons/iconw_mg42_1_select");
+    }
+    Some(path)
+}
+
 /// VFS path for a dynamic HUD icon.
-fn dynamic_icon_path(icon: HudDynamicIcon, hud: &HudViewModel, draw_crosshair: i32) -> String {
+fn dynamic_icon_path(
+    icon: HudDynamicIcon,
+    hud: &HudViewModel,
+    draw_crosshair: i32,
+    ui_images: Option<&UiVfsImages>,
+) -> String {
     let crosshair = || {
         if hud.crosshair.visible {
             crosshair_path(draw_crosshair)
@@ -1492,7 +1516,7 @@ fn dynamic_icon_path(icon: HudDynamicIcon, hud: &HudViewModel, draw_crosshair: i
         }
     };
     match icon {
-        HudDynamicIcon::Weapon => weapon_icon_path(&hud.weapon_name)
+        HudDynamicIcon::Weapon => resolved_weapon_icon_path(&hud.weapon_name, ui_images)
             .unwrap_or_default()
             .to_owned(),
         HudDynamicIcon::Class => {
@@ -1545,7 +1569,7 @@ pub fn update_hud_decor_system(
         return;
     }
     let draw_crosshair = cvars.0.get_i32("cg_drawCrosshair").unwrap_or(0);
-    let weapon_img_size = weapon_icon_path(&hud.weapon_name)
+    let weapon_img_size = resolved_weapon_icon_path(&hud.weapon_name, ui_images.as_deref())
         .and_then(|p| ui_images.as_deref().and_then(|imgs| imgs.get(p)))
         .map(|img| img.size);
     if let Some((w, t, c, r, v, d, sz)) = last.as_ref()
@@ -1570,7 +1594,7 @@ pub fn update_hud_decor_system(
     ));
 
     for (icon, slot, fallback, node) in &mut icons {
-        let path = dynamic_icon_path(*icon, &hud, draw_crosshair);
+        let path = dynamic_icon_path(*icon, &hud, draw_crosshair, ui_images.as_deref());
         if let Some(mut slot) = slot {
             if slot.path != path {
                 slot.path.clone_from(&path);
@@ -2430,29 +2454,54 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1),
+            dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1, None),
             "icons/iconw_thompson_1_select"
         );
         assert_eq!(
-            dynamic_icon_path(HudDynamicIcon::Class, &hud, 1),
+            dynamic_icon_path(HudDynamicIcon::Class, &hud, 1, None),
             "gfx/limbo/ic_soldier"
         );
         assert_eq!(
-            dynamic_icon_path(HudDynamicIcon::Rank, &hud, 1),
+            dynamic_icon_path(HudDynamicIcon::Rank, &hud, 1, None),
             "gfx/hud/ranks/rank4"
         );
         assert_eq!(
-            dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1),
+            dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1, None),
             "gfx/2d/crosshairb"
         );
         assert_eq!(
-            dynamic_icon_path(HudDynamicIcon::CrosshairAlt, &hud, 1),
+            dynamic_icon_path(HudDynamicIcon::CrosshairAlt, &hud, 1, None),
             "gfx/2d/crosshairb_alt"
         );
         hud.team = Team::Spectator;
         hud.crosshair.visible = false;
-        assert_eq!(dynamic_icon_path(HudDynamicIcon::Class, &hud, 1), "");
-        assert_eq!(dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1), "");
+        assert_eq!(dynamic_icon_path(HudDynamicIcon::Class, &hud, 1, None), "");
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::Crosshair, &hud, 1, None),
+            ""
+        );
+
+        // Mounted gun ammo suppression & Browning -> MG42 fallback on vanilla installs.
+        hud.weapon_name = "Browning".to_owned();
+        hud.ammo_clip = -1;
+        hud.ammo_reserve = -1;
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1, None),
+            "icons/iconw_browning_1_select"
+        );
+        assert_eq!(
+            role_text(HudTextRole::Ammo, &hud, &UiOverlays::default()),
+            Some(String::new())
+        );
+        let mut vanilla_imgs = UiVfsImages::default();
+        vanilla_imgs.insert(
+            "icons/iconw_mg42_1_select",
+            crate::ui::vfs_assets::UiVfsImage::shared(Handle::default(), UVec2::new(64, 32)),
+        );
+        assert_eq!(
+            dynamic_icon_path(HudDynamicIcon::Weapon, &hud, 1, Some(&vanilla_imgs)),
+            "icons/iconw_mg42_1_select"
+        );
     }
 
     #[test]

@@ -170,10 +170,35 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     } else if parms.contains(SurfaceParms::CARPETSTEPS)
         || contains_any(
             name,
-            &["carpet", "cloth", "fabric", "flag", "banner", "rug"],
+            &[
+                "carpet",
+                "cloth",
+                "fabric",
+                "flag",
+                "banner",
+                "rug",
+                "players/",
+                "characters/",
+                "uniform",
+                "boots",
+                "helmet",
+            ],
         )
     {
         (0.92, 0.0, 0.20)
+    } else if contains_any(
+        name,
+        &[
+            "tanks_sd",
+            "blitz_sd",
+            "vehicles/",
+            "churchill",
+            "jagdpanther",
+        ],
+    ) {
+        // Matte military vehicle paint: keep low dielectric reflectance so camouflage colors stay
+        // rich and saturated instead of picking up milky specular glare.
+        (0.76, 0.0, 0.28)
     } else if parms.intersects(SurfaceParms::ROOFSTEPS | SurfaceParms::STONESTEPS)
         || contains_any(
             name,

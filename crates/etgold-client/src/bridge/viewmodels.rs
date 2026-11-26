@@ -17,6 +17,8 @@ use etgold_physics::contents::CONTENTS_SOLID;
 use super::ClientGameSession;
 use super::net_loop::LiveFrame;
 use crate::audio::{AudioBus, PlaySoundEvent};
+use crate::render::viewmodel::mounted_tank_uses_browning;
+use crate::render::weapons::{EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK};
 use crate::ui::chat::{IncomingChat, LocationGrid, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::console::ConsolePrintEvent;
 use crate::ui::damage::{damage_angle, damage_kick};
@@ -115,12 +117,53 @@ fn floor_secs(ms: i32) -> u32 {
     ms.max(0).unsigned_abs() / 1000
 }
 
+/// Whether `e_flags` indicates the player is firing a mounted weapon (MG42, tank MG, or AA gun).
+#[must_use]
+pub const fn is_mounted_gun(e_flags: i32) -> bool {
+    e_flags & (EF_MG42_ACTIVE | EF_MOUNTEDTANK | EF_AAGUN_ACTIVE) != 0
+}
+
+/// HUD weapon display name for `ps`, overriding the handheld weapon when on a mounted gun
+/// (`CG_DrawWeaponIcon` / `EF_MG42_ACTIVE` / `EF_MOUNTEDTANK` / `EF_AAGUN_ACTIVE`).
+#[must_use]
+pub fn hud_weapon_display_name(
+    ps: &PlayerState,
+    team: CgTeam,
+    tank_density: Option<i32>,
+) -> &'static str {
+    if ps.e_flags & EF_MOUNTEDTANK != 0 {
+        if mounted_tank_uses_browning(tank_density, team as i32) {
+            "Browning"
+        } else {
+            "MG42"
+        }
+    } else if ps.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE) != 0 {
+        "MG42"
+    } else {
+        WeaponId::from_i32(ps.weapon)
+            .filter(|w| *w != WeaponId::None)
+            .map_or("", |w| w.def().name)
+    }
+}
+
 /// Writes the local `playerState` vitals (`cg.snap->ps`) into the HUD.
 pub fn apply_player_state(
     hud: &mut HudViewModel,
     ps: &PlayerState,
     state: &CGameState,
     server_time_ms: i32,
+) {
+    apply_player_state_with_tank_density(hud, ps, state, server_time_ms, None);
+}
+
+/// Writes `ps` vitals into `hud`, using `tank_density` (`tank->currentState.density & 8`) when
+/// available to distinguish an Allied tank Browning from an Axis tank MG42.
+pub fn apply_player_state_with_tank_density(
+    hud: &mut HudViewModel,
+    ps: &PlayerState,
+    state: &CGameState,
+    server_time_ms: i32,
+    tank_density: Option<i32>,
 ) {
     let stat = |i: usize| ps.stats.get(i).copied().map_or(0, i32::from);
     let team = CgTeam::from_i32(ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from));
@@ -132,20 +175,24 @@ pub fn apply_player_state(
     hud.team = ui_team(team);
     hud.player_class = ui_class(class);
 
-    let weapon_name = WeaponId::from_i32(ps.weapon)
-        .filter(|w| *w != WeaponId::None)
-        .map_or("", |w| w.def().name);
+    let weapon_name = hud_weapon_display_name(ps, team, tank_density);
     set_str(&mut hud.weapon_name, weapon_name);
-    hud.ammo_clip = ps
-        .ammoclip
-        .get(clip_index(ps.weapon))
-        .copied()
-        .map_or(0, i32::from);
-    hud.ammo_reserve = ps
-        .ammo
-        .get(ammo_index(ps.weapon))
-        .copied()
-        .map_or(0, i32::from);
+    if is_mounted_gun(ps.e_flags) {
+        // Mounted MG42 / tank MG / AA guns use overheat instead of clip/reserve ammo.
+        hud.ammo_clip = -1;
+        hud.ammo_reserve = -1;
+    } else {
+        hud.ammo_clip = ps
+            .ammoclip
+            .get(clip_index(ps.weapon))
+            .copied()
+            .map_or(0, i32::from);
+        hud.ammo_reserve = ps
+            .ammo
+            .get(ammo_index(ps.weapon))
+            .copied()
+            .map_or(0, i32::from);
+    }
     hud.weapon_heat = (ps.cur_weap_heat as f32 / 255.0).clamp(0.0, 1.0);
 
     // #299: the playerstate client (the followed player while spectating), with its team's
@@ -996,7 +1043,28 @@ fn sync_hud(
     let t = frame.cg_time_ms;
     let predicted = cgame.prediction.predicted_player_state();
     if let Some(snap) = cgame.interpolator.snap() {
-        apply_player_state(hud, &snap.player_state, &cgame.state, t);
+        let tank_density = (snap.player_state.e_flags & EF_MOUNTEDTANK != 0)
+            .then(|| {
+                cgame
+                    .state
+                    .tag_parents
+                    .get(&snap.player_state.client_num)
+                    .and_then(|&parent| {
+                        cgame
+                            .interpolated_entities()
+                            .iter()
+                            .find(|e| e.number == parent)
+                    })
+                    .map(|e| e.state.density)
+            })
+            .flatten();
+        apply_player_state_with_tank_density(
+            hud,
+            &snap.player_state,
+            &cgame.state,
+            t,
+            tank_density,
+        );
         // The compass follows the predicted view, not the last snapshot.
         hud.yaw_deg = predicted.viewangles.y.rem_euclid(360.0);
         hud.spread_px = cgame.viewmodel.crosshair_spread_radius;
@@ -1837,5 +1905,34 @@ mod tests {
         assert!(detect_new_player_hits(&snap, base, 1, &mut seen).is_empty());
         assert_eq!(seen, vec![701]);
         assert_eq!(seen.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn mounted_guns_override_hud_weapon_icon_and_hide_clip_ammo() {
+        let state = recorded_state();
+        let mut ps = recorded_snapshot().player_state;
+        let mut hud = HudViewModel::default();
+
+        // Stationary MG42 (`EF_MG42_ACTIVE`) overrides handheld Thompson.
+        ps.e_flags = EF_MG42_ACTIVE;
+        apply_player_state(&mut hud, &ps, &state, 10_000);
+        assert_eq!(hud.weapon_name, "MG42");
+        assert_eq!((hud.ammo_clip, hud.ammo_reserve), (-1, -1));
+
+        // AA gun (`EF_AAGUN_ACTIVE`) also shows MG42.
+        ps.e_flags = EF_AAGUN_ACTIVE;
+        apply_player_state(&mut hud, &ps, &state, 10_000);
+        assert_eq!(hud.weapon_name, "MG42");
+        assert_eq!((hud.ammo_clip, hud.ammo_reserve), (-1, -1));
+
+        // Mounted tank respects `tank_density & 8` (Browning vs MG42) regardless of gunner team.
+        ps.e_flags = EF_MOUNTEDTANK;
+        apply_player_state_with_tank_density(&mut hud, &ps, &state, 10_000, Some(8));
+        assert_eq!(hud.weapon_name, "Browning");
+        apply_player_state_with_tank_density(&mut hud, &ps, &state, 10_000, Some(0));
+        assert_eq!(hud.weapon_name, "MG42");
+        // Without tank entity density, falls back to gunner team (Allies -> Browning).
+        apply_player_state(&mut hud, &ps, &state, 10_000);
+        assert_eq!(hud.weapon_name, "Browning");
     }
 }
