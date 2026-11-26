@@ -2,6 +2,7 @@
 //! real-time directional sun with Cascaded Shadow Maps, and budgeted static point lights.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::DirectionalLightShadowMap;
 use bevy::prelude::*;
@@ -29,6 +30,18 @@ pub const DEFAULT_LIGHTMAP_OVERBRIGHT: f32 = 4.0;
 
 /// Maximum number of static world point lights spawned from BSP entities at Ultra quality.
 pub const MAX_STATIC_POINT_LIGHTS: usize = 32;
+
+/// Render layer seen by no camera, only by the map sun's CSM cascades: the merged depth-only
+/// world shadow casters ([`super::bsp_loader::SunShadowCasterBatch`], #213) live here, so the
+/// per-material world batches can skip the shadow passes.
+pub const SUN_SHADOW_CASTER_LAYER: usize = 27;
+
+/// Render layers of the map sun: the main scene view (layer `0`, which also selects the views
+/// it lights and the dynamic shadow casters) plus [`SUN_SHADOW_CASTER_LAYER`].
+#[must_use]
+pub fn sun_render_layers() -> RenderLayers {
+    RenderLayers::from_layers(&[0, SUN_SHADOW_CASTER_LAYER])
+}
 
 /// Marker component for all entities spawned as part of the currently loaded map so they can
 /// be cleanly despawned on map change.
@@ -1299,6 +1312,7 @@ pub fn spawn_map_lighting(
             },
             cascade_config,
             sun_transform,
+            sun_render_layers(),
         ))
         .id();
     spawned.push(sun_entity);
