@@ -900,7 +900,7 @@ fn update_hud_extras_state_system(
 // -------------------------------------------------------------------------------------------
 
 /// Stock `statsdisplay` rectangle.
-pub const STATSDISPLAY_RECT: VRect = VRect::new(116.0, 394.0, 42.0, 70.0);
+pub const STATSDISPLAY_RECT: VRect = VRect::new(110.0, 388.0, 44.0, 72.0);
 /// Stock `weaponchargebar` rectangle.
 const CHARGE_BAR_RECT: VRect = VRect::new(624.0, 388.0, 12.0, 72.0);
 /// Stock `clipbar` rectangle.

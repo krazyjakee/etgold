@@ -124,7 +124,9 @@ pub fn register_timer_cvars(cvars: &mut CvarStore) {
     let _ = reg.register_i32("cg_spawnTimer_period", 0, CvarFlags::TEMP);
     let _ = reg.register("cg_sharetimerText", "", CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_drawUnit", 0, CvarFlags::ARCHIVE);
-    let _ = reg.register_i32("cg_drawReinforcementTime", 1, CvarFlags::ARCHIVE);
+    // Disabled by default: the right-side `roundtimer` already shows the reinforcement
+    // countdown (#321).
+    let _ = reg.register_i32("cg_drawReinforcementTime", 0, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_drawFPS", 0, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_drawSpeed", 0, CvarFlags::ARCHIVE);
     let _ = reg.register_i32("cg_drawTime", 0, CvarFlags::ARCHIVE);
@@ -582,7 +584,7 @@ fn update_timer_readouts_system(
             Readout::Reinforcement => {
                 in_game
                     && fb.playing
-                    && on("cg_drawReinforcementTime", 1)
+                    && on("cg_drawReinforcementTime", 0)
                     && write!(
                         text,
                         "^{}{}^7 / ^9{}",
