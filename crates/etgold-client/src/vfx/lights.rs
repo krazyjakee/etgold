@@ -25,6 +25,20 @@ pub const FLAMETHROWER_DECAY_SEC: f32 = 0.18;
 /// Default burning tank firelight refresh lifetime in seconds.
 pub const BURNING_TANK_DECAY_SEC: f32 = 0.75;
 
+/// Combat light intensities are authored like metre-scale Bevy lumens, but the world is in
+/// Quake units (~36 per metre, so `distance^2` is ~1300x larger, as for the map's static
+/// lights in `render::lighting`): without this scale an 85 000 lm flamethrower light gives a
+/// wall 50u away ~3 lux, invisible next to the exposure-cancelled lightmaps, so explosions,
+/// flamethrowers and muzzle flashes lit nothing (and Visual Lab `#191` dynamic shadows of
+/// those lights had nothing to darken).
+pub const COMBAT_LIGHT_QUAKE_UNIT_SCALE: f32 = 36.0 * 36.0;
+
+/// [`PointLight::intensity`] (lumens in Quake-unit space) of a combat light of `intensity`.
+#[must_use]
+pub fn combat_point_light_lumens(intensity: f32) -> f32 {
+    intensity * COMBAT_LIGHT_QUAKE_UNIT_SCALE
+}
+
 /// Combat light categories with distinct default durations and eviction priority weights.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CombatLightKind {
@@ -390,7 +404,7 @@ fn combat_light_bundle(req: CombatLightRequest) -> (PointLight, Transform, Visib
     (
         PointLight {
             color: req.color,
-            intensity: req.intensity,
+            intensity: combat_point_light_lumens(req.intensity),
             range: req.range.max(1.0),
             shadow_maps_enabled: false,
             ..default()
@@ -447,7 +461,7 @@ pub fn handle_combat_light_events(
                     && let Ok((mut point_light, mut tf, mut vis)) = light_entities.get_mut(reused)
                 {
                     point_light.color = req.color;
-                    point_light.intensity = req.intensity;
+                    point_light.intensity = combat_point_light_lumens(req.intensity);
                     point_light.range = req.range.max(1.0);
                     point_light.shadow_maps_enabled = false;
                     tf.translation = req.pos;
@@ -501,7 +515,7 @@ pub fn tick_combat_light_pool(
         if let Some(entity) = slot.entity
             && let Ok((mut point_light, _)) = lights.get_mut(entity)
         {
-            point_light.intensity = slot.current_intensity;
+            point_light.intensity = combat_point_light_lumens(slot.current_intensity);
         }
     }
 }
@@ -524,6 +538,31 @@ mod tests {
             duration_sec,
             kind,
         }
+    }
+
+    /// Combat lights must visibly light Quake-unit walls next to the exposure-cancelled
+    /// lightmaps (default camera `EV100` 9.7): a flamethrower light reaches a wall 50u away
+    /// with a contribution of the same order as baked light, a muzzle flash a wall 40u away.
+    #[test]
+    fn combat_lights_are_calibrated_for_quake_unit_distances() {
+        let exposure = 2f32.powf(-9.7) / 1.2;
+        let lit = |lumens: f32, dist: f32| {
+            lumens / (4.0 * std::f32::consts::PI * dist * dist)
+                * std::f32::consts::FRAC_1_PI
+                * exposure
+        };
+        let flame = lit(combat_point_light_lumens(85_000.0), 50.0);
+        let muzzle = lit(combat_point_light_lumens(45_000.0), 40.0);
+        assert!(
+            flame > 0.2 && flame < 2.0,
+            "flamethrower wall light {flame}"
+        );
+        assert!(
+            muzzle > 0.1 && muzzle < 2.0,
+            "muzzle flash wall light {muzzle}"
+        );
+        // Unscaled (the old calibration) both were far below one 8-bit step.
+        assert!(lit(85_000.0, 50.0) < 1.0 / 255.0);
     }
 
     #[test]
@@ -682,7 +721,7 @@ mod tests {
         let intensities: Vec<f32> = lights.iter(app.world()).map(|l| l.intensity).collect();
         assert_eq!(
             intensities,
-            vec![90_000.0],
+            vec![combat_point_light_lumens(90_000.0)],
             "evicted pending light is reused in place"
         );
         let pool = app.world().resource::<CombatLightPool>();

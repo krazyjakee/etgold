@@ -7,14 +7,21 @@
 //! distance-attenuated intensity, and hard-capped at [`MAX_DYNAMIC_SHADOW_LIGHTS`]. Point-light
 //! shadows are independent of the sun's cascaded shadows: only `r_shadowQuality 0`, the Classic
 //! preset and `r_expEnabled 0` (via [`VisualLabConfig::effective`]) switch them off.
+//!
+//! Static opaque world geometry casts shadows only through the merged depth-only batches on
+//! [`SUN_SHADOW_CASTER_LAYER`] (#213), which a point light skips unless that layer is in its
+//! own [`RenderLayers`]: a light this system turns into a shadow caster gets that layer added
+//! to its own layers, so walls and floors cast its shadow, not just models; the layer is
+//! removed again with the shadow.
 
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use etgold_bsp::BspMap;
 
 use super::VisualLabConfig;
 use crate::render::bsp_loader::{LoadedMapAssets, PvsCluster};
 use crate::render::coords::bevy_to_et_pos;
-use crate::render::lighting::MapPointLight;
+use crate::render::lighting::{MapPointLight, SUN_SHADOW_CASTER_LAYER};
 use crate::render::presets::RenderSettings;
 use crate::render::sky::SkyPortalCamera;
 use crate::vfx::{CombatLightKind, CombatLightPool};
@@ -43,6 +50,7 @@ fn point_in_pvs(bsp: Option<&BspMap>, camera_cluster: i32, et_pos: glam::Vec3) -
 /// shadow-caster budget (`<= MAX_DYNAMIC_SHADOW_LIGHTS`) across PVS-visible fire and combat lights.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_visual_lab_lights_system(
+    mut commands: Commands,
     time: Res<Time>,
     config: Res<VisualLabConfig>,
     settings: Res<RenderSettings>,
@@ -64,6 +72,7 @@ pub fn update_visual_lab_lights_system(
         Option<&PvsCluster>,
     )>,
     mut combat_lights: Query<&mut PointLight, Without<MapPointLight>>,
+    light_layers: Query<Option<&RenderLayers>, With<PointLight>>,
     mut was_flicker: Local<bool>,
     mut shadowed: Local<Vec<Entity>>,
     mut candidates: Local<Vec<(f32, Entity)>>,
@@ -153,15 +162,33 @@ pub fn update_visual_lab_lights_system(
     if shadowed.is_empty() && candidates.is_empty() {
         return;
     }
+    let caster_layer = RenderLayers::layer(SUN_SHADOW_CASTER_LAYER);
     let mut set_shadows = |ent: Entity, on: bool| {
-        if let Ok((_, _, _, mut light, _)) = map_lights.get_mut(ent) {
-            if light.shadow_maps_enabled != on {
-                light.shadow_maps_enabled = on;
-            }
-        } else if let Ok(mut light) = combat_lights.get_mut(ent)
+        let light = if let Ok((_, _, _, light, _)) = map_lights.get_mut(ent) {
+            Some(light)
+        } else {
+            combat_lights.get_mut(ent).ok()
+        };
+        if let Some(mut light) = light
             && light.shadow_maps_enabled != on
         {
             light.shadow_maps_enabled = on;
+        }
+        // The merged world shadow casters live on the sun's caster layer only: add it to the
+        // light's own layers (map lights keep their per-view PVS layers) while it casts.
+        // Checked every frame, since the PVS system may rewrite a map light's layers.
+        if let Ok(current) = light_layers.get(ent) {
+            let current = current.cloned().unwrap_or_default();
+            let has_caster_layer = current.intersects(&caster_layer);
+            if on && !has_caster_layer {
+                commands
+                    .entity(ent)
+                    .try_insert(current.with(SUN_SHADOW_CASTER_LAYER));
+            } else if !on && has_caster_layer {
+                commands
+                    .entity(ent)
+                    .try_insert(current.without(SUN_SHADOW_CASTER_LAYER));
+            }
         }
     };
     // Only lights this system switched on are ever switched off (other shadow owners untouched).
@@ -396,6 +423,17 @@ mod tests {
             }
         }
 
+        // Every caster also sees the merged world shadow casters (sun caster layer, #213).
+        for ent in shadow_casters(&mut app) {
+            let layers = app.world().get::<RenderLayers>(ent);
+            assert!(
+                layers.is_some_and(|l| l.intersects(&RenderLayers::layer(
+                    crate::render::lighting::SUN_SHADOW_CASTER_LAYER
+                )) && l.intersects(&RenderLayers::layer(0))),
+                "shadow caster without the world caster layer: {layers:?}"
+            );
+        }
+
         // `r_shadowQuality 0` switches every caster this system enabled back off.
         app.world_mut()
             .resource_mut::<RenderSettings>()
@@ -403,6 +441,12 @@ mod tests {
             .shadow_quality = Some(0);
         advance(&mut app, 0.016);
         assert!(shadow_casters(&mut app).is_empty());
+        let mut layered = app.world_mut().query::<&RenderLayers>();
+        let caster = RenderLayers::layer(crate::render::lighting::SUN_SHADOW_CASTER_LAYER);
+        assert!(
+            layered.iter(app.world()).all(|l| !l.intersects(&caster)),
+            "world caster layer left on lights whose shadows were switched off"
+        );
     }
 
     #[test]
