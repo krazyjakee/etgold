@@ -94,7 +94,8 @@ struct Q3EnhancedUniform {
     exp_wind: vec4<f32>,
     // rgb = linear water absorption color (waterfogvars), a = water fog density
     exp_water_fog: vec4<f32>,
-    // rgb = directional lightgrid ambient linear, a = directional lightgrid valid (0/1)
+    // rgb = directional lightgrid ambient linear (a = 1), or the flat lightgrid tint of a
+    // lightgrid variant as a local-brightness hint (a = 0.25, #188); a = 0 = no lightgrid data
     exp_lg_ambient: vec4<f32>,
     // rgb = directional lightgrid directed linear, a = original metallic hint
     exp_lg_directed: vec4<f32>,
@@ -151,6 +152,8 @@ const Q3_EXP_WEATHER_SNOW: u32        = 1u << 5u;
 const Q3_EXP_FOLIAGE_BACKLIGHT: u32   = 1u << 7u;
 const Q3_EXP_WATER_DEPTH: u32         = 1u << 8u;
 const Q3_EXP_UNDERWATER_CAUSTICS: u32 = 1u << 9u;
+
+const Q3_META_BAKED_METAL: u32 = 1u << 5u;
 
 const Q3_SURF_NEUTRAL: u32 = 0u;
 const Q3_SURF_STONE: u32   = 1u;
@@ -594,6 +597,28 @@ fn q3_caustics(world_xz: vec2<f32>, time_sec: f32) -> f32 {
     return net;
 }
 
+// #188 Local IBL weight in [0, 1] from the fragment's own baked light (lightmap, vertex light,
+// or lightgrid), so dark interiors and night maps do not reflect a bright daytime sky probe.
+// CPU reference: `ibl_local_weight` in `render/visual_lab/materials.rs`. Surfaces without any
+// baked light information keep the full probe (weight 1).
+fn q3_ibl_local_weight(lightmap_light: vec3<f32>, vcol: vec3<f32>) -> f32 {
+    var baked = vec3<f32>(-1.0);
+    if (q3.flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+        baked = lightmap_light * view.exposure;
+    } else if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
+        baked = vcol * q3.light_params.x * view.exposure;
+    } else if q3.exp_lg_ambient.a > 0.75 {
+        baked = q3.exp_lg_ambient.rgb + q3.exp_lg_directed.rgb * 0.5;
+    } else if q3.exp_lg_ambient.a > 0.1 {
+        baked = q3.exp_lg_ambient.rgb;
+    }
+    if baked.x < 0.0 {
+        return 1.0;
+    }
+    let lum = dot(max(baked, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+    return smoothstep(0.01, 0.35, lum);
+}
+
 // #193 Lightweight 6-step Parallax Occlusion Mapping offset in UV space.
 fn q3_pom_uv_offset(
     uv: vec2<f32>,
@@ -850,6 +875,7 @@ fn fragment(
             clamp(ceil_uv, vec2<f32>(0.0), vec2<f32>(1.0)),
             0.0,
         );
+        // CPU reference: `weather_surface_exposed` / `WEATHER_EXPOSURE_MARGIN` (visual_lab/materials.rs).
         let exposed = ceiling_sample.g < 0.5 || in.world_position.y >= ceiling_sample.r - 12.0;
         let up_mask = smoothstep(0.58, 0.85, pbr_input.N.y);
         if exposed && up_mask > 0.01 {
@@ -907,6 +933,7 @@ fn fragment(
     // #196 Procedural sunlit caustics when camera is underwater.
     if (exp_flags & Q3_EXP_UNDERWATER_CAUSTICS) != 0u
         && q3.exp_sky_tint.a > 0.5
+        && q3.runtime.z > 0.05
         && (q3.flags & Q3_FLAG_IS_WATER) == 0u
         && cam_dist < 768.0
     {
@@ -917,6 +944,14 @@ fn fragment(
             pbr_input.material.emissive.rgb + tint * caust,
             pbr_input.material.emissive.a,
         );
+    }
+}
+
+    // #188 Local IBL weight (1 = full sky probe) from this fragment's baked light.
+    var ibl_w = 1.0;
+@if(Q3_VISUAL_LAB) {
+    if (exp_flags & Q3_EXP_IBL) != 0u {
+        ibl_w = q3_ibl_local_weight(pbr_input.lightmap_light, vcol.rgb);
     }
 }
 
@@ -935,10 +970,14 @@ fn fragment(
 
             let n_dot_v = clamp(dot(pbr_input.N, pbr_input.V), 0.0, 1.0);
             let fresnel = pow(1.0 - n_dot_v, 5.0) * q3.water_tint.w;
-            // #188 Use map-derived sky reflection tint when IBL is active instead of hardcoded blue.
+            // #188 Use map-derived sky reflection tint when IBL is active instead of hardcoded blue,
+            // scaled by `r_expIblIntensity` (`exp_params.w`) and dimmed in dark baked light.
+            let ibl_reflect = q3.exp_sky_tint.rgb
+                * clamp(0.5 + 0.5 * q3.exp_params.w, 0.0, 1.5)
+                * mix(0.2, 1.0, ibl_w);
             let sky_reflect = select(
                 vec3<f32>(0.55, 0.72, 0.88),
-                q3.exp_sky_tint.rgb,
+                ibl_reflect,
                 (exp_flags & Q3_EXP_IBL) != 0u,
             );
             var tinted = mix(pbr_input.material.base_color.rgb * q3.water_tint.rgb, sky_reflect, fresnel * 0.65);
@@ -1000,6 +1039,21 @@ fn fragment(
             pbr_input.material.emissive.rgb + q3.exp_lg_directed.rgb * lg_spec,
             pbr_input.material.emissive.a,
         );
+    }
+}
+
+@if(Q3_VISUAL_LAB) {
+    // #188 Attenuate the (camera-global) sky environment probe by local baked light: metal
+    // props and glass in dark bunkers stop glowing, and the IBL metalness boost of baked-lit
+    // metal falls back to the safe non-IBL value (`0.3 / 0.85` of the boost) in the dark.
+    if (exp_flags & Q3_EXP_IBL) != 0u {
+        // Specular only: environment diffuse never reaches lightmapped surfaces (the lightmap
+        // wins in `apply_pbr_lighting`) and is already darkened by the lightgrid tint on models,
+        // while `diffuse_occlusion` would also dim `AmbientLight` (player readability).
+        pbr_input.specular_occlusion *= ibl_w;
+        if (q3.exp_info.z & Q3_META_BAKED_METAL) != 0u {
+            pbr_input.material.metallic *= mix(0.3 / 0.85, 1.0, ibl_w);
+        }
     }
 }
 
