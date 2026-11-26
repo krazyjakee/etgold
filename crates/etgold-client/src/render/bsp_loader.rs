@@ -40,8 +40,8 @@ use super::coords::{
 };
 use super::freecam::FreeCamController;
 use super::image_quality::{
-    MAX_ANISOTROPY, RenderCvarState, TextureLoadFlags, TextureQuality, apply_picmip,
-    build_texture_image, build_texture_image_from_raw, lightmap_overbright_from_bits,
+    MAX_ANISOTROPY, MAX_TEXTURE_DIM, RenderCvarState, TextureLoadFlags, TextureQuality,
+    apply_picmip, build_texture_image, build_texture_image_from_raw, lightmap_overbright_from_bits,
 };
 use super::lighting::{
     LightmapTile, MapEntity, MapLightmaps, SUN_SHADOW_CASTER_LAYER, build_map_lightmaps,
@@ -51,10 +51,10 @@ use super::material::{
     Q3_MAX_STAGE_LAYERS, Q3_META_ALLOW_FOLIAGE_SWAY, Q3EnhancedMaterial, Q3LightingModel,
     Q3MaterialAnimation, Q3MaterialAnimations, Q3MaterialBuildInputs, Q3StageAnimation,
     VertexColorEncoding, build_q3_enhanced_material, compute_exp_meta_flags,
-    generate_multiscale_normal_and_height_map, lighting_model, map_alpha_mode, map_cull_mode,
-    material_is_unlit, plan_stage_layers, primary_diffuse_stage, procedural_normal_rgba,
-    procedural_roughness_rgba, repeating_linear_sampler, shader_uses_lightmap,
-    stage_texture_frames, standard_pbr_scalars,
+    generate_multiscale_normal_and_height_map, is_fog_only_shader, lighting_model, map_alpha_mode,
+    map_cull_mode, material_is_unlit, plan_stage_layers, primary_diffuse_stage,
+    procedural_normal_rgba, procedural_roughness_rgba, repeating_linear_sampler,
+    shader_uses_lightmap, stage_texture_frames, standard_pbr_scalars,
 };
 use super::models::HasModelDeform;
 use super::multiview::MULTIVIEW_SCENE_LAYER;
@@ -292,6 +292,27 @@ pub fn scene_layers(main: bool, portal: bool, multiview: bool) -> RenderLayers {
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct SunShadowCasterBatch;
 
+/// Shader set and cull metadata of a merged [`SunShadowCasterBatch`], allowing runtime shader
+/// remaps (#359) to suspend only the affected cell caster when a baked shader turns `nodraw` or
+/// translucent while sibling world batches seamlessly take over shadow casting.
+#[derive(Component, Debug, Clone)]
+pub struct SunShadowCasterMeta {
+    /// Normalized BSP shader names whose faces were merged into this caster.
+    pub shaders: BTreeSet<String>,
+    /// `(cull_mode, double_sided)` shared by every merged surface.
+    pub cull: (Option<bevy::render::render_resource::Face>, bool),
+    /// Mesh restored when remaps affecting this caster revert.
+    pub mesh: Handle<Mesh>,
+}
+
+/// Marks a static opaque world batch whose sun-shadow geometry was merged into a
+/// [`SunShadowCasterBatch`] (#359).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergedSunShadowSource {
+    /// Merged [`SunShadowCasterBatch`] entity covering this world batch.
+    pub caster: Entity,
+}
+
 /// Render layers of a [`SunShadowCasterBatch`]: the sun caster layer when the main view's PVS
 /// reaches it, `RenderLayers::none()` otherwise.
 #[must_use]
@@ -499,9 +520,14 @@ fn only_cache_holds(handle: &Handle<Image>) -> bool {
 struct CachedDiffuse {
     handle: Handle<Image>,
     found: bool,
+    has_alpha: bool,
     dims: Option<(u32, u32)>,
     /// [`TextureCache::generation`] of the last lookup.
     generation: u32,
+}
+
+fn rgba_has_alpha(rgba: &RgbaImage) -> bool {
+    rgba.as_raw().chunks_exact(4).any(|px| px[3] < 255)
 }
 
 #[derive(Clone)]
@@ -820,6 +846,7 @@ impl TextureCache {
             .map(|c| c.handle.clone())
             .chain(self.normals.values().map(|c| c.handle.clone()))
             .chain(self.roughness.values().map(|c| c.handle.clone()))
+            .chain(self.heights.values().map(|c| c.handle.clone()))
             .collect();
         let mut all_retuned = true;
         for handle in handles {
@@ -946,6 +973,22 @@ impl TextureCache {
         )
     }
 
+    /// Load and cache a diffuse texture from `Vfs`, returning `(Handle<Image>, has_alpha)` where
+    /// `has_alpha` is `true` iff any decoded pixel has `alpha < 255` (`false` for fallback, #354).
+    pub fn load_diffuse_with_alpha<S: ImageSink + ?Sized>(
+        &mut self,
+        vfs: &Vfs,
+        images: &mut S,
+        texture_path: &str,
+        clamped: bool,
+    ) -> (Handle<Image>, bool) {
+        let flags = TextureLoadFlags::default();
+        let key = (normalize_shader_name(texture_path), clamped, flags);
+        let (handle, _) = self.load_diffuse_with(vfs, images, texture_path, clamped, flags);
+        let has_alpha = self.diffuse.get(&key).is_some_and(|c| c.has_alpha);
+        (handle, has_alpha)
+    }
+
     /// [`Self::load_diffuse`] honouring a shader's `nopicmip` / `nomipmaps` flags.
     pub fn load_diffuse_with<S: ImageSink + ?Sized>(
         &mut self,
@@ -965,12 +1008,14 @@ impl TextureCache {
         let (entry, transient_rgba) = match self.decode_vfs(vfs, texture_path) {
             Some(rgba) => {
                 let dims = Some(rgba.dimensions());
+                let has_alpha = rgba_has_alpha(&rgba);
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
                 let image = self.make_image(&rgba, TextureFormat::Rgba8UnormSrgb, clamped, flags);
                 (
                     CachedDiffuse {
                         handle: images.add_image(image),
                         found: true,
+                        has_alpha,
                         dims,
                         generation,
                     },
@@ -986,6 +1031,7 @@ impl TextureCache {
                     CachedDiffuse {
                         handle: self.missing_fallback(images),
                         found: false,
+                        has_alpha: false,
                         dims: None,
                         generation,
                     },
@@ -1019,6 +1065,7 @@ impl TextureCache {
 
         let entry = match self.decode_vfs(vfs, texture_path) {
             Some(rgba) => {
+                let has_alpha = rgba_has_alpha(&rgba);
                 let rgba = apply_picmip(rgba, flags.picmip_levels(&self.quality));
                 let (w, h) = rgba.dimensions();
                 let image = self.make_image_from_raw(
@@ -1032,6 +1079,7 @@ impl TextureCache {
                 CachedDiffuse {
                     handle: images.add_image(image),
                     found: true,
+                    has_alpha,
                     dims: Some((w, h)),
                     generation,
                 }
@@ -1039,6 +1087,7 @@ impl TextureCache {
             None => CachedDiffuse {
                 handle: self.missing_fallback(images),
                 found: false,
+                has_alpha: false,
                 dims: None,
                 generation,
             },
@@ -1048,14 +1097,41 @@ impl TextureCache {
         found_handle
     }
 
+    /// Picmips a `_h` height sidecar and uploads it as a 1-channel `R8Unorm` mip-mapped image
+    /// (#362).
+    fn upload_sidecar_height<S: ImageSink + ?Sized>(
+        &self,
+        images: &mut S,
+        sidecar_h: RgbaImage,
+    ) -> Handle<Image> {
+        let rgba = apply_picmip(
+            sidecar_h,
+            TextureLoadFlags::default().picmip_levels(&self.quality),
+        );
+        let (w, h) = rgba.dimensions();
+        let r8: Vec<u8> = rgba.pixels().map(|p| p[0]).collect();
+        images.add_image(self.make_image_from_raw(
+            w,
+            h,
+            r8,
+            TextureFormat::R8Unorm,
+            false,
+            TextureLoadFlags::default(),
+        ))
+    }
+
     /// Load a drop-in normal map override (`<base>_n.{tga,png,jpg,dds}`) from VFS, or generate
-    /// and cache a procedural Sobel normal map from `diffuse_rgba`.
+    /// and cache a procedural Sobel / multi-scale normal map from `diffuse_rgba`.
+    ///
+    /// When `want_height` is `false` (POM off or non-POM surface), skips uploading and caching
+    /// the procedural height map (#362).
     pub fn load_or_generate_normal<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
         images: &mut S,
         texture_path: &str,
         diffuse_rgba: Option<&RgbaImage>,
+        want_height: bool,
     ) -> Option<Handle<Image>> {
         let base_key = normalize_shader_name(texture_path);
         let generation = self.generation;
@@ -1103,14 +1179,25 @@ impl TextureCache {
             };
             if self.multiscale_normals {
                 let (normal_img, height_img) = generate_multiscale_normal_and_height_map(rgba);
-                let h_handle = images.add_image(self.with_mips(height_img));
-                self.heights.insert(
-                    base_key.clone(),
-                    CachedImage {
-                        handle: h_handle,
-                        generation,
-                    },
-                );
+                if want_height && !self.heights.contains_key(&base_key) {
+                    let h_handle = if let Some(sidecar_h) = self
+                        .sidecar_root
+                        .as_deref()
+                        .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"))
+                    {
+                        self.sidecar_hits += 1;
+                        self.upload_sidecar_height(images, sidecar_h)
+                    } else {
+                        images.add_image(self.with_mips(height_img))
+                    };
+                    self.heights.insert(
+                        base_key.clone(),
+                        CachedImage {
+                            handle: h_handle,
+                            generation,
+                        },
+                    );
+                }
                 images.add_image(self.with_mips(normal_img))
             } else {
                 let (w, h, raw) = procedural_normal_rgba(rgba);
@@ -1135,7 +1222,8 @@ impl TextureCache {
         Some(handle)
     }
 
-    /// Loads an optional cosmetic height map (`_h` sidecar `#202`, or multi-scale height `#193`).
+    /// Loads an optional cosmetic height map (`_h` sidecar `#202`, or multi-scale height `#193`)
+    /// as a 1-channel `R8Unorm` texture (#362).
     pub fn load_or_generate_height<S: ImageSink + ?Sized>(
         &mut self,
         vfs: &Vfs,
@@ -1155,15 +1243,7 @@ impl TextureCache {
             .and_then(|root| resolve_cosmetic_sidecar_image(root, &base_key, "_h"))
         {
             self.sidecar_hits += 1;
-            let (w, h) = sidecar_h.dimensions();
-            let handle = images.add_image(self.make_image_from_raw(
-                w,
-                h,
-                sidecar_h.into_raw(),
-                TextureFormat::Rgba8Unorm,
-                false,
-                TextureLoadFlags::default(),
-            ));
+            let handle = self.upload_sidecar_height(images, sidecar_h);
             self.heights.insert(
                 base_key,
                 CachedImage {
@@ -1344,18 +1424,49 @@ pub fn create_missing_texture_image() -> Image {
     image
 }
 
-fn decode_image_bytes(bytes: &[u8], path: &str) -> Option<RgbaImage> {
-    // TGA has no magic header, so `image::load_from_memory` cannot auto-detect it; use the
-    // filename extension first and fall back to magic-byte sniffing.
-    if let Some(ext) = path.rsplit('.').next()
-        && let Some(fmt) = ImageFormat::from_extension(ext)
-        && let Ok(img) = image::load_from_memory_with_format(bytes, fmt)
+/// Maximum decode buffer allocation for untrusted VFS textures (64 MiB, #360).
+const MAX_TEXTURE_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
+/// Maximum vertices emitted per foliage batch to bound untrusted BSP foliage expansion (#360).
+const MAX_FOLIAGE_BATCH_VERTICES: usize = 262_144;
+
+fn texture_decode_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_TEXTURE_DIM);
+    limits.max_image_height = Some(MAX_TEXTURE_DIM);
+    limits.max_alloc = Some(MAX_TEXTURE_DECODE_ALLOC);
+    limits
+}
+
+fn decode_with_limits(bytes: &[u8], format: Option<ImageFormat>) -> Option<RgbaImage> {
+    let mut reader = match format {
+        Some(fmt) => image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt),
+        None => image::ImageReader::new(std::io::Cursor::new(bytes))
+            .with_guessed_format()
+            .ok()?,
+    };
+    reader.limits(texture_decode_limits());
+    let rgba = reader.decode().ok()?.to_rgba8();
+    if rgba.width() == 0
+        || rgba.height() == 0
+        || rgba.width() > MAX_TEXTURE_DIM
+        || rgba.height() > MAX_TEXTURE_DIM
     {
-        return Some(img.to_rgba8());
+        return None;
     }
-    image::load_from_memory(bytes)
-        .ok()
-        .map(|img| img.to_rgba8())
+    Some(rgba)
+}
+
+fn decode_image_bytes(bytes: &[u8], path: &str) -> Option<RgbaImage> {
+    // TGA has no magic header, so magic-byte sniffing cannot auto-detect it; use the
+    // filename extension first and fall back to magic-byte sniffing, enforcing dimension
+    // and allocation limits on untrusted assets (#360).
+    if let Some((_, ext)) = path.rsplit_once('.')
+        && let Some(fmt) = ImageFormat::from_extension(ext)
+        && let Some(rgba) = decode_with_limits(bytes, Some(fmt))
+    {
+        return Some(rgba);
+    }
+    decode_with_limits(bytes, None)
 }
 
 /// Attempt to read and decode an image (`.tga`, `.jpg`, `.jpeg`, `.png`, `.dds`) from `Vfs`.
@@ -1506,6 +1617,42 @@ impl BatchLightmap {
     }
 }
 
+#[inline]
+fn sanitize_uv(uv: glam::Vec2) -> glam::Vec2 {
+    glam::Vec2::new(
+        if uv.x.is_finite() { uv.x } else { 0.0 },
+        if uv.y.is_finite() { uv.y } else { 0.0 },
+    )
+}
+
+#[inline]
+fn sanitize_normal_bevy(n: Vec3) -> [f32; 3] {
+    if n.is_finite() && n.length_squared() > 1e-6 {
+        n.to_array()
+    } else {
+        [0.0, 1.0, 0.0]
+    }
+}
+
+#[inline]
+fn sanitize_normal_et(n: glam::Vec3) -> glam::Vec3 {
+    if n.is_finite() && n.length_squared() > 1e-6 {
+        n
+    } else {
+        glam::Vec3::Z
+    }
+}
+
+#[inline]
+fn sanitize_tangent_bevy(t: [f32; 4]) -> [f32; 4] {
+    let w = if t[3].is_finite() { t[3] } else { 1.0 };
+    if t[0].is_finite() && t[1].is_finite() && t[2].is_finite() {
+        [t[0], t[1], t[2], w]
+    } else {
+        [1.0, 0.0, 0.0, w]
+    }
+}
+
 impl MeshBatchBuilder {
     /// Creates a batch for faces using `shader` with/without an attached lightmap.
     fn for_shader(shader: &ShaderDef, has_lightmap: bool, overbright: f32) -> Self {
@@ -1528,12 +1675,12 @@ impl MeshBatchBuilder {
 
     /// Lightmap coordinate of a face vertex in batch (atlas page) space.
     fn lightmap_uv(&self, uv1: glam::Vec2) -> [f32; 2] {
-        self.uv1_tile
-            .map_or(uv1, |tile| {
-                let mapped = tile.remap(Vec2::new(uv1.x, uv1.y));
-                glam::Vec2::new(mapped.x, mapped.y)
-            })
-            .to_array()
+        let clean = sanitize_uv(uv1);
+        let mapped = self.uv1_tile.map_or(clean, |tile| {
+            let m = tile.remap(Vec2::new(clean.x, clean.y));
+            sanitize_uv(glam::Vec2::new(m.x, m.y))
+        });
+        mapped.to_array()
     }
 
     fn capture_deform_vertex(&mut self, position: glam::Vec3, normal: glam::Vec3, uv: glam::Vec2) {
@@ -1577,18 +1724,36 @@ impl MeshBatchBuilder {
         if verts.is_empty() || face_indices.len() < 3 {
             return;
         }
+        let Some(first_finite) = verts
+            .iter()
+            .find(|v| v.position.is_finite())
+            .map(|v| v.position)
+        else {
+            return;
+        };
+        let Ok(base_vertex) = u32::try_from(self.positions.len()) else {
+            return;
+        };
+        let Ok(vert_count) = u32::try_from(verts.len()) else {
+            return;
+        };
+        if base_vertex.checked_add(vert_count).is_none() {
+            return;
+        }
 
-        let base_vertex = self.positions.len() as u32;
         for v in verts {
-            let p = et_to_bevy_pos(v.position);
-            let n = et_to_bevy_normal(v.normal);
-            self.positions.push(p.to_array());
-            self.normals.push(if n.length_squared() > 1e-6 {
-                n.to_array()
+            let et_pos = if v.position.is_finite() {
+                v.position
             } else {
-                [0.0, 1.0, 0.0]
-            });
-            self.uv0s.push(v.uv0.to_array());
+                first_finite
+            };
+            let et_norm = sanitize_normal_et(v.normal);
+            let uv0 = sanitize_uv(v.uv0);
+            let p = et_to_bevy_pos(et_pos);
+            let n = et_to_bevy_normal(et_norm);
+            self.positions.push(p.to_array());
+            self.normals.push(sanitize_normal_bevy(n));
+            self.uv0s.push(uv0.to_array());
             self.uv1s.push(self.lightmap_uv(v.uv1));
             self.tangents.push([0.0; 4]);
             // Vertex colours are encoded per shader (issue #39): neutral white for
@@ -1596,7 +1761,7 @@ impl MeshBatchBuilder {
             // vertex alpha for `alphaGen vertex` terrain blends. `q3_enhanced.wgsl` consumes
             // them instead of StandardMaterial's unconditional albedo multiply.
             self.colors.push(self.color_encoding.encode(v.color));
-            self.capture_deform_vertex(v.position, v.normal, v.uv0);
+            self.capture_deform_vertex(et_pos, et_norm, uv0);
         }
 
         // Autosprite faces are runs of 4-vertex quads (ET `AutospriteDeform` /
@@ -1609,21 +1774,32 @@ impl MeshBatchBuilder {
             && (capture.autosprite || face_indices.len() == verts.len() / 4 * 6)
         {
             let quad_count = (verts.len() / 4) as u32;
-            capture
-                .quads
-                .extend((0..quad_count).map(|q| base_vertex + q * 4));
-            if capture.autosprite {
-                for q in 0..quad_count {
-                    let first = base_vertex + q * 4;
+            for q in 0..quad_count {
+                let q_base = (q * 4) as usize;
+                if !verts[q_base..q_base + 4]
+                    .iter()
+                    .all(|v| v.position.is_finite())
+                {
+                    continue;
+                }
+                let Some(first) = base_vertex.checked_add(q * 4) else {
+                    break;
+                };
+                capture.quads.push(first);
+                if capture.autosprite {
                     for (offset, uv) in AUTOSPRITE_QUAD_UVS.iter().enumerate() {
                         if let Some(slot) = self.uv0s.get_mut(first as usize + offset) {
                             *slot = uv.to_array();
                         }
                     }
                     for i in [0_u32, 3, 1, 1, 3, 2] {
-                        self.indices.push(first + i);
+                        if let Some(idx) = first.checked_add(i) {
+                            self.indices.push(idx);
+                        }
                     }
                 }
+            }
+            if capture.autosprite {
                 return;
             }
         }
@@ -1644,18 +1820,28 @@ impl MeshBatchBuilder {
             let p0 = verts[i0].position;
             let p1 = verts[i1].position;
             let p2 = verts[i2].position;
+            if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() {
+                continue;
+            }
+            let (Some(v0), Some(v1), Some(v2)) = (
+                base_vertex.checked_add(i0 as u32),
+                base_vertex.checked_add(i1 as u32),
+                base_vertex.checked_add(i2 as u32),
+            ) else {
+                continue;
+            };
             let avg_n = verts[i0].normal + verts[i1].normal + verts[i2].normal;
             let geom_n = (p1 - p0).cross(p2 - p0);
 
             // Real Q3/W:ET IBSP faces are wound CW relative to `normal`; flip to CCW for Bevy.
-            if avg_n.length_squared() > 1e-8 && geom_n.dot(avg_n) < 0.0 {
-                self.indices.push(base_vertex + i0 as u32);
-                self.indices.push(base_vertex + i2 as u32);
-                self.indices.push(base_vertex + i1 as u32);
+            if avg_n.is_finite() && avg_n.length_squared() > 1e-8 && geom_n.dot(avg_n) < 0.0 {
+                self.indices.push(v0);
+                self.indices.push(v2);
+                self.indices.push(v1);
             } else {
-                self.indices.push(base_vertex + i0 as u32);
-                self.indices.push(base_vertex + i1 as u32);
-                self.indices.push(base_vertex + i2 as u32);
+                self.indices.push(v0);
+                self.indices.push(v1);
+                self.indices.push(v2);
             }
         }
     }
@@ -1683,8 +1869,21 @@ impl MeshBatchBuilder {
             return;
         }
         let (model, rest) = verts.split_at(num_verts);
+        let Some(first_finite_model) = model
+            .iter()
+            .find(|v| v.position.is_finite())
+            .map(|v| v.position)
+        else {
+            return;
+        };
+        let Ok(num_verts_u32) = u32::try_from(num_verts) else {
+            return;
+        };
         let instances = &rest[..num_instances.min(rest.len())];
-        let scale = self.foliage_height_scale.unwrap_or(1.0);
+        let scale = self
+            .foliage_height_scale
+            .filter(|s| s.is_finite())
+            .unwrap_or(1.0);
         let scaled = |p: glam::Vec3| glam::Vec3::new(p.x, p.y, p.z * scale);
 
         // Triangles of the model, wound CCW for Bevy (same rule as `append_indexed_face`).
@@ -1701,9 +1900,12 @@ impl MeshBatchBuilder {
                 continue;
             }
             let (p0, p1, p2) = (model[i0].position, model[i1].position, model[i2].position);
+            if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() {
+                continue;
+            }
             let avg_n = model[i0].normal + model[i1].normal + model[i2].normal;
             let geom_n = (p1 - p0).cross(p2 - p0);
-            if avg_n.length_squared() > 1e-8 && geom_n.dot(avg_n) < 0.0 {
+            if avg_n.is_finite() && avg_n.length_squared() > 1e-8 && geom_n.dot(avg_n) < 0.0 {
                 tris.push([i0 as u32, i2 as u32, i1 as u32]);
             } else {
                 tris.push([i0 as u32, i1 as u32, i2 as u32]);
@@ -1716,26 +1918,52 @@ impl MeshBatchBuilder {
         self.keep_uv1 = true;
 
         for (i, instance) in instances.iter().enumerate() {
-            let base_vertex = self.positions.len() as u32;
+            if !instance.position.is_finite() {
+                continue;
+            }
+            if self.positions.len().saturating_add(num_verts) > MAX_FOLIAGE_BATCH_VERTICES {
+                tracing::warn!(
+                    existing = self.positions.len(),
+                    num_verts,
+                    cap = MAX_FOLIAGE_BATCH_VERTICES,
+                    "foliage batch vertex cap reached; truncating remaining instances"
+                );
+                break;
+            }
+            let Ok(base_vertex) = u32::try_from(self.positions.len()) else {
+                break;
+            };
+            if base_vertex.checked_add(num_verts_u32).is_none() {
+                break;
+            }
             let color = self.color_encoding.encode(instance.color);
             let radix = foliage_radix(i);
             for v in model {
-                let p = scaled(v.position) + instance.position;
-                let n = et_to_bevy_normal(v.normal);
-                self.positions.push(et_to_bevy_pos(p).to_array());
-                self.normals.push(if n.length_squared() > 1e-6 {
-                    n.to_array()
+                let base_p = if v.position.is_finite() {
+                    v.position
                 } else {
-                    [0.0, 1.0, 0.0]
-                });
-                self.uv0s.push(v.uv0.to_array());
+                    first_finite_model
+                };
+                let p = scaled(base_p) + instance.position;
+                let et_norm = sanitize_normal_et(v.normal);
+                let uv0 = sanitize_uv(v.uv0);
+                let n = et_to_bevy_normal(et_norm);
+                self.positions.push(et_to_bevy_pos(p).to_array());
+                self.normals.push(sanitize_normal_bevy(n));
+                self.uv0s.push(uv0.to_array());
                 self.uv1s.push([radix, 0.0]);
                 self.tangents.push([0.0; 4]);
                 self.colors.push(color);
-                self.capture_deform_vertex(p, v.normal, v.uv0);
+                self.capture_deform_vertex(p, et_norm, uv0);
             }
             for tri in &tris {
-                self.indices.extend(tri.iter().map(|&k| base_vertex + k));
+                if let (Some(a), Some(b), Some(c)) = (
+                    base_vertex.checked_add(tri[0]),
+                    base_vertex.checked_add(tri[1]),
+                    base_vertex.checked_add(tri[2]),
+                ) {
+                    self.indices.extend_from_slice(&[a, b, c]);
+                }
             }
             self.foliage_instances += 1;
         }
@@ -1755,30 +1983,65 @@ impl MeshBatchBuilder {
         if patch.vertices.is_empty() || patch.indices.is_empty() {
             return;
         }
+        let Some(first_finite) = patch
+            .vertices
+            .iter()
+            .find(|v| v.position.is_finite())
+            .map(|v| v.position)
+        else {
+            return;
+        };
+        let Ok(base_vertex) = u32::try_from(self.positions.len()) else {
+            return;
+        };
+        let Ok(vert_count) = u32::try_from(patch.vertices.len()) else {
+            return;
+        };
+        if base_vertex.checked_add(vert_count).is_none() {
+            return;
+        }
 
-        let base_vertex = self.positions.len() as u32;
         self.explicit_tangents += patch.vertices.len();
 
         for v in &patch.vertices {
-            let p = et_to_bevy_pos(v.position);
-            let n = et_to_bevy_normal(v.normal);
-            self.positions.push(p.to_array());
-            self.normals.push(if n.length_squared() > 1e-6 {
-                n.to_array()
+            let et_pos = if v.position.is_finite() {
+                v.position
             } else {
-                [0.0, 1.0, 0.0]
-            });
-            self.uv0s.push(v.uv0.to_array());
+                first_finite
+            };
+            let et_norm = sanitize_normal_et(v.normal);
+            let uv0 = sanitize_uv(v.uv0);
+            let p = et_to_bevy_pos(et_pos);
+            let n = et_to_bevy_normal(et_norm);
+            self.positions.push(p.to_array());
+            self.normals.push(sanitize_normal_bevy(n));
+            self.uv0s.push(uv0.to_array());
             self.uv1s.push(self.lightmap_uv(v.uv1));
             self.colors.push(self.color_encoding.encode(v.color));
-            self.capture_deform_vertex(v.position, v.normal, v.uv0);
-            self.tangents.push(et_to_bevy_tangent(v.tangent));
+            self.capture_deform_vertex(et_pos, et_norm, uv0);
+            self.tangents
+                .push(sanitize_tangent_bevy(et_to_bevy_tangent(v.tangent)));
         }
 
         for tri in patch.indices.as_chunks::<3>().0 {
-            self.indices.push(base_vertex + tri[0]);
-            self.indices.push(base_vertex + tri[1]);
-            self.indices.push(base_vertex + tri[2]);
+            if tri[0] >= vert_count || tri[1] >= vert_count || tri[2] >= vert_count {
+                continue;
+            }
+            if !patch.vertices[tri[0] as usize].position.is_finite()
+                || !patch.vertices[tri[1] as usize].position.is_finite()
+                || !patch.vertices[tri[2] as usize].position.is_finite()
+            {
+                continue;
+            }
+            if let (Some(a), Some(b), Some(c)) = (
+                base_vertex.checked_add(tri[0]),
+                base_vertex.checked_add(tri[1]),
+                base_vertex.checked_add(tri[2]),
+            ) {
+                self.indices.push(a);
+                self.indices.push(b);
+                self.indices.push(c);
+            }
         }
     }
 
@@ -1788,10 +2051,14 @@ impl MeshBatchBuilder {
     /// carrying `NoFrustumCulling`. `None` when the batch has no deforms.
     fn deform_aabb(&self, deforms: &[DeformVertexes]) -> Option<Aabb> {
         let capture = self.deform.as_ref()?;
-        let first = self.positions.first()?;
-        let (mut min, mut max) = (Vec3::from_array(*first), Vec3::from_array(*first));
-        for p in &self.positions {
-            let p = Vec3::from_array(*p);
+        let mut iter = self
+            .positions
+            .iter()
+            .map(|&p| Vec3::from_array(p))
+            .filter(|p| p.is_finite());
+        let first = iter.next()?;
+        let (mut min, mut max) = (first, first);
+        for p in iter {
             min = min.min(p);
             max = max.max(p);
         }
@@ -1863,14 +2130,36 @@ struct ShadowCasterBuilder {
     positions: Vec<[f32; 3]>,
     indices: Vec<u32>,
     clusters: BTreeSet<i32>,
+    shaders: BTreeSet<String>,
 }
 
 impl ShadowCasterBuilder {
     /// Appends a static world batch's geometry (its indices rebased past the merged vertices).
     fn append_batch(&mut self, batch: &MeshBatchBuilder) {
-        let base = u32::try_from(self.positions.len()).unwrap_or(u32::MAX);
+        let Ok(base) = u32::try_from(self.positions.len()) else {
+            return;
+        };
+        let Ok(added) = u32::try_from(batch.positions.len()) else {
+            return;
+        };
+        if base.checked_add(added).is_none() {
+            tracing::warn!(
+                existing = self.positions.len(),
+                added = batch.positions.len(),
+                "shadow caster batch vertex count would overflow u32; skipping batch"
+            );
+            return;
+        }
         self.positions.extend_from_slice(&batch.positions);
-        self.indices.extend(batch.indices.iter().map(|&i| base + i));
+        for tri in batch.indices.as_chunks::<3>().0 {
+            if let (Some(a), Some(b), Some(c)) = (
+                base.checked_add(tri[0]),
+                base.checked_add(tri[1]),
+                base.checked_add(tri[2]),
+            ) {
+                self.indices.extend_from_slice(&[a, b, c]);
+            }
+        }
         self.clusters.extend(batch.clusters.iter().copied());
     }
 
@@ -2102,8 +2391,10 @@ fn initial_inline_brush_rotation(ent: &etgold_bsp::BspEntity) -> Quat {
         .classname()
         .is_some_and(|c| ANGLED_CLASSES.iter().any(|a| a.eq_ignore_ascii_case(c)));
     ent.angles()
-        .filter(|_| angled)
-        .map_or(Quat::IDENTITY, inline_brush_rotation)
+        .filter(|a| angled && a.is_finite())
+        .map(inline_brush_rotation)
+        .filter(|q| q.is_finite())
+        .unwrap_or(Quat::IDENTITY)
 }
 
 /// Inline brush classes the server never moves (only shows / hides), so their placed bounds
@@ -2249,10 +2540,14 @@ impl Q3DeformedSurface {
     /// AABB recomputation.
     #[must_use]
     pub fn conservative_aabb(&self) -> Option<Aabb> {
-        let first = et_to_bevy_pos(*self.et_positions.first()?);
+        let mut iter = self
+            .et_positions
+            .iter()
+            .filter(|p| p.is_finite())
+            .map(|&p| et_to_bevy_pos(p));
+        let first = iter.next()?;
         let (mut min, mut max) = (first, first);
-        for &p in &self.et_positions[1..] {
-            let b = et_to_bevy_pos(p);
+        for b in iter {
             min = min.min(b);
             max = max.max(b);
         }
@@ -2516,10 +2811,11 @@ pub fn update_q3_deforms_system(
             }
         }
         for (mesh3d, view_vis, inh_vis) in &model_meshes {
+            let mesh_id = mesh3d.0.id();
             let visible =
                 inh_vis.is_none_or(|v| v.get()) && view_vis.is_none_or(|v| v.get());
-            if visible {
-                visible_model_meshes.insert(mesh3d.0.id());
+            if visible && registry.model_deforms.contains_key(&mesh_id) {
+                visible_model_meshes.insert(mesh_id);
             }
         }
         let Q3DeformScratch {
@@ -2527,20 +2823,36 @@ pub fn update_q3_deforms_system(
             et_normals,
             ..
         } = &mut *scratch;
-        // Meshes dropped with their model are pruned here; off-screen/PVS-culled meshes skip
-        // CPU deform evaluation and GPU vertex buffer re-upload.
-        registry.model_deforms.retain(|id, deform| {
-            if !meshes.contains(*id) {
-                return false;
+        // Check immutably whether any entry needs pruning so steady frames do not mark
+        // `ResMut<Q3MaterialAnimations>` changed via `retain` (#373).
+        let needs_prune = registry
+            .model_deforms
+            .keys()
+            .any(|id| !meshes.contains(*id));
+        if needs_prune {
+            // Meshes dropped with their model are pruned here; off-screen/PVS-culled meshes skip
+            // CPU deform evaluation and GPU vertex buffer re-upload.
+            registry.model_deforms.retain(|id, deform| {
+                if !meshes.contains(*id) {
+                    return false;
+                }
+                if visible_model_meshes.contains(id)
+                    && let Some(mut mesh) = meshes.get_mut(*id)
+                {
+                    deform.apply(&mut mesh, time_sec, et_positions, et_normals);
+                }
+                true
+            });
+        } else if !visible_model_meshes.is_empty() {
+            let reg = registry.bypass_change_detection();
+            for id in visible_model_meshes.iter() {
+                if let Some(deform) = reg.model_deforms.get_mut(id)
+                    && let Some(mut mesh) = meshes.get_mut(*id)
+                {
+                    deform.apply(&mut mesh, time_sec, et_positions, et_normals);
+                }
             }
-            if !visible_model_meshes.contains(id) {
-                return true;
-            }
-            if let Some(mut mesh) = meshes.get_mut(*id) {
-                deform.apply(&mut mesh, time_sec, et_positions, et_normals);
-            }
-            true
-        });
+        }
     }
     if surfaces.is_empty() {
         scratch.last_autosprite_views.clear();
@@ -2638,11 +2950,14 @@ pub fn find_map_spawn_transform(bsp: &BspMap) -> Transform {
         if let Some(ent) = bsp.entities.iter().find(|e| {
             e.classname()
                 .is_some_and(|c| c.eq_ignore_ascii_case(preferred))
-        }) && let Some(origin_et) = ent.origin()
+        }) && let Some(origin_et) = ent.origin().filter(|o| o.is_finite())
         {
             // Raise eye height slightly above player spawn feet (+48 Quake units).
             let eye_et = origin_et + glam::Vec3::new(0.0, 0.0, 48.0);
             let pos_bevy = et_to_bevy_pos(eye_et);
+            if !pos_bevy.is_finite() {
+                continue;
+            }
 
             // Intermission cameras in W:ET usually aim at a `target` -> `targetname` entity.
             if let Some(target_name) = ent.get("target")
@@ -2650,24 +2965,37 @@ pub fn find_map_spawn_transform(bsp: &BspMap) -> Transform {
                     e.get("targetname")
                         .is_some_and(|tn| tn.eq_ignore_ascii_case(target_name))
                 })
-                && let Some(target_et) = target_ent.origin()
+                && let Some(target_et) = target_ent.origin().filter(|t| t.is_finite())
             {
                 let look_bevy = et_to_bevy_pos(target_et);
-                return Transform::from_translation(pos_bevy).looking_at(look_bevy, Vec3::Y);
+                if look_bevy.is_finite() && (look_bevy - pos_bevy).length_squared() > 1e-6 {
+                    let tf = Transform::from_translation(pos_bevy).looking_at(look_bevy, Vec3::Y);
+                    if tf.rotation.is_finite() {
+                        return tf;
+                    }
+                }
             }
 
             let rot_bevy = ent
                 .angles()
+                .filter(|a| a.is_finite())
                 .map(et_angles_to_bevy_quat)
+                .filter(|q| q.is_finite())
                 .unwrap_or(Quat::IDENTITY);
             return Transform::from_translation(pos_bevy).with_rotation(rot_bevy);
         }
     }
 
     // Fallback: center of worldspawn bounds slightly elevated.
-    if let Some(ws) = bsp.worldspawn_model() {
+    if let Some(ws) = bsp.worldspawn_model()
+        && ws.mins.is_finite()
+        && ws.maxs.is_finite()
+    {
         let center_et = (ws.mins + ws.maxs) * 0.5;
-        return Transform::from_translation(et_to_bevy_pos(center_et));
+        let center_bevy = et_to_bevy_pos(center_et);
+        if center_bevy.is_finite() {
+            return Transform::from_translation(center_bevy);
+        }
     }
 
     Transform::from_xyz(0.0, 96.0, 256.0).looking_at(Vec3::ZERO, Vec3::Y)
@@ -2734,8 +3062,10 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
         .map(|stage| load_stage_frames(texture_cache, vfs, images, stage, flags))
         .collect();
 
-    // Bevy never samples normal / metallic-roughness maps of unlit materials (#204).
-    let wants_pbr = profile.procedural_normals && !def.pbr_hint.is_water;
+    // Bevy never samples normal / metallic-roughness maps of unlit or fog-only materials
+    // (#204, #358).
+    let wants_pbr =
+        profile.procedural_normals && !def.pbr_hint.is_water && !is_fog_only_shader(def);
     let pbr_skipped_unlit = wants_pbr && !dynamic_model && material_is_unlit(def, has_lightmap);
     let (normal, roughness, height) = if wants_pbr && !pbr_skipped_unlit {
         // POM height maps (#193) only while POM is effectively on: with Visual Lab / POM off
@@ -2762,7 +3092,8 @@ pub fn load_shader_textures<S: ImageSink + ?Sized>(
             }
             None => None,
         };
-        let n = texture_cache.load_or_generate_normal(vfs, images, diffuse_path, source);
+        let n =
+            texture_cache.load_or_generate_normal(vfs, images, diffuse_path, source, want_height);
         let r = texture_cache.load_or_generate_roughness(
             vfs,
             images,
@@ -2913,6 +3244,7 @@ fn build_shader_material_for(
         && settings.profile().procedural_normals
         && !textures.pbr_skipped_unlit
         && !def.pbr_hint.is_water
+        && !is_fog_only_shader(def)
         && (mat.extension.params.exp_info.z & super::material::Q3_META_ALLOW_POM) != 0)
         .then(|| {
             def.primary_diffuse_texture()
@@ -3118,6 +3450,8 @@ struct PreparedBatch {
     deform: Option<Q3DeformedSurface>,
     deform_aabb: Option<Aabb>,
     casts_shadows: bool,
+    /// Index into `PreparedMap::shadow_casters` when merged into a [`SunShadowCasterBatch`] (#359).
+    shadow_caster_group: Option<usize>,
     /// Foliage-only batch, shown / hidden live by `r_drawfoliage` ([`FoliageBatch`]).
     foliage: bool,
 }
@@ -3129,6 +3463,8 @@ struct PreparedShadowCaster {
     mesh: Mesh,
     /// `(cull_mode, double_sided)` shared by every merged surface.
     cull: (Option<bevy::render::render_resource::Face>, bool),
+    /// Normalized BSP shader names merged into this caster (#359).
+    shaders: BTreeSet<String>,
 }
 
 /// One inline brush submodel part built off the main thread.
@@ -3237,8 +3573,12 @@ fn start_map_load(map_name: &str, params: &mut MapLoaderParams) {
     let texture_cache = &mut *params.texture_cache;
     texture_cache.configure_visual_lab(eff_vl.multi_scale_normals, sidecar_root);
     texture_cache.set_pom_heights(eff_vl.pom);
-    // Latched image quality (#64): `r_picmip` / filtering apply from this load on.
-    texture_cache.set_quality(cvars.texture, &mut params.images);
+    // Latched image quality (#64, #363): `r_picmip` / filtering apply from this load on.
+    // GPU-only cached textures cannot have their sampler retuned in place, so clear the cache
+    // to re-decode them with the new sampler settings.
+    if !texture_cache.set_quality(cvars.texture, &mut params.images) {
+        texture_cache.clear();
+    }
     texture_cache.begin_map_generation();
 
     let fog_hint = Arc::new(AtomicU8::new(0));
@@ -3313,6 +3653,27 @@ fn parallel_map_chunks<T: Send, R: Send + 'static>(
         out.extend(chunk);
     }
     out
+}
+
+/// Returns `true` when `shader` should not cast sun/point-light shadows (translucent,
+/// additive/multiplicative, decal/`polygonOffset`, sky, fullbright, water, glass, fog-only, or
+/// `nodraw`, #213/#358/#359).
+#[must_use]
+pub(crate) fn should_skip_shadow_caster(shader: &ShaderDef, has_lightmap: bool) -> bool {
+    shader.is_nodraw()
+        || matches!(
+            map_alpha_mode(shader),
+            AlphaMode::Add | AlphaMode::Multiply | AlphaMode::Blend | AlphaMode::Premultiplied
+        )
+        || shader.polygon_offset
+        || shader.is_sky()
+        || matches!(
+            lighting_model(shader, has_lightmap),
+            Q3LightingModel::Fullbright
+        )
+        || shader.pbr_hint.is_water
+        || shader.pbr_hint.is_glass
+        || is_fog_only_shader(shader)
 }
 
 /// Worker half of a map load: everything that does not need the ECS world.
@@ -3460,32 +3821,32 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             };
             let mut mins = glam::Vec3::splat(f32::INFINITY);
             let mut maxs = glam::Vec3::splat(f32::NEG_INFINITY);
+            let mut any_finite = false;
             for v in sample_verts {
-                mins = mins.min(v.position);
-                maxs = maxs.max(v.position);
+                if v.position.is_finite() {
+                    mins = mins.min(v.position);
+                    maxs = maxs.max(v.position);
+                    any_finite = true;
+                }
             }
-            (mins + maxs) * 0.5
-        } else {
+            if any_finite {
+                (mins + maxs) * 0.5
+            } else {
+                glam::Vec3::ZERO
+            }
+        } else if face.lightmap_origin.is_finite() {
             face.lightmap_origin
+        } else {
+            glam::Vec3::ZERO
         };
+        if !center.is_finite() {
+            return [0, 0, 0];
+        }
         [
             (center.x / WORLD_BATCH_CELL_SIZE).floor() as i32,
             (center.y / WORLD_BATCH_CELL_SIZE).floor() as i32,
             (center.z / WORLD_BATCH_CELL_SIZE).floor() as i32,
         ]
-    };
-    let should_skip_world_shadow_caster = |shader: &ShaderDef, has_lightmap: bool| -> bool {
-        matches!(
-            map_alpha_mode(shader),
-            AlphaMode::Add | AlphaMode::Multiply | AlphaMode::Blend
-        ) || shader.polygon_offset
-            || shader.is_sky()
-            || matches!(
-                lighting_model(shader, has_lightmap),
-                Q3LightingModel::Fullbright
-            )
-            || shader.pbr_hint.is_water
-            || shader.pbr_hint.is_glass
     };
 
     // Key: `(cell, shader, lightmap binding, unclustered)`. Faces referenced by no clustered
@@ -3530,8 +3891,12 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     let mut builder = MeshBatchBuilder::for_shader(shader_def, has_lm, overbright);
                     builder.foliage_height_scale = Some(foliage_scale);
                     builder.patch_subdivisions = patch_subdiv;
+                    // Skip tangents on water, fog-only (#358), CPU-deformed (#373) and unlit
+                    // batches.
                     builder.want_tangents = want_tangents
                         && !shader_def.pbr_hint.is_water
+                        && !is_fog_only_shader(shader_def)
+                        && builder.deform.is_none()
                         && !material_is_unlit(shader_def, has_lm);
                     builder
                 });
@@ -3543,14 +3908,13 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
 
     // Every `(shader, has_lightmap)` material the map needs: its textures are decoded here.
     let mut material_keys: BTreeSet<(usize, bool)> = BTreeSet::new();
-    let mut shadow_groups: HashMap<
-        (
-            [i32; 3],
-            (Option<bevy::render::render_resource::Face>, bool),
-            bool,
-        ),
-        ShadowCasterBuilder,
-    > = HashMap::new();
+    type ShadowGroupKey = (
+        [i32; 3],
+        (Option<bevy::render::render_resource::Face>, bool),
+        bool,
+    );
+    let mut shadow_group_indices: HashMap<ShadowGroupKey, usize> = HashMap::new();
+    let mut shadow_group_builders: Vec<(ShadowGroupKey, ShadowCasterBuilder)> = Vec::new();
     let mut foliage_instances = 0usize;
 
     struct WorldBatchWork {
@@ -3565,6 +3929,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         alpha_cutout_eligible: bool,
         deform_vertexes: Option<Vec<DeformVertexes>>,
         casts_shadows: bool,
+        shadow_caster_group: Option<usize>,
         foliage: bool,
     }
     let mut remaining_water_verts = MAX_ADAPTIVE_WATER_VERTICES;
@@ -3613,7 +3978,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         // Foliage-only batches (grass / bushes) skip the alpha-tested CSM passes (#213).
         let foliage_only = builder.solid_faces == 0;
         let mut casts_shadows = !foliage_only
-            && !def.is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap));
+            && !def.is_some_and(|def| should_skip_shadow_caster(def, has_lightmap));
+        let mut shadow_caster_group = None;
         // Static opaque casters merge into their cell's depth-only sun caster (#213); alpha-tested
         // (cut-out), deformed and swaying batches keep casting with their own material.
         if casts_shadows
@@ -3622,11 +3988,21 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             && let Some(def) = def
             && map_alpha_mode(def) == AlphaMode::Opaque
         {
-            shadow_groups
-                .entry((cell, map_cull_mode(def.cull), unclustered))
-                .or_default()
-                .append_batch(&builder);
+            let group_key = (cell, map_cull_mode(def.cull), unclustered);
+            let group_idx = *shadow_group_indices.entry(group_key).or_insert_with(|| {
+                let idx = shadow_group_builders.len();
+                shadow_group_builders.push((group_key, ShadowCasterBuilder::default()));
+                idx
+            });
+            let bsp_shader_name = bsp
+                .shaders
+                .get(shader_idx)
+                .map_or(def.name.as_str(), |s| s.name.as_str());
+            let group = &mut shadow_group_builders[group_idx].1;
+            group.append_batch(&builder);
+            group.shaders.insert(normalize_shader_name(bsp_shader_name));
             casts_shadows = false;
+            shadow_caster_group = Some(group_idx);
         }
         world_work.push(WorldBatchWork {
             name: format!(
@@ -3646,6 +4022,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             alpha_cutout_eligible,
             deform_vertexes,
             casts_shadows,
+            shadow_caster_group,
             foliage,
         });
     }
@@ -3702,6 +4079,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                     deform,
                     deform_aabb,
                     casts_shadows: work.casts_shadows,
+                    shadow_caster_group: work.shadow_caster_group,
                     foliage: work.foliage,
                 }
             })
@@ -3716,16 +4094,21 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         .filter(|b| b.alpha_cutout.is_some())
         .count();
 
-    let shadow_casters: Vec<PreparedShadowCaster> = shadow_groups
+    let shadow_casters: Vec<PreparedShadowCaster> = shadow_group_builders
         .into_iter()
-        .map(|((cell, cull, _), group)| PreparedShadowCaster {
-            name: format!(
-                "SunShadowCasterBatch_{}_{}_{}_{:?}",
-                cell[0], cell[1], cell[2], cull.0
-            ),
-            pvs: PvsCluster::from_clusters(group.clusters.iter().copied().collect()),
-            mesh: group.build_mesh(),
-            cull,
+        .map(|((cell, cull, _), group)| {
+            let pvs = PvsCluster::from_clusters(group.clusters.iter().copied().collect());
+            let shaders = group.shaders.clone();
+            PreparedShadowCaster {
+                name: format!(
+                    "SunShadowCasterBatch_{}_{}_{}_{:?}",
+                    cell[0], cell[1], cell[2], cull.0
+                ),
+                pvs,
+                mesh: group.build_mesh(),
+                cull,
+                shaders,
+            }
         })
         .collect();
 
@@ -3761,6 +4144,8 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 b.patch_subdivisions = patch_subdiv;
                 b.want_tangents = want_tangents
                     && !shader_def.pbr_hint.is_water
+                    && !is_fog_only_shader(shader_def)
+                    && b.deform.is_none()
                     && !material_is_unlit(shader_def, has_lm);
                 b
             });
@@ -3782,7 +4167,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
                 None
             };
             let casts_shadows = builder.solid_faces > 0
-                && !def.is_some_and(|def| should_skip_world_shadow_caster(def, has_lightmap));
+                && !def.is_some_and(|def| should_skip_shadow_caster(def, has_lightmap));
             let (lightmap, lightmap_uv_rect) = match lm_binding {
                 Some((image, rect)) => (Some(image), rect),
                 None => (None, Rect::new(0.0, 0.0, 1.0, 1.0)),
@@ -3857,7 +4242,12 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         if !inline_parts.iter().any(|(idx, _)| *idx == model_idx) {
             continue;
         }
-        let origin_bevy = ent.origin().map(et_to_bevy_pos).unwrap_or(Vec3::ZERO);
+        let origin_bevy = ent
+            .origin()
+            .filter(|o| o.is_finite())
+            .map(et_to_bevy_pos)
+            .filter(|p| p.is_finite())
+            .unwrap_or(Vec3::ZERO);
         let rot_bevy = initial_inline_brush_rotation(ent);
         let transform = Transform::from_translation(origin_bevy).with_rotation(rot_bevy);
         // Static brush models (never moved by the server) get PVS clusters from their placed
@@ -3866,6 +4256,7 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
             .classname()
             .filter(|c| is_static_brush_class(c))
             .and_then(|_| bsp.submodel_info(model_idx))
+            .filter(|info| info.mins.is_finite() && info.maxs.is_finite())
             .map(|info| {
                 let (mins, maxs) = placed_bounds_et(info.mins, info.maxs, &transform);
                 PvsCluster::from_clusters(bsp.box_clusters(mins, maxs))
@@ -4111,9 +4502,12 @@ fn prepare_map(job: MapLoadJob) -> Option<PreparedMap> {
         });
 
         let mut added_sidecar_hits = 0usize;
-        for (local_tex, local_img) in shards {
+        for (local_tex, mut local_img) in shards {
             added_sidecar_hits += local_tex.sidecar_hits.saturating_sub(base_sidecar_hits);
             textures.absorb_staged(local_tex);
+            // Drop duplicate images from secondary/sky shards whose handles were not adopted by
+            // `textures` (or `sky_farbox_out`) so they are not uploaded as orphans (#363).
+            local_img.pending.retain(|(h, _)| !only_cache_holds(h));
             images.extend(local_img);
         }
         textures.sidecar_hits = base_sidecar_hits + added_sidecar_hits;
@@ -4289,6 +4683,50 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
             handle
         };
 
+    // Depth-only sun casters share one plain material per cull mode: their shadow draws need no
+    // material bind group, so each cascade multi-draws all of them at once (#213). Spawn them
+    // before world batches so merged batches can reference their caster entity (#359).
+    let shadow_caster_count = shadow_casters.len();
+    let mut caster_materials: HashMap<
+        (Option<bevy::render::render_resource::Face>, bool),
+        Handle<StandardMaterial>,
+    > = HashMap::new();
+    let mut caster_entities = Vec::with_capacity(shadow_caster_count);
+    for caster in shadow_casters {
+        let material = caster_materials
+            .entry(caster.cull)
+            .or_insert_with(|| {
+                params.std_materials.add(StandardMaterial {
+                    cull_mode: caster.cull.0,
+                    double_sided: caster.cull.1,
+                    unlit: true,
+                    ..default()
+                })
+            })
+            .clone();
+        let caster_mesh = params.meshes.add(caster.mesh);
+        let caster_entity = params
+            .commands
+            .spawn((
+                Name::new(caster.name),
+                MapEntity,
+                SunShadowCasterBatch,
+                SunShadowCasterMeta {
+                    shaders: caster.shaders,
+                    cull: caster.cull,
+                    mesh: caster_mesh.clone(),
+                },
+                caster.pvs,
+                Mesh3d(caster_mesh),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                sun_shadow_caster_layers(true),
+            ))
+            .id();
+        caster_entities.push(caster_entity);
+    }
+
     let world_batch_count = world_batches.len();
     for batch in world_batches {
         let material = get_or_build_material(batch.shader_idx, batch.has_lightmap);
@@ -4305,6 +4743,11 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
         ));
         if batch.foliage {
             ec.insert(FoliageBatch { mesh });
+        }
+        if let Some(group_idx) = batch.shadow_caster_group
+            && let Some(&caster) = caster_entities.get(group_idx)
+        {
+            ec.insert(MergedSunShadowSource { caster });
         }
         if let Some(sway) = batch.sway {
             // Bounds covering every swayed pose (#195): culling stays correct and Bevy never
@@ -4338,38 +4781,6 @@ fn commit_prepared_map(prepared: PreparedMap, params: &mut MapLoaderParams) {
                 ec.insert((aabb, NoAutoAabb));
             }
         }
-    }
-
-    // Depth-only sun casters share one plain material per cull mode: their shadow draws need no
-    // material bind group, so each cascade multi-draws all of them at once (#213).
-    let shadow_caster_count = shadow_casters.len();
-    let mut caster_materials: HashMap<
-        (Option<bevy::render::render_resource::Face>, bool),
-        Handle<StandardMaterial>,
-    > = HashMap::new();
-    for caster in shadow_casters {
-        let material = caster_materials
-            .entry(caster.cull)
-            .or_insert_with(|| {
-                params.std_materials.add(StandardMaterial {
-                    cull_mode: caster.cull.0,
-                    double_sided: caster.cull.1,
-                    unlit: true,
-                    ..default()
-                })
-            })
-            .clone();
-        params.commands.spawn((
-            Name::new(caster.name),
-            MapEntity,
-            SunShadowCasterBatch,
-            caster.pvs,
-            Mesh3d(params.meshes.add(caster.mesh)),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            sun_shadow_caster_layers(true),
-        ));
     }
 
     let mut inline_models: HashMap<usize, Vec<SubmodelMeshPart>> = HashMap::new();
@@ -4588,11 +4999,21 @@ fn apply_pvs_views(
         (portal, multiview) = (false, false);
     }
     if let Some(mut layers) = layers {
-        layers.set_if_neq(if sun_caster {
+        let target = if sun_caster {
             sun_shadow_caster_layers(main)
         } else {
-            scene_layers(main, portal, multiview)
-        });
+            let mut target = scene_layers(main, portal, multiview);
+            // Preserve `SUN_SHADOW_CASTER_LAYER` on shadow-casting entities (e.g. budgeted map
+            // `PointLight`s in `visual_lab/lights.rs`) while any scene view's PVS reaches them,
+            // so crossing a cluster boundary never drops layer 27 for 1 frame (#369).
+            if (main || portal || multiview)
+                && layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER))
+            {
+                target = target.with(SUN_SHADOW_CASTER_LAYER);
+            }
+            target
+        };
+        layers.set_if_neq(target);
     }
     if !layers_only {
         vis.set_if_neq(if main || portal || multiview {
@@ -4669,11 +5090,16 @@ pub fn pvs_visibility_system(
         if scratch.enabled {
             for (_, mut vis, layers, layers_only, sun_caster) in &mut pvs_queries.p0() {
                 if let Some(mut layers) = layers {
-                    layers.set_if_neq(if sun_caster {
+                    let target = if sun_caster {
                         sun_shadow_caster_layers(true)
                     } else {
-                        all_scene_layers()
-                    });
+                        let mut target = all_scene_layers();
+                        if layers.intersects(&RenderLayers::layer(SUN_SHADOW_CASTER_LAYER)) {
+                            target = target.with(SUN_SHADOW_CASTER_LAYER);
+                        }
+                        target
+                    };
+                    layers.set_if_neq(target);
                 }
                 if !layers_only {
                     vis.set_if_neq(Visibility::Inherited);
@@ -5730,6 +6156,7 @@ mod tests {
         let tile = LightmapTile {
             page: 0,
             uv_rect: Rect::new(0.5, 0.25, 0.625, 0.5),
+            inset: Vec2::ZERO,
         };
         let builder = MeshBatchBuilder {
             uv1_tile: Some(tile),
@@ -6281,6 +6708,23 @@ mod tests {
             layers(&app, near),
             RenderLayers::layer(MULTIVIEW_SCENE_LAYER)
         );
+
+        // Shadow-casting entities carrying `SUN_SHADOW_CASTER_LAYER` (e.g. budgeted map
+        // PointLights) keep layer 27 while any scene view sees them (#369).
+        let shadowed_light = app
+            .world_mut()
+            .spawn((
+                PvsCluster::single(0),
+                Visibility::Inherited,
+                RenderLayers::from_layers(&[0, SUN_SHADOW_CASTER_LAYER]),
+                PvsCullByLayers,
+            ))
+            .id();
+        app.update();
+        assert_eq!(
+            layers(&app, shadowed_light),
+            RenderLayers::from_layers(&[0, MULTIVIEW_SCENE_LAYER, SUN_SHADOW_CASTER_LAYER])
+        );
     }
 
     #[test]
@@ -6423,8 +6867,13 @@ mod tests {
         assert_eq!(Some(&missing), cache.missing_fallback.as_ref());
         assert!(cache.missing_paths.contains("textures/test/none"));
         let (_, rgba) = cache.load_diffuse(&vfs, &mut images, "textures/test/a", false);
-        let normal =
-            cache.load_or_generate_normal(&vfs, &mut images, "textures/test/a", rgba.as_deref());
+        let normal = cache.load_or_generate_normal(
+            &vfs,
+            &mut images,
+            "textures/test/a",
+            rgba.as_deref(),
+            false,
+        );
         assert!(normal.is_some(), "procedural normal generated");
         assert!(cache.missing_paths.contains("textures/test/a_n"));
         // A diffuse cache hit decodes the PBR source once for every missing map.
@@ -6441,6 +6890,53 @@ mod tests {
         assert!(rough.is_some());
         assert!(!cache.pbr_maps_missing("textures/test/a", 0.7, 0.0, false));
         assert!(cache.missing_paths.contains("textures/test/a_r"));
+    }
+
+    #[test]
+    fn diffuse_alpha_detection_and_fog_only_shadow_skip_work() {
+        let vfs = temp_vfs(
+            "alpha_and_fog",
+            &[
+                ("textures/test/opaque.png", png_bytes([120, 120, 120, 255])),
+                ("textures/test/cutout.png", png_bytes([120, 120, 120, 128])),
+            ],
+        );
+        let mut images = Assets::<Image>::default();
+        let mut cache = TextureCache::default();
+        let (_, opaque_alpha) =
+            cache.load_diffuse_with_alpha(&vfs, &mut images, "textures/test/opaque", false);
+        let (_, cutout_alpha) =
+            cache.load_diffuse_with_alpha(&vfs, &mut images, "textures/test/cutout", false);
+        let (_, missing_alpha) =
+            cache.load_diffuse_with_alpha(&vfs, &mut images, "textures/test/absent", false);
+        assert!(!opaque_alpha);
+        assert!(cutout_alpha);
+        assert!(!missing_alpha);
+
+        // Multiscale normals with `want_height = false` must not populate `heights` (#362).
+        cache.configure_visual_lab(true, None);
+        let src = cache.decode_pbr_source(&vfs, "textures/test/opaque");
+        assert!(
+            cache
+                .load_or_generate_normal(
+                    &vfs,
+                    &mut images,
+                    "textures/test/opaque",
+                    src.as_ref(),
+                    false,
+                )
+                .is_some()
+        );
+        assert!(cache.heights.is_empty());
+
+        // Fog-only shaders never cast shadows (#358).
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            "textures/test/fogvol\n{\n\tsurfaceparm fog\n\tfogparms ( 0.5 0.5 0.5 ) 512\n}\n",
+        );
+        let fog_def = lib.get_or_default("textures/test/fogvol");
+        assert!(is_fog_only_shader(&fog_def));
+        assert!(should_skip_shadow_caster(&fog_def, false));
     }
 
     #[test]

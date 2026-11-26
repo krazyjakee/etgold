@@ -37,7 +37,9 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, ShaderType, TextureFormat};
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages,
+};
 use bevy::shader::ShaderRef;
 use bevy::window::PrimaryWindow;
 use etgold_bsp::{BspEntity, BspMap};
@@ -125,6 +127,11 @@ const _: () = assert!(SKY_VIEW_RADIUS * 0.57 > 65_536.0);
 /// Largest farbox face edge kept in the atlas.
 const MAX_FARBOX_FACE: u32 = 1024;
 
+/// Settle delay (seconds) before recreating the sky-portal render target after a window resize
+/// so drag-resizing doesn't reallocate GPU targets and despawn/respawn the camera every frame
+/// (#365).
+const SKY_PORTAL_RESIZE_DEBOUNCE_SECS: f64 = 0.15;
+
 /// GPU parameters of [`SkyMaterial`] (mirrors `SkyUniform` in `q3_sky.wgsl`).
 #[derive(Clone, Copy, Debug, Reflect, ShaderType)]
 pub struct SkyUniform {
@@ -146,7 +153,8 @@ pub struct SkyUniform {
     pub exp_sun: Vec4,
     /// Visual Lab (`#201`): `rgb` = linear horizon/fog colour, `a` = blend strength (`0..1`).
     pub exp_horizon: Vec4,
-    /// Visual Lab (`#201`): `rgb` = linear sun halo tint, `a` = pad.
+    /// Visual Lab (`#201`): `rgb` = linear sun halo tint, `a` = nearbox half-texel inset
+    /// (`0.0` when no nearbox, #365).
     pub exp_sun_color: Vec4,
     /// `Q3_WAVE_*` codes per cloud layer (`xyz`): bits `0..4` = `rgbGen` function, bits `4..8`
     /// = `alphaGen` function, evaluated on the GPU from `globals.time` (#203).
@@ -169,7 +177,7 @@ impl Default for SkyUniform {
             layers: [Q3StageLayerUniform::default(); SKY_MAX_LAYERS],
             exp_sun: Vec4::new(0.45, 0.35, 0.82, 0.0),
             exp_horizon: Vec4::ZERO,
-            exp_sun_color: Vec4::ONE,
+            exp_sun_color: Vec4::new(1.0, 1.0, 1.0, 0.0),
             wave_funcs: UVec4::ZERO,
             rgb_waves: [Vec4::ZERO; SKY_MAX_LAYERS],
             alpha_waves: [Vec4::ZERO; SKY_MAX_LAYERS],
@@ -461,7 +469,11 @@ pub fn sky_cloud_stages(def: &ShaderDef) -> Vec<&ShaderStage> {
 pub fn sky_uniform_for_shader(def: &ShaderDef, has_farbox: bool) -> SkyUniform {
     let mut u = SkyUniform::default();
     if let Some(parms) = &def.sky_parms {
-        u.params.y = parms.cloud_height;
+        u.params.y = if parms.cloud_height.is_finite() {
+            parms.cloud_height.max(1.0)
+        } else {
+            128.0
+        };
     }
     let stages = sky_cloud_stages(def);
     for (i, stage) in stages.iter().enumerate().take(SKY_MAX_LAYERS) {
@@ -478,8 +490,12 @@ pub fn sky_uniform_for_shader(def: &ShaderDef, has_farbox: bool) -> SkyUniform {
     // `skyfogvars` fogs every sky stage unless the shader is `nofog` and no stage asks for
     // `fog on` (`RB_IterateStagesGeneric` per-stage `isFogged` only matters with `noFog`).
     let fogged = !def.no_fog || def.stages.iter().any(|st| st.fog == Some(true));
-    if let Some(fog) = def.sky_fog.filter(|_| fogged) {
-        let c = Color::srgb(fog.color.x, fog.color.y, fog.color.z).to_linear();
+    if let Some(fog) = def
+        .sky_fog
+        .filter(|fog| fogged && fog.color.is_finite() && fog.density.is_finite())
+    {
+        let rgb = fog.color.clamp(Vec3::ZERO, Vec3::ONE);
+        let c = Color::srgb(rgb.x, rgb.y, rgb.z).to_linear();
         u.fog = Vec4::new(c.red, c.green, c.blue, fog.density.clamp(0.0, 1.0));
         u.flags |= SKY_FLAG_FOG;
     }
@@ -613,26 +629,45 @@ impl SkyPortal {
         })
     }
 
-    /// Builds the portal from a `props_skyportal` entity (`SP_skyportal` semantics).
+    /// Builds the portal from a `props_skyportal` entity (`SP_skyportal` semantics). Rejects
+    /// non-finite origins and sanitizes non-finite `fov` / fog parameters (#361).
     #[must_use]
     pub fn from_entity(ent: &BspEntity) -> Option<Self> {
         let origin = ent.origin()?;
-        let fov = ent.get_f32("fov").unwrap_or(90.0);
+        if !origin.is_finite() {
+            return None;
+        }
+        let raw_fov = ent
+            .get_f32("fov")
+            .filter(|v| v.is_finite())
+            .unwrap_or(90.0);
+        let fov = if raw_fov <= 0.0 {
+            90.0
+        } else {
+            raw_fov.clamp(1.0, 179.0)
+        };
         let has_fog = ent.get("fogcolor").is_some()
             || ent.get("fognear").is_some()
             || ent.get("fogfar").is_some();
         let fog = has_fog
             .then(|| SkyPortalFog {
-                color: ent.get_vec3("fogcolor").unwrap_or(Vec3::ZERO),
-                near: ent.get_f32("fognear").unwrap_or(0.0),
-                far: ent.get_f32("fogfar").unwrap_or(300.0),
+                color: ent
+                    .get_vec3("fogcolor")
+                    .filter(|c| c.is_finite())
+                    .unwrap_or(Vec3::ZERO)
+                    .clamp(Vec3::ZERO, Vec3::ONE),
+                near: ent
+                    .get_f32("fognear")
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0)
+                    .max(0.0),
+                far: ent
+                    .get_f32("fogfar")
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(300.0),
             })
-            .filter(|fog| fog.far > fog.near);
-        Some(Self {
-            origin,
-            fov: if fov == 0.0 { 90.0 } else { fov },
-            fog,
-        })
+            .filter(|fog| fog.far.is_finite() && fog.far > fog.near);
+        Some(Self { origin, fov, fog })
     }
 }
 
@@ -724,6 +759,8 @@ pub struct SkyRenderState {
     portal_fog_applied: Option<Option<SkyPortalFog>>,
     /// Whether [`Self::portal_target`] is an HDR (`Rgba16Float`) target.
     portal_target_hdr: bool,
+    /// Pending window-resized portal target `(size, first_seen_secs)` for resize debouncing (#365).
+    portal_resize_pending: Option<(UVec2, f64)>,
     /// Set by `pvs_visibility_system` while no sky surface is potentially visible from the main
     /// view; the portal camera idles (`Camera::is_active = false`) meanwhile (#207).
     pub sky_pvs_culled: bool,
@@ -822,11 +859,14 @@ fn build_sky_material(
         .as_ref()
         .and_then(|p| p.nearbox.as_deref())
         .and_then(|base| load_skybox_atlas(vfs, base, [0, 0, 0, 0]))
-        .map(|atlas| skybox_atlas_image(&atlas, images).0);
+        .map(|atlas| skybox_atlas_image(&atlas, images));
 
     let mut params = sky_uniform_for_shader(def, farbox.is_some());
-    if nearbox.is_some() {
+    if let Some((_, inset)) = &nearbox {
         params.flags |= SKY_FLAG_NEARBOX;
+        params.exp_sun_color.w = *inset;
+    } else {
+        params.exp_sun_color.w = 0.0;
     }
     if let Some((_, inset)) = &farbox {
         params.params.z = *inset;
@@ -878,7 +918,7 @@ fn build_sky_material(
             layer1,
             layer2,
             portal: None,
-            nearbox,
+            nearbox: nearbox.map(|(h, _)| h),
         },
         stages,
         anim_frames,
@@ -1112,26 +1152,38 @@ pub fn ensure_camera_sky_layers_system(
 }
 
 fn portal_distance_fog(fog: SkyPortalFog) -> DistanceFog {
+    let unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let near = if fog.near.is_finite() {
+        fog.near.max(0.0)
+    } else {
+        0.0
+    };
+    let far = if fog.far.is_finite() {
+        fog.far.max(near + 1.0)
+    } else {
+        near + 300.0
+    };
     DistanceFog {
-        color: Color::srgb(fog.color.x, fog.color.y, fog.color.z),
+        color: Color::srgb(unit(fog.color.x), unit(fog.color.y), unit(fog.color.z)),
         directional_light_color: Color::NONE,
         directional_light_exponent: 8.0,
         falloff: FogFalloff::Linear {
-            start: fog.near,
-            end: fog.far,
+            start: near,
+            end: far,
         },
     }
 }
 
-/// Spawns / updates / despawns the sky-portal camera and its HDR render target.
+/// Spawns / updates / despawns the sky-portal camera and its render target.
 ///
 /// `PostUpdate`, after every camera writer and before transform propagation (#214): reads the
-/// (root) main camera's current-frame `Transform`. The portal camera stays idle while no sky is
-/// in the main view's PVS or an opaque menu / cinematic occludes the world
-/// ([`super::occlusion::WorldViewOcclusion`], which runs after this system).
+/// (root) main camera's current-frame `Transform`. Window resize recreation is debounced by
+/// [`SKY_PORTAL_RESIZE_DEBOUNCE_SECS`] (#365), and final `Camera::is_active` toggling runs in
+/// [`sync_sky_visibility_and_portal_system`] after both PVS and occlusion complete.
 #[allow(clippy::too_many_arguments)]
 pub fn update_sky_portal_camera_system(
     mut commands: Commands,
+    time: Option<Res<Time>>,
     portal_state: Res<SkyPortalState>,
     cvars: Res<RenderCvarState>,
     settings: Option<Res<super::presets::RenderSettings>>,
@@ -1147,7 +1199,7 @@ pub fn update_sky_portal_camera_system(
         ),
     >,
     mut portal_cameras: Query<
-        (&mut Transform, &mut Projection, &mut Camera),
+        (&mut Transform, &mut Projection),
         (With<SkyPortalCamera>, With<Camera3d>),
     >,
     mut images: ResMut<Assets<Image>>,
@@ -1166,6 +1218,7 @@ pub fn update_sky_portal_camera_system(
             state.portal_target = None;
             state.portal_target_size = UVec2::ZERO;
         }
+        state.portal_resize_pending = None;
         return;
     };
     let Some((main_transform, main_projection)) = main_cameras.iter().next() else {
@@ -1173,32 +1226,65 @@ pub fn update_sky_portal_camera_system(
     };
 
     // (Re)create the render target at half the window's physical size (#207). SDR presets
-    // (Classic, no colour grading) render the portal straight into an sRGB target.
+    // (Classic, no colour grading) render the portal straight into an sRGB target. Initial
+    // allocation and HDR/SDR switches happen immediately; window drag-resizes debounce (#365).
     let window = windows.iter().next().map_or(UVec2::new(1280, 720), |w| {
         UVec2::new(w.physical_width().max(1), w.physical_height().max(1))
     });
     let size = portal_target_size(window);
     let hdr = settings.as_deref().is_none_or(|s| s.profile().hdr_enabled);
-    if state.portal_target.is_none()
-        || state.portal_target_size != size
-        || state.portal_target_hdr != hdr
-    {
+    let needs_immediate_target = state.portal_target.is_none() || state.portal_target_hdr != hdr;
+    let needs_resized_target = if needs_immediate_target || state.portal_target_size == size {
+        state.portal_resize_pending = None;
+        false
+    } else if let Some(time) = time.as_deref() {
+        let now = time.elapsed_secs_f64();
+        match state.portal_resize_pending {
+            Some((pending_size, since)) if pending_size == size => {
+                if now - since >= SKY_PORTAL_RESIZE_DEBOUNCE_SECS {
+                    state.portal_resize_pending = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                state.portal_resize_pending = Some((size, now));
+                false
+            }
+        }
+    } else {
+        true
+    };
+    if needs_immediate_target || needs_resized_target {
         let format = if hdr {
             TextureFormat::Rgba16Float
         } else {
             TextureFormat::Rgba8UnormSrgb
         };
-        let mut image = Image::new_target_texture(size.x, size.y, format, None);
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            format,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.texture_descriptor.usage =
+            TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
         image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-            label: Some("sky_portal_target".into()),
+            label: None,
             mag_filter: ImageFilterMode::Linear,
             min_filter: ImageFilterMode::Linear,
             ..default()
         });
         let handle = images.add(image);
-        state.portal_target = Some(handle.clone());
+        state.portal_target = Some(handle);
         state.portal_target_size = size;
         state.portal_target_hdr = hdr;
+        state.portal_resize_pending = None;
         if let Some(entity) = state.portal_camera.take() {
             commands.entity(entity).despawn();
         }
@@ -1210,14 +1296,9 @@ pub fn update_sky_portal_camera_system(
     let transform = Transform::from_translation(et_to_bevy_pos(portal.origin))
         .with_rotation(main_transform.rotation);
 
-    let occluded = occlusion.as_deref().is_some_and(|o| o.is_occluded());
-    let wanted_active = !state.sky_pvs_culled && !occluded;
     if let Some(entity) = state.portal_camera
-        && let Ok((mut cam_tf, mut projection, mut camera)) = portal_cameras.get_mut(entity)
+        && let Ok((mut cam_tf, mut projection)) = portal_cameras.get_mut(entity)
     {
-        if camera.is_active != wanted_active {
-            camera.is_active = wanted_active;
-        }
         if *cam_tf != transform {
             *cam_tf = transform;
         }
@@ -1267,6 +1348,8 @@ pub fn update_sky_portal_camera_system(
     let Some(target) = state.portal_target.clone() else {
         return;
     };
+    let occluded = occlusion.as_deref().is_some_and(|o| o.is_occluded());
+    let wanted_active = !state.sky_pvs_culled && !occluded;
     let mut ec = commands.spawn((
         Name::new("SkyPortalCamera"),
         SkyPortalCamera,
@@ -1300,6 +1383,38 @@ pub fn update_sky_portal_camera_system(
     tracing::info!(origin = ?portal.origin, "sky portal camera enabled");
 }
 
+/// `PostUpdate` (after [`super::bsp_loader::pvs_visibility_system`] and
+/// [`super::occlusion::update_world_view_occlusion_system`], before
+/// `VisibilitySystems::VisibilityPropagate`): applies this frame's PVS and occlusion state to
+/// main-view sky [`Visibility`] and [`SkyPortalCamera`] activation, eliminating the 1-frame
+/// black-sky flash when stepping out of an indoor cluster (#365).
+pub fn sync_sky_visibility_and_portal_system(
+    state: Res<SkyRenderState>,
+    occlusion: Option<Res<super::occlusion::WorldViewOcclusion>>,
+    mut skies: Query<(&SkySurface, &mut Visibility), Without<Camera3d>>,
+    mut portal_cameras: Query<&mut Camera, (With<SkyPortalCamera>, With<Camera3d>)>,
+) {
+    let wanted_vis = if state.sky_pvs_culled {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    };
+    for (surface, mut visibility) in &mut skies {
+        if surface.view == SkyView::Main {
+            visibility.set_if_neq(wanted_vis);
+        }
+    }
+
+    let occluded = occlusion.as_deref().is_some_and(|o| o.is_occluded());
+    let wanted_active = !state.sky_pvs_culled && !occluded;
+    if let Some(entity) = state.portal_camera
+        && let Ok(mut camera) = portal_cameras.get_mut(entity)
+        && camera.is_active != wanted_active
+    {
+        camera.is_active = wanted_active;
+    }
+}
+
 /// Per-frame sky update: follow cameras, CPU `noise` wave stages, `r_fastsky`, portal mode,
 /// SDR grading and opt-in Visual Lab (`#201`) horizon blending & `q3map_sun` halo.
 ///
@@ -1327,12 +1442,7 @@ pub fn update_sky_system(
     >,
     portal_cameras: Query<&Transform, (With<SkyPortalCamera>, With<Camera3d>)>,
     mut skies: Query<
-        (
-            &SkySurface,
-            &mut Transform,
-            &MeshMaterial3d<SkyMaterial>,
-            Option<&mut Visibility>,
-        ),
+        (&SkySurface, &mut Transform, &MeshMaterial3d<SkyMaterial>),
         Without<Camera3d>,
     >,
     mut materials: ResMut<Assets<SkyMaterial>>,
@@ -1361,20 +1471,9 @@ pub fn update_sky_system(
     let mood = eff.mood_preset;
     let mood_on = mood != super::visual_lab::VisualLabMoodPreset::Map;
 
-    for (surface, mut transform, material, visibility) in &mut skies {
+    for (surface, mut transform, material) in &mut skies {
         let portal_view = surface.view == SkyView::Portal;
         let main_view = surface.view == SkyView::Main;
-        // ET draws the sky only while a sky surface is visible (`RB_StageIteratorSky` runs on
-        // the frame's sky polygons): the main view's skies idle while no sky cluster is in its
-        // PVS (#282 / #213).
-        if main_view && let Some(mut visibility) = visibility {
-            let wanted = if state.sky_pvs_culled {
-                Visibility::Hidden
-            } else {
-                Visibility::Inherited
-            };
-            visibility.set_if_neq(wanted);
-        }
         if portal_view && !portal_active {
             continue;
         }
@@ -1452,7 +1551,7 @@ pub fn update_sky_system(
                         horizon_rgb.z,
                         horizon_strength,
                     ),
-                    Vec4::new(sun_col.x, sun_col.y, sun_col.z, 1.0),
+                    Vec4::new(sun_col.x, sun_col.y, sun_col.z, p_ref.exp_sun_color.w),
                 )
             } else {
                 // #315: Mood horizon tint active without `r_expSkyAtmosphere` (no sun halo).
@@ -2299,9 +2398,19 @@ textures/skies/room_sky
             .init_resource::<RenderCvarState>()
             .init_resource::<SkyRenderState>()
             .init_resource::<Assets<SkyMaterial>>()
-            .add_systems(Update, update_sky_system);
+            .add_systems(
+                Update,
+                (update_sky_system, sync_sky_visibility_and_portal_system).chain(),
+            );
         app.world_mut()
             .spawn((Camera3d::default(), Transform::from_xyz(10.0, 20.0, 30.0)));
+        let portal_cam = app
+            .world_mut()
+            .spawn((Camera3d::default(), SkyPortalCamera))
+            .id();
+        app.world_mut()
+            .resource_mut::<SkyRenderState>()
+            .portal_camera = Some(portal_cam);
         let spawn = |app: &mut App, view: SkyView, follow_camera: bool| {
             let material = app
                 .world_mut()
@@ -2337,6 +2446,7 @@ textures/skies/room_sky
             app.world().get::<Transform>(pip).unwrap().translation,
             Vec3::ZERO
         );
+        assert!(app.world().get::<Camera>(portal_cam).unwrap().is_active);
 
         app.world_mut()
             .resource_mut::<SkyRenderState>()
@@ -2345,6 +2455,7 @@ textures/skies/room_sky
         let vis = |app: &App, e: Entity| *app.world().get::<Visibility>(e).unwrap();
         assert_eq!(vis(&app, cube), Visibility::Hidden);
         assert_eq!(vis(&app, faces), Visibility::Hidden);
+        assert!(!app.world().get::<Camera>(portal_cam).unwrap().is_active);
         // PIPs have their own PVS: the main view's culling never hides their sky.
         assert_eq!(vis(&app, pip), Visibility::Inherited);
         app.world_mut()
@@ -2352,6 +2463,118 @@ textures/skies/room_sky
             .sky_pvs_culled = false;
         app.update();
         assert_eq!(vis(&app, cube), Visibility::Inherited);
+        assert!(app.world().get::<Camera>(portal_cam).unwrap().is_active);
+    }
+
+    #[test]
+    fn sky_portal_target_uses_render_world_uninit_canonical_sampler_and_debounces_resize() {
+        use std::time::Duration;
+
+        let mut app = App::new();
+        app.init_resource::<Time>()
+            .init_resource::<RenderCvarState>()
+            .init_resource::<SkyRenderState>()
+            .init_resource::<Assets<Image>>()
+            .insert_resource(SkyPortalState {
+                map: Some(SkyPortal {
+                    origin: Vec3::new(0.0, 0.0, 64.0),
+                    fov: 90.0,
+                    fog: None,
+                }),
+                server: None,
+            })
+            .add_systems(Update, update_sky_portal_camera_system);
+
+        app.world_mut()
+            .resource_mut::<SkyRenderState>()
+            .main_material = Some(Handle::default());
+        app.world_mut().spawn((
+            Camera3d::default(),
+            Transform::IDENTITY,
+            Projection::default(),
+        ));
+        let win = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: bevy::window::WindowResolution::new(1280, 720),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+
+        app.update();
+        let state = app.world().resource::<SkyRenderState>();
+        let initial_target = state.portal_target.clone().expect("portal target");
+        let initial_cam = state.portal_camera.expect("portal camera");
+        assert_eq!(state.portal_target_size, UVec2::new(640, 360));
+        let img = app
+            .world()
+            .resource::<Assets<Image>>()
+            .get(&initial_target)
+            .expect("image");
+        assert_eq!(img.asset_usage, RenderAssetUsages::RENDER_WORLD);
+        assert_eq!(
+            img.texture_descriptor.usage,
+            TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT
+        );
+        assert!(matches!(
+            img.sampler,
+            ImageSampler::Descriptor(ImageSamplerDescriptor { label: None, .. })
+        ));
+
+        // Drag-resizing within the debounce window keeps the existing target & camera.
+        app.world_mut()
+            .get_mut::<Window>(win)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(1600, 900);
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(50));
+        app.update();
+        assert_eq!(
+            app.world().resource::<SkyRenderState>().portal_camera,
+            Some(initial_cam)
+        );
+        assert_eq!(
+            app.world().resource::<SkyRenderState>().portal_target_size,
+            UVec2::new(640, 360)
+        );
+
+        // Once the resize settles past SKY_PORTAL_RESIZE_DEBOUNCE_SECS, the target recreates.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_millis(200));
+        app.update();
+        let state = app.world().resource::<SkyRenderState>();
+        assert_eq!(state.portal_target_size, UVec2::new(800, 450));
+        assert_ne!(state.portal_camera, Some(initial_cam));
+    }
+
+    #[test]
+    fn sky_portal_from_entity_rejects_non_finite_origin_and_sanitizes_fields() {
+        let ents = etgold_bsp::parse_entities(
+            r#"{
+"classname" "props_skyportal"
+"origin" "NaN 10 20"
+}
+{
+"classname" "props_skyportal"
+"origin" "10 20 30"
+"fov" "NaN"
+"fogcolor" "NaN 0.5 0.5"
+"fognear" "inf"
+"fogfar" "NaN"
+}
+"#,
+        )
+        .expect("entities");
+        assert!(SkyPortal::from_entity(&ents[0]).is_none());
+        let p = SkyPortal::from_entity(&ents[1]).expect("valid origin");
+        assert_eq!(p.fov, 90.0);
+        assert!(p.fog.is_none());
     }
 
     #[test]

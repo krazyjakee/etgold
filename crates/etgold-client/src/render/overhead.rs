@@ -24,17 +24,17 @@ use etgold_cvar::{CvarFlags, CvarRegistry};
 use etgold_net::PlayerState;
 use etgold_physics::MASK_SOLID;
 
-use super::MapVfsResource;
 use super::coords::et_to_bevy_pos;
 use super::fog::MapCollision;
+use super::image_quality::TextureLoadFlags;
 use super::sky::SkyPortalCamera;
+use super::{LoadedMapAssets, MapVfsResource, TextureCache};
 use crate::audio::settings::voice_cvars;
 use crate::audio::voice::resolve_voice_chat;
 use crate::audio::{VoiceChatEvent, VoiceChatLists};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
-use crate::ui::vfs_assets::load_vfs_image;
 use crate::vfx::smoke::{ActiveSmokePlume, smoke_occludes_sightline};
 
 /// `ET_PLAYER`.
@@ -567,6 +567,10 @@ pub struct OverheadSpriteBillboard {
 #[derive(Resource, Default)]
 pub struct OverheadSpriteState {
     vfs: Option<usize>,
+    /// Loaded map (`Arc<BspMap>` address): map switches drop cached materials (#372).
+    map_id: Option<usize>,
+    /// [`TextureCache::epoch`] (`vid_restart` invalidation, #372).
+    texture_epoch: u32,
     quad: Option<Handle<Mesh>>,
     /// Direct O(1) cache for the 6 fixed static overhead icon materials (avoids per-frame string
     /// hashing into [`Self::materials`]).
@@ -577,6 +581,13 @@ pub struct OverheadSpriteState {
     /// Hidden billboards kept for reuse (#218): an icon blinking behind smoke or moving
     /// between players re-shows one of these instead of despawning / respawning entities.
     free: Vec<Entity>,
+}
+
+impl OverheadSpriteState {
+    fn clear_materials(&mut self) {
+        self.static_materials = Default::default();
+        self.materials.clear();
+    }
 }
 
 /// Hidden overhead billboards kept for reuse; extras are despawned.
@@ -627,7 +638,7 @@ fn procedural_sprite(shader: &str) -> Image {
         TextureDimension::D2,
         data,
         TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::default(),
+        RenderAssetUsages::RENDER_WORLD,
     )
 }
 
@@ -646,14 +657,17 @@ pub fn sprite_image_path(vfs: Option<&MapVfsResource>, shader: &str) -> String {
 fn build_sprite_material(
     shader: &str,
     vfs: Option<&MapVfsResource>,
+    textures: Option<&mut TextureCache>,
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
     let path = sprite_image_path(vfs, shader);
-    let texture = vfs
-        .and_then(|v| load_vfs_image(&v.vfs, &path, images))
-        .map(|img| img.handle)
-        .unwrap_or_else(|| images.add(procedural_sprite(shader)));
+    let texture = match (vfs, textures) {
+        (Some(v), Some(cache)) => cache
+            .load_diffuse_if_present(&v.vfs, images, &path, true, TextureLoadFlags::default())
+            .unwrap_or_else(|| images.add(procedural_sprite(shader))),
+        _ => images.add(procedural_sprite(shader)),
+    };
     materials.add(StandardMaterial {
         base_color_texture: Some(texture),
         unlit: true,
@@ -668,6 +682,7 @@ fn sprite_material(
     state: &mut OverheadSpriteState,
     shader: &str,
     vfs: Option<&MapVfsResource>,
+    textures: Option<&mut TextureCache>,
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
@@ -683,7 +698,7 @@ fn sprite_material(
         return h.clone();
     }
     let key = key.to_owned();
-    let handle = build_sprite_material(shader, vfs, images, materials);
+    let handle = build_sprite_material(shader, vfs, textures, images, materials);
     state.materials.insert(key, handle.clone());
     handle
 }
@@ -693,6 +708,7 @@ fn icon_material(
     icon: OverheadIconSlot,
     voice_shader: Option<&str>,
     vfs: Option<&MapVfsResource>,
+    textures: Option<&mut TextureCache>,
     images: &mut Assets<Image>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Handle<StandardMaterial> {
@@ -700,7 +716,7 @@ fn icon_material(
         if let Some(handle) = &state.static_materials[idx] {
             return handle.clone();
         }
-        let handle = build_sprite_material(shader, vfs, images, materials);
+        let handle = build_sprite_material(shader, vfs, textures, images, materials);
         state.static_materials[idx] = Some(handle.clone());
         return handle;
     }
@@ -708,6 +724,7 @@ fn icon_material(
         state,
         voice_shader.unwrap_or_default(),
         vfs,
+        textures,
         images,
         materials,
     )
@@ -745,6 +762,17 @@ pub struct OverheadSpriteScratch {
     dynamic: DynamicIconCvars,
 }
 
+/// Bundled asset resources for [`update_overhead_sprites_system`] (keeps parameter count within
+/// Bevy's 16-parameter system tuple limit).
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct OverheadSpriteAssets<'w> {
+    meshes: ResMut<'w, Assets<Mesh>>,
+    images: ResMut<'w, Assets<Image>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
+    textures: Option<ResMut<'w, TextureCache>>,
+    loaded_map: Option<Res<'w, LoadedMapAssets>>,
+}
+
 /// Places / spawns / despawns the overhead sprite billboards for the live snapshot.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_overhead_sprites_system(
@@ -757,9 +785,7 @@ pub fn update_overhead_sprites_system(
     collision: Option<Res<MapCollision>>,
     mut voice: ResMut<OverheadVoiceSprites>,
     mut state: ResMut<OverheadSpriteState>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut images: ResMut<Assets<Image>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut assets: OverheadSpriteAssets,
     cameras: Query<
         (&Camera, &Transform),
         (
@@ -781,10 +807,17 @@ pub fn update_overhead_sprites_system(
     let state = &mut *state;
     let scratch = &mut *scratch;
     let vfs_ptr = vfs.as_ref().map(|v| Arc::as_ptr(&v.vfs) as usize);
-    if vfs_ptr != state.vfs {
+    let map_ptr = assets
+        .loaded_map
+        .as_deref()
+        .and_then(|m| m.bsp.as_ref())
+        .map(|b| Arc::as_ptr(b) as usize);
+    let texture_epoch = assets.textures.as_deref().map_or(0, TextureCache::epoch);
+    if vfs_ptr != state.vfs || map_ptr != state.map_id || texture_epoch != state.texture_epoch {
         state.vfs = vfs_ptr;
-        state.static_materials = Default::default();
-        state.materials.clear();
+        state.map_id = map_ptr;
+        state.texture_epoch = texture_epoch;
+        state.clear_materials();
     }
     let active = frame.as_ref().is_some_and(|f| f.active);
     let camera = cameras
@@ -798,6 +831,9 @@ pub fn update_overhead_sprites_system(
         }
         for entity in state.free.drain(..) {
             commands.entity(entity).despawn();
+        }
+        if !active {
+            state.clear_materials();
         }
         return;
     };
@@ -849,7 +885,7 @@ pub fn update_overhead_sprites_system(
 
     let quad = state
         .quad
-        .get_or_insert_with(|| meshes.add(Rectangle::new(1.0, 1.0)))
+        .get_or_insert_with(|| assets.meshes.add(Rectangle::new(1.0, 1.0)))
         .clone();
 
     scratch.wanted.clear();
@@ -936,8 +972,9 @@ pub fn update_overhead_sprites_system(
                 icon,
                 voice_sprite,
                 vfs.as_deref(),
-                &mut images,
-                &mut materials,
+                assets.textures.as_deref_mut(),
+                &mut assets.images,
+                &mut assets.materials,
             );
             scratch
                 .wanted

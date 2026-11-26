@@ -148,6 +148,7 @@ pub fn update_visual_lab_lights_system(
         &mut PointLight,
         Option<&PvsCluster>,
         Option<&Visibility>,
+        Option<&RenderLayers>,
     )>,
     mut combat_lights: Query<&mut PointLight, Without<MapPointLight>>,
     light_layers: Query<Option<&RenderLayers>, With<PointLight>>,
@@ -215,12 +216,16 @@ pub fn update_visual_lab_lights_system(
     if need_map_scan {
         let t = time.elapsed_secs();
         let reach_sq_mul = DYNAMIC_SHADOW_REACH * DYNAMIC_SHADOW_REACH;
-        for (ent, meta, tf, mut light, pvs, vis) in &mut map_lights {
+        for (ent, meta, tf, mut light, pvs, vis, layers) in &mut map_lights {
             let in_budget = meta.budget_rank < profile.max_point_lights;
-            let hidden = matches!(vis, Some(Visibility::Hidden));
+            // `PvsCullByLayers` map lights stay `Visibility::Inherited` and clear `RenderLayers`
+            // to `RenderLayers::none()` when outside every active view's PVS (#369).
+            let hidden = matches!(vis, Some(Visibility::Hidden))
+                || layers.is_some_and(|l| *l == RenderLayers::none());
 
             // 1. Flame/torch organic flicker (#191): only visible, in-budget `is_fire` lights are
-            //    modulated so hidden/over-budget lights avoid per-frame `PointLight` change churn.
+            //    modulated so hidden/PVS-culled/over-budget lights avoid per-frame `PointLight`
+            //    change churn (#369).
             if eff.light_flicker {
                 if meta.is_fire && in_budget && !hidden {
                     let p = meta.flicker_phase;
@@ -239,8 +244,12 @@ pub fn update_visual_lab_lights_system(
                     );
                 }
             } else if state.was_flicker && meta.is_fire {
-                light.intensity = meta.base_intensity;
-                light.color = meta.base_color;
+                if light.intensity != meta.base_intensity {
+                    light.intensity = meta.base_intensity;
+                }
+                if light.color != meta.base_color {
+                    light.color = meta.base_color;
+                }
             }
 
             // 2 & 3. Budgeted dynamic shadow casters & local volumetric candidates.
@@ -287,7 +296,7 @@ pub fn update_visual_lab_lights_system(
     if !state.shadowed.is_empty() || !shadow_candidates.is_empty() {
         let caster_layer = RenderLayers::layer(SUN_SHADOW_CASTER_LAYER);
         let mut set_shadows = |ent: Entity, on: bool| {
-            let light = if let Ok((_, _, _, light, _, _)) = map_lights.get_mut(ent) {
+            let light = if let Ok((_, _, _, light, _, _, _)) = map_lights.get_mut(ent) {
                 Some(light)
             } else {
                 combat_lights.get_mut(ent).ok()
@@ -660,6 +669,12 @@ mod tests {
         app.world_mut()
             .entity_mut(hidden)
             .insert(Visibility::Hidden);
+        // Budget rank 0, `Visibility::Inherited`, but PVS-culled via `RenderLayers::none()`
+        // (`PvsCullByLayers`, #369).
+        let layer_culled = spawn_map_light(&mut app, 0, true, Vec3::new(15.0, 0.0, 0.0));
+        app.world_mut()
+            .entity_mut(layer_culled)
+            .insert((Visibility::Inherited, RenderLayers::none()));
         // Active visible fire light within budget.
         let active = spawn_map_light(&mut app, 1, true, Vec3::new(20.0, 0.0, 0.0));
 
@@ -671,6 +686,11 @@ mod tests {
             .unwrap()
             .intensity;
         let hidden_intensity_before = app.world().get::<PointLight>(hidden).unwrap().intensity;
+        let culled_intensity_before = app
+            .world()
+            .get::<PointLight>(layer_culled)
+            .unwrap()
+            .intensity;
         let active_intensity_before = app.world().get::<PointLight>(active).unwrap().intensity;
 
         advance(&mut app, 0.25);
@@ -686,6 +706,14 @@ mod tests {
             app.world().get::<PointLight>(hidden).unwrap().intensity,
             hidden_intensity_before,
             "hidden fire light should not flicker per frame"
+        );
+        assert_eq!(
+            app.world()
+                .get::<PointLight>(layer_culled)
+                .unwrap()
+                .intensity,
+            culled_intensity_before,
+            "PVS-culled RenderLayers::none() fire light should not flicker per frame"
         );
         assert_ne!(
             app.world().get::<PointLight>(active).unwrap().intensity,

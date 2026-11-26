@@ -979,6 +979,19 @@ pub fn procedural_decal_image(kind: DecalKind) -> Image {
     build_decal_image(SIZE, SIZE, data)
 }
 
+/// Maximum accepted width or height for untrusted VFS decal images (#360).
+const MAX_DECAL_IMAGE_DIM: u32 = 4096;
+
+fn validate_decal_image_dims(width: u32, height: u32, byte_len: usize) -> bool {
+    if width == 0 || height == 0 || width > MAX_DECAL_IMAGE_DIM || height > MAX_DECAL_IMAGE_DIM {
+        return false;
+    }
+    (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        == Some(byte_len)
+}
+
 fn load_vfs_image_candidate(
     candidate: &str,
     kind: DecalKind,
@@ -988,10 +1001,16 @@ fn load_vfs_image_candidate(
     let resolved = resolve_image_path(candidate, |p| vfs.vfs.exists(p))?;
     let bytes = vfs.vfs.read_bytes(&resolved).ok()?;
     let mut rgba = decode_rgba(&bytes, &resolved)?;
+    let (width, height) = rgba.dimensions();
+    if !validate_decal_image_dims(width, height, rgba.as_raw().len()) {
+        return None;
+    }
     prepare_decal_rgba(&mut rgba, kind);
-    let width = rgba.width().max(1);
-    let height = rgba.height().max(1);
-    Some(images.add(build_decal_image(width, height, rgba.into_raw())))
+    let raw = rgba.into_raw();
+    if !validate_decal_image_dims(width, height, raw.len()) {
+        return None;
+    }
+    Some(images.add(build_decal_image(width, height, raw)))
 }
 
 fn load_vfs_decal_texture(
@@ -1231,6 +1250,14 @@ pub fn handle_spawn_decal_events(
     let mut spawned_this_run: Vec<Entity> = Vec::new();
 
     for event in events.read() {
+        if !event.pos.is_finite()
+            || !event.normal.is_finite()
+            || !event.radius.is_finite()
+            || event.radius <= 0.0
+            || event.rotation.is_some_and(|r| !r.is_finite())
+        {
+            continue;
+        }
         let Some(lifetime) = gore.decal_lifetime_secs(event.kind) else {
             continue;
         };
@@ -1435,12 +1462,14 @@ fn project_decal(
     let rotation = event
         .rotation
         .unwrap_or(((slot_index as f32) * 2.399_963_1) % std::f32::consts::TAU);
-    let projector = MarkProjector::new(
+    let Some(projector) = MarkProjector::new(
         bevy_to_et_pos(event.pos),
         bevy_to_et_pos(event.normal),
         event.radius,
         rotation,
-    );
+    ) else {
+        return MarkFragments::default();
+    };
     bsp.map(|map| project_mark(map, patches, &projector))
         .filter(|f| !f.is_empty())
         .unwrap_or_else(|| flat_mark(&projector))
@@ -2007,12 +2036,14 @@ mod tests {
 
     #[test]
     fn decal_meshes_lie_flush_in_the_impact_plane() {
-        let fragments = flat_mark(&MarkProjector::new(
+        let projector = MarkProjector::new(
             glam::Vec3::new(64.0, 0.0, 32.0),
             glam::Vec3::X,
             4.0,
             0.3,
-        ));
+        )
+        .expect("valid projector");
+        let fragments = flat_mark(&projector);
         let (mesh, aabb) = build_decal_mesh_with_aabb(&fragments, 0);
         assert_eq!(mesh.asset_usage, RenderAssetUsages::RENDER_WORLD);
         let Some(bevy::mesh::VertexAttributeValues::Float32x3(pos)) =
@@ -2035,5 +2066,49 @@ mod tests {
             "planar wall decal AABB should hug the impact plane (got {:?})",
             aabb.half_extents
         );
+    }
+
+    #[test]
+    fn decal_validation_rejects_bad_dimensions_and_non_finite_events() {
+        assert!(!validate_decal_image_dims(0, 16, 0));
+        assert!(!validate_decal_image_dims(16, 0, 0));
+        assert!(!validate_decal_image_dims(MAX_DECAL_IMAGE_DIM + 1, 1, 0));
+        assert!(!validate_decal_image_dims(4, 4, 60));
+        assert!(validate_decal_image_dims(4, 4, 64));
+
+        let mut app = setup_decal_pool_app(4);
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnDecalEvent>>();
+            msgs.write(SpawnDecalEvent {
+                pos: Vec3::new(f32::NAN, 0.0, 0.0),
+                normal: Vec3::Y,
+                radius: 4.0,
+                kind: DecalKind::BulletHole,
+                rotation: None,
+            });
+            msgs.write(SpawnDecalEvent {
+                pos: Vec3::ZERO,
+                normal: Vec3::new(0.0, f32::INFINITY, 0.0),
+                radius: 4.0,
+                kind: DecalKind::BulletHole,
+                rotation: None,
+            });
+            msgs.write(SpawnDecalEvent {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                radius: f32::NAN,
+                kind: DecalKind::BulletHole,
+                rotation: None,
+            });
+            msgs.write(SpawnDecalEvent {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                radius: 4.0,
+                kind: DecalKind::BulletHole,
+                rotation: Some(f32::INFINITY),
+            });
+        }
+        app.update();
+        assert!(app.world().resource::<DecalPool>().is_empty());
     }
 }

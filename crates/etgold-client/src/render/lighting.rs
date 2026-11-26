@@ -1,6 +1,8 @@
 //! Hybrid Lighting Pipeline: baked IBSP v47 HDR lightmaps, volumetric lightgrid sampling,
 //! real-time directional sun with Cascaded Shadow Maps, and budgeted static point lights.
 
+use std::borrow::Cow;
+
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::RenderLayers;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
@@ -82,7 +84,11 @@ pub struct MapPointLight {
 #[inline]
 #[must_use]
 pub fn lightmap_texel_to_linear_hdr(rgb: [u8; 3], overbright_scale: f32) -> [f32; 3] {
-    let scale = overbright_scale.max(0.0);
+    let scale = if overbright_scale.is_finite() {
+        overbright_scale.max(0.0)
+    } else {
+        DEFAULT_LIGHTMAP_OVERBRIGHT
+    };
     let mut c = [
         f32::from(rgb[0]) * scale,
         f32::from(rgb[1]) * scale,
@@ -239,18 +245,95 @@ pub fn decode_bsp_lightmap(lightmap: &BspLightmap, overbright_scale: f32) -> Ima
     )
 }
 
+/// Maximum number of external `maps/<map>/lm_XXXX.*` lightmaps scanned for an untrusted BSP
+/// (#360). Stock W:ET maps use far fewer than 100.
+pub const MAX_EXTERNAL_LIGHTMAPS: usize = 1024;
+
+/// Maximum source dimension accepted when decoding an external lightmap before downscaling to
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] (#360).
+const MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM: u32 = MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM * 2;
+
+/// Decoder allocation cap (64 MiB) for a single untrusted external lightmap (#360).
+const MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC: u64 = 64 * 1024 * 1024;
+
+/// Ensures an external lightmap does not exceed [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] on either axis,
+/// downscaling proportionally when oversized (#360).
+fn cap_external_lightmap_rgba(rgba: RgbaImage) -> RgbaImage {
+    let (w, h) = rgba.dimensions();
+    if w <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM && h <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
+        return rgba;
+    }
+    let scale = f64::from(MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM) / f64::from(w.max(h));
+    let nw = ((f64::from(w) * scale).round() as u32).clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+    let nh = ((f64::from(h) * scale).round() as u32).clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+    image::imageops::resize(&rgba, nw, nh, image::imageops::FilterType::Triangle)
+}
+
+/// Decodes an external lightmap from untrusted `.pk3` bytes with explicit dimension and memory
+/// limits, downscaling to [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] if needed (#360).
+fn decode_external_lightmap_rgba(bytes: &[u8], fmt: ImageFormat) -> Option<RgbaImage> {
+    let make_limits = || {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM);
+        limits.max_image_height = Some(MAX_EXTERNAL_LIGHTMAP_SOURCE_DIM);
+        limits.max_alloc = Some(MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC);
+        limits
+    };
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), fmt);
+    reader.limits(make_limits());
+    let img = reader
+        .decode()
+        .or_else(|_| {
+            let mut guessed = image::ImageReader::new(std::io::Cursor::new(bytes))
+                .with_guessed_format()
+                .map_err(image::ImageError::IoError)?;
+            guessed.limits(make_limits());
+            guessed.decode()
+        })
+        .ok()?;
+    Some(cap_external_lightmap_rgba(img.to_rgba8()))
+}
+
+/// Encodes an [`RgbaImage`] into `(width, height, Rgba8UnormSrgb)` bytes, downscaling if either
+/// dimension exceeds [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] and using checked buffer sizing (#360).
+fn rgba_lightmap_srgb_bytes(rgba: &RgbaImage, overbright_scale: f32) -> (u32, u32, Vec<u8>) {
+    let downscaled;
+    let src = if rgba.width() > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM
+        || rgba.height() > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM
+    {
+        let scale =
+            f64::from(MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM) / f64::from(rgba.width().max(rgba.height()));
+        let nw = ((f64::from(rgba.width()) * scale).round() as u32)
+            .clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        let nh = ((f64::from(rgba.height()) * scale).round() as u32)
+            .clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        downscaled = image::imageops::resize(rgba, nw, nh, image::imageops::FilterType::Triangle);
+        &downscaled
+    } else {
+        rgba
+    };
+    let width = src.width().clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+    let height = src.height().clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+    let Some(byte_len) = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return (1, 1, vec![255; 4]);
+    };
+    let mut bytes = Vec::with_capacity(byte_len);
+    for px in src.pixels() {
+        push_lightmap_texel(&mut bytes, [px[0], px[1], px[2]], overbright_scale);
+    }
+    // Degenerate (0-sized) sources still yield a valid 1×1 white texel.
+    bytes.resize(byte_len, 255);
+    (width, height, bytes)
+}
+
 /// Decode an arbitrary-resolution RGB/RGBA external lightmap image (such as W:ET's
 /// `maps/<map>/lm_0000.tga` 512×512 lightmaps) into an `Rgba8UnormSrgb` Bevy [`Image`].
 #[must_use]
 pub fn decode_rgba_lightmap(rgba: &RgbaImage, overbright_scale: f32) -> Image {
-    let width = rgba.width().max(1);
-    let height = rgba.height().max(1);
-    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
-    for px in rgba.pixels() {
-        push_lightmap_texel(&mut bytes, [px[0], px[1], px[2]], overbright_scale);
-    }
-    // Degenerate (0-sized) sources still yield a valid 1×1 white texel.
-    bytes.resize((width * height * 4) as usize, 255);
+    let (width, height, bytes) = rgba_lightmap_srgb_bytes(rgba, overbright_scale);
     lightmap_image(width, height, bytes, "bsp_external_lightmap_sampler")
 }
 
@@ -262,20 +345,47 @@ pub const LIGHTMAP_ATLAS_TILES_PER_PAGE: usize =
     LIGHTMAP_ATLAS_TILES_PER_ROW * LIGHTMAP_ATLAS_TILES_PER_ROW;
 
 /// Placement of one BSP `lightmap_num` inside [`MapLightmaps::pages`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct LightmapTile {
     /// Index into [`MapLightmaps::pages`].
     pub page: usize,
     /// Normalised rectangle of the lightmap inside its page (`0..1`).
     pub uv_rect: Rect,
+    /// Half-texel inset in tile-local UV space (`0.5 / tile_w`, `0.5 / tile_h`) used to clamp
+    /// [`Self::remap`] away from neighbouring atlas tiles (#364).
+    pub inset: Vec2,
 }
 
 impl LightmapTile {
-    /// Maps a face lightmap coordinate (`UV_1`, relative to its own lightmap) into page space.
+    /// Half-texel inset in tile-local UV space for a `width × height` tile.
+    #[inline]
+    #[must_use]
+    pub fn half_texel_inset(width: u32, height: u32) -> Vec2 {
+        Vec2::new(0.5 / width.max(1) as f32, 0.5 / height.max(1) as f32)
+    }
+
+    /// Maps a face lightmap coordinate (`UV_1`, relative to its own lightmap) into page space,
+    /// clamping to `[self.inset, 1.0 - self.inset]` so bilinear filtering never samples across
+    /// neighbouring atlas tile seams (#364).
     #[inline]
     #[must_use]
     pub fn remap(&self, uv: Vec2) -> Vec2 {
-        self.uv_rect.min + uv * self.uv_rect.size()
+        let inset = self.inset.clamp(Vec2::ZERO, Vec2::splat(0.5));
+        let lo = inset;
+        let hi = Vec2::ONE - inset;
+        let clamped = Vec2::new(
+            if uv.x.is_finite() {
+                uv.x.clamp(lo.x, hi.x)
+            } else {
+                0.5
+            },
+            if uv.y.is_finite() {
+                uv.y.clamp(lo.y, hi.y)
+            } else {
+                0.5
+            },
+        );
+        self.uv_rect.min + clamped * self.uv_rect.size()
     }
 }
 
@@ -351,6 +461,7 @@ pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<Li
             tiles.push(LightmapTile {
                 page: page_idx,
                 uv_rect: Rect::from_corners(min, max),
+                inset: LightmapTile::half_texel_inset(LIGHTMAP_WIDTH as u32, LIGHTMAP_HEIGHT as u32),
             });
         }
         pages.push((width as u32, height as u32, pixels));
@@ -362,6 +473,29 @@ pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<Li
 /// floor used for embedded IBSP slabs).
 pub const MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM: u32 =
     (LIGHTMAP_ATLAS_TILES_PER_ROW * LIGHTMAP_WIDTH) as u32;
+
+/// Sanitizes one raw `(width, height, rgba_bytes)` atlas input so every tile stays within
+/// [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`] without unchecked allocation (#360).
+fn sanitize_atlas_input(w: u32, h: u32, bytes: &[u8]) -> (u32, u32, Cow<'_, [u8]>) {
+    let w = w.max(1);
+    let h = h.max(1);
+    if w <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM && h <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
+        return (w, h, Cow::Borrowed(bytes));
+    }
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4));
+    if expected == Some(bytes.len())
+        && (bytes.len() as u64) <= MAX_EXTERNAL_LIGHTMAP_DECODE_ALLOC
+        && let Some(raw) = RgbaImage::from_raw(w, h, bytes.to_vec())
+    {
+        let capped = cap_external_lightmap_rgba(raw);
+        let (cw, ch) = capped.dimensions();
+        return (cw.max(1), ch.max(1), Cow::Owned(capped.into_raw()));
+    }
+    // Untrusted oversized/mismatched buffer: degrade safely to a 1×1 white texel instead of OOM.
+    (1, 1, Cow::Owned(vec![255_u8; 4]))
+}
 
 /// Shelf-packs variable-sized `Rgba8UnormSrgb` lightmaps (`(width, height, rgba_bytes)`) into
 /// atlas pages capped at [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`]×[`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`],
@@ -386,41 +520,34 @@ pub fn pack_rgba_lightmap_atlas(
         return (Vec::new(), Vec::new());
     }
 
+    let sanitized: Vec<(u32, u32, Cow<'_, [u8]>)> = inputs
+        .iter()
+        .map(|(w, h, bytes)| sanitize_atlas_input(*w, *h, bytes))
+        .collect();
+
     let mut tiles = vec![
         LightmapTile {
             page: 0,
             uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            inset: Vec2::ZERO,
         };
-        inputs.len()
+        sanitized.len()
     ];
     let mut pages_out: Vec<LightmapAtlasPage> = Vec::new();
     let mut open_pages: Vec<OpenPage> = Vec::new();
 
     // Sort indices by descending height, then descending width, for tight shelf packing.
-    let mut order: Vec<usize> = (0..inputs.len()).collect();
+    let mut order: Vec<usize> = (0..sanitized.len()).collect();
     order.sort_by(|&a, &b| {
-        inputs[b]
+        sanitized[b]
             .1
-            .cmp(&inputs[a].1)
-            .then_with(|| inputs[b].0.cmp(&inputs[a].0))
+            .cmp(&sanitized[a].1)
+            .then_with(|| sanitized[b].0.cmp(&sanitized[a].0))
             .then_with(|| a.cmp(&b))
     });
 
     for idx in order {
-        let (w, h, ref bytes) = inputs[idx];
-        let w = w.max(1);
-        let h = h.max(1);
-        if w > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM || h > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
-            let page_idx = pages_out.len();
-            let mut copy = bytes.clone();
-            copy.resize((w as usize) * (h as usize) * 4, 255);
-            pages_out.push((w, h, copy));
-            tiles[idx] = LightmapTile {
-                page: page_idx,
-                uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
-            };
-            continue;
-        }
+        let (w, h, _) = sanitized[idx];
 
         let mut placed = false;
         for page in &mut open_pages {
@@ -467,18 +594,31 @@ pub fn pack_rgba_lightmap_atlas(
 
     for page in open_pages {
         let page_idx = pages_out.len();
-        let pw = page.width.max(1);
-        let ph = page.height.max(1);
-        let mut pixels = vec![255_u8; (pw as usize) * (ph as usize) * 4];
+        let pw = page.width.clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        let ph = page.height.clamp(1, MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        let byte_len = (pw as usize)
+            .checked_mul(ph as usize)
+            .and_then(|n| n.checked_mul(4))
+            .unwrap_or(4);
+        let mut pixels = vec![255_u8; byte_len];
         for (idx, ox, oy, w, h) in page.placements {
-            let src = &inputs[idx].2;
-            let row_bytes = (w as usize) * 4;
+            let src = sanitized[idx].2.as_ref();
+            let row_bytes = (w as usize).saturating_mul(4);
             for row in 0..(h as usize) {
-                let s_off = row * row_bytes;
-                let d_off = (((oy as usize) + row) * (pw as usize) + (ox as usize)) * 4;
+                let Some(s_off) = row.checked_mul(row_bytes) else {
+                    break;
+                };
+                let Some(d_off) = (oy as usize)
+                    .checked_add(row)
+                    .and_then(|y| y.checked_mul(pw as usize))
+                    .and_then(|off| off.checked_add(ox as usize))
+                    .and_then(|px| px.checked_mul(4))
+                else {
+                    break;
+                };
                 if let (Some(s), Some(d)) = (
-                    src.get(s_off..s_off + row_bytes),
-                    pixels.get_mut(d_off..d_off + row_bytes),
+                    src.get(s_off..s_off.saturating_add(row_bytes)),
+                    pixels.get_mut(d_off..d_off.saturating_add(row_bytes)),
                 ) {
                     d.copy_from_slice(s);
                 }
@@ -488,6 +628,7 @@ pub fn pack_rgba_lightmap_atlas(
             tiles[idx] = LightmapTile {
                 page: page_idx,
                 uv_rect: Rect::from_corners(min, max),
+                inset: LightmapTile::half_texel_inset(w, h),
             };
         }
         pages_out.push((pw, ph, pixels));
@@ -508,6 +649,7 @@ fn decode_external_map_lightmap_buffers(
         .faces
         .iter()
         .filter_map(|f| usize::try_from(f.lightmap_num).ok())
+        .filter(|&idx| idx < MAX_EXTERNAL_LIGHTMAPS)
         .max();
     let Some(max_idx) = max_lm else {
         return Vec::new();
@@ -520,7 +662,7 @@ fn decode_external_map_lightmap_buffers(
         .strip_suffix(".bsp")
         .unwrap_or(normalized.strip_prefix("maps/").unwrap_or(&normalized));
 
-    let mut buffers = Vec::with_capacity(max_idx + 1);
+    let mut buffers = Vec::new();
     for idx in 0..=max_idx {
         let mut decoded = None;
         for (ext, fmt) in [
@@ -530,22 +672,14 @@ fn decode_external_map_lightmap_buffers(
         ] {
             let path = format!("maps/{stem}/lm_{idx:04}.{ext}");
             if let Ok(bytes) = vfs.read_bytes(&path)
-                && let Ok(img) = image::load_from_memory_with_format(&bytes, fmt)
-                    .or_else(|_| image::load_from_memory(&bytes))
+                && let Some(rgba) = decode_external_lightmap_rgba(&bytes, fmt)
             {
-                decoded = Some(img.to_rgba8());
+                decoded = Some(rgba);
                 break;
             }
         }
         if let Some(rgba) = decoded {
-            let width = rgba.width().max(1);
-            let height = rgba.height().max(1);
-            let mut bytes = Vec::with_capacity((width * height * 4) as usize);
-            for px in rgba.pixels() {
-                push_lightmap_texel(&mut bytes, [px[0], px[1], px[2]], overbright_scale);
-            }
-            bytes.resize((width * height * 4) as usize, 255);
-            buffers.push((width, height, bytes));
+            buffers.push(rgba_lightmap_srgb_bytes(&rgba, overbright_scale));
         } else {
             break;
         }
@@ -616,6 +750,7 @@ pub fn decode_all_map_lightmaps<S: ImageSink + ?Sized>(
         .faces
         .iter()
         .filter_map(|f| usize::try_from(f.lightmap_num).ok())
+        .filter(|&idx| idx < MAX_EXTERNAL_LIGHTMAPS)
         .max();
     let Some(max_idx) = max_lm else {
         return Vec::new();
@@ -628,7 +763,7 @@ pub fn decode_all_map_lightmaps<S: ImageSink + ?Sized>(
         .strip_suffix(".bsp")
         .unwrap_or(normalized.strip_prefix("maps/").unwrap_or(&normalized));
 
-    let mut handles = Vec::with_capacity(max_idx + 1);
+    let mut handles = Vec::new();
     for idx in 0..=max_idx {
         let mut decoded = None;
         for (ext, fmt) in [
@@ -638,10 +773,9 @@ pub fn decode_all_map_lightmaps<S: ImageSink + ?Sized>(
         ] {
             let path = format!("maps/{stem}/lm_{idx:04}.{ext}");
             if let Ok(bytes) = vfs.read_bytes(&path)
-                && let Ok(img) = image::load_from_memory_with_format(&bytes, fmt)
-                    .or_else(|_| image::load_from_memory(&bytes))
+                && let Some(rgba) = decode_external_lightmap_rgba(&bytes, fmt)
             {
-                decoded = Some(img.to_rgba8());
+                decoded = Some(rgba);
                 break;
             }
         }
@@ -1256,8 +1390,8 @@ pub fn find_map_sun_light(bsp: &BspMap, shaders: &ShaderLibrary) -> Option<SunLi
 #[must_use]
 pub fn sun_transform_from_zup_dir(sun_dir_zup: glam::Vec3) -> Transform {
     let toward_sun = et_to_bevy_normal(sun_dir_zup);
-    let dir = if toward_sun.length_squared() > 1e-6 {
-        toward_sun
+    let dir = if toward_sun.is_finite() && toward_sun.length_squared() > 1e-6 {
+        toward_sun.normalize()
     } else {
         Vec3::new(0.4, 0.85, 0.35).normalize()
     };
@@ -1287,6 +1421,9 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
         let Some(origin_et) = ent.origin() else {
             continue;
         };
+        if !origin_et.is_finite() {
+            continue;
+        }
 
         let lower = classname.to_ascii_lowercase();
         let is_explicit_light =
@@ -1303,12 +1440,17 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
 
         let raw_intensity = ent
             .get_f32("light")
-            .or_else(|| ent.get_f32("_light"))
+            .filter(|v| v.is_finite())
+            .or_else(|| ent.get_f32("_light").filter(|v| v.is_finite()))
             .unwrap_or_else(|| {
                 if lower == "corona" {
                     // Honour `corona` `scale` so elevated streetlamps (e.g. `scale 3` on radar)
                     // reach the courtyard ground beneath them while small indoor bulbs stay local.
-                    let scale = ent.get_f32("scale").unwrap_or(1.0).clamp(0.4, 4.0);
+                    let scale = ent
+                        .get_f32("scale")
+                        .filter(|v| v.is_finite())
+                        .unwrap_or(1.0)
+                        .clamp(0.4, 4.0);
                     (200.0 * scale.sqrt()).clamp(160.0, 400.0)
                 } else if is_fire_or_lamp {
                     240.0
@@ -1316,7 +1458,7 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
                     200.0
                 }
             });
-        if raw_intensity <= 1.0 {
+        if !raw_intensity.is_finite() || raw_intensity <= 1.0 {
             continue;
         }
 
@@ -1337,7 +1479,7 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
             origin_et,
             color_rgb: color,
             radius_et,
-            priority: raw_intensity * bonus,
+            priority: raw_intensity.min(100_000.0) * bonus,
             is_fire: is_fire_only,
         });
     }
@@ -1348,9 +1490,13 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
 }
 
 fn parse_entity_light_color(ent: &BspEntity, warm_default: bool) -> [f32; 3] {
-    if let Some(c) = ent.get_vec3("_color").or_else(|| ent.get_vec3("color")) {
+    if let Some(c) = ent
+        .get_vec3("_color")
+        .or_else(|| ent.get_vec3("color"))
+        .filter(|v| v.is_finite())
+    {
         let max_c = c.x.max(c.y).max(c.z);
-        if max_c > 1.0 {
+        if max_c > 1.0 && max_c.is_finite() {
             return [
                 (c.x / max_c).clamp(0.0, 1.0),
                 (c.y / max_c).clamp(0.0, 1.0),
@@ -1396,11 +1542,16 @@ pub fn spawn_map_lighting(
     // 1. Directional Sun Light with Cascaded Shadow Maps tuned for Quake-unit world scale.
     let (sun_color, base_illuminance, sun_transform) = match find_map_sun_light(bsp, shaders) {
         Some(sun) => {
-            let max_c = sun.color.x.max(sun.color.y).max(sun.color.z).max(1e-4);
-            let norm_c = if max_c > 1.0 {
-                sun.color / max_c
-            } else {
+            let safe_rgb = if sun.color.is_finite() {
                 sun.color
+            } else {
+                glam::Vec3::new(1.0, 0.96, 0.88)
+            };
+            let max_c = safe_rgb.x.max(safe_rgb.y).max(safe_rgb.z).max(1e-4);
+            let norm_c = if max_c > 1.0 {
+                safe_rgb / max_c
+            } else {
+                safe_rgb
             };
             let color = Color::srgb(
                 norm_c.x.clamp(0.0, 1.0),
@@ -1410,7 +1561,12 @@ pub fn spawn_map_lighting(
             // Calibrate sun illuminance together with `AmbientLight` (`~0.90` linear) so shaded
             // dynamic models (buildable crates, vehicles, characters) match adjacent lightmapped
             // walls instead of double-darkening in shadow, while sunlit faces reach ~1.4x (#317).
-            let intensity_factor = (sun.intensity / 150.0).clamp(0.6, 1.5);
+            let raw_intensity = if sun.intensity.is_finite() {
+                sun.intensity
+            } else {
+                150.0
+            };
+            let intensity_factor = (raw_intensity / 150.0).clamp(0.6, 1.5);
             let base_lux = 1_650.0 * intensity_factor;
             let transform = sun_transform_from_zup_dir(sun.sun_direction_zup());
             tracing::info!(
@@ -1630,11 +1786,19 @@ mod tests {
         assert_eq!(t.uv_rect.max, Vec2::new(256.0 / 2048.0, 1.0));
         let texel = ((128 + 5) * 2048 + 128 + 7) * 4;
         assert_eq!(pixels[texel], 17);
-        // Remapping keeps texel centres on the same texel (identical bilinear weights).
+        // Remapping keeps texel centres on the same texel (identical bilinear weights), while
+        // clamping edge / out-of-range UVs to the half-texel inset so neighbours never bleed (#364).
         let uv = Vec2::new(7.5 / 128.0, 5.5 / 128.0);
         let page_uv = t.remap(uv);
         assert!((page_uv.x * 2048.0 - (128.0 + 7.5)).abs() < 1e-3);
         assert!((page_uv.y * 256.0 - (128.0 + 5.5)).abs() < 1e-3);
+        let clamped_lo = t.remap(Vec2::new(-0.25, 0.0));
+        let clamped_hi = t.remap(Vec2::new(1.5, 1.0));
+        assert!((clamped_lo.x * 2048.0 - (128.0 + 0.5)).abs() < 1e-3);
+        assert!((clamped_lo.y * 256.0 - (128.0 + 0.5)).abs() < 1e-3);
+        assert!((clamped_hi.x * 2048.0 - (256.0 - 0.5)).abs() < 1e-3);
+        assert!((clamped_hi.y * 256.0 - (256.0 - 0.5)).abs() < 1e-3);
+        assert!(t.remap(Vec2::new(f32::NAN, f32::INFINITY)).is_finite());
 
         // More than one page worth of slabs spills into a second page.
         let many: Vec<Vec<u8>> = (0..LIGHTMAP_ATLAS_TILES_PER_PAGE + 1)
@@ -1680,6 +1844,48 @@ mod tests {
         assert_eq!(pages.len(), 2);
         assert_eq!(tiles.iter().filter(|t| t.page == 0).count(), 4);
         assert_eq!(tiles.iter().filter(|t| t.page == 1).count(), 1);
+
+        // Untrusted bogus/oversized dimensions never OOM and stay capped to MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM (#360).
+        let bogus = vec![(u32::MAX, u32::MAX, Vec::new())];
+        let (pages, tiles) = pack_rgba_lightmap_atlas(&bogus);
+        assert_eq!(pages.len(), 1);
+        assert!(pages[0].0 <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        assert!(pages[0].1 <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM);
+        assert_eq!(tiles.len(), 1);
+    }
+
+    #[test]
+    fn non_finite_entity_lights_and_sun_directions_are_sanitized() {
+        let mut bsp = two_cell_lightgrid_bsp();
+        bsp.entities = etgold_bsp::parse_entities(
+            r#"{
+"classname" "light"
+"origin" "NaN 0 0"
+"light" "300"
+}
+{
+"classname" "light"
+"origin" "10 20 30"
+"light" "inf"
+}
+{
+"classname" "light"
+"origin" "10 20 30"
+"light" "300"
+"_color" "NaN inf 0.5"
+}
+"#,
+        )
+        .expect("entities");
+        let lights = extract_static_point_lights(&bsp, 8);
+        assert_eq!(lights.len(), 2);
+        assert!(lights.iter().all(|l| l.origin_et.is_finite()
+            && l.radius_et.is_finite()
+            && l.priority.is_finite()
+            && l.color_rgb.iter().all(|c| c.is_finite())));
+
+        let tf = sun_transform_from_zup_dir(glam::Vec3::new(f32::NAN, f32::INFINITY, 0.0));
+        assert!(tf.translation.is_finite() && tf.rotation.is_finite());
     }
 
     #[test]

@@ -15,7 +15,7 @@ struct UnderwaterRipple {
     // Caustic shimmer amount.
     caustic: f32,
     _pad: f32,
-    // rgb = waterfogvars tint, a = tint mix.
+    // rgb = linear waterfogvars tint, a = tint mix.
     tint: vec4<f32>,
 };
 

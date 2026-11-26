@@ -51,6 +51,20 @@ pub struct IblBakeState {
     last_render_frame: u64,
 }
 
+/// Grace period (seconds) to keep [`VolumetricFog`] and [`VisualLabFogVolume`] attached after the
+/// last active local volumetric point light drops out (`#369`), preventing repeated `FogVolume`
+/// spawn/despawn and `VolumetricFog` insert/remove thrash across transient combat explosions.
+pub const LOCAL_VOLUMETRIC_HOLD_SECS: f32 = 4.0;
+
+/// Tracks the last time local volumetric point lights were active on the current map so transient
+/// `1 -> 0 -> 1` combat-light transitions keep [`VolumetricFog`] / [`VisualLabFogVolume`] stable
+/// (`#369`).
+#[derive(Debug, Default)]
+pub struct LocalVolumetricHold {
+    last_bsp: Option<usize>,
+    last_active_secs: Option<f32>,
+}
+
 /// Marker for the Visual Lab volumetric fog volume entity (`#190`).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct VisualLabFogVolume;
@@ -141,6 +155,36 @@ pub const fn resolved_shadow_filter(
     }
 }
 
+/// Returns `true` when `cur` already matches the desired [`VolumetricFog`] parameters.
+fn volumetric_fog_matches(cur: &VolumetricFog, want: &VolumetricFog) -> bool {
+    cur.ambient_color == want.ambient_color
+        && (cur.ambient_intensity - want.ambient_intensity).abs() <= 1e-6
+        && (cur.jitter - want.jitter).abs() <= 1e-6
+        && cur.step_count == want.step_count
+}
+
+/// Returns `true` when `cur` already matches the desired [`ScreenSpaceReflections`] parameters.
+fn ssr_matches(cur: &ScreenSpaceReflections, want: &ScreenSpaceReflections) -> bool {
+    (cur.min_perceptual_roughness.start - want.min_perceptual_roughness.start).abs() <= 1e-6
+        && (cur.min_perceptual_roughness.end - want.min_perceptual_roughness.end).abs() <= 1e-6
+        && (cur.max_perceptual_roughness.start - want.max_perceptual_roughness.start).abs() <= 1e-6
+        && (cur.max_perceptual_roughness.end - want.max_perceptual_roughness.end).abs() <= 1e-6
+        && (cur.thickness - want.thickness).abs() <= 1e-6
+        && cur.linear_steps == want.linear_steps
+        && (cur.linear_march_exponent - want.linear_march_exponent).abs() <= 1e-6
+        && (cur.edge_fadeout.start - want.edge_fadeout.start).abs() <= 1e-6
+        && (cur.edge_fadeout.end - want.edge_fadeout.end).abs() <= 1e-6
+        && cur.bisection_steps == want.bisection_steps
+        && cur.use_secant == want.use_secant
+}
+
+/// Returns `true` when `cur` already matches the desired [`Fxaa`] parameters.
+fn fxaa_matches(cur: &Fxaa, want: &Fxaa) -> bool {
+    cur.enabled == want.enabled
+        && cur.edge_threshold == want.edge_threshold
+        && cur.edge_threshold_min == want.edge_threshold_min
+}
+
 /// Applies Visual Lab camera components (`GeneratedEnvironmentMapLight`, `VolumetricFog`,
 /// `ScreenSpaceReflections`, `Smaa`, `TemporalAntiAliasing`, `MipBias`, `MotionBlur`,
 /// `ContrastAdaptiveSharpening`, `ShadowFilteringMethod`, `DepthPrepass`, `MotionVectorPrepass`)
@@ -152,26 +196,50 @@ pub fn apply_visual_lab_camera_system(
     settings: Res<RenderSettings>,
     loaded_map: Res<LoadedMapAssets>,
     cached_eff: Option<Res<CachedEffectiveVisualLab>>,
-    map_load: Option<Res<MapLoadState>>,
-    pipelines_ready: Option<Res<RenderPipelinesReady>>,
+    (map_load, pipelines_ready, time): (
+        Option<Res<MapLoadState>>,
+        Option<Res<RenderPipelinesReady>>,
+        Option<Res<Time>>,
+    ),
     fog_state: Res<GlobalFogState>,
     mut runtime: ResMut<VisualLabRuntimeAssets>,
     mut diag: ResMut<VisualLabDiagnostics>,
     mut cameras: Query<
         (
-            Entity,
-            Ref<Camera3d>,
-            Has<WarmupPlaceholderIbl>,
-            Option<&mut EnvironmentMapLight>,
-            Has<GeneratedEnvironmentMapLight>,
+            (
+                Entity,
+                Ref<Camera3d>,
+                Has<Hdr>,
+                Has<WarmupPlaceholderIbl>,
+                Option<&mut EnvironmentMapLight>,
+                Has<GeneratedEnvironmentMapLight>,
+            ),
+            (
+                Option<&VolumetricFog>,
+                Option<&ScreenSpaceReflections>,
+                Has<DeferredPrepass>,
+                Has<DepthPrepass>,
+                Has<MotionVectorPrepass>,
+                Option<&ShadowFilteringMethod>,
+            ),
+            (
+                Option<&Msaa>,
+                Option<&Smaa>,
+                Option<&Fxaa>,
+                Option<&TemporalAntiAliasing>,
+                Has<TemporalJitter>,
+                Option<&MipBias>,
+                Option<&MotionBlur>,
+                Option<&ContrastAdaptiveSharpening>,
+            ),
         ),
         (
             Without<SkyPortalCamera>,
             Without<crate::render::multiview::MultiviewCamera>,
         ),
     >,
-    sun_lights: Query<(Entity, &DirectionalLight), With<MapSunLight>>,
-    fog_volumes: Query<(), With<VisualLabFogVolume>>,
+    sun_lights: Query<(Entity, &DirectionalLight, Has<VolumetricLight>), With<MapSunLight>>,
+    fog_volumes: Query<(&FogVolume, Option<&ChildOf>), With<VisualLabFogVolume>>,
     mut last_applied: Local<
         Option<(
             EffectiveVisualLab,
@@ -182,6 +250,7 @@ pub fn apply_visual_lab_camera_system(
         )>,
     >,
     mut ibl_bake: Local<IblBakeState>,
+    mut local_vol_hold: Local<LocalVolumetricHold>,
 ) {
     let eff = CachedEffectiveVisualLab::resolve(
         cached_eff.as_deref(),
@@ -209,7 +278,7 @@ pub fn apply_visual_lab_camera_system(
         && ibl_id.is_some()
         && ibl_id == ibl_bake.cubemap_id
         && !cameras.is_empty()
-        && cameras.iter().all(|(_, _, _, env, _)| env.is_some())
+        && cameras.iter().all(|((_, _, _, _, env, _), ..)| env.is_some())
     {
         let bake_complete = if pipelines_ready.is_some() {
             let env_rf = *ibl_bake
@@ -230,7 +299,7 @@ pub fn apply_visual_lab_camera_system(
             ibl_bake.completed_ready_frames >= IBL_BAKE_READY_RENDER_FRAMES
         };
         if bake_complete {
-            for (cam_entity, _, _, _, has_gen_env) in &cameras {
+            for ((cam_entity, _, _, _, _, has_gen_env), ..) in &cameras {
                 if has_gen_env {
                     commands
                         .entity(cam_entity)
@@ -241,7 +310,36 @@ pub fn apply_visual_lab_camera_system(
         }
     }
 
-    let has_local_volumetric = runtime.volumetric_local_lights_active > 0;
+    // #369: Hold local volumetric fog active across brief `1 -> 0 -> 1` combat-light gaps on the
+    // same map so transient explosions don't repeatedly despawn/respawn `VisualLabFogVolume` and
+    // re-insert `VolumetricFog`. Clears immediately on map change, feature disable, or Classic.
+    let bsp_ptr = loaded_map
+        .bsp
+        .as_ref()
+        .map(|b| std::sync::Arc::as_ptr(b) as usize);
+    if local_vol_hold.last_bsp != bsp_ptr || !eff.volumetric_local_lights {
+        local_vol_hold.last_bsp = bsp_ptr;
+        local_vol_hold.last_active_secs = None;
+    }
+    let now_secs = time.as_deref().map(Time::elapsed_secs);
+    let has_local_volumetric = if !eff.volumetric_local_lights {
+        false
+    } else if runtime.volumetric_local_lights_active > 0 {
+        if let Some(now) = now_secs {
+            local_vol_hold.last_active_secs = Some(now);
+        }
+        true
+    } else if let (Some(now), Some(last)) = (now_secs, local_vol_hold.last_active_secs) {
+        if (now - last) < LOCAL_VOLUMETRIC_HOLD_SECS {
+            true
+        } else {
+            local_vol_hold.last_active_secs = None;
+            false
+        }
+    } else {
+        false
+    };
+
     let state_key = (
         eff,
         settings.preset,
@@ -249,7 +347,7 @@ pub fn apply_visual_lab_camera_system(
         has_local_volumetric,
         ibl_id,
     );
-    let has_new_camera = cameras.iter().any(|(_, cam, _, _, _)| cam.is_added());
+    let has_new_camera = cameras.iter().any(|((_, cam, ..), ..)| cam.is_added());
     // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
     let volume_lost = runtime
         .volumetric_volume
@@ -314,16 +412,19 @@ pub fn apply_visual_lab_camera_system(
 
     // Synchronize VolumetricLight on MapSunLight (strictly sun-eligible) & camera-attached
     // FogVolume (active for sun shafts OR local volumetric point lights, #190 / #310).
-    for (sun_entity, _) in &sun_lights {
-        let mut ec = commands.entity(sun_entity);
+    for (sun_entity, _, has_volumetric_light) in &sun_lights {
         if volumetric_eligible {
-            ec.try_insert(VolumetricLight);
-        } else {
-            ec.try_remove::<VolumetricLight>();
+            if !has_volumetric_light {
+                commands.entity(sun_entity).try_insert(VolumetricLight);
+            }
+        } else if has_volumetric_light {
+            commands
+                .entity(sun_entity)
+                .try_remove::<VolumetricLight>();
         }
     }
     // The volume rides on the (first) game camera so it always surrounds the view.
-    let fog_anchor = cameras.iter().next().map(|(e, _, _, _, _)| e);
+    let fog_anchor = cameras.iter().next().map(|((e, ..), ..)| e);
     if any_volumetric_eligible && let Some(anchor) = fog_anchor {
         let density = volumetric_density(eff.volumetric_intensity, fog_state.effective());
         // Pure scattering (air): out-scattering only, white albedo (each light's own colour tints
@@ -338,9 +439,19 @@ pub fn apply_visual_lab_camera_system(
         };
         let tf = Transform::from_scale(Vec3::splat(2.0 * VOLUMETRIC_VOLUME_HALF_EXTENT));
         if let Some(existing) = runtime.volumetric_volume {
-            commands
-                .entity(existing)
-                .try_insert((volume, tf, ChildOf(anchor)));
+            let needs_update = fog_volumes.get(existing).is_ok_and(|(cur, parent)| {
+                (cur.density_factor - density).abs() > 1e-9
+                    || cur.fog_color != volume.fog_color
+                    || (cur.absorption - volume.absorption).abs() > 1e-9
+                    || (cur.scattering - volume.scattering).abs() > 1e-9
+                    || (cur.scattering_asymmetry - volume.scattering_asymmetry).abs() > 1e-9
+                    || parent.map(ChildOf::parent) != Some(anchor)
+            });
+            if needs_update {
+                commands
+                    .entity(existing)
+                    .try_insert((volume, tf, ChildOf(anchor)));
+            }
         } else {
             let ent = commands
                 .spawn((
@@ -381,17 +492,42 @@ pub fn apply_visual_lab_camera_system(
     );
     let mip_bias = resolved_mip_bias(&eff);
 
-    // Apply per-camera Visual Lab components cleanly.
+    // Apply per-camera Visual Lab components with diff-only updates (#369) so unchanged camera
+    // components (especially `TemporalAntiAliasing` history and pipeline-specializing prepasses)
+    // are never re-inserted unnecessarily.
     let map_loading = map_load.as_deref().is_some_and(MapLoadState::is_loading);
     let new_cubemap = ibl_id.is_some() && ibl_bake.cubemap_id != ibl_id;
     let mut ibl_cubemap_applied = false;
     let mut any_camera_needs_bake = false;
-    for (cam_entity, _, has_placeholder_ibl, mut env_map_light, has_gen_env) in &mut cameras {
+    for (
+        (cam_entity, _, has_hdr, has_placeholder_ibl, mut env_map_light, has_gen_env),
+        (
+            existing_vf,
+            existing_ssr,
+            has_deferred_prepass,
+            has_depth_prepass,
+            has_motion_vector_prepass,
+            existing_shadow_filter,
+        ),
+        (
+            existing_msaa,
+            existing_smaa,
+            existing_fxaa,
+            existing_taa,
+            has_temporal_jitter,
+            existing_mip_bias,
+            existing_motion_blur,
+            existing_cas,
+        ),
+    ) in &mut cameras
+    {
         let mut ec = commands.entity(cam_entity);
 
         if needs_hdr {
-            ec.insert(Hdr);
-        } else if !profile.hdr_enabled {
+            if !has_hdr {
+                ec.insert(Hdr);
+            }
+        } else if !profile.hdr_enabled && has_hdr {
             ec.remove::<Hdr>();
         }
 
@@ -437,7 +573,7 @@ pub fn apply_visual_lab_camera_system(
             if has_gen_env {
                 ec.remove::<GeneratedEnvironmentMapLight>();
             }
-        } else {
+        } else if has_gen_env || env_map_light.is_some() || has_placeholder_ibl {
             ec.remove::<(
                 GeneratedEnvironmentMapLight,
                 EnvironmentMapLight,
@@ -447,25 +583,25 @@ pub fn apply_visual_lab_camera_system(
 
         // #190 / #310 VolumetricFog on camera
         if any_volumetric_eligible {
-            ec.insert(VolumetricFog {
+            let desired_vf = VolumetricFog {
                 // Bevy's ambient term ignores the density (`exp(-length * extinction)` of the
                 // unscaled coefficients): with a scattering coefficient of 1 it is always ~0.
                 ambient_color: Color::BLACK,
                 ambient_intensity: 0.0,
-                jitter: if eff.aa_mode == VisualLabAaMode::Taa {
-                    0.5
-                } else {
-                    0.0
-                },
+                jitter: if taa { 0.5 } else { 0.0 },
                 step_count: 32,
-            });
-        } else {
+            };
+            if existing_vf.is_none_or(|cur| !volumetric_fog_matches(cur, &desired_vf)) {
+                ec.insert(desired_vf);
+            }
+        } else if existing_vf.is_some() {
             ec.remove::<VolumetricFog>();
         }
 
         // #197 ScreenSpaceReflections (strict roughness threshold so matte custom floors stay matte)
+        let mut depth_inserted = has_depth_prepass;
         if eff.ssr {
-            ec.insert(ScreenSpaceReflections {
+            let desired_ssr = ScreenSpaceReflections {
                 min_perceptual_roughness: 0.02..0.06,
                 max_perceptual_roughness: 0.28..0.44,
                 thickness: 10.0,
@@ -474,8 +610,14 @@ pub fn apply_visual_lab_camera_system(
                 edge_fadeout: 0.04..0.12,
                 bisection_steps: 4,
                 use_secant: true,
-            });
-        } else {
+            };
+            if existing_ssr.is_none_or(|cur| !ssr_matches(cur, &desired_ssr)) {
+                ec.insert(desired_ssr);
+                depth_inserted = true;
+            } else if !has_deferred_prepass {
+                ec.insert(DeferredPrepass);
+            }
+        } else if existing_ssr.is_some() || has_deferred_prepass {
             // `ScreenSpaceReflections` requires (auto-inserts) `DeferredPrepass`: drop it with SSR
             // so the depth-prepass cleanup below never leaves a deferred-without-depth camera.
             ec.remove::<(ScreenSpaceReflections, DeferredPrepass)>();
@@ -490,36 +632,84 @@ pub fn apply_visual_lab_camera_system(
             || motion_blur_on
             || contact_shadows_on
         {
-            ec.insert(DepthPrepass);
-        } else if profile.ssao_quality.is_none() {
+            if !depth_inserted {
+                ec.insert(DepthPrepass);
+            }
+        } else if profile.ssao_quality.is_none() && has_depth_prepass {
             ec.remove::<DepthPrepass>();
         }
 
         // #198 SMAA / TAA override & MSAA coordination
-        if force_msaa_off {
-            ec.insert(Msaa::Off);
+        let desired_msaa = if force_msaa_off {
+            Msaa::Off
         } else {
-            ec.insert(profile.msaa);
+            profile.msaa
+        };
+        if existing_msaa != Some(&desired_msaa) {
+            ec.insert(desired_msaa);
         }
+        let mut has_mv_prepass = has_motion_vector_prepass;
         match eff.aa_mode {
             VisualLabAaMode::Smaa => {
-                ec.insert(Smaa {
-                    preset: SmaaPreset::High,
-                });
-                ec.remove::<Fxaa>();
-                remove_taa_components(&mut ec, motion_blur_on);
+                if existing_smaa.is_none_or(|s| s.preset != SmaaPreset::High) {
+                    ec.insert(Smaa {
+                        preset: SmaaPreset::High,
+                    });
+                }
+                if existing_fxaa.is_some() {
+                    ec.remove::<Fxaa>();
+                }
+                if existing_taa.is_some()
+                    || has_temporal_jitter
+                    || (!motion_blur_on && has_mv_prepass)
+                {
+                    remove_taa_components(&mut ec, motion_blur_on);
+                    if !motion_blur_on {
+                        has_mv_prepass = false;
+                    }
+                }
             }
             VisualLabAaMode::Taa => {
-                ec.insert(TemporalAntiAliasing::default());
-                ec.remove::<Fxaa>();
-                ec.remove::<Smaa>();
+                // #369: Never overwrite an existing `TemporalAntiAliasing` with `default()`
+                // (which sets `reset: true` and discards accumulated TAA history).
+                if existing_taa.is_none() {
+                    ec.insert(TemporalAntiAliasing::default());
+                    has_mv_prepass = true;
+                } else {
+                    if !has_temporal_jitter {
+                        ec.insert(TemporalJitter::default());
+                    }
+                    if !has_mv_prepass {
+                        ec.insert(MotionVectorPrepass);
+                        has_mv_prepass = true;
+                    }
+                }
+                if existing_fxaa.is_some() {
+                    ec.remove::<Fxaa>();
+                }
+                if existing_smaa.is_some() {
+                    ec.remove::<Smaa>();
+                }
             }
             VisualLabAaMode::Inherit => {
-                ec.remove::<Smaa>();
-                remove_taa_components(&mut ec, motion_blur_on);
+                if existing_smaa.is_some() {
+                    ec.remove::<Smaa>();
+                }
+                if existing_taa.is_some()
+                    || has_temporal_jitter
+                    || (!motion_blur_on && has_mv_prepass)
+                {
+                    remove_taa_components(&mut ec, motion_blur_on);
+                    if !motion_blur_on {
+                        has_mv_prepass = false;
+                    }
+                }
                 if profile.fxaa_enabled || (eff.ssr && profile.msaa != Msaa::Off) {
-                    ec.insert(Fxaa::default());
-                } else {
+                    let desired_fxaa = Fxaa::default();
+                    if existing_fxaa.is_none_or(|cur| !fxaa_matches(cur, &desired_fxaa)) {
+                        ec.insert(desired_fxaa);
+                    }
+                } else if existing_fxaa.is_some() {
                     ec.remove::<Fxaa>();
                 }
             }
@@ -528,42 +718,58 @@ pub fn apply_visual_lab_camera_system(
         // #311 Manual texture mip bias (applied after AA handling so TAA's default MipBias(-1.0)
         // composes cleanly and disabling TAA never strips an active manual mip bias).
         if let Some(bias) = mip_bias {
-            ec.insert(MipBias(bias));
-        } else {
+            if existing_mip_bias.is_none_or(|cur| (cur.0 - bias).abs() > 1e-6) {
+                ec.insert(MipBias(bias));
+            }
+        } else if existing_mip_bias.is_some() {
             ec.remove::<MipBias>();
         }
 
         // #312 Opt-in camera & object motion blur (coordinates MotionVectorPrepass with TAA).
         if let Some(scale) = motion_blur_scale {
-            ec.insert((
-                MotionBlur {
-                    shutter_angle: scale * 0.5,
+            let desired_shutter = scale * 0.5;
+            if existing_motion_blur.is_none_or(|cur| {
+                (cur.shutter_angle - desired_shutter).abs() > 1e-6 || cur.samples != 2
+            }) {
+                ec.insert(MotionBlur {
+                    shutter_angle: desired_shutter,
                     samples: 2,
-                },
-                MotionVectorPrepass,
-            ));
+                });
+            }
+            if !has_mv_prepass {
+                ec.insert(MotionVectorPrepass);
+            }
         } else {
-            ec.remove::<MotionBlur>();
-            if !taa {
+            if existing_motion_blur.is_some() {
+                ec.remove::<MotionBlur>();
+            }
+            if !taa && has_mv_prepass {
                 ec.remove::<MotionVectorPrepass>();
             }
         }
 
         // #313 Shadow softness filtering override (Hardware2x2 / Gaussian / Temporal).
         if let Some(method) = shadow_filter {
-            ec.insert(method);
-        } else {
+            if existing_shadow_filter != Some(&method) {
+                ec.insert(method);
+            }
+        } else if existing_shadow_filter.is_some() {
             ec.remove::<ShadowFilteringMethod>();
         }
 
         // #198 Contrast Adaptive Sharpening (CAS)
         if eff.sharpen > 0.001 {
-            ec.insert(ContrastAdaptiveSharpening {
-                enabled: true,
-                sharpening_strength: eff.sharpen.clamp(0.0, 1.0),
-                denoise: false,
-            });
-        } else {
+            let strength = eff.sharpen.clamp(0.0, 1.0);
+            if existing_cas.is_none_or(|cur| {
+                !cur.enabled || (cur.sharpening_strength - strength).abs() > 1e-6 || cur.denoise
+            }) {
+                ec.insert(ContrastAdaptiveSharpening {
+                    enabled: true,
+                    sharpening_strength: strength,
+                    denoise: false,
+                });
+            }
+        } else if existing_cas.is_some() {
             ec.remove::<ContrastAdaptiveSharpening>();
         }
     }
@@ -1372,5 +1578,74 @@ mod tests {
                 .is_none()
         );
         assert!(app.world().get::<EnvironmentMapLight>(cam).is_some());
+    }
+
+    #[test]
+    fn taa_history_preserved_on_unrelated_updates_and_local_volumetric_holds_transient_gaps() {
+        use std::time::Duration;
+
+        let mut app = camera_app(VisualPreset::Enhanced);
+        app.init_resource::<Time>();
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        set_config(&mut app, |c| {
+            c.enabled = true;
+            c.aa_mode = VisualLabAaMode::Taa;
+            c.volumetric_local_lights = true;
+        });
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .volumetric_local_lights_active = 1;
+        app.update();
+
+        // Simulate Bevy clearing `TemporalAntiAliasing::reset` after the initial frame.
+        app.world_mut()
+            .get_mut::<TemporalAntiAliasing>(cam)
+            .expect("TAA attached")
+            .reset = false;
+        let vol_ent = app
+            .world()
+            .resource::<VisualLabRuntimeAssets>()
+            .volumetric_volume
+            .expect("FogVolume spawned");
+        assert!(app.world().get::<VolumetricFog>(cam).is_some());
+
+        // Unrelated Visual Lab update (CAS sharpen) must not overwrite TAA with `reset: true`.
+        set_config(&mut app, |c| c.sharpen = 0.35);
+        app.update();
+        assert!(
+            !app.world()
+                .get::<TemporalAntiAliasing>(cam)
+                .expect("TAA still attached")
+                .reset,
+            "unrelated camera update reset TAA history"
+        );
+
+        // Transient 1 -> 0 combat-light gap within `LOCAL_VOLUMETRIC_HOLD_SECS` keeps both
+        // `VolumetricFog` and the same `VisualLabFogVolume` entity alive without thrashing.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .volumetric_local_lights_active = 0;
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(0.5));
+        app.update();
+        assert!(app.world().get::<VolumetricFog>(cam).is_some());
+        assert_eq!(
+            app.world()
+                .resource::<VisualLabRuntimeAssets>()
+                .volumetric_volume,
+            Some(vol_ent)
+        );
+        assert!(!app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
+
+        // Once the hold expires with no active local lights, VolumetricFog & FogVolume tear down
+        // cleanly without resetting TAA.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(Duration::from_secs_f32(LOCAL_VOLUMETRIC_HOLD_SECS + 0.5));
+        app.update();
+        assert!(app.world().get::<VolumetricFog>(cam).is_none());
+        assert!(fog_volumes(&mut app).is_empty());
+        assert!(!app.world().get::<TemporalAntiAliasing>(cam).unwrap().reset);
     }
 }

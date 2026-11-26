@@ -40,16 +40,25 @@ pub struct FogSpec {
 
 impl FogSpec {
     /// ET `R_SetFog(var1 = start, var2 = end, density)`: `density >= 1` is linear, else
-    /// exponential. Returns `None` for ET's "clear this fog" (`start == end == 0`).
+    /// exponential. Returns `None` for ET's "clear this fog" (`start == end == 0`) or non-finite
+    /// inputs (#361).
     #[must_use]
     pub fn from_gl(start: f32, end: f32, color: Vec3, density: f32) -> Option<Self> {
+        if !start.is_finite() || !end.is_finite() || !density.is_finite() || !color.is_finite() {
+            return None;
+        }
         if start == 0.0 && end == 0.0 {
             return None;
         }
         let mode = if density >= 1.0 {
+            let safe_start = start.max(0.0);
+            let safe_end = end.max(safe_start + 1.0);
+            if !safe_end.is_finite() {
+                return None;
+            }
             FogMode::Linear {
-                start: start.max(0.0),
-                end: end.max(start + 1.0),
+                start: safe_start,
+                end: safe_end,
             }
         } else if density > 0.0 {
             FogMode::Exponential { density }
@@ -62,6 +71,9 @@ impl FogSpec {
     /// `fogvars` / `waterfogvars` (`value > 1` = linear far distance, else exp density).
     #[must_use]
     pub fn from_fog_vars(vars: &FogVars) -> Option<Self> {
+        if !vars.color.is_finite() || !vars.value.is_finite() {
+            return None;
+        }
         if let Some(far) = vars.linear_far() {
             Self::from_gl(0.0, far, vars.color, 1.1)
         } else {
@@ -73,7 +85,10 @@ impl FogSpec {
     /// Global fog volume `fogParms ( r g b ) depthForOpaque`: opaque at `depthForOpaque`.
     #[must_use]
     pub fn from_fog_parms(parms: &FogParms) -> Option<Self> {
-        (parms.depth_for_opaque > 0.0).then(|| Self {
+        (parms.depth_for_opaque.is_finite()
+            && parms.depth_for_opaque > 0.0
+            && parms.color.is_finite())
+        .then(|| Self {
             color: parms.color,
             mode: FogMode::Linear {
                 start: 0.0,
@@ -92,8 +107,20 @@ impl FogSpec {
     #[must_use]
     pub fn extinction_coefficient(&self) -> f32 {
         match self.mode {
-            FogMode::Linear { end, .. } => 20.0_f32.ln() / end.max(1.0),
-            FogMode::Exponential { density } => density.max(0.0),
+            FogMode::Linear { end, .. } => {
+                if end.is_finite() {
+                    20.0_f32.ln() / end.max(1.0)
+                } else {
+                    0.0
+                }
+            }
+            FogMode::Exponential { density } => {
+                if density.is_finite() {
+                    density.max(0.0)
+                } else {
+                    0.0
+                }
+            }
         }
     }
 
@@ -101,7 +128,7 @@ impl FogSpec {
     /// near / far and colour and take the target density; dissimilar modes switch at once.
     #[must_use]
     pub fn lerp_from(&self, from: &Self, t: f32) -> Self {
-        let t = t.clamp(0.0, 1.0);
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 1.0 };
         let mode = match (from.mode, self.mode) {
             (FogMode::Linear { start: s0, end: e0 }, FogMode::Linear { start, end }) => {
                 FogMode::Linear {
@@ -120,14 +147,39 @@ impl FogSpec {
         }
     }
 
-    /// Bevy [`DistanceFog`] equivalent.
+    /// Bevy [`DistanceFog`] equivalent, sanitizing any non-finite parameters (#361).
     #[must_use]
     pub fn to_distance_fog(&self) -> DistanceFog {
-        let c = self.color.clamp(Vec3::ZERO, Vec3::ONE);
-        let color = Color::srgb(c.x, c.y, c.z);
+        let sanitize_unit = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let color = Color::srgb(
+            sanitize_unit(self.color.x),
+            sanitize_unit(self.color.y),
+            sanitize_unit(self.color.z),
+        );
         let falloff = match self.mode {
-            FogMode::Linear { start, end } => FogFalloff::Linear { start, end },
-            FogMode::Exponential { density } => FogFalloff::Exponential { density },
+            FogMode::Linear { start, end } => {
+                let safe_start = if start.is_finite() {
+                    start.max(0.0)
+                } else {
+                    0.0
+                };
+                let safe_end = if end.is_finite() {
+                    end.max(safe_start + 1.0)
+                } else {
+                    safe_start + 1000.0
+                };
+                FogFalloff::Linear {
+                    start: safe_start,
+                    end: safe_end,
+                }
+            }
+            FogMode::Exponential { density } => FogFalloff::Exponential {
+                density: if density.is_finite() {
+                    density.max(0.0)
+                } else {
+                    0.0
+                },
+            },
         };
         DistanceFog {
             color,
@@ -214,11 +266,16 @@ impl GlobalFogState {
     }
 
     /// Applies `CS_FOGVARS` (`"near far density r g b time"`, `CG_ParseFog`): a far of `0`
-    /// returns to the map fog.
+    /// returns to the map fog. Non-finite tokens are sanitized to `0.0` (#361).
     pub fn apply_cs_fogvars(&mut self, configstring: &str) {
         let v: Vec<f32> = configstring
             .split_whitespace()
-            .map(|t| t.parse::<f32>().unwrap_or(0.0))
+            .map(|t| {
+                t.parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0)
+            })
             .collect();
         let get = |i: usize| v.get(i).copied().unwrap_or(0.0);
         let (near, far, density) = (get(0), get(1), get(2));
@@ -227,18 +284,23 @@ impl GlobalFogState {
         } else {
             None
         };
-        self.pending_transition_ms = Some(get(6).max(0.0) as u32);
+        self.pending_transition_ms = Some(get(6).clamp(0.0, u32::MAX as f32) as u32);
     }
 
     /// Applies `CS_GLOBALFOGVARS` (`"restore duration [r g b depthForOpaque]"`,
-    /// `CG_ParseGlobalFog`).
+    /// `CG_ParseGlobalFog`). Non-finite tokens are sanitized to `0.0` (#361).
     pub fn apply_cs_globalfogvars(&mut self, configstring: &str) {
         let v: Vec<f32> = configstring
             .split_whitespace()
-            .map(|t| t.parse::<f32>().unwrap_or(0.0))
+            .map(|t| {
+                t.parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(0.0)
+            })
             .collect();
         let get = |i: usize| v.get(i).copied().unwrap_or(0.0);
-        self.pending_transition_ms = Some(get(1).max(0.0) as u32);
+        self.pending_transition_ms = Some(get(1).clamp(0.0, u32::MAX as f32) as u32);
         if configstring.trim().is_empty() || get(0) != 0.0 {
             self.global_override = None;
             return;
@@ -317,9 +379,10 @@ pub fn map_fog_volumes(bsp: &BspMap, shaders: &ShaderLibrary) -> Vec<FogVolume> 
                 .and_then(|side| {
                     let side = bsp.brush_sides.get(first + side)?;
                     let plane = bsp.planes.get(usize::try_from(side.plane_num).ok()?)?;
-                    Some(plane.normal.extend(plane.dist))
+                    (plane.normal.is_finite() && plane.dist.is_finite())
+                        .then(|| plane.normal.extend(plane.dist))
                 });
-            (mins.cmple(maxs).all()).then_some(FogVolume {
+            (mins.is_finite() && maxs.is_finite() && mins.cmple(maxs).all()).then_some(FogVolume {
                 mins,
                 maxs,
                 spec,
@@ -779,5 +842,41 @@ mod tests {
                 .color,
             map.to_distance_fog().color
         );
+    }
+
+    #[test]
+    fn non_finite_fog_inputs_are_rejected_or_sanitized() {
+        assert!(FogSpec::from_gl(f32::NAN, 1000.0, Vec3::ONE, 1.1).is_none());
+        assert!(FogSpec::from_gl(0.0, f32::INFINITY, Vec3::ONE, 1.1).is_none());
+        assert!(FogSpec::from_gl(0.0, 1000.0, Vec3::new(f32::NAN, 0.5, 0.5), 1.1).is_none());
+        assert!(FogSpec::from_gl(0.0, 1000.0, Vec3::ONE, f32::NAN).is_none());
+
+        let dirty = FogSpec {
+            color: Vec3::new(f32::NAN, f32::INFINITY, -1.0),
+            mode: FogMode::Linear {
+                start: f32::NAN,
+                end: f32::INFINITY,
+            },
+        };
+        let dist = dirty.to_distance_fog();
+        let srgba = dist.color.to_srgba();
+        assert!(srgba.red.is_finite() && srgba.green.is_finite() && srgba.blue.is_finite());
+        assert!(matches!(
+            dist.falloff,
+            FogFalloff::Linear { start, end } if start.is_finite() && end.is_finite() && end > start
+        ));
+
+        let mut state = GlobalFogState::default();
+        state.apply_cs_fogvars("NaN inf 1 NaN 0.5 0.5 NaN");
+        assert!(state.server.is_none());
+        assert_eq!(state.pending_transition_ms, Some(0));
+
+        state.apply_cs_globalfogvars("0 inf NaN inf 0.5 NaN");
+        let spec = state.global_override.expect("sanitized global fog");
+        assert!(spec.color.is_finite());
+        assert!(matches!(
+            spec.mode,
+            FogMode::Linear { start, end } if start.is_finite() && end.is_finite() && end >= 1.0
+        ));
     }
 }

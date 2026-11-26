@@ -311,12 +311,15 @@ impl Plugin for EtRenderPlugin {
                     .after(multiview::sync_multiview_cameras_system)
                     .before(TransformSystems::Propagate),
             )
-            // PVS, flares and model LODs read propagated camera / entity transforms and feed
-            // `Visibility` before it is propagated (#214).
+            // PVS, sky visibility / portal activation, flares and model LODs read propagated
+            // camera / entity transforms and feed `Visibility` before it is propagated (#214, #365).
             .add_systems(
                 PostUpdate,
                 (
                     pvs_visibility_system,
+                    sky::sync_sky_visibility_and_portal_system
+                        .after(pvs_visibility_system)
+                        .after(occlusion::update_world_view_occlusion_system),
                     flares::update_flares_system,
                     // Skips models the PVS pass just hid.
                     gamemodels::update_model_lods_system.after(pvs_visibility_system),
@@ -337,6 +340,8 @@ impl Plugin for EtRenderPlugin {
                         .after(fog::update_underwater_system),
                     pipeline_warmup::spawn_map_pipeline_warmup_system
                         .after(visual_lab::sync_visual_lab_materials_system)
+                        .after(visual_lab::underwater::sync_underwater_lens_ripple_system)
+                        .after(occlusion::update_world_view_occlusion_system)
                         .before(VisibilitySystems::VisibilityPropagate),
                     visual_lab::update_foliage_sway_system.after(pvs_visibility_system),
                     visual_lab::update_water_waves_system.after(pvs_visibility_system),
