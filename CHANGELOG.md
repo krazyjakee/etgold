@@ -3,6 +3,25 @@
 All notable changes to **ETGold** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [0.1.1]
+
+### Added
+
+- Optional Splatterladder HD textures in first-run setup, with install, enable, disable, and remove controls under Graphics.
+- Opt-in Visual Lab controls for variable refresh rate pacing, object motion vectors, and smoother sub-frame animation.
+
+### Changed
+
+- Improved combat particles, decals, dynamic lighting, and weather effects.
+- Improved HUD scaling, input hints, command map and compass readability, and the loading screen.
+- Reduced CPU and GPU work during gameplay and map loading.
+
+### Fixed
+
+- Corrected tank gun and spectator weapon rendering, model lighting, mine flags, and streetlamp coronas.
+- Improved recent-server persistence, local weapon audio, and scroll-wheel jump handling.
+- Hardened server cvar handling, packet and asset parsing, PK3 checksums, and updater downloads.
+
 ## [0.1.0] — Pre-v1.0 Release Candidate
 
 ### Added

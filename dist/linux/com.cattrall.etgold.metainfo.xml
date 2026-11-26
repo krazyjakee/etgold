@@ -35,6 +35,11 @@
     <content_attribute id="social-chat">intense</content_attribute>
   </content_rating>
   <releases>
+    <release version="0.1.1" date="2026-11-26">
+      <description>
+        <p>Optional Splatterladder HD textures, Visual Lab frame pacing and animation updates, and improvements to rendering, input, and menus.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-11-25">
       <description>
         <p>Initial pre-v1.0 release with seamless in-app onboarding, Protocol 84 multiplayer, hybrid PBR lighting, visual presets, spatial audio, and native desktop integration.</p>
