@@ -2570,6 +2570,7 @@ impl Q3DeformedSurface {
         positions: &mut Vec<glam::Vec3>,
         normals: &mut Vec<glam::Vec3>,
     ) -> bool {
+        let time_sec = if time_sec.is_finite() { time_sec } else { 0.0 };
         positions.clear();
         positions.extend_from_slice(&self.et_positions);
         let mut wrote_normals = false;
@@ -2734,6 +2735,22 @@ impl Q3ModelDeform {
     }
 }
 
+/// Wrap period (seconds) for CPU `deformVertexes` clocks (`1 hour`, matching Bevy's
+/// `elapsed_secs_wrapped` so common rational shader frequencies wrap seamlessly while preserving
+/// sub-millisecond `f32` precision on long matches, #376).
+const DEFORM_CLOCK_WRAP_SECS: f64 = 3600.0;
+
+/// Converts an `f64` elapsed render clock into a finite, precision-preserving `f32` clock for
+/// CPU `deformVertexes` evaluation (`#376`).
+#[inline]
+#[must_use]
+pub fn deform_clock_secs(elapsed_sec: f64) -> f32 {
+    if !elapsed_sec.is_finite() || elapsed_sec < 0.0 {
+        return 0.0;
+    }
+    elapsed_sec.rem_euclid(DEFORM_CLOCK_WRAP_SECS) as f32
+}
+
 /// Reusable scratch buffers and dirty-check state for [`update_q3_deforms_system`].
 #[derive(Default)]
 pub struct Q3DeformScratch {
@@ -2788,10 +2805,10 @@ pub fn update_q3_deforms_system(
     mut visible_model_meshes: Local<HashSet<AssetId<Mesh>>>,
     model_deforms: Option<ResMut<super::material::Q3MaterialAnimations>>,
 ) {
+    let time_sec = deform_clock_secs(time.elapsed_secs_f64());
     if let Some(mut registry) = model_deforms
         && !registry.model_deforms.is_empty()
     {
-        let time_sec = time.elapsed_secs();
         visible_model_meshes.clear();
         for (entity, mesh3d, view_vis, inh_vis, no_auto_aabb) in &added_model_meshes {
             let mesh_id = mesh3d.0.id();
@@ -2859,7 +2876,6 @@ pub fn update_q3_deforms_system(
         return;
     }
     let scratch = &mut *scratch;
-    let time_sec = time.elapsed_secs();
     let cam_tf = camera_query.iter().next();
     let world_view = cam_tf.map(EtViewAxes::from_bevy);
 
@@ -7917,5 +7933,55 @@ mod world_parity_tests {
             .draw_foliage = 1.0;
         app.update();
         assert!(app.world().get::<Mesh3d>(batch).is_some());
+    }
+
+    #[test]
+    fn deform_clock_is_frame_rate_independent_and_drift_free() {
+        let surface = Q3DeformedSurface {
+            deforms: vec![DeformVertexes::Wave {
+                div: 100.0,
+                wave: etgold_shader::WaveForm {
+                    func: etgold_shader::WaveFunc::Sin,
+                    base: 0.0,
+                    amplitude: 4.0,
+                    phase: 0.25,
+                    freq: 0.5,
+                },
+            }],
+            et_positions: vec![glam::Vec3::new(0.0, 0.0, 0.0)],
+            et_normals: vec![glam::Vec3::Z],
+            uvs: vec![glam::Vec2::ZERO],
+            quads: Vec::new(),
+        };
+
+        // Accumulating 1.0 s at 60 / 240 / 360 FPS yields identical deform displacement.
+        let eval_after_1s = |fps: u32| -> [f32; 3] {
+            let mut t = 0.0_f64;
+            let dt = 1.0 / f64::from(fps);
+            for _ in 0..fps {
+                t += dt;
+            }
+            surface.evaluate(deform_clock_secs(t), None).0[0]
+        };
+        let p60 = Vec3::from_array(eval_after_1s(60));
+        let p240 = Vec3::from_array(eval_after_1s(240));
+        let p360 = Vec3::from_array(eval_after_1s(360));
+        assert!((p60 - p240).length() < 1e-4, "{p60:?} vs {p240:?}");
+        assert!((p60 - p360).length() < 1e-4, "{p60:?} vs {p360:?}");
+
+        // After 100 hours (360_000 s), `deform_clock_secs` wraps cleanly and preserves
+        // sub-millisecond phase resolution instead of stalling on f32 ULP quantization.
+        let t_long = 360_000.0_f64 + 0.125;
+        let t_next = t_long + (1.0 / 360.0);
+        let c0 = deform_clock_secs(t_long);
+        let c1 = deform_clock_secs(t_next);
+        assert!((c1 - c0 - (1.0 / 360.0)).abs() < 1e-5, "{c0} -> {c1}");
+
+        // Non-finite and negative clocks degrade safely to finite rest evaluation.
+        assert_eq!(deform_clock_secs(f64::NAN), 0.0);
+        assert_eq!(deform_clock_secs(f64::INFINITY), 0.0);
+        assert_eq!(deform_clock_secs(-10.0), 0.0);
+        let nan_pos = surface.evaluate(f32::NAN, None).0[0];
+        assert!(Vec3::from_array(nan_pos).is_finite());
     }
 }

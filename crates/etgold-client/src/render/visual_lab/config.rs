@@ -77,6 +77,12 @@ pub const VISUAL_LAB_CVARS: &[(&str, &str)] = &[
     ("r_expMoodPreset", "map"),
     // #316 Hardware ray-traced GI & shadows feasibility gate
     ("r_expRayTracing", "0"),
+    // #374 VRR (G-Sync / FreeSync) smart frame pacing & low-latency cap
+    ("r_expVrr", "0"),
+    // #375 True per-object motion vectors & velocity-aware TAA / motion blur
+    ("r_expMotionVectors", "0"),
+    // #376 Frame-rate-independent smooth VFX, viewmodel & character sub-frame animations
+    ("r_expSmoothAnimations", "0"),
 ];
 
 /// Experimental anti-aliasing override mode (`r_expAaMode`, `#198`).
@@ -321,6 +327,13 @@ pub struct VisualLabConfig {
     pub mood_preset: VisualLabMoodPreset,
     /// `#316`: Hardware ray-tracing feasibility gate (auto-bypasses when unsupported / unavailable).
     pub ray_tracing: bool,
+    /// `#374`: VRR (G-Sync / FreeSync) smart frame pacing & low-latency cap (`r_expVrr`).
+    pub vrr: bool,
+    /// `#375`: True per-object motion vectors & velocity-aware TAA / motion blur (`r_expMotionVectors`).
+    pub motion_vectors: bool,
+    /// `#376`: Frame-rate-independent smooth VFX, viewmodel & character sub-frame animations
+    /// (`r_expSmoothAnimations`).
+    pub smooth_animations: bool,
 }
 
 impl Default for VisualLabConfig {
@@ -363,6 +376,9 @@ impl Default for VisualLabConfig {
             tinted_glass_shadows: false,
             mood_preset: VisualLabMoodPreset::Map,
             ray_tracing: false,
+            vrr: false,
+            motion_vectors: false,
+            smooth_animations: false,
         }
     }
 }
@@ -515,6 +531,15 @@ impl VisualLabConfig {
         if let Some(v) = reg.get_bool("r_expRayTracing") {
             cfg.ray_tracing = v;
         }
+        if let Some(v) = reg.get_bool("r_expVrr") {
+            cfg.vrr = v;
+        }
+        if let Some(v) = reg.get_bool("r_expMotionVectors") {
+            cfg.motion_vectors = v;
+        }
+        if let Some(v) = reg.get_bool("r_expSmoothAnimations") {
+            cfg.smooth_animations = v;
+        }
         cfg
     }
 
@@ -594,6 +619,9 @@ impl VisualLabConfig {
             tinted_glass_shadows: self.tinted_glass_shadows,
             mood_preset: self.mood_preset,
             ray_tracing: self.ray_tracing,
+            vrr: self.vrr,
+            motion_vectors: self.motion_vectors,
+            smooth_animations: self.smooth_animations,
         }
     }
 
@@ -632,6 +660,9 @@ impl VisualLabConfig {
             + usize::from(self.tinted_glass_shadows)
             + usize::from(self.mood_preset != VisualLabMoodPreset::Map)
             + usize::from(self.ray_tracing)
+            + usize::from(self.vrr)
+            + usize::from(self.motion_vectors)
+            + usize::from(self.smooth_animations)
     }
 }
 
@@ -675,6 +706,9 @@ pub struct EffectiveVisualLab {
     pub tinted_glass_shadows: bool,
     pub mood_preset: VisualLabMoodPreset,
     pub ray_tracing: bool,
+    pub vrr: bool,
+    pub motion_vectors: bool,
+    pub smooth_animations: bool,
 }
 
 /// Cached per-frame resolved [`EffectiveVisualLab`] resource (`#337`), refreshed only when

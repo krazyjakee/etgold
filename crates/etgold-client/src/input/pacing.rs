@@ -11,22 +11,284 @@
 //! frames and the CPU wait is skipped (see [`limiter_msec`]). While a demo video is captured the
 //! capture owns the clock; the limiter only naps through its held-back steps.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bevy::ecs::system::SystemParam;
 use bevy::platform::time::Instant;
 use bevy::prelude::*;
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::time::{TimeSystems, TimeUpdateStrategy};
-use bevy::window::{Monitor, PresentMode, PrimaryWindow, WindowOccluded};
+use bevy::window::{
+    Monitor, MonitorSelection, OnMonitor, PresentMode, PrimaryMonitor, PrimaryWindow,
+    VideoModeSelection, WindowMode, WindowOccluded, WindowPosition,
+};
 
 use crate::demo_play::VideoCapture;
+use crate::render::bsp_loader::LoadedMapAssets;
+use crate::render::presets::{RenderSettings, VisualPreset};
+use crate::render::visual_lab::{
+    CachedEffectiveVisualLab, VisualLabConfig, VisualLabRuntimeAssets, VrrBypassReason,
+    VrrTelemetry,
+};
 use crate::ui::{ConsoleState, CvarStore, UiScreen};
 
 /// `com_maxfpsMinimized -1`: 10 fps while minimized.
 const DEFAULT_MINIMIZED_MSEC: u32 = 100;
 /// Sleep until this close to the target, then spin for sub-millisecond accuracy.
 const SPIN_MARGIN: Duration = Duration::from_micros(250);
+/// Headroom below the active monitor's refresh rate (Hz) to stay inside the VRR window
+/// without hitting VSync queue back-pressure (`#374`).
+const VRR_HEADROOM_HZ: u32 = 3;
+/// Displays at or below this refresh rate bypass the automatic VRR cap (`#374`).
+const VRR_MIN_REFRESH_HZ: u32 = 60;
+/// Lower clamp on the computed VRR target FPS (`#374`).
+const VRR_MIN_TARGET_FPS: u32 = 57;
+/// Upper clamp on the computed VRR target FPS (`#374`).
+const VRR_MAX_TARGET_FPS: u32 = 1000;
+
+/// Rounds monitor refresh rate from millihertz to whole Hz (`0` when missing or zero).
+#[must_use]
+pub fn refresh_hz_from_millihertz(refresh_millihertz: Option<u32>) -> u32 {
+    refresh_millihertz
+        .filter(|&mhz| mhz > 0)
+        .map_or(0, |mhz| mhz.saturating_add(500) / 1000)
+}
+
+/// Computes the automatic VRR low-latency render FPS ceiling (`refresh_hz - 3`) and bypass
+/// reason (`#374`).
+///
+/// - When `!vrr_enabled`: returns `(None, VrrBypassReason::Disabled)`.
+/// - When `r_maxfps > 0`: returns `(None, VrrBypassReason::ExplicitMaxFps)` so the user's
+///   explicit render cap takes precedence.
+/// - When monitor refresh metadata is missing or zero: returns
+///   `(None, VrrBypassReason::NoMonitorMetadata)`.
+/// - When the active display refreshes at `<= 60 Hz`: returns
+///   `(None, VrrBypassReason::LowRefreshRate)`.
+/// - Otherwise returns `(Some((refresh_hz - 3).clamp(57, 1000)), VrrBypassReason::Disabled)`.
+#[must_use]
+pub fn vrr_target_fps(
+    refresh_millihertz: Option<u32>,
+    r_maxfps: i32,
+    vrr_enabled: bool,
+) -> (Option<u32>, VrrBypassReason) {
+    if !vrr_enabled {
+        return (None, VrrBypassReason::Disabled);
+    }
+    if r_maxfps > 0 {
+        return (None, VrrBypassReason::ExplicitMaxFps);
+    }
+    let Some(mhz) = refresh_millihertz.filter(|&m| m > 0) else {
+        return (None, VrrBypassReason::NoMonitorMetadata);
+    };
+    let refresh_hz = mhz.saturating_add(500) / 1000;
+    if refresh_hz <= VRR_MIN_REFRESH_HZ {
+        return (None, VrrBypassReason::LowRefreshRate);
+    }
+    let target = refresh_hz
+        .saturating_sub(VRR_HEADROOM_HZ)
+        .clamp(VRR_MIN_TARGET_FPS, VRR_MAX_TARGET_FPS);
+    (Some(target), VrrBypassReason::Disabled)
+}
+
+/// Target swapchain `(PresentMode, desired_maximum_frame_latency)` for `r_swapInterval` and
+/// effective Visual Lab VRR state (`#374`).
+///
+/// When `vrr_enabled` is `true`, pairs VRR pacing with tearing-free swapchain presentation
+/// (`AutoVsync` when `r_swapInterval == 0`, preserving explicit `1` -> `Fifo` and `-1` ->
+/// `AutoVsync`) and a 1-frame GPU queue (`Some(NonZeroU32::new(1))`). When `false`, restores
+/// standard `present_mode_for_swap_interval` and Bevy's default latency (`None`).
+#[must_use]
+pub fn swapchain_settings_for(
+    swap_interval: i32,
+    vrr_enabled: bool,
+) -> (PresentMode, Option<NonZeroU32>) {
+    if vrr_enabled {
+        let mode = match swap_interval {
+            v if v > 0 => PresentMode::Fifo,
+            _ => PresentMode::AutoVsync,
+        };
+        (mode, NonZeroU32::new(1))
+    } else {
+        (present_mode_for_swap_interval(swap_interval), None)
+    }
+}
+
+/// Monitor geometry and refresh metadata snapshot used to match the active window's display
+/// across multi-monitor layouts (`#374`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorSnapshot {
+    /// Monitor ECS entity.
+    pub entity: Entity,
+    /// Top-left position in physical desktop pixels.
+    pub position: IVec2,
+    /// Physical resolution in pixels.
+    pub size: UVec2,
+    /// Reported refresh rate in millihertz, if available.
+    pub refresh_millihertz: Option<u32>,
+    /// Whether this monitor carries [`PrimaryMonitor`].
+    pub is_primary: bool,
+}
+
+fn select_monitor_snapshot(
+    selection: MonitorSelection,
+    monitors: &[MonitorSnapshot],
+) -> Option<&MonitorSnapshot> {
+    match selection {
+        MonitorSelection::Entity(entity) => monitors.iter().find(|m| m.entity == entity),
+        MonitorSelection::Primary => monitors.iter().find(|m| m.is_primary),
+        MonitorSelection::Index(index) => {
+            let ordered = crate::ui::video::order_monitors(
+                monitors
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (i, m.position, m.is_primary))
+                    .collect(),
+            );
+            ordered.get(index).and_then(|&i| monitors.get(i))
+        }
+        MonitorSelection::Current => None,
+    }
+}
+
+fn monitor_contains_point(m: &MonitorSnapshot, pt: IVec2) -> bool {
+    if m.size.x == 0 || m.size.y == 0 {
+        return false;
+    }
+    let px = i64::from(pt.x);
+    let py = i64::from(pt.y);
+    let x0 = i64::from(m.position.x);
+    let y0 = i64::from(m.position.y);
+    px >= x0 && px < x0 + i64::from(m.size.x) && py >= y0 && py < y0 + i64::from(m.size.y)
+}
+
+fn monitor_overlap_area(pos: IVec2, size: UVec2, m: &MonitorSnapshot) -> u64 {
+    if size.x == 0 || size.y == 0 || m.size.x == 0 || m.size.y == 0 {
+        return 0;
+    }
+    let x0 = i64::from(pos.x).max(i64::from(m.position.x));
+    let y0 = i64::from(pos.y).max(i64::from(m.position.y));
+    let x1 = (i64::from(pos.x) + i64::from(size.x))
+        .min(i64::from(m.position.x) + i64::from(m.size.x));
+    let y1 = (i64::from(pos.y) + i64::from(size.y))
+        .min(i64::from(m.position.y) + i64::from(m.size.y));
+    if x1 > x0 && y1 > y0 {
+        (x1 - x0) as u64 * (y1 - y0) as u64
+    } else {
+        0
+    }
+}
+
+/// Resolves the refresh rate (in millihertz) of the monitor the primary `window` currently
+/// resides on (`#374`).
+///
+/// Priority:
+/// 1. Explicit exclusive-fullscreen video mode refresh rate
+///    (`WindowMode::Fullscreen(_, VideoModeSelection::Specific(vm))`).
+/// 2. Explicit [`MonitorSelection`] from [`Window::mode`] (`Fullscreen` / `BorderlessFullscreen`).
+/// 3. Physical desktop rect match of `WindowPosition::At(pos)` (window center, largest overlap,
+///    then top-left origin) against `Monitor::physical_position` + `Monitor::physical_size`.
+/// 4. Explicit `WindowPosition::Centered(sel)` monitor selection.
+/// 5. Bevy's live [`OnMonitor`] relationship (covers Wayland and `WindowPosition::Automatic`).
+/// 6. [`PrimaryMonitor`] fallback, and finally single-monitor fallback when only one monitor
+///    exists.
+#[must_use]
+pub fn resolve_active_monitor_refresh_millihertz(
+    window: Option<&Window>,
+    on_monitor: Option<Entity>,
+    monitors: &[MonitorSnapshot],
+) -> Option<u32> {
+    if let Some(win) = window {
+        match win.mode {
+            WindowMode::Fullscreen(sel, VideoModeSelection::Specific(vm)) => {
+                if vm.refresh_rate_millihertz > 0 {
+                    return Some(vm.refresh_rate_millihertz);
+                }
+                if let Some(m) = select_monitor_snapshot(sel, monitors) {
+                    return m.refresh_millihertz.filter(|&r| r > 0);
+                }
+            }
+            WindowMode::Fullscreen(sel, _) | WindowMode::BorderlessFullscreen(sel) => {
+                if let Some(m) = select_monitor_snapshot(sel, monitors) {
+                    return m.refresh_millihertz.filter(|&r| r > 0);
+                }
+            }
+            WindowMode::Windowed => {}
+        }
+
+        match win.position {
+            WindowPosition::At(pos) => {
+                let win_size = UVec2::new(win.physical_width(), win.physical_height());
+                let center = IVec2::new(
+                    pos.x.saturating_add((win_size.x / 2) as i32),
+                    pos.y.saturating_add((win_size.y / 2) as i32),
+                );
+                if let Some(m) = monitors.iter().find(|m| monitor_contains_point(m, center)) {
+                    return m.refresh_millihertz.filter(|&r| r > 0);
+                }
+                if let Some(m) = monitors
+                    .iter()
+                    .filter_map(|m| {
+                        let area = monitor_overlap_area(pos, win_size, m);
+                        (area > 0).then_some((m, area))
+                    })
+                    .max_by_key(|&(_, area)| area)
+                    .map(|(m, _)| m)
+                {
+                    return m.refresh_millihertz.filter(|&r| r > 0);
+                }
+                if let Some(m) = monitors.iter().find(|m| monitor_contains_point(m, pos)) {
+                    return m.refresh_millihertz.filter(|&r| r > 0);
+                }
+            }
+            WindowPosition::Centered(sel) => {
+                if let Some(m) = select_monitor_snapshot(sel, monitors) {
+                    return m.refresh_millihertz.filter(|&r| r > 0);
+                }
+            }
+            WindowPosition::Automatic => {}
+        }
+
+        if let Some(mon_entity) = on_monitor
+            && let Some(m) = monitors.iter().find(|m| m.entity == mon_entity)
+        {
+            return m.refresh_millihertz.filter(|&r| r > 0);
+        }
+    }
+
+    if let Some(m) = monitors.iter().find(|m| m.is_primary) {
+        return m.refresh_millihertz.filter(|&r| r > 0);
+    }
+    if monitors.len() == 1 {
+        return monitors[0].refresh_millihertz.filter(|&r| r > 0);
+    }
+    None
+}
+
+fn active_monitor_refresh_millihertz(
+    primary: Option<(&Window, Option<&OnMonitor>)>,
+    monitors: &Query<'_, '_, (Entity, &Monitor, Has<PrimaryMonitor>)>,
+    buf: &mut Vec<MonitorSnapshot>,
+) -> Option<u32> {
+    buf.clear();
+    buf.extend(
+        monitors
+            .iter()
+            .map(|(entity, m, is_primary)| MonitorSnapshot {
+                entity,
+                position: m.physical_position,
+                size: m.physical_size(),
+                refresh_millihertz: m.refresh_rate_millihertz,
+                is_primary,
+            }),
+    );
+    resolve_active_monitor_refresh_millihertz(
+        primary.map(|(w, _)| w),
+        primary.and_then(|(_, om)| om.map(|o| o.0)),
+        buf,
+    )
+}
 
 /// Fixed simulation / `usercmd` tick interval in milliseconds for `com_maxfps` (`1000 / com_maxfps`,
 /// at least `1 ms`).
@@ -51,7 +313,7 @@ const DEFAULT_UNFOCUSED_RENDER_FPS: u64 = 60;
 ///
 /// Uses `r_maxfps` for the render loop (decoupled from `com_maxfps` physics/usercmd ticks),
 /// `com_maxfpsUnfocused` when unfocused, and `com_maxfpsMinimized` when minimized/occluded.
-/// When VSync is enabled and the fastest monitor refreshes at or slower than the target cap,
+/// When VSync is enabled and the active monitor refreshes at or slower than the target cap,
 /// returns `0` so the swapchain paces directly without a competing CPU sleep.
 #[must_use]
 pub fn render_target_interval_us(
@@ -63,7 +325,38 @@ pub fn render_target_interval_us(
     present_mode: PresentMode,
     refresh_millihertz: Option<u32>,
 ) -> u64 {
+    render_target_interval_us_with_vrr(
+        r_maxfps,
+        maxfps_unfocused,
+        maxfps_minimized,
+        focused,
+        minimized,
+        present_mode,
+        refresh_millihertz,
+        false,
+    )
+}
+
+/// VRR-aware target render frame interval in microseconds (`#374`).
+///
+/// When focused, not minimized, `r_maxfps == 0`, and [`vrr_target_fps`] returns `Some(vrr_fps)`,
+/// paces to `1_000_000 / vrr_fps` and keeps that CPU wait active even under VSync present modes
+/// (`AutoVsync` / `Fifo` / `FifoRelaxed`) because `refresh_hz - 3` intentionally sits just below
+/// the VSync ceiling to eliminate VSync queue back-pressure.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn render_target_interval_us_with_vrr(
+    r_maxfps: i32,
+    maxfps_unfocused: i32,
+    maxfps_minimized: i32,
+    focused: bool,
+    minimized: bool,
+    present_mode: PresentMode,
+    refresh_millihertz: Option<u32>,
+    vrr_enabled: bool,
+) -> u64 {
     let us_for_fps = |fps: i32| 1_000_000u64 / u64::from(fps.clamp(1, 2000) as u32);
+    let mut vrr_paced = false;
     let mut target_us = if minimized {
         match maxfps_minimized {
             v if v < 0 => u64::from(DEFAULT_MINIMIZED_MSEC) * 1000,
@@ -96,11 +389,15 @@ pub fn render_target_interval_us(
         }
     } else if r_maxfps > 0 {
         us_for_fps(r_maxfps)
+    } else if let (Some(vrr_fps), _) = vrr_target_fps(refresh_millihertz, r_maxfps, vrr_enabled) {
+        vrr_paced = true;
+        1_000_000u64 / u64::from(vrr_fps)
     } else {
         0
     };
 
-    if target_us > 0
+    if !vrr_paced
+        && target_us > 0
         && let Some(mhz) = refresh_millihertz.filter(|&m| m > 0)
         && is_vsync(present_mode)
     {
@@ -320,34 +617,133 @@ impl Plugin for FramePacingPlugin {
     }
 }
 
-/// Applies `r_swapInterval` to the primary window's present mode.
+/// Optional Visual Lab resources needed to resolve `EffectiveVisualLab::vrr` cleanly across
+/// both full client runs and minimal unit-test apps (`#374`).
+#[derive(SystemParam)]
+struct VisualLabVrrParams<'w> {
+    cached_eff: Option<Res<'w, CachedEffectiveVisualLab>>,
+    visual_lab: Option<Res<'w, VisualLabConfig>>,
+    render_settings: Option<Res<'w, RenderSettings>>,
+    loaded_map: Option<Res<'w, LoadedMapAssets>>,
+}
+
+impl VisualLabVrrParams<'_> {
+    fn is_absent(&self) -> bool {
+        self.cached_eff.is_none() && self.visual_lab.is_none()
+    }
+
+    fn effective_vrr(&self) -> bool {
+        if let (Some(cfg), Some(settings), Some(map)) = (
+            self.visual_lab.as_deref(),
+            self.render_settings.as_deref(),
+            self.loaded_map.as_deref(),
+        ) {
+            return CachedEffectiveVisualLab::resolve(
+                self.cached_eff.as_deref(),
+                cfg,
+                settings,
+                map,
+            )
+            .vrr;
+        }
+        if let Some(cached) = self.cached_eff.as_deref() {
+            return cached.0.vrr;
+        }
+        if let Some(cfg) = self.visual_lab.as_deref() {
+            let preset = self
+                .render_settings
+                .as_deref()
+                .map_or(VisualPreset::Enhanced, |s| s.preset);
+            let map_name = self
+                .loaded_map
+                .as_deref()
+                .and_then(|m| m.map_name.as_deref());
+            return cfg.effective(preset, map_name).vrr;
+        }
+        false
+    }
+}
+
+/// Applies `r_swapInterval` and Visual Lab VRR swapchain presentation / frame-queue latency to
+/// the primary window, and publishes live [`VrrTelemetry`] into [`VisualLabRuntimeAssets`]
+/// (`#374`).
+///
+/// Diffs `Window::present_mode`, `Window::desired_maximum_frame_latency`, and
+/// `VisualLabRuntimeAssets::vrr_status` before mutating so steady frames incur zero swapchain
+/// reconfigure or ECS change-detection churn.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn apply_swap_interval_system(
     cvars: Option<Res<CvarStore>>,
-    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    vrr_params: VisualLabVrrParams<'_>,
+    mut windows: Query<(&mut Window, Option<&OnMonitor>), With<PrimaryWindow>>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
+    mut runtime: Option<ResMut<VisualLabRuntimeAssets>>,
+    mut monitor_buf: Local<Vec<MonitorSnapshot>>,
     mut synced: Local<bool>,
 ) {
-    let Some(cvars) = cvars else {
-        return;
-    };
-    if *synced && !cvars.is_changed() {
+    if cvars.is_none() && vrr_params.is_absent() {
         return;
     }
-    let Ok(mut window) = windows.single_mut() else {
+    let Ok((mut window, on_monitor)) = windows.single_mut() else {
         return;
     };
-    let swap_interval = cvars.0.get_i32("r_swapInterval").unwrap_or(0);
-    let mode = present_mode_for_swap_interval(swap_interval);
+    let swap_interval = cvar_i32(cvars.as_deref(), "r_swapInterval", 0);
+    let r_maxfps = cvar_i32(cvars.as_deref(), "r_maxfps", 0);
+    let eff_vrr = vrr_params.effective_vrr();
+    let (target_mode, target_latency) = swapchain_settings_for(swap_interval, eff_vrr);
+
+    // Read via shared `Deref` first so steady frames never call `DerefMut` on `Window`.
+    let cur_mode = window.present_mode;
+    let cur_latency = window.desired_maximum_frame_latency;
     if !std::mem::replace(&mut *synced, true) {
         // The window is created with its startup present mode (`main.rs`); one line here
         // makes a startup reconfigure visible in the log.
         info!(
-            present_mode = ?window.present_mode,
-            swap_interval, "Window present mode at startup"
+            present_mode = ?cur_mode,
+            desired_maximum_frame_latency = ?cur_latency,
+            swap_interval,
+            vrr = eff_vrr,
+            "Window present mode at startup"
         );
     }
-    if window.present_mode != mode {
-        info!(from = ?window.present_mode, to = ?mode, swap_interval, "Changing present mode");
-        window.present_mode = mode;
+    if cur_mode != target_mode {
+        info!(
+            from = ?cur_mode,
+            to = ?target_mode,
+            swap_interval,
+            vrr = eff_vrr,
+            "Changing present mode"
+        );
+        window.present_mode = target_mode;
+    }
+    if cur_latency != target_latency {
+        info!(
+            from = ?cur_latency,
+            to = ?target_latency,
+            vrr = eff_vrr,
+            "Changing desired maximum frame latency"
+        );
+        window.desired_maximum_frame_latency = target_latency;
+    }
+
+    if let Some(mut runtime) = runtime {
+        let win_ref: &Window = &window;
+        let refresh_millihertz = active_monitor_refresh_millihertz(
+            Some((win_ref, on_monitor)),
+            &monitors,
+            &mut monitor_buf,
+        );
+        let (target_fps, bypass_reason) = vrr_target_fps(refresh_millihertz, r_maxfps, eff_vrr);
+        let next_telemetry = VrrTelemetry {
+            active: target_fps.is_some(),
+            refresh_hz: refresh_hz_from_millihertz(refresh_millihertz),
+            target_fps: target_fps.unwrap_or(0),
+            present_mode: target_mode,
+            bypass_reason,
+        };
+        if runtime.vrr_status != next_telemetry {
+            runtime.vrr_status = next_telemetry;
+        }
     }
 }
 
@@ -470,33 +866,32 @@ fn record_pace_result(
 }
 
 /// Computes the pacing request for the current frame without sleeping.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn build_pace_request(
     real_time: &Time<Real>,
     cvars: Option<&CvarStore>,
+    vrr_enabled: bool,
     screen: Option<&State<UiScreen>>,
     video: Option<&VideoCapture>,
-    windows: &Query<'_, '_, &Window, With<PrimaryWindow>>,
-    monitors: &Query<'_, '_, &Monitor>,
+    windows: &Query<'_, '_, (&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
+    monitors: &Query<'_, '_, (Entity, &Monitor, Has<PrimaryMonitor>)>,
+    monitor_buf: &mut Vec<MonitorSnapshot>,
     pacer: &FramePacer,
 ) -> Option<RenderPaceRequest> {
     if let Some(video) = video.filter(|v| v.recording()) {
         return Some(RenderPaceRequest::VideoStall(video.stall()));
     }
     let origin = real_time.first_update()?;
-    let (focused, zero_size) = windows.single().map_or((true, false), |w| {
+    let primary = windows.single().ok();
+    let (focused, zero_size) = primary.map_or((true, false), |(w, _)| {
         (
             w.focused,
             w.physical_width() == 0 || w.physical_height() == 0,
         )
     });
-    let present_mode = windows
-        .single()
-        .map_or(PresentMode::AutoNoVsync, |w| w.present_mode);
-    let refresh_millihertz = monitors
-        .iter()
-        .filter_map(|m| m.refresh_rate_millihertz)
-        .max();
-    let target_us = render_target_interval_us(
+    let present_mode = primary.map_or(PresentMode::AutoNoVsync, |(w, _)| w.present_mode);
+    let refresh_millihertz = active_monitor_refresh_millihertz(primary, monitors, monitor_buf);
+    let target_us = render_target_interval_us_with_vrr(
         cvar_i32(cvars, "r_maxfps", 0),
         cvar_i32(cvars, "com_maxfpsUnfocused", -1),
         cvar_i32(cvars, "com_maxfpsMinimized", -1),
@@ -504,6 +899,7 @@ fn build_pace_request(
         pacer.minimized || zero_size,
         present_mode,
         refresh_millihertz,
+        vrr_enabled,
     );
     let in_game = screen.is_none_or(|s| *s.get() == UiScreen::InGame);
     let spin_margin = if focused && !pacer.minimized && !zero_size && in_game {
@@ -547,14 +943,16 @@ fn apply_render_pace_system(
 }
 
 /// `Last`: records this frame's pacing parameters without blocking extraction or rendering.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn prepare_render_pace_system(
     real_time: Res<Time<Real>>,
     cvars: Option<Res<CvarStore>>,
+    vrr_params: VisualLabVrrParams<'_>,
     screen: Option<Res<State<UiScreen>>>,
     video: Option<Res<VideoCapture>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    monitors: Query<&Monitor>,
+    windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
+    mut monitor_buf: Local<Vec<MonitorSnapshot>>,
     mut occluded: MessageReader<WindowOccluded>,
     mut pacer: ResMut<FramePacer>,
     bridge: Res<RenderPaceBridge>,
@@ -565,10 +963,12 @@ fn prepare_render_pace_system(
     let request = build_pace_request(
         &real_time,
         cvars.as_deref(),
+        vrr_params.effective_vrr(),
         screen.as_deref(),
         video.as_deref(),
         &windows,
         &monitors,
+        &mut monitor_buf,
         &pacer,
     );
     let mut state = bridge
@@ -618,14 +1018,16 @@ fn render_frame_limiter_system(bridge: Res<RenderPaceBridge>) {
 
 /// `Last` fallback for headless apps without [`RenderApp`]: sleeps / spins until the next
 /// whole-msec frame boundary and pins the next frame's [`Time<Real>`] to the release instant.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn frame_limiter_system(
     real_time: Res<Time<Real>>,
     cvars: Option<Res<CvarStore>>,
+    vrr_params: VisualLabVrrParams<'_>,
     screen: Option<Res<State<UiScreen>>>,
     video: Option<Res<VideoCapture>>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    monitors: Query<&Monitor>,
+    windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
+    mut monitor_buf: Local<Vec<MonitorSnapshot>>,
     mut occluded: MessageReader<WindowOccluded>,
     mut strategy: ResMut<TimeUpdateStrategy>,
     mut pacer: ResMut<FramePacer>,
@@ -637,10 +1039,12 @@ fn frame_limiter_system(
     let Some(request) = build_pace_request(
         &real_time,
         cvars.as_deref(),
+        vrr_params.effective_vrr(),
         screen.as_deref(),
         video.as_deref(),
         &windows,
         &monitors,
+        &mut monitor_buf,
         &pacer,
     ) else {
         return;
@@ -838,5 +1242,427 @@ mod tests {
             render_target_interval_us(0, -1, -1, false, true, PresentMode::AutoNoVsync, None),
             100_000
         );
+    }
+
+    #[test]
+    fn vrr_target_fps_computes_headroom_and_bypass_reasons() {
+        assert_eq!(
+            vrr_target_fps(Some(144_000), 0, true),
+            (Some(141), VrrBypassReason::Disabled)
+        );
+        assert_eq!(
+            vrr_target_fps(Some(143_856), 0, true),
+            (Some(141), VrrBypassReason::Disabled)
+        );
+        assert_eq!(
+            vrr_target_fps(Some(165_000), 0, true),
+            (Some(162), VrrBypassReason::Disabled)
+        );
+        assert_eq!(
+            vrr_target_fps(Some(240_000), 0, true),
+            (Some(237), VrrBypassReason::Disabled)
+        );
+        assert_eq!(
+            vrr_target_fps(Some(360_000), 0, true),
+            (Some(357), VrrBypassReason::Disabled)
+        );
+        // 60 Hz and lower displays bypass cleanly without imposing an unintended cap.
+        assert_eq!(
+            vrr_target_fps(Some(60_000), 0, true),
+            (None, VrrBypassReason::LowRefreshRate)
+        );
+        assert_eq!(
+            vrr_target_fps(Some(59_940), 0, true),
+            (None, VrrBypassReason::LowRefreshRate)
+        );
+        // Missing or zero monitor refresh metadata bypasses cleanly (headless / Xwayland).
+        assert_eq!(
+            vrr_target_fps(None, 0, true),
+            (None, VrrBypassReason::NoMonitorMetadata)
+        );
+        assert_eq!(
+            vrr_target_fps(Some(0), 0, true),
+            (None, VrrBypassReason::NoMonitorMetadata)
+        );
+        // Explicit `r_maxfps > 0` takes precedence over the automatic VRR cap.
+        assert_eq!(
+            vrr_target_fps(Some(240_000), 125, true),
+            (None, VrrBypassReason::ExplicitMaxFps)
+        );
+        // Disabled VRR returns `Disabled`.
+        assert_eq!(
+            vrr_target_fps(Some(144_000), 0, false),
+            (None, VrrBypassReason::Disabled)
+        );
+    }
+
+    #[test]
+    fn vrr_render_interval_is_not_zeroed_by_vsync() {
+        // 144 Hz -> 141 FPS (~7092 us), preserved under AutoVsync, Fifo, and FifoRelaxed.
+        for mode in [
+            PresentMode::AutoVsync,
+            PresentMode::Fifo,
+            PresentMode::FifoRelaxed,
+        ] {
+            assert_eq!(
+                render_target_interval_us_with_vrr(
+                    0,
+                    -1,
+                    -1,
+                    true,
+                    false,
+                    mode,
+                    Some(144_000),
+                    true,
+                ),
+                1_000_000 / 141
+            );
+        }
+        assert_eq!(
+            render_target_interval_us_with_vrr(
+                0,
+                -1,
+                -1,
+                true,
+                false,
+                PresentMode::AutoVsync,
+                Some(240_000),
+                true,
+            ),
+            1_000_000 / 237
+        );
+        // Disabled VRR or 60 Hz display stays uncapped (0 us) when `r_maxfps == 0`.
+        assert_eq!(
+            render_target_interval_us_with_vrr(
+                0,
+                -1,
+                -1,
+                true,
+                false,
+                PresentMode::AutoVsync,
+                Some(144_000),
+                false,
+            ),
+            0
+        );
+        assert_eq!(
+            render_target_interval_us_with_vrr(
+                0,
+                -1,
+                -1,
+                true,
+                false,
+                PresentMode::AutoVsync,
+                Some(60_000),
+                true,
+            ),
+            0
+        );
+        // Explicit `r_maxfps > 0` takes precedence over VRR cap.
+        assert_eq!(
+            render_target_interval_us_with_vrr(
+                125,
+                -1,
+                -1,
+                true,
+                false,
+                PresentMode::AutoVsync,
+                Some(240_000),
+                true,
+            ),
+            8_000
+        );
+        // Unfocused / minimized caps and physics `tick_interval_msec` remain untouched.
+        assert_eq!(
+            render_target_interval_us_with_vrr(
+                0,
+                -1,
+                -1,
+                false,
+                false,
+                PresentMode::AutoVsync,
+                Some(144_000),
+                true,
+            ),
+            16_666
+        );
+        assert_eq!(
+            render_target_interval_us_with_vrr(
+                0,
+                -1,
+                -1,
+                false,
+                true,
+                PresentMode::AutoVsync,
+                Some(144_000),
+                true,
+            ),
+            100_000
+        );
+        assert_eq!(tick_interval_msec(125), 8);
+    }
+
+    #[test]
+    fn active_monitor_resolution_tracks_window_across_multimonitor_layout() {
+        let mut world = World::new();
+        let primary_entity = world.spawn_empty().id();
+        let secondary_entity = world.spawn_empty().id();
+        let monitors = [
+            MonitorSnapshot {
+                entity: primary_entity,
+                position: IVec2::new(0, 0),
+                size: UVec2::new(1920, 1080),
+                refresh_millihertz: Some(240_000),
+                is_primary: true,
+            },
+            MonitorSnapshot {
+                entity: secondary_entity,
+                position: IVec2::new(1920, 0),
+                size: UVec2::new(2560, 1440),
+                refresh_millihertz: Some(144_000),
+                is_primary: false,
+            },
+        ];
+
+        // Window residing on the 144 Hz secondary monitor resolves 144 Hz, not 240 Hz primary.
+        let mut win = Window::default();
+        win.resolution.set_physical_resolution(1280, 720);
+        win.position = WindowPosition::At(IVec2::new(2100, 120));
+        assert_eq!(
+            resolve_active_monitor_refresh_millihertz(Some(&win), None, &monitors),
+            Some(144_000)
+        );
+
+        // Moving back onto the 240 Hz primary resolves 240 Hz.
+        win.position = WindowPosition::At(IVec2::new(100, 80));
+        assert_eq!(
+            resolve_active_monitor_refresh_millihertz(Some(&win), None, &monitors),
+            Some(240_000)
+        );
+
+        // Borderless fullscreen on an explicit monitor entity resolves that monitor's rate.
+        win.mode = WindowMode::BorderlessFullscreen(MonitorSelection::Entity(secondary_entity));
+        win.position = WindowPosition::Automatic;
+        assert_eq!(
+            resolve_active_monitor_refresh_millihertz(Some(&win), None, &monitors),
+            Some(144_000)
+        );
+
+        // Exclusive fullscreen with an explicit video mode uses the video mode's refresh rate.
+        let vm_120 = bevy::window::VideoMode {
+            physical_size: UVec2::new(1920, 1080),
+            bit_depth: 32,
+            refresh_rate_millihertz: 120_000,
+        };
+        win.mode = WindowMode::Fullscreen(
+            MonitorSelection::Entity(primary_entity),
+            VideoModeSelection::Specific(vm_120),
+        );
+        assert_eq!(
+            resolve_active_monitor_refresh_millihertz(Some(&win), None, &monitors),
+            Some(120_000)
+        );
+
+        // Wayland / Automatic position falls back to `OnMonitor`, then `PrimaryMonitor`.
+        win.mode = WindowMode::Windowed;
+        win.position = WindowPosition::Automatic;
+        assert_eq!(
+            resolve_active_monitor_refresh_millihertz(
+                Some(&win),
+                Some(secondary_entity),
+                &monitors,
+            ),
+            Some(144_000)
+        );
+        assert_eq!(
+            resolve_active_monitor_refresh_millihertz(Some(&win), None, &monitors),
+            Some(240_000)
+        );
+
+        // Single-monitor fallback when monitor positions/sizes are unavailable.
+        let single = [MonitorSnapshot {
+            entity: secondary_entity,
+            position: IVec2::ZERO,
+            size: UVec2::ZERO,
+            refresh_millihertz: Some(165_000),
+            is_primary: false,
+        }];
+        assert_eq!(
+            resolve_active_monitor_refresh_millihertz(Some(&win), None, &single),
+            Some(165_000)
+        );
+    }
+
+    #[test]
+    fn vrr_swapchain_diff_only_and_restores_defaults_on_disable_or_classic() {
+        #[derive(Resource, Default)]
+        struct ChangeCounts {
+            window: usize,
+            runtime: usize,
+        }
+
+        fn record_changes(
+            windows: Query<Ref<Window>, With<PrimaryWindow>>,
+            runtime: Res<VisualLabRuntimeAssets>,
+            mut counts: ResMut<ChangeCounts>,
+        ) {
+            counts.window += windows.iter().filter(|w| w.is_changed()).count();
+            if runtime.is_changed() {
+                counts.runtime += 1;
+            }
+        }
+
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        let _ = store
+            .0
+            .register("r_swapInterval", "0", etgold_cvar::CvarFlags::ARCHIVE);
+        let _ = store
+            .0
+            .register("r_maxfps", "0", etgold_cvar::CvarFlags::ARCHIVE);
+        app.insert_resource(store)
+            .insert_resource(VisualLabConfig::default())
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .insert_resource(LoadedMapAssets {
+                map_name: Some("maps/oasis.bsp".to_owned()),
+                ..Default::default()
+            })
+            .init_resource::<CachedEffectiveVisualLab>()
+            .init_resource::<VisualLabRuntimeAssets>()
+            .init_resource::<ChangeCounts>()
+            .add_systems(
+                Update,
+                crate::render::visual_lab::refresh_effective_visual_lab_system,
+            )
+            .add_systems(
+                PostUpdate,
+                (apply_swap_interval_system, record_changes).chain(),
+            );
+
+        // Primary 240 Hz monitor + secondary 144 Hz monitor where the window lives.
+        app.world_mut().spawn((
+            Monitor {
+                name: Some("Primary240".to_owned()),
+                physical_width: 1920,
+                physical_height: 1080,
+                physical_position: IVec2::new(0, 0),
+                refresh_rate_millihertz: Some(240_000),
+                scale_factor: 1.0,
+                video_modes: Vec::new(),
+            },
+            PrimaryMonitor,
+        ));
+        app.world_mut().spawn(Monitor {
+            name: Some("Secondary144".to_owned()),
+            physical_width: 2560,
+            physical_height: 1440,
+            physical_position: IVec2::new(1920, 0),
+            refresh_rate_millihertz: Some(144_000),
+            scale_factor: 1.0,
+            video_modes: Vec::new(),
+        });
+
+        let mut initial_win = Window {
+            present_mode: PresentMode::AutoNoVsync,
+            position: WindowPosition::At(IVec2::new(2040, 100)),
+            ..Default::default()
+        };
+        initial_win.resolution.set_physical_resolution(1280, 720);
+        let win = app.world_mut().spawn((initial_win, PrimaryWindow)).id();
+
+        // Startup frame (VRR off): window keeps AutoNoVsync / None, telemetry records 144 Hz off.
+        app.update();
+        let w = app.world().get::<Window>(win).unwrap();
+        assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
+        assert_eq!(w.desired_maximum_frame_latency, None);
+        assert_eq!(
+            app.world().resource::<VisualLabRuntimeAssets>().vrr_status,
+            VrrTelemetry {
+                active: false,
+                refresh_hz: 144,
+                target_fps: 0,
+                present_mode: PresentMode::AutoNoVsync,
+                bypass_reason: VrrBypassReason::Disabled,
+            }
+        );
+
+        // Steady frames must incur zero Window or VisualLabRuntimeAssets mutation.
+        *app.world_mut().resource_mut::<ChangeCounts>() = ChangeCounts::default();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<ChangeCounts>().window, 0);
+        assert_eq!(app.world().resource::<ChangeCounts>().runtime, 0);
+
+        // Enable Visual Lab VRR -> switches to AutoVsync + max latency 1 + 141 FPS telemetry.
+        {
+            let mut cfg = app.world_mut().resource_mut::<VisualLabConfig>();
+            cfg.enabled = true;
+            cfg.vrr = true;
+        }
+        app.update();
+        let w = app.world().get::<Window>(win).unwrap();
+        assert_eq!(w.present_mode, PresentMode::AutoVsync);
+        assert_eq!(w.desired_maximum_frame_latency, NonZeroU32::new(1));
+        assert_eq!(app.world().resource::<ChangeCounts>().window, 1);
+        assert_eq!(app.world().resource::<ChangeCounts>().runtime, 1);
+        assert_eq!(
+            app.world().resource::<VisualLabRuntimeAssets>().vrr_status,
+            VrrTelemetry {
+                active: true,
+                refresh_hz: 144,
+                target_fps: 141,
+                present_mode: PresentMode::AutoVsync,
+                bypass_reason: VrrBypassReason::Disabled,
+            }
+        );
+
+        // Steady frames while VRR is active: zero Window or RuntimeAssets churn.
+        *app.world_mut().resource_mut::<ChangeCounts>() = ChangeCounts::default();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<ChangeCounts>().window, 0);
+        assert_eq!(app.world().resource::<ChangeCounts>().runtime, 0);
+
+        // Classic preset bypasses VRR and restores default swapchain latency & present mode.
+        app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Classic;
+        app.update();
+        let w = app.world().get::<Window>(win).unwrap();
+        assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
+        assert_eq!(w.desired_maximum_frame_latency, None);
+        assert!(!app.world().resource::<VisualLabRuntimeAssets>().vrr_status.active);
+
+        // Return to Enhanced, then opt out current map via `r_expDisabledMaps` -> bypassed cleanly.
+        app.world_mut().resource_mut::<RenderSettings>().preset = VisualPreset::Enhanced;
+        app.update();
+        assert_eq!(
+            app.world().get::<Window>(win).unwrap().desired_maximum_frame_latency,
+            NonZeroU32::new(1)
+        );
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .disabled_maps = "oasis".to_owned();
+        app.update();
+        let w = app.world().get::<Window>(win).unwrap();
+        assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
+        assert_eq!(w.desired_maximum_frame_latency, None);
+
+        // Clear disabled_maps, then turn `r_expVrr` off -> restores defaults cleanly.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .disabled_maps
+            .clear();
+        app.update();
+        assert_eq!(
+            app.world().get::<Window>(win).unwrap().present_mode,
+            PresentMode::AutoVsync
+        );
+        app.world_mut().resource_mut::<VisualLabConfig>().vrr = false;
+        app.update();
+        let w = app.world().get::<Window>(win).unwrap();
+        assert_eq!(w.present_mode, PresentMode::AutoNoVsync);
+        assert_eq!(w.desired_maximum_frame_latency, None);
+        assert!(!app.world().resource::<VisualLabRuntimeAssets>().vrr_status.active);
     }
 }

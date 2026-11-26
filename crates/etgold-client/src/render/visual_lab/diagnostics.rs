@@ -230,6 +230,36 @@ impl ReloadOnlySnapshot {
     }
 }
 
+/// Live VRR smart frame pacing telemetry (`#374`) reported by `input::pacing` and surfaced in
+/// the Visual Lab diagnostics panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VrrBypassReason {
+    /// VRR smart cap is disabled or not evaluated yet.
+    #[default]
+    Disabled,
+    /// Monitor refresh rate metadata is unavailable (headless / Xwayland / virtual display).
+    NoMonitorMetadata,
+    /// Active monitor refreshes at `<= 60 Hz`, so no VRR headroom cap is imposed.
+    LowRefreshRate,
+    /// Explicit `r_maxfps > 0` user cap takes precedence over the automatic `refresh_hz - 3` cap.
+    ExplicitMaxFps,
+}
+
+/// Compact `Copy` snapshot of live VRR pacing state (`#374`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VrrTelemetry {
+    /// Whether the automatic VRR low-latency cap is currently active.
+    pub active: bool,
+    /// Detected refresh rate of the window's active monitor in Hz (`0` when unknown).
+    pub refresh_hz: u32,
+    /// Effective VRR render FPS ceiling (`0` when bypassed / uncapped).
+    pub target_fps: u32,
+    /// Active swapchain present mode applied to the primary window.
+    pub present_mode: bevy::window::PresentMode,
+    /// Bypass reason when [`Self::active`] is `false`.
+    pub bypass_reason: VrrBypassReason,
+}
+
 /// Map traits and live counts the per-feature notes depend on.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct FeatureNoteInputs {
@@ -267,6 +297,7 @@ pub struct FeatureNoteInputs {
     pub tinted_glass_surfaces: usize,
     pub tinted_glass_cookies: usize,
     pub rt_supported: bool,
+    pub vrr_status: VrrTelemetry,
     pub loaded_with: Option<ReloadOnlySnapshot>,
 }
 
@@ -878,6 +909,74 @@ pub fn compute_feature_notes(
             }
         },
     );
+    push(
+        cfg.vrr,
+        "VRR Smart Frame Pacing",
+        "r_expVrr",
+        &|| {
+            let v = inp.vrr_status;
+            if v.active {
+                (
+                    Active,
+                    format!(
+                        "{} Hz display -> {} FPS low-latency cap ({:?}, max latency 1)",
+                        v.refresh_hz, v.target_fps, v.present_mode
+                    ),
+                )
+            } else {
+                match v.bypass_reason {
+                    VrrBypassReason::ExplicitMaxFps => (
+                        Active,
+                        format!(
+                            "Present mode {:?} (explicit r_maxfps overrides auto VRR cap)",
+                            v.present_mode
+                        ),
+                    ),
+                    VrrBypassReason::LowRefreshRate => (
+                        Bypassed,
+                        format!(
+                            "Bypassed: active display is {} Hz (<= 60 Hz)",
+                            v.refresh_hz
+                        ),
+                    ),
+                    VrrBypassReason::NoMonitorMetadata | VrrBypassReason::Disabled => (
+                        Bypassed,
+                        "Bypassed: active monitor refresh metadata unavailable".to_owned(),
+                    ),
+                }
+            }
+        },
+    );
+    push(
+        cfg.motion_vectors,
+        "Per-Object Motion Vectors",
+        "r_expMotionVectors",
+        &|| {
+            let blur = if eff.motion_blur > 0.001 {
+                format!(" + motion blur {:.2}", eff.motion_blur)
+            } else {
+                String::new()
+            };
+            (
+                Active,
+                format!(
+                    "MotionVectorPrepass active with teleport/cut history resets{blur}"
+                ),
+            )
+        },
+    );
+    push(
+        cfg.smooth_animations,
+        "Smooth Sub-Frame Animations",
+        "r_expSmoothAnimations",
+        &|| {
+            (
+                Active,
+                "Continuous sub-frame viewmodel, near-field character, shader & VFX timing"
+                    .to_owned(),
+            )
+        },
+    );
     out
 }
 
@@ -1132,6 +1231,7 @@ pub fn update_visual_lab_diagnostics_system(
         tinted_glass_surfaces: runtime.tinted_glass_surfaces,
         tinted_glass_cookies: runtime.tinted_glass_cookies,
         rt_supported: runtime.rt_supported,
+        vrr_status: runtime.vrr_status,
         loaded_with: tracker.loaded_with,
     };
     let key = (inputs, config.last_changed());

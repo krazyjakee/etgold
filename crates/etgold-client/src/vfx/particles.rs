@@ -3366,7 +3366,7 @@ pub fn tick_ephemeral_vfx(
     mut pooled_bursts: Query<(&PooledBurstEffect, &mut Visibility), Without<EphemeralVfx>>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
 ) {
-    let dt = time.delta_secs();
+    let dt = crate::vfx::sanitize_nonneg_dt(time.delta_secs());
     let now_secs = time.elapsed_secs_f64();
     for (entity, mut vfx) in &mut query {
         vfx.remaining_sec -= dt;
@@ -3413,8 +3413,10 @@ pub fn tick_tracers(
         Option<&mut Visibility>,
     )>,
 ) {
-    let dt = time.delta_secs();
-    if dt <= 0.0 {
+    let raw_dt = time.delta_secs();
+    let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
+    let sim_dt = crate::vfx::clamp_visual_dt(raw_dt);
+    if lifetime_dt <= 0.0 {
         return;
     }
     for (mut transform, flight, pooled, vis) in &mut query {
@@ -3422,7 +3424,7 @@ pub fn tick_tracers(
             if !pooled.active {
                 continue;
             }
-            pooled.remaining_sec -= dt;
+            pooled.remaining_sec -= lifetime_dt;
             if pooled.remaining_sec <= 0.0 {
                 pooled.active = false;
                 if let Some(mut vis) = vis {
@@ -3431,8 +3433,8 @@ pub fn tick_tracers(
                 continue;
             }
         }
-        if flight.velocity != Vec3::ZERO {
-            transform.translation += flight.velocity * dt;
+        if flight.velocity != Vec3::ZERO && sim_dt > 0.0 {
+            transform.translation += flight.velocity * sim_dt;
         }
     }
 }
@@ -3456,14 +3458,16 @@ pub fn tick_shell_casings(
     children: Query<&Children>,
     mut spawners: Query<&mut EffectSpawner>,
 ) {
-    let dt = time.delta_secs();
+    let raw_dt = time.delta_secs();
+    let lifetime_dt = crate::vfx::sanitize_nonneg_dt(raw_dt);
+    let dt = crate::vfx::clamp_visual_dt(raw_dt);
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
     for (entity, mut transform, mut phys, debris, world_bounce, gib, pooled_shell) in &mut query {
         if let Some((mut pooled, mut vfx, mut vis)) = pooled_shell {
             if !pooled.active {
                 continue;
             }
-            vfx.remaining_sec -= dt;
+            vfx.remaining_sec -= lifetime_dt;
             if vfx.remaining_sec <= 0.0 {
                 pooled.active = false;
                 vis.set_if_neq(Visibility::Hidden);
@@ -3471,6 +3475,9 @@ pub fn tick_shell_casings(
                 phys.angular_velocity = Vec3::ZERO;
                 continue;
             }
+        }
+        if dt <= 0.0 {
+            continue;
         }
         // A fragment that used up its bounces rests where it landed until it expires.
         if (world_bounce
@@ -3481,8 +3488,11 @@ pub fn tick_shell_casings(
         {
             continue;
         }
+        // Exact constant-acceleration midpoint step (`x + v*dt - 0.5*g*dt^2`) so ballistic arcs
+        // are frame-rate-independent across 60 / 125 / 144 / 240 / 360+ FPS (#376).
+        let prev_vel = phys.velocity;
         phys.velocity.y -= 640.0 * dt;
-        let next_pos = transform.translation + phys.velocity * dt;
+        let next_pos = transform.translation + (prev_vel + phys.velocity) * (0.5 * dt);
         if let Some(mut bounce) = world_bounce
             && bounce.bounces_remaining > 0
             && let Some(clip) = clip
@@ -3552,9 +3562,9 @@ pub fn tick_shell_casings(
         }
         transform.translation = next_pos;
         let spin = phys.angular_velocity * dt;
-        transform.rotate_x(spin.x);
-        transform.rotate_y(spin.y);
-        transform.rotate_z(spin.z);
+        if spin.length_squared() > 1e-12 && spin.is_finite() {
+            transform.rotation = (transform.rotation * Quat::from_scaled_axis(spin)).normalize();
+        }
     }
 }
 
@@ -3598,12 +3608,27 @@ pub fn tick_underwater_bubbles_system(
     mut spawn_accum: Local<f32>,
     mut rng_seq: Local<u32>,
 ) {
-    let dt = time.delta_secs();
-    let t = time.elapsed_secs();
-    for (mut tf, b) in &mut bubbles {
-        tf.translation.y += b.rise_speed * dt;
-        tf.translation.x += (t * 3.1 + b.wobble_phase).sin() * 6.0 * dt;
-        tf.translation.z += (t * 2.7 + b.wobble_phase).cos() * 6.0 * dt;
+    const BUBBLE_SPAWN_INTERVAL_SEC: f32 = 0.14;
+    const MAX_UNDERWATER_BUBBLES: usize = 24;
+
+    let dt = crate::vfx::clamp_visual_dt(time.delta_secs());
+    let t_f64 = time.elapsed_secs_f64();
+    let phase_x = if t_f64.is_finite() {
+        (t_f64 * 3.1).rem_euclid(std::f64::consts::TAU) as f32
+    } else {
+        0.0
+    };
+    let phase_z = if t_f64.is_finite() {
+        (t_f64 * 2.7).rem_euclid(std::f64::consts::TAU) as f32
+    } else {
+        0.0
+    };
+    if dt > 0.0 {
+        for (mut tf, b) in &mut bubbles {
+            tf.translation.y += b.rise_speed * dt;
+            tf.translation.x += (phase_x + b.wobble_phase).sin() * 6.0 * dt;
+            tf.translation.z += (phase_z + b.wobble_phase).cos() * 6.0 * dt;
+        }
     }
 
     let underwater = fog_state.as_deref().is_some_and(|f| f.underwater);
@@ -3624,37 +3649,42 @@ pub fn tick_underwater_bubbles_system(
     let (Some(presets), Some(cam_tf)) = (presets.as_deref(), cameras.iter().next()) else {
         return;
     };
-    if bubbles.iter().count() >= 24 {
+    let active_bubbles = bubbles.iter().count();
+    let remaining_slots = MAX_UNDERWATER_BUBBLES.saturating_sub(active_bubbles);
+    if remaining_slots == 0 {
         return;
     }
 
-    *spawn_accum += dt;
-    if *spawn_accum < 0.14 {
-        return;
+    let to_spawn = crate::vfx::advance_spawn_accumulator(
+        &mut spawn_accum,
+        dt,
+        BUBBLE_SPAWN_INTERVAL_SEC,
+        remaining_slots.min(4) as u32,
+    );
+    for _ in 0..to_spawn {
+        *rng_seq = rng_seq.wrapping_add(1);
+        let h1 = ((*rng_seq as f32 * 12.9898).sin() * 43_758.547)
+            .fract()
+            .abs();
+        let h2 = ((*rng_seq as f32 * 78.233).sin() * 23_421.63).fract().abs();
+        let offset = Vec3::new((h1 - 0.5) * 90.0, -28.0, (h2 - 0.5) * 90.0);
+        let pos = cam_tf.translation() + *cam_tf.forward() * 48.0 + offset;
+        let scale = 0.45 + h1 * 0.75;
+        commands.spawn((
+            Mesh3d(presets.bubble_mesh.clone()),
+            MeshMaterial3d(presets.bubble_material.clone()),
+            Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+            NotShadowCaster,
+            NotShadowReceiver,
+            UnderwaterBubble {
+                rise_speed: 22.0 + h2 * 18.0,
+                wobble_phase: h1 * std::f32::consts::TAU,
+            },
+            EphemeralVfx {
+                remaining_sec: 1.6 + h2 * 0.9,
+            },
+        ));
     }
-    *spawn_accum = 0.0;
-    *rng_seq = rng_seq.wrapping_add(1);
-    let h1 = ((*rng_seq as f32 * 12.9898).sin() * 43_758.547)
-        .fract()
-        .abs();
-    let h2 = ((*rng_seq as f32 * 78.233).sin() * 23_421.63).fract().abs();
-    let offset = Vec3::new((h1 - 0.5) * 90.0, -28.0, (h2 - 0.5) * 90.0);
-    let pos = cam_tf.translation() + *cam_tf.forward() * 48.0 + offset;
-    let scale = 0.45 + h1 * 0.75;
-    commands.spawn((
-        Mesh3d(presets.bubble_mesh.clone()),
-        MeshMaterial3d(presets.bubble_material.clone()),
-        Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
-        NotShadowCaster,
-        NotShadowReceiver,
-        UnderwaterBubble {
-            rise_speed: 22.0 + h2 * 18.0,
-            wobble_phase: h1 * std::f32::consts::TAU,
-        },
-        EphemeralVfx {
-            remaining_sec: 1.6 + h2 * 0.9,
-        },
-    ));
 }
 
 #[cfg(test)]
@@ -4977,5 +5007,79 @@ mod tests {
             before, after,
             "empty SpawnVfxEvent frames must not dereference ResMut<VfxEffectPresets>"
         );
+    }
+
+    #[test]
+    fn shell_casing_ballistics_are_frame_rate_independent_across_60_240_360_fps() {
+        let simulate = |fps: u32| -> (Vec3, Vec3, Quat) {
+            let mut app = App::new();
+            app.add_message::<SpawnDecalEvent>()
+                .init_resource::<Time>()
+                .add_systems(Update, tick_shell_casings);
+            let shell = app
+                .world_mut()
+                .spawn((
+                    Transform::from_translation(Vec3::new(0.0, 200.0, 0.0)),
+                    ShellCasingPhysics {
+                        velocity: Vec3::new(80.0, 140.0, -45.0),
+                        angular_velocity: Vec3::new(6.0, 10.0, -4.0),
+                    },
+                ))
+                .id();
+            let step = std::time::Duration::from_secs_f64(1.0 / f64::from(fps));
+            for _ in 0..fps {
+                app.world_mut().resource_mut::<Time>().advance_by(step);
+                app.update();
+            }
+            let tf = *app.world().get::<Transform>(shell).unwrap();
+            let vel = app.world().get::<ShellCasingPhysics>(shell).unwrap().velocity;
+            (tf.translation, vel, tf.rotation)
+        };
+
+        let (p60, v60, r60) = simulate(60);
+        let (p240, v240, r240) = simulate(240);
+        let (p360, v360, r360) = simulate(360);
+
+        // Exact closed-form kinematics after 1.0 s: y = 200 + 140*1 - 0.5*640*1^2 = 20.0.
+        for (p, v, r) in [(p60, v60, r60), (p240, v240, r240), (p360, v360, r360)] {
+            assert!((p.y - 20.0).abs() < 1e-2, "ballistic y={}", p.y);
+            assert!((p - p60).length() < 1e-2, "pos diverged: {p:?} vs {p60:?}");
+            assert!((v - v60).length() < 1e-2, "vel diverged: {v:?} vs {v60:?}");
+            assert!(
+                r.angle_between(r60) < 1e-2,
+                "spin diverged: {} rad",
+                r.angle_between(r60)
+            );
+        }
+
+        // Huge single-frame hitch (5 s) is clamped to MAX_VISUAL_DT_SEC (0.1 s) for motion.
+        let mut hitch_app = App::new();
+        hitch_app
+            .add_message::<SpawnDecalEvent>()
+            .init_resource::<Time>()
+            .add_systems(Update, tick_shell_casings);
+        let shell = hitch_app
+            .world_mut()
+            .spawn((
+                Transform::from_translation(Vec3::new(0.0, 200.0, 0.0)),
+                ShellCasingPhysics {
+                    velocity: Vec3::ZERO,
+                    angular_velocity: Vec3::ZERO,
+                },
+            ))
+            .id();
+        hitch_app
+            .world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs(5));
+        hitch_app.update();
+        let hitch_y = hitch_app
+            .world()
+            .get::<Transform>(shell)
+            .unwrap()
+            .translation
+            .y;
+        // 0.1 s drop from rest: 200 - 0.5 * 640 * 0.01 = 196.8 (not -7800).
+        assert!((hitch_y - 196.8).abs() < 1e-2, "hitch y={hitch_y}");
     }
 }

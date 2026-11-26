@@ -55,7 +55,7 @@ pub use contact_shadows::{
 pub use diagnostics::{
     FRAME_DELTA_MIN_SAMPLES, FRAME_DELTA_SETTLE_FRAMES, FeatureNoteInputs, FeatureStatus,
     FrameTimeDelta, IblProbeMode, ReloadOnlySnapshot, VisualLabDiagnostics, VisualLabFeatureNote,
-    compute_feature_notes, update_visual_lab_diagnostics_system,
+    VrrBypassReason, VrrTelemetry, compute_feature_notes, update_visual_lab_diagnostics_system,
 };
 pub use foliage::{VisualLabFoliageSway, update_foliage_sway_system};
 pub use lights::{

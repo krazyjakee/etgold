@@ -346,6 +346,74 @@ pub fn order_monitors<T: Copy>(mut monitors: Vec<(T, IVec2, bool)>) -> Vec<T> {
     monitors.into_iter().map(|(t, _, _)| t).collect()
 }
 
+/// Resolves the [`order_monitors`] display index containing a window's physical rectangle
+/// (window center first, then largest overlap, then top-left origin).
+#[must_use]
+pub fn monitor_index_for_rect(
+    pos: IVec2,
+    size: UVec2,
+    monitors: &[(IVec2, UVec2, bool)],
+) -> Option<usize> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let ordered = order_monitors(
+        monitors
+            .iter()
+            .enumerate()
+            .map(|(i, &(m_pos, _, primary))| (i, m_pos, primary))
+            .collect(),
+    );
+    let contains = |m_pos: IVec2, m_size: UVec2, pt: IVec2| -> bool {
+        if m_size.x == 0 || m_size.y == 0 {
+            return false;
+        }
+        let px = i64::from(pt.x);
+        let py = i64::from(pt.y);
+        let x0 = i64::from(m_pos.x);
+        let y0 = i64::from(m_pos.y);
+        px >= x0 && px < x0 + i64::from(m_size.x) && py >= y0 && py < y0 + i64::from(m_size.y)
+    };
+    let center = IVec2::new(
+        pos.x.saturating_add((size.x / 2) as i32),
+        pos.y.saturating_add((size.y / 2) as i32),
+    );
+    if let Some(idx) = ordered.iter().position(|&orig| {
+        let (m_pos, m_size, _) = monitors[orig];
+        contains(m_pos, m_size, center)
+    }) {
+        return Some(idx);
+    }
+    if size.x > 0 && size.y > 0 {
+        let mut best: Option<(usize, u64)> = None;
+        for (ordered_idx, &orig) in ordered.iter().enumerate() {
+            let (m_pos, m_size, _) = monitors[orig];
+            if m_size.x == 0 || m_size.y == 0 {
+                continue;
+            }
+            let x0 = i64::from(pos.x).max(i64::from(m_pos.x));
+            let y0 = i64::from(pos.y).max(i64::from(m_pos.y));
+            let x1 = (i64::from(pos.x) + i64::from(size.x))
+                .min(i64::from(m_pos.x) + i64::from(m_size.x));
+            let y1 = (i64::from(pos.y) + i64::from(size.y))
+                .min(i64::from(m_pos.y) + i64::from(m_size.y));
+            if x1 > x0 && y1 > y0 {
+                let area = (x1 - x0) as u64 * (y1 - y0) as u64;
+                if best.is_none_or(|(_, best_area)| area > best_area) {
+                    best = Some((ordered_idx, area));
+                }
+            }
+        }
+        if let Some((idx, _)) = best {
+            return Some(idx);
+        }
+    }
+    ordered.iter().position(|&orig| {
+        let (m_pos, m_size, _) = monitors[orig];
+        contains(m_pos, m_size, pos)
+    })
+}
+
 /// An unconfirmed display change.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingConfirm {
@@ -578,8 +646,10 @@ pub fn apply_video_settings_system(
         scale = settings.scale,
         "vid_restart: applying display mode"
     );
-    // Only touch fields that differ: any write marks the window changed and unchanged
-    // values would still cost a swapchain / render-target reconfigure.
+    // Only touch display-geometry fields that differ: any write marks the window changed and
+    // unchanged values would still cost a swapchain / render-target reconfigure. Swapchain
+    // presentation (`present_mode`, `desired_maximum_frame_latency`) is owned by
+    // `input::pacing::apply_swap_interval_system` so `vid_restart` never fights VRR (#374).
     if window.mode != plan.mode {
         window.mode = plan.mode;
     }
@@ -609,6 +679,7 @@ pub fn apply_video_settings_system(
 pub fn track_window_location_system(
     mut moved: MessageReader<WindowMoved>,
     windows: Query<&Window, With<PrimaryWindow>>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
     mut cvars: ResMut<CvarStore>,
 ) {
     let Some(ev) = moved.read().last() else {
@@ -620,8 +691,18 @@ pub fn track_window_location_system(
     if window.mode != WindowMode::Windowed || !window.decorations {
         return;
     }
-    let (monitor, _, _) =
+    let (saved_monitor, _, _) =
         parse_window_location(cvars.0.get_str("r_windowLocation").unwrap_or_default());
+    let monitor_rects: Vec<(IVec2, UVec2, bool)> = monitors
+        .iter()
+        .map(|(_, m, primary)| (m.physical_position, m.physical_size(), primary))
+        .collect();
+    let monitor = monitor_index_for_rect(
+        ev.position,
+        UVec2::new(window.physical_width(), window.physical_height()),
+        &monitor_rects,
+    )
+    .unwrap_or(saved_monitor);
     let value = format!(
         "{monitor},{},{}",
         ev.position.x.max(0),
@@ -1075,5 +1156,54 @@ mod tests {
         assert_eq!(app.world().resource::<WindowChanges>().0, 1);
         let window = app.world().get::<Window>(win).unwrap();
         assert_eq!(window.resolution.scale_factor_override(), None);
+    }
+
+    #[test]
+    fn monitor_index_and_vid_restart_preserve_vrr_swapchain_state() {
+        let monitors = [
+            (IVec2::new(1920, 0), UVec2::new(2560, 1440), false),
+            (IVec2::new(0, 0), UVec2::new(1920, 1080), true),
+        ];
+        // `order_monitors` puts primary (index 0) first, secondary at index 1.
+        assert_eq!(
+            monitor_index_for_rect(IVec2::new(100, 100), UVec2::new(1280, 720), &monitors),
+            Some(0)
+        );
+        assert_eq!(
+            monitor_index_for_rect(IVec2::new(2100, 100), UVec2::new(1280, 720), &monitors),
+            Some(1)
+        );
+
+        let mut app = App::new();
+        let mut store = CvarStore::default();
+        register_video_cvars(&mut store.0);
+        store.0.set("r_scale", "1.25").unwrap();
+        app.insert_resource(store)
+            .insert_resource(VideoState {
+                startup_done: true,
+                restart_requested: true,
+                monitor_wait_frames: 120,
+                ..Default::default()
+            })
+            .add_message::<VidRestartEvent>()
+            .add_systems(Update, apply_video_settings_system);
+
+        let latency = std::num::NonZeroU32::new(1);
+        let win = app
+            .world_mut()
+            .spawn((
+                Window {
+                    present_mode: bevy::window::PresentMode::AutoVsync,
+                    desired_maximum_frame_latency: latency,
+                    ..Default::default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        app.update();
+
+        let window = app.world().get::<Window>(win).unwrap();
+        assert_eq!(window.present_mode, bevy::window::PresentMode::AutoVsync);
+        assert_eq!(window.desired_maximum_frame_latency, latency);
     }
 }

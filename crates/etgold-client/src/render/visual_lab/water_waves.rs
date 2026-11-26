@@ -319,8 +319,8 @@ pub struct VisualLabWaterWaves {
     pub edge_damping: Vec<f32>,
     /// Whether the mesh currently holds displaced wave vertices/normals.
     pub displaced: bool,
-    /// Elapsed simulation time of the last GPU mesh upload (`f32::NEG_INFINITY` when unuploaded).
-    pub last_update_time: f32,
+    /// Elapsed simulation time of the last GPU mesh upload (`f64::NEG_INFINITY` when unuploaded).
+    pub last_update_time: f64,
     /// Mesh-space rest bounds `(min, max)`.
     pub rest_bounds: (Vec3, Vec3),
 }
@@ -487,7 +487,7 @@ impl VisualLabWaterWaves {
             rest_normals: normals.to_vec(),
             edge_damping,
             displaced: false,
-            last_update_time: f32::NEG_INFINITY,
+            last_update_time: f64::NEG_INFINITY,
             rest_bounds,
         })
     }
@@ -517,6 +517,23 @@ impl VisualLabWaterWaves {
     }
 }
 
+/// Returns the minimum upload interval (seconds) for a visible water batch at squared camera
+/// distance `min_eye_d2`. When Visual Lab `r_expSmoothAnimations` is enabled, the 60 Hz
+/// near-field throttle is lifted (`0.0`) so 144–360+ Hz displays get continuous sub-frame waves,
+/// while distant batches beyond [`WATER_WAVES_FAR_DISTANCE`] keep the 30 Hz budget (`#376`).
+#[inline]
+#[must_use]
+pub fn water_wave_update_interval(min_eye_d2: f32, smooth_animations: bool) -> f64 {
+    let far_d2 = WATER_WAVES_FAR_DISTANCE * WATER_WAVES_FAR_DISTANCE;
+    if min_eye_d2 > far_d2 {
+        f64::from(WATER_WAVES_FAR_UPDATE_INTERVAL)
+    } else if smooth_animations {
+        0.0
+    } else {
+        f64::from(WATER_WAVES_NEAR_UPDATE_INTERVAL)
+    }
+}
+
 /// Evaluates the multi-octave Gerstner/sinusoidal wave displacement and synchronized analytical
 /// surface normal in Bevy Y-up space for a rest vertex at `(x, z)` at `time_sec`.
 #[inline]
@@ -525,6 +542,21 @@ pub fn evaluate_water_wave(
     x: f32,
     z: f32,
     time_sec: f32,
+    damping: f32,
+    rest_normal: Vec3,
+) -> (Vec3, Vec3) {
+    evaluate_water_wave_f64(x, z, f64::from(time_sec), damping, rest_normal)
+}
+
+/// Full-precision `f64` clock version of [`evaluate_water_wave`]: wraps each octave's temporal
+/// phase modulo `TAU` in `f64` before `sin_cos` so long matches never suffer `f32` wave drift
+/// (`#376`).
+#[inline]
+#[must_use]
+pub fn evaluate_water_wave_f64(
+    x: f32,
+    z: f32,
+    time_sec: f64,
     damping: f32,
     rest_normal: Vec3,
 ) -> (Vec3, Vec3) {
@@ -551,7 +583,8 @@ pub fn evaluate_water_wave(
     for &(dir_x, dir_z, freq, speed, amp, chop) in &OCTAVES {
         let kx = dir_x * freq;
         let kz = dir_z * freq;
-        let phase = kx * x + kz * z + speed * t;
+        let time_phase = (f64::from(speed) * t).rem_euclid(std::f64::consts::TAU) as f32;
+        let phase = kx * x + kz * z + time_phase;
         let (s, c) = phase.sin_cos();
         let a = amp * w;
         dy += a * s;
@@ -610,7 +643,8 @@ pub fn update_water_waves_system(
         return;
     }
     *was_active = active;
-    let t = time.elapsed_secs();
+    let raw_t = time.elapsed_secs_f64();
+    let t = if raw_t.is_finite() { raw_t } else { 0.0 };
 
     eyes.clear();
     if active {
@@ -622,7 +656,6 @@ pub fn update_water_waves_system(
         );
     }
     let max_d2 = WATER_WAVES_MAX_DISTANCE * WATER_WAVES_MAX_DISTANCE;
-    let far_d2 = WATER_WAVES_FAR_DISTANCE * WATER_WAVES_FAR_DISTANCE;
 
     for (entity, mut waves, mesh_handle, vis, inherited_vis, view_vis, global_tf, _pvs) in
         &mut query
@@ -659,7 +692,7 @@ pub fn update_water_waves_system(
                     }
                 }
                 waves.displaced = false;
-                waves.last_update_time = f32::NEG_INFINITY;
+                waves.last_update_time = f64::NEG_INFINITY;
             }
             continue;
         }
@@ -697,12 +730,10 @@ pub fn update_water_waves_system(
             }
             nearest
         };
-        let update_interval = if min_eye_d2 > far_d2 {
-            WATER_WAVES_FAR_UPDATE_INTERVAL
-        } else {
-            WATER_WAVES_NEAR_UPDATE_INTERVAL
-        };
-        if waves.displaced && (t - waves.last_update_time).abs() < update_interval {
+        let update_interval = water_wave_update_interval(min_eye_d2, eff.smooth_animations);
+        if waves.displaced
+            && (t == waves.last_update_time || (t - waves.last_update_time).abs() < update_interval)
+        {
             continue;
         }
 
@@ -744,7 +775,7 @@ pub fn update_water_waves_system(
                     continue;
                 }
                 let rest_n = Vec3::from_array(waves.rest_normals[i]);
-                let (disp, nrm) = evaluate_water_wave(rest_p[0], rest_p[2], t, damp, rest_n);
+                let (disp, nrm) = evaluate_water_wave_f64(rest_p[0], rest_p[2], t, damp, rest_n);
                 let next_p = [rest_p[0] + disp.x, rest_p[1] + disp.y, rest_p[2] + disp.z];
                 let dx = next_p[0] - cur_pos[i][0];
                 let dy = next_p[1] - cur_pos[i][1];
@@ -1408,5 +1439,129 @@ mod tests {
             0,
             "paused water must not re-upload every frame"
         );
+    }
+
+    #[test]
+    fn smooth_animations_lifts_near_water_throttle_while_preserving_far_and_paused_budgets() {
+        use bevy::ecs::message::MessageReader;
+
+        #[derive(Resource, Default)]
+        struct SmoothWaterModCount(usize);
+
+        fn count_mods(
+            mut events: MessageReader<AssetEvent<Mesh>>,
+            mut count: ResMut<SmoothWaterModCount>,
+        ) {
+            count.0 += events
+                .read()
+                .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+                .count();
+        }
+
+        // Update interval helper checks: near field lifts 60 Hz cap when smooth_animations = true,
+        // far field always preserves 30 Hz budget.
+        let near_d2 = 256.0_f32 * 256.0;
+        let far_d2 = 1500.0_f32 * 1500.0;
+        assert_eq!(water_wave_update_interval(near_d2, true), 0.0);
+        assert!(
+            (water_wave_update_interval(near_d2, false)
+                - f64::from(WATER_WAVES_NEAR_UPDATE_INTERVAL))
+                .abs()
+                < 1e-6
+        );
+        assert!(
+            (water_wave_update_interval(far_d2, true) - f64::from(WATER_WAVES_FAR_UPDATE_INTERVAL))
+                .abs()
+                < 1e-6
+        );
+
+        let (mut p, mut n, mut uv0, mut uv1, mut c, mut t, mut idx) =
+            make_quad(512.0, [0.0, 1.0, 0.0]);
+        let mut budget = MAX_ADAPTIVE_WATER_VERTICES;
+        subdivide_horizontal_water_mesh(
+            &mut WaterSubdivGeometry {
+                positions: &mut p,
+                normals: &mut n,
+                uv0s: &mut uv0,
+                uv1s: &mut uv1,
+                colors: &mut c,
+                tangents: &mut t,
+                indices: &mut idx,
+            },
+            1,
+            &mut budget,
+        );
+        let waves = VisualLabWaterWaves::from_geometry(&p, &n, &idx).expect("waves");
+        let mut mesh = Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, p)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, n);
+        mesh.insert_indices(Indices::U32(idx));
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .insert_resource(RenderSettings::with_preset(VisualPreset::Enhanced))
+            .init_resource::<LoadedMapAssets>()
+            .insert_resource(VisualLabConfig {
+                enabled: true,
+                water_waves: true,
+                smooth_animations: false,
+                ..Default::default()
+            })
+            .init_resource::<SmoothWaterModCount>()
+            .add_systems(Update, update_water_waves_system)
+            .add_systems(Last, count_mods);
+
+        let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(mesh);
+        app.world_mut().spawn((waves, Mesh3d(handle)));
+
+        // Initial upload at t = 0.5 s.
+        app.world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_millis(500));
+        app.update();
+        assert_eq!(app.world().resource::<SmoothWaterModCount>().0, 1);
+
+        // With `smooth_animations = false`, 3 frames at 240 Hz (~4 ms each = 12 ms < 16.67 ms)
+        // stay throttled at 60 Hz (0 extra uploads).
+        app.world_mut().resource_mut::<SmoothWaterModCount>().0 = 0;
+        for _ in 0..3 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(4));
+            app.update();
+        }
+        assert_eq!(app.world().resource::<SmoothWaterModCount>().0, 0);
+
+        // Enabling `smooth_animations = true` lifts the 60 Hz near-field throttle so every 240 Hz
+        // frame updates smoothly.
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .smooth_animations = true;
+        for _ in 0..3 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(4));
+            app.update();
+        }
+        assert_eq!(app.world().resource::<SmoothWaterModCount>().0, 3);
+
+        // Paused frames (dt == 0) still emit zero uploads even with `smooth_animations = true`.
+        app.world_mut().resource_mut::<SmoothWaterModCount>().0 = 0;
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(app.world().resource::<SmoothWaterModCount>().0, 0);
+
+        // Long-uptime `f64` precision check: wave displacement still advances smoothly at 360 Hz
+        // after 100,000 seconds without f32 drift.
+        let (d0, _) = evaluate_water_wave_f64(128.0, 128.0, 100_000.0, 1.0, Vec3::Y);
+        let (d1, _) =
+            evaluate_water_wave_f64(128.0, 128.0, 100_000.0 + (1.0 / 360.0), 1.0, Vec3::Y);
+        assert!(d0.is_finite() && d1.is_finite());
+        assert!((d1 - d0).length() > 1e-4, "360 Hz step must remain smooth");
     }
 }

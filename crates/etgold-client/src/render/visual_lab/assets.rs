@@ -98,6 +98,8 @@ pub struct VisualLabRuntimeAssets {
     pub rt_adapter_name: String,
     /// `#316`: Concise hardware RT capability / ADR bypass note.
     pub rt_status_reason: String,
+    /// `#374`: Live VRR smart frame pacing telemetry written by `input::pacing`.
+    pub vrr_status: super::diagnostics::VrrTelemetry,
 }
 
 impl Default for VisualLabRuntimeAssets {
@@ -130,6 +132,7 @@ impl Default for VisualLabRuntimeAssets {
             rt_supported: false,
             rt_adapter_name: String::new(),
             rt_status_reason: String::new(),
+            vrr_status: super::diagnostics::VrrTelemetry::default(),
         }
     }
 }

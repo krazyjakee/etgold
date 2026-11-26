@@ -429,7 +429,7 @@ pub fn part_hidden(weapon: i32, part: usize, weaponstate: i32, anim: usize, fram
 struct AnimatedModel {
     model: Arc<Md3Model>,
     surfaces: Vec<(usize, Handle<Mesh>)>,
-    last: Option<(usize, usize, u32)>,
+    last: Option<(usize, usize, u32, bool)>,
 }
 
 impl AnimatedModel {
@@ -437,16 +437,19 @@ impl AnimatedModel {
         frame.min(self.model.frames.len().saturating_sub(1))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn update(
         &mut self,
         meshes: &mut Assets<Mesh>,
         old: usize,
         frame: usize,
         backlerp: f32,
+        smooth: bool,
         positions: &mut Vec<glam::Vec3>,
         normals: &mut Vec<glam::Vec3>,
     ) {
-        let key = pose_key(old, frame, backlerp);
+        let (ko, kf, kq) = pose_key_with_smooth(old, frame, backlerp, smooth);
+        let key = (ko, kf, kq, smooth);
         if self.last == Some(key) {
             return;
         }
@@ -487,14 +490,40 @@ impl AnimatedModel {
 /// fluid while cutting per-frame CPU vertex interpolation + GPU mesh re-uploads).
 const VIEWMODEL_BACKLERP_STEPS: f32 = 12.0;
 
+/// Fine sub-frame quantization for first-person viewmodel MD3 `backlerp` when Visual Lab
+/// `r_expSmoothAnimations` is enabled (1024 substeps per keyframe gives continuous per-frame
+/// updates on 144–360+ Hz displays while still skipping stationary/held frames, #376).
+const SMOOTH_VIEWMODEL_BACKLERP_STEPS: f32 = 1024.0;
+
 /// Vertex-pose cache key of an `(old, frame, backlerp)` lerp: lerps that evaluate to the same
 /// single frame (`old == frame`, `backlerp` 0 or 1) share one key, and intermediate blends are
 /// quantized to [`VIEWMODEL_BACKLERP_STEPS`] so a held or slowly moving frame is not re-uploaded
 /// on every single render tick (#218).
+#[cfg(test)]
 fn pose_key(old: usize, frame: usize, backlerp: f32) -> (usize, usize, u32) {
-    let back = backlerp.clamp(0.0, 1.0);
-    let q = (back * VIEWMODEL_BACKLERP_STEPS).round() as u32;
-    let max_q = VIEWMODEL_BACKLERP_STEPS as u32;
+    pose_key_with_smooth(old, frame, backlerp, false)
+}
+
+/// Vertex-pose cache key supporting continuous sub-frame resolution when `smooth`
+/// (`r_expSmoothAnimations`) is enabled (#376).
+fn pose_key_with_smooth(
+    old: usize,
+    frame: usize,
+    backlerp: f32,
+    smooth: bool,
+) -> (usize, usize, u32) {
+    let steps = if smooth {
+        SMOOTH_VIEWMODEL_BACKLERP_STEPS
+    } else {
+        VIEWMODEL_BACKLERP_STEPS
+    };
+    let back = if backlerp.is_finite() {
+        backlerp.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let q = (back * steps).round() as u32;
+    let max_q = steps as u32;
     if old == frame || q == 0 {
         (frame, frame, 0)
     } else if q >= max_q {
@@ -1186,6 +1215,7 @@ pub fn sync_viewmodel_system(
     cvars: Option<Res<CvarStore>>,
     vfs: Option<Res<MapVfsResource>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    cached_vl: Option<Res<super::visual_lab::CachedEffectiveVisualLab>>,
     mut rig: ResMut<ViewModelRig>,
     mut cache: ResMut<WeaponAssetCache>,
     mut anchors: ResMut<MuzzleAnchors>,
@@ -1424,6 +1454,9 @@ pub fn sync_viewmodel_system(
         .then(|| lerp.animation.and_then(|a| assets.anims.get(a)).copied())
         .flatten();
 
+    let smooth_animations = cached_vl
+        .as_deref()
+        .is_some_and(|c| c.0.smooth_animations);
     let mut tag_weapon = None;
     if !mounted_tank
         && let Some(hands) = content.hands.as_mut()
@@ -1433,6 +1466,7 @@ pub fn sync_viewmodel_system(
             old,
             cur,
             backlerp,
+            smooth_animations,
             &mut scratch.positions,
             &mut scratch.normals,
         );
@@ -1472,6 +1506,7 @@ pub fn sync_viewmodel_system(
                 po,
                 pf,
                 backlerp,
+                smooth_animations,
                 &mut scratch.positions,
                 &mut scratch.normals,
             );
@@ -1957,6 +1992,29 @@ mod tests {
         assert_eq!(pose_key(2, 5, 0.0), pose_key(5, 5, 0.42));
         assert_eq!(pose_key(2, 5, 1.0), pose_key(2, 2, 0.0));
         assert_ne!(pose_key(2, 5, 0.25), pose_key(2, 5, 0.5));
+    }
+
+    #[test]
+    fn smooth_viewmodel_pose_key_resolves_subframe_backlerp_and_skips_held_frames() {
+        // Two 360 Hz frames (~2.78 ms apart inside a 50 ms keyframe -> backlerp delta ~0.055)
+        // collapse in coarse 12-step quantization (~0.083 step), but resolve cleanly when
+        // `r_expSmoothAnimations` is enabled.
+        let b0 = 0.50;
+        let b1 = 0.52;
+        assert_eq!(
+            pose_key_with_smooth(2, 3, b0, false),
+            pose_key_with_smooth(2, 3, b1, false)
+        );
+        assert_ne!(
+            pose_key_with_smooth(2, 3, b0, true),
+            pose_key_with_smooth(2, 3, b1, true)
+        );
+        // Held single-frame poses still deduplicate cleanly, and NaN degrades safely to frame.
+        assert_eq!(
+            pose_key_with_smooth(4, 4, 0.25, true),
+            pose_key_with_smooth(4, 4, 0.75, true)
+        );
+        assert_eq!(pose_key_with_smooth(2, 5, f32::NAN, true), (5, 5, 0));
     }
 
     #[derive(Resource, Default)]

@@ -1648,9 +1648,10 @@ pub fn spawn_rain_splashes_system(
     else {
         return;
     };
-    // Cap fractional accumulator so a frame hitch / alt-tab cannot trigger hundreds of splash
-    // resets in a single frame.
-    state.accum = (state.accum + rate * time.delta_secs()).min(4.0);
+    // Cap per-frame dt and fractional accumulator so a frame hitch / alt-tab cannot trigger
+    // hundreds of splash resets in a single frame or poison the accumulator on non-finite dt.
+    let dt = crate::vfx::clamp_visual_dt(time.delta_secs());
+    state.accum = (state.accum + rate * dt).min(4.0);
     let radius = config.spawn_radius.clamp(64.0, 600.0) * 0.6;
     while state.accum >= 1.0 {
         state.accum -= 1.0;
