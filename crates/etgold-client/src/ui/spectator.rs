@@ -156,8 +156,12 @@ pub struct SpectatorHudText {
     pub follow: Vec<String>,
     /// `CG_DrawLimboMessage`: reinforcement countdown and the wounded / tap-out prompt.
     pub limbo: Vec<String>,
+    /// Compact icon-oriented tap-out hint `(key, label)` while wounded (#322).
+    pub limbo_hint: Option<(String, String)>,
     /// `CG_DrawSpectatorMessage`: key help (hidden by `cg_specHelp 0` / `spechelp`).
     pub help: Vec<String>,
+    /// Compact icon-oriented key help `(key, label)` rows (#322).
+    pub help_hints: Vec<(String, String)>,
 }
 
 fn seconds(n: i32) -> &'static str {
@@ -185,6 +189,11 @@ pub fn spectator_hud_text(
             format!("Press {} to follow next player", keys.attack),
             format!("Press {} to follow previous player", keys.weapalt),
         ];
+        text.help_hints = vec![
+            (keys.limbo.clone(), "Limbo menu".to_owned()),
+            (keys.attack.clone(), "Next player".to_owned()),
+            (keys.weapalt.clone(), "Prev player".to_owned()),
+        ];
         if view.local_team == CgTeam::Spectator && view.mv_allowed {
             let action = if view.mv_active {
                 "disable"
@@ -195,6 +204,13 @@ pub fn spectator_hud_text(
                 "Press {} to {action} multiview mode",
                 keys.mvactivate
             ));
+            let short = if view.mv_active {
+                "Exit multiview"
+            } else {
+                "Multiview"
+            };
+            text.help_hints
+                .push((keys.mvactivate.clone(), short.to_owned()));
         }
     }
 
@@ -249,6 +265,7 @@ pub fn spectator_hud_text(
                 "Press {} to go into reinforcement queue.",
                 keys.moveup
             ));
+            text.limbo_hint = Some((keys.moveup.clone(), "Reinforce now".to_owned()));
         }
     }
     text
@@ -469,12 +486,30 @@ fn render_spectator_hud_system(
         .fill(egui::Color32::from_black_alpha(150))
         .inner_margin(egui::Margin::same(5));
 
-    // Follow / limbo text and key help share the left column (`followtext` at 4,124).
-    let left: Vec<&[String]> = [&text.follow[..], &text.limbo[..], &text.help[..]]
-        .into_iter()
-        .filter(|b| !b.is_empty())
-        .collect();
-    if !left.is_empty() {
+    // Center-aligned follow / deployment countdown (`CG_DrawFollow`, #318).
+    if !text.follow.is_empty() {
+        let follow_r = vs.to_screen(
+            crate::ui::virtual_screen::VRect::new(160.0, 32.0, 320.0, 28.0),
+            crate::ui::virtual_screen::HAnchor::Center,
+            crate::ui::virtual_screen::VAnchor::Top,
+        );
+        egui::Area::new(egui::Id::new("etgold_spectator_follow"))
+            .order(egui::Order::Background)
+            .interactable(false)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, follow_r.y))
+            .show(ctx, |ui| {
+                frame_style.show(ui, |ui| {
+                    ui.vertical_centered(|ui| {
+                        text_block(ui, &text.follow, 14.0 * text_scale);
+                    });
+                });
+            });
+    }
+
+    // Limbo status and compact icon-oriented key hints remain in the left column (#322).
+    let has_limbo = !text.limbo.is_empty();
+    let has_help = !text.help_hints.is_empty();
+    if has_limbo || has_help {
         let left_r = vs.to_screen(
             crate::ui::virtual_screen::VRect::new(4.0, 124.0, 278.0, 38.0),
             crate::ui::virtual_screen::HAnchor::Left,
@@ -488,9 +523,30 @@ fn render_spectator_hud_system(
                 screen_rect.min.y + left_r.y,
             ))
             .show(ctx, |ui| {
-                for block in left {
-                    frame_style.show(ui, |ui| text_block(ui, block, 13.0 * text_scale));
+                let hint_size = 12.0 * text_scale;
+                if has_limbo {
+                    frame_style.show(ui, |ui| {
+                        // Replace the verbose trailing tap-out line with a compact badge.
+                        let status_lines = if text.limbo_hint.is_some() && text.limbo.len() >= 2 {
+                            &text.limbo[..text.limbo.len() - 1]
+                        } else {
+                            &text.limbo[..]
+                        };
+                        text_block(ui, status_lines, 13.0 * text_scale);
+                        if let Some((key, label)) = &text.limbo_hint {
+                            ui.add_space(3.0);
+                            crate::ui::input_hints::render_input_hint(ui, key, label, hint_size);
+                        }
+                    });
                     ui.add_space(4.0);
+                }
+                if has_help {
+                    frame_style.show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        for (key, label) in &text.help_hints {
+                            crate::ui::input_hints::render_input_hint(ui, key, label, hint_size);
+                        }
+                    });
                 }
             });
     }

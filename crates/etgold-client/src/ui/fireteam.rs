@@ -1128,14 +1128,14 @@ pub fn render_fireteam_system(
                         egui::FontId::proportional(12.0 * ts),
                         egui_colors::ACCENT_GOLD,
                     ));
-                    ui.add_space(2.0);
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Press '{}' for YES, or '{}' for NO",
-                            prompt_keys.0, prompt_keys.1
-                        ))
-                        .size(10.5 * ts)
-                        .color(egui_colors::TEXT_MUTED),
+                    ui.add_space(3.0);
+                    crate::ui::input_hints::render_input_hint_row(
+                        ui,
+                        &[
+                            (prompt_keys.0.as_str(), "Yes"),
+                            (prompt_keys.1.as_str(), "No"),
+                        ],
+                        10.5 * ts,
                     );
                 });
             });

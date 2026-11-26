@@ -397,7 +397,9 @@ impl WizardIdentity {
             profile_name: profile::sanitize_profile_name(&player_name)
                 .unwrap_or_else(|| "ETPlayer".to_owned()),
             player_name,
-            sensitivity: cvars.get_f32("sensitivity").unwrap_or(2.5),
+            sensitivity: cvars
+                .get_f32("sensitivity")
+                .unwrap_or(crate::input::DEFAULT_SENSITIVITY),
             invert_mouse: cvars.get_f32("m_pitch").is_some_and(|p| p < 0.0),
         }
     }
@@ -1304,7 +1306,13 @@ fn render_identity_step(ui: &mut egui::Ui, identity: &mut WizardIdentity) {
             monospace_quake_colored(ui, &identity.player_name, 16.0);
             ui.end_row();
             ui.label("Mouse sensitivity:");
-            ui.add(egui::Slider::new(&mut identity.sensitivity, 0.1..=20.0));
+            ui.add(
+                egui::Slider::new(&mut identity.sensitivity, 0.05..=10.0)
+                    .logarithmic(true)
+                    .fixed_decimals(2)
+                    .step_by(0.01)
+                    .clamping(egui::SliderClamping::Never),
+            );
             ui.end_row();
             ui.label("");
             ui.checkbox(&mut identity.invert_mouse, "Invert mouse");

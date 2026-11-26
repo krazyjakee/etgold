@@ -68,7 +68,11 @@ impl Default for CvarStore {
         let mut reg = CvarRegistry::new();
         // Player identity & input
         let _ = reg.register("name", "ETPlayer", CvarFlags::ARCHIVE | CvarFlags::USERINFO);
-        let _ = reg.register_f32("sensitivity", 2.5, CvarFlags::ARCHIVE);
+        let _ = reg.register_f32(
+            "sensitivity",
+            crate::input::DEFAULT_SENSITIVITY,
+            CvarFlags::ARCHIVE,
+        );
         let _ = reg.register_f32("m_pitch", 0.022, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("m_yaw", 0.022, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("cl_mouseAccel", 0.0, CvarFlags::ARCHIVE);
@@ -76,7 +80,8 @@ impl Default for CvarStore {
         // ET:Legacy / vanilla default (matches CGAME_CVARS).
         let _ = reg.register_i32("cg_fov", 90, CvarFlags::ARCHIVE);
 
-        // HUD & Crosshair
+        // HUD, Menu UI Scale (`0` = automatic resolution scaling) & Crosshair
+        let _ = reg.register_f32("ui_scale", 0.0, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("cg_hudScale", 1.0, CvarFlags::ARCHIVE);
         let _ = reg.register_i32("cg_drawCrosshair", 1, CvarFlags::ARCHIVE);
         let _ = reg.register_f32("cg_crosshairSize", 48.0, CvarFlags::ARCHIVE);

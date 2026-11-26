@@ -25,6 +25,7 @@ pub mod hud_extras;
 pub mod hud_layout;
 pub mod hud_timers;
 pub mod ingame_menu;
+pub mod input_hints;
 pub mod irc;
 pub mod limbo;
 pub mod limbo_preview;
@@ -48,6 +49,7 @@ pub mod vote_menu;
 pub mod wizard;
 
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 
 use crate::cmd::{CmdSystems, LocalCommandEvent};
@@ -164,6 +166,7 @@ impl Plugin for EtUiPlugin {
                 EguiPrimaryContextPass,
                 (
                     apply_et_theme_once_system,
+                    sync_egui_ui_scale_system,
                     brand::render_branded_fallback_backdrop_system,
                     wizard::render_first_launch_wizard_system,
                     browser::render_main_menu_and_browser_system,
@@ -212,6 +215,45 @@ impl Plugin for EtUiPlugin {
     }
 }
 
+/// Minimum manual `ui_scale` multiplier for `bevy_egui` menus.
+pub const UI_SCALE_MIN: f32 = 0.75;
+/// Maximum `ui_scale` multiplier for `bevy_egui` menus.
+pub const UI_SCALE_MAX: f32 = 2.0;
+
+/// Computes the automatic resolution-aware `bevy_egui` zoom factor from logical window
+/// dimensions (already divided by OS DPI via `Window::scale_factor`), scaling smoothly above
+/// 1080p for 1440p, ultrawide, and 4K displays without overflowing narrower aspect ratios.
+#[must_use]
+pub fn auto_ui_scale(logical_width: f32, logical_height: f32) -> f32 {
+    if !logical_width.is_finite()
+        || !logical_height.is_finite()
+        || logical_width <= 0.0
+        || logical_height <= 0.0
+    {
+        return 1.0;
+    }
+    let h_ratio = logical_height / 1080.0;
+    let w_ratio = logical_width / 1440.0;
+    let raw = h_ratio.min(w_ratio).clamp(1.0, UI_SCALE_MAX);
+    // Snap to 0.05 increments so 1px borders and glyphs stay crisp.
+    (raw * 20.0).round() / 20.0
+}
+
+/// Resolves the active `bevy_egui` zoom factor: manual `ui_scale` when positive (`0.75..=2.0`),
+/// or [`auto_ui_scale`] when `0` / unset (`Auto`).
+#[must_use]
+pub fn effective_ui_scale(
+    ui_scale_cvar: Option<f32>,
+    logical_width: f32,
+    logical_height: f32,
+) -> f32 {
+    if let Some(manual) = ui_scale_cvar.filter(|v| v.is_finite() && *v > 0.0) {
+        manual.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    } else {
+        auto_ui_scale(logical_width, logical_height)
+    }
+}
+
 fn apply_et_theme_once_system(mut contexts: EguiContexts, mut initialized: Local<bool>) {
     if *initialized {
         return;
@@ -220,6 +262,26 @@ fn apply_et_theme_once_system(mut contexts: EguiContexts, mut initialized: Local
         theme::apply_et_egui_theme(ctx);
         fonts::install_egui_fonts(ctx);
         *initialized = true;
+    }
+}
+
+/// Keeps `egui::Context::zoom_factor` synced with `ui_scale` and the primary window's logical
+/// resolution so menus remain legible on 1440p and 4K displays (#319).
+fn sync_egui_ui_scale_system(
+    mut contexts: EguiContexts,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    cvars: Option<Res<CvarStore>>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else {
+        return;
+    };
+    let (w, h) = windows
+        .single()
+        .map_or((1920.0, 1080.0), |win| (win.width(), win.height()));
+    let cvar = cvars.as_deref().and_then(|c| c.0.get_f32("ui_scale"));
+    let target = effective_ui_scale(cvar, w, h);
+    if (ctx.zoom_factor() - target).abs() > 1e-4 {
+        ctx.set_zoom_factor(target);
     }
 }
 
@@ -503,4 +565,27 @@ fn sync_gameplay_input_capture_system(
         && !extra_modal_open;
     input_state.capture_gameplay_input = gameplay_active;
     input_state.talking = overlays.show_chat_input;
+}
+
+#[cfg(test)]
+mod ui_scale_tests {
+    use super::*;
+
+    #[test]
+    fn auto_ui_scale_targets_1080p_baseline_and_scales_1440p_and_4k() {
+        assert!((auto_ui_scale(1280.0, 720.0) - 1.0).abs() < 1e-4);
+        assert!((auto_ui_scale(1920.0, 1080.0) - 1.0).abs() < 1e-4);
+        assert!((auto_ui_scale(2560.0, 1440.0) - 1.35).abs() < 1e-4);
+        assert!((auto_ui_scale(3440.0, 1440.0) - 1.35).abs() < 1e-4);
+        assert!((auto_ui_scale(3840.0, 2160.0) - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn effective_ui_scale_honors_auto_and_clamps_manual_override() {
+        assert!((effective_ui_scale(None, 2560.0, 1440.0) - 1.35).abs() < 1e-4);
+        assert!((effective_ui_scale(Some(0.0), 2560.0, 1440.0) - 1.35).abs() < 1e-4);
+        assert!((effective_ui_scale(Some(1.25), 1920.0, 1080.0) - 1.25).abs() < 1e-4);
+        assert!((effective_ui_scale(Some(0.2), 1920.0, 1080.0) - UI_SCALE_MIN).abs() < 1e-4);
+        assert!((effective_ui_scale(Some(5.0), 1920.0, 1080.0) - UI_SCALE_MAX).abs() < 1e-4);
+    }
 }

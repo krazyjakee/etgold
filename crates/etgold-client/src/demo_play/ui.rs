@@ -447,6 +447,18 @@ pub fn demo_timeline_system(
                         ui_state.scrub = None;
                     }
                 });
+                ui.add_space(3.0);
+                crate::ui::input_hints::render_input_hint_row(
+                    ui,
+                    &[
+                        ("SPACE", "Play / Pause"),
+                        ("LEFTARROW", "-10s"),
+                        ("RIGHTARROW", "+10s"),
+                        ("ENTER", "View"),
+                        ("KP_ENTER", "Freecam"),
+                    ],
+                    10.5,
+                );
             });
         });
     for text in out {
