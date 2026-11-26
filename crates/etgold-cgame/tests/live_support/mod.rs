@@ -3,7 +3,7 @@
 //! trajectories, prediction / clock oracles, and a UDP impairment proxy built on
 //! `etgold_net::netsim`.
 //!
-//! Gating (see `docs/testing-live-harness.md`):
+//! Gating (used by `crates/etgold-cgame/tests/live_etlded.rs`):
 //! - default: every live test prints a loud `SKIP` banner and returns.
 //! - `ETGOLD_LIVE=1`: run when `etlded.x86_64` + `etmain/pak0.pk3` are present, skip otherwise.
 //! - `ETGOLD_REQUIRE_LIVE=1`: run, and fail fast if anything required is missing.

@@ -1,6 +1,12 @@
 # ETGold — Quick Start Guide
 
-Welcome to **ETGold**, a modern desktop client for **Wolfenstein: Enemy Territory** built in Rust and Bevy.
+Welcome to **ETGold**, a desktop client for **Wolfenstein: Enemy Territory** built in Rust and Bevy.
+
+---
+
+## Compatibility & Limitations
+
+ETGold supports vanilla `etmain` and ET:Legacy (`legacy`) Protocol 84 servers. Closed-source native binary mods (`etpro`, `jaymod`, `silent`, `nitmod`) and PunkBuster are not supported.
 
 ---
 
@@ -19,7 +25,7 @@ Welcome to **ETGold**, a modern desktop client for **Wolfenstein: Enemy Territor
 | Action | Default Key |
 | :--- | :--- |
 | Move / Sprint | `W` `A` `S` `D` / `Left Shift` |
-| Jump / Crouch / Prone | `Space` / `C` / `X` |
+| Jump / Crouch / Prone | `Space` / `C` or `Left Ctrl` / `X` |
 | Lean Left / Right | `Q` / `E` |
 | Fire / Alternate (Scope / Deploy) | `Mouse 1` / `Mouse 2` |
 | Reload / Activate | `R` / `F` |
@@ -35,9 +41,9 @@ Welcome to **ETGold**, a modern desktop client for **Wolfenstein: Enemy Territor
 
 ## Visual Presets
 
-Open **Options → Graphics** at any time to switch live between:
-- **Enhanced (Default):** Hybrid PBR + BSP lightmaps, real-time dynamic shadows, combat lights, and GPU particle effects.
-- **Ultra:** Maximum shadow resolution, SSAO, bloom, water, and particle density.
+Open **Options → SYSTEM → Graphics** at any time to switch live between:
+- **Enhanced (Default):** Hybrid PBR + BSP lightmaps, real-time dynamic shadows, combat lights, bloom, reflective water, and GPU particle effects.
+- **Ultra:** Higher-detail shadows (tighter 3072u cascade reach), SSAO, bloom, reflective water, and full particle density.
 - **Classic / Competitive:** Authentic high-FPS competitive readability matching classic W:ET.
 
 ---
@@ -53,6 +59,6 @@ Open **Options → Graphics** at any time to switch live between:
 
 ## Troubleshooting
 
-- **Crash logs:** Written automatically to your ETGold data folder (`etmain/crash-*.log`). Launching after a crash offers Safe Mode.
+- **Crash logs:** Written automatically to your ETGold data folder (`<fs_game>/crash-*.log`, e.g. `etmain/` or `legacy/`). Launching after a crash offers Safe Mode.
 - **Verify release integrity:** Compare downloaded archives against `SHA256SUMS.txt` and `checksums.asc` published with each release.
-- **Legal notice:** ETGold is licensed under GNU GPL v3.0 (`LICENSE`). Official W:ET `.pk3` assets remain subject to the id Software EULA accepted on first run.
+- **Legal notice:** ETGold is licensed under GNU GPL v3.0 or later (`LICENSE`). Official W:ET `.pk3` assets remain subject to the id Software EULA accepted on first run.

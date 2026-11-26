@@ -8,8 +8,8 @@
 //! `ammoclip`, `event_sequence`), and `predictor.last_prediction_error` must stay `< 0.01`.
 //!
 //! Skipped (loudly) unless `ETGOLD_LIVE=1`; `ETGOLD_REQUIRE_LIVE=1` turns missing prerequisites
-//! into failures. Tests run serially (shared lock) to keep timing oracles stable. See
-//! `docs/testing-live-harness.md` for the matrix and the exact commands.
+//! into failures. Tests run serially (shared lock) to keep timing oracles stable. Server launch
+//! variables are documented in `scripts/etlded/run_test_server.sh`.
 
 #[allow(dead_code)]
 mod live_support;

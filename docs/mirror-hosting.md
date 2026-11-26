@@ -15,7 +15,8 @@ When a server references a pak the client does not have, ETGold tries, in this o
 1. **The server's own HTTP FastDL** (`sv_wwwDownload`), whenever the server offers it.
 2. **Mirrors from `cl_mirrorURLs`**, only if the server has no HTTP service (it answers with UDP
    block 0, which the client stops with `stopdl`) or its HTTP download failed (connection
-   error, timeout, 4xx/5xx, checksum mismatch).
+   error, timeout, 4xx/5xx, checksum mismatch). For official ET:Legacy release paks
+   (`legacy/legacy_v*.pk3`), the official ET:Legacy pak fallback runs before community mirrors.
 3. **The server's UDP download**, if no mirror lists the pak or every mirror transfer failed.
 
 Client cvars:
@@ -23,7 +24,7 @@ Client cvars:
 | Cvar | Default | Meaning |
 | :--- | :--- | :--- |
 | `cl_mirrorFallback` | `1` | `0` turns mirror fallback off |
-| `cl_mirrorURLs` | ETGold community mirror | Space- or comma-separated mirror base URLs, tried in order. An empty value turns mirrors off |
+| `cl_mirrorURLs` | `https://mirror.etgold.net/pk3` | Space- or comma-separated mirror base URLs, tried in order. An empty value turns mirrors off |
 
 A mirrored file is installed only if **both** checks pass: its SHA-256 matches the mirror
 index, and its `Com_BlockChecksum` matches the value the game server lists in
@@ -420,7 +421,7 @@ Test from the client:
 
 3. Connect to a server without HTTP downloads that uses this map. The download dialog shows
    the **MIRROR** transport with progress and ETA, and the client log (`RUST_LOG=info`) contains
-   `server sends UDP; trying community mirror` and `mirror download complete`.
+   `server sends UDP; trying mirror` and `mirror download complete`.
 4. If you see `mirror download failed; using server UDP`, check the warning just before it for a
    size, SHA-256, or checksum mismatch, an `unsupported encoding`, or a `rejected compressed
    mirror object` (ratio, size or wrapper limits), and repack the mirror.

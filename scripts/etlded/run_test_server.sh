@@ -3,7 +3,7 @@
 # Never commits or copies retail .pk3 assets into the repository; mounts user-supplied ET data read-only.
 #
 # The live harness (crates/etgold-cgame/tests/live_etlded.rs) drives this script with the
-# server-matrix variables below; see docs/testing-live-harness.md.
+# server-matrix variables below.
 set -euo pipefail
 
 ET_DIR="${ETGOLD_ET_DIR:-$HOME/etlegacy}"

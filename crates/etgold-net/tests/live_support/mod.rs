@@ -1,6 +1,6 @@
 //! Minimal live `etlded` helpers for the `etgold-net` integration tests (issue #186).
 //!
-//! Gating matches `crates/etgold-cgame/tests/live_support` (see `docs/testing-live-harness.md`):
+//! Gating matches `crates/etgold-cgame/tests/live_support` (`live_etlded.rs`):
 //! - default: every live test prints a `SKIP` banner and passes.
 //! - `ETGOLD_LIVE=1`: run when `etlded.x86_64` and `etmain/pak0.pk3` exist, skip otherwise.
 //! - `ETGOLD_REQUIRE_LIVE=1`: run; missing prerequisites fail instead of skipping.

@@ -10,7 +10,7 @@ If you discover a security issue in ETGold—such as a memory-safety bug, path t
 
 ## Security Measures Built Into ETGold
 
-- **Memory-safe Rust core** for all untrusted parsers (BSP, MD3/MDM/MDX, Q3 shaders, Protocol 84 packets, PK3 ZIP archives), backed by continuous `cargo-fuzz` targets under `fuzz/`.
+- **Memory-safe Rust core** for all untrusted parsers (BSP, MD3/MDC/MDS/MDM/MDX, Q3 shaders, Protocol 84 packets, PK3 ZIP archives), backed by `cargo-fuzz` targets under `fuzz/` (compiled on every CI run, with committed seed-corpus replay for `fuzz_net_packets`).
 - **Strict VFS path containment** rejecting `..`, absolute paths, and symlink escapes during downloads and asset loading.
 - **Cryptographic SHA-256 verification** on all in-app official PK3 asset downloads before atomic installation.
 - **Fail-closed release signing:** Tagged macOS builds are Developer ID signed, hardened-runtime, and Apple notarized/stapled; Windows binaries and installers are Authenticode SHA-256 signed and RFC-3161 timestamped; all release artifacts are covered by `SHA256SUMS.txt` and detached OpenPGP `checksums.asc`.
