@@ -266,9 +266,9 @@ impl LightmapTile {
     }
 }
 
-/// Map lightmaps packed into atlas pages (#213): internal 128×128 slabs share
-/// `LIGHTMAP_ATLAS_TILES_PER_PAGE`-tile pages so world batches no longer split per lightmap;
-/// external `lm_XXXX` images keep one page each.
+/// Map lightmaps packed into atlas pages (#213): both embedded 128×128 slabs and external
+/// W:ET `lm_XXXX` images (typically 256×256–512×512) are packed into 2048×2048-capped atlas
+/// pages so world batches no longer split per lightmap.
 #[derive(Debug, Clone, Default)]
 pub struct MapLightmaps {
     /// GPU lightmap pages.
@@ -345,8 +345,203 @@ pub fn pack_lightmap_atlas(slabs: &[Vec<u8>]) -> (Vec<LightmapAtlasPage>, Vec<Li
     (pages, tiles)
 }
 
-/// Decodes the map's lightmaps into [`MapLightmaps`]: embedded IBSP slabs are packed into
-/// atlas pages; W:ET external lightmaps (`maps/<map>/lm_0000.tga`…) keep one page each.
+/// Maximum dimension of a packed external lightmap atlas page (matches the 16 × 128 = 2048 px
+/// floor used for embedded IBSP slabs).
+pub const MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM: u32 =
+    (LIGHTMAP_ATLAS_TILES_PER_ROW * LIGHTMAP_WIDTH) as u32;
+
+/// Shelf-packs variable-sized `Rgba8UnormSrgb` lightmaps (`(width, height, rgba_bytes)`) into
+/// atlas pages capped at [`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`]×[`MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM`],
+/// returning the packed pages and each input lightmap's tile placement in original index order.
+#[must_use]
+pub fn pack_rgba_lightmap_atlas(
+    inputs: &[(u32, u32, Vec<u8>)],
+) -> (Vec<LightmapAtlasPage>, Vec<LightmapTile>) {
+    struct Shelf {
+        y: u32,
+        height: u32,
+        next_x: u32,
+    }
+    struct OpenPage {
+        width: u32,
+        height: u32,
+        shelves: Vec<Shelf>,
+        placements: Vec<(usize, u32, u32, u32, u32)>,
+    }
+
+    if inputs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut tiles = vec![
+        LightmapTile {
+            page: 0,
+            uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        };
+        inputs.len()
+    ];
+    let mut pages_out: Vec<LightmapAtlasPage> = Vec::new();
+    let mut open_pages: Vec<OpenPage> = Vec::new();
+
+    // Sort indices by descending height, then descending width, for tight shelf packing.
+    let mut order: Vec<usize> = (0..inputs.len()).collect();
+    order.sort_by(|&a, &b| {
+        inputs[b]
+            .1
+            .cmp(&inputs[a].1)
+            .then_with(|| inputs[b].0.cmp(&inputs[a].0))
+            .then_with(|| a.cmp(&b))
+    });
+
+    for idx in order {
+        let (w, h, ref bytes) = inputs[idx];
+        let w = w.max(1);
+        let h = h.max(1);
+        if w > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM || h > MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
+            let page_idx = pages_out.len();
+            let mut copy = bytes.clone();
+            copy.resize((w as usize) * (h as usize) * 4, 255);
+            pages_out.push((w, h, copy));
+            tiles[idx] = LightmapTile {
+                page: page_idx,
+                uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+            };
+            continue;
+        }
+
+        let mut placed = false;
+        for page in &mut open_pages {
+            if let Some(shelf) = page
+                .shelves
+                .iter_mut()
+                .find(|s| s.height >= h && s.next_x + w <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM)
+            {
+                let x = shelf.next_x;
+                let y = shelf.y;
+                shelf.next_x += w;
+                page.width = page.width.max(shelf.next_x);
+                page.placements.push((idx, x, y, w, h));
+                placed = true;
+                break;
+            }
+            if page.height + h <= MAX_EXTERNAL_LIGHTMAP_ATLAS_DIM {
+                let y = page.height;
+                page.shelves.push(Shelf {
+                    y,
+                    height: h,
+                    next_x: w,
+                });
+                page.width = page.width.max(w);
+                page.height += h;
+                page.placements.push((idx, 0, y, w, h));
+                placed = true;
+                break;
+            }
+        }
+        if !placed {
+            open_pages.push(OpenPage {
+                width: w,
+                height: h,
+                shelves: vec![Shelf {
+                    y: 0,
+                    height: h,
+                    next_x: w,
+                }],
+                placements: vec![(idx, 0, 0, w, h)],
+            });
+        }
+    }
+
+    for page in open_pages {
+        let page_idx = pages_out.len();
+        let pw = page.width.max(1);
+        let ph = page.height.max(1);
+        let mut pixels = vec![255_u8; (pw as usize) * (ph as usize) * 4];
+        for (idx, ox, oy, w, h) in page.placements {
+            let src = &inputs[idx].2;
+            let row_bytes = (w as usize) * 4;
+            for row in 0..(h as usize) {
+                let s_off = row * row_bytes;
+                let d_off = (((oy as usize) + row) * (pw as usize) + (ox as usize)) * 4;
+                if let (Some(s), Some(d)) = (
+                    src.get(s_off..s_off + row_bytes),
+                    pixels.get_mut(d_off..d_off + row_bytes),
+                ) {
+                    d.copy_from_slice(s);
+                }
+            }
+            let min = Vec2::new(ox as f32 / pw as f32, oy as f32 / ph as f32);
+            let max = Vec2::new((ox + w) as f32 / pw as f32, (oy + h) as f32 / ph as f32);
+            tiles[idx] = LightmapTile {
+                page: page_idx,
+                uv_rect: Rect::from_corners(min, max),
+            };
+        }
+        pages_out.push((pw, ph, pixels));
+    }
+
+    (pages_out, tiles)
+}
+
+/// Decodes raw external W:ET lightmap files (`maps/<map>/lm_0000.tga`…) into
+/// `(width, height, Rgba8UnormSrgb)` buffers ready for atlas packing.
+fn decode_external_map_lightmap_buffers(
+    bsp: &BspMap,
+    vfs: &Vfs,
+    map_name: &str,
+    overbright_scale: f32,
+) -> Vec<(u32, u32, Vec<u8>)> {
+    let max_lm = bsp
+        .faces
+        .iter()
+        .filter_map(|f| usize::try_from(f.lightmap_num).ok())
+        .max();
+    let Some(max_idx) = max_lm else {
+        return Vec::new();
+    };
+
+    let normalized = map_name.trim().replace('\\', "/");
+    let stem = normalized
+        .strip_prefix("maps/")
+        .unwrap_or(&normalized)
+        .strip_suffix(".bsp")
+        .unwrap_or(normalized.strip_prefix("maps/").unwrap_or(&normalized));
+
+    let mut buffers = Vec::with_capacity(max_idx + 1);
+    for idx in 0..=max_idx {
+        let mut decoded = None;
+        for (ext, fmt) in [
+            ("tga", ImageFormat::Tga),
+            ("jpg", ImageFormat::Jpeg),
+            ("png", ImageFormat::Png),
+        ] {
+            let path = format!("maps/{stem}/lm_{idx:04}.{ext}");
+            if let Ok(bytes) = vfs.read_bytes(&path)
+                && let Ok(img) = image::load_from_memory_with_format(&bytes, fmt)
+                    .or_else(|_| image::load_from_memory(&bytes))
+            {
+                decoded = Some(img.to_rgba8());
+                break;
+            }
+        }
+        if let Some(rgba) = decoded {
+            let width = rgba.width().max(1);
+            let height = rgba.height().max(1);
+            let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+            for px in rgba.pixels() {
+                push_lightmap_texel(&mut bytes, [px[0], px[1], px[2]], overbright_scale);
+            }
+            bytes.resize((width * height * 4) as usize, 255);
+            buffers.push((width, height, bytes));
+        } else {
+            break;
+        }
+    }
+    buffers
+}
+
+/// Decodes the map's lightmaps into [`MapLightmaps`]: both embedded IBSP slabs and external
+/// W:ET lightmaps (`maps/<map>/lm_0000.tga`…) are packed into 2048²-capped atlas pages.
 pub fn build_map_lightmaps<S: ImageSink + ?Sized>(
     bsp: &BspMap,
     vfs: &Vfs,
@@ -369,11 +564,12 @@ pub fn build_map_lightmaps<S: ImageSink + ?Sized>(
             .collect();
         return MapLightmaps { pages, tiles };
     }
-    let pages = decode_all_map_lightmaps(bsp, vfs, map_name, images, overbright_scale);
-    let tiles = (0..pages.len())
-        .map(|page| LightmapTile {
-            page,
-            uv_rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+    let externals = decode_external_map_lightmap_buffers(bsp, vfs, map_name, overbright_scale);
+    let (pages, tiles) = pack_rgba_lightmap_atlas(&externals);
+    let pages = pages
+        .into_iter()
+        .map(|(w, h, pixels)| {
+            images.add_image(lightmap_image(w, h, pixels, "bsp_external_lightmap_atlas"))
         })
         .collect();
     MapLightmaps { pages, tiles }
@@ -533,6 +729,74 @@ pub fn sample_lightgrid_directional_et(
     };
     let ambient = to_lin(sample.ambient, LIGHTGRID_MIN_FLOOR);
     let directed = to_lin(sample.directed, 0.0);
+    let raw_dir = et_to_bevy_normal(sample.direction);
+    let dir_bevy = if raw_dir.is_finite() && raw_dir.length_squared() > 1e-6 {
+        raw_dir.normalize()
+    } else {
+        Vec3::Y
+    };
+    Some((ambient, directed, dir_bevy))
+}
+
+/// ET:Legacy `r_ambientScale` default: lightgrid ambient is halved for entity lighting.
+const ET_AMBIENT_SCALE: f32 = 0.5;
+
+/// ET `RF_MINLIGHT` ambient add for view weapons (`tr.identityLight * 32`, identity light `1`
+/// without hardware overbright) in normalized byte units.
+const ET_MINLIGHT_ADD: f32 = 32.0 / 255.0;
+
+/// `R_ColorShiftLightingBytes` on a normalized lightgrid colour: scale by `overbright` in gamma
+/// space and, when a channel overflows, normalise by the maximum (hue preserved).
+fn color_shift_lighting(rgb: glam::Vec3, overbright: f32) -> glam::Vec3 {
+    let c = rgb.max(glam::Vec3::ZERO) * overbright.max(0.0);
+    let max = c.max_element();
+    if max > 1.0 { c / max } else { c }
+}
+
+/// ET:Legacy `rgbGen lightingDiffuse` shading of the first-person weapon and hands from a raw
+/// (gamma, `[0, 1]`) lightgrid `ambient` / `directed` sample, as
+/// `(ambient_linear, directed_linear)` for the directional lightgrid shader path (`#189`).
+///
+/// Mirrors the stock renderer: both colours are overbright-shifted on load
+/// (`R_ColorShiftLightingBytes`, `overbright` = [`RenderSettings::lightmap_overbright`]),
+/// ambient is scaled by `r_ambientScale` and gets the `RF_MINLIGHT` add, and a vertex facing
+/// the light receives `min(1, ambient + directed)` (gamma space, `RB_CalcDiffuseColor`). The
+/// result is linearised so the shader's `ambient + directed * n.l` hits the same lit / unlit
+/// extremes.
+#[must_use]
+pub fn et_lighting_diffuse_linear(
+    ambient: glam::Vec3,
+    directed: glam::Vec3,
+    overbright: f32,
+) -> (Vec3, Vec3) {
+    let ambient_g = (color_shift_lighting(ambient, overbright) * ET_AMBIENT_SCALE
+        + glam::Vec3::splat(ET_MINLIGHT_ADD))
+    .min(glam::Vec3::ONE);
+    let lit_g = (ambient_g + color_shift_lighting(directed, overbright)).min(glam::Vec3::ONE);
+    let to_lin = |v: glam::Vec3| -> Vec3 {
+        let l = Color::srgb(v.x, v.y, v.z).to_linear();
+        Vec3::new(l.red, l.green, l.blue)
+    };
+    let ambient_lin = to_lin(ambient_g);
+    let directed_lin = (to_lin(lit_g) - ambient_lin).max(Vec3::ZERO);
+    (ambient_lin, directed_lin)
+}
+
+/// Samples the lightgrid at an ET Z-up eye position and returns ET-calibrated first-person
+/// viewmodel shading `(ambient_linear, directed_linear, dir_bevy)` (see
+/// [`et_lighting_diffuse_linear`]), or `None` on maps without a lightgrid.
+#[must_use]
+pub fn sample_viewmodel_lightgrid_et(
+    bsp: &BspMap,
+    et_pos: glam::Vec3,
+    overbright: f32,
+) -> Option<(Vec3, Vec3, Vec3)> {
+    if bsp.light_grid.is_empty() {
+        return None;
+    }
+    let sample = bsp.sample_lightgrid(et_pos);
+    let (ambient, directed) =
+        et_lighting_diffuse_linear(sample.ambient, sample.directed, overbright);
     let raw_dir = et_to_bevy_normal(sample.direction);
     let dir_bevy = if raw_dir.is_finite() && raw_dir.length_squared() > 1e-6 {
         raw_dir.normalize()
@@ -1087,6 +1351,26 @@ pub fn spawn_map_lighting(
 mod tests {
     use super::*;
     use etgold_bsp::LIGHTMAP_BYTES;
+
+    #[test]
+    fn viewmodel_lighting_diffuse_matches_et_lit_and_shadowed_extremes() {
+        use glam::Vec3 as G;
+        // Sunlit outdoor cell (oasis-like bytes): overbright x4 saturates the lit side.
+        let (amb, dir) = et_lighting_diffuse_linear(G::splat(0.2), G::splat(0.32), 4.0);
+        assert!(
+            (amb.x + dir.x - 1.0).abs() < 1e-4,
+            "lit side = min(1, ambient + directed)"
+        );
+        // Ambient: (0.2 * 4) * 0.5 + 32/255 gamma.
+        let expect = Color::srgb(0.4 + 32.0 / 255.0, 0.0, 0.0).to_linear().red;
+        assert!((amb.x - expect).abs() < 1e-3);
+        // Pitch-black cell keeps the RF_MINLIGHT floor and gets no directed light.
+        let (amb, dir) = et_lighting_diffuse_linear(G::ZERO, G::ZERO, 4.0);
+        assert!(amb.x > 0.0 && dir == Vec3::ZERO);
+        // Hue is preserved when the overbright shift overflows.
+        let (_, dir) = et_lighting_diffuse_linear(G::ZERO, G::new(0.5, 0.25, 0.0), 4.0);
+        assert!(dir.x > dir.y && dir.z < 1e-6);
+    }
 
     #[test]
     fn f32_to_f16_bits_encodes_key_values_accurately() {
