@@ -7,9 +7,13 @@
 //! [`et_dir_to_bevy`].
 
 pub mod decals;
+pub mod effects;
+pub mod entity_fx;
 pub mod gore;
 pub mod lights;
+pub mod mark_fragments;
 pub mod particles;
+pub mod routing;
 pub mod smoke;
 pub mod soft_particles;
 pub mod weather;
@@ -243,6 +247,7 @@ impl Plugin for EtVfxPlugin {
             .init_resource::<WeatherConfig>()
             .init_resource::<SkyCeilingMap>()
             .init_resource::<MapFogSettings>()
+            .init_resource::<weather::AtmosphereState>()
             .add_message::<SpawnVfxEvent>()
             .add_message::<SpawnDecalEvent>()
             .add_message::<SpawnCombatLightEvent>()
@@ -253,6 +258,7 @@ impl Plugin for EtVfxPlugin {
                     decals::init_decal_assets,
                     weather::init_weather_assets,
                     gore::register_gore_cvars_system,
+                    weather::register_weather_cvars_system,
                 ),
             )
             .add_systems(
@@ -264,6 +270,7 @@ impl Plugin for EtVfxPlugin {
                         .before(particles::handle_spawn_vfx_events),
                     gore::sync_gore_settings_system.before(particles::handle_spawn_vfx_events),
                     particles::handle_spawn_vfx_events,
+                    entity_fx::sync_entity_fx_system.before(lights::handle_combat_light_events),
                     particles::tick_tracers,
                     particles::tick_ephemeral_vfx,
                     particles::tick_shell_casings,
@@ -275,7 +282,10 @@ impl Plugin for EtVfxPlugin {
                         .after(gore::sync_gore_settings_system)
                         .after(particles::handle_spawn_vfx_events),
                     decals::expire_decals,
+                    decals::fade_decals.after(decals::handle_spawn_decal_events),
+                    weather::update_atmosphere_system.before(weather::tick_weather_particles),
                     weather::tick_weather_particles,
+                    weather::spawn_rain_splashes_system.after(weather::update_atmosphere_system),
                 ),
             )
             .add_systems(

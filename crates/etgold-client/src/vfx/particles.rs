@@ -6,10 +6,10 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectSpawner, ExprWriter, Gradient,
-    LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, RoundModifier,
-    SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
-    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectProperties, EffectSpawner,
+    ExprWriter, Gradient, LinearDragModifier, OrientMode, OrientModifier, ParticleEffect,
+    RoundModifier, SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier,
+    ShapeDimension, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
 };
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,8 @@ use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
 use crate::render::visual_lab::VisualLabConfig;
 use crate::vfx::VfxResetWatch;
-use crate::vfx::decals::DecalKind;
+use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
+use crate::vfx::effects::{EffectLibrary, tint_value};
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::lights::{
     CombatLightKind, EXPLOSION_DECAY_SEC, FLAMETHROWER_DECAY_SEC, MUZZLE_FLASH_DECAY_SEC,
@@ -103,23 +104,59 @@ impl VfxQuality {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ExplosionKind {
     Grenade,
+    Landmine,
     Panzerfaust,
+    Satchel,
     Dynamite,
     Artillery,
     Airstrike,
 }
 
 impl ExplosionKind {
+    /// Every ordnance kind, smallest blast first.
+    pub const ALL: [Self; 7] = [
+        Self::Grenade,
+        Self::Landmine,
+        Self::Panzerfaust,
+        Self::Satchel,
+        Self::Dynamite,
+        Self::Artillery,
+        Self::Airstrike,
+    ];
+
     /// Visual blast scale relative to a standard hand grenade.
     #[must_use]
     pub const fn scale_factor(self) -> f32 {
         match self {
             Self::Grenade => 1.0,
+            Self::Landmine => 1.1,
             Self::Panzerfaust => 1.25,
+            Self::Satchel => 1.5,
             Self::Dynamite => 1.75,
             Self::Artillery => 2.0,
             Self::Airstrike => 2.25,
         }
+    }
+
+    /// Ordnance whose cgame blast multiplier (`CGameVfxEvent::scale`) is closest to `scale`.
+    /// The cgame emits [`Self::scale_factor`] per `es->weapon`; unknown multipliers snap to the
+    /// nearest ordnance (ties go to the smaller blast).
+    #[must_use]
+    pub fn from_cgame_scale(scale: f32) -> Self {
+        let mut best = Self::Grenade;
+        for kind in Self::ALL {
+            if (kind.scale_factor() - scale).abs() < (best.scale_factor() - scale).abs() - 1e-4 {
+                best = kind;
+            }
+        }
+        best
+    }
+
+    /// Heavy ordnance that throws up a shockwave, a dirt geyser and a lingering smoke column
+    /// (`CG_MissileHitWall` `VERYBIGEXPLOSION` / dynamite / artillery / airstrike / satchel).
+    #[must_use]
+    pub const fn is_major(self) -> bool {
+        !matches!(self, Self::Grenade | Self::Landmine)
     }
 
     /// Peak dynamic combat light luminous power in lumens.
@@ -127,7 +164,9 @@ impl ExplosionKind {
     pub const fn light_intensity(self) -> f32 {
         match self {
             Self::Grenade => 120_000.0,
+            Self::Landmine => 140_000.0,
             Self::Panzerfaust => 180_000.0,
+            Self::Satchel => 260_000.0,
             Self::Dynamite => 320_000.0,
             Self::Artillery => 360_000.0,
             Self::Airstrike => 420_000.0,
@@ -139,7 +178,9 @@ impl ExplosionKind {
     pub const fn light_range(self) -> f32 {
         match self {
             Self::Grenade => 260.0,
+            Self::Landmine => 280.0,
             Self::Panzerfaust => 340.0,
+            Self::Satchel => 420.0,
             Self::Dynamite => 480.0,
             Self::Artillery => 520.0,
             Self::Airstrike => 560.0,
@@ -150,8 +191,8 @@ impl ExplosionKind {
     #[must_use]
     pub const fn light_color(self) -> Color {
         match self {
-            Self::Grenade | Self::Panzerfaust => Color::srgb(1.0, 0.58, 0.18),
-            Self::Dynamite => Color::srgb(1.0, 0.68, 0.25),
+            Self::Grenade | Self::Landmine | Self::Panzerfaust => Color::srgb(1.0, 0.58, 0.18),
+            Self::Satchel | Self::Dynamite => Color::srgb(1.0, 0.68, 0.25),
             Self::Artillery | Self::Airstrike => Color::srgb(1.0, 0.45, 0.12),
         }
     }
@@ -165,16 +206,24 @@ pub enum ImpactSurface {
     Stone,
     Snow,
     Flesh,
+    /// `SURF_GLASS`.
+    Glass,
+    /// `SURF_GRASS` / `SURF_GRAVEL` (dirt clods).
+    Dirt,
+    /// `SURF_CARPET` (fabric dust).
+    Carpet,
 }
 
 impl ImpactSurface {
-    /// Associated persistent decal kind, if any.
+    /// Associated persistent decal kind (`cg_weapons[].impactMark[soundSurface]`).
     #[must_use]
     pub const fn decal_kind(self) -> DecalKind {
         match self {
             Self::Flesh => DecalKind::Blood,
             Self::Metal => DecalKind::BulletHoleMetal,
-            Self::Wood | Self::Stone | Self::Snow => DecalKind::BulletHole,
+            Self::Wood => DecalKind::BulletHoleWood,
+            Self::Glass => DecalKind::BulletHoleGlass,
+            Self::Stone | Self::Snow | Self::Dirt | Self::Carpet => DecalKind::BulletHole,
         }
     }
 }
@@ -305,6 +354,27 @@ pub enum SpawnVfxEvent {
         end: Vec3,
         color: Color,
     },
+    /// Non-occluding tinted smoke puff (`CG_SmokePuff`: overheat steam, dust, target smoke);
+    /// `radius` is the puff size in world units, `drift` its initial velocity.
+    SmokePuff {
+        pos: Vec3,
+        drift: Vec3,
+        radius: f32,
+        color: Color,
+        duration_sec: f32,
+    },
+    /// Material-coloured rubble / shard / junk burst (`EV_RUBBLE`, `EV_DEBRIS`, `EV_SHARD`).
+    Debris {
+        pos: Vec3,
+        normal: Vec3,
+        color: Color,
+        scale: f32,
+    },
+    /// Underwater bubble trail along a bullet / projectile path (`CG_BubbleTrail`).
+    BubbleTrail {
+        start: Vec3,
+        end: Vec3,
+    },
 }
 
 /// Pre-built `bevy_hanabi` [`EffectAsset`] handles and shared meshes/materials for combat VFX.
@@ -346,6 +416,8 @@ pub struct VfxEffectPresets {
     pub gib_chunk_material: Handle<StandardMaterial>,
     pub tracer_mesh: Handle<Mesh>,
     pub tracer_materials: TracerMaterialCache,
+    /// Surface impacts, explosion stages, puffs, trails, fire and bubbles.
+    pub fx: EffectLibrary,
 }
 
 /// Hard cap on simultaneously active experimental 3D shell casings / combat debris (`#200`).
@@ -356,6 +428,21 @@ pub const MAX_EXP_COMBAT_DEBRIS: usize = 64;
 pub struct ExpCombatDebris {
     pub bounces_remaining: u8,
 }
+
+/// Default world collision for brass and gibs (`LE_FRAGMENT` `CG_ReflectVelocity`): bounces off
+/// BSP floors / walls with `bounce_factor`, independent of the Visual Lab combat-debris pool.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct WorldBounce {
+    pub bounces_remaining: u8,
+    pub bounce_factor: f32,
+}
+
+/// Gib chunk marker: leaves a blood mark where it bounces (`leMarkType = LEMT_BLOOD`).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct GibChunk;
+
+/// Concurrent property-tinted one-shot puffs / debris bursts (unpooled: per-instance tint).
+pub const MAX_TINTED_BURSTS: usize = 48;
 
 /// Marker for subtle rising underwater bubble particles (`#196`).
 #[derive(Component, Debug, Clone, Copy)]
@@ -584,6 +671,7 @@ pub fn init_vfx_presets(
         gib_chunk_material,
         tracer_mesh,
         tracer_materials: TracerMaterialCache::default(),
+        fx: EffectLibrary::new(&mut effects),
     });
 }
 
@@ -1092,15 +1180,25 @@ enum BurstArchetype {
     BloodPuff,
     GibBurst,
     FlamethrowerJet,
+    ImpactDust,
+    ImpactDirt,
+    ImpactWood,
+    ImpactSnow,
+    ImpactGlass,
+    Shockwave,
+    BlastSmoke,
+    BlastDirt,
+    Bubbles,
 }
 
 impl BurstArchetype {
     const fn ring_capacity(self) -> usize {
         match self {
             Self::ExplosionFireball | Self::ExplosionEmbers | Self::MuzzleFlash => 8,
-            Self::ImpactSparks => 16,
+            Self::ImpactSparks | Self::ImpactDust | Self::Bubbles => 16,
             Self::BloodPuff | Self::FlamethrowerJet => 12,
-            Self::GibBurst => 6,
+            Self::ImpactDirt | Self::ImpactWood | Self::ImpactSnow | Self::ImpactGlass => 12,
+            Self::GibBurst | Self::Shockwave | Self::BlastSmoke | Self::BlastDirt => 6,
         }
     }
 }
@@ -1226,6 +1324,7 @@ pub struct TransientVfxRings {
     pub gib_chunks: VfxEntityRing,
     pub tracers: VfxEntityRing,
     pub smoke_plumes: VfxEntityRing,
+    pub tinted: VfxEntityRing,
 }
 
 impl Default for TransientVfxRings {
@@ -1235,6 +1334,7 @@ impl Default for TransientVfxRings {
             gib_chunks: VfxEntityRing::new(MAX_GIB_CHUNKS),
             tracers: VfxEntityRing::new(MAX_TRACERS),
             smoke_plumes: VfxEntityRing::new(MAX_ACTIVE_SMOKE_PLUMES),
+            tinted: VfxEntityRing::new(MAX_TINTED_BURSTS),
         }
     }
 }
@@ -1245,6 +1345,7 @@ impl TransientVfxRings {
         self.gib_chunks.retain_alive(&mut alive);
         self.tracers.retain_alive(&mut alive);
         self.smoke_plumes.retain_alive(&mut alive);
+        self.tinted.retain_alive(&mut alive);
     }
 
     fn drain_all(&mut self) -> Vec<Entity> {
@@ -1252,6 +1353,7 @@ impl TransientVfxRings {
         all.extend(self.gib_chunks.drain());
         all.extend(self.tracers.drain());
         all.extend(self.smoke_plumes.drain());
+        all.extend(self.tinted.drain());
         all
     }
 }
@@ -1358,8 +1460,7 @@ pub fn handle_spawn_vfx_events(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut light_writer: MessageWriter<SpawnCombatLightEvent>,
     gore: Option<Res<GoreSettings>>,
-    visual_lab: Option<Res<VisualLabConfig>>,
-    render_settings: Option<Res<RenderSettings>>,
+    (visual_lab, render_settings): (Option<Res<VisualLabConfig>>, Option<Res<RenderSettings>>),
     loaded_map: Option<Res<LoadedMapAssets>>,
     soft_depth: Option<Res<SoftParticleDepth>>,
     existing_debris: Query<Entity, With<ExpCombatDebris>>,
@@ -1370,6 +1471,10 @@ pub fn handle_spawn_vfx_events(
     session: Option<Res<ClientGameSession>>,
     alive: Query<(), Or<(With<EphemeralVfx>, With<ActiveSmokePlume>)>>,
     mut state: Local<VfxSpawnState>,
+    (mut weapons, vfs): (
+        Option<ResMut<crate::render::weapons::WeaponAssetCache>>,
+        Option<Res<crate::render::bsp_loader::MapVfsResource>>,
+    ),
 ) {
     let state = &mut *state;
     let connected = session
@@ -1456,6 +1561,44 @@ pub fn handle_spawn_vfx_events(
                         Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
                     );
                 }
+                // Layered blast stages (`CG_MissileHitWall` impact particles): heavy ordnance
+                // throws a dusty shockwave ring, a dirt geyser and a lingering dark smoke
+                // column; grenades get a lighter smoke / dirt kick outside Classic.
+                if kind.is_major() || *quality != VfxQuality::Classic {
+                    let weight = if kind.is_major() { 1.0 } else { 0.45 };
+                    let tf = Transform::from_translation(*pos).with_scale(Vec3::splat(scale));
+                    let mut stages = vec![
+                        (
+                            BurstArchetype::BlastSmoke,
+                            presets.fx.blast_smoke.clone(),
+                            scaled_burst_count(24.0 * weight, *quality, 64),
+                        ),
+                        (
+                            BurstArchetype::BlastDirt,
+                            presets.fx.blast_dirt.clone(),
+                            scaled_burst_count(64.0 * weight, *quality, 128),
+                        ),
+                    ];
+                    if kind.is_major() {
+                        stages.push((
+                            BurstArchetype::Shockwave,
+                            presets.fx.shockwave.clone(),
+                            scaled_burst_count(56.0, *quality, 96),
+                        ));
+                    }
+                    for (archetype, handle, count) in stages {
+                        emit_pooled_burst(
+                            &mut commands,
+                            burst_pool,
+                            &mut pooled,
+                            archetype,
+                            handle,
+                            None,
+                            count,
+                            tf,
+                        );
+                    }
+                }
                 light_writer.write(SpawnCombatLightEvent {
                     pos: *pos + Vec3::new(0.0, 12.0, 0.0),
                     color: kind.light_color(),
@@ -1468,8 +1611,21 @@ pub fn handle_spawn_vfx_events(
             SpawnVfxEvent::MuzzleFlash {
                 pos,
                 dir,
-                weapon_id: _,
+                weapon_id,
             } => {
+                // `.weap` `flashDlightColor` (`trap_R_AddLightToScene(.., 320, .., flashDlightColor)`).
+                let flash_color = match (weapons.as_deref_mut(), vfs.as_deref()) {
+                    (Some(cache), Some(vfs)) if *weapon_id != 0 => {
+                        cache
+                            .weapon(&vfs.vfs, i32::from(*weapon_id))
+                            .file
+                            .flash_dlight_color
+                    }
+                    _ => None,
+                }
+                .map_or(Color::srgb(1.0, 0.78, 0.36), |[r, g, b]| {
+                    Color::srgb(r, g, b)
+                });
                 let forward = dir.normalize_or(Vec3::Z);
                 let rot = Quat::from_rotation_arc(Vec3::Z, forward);
                 let flash_count = scaled_burst_count(18.0, *quality, 64);
@@ -1485,7 +1641,7 @@ pub fn handle_spawn_vfx_events(
                 );
                 light_writer.write(SpawnCombatLightEvent {
                     pos: *pos + forward * 8.0,
-                    color: Color::srgb(1.0, 0.78, 0.36),
+                    color: flash_color,
                     intensity: 45_000.0,
                     range: 140.0,
                     duration_sec: MUZZLE_FLASH_DECAY_SEC,
@@ -1516,22 +1672,21 @@ pub fn handle_spawn_vfx_events(
                     );
                     continue;
                 }
-                let base_sparks = match surface {
-                    ImpactSurface::Metal => 28.0,
-                    ImpactSurface::Stone | ImpactSurface::Wood | ImpactSurface::Snow => 16.0,
-                    ImpactSurface::Flesh => unreachable!(),
-                };
-                let count = scaled_burst_count(base_sparks, *quality, 96);
-                emit_pooled_burst(
-                    &mut commands,
-                    burst_pool,
-                    &mut pooled,
-                    BurstArchetype::ImpactSparks,
-                    presets.impact_sparks.clone(),
-                    None,
-                    count,
-                    Transform::from_translation(*pos).with_rotation(rot),
-                );
+                // Surface-matched impact particles (`CG_AddCommonImpact` per sound surface):
+                // only metal sparks; stone puffs dust, wood splinters, dirt throws clods,
+                // snow puffs white, glass shatters.
+                for (archetype, handle, base) in impact_bursts(&presets.fx, presets, *surface) {
+                    emit_pooled_burst(
+                        &mut commands,
+                        burst_pool,
+                        &mut pooled,
+                        archetype,
+                        handle,
+                        None,
+                        scaled_burst_count(base, *quality, 96),
+                        Transform::from_translation(*pos).with_rotation(rot),
+                    );
+                }
                 // #200 Surface-matched 3D impact debris bursts (wood splinters, stone chips, snow).
                 if eff_vl.combat_debris && debris_count < MAX_EXP_COMBAT_DEBRIS {
                     let (mesh, mat, chips) = match surface {
@@ -1545,7 +1700,11 @@ pub fn handle_spawn_vfx_events(
                             presets.debris_snow_material.clone(),
                             3usize,
                         ),
-                        ImpactSurface::Stone | ImpactSurface::Metal => (
+                        ImpactSurface::Stone
+                        | ImpactSurface::Metal
+                        | ImpactSurface::Glass
+                        | ImpactSurface::Dirt
+                        | ImpactSurface::Carpet => (
                             presets.debris_stone_mesh.clone(),
                             presets.debris_stone_material.clone(),
                             2usize,
@@ -1630,6 +1789,8 @@ pub fn handle_spawn_vfx_events(
                 let chunk_count = (4.0 * quality.particle_density_scale())
                     .round()
                     .clamp(1.0, 6.0) as usize;
+                // `CG_GibPlayer`: bouncing chunks (`bounceFactor 0.3`) that bleed in flight and
+                // leave blood marks where they land, lingering 5-8 s.
                 for i in 0..chunk_count {
                     let angle = (i as f32) * std::f32::consts::TAU / (chunk_count as f32);
                     let speed = 110.0 + (i as f32) * 28.0;
@@ -1638,20 +1799,33 @@ pub fn handle_spawn_vfx_events(
                         150.0 + (i as f32) * 22.0,
                         angle.sin() * speed,
                     );
-                    let chunk = commands
-                        .spawn((
-                            Mesh3d(presets.gib_chunk_mesh.clone()),
-                            MeshMaterial3d(presets.gib_chunk_material.clone()),
-                            Transform::from_translation(*pos + Vec3::new(0.0, 12.0, 0.0))
-                                .with_scale(Vec3::splat(s)),
-                            NotShadowCaster,
-                            ShellCasingPhysics {
-                                velocity: vel,
-                                angular_velocity: Vec3::new(9.0, 7.0 + i as f32, 11.0),
-                            },
-                            EphemeralVfx { remaining_sec: 1.4 },
-                        ))
-                        .id();
+                    let mut ec = commands.spawn((
+                        Mesh3d(presets.gib_chunk_mesh.clone()),
+                        MeshMaterial3d(presets.gib_chunk_material.clone()),
+                        Transform::from_translation(*pos + Vec3::new(0.0, 12.0, 0.0))
+                            .with_scale(Vec3::splat(s)),
+                        NotShadowCaster,
+                        ShellCasingPhysics {
+                            velocity: vel,
+                            angular_velocity: Vec3::new(9.0, 7.0 + i as f32, 11.0),
+                        },
+                        WorldBounce {
+                            bounces_remaining: 4,
+                            bounce_factor: 0.3,
+                        },
+                        GibChunk,
+                        EphemeralVfx {
+                            remaining_sec: gib_lifetime_secs(i),
+                        },
+                    ));
+                    ec.with_children(|child| {
+                        child.spawn((
+                            ParticleEffect::new(presets.fx.blood_trail.clone()),
+                            EffectSpawner::new(&SpawnerSettings::rate(28.0.into())),
+                            Transform::default(),
+                        ));
+                    });
+                    let chunk = ec.id();
                     track_capped(&mut commands, &mut rings.gib_chunks, chunk);
                 }
             }
@@ -1686,9 +1860,7 @@ pub fn handle_spawn_vfx_events(
                 let Some(lifetime) = gore.brass_lifetime_secs() else {
                     continue;
                 };
-                if *quality == VfxQuality::Classic && !eff_vl.combat_debris {
-                    continue;
-                }
+                // `cg_brassTime > 0` ejects brass on every preset (Classic included).
                 if eff_vl.combat_debris && debris_count >= MAX_EXP_COMBAT_DEBRIS {
                     continue;
                 }
@@ -1715,6 +1887,12 @@ pub fn handle_spawn_vfx_events(
                         bounces_remaining: 3,
                     });
                     debris_count += 1;
+                } else {
+                    // `LE_FRAGMENT` brass bounces off the world by default.
+                    ec.insert(WorldBounce {
+                        bounces_remaining: 3,
+                        bounce_factor: 0.45,
+                    });
                 }
                 let shell = ec.id();
                 track_capped(&mut commands, &mut rings.shells, shell);
@@ -1776,8 +1954,153 @@ pub fn handle_spawn_vfx_events(
                     .id();
                 track_capped(&mut commands, &mut rings.tracers, tracer);
             }
+            SpawnVfxEvent::SmokePuff {
+                pos,
+                drift,
+                radius,
+                color,
+                duration_sec,
+            } => {
+                let life = duration_sec.clamp(0.2, 10.0);
+                let props = EffectProperties::default().with_properties([
+                    ("tint".to_owned(), tint_value(*color).into()),
+                    ("size".to_owned(), radius.clamp(2.0, 256.0).into()),
+                    ("drift".to_owned(), (*drift).into()),
+                    ("life".to_owned(), life.into()),
+                ]);
+                spawn_tinted_burst(
+                    &mut commands,
+                    &mut rings.tinted,
+                    presets.fx.smoke_puff.clone(),
+                    scaled_burst_count(6.0, *quality, 48),
+                    Transform::from_translation(*pos),
+                    props,
+                    life * 1.25 + 0.1,
+                );
+            }
+            SpawnVfxEvent::Debris {
+                pos,
+                normal,
+                color,
+                scale,
+            } => {
+                let up = normal.normalize_or(Vec3::Y);
+                let rot = Quat::from_rotation_arc(Vec3::Y, up);
+                let s = scale.clamp(0.5, 3.0);
+                let chunks = EffectProperties::default()
+                    .with_properties([("tint".to_owned(), tint_value(*color).into())]);
+                spawn_tinted_burst(
+                    &mut commands,
+                    &mut rings.tinted,
+                    presets.fx.debris_tinted.clone(),
+                    scaled_burst_count(14.0 * s, *quality, 96),
+                    Transform::from_translation(*pos).with_rotation(rot),
+                    chunks,
+                    1.8,
+                );
+                let dust = color.to_srgba().mix(&Srgba::new(0.7, 0.68, 0.64, 1.0), 0.5);
+                let puff = EffectProperties::default().with_properties([
+                    (
+                        "tint".to_owned(),
+                        tint_value(Color::Srgba(dust.with_alpha(0.6))).into(),
+                    ),
+                    ("size".to_owned(), (18.0 * s).into()),
+                    ("drift".to_owned(), (up * 12.0).into()),
+                    ("life".to_owned(), 1.6_f32.into()),
+                ]);
+                spawn_tinted_burst(
+                    &mut commands,
+                    &mut rings.tinted,
+                    presets.fx.smoke_puff.clone(),
+                    scaled_burst_count(5.0, *quality, 48),
+                    Transform::from_translation(*pos),
+                    puff,
+                    2.2,
+                );
+            }
+            SpawnVfxEvent::BubbleTrail { start, end } => {
+                let delta = *end - *start;
+                let steps = ((delta.length() / 48.0).ceil() as usize).clamp(1, 8);
+                for i in 0..steps {
+                    let t = (i as f32 + 0.5) / steps as f32;
+                    emit_pooled_burst(
+                        &mut commands,
+                        burst_pool,
+                        &mut pooled,
+                        BurstArchetype::Bubbles,
+                        presets.fx.bubbles.clone(),
+                        None,
+                        scaled_burst_count(3.0, *quality, 16),
+                        Transform::from_translation(*start + delta * t),
+                    );
+                }
+            }
         }
     }
+}
+
+/// Gib chunk lifetime (`CG_GibPlayer`: `endTime = time + 5000 + random() * 3000`), spread
+/// deterministically per chunk.
+#[must_use]
+pub fn gib_lifetime_secs(index: usize) -> f32 {
+    5.0 + (index % 4) as f32
+}
+
+/// Pooled bursts for a non-flesh bullet impact on `surface` (`(archetype, effect, base count)`).
+fn impact_bursts(
+    fx: &EffectLibrary,
+    presets: &VfxEffectPresets,
+    surface: ImpactSurface,
+) -> Vec<(BurstArchetype, Handle<EffectAsset>, f32)> {
+    let dust = |n: f32| (BurstArchetype::ImpactDust, fx.impact_dust.clone(), n);
+    match surface {
+        ImpactSurface::Metal => vec![
+            (
+                BurstArchetype::ImpactSparks,
+                presets.impact_sparks.clone(),
+                28.0,
+            ),
+            dust(4.0),
+        ],
+        ImpactSurface::Stone | ImpactSurface::Flesh => vec![dust(10.0)],
+        ImpactSurface::Wood => vec![
+            (BurstArchetype::ImpactWood, fx.impact_wood.clone(), 10.0),
+            dust(4.0),
+        ],
+        ImpactSurface::Dirt => vec![
+            (BurstArchetype::ImpactDirt, fx.impact_dirt.clone(), 12.0),
+            dust(6.0),
+        ],
+        ImpactSurface::Snow => vec![(BurstArchetype::ImpactSnow, fx.impact_snow.clone(), 12.0)],
+        ImpactSurface::Glass => vec![(BurstArchetype::ImpactGlass, fx.impact_glass.clone(), 14.0)],
+        ImpactSurface::Carpet => vec![dust(6.0)],
+    }
+}
+
+/// Spawns an unpooled one-shot burst carrying per-instance [`EffectProperties`] (tint / size),
+/// ring-capped by [`MAX_TINTED_BURSTS`].
+#[allow(clippy::too_many_arguments)]
+fn spawn_tinted_burst(
+    commands: &mut Commands,
+    ring: &mut VfxEntityRing,
+    handle: Handle<EffectAsset>,
+    count: f32,
+    transform: Transform,
+    props: EffectProperties,
+    lifetime_sec: f32,
+) {
+    let entity = commands
+        .spawn((
+            ParticleEffect::new(handle),
+            EffectSpawner::new(&SpawnerSettings::once(count.into())),
+            props,
+            transform,
+            EphemeralVfx {
+                remaining_sec: lifetime_sec,
+            },
+        ))
+        .id();
+    track_capped(commands, ring, entity);
 }
 
 /// Despawns transient VFX entities once their [`EphemeralVfx::remaining_sec`] timer expires.
@@ -1812,20 +2135,58 @@ pub fn tick_tracers(time: Res<Time>, mut query: Query<(&mut Transform, &TracerFl
 
 /// Integrates ballistic gravity, spin, and optional ground-bounce physics (`#200`) for ejected
 /// shell casings and surface-matched combat debris.
+#[allow(clippy::type_complexity)]
 pub fn tick_shell_casings(
     time: Res<Time>,
     collision: Option<Res<MapCollision>>,
+    mut decals: MessageWriter<SpawnDecalEvent>,
     mut query: Query<(
         &mut Transform,
         &mut ShellCasingPhysics,
         Option<&mut ExpCombatDebris>,
+        Option<&mut WorldBounce>,
+        Has<GibChunk>,
     )>,
 ) {
     let dt = time.delta_secs();
     let clip = collision.as_deref().and_then(|c| c.clip.as_deref());
-    for (mut transform, mut phys, debris) in &mut query {
+    for (mut transform, mut phys, debris, world_bounce, gib) in &mut query {
+        // A fragment that used up its bounces rests where it landed until it expires.
+        if world_bounce
+            .as_ref()
+            .is_some_and(|b| b.bounces_remaining == 0 && phys.velocity == Vec3::ZERO)
+        {
+            continue;
+        }
         phys.velocity.y -= 640.0 * dt;
         let next_pos = transform.translation + phys.velocity * dt;
+        if let Some(mut bounce) = world_bounce
+            && bounce.bounces_remaining > 0
+            && let Some(clip) = clip
+            && let Some((hit_pos, n)) = trace_bounce(clip, transform.translation, next_pos)
+        {
+            let reflected = phys.velocity - 2.0 * phys.velocity.dot(n) * n;
+            phys.velocity = reflected * bounce.bounce_factor;
+            phys.angular_velocity *= 0.6;
+            transform.translation = hit_pos + n * 0.8;
+            bounce.bounces_remaining = bounce.bounces_remaining.saturating_sub(1);
+            if bounce.bounces_remaining == 0 || phys.velocity.length_squared() < 400.0 {
+                // Come to rest instead of sinking through the floor.
+                bounce.bounces_remaining = 0;
+                phys.velocity = Vec3::ZERO;
+                phys.angular_velocity = Vec3::ZERO;
+            }
+            if gib {
+                decals.write(SpawnDecalEvent {
+                    pos: hit_pos,
+                    normal: n,
+                    radius: 10.0 + (hit_pos.x.abs() % 6.0),
+                    kind: DecalKind::Blood,
+                    rotation: None,
+                });
+            }
+            continue;
+        }
         if let Some(mut debris) = debris
             && debris.bounces_remaining > 0
             && let Some(clip) = clip
@@ -1858,6 +2219,23 @@ pub fn tick_shell_casings(
         transform.rotate_y(spin.y);
         transform.rotate_z(spin.z);
     }
+}
+
+/// Point-size world trace from `from` to `to` (Bevy Y-up): `(hit position, Y-up plane normal)`.
+fn trace_bounce(clip: &etgold_physics::ClipMap, from: Vec3, to: Vec3) -> Option<(Vec3, Vec3)> {
+    let tr = clip.box_trace(
+        bevy_to_et_pos(from),
+        bevy_to_et_pos(to),
+        glam::Vec3::splat(-1.0),
+        glam::Vec3::splat(1.0),
+        0,
+        etgold_physics::MASK_SOLID,
+    );
+    (tr.fraction < 1.0 && !tr.start_solid).then(|| {
+        let n = Vec3::new(tr.plane_normal.x, tr.plane_normal.z, -tr.plane_normal.y)
+            .normalize_or(Vec3::Y);
+        (from.lerp(to, tr.fraction), n)
+    })
 }
 
 /// Spawns and animates subtle rising underwater bubble particles around the camera when submerged
@@ -2608,5 +2986,114 @@ mod tests {
         let mats: Vec<_> = q.iter(fresh.world()).map(|m| m.0.clone()).collect();
         assert!(!mats.is_empty());
         assert!(mats.iter().all(|m| *m == stone));
+    }
+
+    fn effect_handles(app: &mut App) -> Vec<Handle<EffectAsset>> {
+        let mut q = app.world_mut().query::<&ParticleEffect>();
+        q.iter(app.world()).map(|pe| pe.handle.clone()).collect()
+    }
+
+    #[test]
+    fn non_metal_impacts_never_emit_orange_sparks() {
+        for (surface, expected) in [
+            (ImpactSurface::Stone, "dust"),
+            (ImpactSurface::Wood, "wood"),
+            (ImpactSurface::Dirt, "dirt"),
+            (ImpactSurface::Snow, "snow"),
+            (ImpactSurface::Glass, "glass"),
+            (ImpactSurface::Metal, "sparks"),
+        ] {
+            let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+            app.world_mut()
+                .resource_mut::<Messages<SpawnVfxEvent>>()
+                .write(SpawnVfxEvent::ImpactSparks {
+                    pos: Vec3::ZERO,
+                    normal: Vec3::Y,
+                    surface,
+                });
+            app.update();
+            let presets = app.world().resource::<VfxEffectPresets>().clone();
+            let want = match expected {
+                "dust" => presets.fx.impact_dust.clone(),
+                "wood" => presets.fx.impact_wood.clone(),
+                "dirt" => presets.fx.impact_dirt.clone(),
+                "snow" => presets.fx.impact_snow.clone(),
+                "glass" => presets.fx.impact_glass.clone(),
+                _ => presets.impact_sparks.clone(),
+            };
+            let handles = effect_handles(&mut app);
+            assert!(
+                handles.contains(&want),
+                "{surface:?} uses its {expected} burst"
+            );
+            assert_eq!(
+                handles.contains(&presets.impact_sparks),
+                surface == ImpactSurface::Metal,
+                "{surface:?}: only metal sparks"
+            );
+        }
+    }
+
+    #[test]
+    fn major_blasts_add_shockwave_smoke_and_dirt_stages() {
+        let mut app = setup_vfx_test_app(VfxQuality::Classic, GoreSettings::default());
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::Explosion {
+                pos: Vec3::ZERO,
+                radius: 128.0,
+                kind: ExplosionKind::Dynamite,
+            });
+        app.update();
+        let fx = app.world().resource::<VfxEffectPresets>().fx.clone();
+        let handles = effect_handles(&mut app);
+        for stage in [fx.shockwave, fx.blast_smoke, fx.blast_dirt] {
+            assert!(handles.contains(&stage));
+        }
+    }
+
+    #[test]
+    fn brass_ejects_on_classic_and_gibs_bounce_and_linger() {
+        let mut app = setup_vfx_test_app(VfxQuality::Classic, GoreSettings::default());
+        {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            msgs.write(SpawnVfxEvent::ShellCasing {
+                pos: Vec3::ZERO,
+                vel: Vec3::X * 60.0 + Vec3::Y * 100.0,
+            });
+            msgs.write(SpawnVfxEvent::GibBurst {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                scale: 1.0,
+            });
+        }
+        app.update();
+        let mut q = app
+            .world_mut()
+            .query::<(&WorldBounce, &EphemeralVfx, Has<GibChunk>)>();
+        let all: Vec<_> = q
+            .iter(app.world())
+            .map(|(b, e, g)| (b.bounces_remaining, e.remaining_sec, g))
+            .collect();
+        assert!(
+            all.iter().any(|&(b, _, gib)| !gib && b > 0),
+            "Classic brass spawns and bounces by default"
+        );
+        let gibs: Vec<_> = all.iter().filter(|(_, _, g)| *g).collect();
+        assert!(!gibs.is_empty());
+        assert!(gibs.iter().all(|(b, life, _)| *b > 0 && *life >= 5.0));
+    }
+
+    #[test]
+    fn ordnance_snaps_to_the_nearest_cgame_multiplier() {
+        for kind in ExplosionKind::ALL {
+            assert_eq!(ExplosionKind::from_cgame_scale(kind.scale_factor()), kind);
+        }
+        assert_eq!(ExplosionKind::from_cgame_scale(0.2), ExplosionKind::Grenade);
+        assert_eq!(
+            ExplosionKind::from_cgame_scale(9.0),
+            ExplosionKind::Airstrike
+        );
+        assert!(ExplosionKind::Dynamite.is_major() && !ExplosionKind::Grenade.is_major());
     }
 }

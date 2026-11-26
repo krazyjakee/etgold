@@ -1,0 +1,675 @@
+//! Shared `bevy_hanabi` effect library for surface-matched impacts, layered explosion stages,
+//! tinted smoke puffs / columns, projectile trails, fire and bubbles (ET:Legacy `cg_effects.c`,
+//! `cg_weapons.c` `CG_AddCommonImpact` / `CG_RocketTrail` / `CG_PyroSmokeTrail`,
+//! `cg_flamethrower.c`, `cg_localents.c`).
+//!
+//! Bursts are authored in emitter-local space with `+Y` as the struck surface normal (or `+Z`
+//! as the jet direction for [`EffectLibrary::flame_stream`]); global simulation rotates and
+//! scales the initial velocity by the emitter [`Transform`].
+
+use bevy::prelude::*;
+use bevy_hanabi::{
+    AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
+    ColorOverLifetimeModifier, EffectAsset, ExprWriter, Gradient, LinearDragModifier, OrientMode,
+    OrientModifier, RoundModifier, SetAttributeModifier, SetPositionCircleModifier,
+    SetPositionSphereModifier, SetVelocityCircleModifier, SetVelocitySphereModifier,
+    ShapeDimension, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+};
+
+/// Initial particle velocity distribution.
+#[derive(Debug, Clone, Copy)]
+enum Velocity {
+    /// Uniform box in emitter-local space.
+    Box(Vec3, Vec3),
+    /// Radial from the emitter origin with a uniform speed range.
+    Sphere(f32, f32),
+    /// Radial in the emitter-local `XZ` plane (shockwave ring).
+    Ring(f32, f32),
+}
+
+/// Size model: a fixed gradient, or `size` property scaled `start..end` over the lifetime.
+#[derive(Debug, Clone, Copy)]
+enum Size {
+    Gradient(&'static [(f32, [f32; 3])]),
+    Property { start: f32, end: f32 },
+}
+
+/// Declarative description of one effect asset.
+#[derive(Debug, Clone, Copy)]
+struct FxSpec {
+    name: &'static str,
+    capacity: u32,
+    /// Default spawner (callers override it per entity through `EffectSpawner`).
+    spawner_rate: Option<f32>,
+    colors: &'static [(f32, [f32; 4])],
+    size: Size,
+    pos_radius: f32,
+    velocity: Velocity,
+    lifetime: (f32, f32),
+    accel: Vec3,
+    drag: f32,
+    additive: bool,
+    along_velocity: bool,
+    round: bool,
+    /// `tint` (`Vec4`) property seeds `HDR_COLOR`; [`Self::colors`] then modulates it.
+    tinted: bool,
+    /// `drift` (`Vec3`) property added to the initial velocity (wind / column direction).
+    drift: bool,
+    /// `speed` (`f32`) property added along local `+Z` (directional jets).
+    speed_prop: bool,
+    /// `life` (`f32`) property multiplying the lifetime range.
+    life_prop: bool,
+}
+
+const DEFAULT_SPEC: FxSpec = FxSpec {
+    name: "",
+    capacity: 64,
+    spawner_rate: None,
+    colors: &[(0.0, [1.0, 1.0, 1.0, 1.0]), (1.0, [1.0, 1.0, 1.0, 0.0])],
+    size: Size::Gradient(&[(0.0, [2.0, 2.0, 1.0])]),
+    pos_radius: 1.0,
+    velocity: Velocity::Box(Vec3::ZERO, Vec3::ZERO),
+    lifetime: (0.5, 1.0),
+    accel: Vec3::ZERO,
+    drag: 0.0,
+    additive: false,
+    along_velocity: false,
+    round: true,
+    tinted: false,
+    drift: false,
+    speed_prop: false,
+    life_prop: false,
+};
+
+fn build(spec: &FxSpec) -> EffectAsset {
+    let mut colors = Gradient::new();
+    for &(t, c) in spec.colors {
+        colors.add_key(t, Vec4::from_array(c));
+    }
+
+    let writer = ExprWriter::new();
+    let tint = spec
+        .tinted
+        .then(|| writer.add_property("tint", Vec4::ONE.into()));
+    let size_prop = matches!(spec.size, Size::Property { .. })
+        .then(|| writer.add_property("size", 1.0_f32.into()));
+    let drift = spec
+        .drift
+        .then(|| writer.add_property("drift", Vec3::ZERO.into()));
+    let speed = spec
+        .speed_prop
+        .then(|| writer.add_property("speed", 0.0_f32.into()));
+    let life = spec
+        .life_prop
+        .then(|| writer.add_property("life", 1.0_f32.into()));
+
+    let ring = matches!(spec.velocity, Velocity::Ring(..));
+    let init_pos_sphere = (!ring).then(|| SetPositionSphereModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        radius: writer.lit(spec.pos_radius).expr(),
+        dimension: ShapeDimension::Volume,
+    });
+    let init_pos_ring = ring.then(|| SetPositionCircleModifier {
+        center: writer.lit(Vec3::ZERO).expr(),
+        axis: writer.lit(Vec3::Y).expr(),
+        radius: writer.lit(spec.pos_radius).expr(),
+        dimension: ShapeDimension::Surface,
+    });
+    let (vel_box, vel_sphere, vel_ring) = match spec.velocity {
+        Velocity::Box(min, max) => {
+            let mut v = writer.lit(min).uniform(writer.lit(max));
+            if let Some(d) = drift {
+                v = v + writer.prop(d);
+            }
+            if let Some(s) = speed {
+                v = v + writer.lit(Vec3::Z) * writer.prop(s);
+            }
+            (
+                Some(SetAttributeModifier::new(Attribute::VELOCITY, v.expr())),
+                None,
+                None,
+            )
+        }
+        Velocity::Sphere(lo, hi) => (
+            None,
+            Some(SetVelocitySphereModifier {
+                center: writer.lit(Vec3::ZERO).expr(),
+                speed: writer.lit(lo).uniform(writer.lit(hi)).expr(),
+            }),
+            None,
+        ),
+        Velocity::Ring(lo, hi) => (
+            None,
+            None,
+            Some(SetVelocityCircleModifier {
+                center: writer.lit(Vec3::ZERO).expr(),
+                axis: writer.lit(Vec3::Y).expr(),
+                speed: writer.lit(lo).uniform(writer.lit(hi)).expr(),
+            }),
+        ),
+    };
+    let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
+    let mut lifetime = writer
+        .lit(spec.lifetime.0)
+        .uniform(writer.lit(spec.lifetime.1));
+    if let Some(l) = life {
+        lifetime = lifetime * writer.prop(l);
+    }
+    let init_lifetime = SetAttributeModifier::new(Attribute::LIFETIME, lifetime.expr());
+    let init_tint =
+        tint.map(|t| SetAttributeModifier::new(Attribute::HDR_COLOR, writer.prop(t).expr()));
+    let update_size = match (spec.size, size_prop) {
+        (Size::Property { start, end }, Some(s)) => {
+            let t = writer.attr(Attribute::AGE) / writer.attr(Attribute::LIFETIME);
+            let scale = writer.lit(start) + t * writer.lit(end - start);
+            Some(SetAttributeModifier::new(
+                Attribute::SIZE,
+                (writer.prop(s) * scale).expr(),
+            ))
+        }
+        _ => None,
+    };
+    let accel =
+        (spec.accel != Vec3::ZERO).then(|| AccelModifier::new(writer.lit(spec.accel).expr()));
+    let drag = (spec.drag > 0.0).then(|| LinearDragModifier::new(writer.lit(spec.drag).expr()));
+    let roundness = spec.round.then(|| writer.lit(1.0).expr());
+
+    let spawner = spec.spawner_rate.map_or_else(
+        || SpawnerSettings::once(8.0.into()),
+        |r| SpawnerSettings::rate(r.into()),
+    );
+    let mut asset = EffectAsset::new(spec.capacity, spawner, writer.finish())
+        .with_name(spec.name)
+        .with_simulation_space(SimulationSpace::Global)
+        .with_alpha_mode(if spec.additive {
+            HanabiAlphaMode::Add
+        } else {
+            HanabiAlphaMode::Blend
+        });
+    if let Some(m) = init_pos_sphere {
+        asset = asset.init(m);
+    }
+    if let Some(m) = init_pos_ring {
+        asset = asset.init(m);
+    }
+    if let Some(m) = vel_box {
+        asset = asset.init(m);
+    }
+    if let Some(m) = vel_sphere {
+        asset = asset.init(m);
+    }
+    if let Some(m) = vel_ring {
+        asset = asset.init(m);
+    }
+    asset = asset.init(init_age).init(init_lifetime);
+    if let Some(m) = init_tint {
+        asset = asset.init(m);
+    }
+    if let Some(m) = accel {
+        asset = asset.update(m);
+    }
+    if let Some(m) = drag {
+        asset = asset.update(m);
+    }
+    if let Some(m) = update_size {
+        asset = asset.update(m);
+    }
+    asset = asset.render(ColorOverLifetimeModifier {
+        gradient: colors,
+        blend: if spec.tinted {
+            ColorBlendMode::Modulate
+        } else {
+            ColorBlendMode::Overwrite
+        },
+        mask: ColorBlendMask::RGBA,
+    });
+    if let Size::Gradient(keys) = spec.size {
+        let mut sizes = Gradient::new();
+        for &(t, s) in keys {
+            sizes.add_key(t, Vec3::from_array(s));
+        }
+        asset = asset.render(SizeOverLifetimeModifier {
+            gradient: sizes,
+            screen_space_size: false,
+        });
+    }
+    asset = asset.render(OrientModifier::new(if spec.along_velocity {
+        OrientMode::AlongVelocity
+    } else {
+        OrientMode::FaceCameraPosition
+    }));
+    if let Some(r) = roundness {
+        asset = asset.render(RoundModifier { roundness: r });
+    }
+    asset
+}
+
+/// Stone / concrete / plaster bullet dust puff (`CG_ParticleImpactSmokePuff`).
+const IMPACT_DUST: FxSpec = FxSpec {
+    name: "et_impact_dust",
+    capacity: 48,
+    colors: &[
+        (0.0, [0.62, 0.60, 0.56, 0.0]),
+        (0.12, [0.60, 0.58, 0.54, 0.55]),
+        (1.0, [0.56, 0.54, 0.50, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [3.0, 3.0, 1.0]), (1.0, [15.0, 15.0, 1.0])]),
+    pos_radius: 1.5,
+    velocity: Velocity::Box(Vec3::new(-22.0, 18.0, -22.0), Vec3::new(22.0, 62.0, 22.0)),
+    lifetime: (0.55, 1.05),
+    accel: Vec3::new(0.0, 8.0, 0.0),
+    drag: 2.2,
+    ..DEFAULT_SPEC
+};
+
+/// Dirt / grass / gravel clods (`CG_AddDirtBulletParticles`).
+const IMPACT_DIRT: FxSpec = FxSpec {
+    name: "et_impact_dirt",
+    capacity: 64,
+    colors: &[
+        (0.0, [0.36, 0.28, 0.18, 1.0]),
+        (0.8, [0.30, 0.23, 0.15, 0.9]),
+        (1.0, [0.28, 0.22, 0.14, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [2.2, 2.2, 1.0]), (1.0, [1.4, 1.4, 1.0])]),
+    pos_radius: 1.0,
+    velocity: Velocity::Box(Vec3::new(-45.0, 95.0, -45.0), Vec3::new(45.0, 200.0, 45.0)),
+    lifetime: (0.5, 0.95),
+    accel: Vec3::new(0.0, -520.0, 0.0),
+    round: false,
+    ..DEFAULT_SPEC
+};
+
+/// Wood splinters (`debWood`).
+const IMPACT_WOOD: FxSpec = FxSpec {
+    name: "et_impact_wood",
+    capacity: 48,
+    colors: &[
+        (0.0, [0.52, 0.36, 0.20, 1.0]),
+        (0.85, [0.44, 0.30, 0.17, 0.95]),
+        (1.0, [0.40, 0.28, 0.16, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [2.8, 0.55, 1.0]), (1.0, [2.2, 0.45, 1.0])]),
+    pos_radius: 0.8,
+    velocity: Velocity::Box(Vec3::new(-60.0, 55.0, -60.0), Vec3::new(60.0, 160.0, 60.0)),
+    lifetime: (0.35, 0.75),
+    accel: Vec3::new(0.0, -430.0, 0.0),
+    along_velocity: true,
+    round: false,
+    ..DEFAULT_SPEC
+};
+
+/// Powder-snow puff.
+const IMPACT_SNOW: FxSpec = FxSpec {
+    name: "et_impact_snow",
+    capacity: 48,
+    colors: &[
+        (0.0, [0.94, 0.96, 1.0, 0.0]),
+        (0.1, [0.94, 0.96, 1.0, 0.8]),
+        (1.0, [0.92, 0.94, 0.98, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [3.5, 3.5, 1.0]), (1.0, [16.0, 16.0, 1.0])]),
+    pos_radius: 2.0,
+    velocity: Velocity::Box(Vec3::new(-30.0, 25.0, -30.0), Vec3::new(30.0, 85.0, 30.0)),
+    lifetime: (0.6, 1.15),
+    accel: Vec3::new(0.0, -45.0, 0.0),
+    drag: 2.6,
+    ..DEFAULT_SPEC
+};
+
+/// Glinting glass shards.
+const IMPACT_GLASS: FxSpec = FxSpec {
+    name: "et_impact_glass",
+    capacity: 48,
+    colors: &[
+        (0.0, [1.6, 1.8, 2.0, 0.95]),
+        (0.6, [0.75, 0.85, 0.95, 0.8]),
+        (1.0, [0.7, 0.8, 0.9, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [1.8, 0.7, 1.0]), (1.0, [1.2, 0.5, 1.0])]),
+    pos_radius: 1.0,
+    velocity: Velocity::Box(Vec3::new(-85.0, 30.0, -85.0), Vec3::new(85.0, 170.0, 85.0)),
+    lifetime: (0.4, 0.85),
+    accel: Vec3::new(0.0, -540.0, 0.0),
+    along_velocity: true,
+    round: false,
+    ..DEFAULT_SPEC
+};
+
+/// Tinted rubble chunks (`EV_RUBBLE` / `EV_DEBRIS` / `EV_SHARD` / `EV_JUNK` material colour).
+const DEBRIS_TINTED: FxSpec = FxSpec {
+    name: "et_debris_tinted",
+    capacity: 96,
+    colors: &[
+        (0.0, [1.0, 1.0, 1.0, 1.0]),
+        (0.85, [0.9, 0.9, 0.9, 1.0]),
+        (1.0, [0.9, 0.9, 0.9, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [2.8, 2.8, 1.0]), (1.0, [2.0, 2.0, 1.0])]),
+    pos_radius: 4.0,
+    velocity: Velocity::Box(
+        Vec3::new(-120.0, 110.0, -120.0),
+        Vec3::new(120.0, 320.0, 120.0),
+    ),
+    lifetime: (0.8, 1.6),
+    accel: Vec3::new(0.0, -620.0, 0.0),
+    round: false,
+    tinted: true,
+    ..DEFAULT_SPEC
+};
+
+/// Dusty ground shockwave ring expanding from major blasts.
+const SHOCKWAVE: FxSpec = FxSpec {
+    name: "et_explosion_shockwave",
+    capacity: 96,
+    colors: &[
+        (0.0, [0.86, 0.82, 0.74, 0.55]),
+        (0.5, [0.74, 0.70, 0.64, 0.35]),
+        (1.0, [0.70, 0.66, 0.60, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [14.0, 14.0, 1.0]), (1.0, [34.0, 34.0, 1.0])]),
+    pos_radius: 8.0,
+    velocity: Velocity::Ring(360.0, 470.0),
+    lifetime: (0.3, 0.45),
+    drag: 3.5,
+    ..DEFAULT_SPEC
+};
+
+/// Lingering dark blast smoke rising after the fireball.
+const BLAST_SMOKE: FxSpec = FxSpec {
+    name: "et_explosion_smoke",
+    capacity: 64,
+    colors: &[
+        (0.0, [0.18, 0.17, 0.16, 0.0]),
+        (0.12, [0.16, 0.15, 0.14, 0.72]),
+        (0.7, [0.22, 0.21, 0.20, 0.45]),
+        (1.0, [0.26, 0.25, 0.24, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [28.0, 28.0, 1.0]), (1.0, [120.0, 120.0, 1.0])]),
+    pos_radius: 22.0,
+    velocity: Velocity::Sphere(18.0, 70.0),
+    lifetime: (2.6, 4.6),
+    accel: Vec3::new(0.0, 42.0, 0.0),
+    drag: 0.8,
+    ..DEFAULT_SPEC
+};
+
+/// Dirt / debris geyser thrown up by ground blasts.
+const BLAST_DIRT: FxSpec = FxSpec {
+    name: "et_explosion_dirt",
+    capacity: 128,
+    colors: &[
+        (0.0, [0.34, 0.27, 0.18, 1.0]),
+        (0.85, [0.28, 0.22, 0.15, 0.95]),
+        (1.0, [0.26, 0.20, 0.14, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [4.0, 4.0, 1.0]), (1.0, [2.6, 2.6, 1.0])]),
+    pos_radius: 12.0,
+    velocity: Velocity::Box(
+        Vec3::new(-150.0, 260.0, -150.0),
+        Vec3::new(150.0, 540.0, 150.0),
+    ),
+    lifetime: (0.9, 1.7),
+    accel: Vec3::new(0.0, -720.0, 0.0),
+    round: false,
+    ..DEFAULT_SPEC
+};
+
+/// Tinted non-occluding smoke puff (`CG_SmokePuff`): overheat steam, dust, target smoke.
+const SMOKE_PUFF: FxSpec = FxSpec {
+    name: "et_smoke_puff",
+    capacity: 48,
+    colors: &[
+        (0.0, [1.0, 1.0, 1.0, 0.0]),
+        (0.15, [1.0, 1.0, 1.0, 1.0]),
+        (1.0, [1.0, 1.0, 1.0, 0.0]),
+    ],
+    size: Size::Property {
+        start: 0.45,
+        end: 1.6,
+    },
+    pos_radius: 3.0,
+    velocity: Velocity::Box(Vec3::new(-8.0, 4.0, -8.0), Vec3::new(8.0, 16.0, 8.0)),
+    lifetime: (0.8, 1.2),
+    accel: Vec3::new(0.0, 14.0, 0.0),
+    drag: 0.6,
+    tinted: true,
+    drift: true,
+    life_prop: true,
+    ..DEFAULT_SPEC
+};
+
+/// Continuous tinted smoke column (`CG_PyroSmokeTrail`, `CG_Smoker`, `EF_SMOKING`).
+const SMOKE_COLUMN: FxSpec = FxSpec {
+    name: "et_smoke_column",
+    capacity: 384,
+    spawner_rate: Some(12.0),
+    colors: &[
+        (0.0, [1.0, 1.0, 1.0, 0.0]),
+        (0.1, [1.0, 1.0, 1.0, 1.0]),
+        (0.75, [1.0, 1.0, 1.0, 0.6]),
+        (1.0, [1.0, 1.0, 1.0, 0.0]),
+    ],
+    size: Size::Property {
+        start: 0.3,
+        end: 1.0,
+    },
+    pos_radius: 5.0,
+    velocity: Velocity::Box(Vec3::new(-8.0, 6.0, -8.0), Vec3::new(8.0, 18.0, 8.0)),
+    lifetime: (0.8, 1.3),
+    accel: Vec3::new(0.0, 6.0, 0.0),
+    drag: 0.25,
+    tinted: true,
+    drift: true,
+    life_prop: true,
+    ..DEFAULT_SPEC
+};
+
+/// Rocket / mortar flight smoke trail (`CG_RocketTrail` `blacksmokeanim`).
+const ROCKET_TRAIL: FxSpec = FxSpec {
+    name: "et_rocket_trail",
+    capacity: 256,
+    spawner_rate: Some(70.0),
+    colors: &[
+        (0.0, [0.30, 0.28, 0.26, 0.0]),
+        (0.08, [0.20, 0.19, 0.18, 0.65]),
+        (1.0, [0.30, 0.29, 0.28, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [5.0, 5.0, 1.0]), (1.0, [30.0, 30.0, 1.0])]),
+    pos_radius: 2.0,
+    velocity: Velocity::Sphere(3.0, 12.0),
+    lifetime: (0.8, 2.3),
+    accel: Vec3::new(0.0, 10.0, 0.0),
+    drag: 0.5,
+    ..DEFAULT_SPEC
+};
+
+/// Rising fire tongues (flame chunks, burning players, flamebarrels, lingering surface fire).
+const FIRE: FxSpec = FxSpec {
+    name: "et_fire",
+    capacity: 192,
+    spawner_rate: Some(40.0),
+    colors: &[
+        (0.0, [3.4, 2.2, 0.8, 0.0]),
+        (0.1, [3.2, 1.9, 0.6, 0.9]),
+        (0.55, [1.8, 0.6, 0.1, 0.7]),
+        (1.0, [0.4, 0.12, 0.04, 0.0]),
+    ],
+    size: Size::Property {
+        start: 0.6,
+        end: 0.25,
+    },
+    pos_radius: 6.0,
+    velocity: Velocity::Box(Vec3::new(-10.0, 30.0, -10.0), Vec3::new(10.0, 80.0, 10.0)),
+    lifetime: (0.25, 0.5),
+    accel: Vec3::new(0.0, 60.0, 0.0),
+    additive: true,
+    drift: true,
+    ..DEFAULT_SPEC
+};
+
+/// Continuous flamethrower jet along the emitter-local `+Z` axis (`CG_FireFlameChunks`).
+const FLAME_STREAM: FxSpec = FxSpec {
+    name: "et_flame_stream",
+    capacity: 512,
+    spawner_rate: Some(90.0),
+    colors: &[
+        (0.0, [3.6, 2.6, 1.2, 0.9]),
+        (0.3, [3.0, 1.2, 0.2, 0.85]),
+        (0.8, [1.0, 0.25, 0.05, 0.45]),
+        (1.0, [0.2, 0.15, 0.12, 0.0]),
+    ],
+    size: Size::Gradient(&[
+        (0.0, [4.0, 4.0, 1.0]),
+        (0.5, [20.0, 20.0, 1.0]),
+        (1.0, [34.0, 34.0, 1.0]),
+    ]),
+    pos_radius: 1.5,
+    velocity: Velocity::Box(Vec3::new(-28.0, -20.0, 0.0), Vec3::new(28.0, 32.0, 0.0)),
+    lifetime: (0.85, 1.0),
+    accel: Vec3::new(0.0, 70.0, 0.0),
+    drag: 0.4,
+    additive: true,
+    speed_prop: true,
+    life_prop: true,
+    ..DEFAULT_SPEC
+};
+
+/// Underwater bubbles (`CG_BubbleTrail`).
+const BUBBLES: FxSpec = FxSpec {
+    name: "et_bubbles",
+    capacity: 128,
+    colors: &[
+        (0.0, [0.85, 0.95, 1.0, 0.0]),
+        (0.1, [0.85, 0.95, 1.0, 0.55]),
+        (1.0, [0.85, 0.95, 1.0, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [1.0, 1.0, 1.0]), (1.0, [1.8, 1.8, 1.0])]),
+    pos_radius: 3.0,
+    velocity: Velocity::Box(Vec3::new(-6.0, 26.0, -6.0), Vec3::new(6.0, 48.0, 6.0)),
+    lifetime: (0.8, 1.5),
+    ..DEFAULT_SPEC
+};
+
+/// Blood drips trailing flying gibs (`LEF_SMOKING` / `leMarkType = LEMT_BLOOD`).
+const BLOOD_TRAIL: FxSpec = FxSpec {
+    name: "et_blood_trail",
+    capacity: 192,
+    spawner_rate: Some(28.0),
+    colors: &[
+        (0.0, [0.50, 0.03, 0.03, 0.95]),
+        (1.0, [0.30, 0.02, 0.02, 0.0]),
+    ],
+    size: Size::Gradient(&[(0.0, [1.8, 1.8, 1.0]), (1.0, [1.0, 1.0, 1.0])]),
+    pos_radius: 1.0,
+    velocity: Velocity::Box(Vec3::new(-6.0, -4.0, -6.0), Vec3::new(6.0, 8.0, 6.0)),
+    lifetime: (0.3, 0.55),
+    accel: Vec3::new(0.0, -420.0, 0.0),
+    ..DEFAULT_SPEC
+};
+
+/// Handles of the shared effect library (built once by `init_vfx_presets`).
+#[derive(Debug, Clone)]
+pub struct EffectLibrary {
+    pub impact_dust: Handle<EffectAsset>,
+    pub impact_dirt: Handle<EffectAsset>,
+    pub impact_wood: Handle<EffectAsset>,
+    pub impact_snow: Handle<EffectAsset>,
+    pub impact_glass: Handle<EffectAsset>,
+    pub debris_tinted: Handle<EffectAsset>,
+    pub shockwave: Handle<EffectAsset>,
+    pub blast_smoke: Handle<EffectAsset>,
+    pub blast_dirt: Handle<EffectAsset>,
+    pub smoke_puff: Handle<EffectAsset>,
+    pub smoke_column: Handle<EffectAsset>,
+    pub rocket_trail: Handle<EffectAsset>,
+    pub fire: Handle<EffectAsset>,
+    pub flame_stream: Handle<EffectAsset>,
+    pub bubbles: Handle<EffectAsset>,
+    pub blood_trail: Handle<EffectAsset>,
+}
+
+impl EffectLibrary {
+    /// Builds and registers every effect.
+    pub fn new(effects: &mut Assets<EffectAsset>) -> Self {
+        let mut add = |spec: &FxSpec| effects.add(build(spec));
+        Self {
+            impact_dust: add(&IMPACT_DUST),
+            impact_dirt: add(&IMPACT_DIRT),
+            impact_wood: add(&IMPACT_WOOD),
+            impact_snow: add(&IMPACT_SNOW),
+            impact_glass: add(&IMPACT_GLASS),
+            debris_tinted: add(&DEBRIS_TINTED),
+            shockwave: add(&SHOCKWAVE),
+            blast_smoke: add(&BLAST_SMOKE),
+            blast_dirt: add(&BLAST_DIRT),
+            smoke_puff: add(&SMOKE_PUFF),
+            smoke_column: add(&SMOKE_COLUMN),
+            rocket_trail: add(&ROCKET_TRAIL),
+            fire: add(&FIRE),
+            flame_stream: add(&FLAME_STREAM),
+            bubbles: add(&BUBBLES),
+            blood_trail: add(&BLOOD_TRAIL),
+        }
+    }
+}
+
+/// Linear `Color` -> `Vec4` tint property value.
+#[must_use]
+pub fn tint_value(color: Color) -> Vec4 {
+    let c = color.to_linear();
+    Vec4::new(c.red, c.green, c.blue, c.alpha)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_effect_builds_with_its_properties() {
+        for spec in [
+            &IMPACT_DUST,
+            &IMPACT_DIRT,
+            &IMPACT_WOOD,
+            &IMPACT_SNOW,
+            &IMPACT_GLASS,
+            &DEBRIS_TINTED,
+            &SHOCKWAVE,
+            &BLAST_SMOKE,
+            &BLAST_DIRT,
+            &SMOKE_PUFF,
+            &SMOKE_COLUMN,
+            &ROCKET_TRAIL,
+            &FIRE,
+            &FLAME_STREAM,
+            &BUBBLES,
+            &BLOOD_TRAIL,
+        ] {
+            let asset = build(spec);
+            assert_eq!(asset.name, spec.name);
+            let props: Vec<_> = asset
+                .properties()
+                .iter()
+                .map(|p| p.name().to_owned())
+                .collect();
+            assert_eq!(
+                props.contains(&"tint".to_owned()),
+                spec.tinted,
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                props.contains(&"drift".to_owned()),
+                spec.drift,
+                "{}",
+                spec.name
+            );
+            assert_eq!(
+                props.contains(&"life".to_owned()),
+                spec.life_prop,
+                "{}",
+                spec.name
+            );
+        }
+    }
+}

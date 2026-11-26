@@ -165,6 +165,8 @@ impl GoreSettings {
             }
             DecalKind::BulletHole
             | DecalKind::BulletHoleMetal
+            | DecalKind::BulletHoleWood
+            | DecalKind::BulletHoleGlass
             | DecalKind::ScorchMark
             | DecalKind::Footprint => Some(self.mark_time_ms as f32 / 1000.0),
         }
