@@ -1331,6 +1331,62 @@ fn opaque_shader_named_water_or_glass_is_not_classified_translucent() {
 }
 
 #[test]
+fn painted_vehicles_and_opaque_envmap_windows_are_not_chrome_or_translucent_glass() {
+    let shaders = parse_shader_script(
+        r"
+        models/mapobjects/tanks_sd/churchill_flat
+        {
+            {
+                map textures/effects/envmap_ice2.tga
+                rgbGen lightingdiffuse
+                tcGen environment
+            }
+            {
+                map models/mapobjects/tanks_sd/churchill_flat.tga
+                blendFunc GL_ONE GL_ONE_MINUS_SRC_ALPHA
+                rgbGen lightingdiffuse
+            }
+        }
+        models/mapobjects/tanks_sd/jagdpanther_full
+        {
+            {
+                map models/mapobjects/tanks_sd/jagdpanther_full.tga
+                rgbGen lightingDiffuse
+            }
+        }
+        models/mapobjects/blitz_sd/blitz_sd_windows
+        {
+            {
+                map textures/effects/envmap_slate.tga
+                rgbGen lightingdiffuse
+                tcGen environment
+            }
+            {
+                map models/mapobjects/blitz_sd/blitz_sd.tga
+                blendFunc GL_ONE GL_ONE_MINUS_SRC_ALPHA
+                rgbgen lightingDiffuse
+            }
+        }
+        ",
+    );
+    let churchill = shaders[0].pbr_hint;
+    let jagdpanther = shaders[1].pbr_hint;
+    let blitz_windows = shaders[2].pbr_hint;
+
+    assert_eq!(churchill.metallic, 0.0);
+    assert!(churchill.roughness >= 0.55);
+    assert!(!churchill.is_glass);
+
+    assert_eq!(jagdpanther.metallic, 0.0);
+    assert!(jagdpanther.roughness >= 0.70);
+    assert!(!jagdpanther.is_glass);
+
+    assert!(!blitz_windows.is_glass);
+    assert_eq!(blitz_windows.metallic, 0.0);
+    assert!(blitz_windows.roughness >= 0.55);
+}
+
+#[test]
 fn shader_scripts_resolve_name_collisions_like_find_shader_in_shader_text() {
     // Search order (highest priority first): a custom map pk3 sorting *below* pak0.pk3 lists
     // its scripts after pak0's, so ET concatenates them first and its definition wins.
