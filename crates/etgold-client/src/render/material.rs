@@ -574,7 +574,7 @@ pub fn map_alpha_mode(shader: &ShaderDef) -> AlphaMode {
 
     if shader.pbr_hint.is_water
         || shader.pbr_hint.is_glass
-        || shader.surface_parms.contains(SurfaceParms::TRANSLUCENT)
+        || (primary_stage.is_none() && shader.surface_parms.contains(SurfaceParms::TRANSLUCENT))
     {
         return AlphaMode::Blend;
     }
@@ -1097,8 +1097,29 @@ pub fn extract_q3_uniform(
             u.flags |= Q3_FLAG_BASE_TCGEN_ENV;
         }
     }
-    for (slot, stage) in u.layers.iter_mut().zip(plan.layers.iter()) {
+    let last_lightmap_idx = shader
+        .stages
+        .iter()
+        .rposition(|s| matches!(s.map, Some(MapSource::Lightmap)));
+    for (idx, (slot, stage)) in u.layers.iter_mut().zip(plan.layers.iter()).enumerate() {
         *slot = build_stage_layer(stage, 0.0);
+        // An additive stage is only an unlit post-light glow when it is not followed by a
+        // `$lightmap` modulation or a subsequent non-additive albedo layer (e.g. `road_puddle1`
+        // blends `puddle_specular` additively onto `envmap_radar`, then masks both with the
+        // opaque road texture and modulates the composite by `$lightmap`).
+        if (slot.modes.z & Q3_LAYER_POST_LIGHT) != 0 {
+            let followed_by_albedo = plan.layers[idx + 1..]
+                .iter()
+                .any(|next| !next.blend_func.is_some_and(BlendFunc::is_additive));
+            let stage_pos = shader.stages.iter().position(|s| std::ptr::eq(s, *stage));
+            let followed_by_lightmap = match (stage_pos, last_lightmap_idx) {
+                (Some(pos), Some(lm_pos)) => pos < lm_pos,
+                _ => false,
+            };
+            if followed_by_albedo || followed_by_lightmap {
+                slot.modes.z &= !Q3_LAYER_POST_LIGHT;
+            }
+        }
     }
     // `rgbGen wave` / `alphaGen wave` run on the GPU from `globals.time` (#203); the static
     // `base_color_mod` / layer `color` keep the t = 0 value for `noise` (CPU-updated) waves.
@@ -1301,12 +1322,16 @@ pub fn compute_exp_meta_flags(
 
     // #193 POM: strictly opaque, static, non-deformed, non-scrolling architectural surfaces.
     let has_tc_anim = primary_diffuse_stage(shader).is_some_and(|st| {
-        st.tc_mods.iter().any(|m| {
-            matches!(
-                m,
-                TcMod::Scroll { .. } | TcMod::Rotate(_) | TcMod::Turb { .. } | TcMod::Stretch(_)
-            )
-        })
+        st.tc_gen == TcGen::Environment
+            || st.tc_mods.iter().any(|m| {
+                matches!(
+                    m,
+                    TcMod::Scroll { .. }
+                        | TcMod::Rotate(_)
+                        | TcMod::Turb { .. }
+                        | TcMod::Stretch(_)
+                )
+            })
     });
     let is_arch_cat = matches!(cat, Q3_SURF_STONE | Q3_SURF_WOOD | Q3_SURF_DIRT);
     if alpha_mode == AlphaMode::Opaque
@@ -3634,5 +3659,65 @@ mod tests {
             (512, 128)
         );
         assert_eq!(bh.texture_descriptor.size.width, 512);
+    }
+
+    #[test]
+    fn radar_puddle_and_opaque_trans_road_render_opaque_and_composite_specular_before_mask() {
+        let lib = library(
+            r#"
+            textures/radar/road
+            {
+                surfaceparm trans
+                implicitMap textures/temperate_sd/dirt_m03icmp_brown.tga
+            }
+            textures/radar/road_puddle1
+            {
+                surfaceparm trans
+                surfaceparm splash
+                {
+                    map textures/effects/envmap_radar.tga
+                    rgbGen identity
+                    tcMod scale 0.5 0.5
+                    tcGen environment
+                }
+                {
+                    map textures/liquids_sd/puddle_specular.tga
+                    rgbGen identity
+                    tcMod scale 2 2
+                    blendFunc GL_SRC_ALPHA GL_ONE
+                    tcGen environment
+                }
+                {
+                    map textures/temperate_sd/road_puddle1.tga
+                    blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+                    rgbGen identity
+                }
+                {
+                    map $lightmap
+                    blendFunc GL_DST_COLOR GL_ZERO
+                    rgbGen identity
+                }
+            }
+            "#,
+        );
+        let settings = RenderSettings::default();
+        let road = lib.get("textures/radar/road").expect("road");
+        assert_eq!(
+            map_alpha_mode(road),
+            AlphaMode::Opaque,
+            "surfaceparm trans with implicitMap must stay opaque"
+        );
+
+        let puddle = lib.get("textures/radar/road_puddle1").expect("puddle");
+        assert!(!puddle.pbr_hint.is_water);
+        assert_eq!(map_alpha_mode(puddle), AlphaMode::Opaque);
+        let u = extract_q3_uniform(puddle, true, &settings);
+        assert_eq!(u.flags & Q3_FLAG_IS_WATER, 0);
+        assert_eq!(u.light_params.y, 2.0);
+        // Layer 0 (`puddle_specular`) precedes the opaque road mask and `$lightmap`, so it must
+        // composite in albedo space (NOT post-light on top of the dry road edges).
+        assert_eq!(u.layers[0].modes.z & Q3_LAYER_POST_LIGHT, 0);
+        assert_ne!(u.layers[0].modes.z & Q3_LAYER_ACTIVE, 0);
+        assert_ne!(u.layers[1].modes.z & Q3_LAYER_ACTIVE, 0);
     }
 }

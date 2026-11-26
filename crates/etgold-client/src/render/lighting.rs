@@ -1151,13 +1151,24 @@ fn extract_static_point_lights(bsp: &BspMap, max_lights: usize) -> Vec<StaticLig
         let raw_intensity = ent
             .get_f32("light")
             .or_else(|| ent.get_f32("_light"))
-            .unwrap_or(if is_fire_or_lamp { 240.0 } else { 200.0 });
+            .unwrap_or_else(|| {
+                if lower == "corona" {
+                    // Honour `corona` `scale` so elevated streetlamps (e.g. `scale 3` on radar)
+                    // reach the courtyard ground beneath them while small indoor bulbs stay local.
+                    let scale = ent.get_f32("scale").unwrap_or(1.0).clamp(0.4, 4.0);
+                    (200.0 * scale.sqrt()).clamp(160.0, 400.0)
+                } else if is_fire_or_lamp {
+                    240.0
+                } else {
+                    200.0
+                }
+            });
         if raw_intensity <= 1.0 {
             continue;
         }
 
         let color = parse_entity_light_color(ent, is_fire_or_lamp);
-        let radius_et = (raw_intensity * 1.35).clamp(160.0, 768.0);
+        let radius_et = (raw_intensity * 1.45).clamp(180.0, 768.0);
         // Prefer fire/coronas and brighter lights within our fixed pool budget.
         let bonus = if is_fire_or_lamp || lower == "corona" {
             1.5
@@ -1301,8 +1312,10 @@ pub fn spawn_map_lighting(
             Visibility::Hidden
         };
         let pos_bevy = et_to_bevy_pos(light.origin_et);
-        // Scale luminous power to Quake units (1m ≈ 36 Quake units -> distance^2 is ~1300x larger).
-        let lumens = (light.radius_et * light.radius_et * 18.0).clamp(150_000.0, 4_500_000.0);
+        // Scale luminous power to Quake units (1m ≈ 36 Quake units -> distance^2 is ~1300x larger)
+        // with diffuse enabled on lightmapped geometry so lamps illuminate both nearby walls and
+        // the ground beneath them instead of only adding specular highlights on close walls.
+        let lumens = (light.radius_et * light.radius_et * 360.0).clamp(6_000_000.0, 120_000_000.0);
 
         let base_color = Color::srgb(light.color_rgb[0], light.color_rgb[1], light.color_rgb[2]);
         let phase = (light.origin_et.x * 0.13 + light.origin_et.y * 0.29 + rank as f32 * 1.7)
@@ -1329,9 +1342,9 @@ pub fn spawn_map_lighting(
                     color: base_color,
                     intensity: lumens,
                     range: light.radius_et,
-                    radius: 8.0,
+                    radius: 28.0,
                     shadow_maps_enabled: false,
-                    affects_lightmapped_mesh_diffuse: false,
+                    affects_lightmapped_mesh_diffuse: true,
                     ..default()
                 },
                 Transform::from_translation(pos_bevy),

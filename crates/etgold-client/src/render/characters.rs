@@ -33,7 +33,7 @@ use super::gamemodels::ModelLodSettings;
 use super::lighting::LightgridLit;
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
-    model_material_q3, plain_model_material, tag_pose_to_bevy,
+    flip_q3_triangle_winding, model_material_q3, plain_model_material, tag_pose_to_bevy,
     update_bevy_mesh_skinned_prefix_in_place,
 };
 use super::multiview::MultiviewCamera;
@@ -1002,6 +1002,7 @@ pub fn animate_characters_system(
                     && let Some(Indices::U32(indices)) = mesh.indices_mut()
                 {
                     lod_indices_into(surface, lod_verts, indices);
+                    flip_q3_triangle_winding(indices);
                     rig_surface.lod_verts = lod_verts;
                 }
                 if skin_surface_into(

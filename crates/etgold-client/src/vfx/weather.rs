@@ -1,20 +1,28 @@
 //! Atmospheric/distance map fog derived from BSP `fogParms` and ceiling-clipped
 //! rain/snow weather simulation.
 
+use std::borrow::Cow;
+
+use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectProperties, EffectSpawner, ExprWriter, Gradient,
-    KillAabbModifier, LinearDragModifier, OrientMode, OrientModifier, ParticleEffect,
-    RoundModifier, SetAttributeModifier, SetPositionCircleModifier, ShapeDimension,
-    SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
+    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectProperties, EffectSpawner,
+    EvalContext, ExprError, ExprHandle, ExprWriter, Gradient, KillAabbModifier, LinearDragModifier,
+    Modifier, ModifierContext, Module, OrientMode, OrientModifier, ParticleEffect,
+    RenderContext as HanabiRenderContext, RenderModifier, RoundModifier, SetAttributeModifier,
+    SetPositionCircleModifier, ShaderWriter, ShapeDimension, SimulationSpace,
+    SizeOverLifetimeModifier, SlotDimension, SpawnerSettings,
 };
 use etgold_bsp::{BspMap, FaceType};
 use etgold_shader::ShaderLibrary;
 use serde::{Deserialize, Serialize};
 
 use crate::render::SkyPortalCamera;
+use crate::render::lighting::f32_to_f16_bits;
 use crate::render::occlusion::WorldViewOcclusion;
 use crate::vfx::et_pos_to_bevy;
 use crate::vfx::particles::VfxQuality;
@@ -535,13 +543,259 @@ pub struct WeatherClipVolume {
     pub active: bool,
 }
 
-/// Computes the ceiling-clipped GPU weather emitter transform and [`KillAabbModifier`] volume
-/// around `viewer` (Bevy Y-up) using [`SkyCeilingMap`].
+/// Texture slot name for the per-column [`SkyCeilingMap`] GPU heightfield bound on weather
+/// emitters so precipitation clips cleanly at every roof and ground surface.
+pub const WEATHER_CEILING_SLOT: &str = "etgold_weather_ceiling";
+
+/// `bevy_hanabi` update modifier that kills each precipitation particle in the compute shader
+/// against its own `(x, z)` column in [`SkyCeilingMap`].
 ///
-/// The emitter/kill-volume placement is snapped to the [`SkyCeilingMap`] grid (cell centers in
-/// XZ, cell multiples rounded up in Y) so walking inside a cell does not rewrite the emitter
-/// [`Transform`] / `EffectProperties` (a GPU upload) every frame (#215). Shelter detection still
-/// uses the exact viewer position.
+/// Unlike a single flat [`KillAabbModifier`] bottom plane (which either lets rain fall through
+/// roofs when outdoors or erases all outdoor rain as soon as the viewer steps indoors), per-column
+/// GPU lookup keeps outdoor rain visible through doorways and windows while immediately reaping
+/// and recycling any drop that spawns beneath or reaches a roof or ground surface.
+#[derive(Debug, Clone, Copy, PartialEq, Reflect)]
+pub struct WeatherCeilingClipModifier {
+    /// Index of the [`WEATHER_CEILING_SLOT`] texture slot in the effect module.
+    pub slot: u32,
+    /// `Vec4` property expression `(origin_x, origin_z, inv_world_width, inv_world_depth)`.
+    pub ceiling_bounds: ExprHandle,
+    /// Vertical clearance above the ceiling/ground height (Quake units) so the lower half of an
+    /// elongated rain streak does not poke through a thin roof.
+    pub margin: f32,
+}
+
+impl WeatherCeilingClipModifier {
+    /// Generates update-shader WGSL killing particles at or below `material_texture_{slot}`.
+    #[must_use]
+    pub fn update_code(&self, bounds_expr: &str) -> String {
+        let slot = self.slot;
+        let margin = self.margin.max(0.0);
+        format!(
+            "    // WeatherCeilingClipModifier (per-column SkyCeilingMap compute kill)
+    {{
+        let wc_bounds = {bounds_expr};
+        if (wc_bounds.z > 0.0 && wc_bounds.w > 0.0) {{
+            let wc_next = particle.position + particle.velocity * sim_params.delta_time;
+            let wc_uv = (wc_next.xz - wc_bounds.xy) * wc_bounds.zw;
+            if (wc_uv.x >= 0.0 && wc_uv.x <= 1.0 && wc_uv.y >= 0.0 && wc_uv.y <= 1.0) {{
+                let wc_dims = vec2<i32>(textureDimensions(material_texture_{slot}));
+                let wc_coord = clamp(
+                    vec2<i32>(floor(wc_uv * vec2<f32>(wc_dims))),
+                    vec2<i32>(0),
+                    wc_dims - vec2<i32>(1),
+                );
+                let wc_sample = textureLoad(material_texture_{slot}, wc_coord, 0);
+                if (wc_sample.g > 0.5 && min(particle.position.y, wc_next.y) <= wc_sample.r + {margin:.2}) {{
+                    is_alive = false;
+                }}
+            }}
+        }}
+    }}
+"
+        )
+    }
+}
+
+impl Modifier for WeatherCeilingClipModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Update
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[Attribute::POSITION, Attribute::VELOCITY])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        let bounds_expr = context.eval(module, self.ceiling_bounds)?;
+        context.main_code += &self.update_code(&bounds_expr);
+        Ok(())
+    }
+}
+
+/// `bevy_hanabi` render modifier shaping raindrop billboards into slender, feathered, motion-blurred
+/// rain streaks with smooth near-camera and far-distance atmospheric attenuation.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Reflect)]
+pub struct RainStreakRenderModifier;
+
+impl RainStreakRenderModifier {
+    /// Vertex-shader WGSL fading rain streaks smoothly near the camera lens and at far range.
+    #[must_use]
+    pub fn vertex_code() -> &'static str {
+        "    // RainStreakRenderModifier (near/far camera distance attenuation)
+    {
+        let rain_dist = length(position - get_camera_position_effect_space());
+        let rain_near = smoothstep(26.0, 96.0, rain_dist);
+        let rain_far = 1.0 - smoothstep(260.0, 440.0, rain_dist);
+        color.a = color.a * rain_near * rain_far;
+    }
+"
+    }
+
+    /// Fragment-shader WGSL tapering streak width and length into a soft raindrop silhouette.
+    #[must_use]
+    pub fn fragment_code() -> &'static str {
+        "    // RainStreakRenderModifier (tapered streak cross-section & droplet glint)
+    {
+        let rain_across = max(0.0, 1.0 - abs(uv.y * 2.0 - 1.0));
+        let rain_width = rain_across * rain_across;
+        let rain_length = smoothstep(0.0, 0.72, uv.x) * smoothstep(1.0, 0.84, uv.x);
+        let rain_core = pow(rain_across, 4.0) * smoothstep(0.45, 0.92, uv.x);
+        let rain_alpha = color.a * rain_width * rain_length;
+        if (rain_alpha < 0.004) {
+            discard;
+        }
+        color = vec4<f32>(
+            color.rgb + vec3<f32>(0.16, 0.19, 0.23) * rain_core,
+            rain_alpha,
+        );
+    }
+"
+    }
+}
+
+impl Modifier for RainStreakRenderModifier {
+    fn context(&self) -> ModifierContext {
+        ModifierContext::Render
+    }
+
+    fn as_render(&self) -> Option<&dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn as_render_mut(&mut self) -> Option<&mut dyn RenderModifier> {
+        Some(self)
+    }
+
+    fn into_boxed_render(self: Box<Self>) -> Option<Box<dyn RenderModifier>> {
+        Some(self)
+    }
+
+    fn attributes(&self) -> Cow<'_, [Attribute]> {
+        Cow::Borrowed(&[])
+    }
+
+    fn boxed_clone(&self) -> Box<dyn Modifier> {
+        Box::new(*self)
+    }
+
+    fn apply(&self, _module: &mut Module, context: &mut ShaderWriter) -> Result<(), ExprError> {
+        Err(ExprError::InvalidModifierContext(
+            context.modifier_context(),
+            ModifierContext::Render,
+            "",
+        ))
+    }
+}
+
+impl RenderModifier for RainStreakRenderModifier {
+    fn apply_render(
+        &self,
+        _module: &mut Module,
+        context: &mut HanabiRenderContext,
+    ) -> Result<(), ExprError> {
+        context.set_needs_uv();
+        context.vertex_code += Self::vertex_code();
+        context.fragment_code += Self::fragment_code();
+        Ok(())
+    }
+
+    fn boxed_render_clone(&self) -> Box<dyn RenderModifier> {
+        Box::new(*self)
+    }
+
+    fn as_modifier(&self) -> &dyn Modifier {
+        self
+    }
+}
+
+/// Encodes `ceiling` into a 2D `Rgba16Float` image (`R = ceiling_y`, `G = 1` valid / `0` open)
+/// plus `(origin_x, origin_z, inv_world_width, inv_world_depth)` bounds for GPU clipping.
+/// Falls back to a 1x1 open-sky (`G = 0`) texture when `ceiling` is empty.
+#[must_use]
+pub fn build_weather_ceiling_texture(ceiling: &SkyCeilingMap) -> (Image, Vec4) {
+    let make_image = |width: u32, height: u32, bytes: Vec<u8>| {
+        let mut image = Image::new(
+            Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            bytes,
+            TextureFormat::Rgba16Float,
+            RenderAssetUsages::default(),
+        );
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            label: Some("etgold_weather_ceiling_map".to_owned()),
+            address_mode_u: ImageAddressMode::ClampToEdge,
+            address_mode_v: ImageAddressMode::ClampToEdge,
+            address_mode_w: ImageAddressMode::ClampToEdge,
+            mag_filter: ImageFilterMode::Nearest,
+            min_filter: ImageFilterMode::Nearest,
+            mipmap_filter: ImageFilterMode::Nearest,
+            ..default()
+        });
+        image
+    };
+
+    let zero_f16 = f32_to_f16_bits(0.0).to_le_bytes();
+    let one_f16 = f32_to_f16_bits(1.0).to_le_bytes();
+
+    if let Some((width, depth, origin_x, origin_z, cell_size, heights)) = ceiling.raw_grid()
+        && heights.iter().any(|h| h.is_finite())
+    {
+        let mut bytes = Vec::with_capacity(width * depth * 8);
+        for &h in heights {
+            if h.is_finite() {
+                bytes.extend_from_slice(
+                    &f32_to_f16_bits(h.clamp(-60_000.0, 60_000.0)).to_le_bytes(),
+                );
+                bytes.extend_from_slice(&one_f16);
+            } else {
+                bytes.extend_from_slice(&zero_f16);
+                bytes.extend_from_slice(&zero_f16);
+            }
+            bytes.extend_from_slice(&zero_f16);
+            bytes.extend_from_slice(&one_f16);
+        }
+        let world_w = (width as f32 * cell_size).max(1.0);
+        let world_d = (depth as f32 * cell_size).max(1.0);
+        let bounds = Vec4::new(origin_x, origin_z, 1.0 / world_w, 1.0 / world_d);
+        return (make_image(width as u32, depth as u32, bytes), bounds);
+    }
+
+    let mut fallback = Vec::with_capacity(8);
+    fallback.extend_from_slice(&zero_f16);
+    fallback.extend_from_slice(&zero_f16);
+    fallback.extend_from_slice(&zero_f16);
+    fallback.extend_from_slice(&one_f16);
+    (make_image(1, 1, fallback), Vec4::ZERO)
+}
+
+/// Cached GPU texture state for [`SkyCeilingMap`] inside [`tick_weather_particles`].
+#[derive(Debug, Default)]
+pub struct WeatherCeilingGpuCache {
+    image: Option<Handle<Image>>,
+    bounds: Vec4,
+    dims: (usize, usize),
+}
+
+/// Computes the GPU weather emitter transform and [`KillAabbModifier`] volume around `viewer`
+/// (Bevy Y-up) using [`SkyCeilingMap`].
+///
+/// Individual particles are clipped per `(x, z)` column against [`SkyCeilingMap`] on the GPU via
+/// [`WeatherCeilingClipModifier`], so stepping indoors keeps outdoor precipitation falling down to
+/// courtyard ground level (visible through doorways and windows) while zero drops render under any
+/// roof. Deep interiors with no open sky anywhere within viewing range still pause emission.
+///
+/// Placement is snapped to the [`SkyCeilingMap`] grid (cell centers in XZ, cell multiples rounded
+/// up in Y) so walking inside a cell does not rewrite the emitter [`Transform`] /
+/// `EffectProperties` (a GPU upload) every frame (#215).
 #[must_use]
 pub fn compute_weather_clip_volume(
     viewer: Vec3,
@@ -555,31 +809,39 @@ pub fn compute_weather_clip_volume(
     let cs = ceiling.cell_size();
     let snapped_y = (viewer.y / cs).ceil() * cs;
 
-    let (min_y, active) = if sheltered {
-        let roof_y = ceiling
-            .ceiling_height_at(viewer.x, viewer.z)
-            .unwrap_or(viewer.y);
-        // Probe a ring around the viewer so players standing deep inside a bunker pause GPU
-        // weather emission completely, while doorway/edge views still clip cleanly at roof height.
-        let probe_r = radius * 0.6;
-        let has_nearby_sky = (0..8).any(|i| {
-            let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
-            let probe = Vec3::new(
-                viewer.x + angle.cos() * probe_r,
-                viewer.y,
-                viewer.z + angle.sin() * probe_r,
-            );
-            !ceiling.is_sheltered(probe)
-        });
-        (roof_y, has_nearby_sky)
-    } else {
-        let ground_y = ceiling
-            .ceiling_height_at(viewer.x, viewer.z)
-            .unwrap_or(snapped_y - 320.0);
-        (ground_y, true)
-    };
+    // Sample surrounding rings around the snapped cell center to find the lowest nearby ground
+    // elevation and detect whether open sky is within viewing distance when sheltered indoors.
+    let mut lowest_ground = f32::INFINITY;
+    let mut has_nearby_sky = !sheltered;
+    if !sheltered && let Some(g) = ceiling.ceiling_height_at(cell_x, cell_z) {
+        lowest_ground = lowest_ground.min(g);
+    }
+    let probe_rings = [0.25, 0.55, 0.90, 1.25];
+    const PROBE_ANGLES: usize = 12;
+    for ring in probe_rings {
+        let probe_r = radius * ring;
+        for i in 0..PROBE_ANGLES {
+            let angle = (i as f32) * (std::f32::consts::TAU / PROBE_ANGLES as f32);
+            let px = cell_x + angle.cos() * probe_r;
+            let pz = cell_z + angle.sin() * probe_r;
+            let probe = Vec3::new(px, snapped_y, pz);
+            if !ceiling.is_sheltered(probe) {
+                has_nearby_sky = true;
+                if let Some(g) = ceiling.ceiling_height_at(px, pz) {
+                    lowest_ground = lowest_ground.min(g);
+                }
+            }
+        }
+    }
 
-    let max_y = (min_y + height + 64.0).max(snapped_y + height + 32.0);
+    let min_y = if lowest_ground.is_finite() {
+        lowest_ground.min(snapped_y - 128.0)
+    } else {
+        snapped_y - 320.0
+    };
+    let active = has_nearby_sky;
+
+    let max_y = (min_y + height + 96.0).max(snapped_y + height + 32.0);
     let emitter_pos = Vec3::new(cell_x, max_y - 32.0, cell_z);
     let kill_center = Vec3::new(cell_x, 0.5 * (min_y + max_y), cell_z);
     let kill_half_size = Vec3::new(
@@ -605,29 +867,30 @@ pub fn weather_spawn_rate(kind: WeatherKind, quality: VfxQuality, intensity: f32
     }
     match kind {
         WeatherKind::None => 0.0,
-        WeatherKind::Rain => (budget / 0.85).clamp(1.0, 1200.0),
-        WeatherKind::Snow => (budget / 5.5).clamp(1.0, 400.0),
+        WeatherKind::Rain => (budget / 0.55).clamp(1.0, 4000.0),
+        WeatherKind::Snow => (budget / 5.5).clamp(1.0, 600.0),
     }
 }
 
-/// Builds the `bevy_hanabi` GPU [`EffectAsset`] for ceiling-clipped rain streaks.
+/// Builds the `bevy_hanabi` GPU [`EffectAsset`] for per-column ceiling-clipped rain streaks.
 #[must_use]
 pub fn build_rain_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
-    color_gradient.add_key(0.0, Vec4::new(0.75, 0.84, 0.95, 0.0));
-    color_gradient.add_key(0.12, Vec4::new(0.75, 0.84, 0.95, 0.45));
-    color_gradient.add_key(0.88, Vec4::new(0.75, 0.84, 0.95, 0.42));
-    color_gradient.add_key(1.0, Vec4::new(0.75, 0.84, 0.95, 0.0));
+    color_gradient.add_key(0.0, Vec4::new(0.76, 0.83, 0.90, 0.0));
+    color_gradient.add_key(0.10, Vec4::new(0.76, 0.83, 0.90, 0.36));
+    color_gradient.add_key(0.86, Vec4::new(0.74, 0.81, 0.89, 0.34));
+    color_gradient.add_key(1.0, Vec4::new(0.74, 0.81, 0.89, 0.0));
 
     let mut size_gradient = Gradient::new();
-    size_gradient.add_key(0.0, Vec3::new(16.0, 0.55, 1.0));
-    size_gradient.add_key(1.0, Vec3::new(16.0, 0.45, 1.0));
+    size_gradient.add_key(0.0, Vec3::new(34.0, 0.95, 1.0));
+    size_gradient.add_key(1.0, Vec3::new(30.0, 0.85, 1.0));
 
     let writer = ExprWriter::new();
     let spawn_radius = writer.add_property("spawn_radius", 420.0_f32.into());
     let wind = writer.add_property("wind", Vec3::new(18.0, 0.0, 8.0).into());
     let kill_center = writer.add_property("kill_center", Vec3::ZERO.into());
     let kill_half_size = writer.add_property("kill_half_size", Vec3::splat(512.0).into());
+    let ceiling_bounds = writer.add_property("ceiling_bounds", Vec4::ZERO.into());
 
     let init_pos = SetPositionCircleModifier {
         center: writer.lit(Vec3::ZERO).expr(),
@@ -635,29 +898,58 @@ pub fn build_rain_effect() -> EffectAsset {
         radius: writer.prop(spawn_radius).expr(),
         dimension: ShapeDimension::Volume,
     };
+    // Spread newly spawned drops through the upper cylinder volume so rain fills the view
+    // immediately instead of forming a sparse ceiling sheet.
+    let init_pos_y = SetAttributeModifier::new(
+        Attribute::POSITION,
+        (writer.attr(Attribute::POSITION)
+            + writer
+                .lit(Vec3::new(0.0, -320.0, 0.0))
+                .uniform(writer.lit(Vec3::ZERO)))
+        .expr(),
+    );
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
-        (writer.lit(Vec3::new(0.0, -540.0, 0.0)) + writer.prop(wind)).expr(),
+        (writer
+            .lit(Vec3::new(-24.0, -940.0, -24.0))
+            .uniform(writer.lit(Vec3::new(24.0, -700.0, 24.0)))
+            + writer.prop(wind) * writer.lit(2.2))
+        .expr(),
     );
     let init_age = SetAttributeModifier::new(Attribute::AGE, writer.lit(0.0).expr());
     let init_lifetime = SetAttributeModifier::new(
         Attribute::LIFETIME,
-        writer.lit(0.65).uniform(writer.lit(1.05)).expr(),
+        writer.lit(0.45).uniform(writer.lit(0.75)).expr(),
     );
     let kill_aabb = KillAabbModifier::new(
         writer.prop(kill_center).expr(),
         writer.prop(kill_half_size).expr(),
     );
+    let ceiling_bounds_expr = writer.prop(ceiling_bounds).expr();
 
-    EffectAsset::new(1024, SpawnerSettings::rate(520.0.into()), writer.finish())
+    let mut module = writer.finish();
+    module.add_texture_slot(WEATHER_CEILING_SLOT, SlotDimension::D2);
+    let ceiling_slot = module
+        .texture_layout()
+        .get_slot_by_name(WEATHER_CEILING_SLOT)
+        .unwrap_or(0) as u32;
+    let ceiling_clip = WeatherCeilingClipModifier {
+        slot: ceiling_slot,
+        ceiling_bounds: ceiling_bounds_expr,
+        margin: 18.0,
+    };
+
+    EffectAsset::new(4096, SpawnerSettings::rate(1400.0.into()), module)
         .with_name("et_weather_rain")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Blend)
         .init(init_pos)
+        .init(init_pos_y)
         .init(init_vel)
         .init(init_age)
         .init(init_lifetime)
         .update(kill_aabb)
+        .update(ceiling_clip)
         .render(ColorOverLifetimeModifier {
             gradient: color_gradient,
             blend: ColorBlendMode::Overwrite,
@@ -668,9 +960,10 @@ pub fn build_rain_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::AlongVelocity))
+        .render(RainStreakRenderModifier)
 }
 
-/// Builds the `bevy_hanabi` GPU [`EffectAsset`] for ceiling-clipped drifting snow.
+/// Builds the `bevy_hanabi` GPU [`EffectAsset`] for per-column ceiling-clipped drifting snow.
 #[must_use]
 pub fn build_snow_effect() -> EffectAsset {
     let mut color_gradient = Gradient::new();
@@ -688,6 +981,7 @@ pub fn build_snow_effect() -> EffectAsset {
     let wind = writer.add_property("wind", Vec3::new(18.0, 0.0, 8.0).into());
     let kill_center = writer.add_property("kill_center", Vec3::ZERO.into());
     let kill_half_size = writer.add_property("kill_half_size", Vec3::splat(512.0).into());
+    let ceiling_bounds = writer.add_property("ceiling_bounds", Vec4::ZERO.into());
 
     let init_pos = SetPositionCircleModifier {
         center: writer.lit(Vec3::ZERO).expr(),
@@ -695,6 +989,14 @@ pub fn build_snow_effect() -> EffectAsset {
         radius: writer.prop(spawn_radius).expr(),
         dimension: ShapeDimension::Volume,
     };
+    let init_pos_y = SetAttributeModifier::new(
+        Attribute::POSITION,
+        (writer.attr(Attribute::POSITION)
+            + writer
+                .lit(Vec3::new(0.0, -260.0, 0.0))
+                .uniform(writer.lit(Vec3::ZERO)))
+        .expr(),
+    );
     let init_vel = SetAttributeModifier::new(
         Attribute::VELOCITY,
         (writer
@@ -717,18 +1019,33 @@ pub fn build_snow_effect() -> EffectAsset {
         writer.prop(kill_half_size).expr(),
     );
     let roundness = writer.lit(1.0).expr();
+    let ceiling_bounds_expr = writer.prop(ceiling_bounds).expr();
 
-    EffectAsset::new(1024, SpawnerSettings::rate(82.0.into()), writer.finish())
+    let mut module = writer.finish();
+    module.add_texture_slot(WEATHER_CEILING_SLOT, SlotDimension::D2);
+    let ceiling_slot = module
+        .texture_layout()
+        .get_slot_by_name(WEATHER_CEILING_SLOT)
+        .unwrap_or(0) as u32;
+    let ceiling_clip = WeatherCeilingClipModifier {
+        slot: ceiling_slot,
+        ceiling_bounds: ceiling_bounds_expr,
+        margin: 2.0,
+    };
+
+    EffectAsset::new(2048, SpawnerSettings::rate(180.0.into()), module)
         .with_name("et_weather_snow")
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Blend)
         .init(init_pos)
+        .init(init_pos_y)
         .init(init_vel)
         .init(init_age)
         .init(init_lifetime)
         .update(update_drag)
         .update(update_wind)
         .update(kill_aabb)
+        .update(ceiling_clip)
         .render(ColorOverLifetimeModifier {
             gradient: color_gradient,
             blend: ColorBlendMode::Overwrite,
@@ -758,7 +1075,7 @@ pub fn init_weather_assets(mut commands: Commands, effects: Option<ResMut<Assets
 }
 
 /// Drives the GPU `bevy_hanabi` rain/snow emitter around the active camera and updates its
-/// ceiling-clipped kill bounds from [`SkyCeilingMap`].
+/// per-column [`SkyCeilingMap`] GPU texture and kill bounds.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn tick_weather_particles(
     mut commands: Commands,
@@ -766,6 +1083,7 @@ pub fn tick_weather_particles(
     quality: Res<VfxQuality>,
     ceiling: Res<SkyCeilingMap>,
     assets: Option<Res<WeatherAssets>>,
+    mut images: Option<ResMut<Assets<Image>>>,
     cameras: Query<
         (&Camera, &GlobalTransform),
         (
@@ -780,16 +1098,18 @@ pub fn tick_weather_particles(
         &mut Transform,
         Option<&mut EffectSpawner>,
         Option<&mut EffectProperties>,
+        Option<&mut EffectMaterial>,
     )>,
     legacy_particles: Query<Entity, With<WeatherParticle>>,
     occlusion: Option<Res<WorldViewOcclusion>>,
+    mut ceiling_gpu: Local<WeatherCeilingGpuCache>,
 ) {
     for entity in &legacy_particles {
         commands.entity(entity).despawn();
     }
 
     if config.kind == WeatherKind::None {
-        for (entity, _, _, _, _) in &emitters {
+        for (entity, _, _, _, _, _) in &emitters {
             commands.entity(entity).despawn();
         }
         return;
@@ -805,7 +1125,7 @@ pub fn tick_weather_particles(
         .as_deref()
         .is_some_and(WorldViewOcclusion::is_occluded)
     {
-        for (_, _, _, maybe_spawner, _) in &mut emitters {
+        for (_, _, _, maybe_spawner, _, _) in &mut emitters {
             if let Some(mut spawner) = maybe_spawner
                 && spawner.active
             {
@@ -813,6 +1133,17 @@ pub fn tick_weather_particles(
             }
         }
         return;
+    }
+
+    // Keep the GPU ceiling heightfield texture synchronized whenever SkyCeilingMap loads/changes.
+    let dims = ceiling.dimensions();
+    if let Some(images) = images.as_deref_mut()
+        && (ceiling_gpu.image.is_none() || ceiling_gpu.dims != dims || ceiling.is_changed())
+    {
+        let (img, bounds) = build_weather_ceiling_texture(&ceiling);
+        ceiling_gpu.image = Some(images.add(img));
+        ceiling_gpu.bounds = bounds;
+        ceiling_gpu.dims = dims;
     }
 
     let viewer = cameras
@@ -824,9 +1155,11 @@ pub fn tick_weather_particles(
     let spawner_settings = SpawnerSettings::rate(spawn_rate.max(0.0).into());
     let spawn_radius = config.spawn_radius.max(32.0);
     let active = clip.active && spawn_rate > 0.0;
+    let ceiling_bounds = ceiling_gpu.bounds;
+    let ceiling_image = ceiling_gpu.image.clone();
 
     let mut matched = false;
-    for (entity, emitter, mut transform, maybe_spawner, maybe_props) in &mut emitters {
+    for (entity, emitter, mut transform, maybe_spawner, maybe_props, maybe_mat) in &mut emitters {
         if emitter.kind != config.kind || matched {
             commands.entity(entity).despawn();
             continue;
@@ -849,11 +1182,27 @@ pub fn tick_weather_particles(
             let props = EffectProperties::set_if_changed(props, "wind", config.wind.into());
             let props =
                 EffectProperties::set_if_changed(props, "kill_center", clip.kill_center.into());
-            let _ = EffectProperties::set_if_changed(
+            let props = EffectProperties::set_if_changed(
                 props,
                 "kill_half_size",
                 clip.kill_half_size.into(),
             );
+            let _ =
+                EffectProperties::set_if_changed(props, "ceiling_bounds", ceiling_bounds.into());
+        }
+        if let Some(img) = ceiling_image.as_ref() {
+            match maybe_mat {
+                Some(mut mat) => {
+                    if mat.images.first() != Some(img) {
+                        mat.images = vec![img.clone()];
+                    }
+                }
+                None => {
+                    commands.entity(entity).insert(EffectMaterial {
+                        images: vec![img.clone()],
+                    });
+                }
+            }
         }
     }
 
@@ -868,8 +1217,9 @@ pub fn tick_weather_particles(
             ("wind".to_owned(), config.wind.into()),
             ("kill_center".to_owned(), clip.kill_center.into()),
             ("kill_half_size".to_owned(), clip.kill_half_size.into()),
+            ("ceiling_bounds".to_owned(), ceiling_bounds.into()),
         ]);
-        commands.spawn((
+        let mut ec = commands.spawn((
             Name::new("WeatherGpuEmitter"),
             WeatherEmitter { kind: config.kind },
             ParticleEffect::new(handle),
@@ -877,6 +1227,9 @@ pub fn tick_weather_particles(
             props,
             Transform::from_translation(clip.emitter_pos),
         ));
+        if let Some(img) = ceiling_image {
+            ec.insert(EffectMaterial { images: vec![img] });
+        }
     }
 }
 
@@ -1169,7 +1522,10 @@ mod tests {
         let mut legacy = app.world_mut().query::<&WeatherParticle>();
         assert_eq!(legacy.iter(app.world()).count(), 0);
 
-        // Ceiling-clip volume keeps kill AABB bottom at roof height when under a bunker roof.
+        // Standing indoors next to the open courtyard keeps the emitter active and extends
+        // kill_min_y down to courtyard ground level so outdoor rain remains visible through
+        // doorways/windows (per-column GPU clipping prevents any drop from rendering under the
+        // bunker roof).
         let indoor_clip = compute_weather_clip_volume(
             et_pos_to_bevy(glam::Vec3::new(64.0, 64.0, 48.0)),
             &WeatherConfig {
@@ -1178,8 +1534,47 @@ mod tests {
             },
             &ceiling,
         );
+        assert!(
+            indoor_clip.active,
+            "rain outside must remain visible from an indoor doorway/bunker edge"
+        );
         let kill_min_y = indoor_clip.kill_center.y - indoor_clip.kill_half_size.y;
-        assert!((kill_min_y - 160.0).abs() < 1e-3);
+        assert!(
+            kill_min_y <= 0.0,
+            "kill volume must reach outdoor ground level (got {kill_min_y})"
+        );
+
+        // Standing deep inside a huge sheltered interior with no nearby sky pauses emission.
+        let deep_bunker =
+            SkyCeilingMap::from_grid(-2048.0, -2048.0, 64.0, 64, 64, vec![200.0; 64 * 64]);
+        let deep_clip = compute_weather_clip_volume(
+            Vec3::new(0.0, 48.0, 0.0),
+            &WeatherConfig {
+                kind: WeatherKind::Rain,
+                spawn_radius: 420.0,
+                ..default()
+            },
+            &deep_bunker,
+        );
+        assert!(
+            !deep_clip.active,
+            "deep indoor areas with no nearby sky pause rain"
+        );
+
+        // GPU ceiling texture & shader code sanity checks.
+        let (tex, bounds) = build_weather_ceiling_texture(&ceiling);
+        assert_eq!(tex.texture_descriptor.format, TextureFormat::Rgba16Float);
+        assert!(bounds.z > 0.0 && bounds.w > 0.0);
+        let clip_wgsl = WeatherCeilingClipModifier {
+            slot: 0,
+            ceiling_bounds: ExprWriter::new().lit(Vec4::ZERO).expr(),
+            margin: 18.0,
+        }
+        .update_code("properties[properties_array_index].ceiling_bounds");
+        assert!(clip_wgsl.contains("textureLoad(material_texture_0"));
+        assert!(clip_wgsl.contains("wc_sample.r + 18.00"));
+        assert!(clip_wgsl.contains("is_alive = false;"));
+        assert!(RainStreakRenderModifier::fragment_code().contains("rain_length"));
 
         // Switching to WeatherKind::None despawns the GPU emitter cleanly.
         app.world_mut()
@@ -1336,5 +1731,43 @@ mod tests {
         assert_eq!(move_cam(&mut app, 70.0, 40.0), 1);
         let tf = emitters.single(app.world()).expect("one emitter");
         assert_eq!(tf.translation.x, 80.0);
+    }
+
+    #[test]
+    fn rain_and_snow_effects_generate_valid_hanabi_shaders() {
+        let rain = bevy_hanabi::EffectShaderSources::generate(&build_rain_effect(), None, 0)
+            .expect("rain shaders must generate cleanly");
+        assert!(
+            rain.update_shader_source
+                .contains("textureLoad(material_texture_0"),
+            "rain update shader must sample SkyCeilingMap material_texture_0"
+        );
+        assert!(
+            rain.update_shader_source
+                .contains("properties[properties_array_index].ceiling_bounds"),
+            "rain update shader must read ceiling_bounds property"
+        );
+        assert!(
+            rain.update_shader_source.contains("is_alive = false;"),
+            "rain update shader must reap ceiling-clipped drops"
+        );
+        assert!(
+            !rain.render_shader_source.contains("properties_array_index"),
+            "vfx_render.wesl does not define properties_array_index"
+        );
+        assert!(rain.render_shader_source.contains("rain_dist"));
+        assert!(rain.render_shader_source.contains("rain_across"));
+        assert!(
+            rain.layout_flags
+                .contains(bevy_hanabi::LayoutFlags::NEEDS_UV)
+        );
+
+        let snow = bevy_hanabi::EffectShaderSources::generate(&build_snow_effect(), None, 0)
+            .expect("snow shaders must generate cleanly");
+        assert!(
+            snow.update_shader_source
+                .contains("textureLoad(material_texture_0")
+        );
+        assert!(!snow.render_shader_source.contains("properties_array_index"));
     }
 }

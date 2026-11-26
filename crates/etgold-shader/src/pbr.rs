@@ -51,14 +51,18 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
     let is_lava = parms.contains(SurfaceParms::LAVA) || contains_any(name, &["lava", "magma"]);
     let is_slime = parms.contains(SurfaceParms::SLIME) || contains_any(name, &["slime", "acid"]);
 
+    let is_ice_or_non_water = parms.contains(SurfaceParms::SLICK)
+        || parms.contains(SurfaceParms::GLASS)
+        || shader.polygon_offset
+        || contains_any(name, &["ice", "riverbed", "puddle"]);
+
     let is_water = parms.contains(SurfaceParms::WATER)
         || (!is_lava
             && !is_slime
+            && !is_ice_or_non_water
             && contains_any(
                 name,
-                &[
-                    "water", "liquids/", "ocean", "river", "lake", "pond", "puddle",
-                ],
+                &["water", "liquids/", "ocean", "river", "lake", "pond"],
             ));
 
     let has_translucent_stage = shader.stages.iter().any(|s| {
@@ -137,6 +141,10 @@ pub fn derive_pbr_hint(shader: &ShaderDef) -> PbrSurfaceHint {
         )
     {
         (0.90, 0.0, 0.25)
+    } else if contains_any(name, &["puddle", "road"]) {
+        // Multi-stage road/puddle shaders (e.g. `radar/road_puddle1`) composite their own
+        // envmap reflection inside the puddle alpha mask while keeping matte road dirt outside.
+        (0.80, 0.0, 0.35)
     } else if parms.contains(SurfaceParms::CARPETSTEPS)
         || contains_any(
             name,

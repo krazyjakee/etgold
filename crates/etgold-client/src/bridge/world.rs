@@ -1261,12 +1261,12 @@ fn spawn_visual(
             commands.spawn((
                 SpotLight {
                     color: Color::srgb(r, g, b),
-                    intensity: (length * length * 14.0).clamp(250_000.0, 6_000_000.0),
+                    intensity: (length * length * 120.0).clamp(4_000_000.0, 120_000_000.0),
                     range: length * 1.25,
                     inner_angle: half_angle * 0.6,
                     outer_angle: half_angle,
                     shadow_maps_enabled: false,
-                    affects_lightmapped_mesh_diffuse: false,
+                    affects_lightmapped_mesh_diffuse: true,
                     ..default()
                 },
                 Transform::from_rotation(Quat::from_rotation_y(-FRAC_PI_2)),
