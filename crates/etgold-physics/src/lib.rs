@@ -9,6 +9,7 @@ pub mod bg_move;
 pub mod body;
 pub mod clipmap;
 pub mod contents;
+pub mod game_profile;
 pub mod patch_collide;
 pub mod pm_debug;
 pub mod pm_events;
@@ -35,11 +36,13 @@ pub use pm_events::{
     pm_set_movement_dir, pm_water_events,
 };
 pub use weapon::{
-    AIMSPREAD_MAXSPREAD, WEAPON_TABLE, WP_DUMMY_MG42, WP_NUM_WEAPONS, WeaponState,
-    WeaponTableEntry, bg_is_skill_available, is_valid_weapon, owns_weapon,
+    AIMSPREAD_MAXSPREAD, ETMAIN_WEAPON_TABLE, WEAPON_TABLE, WP_DUMMY_MG42, WP_NUM_WEAPONS,
+    WeaponState, WeaponTableEntry, bg_is_skill_available, is_valid_weapon, owns_weapon,
     pm_adjust_aim_spread_scale, pm_cool_weapons, pm_weapon, pm_weapon_ammo_available, weapon_entry,
-    weapon_has_all_types, weapon_has_type,
+    weapon_entry_for, weapon_has_all_types, weapon_has_type,
 };
+
+pub use game_profile::GameProfile;
 
 pub use clipmap::{ClipMap, ClipPlane, RADIUS_EPSILON, TraceResult, TraceSphere, angle_vectors};
 pub use contents::{
@@ -60,12 +63,12 @@ pub use contents::{
 pub use patch_collide::{DEFAULT_COLLISION_PATCH_SUBDIVISIONS, PatchCollide, PatchFacet};
 pub use pmove::{
     Buttons, ChargeTimes, CompositeWorld, DT_BACK, DT_FORWARD, DynamicEntityCollider,
-    EXTENDEDPRONE_TIME, EntityFlags, GroundState, HOLDBREATHTIME, INV_BINOCS, MAX_PERSISTANT,
-    MAX_POWERUPS, MAX_PS_EVENTS, MAX_STATS, MAX_WEAPONS, PERS_HWEAPON_USE, PERS_TEAM,
-    PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig, PmoveExt,
-    PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH, STAT_KEYS,
-    STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons, pm_drop_timers, pmove, pmove_final_time,
-    pmove_single, snap_vector,
+    EXTENDEDPRONE_TIME, EntityFlags, ForcedWeaponSelect, GroundState, HOLDBREATHTIME, INV_BINOCS,
+    MAX_PERSISTANT, MAX_POWERUPS, MAX_PS_EVENTS, MAX_STATS, MAX_WEAPONS, PERS_HWEAPON_USE,
+    PERS_TEAM, PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig,
+    PmoveExt, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH,
+    STAT_KEYS, STAT_PLAYER_CLASS, TEAM_SPECTATOR, WButtons, pm_drop_timers, pmove,
+    pmove_final_time, pmove_single, snap_vector,
 };
 pub use slide::{
     DEAD_SQUARE_MAXS, MAX_CLIP_PLANES, OVERCLIP, pm_clip_velocity, pm_slide_move,

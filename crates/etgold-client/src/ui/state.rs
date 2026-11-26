@@ -282,32 +282,10 @@ impl PlayerClass {
 
 /// Game module a server runs, which selects its class weapon tables (`bg_classes.c`).
 ///
-/// Self-contained stand-in for a per-server game profile: keyed on the server's `gamename`
-/// (`CS_SERVERINFO`, set by the game module itself), falling back to `fs_game`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum ServerGame {
-    /// Vanilla W:ET 2.60b `etmain` (and mods using its tables).
-    #[default]
-    Etmain,
-    /// ET:Legacy `legacy` mod (`MODNAME`).
-    Legacy,
-}
-
-impl ServerGame {
-    /// Detects the game from the serverinfo `gamename` (preferred) or the `fs_game` directory.
-    #[must_use]
-    pub fn detect(gamename: Option<&str>, fs_game: Option<&str>) -> Self {
-        let name = gamename
-            .map(str::trim)
-            .filter(|g| !g.is_empty())
-            .or_else(|| fs_game.map(str::trim));
-        if name.is_some_and(|g| g.eq_ignore_ascii_case("legacy")) {
-            Self::Legacy
-        } else {
-            Self::Etmain
-        }
-    }
-}
+/// The same [`etgold_cgame::GameProfile`] the cgame detects from the server's `gamename`
+/// (`CS_SERVERINFO`, set by the game module itself), falling back to `fs_game`, and uses for
+/// weapon numbering, stats layout, weapon tables and pmove rules.
+pub use etgold_cgame::GameProfile as ServerGame;
 
 /// In-game chat channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

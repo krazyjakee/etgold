@@ -624,7 +624,8 @@ fn limbo_commit_commands(limbo: &LimboViewModel, game: ServerGame) -> Vec<String
     let mut team_cmd = format!("team {team} {class}");
     if let Some(weapon) = weapon_number(&limbo.selected_weapon) {
         let weapon = cgame_cmds::game_primary_weapon(game, cg_team, weapon);
-        team_cmd.push_str(&format!(" {}", weapon.as_i32()));
+        // Internal numbering is ET:Legacy's; etmain servers expect vanilla `weapon_t` (#227).
+        team_cmd.push_str(&format!(" {}", game.weapon_to_wire(weapon.as_i32())));
     }
     vec![team_cmd, format!("setspawnpt {}", limbo.selected_spawn_id)]
 }
@@ -761,9 +762,10 @@ mod tests {
             (ax, sol, "Panzerfaust", leg, "team r 0 5"),
             (al, sol, "Panzerfaust", leg, "team b 0 53"),
             (ax, sol, "Mortar", leg, "team r 0 51"),
-            // Vanilla servers keep the vanilla numbers.
+            // Vanilla servers get vanilla `weapon_t` numbers: 2.60b still has WP_TRIPMINE (29)
+            // and WP_LOCKPICK (36), so WP_MORTAR is 35 there (34 in ET:Legacy, #227).
             (al, sol, "Panzerfaust", et, "team b 0 5"),
-            (ax, sol, "Mortar", et, "team r 0 34"),
+            (ax, sol, "Mortar", et, "team r 0 35"),
             (al, sol, "Bazooka", et, "team b 0 5"),
         ] {
             assert_eq!(deploy(team, class, weapon, game), sent, "{weapon}");

@@ -7,10 +7,11 @@
 //! and are addressed by `entityState_t.effect2Time` (`BG_GetSplineData`: 1-based index, negative
 //! for backwards travel). `CS_SPLINES` is never written by the server, so it is not needed.
 
-use etgold_net::{Trajectory, TrajectoryType};
+use etgold_net::{EntityState, MAX_GENTITIES, Trajectory, TrajectoryType};
 use etgold_physics::bg_move::vectoangles;
 use glam::Vec3;
 
+use crate::interp::EF_PATH_LINK;
 use crate::objectives::c_atof;
 
 /// `MAX_SPLINE_PATHS`.
@@ -462,6 +463,137 @@ impl SplinePaths {
     }
 }
 
+/// Where a moving car of a linked train ends (`cent->backspline`, `backdelta`, `origin2`), the
+/// start point of the next car.
+#[derive(Debug, Clone, Copy)]
+struct LinkBack {
+    index: usize,
+    delta: f32,
+    point: Vec3,
+}
+
+impl SplinePaths {
+    /// `CG_AddLinkedEntity` at `at_time_ms` for an `EF_PATH_LINK` car: `(origin, angles)`.
+    ///
+    /// The car's parent is `torsoAnim` (resolved by `lookup`, the entities of the snapshot).
+    /// The train head (the first ancestor without `EF_PATH_LINK`) moves along its
+    /// `TR_LINEAR_PATH` spline (`effect2Time`); its car starts `apos.trBase[0]` units from the
+    /// head's spline point, every car spans `angles2[0]` units (negative = backwards) and faces
+    /// along that span, and the next car starts where the previous one ends. Cars of a stopped
+    /// train (head not on `TR_LINEAR_PATH`) sit at their own `pos.trBase` / `apos.trBase`.
+    ///
+    /// `None` when `ent` is not path-linked, an ancestor is missing from the snapshot or the
+    /// head's spline is unknown (the reference then does not draw the car), or the chain loops.
+    #[must_use]
+    pub fn linked_entity_transform<'a>(
+        &self,
+        ent: &'a EntityState,
+        at_time_ms: i32,
+        lookup: impl Fn(i32) -> Option<&'a EntityState>,
+    ) -> Option<(Vec3, Vec3)> {
+        if ent.e_flags & EF_PATH_LINK == 0 {
+            return None;
+        }
+        // `ent`, its linked parent, ..., the car directly behind the head.
+        let mut chain = vec![ent];
+        let head = loop {
+            let parent = lookup(chain.last()?.torso_anim)?;
+            if parent.e_flags & EF_PATH_LINK == 0 {
+                break parent;
+            }
+            if chain.len() >= MAX_GENTITIES {
+                return None;
+            }
+            chain.push(parent);
+        };
+
+        let mut back = None;
+        let mut transform = (Vec3::ZERO, Vec3::ZERO);
+        for (step, car) in chain.iter().rev().enumerate() {
+            let front = if step == 0 {
+                self.train_head_point(head, at_time_ms)?
+            } else {
+                back
+            };
+            (transform, back) = match front {
+                Some(front) => {
+                    let (origin, angles, end) = self.linked_car(car, front);
+                    ((origin, angles), Some(end))
+                }
+                None => ((car.pos.tr_base, car.apos.tr_base), None),
+            };
+        }
+        Some(transform)
+    }
+
+    /// The point a train head hands to its first car: `Some(None)` when the head is not on
+    /// `TR_LINEAR_PATH` (stopped train), `None` for an unknown spline.
+    fn train_head_point(&self, head: &EntityState, at_time_ms: i32) -> Option<Option<LinkBack>> {
+        if head.pos.tr_type != TrajectoryType::LinearPath {
+            return Some(None);
+        }
+        let (mut index, backwards) = self.get(head.effect2_time)?;
+        let tr = &head.pos;
+        let mut delta = if tr.tr_duration != 0 {
+            (at_time_ms - tr.tr_time) as f32 / tr.tr_duration as f32
+        } else {
+            0.0
+        };
+        delta = delta.clamp(0.0, 1.0);
+        if backwards {
+            delta = 1.0 - delta;
+        }
+        let scaled = delta * MAX_SPLINE_SEGMENTS as f32;
+        let mut pos = scaled.floor() as usize;
+        let segments = &self.paths[index].segments;
+        let frac = if pos >= MAX_SPLINE_SEGMENTS {
+            pos = MAX_SPLINE_SEGMENTS - 1;
+            segments[pos].length
+        } else {
+            (scaled - pos as f32) * segments[pos].length
+        };
+        let mut point = segments[pos].start + segments[pos].v_norm * frac;
+        if head.apos.tr_base.x != 0.0 {
+            self.linear_path_origin2(head.apos.tr_base.x, &mut index, &mut delta, &mut point);
+        }
+        Some(Some(LinkBack {
+            index,
+            delta,
+            point,
+        }))
+    }
+
+    /// One moving car starting at `front`: `(origin, angles, end of the car)`.
+    fn linked_car(&self, car: &EntityState, front: LinkBack) -> (Vec3, Vec3, LinkBack) {
+        let LinkBack {
+            mut index,
+            mut delta,
+            point: origin,
+        } = front;
+        let span = car.angles2.x;
+        let mut end = origin;
+        if span != 0.0 {
+            self.linear_path_origin2(span, &mut index, &mut delta, &mut end);
+        }
+        let angles = if span < 0.0 {
+            vectoangles(end - origin)
+        } else if span > 0.0 {
+            vectoangles(origin - end)
+        } else {
+            Vec3::ZERO
+        };
+        (
+            origin,
+            angles,
+            LinkBack {
+                index,
+                delta,
+                point: end,
+            },
+        )
+    }
+}
+
 /// `TR_SPLINE` roll from `trBase[1]` (base roll with `10000` damp-in / `1000` damp-out
 /// markers) and `trBase[2]` (roll change over the node).
 fn spline_roll(tr: &Trajectory, delta: f32) -> f32 {
@@ -657,6 +789,89 @@ mod tests {
             let a = s.evaluate(&ahead, 1500, true, 2).unwrap();
             assert!((a.y - 180.0).abs() < 1e-2, "{radius}: {a}");
         }
+    }
+
+    /// A train head on straight node `b` (`effect2Time = 2`) plus two linked cars, each spanning
+    /// 50 units backwards (`attachtotrain <parent> -50`).
+    fn train() -> [EntityState; 3] {
+        let head = EntityState {
+            number: 100,
+            e_type: 4,
+            pos: spline_tr(TrajectoryType::LinearPath, Vec3::ZERO),
+            effect2_time: 2,
+            ..EntityState::default()
+        };
+        let car = |number, parent| EntityState {
+            number,
+            e_type: 4,
+            e_flags: EF_PATH_LINK,
+            torso_anim: parent,
+            angles2: Vec3::new(-50.0, 0.0, 0.0),
+            ..EntityState::default()
+        };
+        [head, car(101, 100), car(102, 101)]
+    }
+
+    #[test]
+    fn path_linked_cars_trail_the_train_head() {
+        // #142 `EF_PATH_LINK` (`CG_AddLinkedEntity`).
+        let s = curved();
+        let ents = train();
+        let lookup = |n: i32| ents.iter().find(|e| e.number == n);
+        let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-3;
+
+        // Head halfway along node `b` at (300, 0, 0): the first car starts there and faces
+        // back along its 50-unit span (yaw 180), the second car starts where the first ends.
+        let (o1, a1) = s.linked_entity_transform(&ents[1], 1500, lookup).unwrap();
+        assert!(close(o1, Vec3::new(300.0, 0.0, 0.0)), "{o1}");
+        assert!((a1.y - 180.0).abs() < 1e-3, "{a1}");
+        let (o2, a2) = s.linked_entity_transform(&ents[2], 1500, lookup).unwrap();
+        assert!(close(o2, Vec3::new(250.0, 0.0, 0.0)), "{o2}");
+        assert!((a2.y - 180.0).abs() < 1e-3, "{a2}");
+
+        // The cars move with the head.
+        let (o2, _) = s.linked_entity_transform(&ents[2], 1750, lookup).unwrap();
+        assert!(close(o2, Vec3::new(300.0, 0.0, 0.0)), "{o2}");
+
+        // Near the start of node `b` the last car's span reaches back onto the curved node `a`.
+        let (o2, _) = s.linked_entity_transform(&ents[2], 1250, lookup).unwrap();
+        assert!(close(o2, Vec3::new(200.0, 0.0, 0.0)), "{o2}");
+
+        // `apos.trBase[0]` of the head offsets where the first car starts.
+        let mut offset = ents;
+        offset[0].apos.tr_base.x = -25.0;
+        let lookup2 = |n: i32| offset.iter().find(|e| e.number == n);
+        let (o1, _) = s
+            .linked_entity_transform(&offset[1], 1500, lookup2)
+            .unwrap();
+        assert!(close(o1, Vec3::new(275.0, 0.0, 0.0)), "{o1}");
+    }
+
+    #[test]
+    fn path_linked_cars_of_a_stopped_or_broken_train() {
+        let s = curved();
+        let mut ents = train();
+        // Head not on `TR_LINEAR_PATH`: cars sit at their own `trBase`.
+        ents[0].pos.tr_type = TrajectoryType::Stationary;
+        ents[2].pos.tr_base = Vec3::new(1.0, 2.0, 3.0);
+        ents[2].apos.tr_base = Vec3::new(0.0, 90.0, 0.0);
+        let lookup = |n: i32| ents.iter().find(|e| e.number == n);
+        assert_eq!(
+            s.linked_entity_transform(&ents[2], 1500, lookup),
+            Some((Vec3::new(1.0, 2.0, 3.0), Vec3::new(0.0, 90.0, 0.0)))
+        );
+        // Not linked, missing parent, unknown spline, cycle: no linked transform.
+        assert_eq!(s.linked_entity_transform(&ents[0], 1500, lookup), None);
+        let none = |_: i32| None;
+        assert_eq!(s.linked_entity_transform(&ents[1], 1500, none), None);
+        let mut lost = train();
+        lost[0].effect2_time = 42;
+        let lookup = |n: i32| lost.iter().find(|e| e.number == n);
+        assert_eq!(s.linked_entity_transform(&lost[1], 1500, lookup), None);
+        let mut cycle = train();
+        cycle[1].torso_anim = 102;
+        let lookup = |n: i32| cycle.iter().find(|e| e.number == n);
+        assert_eq!(s.linked_entity_transform(&cycle[2], 1500, lookup), None);
     }
 
     #[test]

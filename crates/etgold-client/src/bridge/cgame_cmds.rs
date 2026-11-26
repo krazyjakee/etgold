@@ -416,11 +416,12 @@ pub fn class_command(
         None
     };
     let weapon2 = chosen.unwrap_or_else(|| best_secondary(&secondaries, weapon1, skills));
+    // `Cmd_Team_f` latches the numbers as given: send them in the server's `weapon_t`.
     Ok(format!(
         "team {team_letter} {} {} {}",
         class as u8,
-        weapon1.as_i32(),
-        weapon2.as_i32()
+        game.weapon_to_wire(weapon1.as_i32()),
+        game.weapon_to_wire(weapon2.as_i32())
     ))
 }
 
@@ -536,7 +537,7 @@ pub fn handle_cgame_commands_system(
                         if let (Some(class), Ok(w1)) =
                             (parse_class(parts.argv(2)), parts.argv(3).parse::<i32>())
                         {
-                            print(class_spawn_message(team, class, w1));
+                            print(class_spawn_message(team, class, game.weapon_from_wire(w1)));
                         }
                         send(cmd);
                     }
@@ -693,14 +694,14 @@ mod tests {
         let mut light4 = none;
         light4[SkillCategory::LightWeapons as usize] = 4;
         // Axis Medic: MP40 (3) + Luger (2); Allies Medic with light weapons 4: Thompson (8) +
-        // akimbo Colts (WP_AKIMBO_COLT = 35).
+        // akimbo Colts (vanilla `etmain` WP_AKIMBO_COLT = 37; ET:Legacy 35).
         assert_eq!(
             class_command(&args, Team::Axis, &none).unwrap(),
             "team r 1 3 2"
         );
         assert_eq!(
             class_command(&args, Team::Allies, &light4).unwrap(),
-            "team b 1 8 35"
+            "team b 1 8 37"
         );
         let eng = CmdArgs::tokenize("class e 2");
         assert_eq!(
@@ -724,14 +725,17 @@ mod tests {
         let class = |line: &str, skills: &[u8]| {
             class_command(&CmdArgs::tokenize(line), Team::Axis, skills).unwrap()
         };
-        let akimbo = WeaponId::AkimboLuger.as_i32();
+        let wire = |w: WeaponId| ServerGame::Etmain.weapon_to_wire(w.as_i32());
+        let akimbo = wire(WeaponId::AkimboLuger);
+        assert_eq!(akimbo, 38);
         // `weapon2` picks from `classSecondaryWeapons` (the server checks the skill).
         assert_eq!(class("class m 1 2", &none), format!("team r 1 3 {akimbo}"));
         assert_eq!(class("class m 1 1", &none), "team r 1 3 2");
         // Out of range: the best secondary the skills allow.
         assert_eq!(class("class m 1 9", &none), "team r 1 3 2");
         // Heavy Weapons 4 soldiers carry an SMG secondary, never the primary twice.
-        let mg42 = WeaponId::MobileMg42.as_i32();
+        let mg42 = wire(WeaponId::MobileMg42);
+        assert_eq!(mg42, 31);
         assert_eq!(class("class s 2", &heavy4), format!("team r 0 {mg42} 3"));
         assert_eq!(class("class s 2 3", &none), format!("team r 0 {mg42} 3"));
         assert_eq!(class("class s 1 3", &heavy4), "team r 0 3 2");

@@ -18,6 +18,10 @@ use etgold_physics::{
     owns_weapon, pm_adjust_aim_spread_scale, pm_correct_all_solid, pm_update_view_angles,
     pm_update_view_angles_with_world, pmove, pmove_final_time, weapon_entry,
 };
+use etgold_physics::{
+    ForcedWeaponSelect, GameProfile, GroundState, PmoveLocals, STAT_SPRINTTIME, SURF_SLICK,
+    pm_check_prone, pm_weapon, weapon_entry_for,
+};
 use glam::Vec3;
 
 const BASE_TIME: i32 = 10_000;
@@ -1389,4 +1393,454 @@ fn malformed_bsp_lump_indices_do_not_panic() {
         MASK_PLAYERSOLID,
     );
     assert!(tr.fraction.is_finite());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Issues #227 / #228 / #239 / #240 / #241 / #248: vanilla `etmain` tables and rules.
+// ---------------------------------------------------------------------------------------------
+
+fn game_config(game: GameProfile) -> PmoveConfig {
+    PmoveConfig {
+        game,
+        ..fixed_config()
+    }
+}
+
+/// Event lists of every 8ms tick from `ticks`, one list per tick.
+fn run_ticks(
+    ps: &mut PmovePlayerState,
+    cm: &ClipMap,
+    cfg: &PmoveConfig,
+    ticks: std::ops::RangeInclusive<i32>,
+    mut make: impl FnMut(i32) -> PmoveInput,
+) -> Vec<Vec<(i32, i32)>> {
+    ticks
+        .map(|tick| run(ps, cm, cfg, tick..=tick, &mut make))
+        .collect()
+}
+
+#[test]
+fn etmain_weapon_tables_use_the_vanilla_values() {
+    let (e, l) = (GameProfile::Etmain, GameProfile::Legacy);
+    // MP40 (3), Luger (2), Garand (25): `DELAY_LOW` / `DELAY_PISTOL` are 100 ms on vanilla.
+    for weapon in [2, 3, 25, 30, 47] {
+        assert_eq!(weapon_entry_for(l, weapon).fire_delay_time, 0, "{weapon}");
+        assert_eq!(weapon_entry_for(e, weapon).fire_delay_time, 100, "{weapon}");
+    }
+    // `DELAY_HW` and the explicit scoped-rifle 0 are unchanged.
+    assert_eq!(weapon_entry_for(e, 5).fire_delay_time, 750);
+    assert_eq!(weapon_entry_for(e, 41).fire_delay_time, 0);
+    assert_eq!(weapon_entry_for(l, 23).reload_time, 1500);
+    assert_eq!(weapon_entry_for(e, 23).reload_time, 2500);
+    assert_eq!(weapon_entry_for(e, 31).reload_time, 2500);
+    assert_eq!(weapon_entry_for(e, 24).max_clip, 8);
+    assert_eq!(weapon_entry_for(e, 25).max_clip, 8);
+    assert_eq!(weapon_entry_for(l, 25).max_clip, 10);
+    assert_eq!(weapon_entry_for(e, 10).cool_rate, 450);
+    assert_eq!(
+        (
+            weapon_entry_for(e, 30).next_shot_time,
+            weapon_entry_for(e, 30).cool_rate
+        ),
+        (66, 300)
+    );
+    assert_eq!(
+        (
+            weapon_entry_for(l, 30).next_shot_time,
+            weapon_entry_for(l, 30).cool_rate
+        ),
+        (50, 330)
+    );
+    assert_eq!(weapon_entry(30), weapon_entry_for(l, 30));
+
+    // The MP40's first shot comes 100 ms after the trigger on etmain.
+    let cm = floor_map(0);
+    let first_shot = |game| {
+        let mut ps = armed(3, 30, 90);
+        let ticks = run_ticks(&mut ps, &cm, &game_config(game), 1..=30, |_| PmoveInput {
+            buttons: Buttons::ATTACK,
+            weapon: 3,
+            ..PmoveInput::default()
+        });
+        ticks.iter().position(|t| shots(t) > 0).map(|i| i + 1)
+    };
+    assert_eq!(first_shot(l), Some(1));
+    // The press sets `weaponDelay = 100`; it runs out on the 13th slice after it.
+    assert_eq!(first_shot(e), Some(14));
+
+    // A K98 reload takes 2.5 s on etmain.
+    let reload_ticks = |game| {
+        let mut ps = armed(23, 0, 20);
+        let cfg = game_config(game);
+        let mut tick = 0;
+        while ps.ammoclip[23] == 0 && tick < 1000 {
+            tick += 1;
+            run(&mut ps, &cm, &cfg, tick..=tick, |_| PmoveInput {
+                weapon: 23,
+                ..PmoveInput::default()
+            });
+        }
+        tick
+    };
+    assert!(reload_ticks(e) - reload_ticks(l) >= 120, "one more second");
+}
+
+#[test]
+fn etmain_stamina_is_carried_in_pmext_instead_of_reseeded_from_a_stat() {
+    let cm = floor_map(0);
+    let sprint = |_: i32| PmoveInput {
+        buttons: Buttons::SPRINT,
+        forward_move: 127,
+        ..PmoveInput::default()
+    };
+    // On vanilla `stats[8]` is `STAT_XP`: a 0 XP player must still sprint.
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.stats[STAT_SPRINTTIME] = 0;
+    ps.ext.sprint_time = MAX_SPRINT_TIME as f32;
+    run(
+        &mut ps,
+        &cm,
+        &game_config(GameProfile::Etmain),
+        1..=50,
+        sprint,
+    );
+    let drained = MAX_SPRINT_TIME as f32 - ps.ext.sprint_time;
+    assert!((1900.0..=2100.0).contains(&drained), "{drained}");
+    assert_eq!(ps.stats[STAT_SPRINTTIME], ps.ext.sprint_time as i32);
+    assert!(
+        ps.velocity.truncate().length() > 300.0,
+        "sprinting, {:?}",
+        ps.velocity
+    );
+
+    // ET:Legacy keeps re-seeding from the server's stat.
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.stats[STAT_SPRINTTIME] = 0;
+    ps.ext.sprint_time = MAX_SPRINT_TIME as f32;
+    run(
+        &mut ps,
+        &cm,
+        &game_config(GameProfile::Legacy),
+        1..=1,
+        sprint,
+    );
+    assert!(
+        ps.stats[STAT_SPRINTTIME] < 50,
+        "{}",
+        ps.stats[STAT_SPRINTTIME]
+    );
+}
+
+#[test]
+fn etmain_skips_the_legacy_only_pmove_rules() {
+    let cm = floor_map(0);
+    let (e, l) = (GameProfile::Etmain, GameProfile::Legacy);
+
+    // Running with a scoped K43 (41, alt 31): ET:Legacy unscopes, vanilla keeps the scope and
+    // lets the player sprint with it.
+    let scoped = |game| {
+        let mut ps = armed(41, 10, 20);
+        give(&mut ps, 31);
+        ps.ammoclip[31] = 10;
+        ps.ext.sprint_time = MAX_SPRINT_TIME as f32;
+        ps.velocity = Vec3::new(200.0, 0.0, 0.0);
+        let cfg = game_config(game);
+        // One slice: `PM_Sprint` runs before `PM_Weapon` finishes the unscope.
+        run(&mut ps, &cm, &cfg, 1..=1, |_| PmoveInput {
+            buttons: Buttons::SPRINT,
+            forward_move: 127,
+            weapon: 41,
+            ..PmoveInput::default()
+        });
+        ps
+    };
+    let ps = scoped(l);
+    assert_eq!(ps.next_weapon, 31, "ET:Legacy unscopes while running");
+    assert_eq!(ps.forced_weapon_select.map(|f| f.weapon), Some(31));
+    assert_eq!(
+        ps.stats[STAT_SPRINTTIME], MAX_SPRINT_TIME,
+        "no sprint scoped"
+    );
+    let ps = scoped(e);
+    assert_eq!(ps.weapon, 41);
+    assert_eq!(ps.forced_weapon_select, None);
+    assert_ne!(ps.weaponstate, WeaponState::Dropping as i32);
+    assert!(
+        ps.stats[STAT_SPRINTTIME] < MAX_SPRINT_TIME,
+        "vanilla sprints scoped"
+    );
+
+    // +activate + lean: an ET:Legacy strafe, a plain lean on vanilla.
+    let lean = |game| {
+        let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+        run(&mut ps, &cm, &game_config(game), 1..=20, |_| PmoveInput {
+            buttons: Buttons::ACTIVATE,
+            wbuttons: WButtons::LEANRIGHT,
+            ..PmoveInput::default()
+        });
+        ps
+    };
+    let ps = lean(l);
+    assert!(ps.velocity.y < -10.0 && ps.leanf == 0.0, "{ps:?}");
+    let ps = lean(e);
+    assert!(ps.leanf > 0.0 && ps.velocity.y == 0.0, "{ps:?}");
+
+    // Vanilla runs `PM_Weapon` before `PM_Footsteps`: a slice with both events stores the shot
+    // first.
+    let order = |game| {
+        let mut ps = armed(3, 30, 90);
+        let ticks = run_ticks(&mut ps, &cm, &game_config(game), 1..=400, |_| PmoveInput {
+            buttons: Buttons::ATTACK,
+            forward_move: 127,
+            weapon: 3,
+            ..PmoveInput::default()
+        });
+        let both = ticks
+            .into_iter()
+            .find(|t| shots(t) > 0 && count(t, EV_FOOTSTEP) > 0)
+            .expect("a slice with a footstep and a shot");
+        both.iter().position(|(ev, _)| *ev == EV_FOOTSTEP).unwrap()
+            < both
+                .iter()
+                .position(|(ev, _)| *ev == EV_FIRE_WEAPON || *ev == EV_FIRE_WEAPON_LASTSHOT)
+                .unwrap()
+    };
+    assert!(order(l), "ET:Legacy: footstep first");
+    assert!(!order(e), "vanilla: shot first");
+
+    // `PM_AdjustAimSpreadScale` once per command on vanilla, before every slice on ET:Legacy.
+    let spread = |game| {
+        let mut ps = armed(3, 30, 90);
+        ps.old_cmd = Some((BASE_TIME, Vec3::ZERO));
+        let cfg = game_config(game);
+        let input = PmoveInput {
+            server_time: BASE_TIME + 24,
+            weapon: 3,
+            angles: Vec3::new(0.0, 20.0, 0.0),
+            ..PmoveInput::default()
+        };
+        let mut once = ps.clone();
+        let mut whole = input;
+        whole.server_time = pmove_final_time(&cfg, input.server_time);
+        pm_adjust_aim_spread_scale(&mut once, &whole, &cfg);
+        pmove(&mut ps, &input, &cm, &cfg);
+        (ps.aim_spread_scale_float, once.aim_spread_scale_float)
+    };
+    let (etmain, once) = spread(e);
+    assert_eq!(etmain, once);
+    let (legacy, _) = spread(l);
+    assert!(
+        legacy > etmain,
+        "three slices grow faster: {legacy} vs {etmain}"
+    );
+}
+
+#[test]
+fn etmain_prone_checks_the_body_in_place_unsets_the_mg_and_unscopes_crawling() {
+    let (e, l) = (GameProfile::Etmain, GameProfile::Legacy);
+
+    // Legs 2 units into a wall: ET:Legacy pushes the player clear, vanilla refuses in place.
+    let cm = corridor(-34.0, None);
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    go_prone(&mut ps, &cm, &game_config(e));
+    assert!(!ps.is_prone());
+    assert_eq!(ps.origin.x, 0.0);
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    go_prone(&mut ps, &cm, &game_config(l));
+    assert!(ps.is_prone() && ps.origin.x > 2.5);
+    // Room behind: both go prone in place.
+    let cm = corridor(-40.0, None);
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    go_prone(&mut ps, &cm, &game_config(e));
+    assert!(ps.is_prone() && ps.origin.x == 0.0);
+
+    let cm = floor_map(0);
+    let pml = PmoveLocals {
+        msec: 8,
+        frametime: 0.008,
+        forward: Vec3::X,
+        right: -Vec3::Y,
+        ..PmoveLocals::default()
+    };
+    let prone = |weapon: i32, alt: i32| {
+        let mut ps = armed(weapon, 10, 100);
+        give(&mut ps, alt);
+        ps.eflags.insert(EntityFlags::PRONE);
+        ps.pm_flags.insert(PmFlags::DUCKED);
+        ps.ext.prone_time = BASE_TIME - 5000;
+        ps
+    };
+    // Standing up from a set MG42 (47 -> 30) unsets it inside `PM_CheckProne` on vanilla.
+    for (game, unset) in [(e, true), (l, false)] {
+        let mut ps = prone(47, 30);
+        let input = PmoveInput {
+            server_time: BASE_TIME + 8,
+            up_move: 127,
+            weapon: 47,
+            ..PmoveInput::default()
+        };
+        let cfg = game_config(game);
+        assert!(!pm_check_prone(
+            &mut ps,
+            &input,
+            &cm,
+            &cfg,
+            &pml,
+            MASK_PLAYERSOLID
+        ));
+        assert_eq!(ps.next_weapon == 30, unset, "{game:?}");
+    }
+    // Crawling with a scoped K43 (41 -> 31) unscopes on vanilla.
+    for (game, unscoped) in [(e, true), (l, false)] {
+        let mut ps = prone(41, 31);
+        ps.velocity = Vec3::new(60.0, 0.0, 0.0);
+        let input = PmoveInput {
+            server_time: BASE_TIME + 8,
+            forward_move: 127,
+            weapon: 41,
+            ..PmoveInput::default()
+        };
+        let cfg = game_config(game);
+        assert!(pm_check_prone(
+            &mut ps,
+            &input,
+            &cm,
+            &cfg,
+            &pml,
+            MASK_PLAYERSOLID
+        ));
+        assert!(ps.eflags.contains(EntityFlags::PRONE_MOVING));
+        assert_eq!(ps.next_weapon == 31, unscoped, "{game:?}");
+    }
+}
+
+#[test]
+fn etmain_one_shot_weapons_raise_noammo_before_firing_and_keep_rifle_grenades() {
+    let cm = floor_map(0);
+    let cfg = game_config(GameProfile::Etmain);
+
+    // Panzerfaust: `EV_NOAMMO` comes before the shot, the weapon and rockets are kept.
+    let mut ps = armed(2, 8, 24);
+    give(&mut ps, 5);
+    ps.weapon = 5;
+    ps.ammoclip[5] = 1;
+    ps.ammo[5] = 3;
+    let events = fire_once(&mut ps, &cm, &cfg, 5);
+    let noammo = events.iter().position(|(e, _)| *e == EV_NOAMMO);
+    let shot = events
+        .iter()
+        .position(|(e, _)| *e == EV_FIRE_WEAPON || *e == EV_FIRE_WEAPON_LASTSHOT);
+    assert!(noammo.is_some() && noammo < shot, "{events:?}");
+    assert!(owns_weapon(ps.weapons, 5));
+
+    // Rifle grenades are not one-shot on vanilla: no forced switch back to the rifle.
+    let mut ps = armed(2, 8, 24);
+    give(&mut ps, 37);
+    give(&mut ps, 23);
+    ps.weapon = 37;
+    ps.ammoclip[37] = 1;
+    ps.ammo[37] = 3;
+    let events = fire_once(&mut ps, &cm, &cfg, 37);
+    assert_eq!(shots(&events), 1, "{events:?}");
+    assert_eq!(count(&events, EV_NOAMMO), 0, "{events:?}");
+    assert_ne!(ps.next_weapon, 23);
+
+    // The last grenade still removes the weapon.
+    let mut ps = armed(4, 1, 0);
+    run(&mut ps, &cm, &cfg, 1..=40, |_| PmoveInput {
+        buttons: Buttons::ATTACK,
+        weapon: 4,
+        ..PmoveInput::default()
+    });
+    let release = run(&mut ps, &cm, &cfg, 41..=120, |_| PmoveInput {
+        weapon: 4,
+        ..PmoveInput::default()
+    });
+    assert_eq!(shots(&release), 1, "{release:?}");
+    assert_eq!(count(&release, EV_NOAMMO), 1, "{release:?}");
+    assert!(!owns_weapon(ps.weapons, 4));
+}
+
+#[test]
+fn forced_weapon_switches_report_the_cgame_weapon_select() {
+    let cm = floor_map(0);
+    for game in [GameProfile::Etmain, GameProfile::Legacy] {
+        let cfg = game_config(game);
+        // A set MG42 (47) without prone drops back to the MG42 (30).
+        let mut ps = armed(47, 150, 300);
+        give(&mut ps, 30);
+        run(&mut ps, &cm, &cfg, 1..=1, |_| PmoveInput {
+            weapon: 47,
+            ..PmoveInput::default()
+        });
+        assert_eq!(
+            ps.forced_weapon_select,
+            Some(ForcedWeaponSelect {
+                weapon: 30,
+                during_firing: Some(false)
+            }),
+            "{game:?}"
+        );
+        assert_eq!(ps.next_weapon, 30);
+
+        // An empty satchel detonator (28) switches to the satchel (27).
+        let mut ps = armed(28, 0, 0);
+        give(&mut ps, 27);
+        run(&mut ps, &cm, &cfg, 1..=1, |_| PmoveInput {
+            weapon: 28,
+            ..PmoveInput::default()
+        });
+        assert_eq!(ps.forced_weapon_select.map(|f| f.weapon), Some(27));
+    }
+    // Standing still with a scope: nothing forced.
+    let mut ps = armed(41, 10, 20);
+    give(&mut ps, 31);
+    run(
+        &mut ps,
+        &cm,
+        &game_config(GameProfile::Legacy),
+        1..=1,
+        |_| PmoveInput {
+            weapon: 41,
+            ..PmoveInput::default()
+        },
+    );
+    assert_eq!(ps.forced_weapon_select, None);
+}
+
+#[test]
+fn slick_knockback_pushes_along_the_movement_forward_vector() {
+    // Panzerfaust (knockback 32000 / 200 = 160 u/s) fired on ice while looking 30 degrees up:
+    // the push follows `pml.forward` (flattened by `PM_WalkMove`), not the view.
+    let mut ps = armed(5, 1, 3);
+    ps.view_angles = Vec3::new(-30.0, 0.0, 0.0);
+    ps.weaponstate = WeaponState::Firing as i32;
+    ps.weapon_delay = 8;
+    let input = PmoveInput {
+        server_time: BASE_TIME + 8,
+        buttons: Buttons::ATTACK,
+        weapon: 5,
+        ..PmoveInput::default()
+    };
+    let pml = PmoveLocals {
+        msec: 8,
+        frametime: 0.008,
+        forward: Vec3::X,
+        right: -Vec3::Y,
+        ..PmoveLocals::default()
+    };
+    let mut ground = GroundState {
+        ground_plane: true,
+        walking: true,
+        ..GroundState::default()
+    };
+    ground.trace.surface_flags = SURF_SLICK;
+    ground.trace.plane_normal = Vec3::Z;
+    pm_weapon(&mut ps, &input, &PmoveConfig::default(), &pml, &ground);
+    assert!(
+        (ps.velocity - Vec3::new(-160.0, 0.0, 0.0)).length() < 1e-3,
+        "{:?}",
+        ps.velocity
+    );
+    assert!(ps.pm_flags.contains(PmFlags::TIME_KNOCKBACK));
 }

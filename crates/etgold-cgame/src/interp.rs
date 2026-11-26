@@ -122,8 +122,8 @@ pub fn server_count_changed(a: &Snapshot, b: &Snapshot) -> bool {
 /// Returns the adjusted point and the mover's angular delta (degrees). `pivot` is the point the
 /// reference rotates around (`cg.snap->ps.origin`); the mover's own reference origin is its
 /// trajectory evaluated at `to_time`, following `splines` for `TR_SPLINE` / `TR_LINEAR_PATH`
-/// movers (`effect2Time`). Path-linked trains (`EF_PATH_LINK`) are evaluated from their
-/// trajectories as well.
+/// movers (`effect2Time`). Path-linked train cars (`EF_PATH_LINK`) need their parents: use
+/// [`adjust_position_for_mover_num`].
 #[must_use]
 pub fn adjust_position_for_mover(
     input: Vec3,
@@ -133,11 +133,24 @@ pub fn adjust_position_for_mover(
     pivot: Vec3,
     splines: &SplinePaths,
 ) -> (Vec3, Vec3) {
-    let old_origin = entity_origin_at(mover, from_time, splines);
-    let old_angles = entity_angles_at(mover, from_time, splines);
-    let origin = entity_origin_at(mover, to_time, splines);
-    let angles = entity_angles_at(mover, to_time, splines);
+    let old = (
+        entity_origin_at(mover, from_time, splines),
+        entity_angles_at(mover, from_time, splines),
+    );
+    let new = (
+        entity_origin_at(mover, to_time, splines),
+        entity_angles_at(mover, to_time, splines),
+    );
+    carry_with_mover(input, old, new, pivot)
+}
 
+/// `CG_AdjustPositionForMover` once the mover's `(origin, angles)` at both times are known.
+fn carry_with_mover(
+    input: Vec3,
+    (old_origin, old_angles): (Vec3, Vec3),
+    (origin, angles): (Vec3, Vec3),
+    pivot: Vec3,
+) -> (Vec3, Vec3) {
     let mut delta_origin = origin - old_origin;
     let delta_angles = angles - old_angles;
 
@@ -168,16 +181,48 @@ pub fn adjust_position_for_mover_num(
     if mover_num <= 0 || mover_num >= ENTITYNUM_MAX_NORMAL {
         return (input, Vec3::ZERO);
     }
-    let found = match entities.binary_search_by_key(&mover_num, |e| e.number) {
-        Ok(idx) => Some(&entities[idx]),
-        // Network snapshots are always sorted by ascending `number`; fall back to a linear
-        // lookup only if a synthetic caller passed an unsorted slice.
-        Err(_) => entities.iter().find(|e| e.number == mover_num),
-    };
-    match found.filter(|e| e.e_type == ET_MOVER) {
+    match find_entity(entities, mover_num).filter(|e| e.e_type == ET_MOVER) {
+        // `CG_AddLinkedEntity(cent, qtrue, fromTime / toTime)` for train cars.
+        Some(mover) if mover.e_flags & EF_PATH_LINK != 0 => carry_with_mover(
+            input,
+            entity_transform_at(mover, from_time, entities, splines),
+            entity_transform_at(mover, to_time, entities, splines),
+            pivot,
+        ),
         Some(mover) => adjust_position_for_mover(input, mover, from_time, to_time, pivot, splines),
         None => (input, Vec3::ZERO),
     }
+}
+
+/// Entity `number` in a snapshot's entity list.
+fn find_entity(entities: &[EntityState], number: i32) -> Option<&EntityState> {
+    match entities.binary_search_by_key(&number, |e| e.number) {
+        Ok(idx) => Some(&entities[idx]),
+        // Network snapshots are always sorted by ascending `number`; fall back to a linear
+        // lookup only if a synthetic caller passed an unsorted slice.
+        Err(_) => entities.iter().find(|e| e.number == number),
+    }
+}
+
+/// `(origin, angles)` of `ent` at `at_time_ms`: its `pos` / `apos` trajectories, or for a
+/// path-linked train car (`EF_PATH_LINK`) its place behind its parents in `entities`
+/// ([`SplinePaths::linked_entity_transform`], falling back to the trajectories when the chain
+/// cannot be resolved).
+#[must_use]
+pub fn entity_transform_at(
+    ent: &EntityState,
+    at_time_ms: i32,
+    entities: &[EntityState],
+    splines: &SplinePaths,
+) -> (Vec3, Vec3) {
+    splines
+        .linked_entity_transform(ent, at_time_ms, |n| find_entity(entities, n))
+        .unwrap_or_else(|| {
+            (
+                entity_origin_at(ent, at_time_ms, splines),
+                entity_angles_at(ent, at_time_ms, splines),
+            )
+        })
 }
 
 /// Wrap an angle in degrees into `[0.0, 360.0)`.
@@ -856,7 +901,18 @@ impl SnapshotInterpolator {
                 )
             };
 
-            let angles = if lerp_pos {
+            // `CG_AddLinkedEntity(cent, qfalse, cg.time)`: train cars follow their parents.
+            let linked =
+                splines.linked_entity_transform(ent, cg_time, |n| find_entity(&snap.entities, n));
+            let origin = linked.map_or(origin, |(o, _)| o);
+
+            let angles = if let Some((_, raw)) = linked {
+                Vec3::new(
+                    normalize_angle_360(raw.x),
+                    normalize_angle_360(raw.y),
+                    normalize_angle_360(raw.z),
+                )
+            } else if lerp_pos {
                 let next = next_ent.expect("checked is_some above");
                 lerp_angles(
                     eval(&ent.apos, snap.server_time, true),
@@ -1470,6 +1526,91 @@ mod tests {
         let on_path = ents[0].origin;
         assert!((on_path - Vec3::new(0.0, 192.0, 0.0)).length() < 1e-3);
         assert!((ents[0].angles.y - 90.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn path_linked_train_cars_render_and_carry_riders_behind_their_head() {
+        // #142 `EF_PATH_LINK`: a `TR_LINEAR_PATH` engine on node 1 (+Y, 256 units over 1 s)
+        // pulling one car that spans 64 units backwards (`attachtotrain engine -64`).
+        let splines = straight_splines();
+        let engine = EntityState {
+            number: 70,
+            e_type: ET_MOVER,
+            effect2_time: 1,
+            pos: make_tr(
+                TrajectoryType::LinearPath,
+                1000,
+                1000,
+                Vec3::ZERO,
+                Vec3::ZERO,
+            ),
+            ..EntityState::default()
+        };
+        let car = EntityState {
+            number: 71,
+            e_type: ET_MOVER,
+            e_flags: EF_PATH_LINK,
+            torso_anim: 70,
+            angles2: Vec3::new(-64.0, 0.0, 0.0),
+            // Bogus own trajectory: a linked car must ignore it while the train moves.
+            pos: make_tr(
+                TrajectoryType::Linear,
+                1000,
+                0,
+                Vec3::ZERO,
+                Vec3::new(500.0, 0.0, 0.0),
+            ),
+            ..EntityState::default()
+        };
+        let ents = [engine, car];
+
+        let (origin, angles) = entity_transform_at(&car, 1500, &ents, &splines);
+        assert!(
+            (origin - Vec3::new(0.0, 128.0, 0.0)).length() < 1e-3,
+            "{origin}"
+        );
+        // A negative span faces `vectoangles(back - front)`: -Y, yaw 270.
+        assert!((angles.y - 270.0).abs() < 1e-3, "{angles}");
+        // Unlinked movers keep their trajectories.
+        assert_eq!(
+            entity_transform_at(&engine, 1500, &ents, &splines).0,
+            entity_origin_at(&engine, 1500, &splines)
+        );
+
+        // A rider on the car is carried along the path, not along the car's own trDelta.
+        let rider = Vec3::new(0.0, 64.0, 40.0);
+        let (carried, delta_angles) =
+            adjust_position_for_mover_num(rider, 71, &ents, 1250, 1500, rider, &splines);
+        assert!(
+            (carried - Vec3::new(0.0, 128.0, 40.0)).length() < 1e-3,
+            "{carried}"
+        );
+        assert!(delta_angles.length() < 1e-3);
+
+        let mut interp = SnapshotInterpolator::new();
+        interp.set_splines(Arc::clone(&splines));
+        for (message_num, server_time) in [(1, 1000), (2, 2000)] {
+            interp.push_snapshot(Snapshot {
+                server_time,
+                message_num,
+                valid: true,
+                entities: ents.to_vec(),
+                ..Snapshot::default()
+            });
+        }
+        interp.advance_time(1750);
+        let rendered = interp.interpolate_entities();
+        let car_out = rendered.iter().find(|e| e.number == 71).unwrap();
+        assert!(
+            (car_out.origin - Vec3::new(0.0, 192.0, 0.0)).length() < 1e-3,
+            "{}",
+            car_out.origin
+        );
+        assert!(
+            (car_out.angles.y - 270.0).abs() < 1e-3,
+            "{}",
+            car_out.angles
+        );
     }
 
     #[test]

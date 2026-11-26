@@ -1,11 +1,12 @@
 //! Wolfenstein: Enemy Territory configstring indices, map objective & spawnpoint models,
 //! fireteam/vote/match timer state, and [`ConfigstringDecoder`] for Issue #27.
 
-use etgold_cvar::{InfoString, strip_colors};
+use etgold_cvar::{CmdArgs, InfoString, strip_colors};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::classes::{ClassChargeConfig, PlayerClass, SK_NUM_SKILLS, Team};
+use crate::engine_api::{CGameVoiceChat, VoiceChatMode};
 use crate::weapons::WeaponId;
 
 // ---------------------------------------------------------------------------
@@ -964,6 +965,145 @@ pub fn parse_map_entities(args: &[String], layers: bool) -> Vec<MapEntityInfo> {
     out
 }
 
+/// `tinfo` (`CG_ParseTeamInfo`). ET:Legacy sends `tinfo <n> (client x y z health powerups
+/// ping)*`; vanilla `etmain` (`g_team.c`, `NUMARGS 5`) sends `tinfo <n> (client x y health
+/// powerups)*`, so its entries have `z = 0` and `ping = 0` (the caller keeps the scoreboard
+/// ping). Parsing stops at the first out-of-range client, like the reference.
+#[must_use]
+pub fn parse_team_info(args: &CmdArgs, legacy: bool) -> Vec<TeamInfoEntry> {
+    let n = c_atoi(args.argv(1));
+    if !(0..i32::from(MAX_CLIENTS)).contains(&n) {
+        return Vec::new();
+    }
+    let stride = if legacy { 7 } else { 5 };
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n as usize {
+        let v = |k: usize| c_atoi(args.argv(i * stride + 2 + k));
+        let client_num = v(0);
+        if !(0..i32::from(MAX_CLIENTS)).contains(&client_num) {
+            break;
+        }
+        out.push(if legacy {
+            TeamInfoEntry {
+                client_num,
+                location: Vec3::new(v(1) as f32, v(2) as f32, v(3) as f32),
+                health: v(4),
+                powerups: v(5),
+                ping: v(6),
+            }
+        } else {
+            TeamInfoEntry {
+                client_num,
+                location: Vec3::new(v(1) as f32, v(2) as f32, 0.0),
+                health: v(3),
+                powerups: v(4),
+                ping: 0,
+            }
+        });
+    }
+    out
+}
+
+/// `CG_VoiceChat` for `vchat` / `vtchat` / `vbchat` (`mode` must not be
+/// [`VoiceChatMode::Hq`]).
+///
+/// * ET:Legacy: `cmd voiceOnly client id [x y z] random vsayNum "custom"`;
+/// * vanilla `etmain` (`G_VoiceTo`): `cmd voiceOnly client color id [x y z]`, the variant being
+///   picked client-side (`rand() % numSounds`); `random` (`0.0..1.0`) stands in for that.
+///
+/// `custom_message` is returned raw (not unescaped).
+#[must_use]
+pub fn parse_voice_chat(
+    args: &CmdArgs,
+    mode: VoiceChatMode,
+    legacy: bool,
+    random: f32,
+) -> CGameVoiceChat {
+    let id_arg = if legacy { 3 } else { 4 };
+    let origin = (mode != VoiceChatMode::All).then(|| {
+        let v = |i: usize| c_atoi(args.argv(id_arg + i)) as f32;
+        Vec3::new(v(1), v(2), v(3))
+    });
+    let mut chat = CGameVoiceChat {
+        mode,
+        client_num: c_atoi(args.argv(2)),
+        voice_id: args.argv(id_arg).to_owned(),
+        voice_only: c_atoi(args.argv(1)) != 0,
+        origin,
+        random,
+        vsay_num: -1,
+        custom_message: String::new(),
+    };
+    if legacy {
+        let skip = if origin.is_some() { 3 } else { 0 };
+        chat.random = c_atof(args.argv(4 + skip));
+        chat.vsay_num = c_atoi(args.argv(5 + skip));
+        args.argv(6 + skip).clone_into(&mut chat.custom_message);
+    }
+    chat
+}
+
+/// Sender context of a `tchat` line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TeamChatArgs {
+    /// Sending client (`argv 2`).
+    pub client_num: i32,
+    /// Sender origin for the location string (`None` on vanilla, whose text already carries
+    /// the location).
+    pub origin: Option<Vec3>,
+    /// The text has `[lon]` / `[lof]` markers to strip ([`strip_localization_markers`]).
+    pub localize: bool,
+}
+
+/// `tchat` argument layouts, told apart by argument count:
+///
+/// * ET:Legacy 2.84+: `tchat "^Cmsg" client x y z` (6 args);
+/// * ET:Legacy 2.83.x: `tchat "^Cmsg" client localize x y z` (7 args, origin in argv 4-6);
+/// * vanilla `etmain`: `tchat "[lof](name^7) (loc): ^Cmsg" client localize` (4 args).
+#[must_use]
+pub fn parse_team_chat(args: &CmdArgs) -> TeamChatArgs {
+    let v = |i: usize| c_atoi(args.argv(i)) as f32;
+    let (origin, localize) = match args.argc() {
+        argc if argc >= 7 => (Some(Vec3::new(v(4), v(5), v(6))), c_atoi(args.argv(3)) != 0),
+        6 => (Some(Vec3::new(v(3), v(4), v(5))), false),
+        _ => (None, c_atoi(args.argv(3)) != 0),
+    };
+    TeamChatArgs {
+        client_num: c_atoi(args.argv(2)),
+        origin,
+        localize,
+    }
+}
+
+/// Whether a `chat "text" client [localize]` line asks for [`strip_localization_markers`]
+/// (vanilla and ET:Legacy 2.83 send the flag in argv 3; 2.84+ send no flag).
+#[must_use]
+pub fn chat_localized(args: &CmdArgs) -> bool {
+    c_atoi(args.argv(3)) != 0
+}
+
+/// `CG_LocalizeServerCommand`: remove the `[lon]` / `[lof]` (localize on / off) markers servers
+/// embed in `print`, `cpm`, `cp` and localized `chat` / `tchat` text. etgold does not translate,
+/// so every segment is kept verbatim (vanilla behaviour; ET:Legacy additionally drops text
+/// before the first marker, which its own server never sends).
+#[must_use]
+pub fn strip_localization_markers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find('[') {
+        out.push_str(&rest[..pos]);
+        let tail = &rest[pos..];
+        if tail.starts_with("[lon]") || tail.starts_with("[lof]") {
+            rest = &tail[5..];
+        } else {
+            out.push('[');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// C `atoi`: optional leading whitespace and sign, then decimal digits; `0` if none.
 #[must_use]
 pub fn c_atoi(s: &str) -> i32 {
@@ -1149,23 +1289,79 @@ pub enum DecodedConfigstring {
     },
 }
 
-/// `CG_ChargeTimesChanged`: `[Axis, Allies]` charge times from the `x0..x4` / `a0..a4` keys
-/// (soldier, medic, engineer, field ops, covert ops; `Q_atoi("")` is `0`).
+/// `CG_ChargeTimesChanged`: `[Axis, Allies]` charge times (soldier, medic, engineer, field ops,
+/// covert ops; `Q_atoi("")` is `0`). ET:Legacy sends `x0..x4` / `a0..a4`; vanilla `etmain`
+/// (`g_main.c`) sends `axs_sld`, `axs_mdc`, `axs_eng`, `axs_lnt`, `axs_cvo` and the `ald_*`
+/// equivalents. The key sets are disjoint, so the dialect is detected from the string.
 #[must_use]
 pub fn parse_charge_times(value: &str) -> [ClassChargeConfig; 2] {
     let info = InfoString::parse(value);
-    let ms = |key: String| {
-        info.get(&key)
-            .and_then(|v| v.trim().parse::<i32>().ok())
-            .unwrap_or(0)
-    };
+    let ms = |key: &str| c_atoi(info.get(key).unwrap_or(""));
+    if info.get("axs_sld").is_some() || info.get("ald_sld").is_some() {
+        return ["axs", "ald"].map(|team| ClassChargeConfig {
+            soldier_ms: ms(&format!("{team}_sld")),
+            medic_ms: ms(&format!("{team}_mdc")),
+            engineer_ms: ms(&format!("{team}_eng")),
+            fieldops_ms: ms(&format!("{team}_lnt")),
+            covertops_ms: ms(&format!("{team}_cvo")),
+        });
+    }
     ['x', 'a'].map(|team| ClassChargeConfig {
-        soldier_ms: ms(format!("{team}0")),
-        medic_ms: ms(format!("{team}1")),
-        engineer_ms: ms(format!("{team}2")),
-        fieldops_ms: ms(format!("{team}3")),
-        covertops_ms: ms(format!("{team}4")),
+        soldier_ms: ms(&format!("{team}0")),
+        medic_ms: ms(&format!("{team}1")),
+        engineer_ms: ms(&format!("{team}2")),
+        fieldops_ms: ms(&format!("{team}3")),
+        covertops_ms: ms(&format!("{team}4")),
     })
+}
+
+/// `MAX_REINFSEEDS`.
+pub const MAX_REINFSEEDS: usize = 8;
+/// `REINF_BLUEDELT`: Allies seed-index shift in the first `CS_REINFSEEDS` token.
+pub const REINF_BLUEDELT: u32 = 3;
+/// `REINF_REDDELT`: Axis seed-index shift in the second `CS_REINFSEEDS` token.
+pub const REINF_REDDELT: u32 = 2;
+/// `aReinfSeeds` (`bg_misc.c`, identical in vanilla and ET:Legacy).
+pub const REINF_SEEDS: [i32; MAX_REINFSEEDS] = [11, 3, 13, 7, 2, 5, 1, 17];
+
+/// `CG_ParseReinforcementTimes`: decode `CS_REINFSEEDS`
+/// (`"<allies idx << 3 | junk> <axis idx << 2 | junk> <8 seeded values>"`, `G_loadMatchGame`)
+/// into the `[Axis, Allies]` wave offsets in ms (`cgs.aReinfOffset[team]`). A team stays `None`
+/// when the string ends before its value (the reference then keeps the previous offset).
+#[must_use]
+pub fn parse_reinforcement_seeds(value: &str) -> [Option<i32>; 2] {
+    let tokens: Vec<&str> = value.split(' ').collect();
+    let allies_index = c_atoi(tokens[0]) >> REINF_BLUEDELT;
+    let Some(axis_token) = tokens.get(1) else {
+        return [None, None];
+    };
+    let axis_index = c_atoi(axis_token) / (1 << REINF_REDDELT);
+    let offset = |index: i32| {
+        let j = usize::try_from(index)
+            .ok()
+            .filter(|&j| j < MAX_REINFSEEDS)?;
+        let raw = tokens.get(2 + j)?;
+        Some(c_atoi(raw) / REINF_SEEDS[j] * 1000)
+    };
+    // Axis is decoded first; a truncated string aborts before Allies.
+    match offset(axis_index) {
+        None if tokens.len() < 2 + MAX_REINFSEEDS => [None, None],
+        axis => [axis, offset(allies_index)],
+    }
+}
+
+impl MatchInfo {
+    /// Apply a `CS_REINFSEEDS` string ([`parse_reinforcement_seeds`]) to the per-team wave
+    /// offsets used by [`Self::axis_respawn_remaining_ms`] / [`Self::allies_respawn_remaining_ms`].
+    pub fn apply_reinforcement_seeds(&mut self, value: &str) {
+        let [axis, allies] = parse_reinforcement_seeds(value);
+        if let Some(ms) = axis {
+            self.axis_reinforce_offset_ms = ms;
+        }
+        if let Some(ms) = allies {
+            self.allies_reinforce_offset_ms = ms;
+        }
+    }
 }
 
 /// `CG_ParseTagConnect`: `"entNum tagParent tagName"` → `(entNum, tagParent, tagName)`;
@@ -1187,6 +1383,15 @@ pub fn parse_tag_connect(value: &str) -> Option<(i32, i32, String)> {
 
 /// `MAX_GENTITIES`.
 const MAX_GENTITIES: i32 = 1024;
+
+/// `CS_MULTI_SPAWNTARGETS` `t` bit marking a disabled spawn point (`team_WOLF_objective`).
+pub const SPAWN_DISABLED_FLAG: i32 = 256;
+/// `trigger_objective_info` spawnflag `AXIS_OBJECTIVE` (`CS_OID_DATA` `s`).
+pub const OID_AXIS_OBJECTIVE: i32 = 1;
+/// `trigger_objective_info` spawnflag `ALLIED_OBJECTIVE` (`CS_OID_DATA` `s`).
+pub const OID_ALLIED_OBJECTIVE: i32 = 2;
+/// `OBJECTIVE_DESTROYED` spawnflag set when the objective is blown (`CS_OID_DATA` `s`).
+pub const OID_OBJECTIVE_DESTROYED: i32 = 4;
 
 /// `CS_SCREENFADE`: `"alpha startTime duration"` (`cgs.fadeAlpha`, `cgs.fadeStartTime`,
 /// `cgs.fadeDuration`); the fade colour is always black.
@@ -1299,8 +1504,12 @@ impl ConfigstringDecoder {
             }
             CS_MULTI_INFO => {
                 let info = InfoString::parse(value);
-                // W:ET CS_MULTI_INFO encodes `d` as 0 = Axis, 1 = Allies.
-                let defender = match info.get("d").and_then(|v| v.parse::<i32>().ok()) {
+                // 0 = Axis, 1 = Allies: ET:Legacy sends `d`, vanilla `etmain` `defender`.
+                let defender = match info
+                    .get("d")
+                    .or_else(|| info.get("defender"))
+                    .and_then(|v| v.parse::<i32>().ok())
+                {
                     Some(1) => Team::Allies,
                     _ => Team::Axis,
                 };
@@ -1316,7 +1525,12 @@ impl ConfigstringDecoder {
             }
             CS_MULTI_MAPWINNER => {
                 let info = InfoString::parse(value);
-                let winner = match info.get("winner").and_then(|v| v.parse::<i32>().ok()) {
+                // ET:Legacy sends `w`, vanilla `etmain` `winner` (`-1` = none yet).
+                let winner = match info
+                    .get("w")
+                    .or_else(|| info.get("winner"))
+                    .and_then(|v| v.parse::<i32>().ok())
+                {
                     Some(0) => Some(Team::Axis),
                     Some(1) => Some(Team::Allies),
                     _ => None,
@@ -1330,18 +1544,12 @@ impl ConfigstringDecoder {
                     .and_then(|v| v.parse::<i32>().ok())
                     .map(GameStateKind::from_i32)
                     .unwrap_or(GameStateKind::Playing);
-                let axis_offset_ms = info
-                    .get("g_axisReinforceOffset")
-                    .or_else(|| info.get("r"))
-                    .and_then(|v| v.parse::<i32>().ok());
-                let allies_offset_ms = info
-                    .get("g_alliedReinforceOffset")
-                    .or_else(|| info.get("b"))
-                    .and_then(|v| v.parse::<i32>().ok());
+                // Neither server puts the wave offsets here; they come from `CS_REINFSEEDS`
+                // ([`parse_reinforcement_seeds`]).
                 DecodedConfigstring::WolfInfo {
                     game_state: gs,
-                    axis_offset_ms,
-                    allies_offset_ms,
+                    axis_offset_ms: None,
+                    allies_offset_ms: None,
                 }
             }
             CS_MAIN_AXIS_OBJECTIVE => {
@@ -1404,32 +1612,23 @@ impl ConfigstringDecoder {
                 .contains(&i) =>
             {
                 let slot = (i - CS_MULTI_SPAWNTARGETS) as u8;
-                let spawn = if value.trim().is_empty() {
-                    None
-                } else {
-                    let info = InfoString::parse(value);
-                    let name = info
-                        .get("n")
-                        .map(ToOwned::to_owned)
-                        .unwrap_or_else(|| value.to_owned());
-                    let team = info
-                        .get("t")
-                        .and_then(|v| v.parse::<i32>().ok())
-                        .map(Team::from_i32)
-                        .unwrap_or(Team::Free);
-                    let active = info
-                        .get("a")
-                        .and_then(|v| v.parse::<i32>().ok())
-                        .is_none_or(|v| v != 0);
-                    let origin = parse_origin_fields(&info);
-                    Some(SpawnPointInfo {
-                        index: slot + 1,
-                        name,
-                        team,
-                        active,
-                        origin,
-                    })
-                };
+                // `CG_ParseSpawns`: the name is `s` (ET:Legacy) / `spawn_targ` (vanilla); `t` is
+                // the team with bit `256` flagging a disabled spawn (`cg_commandmap.c`).
+                let info = InfoString::parse(value);
+                let spawn = info
+                    .get("s")
+                    .or_else(|| info.get("spawn_targ"))
+                    .filter(|name| !name.is_empty())
+                    .map(|name| {
+                        let t = c_atoi(info.get("t").unwrap_or(""));
+                        SpawnPointInfo {
+                            index: slot + 1,
+                            name: name.to_owned(),
+                            team: Team::from_i32(t & 0xF),
+                            active: t & SPAWN_DISABLED_FLAG == 0,
+                            origin: parse_origin_fields(&info),
+                        }
+                    });
                 DecodedConfigstring::SpawnTarget { index: slot, spawn }
             }
             i if (CS_OID_TRIGGERS..(CS_OID_TRIGGERS + MAX_OID_TRIGGERS)).contains(&i) => {
@@ -1439,28 +1638,27 @@ impl ConfigstringDecoder {
                 }
             }
             i if (CS_OID_DATA..(CS_OID_DATA + MAX_OID_TRIGGERS)).contains(&i) => {
+                // `CG_ParseOIDInfo`: `e`, `o`, `cix` / `cia`, `n`, `x` / `y` / `z` and the
+                // `trigger_objective_info` spawnflags `s` (`AXIS_OBJECTIVE`, `ALLIED_OBJECTIVE`,
+                // `OBJECTIVE_DESTROYED`); there is no stage key.
                 let info = InfoString::parse(value);
-                let owner = info
-                    .get("t")
-                    .and_then(|v| v.parse::<i32>().ok())
-                    .map(Team::from_i32)
-                    .unwrap_or(Team::Free);
-                let origin = parse_origin_fields(&info).unwrap_or(Vec3::ZERO);
-                let stage = info
-                    .get("c")
-                    .and_then(|v| v.parse::<u8>().ok())
-                    .unwrap_or(0);
-                let state = match info.get("s").and_then(|v| v.parse::<i32>().ok()) {
-                    Some(1) => ObjectiveState::Constructed,
-                    Some(2) => ObjectiveState::Destroyed,
-                    _ => ObjectiveState::Active,
+                let spawnflags = c_atoi(info.get("s").unwrap_or(""));
+                let owner = match spawnflags & (OID_AXIS_OBJECTIVE | OID_ALLIED_OBJECTIVE) {
+                    OID_AXIS_OBJECTIVE => Team::Axis,
+                    OID_ALLIED_OBJECTIVE => Team::Allies,
+                    _ => Team::Free,
+                };
+                let state = if spawnflags & OID_OBJECTIVE_DESTROYED != 0 {
+                    ObjectiveState::Destroyed
+                } else {
+                    ObjectiveState::Active
                 };
                 DecodedConfigstring::OidData {
                     index: (i - CS_OID_DATA) as u8,
                     owner,
-                    origin,
+                    origin: parse_origin_fields(&info).unwrap_or(Vec3::ZERO),
                     state,
-                    stage,
+                    stage: 0,
                 }
             }
             i if (CS_FIRETEAMS..(CS_FIRETEAMS + MAX_FIRETEAMS)).contains(&i) => {
@@ -1535,8 +1733,9 @@ mod tests {
                 allies_offset_ms,
             } => {
                 assert_eq!(game_state, GameStateKind::Playing);
-                assert_eq!(axis_offset_ms, Some(5000));
-                assert_eq!(allies_offset_ms, Some(2000));
+                // #238: wave offsets come from `CS_REINFSEEDS`, never `CS_WOLFINFO`.
+                assert_eq!(axis_offset_ms, None);
+                assert_eq!(allies_offset_ms, None);
             }
             other => panic!("unexpected decode: {other:?}"),
         }
@@ -1585,5 +1784,258 @@ mod tests {
         assert!(empty.members.is_empty());
         assert!(!empty.private);
         assert_eq!(empty.name, "Able");
+    }
+
+    fn spawn(index: u16, raw: &str) -> Option<SpawnPointInfo> {
+        match ConfigstringDecoder::decode(CS_MULTI_SPAWNTARGETS + index, raw) {
+            DecodedConfigstring::SpawnTarget { spawn, .. } => spawn,
+            other => panic!("unexpected decode: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn spawn_targets_read_server_keys_and_disabled_bit() {
+        // #237: ET:Legacy `G_UpdateSpawnPointState` (`s`) and vanilla `objective_Register`
+        // (`spawn_targ`); `t` carries the team plus bit 256 for a disabled spawn.
+        let legacy = spawn(0, r"\s\Forward Bunker\x\-1024\y\512\t\1").unwrap();
+        assert_eq!(legacy.index, 1);
+        assert_eq!(legacy.name, "Forward Bunker");
+        assert_eq!(legacy.team, Team::Axis);
+        assert!(legacy.active);
+        assert_eq!(legacy.origin, Some(Vec3::new(-1024.0, 512.0, 0.0)));
+
+        let vanilla = spawn(3, r"\spawn_targ\Old City\x\10\y\20\z\30\t\258").unwrap();
+        assert_eq!(vanilla.index, 4);
+        assert_eq!(vanilla.name, "Old City");
+        assert_eq!(vanilla.team, Team::Allies);
+        assert!(!vanilla.active, "bit 256 disables the spawn");
+        assert_eq!(vanilla.origin, Some(Vec3::new(10.0, 20.0, 30.0)));
+
+        assert!(spawn(1, "").is_none());
+        assert!(
+            spawn(1, r"\x\1\y\2\t\1").is_none(),
+            "no name: not a spawn point"
+        );
+    }
+
+    #[test]
+    fn oid_data_decodes_spawnflags_owner_and_destroyed_state() {
+        let oid = |raw: &str| match ConfigstringDecoder::decode(CS_OID_DATA + 2, raw) {
+            DecodedConfigstring::OidData {
+                index,
+                owner,
+                origin,
+                state,
+                stage,
+            } => {
+                assert_eq!((index, stage), (2, 0));
+                (owner, origin, state)
+            }
+            other => panic!("unexpected decode: {other:?}"),
+        };
+        // `SP_trigger_objective_info`: `AXIS_OBJECTIVE` (1) is an Axis objective, not built.
+        assert_eq!(
+            oid(r"\e\120\o\0\s\1\n\Tank Barrier\x\100\y\-200\z\8"),
+            (
+                Team::Axis,
+                Vec3::new(100.0, -200.0, 8.0),
+                ObjectiveState::Active
+            )
+        );
+        // `ALLIED_OBJECTIVE` (2) is an Allied objective, not destroyed.
+        assert_eq!(
+            oid(r"\e\121\s\2\n\Gate").0,
+            Team::Allies,
+            "allied objective"
+        );
+        assert_eq!(oid(r"\e\121\s\2\n\Gate").2, ObjectiveState::Active);
+        // `OBJECTIVE_DESTROYED` (4) once blown.
+        assert_eq!(oid(r"\s\5").2, ObjectiveState::Destroyed);
+        assert_eq!(oid(r"\s\0").0, Team::Free);
+    }
+
+    #[test]
+    fn map_winner_and_defender_accept_both_dialect_keys() {
+        let winner = |raw: &str| match ConfigstringDecoder::decode(CS_MULTI_MAPWINNER, raw) {
+            DecodedConfigstring::MapWinner(w) => w,
+            other => panic!("unexpected decode: {other:?}"),
+        };
+        assert_eq!(winner(r"\w\0"), Some(Team::Axis), "ET:Legacy");
+        assert_eq!(winner(r"\w\1"), Some(Team::Allies));
+        assert_eq!(winner(r"\w\-1"), None);
+        assert_eq!(winner(r"\winner\1"), Some(Team::Allies), "vanilla");
+        assert_eq!(winner(""), None);
+
+        let defender = |raw: &str| match ConfigstringDecoder::decode(CS_MULTI_INFO, raw) {
+            DecodedConfigstring::MultiInfo { defender, .. } => defender,
+            other => panic!("unexpected decode: {other:?}"),
+        };
+        assert_eq!(defender(r"\d\1\o\3"), Team::Allies, "ET:Legacy");
+        assert_eq!(
+            defender(r"\numobjectives\3\defender\1"),
+            Team::Allies,
+            "vanilla"
+        );
+        assert_eq!(defender(r"\defender\0"), Team::Axis);
+    }
+
+    #[test]
+    fn reinforcement_seeds_decode_like_cg_parse_reinforcement_times() {
+        // `G_loadMatchGame`: allies index 5 (`5 << 3 | 6`), axis index 2 (`2 << 2 | 1`), then
+        // `aRandomValues[i] = (rand() % 16) * aReinfSeeds[i]`.
+        let values = [4 * 11, 9 * 3, 12 * 13, 0, 15 * 2, 7 * 5, 1, 3 * 17];
+        let raw = format!(
+            "{} {} {}",
+            (5 << REINF_BLUEDELT) + 6,
+            (2 << REINF_REDDELT) + 1,
+            values.map(|v| v.to_string()).join(" ")
+        );
+        assert_eq!(parse_reinforcement_seeds(&raw), [Some(12_000), Some(7_000)]);
+
+        let mut info = MatchInfo {
+            level_start_time_ms: 0,
+            axis_reinforce_interval_ms: 30_000,
+            allies_reinforce_interval_ms: 20_000,
+            ..MatchInfo::default()
+        };
+        assert_eq!(info.axis_respawn_remaining_ms(10_000), 20_000);
+        info.apply_reinforcement_seeds(&raw);
+        assert_eq!(info.axis_reinforce_offset_ms, 12_000);
+        assert_eq!(info.allies_reinforce_offset_ms, 7_000);
+        // `cg_draw.c`: `deployTime - (aReinfOffset[team] + cg.time - levelStartTime) % deployTime`.
+        assert_eq!(info.axis_respawn_remaining_ms(10_000), 8_000);
+        assert_eq!(info.allies_respawn_remaining_ms(10_000), 3_000);
+
+        // Empty / truncated strings keep the previous offsets.
+        assert_eq!(parse_reinforcement_seeds(""), [None, None]);
+        assert_eq!(parse_reinforcement_seeds("40 9 44"), [None, None]);
+        info.apply_reinforcement_seeds("");
+        assert_eq!(info.axis_reinforce_offset_ms, 12_000);
+    }
+
+    #[test]
+    fn charge_times_accept_vanilla_and_legacy_keys() {
+        let legacy = parse_charge_times(r"\x0\30000\a0\20000\x1\45000\a3\40000\x4\30000");
+        assert_eq!(legacy[0].soldier_ms, 30_000);
+        assert_eq!(legacy[1].soldier_ms, 20_000);
+        assert_eq!(legacy[0].medic_ms, 45_000);
+        assert_eq!(legacy[1].fieldops_ms, 40_000);
+        assert_eq!(legacy[0].covertops_ms, 30_000);
+
+        // #236: vanilla `g_main.c` key names.
+        let vanilla = parse_charge_times(
+            r"\axs_sld\20000\ald_sld\20000\axs_mdc\45000\ald_mdc\45000\axs_eng\30000\ald_eng\30000\axs_lnt\40000\ald_lnt\40000\axs_cvo\30000\ald_cvo\30000",
+        );
+        for team in vanilla {
+            assert_eq!(
+                (
+                    team.soldier_ms,
+                    team.medic_ms,
+                    team.engineer_ms,
+                    team.fieldops_ms,
+                    team.covertops_ms
+                ),
+                (20_000, 45_000, 30_000, 40_000, 30_000)
+            );
+        }
+    }
+
+    #[test]
+    fn team_info_uses_dialect_stride() {
+        let legacy = CmdArgs::tokenize("tinfo 2 3 100 200 300 80 0 50 7 -10 -20 -30 0 4 90");
+        let rows = parse_team_info(&legacy, true);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].location, Vec3::new(100.0, 200.0, 300.0));
+        assert_eq!((rows[0].health, rows[0].ping), (80, 50));
+        assert_eq!(
+            (rows[1].client_num, rows[1].powerups, rows[1].ping),
+            (7, 4, 90)
+        );
+
+        // #236: vanilla `client x y health powerups`.
+        let vanilla = CmdArgs::tokenize("tinfo 3 3 100 200 80 0 7 -10 -20 0 4 9 1 2 55 0");
+        let rows = parse_team_info(&vanilla, false);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].location, Vec3::new(100.0, 200.0, 0.0));
+        assert_eq!((rows[0].health, rows[0].powerups), (80, 0));
+        assert_eq!(
+            (rows[1].client_num, rows[1].health, rows[1].powerups),
+            (7, 0, 4)
+        );
+        assert_eq!((rows[2].client_num, rows[2].health), (9, 55));
+
+        assert!(parse_team_info(&CmdArgs::tokenize("tinfo 99"), true).is_empty());
+    }
+
+    #[test]
+    fn voice_chat_reads_vanilla_color_argument() {
+        // ET:Legacy `vtchat voiceOnly client id x y z random vsayNum "custom"`.
+        let legacy = CmdArgs::tokenize(r#"vtchat 0 4 Medic 10 20 30 0.5 2 "hurry""#);
+        let chat = parse_voice_chat(&legacy, VoiceChatMode::Team, true, 0.9);
+        assert_eq!(chat.voice_id, "Medic");
+        assert_eq!(chat.client_num, 4);
+        assert_eq!(chat.origin, Some(Vec3::new(10.0, 20.0, 30.0)));
+        assert_eq!((chat.random, chat.vsay_num), (0.5, 2));
+        assert_eq!(chat.custom_message, "hurry");
+
+        // Vanilla `G_VoiceTo`: `vtchat voiceOnly client color id x y z`.
+        let vanilla = CmdArgs::tokenize("vtchat 0 4 5 Medic 10 20 30");
+        let chat = parse_voice_chat(&vanilla, VoiceChatMode::Team, false, 0.25);
+        assert_eq!(chat.voice_id, "Medic", "argv 4, not the colour digit");
+        assert_eq!(chat.origin, Some(Vec3::new(10.0, 20.0, 30.0)));
+        assert_eq!((chat.random, chat.vsay_num), (0.25, -1));
+        assert!(chat.custom_message.is_empty());
+
+        let all = CmdArgs::tokenize("vchat 1 2 2 FollowMe");
+        let chat = parse_voice_chat(&all, VoiceChatMode::All, false, 0.0);
+        assert_eq!((chat.voice_id.as_str(), chat.origin), ("FollowMe", None));
+        assert!(chat.voice_only);
+    }
+
+    #[test]
+    fn team_chat_layout_follows_argument_count() {
+        // #246: ET:Legacy 2.83.x `tchat "^5msg" client localize x y z`.
+        let v283 = parse_team_chat(&CmdArgs::tokenize(r#"tchat "^5hi" 3 0 100 200 300"#));
+        assert_eq!(v283.client_num, 3);
+        assert_eq!(v283.origin, Some(Vec3::new(100.0, 200.0, 300.0)));
+        assert!(!v283.localize);
+        // 2.84+ `tchat "^5msg" client x y z`.
+        let master = parse_team_chat(&CmdArgs::tokenize(r#"tchat "^5hi" 3 100 200 300"#));
+        assert_eq!(master.origin, Some(Vec3::new(100.0, 200.0, 300.0)));
+        assert!(!master.localize);
+        // Vanilla `tchat "[lof](name^7) (loc): ^5msg" client localize`.
+        let vanilla = parse_team_chat(&CmdArgs::tokenize(r#"tchat "[lof](A^7) (B): ^5hi" 3 1"#));
+        assert_eq!((vanilla.client_num, vanilla.origin), (3, None));
+        assert!(vanilla.localize);
+
+        assert!(chat_localized(&CmdArgs::tokenize(r#"chat "x" 3 1"#)));
+        assert!(!chat_localized(&CmdArgs::tokenize(r#"chat "x" 3"#)));
+    }
+
+    #[test]
+    fn localization_markers_are_stripped() {
+        // #247: `g_client.c` join line, vanilla team chat prefix, vote `cp`.
+        assert_eq!(
+            strip_localization_markers("[lof]ETGold_E2E [lon]entered the game\n"),
+            "ETGold_E2E entered the game\n"
+        );
+        assert_eq!(
+            strip_localization_markers("[lof](Name^7) (Axis Base): ^5need ammo"),
+            "(Name^7) (Axis Base): ^5need ammo"
+        );
+        assert_eq!(
+            strip_localization_markers("Client[lof] 3 [lon]is not active"),
+            "Client 3 is not active"
+        );
+        assert_eq!(
+            strip_localization_markers("[lon]Server:[lof] g_speed [lon]changed to[lof] 320"),
+            "Server: g_speed changed to 320"
+        );
+        assert_eq!(
+            strip_localization_markers("[x] [lo] [lofn] [[lon]"),
+            "[x] [lo] [lofn] ["
+        );
+        assert_eq!(strip_localization_markers("plain"), "plain");
+        assert_eq!(strip_localization_markers("end[lon]"), "end");
     }
 }

@@ -19,7 +19,7 @@ use etgold_bsp::BspMap;
 use etgold_cgame::classes::SkillCategory;
 use etgold_cgame::{
     CGameModule, CGameRenderEvent, EF_TAGCONNECT, InterpolatedEntity, ItemType, Team as CgTeam,
-    angles_to_axis, attach_to_tag, item_by_index,
+    angles_to_axis, attach_to_tag, item_by_index_for,
 };
 use etgold_models::{Md3LodSet, Md3Model, MdsModel, SkeletonPose};
 use etgold_net::EntityState;
@@ -1780,7 +1780,8 @@ pub fn sync_live_entities_system(
                 }
             }
             EntityVisualKind::Item => {
-                let Some(item) = state.and_then(|s| item_by_index(s.modelindex)) else {
+                let legacy = session.cgame.state.game_profile.is_legacy();
+                let Some(item) = state.and_then(|s| item_by_index_for(s.modelindex, legacy)) else {
                     continue;
                 };
                 let model2 = state.and_then(|s| cs_model_ref(&session, s.modelindex2));

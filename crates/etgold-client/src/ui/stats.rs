@@ -64,6 +64,35 @@ pub const WEAPON_STATS_INFO: [(&str, &str, bool); 28] = [
 /// `WS_SYRINGE`: has no kill / death columns.
 pub const WS_SYRINGE: usize = 27;
 
+/// Vanilla `etmain` 2.60b `aWeaponInfo[WS_MAX]` (`bg_misc.c`, 22 entries, different order).
+pub const WEAPON_STATS_INFO_ETMAIN: [(&str, &str, bool); 22] = [
+    ("KNIF", "Knife", false),
+    ("LUGR", "Luger", true),
+    ("COLT", "Colt", true),
+    ("MP40", "MP-40", true),
+    ("TMPS", "Thompson", true),
+    ("STEN", "Sten", true),
+    ("FG42", "FG-42", true),
+    ("PNZR", "Panzer", true),
+    ("FLAM", "F.Thrower", true),
+    ("GRND", "Grenade", false),
+    ("MRTR", "Mortar", false),
+    ("DYNA", "Dynamite", false),
+    ("ARST", "Airstrike", false),
+    ("ARTY", "Artillery", false),
+    ("SRNG", "Syringe", false),
+    ("SMOK", "SmokeScrn", false),
+    ("STCH", "Satchel", false),
+    ("GRLN", "G.Launchr", false),
+    ("LNMN", "Landmine", false),
+    ("MG42", "MG-42 Gun", true),
+    ("GARN", "Garand", true),
+    ("K-43", "K43 Rifle", true),
+];
+
+/// Vanilla `WS_SYRINGE`.
+pub const WS_SYRINGE_ETMAIN: usize = 14;
+
 /// `skillNames[SK_NUM_SKILLS]`.
 pub const SKILL_NAMES: [&str; 7] = [
     "Battle Sense",
@@ -128,19 +157,40 @@ pub struct WeaponStatRow {
     pub deaths: i32,
     /// Headshots.
     pub headshots: i32,
+    /// `weapon` indexes the vanilla `etmain` table ([`WEAPON_STATS_INFO_ETMAIN`]).
+    pub etmain: bool,
 }
 
 impl WeaponStatRow {
+    fn info(&self) -> Option<&'static (&'static str, &'static str, bool)> {
+        if self.etmain {
+            WEAPON_STATS_INFO_ETMAIN.get(self.weapon)
+        } else {
+            WEAPON_STATS_INFO.get(self.weapon)
+        }
+    }
+
     /// Display name.
     #[must_use]
     pub fn name(&self) -> &'static str {
-        WEAPON_STATS_INFO.get(self.weapon).map_or("?", |w| w.1)
+        self.info().map_or("?", |w| w.1)
     }
 
     /// Whether the weapon can score headshots.
     #[must_use]
     pub fn has_headshots(&self) -> bool {
-        WEAPON_STATS_INFO.get(self.weapon).is_some_and(|w| w.2)
+        self.info().is_some_and(|w| w.2)
+    }
+
+    /// `WS_SYRINGE` (no kill / death columns).
+    #[must_use]
+    pub fn is_syringe(&self) -> bool {
+        self.weapon
+            == if self.etmain {
+                WS_SYRINGE_ETMAIN
+            } else {
+                WS_SYRINGE
+            }
     }
 
     /// Hit percentage (`0` without shots).
@@ -197,15 +247,28 @@ pub struct PlayerStats {
 }
 
 impl PlayerStats {
-    /// Parses `args` from token `start` (`1` for `ws` / `gstats`).
+    /// Parses an ET:Legacy `args` from token `start` (`1` for `ws` / `gstats`).
     #[must_use]
     pub fn parse(args: &CmdArgs, start: usize) -> Self {
+        Self::parse_for(args, start, true)
+    }
+
+    /// Parses `args` from token `start` in the game dialect's `G_createStats` layout:
+    /// ET:Legacy (`legacy`: 28 `WS_*`, 10 extras only with weapon rows, optional rating) or
+    /// vanilla `etmain` (22 `WS_*`, always damage given / received / team damage).
+    #[must_use]
+    pub fn parse_for(args: &CmdArgs, start: usize, legacy: bool) -> Self {
         let mut t = Tokens { args, i: start };
         let client = t.int();
         let rounds = t.int();
         let mask = t.int() as u32;
+        let count = if legacy {
+            WEAPON_STATS_INFO.len()
+        } else {
+            WEAPON_STATS_INFO_ETMAIN.len()
+        };
         let mut weapons = Vec::new();
-        for w in 0..WEAPON_STATS_INFO.len() {
+        for w in 0..count {
             if mask & (1 << w) != 0 {
                 weapons.push(WeaponStatRow {
                     weapon: w,
@@ -214,8 +277,31 @@ impl PlayerStats {
                     kills: t.int(),
                     deaths: t.int(),
                     headshots: t.int(),
+                    etmain: !legacy,
                 });
             }
+        }
+        if !legacy {
+            let (damage_given, damage_received, team_damage_given) = (t.int(), t.int(), t.int());
+            let extra = (mask != 0).then_some(StatsExtra {
+                damage_given,
+                damage_received,
+                team_damage_given,
+                ..StatsExtra::default()
+            });
+            let skill_mask = t.int() as u32;
+            let skills = (0..SKILL_NAMES.len())
+                .filter(|&s| skill_mask & (1 << s) != 0)
+                .map(|s| (s, t.int()))
+                .collect();
+            return Self {
+                client,
+                rounds,
+                weapons,
+                extra,
+                skills,
+                rating: None,
+            };
         }
         let extra = (mask != 0).then(|| StatsExtra {
             damage_given: t.int(),
@@ -325,7 +411,7 @@ impl PlayerStats {
             } else {
                 line.push_str(&" ".repeat(16));
             }
-            if w.weapon != WS_SYRINGE {
+            if !w.is_syringe() {
                 line.push_str(&format!("^2{:5} ^1{:6}", w.kills, w.deaths));
                 if w.has_headshots() {
                     line.push_str(&format!(" ^3{:9}", w.headshots));
@@ -569,18 +655,19 @@ pub fn parse_stats_server_commands_system(
     mut console: MessageWriter<ConsolePrintEvent>,
 ) {
     let state = &session.cgame.state;
+    let legacy = state.game_profile.is_legacy();
     for UiServerCommand(text) in reader.read() {
         let args = CmdArgs::tokenize(text);
         match args.argv(0) {
             "ws" => {
-                let ps = PlayerStats::parse(&args, 1);
+                let ps = PlayerStats::parse_for(&args, 1, legacy);
                 let name = player_name(state, ps.client);
                 for line in ps.dump_lines(&name, player_rank(state, ps.client)) {
                     console.write(ConsolePrintEvent(line));
                 }
                 stats.last_ws = Some(ps);
             }
-            "gstats" => stats.gamestats = Some(PlayerStats::parse(&args, 1)),
+            "gstats" => stats.gamestats = Some(PlayerStats::parse_for(&args, 1, legacy)),
             "wbstats" => stats.topshots = parse_topshots(&args),
             head @ ("bstats" | "bstatsb") => {
                 let top = head == "bstats";
@@ -821,7 +908,7 @@ fn render_player_stats(ui: &mut egui::Ui, state: &CGameState, gs: &PlayerStats) 
                     ui.label("");
                     ui.label("");
                 }
-                if w.weapon == WS_SYRINGE {
+                if w.is_syringe() {
                     ui.label("");
                     ui.label("");
                 } else {
@@ -991,6 +1078,39 @@ mod tests {
         assert_eq!(shots[1].weapon, 22);
         assert_eq!(shots[1].headshots, 5);
         assert!(parse_topshots(&CmdArgs::tokenize("wbstats 0")).is_empty());
+    }
+
+    #[test]
+    fn vanilla_ws_uses_etmain_table_and_three_damage_fields() {
+        // #236: vanilla `G_createStats`: MP40 (WS 3) and syringe (WS 14), then damage given /
+        // received / team damage, then Battle Sense + Light Weapons points.
+        let line = "ws 3 1 16392 40 160 7 4 11 5 5 0 0 0 1450 980 25 17 12 30";
+        let ps = PlayerStats::parse_for(&CmdArgs::tokenize(line), 1, false);
+        assert_eq!(ps.weapons.len(), 2);
+        let mp40 = ps.weapons[0];
+        assert_eq!(mp40.name(), "MP-40");
+        assert_eq!((mp40.hits, mp40.shots, mp40.headshots), (40, 160, 11));
+        assert!(mp40.has_headshots());
+        let syringe = ps.weapons[1];
+        assert_eq!(syringe.name(), "Syringe");
+        assert!(syringe.is_syringe());
+        let extra = ps.extra.unwrap();
+        assert_eq!(
+            (
+                extra.damage_given,
+                extra.damage_received,
+                extra.team_damage_given
+            ),
+            (1450, 980, 25)
+        );
+        assert_eq!(extra.gibs, 0);
+        assert_eq!(ps.skills, vec![(0, 12), (4, 30)]);
+        assert_eq!(ps.rating, None);
+
+        // No weapon rows: the server still sends the three damage fields.
+        let idle = PlayerStats::parse_for(&CmdArgs::tokenize("gstats 2 0 0 0 0 0 1 40"), 1, false);
+        assert!(idle.weapons.is_empty() && idle.extra.is_none());
+        assert_eq!(idle.skills, vec![(0, 40)]);
     }
 
     #[test]

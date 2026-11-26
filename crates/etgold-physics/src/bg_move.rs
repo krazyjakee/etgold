@@ -6,7 +6,8 @@
 //! included, `runSpeedScale` / `sprintSpeedScale` from the playerstate), `PM_Friction`,
 //! `PM_Accelerate` (`ps->friction`), `PM_WalkMove` (forward / right projected onto the ground
 //! plane), `PM_AirMove`, `PM_CheckJump` (stamina and `jumpTime` updated after the air move),
-//! `PM_Sprint` (float `pmext->sprintTime`, re-seeded from `STAT_SPRINTTIME` every slice),
+//! `PM_Sprint` (float `pmext->sprintTime`, re-seeded from `STAT_SPRINTTIME` every slice on
+//! ET:Legacy, carried in [`crate::PmoveExt::sprint_time`] on vanilla `etmain`),
 //! `PM_UpdateViewAngles` (short arithmetic, pitch clamp at 16000), `PM_UpdateLean`,
 //! `PM_CheckLadderMove` / `PM_LadderMove`, water / fly / noclip / dead moves and the
 //! `g_fixedphysics` velocity treatment (`SnapVector` only without fixed physics).
@@ -1121,9 +1122,10 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.ps.movement_dir = 0;
     }
 
-    /// `PM_Sprint`.
+    /// `PM_Sprint`. The deep-water and scoped-weapon gates are ET:Legacy-only.
     fn sprint(&mut self) {
-        if self.ps.water_level > 1 {
+        let legacy = self.config.game.is_legacy();
+        if legacy && self.ps.water_level > 1 {
             return;
         }
         let fatigue_free =
@@ -1132,7 +1134,7 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
             && (self.cmd.forward_move != 0 || self.cmd.right_move != 0)
             && !self.ps.pm_flags.contains(PmFlags::DUCKED)
             && !self.ps.eflags.contains(EntityFlags::PRONE)
-            && !weapon_has_type(self.ps.weapon, WEAPON_TYPE_SCOPED)
+            && !(legacy && weapon_has_type(self.ps.weapon, WEAPON_TYPE_SCOPED))
         {
             if fatigue_free {
                 self.sprint_time = SPRINTTIME;
@@ -1171,7 +1173,8 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
 
     /// `PM_UpdateLean`.
     fn update_lean(&mut self) {
-        update_lean(self.ps, &mut self.cmd, self.pml.msec, self.world);
+        let legacy = self.config.game.is_legacy();
+        update_lean(self.ps, &mut self.cmd, self.pml.msec, self.world, legacy);
     }
 
     /// The `g_fixedphysics` / `SnapVector` tail of `PmoveSingle`.
@@ -1199,10 +1202,13 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         }
     }
 
+    /// Publishes the stamina: `stats[STAT_SPRINTTIME]` (the HUD's internal slot on both
+    /// games), plus the float `pmext->sprintTime` that vanilla `etmain` carries between slices.
     fn store_sprint(&mut self) {
         let s = self.sprint_time as i32;
         self.ps.stats[STAT_SPRINTTIME] = s;
         self.ps.sprint_time = s;
+        self.ps.ext.sprint_time = self.sprint_time;
     }
 }
 
@@ -1230,12 +1236,14 @@ pub fn set_water_level<W: PmoveWorld + ?Sized>(ps: &mut PmovePlayerState, world:
     }
 }
 
-/// `PM_UpdateLean`; `msec` is `pml.msec`. May clear `cmd.right_move`.
+/// `PM_UpdateLean`; `msec` is `pml.msec`. May clear `cmd.right_move`. `legacy` publishes the
+/// lean direction in ET:Legacy's `stats[STAT_PS_FLAGS]` (vanilla `etmain` has no such stat).
 pub fn update_lean<W: PmoveWorld + ?Sized>(
     ps: &mut PmovePlayerState,
     cmd: &mut PmoveInput,
     msec: i32,
     world: &W,
+    legacy: bool,
 ) {
     let mut leaning = 0;
     let mut leanofs = ps.leanf;
@@ -1274,7 +1282,9 @@ pub fn update_lean<W: PmoveWorld + ?Sized>(
             }
             ps.leanf = leanofs;
         }
-        ps.stats[STAT_PS_FLAGS] &= !(STAT_LEAN_LEFT | STAT_LEAN_RIGHT);
+        if legacy {
+            ps.stats[STAT_PS_FLAGS] &= !(STAT_LEAN_LEFT | STAT_LEAN_RIGHT);
+        }
         if leanofs == 0.0 {
             return;
         }
@@ -1285,7 +1295,9 @@ pub fn update_lean<W: PmoveWorld + ?Sized>(
         if leanofs > LEAN_MAX {
             leanofs = LEAN_MAX;
         }
-        ps.stats[STAT_PS_FLAGS] |= STAT_LEAN_RIGHT;
+        if legacy {
+            ps.stats[STAT_PS_FLAGS] |= STAT_LEAN_RIGHT;
+        }
     } else {
         if leanofs > -LEAN_MAX {
             leanofs -= (msec as f32 / LEAN_TIME_TO) * LEAN_MAX;
@@ -1293,7 +1305,9 @@ pub fn update_lean<W: PmoveWorld + ?Sized>(
         if leanofs < -LEAN_MAX {
             leanofs = -LEAN_MAX;
         }
-        ps.stats[STAT_PS_FLAGS] |= STAT_LEAN_LEFT;
+        if legacy {
+            ps.stats[STAT_PS_FLAGS] |= STAT_LEAN_LEFT;
+        }
     }
 
     let mut start = ps.origin;
@@ -1624,8 +1638,13 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
     ps.water_type = 0;
     ps.water_level = 0;
 
-    // Make server authoritative over stamina.
-    let sprint_time = ps.stats[STAT_SPRINTTIME] as f32;
+    // ET:Legacy: make server authoritative over stamina. Vanilla `etmain` never networks it, so
+    // it continues from the predicted `pmext->sprintTime`.
+    let sprint_time = if config.game.is_legacy() {
+        ps.stats[STAT_SPRINTTIME] as f32
+    } else {
+        ps.ext.sprint_time
+    };
 
     if ps.health() <= 0 {
         tracemask &= !CONTENTS_BODY;
@@ -1633,7 +1652,8 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
     }
 
     let mut cmd = *input;
-    if !config.activate_lean && cmd.buttons.contains(Buttons::ACTIVATE) {
+    // ET:Legacy-only: +activate with a lean key strafes unless `cg_activateLean` is set.
+    if config.game.is_legacy() && !config.activate_lean && cmd.buttons.contains(Buttons::ACTIVATE) {
         if cmd.wbuttons.contains(WButtons::LEANLEFT) {
             cmd.right_move = -127;
             cmd.wbuttons.toggle(WButtons::LEANLEFT);
@@ -1846,9 +1866,16 @@ fn pmove_single_core<W: PmoveWorld + ?Sized>(
 
     let locals = pm.pml.locals();
     let ground = pm.pml.ground();
-    pm_footsteps(pm.ps, &pm.cmd, &locals, &ground, pm.config);
-    pm_weapon(pm.ps, &pm.cmd, pm.config, &locals, &ground);
-    pm_water_events(pm.ps, &locals);
+    if pm.config.game.is_legacy() {
+        pm_footsteps(pm.ps, &pm.cmd, &locals, &ground, pm.config);
+        pm_weapon(pm.ps, &pm.cmd, pm.config, &locals, &ground);
+    } else {
+        // Vanilla `PmoveSingle` runs `PM_Weapon()` before `PM_Footsteps()`, which fixes the
+        // order of their events in the `ps.events` ring.
+        pm_weapon(pm.ps, &pm.cmd, pm.config, &locals, &ground);
+        pm_footsteps(pm.ps, &pm.cmd, &locals, &ground, pm.config);
+    }
+    pm_water_events(pm.ps, &locals, pm.config.game);
 
     pm.finish_velocity();
 

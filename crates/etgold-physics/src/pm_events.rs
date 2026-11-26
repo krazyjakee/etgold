@@ -12,6 +12,7 @@ use crate::contents::{
     ENTITYNUM_NONE, SURF_CARPET, SURF_GRASS, SURF_GRAVEL, SURF_METAL, SURF_NODAMAGE, SURF_NOSTEPS,
     SURF_ROOF, SURF_SNOW, SURF_SPLASH, SURF_WOOD,
 };
+use crate::game_profile::GameProfile;
 use crate::pmove::{
     Buttons, EntityFlags, GroundState, HOLDBREATHTIME, MAX_PS_EVENTS, PERS_HWEAPON_USE, PmFlags,
     PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState, STAT_AIRLEFT,
@@ -358,8 +359,10 @@ pub fn pm_footsteps(
     }
 }
 
-/// Generate water transition events (`PM_WaterEvents`).
-pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals) {
+/// Generate water transition events (`PM_WaterEvents`). ET:Legacy keeps the breath left in
+/// `stats[STAT_AIRLEFT]`; vanilla `etmain` has no such stat, so it lives in
+/// [`crate::PmoveExt::air_left`] there.
+pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals, game: GameProfile) {
     let prev = pml.previous_waterlevel;
     let now = ps.water_level;
 
@@ -376,13 +379,25 @@ pub fn pm_water_events(ps: &mut PmovePlayerState, pml: &PmoveLocals) {
         bg_add_predictable_event(ps, EV_WATER_UNDER, 0);
     }
     // Check for head just coming out of water.
-    if prev == 3 && now != 3 {
-        let gasp = i32::from(ps.stats[STAT_AIRLEFT] < 6000);
+    let legacy = game.is_legacy();
+    let air_left = if legacy {
+        ps.stats[STAT_AIRLEFT]
+    } else {
+        ps.ext.air_left
+    };
+    let new_air_left = if prev == 3 && now != 3 {
+        let gasp = i32::from(air_left < 6000);
         bg_add_predictable_event(ps, EV_WATER_CLEAR, gasp);
-        ps.stats[STAT_AIRLEFT] = HOLDBREATHTIME;
-    }
-    // Holding breath.
-    if prev == 3 && now == 3 {
-        ps.stats[STAT_AIRLEFT] = (ps.stats[STAT_AIRLEFT] - pml.msec).max(0);
+        HOLDBREATHTIME
+    } else if prev == 3 && now == 3 {
+        // Holding breath.
+        (air_left - pml.msec).max(0)
+    } else {
+        return;
+    };
+    if legacy {
+        ps.stats[STAT_AIRLEFT] = new_air_left;
+    } else {
+        ps.ext.air_left = new_air_left;
     }
 }
