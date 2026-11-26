@@ -280,6 +280,10 @@ pub enum SpeakerCue {
 pub struct ScriptSpeakers {
     /// Speakers in file order.
     pub speakers: Vec<SpeakerRuntime>,
+    /// Reusable per-frame scratch buffers for [`Self::tick_for_listener`].
+    play_once_scratch: Vec<bool>,
+    loop_candidates_scratch: Vec<(usize, bool, f32)>,
+    want_loop_scratch: Vec<bool>,
 }
 
 impl ScriptSpeakers {
@@ -342,9 +346,11 @@ impl ScriptSpeakers {
         listener: Option<SpeakerListener<'_>>,
         mut crandom: impl FnMut() -> f32,
     ) -> Vec<SpeakerCue> {
-        let mut play_once = vec![false; self.speakers.len()];
+        let len = self.speakers.len();
+        self.play_once_scratch.clear();
+        self.play_once_scratch.resize(len, false);
         // `(speaker_index, is_global, effective_loudness)` for active & audible looping speakers.
-        let mut loop_candidates: Vec<(usize, bool, f32)> = Vec::new();
+        self.loop_candidates_scratch.clear();
 
         for (i, s) in self.speakers.iter_mut().enumerate() {
             if s.def.noise.is_empty() {
@@ -403,40 +409,46 @@ impl ScriptSpeakers {
                 }
                 if s.active {
                     if audible {
-                        play_once[i] = true;
+                        self.play_once_scratch[i] = true;
                     }
                     s.active = false;
                 }
             } else if s.active && audible {
-                loop_candidates.push((i, is_global, loudness));
+                self.loop_candidates_scratch.push((i, is_global, loudness));
             }
         }
 
-        if loop_candidates.len() > MAX_ACTIVE_AMBIENT_LOOPS {
-            loop_candidates.sort_by(|a, b| {
+        if self.loop_candidates_scratch.len() > MAX_ACTIVE_AMBIENT_LOOPS {
+            self.loop_candidates_scratch.sort_by(|a, b| {
                 b.1.cmp(&a.1)
                     .then_with(|| b.2.total_cmp(&a.2))
                     .then_with(|| a.0.cmp(&b.0))
             });
-            loop_candidates.truncate(MAX_ACTIVE_AMBIENT_LOOPS);
+            self.loop_candidates_scratch
+                .truncate(MAX_ACTIVE_AMBIENT_LOOPS);
         }
 
-        let mut want_loop = vec![false; self.speakers.len()];
-        for &(i, _, _) in &loop_candidates {
-            want_loop[i] = true;
+        self.want_loop_scratch.clear();
+        self.want_loop_scratch.resize(len, false);
+        for &(i, _, _) in &self.loop_candidates_scratch {
+            self.want_loop_scratch[i] = true;
         }
 
         let mut cues = Vec::new();
         // Emit StopLoop before StartLoop so freed pool slots are released before starting new ones.
         for (i, s) in self.speakers.iter().enumerate() {
-            if s.def.looped != SpeakerLoop::No && !want_loop[i] && s.emitter.is_some() {
+            if s.def.looped != SpeakerLoop::No && !self.want_loop_scratch[i] && s.emitter.is_some()
+            {
                 cues.push(SpeakerCue::StopLoop(i));
             }
         }
         for (i, s) in self.speakers.iter().enumerate() {
-            if play_once[i] {
+            if self.play_once_scratch[i] {
                 cues.push(SpeakerCue::PlayOnce(i));
-            } else if s.def.looped != SpeakerLoop::No && want_loop[i] && s.emitter.is_none() {
+            } else if s.def.looped != SpeakerLoop::No
+                && self.want_loop_scratch[i]
+                && s.emitter.is_none()
+            {
                 cues.push(SpeakerCue::StartLoop(i));
             }
         }

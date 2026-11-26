@@ -3047,48 +3047,62 @@ impl Q3SharedUniforms {
 #[derive(Debug, Default)]
 pub struct Q3SharedUniformSync {
     shared: Q3SharedUniforms,
+    initialized: bool,
     last_len: usize,
+    last_materials_tick: Option<bevy::ecs::change_detection::Tick>,
     scratch: Vec<AssetId<Q3EnhancedMaterial>>,
 }
 
-/// Brings every material up to date with the shared uniforms. Runs when they change, when the
-/// material count changes, and every frame while they are non-default (new map / model /
-/// remap materials start from the defaults); stock settings cost nothing per frame.
-fn sync_shared_uniforms(
+/// Brings every material up to date with the shared uniforms. Runs when fog/render cvars change
+/// or when `Assets<Q3EnhancedMaterial>` was mutated (e.g. newly added map / model / remap
+/// materials), and exits in O(1) with zero allocations on steady-state frames.
+///
+/// Returns `true` when the material table was scanned, `false` on the O(1) fast path.
+fn sync_shared_uniforms_inner(
     sync: &mut Q3SharedUniformSync,
     fog: Option<&super::fog::GlobalFogState>,
     render_cvars: Option<&super::image_quality::RenderCvarState>,
+    inputs_changed: bool,
+    materials_mutated: bool,
     materials: &mut Assets<Q3EnhancedMaterial>,
-) {
+) -> bool {
     let mut changed = false;
-    // `r_wolffog 0` skips `RB_FogPass`.
-    let wolf_fog = render_cvars.is_none_or(|c| c.wolf_fog);
-    let volumes = fog
-        .filter(|_| wolf_fog)
-        .map_or_else(Vec::new, |f| q3_fog_volume_uniforms(&f.volumes));
-    if volumes != sync.shared.fog_volumes {
-        if let Some(f) = fog
-            && f.volumes.len() > Q3_MAX_FOG_VOLUMES
-        {
-            tracing::warn!(
-                volumes = f.volumes.len(),
-                max = Q3_MAX_FOG_VOLUMES,
-                "map has more localized fog volumes than materials project"
-            );
+    if !sync.initialized || inputs_changed {
+        // `r_wolffog 0` skips `RB_FogPass`.
+        let wolf_fog = render_cvars.is_none_or(|c| c.wolf_fog);
+        let volumes = fog
+            .filter(|_| wolf_fog)
+            .map_or_else(Vec::new, |f| q3_fog_volume_uniforms(&f.volumes));
+        if volumes != sync.shared.fog_volumes {
+            if let Some(f) = fog
+                && f.volumes.len() > Q3_MAX_FOG_VOLUMES
+            {
+                tracing::warn!(
+                    volumes = f.volumes.len(),
+                    max = Q3_MAX_FOG_VOLUMES,
+                    "map has more localized fog volumes than materials project"
+                );
+            }
+            sync.shared.fog_volumes = volumes;
+            sync.shared.fog_generation = sync.shared.fog_generation.wrapping_add(1);
+            changed = true;
         }
-        sync.shared.fog_volumes = volumes;
-        sync.shared.fog_generation = sync.shared.fog_generation.wrapping_add(1);
-        changed = true;
-    }
-    let bits = render_cvars.map_or(0.0, |c| c.brightness.clamped().overbright_bits as f32);
-    if bits != sync.shared.overbright_bits {
-        sync.shared.overbright_bits = bits;
-        changed = true;
+        let bits = render_cvars.map_or(0.0, |c| c.brightness.clamped().overbright_bits as f32);
+        if bits != sync.shared.overbright_bits {
+            sync.shared.overbright_bits = bits;
+            changed = true;
+        }
     }
     let len = materials.len();
-    if !changed && sync.shared.is_default() && len == sync.last_len {
-        return;
+    let len_changed = len != sync.last_len;
+    if sync.initialized
+        && !changed
+        && (sync.shared.is_default() || (!materials_mutated && !len_changed))
+    {
+        sync.last_len = len;
+        return false;
     }
+    sync.initialized = true;
     sync.last_len = len;
     sync.scratch.clear();
     sync.scratch.extend(
@@ -3110,6 +3124,17 @@ fn sync_shared_uniforms(
             sync.shared.apply(&mut material.extension.params);
         }
     }
+    true
+}
+
+#[cfg(test)]
+fn sync_shared_uniforms(
+    sync: &mut Q3SharedUniformSync,
+    fog: Option<&super::fog::GlobalFogState>,
+    render_cvars: Option<&super::image_quality::RenderCvarState>,
+    materials: &mut Assets<Q3EnhancedMaterial>,
+) {
+    sync_shared_uniforms_inner(sync, fog, render_cvars, true, true, materials);
 }
 
 /// Per-frame system updating CPU-evaluated `Q3EnhancedMaterial` animations (`animMap` frame
@@ -3128,12 +3153,27 @@ pub fn update_q3_materials_system(
     mut scratch_ids: Local<Vec<AssetId<Q3EnhancedMaterial>>>,
     mut shared: Local<Q3SharedUniformSync>,
 ) {
-    sync_shared_uniforms(
-        &mut shared,
-        fog.as_deref(),
-        render_cvars.as_deref(),
-        &mut materials,
-    );
+    let inputs_changed = !shared.initialized
+        || fog.as_ref().is_some_and(|f| f.is_changed())
+        || render_cvars.as_ref().is_some_and(|c| c.is_changed());
+    let mat_tick = materials.last_changed();
+    let materials_mutated =
+        materials.len() != shared.last_len || shared.last_materials_tick != Some(mat_tick);
+    if inputs_changed || (!shared.shared.is_default() && materials_mutated) {
+        sync_shared_uniforms_inner(
+            &mut shared,
+            fog.as_deref(),
+            render_cvars.as_deref(),
+            inputs_changed,
+            materials_mutated,
+            &mut materials,
+        );
+    } else {
+        shared.last_len = materials.len();
+    }
+    // Capture `last_changed()` after any mutations we made so steady-state frames exit early
+    // without touching `DerefMut` on `Assets<Q3EnhancedMaterial>`.
+    shared.last_materials_tick = Some(materials.last_changed());
     let elapsed = time.elapsed_secs();
     // `remapShader` targets run their stage clock from `globals.time - timeOffset` (#286).
     let elapsed_wrapped = time.elapsed_secs_wrapped();
@@ -5061,6 +5101,88 @@ mod tests {
         assert_eq!(w.extension.params.fog_info, UVec4::ZERO);
         assert_eq!(w.extension.params.light_params.z, 0.0);
         assert_eq!(key_of(w).bits & Q3EnhancedKey::FOG_VOLUMES, 0);
+    }
+
+    #[test]
+    fn sync_shared_uniforms_skips_scan_on_steady_state_frames() {
+        use super::super::fog::GlobalFogState;
+        use super::super::image_quality::RenderCvarState;
+        let lib = library(FOG_SCRIPT);
+        let settings = RenderSettings::with_preset(VisualPreset::Classic);
+        let mut materials = Assets::<Q3EnhancedMaterial>::default();
+        let mat = materials.add(build_test_material(
+            lib.get("textures/test/wall").unwrap(),
+            true,
+            &settings,
+        ));
+        let vol = canal_volume();
+        let mut fog = GlobalFogState::default();
+        fog.volumes.push(super::super::fog::FogVolume {
+            mins: vol.mins.truncate(),
+            maxs: vol.maxs.truncate(),
+            spec: super::super::fog::FogSpec::from_fog_parms(&etgold_shader::FogParms {
+                color: Vec3::new(0.2, 0.3, 0.4),
+                depth_for_opaque: 512.0,
+            })
+            .unwrap(),
+            parms: etgold_shader::FogParms {
+                color: Vec3::new(0.2, 0.3, 0.4),
+                depth_for_opaque: 512.0,
+            },
+            surface: Some(vol.surface),
+        });
+        let mut cvars = RenderCvarState::default();
+        cvars.brightness.overbright_bits = 1;
+        let mut sync = Q3SharedUniformSync::default();
+
+        // First call initializes and applies uniforms.
+        assert!(sync_shared_uniforms_inner(
+            &mut sync,
+            Some(&fog),
+            Some(&cvars),
+            true,
+            true,
+            &mut materials,
+        ));
+        assert_eq!(
+            materials.get(mat.id()).unwrap().extension.params.fog_info.x,
+            1
+        );
+
+        // Steady-state frame with unchanged fog, cvars, and materials skips the full scan.
+        assert!(!sync_shared_uniforms_inner(
+            &mut sync,
+            Some(&fog),
+            Some(&cvars),
+            false,
+            false,
+            &mut materials,
+        ));
+
+        // Adding a late material triggers a scan even when inputs didn't change.
+        let late = materials.add(build_test_material(
+            lib.get("textures/test/wall").unwrap(),
+            true,
+            &settings,
+        ));
+        assert!(sync_shared_uniforms_inner(
+            &mut sync,
+            Some(&fog),
+            Some(&cvars),
+            false,
+            true,
+            &mut materials,
+        ));
+        assert_eq!(
+            materials
+                .get(late.id())
+                .unwrap()
+                .extension
+                .params
+                .fog_info
+                .x,
+            1
+        );
     }
 
     #[test]

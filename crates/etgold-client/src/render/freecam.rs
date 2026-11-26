@@ -102,7 +102,16 @@ pub fn spawn_freecam_camera(
     // Reserve the grading slot up front (neutral until `apply_render_settings_system` writes
     // the live `r_gamma` / `r_intensity` grading on the camera's first frame) so that first
     // write is an in-place replace instead of an archetype move (#218).
-    entity_commands.insert(bevy::render::view::ColorGrading::default());
+    //
+    // `NoIndirectDrawing` keeps GPU mesh preprocessing without Bevy 0.20's per-frame GPU
+    // bin-unpacking / indirect-parameter bind-group churn (which costs several ms/frame on
+    // PVS-culled BSP scenes of ~150-400 meshes). `ClusterConfig::Single` pairs with CPU
+    // clustering in `EtRenderPlugin::finish` for ETGold's small budgeted point-light pool.
+    entity_commands.insert((
+        bevy::render::view::ColorGrading::default(),
+        bevy::render::view::NoIndirectDrawing,
+        bevy::light::cluster::ClusterConfig::Single,
+    ));
     entity_commands.id()
 }
 
@@ -600,5 +609,28 @@ mod tests {
         assert!((wrap_delta_deg(-179.0 - 179.0) - 2.0).abs() < 1e-4);
         assert!((wrap_delta_deg(179.0 + 179.0) + 2.0).abs() < 1e-4);
         assert!((wrap_delta_deg(10.0) - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn freecam_camera_disables_indirect_drawing_and_uses_single_cluster() {
+        let mut app = App::new();
+        app.add_systems(Startup, |mut commands: Commands| {
+            spawn_freecam_camera(
+                &mut commands,
+                Transform::IDENTITY,
+                &RenderSettings::default(),
+            );
+        });
+        app.update();
+        let mut q = app.world_mut().query_filtered::<(
+            Has<bevy::render::view::NoIndirectDrawing>,
+            Option<&bevy::light::cluster::ClusterConfig>,
+        ), With<FreeCamController>>();
+        let (no_indirect, cluster) = q.single(app.world()).expect("freecam camera");
+        assert!(no_indirect, "freecam must carry NoIndirectDrawing");
+        assert!(
+            matches!(cluster, Some(bevy::light::cluster::ClusterConfig::Single)),
+            "freecam must use ClusterConfig::Single, got {cluster:?}"
+        );
     }
 }

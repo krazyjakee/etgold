@@ -103,7 +103,11 @@ pub fn update_foliage_sway_system(
         Option<&GlobalTransform>,
         Option<&PvsCluster>,
     )>,
+    mut eyes: Local<Vec<Vec3>>,
 ) {
+    if query.is_empty() {
+        return;
+    }
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
     let wind = weather
         .as_ref()
@@ -112,15 +116,15 @@ pub fn update_foliage_sway_system(
     let wind_dir = wind_horiz.normalize_or(Vec2::new(0.9, 0.43));
     let wind_amp = (wind_horiz.length() * 0.14).clamp(1.2, 3.8);
     let t = time.elapsed_secs();
-    let eyes: Vec<Vec3> = if eff.foliage {
-        cameras
-            .iter()
-            .filter(|(cam, _)| cam.is_active)
-            .map(|(_, tf)| tf.translation())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    eyes.clear();
+    if eff.foliage {
+        eyes.extend(
+            cameras
+                .iter()
+                .filter(|(cam, _)| cam.is_active)
+                .map(|(_, tf)| tf.translation()),
+        );
+    }
     let max_d2 = FOLIAGE_SWAY_MAX_DISTANCE * FOLIAGE_SWAY_MAX_DISTANCE;
 
     for (mut sway, mesh_handle, vis, view_vis, global_tf, _pvs) in &mut query {

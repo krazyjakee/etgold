@@ -81,6 +81,9 @@ pub fn spawn_ui_camera(commands: &mut Commands) -> Entity {
             Msaa::Off,
             Tonemapping::None,
             DebandDither::Disabled,
+            // Required alongside world cameras so Bevy's `extract_meshes_for_gpu_building` sees
+            // every camera as direct-draw (`any_gpu_culling == false`).
+            bevy::render::view::NoIndirectDrawing,
             IsDefaultUiCamera,
             PrimaryEguiContext,
         ))
@@ -585,5 +588,22 @@ mod tests {
         app.update();
         assert_eq!(count::<MapEntity>(&mut app), 0);
         assert!(map_name(&app).is_none());
+    }
+
+    #[test]
+    fn ui_overlay_camera_disables_indirect_drawing() {
+        let mut app = App::new();
+        app.add_systems(Startup, |mut commands: Commands| {
+            spawn_ui_camera(&mut commands);
+        });
+        app.update();
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Has<bevy::render::view::NoIndirectDrawing>, With<UiOverlayCamera>>();
+        let no_indirect = q.single(app.world()).expect("UI overlay camera");
+        assert!(
+            no_indirect,
+            "UiOverlayCamera must carry NoIndirectDrawing so Bevy's mesh extraction stays off indirect GPU binning"
+        );
     }
 }

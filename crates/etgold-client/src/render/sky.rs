@@ -1248,6 +1248,8 @@ pub fn update_sky_portal_camera_system(
         Tonemapping::None,
         DebandDither::Disabled,
         Msaa::Off,
+        bevy::render::view::NoIndirectDrawing,
+        bevy::light::cluster::ClusterConfig::Single,
         main_projection.clone(),
         transform,
         // Only the portal PVS' world content + the portal sky: no layer 0, so the main map sun
