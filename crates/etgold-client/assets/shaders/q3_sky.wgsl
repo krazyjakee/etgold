@@ -1,4 +1,4 @@
-// ETGold W:ET sky material (Bevy 0.20 WESL fragment shader over the default mesh vertex shader).
+// ETGold W:ET sky material (Bevy 0.20 WESL mesh vertex + fragment shader).
 //
 // Draws the `skyParms` farbox, the curved cloud-dome stages (ET:Legacy `R_InitSkyTexCoords`
 // texture coordinates + per-stage `tcMod` / `blendFunc` / `rgbGen`), the `skyParms` nearbox
@@ -10,10 +10,19 @@
 // here from `globals.time` (#203; `noise` stays CPU-evaluated into `SkyLayer::color`), and SDR
 // (Classic) cameras apply `r_gamma` / `r_intensity` in-shader like world surfaces (#208).
 // CPU reference: `etgold_shader::sky`.
+//
+// The vertex stage is Bevy's mesh vertex shader (no skinning / morphs) plus two placements
+// (#282 / #207): `SKY_FLAG_RADIAL` pushes BSP sky-face vertices out along their view rays to at
+// least `SKY_FACE_RADIUS` (same screen coverage, never nearer than the face, so like ET's
+// `glDepthRange(1, 1)` sky it hides nothing in front of the face, and stays in front of the sky
+// cube), and `SKY_FLAG_VIEW_CENTRED` centres the unit cube on the current view at
+// `SKY_VIEW_RADIUS` (one cube serves every multiview PIP camera).
 
 import bevy_pbr::render::{
-    forward_io::VertexOutput,
+    forward_io::{Vertex, VertexOutput, decompress_vertex},
+    mesh_functions,
     mesh_view_bindings::{view, globals},
+    view_transformations::position_world_to_clip,
 };
 @if(TONEMAP_IN_SHADER) import bevy_core_pipeline::tonemapping::tone_mapping;
 
@@ -61,6 +70,12 @@ const SKY_FLAG_FOG: u32 = 1u << 3u;
 const SKY_FLAG_EXP_ATMOSPHERE: u32 = 1u << 4u;
 const SKY_FLAG_SDR_GRADING: u32 = 1u << 5u;
 const SKY_FLAG_NEARBOX: u32 = 1u << 6u;
+const SKY_FLAG_RADIAL: u32 = 1u << 7u;
+const SKY_FLAG_VIEW_CENTRED: u32 = 1u << 8u;
+
+// Mirrors `SKY_FACE_RADIUS` / `SKY_VIEW_RADIUS` in `render/sky.rs`.
+const SKY_FACE_RADIUS: f32 = 22800.0;
+const SKY_VIEW_RADIUS: f32 = 200000.0;
 
 const Q3_WAVE_SIN: u32 = 1u;
 const Q3_WAVE_TRIANGLE: u32 = 2u;
@@ -295,6 +310,55 @@ fn sky_apply_layer(
     let fs = sky_blend_factor(layer.modes.x, src, dst);
     let fd = sky_blend_factor(layer.modes.y, src, dst);
     return clamp(src * fs + dst * fd, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+
+@vertex
+fn vertex(vertex_in: Vertex) -> VertexOutput {
+    var out: VertexOutput;
+    let vertex = decompress_vertex(vertex_in, vertex_in.instance_index);
+    let world_from_local = mesh_functions::get_world_from_local(vertex_in.instance_index);
+    var world_position = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(vertex.position, 1.0),
+    );
+    if (sky.flags & SKY_FLAG_VIEW_CENTRED) != 0u {
+        world_position = vec4<f32>(
+            view.world_position + normalize(vertex.position) * SKY_VIEW_RADIUS,
+            1.0,
+        );
+    } else if (sky.flags & SKY_FLAG_RADIAL) != 0u {
+        let ray = world_position.xyz - view.world_position;
+        let dist = max(length(ray), 1e-3);
+        world_position = vec4<f32>(
+            view.world_position + ray * max(1.0, SKY_FACE_RADIUS / dist),
+            1.0,
+        );
+    }
+    out.world_position = world_position;
+    out.position = position_world_to_clip(world_position.xyz);
+@if(VERTEX_NORMALS)
+    out.world_normal = mesh_functions::mesh_normal_local_to_world(
+        vertex.normal,
+        vertex_in.instance_index
+    );
+@if(VERTEX_UVS_A)
+    out.uv = vertex.uv;
+@if(VERTEX_UVS_B)
+    out.uv_b = vertex.uv_b;
+@if(VERTEX_TANGENTS)
+    out.world_tangent = mesh_functions::mesh_tangent_local_to_world(
+        world_from_local,
+        vertex.tangent,
+        vertex_in.instance_index
+    );
+@if(VERTEX_COLORS)
+    out.color = vertex.color;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    out.instance_index = vertex_in.instance_index;
+@if(VISIBILITY_RANGE_DITHER)
+    out.visibility_range_dither = mesh_functions::get_visibility_range_dither_level(
+        vertex_in.instance_index, world_from_local[3]);
+    return out;
 }
 
 @fragment

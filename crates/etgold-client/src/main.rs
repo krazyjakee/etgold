@@ -1250,6 +1250,7 @@ fn benchmark_frames_system(
     loaded: Res<LoadedMapAssets>,
     pipelines_idle: Res<PipelinesIdle>,
     bench: Option<ResMut<BenchmarkState>>,
+    mut workload: Option<ResMut<crate::diagnostics::RenderWorkloadStats>>,
     mut exit_writer: MessageWriter<AppExit>,
 ) {
     let Some(mut bench) = bench else {
@@ -1280,6 +1281,9 @@ fn benchmark_frames_system(
             return;
         }
         bench.ready = true;
+        if let Some(workload) = workload.as_deref_mut() {
+            workload.reset_peak();
+        }
     }
 
     let delta_ms = time.delta_secs_f64() * 1000.0;
@@ -1306,6 +1310,24 @@ fn benchmark_frames_system(
             p99_ms = format_args!("{:.2}", summary.p99_ms),
             "Benchmark complete"
         );
+        // Draw workload (#213): CPU-culled mesh draws per view kind and queued phase commands.
+        if let Some(stats) = workload.as_deref() {
+            let (last, peak) = (stats.last, stats.peak);
+            info!(
+                preset,
+                cameras = last.cameras,
+                main_view_meshes = last.main_view_meshes,
+                secondary_view_meshes = last.secondary_view_meshes,
+                shadow_meshes = last.shadow_meshes,
+                total_mesh_draws = last.total_mesh_draws(),
+                phase_draw_commands = last.phase_draw_commands,
+                peak_total_mesh_draws = peak.total_mesh_draws(),
+                peak_main_view_meshes = peak.main_view_meshes,
+                peak_shadow_meshes = peak.shadow_meshes,
+                peak_phase_draw_commands = peak.phase_draw_commands,
+                "Benchmark draw workload"
+            );
+        }
         if let Some(out_path) = &launch.benchmark_out {
             if let Err(err) = summary.write_json(out_path, preset, map, demo) {
                 warn!(path = %out_path.display(), %err, "Failed to write benchmark JSON");
