@@ -653,3 +653,19 @@ fn read_only_folders_are_manual() {
     }
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn restart_hands_this_pid_to_the_replacement() {
+    let command = restart_command(Path::new("/opt/etgold/etgold"));
+    let handoff = command
+        .get_envs()
+        .find(|(key, _)| *key == std::ffi::OsStr::new(HANDOFF_PID_ENV))
+        .and_then(|(_, value)| value)
+        .and_then(|v| v.to_str())
+        .map(str::to_owned);
+    assert_eq!(handoff, Some(std::process::id().to_string()));
+    assert_eq!(
+        command.get_program(),
+        std::ffi::OsStr::new("/opt/etgold/etgold")
+    );
+}

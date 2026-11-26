@@ -166,19 +166,28 @@ fn parse_vec3_csv(raw: &str) -> Option<glam::Vec3> {
 }
 
 fn parse_launch_args() -> LaunchArgs {
-    let mut args = parse_launch_args_from(std::env::args().skip(1));
-    if args.et_dir.is_none()
-        && let Ok(env_dir) = std::env::var("ETGOLD_ET_DIR")
-        && !env_dir.trim().is_empty()
-    {
-        args.et_dir = Some(PathBuf::from(env_dir));
-    }
-    args
+    parse_launch_args_from(std::env::args().skip(1))
+}
+
+/// The ET data directory to mount: `--et-dir`, then `+set fs_basepath` (`FS_Startup`), then
+/// `ETGOLD_ET_DIR`. `None` falls back to the persisted `fs_basepath` / the first-launch wizard.
+fn resolve_base_path(
+    flag: Option<PathBuf>,
+    startup: &StartupCommands,
+    env: Option<String>,
+) -> Option<PathBuf> {
+    let non_empty = |v: String| {
+        let v = v.trim().to_owned();
+        (!v.is_empty()).then(|| PathBuf::from(v))
+    };
+    flag.or_else(|| startup.variable("fs_basepath").and_then(non_empty))
+        .or_else(|| env.and_then(non_empty))
 }
 
 /// Parses `--flag value` options and ET-style `+command args...` console lines
-/// (`Com_ParseCommandLine`): every `+word` starts a new line, following plain words are its
-/// arguments, and `--` flags are handled separately wherever they appear.
+/// (`Com_ParseCommandLine`): every `+word` starts a new line and following plain words are its
+/// arguments. Known `--` flags are handled wherever they appear; once a `+` command is being
+/// collected, other `-`/`--` words (`+set name --Pro--`) are its arguments, not CLI flags.
 fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs {
     let mut args = LaunchArgs::default();
     let argv: Vec<String> = argv.into_iter().collect();
@@ -193,6 +202,7 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
             args.console_lines.push(cmd.to_owned());
             continue;
         }
+        let in_command = !args.console_lines.is_empty();
         match arg.as_str() {
             "--et-dir" => {
                 if let Some(p) = it.next() {
@@ -273,12 +283,12 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     args.benchmark_out = Some(PathBuf::from(p));
                 }
             }
-            "-h" | "--help" => {
+            "-h" | "--help" if !in_command => {
                 if args.early_action.is_none() {
                     args.early_action = Some(CliEarlyAction::ShowHelp);
                 }
             }
-            "-V" | "--version" => {
+            "-V" | "--version" if !in_command => {
                 if args.early_action.is_none() {
                     args.early_action = Some(CliEarlyAction::ShowVersion);
                 }
@@ -298,7 +308,7 @@ fn parse_launch_args_from(argv: impl IntoIterator<Item = String>) -> LaunchArgs 
                     args.options_tab = crate::ui::settings::SettingsTab::from_arg(&v);
                 }
             }
-            flag if flag.starts_with("--") => {
+            flag if flag.starts_with("--") && !in_command => {
                 if args.early_action.is_none() {
                     args.early_action = Some(CliEarlyAction::UnknownFlag(flag.to_owned()));
                 }
@@ -395,7 +405,7 @@ fn cli_help_text() -> String {
            --height <PX>             Initial window height in pixels (min 240)\n  \
            --options-tab <TAB>       Options page shown when Options opens (e.g. visual_lab)\n\n\
          CONSOLE COMMANDS:\n  \
-           +set <cvar> <value>       Set a console variable at startup (e.g. +set fs_homepath ...)\n  \
+           +set <cvar> <value>       Set a console variable at startup (e.g. +set fs_basepath ...)\n  \
            +connect <host[:port]>    Connect directly to a server\n  \
            +exec <file.cfg>          Execute a config script\n  \
            et://host[:port][/pass]   Launch and connect via ET URI scheme",
@@ -448,6 +458,11 @@ fn main() {
     launch.home_path = startup.home_path(crate::ui::wizard::default_etgold_home_path);
     launch.fs_game = startup.fs_game();
     crash::set_log_dir(launch.home_path.join(&launch.fs_game));
+    launch.et_dir = resolve_base_path(
+        launch.et_dir.take(),
+        &startup,
+        std::env::var("ETGOLD_ET_DIR").ok(),
+    );
     if launch.et_dir.is_none()
         && let Some(base) = config::persisted_base_path(
             &launch.home_path,
@@ -636,7 +651,7 @@ fn apply_launch_args_system(
     // a local player that falls to the floor.
     offline.viewer_only = launch.screenshot_path.is_some() || launch.benchmark_frames.is_some();
     if let Some(et_dir) = &launch.et_dir {
-        // `--et-dir`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
+        // `--et-dir`, `+set fs_basepath`, `ETGOLD_ET_DIR` or the persisted `fs_basepath`.
         let vfs_config = VfsConfig::new(et_dir, &launch.home_path, &launch.fs_game);
         config::mount_vfs(&mut commands, &mut session, &vfs_config);
         config_state.record_mount(vfs_config);
@@ -1341,6 +1356,56 @@ mod tests {
             startup.commands(),
             vec!["exec my.cfg", "connect host:27960"]
         );
+    }
+
+    #[test]
+    fn dash_words_inside_plus_commands_are_arguments() {
+        let args = parse(&[
+            "+set", "name", "--Pro--", "+set", "password", "--secret", "+set", "cl_note", "-h",
+            "-V", "--help", "--map", "oasis",
+        ]);
+        assert_eq!(args.early_action, None);
+        assert_eq!(
+            args.console_lines,
+            vec![
+                "set name --Pro--",
+                "set password --secret",
+                "set cl_note -h -V --help"
+            ]
+        );
+        // Known flags still work after a `+` command.
+        assert_eq!(args.map.as_deref(), Some("oasis"));
+        // Before any `+` command they are CLI flags.
+        assert_eq!(
+            parse(&["--bogus", "+set", "name", "x"]).early_action,
+            Some(CliEarlyAction::UnknownFlag("--bogus".to_owned()))
+        );
+        assert_eq!(parse(&["-h"]).early_action, Some(CliEarlyAction::ShowHelp));
+    }
+
+    #[test]
+    fn set_fs_basepath_on_the_command_line_picks_the_mount() {
+        let startup = StartupCommands {
+            lines: vec!["set fs_basepath \"/opt/et data\"".to_owned()],
+        };
+        assert_eq!(
+            resolve_base_path(None, &startup, Some("/env/et".to_owned())),
+            Some(PathBuf::from("/opt/et data"))
+        );
+        // `--et-dir` wins, then `+set fs_basepath`, then `ETGOLD_ET_DIR`.
+        assert_eq!(
+            resolve_base_path(Some(PathBuf::from("/flag")), &startup, None),
+            Some(PathBuf::from("/flag"))
+        );
+        let none = StartupCommands::default();
+        assert_eq!(
+            resolve_base_path(None, &none, Some(" /env/et ".to_owned())),
+            Some(PathBuf::from("/env/et"))
+        );
+        let blank = StartupCommands {
+            lines: vec!["set fs_basepath \"\"".to_owned()],
+        };
+        assert_eq!(resolve_base_path(None, &blank, Some(String::new())), None);
     }
 
     #[test]

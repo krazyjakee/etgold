@@ -499,6 +499,24 @@ impl ScreenshotRequest {
             ..Self::default()
         }
     }
+
+    /// `autoscreenshot` / `cg_autoAction & 2` with the cgame cvars applied: `cg_autoFolders`
+    /// groups the shot into a `YYYY-MM/` folder (`CG_generateFilename`) and W:ET 2.60b's
+    /// `cg_useScreenshotJPEG` forces `screenshotJPEG`.
+    #[must_use]
+    pub fn auto_for(map: &str, unix_secs: u64, cvars: &CvarRegistry) -> Self {
+        let mut name = autoscreenshot_name(map, unix_secs);
+        if cvars.get_i32("cg_autoFolders").unwrap_or(0) != 0 {
+            let month = name.splitn(3, '-').take(2).collect::<Vec<_>>().join("-");
+            name = format!("{month}/{name}");
+        }
+        Self {
+            name: Some(name),
+            format: (cvars.get_i32("cg_useScreenshotJPEG").unwrap_or(0) != 0)
+                .then_some(ScreenshotFormat::Jpeg),
+            ..Self::default()
+        }
+    }
 }
 
 /// `R_ScreenshotFilename`: `shotNNNN.<ext>`.
@@ -690,7 +708,7 @@ impl IntermissionAutoAction {
         }
         if self.due.is_some_and(|due| now >= due) {
             self.due = None;
-            return Some(ScreenshotRequest::auto(map, unix_now()));
+            return Some(ScreenshotRequest::auto_for(map, unix_now(), cvars));
         }
         None
     }
@@ -735,7 +753,9 @@ fn register_screenshot_cvars_system(mut cvars: ResMut<CvarStore>) {
     let _ = reg.register("r_screenshotFormat", "2", CvarFlags::ARCHIVE_ND);
     let quality = DEFAULT_JPEG_QUALITY.to_string();
     let _ = reg.register("r_screenshotJpegQuality", &quality, CvarFlags::ARCHIVE_ND);
-    let _ = reg.register("cg_autoAction", "0", CvarFlags::ARCHIVE);
+    // W:ET 2.60b `cg_useScreenshotJPEG` (autoscreenshots as JPEG). `cg_autoAction` and
+    // `cg_autoFolders` are registered once, by `net_features`.
+    let _ = reg.register("cg_useScreenshotJPEG", "0", CvarFlags::ARCHIVE);
 }
 
 fn current_map(loaded: &LoadedMapAssets) -> String {
@@ -755,6 +775,7 @@ fn current_map(loaded: &LoadedMapAssets) -> String {
 fn screenshot_command_system(
     mut local: MessageReader<LocalCommandEvent>,
     loaded: Res<LoadedMapAssets>,
+    cvars: Res<CvarStore>,
     mut requests: MessageWriter<ScreenshotRequest>,
 ) {
     for ev in local.read() {
@@ -763,7 +784,11 @@ fn screenshot_command_system(
                 requests.write(ScreenshotRequest::from_command(&ev.0));
             }
             "autoscreenshot" => {
-                requests.write(ScreenshotRequest::auto(&current_map(&loaded), unix_now()));
+                requests.write(ScreenshotRequest::auto_for(
+                    &current_map(&loaded),
+                    unix_now(),
+                    &cvars.0,
+                ));
             }
             _ => {}
         }
@@ -992,6 +1017,41 @@ mod tests {
         let decoded = image::open(&level).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (128, 128));
         let _ = std::fs::remove_dir_all(&game);
+    }
+
+    #[test]
+    fn autoscreenshot_honours_auto_folders_and_use_screenshot_jpeg() {
+        let mut cvars = CvarRegistry::new();
+        let plain = ScreenshotRequest::auto_for("radar", 1_764_067_445, &cvars);
+        assert_eq!(plain.name.as_deref(), Some("2025-11-25-104405-radar"));
+        assert_eq!(plain.format, None);
+
+        cvars
+            .register("cg_autoFolders", "1", CvarFlags::ARCHIVE)
+            .unwrap();
+        cvars
+            .register("cg_useScreenshotJPEG", "1", CvarFlags::ARCHIVE)
+            .unwrap();
+        let req = ScreenshotRequest::auto_for("radar", 1_764_067_445, &cvars);
+        assert_eq!(req.name.as_deref(), Some("2025-11/2025-11-25-104405-radar"));
+        assert_eq!(req.format, Some(ScreenshotFormat::Jpeg));
+        let game = temp_game_dir("autofolders");
+        let mut next = 0;
+        let (rel, format) =
+            resolve_target(&game, &req, ScreenshotFormat::Png, "radar", &mut next).unwrap();
+        assert_eq!(rel, "screenshots/2025-11/2025-11-25-104405-radar.jpg");
+        assert_eq!(format, ScreenshotFormat::Jpeg);
+        let _ = std::fs::remove_dir_all(&game);
+
+        // The intermission latch uses the same naming.
+        cvars
+            .register("cg_autoAction", "2", CvarFlags::ARCHIVE)
+            .unwrap();
+        let mut latch = IntermissionAutoAction::default();
+        assert!(latch.update(true, 0.0, &cvars, "radar").is_none());
+        let shot = latch.update(true, 5.0, &cvars, "radar").unwrap();
+        assert!(shot.name.unwrap().contains("/"));
+        assert_eq!(shot.format, Some(ScreenshotFormat::Jpeg));
     }
 
     #[test]

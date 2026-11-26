@@ -270,14 +270,34 @@ pub enum PidCheck {
     Crashed,
 }
 
-/// `Com_CheckProfile`: a pid file with a different pid (or unreadable) means a crash.
+/// `Com_CheckProfile`: a pid file with a different pid (or unreadable) means a crash, unless
+/// it is the process that launched this one as its replacement ([`handoff_pid`]).
 #[must_use]
 pub fn check_pid(profile_dir: &Path, pid: u32) -> PidCheck {
+    check_pid_with_handoff(profile_dir, pid, handoff_pid())
+}
+
+/// The pid of the session that restarted into this process (the in-app updater sets
+/// [`etgold_update::HANDOFF_PID_ENV`]): it may still be shutting down, so its `profile.pid` is
+/// a clean handoff rather than a crash.
+#[must_use]
+pub fn handoff_pid() -> Option<u32> {
+    std::env::var(etgold_update::HANDOFF_PID_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+}
+
+/// [`check_pid`] with an explicit handoff pid.
+#[must_use]
+pub fn check_pid_with_handoff(profile_dir: &Path, pid: u32, handoff: Option<u32>) -> PidCheck {
     let path = profile_dir.join(PID_FILE);
     match std::fs::read_to_string(&path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => PidCheck::Clean,
-        Ok(text) if text.trim().parse::<u32>().ok() == Some(pid) => PidCheck::Clean,
-        Ok(_) | Err(_) => PidCheck::Crashed,
+        Ok(text) => match text.trim().parse::<u32>().ok() {
+            Some(found) if found == pid || Some(found) == handoff => PidCheck::Clean,
+            _ => PidCheck::Crashed,
+        },
+        Err(_) => PidCheck::Crashed,
     }
 }
 
@@ -287,9 +307,23 @@ pub fn write_pid(profile_dir: &Path, pid: u32) -> io::Result<()> {
     std::fs::write(profile_dir.join(PID_FILE), pid.to_string())
 }
 
-/// `Sys_RemovePIDFile`: called on a clean exit.
+/// `Sys_RemovePIDFile`: called on a clean exit. A pid file that already names another process
+/// (a replacement started by the updater) is left alone, so the exiting session never deletes
+/// the new one's crash marker.
 pub fn remove_pid(profile_dir: &Path) {
-    let _ = std::fs::remove_file(profile_dir.join(PID_FILE));
+    remove_pid_of(profile_dir, std::process::id());
+}
+
+/// [`remove_pid`] for process `pid`.
+pub fn remove_pid_of(profile_dir: &Path, pid: u32) {
+    let path = profile_dir.join(PID_FILE);
+    let other = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .is_some_and(|found| found != pid);
+    if !other {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Draft values for the initial profile creation prompt (`ui/profile_create_initial.menu`).
@@ -1031,6 +1065,24 @@ mod tests {
     }
 
     #[test]
+    fn updater_handoff_pid_is_not_a_crash_and_is_not_removed_by_the_old_session() {
+        let game = temp_game_dir("pid_handoff");
+        let dir = profile_dir(&game, "p");
+        // The old session (pid 42) restarted into pid 43 before its exit removed the file.
+        write_pid(&dir, 42).unwrap();
+        assert_eq!(check_pid_with_handoff(&dir, 43, Some(42)), PidCheck::Clean);
+        assert_eq!(check_pid_with_handoff(&dir, 43, Some(7)), PidCheck::Crashed);
+        assert_eq!(check_pid_with_handoff(&dir, 43, None), PidCheck::Crashed);
+        // The new session writes its pid; the old one's late exit must leave it in place.
+        write_pid(&dir, 43).unwrap();
+        remove_pid_of(&dir, 42);
+        assert_eq!(std::fs::read_to_string(dir.join(PID_FILE)).unwrap(), "43");
+        remove_pid_of(&dir, 43);
+        assert!(!dir.join(PID_FILE).exists());
+        let _ = std::fs::remove_dir_all(game.parent().unwrap());
+    }
+
+    #[test]
     fn pid_file_detects_unclean_exit() {
         let game = temp_game_dir("pid");
         let dir = profile_dir(&game, "p");
@@ -1041,7 +1093,7 @@ mod tests {
         assert_eq!(check_pid(&dir, 43), PidCheck::Crashed);
         std::fs::write(dir.join(PID_FILE), "garbage").unwrap();
         assert_eq!(check_pid(&dir, 43), PidCheck::Crashed);
-        remove_pid(&dir);
+        remove_pid_of(&dir, 43);
         assert_eq!(
             check_pid(&dir, 43),
             PidCheck::Clean,

@@ -96,6 +96,13 @@ pub enum ConfigCommand {
         /// Cvar value.
         value: String,
     },
+    /// `setl <name> <value>` (sets `CvarFlags::LATCH`).
+    SetL {
+        /// Cvar name.
+        name: String,
+        /// Cvar value.
+        value: String,
+    },
     /// `bind <key> <command>`
     Bind {
         /// Key identifier (e.g. `w`, `SPACE`, `MOUSE1`).
@@ -167,10 +174,16 @@ impl ConfigCommand {
                     value: set_value(&line.tokens),
                 });
             }
+            if name.eq_ignore_ascii_case("setl") {
+                return Some(Self::SetL {
+                    name: line.tokens[1].clone(),
+                    value: set_value(&line.tokens),
+                });
+            }
             if name.eq_ignore_ascii_case("bind") {
                 return Some(Self::Bind {
                     key: line.tokens[1].clone(),
-                    command: line.joined_args(1),
+                    command: join_bind_command(&line.tokens[2..]),
                 });
             }
             if name.eq_ignore_ascii_case("unbind") {
@@ -238,8 +251,19 @@ impl ConfigCommand {
                 let name = iter.next()?;
                 return Some(Self::SetU { name, value });
             }
+            if cmd.eq_ignore_ascii_case("setl") {
+                let value = take_set_value(&mut line.tokens);
+                let mut iter = line.tokens.into_iter();
+                let _ = iter.next();
+                let name = iter.next()?;
+                return Some(Self::SetL { name, value });
+            }
             if cmd.eq_ignore_ascii_case("bind") {
-                let command = take_joined_from(&mut line.tokens, 2);
+                let command = if line.tokens.len() == 3 {
+                    line.tokens.pop().unwrap_or_default()
+                } else {
+                    join_bind_command(&line.tokens[2..])
+                };
                 let mut iter = line.tokens.into_iter();
                 let _ = iter.next();
                 let key = iter.next()?;
@@ -276,6 +300,37 @@ fn take_set_value(tokens: &mut Vec<String>) -> String {
         tokens.pop();
     }
     take_joined_from(tokens, 2)
+}
+
+/// Joins the command tokens of a `bind <key> <command...>` line (`Key_SetBinding` from
+/// `Cmd_ArgsFrom(2)` re-tokenized): a single token is the binding verbatim, so
+/// `bind w "+forward; +sprint"` stays a compound bind; with several tokens, every token after
+/// the first that needs it is re-quoted, so `bind k echo "hello; world"` keeps one `echo`.
+#[must_use]
+pub fn join_bind_command(tokens: &[String]) -> String {
+    let Some((head, rest)) = tokens.split_first() else {
+        return String::new();
+    };
+    let mut out = head.clone();
+    for token in rest {
+        out.push(' ');
+        if bind_token_needs_quotes(token) {
+            out.push('"');
+            out.push_str(token);
+            out.push('"');
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
+/// Whether a token must be quoted to survive `Cbuf` splitting and `Cmd_TokenizeString`.
+fn bind_token_needs_quotes(token: &str) -> bool {
+    token.is_empty()
+        || token.bytes().any(|b| b <= b' ' || b == b';')
+        || token.contains("//")
+        || token.contains("/*")
 }
 
 fn take_joined_from(tokens: &mut Vec<String>, start: usize) -> String {
@@ -450,7 +505,7 @@ pub fn parse_cfg(cfg_text: &str) -> Vec<ConfigCommand> {
         .collect()
 }
 
-/// Value of a `set`/`seta`/`sets`/`setu` line: tokens `2..`, dropping a trailing `unsafe`
+/// Value of a `set`/`seta`/`sets`/`setu`/`setl` line: tokens `2..`, dropping a trailing `unsafe`
 /// marker (`Cvar_Set_f`, written by `Cvar_WriteVariables` for `CVAR_UNSAFE` cvars).
 #[must_use]
 pub fn set_value(tokens: &[String]) -> String {
@@ -608,6 +663,72 @@ say hello world
         );
         assert_eq!(next_command_span("a;b"), (1, 2));
         assert_eq!(next_command_span("abc"), (3, 3));
+    }
+
+    #[test]
+    fn setl_parses_like_set_with_latch_variant() {
+        let cmds = parse_cfg("setl r_picmip \"2\"\nSETL r_mode 4 unsafe\n");
+        assert_eq!(
+            cmds,
+            vec![
+                ConfigCommand::SetL {
+                    name: "r_picmip".into(),
+                    value: "2".into(),
+                },
+                ConfigCommand::SetL {
+                    name: "r_mode".into(),
+                    value: "4".into(),
+                },
+            ]
+        );
+        let line = CommandLine::new(vec!["setl".into(), "s_device".into(), "hw:1".into()]);
+        assert_eq!(
+            ConfigCommand::from_command_line(&line),
+            Some(ConfigCommand::SetL {
+                name: "s_device".into(),
+                value: "hw:1".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn multi_token_binds_requote_semicolons_and_spaces() {
+        let cfg = "bind k echo \"hello; world\"\nbind j say \"two words\" now\n\
+                   bind w \"+forward; +sprint\"\nbind x vstr fov_toggle\n";
+        let binds: Vec<(String, String)> = parse_cfg(cfg)
+            .into_iter()
+            .filter_map(|c| match c {
+                ConfigCommand::Bind { key, command } => Some((key, command)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            binds,
+            vec![
+                ("k".into(), "echo \"hello; world\"".into()),
+                ("j".into(), "say \"two words\" now".into()),
+                ("w".into(), "+forward; +sprint".into()),
+                ("x".into(), "vstr fov_toggle".into()),
+            ]
+        );
+        // The re-quoted bind survives another parse round-trip as one command.
+        let round = parse_cfg(&format!("bind k {}", binds[0].1));
+        assert_eq!(
+            round,
+            vec![ConfigCommand::Bind {
+                key: "k".into(),
+                command: "echo \"hello; world\"".into(),
+            }]
+        );
+        let borrowed =
+            CommandLine::new(vec!["bind".into(), "k".into(), "echo".into(), "a;b".into()]);
+        assert_eq!(
+            ConfigCommand::from_command_line(&borrowed),
+            Some(ConfigCommand::Bind {
+                key: "k".into(),
+                command: "echo \"a;b\"".into(),
+            })
+        );
     }
 
     #[test]

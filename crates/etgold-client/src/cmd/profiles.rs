@@ -1,5 +1,10 @@
-//! Player profile console commands (#85): `profile_list`, `profile_create`, `profile_rename`,
-//! `profile_delete` and `profile_default`, mirroring the ET:Legacy profile menus.
+//! Player profile console commands (#85): `profile_list`, `profile_create`, `profile_load`,
+//! `profile_rename`, `profile_delete` and `profile_default`, mirroring the ET:Legacy profile
+//! menus.
+//!
+//! `profile_load`, `profile_rename` and `profile_delete` touch the live session (active profile,
+//! `profile.pid`, `cl_defaultProfile`), so after validating their arguments they are dispatched
+//! to `ConfigState` (`crate::config`) exactly like the Profile Manager.
 
 use etgold_cvar::CmdArgs;
 
@@ -15,6 +20,12 @@ pub fn register(reg: &mut CommandRegistry) {
         "profile_create",
         "Creates a player profile: profile_create <name>",
         cmd_profile_create,
+    );
+    reg.add_with_completion(
+        "profile_load",
+        "Switches to a player profile without restarting: profile_load <name>",
+        cmd_profile_load,
+        Some(complete_profile_name),
     );
     reg.add_with_completion(
         "profile_rename",
@@ -84,32 +95,32 @@ fn cmd_profile_create(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
     report(ctx, result);
 }
 
-fn cmd_profile_rename(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
-    if args.argc() != 3 {
-        ctx.print("usage: profile_rename <name> <newname>");
+/// Validates `<name>` (and that it exists), then hands the command to `ConfigState`.
+fn dispatch_existing(ctx: &mut CmdContext<'_>, args: &CmdArgs, argc: usize, usage: &str) {
+    if args.argc() != argc {
+        ctx.print(usage);
         return;
     }
     let Some(dir) = game_dir(ctx) else {
         return;
     };
-    let active = profile::active_profile(ctx.cvars);
-    let result = profile::rename_profile(&dir, args.argv(1), args.argv(2), active.as_deref())
-        .map(|n| format!("Renamed \"{}\" to \"{n}\".", args.argv(1)));
-    report(ctx, result);
+    if profile::find_profile(&dir, args.argv(1)).is_none() {
+        report(ctx, Err(ProfileError::NotFound(args.argv(1).to_owned())));
+        return;
+    }
+    ctx.dispatched.push(args.clone());
+}
+
+fn cmd_profile_load(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    dispatch_existing(ctx, args, 2, "usage: profile_load <name>");
+}
+
+fn cmd_profile_rename(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
+    dispatch_existing(ctx, args, 3, "usage: profile_rename <name> <newname>");
 }
 
 fn cmd_profile_delete(ctx: &mut CmdContext<'_>, args: &CmdArgs) {
-    if args.argc() != 2 {
-        ctx.print("usage: profile_delete <name>");
-        return;
-    }
-    let Some(dir) = game_dir(ctx) else {
-        return;
-    };
-    let active = profile::active_profile(ctx.cvars);
-    let result = profile::delete_profile(&dir, args.argv(1), active.as_deref())
-        .map(|n| format!("Deleted profile \"{n}\"."));
-    report(ctx, result);
+    dispatch_existing(ctx, args, 2, "usage: profile_delete <name>");
 }
 
 fn cmd_profile_default(ctx: &mut CmdContext<'_>, args: &CmdArgs) {

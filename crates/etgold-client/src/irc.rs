@@ -10,8 +10,10 @@
 //! CTCP replies, and hands events to the frame loop through a bounded queue (chat lines are
 //! dropped, not buffered without limit, when the UI falls behind).
 //!
-//! Cvars: `irc_server`, `irc_port`, `irc_channel`, `irc_nick` (empty = the player name),
-//! `irc_tls`.
+//! Cvars: `irc_server`, `irc_port`, `irc_channel`, `irc_nickname`, `irc_mode`, `irc_tls`, and
+//! ETGold's older `irc_nick`. `irc_mode` is ET:Legacy's bitmask (`IRCM_*`): `1` connects to IRC
+//! when connecting to a game server, `2` uses `irc_nickname` instead of the player name, `4`
+//! keeps channel traffic out of the console (the chat pane still shows it).
 //! Commands: `irc_connect`, `irc_quit` (alias `irc_disconnect`), `irc_say <text>`, `irc_chat`.
 
 use std::collections::VecDeque;
@@ -35,6 +37,21 @@ pub const DEFAULT_PORT: u16 = 6667;
 pub const DEFAULT_CHANNEL: &str = "etlegacy";
 /// Fallback nickname when neither `irc_nick` nor `name` give one.
 pub const FALLBACK_NICK: &str = "ETGoldPlayer";
+/// Default `irc_nickname` (`irc_client.c`).
+pub const DEFAULT_NICKNAME: &str = "ETLClient";
+/// `irc_mode` bit: connect to IRC when connecting to a server (`IRCM_AUTO_CONNECT`).
+pub const IRCM_AUTO_CONNECT: i32 = 1;
+/// `irc_mode` bit: use `irc_nickname` instead of the player name
+/// (`IRCM_AUTO_OVERRIDE_NICKNAME`).
+pub const IRCM_AUTO_OVERRIDE_NICKNAME: i32 = 2;
+/// `irc_mode` bit: don't print channel traffic (`IRCM_MUTE_CHANNEL`).
+pub const IRCM_MUTE_CHANNEL: i32 = 4;
+
+/// `irc_mode`.
+#[must_use]
+pub fn irc_mode(cvars: &CvarRegistry) -> i32 {
+    cvars.get_i32("irc_mode").unwrap_or(0)
+}
 /// Longest nickname sent (`NICKLEN` on most networks).
 pub const MAX_NICK_LEN: usize = 16;
 /// Longest chat line sent; IRC lines are capped at 512 bytes including the prefix.
@@ -229,7 +246,9 @@ pub struct IrcConfig {
 }
 
 impl IrcConfig {
-    /// Reads `irc_server`, `irc_port`, `irc_channel`, `irc_nick` (else `name`), `irc_tls`.
+    /// Reads `irc_server`, `irc_port`, `irc_channel`, `irc_tls` and the nickname
+    /// (`IRC_InitialiseUser`): `irc_nickname` when `irc_mode & 2`, else ETGold's `irc_nick` when
+    /// set, else the player `name`.
     #[must_use]
     pub fn from_cvars(cvars: &CvarRegistry) -> Self {
         let server = cvars
@@ -244,9 +263,11 @@ impl IrcConfig {
             .filter(|p| *p != 0)
             .unwrap_or(DEFAULT_PORT);
         let channel = normalize_channel(cvars.get_str("irc_channel").unwrap_or(DEFAULT_CHANNEL));
-        let nick_raw = cvars
-            .get_str("irc_nick")
-            .filter(|n| !n.trim().is_empty())
+        let non_empty = |name: &str| cvars.get_str(name).filter(|n| !n.trim().is_empty());
+        let nick_raw = (irc_mode(cvars) & IRCM_AUTO_OVERRIDE_NICKNAME != 0)
+            .then(|| non_empty("irc_nickname"))
+            .flatten()
+            .or_else(|| non_empty("irc_nick"))
             .or_else(|| cvars.get_str("name"))
             .unwrap_or(FALLBACK_NICK);
         let tls = port == TLS_PORT || cvars.get_i32("irc_tls").is_some_and(|v| v != 0);
@@ -863,6 +884,9 @@ pub fn register_irc_cvars(reg: &mut CvarRegistry) {
     let _ = reg.register("irc_server", DEFAULT_SERVER, CvarFlags::ARCHIVE);
     let _ = reg.register("irc_port", &DEFAULT_PORT.to_string(), CvarFlags::ARCHIVE);
     let _ = reg.register("irc_channel", DEFAULT_CHANNEL, CvarFlags::ARCHIVE);
+    let _ = reg.register("irc_nickname", DEFAULT_NICKNAME, CvarFlags::ARCHIVE);
+    let _ = reg.register("irc_mode", "0", CvarFlags::ARCHIVE);
+    // ETGold's pre-`irc_nickname` override, still honoured when set.
     let _ = reg.register("irc_nick", "", CvarFlags::ARCHIVE);
     let _ = reg.register("irc_tls", "0", CvarFlags::ARCHIVE);
 }
@@ -876,7 +900,7 @@ pub fn register_irc_commands(reg: &mut CommandRegistry) {
     for (name, desc) in [
         (
             "irc_connect",
-            "Connects to the IRC server (irc_server / irc_channel / irc_nick).",
+            "Connects to the IRC server (irc_server / irc_channel / irc_nickname).",
         ),
         ("irc_quit", "Disconnects from IRC."),
         ("irc_disconnect", "Disconnects from IRC."),
@@ -905,6 +929,15 @@ fn irc_command_system(
 ) {
     for ev in local.read() {
         match ev.name().as_str() {
+            // `CL_Connect_f`: `irc_mode & IRCM_AUTO_CONNECT` joins IRC with the game server.
+            "connect" | "reconnect" => {
+                if irc_mode(&cvars.0) & IRCM_AUTO_CONNECT != 0
+                    && !irc.is_connected()
+                    && let Err(err) = irc.connect(IrcConfig::from_cvars(&cvars.0))
+                {
+                    console.push_line(format!("{CONSOLE_PREFIX}{err}"));
+                }
+            }
             "irc_connect" => {
                 if let Err(err) = irc.connect(IrcConfig::from_cvars(&cvars.0)) {
                     console.push_line(format!("{CONSOLE_PREFIX}{err}"));
@@ -936,7 +969,12 @@ fn irc_command_system(
     }
 }
 
-fn pump_irc_system(mut irc: ResMut<IrcClient>, mut console: ResMut<ConsoleState>) {
+fn pump_irc_system(
+    mut irc: ResMut<IrcClient>,
+    mut console: ResMut<ConsoleState>,
+    cvars: Res<CvarStore>,
+) {
+    let muted = irc_mode(&cvars.0) & IRCM_MUTE_CHANNEL != 0;
     for ev in irc.drain() {
         let line = match ev {
             IrcEvent::Line(text) => text,
@@ -948,9 +986,17 @@ fn pump_irc_system(mut irc: ResMut<IrcClient>, mut console: ResMut<ConsoleState>
                 irc.channel = None;
                 continue;
             }
-            IrcEvent::Disconnected(reason) => format!("^1Disconnected: {reason}"),
+            IrcEvent::Disconnected(reason) => {
+                let line = format!("^1Disconnected: {reason}");
+                console.push_line(format!("{CONSOLE_PREFIX}{line}"));
+                irc.push_line(line);
+                continue;
+            }
         };
-        console.push_line(format!("{CONSOLE_PREFIX}{line}"));
+        // `IRCM_MUTE_CHANNEL` (`IRC_Display`): channel traffic stays in the chat pane only.
+        if !muted {
+            console.push_line(format!("{CONSOLE_PREFIX}{line}"));
+        }
         irc.push_line(line);
     }
 }
@@ -1088,6 +1134,105 @@ mod tests {
         reg.set("irc_tls", "1").unwrap();
         assert!(IrcConfig::from_cvars(&reg).tls);
         assert!(tls_config().is_ok());
+    }
+
+    #[test]
+    fn etlegacy_irc_nickname_and_mode_from_an_imported_config() {
+        let mut reg = CvarRegistry::new();
+        register_irc_cvars(&mut reg);
+        reg.register("name", "^1Sni^7per", CvarFlags::ARCHIVE)
+            .unwrap();
+        assert_eq!(reg.get_str("irc_nickname"), Some(DEFAULT_NICKNAME));
+        assert_eq!(reg.get_i32("irc_mode"), Some(0));
+        // An ET:Legacy etconfig.cfg.
+        let rest = reg.apply_cfg("seta irc_nickname \"LegacyNick\"\nseta irc_mode \"0\"\n");
+        assert!(rest.is_empty());
+        // Without IRCM_AUTO_OVERRIDE_NICKNAME the player name is used (`IRC_InitialiseUser`).
+        assert_eq!(IrcConfig::from_cvars(&reg).nick, "Sniper");
+        reg.set("irc_mode", "2").unwrap();
+        assert_eq!(IrcConfig::from_cvars(&reg).nick, "LegacyNick");
+        // ETGold's older `irc_nick` still overrides the player name.
+        reg.set("irc_mode", "0").unwrap();
+        reg.set("irc_nick", "Old").unwrap();
+        assert_eq!(IrcConfig::from_cvars(&reg).nick, "Old");
+        reg.set("irc_mode", "7").unwrap();
+        assert_eq!(irc_mode(&reg) & IRCM_AUTO_CONNECT, IRCM_AUTO_CONNECT);
+        assert_eq!(irc_mode(&reg) & IRCM_MUTE_CHANNEL, IRCM_MUTE_CHANNEL);
+        assert_eq!(IrcConfig::from_cvars(&reg).nick, "LegacyNick");
+    }
+
+    #[test]
+    fn irc_mode_auto_connect_follows_game_connect() {
+        let mut app = App::new();
+        app.add_message::<LocalCommandEvent>()
+            .init_resource::<IrcClient>()
+            .insert_resource(CvarStore::default())
+            .insert_resource(ConsoleState::default())
+            .add_systems(Update, irc_command_system);
+        {
+            let reg = &mut app.world_mut().resource_mut::<CvarStore>().0;
+            register_irc_cvars(reg);
+            // Refused at once: nothing reaches the network.
+            reg.set("irc_server", "127.0.0.1").unwrap();
+            reg.set("irc_port", "1").unwrap();
+        }
+        let connect = LocalCommandEvent(CmdArgs::tokenize("connect 127.0.0.1:27960"));
+        app.world_mut().write_message(connect.clone());
+        app.update();
+        assert!(
+            !app.world().resource::<IrcClient>().is_connected(),
+            "irc_mode 0"
+        );
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("irc_mode", "1")
+            .unwrap();
+        app.world_mut().write_message(connect);
+        app.update();
+        assert!(
+            app.world().resource::<IrcClient>().is_connected(),
+            "IRCM_AUTO_CONNECT starts a connection with the game connect"
+        );
+        app.world_mut().resource_mut::<IrcClient>().quit();
+    }
+
+    #[test]
+    fn irc_mode_mute_keeps_channel_lines_out_of_the_console() {
+        let mut app = App::new();
+        app.init_resource::<IrcClient>()
+            .insert_resource(CvarStore::default())
+            .insert_resource(ConsoleState::default())
+            .add_systems(Update, pump_irc_system);
+        register_irc_cvars(&mut app.world_mut().resource_mut::<CvarStore>().0);
+        app.world_mut()
+            .resource_mut::<ConsoleState>()
+            .scrollback
+            .clear();
+
+        let (cmd_tx, _cmd_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::sync_channel(EVENT_QUEUE_LEN);
+        app.world_mut().resource_mut::<IrcClient>().connection = Some(Connection {
+            commands: cmd_tx,
+            events: Mutex::new(ev_rx),
+        });
+        let console_lines = |app: &App| app.world().resource::<ConsoleState>().scrollback.len();
+
+        ev_tx.send(IrcEvent::Line("<a> loud".to_owned())).unwrap();
+        app.update();
+        assert_eq!(console_lines(&app), 1);
+
+        app.world_mut()
+            .resource_mut::<CvarStore>()
+            .0
+            .set("irc_mode", "4")
+            .unwrap();
+        ev_tx.send(IrcEvent::Line("<a> quiet".to_owned())).unwrap();
+        app.update();
+        assert_eq!(console_lines(&app), 1, "IRCM_MUTE_CHANNEL");
+        let pane = &app.world().resource::<IrcClient>().lines;
+        assert_eq!(pane.back().map(String::as_str), Some("<a> quiet"));
     }
 
     #[test]
