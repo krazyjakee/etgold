@@ -145,6 +145,14 @@ pub struct PipelineWarmupState {
 }
 
 impl PipelineWarmupState {
+    /// `true` while Phase-2 map-wide pipeline warmup proxies are compiling, or when a newly
+    /// committed BSP has not yet spawned its Phase-2 proxies (#320).
+    #[must_use]
+    pub fn is_map_warmup_pending(&self, loaded_bsp_ptr: Option<usize>) -> bool {
+        self.map_proxies_active
+            || (loaded_bsp_ptr.is_some() && loaded_bsp_ptr != self.last_bsp_ptr)
+    }
+
     /// Matches `bevy_pbr::light_probe::generate::generate_environment_map_light` for 32×32 sky
     /// cubemaps (`IBL_CUBEMAP_FACE_SIZE = 32`, `mip_count = 6`) so Bevy's compute filter writes
     /// straight into these pre-uploaded GPU textures without dropping `ENVIRONMENT_MAP`.

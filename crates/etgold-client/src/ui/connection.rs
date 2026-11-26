@@ -11,7 +11,7 @@ use crate::ui::browser::fit_rect_preserving_aspect;
 use crate::ui::state::UiScreen;
 use crate::ui::theme::{
     egui_colors, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
-    et_progress_bar, et_subwindow, et_titlebar, label_quake_colored,
+    et_progress_bar, et_titlebar, label_quake_colored,
 };
 use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded};
 
@@ -30,29 +30,33 @@ pub enum ConnectStage {
     Downloading,
     /// Loading the map (`CA_LOADING` / `CA_PRIMED`).
     Loading,
+    /// Compiling map GPU shader pipelines / chunks (`PipelinesIdle`, #320).
+    WarmingPipelines,
 }
 
 impl ConnectStage {
     /// Stages in display order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Challenging,
         Self::ServerInfo,
         Self::Connecting,
         Self::Gamestate,
         Self::Downloading,
         Self::Loading,
+        Self::WarmingPipelines,
     ];
 
     /// `ui_loadpanel.c` status text.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Challenging => "Awaiting challenge...",
-            Self::ServerInfo => "Querying server info...",
-            Self::Connecting => "Awaiting connection...",
-            Self::Gamestate => "Awaiting gamestate...",
+            Self::Challenging => "Connecting to server...",
+            Self::ServerInfo => "Querying server...",
+            Self::Connecting => "Joining server...",
+            Self::Gamestate => "Receiving gamestate...",
             Self::Downloading => "Downloading files...",
             Self::Loading => "Loading map...",
+            Self::WarmingPipelines => "Preparing shaders & map chunks...",
         }
     }
 }
@@ -316,8 +320,13 @@ fn render_connecting_screen(
             ui.set_min_size(screen.size());
         });
 
-    let panel_w = (screen.width() - 48.0).clamp(480.0, 780.0);
-    egui::Window::new("CONNECTING")
+    let panel_w = (screen.width() - 64.0).clamp(380.0, 540.0);
+    let header_title = match state.stage {
+        Some(ConnectStage::Loading | ConnectStage::WarmingPipelines) => "LOADING MAP",
+        Some(ConnectStage::Downloading) => "DOWNLOADING",
+        _ => "CONNECTING",
+    };
+    egui::Window::new(header_title)
         .id(egui::Id::new("etgold_connecting_screen"))
         .title_bar(false)
         .frame(et_ingame_frame())
@@ -328,147 +337,132 @@ fn render_connecting_screen(
         .min_width(panel_w)
         .max_width(panel_w)
         .show(ctx, |ui| {
-            et_titlebar(ui, "CONNECTING", |ui| {
-                ui.label(
-                    egui::RichText::new(format!("{:.0}s", state.elapsed_secs))
-                        .monospace()
-                        .size(12.0)
-                        .color(egui_colors::ACCENT_GOLD),
-                );
-            });
-            ui.add_space(6.0);
-
-            et_subwindow(ui, "SERVER", |ui| {
-                if state.hostname.is_empty() {
+            et_titlebar(ui, header_title, |ui| {
+                if state.elapsed_secs >= 2.0 {
                     ui.label(
-                        egui::RichText::new(&state.server)
-                            .strong()
-                            .color(egui_colors::TEXT_PARCHMENT),
-                    );
-                } else {
-                    label_quake_colored(ui, &state.hostname);
-                    ui.label(
-                        egui::RichText::new(&state.server)
+                        egui::RichText::new(format!("{:.0}s", state.elapsed_secs))
                             .monospace()
                             .size(11.5)
                             .color(egui_colors::TEXT_MUTED),
                     );
                 }
-                if let Some(text) = pure_status_text(state.pure) {
-                    ui.label(egui::RichText::new(text).size(11.5).color(
-                        if state.pure == Some(true) {
-                            egui_colors::ACCENT_COMPATIBLE
-                        } else {
-                            egui_colors::TEXT_MUTED
-                        },
-                    ));
-                }
-                if !state.motd.trim().is_empty() {
-                    ui.add_space(2.0);
-                    label_quake_colored(ui, state.motd.trim());
-                }
             });
             ui.add_space(6.0);
 
-            ui.columns(2, |cols| {
-                // Left: ET:Legacy map levelshot preview box (aspect preserved).
-                let map_header = if state.map.is_empty() {
-                    "MAP PREVIEW".to_owned()
+            // Clean centered map preview + title when map info is available.
+            let preview_w = ui.available_width().max(220.0);
+            let preview_h = (preview_w * 0.48).clamp(150.0, 230.0);
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(preview_w, preview_h), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
+            if let Some((tex_id, nat_size)) = levelshot {
+                let dst = fit_rect_preserving_aspect(rect.shrink(1.0), nat_size);
+                ui.painter().image(
+                    tex_id,
+                    dst,
+                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
+            } else {
+                let placeholder = if !state.map_title.is_empty() {
+                    state.map_title.as_str()
+                } else if !state.map.is_empty() {
+                    state.map.as_str()
                 } else {
-                    format!("MAP — {}", state.map.to_ascii_uppercase())
+                    "CONNECTING"
                 };
-                et_subwindow(&mut cols[0], &map_header, |ui| {
-                    let preview_w = ui.available_width().max(180.0);
-                    let preview_h = (preview_w * 0.72).clamp(140.0, 240.0);
-                    let (rect, _) = ui.allocate_exact_size(
-                        egui::vec2(preview_w, preview_h),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter()
-                        .rect_filled(rect, egui::CornerRadius::ZERO, egui_colors::BG_DARK);
-                    if let Some((tex_id, nat_size)) = levelshot {
-                        let dst = fit_rect_preserving_aspect(rect.shrink(1.0), nat_size);
-                        ui.painter().image(
-                            tex_id,
-                            dst,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        );
-                    } else {
-                        let label = if state.map.is_empty() {
-                            "AWAITING MAP INFO"
-                        } else {
-                            state.map.as_str()
-                        };
-                        ui.painter().text(
-                            rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            label,
-                            egui::FontId::monospace(12.5),
-                            egui_colors::TEXT_MUTED,
-                        );
-                    }
-                    ui.painter().rect_stroke(
-                        rect,
-                        egui::CornerRadius::ZERO,
-                        egui::Stroke::new(1.0, egui_colors::ET_BORDER),
-                        egui::StrokeKind::Inside,
-                    );
-                    if !state.map_title.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(&state.map_title)
-                                .strong()
-                                .color(egui_colors::TEXT_PARCHMENT),
-                        );
-                    }
-                });
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    placeholder,
+                    egui::FontId::proportional(16.0),
+                    egui_colors::TEXT_MUTED,
+                );
+            }
+            ui.painter().rect_stroke(
+                rect,
+                egui::CornerRadius::ZERO,
+                egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+                egui::StrokeKind::Inside,
+            );
 
-                // Right: Connection stages + ET:Legacy loading progress bar + briefing.
-                et_subwindow(&mut cols[1], "LOADING STATUS", |ui| {
-                    for stage in ConnectStage::ALL {
-                        let (mark, color) = match state.stage {
-                            Some(cur) if cur == stage => ("▶", egui_colors::ACCENT_GOLD),
-                            Some(cur) if cur > stage => ("✔", egui_colors::ACCENT_COMPATIBLE),
-                            _ => ("·", egui_colors::TEXT_MUTED),
-                        };
-                        ui.label(
-                            egui::RichText::new(format!("{mark} {}", stage.label()))
-                                .monospace()
-                                .size(12.0)
-                                .color(color),
-                        );
-                    }
-                    ui.add_space(8.0);
-                    let frac = stage_progress(state.stage);
-                    let status_text = state.stage.map_or("Initializing...", ConnectStage::label);
-                    et_progress_bar(
-                        ui,
-                        frac,
-                        16.0,
-                        egui::RichText::new(format!("{} ({:.0}%)", status_text, frac * 100.0))
-                            .monospace()
-                            .size(10.5),
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let map_label = if !state.map_title.is_empty() {
+                    state.map_title.as_str()
+                } else if !state.map.is_empty() {
+                    state.map.as_str()
+                } else {
+                    ""
+                };
+                if !map_label.is_empty() {
+                    ui.label(
+                        egui::RichText::new(map_label)
+                            .size(14.0)
+                            .strong()
+                            .color(egui_colors::TEXT_PARCHMENT),
                     );
-                });
-
-                if !state.briefing.is_empty() {
-                    cols[1].add_space(6.0);
-                    et_subwindow(&mut cols[1], "BRIEFING", |ui| {
-                        egui::ScrollArea::vertical()
-                            .max_height(140.0)
-                            .show(ui, |ui| {
-                                label_quake_colored(ui, &state.briefing);
-                            });
-                    });
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if !state.hostname.is_empty() {
+                        label_quake_colored(ui, &state.hostname);
+                    } else if !state.server.is_empty() {
+                        ui.label(
+                            egui::RichText::new(&state.server)
+                                .monospace()
+                                .size(11.5)
+                                .color(egui_colors::TEXT_MUTED),
+                        );
+                    }
+                });
             });
 
-            ui.add_space(10.0);
-            ui.vertical_centered(|ui| {
-                if et_cancel_button(ui, "ABORT (ESC)", egui::vec2(160.0, 26.0)).clicked() {
-                    abort = true;
-                }
+            ui.add_space(6.0);
+            let frac = stage_progress(state.stage);
+            let status_text = state.stage.map_or("Connecting...", ConnectStage::label);
+            et_progress_bar(
+                ui,
+                frac,
+                18.0,
+                egui::RichText::new(format!("{}  ({:.0}%)", status_text, frac * 100.0))
+                    .monospace()
+                    .size(11.0),
+            );
+
+            // Show concise extra details only during active downloads or slow handshakes (#320).
+            let slow_handshake = state.elapsed_secs >= 6.0
+                && !matches!(
+                    state.stage,
+                    Some(ConnectStage::Loading | ConnectStage::WarmingPipelines)
+                );
+            if state.stage == Some(ConnectStage::Downloading) {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Fetching required server archives...")
+                        .size(11.5)
+                        .color(egui_colors::ACCENT_GOLD),
+                );
+            } else if slow_handshake && !state.server.is_empty() {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Waiting for server response from {}...",
+                        state.server
+                    ))
+                    .size(11.5)
+                    .color(egui_colors::TEXT_MUTED),
+                );
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                crate::ui::input_hints::render_input_hint(ui, "ESCAPE", "Cancel", 11.5);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if et_cancel_button(ui, "ABORT", egui::vec2(96.0, 22.0)).clicked() {
+                        abort = true;
+                    }
+                });
             });
         });
     abort
