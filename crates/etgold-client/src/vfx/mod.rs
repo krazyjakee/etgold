@@ -11,6 +11,7 @@ pub mod gore;
 pub mod lights;
 pub mod particles;
 pub mod smoke;
+pub mod soft_particles;
 pub mod weather;
 
 use std::sync::Arc;
@@ -232,6 +233,7 @@ impl Plugin for EtVfxPlugin {
         if !app.is_plugin_added::<HanabiPlugin>() {
             app.add_plugins(HanabiPlugin);
         }
+        app.add_plugins(soft_particles::SoftParticleDepthPlugin);
 
         app.init_resource::<VfxQuality>()
             .init_resource::<ParticleQualityBudget>()

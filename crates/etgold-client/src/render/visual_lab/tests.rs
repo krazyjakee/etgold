@@ -434,3 +434,209 @@ fn fallback_hemisphere_and_farbox_cubemaps_have_six_layers() {
     assert!(sky_tint.x > sky_tint.z);
     assert!(horizon_tint.x > 0.0);
 }
+
+#[test]
+fn frame_time_delta_measures_off_vs_on_and_skips_settle_hitches() {
+    let mut d = FrameTimeDelta::default();
+    d.reset();
+    // Settle frames after a reset are ignored, even huge hitches.
+    for _ in 0..FRAME_DELTA_SETTLE_FRAMES {
+        d.sample(500.0, false);
+    }
+    assert_eq!(d.baseline_samples, 0);
+    for _ in 0..FRAME_DELTA_MIN_SAMPLES {
+        d.sample(5.0, false);
+    }
+    assert!(d.has_baseline());
+    assert!(d.delta_ms().is_none());
+    assert!(d.summary(false).contains("turn the master switch on"));
+
+    // Toggle on: restart the active side, skip the compile hitch, then sample 7 ms frames.
+    d.restart_side(true);
+    d.sample(250.0, true);
+    for _ in 0..FRAME_DELTA_SETTLE_FRAMES + FRAME_DELTA_MIN_SAMPLES * 4 {
+        d.sample(7.0, true);
+    }
+    let delta = d.delta_ms().expect("both sides measured");
+    assert!((delta - 2.0).abs() < 0.05, "delta={delta}");
+    assert!((d.delta_percent().unwrap() - 40.0).abs() < 1.0);
+    assert!(d.summary(true).contains("+2.00 ms"));
+
+    // Garbage samples never poison the averages.
+    for bad in [f32::NAN, f32::INFINITY, -1.0, 0.0, 5000.0] {
+        d.sample(bad, true);
+    }
+    assert!(d.current_ms.is_finite() && d.baseline_ms.is_finite());
+
+    // Single-frame spikes are clamped to 4x the running average.
+    let before = d.current_ms;
+    d.sample(900.0, true);
+    assert!(
+        d.current_ms < before * 1.2,
+        "{} -> {}",
+        before,
+        d.current_ms
+    );
+}
+
+fn notes_inputs() -> FeatureNoteInputs {
+    FeatureNoteInputs {
+        preset: VisualPreset::Enhanced,
+        map_loaded: true,
+        directional_shadows: true,
+        ..Default::default()
+    }
+}
+
+fn all_on_config() -> VisualLabConfig {
+    VisualLabConfig {
+        enabled: true,
+        ibl: true,
+        dir_lightgrid: true,
+        volumetric_fog: true,
+        light_flicker: true,
+        dynamic_shadows: true,
+        micro_detail: true,
+        multi_scale_normals: true,
+        pom: true,
+        weather_surfaces: true,
+        foliage: true,
+        water_depth: true,
+        underwater_fx: true,
+        ssr: true,
+        aa_mode: VisualLabAaMode::Taa,
+        sharpen: 0.5,
+        patch_subdivisions: 2,
+        soft_particles: true,
+        combat_debris: true,
+        sky_atmosphere: true,
+        pbr_sidecars: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn feature_notes_cover_every_enabled_feature_and_report_bypasses() {
+    let cfg = all_on_config();
+    let eff = cfg.effective(VisualPreset::Enhanced, Some("custom"));
+    let notes = compute_feature_notes(&cfg, &eff, &notes_inputs());
+    // One note per toggleable feature: every r_exp* cvar except the master switch, the per-map
+    // opt-out and the three intensity/strength sliders.
+    let expected: Vec<&str> = VISUAL_LAB_CVARS
+        .iter()
+        .map(|&(n, _)| n)
+        .filter(|n| {
+            !matches!(
+                *n,
+                "r_expEnabled"
+                    | "r_expDisabledMaps"
+                    | "r_expIblIntensity"
+                    | "r_expVolumetricIntensity"
+                    | "r_expMicroDetailStrength"
+            )
+        })
+        .collect();
+    let got: Vec<&str> = notes.iter().map(|n| n.cvar).collect();
+    assert_eq!(got, expected);
+    assert!(notes.iter().all(|n| !n.note.is_empty()));
+
+    // Bare map (no sky, no sun, no lightgrid, no weather, no lights, no foliage, no patches).
+    let by = |cvar: &str| notes.iter().find(|n| n.cvar == cvar).unwrap().status;
+    assert_eq!(by("r_expVolumetricFog"), FeatureStatus::Bypassed);
+    assert_eq!(by("r_expSkyAtmosphere"), FeatureStatus::Bypassed);
+    assert_eq!(by("r_expDirLightgrid"), FeatureStatus::Bypassed);
+    assert_eq!(by("r_expWeatherSurfaces"), FeatureStatus::Idle);
+    assert_eq!(by("r_expLightFlicker"), FeatureStatus::Idle);
+    assert_eq!(by("r_expFoliage"), FeatureStatus::Idle);
+    assert_eq!(by("r_expPatchSubdivisions"), FeatureStatus::Idle);
+    assert_eq!(by("r_expUnderwaterFx"), FeatureStatus::Idle);
+    assert_eq!(by("r_expSsr"), FeatureStatus::Active);
+
+    // Rich map: sky + farbox + sun + lightgrid + rain ceiling + lights + foliage + patches.
+    let rich = FeatureNoteInputs {
+        has_sky_shader: true,
+        has_farbox: true,
+        has_sun: true,
+        has_lightgrid: true,
+        weather_kind: crate::vfx::WeatherKind::Rain,
+        sky_ceiling_valid: true,
+        ibl_mode: IblProbeMode::FarboxCubemap,
+        volumetric_active: true,
+        fire_lights: 3,
+        point_lights: 6,
+        shadow_casters: 2,
+        foliage_meshes: 4,
+        patch_count: 12,
+        patch_subdivisions_used: 6,
+        sidecar_hits: 2,
+        loaded_with: Some(ReloadOnlySnapshot::from_effective(&eff)),
+        ..notes_inputs()
+    };
+    let notes = compute_feature_notes(&cfg, &eff, &rich);
+    for n in &notes {
+        assert!(
+            matches!(n.status, FeatureStatus::Active | FeatureStatus::Idle),
+            "{n:?}"
+        );
+    }
+
+    // Reload-only features flag a pending reload when toggled after the map loaded.
+    let stale = FeatureNoteInputs {
+        loaded_with: Some(ReloadOnlySnapshot::default()),
+        ..rich
+    };
+    let notes = compute_feature_notes(&cfg, &eff, &stale);
+    for cvar in [
+        "r_expMultiScaleNormals",
+        "r_expPatchSubdivisions",
+        "r_expPbrSidecars",
+    ] {
+        let n = notes.iter().find(|n| n.cvar == cvar).unwrap();
+        assert_eq!(n.status, FeatureStatus::PendingReload, "{cvar}");
+    }
+
+    // Global bypasses: master off, Classic and per-map opt-out mark every feature Bypassed.
+    for (cfg, inputs) in [
+        (
+            VisualLabConfig {
+                enabled: false,
+                ..all_on_config()
+            },
+            rich,
+        ),
+        (
+            all_on_config(),
+            FeatureNoteInputs {
+                preset: VisualPreset::Classic,
+                ..rich
+            },
+        ),
+        (
+            all_on_config(),
+            FeatureNoteInputs {
+                map_opted_out: true,
+                ..rich
+            },
+        ),
+    ] {
+        let eff = cfg.effective(inputs.preset, Some("custom"));
+        let notes = compute_feature_notes(&cfg, &eff, &inputs);
+        assert_eq!(notes.len(), expected.len());
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.status == FeatureStatus::Bypassed && n.note.starts_with("Bypassed")),
+            "{notes:?}"
+        );
+    }
+
+    // Disabled features produce no notes at all.
+    let none = VisualLabConfig {
+        enabled: true,
+        ..Default::default()
+    };
+    assert!(
+        compute_feature_notes(&none, &none.effective(VisualPreset::Enhanced, None), &rich)
+            .is_empty()
+    );
+}

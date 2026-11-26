@@ -6,7 +6,7 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectSpawner, ExprWriter, Gradient,
+    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectSpawner, ExprWriter, Gradient,
     LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, RoundModifier,
     SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
     SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
@@ -28,9 +28,11 @@ use crate::vfx::lights::{
     SpawnCombatLightEvent,
 };
 use crate::vfx::smoke::{
-    ActiveSmokePlume, MAX_ACTIVE_SMOKE_PLUMES, SmokeFairnessSpec, build_burning_tank_smoke_effect,
-    build_covert_smoke_effect, smoke_fairness_spec, smoke_pvs_cluster, spawn_smoke_plume,
+    ActiveSmokePlume, MAX_ACTIVE_SMOKE_PLUMES, SmokeFairnessSpec,
+    build_burning_tank_smoke_effect_with_depth, build_covert_smoke_effect_with_depth,
+    smoke_fairness_spec, smoke_pvs_cluster, spawn_smoke_plume_with,
 };
+use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle, SoftParticleDepth};
 
 /// Global VFX fidelity tier controlling particle density, soft-fade blending,
 /// combat dynamic-light budgets, and weather density.
@@ -84,9 +86,9 @@ impl VfxQuality {
     #[must_use]
     pub const fn weather_particle_budget(self) -> usize {
         match self {
-            Self::Ultra => 900,
-            Self::Enhanced => 450,
-            Self::Classic => 160,
+            Self::Ultra => 2400,
+            Self::Enhanced => 1400,
+            Self::Classic => 400,
         }
     }
 
@@ -323,6 +325,13 @@ pub struct VfxEffectPresets {
     pub smoke_covert_enhanced: Handle<EffectAsset>,
     pub smoke_covert_classic: Handle<EffectAsset>,
     pub smoke_burning_tank: Handle<EffectAsset>,
+    /// `#200` depth-soft variants (scene-depth fade, used on every quality with
+    /// `r_expSoftParticles 1`).
+    pub explosion_fireball_soft_depth: Handle<EffectAsset>,
+    pub flamethrower_jet_soft_depth: Handle<EffectAsset>,
+    pub smoke_covert_enhanced_soft_depth: Handle<EffectAsset>,
+    pub smoke_covert_classic_soft_depth: Handle<EffectAsset>,
+    pub smoke_burning_tank_soft_depth: Handle<EffectAsset>,
     pub shell_casing_mesh: Handle<Mesh>,
     pub shell_casing_cylinder_mesh: Handle<Mesh>,
     pub shell_casing_material: Handle<StandardMaterial>,
@@ -356,6 +365,27 @@ pub struct UnderwaterBubble {
 }
 
 impl VfxEffectPresets {
+    /// Test helper: the `#200` depth-soft handles `(fireball, flamethrower, covert enhanced,
+    /// covert classic, burning tank)`.
+    #[cfg(test)]
+    fn clone_handles(
+        &self,
+    ) -> (
+        Handle<EffectAsset>,
+        Handle<EffectAsset>,
+        Handle<EffectAsset>,
+        Handle<EffectAsset>,
+        Handle<EffectAsset>,
+    ) {
+        (
+            self.explosion_fireball_soft_depth.clone(),
+            self.flamethrower_jet_soft_depth.clone(),
+            self.smoke_covert_enhanced_soft_depth.clone(),
+            self.smoke_covert_classic_soft_depth.clone(),
+            self.smoke_burning_tank_soft_depth.clone(),
+        )
+    }
+
     /// Selects the soft or classic hard-edge fireball preset according to `quality`.
     #[must_use]
     pub fn fireball_for(&self, quality: VfxQuality) -> Handle<EffectAsset> {
@@ -439,6 +469,25 @@ pub fn init_vfx_presets(
 ) {
     let explosion_fireball = effects.add(build_explosion_fireball_effect_with_soft(true));
     let explosion_fireball_classic = effects.add(build_explosion_fireball_effect_with_soft(false));
+    let explosion_fireball_soft_depth = effects.add(build_explosion_fireball_effect_variant(
+        true,
+        Some(SoftDepthParams::FIRE),
+    ));
+    let flamethrower_jet_soft_depth = effects.add(build_flamethrower_jet_effect_variant(
+        true,
+        Some(SoftDepthParams::FIRE),
+    ));
+    let smoke_covert_enhanced_soft_depth = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Enhanced,
+        Some(SoftDepthParams::COVERT_SMOKE),
+    ));
+    let smoke_covert_classic_soft_depth = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Classic,
+        Some(SoftDepthParams::COVERT_SMOKE),
+    ));
+    let smoke_burning_tank_soft_depth = effects.add(build_burning_tank_smoke_effect_with_depth(
+        Some(SoftDepthParams::FIRE),
+    ));
     let explosion_embers = effects.add(build_explosion_embers_effect());
     let muzzle_flash = effects.add(build_muzzle_flash_effect_with_soft(true));
     let muzzle_flash_classic = effects.add(build_muzzle_flash_effect_with_soft(false));
@@ -449,9 +498,15 @@ pub fn init_vfx_presets(
     let gib_burst_classic = effects.add(build_gib_burst_effect(false));
     let flamethrower_jet = effects.add(build_flamethrower_jet_effect_with_soft(true));
     let flamethrower_jet_classic = effects.add(build_flamethrower_jet_effect_with_soft(false));
-    let smoke_covert_enhanced = effects.add(build_covert_smoke_effect(VfxQuality::Enhanced));
-    let smoke_covert_classic = effects.add(build_covert_smoke_effect(VfxQuality::Classic));
-    let smoke_burning_tank = effects.add(build_burning_tank_smoke_effect());
+    let smoke_covert_enhanced = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Enhanced,
+        None,
+    ));
+    let smoke_covert_classic = effects.add(build_covert_smoke_effect_with_depth(
+        VfxQuality::Classic,
+        None,
+    ));
+    let smoke_burning_tank = effects.add(build_burning_tank_smoke_effect_with_depth(None));
 
     let shell_casing_mesh = meshes.add(Cuboid::new(0.8, 0.8, 2.2));
     let shell_casing_cylinder_mesh = meshes.add(Cylinder::new(0.36, 2.2));
@@ -510,6 +565,11 @@ pub fn init_vfx_presets(
         smoke_covert_enhanced,
         smoke_covert_classic,
         smoke_burning_tank,
+        explosion_fireball_soft_depth,
+        flamethrower_jet_soft_depth,
+        smoke_covert_enhanced_soft_depth,
+        smoke_covert_classic_soft_depth,
+        smoke_burning_tank_soft_depth,
         shell_casing_mesh,
         shell_casing_cylinder_mesh,
         shell_casing_material,
@@ -534,6 +594,15 @@ pub fn build_explosion_fireball_effect() -> EffectAsset {
 }
 
 fn build_explosion_fireball_effect_with_soft(soft: bool) -> EffectAsset {
+    build_explosion_fireball_effect_variant(soft, None)
+}
+
+/// Fireball burst; `depth` adds the `#200` scene-depth soft fade.
+#[must_use]
+pub fn build_explosion_fireball_effect_variant(
+    soft: bool,
+    depth: Option<SoftDepthParams>,
+) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(4.0, 3.2, 1.6, 1.0));
     color_gradient.add_key(0.22, Vec4::new(2.8, 1.1, 0.2, 0.95));
@@ -566,12 +635,14 @@ fn build_explosion_fireball_effect_with_soft(soft: bool) -> EffectAsset {
     let update_drag = LinearDragModifier::new(writer.lit(3.2).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 65.0, 0.0)).expr());
     let roundness = soft.then(|| writer.lit(1.0).expr());
+    let mut module = writer.finish();
+    let depth_fade = depth.map(|d| d.attach(&mut module, false));
 
-    let asset = EffectAsset::new(256, SpawnerSettings::once(72.0.into()), writer.finish())
-        .with_name(if soft {
-            "et_explosion_fireball"
-        } else {
-            "et_explosion_fireball_classic"
+    let asset = EffectAsset::new(256, SpawnerSettings::once(72.0.into()), module)
+        .with_name(match (soft, depth.is_some()) {
+            (_, true) => "et_explosion_fireball_soft_depth",
+            (true, false) => "et_explosion_fireball",
+            (false, false) => "et_explosion_fireball_classic",
         })
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Blend)
@@ -592,8 +663,13 @@ fn build_explosion_fireball_effect_with_soft(soft: bool) -> EffectAsset {
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition));
 
-    if let Some(roundness) = roundness {
+    let asset = if let Some(roundness) = roundness {
         asset.render(RoundModifier { roundness })
+    } else {
+        asset
+    };
+    if let Some(fade) = depth_fade {
+        asset.render(fade)
     } else {
         asset
     }
@@ -918,6 +994,15 @@ pub fn build_flamethrower_jet_effect() -> EffectAsset {
 }
 
 fn build_flamethrower_jet_effect_with_soft(soft: bool) -> EffectAsset {
+    build_flamethrower_jet_effect_variant(soft, None)
+}
+
+/// Flamethrower jet; `depth` adds the `#200` scene-depth soft fade (additive: colour fades).
+#[must_use]
+pub fn build_flamethrower_jet_effect_variant(
+    soft: bool,
+    depth: Option<SoftDepthParams>,
+) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(3.2, 2.4, 1.1, 0.95));
     color_gradient.add_key(0.3, Vec4::new(2.5, 0.95, 0.15, 0.85));
@@ -953,12 +1038,14 @@ fn build_flamethrower_jet_effect_with_soft(soft: bool) -> EffectAsset {
     let update_drag = LinearDragModifier::new(writer.lit(1.6).expr());
     let update_lift = AccelModifier::new(writer.lit(Vec3::new(0.0, 85.0, 0.0)).expr());
     let roundness = soft.then(|| writer.lit(1.0).expr());
+    let mut module = writer.finish();
+    let depth_fade = depth.map(|d| d.attach(&mut module, true));
 
-    let asset = EffectAsset::new(128, SpawnerSettings::once(22.0.into()), writer.finish())
-        .with_name(if soft {
-            "et_flamethrower_jet"
-        } else {
-            "et_flamethrower_jet_classic"
+    let asset = EffectAsset::new(128, SpawnerSettings::once(22.0.into()), module)
+        .with_name(match (soft, depth.is_some()) {
+            (_, true) => "et_flamethrower_jet_soft_depth",
+            (true, false) => "et_flamethrower_jet",
+            (false, false) => "et_flamethrower_jet_classic",
         })
         .with_simulation_space(SimulationSpace::Global)
         .with_alpha_mode(HanabiAlphaMode::Add)
@@ -979,8 +1066,13 @@ fn build_flamethrower_jet_effect_with_soft(soft: bool) -> EffectAsset {
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition));
 
-    if let Some(roundness) = roundness {
+    let asset = if let Some(roundness) = roundness {
         asset.render(RoundModifier { roundness })
+    } else {
+        asset
+    };
+    if let Some(fade) = depth_fade {
+        asset.render(fade)
     } else {
         asset
     }
@@ -1179,6 +1271,7 @@ fn track_capped(commands: &mut Commands, ring: &mut VfxEntityRing, entity: Entit
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_pooled_burst(
     commands: &mut Commands,
     pool: &mut BurstEffectPool,
@@ -1188,6 +1281,7 @@ fn emit_pooled_burst(
     >,
     archetype: BurstArchetype,
     handle: Handle<EffectAsset>,
+    material: Option<&EffectMaterial>,
     count: f32,
     transform: Transform,
 ) {
@@ -1198,15 +1292,16 @@ fn emit_pooled_burst(
         .or_insert_with(|| BurstRing::new(archetype.ring_capacity()));
 
     if ring.entities.len() < ring.capacity {
-        let entity = commands
-            .spawn((
-                ParticleEffect::new(handle),
-                EffectSpawner::new(&settings),
-                transform,
-                PooledBurstEffect,
-            ))
-            .id();
-        ring.entities.push(entity);
+        let mut ec = commands.spawn((
+            ParticleEffect::new(handle),
+            EffectSpawner::new(&settings),
+            transform,
+            PooledBurstEffect,
+        ));
+        if let Some(material) = material {
+            ec.insert((material.clone(), SoftDepthParticle));
+        }
+        ring.entities.push(ec.id());
         return;
     }
 
@@ -1216,6 +1311,16 @@ fn emit_pooled_burst(
     if let Ok((mut pe, mut spawner, mut tf)) = pooled.get_mut(entity) {
         if pe.handle != handle {
             pe.handle = handle;
+            // `#200`: depth-soft variants carry the scene-depth material, hard ones none.
+            if let Some(material) = material {
+                commands
+                    .entity(entity)
+                    .insert((material.clone(), SoftDepthParticle));
+            } else {
+                commands
+                    .entity(entity)
+                    .remove::<(EffectMaterial, SoftDepthParticle)>();
+            }
         }
         if spawner.settings != settings {
             spawner.settings = settings;
@@ -1225,15 +1330,16 @@ fn emit_pooled_burst(
         *tf = transform;
     } else {
         commands.entity(entity).try_despawn();
-        let fresh = commands
-            .spawn((
-                ParticleEffect::new(handle),
-                EffectSpawner::new(&settings),
-                transform,
-                PooledBurstEffect,
-            ))
-            .id();
-        ring.entities[slot] = fresh;
+        let mut ec = commands.spawn((
+            ParticleEffect::new(handle),
+            EffectSpawner::new(&settings),
+            transform,
+            PooledBurstEffect,
+        ));
+        if let Some(material) = material {
+            ec.insert((material.clone(), SoftDepthParticle));
+        }
+        ring.entities[slot] = ec.id();
     }
 }
 
@@ -1255,6 +1361,7 @@ pub fn handle_spawn_vfx_events(
     visual_lab: Option<Res<VisualLabConfig>>,
     render_settings: Option<Res<RenderSettings>>,
     loaded_map: Option<Res<LoadedMapAssets>>,
+    soft_depth: Option<Res<SoftParticleDepth>>,
     existing_debris: Query<Entity, With<ExpCombatDebris>>,
     mut pooled: Query<
         (&mut ParticleEffect, &mut EffectSpawner, &mut Transform),
@@ -1303,6 +1410,11 @@ pub fn handle_spawn_vfx_events(
     } else {
         *quality
     };
+    // `#200`: real scene-depth soft fading on every quality once the depth copy exists.
+    let depth_material = soft_depth
+        .as_deref()
+        .filter(|_| eff_vl.soft_particles)
+        .and_then(SoftParticleDepth::material);
     let mut debris_count = existing_debris.iter().count();
 
     for event in events.read() {
@@ -1315,7 +1427,12 @@ pub fn handle_spawn_vfx_events(
                     burst_pool,
                     &mut pooled,
                     BurstArchetype::ExplosionFireball,
-                    presets.fireball_for(eff_quality),
+                    if depth_material.is_some() {
+                        presets.explosion_fireball_soft_depth.clone()
+                    } else {
+                        presets.fireball_for(eff_quality)
+                    },
+                    depth_material.as_ref(),
                     fireball_count,
                     Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
                 );
@@ -1334,6 +1451,7 @@ pub fn handle_spawn_vfx_events(
                         &mut pooled,
                         BurstArchetype::ExplosionEmbers,
                         presets.explosion_embers.clone(),
+                        None,
                         ember_count,
                         Transform::from_translation(*pos).with_scale(Vec3::splat(scale)),
                     );
@@ -1361,6 +1479,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::MuzzleFlash,
                     presets.muzzle_flash_for(*quality),
+                    None,
                     flash_count,
                     Transform::from_translation(*pos).with_rotation(rot),
                 );
@@ -1391,6 +1510,7 @@ pub fn handle_spawn_vfx_events(
                         &mut pooled,
                         BurstArchetype::BloodPuff,
                         presets.blood_puff_for(*quality),
+                        None,
                         count,
                         Transform::from_translation(*pos).with_rotation(rot),
                     );
@@ -1408,6 +1528,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::ImpactSparks,
                     presets.impact_sparks.clone(),
+                    None,
                     count,
                     Transform::from_translation(*pos).with_rotation(rot),
                 );
@@ -1477,6 +1598,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::BloodPuff,
                     presets.blood_puff_for(*quality),
+                    None,
                     count,
                     Transform::from_translation(*pos)
                         .with_rotation(rot)
@@ -1497,6 +1619,7 @@ pub fn handle_spawn_vfx_events(
                     &mut pooled,
                     BurstArchetype::GibBurst,
                     presets.gib_burst_for(*quality),
+                    None,
                     count,
                     Transform::from_translation(*pos)
                         .with_rotation(rot)
@@ -1541,7 +1664,12 @@ pub fn handle_spawn_vfx_events(
                     burst_pool,
                     &mut pooled,
                     BurstArchetype::FlamethrowerJet,
-                    presets.flamethrower_for(*quality),
+                    if depth_material.is_some() {
+                        presets.flamethrower_jet_soft_depth.clone()
+                    } else {
+                        presets.flamethrower_for(*quality)
+                    },
+                    depth_material.as_ref(),
                     count,
                     Transform::from_translation(*pos).with_rotation(rot),
                 );
@@ -1598,7 +1726,7 @@ pub fn handle_spawn_vfx_events(
                 kind,
             } => {
                 let bsp = loaded_map.as_deref().and_then(|m| m.bsp.as_deref());
-                let plume = spawn_smoke_plume(
+                let plume = spawn_smoke_plume_with(
                     &mut commands,
                     presets,
                     *quality,
@@ -1607,6 +1735,7 @@ pub fn handle_spawn_vfx_events(
                     *duration_sec,
                     *kind,
                     smoke_pvs_cluster(bsp, *pos, *radius, *kind),
+                    depth_material.as_ref(),
                 );
                 track_capped(&mut commands, &mut rings.smoke_plumes, plume);
             }
@@ -2279,5 +2408,205 @@ mod tests {
             Vec3::new(1.0, 2.0, 3.0)
         );
         assert!(app.world().get::<Transform>(moving).unwrap().translation.z > 0.0);
+    }
+
+    /// `r_expEnabled 1` + the given Visual Lab toggles, optionally with the scene-depth copy.
+    fn enable_visual_lab(app: &mut App, soft: bool, debris: bool, depth_target: bool) {
+        app.insert_resource(VisualLabConfig {
+            enabled: true,
+            soft_particles: soft,
+            combat_debris: debris,
+            ..Default::default()
+        });
+        if depth_target {
+            app.insert_resource(SoftParticleDepth {
+                image: Some(Handle::default()),
+                size: UVec2::new(640, 480),
+            });
+        }
+    }
+
+    #[test]
+    fn soft_particles_use_depth_variants_on_every_quality_and_keep_smoke_fair() {
+        for quality in [VfxQuality::Classic, VfxQuality::Enhanced, VfxQuality::Ultra] {
+            let mut app = setup_vfx_test_app(quality, GoreSettings::default());
+            enable_visual_lab(&mut app, true, false, true);
+            {
+                let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+                msgs.write(SpawnVfxEvent::Explosion {
+                    pos: Vec3::ZERO,
+                    radius: 128.0,
+                    kind: ExplosionKind::Grenade,
+                });
+                msgs.write(SpawnVfxEvent::FlamethrowerJet {
+                    pos: Vec3::ZERO,
+                    dir: Vec3::Z,
+                });
+                msgs.write(SpawnVfxEvent::SmokePlume {
+                    pos: Vec3::new(500.0, 0.0, 0.0),
+                    radius: 0.0,
+                    duration_sec: 15.0,
+                    kind: SmokeKind::CovertSmoke,
+                });
+            }
+            app.update();
+            let presets = app.world().resource::<VfxEffectPresets>().clone_handles();
+            let mut q = app.world_mut().query::<(
+                &ParticleEffect,
+                Option<&EffectMaterial>,
+                Has<SoftDepthParticle>,
+            )>();
+            let effects: Vec<_> = q
+                .iter(app.world())
+                .map(|(pe, m, soft)| (pe.handle.clone(), m.is_some(), soft))
+                .collect();
+            for h in [
+                &presets.0, // fireball
+                &presets.1, // flamethrower
+            ] {
+                let (_, has_mat, soft) = effects
+                    .iter()
+                    .find(|(eh, _, _)| eh == h)
+                    .unwrap_or_else(|| panic!("{quality:?}: depth-soft burst missing"));
+                assert!(*has_mat && *soft);
+            }
+            let covert_soft = if quality.smoke_spec(SmokeKind::CovertSmoke).soft_edge_fade {
+                &presets.2
+            } else {
+                &presets.3
+            };
+            assert!(
+                effects.iter().any(|(h, m, s)| h == covert_soft && *m && *s),
+                "{quality:?}: covert smoke not depth-soft"
+            );
+            // Gameplay occlusion of the plume is identical to the stock (non-soft) spec.
+            let mut plumes = app.world_mut().query::<&ActiveSmokePlume>();
+            let plume = *plumes.single(app.world()).unwrap();
+            let spec = smoke_fairness_spec(quality, SmokeKind::CovertSmoke);
+            assert_eq!(plume.core_opacity, crate::vfx::COVERT_SMOKE_CORE_OPACITY);
+            assert_eq!(spec.core_opacity, crate::vfx::COVERT_SMOKE_CORE_OPACITY);
+            assert_eq!(
+                plume.occlusion_radius,
+                crate::vfx::COVERT_SMOKE_DEFAULT_RADIUS * spec.occlusion_radius_scale
+            );
+        }
+
+        // Feature on but no depth copy yet (no camera): the old hard/round presets are used.
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        enable_visual_lab(&mut app, true, false, false);
+        app.world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::Explosion {
+                pos: Vec3::ZERO,
+                radius: 128.0,
+                kind: ExplosionKind::Grenade,
+            });
+        app.update();
+        assert_eq!(count_with::<SoftDepthParticle>(&mut app), 0);
+        assert_eq!(count_with::<EffectMaterial>(&mut app), 0);
+    }
+
+    #[test]
+    fn pooled_bursts_drop_the_depth_material_when_soft_particles_turn_off() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        enable_visual_lab(&mut app, true, false, true);
+        let explode = |app: &mut App| {
+            let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+            for i in 0..BurstArchetype::ExplosionFireball.ring_capacity() {
+                msgs.write(SpawnVfxEvent::Explosion {
+                    pos: Vec3::new(i as f32, 0.0, 0.0),
+                    radius: 128.0,
+                    kind: ExplosionKind::Grenade,
+                });
+            }
+        };
+        explode(&mut app);
+        app.update();
+        let soft_count = count_with::<SoftDepthParticle>(&mut app);
+        assert!(soft_count > 0);
+
+        app.world_mut()
+            .resource_mut::<VisualLabConfig>()
+            .soft_particles = false;
+        explode(&mut app);
+        app.update();
+        app.update();
+        let fireball = app
+            .world()
+            .resource::<VfxEffectPresets>()
+            .explosion_fireball
+            .clone();
+        let mut q = app
+            .world_mut()
+            .query_filtered::<(&ParticleEffect, Option<&EffectMaterial>), With<PooledBurstEffect>>(
+            );
+        for (pe, mat) in q.iter(app.world()) {
+            if pe.handle == fireball {
+                assert!(mat.is_none(), "recycled hard burst kept the depth material");
+            }
+        }
+        assert_eq!(count_with::<SoftDepthParticle>(&mut app), 0);
+    }
+
+    #[test]
+    fn combat_debris_pool_is_capped_and_unknown_surfaces_fall_back_to_neutral_chips() {
+        let mut app = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        enable_visual_lab(&mut app, false, true, false);
+        for frame in 0..4 {
+            {
+                let mut msgs = app.world_mut().resource_mut::<Messages<SpawnVfxEvent>>();
+                for i in 0..40 {
+                    msgs.write(SpawnVfxEvent::ImpactSparks {
+                        pos: Vec3::new((frame * 40 + i) as f32, 0.0, 0.0),
+                        normal: Vec3::Y,
+                        surface: ImpactSurface::Stone,
+                    });
+                    msgs.write(SpawnVfxEvent::ShellCasing {
+                        pos: Vec3::new(i as f32, 5.0, 0.0),
+                        vel: Vec3::Y,
+                    });
+                }
+            }
+            app.update();
+            assert!(
+                count_with::<ExpCombatDebris>(&mut app) <= MAX_EXP_COMBAT_DEBRIS,
+                "frame {frame}: debris pool exceeded its cap"
+            );
+            assert!(
+                count_with::<ShellCasingPhysics>(&mut app)
+                    <= MAX_EXP_COMBAT_DEBRIS + MAX_SHELL_CASINGS
+            );
+        }
+        assert_eq!(
+            count_with::<ExpCombatDebris>(&mut app),
+            MAX_EXP_COMBAT_DEBRIS
+        );
+
+        // Custom brushes without SURF_*STEPS map to stone: neutral stone chips (never wood /
+        // snow), using the shared stone debris material.
+        let surface = crate::bridge::net_loop::impact_surface_from_flags(0);
+        assert_eq!(surface, ImpactSurface::Stone);
+        let mut fresh = setup_vfx_test_app(VfxQuality::Enhanced, GoreSettings::default());
+        enable_visual_lab(&mut fresh, false, true, false);
+        fresh
+            .world_mut()
+            .resource_mut::<Messages<SpawnVfxEvent>>()
+            .write(SpawnVfxEvent::ImpactSparks {
+                pos: Vec3::ZERO,
+                normal: Vec3::Y,
+                surface,
+            });
+        fresh.update();
+        let stone = fresh
+            .world()
+            .resource::<VfxEffectPresets>()
+            .debris_stone_material
+            .clone();
+        let mut q = fresh
+            .world_mut()
+            .query_filtered::<&MeshMaterial3d<StandardMaterial>, With<ExpCombatDebris>>();
+        let mats: Vec<_> = q.iter(fresh.world()).map(|m| m.0.clone()).collect();
+        assert!(!mats.is_empty());
+        assert!(mats.iter().all(|m| *m == stone));
     }
 }

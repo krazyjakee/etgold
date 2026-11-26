@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 use bevy_hanabi::{
     AccelModifier, AlphaMode as HanabiAlphaMode, Attribute, ColorBlendMask, ColorBlendMode,
-    ColorOverLifetimeModifier, EffectAsset, EffectSpawner, ExprWriter, Gradient,
+    ColorOverLifetimeModifier, EffectAsset, EffectMaterial, EffectSpawner, ExprWriter, Gradient,
     LinearDragModifier, OrientMode, OrientModifier, ParticleEffect, RoundModifier,
     SetAttributeModifier, SetPositionSphereModifier, SetVelocitySphereModifier, ShapeDimension,
     SimulationCondition, SimulationSpace, SizeOverLifetimeModifier, SpawnerSettings,
@@ -15,6 +15,7 @@ use crate::render::bsp_loader::PvsCluster;
 use crate::render::coords::bevy_to_et_pos;
 use crate::render::occlusion::WorldViewOcclusion;
 use crate::vfx::particles::{SmokeKind, VfxEffectPresets, VfxQuality};
+use crate::vfx::soft_particles::{SoftDepthParams, SoftDepthParticle};
 
 /// Concurrent smoke plume cap; spawning past it evicts the oldest plume (ET:Legacy bounds smoke
 /// with a fixed `MAX_SMOKESPRITES = 512` sprite pool) (#215).
@@ -179,6 +180,17 @@ pub fn smoke_occludes_sightline<'a>(
 /// while preserving [`COVERT_SMOKE_CORE_OPACITY`] and [`COVERT_SMOKE_RADIUS_RATIO`].
 #[must_use]
 pub fn build_covert_smoke_effect(quality: VfxQuality) -> EffectAsset {
+    build_covert_smoke_effect_with_depth(quality, None)
+}
+
+/// [`build_covert_smoke_effect`], optionally with the `#200` scene-depth soft fade. The colour /
+/// size gradients, spawn rate and capacity are shared, so [`COVERT_SMOKE_CORE_OPACITY`] holds for
+/// both variants; the depth fade is floored (see [`SoftDepthParams::COVERT_SMOKE`]).
+#[must_use]
+pub fn build_covert_smoke_effect_with_depth(
+    quality: VfxQuality,
+    depth: Option<SoftDepthParams>,
+) -> EffectAsset {
     let spec = smoke_fairness_spec(quality, SmokeKind::CovertSmoke);
     let peak_alpha = spec.core_opacity;
 
@@ -219,46 +231,56 @@ pub fn build_covert_smoke_effect(quality: VfxQuality) -> EffectAsset {
     let update_drag = LinearDragModifier::new(writer.lit(1.8).expr());
     let update_buoyancy = AccelModifier::new(writer.lit(Vec3::new(0.0, 12.0, 0.0)).expr());
     let roundness = writer.lit(1.0).expr();
+    let mut module = writer.finish();
+    let depth_fade = depth.map(|d| d.attach(&mut module, false));
 
-    let name = if spec.soft_edge_fade {
-        "et_covert_smoke_enhanced"
-    } else {
-        "et_covert_smoke_classic"
+    let name = match (spec.soft_edge_fade, depth.is_some()) {
+        (true, false) => "et_covert_smoke_enhanced",
+        (false, false) => "et_covert_smoke_classic",
+        (true, true) => "et_covert_smoke_enhanced_soft_depth",
+        (false, true) => "et_covert_smoke_classic_soft_depth",
     };
 
-    EffectAsset::new(
-        256,
-        SpawnerSettings::rate(spec.spawn_rate.into()),
-        writer.finish(),
-    )
-    .with_name(name)
-    .with_simulation_space(SimulationSpace::Global)
-    // Keep simulating while PVS-culled so a plume never "resumes" thinner when it re-enters
-    // view (smoke must occlude identically for every viewer).
-    .with_simulation_condition(SimulationCondition::Always)
-    .with_alpha_mode(HanabiAlphaMode::Blend)
-    .init(init_pos)
-    .init(init_vel)
-    .init(init_age)
-    .init(init_lifetime)
-    .update(update_drag)
-    .update(update_buoyancy)
-    .render(ColorOverLifetimeModifier {
-        gradient: color_gradient,
-        blend: ColorBlendMode::Overwrite,
-        mask: ColorBlendMask::RGBA,
-    })
-    .render(SizeOverLifetimeModifier {
-        gradient: size_gradient,
-        screen_space_size: false,
-    })
-    .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-    .render(RoundModifier { roundness })
+    let asset = EffectAsset::new(256, SpawnerSettings::rate(spec.spawn_rate.into()), module)
+        .with_name(name)
+        .with_simulation_space(SimulationSpace::Global)
+        // Keep simulating while PVS-culled so a plume never "resumes" thinner when it re-enters
+        // view (smoke must occlude identically for every viewer).
+        .with_simulation_condition(SimulationCondition::Always)
+        .with_alpha_mode(HanabiAlphaMode::Blend)
+        .init(init_pos)
+        .init(init_vel)
+        .init(init_age)
+        .init(init_lifetime)
+        .update(update_drag)
+        .update(update_buoyancy)
+        .render(ColorOverLifetimeModifier {
+            gradient: color_gradient,
+            blend: ColorBlendMode::Overwrite,
+            mask: ColorBlendMask::RGBA,
+        })
+        .render(SizeOverLifetimeModifier {
+            gradient: size_gradient,
+            screen_space_size: false,
+        })
+        .render(OrientModifier::new(OrientMode::FaceCameraPosition))
+        .render(RoundModifier { roundness });
+    if let Some(fade) = depth_fade {
+        asset.render(fade)
+    } else {
+        asset
+    }
 }
 
 /// Builds a dark billowing smoke column for damaged/destroyed tanks and objectives.
 #[must_use]
 pub fn build_burning_tank_smoke_effect() -> EffectAsset {
+    build_burning_tank_smoke_effect_with_depth(None)
+}
+
+/// [`build_burning_tank_smoke_effect`], optionally with the `#200` scene-depth soft fade.
+#[must_use]
+pub fn build_burning_tank_smoke_effect_with_depth(depth: Option<SoftDepthParams>) -> EffectAsset {
     let mut color_gradient = Gradient::new();
     color_gradient.add_key(0.0, Vec4::new(0.24, 0.16, 0.10, 0.0));
     color_gradient.add_key(0.15, Vec4::new(0.12, 0.11, 0.11, BURNING_TANK_CORE_OPACITY));
@@ -294,9 +316,15 @@ pub fn build_burning_tank_smoke_effect() -> EffectAsset {
     let update_drag = LinearDragModifier::new(writer.lit(0.45).expr());
     let update_wind = AccelModifier::new(writer.lit(Vec3::new(14.0, 18.0, 6.0)).expr());
     let roundness = writer.lit(1.0).expr();
+    let mut module = writer.finish();
+    let depth_fade = depth.map(|d| d.attach(&mut module, false));
 
-    EffectAsset::new(192, SpawnerSettings::rate(16.0.into()), writer.finish())
-        .with_name("et_burning_tank_smoke")
+    let asset = EffectAsset::new(192, SpawnerSettings::rate(16.0.into()), module)
+        .with_name(if depth_fade.is_some() {
+            "et_burning_tank_smoke_soft_depth"
+        } else {
+            "et_burning_tank_smoke"
+        })
         .with_simulation_space(SimulationSpace::Global)
         .with_simulation_condition(SimulationCondition::Always)
         .with_alpha_mode(HanabiAlphaMode::Blend)
@@ -316,7 +344,12 @@ pub fn build_burning_tank_smoke_effect() -> EffectAsset {
             screen_space_size: false,
         })
         .render(OrientModifier::new(OrientMode::FaceCameraPosition))
-        .render(RoundModifier { roundness })
+        .render(RoundModifier { roundness });
+    if let Some(fade) = depth_fade {
+        asset.render(fade)
+    } else {
+        asset
+    }
 }
 
 /// Conservative [`PvsCluster`] for a smoke plume: the clusters of its center and of probe points
@@ -373,6 +406,34 @@ pub fn spawn_smoke_plume(
     kind: SmokeKind,
     pvs: PvsCluster,
 ) -> Entity {
+    spawn_smoke_plume_with(
+        commands,
+        presets,
+        quality,
+        pos,
+        radius,
+        duration_sec,
+        kind,
+        pvs,
+        None,
+    )
+}
+
+/// [`spawn_smoke_plume`]; with `depth_material` (`#200` soft particles active) the plume uses the
+/// depth-soft variant of its preset. The [`ActiveSmokePlume`] occlusion radius / core opacity are
+/// identical either way.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_smoke_plume_with(
+    commands: &mut Commands,
+    presets: &VfxEffectPresets,
+    quality: VfxQuality,
+    pos: Vec3,
+    radius: f32,
+    duration_sec: f32,
+    kind: SmokeKind,
+    pvs: PvsCluster,
+    depth_material: Option<&EffectMaterial>,
+) -> Entity {
     let spec = smoke_fairness_spec(quality, kind);
     let base_radius = match kind {
         SmokeKind::CovertSmoke => COVERT_SMOKE_DEFAULT_RADIUS,
@@ -382,32 +443,33 @@ pub fn spawn_smoke_plume(
         if radius > 0.0 { radius } else { base_radius } * spec.occlusion_radius_scale;
     let scale = (effective_radius / base_radius).clamp(0.25, 4.0);
 
-    let handle = match kind {
-        SmokeKind::CovertSmoke => {
-            if spec.soft_edge_fade {
-                presets.smoke_covert_enhanced.clone()
-            } else {
-                presets.smoke_covert_classic.clone()
-            }
-        }
-        SmokeKind::BurningTank => presets.smoke_burning_tank.clone(),
+    let soft = depth_material.is_some();
+    let handle = match (kind, spec.soft_edge_fade, soft) {
+        (SmokeKind::CovertSmoke, true, false) => presets.smoke_covert_enhanced.clone(),
+        (SmokeKind::CovertSmoke, false, false) => presets.smoke_covert_classic.clone(),
+        (SmokeKind::CovertSmoke, true, true) => presets.smoke_covert_enhanced_soft_depth.clone(),
+        (SmokeKind::CovertSmoke, false, true) => presets.smoke_covert_classic_soft_depth.clone(),
+        (SmokeKind::BurningTank, _, false) => presets.smoke_burning_tank.clone(),
+        (SmokeKind::BurningTank, _, true) => presets.smoke_burning_tank_soft_depth.clone(),
     };
 
-    commands
-        .spawn((
-            ParticleEffect::new(handle),
-            Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
-            ActiveSmokePlume {
-                kind,
-                center: pos,
-                occlusion_radius: effective_radius,
-                core_opacity: spec.core_opacity,
-                elapsed_sec: 0.0,
-                duration_sec: duration_sec.max(0.1),
-            },
-            pvs,
-        ))
-        .id()
+    let mut ec = commands.spawn((
+        ParticleEffect::new(handle),
+        Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+        ActiveSmokePlume {
+            kind,
+            center: pos,
+            occlusion_radius: effective_radius,
+            core_opacity: spec.core_opacity,
+            elapsed_sec: 0.0,
+            duration_sec: duration_sec.max(0.1),
+        },
+        pvs,
+    ));
+    if let Some(material) = depth_material {
+        ec.insert((material.clone(), SoftDepthParticle));
+    }
+    ec.id()
 }
 
 /// Advances active smoke plume lifetimes, halts new particle emission during tail fade-out
@@ -580,5 +642,42 @@ mod tests {
             Some(&PvsCluster::single(-1)),
             "plumes without a BSP stay unconditionally PVS-visible"
         );
+    }
+
+    #[test]
+    fn covert_smoke_soft_depth_fade_keeps_sightline_blocking_opacity() {
+        use crate::vfx::soft_particles::{
+            COVERT_SMOKE_SOFT_FADE_DISTANCE, COVERT_SMOKE_SOFT_MIN_FADE, SoftDepthParams,
+            soft_depth_fade,
+        };
+        assert_eq!(
+            SoftDepthParams::COVERT_SMOKE.min_fade,
+            COVERT_SMOKE_SOFT_MIN_FADE
+        );
+        for quality in [VfxQuality::Ultra, VfxQuality::Enhanced, VfxQuality::Classic] {
+            let spec = smoke_fairness_spec(quality, SmokeKind::CovertSmoke);
+            // A faded puff never drops below the floor of its stock opacity...
+            let worst = spec.core_opacity
+                * soft_depth_fade(
+                    0.0,
+                    COVERT_SMOKE_SOFT_FADE_DISTANCE,
+                    COVERT_SMOKE_SOFT_MIN_FADE,
+                );
+            assert!(worst >= 0.5, "{quality:?}: faded puff alpha {worst}");
+            // ...and only puffs within the (short) fade distance of a surface are faded.
+            let spacing = spec.particle_size * 0.5;
+            assert!(COVERT_SMOKE_SOFT_FADE_DISTANCE < spacing * 0.5);
+
+            // Worst case: an enemy standing in the plume core. Puff layers between the viewer
+            // and the enemy (half the diameter), the layer touching the enemy faded to the floor.
+            let front = ((COVERT_SMOKE_DEFAULT_RADIUS / spacing).floor() as i32).max(1);
+            let stock_t = (1.0 - spec.core_opacity).powi(front);
+            let soft_t = (1.0 - worst) * (1.0 - spec.core_opacity).powi(front - 1);
+            assert!(
+                soft_t < 0.05,
+                "{quality:?}: enemy {soft_t} visible through soft smoke"
+            );
+            assert!(soft_t >= stock_t);
+        }
     }
 }

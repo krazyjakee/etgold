@@ -15,8 +15,8 @@ use crate::input::{
     PadKeyInput,
 };
 use crate::render::visual_lab::{
-    VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics, reset_all_visual_lab_cvars,
-    toggle_map_disabled_in_cvars,
+    FeatureStatus, VisualLabAaMode, VisualLabConfig, VisualLabDiagnostics,
+    reset_all_visual_lab_cvars, toggle_map_disabled_in_cvars,
 };
 use crate::render::{
     RenderAntiAliasing, RenderSettings, VisualPreset, write_preset_graphics_cvars,
@@ -184,6 +184,51 @@ impl SettingsTab {
             Self::Screenshots => "SYSTEM  >  SCREENSHOTS",
             Self::Console => "SYSTEM  >  CONSOLE",
             Self::ConfigImport => "IMPORT CONFIG",
+        }
+    }
+
+    /// Parses a CLI tab name (`--options-tab visual_lab`): the sidebar label or variant name,
+    /// case-insensitive, ignoring spaces, `-`, `_` and `/`.
+    #[must_use]
+    pub fn from_arg(raw: &str) -> Option<Self> {
+        let key: String = raw
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '-' | '_' | '/'))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let all = [
+            Self::Display,
+            Self::Graphics,
+            Self::VisualLab,
+            Self::Audio,
+            Self::Controls,
+            Self::Controller,
+            Self::Hud,
+            Self::Network,
+            Self::Game,
+            Self::Downloads,
+            Self::Screenshots,
+            Self::Console,
+            Self::ConfigImport,
+        ];
+        all.into_iter().find(|tab| {
+            let label: String = tab
+                .label()
+                .chars()
+                .filter(|c| !matches!(c, ' ' | '-' | '_' | '/' | '&'))
+                .collect::<String>()
+                .to_ascii_lowercase();
+            label == key || format!("{tab:?}").to_ascii_lowercase() == key
+        })
+    }
+
+    /// Opens this tab in `draft` (remembering it as the last System / Controls sub-page).
+    pub fn open_in(self, draft: &mut SettingsDraft) {
+        draft.active_tab = self;
+        match self.category() {
+            SettingsCategory::System => draft.last_system_tab = self,
+            SettingsCategory::Controls => draft.last_controls_tab = self,
+            _ => {}
         }
     }
 }
@@ -1195,6 +1240,16 @@ fn render_graphics_tab(
     }
 }
 
+/// Status colour of a Visual Lab per-feature diagnostics note (`#187`).
+fn feature_status_color(status: FeatureStatus) -> egui::Color32 {
+    match status {
+        FeatureStatus::Active => egui::Color32::from_rgb(120, 200, 110),
+        FeatureStatus::Bypassed => egui_colors::ACCENT_GOLD,
+        FeatureStatus::Idle => egui_colors::TEXT_MUTED,
+        FeatureStatus::PendingReload => egui::Color32::from_rgb(110, 170, 230),
+    }
+}
+
 fn render_visual_lab_tab(
     ui: &mut egui::Ui,
     cvars: &mut CvarRegistry,
@@ -1303,52 +1358,79 @@ fn render_visual_lab_tab(
                 );
                 ui.end_row();
 
+                ui.label("Visual Lab Frame-Time Delta");
+                ui.label(
+                    egui::RichText::new(diag.frame_delta.summary(diag.effective_active)).size(11.0),
+                );
+                ui.end_row();
+
                 ui.label("Detected Map Traits");
-                ui.label(format!(
-                    "Sky: {}  |  Sun: {}  |  Fog: {}  |  Lightgrid: {}  |  Weather: {:?}",
-                    if diag.has_sky_portal {
-                        "3D Portal"
-                    } else if diag.has_farbox {
-                        "Farbox"
-                    } else if diag.has_sky_shader {
-                        "Cloud/Shader"
-                    } else {
-                        "None"
-                    },
-                    if diag.has_sun { "q3map_sun" } else { "None" },
-                    if diag.has_fog { "Yes" } else { "No" },
-                    if diag.has_lightgrid { "Yes" } else { "Empty" },
-                    diag.weather_kind,
-                ));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Sky: {} | Sun: {} | Fog: {} | Lightgrid: {} | Weather: {:?}",
+                        if diag.has_sky_portal {
+                            "3D Portal"
+                        } else if diag.has_farbox {
+                            "Farbox"
+                        } else if diag.has_sky_shader {
+                            "Cloud/Shader"
+                        } else {
+                            "None"
+                        },
+                        if diag.has_sun { "q3map_sun" } else { "None" },
+                        if diag.has_fog { "Yes" } else { "No" },
+                        if diag.has_lightgrid { "Yes" } else { "Empty" },
+                        diag.weather_kind,
+                    ))
+                    .size(11.0),
+                );
                 ui.end_row();
 
                 ui.label("IBL / Patches / Sidecars");
-                ui.label(format!(
-                    "IBL: {}  |  Patches: {} (subdiv {})  |  Sidecars hit: {}",
-                    diag.ibl_mode.label(),
-                    diag.patch_count,
-                    diag.patch_subdivisions_used,
-                    diag.sidecar_hits,
-                ));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "IBL: {} | Patches: {} (subdiv {}) | Sidecars hit: {}",
+                        diag.ibl_mode.label(),
+                        diag.patch_count,
+                        diag.patch_subdivisions_used,
+                        diag.sidecar_hits,
+                    ))
+                    .size(11.0),
+                );
                 ui.end_row();
+            });
 
-                for (label, note) in [
-                    ("Volumetric Status", diag.volumetric_note.as_str()),
-                    ("SSR Status", diag.ssr_note.as_str()),
-                    ("Weather Surfaces", diag.weather_note.as_str()),
-                    ("Sky Atmosphere", diag.sky_atmosphere_note.as_str()),
-                ] {
-                    if !note.is_empty() {
-                        ui.label(label);
+        // Per-feature bypass / compatibility notes for every enabled feature (#187).
+        ui.add_space(4.0);
+        if diag.feature_notes.is_empty() {
+            ui.label(
+                egui::RichText::new("No experimental features enabled.")
+                    .size(11.0)
+                    .color(egui_colors::TEXT_MUTED),
+            );
+        } else {
+            egui::Grid::new("settings_vlab_feature_notes_grid")
+                .num_columns(3)
+                .spacing([12.0, 2.0])
+                .show(ui, |ui| {
+                    for note in &diag.feature_notes {
+                        ui.label(egui::RichText::new(note.label).size(11.0));
                         ui.label(
-                            egui::RichText::new(note)
+                            egui::RichText::new(note.status.label())
+                                .size(11.0)
+                                .strong()
+                                .color(feature_status_color(note.status)),
+                        );
+                        ui.label(
+                            egui::RichText::new(&note.note)
                                 .size(11.0)
                                 .color(egui_colors::TEXT_MUTED),
-                        );
+                        )
+                        .on_hover_text(note.cvar);
                         ui.end_row();
                     }
-                }
-            });
+                });
+        }
     });
 
     ui.add_space(6.0);

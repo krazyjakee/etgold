@@ -17,19 +17,19 @@ The **Visual Lab** (`Options -> SYSTEM -> Visual Lab`) provides strictly **opt-i
 | Issue | Cvar(s) | Default | Live? | Custom-Map Fallback |
 | :--- | :--- | :--- | :--- | :--- |
 | `#187` | `r_expEnabled`, `r_expDisabledMaps` | `0`, `""` | Yes | Master switch + per-map opt-out + live map diagnostics |
-| `#188` | `r_expIbl`, `r_expIblIntensity` | `0`, `0.75` | Yes | Farbox cubemap when present; fog/lightgrid hemisphere probe otherwise |
+| `#188` | `r_expIbl`, `r_expIblIntensity` | `0`, `0.75` | Yes | Farbox cubemap when present; fog/lightgrid hemisphere probe otherwise. Probe built lazily only while Visual Lab is on; attenuated per pixel by local baked light (dark interiors don't glow); `r_expIblIntensity` scales it |
 | `#189` | `r_expDirLightgrid` | `0` | Yes | Falls back to flat lightgrid tint on empty/corrupt lightgrids |
-| `#190` | `r_expVolumetricFog`, `r_expVolumetricIntensity` | `0`, `0.60` | Yes | Auto-bypasses without `q3map_sun` or CSM shadows; clamps on dense fog |
-| `#191` | `r_expLightFlicker`, `r_expDynamicShadows` | `0`, `0` | Yes | Only flickers fire/torch lights; hard cap `<= 2` shadow-casting point lights |
+| `#190` | `r_expVolumetricFog`, `r_expVolumetricIntensity` | `0`, `0.60` | Yes | Auto-bypasses without `q3map_sun` or CSM shadows; adds only the extinction the map's own fog lacks (delta with a 10% floor), so dense-fog maps aren't double-fogged |
+| `#191` | `r_expLightFlicker`, `r_expDynamicShadows` | `0`, `0` | Yes | Only flickers fire/torch lights; hard cap `<= 2` shadow-casting point lights, picked by PVS + distance, independent of sun shadows; muzzle flashes never cast shadows |
 | `#192` | `r_expMicroDetail`, `r_expMicroDetailStrength` | `0`, `0.45` | Yes | Distance-faded; skips decals, fullbright signs, water, glass & `>= 1024px` HD textures |
-| `#193` | `r_expMultiScaleNormals`, `r_expPom` | `0`, `0` | Reload / Live | Caps generation at `512px`; POM restricted to opaque static walls with grazing/distance fade |
+| `#193` | `r_expMultiScaleNormals`, `r_expPom` | `0`, `0` | Reload / Yes | Multi-scale normals: generated at map load, capped at `512px`. POM applies live: height maps generated lazily (4 per frame) only while POM is on; opaque static walls only, grazing/distance fade |
 | `#194` | `r_expWeatherSurfaces` | `0` | Yes | Inert unless active `Rain`/`Snow` weather & valid `SkyCeilingMap` |
-| `#195` | `r_expFoliage` | `0` | Yes | Strictly excludes opaque solid brushwork (even if named `grass`/`tree`) |
-| `#196` | `r_expWaterDepth`, `r_expUnderwaterFx` | `0`, `0` | Yes | Derives absorption tint from map `waterfogvars`; falls back without depth prepass |
+| `#195` | `r_expFoliage` | `0` | Yes | Strictly excludes opaque solid brushwork (even if named `grass`/`tree`); only rewrites batches visible last frame within `2048u` of a camera |
+| `#196` | `r_expWaterDepth`, `r_expUnderwaterFx` | `0`, `0` | Yes | Derives absorption tint from map `waterfogvars`; falls back without depth prepass; `r_waterQuality 0` disables depth water & caustics. Underwater lens ripple is a refraction post-process (`underwater_ripple.wgsl`), off at `r_waterQuality 0` / Classic / toggle off; underwater detection doesn't need `waterfogvars` |
 | `#197` | `r_expSsr` | `0` | Yes | Strict roughness cutoff keeps matte custom textures matte |
 | `#198` | `r_expAaMode`, `r_expSharpen` | `inherit`, `0.00` | Yes | Map-agnostic screen-space SMAA / TAA + CAS |
 | `#199` | `r_expPatchSubdivisions` | `0` | Reload | Visual-only (`ClipMap` untouched); adaptive cap at `250k` projected patch vertices |
-| `#200` | `r_expSoftParticles`, `r_expCombatDebris` | `0`, `0` | Yes | Preserves Covert Ops smoke occlusion invariants; hard pool cap (`<= 64` debris) |
+| `#200` | `r_expSoftParticles`, `r_expCombatDebris` | `0`, `0` | Yes | Soft particles: depth-blended on every VFX quality (depth copy pass + fade); Covert Ops smoke keeps `>= 60%` opacity. Debris: hard pool cap (`<= 64`) |
 | `#201` | `r_expSkyAtmosphere` | `0` | Yes | Skips `CS_SKYBOXORG` portals & `r_fastsky`; hides halo if no `q3map_sun` |
 | `#202` | `r_expPbrSidecars` | `0` | Reload | Cosmetic `_n`/`_r`/`_m`/`_h` only; never modifies `sv_pure 1` checksums |
 
@@ -39,3 +39,15 @@ Before graduating any feature out of Visual Lab into `Enhanced` or `Ultra`:
 1. **Stock + Custom Map Pass:** Verified across sunny outdoor (`oasis`), rainy/foggy (`radar`, `battery`), snowy/metallic (`fueldump`, `railgun`), indoor-only (`bremen`/`adlernest`), sky-portal, and synthetic edge-case BSP fixtures (`visual_lab_custom_maps.rs`).
 2. **Performance Budget:** Maintains `>= 144 FPS` (Enhanced) / P99 `< 7 ms` on target mid-range GPU.
 3. **Competitive Clarity:** Preserves enemy silhouettes, smoke screen occlusion parity, and `Classic` preset bit-for-bit isolation.
+
+## Live Diagnostics (`Options -> SYSTEM -> Visual Lab`)
+
+- **Map traits:** sky type (farbox / cloud-only / 3D portal / none), `q3map_sun`, fog, lightgrid, weather, IBL probe source, patch count + tessellation level, sidecar hits.
+- **Frame-time delta:** the panel measures the Visual Lab cost on the current map. The *Off* side is sampled while Visual Lab is effectively off (master switch `0`, Classic preset or per-map opt-out), the *On* side while it is active; the readout shows `Off X ms -> On Y ms = +D ms (+P%)`. Both sides reset on map / preset changes, the side being measured restarts whenever a feature changes, and the first 30 frames after any change are skipped so pipeline compilation hitches don't skew it. Flip the master switch off and on for ~1 s each to get a number.
+- **Per-feature notes:** every enabled feature reports `Active`, `Bypassed`, `Idle` or `Reload map`, with the reason / custom-map fallback (e.g. *Auto-bypassed: map has no q3map_sun*, *Fallback: empty lightgrid -> flat ambient tint*, *Idle: map has no Rain/Snow weather*, *Tessellated at map load: reload the map to apply*). Master switch off, Classic and `r_expDisabledMaps` mark every feature *Bypassed* with that reason.
+
+## Regression Matrix & Sign-Off
+
+- **Automated (`cargo test -p etgold-client --test visual_lab_custom_maps`):** clean-room synthetic IBSP + shader fixtures generated in-test (sunny farbox + sun + lightgrid + foliage + water + patches; no-sky indoor; dense `fogparms` + cloud-only sky; non-standard / degenerate shaders with a zero sun, zero-distance `fogvars`, broken deforms / tcMods, missing textures, a zero-area patch, 400+ patches, vertex-lit surfaces and no lightgrid; `props_skyportal`) are loaded through the real background map loader with **every** `r_exp*` flag on. The test asserts no panics, no NaN / inf in material params, sky uniforms, lights, fog, camera components and mesh attributes, and that the bypass rules fire (no sky -> hemisphere IBL fallback, no sun shafts, no sky atmosphere; portal -> no sky atmosphere; Classic / per-map opt-out -> every hook removed and every material flag cleared). It also checks that the archived cvars persist to `etconfig.cfg` and re-apply after a restart (isolated temp `fs_homepath`). With a local W:ET install (`$ETGOLD_ET_DIR` or `~/etlegacy`) the same pass runs on stock maps (`ETGOLD_VLAB_STOCK_MAPS`, default `oasis,radar`); it skips cleanly otherwise.
+- **Screenshots (`scripts/visual_ab/capture_visual_lab.sh [OUT_DIR]`, GPU + display required):** per-feature on/off pairs (Enhanced preset, isolated temp `fs_homepath`, deterministic `--cam-pos` / `--cam-look`) on oasis / goldrush / radar (rain) plus battery shoreline water / underwater and radar foliage views, a shared Visual-Lab-off baseline per view, procedural CC0 `*_n.png` sidecars for `r_expPbrSidecars`, per-feature contact sheets (`report/<feature>/contact_sheet.png`, rows: on | off | 4x diff heatmap), `summary.tsv` (max MAE per feature, *visible change* flag) and the Options -> Visual Lab screen at 1280x720 / 1920x1080 (`--screenshot-screen options --options-tab visual_lab`). Use `ETGOLD_AB_CARGO_PROFILE=--profile=dev` for a quicker build and `ETGOLD_VL_FEATURES="ibl ssr"` to limit the run.
+- Features whose effect needs motion or gameplay (flame flicker, soft particles, combat debris) or player / weapon models (directional lightgrid) show little or no difference in still map views; sign those off in-game.

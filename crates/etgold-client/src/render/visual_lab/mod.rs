@@ -36,10 +36,13 @@ pub use config::{
     register_visual_lab_cvars_system, reset_all_visual_lab_cvars, sync_visual_lab_cvars_system,
     toggle_map_disabled_in_cvars,
 };
-pub use diagnostics::{IblProbeMode, VisualLabDiagnostics, update_visual_lab_diagnostics_system};
+pub use diagnostics::{
+    FRAME_DELTA_MIN_SAMPLES, FRAME_DELTA_SETTLE_FRAMES, FeatureNoteInputs, FeatureStatus,
+    FrameTimeDelta, IblProbeMode, ReloadOnlySnapshot, VisualLabDiagnostics, VisualLabFeatureNote,
+    compute_feature_notes, update_visual_lab_diagnostics_system,
+};
 pub use foliage::{VisualLabFoliageSway, update_foliage_sway_system};
 pub use lights::{MAX_DYNAMIC_SHADOW_LIGHTS, update_visual_lab_lights_system};
 pub use materials::{
     VISUAL_LAB_SYNC_EXP_FLAGS, VisualLabMaterialSyncState, sync_visual_lab_materials_system,
 };
-pub use underwater::render_underwater_ripple_overlay_system;

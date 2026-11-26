@@ -1,11 +1,20 @@
-//! Visual Lab live custom-map diagnostics (`#187`) shown on the Visual Lab Options screen.
+//! Visual Lab live custom-map diagnostics (`#187`) shown on the Visual Lab Options screen:
+//! detected map traits, a measured before/after frame-time delta ([`FrameTimeDelta`]) and
+//! per-feature bypass / compatibility notes ([`VisualLabFeatureNote`]) for every `r_exp*` feature.
 
+use bevy::ecs::change_detection::Tick;
 use bevy::prelude::*;
 
-use super::{VisualLabConfig, VisualLabRuntimeAssets};
+use super::{
+    EffectiveVisualLab, MAX_ADAPTIVE_PATCH_VERTICES, MAX_DYNAMIC_SHADOW_LIGHTS, VisualLabAaMode,
+    VisualLabConfig, VisualLabFoliageSway, VisualLabRuntimeAssets,
+};
 use crate::render::bsp_loader::LoadedMapAssets;
-use crate::render::presets::RenderSettings;
+use crate::render::fog::GlobalFogState;
+use crate::render::lighting::MapPointLight;
+use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalState;
+use crate::vfx::particles::MAX_EXP_COMBAT_DEBRIS;
 use crate::vfx::{WeatherConfig, WeatherKind};
 
 /// Which IBL probe source was generated for the currently loaded map (`#188`).
@@ -26,6 +35,589 @@ impl IblProbeMode {
             Self::FallbackHemisphere => "Fallback Hemisphere Probe",
         }
     }
+}
+
+/// Frames skipped after Visual Lab state / map / preset changes before frame times are sampled
+/// again, so pipeline compilation and asset upload hitches don't pollute the delta (`#187`).
+pub const FRAME_DELTA_SETTLE_FRAMES: u32 = 30;
+/// Minimum samples per side before [`FrameTimeDelta`] reports a value.
+pub const FRAME_DELTA_MIN_SAMPLES: u32 = 30;
+/// Exponential moving-average weight of a new frame-time sample.
+const FRAME_DELTA_EMA_ALPHA: f32 = 0.05;
+
+/// Measured before/after frame-time delta (`#187`): `baseline` is sampled while Visual Lab is
+/// effectively off (master switch off, Classic preset or per-map opt-out), `current` while it is
+/// active. Both reset on map / preset changes so the comparison always refers to the same map
+/// and preset; spikes after toggles are skipped for [`FRAME_DELTA_SETTLE_FRAMES`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FrameTimeDelta {
+    /// Smoothed frame time (ms) with Visual Lab effectively off.
+    pub baseline_ms: f32,
+    /// Smoothed frame time (ms) with Visual Lab active.
+    pub current_ms: f32,
+    /// Samples accumulated into [`Self::baseline_ms`].
+    pub baseline_samples: u32,
+    /// Samples accumulated into [`Self::current_ms`].
+    pub current_samples: u32,
+    /// Frames still skipped before sampling resumes.
+    pub settle_frames: u32,
+}
+
+impl FrameTimeDelta {
+    /// Clears both sides (new map or preset).
+    pub fn reset(&mut self) {
+        *self = Self {
+            settle_frames: FRAME_DELTA_SETTLE_FRAMES,
+            ..Self::default()
+        };
+    }
+
+    /// Skips the next [`FRAME_DELTA_SETTLE_FRAMES`] samples and restarts the side that is about
+    /// to be measured (its settings changed), keeping the other side's measurement.
+    pub fn restart_side(&mut self, active: bool) {
+        self.settle_frames = FRAME_DELTA_SETTLE_FRAMES;
+        if active {
+            self.current_ms = 0.0;
+            self.current_samples = 0;
+        } else {
+            self.baseline_ms = 0.0;
+            self.baseline_samples = 0;
+        }
+    }
+
+    /// Accumulates one frame time (`dt_ms`) into the side selected by `active`. Non-finite,
+    /// non-positive and `>= 1 s` frames are ignored; single-frame spikes are clamped to 4x the
+    /// running average.
+    pub fn sample(&mut self, dt_ms: f32, active: bool) {
+        if !dt_ms.is_finite() || dt_ms <= 0.0 || dt_ms >= 1000.0 {
+            return;
+        }
+        if self.settle_frames > 0 {
+            self.settle_frames -= 1;
+            return;
+        }
+        let (avg, n) = if active {
+            (&mut self.current_ms, &mut self.current_samples)
+        } else {
+            (&mut self.baseline_ms, &mut self.baseline_samples)
+        };
+        if *n == 0 {
+            *avg = dt_ms;
+        } else {
+            let clamped = dt_ms.min(*avg * 4.0);
+            // Warm-up uses a cumulative mean so the first samples converge quickly.
+            let alpha = (1.0 / (*n as f32 + 1.0)).max(FRAME_DELTA_EMA_ALPHA);
+            *avg += (clamped - *avg) * alpha;
+        }
+        *n = n.saturating_add(1);
+    }
+
+    /// Whether the baseline side has enough samples.
+    #[must_use]
+    pub const fn has_baseline(&self) -> bool {
+        self.baseline_samples >= FRAME_DELTA_MIN_SAMPLES
+    }
+
+    /// Whether the active side has enough samples.
+    #[must_use]
+    pub const fn has_current(&self) -> bool {
+        self.current_samples >= FRAME_DELTA_MIN_SAMPLES
+    }
+
+    /// `current - baseline` in ms once both sides are measured.
+    #[must_use]
+    pub fn delta_ms(&self) -> Option<f32> {
+        (self.has_baseline() && self.has_current()).then_some(self.current_ms - self.baseline_ms)
+    }
+
+    /// Relative delta in percent of the baseline once both sides are measured.
+    #[must_use]
+    pub fn delta_percent(&self) -> Option<f32> {
+        let d = self.delta_ms()?;
+        (self.baseline_ms > 1e-3).then(|| d / self.baseline_ms * 100.0)
+    }
+
+    /// Human-readable readout for the Options screen.
+    #[must_use]
+    pub fn summary(&self, active: bool) -> String {
+        let fmt_side = |ms: f32, ok: bool| {
+            if ok {
+                format!("{ms:.2} ms")
+            } else {
+                "measuring...".to_owned()
+            }
+        };
+        match (self.delta_ms(), self.delta_percent()) {
+            (Some(d), pct) => format!(
+                "Off {:.2} ms -> On {:.2} ms = {d:+.2} ms ({})",
+                self.baseline_ms,
+                self.current_ms,
+                pct.map_or_else(|| "n/a".to_owned(), |p| format!("{p:+.0}%")),
+            ),
+            (None, _) if active && !self.has_baseline() => format!(
+                "On {}  |  baseline pending: turn the master switch off for ~1 s to sample",
+                fmt_side(self.current_ms, self.has_current()),
+            ),
+            (None, _) if !active && !self.has_current() => format!(
+                "Off {}  |  turn the master switch on to measure the Visual Lab cost",
+                fmt_side(self.baseline_ms, self.has_baseline()),
+            ),
+            (None, _) => format!(
+                "Off {}  |  On {}",
+                fmt_side(self.baseline_ms, self.has_baseline()),
+                fmt_side(self.current_ms, self.has_current()),
+            ),
+        }
+    }
+}
+
+/// Status of one Visual Lab feature on the current map (`#187`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureStatus {
+    /// Enabled and running on this map.
+    Active,
+    /// Enabled but automatically bypassed (master switch, Classic, opt-out or missing map data).
+    Bypassed,
+    /// Enabled and eligible, but nothing on this map currently triggers it.
+    Idle,
+    /// Enabled, but only takes effect after the map is reloaded.
+    PendingReload,
+}
+
+impl FeatureStatus {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "Active",
+            Self::Bypassed => "Bypassed",
+            Self::Idle => "Idle",
+            Self::PendingReload => "Reload map",
+        }
+    }
+}
+
+/// Bypass / compatibility note for one enabled Visual Lab feature (`#187`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisualLabFeatureNote {
+    /// Short feature name.
+    pub label: &'static str,
+    /// Controlling cvar.
+    pub cvar: &'static str,
+    pub status: FeatureStatus,
+    /// Why the feature is (not) active and what the custom-map fallback is.
+    pub note: String,
+}
+
+/// Effective values of reload-only features at the time the current map was loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReloadOnlySnapshot {
+    pub multi_scale_normals: bool,
+    pub patch_subdivisions: u8,
+    pub pbr_sidecars: bool,
+}
+
+impl ReloadOnlySnapshot {
+    #[must_use]
+    pub const fn from_effective(eff: &EffectiveVisualLab) -> Self {
+        Self {
+            multi_scale_normals: eff.multi_scale_normals,
+            patch_subdivisions: eff.patch_subdivisions,
+            pbr_sidecars: eff.pbr_sidecars,
+        }
+    }
+}
+
+/// Map traits and live counts the per-feature notes depend on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct FeatureNoteInputs {
+    pub preset: VisualPreset,
+    pub map_loaded: bool,
+    pub map_opted_out: bool,
+    pub has_sky_shader: bool,
+    pub has_farbox: bool,
+    pub has_sky_portal: bool,
+    pub has_sun: bool,
+    pub has_fog: bool,
+    pub has_water_fog: bool,
+    pub has_lightgrid: bool,
+    pub weather_kind: WeatherKind,
+    pub sky_ceiling_valid: bool,
+    pub patch_count: usize,
+    pub patch_subdivisions_used: usize,
+    pub ibl_mode: IblProbeMode,
+    pub volumetric_active: bool,
+    pub directional_shadows: bool,
+    pub msaa_on: bool,
+    pub underwater: bool,
+    pub fire_lights: usize,
+    pub point_lights: usize,
+    pub shadow_casters: usize,
+    pub foliage_meshes: usize,
+    pub sidecar_hits: usize,
+    pub loaded_with: Option<ReloadOnlySnapshot>,
+}
+
+/// Builds the per-feature bypass / compatibility notes for every enabled Visual Lab feature.
+#[must_use]
+pub fn compute_feature_notes(
+    cfg: &VisualLabConfig,
+    eff: &EffectiveVisualLab,
+    inp: &FeatureNoteInputs,
+) -> Vec<VisualLabFeatureNote> {
+    use FeatureStatus::{Active, Bypassed, Idle, PendingReload};
+
+    // Global bypass reason shared by every feature.
+    let global_bypass = if !cfg.enabled {
+        Some("master switch r_expEnabled is 0")
+    } else if inp.preset == VisualPreset::Classic {
+        Some("Classic preset keeps stock parity")
+    } else if inp.map_opted_out {
+        Some("map listed in r_expDisabledMaps")
+    } else {
+        None
+    };
+    let mut out = Vec::new();
+    let mut push = |enabled: bool,
+                    label: &'static str,
+                    cvar: &'static str,
+                    compute: &dyn Fn() -> (FeatureStatus, String)| {
+        if !enabled {
+            return;
+        }
+        let (status, note) = if let Some(reason) = global_bypass {
+            (Bypassed, format!("Bypassed: {reason}"))
+        } else if !inp.map_loaded {
+            (Idle, "Waiting for a map".to_owned())
+        } else {
+            compute()
+        };
+        out.push(VisualLabFeatureNote {
+            label,
+            cvar,
+            status,
+            note,
+        });
+    };
+    let reload = |now: bool, loaded: Option<bool>| loaded.is_some_and(|l| l != now);
+    let loaded = inp.loaded_with;
+
+    push(cfg.ibl, "Sky IBL", "r_expIbl", &|| match inp.ibl_mode {
+        IblProbeMode::FarboxCubemap => (
+            Active,
+            format!(
+                "Farbox cubemap from skyParms (intensity {:.2})",
+                eff.ibl_intensity
+            ),
+        ),
+        IblProbeMode::FallbackHemisphere if !inp.has_sky_shader => (
+            Active,
+            "Fallback: no sky shader -> fog/lightgrid hemisphere probe".to_owned(),
+        ),
+        IblProbeMode::FallbackHemisphere => (
+            Active,
+            "Fallback: no skyParms farbox -> fog/lightgrid hemisphere probe".to_owned(),
+        ),
+        IblProbeMode::Off => (Idle, "Probe not generated yet".to_owned()),
+    });
+    push(
+        cfg.dir_lightgrid,
+        "Directional Lightgrid",
+        "r_expDirLightgrid",
+        &|| {
+            if inp.has_lightgrid {
+                (Active, "Directional lightgrid shading on models".to_owned())
+            } else {
+                (
+                    Bypassed,
+                    "Fallback: empty lightgrid -> flat ambient tint".to_owned(),
+                )
+            }
+        },
+    );
+    push(
+        cfg.volumetric_fog,
+        "Volumetric Sun Shafts",
+        "r_expVolumetricFog",
+        &|| {
+            if !inp.has_sun {
+                (Bypassed, "Auto-bypassed: map has no q3map_sun".to_owned())
+            } else if !inp.directional_shadows {
+                (
+                    Bypassed,
+                    "Auto-bypassed: dynamic sun shadows are Off".to_owned(),
+                )
+            } else if inp.volumetric_active {
+                let fog = if inp.has_fog {
+                    " (adds only what the map fog lacks)"
+                } else {
+                    ""
+                };
+                (Active, format!("Sun shafts{fog}"))
+            } else {
+                (Idle, "Waiting for the map sun light".to_owned())
+            }
+        },
+    );
+    push(
+        cfg.light_flicker,
+        "Flame Flicker",
+        "r_expLightFlicker",
+        &|| {
+            if inp.fire_lights == 0 {
+                (Idle, "Idle: map has no fire/torch lights".to_owned())
+            } else {
+                (
+                    Active,
+                    format!("Flickering {} fire/torch light(s)", inp.fire_lights),
+                )
+            }
+        },
+    );
+    push(
+        cfg.dynamic_shadows,
+        "Budgeted Local Shadows",
+        "r_expDynamicShadows",
+        &|| {
+            if inp.point_lights == 0 {
+                (Idle, "Idle: map has no point lights".to_owned())
+            } else {
+                (
+                    Active,
+                    format!(
+                        "{} of {} point light(s) cast shadows (cap {MAX_DYNAMIC_SHADOW_LIGHTS})",
+                        inp.shadow_casters, inp.point_lights
+                    ),
+                )
+            }
+        },
+    );
+    push(
+        cfg.micro_detail,
+        "Micro-Detail",
+        "r_expMicroDetail",
+        &|| {
+            (
+                Active,
+                format!(
+                    "Strength {:.2}; skips decals, signs, water, glass & >=1024px textures",
+                    eff.micro_detail_strength
+                ),
+            )
+        },
+    );
+    push(
+        cfg.multi_scale_normals,
+        "Multi-Scale Normals",
+        "r_expMultiScaleNormals",
+        &|| {
+            if reload(
+                eff.multi_scale_normals,
+                loaded.map(|l| l.multi_scale_normals),
+            ) {
+                (
+                    PendingReload,
+                    "Generated at map load: reload the map to apply".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    "Generated at map load (inputs capped at 512px)".to_owned(),
+                )
+            }
+        },
+    );
+    push(cfg.pom, "Parallax Occlusion", "r_expPom", &|| {
+        (
+            Active,
+            "Live; height maps generated lazily; opaque static walls only, grazing/distance fade"
+                .to_owned(),
+        )
+    });
+    push(
+        cfg.weather_surfaces,
+        "Weather Wetness / Frost",
+        "r_expWeatherSurfaces",
+        &|| {
+            if inp.weather_kind == WeatherKind::None {
+                (Idle, "Idle: map has no Rain/Snow weather".to_owned())
+            } else if !inp.sky_ceiling_valid {
+                (
+                    Bypassed,
+                    "Auto-bypassed: SkyCeilingMap unavailable".to_owned(),
+                )
+            } else {
+                (Active, format!("{:?} surface modulation", inp.weather_kind))
+            }
+        },
+    );
+    push(cfg.foliage, "Foliage Sway", "r_expFoliage", &|| {
+        if inp.foliage_meshes == 0 {
+            (
+                Idle,
+                "Idle: no non-solid foliage/banner surfaces on this map".to_owned(),
+            )
+        } else {
+            let sun = if inp.has_sun {
+                ""
+            } else {
+                "; backlight uses default sun (no q3map_sun)"
+            };
+            (
+                Active,
+                format!("Swaying {} foliage mesh(es){sun}", inp.foliage_meshes),
+            )
+        }
+    });
+    push(
+        cfg.water_depth,
+        "Depth-Aware Water",
+        "r_expWaterDepth",
+        &|| {
+            if inp.has_water_fog {
+                (Active, "Absorption tint from map waterfogvars".to_owned())
+            } else {
+                (
+                    Active,
+                    "Default absorption tint (no waterfogvars)".to_owned(),
+                )
+            }
+        },
+    );
+    push(
+        cfg.underwater_fx,
+        "Underwater Caustics",
+        "r_expUnderwaterFx",
+        &|| {
+            if inp.underwater {
+                (Active, "Camera submerged: caustics + ripple".to_owned())
+            } else {
+                (Idle, "Idle: camera is not underwater".to_owned())
+            }
+        },
+    );
+    push(cfg.ssr, "Screen-Space Reflections", "r_expSsr", &|| {
+        let msaa = if inp.msaa_on {
+            "; MSAA switched to post-process AA"
+        } else {
+            ""
+        };
+        (
+            Active,
+            format!("Smooth water/ice/metal/wet only (roughness cutoff){msaa}"),
+        )
+    });
+    push(
+        cfg.aa_mode != VisualLabAaMode::Inherit,
+        "Experimental AA",
+        "r_expAaMode",
+        &|| {
+            let msaa = if inp.msaa_on {
+                " (MSAA forced Off)"
+            } else {
+                ""
+            };
+            (Active, format!("{}{msaa}", eff.aa_mode.label()))
+        },
+    );
+    push(
+        cfg.sharpen > 0.001,
+        "CAS Sharpening",
+        "r_expSharpen",
+        &|| (Active, format!("Strength {:.2}", eff.sharpen)),
+    );
+    push(
+        cfg.patch_subdivisions > 0,
+        "Patch Tessellation",
+        "r_expPatchSubdivisions",
+        &|| {
+            if reload(
+                eff.patch_subdivisions > 0,
+                loaded.map(|l| l.patch_subdivisions > 0),
+            ) || loaded.is_some_and(|l| l.patch_subdivisions != eff.patch_subdivisions)
+            {
+                (
+                    PendingReload,
+                    "Tessellated at map load: reload the map to apply".to_owned(),
+                )
+            } else if inp.patch_count == 0 {
+                (Idle, "Idle: map has no curved patches".to_owned())
+            } else {
+                (
+                    Active,
+                    format!(
+                        "{} patches at subdiv {} (capped at {MAX_ADAPTIVE_PATCH_VERTICES} verts)",
+                        inp.patch_count, inp.patch_subdivisions_used
+                    ),
+                )
+            }
+        },
+    );
+    push(
+        cfg.soft_particles,
+        "Soft Particles",
+        "r_expSoftParticles",
+        &|| {
+            (
+                Active,
+                "Depth-blended smoke/fire/explosions; Covert Ops smoke keeps >=60% opacity"
+                    .to_owned(),
+            )
+        },
+    );
+    push(
+        cfg.combat_debris,
+        "Brass & Impact Debris",
+        "r_expCombatDebris",
+        &|| {
+            (
+                Active,
+                format!("Spawns on combat events (pool cap {MAX_EXP_COMBAT_DEBRIS})"),
+            )
+        },
+    );
+    push(
+        cfg.sky_atmosphere,
+        "Sky Atmosphere",
+        "r_expSkyAtmosphere",
+        &|| {
+            if !inp.has_sky_shader {
+                (
+                    Bypassed,
+                    "Auto-bypassed: map has no sky surfaces".to_owned(),
+                )
+            } else if inp.has_sky_portal {
+                (Bypassed, "Auto-bypassed: 3D sky portal active".to_owned())
+            } else if !inp.has_sun {
+                (Active, "Horizon blend only (no q3map_sun halo)".to_owned())
+            } else {
+                (Active, "Horizon blend + sun halo".to_owned())
+            }
+        },
+    );
+    push(
+        cfg.pbr_sidecars,
+        "PBR Sidecars",
+        "r_expPbrSidecars",
+        &|| {
+            if reload(eff.pbr_sidecars, loaded.map(|l| l.pbr_sidecars)) {
+                (
+                    PendingReload,
+                    "Resolved at map load: reload the map to apply".to_owned(),
+                )
+            } else if inp.sidecar_hits == 0 {
+                (
+                    Idle,
+                    "Idle: no matching *_n/*_r/*_m/*_h sidecars installed".to_owned(),
+                )
+            } else {
+                (
+                    Active,
+                    format!("{} cosmetic sidecar map(s) loaded", inp.sidecar_hits),
+                )
+            }
+        },
+    );
+    out
 }
 
 /// Live custom-map capability & auto-bypass diagnostics displayed in the Visual Lab UI (`#187`).
@@ -53,10 +645,37 @@ pub struct VisualLabDiagnostics {
     pub sidecar_hits: usize,
     pub smoothed_fps: f32,
     pub frame_time_ms: f32,
+    /// Whether Visual Lab is effectively active this frame (after all bypass rules).
+    pub effective_active: bool,
+    /// Measured frame-time delta between Visual Lab off and on on the current map.
+    pub frame_delta: FrameTimeDelta,
+    /// Per-feature bypass / compatibility notes for every enabled feature.
+    pub feature_notes: Vec<VisualLabFeatureNote>,
 }
 
-/// Updates smoothed FPS / frame-time and live bypass notes for the Visual Lab Options screen (`#187`).
-#[allow(clippy::too_many_arguments)]
+impl VisualLabDiagnostics {
+    /// Note for the feature controlled by `cvar`, if it is enabled.
+    #[must_use]
+    pub fn feature_note(&self, cvar: &str) -> Option<&VisualLabFeatureNote> {
+        self.feature_notes
+            .iter()
+            .find(|n| n.cvar.eq_ignore_ascii_case(cvar))
+    }
+}
+
+/// Change-tracking state of [`update_visual_lab_diagnostics_system`].
+#[derive(Default)]
+pub struct DiagnosticsTracker {
+    last_map: Option<usize>,
+    last_preset: Option<VisualPreset>,
+    last_eff: Option<EffectiveVisualLab>,
+    loaded_with: Option<ReloadOnlySnapshot>,
+    last_inputs: Option<(FeatureNoteInputs, Tick)>,
+}
+
+/// Updates smoothed FPS / frame-time, the measured Visual Lab frame-time delta, and live
+/// per-feature bypass notes for the Visual Lab Options screen (`#187`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn update_visual_lab_diagnostics_system(
     time: Res<Time>,
     config: Res<VisualLabConfig>,
@@ -65,7 +684,11 @@ pub fn update_visual_lab_diagnostics_system(
     weather: Option<Res<WeatherConfig>>,
     portal_state: Res<SkyPortalState>,
     runtime: Res<VisualLabRuntimeAssets>,
+    fog_state: Option<Res<GlobalFogState>>,
+    point_lights: Query<(&MapPointLight, &PointLight)>,
+    foliage: Query<(), With<VisualLabFoliageSway>>,
     mut diag: ResMut<VisualLabDiagnostics>,
+    mut tracker: Local<DiagnosticsTracker>,
 ) {
     let dt = time.delta_secs();
     if dt > 1e-5 && dt < 1.0 {
@@ -81,29 +704,91 @@ pub fn update_visual_lab_diagnostics_system(
     }
 
     let eff = config.effective(settings.preset, loaded_map.map_name.as_deref());
+    diag.effective_active = eff.active;
+
+    // Frame-time delta: reset per map / preset, restart the measured side on any change.
+    let map_ptr = loaded_map
+        .bsp
+        .as_ref()
+        .map(|b| std::sync::Arc::as_ptr(b) as usize);
+    if tracker.last_map != map_ptr || tracker.last_preset != Some(settings.preset) {
+        if tracker.last_map != map_ptr {
+            tracker.loaded_with = map_ptr.map(|_| ReloadOnlySnapshot::from_effective(&eff));
+        }
+        tracker.last_map = map_ptr;
+        tracker.last_preset = Some(settings.preset);
+        tracker.last_eff = Some(eff);
+        diag.frame_delta.reset();
+    } else if tracker.last_eff != Some(eff) {
+        tracker.last_eff = Some(eff);
+        diag.frame_delta.restart_side(eff.active);
+    }
+    if map_ptr.is_some() {
+        diag.frame_delta.sample(dt * 1000.0, eff.active);
+    }
+
     let w_kind = weather.as_ref().map_or(WeatherKind::None, |w| w.kind);
-    diag.weather_kind = w_kind;
+    let has_sky_portal = portal_state.effective().is_some();
+    if diag.weather_kind != w_kind {
+        diag.weather_kind = w_kind;
+    }
     diag.sky_ceiling_valid = runtime.ceiling_valid;
-    diag.has_sky_portal = portal_state.effective().is_some();
+    diag.has_sky_portal = has_sky_portal;
     diag.sidecar_hits = runtime.sidecar_hits;
 
-    diag.weather_note = if !eff.weather_surfaces {
-        String::new()
-    } else if w_kind == WeatherKind::None {
-        "Idle: current map has no Rain/Snow weather".to_owned()
-    } else if !runtime.ceiling_valid {
-        "Auto-bypassed: SkyCeilingMap unavailable".to_owned()
-    } else {
-        format!("Active ({w_kind:?} surface modulation)")
+    let profile = settings.profile();
+    let mut fire_lights = 0;
+    let mut shadow_casters = 0;
+    let mut n_point = 0;
+    for (map_light, light) in &point_lights {
+        n_point += 1;
+        fire_lights += usize::from(map_light.is_fire);
+        shadow_casters += usize::from(light.shadow_maps_enabled);
+    }
+    let inputs = FeatureNoteInputs {
+        preset: settings.preset,
+        map_loaded: map_ptr.is_some(),
+        map_opted_out: config.is_map_disabled(loaded_map.map_name.as_deref()),
+        has_sky_shader: diag.has_sky_shader,
+        has_farbox: diag.has_farbox,
+        has_sky_portal,
+        has_sun: diag.has_sun,
+        has_fog: diag.has_fog,
+        has_water_fog: diag.has_water_fog,
+        has_lightgrid: diag.has_lightgrid,
+        weather_kind: w_kind,
+        sky_ceiling_valid: runtime.ceiling_valid,
+        patch_count: diag.patch_count,
+        patch_subdivisions_used: diag.patch_subdivisions_used,
+        ibl_mode: if eff.ibl {
+            runtime.ibl_mode
+        } else {
+            IblProbeMode::Off
+        },
+        volumetric_active: diag.volumetric_active,
+        directional_shadows: profile.directional_shadows,
+        msaa_on: profile.msaa != Msaa::Off,
+        underwater: fog_state.as_ref().is_some_and(|f| f.underwater),
+        fire_lights,
+        point_lights: n_point,
+        shadow_casters,
+        foliage_meshes: foliage.iter().count(),
+        sidecar_hits: runtime.sidecar_hits,
+        loaded_with: tracker.loaded_with,
     };
-
-    diag.sky_atmosphere_note = if !eff.sky_atmosphere {
-        String::new()
-    } else if diag.has_sky_portal {
-        "Auto-bypassed: 3D sky portal active".to_owned()
-    } else if !diag.has_sun {
-        "Horizon blend only (no q3map_sun halo)".to_owned()
-    } else {
-        "Active (horizon + sun halo)".to_owned()
-    };
+    let key = (inputs, config.last_changed());
+    if tracker.last_inputs != Some(key) {
+        tracker.last_inputs = Some(key);
+        diag.feature_notes = compute_feature_notes(&config, &eff, &inputs);
+        diag.weather_note = diag
+            .feature_note("r_expWeatherSurfaces")
+            .filter(|_| eff.weather_surfaces)
+            .map(|n| n.note.clone())
+            .unwrap_or_default();
+        diag.sky_atmosphere_note = diag
+            .feature_note("r_expSkyAtmosphere")
+            .filter(|_| eff.sky_atmosphere)
+            .map(|n| n.note.clone())
+            .unwrap_or_default();
+    }
 }

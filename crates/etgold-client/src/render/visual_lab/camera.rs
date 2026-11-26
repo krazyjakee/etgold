@@ -17,7 +17,7 @@ use super::{
     VisualLabRuntimeAssets,
 };
 use crate::render::bsp_loader::LoadedMapAssets;
-use crate::render::fog::GlobalFogState;
+use crate::render::fog::{FogSpec, GlobalFogState};
 use crate::render::lighting::{MapEntity, MapSunLight};
 use crate::render::presets::{RenderSettings, VisualPreset};
 use crate::render::sky::SkyPortalCamera;
@@ -25,6 +25,30 @@ use crate::render::sky::SkyPortalCamera;
 /// Marker for the Visual Lab volumetric fog volume entity (`#190`).
 #[derive(Component, Debug, Clone, Copy)]
 pub struct VisualLabFogVolume;
+
+/// Target extinction (per Quake unit) of the volumetric sun-shaft medium at
+/// `r_expVolumetricIntensity 1` (`#190`): ~8% attenuation over a 32-unit doorway, ~60% over a
+/// 384-unit courtyard.
+pub const VOLUMETRIC_TARGET_DENSITY: f32 = 0.0025;
+
+/// Fraction of the target density always kept so shafts stay faintly visible on foggy maps.
+pub const VOLUMETRIC_MIN_FRACTION: f32 = 0.1;
+
+/// Volumetric `FogVolume::density_factor` for `intensity` given the view's effective map fog
+/// (`#190`).
+///
+/// The map's own fog (`fogvars` / `fogParms` / server / water fog) is already a participating
+/// medium with extinction `k` ([`FogSpec::extinction_coefficient`]). The volumetric pass only
+/// supplies the part of the target medium the map fog does not: `target - k`, floored at
+/// [`VOLUMETRIC_MIN_FRACTION`] of the target. Total extinction therefore never exceeds
+/// `max(k, target)` (plus the small floor), so dense-fog maps never double-fog and clear maps
+/// get the full effect.
+#[must_use]
+pub fn volumetric_density(intensity: f32, map_fog: Option<FogSpec>) -> f32 {
+    let target = VOLUMETRIC_TARGET_DENSITY * intensity.clamp(0.0, 2.0);
+    let map_k = map_fog.map_or(0.0, |f| f.extinction_coefficient());
+    (target - map_k).clamp(target * VOLUMETRIC_MIN_FRACTION, target.max(1e-6))
+}
 
 /// Applies Visual Lab camera components (`GeneratedEnvironmentMapLight`, `VolumetricFog`,
 /// `ScreenSpaceReflections`, `Smaa`, `TemporalAntiAliasing`, `ContrastAdaptiveSharpening`,
@@ -46,6 +70,7 @@ pub fn apply_visual_lab_camera_system(
         ),
     >,
     sun_lights: Query<(Entity, &DirectionalLight), With<MapSunLight>>,
+    fog_volumes: Query<(), With<VisualLabFogVolume>>,
     mut last_applied: Local<
         Option<(
             EffectiveVisualLab,
@@ -60,9 +85,18 @@ pub fn apply_visual_lab_camera_system(
     let ibl_id = runtime.ibl_cubemap.as_ref().map(Handle::id);
     let state_key = (eff, settings.preset, runtime.has_sun, ibl_id);
     let has_new_camera = cameras.iter().any(|(_, cam)| cam.is_added());
+    // The volume is a `MapEntity`: a map change despawns it (and spawns a new sun).
+    let volume_lost = runtime
+        .volumetric_volume
+        .is_some_and(|e| !fog_volumes.contains(e));
+    if volume_lost {
+        runtime.volumetric_volume = None;
+    }
     let needs_apply = *last_applied != Some(state_key)
         || has_new_camera
+        || volume_lost
         || settings.is_changed()
+        || loaded_map.is_changed()
         || fog_state.is_changed();
     if !needs_apply {
         return;
@@ -104,19 +138,13 @@ pub fn apply_visual_lab_camera_system(
     for (sun_entity, _) in &sun_lights {
         let mut ec = commands.entity(sun_entity);
         if volumetric_eligible {
-            ec.insert(VolumetricLight);
+            ec.try_insert(VolumetricLight);
         } else {
-            ec.remove::<VolumetricLight>();
+            ec.try_remove::<VolumetricLight>();
         }
     }
     if volumetric_eligible {
-        // Clamp scattering density against dense map fog so foggy custom maps never wash out.
-        let fog_attenuation = match fog_state.effective().map(|f| f.mode) {
-            Some(crate::render::fog::FogMode::Linear { end, .. }) if end < 2000.0 => 0.45,
-            Some(crate::render::fog::FogMode::Exponential { density }) if density > 0.001 => 0.45,
-            _ => 1.0,
-        };
-        let density = (0.0025 * eff.volumetric_intensity * fog_attenuation).clamp(0.0002, 0.01);
+        let density = volumetric_density(eff.volumetric_intensity, fog_state.effective());
         let fog_color = Color::LinearRgba(LinearRgba::rgb(
             runtime.sun_color_linear.x,
             runtime.sun_color_linear.y,
@@ -130,7 +158,7 @@ pub fn apply_visual_lab_camera_system(
         let tf = Transform::from_translation(runtime.world_center_bevy)
             .with_scale(runtime.world_extents_bevy);
         if let Some(existing) = runtime.volumetric_volume {
-            commands.entity(existing).insert((volume, tf));
+            commands.entity(existing).try_insert((volume, tf));
         } else {
             let ent = commands
                 .spawn((
@@ -279,4 +307,346 @@ fn remove_taa_components(ec: &mut EntityCommands<'_>) {
         MipBias,
         MotionVectorPrepass,
     )>();
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening;
+    use bevy::light::DirectionalLightShadowMap;
+    use bevy::pbr::ScreenSpaceAmbientOcclusion;
+
+    use super::*;
+    use crate::render::fog::FogMode;
+    use crate::render::lighting::MapSunLight;
+    use crate::render::presets::{RenderAntiAliasing, apply_render_settings_system};
+
+    /// Preset camera system + Visual Lab camera system, in their `EtRenderPlugin` order.
+    fn camera_app(preset: VisualPreset) -> App {
+        let mut app = App::new();
+        app.insert_resource(RenderSettings::with_preset(preset))
+            .init_resource::<GlobalAmbientLight>()
+            .init_resource::<DirectionalLightShadowMap>()
+            .init_resource::<LoadedMapAssets>()
+            .init_resource::<GlobalFogState>()
+            .init_resource::<VisualLabConfig>()
+            .init_resource::<VisualLabDiagnostics>()
+            .init_resource::<VisualLabRuntimeAssets>()
+            .add_systems(
+                Update,
+                (
+                    apply_render_settings_system,
+                    apply_visual_lab_camera_system.after(apply_render_settings_system),
+                ),
+            );
+        app
+    }
+
+    fn set_config(app: &mut App, f: impl FnOnce(&mut VisualLabConfig)) {
+        f(&mut app.world_mut().resource_mut::<VisualLabConfig>());
+    }
+
+    fn fog_volumes(app: &mut App) -> Vec<FogVolume> {
+        let mut q = app
+            .world_mut()
+            .query_filtered::<&FogVolume, With<VisualLabFogVolume>>();
+        q.iter(app.world()).cloned().collect()
+    }
+
+    #[test]
+    fn volumetric_density_subtracts_map_fog_extinction() {
+        let target = VOLUMETRIC_TARGET_DENSITY * 0.6;
+        assert!((volumetric_density(0.6, None) - target).abs() < 1e-9);
+        // Thin far fog barely changes the volume; dense fog floors it (never double fog).
+        let thin = FogSpec::from_gl(0.0, 20_000.0, Vec3::ONE, 1.1);
+        let dense = FogSpec::from_gl(0.0, 900.0, Vec3::ONE, 1.1);
+        let thin_d = volumetric_density(0.6, thin);
+        assert!(thin_d < target && thin_d > target * 0.9);
+        assert!((volumetric_density(0.6, dense) - target * VOLUMETRIC_MIN_FRACTION).abs() < 1e-9);
+        // Combined extinction stays within max(map, target) + floor.
+        for end in [600.0, 1500.0, 3000.0, 6000.0, 12_000.0] {
+            let fog = FogSpec::from_gl(0.0, end, Vec3::ONE, 1.1);
+            let k = fog.unwrap().extinction_coefficient();
+            let total = k + volumetric_density(1.0, fog);
+            assert!(
+                total
+                    <= k.max(VOLUMETRIC_TARGET_DENSITY)
+                        + VOLUMETRIC_TARGET_DENSITY * VOLUMETRIC_MIN_FRACTION
+                        + 1e-9
+            );
+        }
+        assert_eq!(volumetric_density(0.0, None), 0.0);
+    }
+
+    #[test]
+    fn volumetric_fog_attaches_removes_and_auto_bypasses_live() {
+        let mut app = camera_app(VisualPreset::Enhanced);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        let sun = app
+            .world_mut()
+            .spawn((
+                DirectionalLight::default(),
+                MapSunLight {
+                    base_illuminance: 10_000.0,
+                },
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = true;
+        app.update();
+        assert!(app.world().get::<VolumetricFog>(cam).is_none());
+
+        set_config(&mut app, |c| {
+            c.enabled = true;
+            c.volumetric_fog = true;
+        });
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<VolumetricFog>(cam).is_some());
+            assert!(w.get::<Hdr>(cam).is_some());
+            assert!(w.get::<VolumetricLight>(sun).is_some());
+            assert!(w.resource::<VisualLabDiagnostics>().volumetric_active);
+        }
+        let vols = fog_volumes(&mut app);
+        assert_eq!(vols.len(), 1);
+        assert!((vols[0].density_factor - volumetric_density(0.6, None)).abs() < 1e-9);
+
+        // A map change despawns every `MapEntity` (the volume too): it is re-spawned, no panic.
+        let mut q = app
+            .world_mut()
+            .query_filtered::<Entity, With<VisualLabFogVolume>>();
+        let old = q.iter(app.world()).next().unwrap();
+        app.world_mut().despawn(old);
+        app.world_mut().resource_mut::<LoadedMapAssets>().map_name = Some("oasis".into());
+        app.update();
+        app.update();
+        assert_eq!(fog_volumes(&mut app).len(), 1);
+        assert_ne!(
+            app.world()
+                .resource::<VisualLabRuntimeAssets>()
+                .volumetric_volume,
+            Some(old)
+        );
+
+        // Dense map fog floors the scattering density of the same volume (no respawn).
+        app.world_mut().resource_mut::<GlobalFogState>().map = Some(FogSpec {
+            color: Vec3::splat(0.5),
+            mode: FogMode::Linear {
+                start: 0.0,
+                end: 800.0,
+            },
+        });
+        app.update();
+        let vols = fog_volumes(&mut app);
+        assert_eq!(vols.len(), 1);
+        assert!(
+            (vols[0].density_factor - VOLUMETRIC_TARGET_DENSITY * 0.6 * VOLUMETRIC_MIN_FRACTION)
+                .abs()
+                < 1e-9
+        );
+
+        // `r_shadowQuality 0` (no directional shadows) auto-bypasses.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = Some(0);
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<VolumetricFog>(cam).is_none());
+            assert!(w.get::<VolumetricLight>(sun).is_none());
+            let diag = w.resource::<VisualLabDiagnostics>();
+            assert!(!diag.volumetric_active);
+            assert!(diag.volumetric_note.contains("shadows"));
+        }
+        assert!(fog_volumes(&mut app).is_empty());
+
+        // Shadows back, but a map without `q3map_sun` also bypasses.
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .overrides
+            .shadow_quality = None;
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = false;
+        app.update();
+        assert!(app.world().get::<VolumetricFog>(cam).is_none());
+        assert!(
+            app.world()
+                .resource::<VisualLabDiagnostics>()
+                .volumetric_note
+                .contains("q3map_sun")
+        );
+
+        // Sun again -> on; Classic -> fully removed, HDR handed back to the (SDR) preset.
+        app.world_mut()
+            .resource_mut::<VisualLabRuntimeAssets>()
+            .has_sun = true;
+        app.update();
+        assert!(app.world().get::<VolumetricFog>(cam).is_some());
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        assert!(fog_volumes(&mut app).is_empty());
+        let w = app.world();
+        assert!(w.get::<VolumetricFog>(cam).is_none());
+        assert!(w.get::<VolumetricLight>(sun).is_none());
+        assert!(w.get::<Hdr>(cam).is_none());
+    }
+
+    #[test]
+    fn ssr_round_trips_msaa_ssao_and_fxaa_camera_state() {
+        let configs = [
+            (Some(RenderAntiAliasing::Msaa4x), Some(false)),
+            (Some(RenderAntiAliasing::Fxaa), Some(false)),
+            (Some(RenderAntiAliasing::Off), Some(false)),
+            (Some(RenderAntiAliasing::Msaa4x), Some(true)),
+            (Some(RenderAntiAliasing::Fxaa), Some(true)),
+        ];
+        for (aa, ssao) in configs {
+            let mut app = camera_app(VisualPreset::Enhanced);
+            {
+                let mut s = app.world_mut().resource_mut::<RenderSettings>();
+                s.overrides.anti_aliasing = aa;
+                s.overrides.ssao = ssao;
+            }
+            let profile = app.world().resource::<RenderSettings>().profile();
+            let cam = app.world_mut().spawn(Camera3d::default()).id();
+            app.update();
+            let baseline = |w: &World| {
+                (
+                    *w.get::<Msaa>(cam).unwrap(),
+                    w.get::<Fxaa>(cam).is_some(),
+                    w.get::<ScreenSpaceAmbientOcclusion>(cam).is_some(),
+                    w.get::<DepthPrepass>(cam).is_some(),
+                    w.get::<Hdr>(cam).is_some(),
+                )
+            };
+            let before = baseline(app.world());
+            assert_eq!(before.0, profile.msaa, "{aa:?}/{ssao:?}");
+            assert_eq!(before.1, profile.fxaa_enabled);
+            assert_eq!(before.2, profile.ssao_quality.is_some());
+
+            set_config(&mut app, |c| {
+                c.enabled = true;
+                c.ssr = true;
+            });
+            app.update();
+            {
+                let w = app.world();
+                assert_eq!(*w.get::<Msaa>(cam).unwrap(), Msaa::Off);
+                assert!(w.get::<ScreenSpaceReflections>(cam).is_some());
+                assert!(w.get::<DeferredPrepass>(cam).is_some());
+                assert!(w.get::<DepthPrepass>(cam).is_some());
+                assert!(w.get::<Hdr>(cam).is_some());
+                // MSAA -> post-process AA when SSR forces `Msaa::Off`.
+                assert_eq!(
+                    w.get::<Fxaa>(cam).is_some(),
+                    profile.fxaa_enabled || profile.msaa != Msaa::Off
+                );
+                assert_eq!(
+                    w.get::<ScreenSpaceAmbientOcclusion>(cam).is_some(),
+                    profile.ssao_quality.is_some()
+                );
+                let note = &w.resource::<VisualLabDiagnostics>().ssr_note;
+                assert_eq!(note.contains("MSAA"), profile.msaa != Msaa::Off);
+            }
+
+            set_config(&mut app, |c| c.ssr = false);
+            app.update();
+            let w = app.world();
+            assert_eq!(
+                baseline(w),
+                before,
+                "SSR off did not restore {aa:?}/{ssao:?}"
+            );
+            assert!(w.get::<ScreenSpaceReflections>(cam).is_none());
+            assert!(w.get::<DeferredPrepass>(cam).is_none());
+        }
+    }
+
+    #[test]
+    fn aa_modes_swap_cleanly_and_classic_forces_its_own_aa() {
+        let mut app = camera_app(VisualPreset::Enhanced);
+        let cam = app.world_mut().spawn(Camera3d::default()).id();
+        app.update();
+        let enhanced = app.world().resource::<RenderSettings>().profile();
+
+        set_config(&mut app, |c| {
+            c.enabled = true;
+            c.aa_mode = VisualLabAaMode::Smaa;
+            c.sharpen = 0.4;
+        });
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<Smaa>(cam).is_some());
+            assert!(w.get::<Fxaa>(cam).is_none());
+            assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
+            assert_eq!(*w.get::<Msaa>(cam).unwrap(), Msaa::Off);
+            let cas = w.get::<ContrastAdaptiveSharpening>(cam).unwrap();
+            assert!((cas.sharpening_strength - 0.4).abs() < 1e-6);
+        }
+
+        set_config(&mut app, |c| c.aa_mode = VisualLabAaMode::Taa);
+        app.update();
+        {
+            let w = app.world();
+            assert!(w.get::<Smaa>(cam).is_none());
+            assert!(w.get::<TemporalAntiAliasing>(cam).is_some());
+            assert!(w.get::<TemporalJitter>(cam).is_some());
+            assert!(w.get::<MotionVectorPrepass>(cam).is_some());
+            assert!(w.get::<DepthPrepass>(cam).is_some());
+        }
+
+        // TAA -> inherit: no jitter / mip bias / motion vectors / depth left behind.
+        set_config(&mut app, |c| {
+            c.aa_mode = VisualLabAaMode::Inherit;
+            c.sharpen = 0.0;
+        });
+        app.update();
+        {
+            let w = app.world();
+            for present in [
+                w.get::<TemporalAntiAliasing>(cam).is_some(),
+                w.get::<TemporalJitter>(cam).is_some(),
+                w.get::<MipBias>(cam).is_some(),
+                w.get::<MotionVectorPrepass>(cam).is_some(),
+                w.get::<Smaa>(cam).is_some(),
+                w.get::<ContrastAdaptiveSharpening>(cam).is_some(),
+            ] {
+                assert!(!present);
+            }
+            assert_eq!(
+                w.get::<DepthPrepass>(cam).is_some(),
+                enhanced.ssao_quality.is_some()
+            );
+            assert_eq!(*w.get::<Msaa>(cam).unwrap(), enhanced.msaa);
+            assert_eq!(w.get::<Fxaa>(cam).is_some(), enhanced.fxaa_enabled);
+        }
+
+        // Classic overrides any experimental AA mode with its own (SDR, preset AA).
+        set_config(&mut app, |c| {
+            c.aa_mode = VisualLabAaMode::Taa;
+            c.sharpen = 0.8;
+        });
+        app.update();
+        app.world_mut()
+            .resource_mut::<RenderSettings>()
+            .set_preset(VisualPreset::Classic);
+        app.update();
+        let classic = VisualPreset::Classic.profile();
+        let w = app.world();
+        assert!(w.get::<TemporalAntiAliasing>(cam).is_none());
+        assert!(w.get::<TemporalJitter>(cam).is_none());
+        assert!(w.get::<MotionVectorPrepass>(cam).is_none());
+        assert!(w.get::<Smaa>(cam).is_none());
+        assert!(w.get::<ContrastAdaptiveSharpening>(cam).is_none());
+        assert!(w.get::<DepthPrepass>(cam).is_none());
+        assert!(w.get::<Hdr>(cam).is_none());
+        assert_eq!(*w.get::<Msaa>(cam).unwrap(), classic.msaa);
+        assert_eq!(w.get::<Fxaa>(cam).is_some(), classic.fxaa_enabled);
+    }
 }
