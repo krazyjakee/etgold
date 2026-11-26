@@ -59,6 +59,12 @@ jobs:
         env:
           ETGOLD_LIVE: "1"
         run: cargo test -p etgold-net --test protocol_integration --test live_download -- --test-threads=1
+      # Production connect path (#249): handshake, sv_pure cp, CA_PRIMED usercmds, spawn and
+      # prediction parity through `etgold_net::pacing`, the same helpers net_frame_system uses.
+      - name: Run live etlded connect smoke (skip cleanly without etlded)
+        env:
+          ETGOLD_LIVE: "1"
+        run: cargo test -p etgold-cgame --test live_etlded live_matrix_legacy_pure1_fps20_fixed0 -- --test-threads=1
 
   live-and-audit:
     name: Live etlded & Reference Demo Audit
@@ -69,7 +75,22 @@ jobs:
       - name: Run live etlded integration suite
         env:
           ETGOLD_REQUIRE_LIVE: "1"
+          # The wine-backed etmain cells run in their own (informational) step below.
+          ETGOLD_VANILLA_ETDED_DIR: ""
         run: cargo test -p etgold-cgame --test live_etlded -- --test-threads=1
+      # Opt-in (#249): the `*_etmain` cells against the vanilla 2.60b `etded.exe` under wine.
+      # Runs only when the runner sets the `ETGOLD_VANILLA_ETDED_DIR` repository / runner
+      # variable to a W:ET 2.60b install. Informational until the known 2.60b prediction
+      # divergences (docs/testing-live-harness.md) are fixed.
+      - name: Run etmain cells against vanilla 2.60b etded (wine, opt-in)
+        if: vars.ETGOLD_VANILLA_ETDED_DIR != ''
+        continue-on-error: true
+        env:
+          ETGOLD_REQUIRE_LIVE: "1"
+          ETGOLD_REQUIRE_ETMAIN: "1"
+          ETGOLD_VANILLA_ETDED_DIR: ${{ vars.ETGOLD_VANILLA_ETDED_DIR }}
+          ETGOLD_WINE: ${{ vars.ETGOLD_WINE || 'wine' }}
+        run: cargo test -p etgold-cgame --test live_etlded etmain -- --test-threads=1
       - name: Run wiring gate with stock default.cfg
         env:
           ETGOLD_REQUIRE_LIVE: "1"

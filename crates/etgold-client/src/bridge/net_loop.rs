@@ -13,7 +13,7 @@
 //!
 //! Every per-frame `NetClient` call site lives in this file.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bevy::ecs::change_detection::Tick;
@@ -25,9 +25,16 @@ use etgold_cgame::{
     DecalKind as CgDecalKind, ScriptSpeakerAction, VfxKind, events::et_events_base,
 };
 use etgold_cvar::{CmdArgs, CvarRegistry};
+// The `CL_CreateNewCommands` / `CL_ReadyToSendPacket` pacing lives in `etgold_net::pacing`
+// so the live `etlded` harness drives the exact same connect path.
+pub use etgold_net::pacing::{
+    DEFAULT_MAX_PACKETS, MAX_MAX_PACKETS, MIN_MAX_PACKETS, PRE_GAMESTATE_PACKET_INTERVAL_MS,
+    UserCmdPacing, is_lan_address, ready_to_send_packet,
+};
 use etgold_net::{
     AddressFamily, ClientEvent, ConnectionState, NetClient, NetClientConfig, OobPacket,
-    SNAPFLAG_NOT_ACTIVE, ServerTarget, UserCmd, userinfo_from_cvars,
+    SNAPFLAG_NOT_ACTIVE, ServerTarget, create_new_usercmd, send_packet_if_ready,
+    userinfo_from_cvars,
 };
 use etgold_physics::ClipMap;
 use glam::Vec2;
@@ -50,14 +57,6 @@ use crate::vfx::{
     et_dir_to_bevy,
 };
 
-/// Default `cl_maxpackets` (ET:Legacy).
-pub const DEFAULT_MAX_PACKETS: i32 = 125;
-/// `cl_maxpackets` lower clamp (`CL_ReadyToSendPacket`).
-pub const MIN_MAX_PACKETS: i32 = 15;
-/// `cl_maxpackets` upper clamp (`CL_ReadyToSendPacket`).
-pub const MAX_MAX_PACKETS: i32 = 125;
-/// Before the cgame runs, only one packet a second is sent (`CL_ReadyToSendPacket`).
-pub const PRE_GAMESTATE_PACKET_INTERVAL_MS: u64 = 1000;
 /// Seconds allowed for the renderer to load the server's map before giving up.
 pub const MAP_LOAD_TIMEOUT_SECS: f64 = 60.0;
 
@@ -121,44 +120,6 @@ impl LinkState {
     }
 }
 
-/// Keeps sub-millisecond frames (`com_maxfps 0`, or `cl_timeNudge` holding the server clock)
-/// from queueing several usercmds with the same `server_time`.
-///
-/// ET:Legacy never runs frames shorter than a millisecond, and the server ignores a usercmd
-/// whose `serverTime` is not newer than the last one (`SV_UserMove`), so duplicates only fill
-/// `CMD_BACKUP` and `MAX_PACKET_USERCMDS`. Instead, the buttons pressed during the skipped
-/// frames are carried into the next usercmd so short taps are not lost.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct UserCmdPacing {
-    last_server_time: Option<i32>,
-    held_buttons: u8,
-    held_wbuttons: u8,
-    held_double_tap: u8,
-}
-
-impl UserCmdPacing {
-    /// Returns the usercmd to push for this frame, or `None` when `cmd.server_time` repeats the
-    /// last pushed usercmd's (its buttons are then held for the next one).
-    pub fn next(&mut self, mut cmd: UserCmd) -> Option<UserCmd> {
-        if self.last_server_time == Some(cmd.server_time) {
-            self.held_buttons |= cmd.buttons;
-            self.held_wbuttons |= cmd.wbuttons;
-            if cmd.double_tap != 0 {
-                self.held_double_tap = cmd.double_tap;
-            }
-            return None;
-        }
-        cmd.buttons |= std::mem::take(&mut self.held_buttons);
-        cmd.wbuttons |= std::mem::take(&mut self.held_wbuttons);
-        let double_tap = std::mem::take(&mut self.held_double_tap);
-        if cmd.double_tap == 0 {
-            cmd.double_tap = double_tap;
-        }
-        self.last_server_time = Some(cmd.server_time);
-        Some(cmd)
-    }
-}
-
 /// One frame of cgame output for the presentation systems (camera, world, HUD).
 #[derive(Resource, Default)]
 pub struct LiveFrame {
@@ -208,49 +169,6 @@ impl ClientEngineApi for CvarEngine<'_> {
 // ---------------------------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------------------------
-
-/// `CL_ReadyToSendPacket`: whether a client packet may be sent this frame.
-///
-/// - nothing before the netchan exists (`< CA_CONNECTED`; the handshake retransmits itself),
-/// - one packet a second until the cgame runs (`!CA_PRIMED && !CA_ACTIVE`),
-/// - every frame for LAN / loopback servers,
-/// - otherwise at most `cl_maxpackets` (clamped `15..=125`) packets a second.
-#[must_use]
-pub fn ready_to_send_packet(
-    state: ConnectionState,
-    cgame_running: bool,
-    since_last_send_ms: u64,
-    max_packets: i32,
-    lan: bool,
-) -> bool {
-    if state < ConnectionState::Connected {
-        return false;
-    }
-    if !(cgame_running && state >= ConnectionState::Primed) {
-        return since_last_send_ms >= PRE_GAMESTATE_PACKET_INTERVAL_MS;
-    }
-    if lan {
-        return true;
-    }
-    let max_packets = u64::from(
-        max_packets
-            .clamp(MIN_MAX_PACKETS, MAX_MAX_PACKETS)
-            .unsigned_abs(),
-    );
-    since_last_send_ms >= 1000 / max_packets
-}
-
-/// `Sys_IsLANAddress`: loopback, RFC 1918 / link-local IPv4, and loopback / ULA / link-local IPv6.
-#[must_use]
-pub fn is_lan_address(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
-    }
-}
 
 /// Bare lowercase map name (`maps/Oasis.bsp` -> `oasis`).
 #[must_use]
@@ -907,50 +825,39 @@ pub fn net_frame_system(
     }
     let cg_time = clock.as_ref().map(|c| c.server_time);
 
-    // CL_CreateNewCommands: one usercmd per frame once `cp` is queued, but never two for the
-    // same `server_time` millisecond (see [`UserCmdPacing`]). Before the first active snapshot
-    // the clock is stopped; usercmds still go out every frame (`cl.serverTime`: the latest
-    // snapshot's time or 0), because the server only puts a primed client into the world when
-    // its first usercmd arrives and sends ET:Legacy clients no snapshot until then (#225).
-    let cmd_server_time = cg_time.or_else(|| net.usercmd_server_time());
-    if cgame_running && let Some(server_time) = cmd_server_time {
-        let mut cmd = input.last_user_cmd;
-        cmd.server_time = server_time;
-        // `CG_ScanForCrosshairEntity` -> `cg.identifyClientRequest` (previous frame's scan).
-        if let Some(target) = &hud.feedback.crosshair_target {
-            session.cgame.set_identify_client_request(target.client_num);
-        }
-        // `trap_SetUserCmdValue`: the cgame owns `usercmd_t.weapon` (`cg.weaponSelect`) and
-        // `identClient` (`cg.identifyClientRequest`).
-        let value = session.cgame.user_cmd_value();
-        cmd.weapon = value.weapon;
-        cmd.ident_client = value.ident_client;
-        if cg_time.is_none() {
-            // Clock stopped: the time repeats every frame, so pacing would keep a single
-            // usercmd (lost with its packet). The cgame does not predict before a snapshot.
-            net.push_usercmd(cmd);
-        } else if let Some(cmd) = session.link.cmd_pacing.next(cmd) {
-            net.push_usercmd(cmd);
-            session.cgame.push_usercmd(cmd);
-        }
+    // CL_CreateNewCommands (`etgold_net::create_new_usercmd`): one usercmd per frame once
+    // `cp` is queued, never two for the same `server_time` millisecond, and usercmds keep
+    // flowing while primed with the clock stopped (#225).
+    let new_cmd = create_new_usercmd(
+        net,
+        &mut session.link.cmd_pacing,
+        cgame_running,
+        cg_time,
+        |server_time| {
+            let mut cmd = input.last_user_cmd;
+            cmd.server_time = server_time;
+            // `CG_ScanForCrosshairEntity` -> `cg.identifyClientRequest` (previous frame's scan).
+            if let Some(target) = &hud.feedback.crosshair_target {
+                session.cgame.set_identify_client_request(target.client_num);
+            }
+            // `trap_SetUserCmdValue`: the cgame owns `usercmd_t.weapon` (`cg.weaponSelect`) and
+            // `identClient` (`cg.identifyClientRequest`).
+            let value = session.cgame.user_cmd_value();
+            cmd.weapon = value.weapon;
+            cmd.ident_client = value.ident_client;
+            cmd
+        },
+    );
+    if let Some(cmd) = new_cmd.predicted() {
+        session.cgame.push_usercmd(cmd);
     }
 
     // CL_ReadyToSendPacket + CL_WritePacket.
-    let since_last_send_ms =
-        u64::try_from(net.time_since_last_send().as_millis()).unwrap_or(u64::MAX);
-    let lan = net.server_addr().is_some_and(|a| is_lan_address(a.ip()));
     let max_packets = cvars
         .0
         .get_i32("cl_maxpackets")
         .unwrap_or(DEFAULT_MAX_PACKETS);
-    if ready_to_send_packet(
-        state,
-        cgame_running || downloading,
-        since_last_send_ms,
-        max_packets,
-        lan,
-    ) && let Err(err) = net.send_packet(false)
-    {
+    if let Err(err) = send_packet_if_ready(net, cgame_running || downloading, max_packets) {
         debug!(%err, "failed to send client packet");
     }
 
@@ -1277,7 +1184,7 @@ fn next_roll(state: &mut u32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{Ipv4Addr, Ipv6Addr, UdpSocket};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, UdpSocket};
     use std::time::{Duration, Instant};
 
     use etgold_net::oob::build_oob_print;
@@ -1612,40 +1519,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn usercmds_are_not_duplicated_within_a_server_millisecond() {
-        let cmd = |server_time, buttons| UserCmd {
-            server_time,
-            buttons,
-            ..UserCmd::default()
-        };
-        let mut pacing = UserCmdPacing::default();
-        assert_eq!(pacing.next(cmd(100, 0)).map(|c| c.server_time), Some(100));
-        // Two more frames in the same millisecond: no new usercmd, but their taps are kept.
-        assert!(pacing.next(cmd(100, 1)).is_none());
-        assert!(
-            pacing
-                .next(UserCmd {
-                    server_time: 100,
-                    wbuttons: 4,
-                    double_tap: 2,
-                    ..UserCmd::default()
-                })
-                .is_none()
-        );
-        let next = pacing.next(cmd(101, 0)).unwrap();
-        assert_eq!(next.server_time, 101);
-        assert_eq!((next.buttons, next.wbuttons, next.double_tap), (1, 4, 2));
-        assert_eq!(pacing.next(cmd(102, 0)).unwrap().buttons, 0, "merged once");
-
-        // `com_maxfps 0`: 1000 frames inside 10 ms make 10 usercmds, well inside `CMD_BACKUP`.
-        let mut pacing = UserCmdPacing::default();
-        let pushed = (0..1000)
-            .filter(|i| pacing.next(cmd(5_000 + i / 100, 0)).is_some())
-            .count();
-        assert_eq!(pushed, 10);
-    }
-
     #[derive(Resource, Default)]
     struct LoadedIsCurrent(Option<bool>);
 
@@ -1737,27 +1610,6 @@ mod tests {
             let r = next_roll(&mut state);
             assert!((0.0..1.0).contains(&r));
         }
-    }
-
-    #[test]
-    fn packet_pacing_follows_cl_ready_to_send_packet() {
-        use ConnectionState::{Active, Challenging, Connected, Primed};
-        // Handshake retransmits are NetClient's job.
-        assert!(!ready_to_send_packet(Challenging, false, 5_000, 125, false));
-        // Before the cgame runs: one packet a second.
-        assert!(!ready_to_send_packet(Connected, false, 999, 125, true));
-        assert!(ready_to_send_packet(Connected, false, 1000, 125, true));
-        assert!(!ready_to_send_packet(Primed, false, 500, 125, true));
-        // LAN: every frame.
-        assert!(ready_to_send_packet(Active, true, 0, 30, true));
-        // Internet: 1000 / cl_maxpackets ms between packets.
-        assert!(!ready_to_send_packet(Active, true, 32, 30, false));
-        assert!(ready_to_send_packet(Active, true, 33, 30, false));
-        // cl_maxpackets is clamped to 15..=125.
-        assert!(!ready_to_send_packet(Active, true, 65, 1, false));
-        assert!(ready_to_send_packet(Active, true, 66, 1, false));
-        assert!(ready_to_send_packet(Active, true, 8, 1000, false));
-        assert!(!ready_to_send_packet(Active, true, 7, 1000, false));
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! - `ETGOLD_REQUIRE_LIVE=1`: run, and fail fast if anything required is missing.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{SocketAddr, UdpSocket};
@@ -21,15 +21,17 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use etgold_bsp::BspMap;
+use etgold_cgame::events::et_events_base;
 use etgold_cgame::interp::adjust_position_for_mover_num;
 use etgold_cgame::{
-    CGameFrameInput, CGameModule, CGameRuntime, ClientEngineApi, EF_TELEPORT_BIT,
-    RecordingEngineApi,
+    CGameFrameInput, CGameModule, CGameOutput, CGameRuntime, ClientEngineApi, EF_TELEPORT_BIT,
+    EntityEvent, GameProfile, RecordingEngineApi, SOLID_BMODEL, event_profile, normalize_snapshot,
 };
 use etgold_net::netsim::SimVerdict;
 use etgold_net::{
-    ClientEvent, ConnectionState, NetClient, NetClientConfig, PacketSimulator, PlayerState,
-    Snapshot, UserCmd, buttons, short2angle,
+    ClientEvent, ConnectionState, DEFAULT_MAX_PACKETS, MAX_PS_EVENTS, NetClient, NetClientConfig,
+    PacketSimulator, PlayerState, Snapshot, UserCmd, UserCmdPacing, buttons, create_new_usercmd,
+    send_packet_if_ready, short2angle,
 };
 use etgold_physics::{
     CONTENTS_WATER, ClipMap, ENTITYNUM_NONE, ENTITYNUM_WORLD, MASK_PLAYERSOLID, PERS_TEAM, PmFlags,
@@ -119,10 +121,81 @@ pub fn live_env(test: &str) -> Option<LiveEnv> {
     Some(LiveEnv { et_dir, script })
 }
 
-/// Check that `mod_name` has a 64-bit server module loadable by `etlded.x86_64`. Stock
-/// 2.60b `etmain` only ships `qagame.mp.i386.so`, so the `etmain` matrix cells need a 64-bit
-/// `etmain` game module (or a 32-bit etlded); they skip unless `ETGOLD_REQUIRE_ETMAIN=1`.
-pub fn mod_available(env: &LiveEnv, test: &str, mod_name: &str) -> bool {
+/// Which dedicated server runs a matrix cell.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Backend {
+    /// ET:Legacy `etlded.x86_64` through `scripts/etlded/run_test_server.sh`.
+    #[default]
+    Etlded,
+    /// Vanilla W:ET 2.60b `etded.exe` (stock `etmain` `qagame_mp_x86.dll`) under wine.
+    VanillaWine(VanillaEnv),
+}
+
+/// Opt-in vanilla 2.60b server: `ETGOLD_VANILLA_ETDED_DIR` (a W:ET install holding `etded.exe`
+/// and `etmain/{pak0.pk3,qagame_mp_x86.dll}`) plus `ETGOLD_WINE` (default `wine` on `PATH`).
+///
+/// The install is never written to: every run gets a temporary root with a copy of
+/// `etded.exe` and `qagame_mp_x86.dll` and symlinks to the `etmain` pk3s (Windows `etded`
+/// writes `etconsole.log`, `etconfig.cfg` and `etkey` next to the executable), and wine uses its
+/// own prefix under the temp dir (`ETGOLD_WINEPREFIX` overrides), never `~/.wine`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VanillaEnv {
+    /// W:ET 2.60b install directory.
+    pub install: PathBuf,
+    /// wine loader.
+    pub wine: PathBuf,
+}
+
+fn find_on_path(exe: &Path) -> Option<PathBuf> {
+    if exe.components().count() > 1 {
+        return exe.is_file().then(|| exe.to_path_buf());
+    }
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|dir| dir.join(exe))
+            .find(|p| p.is_file())
+    })
+}
+
+/// The vanilla wine backend, `Err(reason)` when it is not configured or incomplete.
+pub fn vanilla_env() -> Result<VanillaEnv, String> {
+    let Some(install) = std::env::var_os("ETGOLD_VANILLA_ETDED_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+    else {
+        return Err(
+            "ETGOLD_VANILLA_ETDED_DIR is not set (vanilla 2.60b etded under wine is \
+                    opt-in)"
+                .to_owned(),
+        );
+    };
+    let wine_name = std::env::var_os("ETGOLD_WINE").map_or_else(|| "wine".into(), PathBuf::from);
+    let mut missing = Vec::new();
+    for rel in ["etded.exe", "etmain/pak0.pk3", "etmain/qagame_mp_x86.dll"] {
+        if !install.join(rel).is_file() {
+            missing.push(install.join(rel).display().to_string());
+        }
+    }
+    let wine = find_on_path(&wine_name);
+    if wine.is_none() {
+        missing.push(format!("wine ({})", wine_name.display()));
+    }
+    match wine {
+        Some(wine) if missing.is_empty() => Ok(VanillaEnv { install, wine }),
+        _ => Err(format!(
+            "vanilla etded backend incomplete: {}",
+            missing.join(", ")
+        )),
+    }
+}
+
+/// The server backend for `mod_name`, or `None` (skip with a banner).
+///
+/// `legacy` runs on `etlded.x86_64`. `etmain` runs on `etlded.x86_64` when a 64-bit
+/// `etmain/qagame.mp.x86_64.so` exists, else on the vanilla 2.60b `etded.exe` under wine
+/// ([`vanilla_env`]); stock 2.60b `etmain` only ships i386 / Windows game modules. Without either
+/// the cell skips, unless `ETGOLD_REQUIRE_ETMAIN=1`.
+pub fn server_backend(env: &LiveEnv, test: &str, mod_name: &str) -> Option<Backend> {
     let loose = env
         .et_dir
         .join(mod_name)
@@ -131,10 +204,18 @@ pub fn mod_available(env: &LiveEnv, test: &str, mod_name: &str) -> bool {
     let packed = Vfs::mount(VfsConfig::new(&env.et_dir, &env.et_dir, mod_name))
         .is_ok_and(|vfs| vfs.exists("qagame.mp.x86_64.so"));
     if loose || packed {
-        return true;
+        return Some(Backend::Etlded);
     }
+    let vanilla = if mod_name == "etmain" {
+        match vanilla_env() {
+            Ok(v) => return Some(Backend::VanillaWine(v)),
+            Err(why) => format!("; {why}"),
+        }
+    } else {
+        String::new()
+    };
     let why = format!(
-        "mod '{mod_name}' has no qagame.mp.x86_64.so under {} (etlded.x86_64 cannot load it)",
+        "mod '{mod_name}' has no qagame.mp.x86_64.so under {} (etlded.x86_64 cannot load it){vanilla}",
         env.et_dir.display()
     );
     assert!(
@@ -142,7 +223,7 @@ pub fn mod_available(env: &LiveEnv, test: &str, mod_name: &str) -> bool {
         "ETGOLD_REQUIRE_ETMAIN=1 but {why}"
     );
     skip_banner(test, &why);
-    false
+    None
 }
 
 /// Live tests share one machine; run them one at a time so CPU contention does not perturb the
@@ -171,6 +252,11 @@ pub struct ServerSpec {
     pub gametype: Option<u8>,
     /// `sv_allowDownload` (off by default so a missing pk3 fails fast instead of downloading).
     pub allow_download: bool,
+    /// Server binary ([`server_backend`]).
+    pub backend: Backend,
+    /// Synthetic map paks generated into the server's temporary homepath (`<mod>/`), for pure
+    /// servers with many paks. The client mounts the same homepath.
+    pub synthetic_paks: usize,
 }
 
 impl ServerSpec {
@@ -186,6 +272,8 @@ impl ServerSpec {
             pmove_fixed: false,
             gametype: Some(2),
             allow_download: false,
+            backend: Backend::Etlded,
+            synthetic_paks: 0,
         }
     }
 
@@ -211,7 +299,12 @@ impl ServerSpec {
     /// Short label for diagnostics.
     pub fn label(&self) -> String {
         format!(
-            "{} {} sv_pure={} sv_fps={} pmove_fixed={} g_gametype={}{}",
+            "{}{} {} sv_pure={} sv_fps={} pmove_fixed={} g_gametype={}{}{}",
+            if matches!(self.backend, Backend::VanillaWine(_)) {
+                "2.60b-etded "
+            } else {
+                ""
+            },
             self.mod_name,
             self.map,
             self.sv_pure,
@@ -223,6 +316,11 @@ impl ServerSpec {
                 " sv_allowDownload=1"
             } else {
                 ""
+            },
+            if self.synthetic_paks > 0 {
+                format!(" synthetic_paks={}", self.synthetic_paks)
+            } else {
+                String::new()
             }
         )
     }
@@ -253,10 +351,14 @@ impl EtldedServer {
     /// Start the server on an ephemeral port and wait until it answers `getstatus` on the
     /// requested map.
     pub fn start(env: &LiveEnv, spec: &ServerSpec) -> Self {
+        if let Backend::VanillaWine(vanilla) = &spec.backend {
+            return Self::start_vanilla(vanilla, spec);
+        }
         let port = free_udp_port();
         let tag = format!("etgold-live-{}-{port}", std::process::id());
         let homepath = std::env::temp_dir().join(&tag);
         std::fs::create_dir_all(&homepath).expect("create etlded homepath");
+        write_synthetic_paks(&homepath.join(spec.mod_name), spec.synthetic_paks);
         let log_path = std::env::temp_dir().join(format!("{tag}.log"));
         let log = File::create(&log_path).expect("create etlded log");
         let rcon = format!("etgold{port}");
@@ -307,6 +409,119 @@ impl EtldedServer {
         server
     }
 
+    /// Vanilla 2.60b `etded.exe` under wine from a temporary root (see [`VanillaEnv`]).
+    fn start_vanilla(vanilla: &VanillaEnv, spec: &ServerSpec) -> Self {
+        assert_eq!(
+            spec.mod_name, "etmain",
+            "the vanilla backend only runs stock etmain"
+        );
+        let port = free_udp_port();
+        let tag = format!("etgold-vanilla-{}-{port}", std::process::id());
+        let root = std::env::temp_dir().join(&tag);
+        let etmain = root.join("etmain");
+        std::fs::create_dir_all(&etmain).expect("create vanilla etded root");
+        std::fs::copy(vanilla.install.join("etded.exe"), root.join("etded.exe"))
+            .expect("copy etded.exe");
+        // Copied, not linked: the engine may (re)write the game module next to the exe.
+        std::fs::copy(
+            vanilla.install.join("etmain/qagame_mp_x86.dll"),
+            etmain.join("qagame_mp_x86.dll"),
+        )
+        .expect("copy qagame_mp_x86.dll");
+        let src = vanilla.install.join("etmain");
+        for entry in std::fs::read_dir(&src)
+            .expect("read install etmain")
+            .flatten()
+        {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("pk3"))
+            {
+                std::os::unix::fs::symlink(&path, etmain.join(entry.file_name()))
+                    .expect("link etmain pk3");
+            }
+        }
+        write_synthetic_paks(&etmain, spec.synthetic_paks);
+        let prefix = std::env::var_os("ETGOLD_WINEPREFIX").map_or_else(
+            || {
+                std::env::temp_dir().join(format!(
+                    "etgold-wineprefix-{}",
+                    std::env::var("USER").unwrap_or_else(|_| "user".to_owned())
+                ))
+            },
+            PathBuf::from,
+        );
+        std::fs::create_dir_all(&prefix).expect("create WINEPREFIX");
+        let win_root = format!("Z:{}", root.display()).replace('/', "\\");
+        let rcon = format!("etgold{port}");
+        let mut args: Vec<String> = [
+            "+set dedicated 1",
+            "+set net_ip 127.0.0.1",
+            &format!("+set net_port {port}"),
+            &format!("+set fs_basepath {win_root}"),
+            &format!("+set fs_homepath {win_root}"),
+            &format!("+set sv_pure {}", spec.sv_pure),
+            &format!("+set sv_fps {}", spec.sv_fps),
+            "+set sv_maxclients 16",
+            &format!("+set pmove_fixed {}", u8::from(spec.pmove_fixed)),
+            "+set pmove_msec 8",
+            "+set g_warmup 0",
+            "+set sv_lanForceRate 1",
+            "+set com_hunkMegs 128",
+            "+set logfile 2",
+            &format!("+set rconpassword {rcon}"),
+            &spec.extra_server_args(),
+        ]
+        .join(" ")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+        if let Some(gt) = spec.gametype {
+            args.extend(["+set".into(), "g_gametype".into(), gt.to_string()]);
+        }
+        if let Ok(more) = std::env::var("ETGOLD_LIVE_SERVER_ARGS") {
+            args.extend(more.split_whitespace().map(str::to_owned));
+        }
+        args.push(format!("+{}", if spec.devmap { "devmap" } else { "map" }));
+        args.push(spec.map.to_owned());
+        let wine_log = File::create(root.join("wine.log")).expect("create wine log");
+        let child = Command::new(&vanilla.wine)
+            .arg("etded.exe")
+            .args(&args)
+            .current_dir(&root)
+            .env("WINEPREFIX", &prefix)
+            .env("WINEDEBUG", "-all")
+            // No Mono / Gecko install prompts, no desktop menu entries in the user's home.
+            .env("WINEDLLOVERRIDES", "mscoree,mshtml,winemenubuilder.exe=d")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(wine_log.try_clone().expect("clone wine log"))
+            .stderr(wine_log)
+            .spawn()
+            .expect("spawn wine etded.exe");
+        let mut server = Self {
+            child,
+            addr: SocketAddr::from(([127, 0, 0, 1], port)),
+            rcon,
+            spec: spec.clone(),
+            log_path: etmain.join("etconsole.log"),
+            homepath: root,
+        };
+        eprintln!(
+            "[live] vanilla etded.exe (wine {}) {} on {} (log {}, WINEPREFIX {})",
+            vanilla.wine.display(),
+            spec.label(),
+            server.addr,
+            server.log_path.display(),
+            prefix.display()
+        );
+        // A fresh WINEPREFIX is initialised on first use (`wineboot`), which takes a while.
+        server.wait_ready(Duration::from_secs(180));
+        server
+    }
+
     fn wait_ready(&mut self, timeout: Duration) {
         let probe = NetClient::bind_ephemeral(NetClientConfig::default()).expect("probe socket");
         let deadline = Instant::now() + timeout;
@@ -332,6 +547,11 @@ impl EtldedServer {
             "etlded did not answer getstatus within {timeout:?}:\n{}",
             self.log_tail(60)
         );
+    }
+
+    /// The server's temporary homepath (`fs_homepath`; the vanilla root).
+    pub fn homepath(&self) -> &Path {
+        &self.homepath
     }
 
     /// `true` while the server process is running.
@@ -368,17 +588,96 @@ impl Drop for EtldedServer {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        if !env_flag("ETGOLD_KEEP_HOMEPATH") {
-            let _ = std::fs::remove_dir_all(&self.homepath);
-        }
+        // Before the homepath goes: the vanilla server logs into it.
         if std::thread::panicking() {
             eprintln!(
-                "[live] etlded log tail ({}):\n{}",
+                "[live] server log tail ({}):\n{}",
                 self.log_path.display(),
                 self.log_tail(40)
             );
         }
+        if !env_flag("ETGOLD_KEEP_HOMEPATH") {
+            let _ = std::fs::remove_dir_all(&self.homepath);
+        }
     }
+}
+
+/// Name of the `i`th synthetic map pak written by [`write_synthetic_paks`].
+///
+/// Kept short on purpose: `etlded` 2.83 refuses to start a pure server whose `sv_pakNames`
+/// gets too long ("Server is referencing too many packages"), which with real-world map pak
+/// names (`zz_etgold_synth_000`-sized) already happens at about 70 extra paks; four-character
+/// names allow 150.
+pub fn synthetic_pak_name(i: usize) -> String {
+    format!("m{i:03}")
+}
+
+/// Write `count` small generated map paks (`maps/<name>.bsp` placeholder, no retail data) into
+/// `dir` (a temporary homepath mod directory; never the repository or the ET install).
+fn write_synthetic_paks(dir: &Path, count: usize) {
+    if count == 0 {
+        return;
+    }
+    std::fs::create_dir_all(dir).expect("create synthetic pak dir");
+    for i in 0..count {
+        let name = synthetic_pak_name(i);
+        let body = format!("ETGold synthetic map pak {i} for the pure-server live test\n");
+        let zip = stored_zip(&format!("maps/{name}.bsp"), body.as_bytes());
+        std::fs::write(dir.join(format!("{name}.pk3")), zip).expect("write synthetic pk3");
+    }
+}
+
+/// CRC-32 (IEEE) for [`stored_zip`].
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// A one-file uncompressed zip (`.pk3`) archive.
+fn stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
+    let crc = crc32(data);
+    let size = u32::try_from(data.len()).expect("small test file");
+    let name_len = u16::try_from(name.len()).expect("short name");
+    let mut zip = Vec::new();
+    // Local file header.
+    zip.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    zip.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]); // version, flags, stored, time, date
+    zip.extend_from_slice(&crc.to_le_bytes());
+    zip.extend_from_slice(&size.to_le_bytes());
+    zip.extend_from_slice(&size.to_le_bytes());
+    zip.extend_from_slice(&name_len.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(name.as_bytes());
+    zip.extend_from_slice(data);
+    // Central directory.
+    let central = u32::try_from(zip.len()).expect("small archive");
+    zip.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    zip.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    zip.extend_from_slice(&crc.to_le_bytes());
+    zip.extend_from_slice(&size.to_le_bytes());
+    zip.extend_from_slice(&size.to_le_bytes());
+    zip.extend_from_slice(&name_len.to_le_bytes());
+    zip.extend_from_slice(&[0; 12]); // extra, comment, disk, internal and external attributes
+    zip.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    zip.extend_from_slice(name.as_bytes());
+    let central_len = u32::try_from(zip.len()).expect("small archive") - central;
+    // End of central directory.
+    zip.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    zip.extend_from_slice(&[0, 0, 0, 0, 1, 0, 1, 0]);
+    zip.extend_from_slice(&central_len.to_le_bytes());
+    zip.extend_from_slice(&central.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip
 }
 
 /// Scripted per-frame input (angles are relative to the spawn `delta_angles`).
@@ -426,6 +725,9 @@ pub enum Setup {
     Water,
     /// `setviewpos` in front of a `SURF_LADDER` face found in the BSP (needs devmap).
     Ladder,
+    /// `setviewpos` onto the top of a brush mover (goldrush tank, a lift or a door) found in
+    /// the BSP entities and the snapshot (needs devmap).
+    Mover,
 }
 
 /// A scripted `UserCmd` trajectory.
@@ -590,6 +892,28 @@ pub fn full_scenarios() -> Vec<Scenario> {
     all
 }
 
+/// Standing on a brush mover: `CG_AdjustPositionForMover` against `G_RunMover`. On goldrush
+/// this is the tank, parked on its spline (`followspline` at spawn) until an Engineer repairs
+/// it, so it does not move during the scenario.
+pub fn mover_scenarios() -> Vec<Scenario> {
+    vec![Scenario {
+        name: "ride_mover",
+        setup: Setup::Mover,
+        duration_ms: 8000,
+        script: |t, _| Input {
+            // Stand, then shuffle a little (still on top) and stand again.
+            forward: if (3000..3400).contains(&t) {
+                40
+            } else if (4400..4800).contains(&t) {
+                -40
+            } else {
+                0
+            },
+            ..Input::default()
+        },
+    }]
+}
+
 /// Stored prediction for one command time.
 #[derive(Debug, Clone)]
 struct PredSample {
@@ -635,6 +959,8 @@ pub struct ParityStats {
     pub compared: usize,
     /// Compared snapshots where the player stood on a brush mover entity.
     pub mover_compared: usize,
+    /// Of those, snapshots where the mover itself was moving (non-stationary `pos` / `apos`).
+    pub moving_mover_compared: usize,
     /// Snapshots with no prediction for their `command_time`.
     pub unmatched: usize,
     /// Snapshots skipped because the player clipped against a non-ground moving/rotating obstacle
@@ -679,10 +1005,12 @@ impl ParityStats {
     /// Human-readable summary.
     pub fn summary(&self) -> String {
         let mut s = format!(
-            "compared={} mover_compared={} unmatched={} skipped_mover={} skipped_antiwarp={} \
-             max_origin_error={:.5} max_last_prediction_error={:.5} mismatches={:?}",
+            "compared={} mover_compared={} (moving {}) unmatched={} skipped_mover={} \
+             skipped_antiwarp={} max_origin_error={:.5} max_last_prediction_error={:.5} \
+             mismatches={:?}",
             self.compared,
             self.mover_compared,
+            self.moving_mover_compared,
             self.unmatched,
             self.skipped_mover,
             self.skipped_antiwarp,
@@ -726,6 +1054,114 @@ impl ClockStats {
     }
 }
 
+/// Decoding sanity of everything the server sent (entity / playerstate events, other players,
+/// obituaries, chat, voice chat, `tinfo`), in the server's own dialect.
+#[derive(Debug, Default, Clone)]
+pub struct DecodeStats {
+    /// `EV_*` values outside the server dialect's `entity_event_t`.
+    pub unknown_events: BTreeSet<i32>,
+    /// Decoded event counts by reference name (`EV_FIRE_WEAPON`, ...).
+    pub events: BTreeMap<&'static str, usize>,
+    /// Entity numbers of `ET_PLAYER` entities other than the local client.
+    pub other_players: BTreeSet<i32>,
+    /// `(attacker, victim, MOD_*)` of every kill-feed entry.
+    pub obituaries: Vec<(Option<i32>, i32, &'static str)>,
+    /// `(client, team_only, text)` of every chat line.
+    pub chat: Vec<(Option<i32>, bool, String)>,
+    /// `(client, voice id)` of every voice chat.
+    pub voice: Vec<(i32, String)>,
+    /// Server-command heads received (`tinfo`, `chat`, `cs`, ...).
+    pub commands: BTreeMap<String, usize>,
+    prev_entity_events: BTreeMap<i32, (i32, i32)>,
+    prev_ps_event_sequence: Option<i32>,
+}
+
+impl DecodeStats {
+    fn event(&mut self, raw: i32, profile: etgold_net::ProtocolProfile) {
+        match EntityEvent::from_raw_for_profile(raw, profile) {
+            EntityEvent::Unknown(v) => {
+                self.unknown_events.insert(v);
+            }
+            ev => {
+                if let Some(name) = ev.reference_name() {
+                    *self.events.entry(name).or_default() += 1;
+                }
+            }
+        }
+    }
+
+    /// Scan a wire snapshot (before `normalize_snapshot`).
+    fn snapshot(&mut self, snap: &Snapshot, game: GameProfile) {
+        let profile = event_profile(game);
+        let base = et_events_base(profile);
+        let ps = &snap.player_state;
+        if let Some(prev) = self.prev_ps_event_sequence {
+            let first = prev.max(ps.event_sequence - MAX_PS_EVENTS as i32);
+            for seq in first..ps.event_sequence {
+                self.event(ps.events[(seq as usize) & (MAX_PS_EVENTS - 1)], profile);
+            }
+        }
+        self.prev_ps_event_sequence = Some(ps.event_sequence);
+        for e in &snap.entities {
+            let prev = self
+                .prev_entity_events
+                .insert(e.number, (e.e_type, e.event));
+            if e.e_type >= base {
+                if prev != Some((e.e_type, e.event)) {
+                    self.event(e.e_type - base, profile);
+                }
+                continue;
+            }
+            if e.e_type == ET_PLAYER && e.number != ps.client_num {
+                self.other_players.insert(e.number);
+            }
+            if e.event != 0 && prev.is_none_or(|(_, ev)| ev != e.event) {
+                self.event(e.event, profile);
+            }
+        }
+    }
+
+    fn output(&mut self, out: &CGameOutput) {
+        for k in &out.kill_feed {
+            self.obituaries.push((
+                k.attacker_client_num,
+                k.victim_client_num,
+                k.means_of_death.reference_name().unwrap_or("MOD_<unknown>"),
+            ));
+        }
+        for c in &out.chat {
+            self.chat.push((c.client_num, c.team_only, c.text.clone()));
+        }
+        for v in &out.voice_chat {
+            self.voice.push((v.client_num, v.voice_id.clone()));
+        }
+    }
+
+    /// Chat lines that still carry the `\x19` name separator or `[lon]` / `[lof]` markers.
+    pub fn unstripped_chat(&self) -> Vec<&str> {
+        self.chat
+            .iter()
+            .map(|(_, _, t)| t.as_str())
+            .filter(|t| t.contains('\x19') || t.contains("[lon]") || t.contains("[lof]"))
+            .collect()
+    }
+
+    /// Human-readable summary.
+    pub fn summary(&self) -> String {
+        format!(
+            "unknown_events={:?} events={:?} other_players={:?} obituaries={:?} chat={:?} \
+             voice={:?} commands={:?}",
+            self.unknown_events,
+            self.events,
+            self.other_players,
+            self.obituaries,
+            self.chat,
+            self.voice,
+            self.commands
+        )
+    }
+}
+
 /// Session options.
 #[derive(Debug, Clone)]
 pub struct SessionOptions {
@@ -736,6 +1172,13 @@ pub struct SessionOptions {
     pub tolerate_protocol_errors: bool,
     /// Compare predictions against snapshots.
     pub compare: bool,
+    /// Player name (default `ETGoldLive<pid>`).
+    pub player_name: Option<String>,
+    /// Client `fs_homepath` for the VFS (default: the ET install); the server's homepath when
+    /// it holds generated paks ([`ServerSpec::synthetic_paks`]).
+    pub home_path: Option<PathBuf>,
+    /// A file to read after mounting the pure VFS, so its pak is referenced in `cp`.
+    pub reference_file: Option<String>,
 }
 
 impl SessionOptions {
@@ -746,6 +1189,9 @@ impl SessionOptions {
             packet_dup: 1,
             tolerate_protocol_errors: false,
             compare: true,
+            player_name: None,
+            home_path: None,
+            reference_file: None,
         }
     }
 }
@@ -763,7 +1209,11 @@ pub struct LiveSession {
     pub map: String,
     start: Instant,
     last_realtime: i32,
-    last_idle_send: Option<Instant>,
+    /// `cls.state >= CA_PRIMED` with the gamestate's map loaded and `cp` queued (the client's
+    /// `LinkPhase::Active`): usercmds flow and the cgame runs.
+    cgame_running: bool,
+    /// Production `CL_CreateNewCommands` pacing (`etgold_net::create_new_usercmd`).
+    cmd_pacing: UserCmdPacing,
     /// `cl.serverTime` of the current frame.
     pub cg_time: i32,
     /// Newest valid snapshot.
@@ -772,6 +1222,12 @@ pub struct LiveSession {
     predictions: BTreeMap<i32, PredSample>,
     pub parity: ParityStats,
     pub clock: ClockStats,
+    /// Event / chat / obituary / `tinfo` decoding sanity.
+    pub decode: DecodeStats,
+    /// `sv_paks` entries of the latest gamestate (pure server pak list).
+    pub server_pure_paks: usize,
+    /// The latest `cp` command queued for `sv_pure`.
+    pub last_cp: String,
     clock_warmup_until: Option<Instant>,
     settle_until: i32,
     scenario: String,
@@ -802,7 +1258,6 @@ pub struct LiveSession {
     clock_suspended: bool,
     /// Deadline of the next client frame (fixed `FRAME` pacing independent of frame cost).
     next_frame: Option<Instant>,
-    last_connected_send: Option<Instant>,
 }
 
 impl LiveSession {
@@ -813,9 +1268,11 @@ impl LiveSession {
             packet_dup: opts.packet_dup,
             ..NetClientConfig::default()
         };
-        let _ = cfg
-            .userinfo
-            .set("name", &format!("ETGoldLive{}", std::process::id() % 1000));
+        let name = opts
+            .player_name
+            .clone()
+            .unwrap_or_else(|| format!("ETGoldLive{}", std::process::id() % 1000));
+        let _ = cfg.userinfo.set("name", &name);
         let _ = cfg.userinfo.set("snaps", &opts.snaps.to_string());
         let _ = cfg.userinfo.set("rate", "90000");
         let mut client = NetClient::bind_ephemeral(cfg).expect("bind client socket");
@@ -830,13 +1287,17 @@ impl LiveSession {
             map: String::new(),
             start: Instant::now(),
             last_realtime: 0,
-            last_idle_send: None,
+            cgame_running: false,
+            cmd_pacing: UserCmdPacing::default(),
             cg_time: 0,
             latest: None,
             first_snap_time: None,
             predictions: BTreeMap::new(),
             parity: ParityStats::default(),
             clock: ClockStats::default(),
+            decode: DecodeStats::default(),
+            server_pure_paks: 0,
+            last_cp: String::new(),
             clock_warmup_until: None,
             settle_until: i32::MAX,
             scenario: "connect".to_owned(),
@@ -859,7 +1320,6 @@ impl LiveSession {
             cmd_times: std::collections::VecDeque::new(),
             clock_suspended: false,
             next_frame: None,
-            last_connected_send: None,
         }
     }
 
@@ -892,6 +1352,14 @@ impl LiveSession {
         self.last_realtime = realtime;
         self.poll_network();
 
+        // `net_frame_system` order: `CL_SetCGameTime`, `CL_CreateNewCommands`,
+        // `CL_ReadyToSendPacket` + `CL_WritePacket`, then one cgame frame. The usercmd and packet
+        // pacing are the production `etgold_net::pacing` helpers; nothing here hand-feeds
+        // usercmds (a primed client must get into the world on the client's own path, #225).
+        if self.client.state() < ConnectionState::Primed {
+            // `LinkPhase::Handshake` (reconnect / disconnect).
+            self.cgame_running = false;
+        }
         let clock = match self.client.set_cgame_time(realtime, frame_msec, 1.0) {
             Ok(c) => c,
             Err(err) => {
@@ -899,93 +1367,58 @@ impl LiveSession {
                 None
             }
         };
-        let state = self.client.state();
-        match clock {
-            Some(cf) if state == ConnectionState::Active => {
-                self.cg_time = cf.server_time;
-                self.record_clock(cf.extrapolating);
-                let cmd = self.build_cmd(cf.server_time);
-                if self.cmd_times.back().is_none_or(|&t| cf.server_time > t) {
-                    self.cmd_times.push_back(cf.server_time);
-                    if self.cmd_times.len() > 512 {
-                        self.cmd_times.pop_front();
-                    }
-                }
-                self.client.push_usercmd(cmd);
-                self.runtime.push_usercmd(cmd);
-                self.send();
-                self.engine.time_ms = self.cg_time;
-                let input = CGameFrameInput {
-                    cg_time_ms: self.cg_time,
-                    dt_sec: frame_msec as f32 / 1000.0,
-                    ..CGameFrameInput::default()
-                };
-                etgold_physics::pm_debug::record_touches(true);
-                if let Err(err) = self.runtime.frame(&mut self.engine, input) {
-                    self.cgame_errors.push(format!("frame: {err}"));
-                }
-                let ground = self
-                    .runtime
-                    .prediction
-                    .predicted_player_state()
-                    .ground_entity_num;
-                self.frame_touched_moving = self.touched_moving_entity(ground);
-                self.engine.submitted_outputs.clear();
-                self.engine.sent_commands.clear();
-                self.record_prediction();
-            }
-            _ if state == ConnectionState::Connected => {
-                // CA_CONNECTED: `CL_WritePacket` keeps acknowledging server messages (Q3 sends a
-                // packet at least once a second). The server only re-sends a lost gamestate
-                // when such a packet acknowledges a message past `gamestateMessageNum`, so
-                // staying silent here deadlocks the handshake under packet loss (netsim test).
-                if self
-                    .last_connected_send
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
-                {
-                    self.send();
-                    self.last_connected_send = Some(Instant::now());
+        let cg_time = clock.as_ref().map(|c| c.server_time);
+        let (input, weapon) = (self.input, self.weapon);
+        let game = self.runtime.game_profile();
+        let new_cmd = create_new_usercmd(
+            &mut self.client,
+            &mut self.cmd_pacing,
+            self.cgame_running,
+            cg_time,
+            |server_time| build_cmd(input, weapon, game, server_time),
+        );
+        if let Some(cmd) = new_cmd.predicted() {
+            if self.cmd_times.back().is_none_or(|&t| cmd.server_time > t) {
+                self.cmd_times.push_back(cmd.server_time);
+                if self.cmd_times.len() > 512 {
+                    self.cmd_times.pop_front();
                 }
             }
-            _ if state >= ConnectionState::Primed => {
-                // CA_PRIMED: keep sending moves so the server lets us enter the world.
-                if self
-                    .last_idle_send
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(30))
-                {
-                    let t = self.client.usercmd_server_time().unwrap_or(0);
-                    self.client.push_usercmd(UserCmd {
-                        server_time: t,
-                        ..UserCmd::default()
-                    });
-                    self.send();
-                    self.last_idle_send = Some(Instant::now());
-                }
-            }
-            _ => {}
+            self.runtime.push_usercmd(cmd);
         }
-    }
-
-    fn send(&mut self) {
-        if let Err(err) = self.client.send_packet(false) {
+        if let Err(err) =
+            send_packet_if_ready(&mut self.client, self.cgame_running, DEFAULT_MAX_PACKETS)
+        {
             self.protocol_errors.push(format!("send: {err}"));
         }
-    }
-
-    fn build_cmd(&self, server_time: i32) -> UserCmd {
-        let i = self.input;
-        let mut cmd = UserCmd {
-            server_time,
-            buttons: i.buttons,
-            wbuttons: i.wbuttons,
-            weapon: i.weapon.unwrap_or(self.weapon),
-            forward_move: i.forward,
-            right_move: i.right,
-            up_move: i.up,
-            ..UserCmd::default()
+        let (true, Some(clock)) = (self.cgame_running, clock) else {
+            return;
         };
-        cmd.set_view_angles(i.pitch, i.yaw, 0.0);
-        cmd
+        self.cg_time = clock.server_time;
+        if self.client.state() == ConnectionState::Active {
+            self.record_clock(clock.extrapolating);
+        }
+        self.engine.time_ms = self.cg_time;
+        let input = CGameFrameInput {
+            cg_time_ms: self.cg_time,
+            dt_sec: frame_msec as f32 / 1000.0,
+            ..CGameFrameInput::default()
+        };
+        etgold_physics::pm_debug::record_touches(true);
+        match self.runtime.frame(&mut self.engine, input) {
+            Ok(out) => self.observe_output(&out),
+            Err(err) => self.cgame_errors.push(format!("frame: {err}")),
+        }
+        let ground = self
+            .runtime
+            .prediction
+            .predicted_player_state()
+            .ground_entity_num;
+        self.frame_touched_moving = self.touched_moving_entity(ground);
+        // `CGameModule::frame` also submits its (returned) output to the engine.
+        self.engine.submitted_outputs.clear();
+        self.engine.sent_commands.clear();
+        self.record_prediction();
     }
 
     fn poll_network(&mut self) {
@@ -1013,9 +1446,13 @@ impl LiveSession {
                         self.clock_suspended = false;
                         self.clock_warmup_until = Some(Instant::now() + Duration::from_secs(2));
                     }
-                    if let Err(err) = self.runtime.on_server_command(&command) {
-                        self.cgame_errors
-                            .push(format!("server command {command:?}: {err}"));
+                    let head = command.split_whitespace().next().unwrap_or_default();
+                    *self.decode.commands.entry(head.to_owned()).or_default() += 1;
+                    match self.runtime.on_server_command(&command) {
+                        Ok(out) => self.observe_output(&out),
+                        Err(err) => self
+                            .cgame_errors
+                            .push(format!("server command {command:?}: {err}")),
                     }
                     if let Some(rest) = command.strip_prefix(&format!("cs {CS_MODINFO} ")) {
                         let info = rest.trim().trim_matches('"');
@@ -1046,9 +1483,18 @@ impl LiveSession {
             .filter(|s| !s.is_empty())
             .unwrap_or("etmain")
             .to_owned();
-        let mut vfs = Vfs::mount(VfsConfig::new(&self.et_dir, &self.et_dir, &fs_game))
+        let home = self
+            .opts
+            .home_path
+            .clone()
+            .unwrap_or_else(|| self.et_dir.clone());
+        let mut vfs = Vfs::mount(VfsConfig::new(&self.et_dir, &home, &fs_game))
             .unwrap_or_else(|e| panic!("mount VFS for fs_game {fs_game}: {e}"));
         gs.apply_to_vfs(&mut vfs);
+        if let Some(file) = &self.opts.reference_file {
+            vfs.read_bytes(file)
+                .unwrap_or_else(|e| panic!("read {file} through the pure VFS: {e}"));
+        }
         let map = gs
             .server_info()
             .get("mapname")
@@ -1061,6 +1507,12 @@ impl LiveSession {
             self.engine.clipmap = ClipMap::from_bsp(&bsp);
             self.bsp = Some(bsp);
         }
+        self.server_pure_paks = sys
+            .get("sv_paks")
+            .unwrap_or_default()
+            .split_whitespace()
+            .count();
+        self.last_cp = vfs.build_cp_command(gs.server_id());
         self.client
             .send_cp_from_vfs(&vfs)
             .expect("queue sv_pure cp command");
@@ -1073,6 +1525,14 @@ impl LiveSession {
         self.engine.configstrings = gs.configstrings.clone();
         self.runtime.init(&mut self.engine).expect("cgame init");
         self.runtime.on_gamestate(gs).expect("cgame gamestate");
+        // `finish_loading_system`: `BG_BuildSplinePaths` for spline / linear-path movers.
+        if let Some(bsp) = &self.bsp {
+            self.runtime.load_map_splines(
+                bsp.entities
+                    .iter()
+                    .map(|e| e.properties.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+            );
+        }
         // `CG_ParseModInfo`: `g_fixedphysics` / `g_fixedphysicsfps` / `g_pronedelay` change
         // `Pmove` (ET:Legacy defaults to fixed physics: no `SnapVector` of the velocity).
         let modinfo = gs
@@ -1089,14 +1549,22 @@ impl LiveSession {
         self.clock_suspended = false;
         self.settle_until = i32::MAX;
         self.clock_warmup_until = None;
+        // `finish_loading_system`: the map is loaded and `cp` queued -> `LinkPhase::Active`.
+        self.cmd_pacing = UserCmdPacing::default();
+        self.cgame_running = true;
     }
 
-    fn on_snapshot(&mut self, snap: Snapshot) {
+    fn on_snapshot(&mut self, wire: Snapshot) {
         self.snapshots += 1;
-        if !snap.valid {
+        if !wire.valid {
             self.invalid_snapshots += 1;
             return;
         }
+        self.decode.snapshot(&wire, self.runtime.game_profile());
+        // The oracles compare in the internal (ET:Legacy) numbering, as the cgame does after
+        // `CGameModule::on_snapshot` converted a vanilla `etmain` snapshot.
+        let mut snap = wire.clone();
+        normalize_snapshot(&mut snap, self.runtime.game_profile());
         let tb = snap.player_state.e_flags & EF_TELEPORT_BIT;
         if self.last_teleport_bit.is_some_and(|b| b != tb) {
             self.settle(SETTLE_MS);
@@ -1104,10 +1572,14 @@ impl LiveSession {
         self.last_teleport_bit = Some(tb);
         self.check_parity(&snap);
         self.first_snap_time.get_or_insert(snap.server_time);
-        if let Err(err) = self.runtime.on_snapshot(snap.clone()) {
+        if let Err(err) = self.runtime.on_snapshot(wire) {
             self.cgame_errors.push(format!("snapshot: {err}"));
         }
         self.latest = Some(snap);
+    }
+
+    fn observe_output(&mut self, out: &CGameOutput) {
+        self.decode.output(out);
     }
 
     fn comparing(&self) -> bool {
@@ -1156,7 +1628,7 @@ impl LiveSession {
                 pred.cg_time,
                 snap.server_time,
                 pred.origin,
-                &etgold_cgame::SplinePaths::default(),
+                &self.runtime.prediction.splines,
             )
             .0
         } else {
@@ -1164,6 +1636,14 @@ impl LiveSession {
         };
         if on_mover(pred.ground) || on_mover(ps.ground_entity_num) {
             self.parity.mover_compared += 1;
+            let moving = snap
+                .entities
+                .iter()
+                .find(|e| e.number == ps.ground_entity_num)
+                .is_some_and(|e| e.pos.tr_type_raw != 0 || e.apos.tr_type_raw != 0);
+            if moving {
+                self.parity.moving_mover_compared += 1;
+            }
         }
         // Key by phase too (map, gamestate count, map_restart count) so divergence after a
         // map_restart / map change / reconnect is told apart from the first run.
@@ -1190,7 +1670,7 @@ impl LiveSession {
                 format!(
                     "t={t} predicted={:?} server={:?} err={err:.5} vel predicted={:?} \
                      server={:?} pm_flags predicted={:#x} server={:#x} ground predicted={} \
-                     server={}",
+                     server={} max_cmd_gap={}ms",
                     pred_origin,
                     ps.origin,
                     pred.velocity,
@@ -1198,7 +1678,8 @@ impl LiveSession {
                     pred.pm_flags,
                     ps.pm_flags,
                     pred.ground,
-                    ps.ground_entity_num
+                    ps.ground_entity_num,
+                    pred.max_cmd_gap
                 ),
             );
         }
@@ -1244,7 +1725,9 @@ impl LiveSession {
                 ),
             );
         }
-        if pred.event_sequence != ps.event_sequence {
+        // `eventSequence` is networked in 8 bits (`PSF(eventSequence, 8)`); the predicted one
+        // counts on from the truncated value, as in ET.
+        if (pred.event_sequence - ps.event_sequence) & 0xff != 0 {
             self.parity.mismatch(
                 "event_sequence",
                 &scenario,
@@ -1509,9 +1992,13 @@ impl LiveSession {
         self.loadout = loadout;
         self.input = Input::default();
         self.scenario = "spawn".to_owned();
+        let game = self.runtime.game_profile();
         let team_cmd = format!(
             "team {} {} {} {}",
-            loadout.team, loadout.class, loadout.primary, loadout.secondary
+            loadout.team,
+            loadout.class,
+            game.weapon_to_wire(i32::from(loadout.primary)),
+            game.weapon_to_wire(i32::from(loadout.secondary))
         );
         let want_team = if loadout.team == "r" { 1 } else { 2 };
         let mut last_sent: Option<Instant> = None;
@@ -1566,6 +2053,7 @@ impl LiveSession {
             Setup::Ladder => {
                 self.teleport_to(find_ladder_spot(self.bsp.as_ref(), &self.engine.clipmap))
             }
+            Setup::Mover => self.board_mover(),
         };
         if !ready {
             eprintln!(
@@ -1636,6 +2124,56 @@ impl LiveSession {
         let yaw = best.map_or(0.0, |(_, y)| y);
         self.input.yaw = self.cmd_yaw_for(yaw);
         self.run_for(200);
+        true
+    }
+
+    /// [`Setup::Mover`]: bring a mover into the PVS, then `setviewpos` onto its current top.
+    fn board_mover(&mut self) -> bool {
+        let Some((model, near)) = find_mover(self.bsp.as_ref(), &self.engine.clipmap) else {
+            return false;
+        };
+        let top = |s: &Self| {
+            let (bsp, snap) = (s.bsp.as_ref()?, s.latest.as_ref()?);
+            mover_top(
+                bsp,
+                snap,
+                model,
+                &s.engine.clipmap,
+                &s.runtime.prediction.splines,
+            )
+        };
+        if top(self).is_none() {
+            // Not in the PVS yet: get close to its spawn pose (landing anywhere is fine).
+            self.command(&format!(
+                "setviewpos {:.1} {:.1} {:.1} 0",
+                near.x, near.y, near.z
+            ));
+            self.settle(1500);
+            self.input = Input::default();
+            self.run_for(1000);
+        }
+        let Some(pos) = top(self) else {
+            eprintln!(
+                "[{}] mover *{model} never entered the snapshot near {near:?}",
+                self.opts.name
+            );
+            return false;
+        };
+        eprintln!(
+            "[{}] boarding mover *{model} on {} at {pos:?}",
+            self.opts.name, self.map
+        );
+        if !self.teleport_to(Some((pos, 0.0))) {
+            return false;
+        }
+        let ground = self
+            .latest
+            .as_ref()
+            .map_or(ENTITYNUM_NONE, |s| s.player_state.ground_entity_num);
+        eprintln!(
+            "[{}] standing on entity {ground} after boarding mover *{model}",
+            self.opts.name
+        );
         true
     }
 
@@ -1715,6 +2253,36 @@ impl LiveSession {
         );
     }
 
+    /// Fail unless every event decoded in the server's dialect and chat lines lost their
+    /// `\x19` / `[lon]` / `[lof]` markers.
+    pub fn assert_decoding(&self) {
+        let d = &self.decode;
+        eprintln!("[{}] decoding: {}", self.opts.name, d.summary());
+        assert!(
+            d.unknown_events.is_empty(),
+            "[{}] EV_* values outside the {:?} dialect: {:?}",
+            self.opts.name,
+            self.runtime.game_profile(),
+            d.unknown_events
+        );
+        assert!(
+            d.unstripped_chat().is_empty(),
+            "[{}] chat markers not stripped: {:?}",
+            self.opts.name,
+            d.unstripped_chat()
+        );
+        assert!(
+            !d.events.is_empty(),
+            "[{}] no entity / playerstate events decoded",
+            self.opts.name
+        );
+    }
+
+    /// The local client slot (`ps.clientNum`).
+    pub fn client_num(&self) -> Option<i32> {
+        self.latest.as_ref().map(|s| s.player_state.client_num)
+    }
+
     /// Fail unless the cgame layer stayed clean (protocol errors checked separately).
     pub fn assert_clean_cgame(&self) {
         assert!(
@@ -1751,6 +2319,24 @@ impl LiveSession {
             c.within_fraction() * 100.0
         );
     }
+}
+
+/// The scripted usercmd for `server_time` (`CL_CreateCmd` with `trap_SetUserCmdValue`: the
+/// internal weapon number goes out in the server's own `weapon_t` numbering).
+fn build_cmd(i: Input, weapon: u8, game: GameProfile, server_time: i32) -> UserCmd {
+    let weapon = game.weapon_to_wire(i32::from(i.weapon.unwrap_or(weapon)));
+    let mut cmd = UserCmd {
+        server_time,
+        buttons: i.buttons,
+        wbuttons: i.wbuttons,
+        weapon: u8::try_from(weapon).unwrap_or(0),
+        forward_move: i.forward,
+        right_move: i.right,
+        up_move: i.up,
+        ..UserCmd::default()
+    };
+    cmd.set_view_angles(i.pitch, i.yaw, 0.0);
+    cmd
 }
 
 /// Alive, on a team, normal movement (not limbo / following / spectating).
@@ -1867,6 +2453,178 @@ pub fn find_ladder_spot(bsp: Option<&BspMap>, clipmap: &ClipMap) -> Option<(Vec3
         }
     }
     None
+}
+
+/// Run `a` and `b` frame by frame for `ms` of wall time (both keep their own `FRAME` pacing).
+pub fn run_pair_for(a: &mut LiveSession, b: &mut LiveSession, ms: u64) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < end {
+        a.frame();
+        b.frame();
+    }
+}
+
+/// Run `a` and `b` until `done` (panics with `what` after `timeout`).
+pub fn run_pair_until(
+    a: &mut LiveSession,
+    b: &mut LiveSession,
+    what: &str,
+    timeout: Duration,
+    mut done: impl FnMut(&LiveSession, &LiveSession) -> bool,
+) {
+    let deadline = Instant::now() + timeout;
+    while !done(a, b) {
+        assert!(
+            Instant::now() < deadline,
+            "[{} + {}] timed out after {timeout:?} waiting for {what} (states {:?} / {:?}, \
+             prints {:?} / {:?}); decoding {} / {}",
+            a.opts.name,
+            b.opts.name,
+            a.client.state(),
+            b.client.state(),
+            a.prints.iter().rev().take(5).collect::<Vec<_>>(),
+            b.prints.iter().rev().take(5).collect::<Vec<_>>(),
+            a.decode.summary(),
+            b.decode.summary()
+        );
+        a.frame();
+        b.frame();
+    }
+}
+
+/// Both sessions join their loadout's team / class and spawn, frame by frame together.
+pub fn join_pair(
+    a: &mut LiveSession,
+    la: Loadout,
+    b: &mut LiveSession,
+    lb: Loadout,
+    timeout: Duration,
+) {
+    let mut last_sent: [Option<Instant>; 2] = [None, None];
+    for (s, l) in [(&mut *a, la), (&mut *b, lb)] {
+        s.loadout = l;
+        s.input = Input::default();
+        s.scenario = "spawn".to_owned();
+    }
+    let team_cmd = |s: &LiveSession, l: Loadout| {
+        let game = s.runtime.game_profile();
+        format!(
+            "team {} {} {} {}",
+            l.team,
+            l.class,
+            game.weapon_to_wire(i32::from(l.primary)),
+            game.weapon_to_wire(i32::from(l.secondary))
+        )
+    };
+    let spawned = |s: &LiveSession, l: Loadout| {
+        let want = if l.team == "r" { 1 } else { 2 };
+        s.latest.as_ref().is_some_and(|snap| {
+            is_spawned(&snap.player_state)
+                && i32::from(snap.player_state.persistant[PERS_TEAM]) == want
+        })
+    };
+    let deadline = Instant::now() + timeout;
+    while !(spawned(a, la) && spawned(b, lb)) {
+        assert!(
+            Instant::now() < deadline,
+            "[{} + {}] no spawn within {timeout:?}; prints {:?} / {:?}",
+            a.opts.name,
+            b.opts.name,
+            a.prints.iter().rev().take(5).collect::<Vec<_>>(),
+            b.prints.iter().rev().take(5).collect::<Vec<_>>()
+        );
+        for (i, (s, l)) in [(&mut *a, la), (&mut *b, lb)].into_iter().enumerate() {
+            if !spawned(s, l)
+                && s.client.state() == ConnectionState::Active
+                && last_sent[i].is_none_or(|t| t.elapsed() > Duration::from_secs(3))
+            {
+                let cmd = team_cmd(s, l);
+                s.command(&cmd);
+                last_sent[i] = Some(Instant::now());
+            }
+        }
+        a.frame();
+        b.frame();
+    }
+    for s in [&mut *a, &mut *b] {
+        let ps = &s.latest.as_ref().expect("spawned snapshot").player_state;
+        s.weapon = u8::try_from(ps.weapon).unwrap_or(0);
+        s.settle(SETTLE_MS);
+    }
+    run_pair_for(a, b, 700);
+}
+
+/// A brush mover to ride: the goldrush tank when present, else the largest standable
+/// `script_mover` / `func_door` / `func_plat` / lift brush model. `(inline model, a free spot
+/// above its spawn pose)`; the spawn pose only brings the mover into the PVS, scripts usually
+/// move it at map start (the tank sits on its spline).
+pub fn find_mover(bsp: Option<&BspMap>, clipmap: &ClipMap) -> Option<(i32, Vec3)> {
+    let bsp = bsp?;
+    let mut candidates: Vec<(i32, f32, i32, Vec3)> = Vec::new();
+    for e in &bsp.entities {
+        let class = e.classname().unwrap_or_default();
+        if !matches!(
+            class,
+            "script_mover" | "func_door" | "func_plat" | "func_elevator" | "func_train"
+        ) {
+            continue;
+        }
+        let Some(model) = e
+            .get("model")
+            .and_then(|m| m.strip_prefix('*'))
+            .and_then(|n| n.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        let Some(bmodel) = usize::try_from(model).ok().and_then(|m| bsp.models.get(m)) else {
+            continue;
+        };
+        // Inline model bounds are relative to the origin brush (`0 0 0` without one).
+        let origin = e.origin().unwrap_or(Vec3::ZERO);
+        let (mins, maxs) = (bmodel.mins + origin, bmodel.maxs + origin);
+        let size = maxs - mins;
+        if size.x < 48.0 || size.y < 48.0 {
+            continue;
+        }
+        let name = e.get("scriptname").unwrap_or_default();
+        let priority = i32::from(name.eq_ignore_ascii_case("tank"));
+        let center = (mins + maxs) * 0.5;
+        let spot = (0..8)
+            .map(|k| Vec3::new(center.x, center.y, maxs.z + 40.0 + 64.0 * k as f32))
+            .find(|p| free_at(clipmap, *p));
+        if env_flag("ETGOLD_LIVE_MOVER_DEBUG") {
+            eprintln!(
+                "[live] mover candidate {class} scriptname={name:?} *{model} {mins:?}..{maxs:?} \
+                 spot={spot:?}"
+            );
+        }
+        if let Some(spot) = spot {
+            candidates.push((priority, size.x * size.y, model, spot));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    candidates.first().map(|&(_, _, model, spot)| (model, spot))
+}
+
+/// A free `setviewpos` target just above inline model `model` at its current snapshot pose.
+fn mover_top(
+    bsp: &BspMap,
+    snap: &Snapshot,
+    model: i32,
+    clipmap: &ClipMap,
+    splines: &etgold_cgame::SplinePaths,
+) -> Option<Vec3> {
+    let ent = snap
+        .entities
+        .iter()
+        .find(|s| s.modelindex == model && s.solid == SOLID_BMODEL)?;
+    let bmodel = bsp.models.get(usize::try_from(model).ok()?)?;
+    let origin = etgold_cgame::interp::entity_origin_at(ent, snap.server_time, splines);
+    let (mins, maxs) = (bmodel.mins + origin, bmodel.maxs + origin);
+    let center = (mins + maxs) * 0.5;
+    (0..4)
+        .map(|k| Vec3::new(center.x, center.y, maxs.z + 30.0 + 16.0 * k as f32))
+        .find(|p| free_at(clipmap, *p))
 }
 
 /// Impairment counters of a [`NetsimProxy`].

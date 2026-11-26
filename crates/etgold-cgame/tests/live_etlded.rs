@@ -17,8 +17,9 @@ mod live_support;
 use std::time::Duration;
 
 use live_support::{
-    COVERT_STEN, EtldedServer, FragmentOrder, LiveSession, NetsimConfig, NetsimProxy, ServerSpec,
-    SessionOptions, full_scenarios, live_env, mod_available, quick_scenarios, serial,
+    Backend, COVERT_STEN, EtldedServer, FragmentOrder, Input, LiveSession, Loadout, NetsimConfig,
+    NetsimProxy, ServerSpec, SessionOptions, full_scenarios, join_pair, live_env, mover_scenarios,
+    quick_scenarios, run_pair_for, run_pair_until, serial, server_backend, synthetic_pak_name,
 };
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -26,11 +27,12 @@ const SPAWN_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Handshake -> spawn -> gameplay -> `map_restart` -> map change -> `reconnect` -> `disconnect`
 /// with the prediction and clock oracles on every gameplay leg.
-fn lifecycle(test: &str, spec: ServerSpec) {
+fn lifecycle(test: &str, mut spec: ServerSpec) {
     let Some(env) = live_env(test) else { return };
-    if !mod_available(&env, test, spec.mod_name) {
+    let Some(backend) = server_backend(&env, test, spec.mod_name) else {
         return;
-    }
+    };
+    spec.backend = backend;
     let _guard = serial();
     let mut server = EtldedServer::start(&env, &spec);
     let mut s = LiveSession::connect(
@@ -86,6 +88,7 @@ fn lifecycle(test: &str, spec: ServerSpec) {
     s.assert_parity(60);
     s.assert_clock(500);
     s.assert_clean();
+    s.assert_decoding();
     s.expect_disconnect = true;
     s.client.disconnect().expect("disconnect");
     s.run_for(1500);
@@ -118,7 +121,9 @@ macro_rules! matrix_cell {
     };
 }
 
-// Acceptance matrix: etmain + legacy, sv_pure 1, sv_fps 20/40, pmove_fixed 0/1.
+// Acceptance matrix: etmain + legacy, sv_pure 1, sv_fps 20/40, pmove_fixed 0/1. The `etmain`
+// cells run the vanilla 2.60b `etded.exe` under wine when `ETGOLD_VANILLA_ETDED_DIR` is set
+// (`server_backend`) and skip otherwise.
 matrix_cell!(
     live_matrix_legacy_pure1_fps20_fixed0,
     "legacy",
@@ -218,6 +223,7 @@ fn stock_map(test: &str, map: &'static str) {
     s.run_scenarios(&full_scenarios());
     s.assert_parity(150);
     s.assert_clean();
+    s.assert_decoding();
 }
 
 #[test]
@@ -238,6 +244,308 @@ fn live_stock_map_fueldump() {
 #[test]
 fn live_stock_map_battery() {
     stock_map("live_stock_map_battery", "battery");
+}
+
+/// #249: stand on and ride a brush mover (goldrush's tank) so `CG_AdjustPositionForMover`
+/// prediction is compared against `G_RunMover` (`mover_compared > 0`).
+fn mover(test: &str, mod_name: &'static str) {
+    let Some(env) = live_env(test) else { return };
+    let mut spec = ServerSpec::new(mod_name, "goldrush");
+    let Some(backend) = server_backend(&env, test, mod_name) else {
+        return;
+    };
+    spec.backend = backend;
+    let _guard = serial();
+    let server = EtldedServer::start(&env, &spec);
+    let mut s = LiveSession::connect(
+        &env,
+        server.addr,
+        SessionOptions::new(&format!("{test} [{}]", spec.label()), spec.sv_fps),
+    );
+    s.wait_active(CONNECT_TIMEOUT);
+    s.join_and_spawn(COVERT_STEN, SPAWN_TIMEOUT);
+    s.run_scenarios(&mover_scenarios());
+    s.assert_parity(20);
+    assert!(
+        s.parity.mover_compared > 0,
+        "[{test}] no snapshot compared while standing on a mover: {}",
+        s.parity.summary()
+    );
+    s.assert_clean();
+    s.assert_decoding();
+}
+
+#[test]
+fn live_mover_goldrush_tank_legacy() {
+    mover("live_mover_goldrush_tank_legacy", "legacy");
+}
+
+#[test]
+fn live_mover_goldrush_tank_etmain() {
+    mover("live_mover_goldrush_tank_etmain", "etmain");
+}
+
+/// Allied Medic with a Thompson and a Colt.
+const MEDIC_THOMPSON: Loadout = Loadout {
+    team: "b",
+    class: 1,
+    primary: 8,
+    secondary: 7,
+};
+
+/// #249: a second scripted client on the same team. The observer must decode the actor's
+/// player entity, its events (in the server's `EV_*` dialect), its obituary, `say` / `say_team`
+/// chat without `\x19` / localisation markers, `vsay` and the `tinfo` team overlay.
+fn two_clients(test: &str, mod_name: &'static str) {
+    let Some(env) = live_env(test) else { return };
+    let mut spec = ServerSpec::new(mod_name, "oasis");
+    let Some(backend) = server_backend(&env, test, mod_name) else {
+        return;
+    };
+    spec.backend = backend;
+    let _guard = serial();
+    let server = EtldedServer::start(&env, &spec);
+    let label = spec.label();
+    let mut opts_a = SessionOptions::new(&format!("{test} observer [{label}]"), spec.sv_fps);
+    opts_a.compare = false;
+    opts_a.player_name = Some("ETGoldObserver".to_owned());
+    let mut opts_b = SessionOptions::new(&format!("{test} actor [{label}]"), spec.sv_fps);
+    opts_b.compare = false;
+    opts_b.player_name = Some("ETGoldActor".to_owned());
+    let mut a = LiveSession::connect(&env, server.addr, opts_a);
+    let mut b = LiveSession::connect(&env, server.addr, opts_b);
+    run_pair_until(&mut a, &mut b, "both CA_ACTIVE", CONNECT_TIMEOUT, |a, b| {
+        [a, b]
+            .iter()
+            .all(|s| s.client.state() == etgold_net::ConnectionState::Active && s.latest.is_some())
+    });
+    // ET:Legacy's `configs/defaultpublic.config` turns `g_teamForceBalance` back on at map
+    // load, which would refuse the second Allied player.
+    a.rcon(&server, "set g_teamForceBalance 0");
+    run_pair_for(&mut a, &mut b, 300);
+    join_pair(&mut a, COVERT_STEN, &mut b, MEDIC_THOMPSON, SPAWN_TIMEOUT);
+    let b_num = b.client_num().expect("actor client slot");
+    let a_num = a.client_num().expect("observer client slot");
+    assert_ne!(a_num, b_num);
+
+    // Movement, jumping and firing into the sky (no friendly fire on the observer).
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(3000) {
+        let t = start.elapsed().as_millis() as i32;
+        b.input = Input {
+            forward: 127,
+            up: if t % 900 < 100 { 127 } else { 0 },
+            buttons: if (1500..2500).contains(&t) {
+                etgold_net::buttons::BUTTON_ATTACK
+            } else {
+                0
+            },
+            pitch: -70.0,
+            yaw: t as f32 * 0.05,
+            ..Input::default()
+        };
+        a.frame();
+        b.frame();
+    }
+    b.input = Input::default();
+    b.command("say \"hello etgold ^1red\"");
+    b.command("say_team \"team hello\"");
+    b.command("vsay Medic");
+    run_pair_until(
+        &mut a,
+        &mut b,
+        "chat, team chat and vsay",
+        Duration::from_secs(10),
+        |a, _| {
+            let d = &a.decode;
+            d.chat
+                .iter()
+                .any(|(_, team, t)| !team && t.contains("hello etgold"))
+                && d.chat
+                    .iter()
+                    .any(|(_, team, t)| *team && t.contains("team hello"))
+                && d.voice
+                    .iter()
+                    .any(|(c, id)| *c == b_num && id.eq_ignore_ascii_case("medic"))
+        },
+    );
+    // `/kill`: an obituary for the actor, seen by the observer.
+    b.command("kill");
+    run_pair_until(
+        &mut a,
+        &mut b,
+        "the actor's obituary",
+        Duration::from_secs(10),
+        |a, _| {
+            a.decode
+                .obituaries
+                .iter()
+                .any(|&(_, victim, _)| victim == b_num)
+        },
+    );
+    run_pair_until(
+        &mut a,
+        &mut b,
+        "tinfo for both players",
+        Duration::from_secs(10),
+        |a, _| {
+            let ti = &a.runtime.state.team_info;
+            ti.contains_key(&a_num) && ti.contains_key(&b_num)
+        },
+    );
+    run_pair_for(&mut a, &mut b, 1000);
+
+    let d = &a.decode;
+    eprintln!("[{test}] observer {}", d.summary());
+    eprintln!("[{test}] actor {}", b.decode.summary());
+    assert!(
+        d.other_players.contains(&b_num),
+        "[{test}] the actor's ET_PLAYER entity ({b_num}) never reached the observer: {:?}",
+        d.other_players
+    );
+    for name in ["EV_OBITUARY", "EV_FIRE_WEAPON"] {
+        assert!(
+            d.events.contains_key(name),
+            "[{test}] observer never decoded {name}: {:?}",
+            d.events
+        );
+    }
+    let chat = d
+        .chat
+        .iter()
+        .find(|(_, team, t)| !team && t.contains("hello etgold"))
+        .expect("say line");
+    assert_eq!(chat.0, Some(b_num), "[{test}] chat sender: {chat:?}");
+    assert!(
+        chat.2.contains("ETGoldActor"),
+        "[{test}] chat text: {chat:?}"
+    );
+    let obituaries: Vec<_> = d
+        .obituaries
+        .iter()
+        .filter(|&&(_, victim, _)| victim == b_num)
+        .collect();
+    assert_eq!(
+        obituaries.len(),
+        1,
+        "[{test}] one /kill, one kill-feed entry: {obituaries:?}"
+    );
+    let obituary = obituaries[0];
+    assert!(
+        matches!(obituary.2, "MOD_SUICIDE" | "MOD_UNKNOWN"),
+        "[{test}] /kill obituary: {obituary:?}"
+    );
+    // `tinfo` (`TeamplayInfoMessage`): the observer barely moved and is alive; the actor
+    // was just killed (dead players report health <= 0).
+    let a_origin = a
+        .latest
+        .as_ref()
+        .expect("observer snapshot")
+        .player_state
+        .origin;
+    let mine = a.runtime.state.team_info[&a_num];
+    assert!(
+        (1..=200).contains(&mine.health),
+        "[{test}] observer tinfo health {mine:?}"
+    );
+    assert!(
+        mine.location.truncate().distance(a_origin.truncate()) < 128.0,
+        "[{test}] observer tinfo location {:?} vs {a_origin:?}",
+        mine.location
+    );
+    let actor = a.runtime.state.team_info[&b_num];
+    assert!(actor.health <= 200, "[{test}] actor tinfo {actor:?}");
+    assert!(
+        d.commands.get("tinfo").copied().unwrap_or(0) > 0,
+        "[{test}] no tinfo command: {:?}",
+        d.commands
+    );
+    for s in [&a, &b] {
+        assert!(s.disconnects.is_empty(), "{:?}", s.disconnects);
+        s.assert_clean();
+        s.assert_decoding();
+    }
+}
+
+#[test]
+fn live_two_clients_events_chat_tinfo_legacy() {
+    two_clients("live_two_clients_events_chat_tinfo_legacy", "legacy");
+}
+
+#[test]
+fn live_two_clients_events_chat_tinfo_etmain() {
+    two_clients("live_two_clients_events_chat_tinfo_etmain", "etmain");
+}
+
+/// #249: a pure server whose homepath holds 120 generated map paks. The gamestate's `sv_paks`
+/// lists all of them, the client mounts the same paks, references one, and its `cp` must be
+/// accepted (no "Unpure client" kick) through spawn and gameplay.
+fn pure_many_paks(test: &str, mod_name: &'static str) {
+    const PAKS: usize = 120;
+    let Some(env) = live_env(test) else { return };
+    let mut spec = ServerSpec::new(mod_name, "oasis");
+    let Some(backend) = server_backend(&env, test, mod_name) else {
+        return;
+    };
+    spec.backend = backend;
+    spec.synthetic_paks = PAKS;
+    let _guard = serial();
+    let server = EtldedServer::start(&env, &spec);
+    let mut opts = SessionOptions::new(&format!("{test} [{}]", spec.label()), spec.sv_fps);
+    opts.home_path = Some(server.homepath().to_path_buf());
+    opts.reference_file = Some(format!("maps/{}.bsp", synthetic_pak_name(PAKS / 2)));
+    let mut s = LiveSession::connect(&env, server.addr, opts);
+    s.wait_active(CONNECT_TIMEOUT);
+    s.join_and_spawn(COVERT_STEN, SPAWN_TIMEOUT);
+    // Idle only: the cell is about `sv_pure`, and the jump divergences against 2.60b are
+    // covered by the `live_matrix_etmain_*` cells.
+    s.run_scenarios(&quick_scenarios()[..1]);
+    eprintln!(
+        "[{test}] sv_paks={} cp={}",
+        s.server_pure_paks,
+        s.last_cp.chars().take(160).collect::<String>()
+    );
+    assert!(
+        s.server_pure_paks >= PAKS,
+        "[{test}] sv_paks lists only {} paks",
+        s.server_pure_paks
+    );
+    // `cp <serverId> <cgame> <ui> @ <referenced...> <encoded count>`: stock pak0 + the
+    // synthetic map pak at least.
+    let referenced = s
+        .last_cp
+        .split_once('@')
+        .map_or(0, |(_, r)| r.split_whitespace().count().saturating_sub(1));
+    assert!(
+        referenced >= 2,
+        "[{test}] cp references {referenced} paks: {}",
+        s.last_cp
+    );
+    assert!(s.disconnects.is_empty(), "kicked: {:?}", s.disconnects);
+    let name = s
+        .client
+        .config()
+        .userinfo
+        .get("name")
+        .unwrap_or_default()
+        .to_owned();
+    assert!(
+        server.player_names().iter().any(|n| n == &name),
+        "[{test}] the server no longer lists {name}"
+    );
+    s.assert_parity(10);
+    s.assert_clean();
+    s.assert_decoding();
+}
+
+#[test]
+fn live_pure_server_120_synthetic_paks_legacy() {
+    pure_many_paks("live_pure_server_120_synthetic_paks_legacy", "legacy");
+}
+
+#[test]
+fn live_pure_server_120_synthetic_paks_etmain() {
+    pure_many_paks("live_pure_server_120_synthetic_paks_etmain", "etmain");
 }
 
 /// #50: `cg_time` stays inside `[snap.server_time, next_snap.server_time]` on >= 99% of frames.
@@ -447,6 +755,7 @@ fn netsim_proxy_reverses_the_first_fragmented_message_only() {
 #[test]
 fn server_args_allow_downloads_only_when_requested() {
     let mut spec = ServerSpec::new("legacy", "oasis");
+    assert_eq!(spec.backend, Backend::Etlded);
     assert!(spec.extra_server_args().contains("+set sv_allowDownload 0"));
     assert!(!spec.label().contains("sv_allowDownload"));
     spec.allow_download = true;

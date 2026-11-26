@@ -10,7 +10,17 @@ starts its own `etlded.x86_64` through `scripts/etlded/run_test_server.sh` on an
 loopback port, with a temporary homepath, `omnibot_enable 0` and 2 s limbo times. It then
 connects the production `NetClient` + `CGameRuntime` and loads the real stock BSP clipmap from
 the pk3s. The client answers `sv_pure` with real pak checksums, joins Allied Covert Ops
-(Sten + Colt), spawns and plays scripted `UserCmd` trajectories:
+(Sten + Colt), spawns and plays scripted `UserCmd` trajectories.
+
+Each harness frame follows the client's `net_frame_system` order and uses the same Bevy-free
+helpers from `etgold_net::pacing` (#249): `NetClient::set_cgame_time`, then
+`create_new_usercmd` (`CL_CreateNewCommands`: one usercmd per frame once `cp` is queued, never
+two per server millisecond, and unpredicted usercmds while primed with the clock stopped, #225),
+then `send_packet_if_ready` (`CL_ReadyToSendPacket` + `CL_WritePacket`). The harness never
+queues usercmds or packets on its own, so a primed client that the real client could not get
+into the world fails here too. The scripted weapon goes out through
+`GameProfile::weapon_to_wire`, and the BSP's spline paths are loaded as in
+`finish_loading_system`. The scripted trajectories:
 
 | trajectory | covers |
 | --- | --- |
@@ -19,6 +29,7 @@ the pk3s. The client answers `sv_pure` with real pak checksums, joins Allied Cov
 | `prone_legs_against_wall` | prone toggle, prone crawl into the nearest wall (found by traces) |
 | `water_swim` | `setviewpos` into a water brush found in the BSP (devmap) |
 | `ladder_climb` | `setviewpos` in front of a `SURF_LADDER` face found in the BSP (devmap) |
+| `ride_mover` | `setviewpos` near a brush mover from the BSP entities (goldrush: the `tank` script_mover), then onto its current top from the snapshot; prediction on the mover goes through `CG_AdjustPositionForMover` (`mover_compared`) |
 
 The oracle stores each prediction (keyed by `command_time`) and compares it with the
 authoritative snapshot from `etlded` for that command. Every compared snapshot must have:
@@ -27,8 +38,16 @@ authoritative snapshot from `etlded` for that command. Every compared snapshot m
 - identical `pm_flags`, `weapon`, `weaponstate`, `ammoclip[]` and `event_sequence`,
 - `PredictionState::last_prediction_error < 0.01`.
 
-Comparisons are skipped for 600 ms after a teleport, respawn or `map_restart`, and while the
-player stands on a mover. Failures print per-scenario counts and the first mismatches. With
+Comparisons are skipped for 600 ms after a teleport, respawn or `map_restart`, and when the
+prediction clipped against another player or a moving non-ground entity. Standing on a mover
+is compared after aligning the mover timestamps (`mover_compared`, and `moving` when the mover's
+trajectory was not stationary). `event_sequence` is compared in its 8 networked bits. Snapshots
+are compared in the internal numbering (`normalize_snapshot`), so `etmain` servers use the same
+oracle. Failures print per-scenario counts and the first mismatches.
+
+Every session also keeps `DecodeStats`: each entity / playerstate event must decode in the
+server's `EV_*` dialect (`event_profile`), and no chat line may keep the `\x19` name separator or
+`[lon]` / `[lof]` markers (`assert_decoding`). With
 `--nocapture` the output also shows the server log tail and the log path.
 
 | test | what |
@@ -38,10 +57,55 @@ player stands on a mover. Failures print per-scenario counts and the first misma
 | `live_stock_map_{oasis,goldrush,fueldump,battery}` | full trajectory set on each stock map |
 | `live_clock_sync_sv_fps_{20,40}` | #50: over 15 s, `cg_time` must fall inside `[snap.server_time, next_snap.server_time]` on at least 99% of frames |
 | `live_netsim_loss_jitter_reorder` | UDP proxy built on `etgold_net::netsim::PacketSimulator`: 10% loss in each direction, 30 ms latency plus 0–60 ms jitter (reorders packets). Requires zero disconnects, zero Netchan / XOR / Huffman errors, and valid delta snapshots again afterwards |
+| `live_mover_goldrush_tank_{legacy,etmain}` | #249: stand on goldrush's tank; requires `mover_compared > 0`. The tank is parked on its spline until an Engineer repairs it, so the mover does not move (`moving 0`) |
+| `live_two_clients_events_chat_tinfo_{legacy,etmain}` | #249: a second scripted client on the same team (`g_teamForceBalance 0` via rcon) runs, jumps, fires, `say`s, `say_team`s, `vsay Medic`s and `/kill`s. The observer must see its `ET_PLAYER` entity, `EV_FIRE_WEAPON` and `EV_OBITUARY`, exactly one `MOD_SUICIDE` kill-feed entry, the chat lines from its slot without markers, the voice chat, and `tinfo` entries for both slots |
+| `live_pure_server_120_synthetic_paks_{legacy,etmain}` | #249: 120 generated map paks (`m000.pk3`.., one placeholder `maps/<name>.bsp` each) in the server's temporary homepath. The gamestate's `sv_paks` lists them, the client mounts the same homepath, references one, and its `cp` must be accepted through spawn and gameplay. etlded 2.83 refuses to start a pure server with a long `sv_pakNames` ("Server is referencing too many packages"): about 70 extra paks with `zz_etgold_synth_000`-length names, 150 with four-character names |
 | `live_netsim_reordered_gamestate_fragments_recover` | #186: the proxy (`FragmentOrder::ReverseFirst(1)`) delivers the first gamestate's netchan fragments back to front. The client must drop it without a corrupt message or protocol error and connect on the server's dropped-gamestate retransmission. `NetsimConfig::fragment_order` also offers `Jitter` (no fragment barrier), and `ServerSpec::allow_download` stops forcing `sv_allowDownload 0` for download tests |
 
-The `etmain` cells need a 64-bit `etmain/qagame.mp.x86_64.so`. Stock 2.60b only ships an i386
-module, so those cells skip with a banner unless `ETGOLD_REQUIRE_ETMAIN=1`.
+### `etmain` cells: vanilla 2.60b `etded.exe` under wine
+
+Stock 2.60b `etmain` only ships i386 / Windows game modules, which `etlded.x86_64` cannot load.
+The `*_etmain` cells (`server_backend`) therefore use, in order:
+
+1. `etlded.x86_64` when a 64-bit `etmain/qagame.mp.x86_64.so` exists,
+2. the vanilla W:ET 2.60b `etded.exe` (stock `qagame_mp_x86.dll`) under wine, when
+   `ETGOLD_VANILLA_ETDED_DIR` points at a W:ET install (`etded.exe`,
+   `etmain/{pak0.pk3,qagame_mp_x86.dll}`) and `ETGOLD_WINE` (default `wine` on `PATH`) exists,
+3. otherwise they skip with a banner, or fail with `ETGOLD_REQUIRE_ETMAIN=1`.
+
+The install is never written to. Each server gets a temporary root holding a copy of
+`etded.exe` and `qagame_mp_x86.dll` and symlinks to the `etmain/*.pk3`, because Windows `etded`
+writes `etconsole.log`, `etconfig.cfg` and `etkey` next to the executable. It runs with
+`fs_basepath` = `fs_homepath` = that root, `+set dedicated 1 +set net_ip 127.0.0.1 +set
+net_port <free port> +set logfile 2` and no `DISPLAY`. wine uses its own prefix,
+`$TMPDIR/etgold-wineprefix-$USER` (override with `ETGOLD_WINEPREFIX`), never `~/.wine`, and
+`WINEDLLOVERRIDES=mscoree,mshtml,winemenubuilder.exe=d` (no Mono / Gecko prompts, no menu
+entries). The first run initialises the prefix, so startup may take up to 3 minutes. The server
+log is `<root>/etmain/etconsole.log`.
+
+```bash
+ETGOLD_VANILLA_ETDED_DIR="$HOME/.steam/debian-installation/steamapps/common/Wolfenstein Enemy Territory" \
+ETGOLD_WINE=/usr/bin/wine ETGOLD_REQUIRE_LIVE=1 ETGOLD_REQUIRE_ETMAIN=1 \
+    cargo test -p etgold-cgame --test live_etlded etmain -- --nocapture --test-threads=1
+```
+
+Against wine 9.0 and Steam's 2.60b `etded.exe` on 2026-11-26, these all worked: handshake,
+`sv_pure` `cp`, spawn, `map_restart`, map change, `reconnect`, `disconnect`, the 120-pak pure
+server (124 `sv_paks`), standing on the tank (45 mover snapshots, error 0) and chat / `vsay` /
+`tinfo` decoding. The cells still fail, on client divergences they exist to catch:
+
+- **Prediction** (`live_matrix_etmain_*`): the fps40 cells compared about 1330 snapshots each
+  with origin error <= 0.0005, but had 24 or 25 `event_sequence` mismatches. In those, the
+  server's playerstate carries vanilla event 24 (`EV_JUMP`, which ET:Legacy dropped) that the
+  client never predicts. The fps20 cells also had 5 or 6 origin / `pm_flags` (`JUMP_HELD`)
+  divergences of up to 20 units in `strafe_jump`: the client predicts a jump that the 2.60b
+  server refuses (it stays on the ground), with 8-9 ms usercmd spacing.
+- **Event dialect** (`live_two_clients_*_etmain`): the vanilla events are decoded with the
+  ET:Legacy table cut at `EV_MAX_EVENTS`, but vanilla numbering shifts from 24 (`EV_JUMP`) on.
+  So vanilla jumps decode as `EV_WATER_TOUCH`, weapon fire as `EV_FIRE_WEAPONB`, there are
+  `EV_ARTYMESSAGE` / `EV_AIRSTRIKEMESSAGE` / `EV_MISSILE_HIT` look-alikes, and raw 70 / 71 are
+  unknown. The actor's `/kill` obituary never shows up: the kill feed instead gets a
+  `MOD_MACHINEGUN` entry with the observer as victim.
 
 ### Gating
 
@@ -52,8 +116,21 @@ module, so those cells skip with a banner unless `ETGOLD_REQUIRE_ETMAIN=1`.
 | `ETGOLD_REQUIRE_LIVE=1` | run; missing prerequisites fail instead of skipping |
 | `ETGOLD_ET_DIR`, `ETGOLD_ETLDED` | install / binary location |
 | `ETGOLD_KEEP_HOMEPATH=1` | keep the server homepath for inspection |
+| `ETGOLD_VANILLA_ETDED_DIR`, `ETGOLD_WINE`, `ETGOLD_WINEPREFIX` | opt-in vanilla 2.60b backend for the `etmain` cells (see above) |
+| `ETGOLD_REQUIRE_ETMAIN=1` | `etmain` cells fail instead of skipping without a backend |
+| `ETGOLD_LIVE_MOVER_DEBUG=1` | print the mover candidates found in the BSP |
 
 The tests serialize on a shared lock, so the whole binary runs one server at a time.
+
+CI (`.gitea/workflows/ci.yml`): `cargo test --workspace` compiles the harness on every push
+and PR. `live-smoke` (push to main, self-hosted) runs `live_matrix_legacy_pure1_fps20_fixed0`
+with `ETGOLD_LIVE=1`. The nightly `live-and-audit` job runs the whole binary with
+`ETGOLD_REQUIRE_LIVE=1` (wine cells skipped). It then runs the `etmain` cells in a separate
+`continue-on-error` step, only when the runner variable `ETGOLD_VANILLA_ETDED_DIR` is set.
+
+Omni-Bots are not used: bot behaviour is not deterministic, and `omnibot_path` writes logs and
+`omni-bot.cfg` into the shared install's `user/` folder. The second scripted client covers
+other players' entities, events, obituaries, chat, `vsay` and `tinfo` instead.
 
 ```bash
 # Full live run (about 20-30 minutes):
