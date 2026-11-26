@@ -31,12 +31,18 @@ use tracing::{debug, warn};
 use super::coords::et_to_bevy_pos;
 use super::gamemodels::ModelLodSettings;
 use super::lighting::LightgridLit;
+use super::material::{
+    Q3_FLAG_BAKED_LIGHT, Q3_FLAG_ET_GAMMA_LIGHT, Q3_FLAG_FULLBRIGHT, Q3_FLAG_IS_EMISSIVE,
+    Q3_FLAG_IS_GLASS, Q3_FLAG_IS_WATER, Q3_FLAG_VERTEX_LIGHT, Q3_META_ALLOW_POM,
+    Q3_META_IS_DYNAMIC_MODEL, Q3EnhancedMaterial,
+};
 use super::models::{
     ModelMaterial, Q3ModelAssetCtx, et_axis_to_bevy_rotation, evaluated_mesh_to_bevy_mesh,
     flip_q3_triangle_winding, model_material_q3, plain_model_material, tag_pose_to_bevy,
     update_bevy_mesh_skinned_prefix_in_place,
 };
 use super::multiview::MultiviewCamera;
+use super::presets::VisualPreset;
 use super::sky::SkyPortalCamera;
 use crate::bridge::net_loop::LiveFrame;
 use crate::ui::CvarStore;
@@ -768,6 +774,90 @@ pub fn player_capsule_material(
     )
 }
 
+/// Ensures a character surface material (body `.mdm`, head `.md3`, accessories, rank badge) is
+/// dynamically lit and eligible for BSP lightgrid modulation (#318).
+///
+/// Scripted model shaders that omit `rgbGen` (or declare `rgbGen identity` / `blendFunc blend`
+/// without `rgbGen lightingDiffuse`, e.g. character skins or rank badges) are otherwise classified
+/// as fullbright/unlit by `lighting_model`, which skips `LightgridTemplate` and leaves characters
+/// glowing flat/unlit. Additive and explicitly emissive surfaces stay unlit.
+fn ensure_character_material_lit(
+    material: &ModelMaterial,
+    std_mats: &mut Assets<StandardMaterial>,
+    q3_mats: &mut Assets<Q3EnhancedMaterial>,
+    classic: bool,
+) {
+    match material {
+        ModelMaterial::Standard(h) => {
+            if let Some(mat) = std_mats.get(h)
+                && mat.alpha_mode != AlphaMode::Add
+            {
+                let target_reflectance = if classic {
+                    0.0
+                } else {
+                    mat.reflectance.min(0.35)
+                };
+                if (mat.unlit || (mat.reflectance - target_reflectance).abs() > 1e-4)
+                    && let Some(mut mat) = std_mats.get_mut(h)
+                {
+                    mat.unlit = false;
+                    mat.reflectance = target_reflectance;
+                }
+            }
+        }
+        ModelMaterial::Enhanced(h) => {
+            if let Some(mat) = q3_mats.get(h) {
+                let flags = mat.extension.params.flags;
+                let additive_or_emissive =
+                    mat.base.alpha_mode == AlphaMode::Add || (flags & Q3_FLAG_IS_EMISSIVE) != 0;
+                let non_lit_flags = Q3_FLAG_FULLBRIGHT
+                    | Q3_FLAG_VERTEX_LIGHT
+                    | Q3_FLAG_BAKED_LIGHT
+                    | Q3_FLAG_ET_GAMMA_LIGHT;
+                let needs_lit_fix =
+                    !additive_or_emissive && (mat.base.unlit || (flags & non_lit_flags) != 0);
+                let meta = mat.extension.params.exp_info.z;
+                let missing_dyn = (meta & Q3_META_IS_DYNAMIC_MODEL) == 0;
+                let has_pom = (meta & Q3_META_ALLOW_POM) != 0;
+                let is_glass_or_water = (flags & (Q3_FLAG_IS_WATER | Q3_FLAG_IS_GLASS)) != 0;
+                let target_reflectance = if classic {
+                    0.0
+                } else {
+                    mat.base.reflectance.min(0.35)
+                };
+                let needs_reflectance_fix = !additive_or_emissive
+                    && !is_glass_or_water
+                    && (mat.base.reflectance - target_reflectance).abs() > 1e-4;
+                if (needs_lit_fix || missing_dyn || has_pom || needs_reflectance_fix)
+                    && let Some(mut mat) = q3_mats.get_mut(h)
+                {
+                    mat.extension.params.exp_info.z |= Q3_META_IS_DYNAMIC_MODEL;
+                    mat.extension.params.exp_info.z &= !Q3_META_ALLOW_POM;
+                    if needs_lit_fix {
+                        mat.base.unlit = false;
+                        mat.extension.params.flags &= !non_lit_flags;
+                    }
+                    if needs_reflectance_fix {
+                        mat.base.reflectance = target_reflectance;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Resolves a character surface shader through [`model_material_q3`] and normalises it for
+/// dynamic lightgrid lighting.
+fn character_surface_material(
+    ctx: &mut Q3ModelAssetCtx<'_>,
+    shader: &str,
+) -> Option<ModelMaterial> {
+    let material = model_material_q3(ctx, shader)?;
+    let classic = ctx.settings.preset == VisualPreset::Classic;
+    ensure_character_material_lit(&material, ctx.materials, ctx.q3_materials, classic);
+    Some(material)
+}
+
 /// Pair shared frame-0 MD3 meshes from `cache` with shared template materials (using `skin`).
 fn cached_md3_parts(
     model: &etgold_models::Md3Model,
@@ -781,7 +871,7 @@ fn cached_md3_parts(
     for (idx, mesh) in shared_meshes {
         let Some(material) = model
             .resolve_shader(idx, skin)
-            .and_then(|shader| model_material_q3(ctx, shader))
+            .and_then(|shader| character_surface_material(ctx, shader))
         else {
             continue;
         };
@@ -801,7 +891,7 @@ fn rank_accessory_parts(
         cache.static_md3_meshes(model, ctx.meshes).to_vec();
     let mut parts = Vec::with_capacity(shared_meshes.len());
     for (_, mesh) in shared_meshes {
-        let Some(material) = model_material_q3(ctx, rank_shader) else {
+        let Some(material) = character_surface_material(ctx, rank_shader) else {
             continue;
         };
         parts.push((mesh, material));
@@ -858,7 +948,7 @@ pub fn spawn_player_character(
         let shader = body_skin
             .and_then(|s| s.get(&surface.name))
             .unwrap_or(surface.shader.as_str());
-        let Some(material) = model_material_q3(ctx, shader) else {
+        let Some(material) = character_surface_material(ctx, shader) else {
             continue;
         };
         let Ok(eval) = skin_surface(surface, &pose) else {
@@ -1678,5 +1768,138 @@ mod tests {
             Some("gfx/hud/ranks/rank11")
         );
         assert_eq!(rank_badge_shader(11), None);
+    }
+
+    #[test]
+    fn character_surface_materials_are_lit_and_carry_lightgrid_templates() {
+        use bevy::ecs::world::CommandQueue;
+        use etgold_shader::ShaderLibrary;
+
+        use super::super::lighting::LightgridTemplate;
+        use super::super::material::Q3MaterialAnimations;
+        use super::super::presets::RenderSettings;
+        use super::super::TextureCache;
+
+        let mut lib = ShaderLibrary::new();
+        lib.add_script(
+            r"
+            models/players/temperate/axis/soldier/body
+            {
+                cull none
+                {
+                    map models/players/temperate/axis/soldier/body.tga
+                    alphaFunc GE128
+                    depthWrite
+                }
+            }
+            gfx/hud/ranks/rank3
+            {
+                nopicmip
+                nomipmaps
+                {
+                    map gfx/hud/ranks/rank3.tga
+                    blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+                }
+            }
+            models/players/glow_fx
+            {
+                {
+                    map models/players/glow_fx.tga
+                    blendFunc GL_ONE GL_ONE
+                }
+            }
+            ",
+        );
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut std_mats = Assets::<StandardMaterial>::default();
+        let mut q3_mats = Assets::<Q3EnhancedMaterial>::default();
+        let mut anims = Q3MaterialAnimations::default();
+        let mut images = Assets::<Image>::default();
+        let mut textures = TextureCache::default();
+        let settings = RenderSettings::default();
+        let mut ctx = Q3ModelAssetCtx {
+            meshes: &mut meshes,
+            materials: &mut std_mats,
+            q3_materials: &mut q3_mats,
+            material_animations: &mut anims,
+            images: &mut images,
+            textures: &mut textures,
+            vfs: None,
+            shaders: Some(&lib),
+            settings: &settings,
+            material_cache: None,
+        };
+
+        // Omitted-rgbGen body shader, blend rank badge, and bare texture must all be lit &
+        // lightgrid-eligible (`Q3_META_IS_DYNAMIC_MODEL`, `unlit: false`, no fullbright flags).
+        let body = character_surface_material(
+            &mut ctx,
+            "models/players/temperate/axis/soldier/body",
+        )
+        .expect("body material");
+        let rank = character_surface_material(&mut ctx, "gfx/hud/ranks/rank3")
+            .expect("rank material");
+        let bare = character_surface_material(
+            &mut ctx,
+            "models/players/temperate/allied/helmet.tga",
+        )
+        .expect("bare material");
+        let additive =
+            character_surface_material(&mut ctx, "models/players/glow_fx").expect("glow");
+
+        for mat in [&body, &rank, &bare] {
+            assert!(
+                mat.receives_lightgrid(ctx.materials, ctx.q3_materials),
+                "character surface must receive lightgrid: {mat:?}"
+            );
+            let ModelMaterial::Enhanced(h) = mat else {
+                panic!("expected Q3EnhancedMaterial");
+            };
+            let asset = ctx.q3_materials.get(h).expect("q3 asset");
+            assert!(!asset.base.unlit);
+            assert_eq!(
+                asset.extension.params.flags
+                    & (Q3_FLAG_FULLBRIGHT
+                        | Q3_FLAG_VERTEX_LIGHT
+                        | Q3_FLAG_BAKED_LIGHT
+                        | Q3_FLAG_ET_GAMMA_LIGHT),
+                0
+            );
+            assert_ne!(
+                asset.extension.params.exp_info.z & Q3_META_IS_DYNAMIC_MODEL,
+                0
+            );
+            assert_eq!(asset.extension.params.exp_info.z & Q3_META_ALLOW_POM, 0);
+            assert!(asset.base.reflectance <= 0.35 + 1e-5);
+        }
+        assert!(
+            !additive.receives_lightgrid(ctx.materials, ctx.q3_materials),
+            "additive glow stays unlit"
+        );
+
+        // `spawn_attachment` tags lit head/accessory children with `LightgridTemplate`.
+        let mesh = ctx.meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        let mut world = World::new();
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, &world);
+        let root = commands.spawn(LightgridLit::new()).id();
+        let pivot = commands.spawn(ChildOf(root)).id();
+        let mut out = Vec::new();
+        spawn_attachment(
+            &mut commands,
+            pivot,
+            vec![(mesh.clone(), rank), (mesh, additive)],
+            AttachKind::HeadAccessory,
+            false,
+            true,
+            &ctx,
+            &mut out,
+        );
+        queue.apply(&mut world);
+
+        assert_eq!(out.len(), 1);
+        let mut templates = world.query::<&LightgridTemplate>();
+        assert_eq!(templates.iter(&world).count(), 1);
     }
 }

@@ -62,14 +62,36 @@ const TEAM_ALLIES: i32 = 2;
 const PM_DEAD: i32 = 3;
 /// `PM_INTERMISSION`.
 const PM_INTERMISSION: i32 = 5;
+/// `PMF_FOLLOW` (spectator following another player).
+const PMF_FOLLOW: i32 = 0x1000;
 /// `PMF_LIMBO`.
 const PMF_LIMBO: i32 = 0x4000;
+/// `EF_DEAD`.
+const EF_DEAD: i32 = 0x0000_0001;
+/// `EF_FIRING`.
+const EF_FIRING: i32 = 0x0000_0080;
 /// `WEAPON_DROPPING`.
 const WEAPON_DROPPING: i32 = 3;
 /// `WEAPON_RELOADING`.
 const WEAPON_RELOADING: i32 = 9;
 /// `PW_OPS_DISGUISED`.
 const PW_OPS_DISGUISED: usize = 7;
+/// `WP_MOBILE_MG42` (muzzle flash / weapon defaults for Axis mounted tank MG42).
+const WP_MOBILE_MG42: i32 = 30;
+/// `WP_MOBILE_BROWNING` (muzzle flash / weapon defaults for Allied mounted tank Browning).
+const WP_MOBILE_BROWNING: i32 = 49;
+/// Synthetic [`ViewModelRig`] cache key for a mounted tank MG42 (`EF_MOUNTEDTANK`).
+const MOUNTED_TANK_MG42_KEY: i32 = -100;
+/// Synthetic [`ViewModelRig`] cache key for a mounted tank Browning (`EF_MOUNTEDTANK`).
+const MOUNTED_TANK_BROWNING_KEY: i32 = -101;
+/// Tank `script_mover` `entityState_t::density` bit selecting the Allied Browning 30cal.
+const TANK_BROWNING_DENSITY_BIT: i32 = 8;
+/// Base view-space offset (`x` forward, `y` left, `z` up) of the first-person mounted tank MG.
+const MOUNTED_TANK_MG_OFFSET: glam::Vec3 = glam::Vec3::new(12.0, 0.0, -7.5);
+/// Recoil kick decay window (ms) for the mounted tank MG.
+const MOUNTED_TANK_MG_RECOIL_MS: i32 = 85;
+/// Fallback muzzle pose (ET model space) when a mounted MG model has no `tag_flash`.
+const MOUNTED_TANK_FALLBACK_FLASH: glam::Vec3 = glam::Vec3::new(26.0, 0.0, 2.0);
 
 /// Team whose gun / sleeve skins the first-person weapon wears (`CG_AddPlayerWeapon`): the
 /// player's team, flipped while disguised (`PW_OPS_DISGUISED`), except for the satchel.
@@ -192,18 +214,135 @@ pub fn draw_gun_2_keeps(weapon: i32) -> bool {
         != 0
 }
 
+/// Whether the first-person mounted tank MG (`EF_MOUNTEDTANK`) should be rendered this frame
+/// (`CG_AddViewWeapon` / `CG_DrawMountedMG`, #318).
+#[must_use]
+pub fn mounted_tank_viewmodel_visible(i: &ViewModelHideInput) -> bool {
+    let following = i.pm_flags & PMF_FOLLOW != 0;
+    let spectator_or_limbo =
+        !following && (i.team == TEAM_SPECTATOR || i.pm_flags & PMF_LIMBO != 0);
+    i.has_update
+        && !i.third_person
+        && !i.scoped
+        && !i.binoculars
+        && !spectator_or_limbo
+        && i.pm_type != PM_INTERMISSION
+        && i.pm_type != PM_DEAD
+        && i.e_flags & (EF_DEAD | EF_ZOOMING) == 0
+        && i.e_flags & EF_MOUNTEDTANK != 0
+        && i.draw_gun != 0
+}
+
+/// Whether the tank mounted by the local gunner carries an Allied Browning 30cal rather than an
+/// Axis MG42 (`tank->currentState.density & 8`, falling back to the gunner's team).
+#[must_use]
+pub fn mounted_tank_uses_browning(tank_density: Option<i32>, team: i32) -> bool {
+    match tank_density {
+        Some(d) => (d & TANK_BROWNING_DENSITY_BIT) != 0,
+        None => team == TEAM_ALLIES,
+    }
+}
+
+/// Ordered VFS `.md3`/`.mdc` model candidates for the first-person mounted tank MG, with clean
+/// fallbacks across stock W:ET (`pak0`) and ET:Legacy (`pak3`).
+#[must_use]
+pub const fn mounted_tank_mg_model_candidates(browning: bool) -> &'static [&'static str] {
+    if browning {
+        &[
+            "models/mapobjects/tanks_sd/browning.md3",
+            "models/weapons2/browning/v_browning.md3",
+            "models/weapons2/browning/v_brown30cal.md3",
+            "models/weapons2/browning/brown30cal_3rd.md3",
+            "models/mapobjects/tanks_sd/mg42.md3",
+            "models/multiplayer/mg42/v_mg42.md3",
+            "models/mapobjects/weapons_sd/mg42_b.md3",
+        ]
+    } else {
+        &[
+            "models/mapobjects/tanks_sd/mg42.md3",
+            "models/multiplayer/mg42/v_mg42.md3",
+            "models/mapobjects/weapons_sd/mg42_b.md3",
+            "models/multiplayer/mg42/mg42_3rd.md3",
+            "models/weapons2/browning/v_brown30cal.md3",
+        ]
+    }
+}
+
+/// Normalized barrel overheat glow (`0.0..=1.0`) from `ps->curWeapHeat` (`0..=255`).
+#[must_use]
+pub fn barrel_heat_glow(heat_raw: i32) -> f32 {
+    let heat = (heat_raw.clamp(0, 255) as f32) / 255.0;
+    ((heat - 0.35) / 0.65).clamp(0.0, 1.0).powi(2)
+}
+
+/// First-person mounted tank MG `(offset, sway_deg, heat_glow)` driven by firing recoil and
+/// `ps->curWeapHeat` (`0..=255`).
+#[must_use]
+pub fn mounted_tank_mg_motion(
+    now_ms: i32,
+    fired_ms: Option<i32>,
+    firing: bool,
+    heat_raw: i32,
+) -> (glam::Vec3, glam::Vec3, f32) {
+    let recoil_frac = fired_ms
+        .map(|t| now_ms.wrapping_sub(t))
+        .filter(|&dt| (0..MOUNTED_TANK_MG_RECOIL_MS).contains(&dt))
+        .map_or(0.0, |dt| {
+            1.0 - (dt as f32 / MOUNTED_TANK_MG_RECOIL_MS as f32)
+        });
+    let kick = if firing {
+        recoil_frac.max(0.45)
+    } else {
+        recoil_frac
+    };
+    let heat = (heat_raw.clamp(0, 255) as f32) / 255.0;
+    let heat_glow = barrel_heat_glow(heat_raw);
+    let (jitter_pitch, jitter_roll) = if kick > 0.05 {
+        let phase = (now_ms.wrapping_mul(3137)).rem_euclid(1000) as f32 / 500.0 - 1.0;
+        let phase2 = (now_ms.wrapping_mul(6271)).rem_euclid(1000) as f32 / 500.0 - 1.0;
+        let amp = (0.45 + 0.35 * heat) * kick;
+        (-0.6 * kick + phase * amp, phase2 * amp)
+    } else {
+        (0.0, 0.0)
+    };
+    let offset = MOUNTED_TANK_MG_OFFSET + glam::Vec3::new(-2.2 * kick, 0.0, 0.35 * kick);
+    let sway = glam::Vec3::new(jitter_pitch, 0.0, jitter_roll);
+    (offset, sway, heat_glow)
+}
+
+/// Shifts a lightgrid-only viewmodel albedo tint toward glowing red-orange as the mounted tank
+/// barrel heats up (unlit viewmodel materials output `base_color` rather than `emissive`).
+fn heated_base_color(base: Color, heat_glow: f32) -> Color {
+    if heat_glow <= 0.001 {
+        return base;
+    }
+    let c = base.to_srgba();
+    Color::srgba(
+        (c.red + heat_glow * 0.95).min(2.0),
+        (c.green * (1.0 - 0.35 * heat_glow) + heat_glow * 0.18).max(0.0),
+        (c.blue * (1.0 - 0.65 * heat_glow)).max(0.0),
+        c.alpha,
+    )
+}
+
 /// Whether the first-person viewmodel is hidden this frame.
 #[must_use]
 pub fn viewmodel_hidden(i: &ViewModelHideInput) -> bool {
+    if mounted_tank_viewmodel_visible(i) {
+        return false;
+    }
+    let following = i.pm_flags & PMF_FOLLOW != 0;
+    let spectator_or_limbo =
+        !following && (i.team == TEAM_SPECTATOR || i.pm_flags & PMF_LIMBO != 0);
     !i.has_update
         || i.third_person
         || i.scoped
         || i.binoculars
         || i.weapon <= 0
-        || i.team == TEAM_SPECTATOR
+        || spectator_or_limbo
         || i.pm_type == PM_INTERMISSION
         || i.pm_type == PM_DEAD
-        || i.pm_flags & PMF_LIMBO != 0
+        || i.e_flags & EF_DEAD != 0
         || i.hweapon_use
         || i.e_flags & (EF_MG42_ACTIVE | EF_AAGUN_ACTIVE | EF_MOUNTEDTANK | EF_ZOOMING) != 0
         || i.draw_gun == 0
@@ -445,6 +584,8 @@ struct ViewModelContent {
     /// with their base albedo tint for per-frame BSP lightgrid modulation.
     lit_materials: Vec<(ModelMaterial, Color)>,
     last_lightgrid: Option<LightgridVariantKey>,
+    /// Last quantized barrel-heat level applied to mounted tank MG materials (`0..=31`).
+    last_heat_q: Option<u8>,
 }
 
 /// First-person akimbo muzzles on the hands model (`CG_AddPlayerWeapon`: `tag_flash2` /
@@ -581,8 +722,102 @@ impl ViewModelRig {
             self.content = Some(content);
             return;
         }
+        if key.0 == MOUNTED_TANK_MG42_KEY || key.0 == MOUNTED_TANK_BROWNING_KEY {
+            let browning = key.0 == MOUNTED_TANK_BROWNING_KEY;
+            self.content = self.build_mounted_tank_mg(commands, cache, ctx, vfs, browning);
+            return;
+        }
         let assets = cache.weapon(vfs, key.0);
         self.content = self.build(commands, cache, ctx, assets, fallback_model, key.0, key.1);
+    }
+
+    fn build_mounted_tank_mg(
+        &mut self,
+        commands: &mut Commands,
+        cache: &mut WeaponAssetCache,
+        ctx: &mut Q3ModelAssetCtx<'_>,
+        vfs: &etgold_vfs::Vfs,
+        browning: bool,
+    ) -> Option<ViewModelContent> {
+        let root = self.root?;
+        let mut lit_materials = Vec::new();
+        let content = commands
+            .spawn((
+                Name::new("ViewModelMountedTankMg"),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                ChildOf(root),
+            ))
+            .id();
+        let gun_node = commands
+            .spawn((
+                Name::new("ViewModelGun"),
+                Transform::IDENTITY,
+                Visibility::Inherited,
+                ChildOf(content),
+            ))
+            .id();
+        let gun_model = mounted_tank_mg_model_candidates(browning)
+            .iter()
+            .find_map(|path| cache.model(vfs, path));
+        if let Some(model) = &gun_model {
+            for (mesh, material) in md3_parts_q3(model, 0, None, ctx) {
+                collect_lit_material(&material, ctx, &mut lit_materials);
+                material.spawn_child(commands, mesh, Transform::IDENTITY, gun_node, false, None);
+            }
+        }
+        let flash_tag = gun_model
+            .as_ref()
+            .and_then(|m| m.interpolate_tag_pose("tag_flash", 0, 0, 0.0))
+            .or(Some(TagPose {
+                origin: MOUNTED_TANK_FALLBACK_FLASH,
+                axis: glam::Mat3::IDENTITY,
+            }));
+        let assets = cache.weapon(
+            vfs,
+            if browning {
+                WP_MOBILE_BROWNING
+            } else {
+                WP_MOBILE_MG42
+            },
+        );
+        let flash_node = commands
+            .spawn((
+                Name::new("ViewModelFlash"),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                ChildOf(gun_node),
+            ))
+            .id();
+        let flash_model = assets
+            .file
+            .first_person
+            .flash_model
+            .as_deref()
+            .and_then(|p| cache.model(vfs, p))
+            .or_else(|| cache.model(vfs, "models/multiplayer/mg42/v_mg42_flash.md3"))
+            .or_else(|| cache.model(vfs, "models/weapons2/mp40/f_mp40.md3"));
+        if let Some(flash_model) = flash_model {
+            for (mesh, material) in md3_parts_q3(&flash_model, 0, None, ctx) {
+                material.spawn_child(commands, mesh, Transform::IDENTITY, flash_node, false, None);
+            }
+        }
+        Some(ViewModelContent {
+            entity: content,
+            assets,
+            hands: None,
+            hands_tag_weapon: None,
+            gun_node,
+            flash_tag,
+            flash_node,
+            akimbo: None,
+            hands_tag_brass: [None, None],
+            brass: None,
+            parts: Vec::new(),
+            lit_materials,
+            last_lightgrid: None,
+            last_heat_q: None,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -786,6 +1021,7 @@ impl ViewModelRig {
             parts,
             lit_materials,
             last_lightgrid: None,
+            last_heat_q: None,
         })
     }
 }
@@ -901,6 +1137,7 @@ pub fn sync_viewmodel_system(
         draw_gun,
         weapon: vm.map_or(0, |v| v.0),
     };
+    let mounted_tank = mounted_tank_viewmodel_visible(&hide_input);
     let Some((weapon, fallback_model, offset, sway)) =
         vm.filter(|_| !viewmodel_hidden(&hide_input))
     else {
@@ -912,8 +1149,44 @@ pub fn sync_viewmodel_system(
     let root = *rig
         .root
         .get_or_insert_with(|| spawn_viewmodel_root(&mut commands));
-    // Sleeves, gloves and team gun skins follow the stolen uniform while disguised.
-    let team = viewmodel_skin_team(hide_input.team, weapon, &ps.powerups);
+    let following = ps.pm_flags & PMF_FOLLOW != 0;
+    let viewed_team = session
+        .cgame
+        .state
+        .players
+        .get(&ps.client_num)
+        .map(|p| p.team as i32)
+        .filter(|&t| t == TEAM_AXIS || t == TEAM_ALLIES)
+        .unwrap_or(hide_input.team);
+    let (rig_weapon, team) = if mounted_tank {
+        let tank_density = session
+            .cgame
+            .state
+            .tag_parents
+            .get(&ps.client_num)
+            .and_then(|&parent| {
+                session
+                    .cgame
+                    .interpolated_entities()
+                    .iter()
+                    .find(|e| e.number == parent)
+            })
+            .map(|e| e.state.density);
+        let browning = mounted_tank_uses_browning(tank_density, viewed_team);
+        if browning {
+            (MOUNTED_TANK_BROWNING_KEY, TEAM_ALLIES)
+        } else {
+            (MOUNTED_TANK_MG42_KEY, TEAM_AXIS)
+        }
+    } else {
+        // Sleeves, gloves and team gun skins follow the followed player's team and stolen uniform.
+        let skin_base_team = if following {
+            viewed_team
+        } else {
+            hide_input.team
+        };
+        (weapon, viewmodel_skin_team(skin_base_team, weapon, &ps.powerups))
+    };
     let vfs_id = Arc::as_ptr(&vfs.vfs) as usize;
     let texture_epoch = asset_params.textures.epoch();
     if rig.vfs_id != vfs_id || rig.texture_epoch != texture_epoch {
@@ -921,7 +1194,7 @@ pub fn sync_viewmodel_system(
         rig.vfs_id = vfs_id;
         rig.texture_epoch = texture_epoch;
     }
-    if rig.key != Some((weapon, team)) {
+    if rig.key != Some((rig_weapon, team)) {
         let mut ctx = Q3ModelAssetCtx {
             meshes: &mut asset_params.meshes,
             materials: &mut asset_params.materials,
@@ -941,8 +1214,8 @@ pub fn sync_viewmodel_system(
             &mut cache,
             &mut ctx,
             &vfs.vfs,
-            (weapon, team),
-            fallback_model,
+            (rig_weapon, team),
+            if mounted_tank { "" } else { fallback_model },
         );
     }
     let ViewModelRig {
@@ -958,7 +1231,13 @@ pub fn sync_viewmodel_system(
 
     // Sample the BSP lightgrid at the player's eye position to shade viewmodel hands and weapon
     // (their only lighting: ET's `rgbGen lightingDiffuse` ambient + directed shading, falling
-    // back to the flat tint on maps without a lightgrid).
+    // back to the flat tint on maps without a lightgrid). Mounted tank MGs also add barrel heat.
+    let heat_glow = if mounted_tank {
+        barrel_heat_glow(ps.cur_weap_heat)
+    } else {
+        0.0
+    };
+    let heat_q = (heat_glow * 31.0).round().clamp(0.0, 31.0) as u8;
     if let Some(bsp) = loaded_map.as_ref().and_then(|m| m.bsp.as_deref()) {
         let tint = lightgrid_et_tint(bsp, *eye);
         let dir_sample =
@@ -967,29 +1246,56 @@ pub fn sync_viewmodel_system(
             || LightgridVariantKey::flat(tint),
             |(ambient, directed, dir)| LightgridVariantKey::directional(ambient, directed, dir),
         );
-        if content.last_lightgrid != Some(key) {
+        if content.last_lightgrid != Some(key) || content.last_heat_q != Some(heat_q) {
+            let heated_dir = dir_sample.map(|(ambient, directed, dir)| {
+                (
+                    ambient + Vec3::new(heat_glow * 1.1, heat_glow * 0.22, heat_glow * 0.03),
+                    directed,
+                    dir,
+                )
+            });
             for (mat, base_tint) in &content.lit_materials {
                 mat.apply_lightgrid(
-                    *base_tint,
+                    heated_base_color(*base_tint, heat_glow),
                     tint,
-                    dir_sample,
+                    heated_dir,
                     &mut asset_params.materials,
                     &mut asset_params.q3_materials,
                 );
             }
             content.last_lightgrid = Some(key);
+            content.last_heat_q = Some(heat_q);
         }
+    } else if mounted_tank && content.last_heat_q != Some(heat_q) {
+        for (mat, base_tint) in &content.lit_materials {
+            mat.apply_lightgrid(
+                heated_base_color(*base_tint, heat_glow),
+                Color::WHITE,
+                None,
+                &mut asset_params.materials,
+                &mut asset_params.q3_materials,
+            );
+        }
+        content.last_heat_q = Some(heat_q);
     }
 
-    // `CG_WeaponAnimation`: hands frames from `ps->weapAnim`.
+    // `CG_WeaponAnimation`: hands frames from `ps->weapAnim` (skipped for mounted tank MG).
     let now_ms = frame.cg_time_ms;
-    lerp.run(&assets.anims, ps.weap_anim, now_ms);
+    let (old, cur, backlerp) = if mounted_tank {
+        (0, 0, 0.0)
+    } else {
+        lerp.run(&assets.anims, ps.weap_anim, now_ms);
+        (lerp.old_frame, lerp.frame, lerp.backlerp)
+    };
     let anim_index = (ps.weap_anim & !etgold_models::ANIM_TOGGLEBIT).max(0) as usize;
-    let (old, cur, backlerp) = (lerp.old_frame, lerp.frame, lerp.backlerp);
-    let current_anim = lerp.animation.and_then(|a| assets.anims.get(a)).copied();
+    let current_anim = (!mounted_tank)
+        .then(|| lerp.animation.and_then(|a| assets.anims.get(a)).copied())
+        .flatten();
 
     let mut tag_weapon = None;
-    if let Some(hands) = content.hands.as_mut() {
+    if !mounted_tank
+        && let Some(hands) = content.hands.as_mut()
+    {
         hands.update(
             &mut asset_params.meshes,
             old,
@@ -1041,7 +1347,12 @@ pub fn sync_viewmodel_system(
     }
 
     // Muzzle flash on the gun's `tag_flash` for `MUZZLE_FLASH_TIME` after firing.
-    if entity_fired_this_frame(&frame.output, ps.client_num) {
+    let fired_event = entity_fired_this_frame(&frame.output, ps.client_num);
+    let tank_firing = mounted_tank && (ps.e_flags & EF_FIRING != 0);
+    if fired_event
+        || (tank_firing
+            && fired_ms.is_none_or(|t| now_ms.wrapping_sub(t) >= MUZZLE_FLASH_TIME_MS * 2))
+    {
         *fired_ms = Some(now_ms);
     }
     let flash_tag = content.flash_tag;
@@ -1092,12 +1403,23 @@ pub fn sync_viewmodel_system(
         }
     }
 
-    // Root: hand pose compressed toward the eye. `cg_gun_x/y/z` (ET:Legacy `cg_gunX/Y/Z`)
-    // push the gun along the view axes (`gunoff`).
+    // Root: hand / mounted tank MG pose compressed toward the eye. `cg_gun_x/y/z` (ET:Legacy
+    // `cg_gunX/Y/Z`) push the gun along the view axes (`gunoff`).
+    let (effective_offset, effective_sway) = if mounted_tank {
+        let (mg_offset, mg_sway, _) = mounted_tank_mg_motion(
+            now_ms,
+            *fired_ms,
+            ps.e_flags & EF_FIRING != 0,
+            ps.cur_weap_heat,
+        );
+        (mg_offset, mg_sway)
+    } else {
+        (offset, sway)
+    };
     let view_axis = angles_to_axis(*view_angles);
     let hand = TagPose {
-        origin: *eye + view_axis * (offset + scratch.gun_offset),
-        axis: angles_to_axis(*view_angles + sway),
+        origin: *eye + view_axis * (effective_offset + scratch.gun_offset),
+        axis: angles_to_axis(*view_angles + effective_sway),
     };
     if let Ok((mut t, mut v)) = nodes.get_mut(root) {
         t.set_if_neq(Transform {
@@ -1568,5 +1890,90 @@ mod tests {
         let world = app.world_mut();
         let mut q = world.query_filtered::<Entity, With<FirstPersonViewModel>>();
         assert_eq!(q.iter(world).count(), 1);
+    }
+
+    #[test]
+    fn mounted_tank_viewmodel_is_visible_and_animates_recoil_and_heat() {
+        // #318 item 21: `EF_MOUNTEDTANK` renders the first-person mounted tank MG even when the
+        // handheld weapon is 0 or `cg_drawGun 2` is set.
+        let mut i = visible();
+        i.e_flags = EF_MOUNTEDTANK;
+        i.weapon = 0;
+        i.draw_gun = 2;
+        assert!(mounted_tank_viewmodel_visible(&i));
+        assert!(!viewmodel_hidden(&i));
+
+        // Still hidden in third person, dead, scoped, binoculars, or `cg_drawGun 0`.
+        for hide in [
+            |x: &mut ViewModelHideInput| x.third_person = true,
+            |x: &mut ViewModelHideInput| x.pm_type = PM_DEAD,
+            |x: &mut ViewModelHideInput| x.e_flags |= EF_DEAD,
+            |x: &mut ViewModelHideInput| x.scoped = true,
+            |x: &mut ViewModelHideInput| x.binoculars = true,
+            |x: &mut ViewModelHideInput| x.draw_gun = 0,
+        ] {
+            let mut c = i;
+            hide(&mut c);
+            assert!(!mounted_tank_viewmodel_visible(&c), "{c:?}");
+            assert!(viewmodel_hidden(&c), "{c:?}");
+        }
+
+        // Tank `density & 8` selects Browning; team fallback picks Allied Browning / Axis MG42.
+        assert!(mounted_tank_uses_browning(Some(8), TEAM_AXIS));
+        assert!(!mounted_tank_uses_browning(Some(0), TEAM_ALLIES));
+        assert!(mounted_tank_uses_browning(None, TEAM_ALLIES));
+        assert!(!mounted_tank_uses_browning(None, TEAM_AXIS));
+        assert!(!mounted_tank_mg_model_candidates(true).is_empty());
+        assert!(!mounted_tank_mg_model_candidates(false).is_empty());
+
+        // Firing kicks the gun backward and adds pitch/roll jitter; high heat produces glow.
+        let (rest_off, rest_sway, cold_glow) = mounted_tank_mg_motion(1000, None, false, 0);
+        assert_eq!(rest_off, MOUNTED_TANK_MG_OFFSET);
+        assert_eq!(rest_sway, glam::Vec3::ZERO);
+        assert_eq!(cold_glow, 0.0);
+
+        let (fire_off, fire_sway, hot_glow) = mounted_tank_mg_motion(1010, Some(1000), true, 255);
+        assert!(fire_off.x < rest_off.x, "firing must recoil backward");
+        assert!(fire_sway.length() > 0.0, "firing must jitter the gun");
+        assert!((hot_glow - 1.0).abs() < 1e-4, "max heat glow: {hot_glow}");
+    }
+
+    #[test]
+    fn pmf_follow_shows_followed_players_viewmodel_when_alive() {
+        // #318 item 23: spectators and limbo players following a live player see their weapon.
+        let mut spec_follow = visible();
+        spec_follow.team = TEAM_SPECTATOR;
+        spec_follow.pm_flags = PMF_FOLLOW;
+        assert!(!viewmodel_hidden(&spec_follow));
+
+        let mut limbo_follow = visible();
+        limbo_follow.pm_flags = PMF_LIMBO | PMF_FOLLOW;
+        assert!(!viewmodel_hidden(&limbo_follow));
+
+        // Following a player manning a tank also renders the mounted tank MG.
+        let mut tank_follow = spec_follow;
+        tank_follow.e_flags = EF_MOUNTEDTANK;
+        tank_follow.weapon = 0;
+        assert!(mounted_tank_viewmodel_visible(&tank_follow));
+        assert!(!viewmodel_hidden(&tank_follow));
+
+        // Free-roaming spectators and unfollowed limbo players remain hidden.
+        let mut free_spec = visible();
+        free_spec.team = TEAM_SPECTATOR;
+        assert!(viewmodel_hidden(&free_spec));
+        let mut unfollowed_limbo = visible();
+        unfollowed_limbo.pm_flags = PMF_LIMBO;
+        assert!(viewmodel_hidden(&unfollowed_limbo));
+
+        // Following a dead or intermission target still hides the viewmodel.
+        let mut dead_follow = spec_follow;
+        dead_follow.pm_type = PM_DEAD;
+        assert!(viewmodel_hidden(&dead_follow));
+        let mut ef_dead_follow = spec_follow;
+        ef_dead_follow.e_flags = EF_DEAD;
+        assert!(viewmodel_hidden(&ef_dead_follow));
+        let mut intermission_follow = spec_follow;
+        intermission_follow.pm_type = PM_INTERMISSION;
+        assert!(viewmodel_hidden(&intermission_follow));
     }
 }
