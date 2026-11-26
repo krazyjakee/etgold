@@ -1,7 +1,12 @@
 # Rust / Cargo
 /target/
+fuzz/target/
+fuzz/artifacts/
 **/*.rs.bk
 *.pdb
+
+# Packaging staging directories
+dist/etgold-*
 
 # Local game data & user configs (never commit proprietary .pk3 assets)
 /etmain/
@@ -27,6 +32,7 @@ etconfig.cfg
 Thumbs.db
 .idea/
 .vscode/
+.claude/
 *.swp
 *.swo
 *~

@@ -2959,7 +2959,6 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 name = "etgold-bsp"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "etgold-vfs",
  "glam 0.33.12",
  "thiserror 2.0.21",
@@ -2989,8 +2988,6 @@ dependencies = [
  "bevy_egui",
  "bevy_hanabi",
  "bevy_seedling",
- "bytemuck",
- "digest",
  "etgold-bsp",
  "etgold-cgame",
  "etgold-cvar",
@@ -3038,11 +3035,9 @@ dependencies = [
 name = "etgold-models"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "etgold-vfs",
  "glam 0.33.12",
  "thiserror 2.0.21",
- "tracing",
 ]
 
 [[package]]
@@ -3067,7 +3062,6 @@ dependencies = [
  "etgold-bsp",
  "glam 0.33.12",
  "serde",
- "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -3078,7 +3072,6 @@ dependencies = [
  "bitflags 2.13.2",
  "etgold-vfs",
  "glam 0.33.12",
- "thiserror 2.0.21",
  "tracing",
  "winnow 1.0.5",
 ]
@@ -3098,7 +3091,6 @@ name = "etgold-vfs"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
- "digest",
  "flate2",
  "md4",
  "ruzstd",

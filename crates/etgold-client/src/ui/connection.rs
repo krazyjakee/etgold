@@ -10,8 +10,8 @@ use crate::render::MapVfsResource;
 use crate::ui::browser::fit_rect_preserving_aspect;
 use crate::ui::state::UiScreen;
 use crate::ui::theme::{
-    egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
-    label_quake_colored,
+    egui_colors, et_cancel_button, et_close_x_button, et_ingame_frame, et_primary_button,
+    et_progress_bar, et_subwindow, et_titlebar, label_quake_colored,
 };
 use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded};
 
@@ -441,45 +441,14 @@ fn render_connecting_screen(
                     }
                     ui.add_space(8.0);
                     let frac = stage_progress(state.stage);
-                    let bar_w = ui.available_width().max(120.0);
-                    let (bar_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(bar_w, 16.0), egui::Sense::hover());
-                    ui.painter().rect_filled(
-                        bar_rect,
-                        egui::CornerRadius::ZERO,
-                        egui_colors::BG_DARK,
-                    );
-                    let fill_rect = egui::Rect::from_min_size(
-                        bar_rect.min,
-                        egui::vec2(bar_rect.width() * frac, bar_rect.height()),
-                    );
-                    ui.painter().rect_filled(
-                        fill_rect,
-                        egui::CornerRadius::ZERO,
-                        egui_colors::ET_HEADER_OLIVE,
-                    );
-                    let accent_bar = egui::Rect::from_min_size(
-                        egui::pos2(bar_rect.min.x, bar_rect.max.y - 2.0),
-                        egui::vec2(bar_rect.width() * frac, 2.0),
-                    );
-                    ui.painter().rect_filled(
-                        accent_bar,
-                        egui::CornerRadius::ZERO,
-                        egui_colors::ACCENT_GOLD,
-                    );
-                    ui.painter().rect_stroke(
-                        bar_rect,
-                        egui::CornerRadius::ZERO,
-                        egui::Stroke::new(1.0, egui_colors::ET_BORDER),
-                        egui::StrokeKind::Inside,
-                    );
                     let status_text = state.stage.map_or("Initializing...", ConnectStage::label);
-                    ui.painter().text(
-                        bar_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        format!("{} ({:.0}%)", status_text, frac * 100.0),
-                        egui::FontId::monospace(10.5),
-                        egui_colors::TEXT_PARCHMENT,
+                    et_progress_bar(
+                        ui,
+                        frac,
+                        16.0,
+                        egui::RichText::new(format!("{} ({:.0}%)", status_text, frac * 100.0))
+                            .monospace()
+                            .size(10.5),
                     );
                 });
 
@@ -531,7 +500,7 @@ fn render_dialog(
         .max_width(max_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &title, |ui| {
-                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close = true;
                 }
             });

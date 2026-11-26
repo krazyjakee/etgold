@@ -28,6 +28,10 @@ pub const ACCENT_COMPATIBLE: Color = Color::srgb_u8(0x4e, 0xa6, 0x4e);
 pub const TEXT_PARCHMENT: Color = Color::srgb_u8(0xe3, 0xdf, 0xd3);
 /// Secondary muted olive-grey text (`#9aa395`).
 pub const TEXT_MUTED: Color = Color::srgb_u8(0x9a, 0xa3, 0x95);
+/// Default ET:Legacy HUD panel fill (`HUD_Background`: `.16 .20 .17 .5`).
+pub const HUD_BG: Color = Color::srgba(0.16, 0.2, 0.17, 0.5);
+/// Default ET:Legacy HUD border (`HUD_Border`: `.5 .5 .5 .5`).
+pub const HUD_BORDER: Color = Color::srgba(0.5, 0.5, 0.5, 0.5);
 
 /// Egui palette constants mirroring the native `bevy_ui` tactical colors and ET:Legacy
 /// `ui/menumacros.h` window/button chrome.
@@ -509,6 +513,40 @@ pub fn et_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Resp
 pub fn et_cancel_button(ui: &mut egui::Ui, label: &str, size: egui::Vec2) -> egui::Response {
     let response = et_styled_button(ui, label, 12.5, size, EtButtonPalette::STANDARD, None);
     wire_ui_button_audio(ui, &response, UiAudioCue::Cancel);
+    response
+}
+
+/// Draws a compact ET:Legacy titlebar close (`X`) button wired to `sound/menu/cancel.wav`.
+pub fn et_close_x_button(ui: &mut egui::Ui) -> egui::Response {
+    et_cancel_button(ui, "X", egui::vec2(22.0, 18.0))
+}
+
+/// Draws a sharp-cornered ET:Legacy progress bar with a dark track, 1px tactical border,
+/// and readable muted-gold fill.
+pub fn et_progress_bar(
+    ui: &mut egui::Ui,
+    fraction: f32,
+    height: f32,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    let response = ui
+        .scope(|ui| {
+            ui.visuals_mut().extreme_bg_color = egui_colors::BG_DARK;
+            ui.add(
+                egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+                    .corner_radius(egui::CornerRadius::ZERO)
+                    .desired_height(height)
+                    .fill(egui_colors::ACCENT_GOLD.gamma_multiply(0.55))
+                    .text(text),
+            )
+        })
+        .inner;
+    ui.painter().rect_stroke(
+        response.rect,
+        egui::CornerRadius::ZERO,
+        egui::Stroke::new(1.0, egui_colors::ET_BORDER),
+        egui::StrokeKind::Inside,
+    );
     response
 }
 

@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::PathBuf;
 
 use glam::Vec3;
 
@@ -738,14 +738,24 @@ fn library_case_insensitive_lookup_and_default_fallback() {
     ));
 }
 
+fn local_et_dir() -> Option<PathBuf> {
+    std::env::var_os("ETGOLD_ET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("etlegacy")))
+}
+
 #[test]
 fn parses_all_pak0_shaders_when_local_etlegacy_present() {
-    let pak0 = Path::new("/home/krazy/etlegacy/etmain/pak0.pk3");
+    let Some(et_dir) = local_et_dir() else {
+        return;
+    };
+    let pak0 = et_dir.join("etmain/pak0.pk3");
     if !pak0.is_file() {
         return;
     }
 
-    let cfg = etgold_vfs::VfsConfig::new("/home/krazy/etlegacy", "", "etmain");
+    let cfg = etgold_vfs::VfsConfig::new(et_dir, "", "etmain");
     let vfs = etgold_vfs::Vfs::mount(cfg).expect("failed to mount local etlegacy VFS");
     let library = ShaderLibrary::load_from_vfs(&vfs);
 

@@ -25,19 +25,25 @@ use etgold_cgame::{
 use etgold_cvar::{CmdArgs, InfoString};
 use etgold_vfs::Vfs;
 
+use crate::audio::{MusicCommand, intermission_music_command};
 use crate::bridge::ClientGameSession;
 use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::viewmodels::{ui_class, ui_team};
 use crate::cmd::{ForwardToServerCommand, LocalCommandEvent};
 use crate::input::InputState;
 use crate::ui::chat::{IncomingChat, format_chat_line, hidden_by_team_chats_only};
 use crate::ui::fireteam::FireteamUiState;
-use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, UiScreen};
+use crate::ui::state::{ChatChannel, ChatSubmitEvent, CvarStore, PlayerClass, Team, UiScreen};
 use crate::ui::stats::{
     PlayerStats, SKILL_NAMES, StatsState, UiServerCommand, WEAPON_STATS_INFO, request_statsdump,
 };
+use crate::ui::vfs_assets::{
+    UiVfsImages, class_icon_path, egui_texture, rank_icon_path, skill_medal_path, team_flag_path,
+    team_win_flag_path, team_win_text_path,
+};
 use crate::ui::theme::{
-    egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
-    label_quake_colored,
+    egui_colors, et_close_x_button, et_ingame_frame, et_primary_button, et_progress_bar,
+    et_subwindow, et_titlebar, label_quake_colored,
 };
 
 /// `CS_ENDGAME_STATS`.
@@ -588,6 +594,8 @@ pub struct DebriefingState {
     pub campaign: Option<CampaignInfo>,
     /// `gstats` uses the ET:Legacy `G_createStats` layout (else vanilla `etmain`).
     pub legacy_stats: bool,
+    /// Whether intermission victory/defeat music was triggered for this round (#317).
+    pub intermission_music_started: bool,
     gstats_requests: u8,
     got_maplist: bool,
     got_history: bool,
@@ -752,7 +760,8 @@ impl DebriefingState {
     }
 }
 
-/// Tracks intermission, issues info requests, parses replies and runs `cg_autoAction & 4`.
+/// Tracks intermission, triggers end-of-round music (#317), issues info requests, parses replies
+/// and runs `cg_autoAction & 4`.
 #[allow(clippy::too_many_arguments)]
 pub fn update_debriefing_system(
     mut reader: MessageReader<UiServerCommand>,
@@ -762,6 +771,7 @@ pub fn update_debriefing_system(
     mut db: ResMut<DebriefingState>,
     mut stats: ResMut<StatsState>,
     mut forward: MessageWriter<ForwardToServerCommand>,
+    mut music: Option<MessageWriter<MusicCommand>>,
 ) {
     let now = time.elapsed_secs_f64();
     let state = &session.cgame.state;
@@ -810,6 +820,29 @@ pub fn update_debriefing_system(
     } else if !intermission && db.intermission {
         db.intermission = false;
         db.show = false;
+        if db.intermission_music_started {
+            db.intermission_music_started = false;
+            if let Some(music) = music.as_deref_mut() {
+                music.write(MusicCommand::Stop { fade_out_ms: 500 });
+            }
+        }
+    }
+    // Start W:ET victory/defeat music once `CS_MULTI_MAPWINNER` is known for this intermission
+    // (the configstring can arrive on the same frame as `GS_INTERMISSION` or a tick later).
+    if db.intermission
+        && !db.intermission_music_started
+        && let Some(winner) = state.match_info.winner
+    {
+        let local_team = state.local_player().map(|p| p.team);
+        let vfs = session.vfs.as_deref();
+        if let Some(cmd) = intermission_music_command(winner, local_team, |path| {
+            vfs.is_some_and(|v| v.exists(path))
+        }) {
+            if let Some(music) = music.as_deref_mut() {
+                music.write(cmd);
+            }
+            db.intermission_music_started = true;
+        }
     }
     if db.intermission && now >= db.next_request {
         db.next_request = now + 1.0;
@@ -1044,13 +1077,9 @@ fn skill_xp_cell(
         Some(next) => format!("{}/{next} XP", bar.xp),
         None => format!("{} XP", bar.xp),
     };
-    ui.add(
-        egui::ProgressBar::new(bar.fraction)
-            .desired_width(120.0)
-            .desired_height(13.0)
-            .fill(egui_colors::ACCENT_GOLD.gamma_multiply(0.55))
-            .text(egui::RichText::new(text).size(10.0)),
-    );
+    ui.allocate_ui(egui::vec2(120.0, 13.0), |ui| {
+        et_progress_bar(ui, bar.fraction, 13.0, egui::RichText::new(text).size(10.0));
+    });
 }
 
 /// `CG_Debriefing_TeamSkillXP_Draw`: per-skill XP of both teams (winner first) and the total.
@@ -1196,7 +1225,7 @@ pub fn render_debriefing_system(
         .max_size([win_w, win_h])
         .show(ctx, |ui| {
             et_titlebar(ui, &title, |ui| {
-                if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close = true;
                 }
             });

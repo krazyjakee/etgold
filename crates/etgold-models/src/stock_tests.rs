@@ -1,10 +1,12 @@
-//! Optional integration tests against the stock ET:Legacy install (`/home/krazy/etlegacy`):
-//! every `.mdc` in `pak0.pk3`, `.md3` -> `.mdc` fallback, LOD chains, player animation scripts
-//! and runtime `.char` loading (#81, #82). Each test silently skips when the data is missing.
+//! Optional integration tests against a stock ET:Legacy install (`ETGOLD_ET_DIR` or
+//! `$HOME/etlegacy`): every `.mdc` in `pak0.pk3`, `.md3` -> `.mdc` fallback, LOD chains, player
+//! animation scripts and runtime `.char` loading (#81, #82). Each test silently skips when the
+//! data is missing.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use etgold_vfs::{Vfs, VfsConfig};
 
@@ -18,17 +20,26 @@ use crate::lod::Md3LodSet;
 use crate::md3::Md3Model;
 use crate::mdc::MdcModel;
 
-const ET_ROOT: &str = "/home/krazy/etlegacy";
+static TEMP_DIR_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+fn et_root() -> Option<PathBuf> {
+    std::env::var_os("ETGOLD_ET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("etlegacy")))
+}
 
 fn pak0() -> Option<PathBuf> {
-    let p = Path::new(ET_ROOT).join("etmain/pak0.pk3");
+    let p = et_root()?.join("etmain/pak0.pk3");
     p.is_file().then_some(p)
 }
 
 /// A VFS containing *only* `pak0.pk3` (so third-party map paks cannot affect the results).
 fn pak0_only_vfs() -> Option<Vfs> {
     let pak0 = pak0()?;
-    let root = std::env::temp_dir().join("etgold_models_pak0_only");
+    let pid = std::process::id();
+    let seq = TEMP_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("etgold_models_pak0_only_{pid}_{seq}"));
     std::fs::create_dir_all(root.join("etmain")).ok()?;
     let mut vfs = Vfs::mount(VfsConfig::new(&root, "", "etmain")).ok()?;
     vfs.mount_pk3(pak0).ok()?;
@@ -36,7 +47,8 @@ fn pak0_only_vfs() -> Option<Vfs> {
 }
 
 fn legacy_vfs() -> Option<Vfs> {
-    let legacy = Path::new(ET_ROOT).join("legacy");
+    let root = et_root()?;
+    let legacy = root.join("legacy");
     let has_pk3 = std::fs::read_dir(&legacy).ok()?.flatten().any(|e| {
         e.path()
             .extension()
@@ -45,7 +57,7 @@ fn legacy_vfs() -> Option<Vfs> {
     if !has_pk3 || pak0().is_none() {
         return None;
     }
-    Vfs::mount(VfsConfig::new(ET_ROOT, "", "legacy")).ok()
+    Vfs::mount(VfsConfig::new(root, "", "legacy")).ok()
 }
 
 #[test]

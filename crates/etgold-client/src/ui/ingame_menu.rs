@@ -100,6 +100,11 @@ pub struct IngameMenuState {
     pub ref_command: String,
     /// Rcon command entry (`rcon ...`).
     pub rcon_command: String,
+    /// Set whenever `ingame_menu_escape_system` consumes Esc / Pad Start / Pad B on the current
+    /// frame so `release_gameplay_input_system` suppresses gameplay bind polling for the rest of
+    /// that frame (preventing `bind ESCAPE "togglemenu"` from immediately re-opening the menu on
+    /// the same frame it closes, #317).
+    pub(crate) escape_consumed_this_frame: bool,
 }
 
 impl IngameMenuState {
@@ -234,6 +239,7 @@ pub fn ingame_menu_escape_system(
     mut credits: Option<ResMut<crate::ui::credits::CreditsUiState>>,
     mut irc: Option<ResMut<crate::irc::IrcClient>>,
 ) {
+    menu.escape_consumed_this_frame = false;
     if *screen.get() != UiScreen::InGame {
         if menu.open {
             menu.close();
@@ -259,7 +265,8 @@ pub fn ingame_menu_escape_system(
     let pad_start = pad_keys
         .as_deref()
         .is_some_and(|p| p.0.just_pressed(PadKey::Start))
-        && !start_fires_its_bind(start_bind.0.as_deref(), start_bind.1.as_deref());
+        && (any_overlay_open
+            || !start_fires_its_bind(start_bind.0.as_deref(), start_bind.1.as_deref()));
     let pad_back = pad_keys
         .as_deref()
         .is_some_and(|p| p.0.just_pressed(PadKey::B))
@@ -275,6 +282,7 @@ pub fn ingame_menu_escape_system(
     {
         return;
     }
+    menu.escape_consumed_this_frame = true;
     if overlays.show_settings {
         overlays.show_settings = false;
         return;
@@ -341,9 +349,9 @@ pub fn ingame_menu_escape_system(
 }
 
 /// `Update` (after `sync_gameplay_input_capture_system`): frees the cursor and keys while the
-/// menu is open.
+/// menu is open or on the frame Esc/Start closed an overlay/menu so gameplay binds do not fire.
 pub fn release_gameplay_input_system(menu: Res<IngameMenuState>, mut input: ResMut<InputState>) {
-    if menu.open && input.capture_gameplay_input {
+    if (menu.open || menu.escape_consumed_this_frame) && input.capture_gameplay_input {
         input.capture_gameplay_input = false;
     }
 }
@@ -464,7 +472,7 @@ pub fn render_ingame_menu_system(
         }
     }
 
-    // Register stock small logo (`ui/assets/etl_logo` fallback `ui/assets/et_logo`) or offline
+    // Register stock small logo (`ui/assets/et_logo`) or offline
     // map levelshot before borrowing the egui context.
     let small_logo = (menu.page == IngamePage::Main)
         .then(|| {
@@ -1266,35 +1274,31 @@ fn render_subpage_window(
                     });
                 }
                 IngamePage::ConfirmDisconnect => {
-                    et_subwindow(ui, "CONFIRM DISCONNECT", |ui| {
-                        ui.set_min_width(280.0);
-                        ui.label("Disconnect from this server?");
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
-                                local.push("disconnect".to_owned());
-                                *close = true;
-                            }
-                            if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
-                                menu.page = IngamePage::Main;
-                            }
-                        });
+                    ui.set_min_width(280.0);
+                    ui.label("Disconnect from this server?");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
+                            local.push("disconnect".to_owned());
+                            *close = true;
+                        }
+                        if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
+                            menu.page = IngamePage::Main;
+                        }
                     });
                 }
                 IngamePage::ConfirmQuit => {
-                    et_subwindow(ui, "CONFIRM EXIT", |ui| {
-                        ui.set_min_width(280.0);
-                        ui.label("Exit Wolfenstein: Enemy Territory?");
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
-                                local.push("quit".to_owned());
-                                *close = true;
-                            }
-                            if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
-                                menu.page = IngamePage::Main;
-                            }
-                        });
+                    ui.set_min_width(280.0);
+                    ui.label("Exit Wolfenstein: Enemy Territory?");
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if et_primary_button(ui, "YES", egui::vec2(100.0, 24.0)).clicked() {
+                            local.push("quit".to_owned());
+                            *close = true;
+                        }
+                        if et_button(ui, "NO", egui::vec2(100.0, 24.0)).clicked() {
+                            menu.page = IngamePage::Main;
+                        }
                     });
                 }
             }
@@ -1358,6 +1362,47 @@ mod tests {
             });
         press_esc(&mut app);
         assert!(!app.world().resource::<IngameMenuState>().open);
+    }
+
+    #[test]
+    fn escape_closing_menu_suppresses_same_frame_gameplay_capture() {
+        let mut app = esc_app();
+        app.init_resource::<InputState>().add_systems(
+            Update,
+            (
+                |mut input: ResMut<InputState>| {
+                    // Simulates `sync_gameplay_input_capture_system` enabling capture when no
+                    // overlay other than the Esc menu is open.
+                    input.capture_gameplay_input = true;
+                },
+                release_gameplay_input_system.after(ingame_menu_escape_system),
+            )
+                .chain(),
+        );
+
+        // Open menu with Esc -> capture must be suppressed.
+        press_esc(&mut app);
+        assert!(app.world().resource::<IngameMenuState>().open);
+        assert!(!app.world().resource::<InputState>().capture_gameplay_input);
+
+        // Close menu with Esc -> menu closes AND capture stays suppressed for that single frame
+        // so `bind ESCAPE "togglemenu"` in `poll_input_system` cannot immediately re-open it.
+        press_esc(&mut app);
+        assert!(!app.world().resource::<IngameMenuState>().open);
+        assert!(app.world().resource::<IngameMenuState>().escape_consumed_this_frame);
+        assert!(!app.world().resource::<InputState>().capture_gameplay_input);
+
+        // Next frame without Esc -> gameplay capture resumes cleanly.
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::Escape);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .clear();
+        app.update();
+        assert!(!app.world().resource::<IngameMenuState>().open);
+        assert!(!app.world().resource::<IngameMenuState>().escape_consumed_this_frame);
+        assert!(app.world().resource::<InputState>().capture_gameplay_input);
     }
 
     #[test]

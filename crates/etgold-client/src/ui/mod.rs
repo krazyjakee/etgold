@@ -50,7 +50,7 @@ use bevy::prelude::*;
 use bevy_egui::{EguiContexts, EguiPlugin, EguiPrimaryContextPass};
 
 use crate::cmd::{CmdSystems, LocalCommandEvent};
-use crate::input::{InputSettings, InputState};
+use crate::input::InputState;
 
 pub use browser::MapExplorerState;
 pub use console::ConsoleState;
@@ -470,12 +470,11 @@ fn coordinate_frontend_modals_system(
     };
 }
 
-/// Synchronizes [`InputState::capture_gameplay_input`] and [`InputSettings`] from UI focus and cvars.
+/// Synchronizes [`InputState::capture_gameplay_input`] from UI focus.
 #[allow(clippy::too_many_arguments)]
 fn sync_gameplay_input_capture_system(
     screen: Res<State<UiScreen>>,
     overlays: Res<UiOverlays>,
-    cvars: Res<CvarStore>,
     profiles: Option<Res<crate::profile::ProfileManagerState>>,
     demos: Option<Res<crate::demo_play::DemoUiState>>,
     credits: Option<Res<credits::CreditsUiState>>,
@@ -484,7 +483,6 @@ fn sync_gameplay_input_capture_system(
     video: Option<Res<video::VideoState>>,
     prompts: Option<Res<server_prompts::ServerPromptState>>,
     mut input_state: ResMut<InputState>,
-    mut input_settings: ResMut<InputSettings>,
 ) {
     let extra_modal_open = profiles
         .as_deref()
@@ -503,8 +501,4 @@ fn sync_gameplay_input_capture_system(
         && !extra_modal_open;
     input_state.capture_gameplay_input = gameplay_active;
     input_state.talking = overlays.show_chat_input;
-
-    if cvars.is_changed() {
-        input_settings.sync_from_cvars(&cvars.0);
-    }
 }

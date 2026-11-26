@@ -397,6 +397,7 @@ pub fn update_model_lods_system(
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -554,9 +555,18 @@ mod tests {
         assert_eq!(t.scale, Vec3::new(1.0, 3.0, 2.0));
     }
 
+    fn local_et_dir() -> Option<PathBuf> {
+        std::env::var_os("ETGOLD_ET_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("etlegacy")))
+    }
+
     #[test]
     fn stock_goldrush_misc_gamemodels_resolve_when_present() {
-        let root = std::path::Path::new("/home/krazy/etlegacy");
+        let Some(root) = local_et_dir() else {
+            return;
+        };
         if !root.join("etmain/pak0.pk3").is_file() {
             return;
         }
