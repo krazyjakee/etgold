@@ -22,6 +22,7 @@ use etgold_physics::contents::{
     SURF_METAL, SURF_NOIMPACT, SURF_NOMARKS, SURF_SKY, SURF_SNOW, SURF_WOOD,
 };
 
+use crate::render::coords::et_angles_to_bevy_quat;
 use crate::render::splash::WaterSplashEvent;
 use crate::render::weapons::{
     EF_AAGUN_ACTIVE, EF_MG42_ACTIVE, EF_MOUNTEDTANK, EjectBrassFunc, MuzzleAnchors,
@@ -30,6 +31,35 @@ use crate::vfx::decals::{DecalKind, SpawnDecalEvent};
 use crate::vfx::gore::GoreSettings;
 use crate::vfx::particles::{BrassModel, ExplosionKind, ImpactSurface, SpawnVfxEvent};
 use crate::vfx::{et_dir_to_bevy, et_pos_to_bevy};
+
+/// `WP_PLIERS` (engineer build / repair / arm / disarm tool).
+pub const WP_PLIERS: u16 = 21;
+
+/// Returns `true` for non-firearm tools, melee weapons, throwables, supplies, and optics that
+/// must never emit gunfire muzzle flashes or blinding dynamic muzzle lights.
+#[must_use]
+pub const fn is_non_firearm_weapon(weapon_id: u16) -> bool {
+    matches!(
+        weapon_id,
+        1   // WP_KNIFE
+        | 4 // WP_GRENADE_LAUNCHER
+        | 9 // WP_GRENADE_PINEAPPLE
+        | 11 // WP_MEDIC_SYRINGE
+        | 12 // WP_AMMO
+        | 13 // WP_ARTY
+        | 15 // WP_DYNAMITE
+        | 19 // WP_MEDKIT
+        | 20 // WP_BINOCULARS
+        | 21 // WP_PLIERS
+        | 22 // WP_SMOKE_MARKER
+        | 26 // WP_LANDMINE
+        | 27 // WP_SATCHEL
+        | 28 // WP_SATCHEL_DET
+        | 29 // WP_SMOKE_BOMB
+        | 44 // WP_MEDIC_ADRENALINE
+        | 48 // WP_KNIFE_KABAR
+    )
+}
 
 /// `CG_SpawnTracer`: the `tag_flash` replaces the computed muzzle when within this distance.
 const TRACER_TAG_SNAP: f32 = 64.0;
@@ -43,15 +73,79 @@ const OVERHEAT_SMOKE_SECS: f32 = 3.0;
 /// World size of a `scale == 1` non-tactical smoke puff.
 const BASE_PUFF_RADIUS: f32 = 32.0;
 
-/// The local client as seen by the routing (predicted playerstate).
-#[derive(Debug, Clone, Copy, Default)]
+/// The local client as seen by the routing (predicted playerstate + live camera).
+#[derive(Debug, Clone, Copy)]
 pub struct LocalShooter {
     pub client_num: i32,
     pub weapon: i32,
-    /// Z-up origin.
+    /// Z-up player origin (`ps.origin`).
     pub origin: glam::Vec3,
+    /// Z-up live camera eye origin (`CameraUpdate::origin` or `ps.origin + viewheight`).
+    pub eye: glam::Vec3,
+    /// Live camera view angles `[pitch, yaw, roll]` in degrees.
+    pub view_angles: glam::Vec3,
+    /// Z-up predicted player velocity (`ps.velocity`).
+    pub velocity: glam::Vec3,
     /// View yaw (degrees).
     pub yaw: f32,
+    /// Whether the local view is first-person (`!third_person`).
+    pub first_person: bool,
+    /// Previous frame's `(eye, view_angles)` used when `sync_viewmodel_system` recorded
+    /// `MuzzleAnchors::first_person` / `first_person_brass`, for zero-lag re-projection.
+    pub prev_camera: Option<(glam::Vec3, glam::Vec3)>,
+}
+
+impl Default for LocalShooter {
+    fn default() -> Self {
+        Self {
+            client_num: 0,
+            weapon: 0,
+            origin: glam::Vec3::ZERO,
+            eye: glam::Vec3::ZERO,
+            view_angles: glam::Vec3::ZERO,
+            velocity: glam::Vec3::ZERO,
+            yaw: 0.0,
+            first_person: true,
+            prev_camera: None,
+        }
+    }
+}
+
+/// Re-projects a viewmodel-attached Bevy-space `(pos, dir)` captured at `(prev_eye_et,
+/// prev_angles_deg)` onto the live `(cur_eye_et, cur_angles_deg)` camera pose so first-person
+/// muzzle flashes, tracers, and barrel smoke never drift sideways while strafing.
+#[must_use]
+pub fn reproject_local_pose(
+    pos_bevy: Vec3,
+    dir_bevy: Vec3,
+    prev_eye_et: glam::Vec3,
+    prev_angles_deg: glam::Vec3,
+    cur_eye_et: glam::Vec3,
+    cur_angles_deg: glam::Vec3,
+) -> (Vec3, Vec3) {
+    let prev_eye = et_pos_to_bevy(prev_eye_et);
+    let cur_eye = et_pos_to_bevy(cur_eye_et);
+    let prev_rot = et_angles_to_bevy_quat(prev_angles_deg);
+    let cur_rot = et_angles_to_bevy_quat(cur_angles_deg);
+    let delta_rot = cur_rot * prev_rot.inverse();
+    let new_pos = cur_eye + delta_rot * (pos_bevy - prev_eye);
+    let new_dir = (delta_rot * dir_bevy).normalize_or_zero();
+    (new_pos, new_dir)
+}
+
+/// Live camera-relative muzzle fallback (Bevy space) when `MuzzleAnchors::first_person` is not
+/// populated (e.g. `cg_drawGun 0`, scoped view, or the very first frame after switching weapons).
+#[must_use]
+pub fn fallback_local_muzzle_pose(
+    eye_et: glam::Vec3,
+    view_angles_deg: glam::Vec3,
+) -> (Vec3, Vec3) {
+    let axis = etgold_models::angles_to_axis(view_angles_deg);
+    let muzzle_et = eye_et + axis.x_axis * 24.0 - axis.y_axis * 4.0 - axis.z_axis * 4.0;
+    (
+        et_pos_to_bevy(muzzle_et),
+        et_dir_to_bevy(axis.x_axis).normalize_or(Vec3::NEG_Z),
+    )
 }
 
 /// Everything [`route_cgame_vfx`] reads besides the cgame output.
@@ -347,14 +441,34 @@ fn brass_shot(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> Option<BrassShot> {
         .first_person_brass
         .filter(|b| b.client == entity_num)
     {
-        let point = fp.points[hand];
+        let mut point = fp.points[hand];
+        let mut axis = fp.axis;
+        let mut velocity = fp.velocity;
+        let mut origin = fp.origin;
+        if entity_num == ctx.local.client_num && ctx.local.first_person {
+            if let Some((prev_eye, prev_angles)) = ctx.local.prev_camera {
+                let prev_axis = etgold_models::angles_to_axis(prev_angles);
+                let cur_axis = etgold_models::angles_to_axis(ctx.local.view_angles);
+                let local_offset = prev_axis.transpose() * (point - prev_eye);
+                point = ctx.local.eye + cur_axis * local_offset;
+                axis = cur_axis;
+                velocity = ctx.local.velocity;
+                origin = ctx.local.origin;
+            } else if ctx.local.origin != fp.origin {
+                point += ctx.local.origin - fp.origin;
+                origin = ctx.local.origin;
+                if ctx.local.velocity != glam::Vec3::ZERO {
+                    velocity = ctx.local.velocity;
+                }
+            }
+        }
         return Some(BrassShot {
             func: fp.func,
             weapon: fp.weapon,
             e_flags: 0,
-            origin: fp.origin,
-            axis: fp.axis,
-            velocity: fp.velocity,
+            origin,
+            axis,
+            velocity,
             first_person: Some(point),
             third_person_offset: fp.third_person_offset,
             in_water: in_water(point),
@@ -385,6 +499,88 @@ fn brass_shot(ctx: &VfxRouteCtx<'_>, entity_num: i32) -> Option<BrassShot> {
         third_person_offset: offset,
         in_water: in_water(origin + axis * offset),
     })
+}
+
+/// Resolves the shooter entity for a fire / overheat event at `origin`: prefers the paired
+/// `EV_FIRE_WEAPON` audio event, falling back to matching `origin` against the local predicted
+/// player and interpolated entities so silent tools (`WP_PLIERS`, `WP_MEDIC_SYRINGE`) are still
+/// identified.
+fn resolve_flash_shooter(
+    out: &CGameOutput,
+    ctx: &VfxRouteCtx<'_>,
+    origin: glam::Vec3,
+) -> Option<i32> {
+    if let Some(n) = crate::render::weapons::muzzle_flash_shooter(out, origin) {
+        return Some(n);
+    }
+    if ctx.local.origin.distance_squared(origin) < 4.0 {
+        return Some(ctx.local.client_num);
+    }
+    ctx.entities
+        .iter()
+        .find(|e| e.origin.distance_squared(origin) < 4.0)
+        .map(|e| e.number)
+}
+
+/// Live Bevy-space muzzle `(pos, dir)` for `shooter`: for the local player in first person,
+/// re-projects the viewmodel `tag_flash` onto this frame's live predicted camera (or uses the
+/// camera-relative fallback) so firing VFX never lag sideways while strafing.
+fn resolve_muzzle_pose(ctx: &VfxRouteCtx<'_>, shooter: i32) -> Option<(Vec3, Vec3)> {
+    if shooter == ctx.local.client_num && ctx.local.first_person {
+        if let Some((pos, dir)) = ctx.anchors.and_then(|a| a.anchor(shooter)) {
+            return Some(match ctx.local.prev_camera {
+                Some((prev_eye, prev_angles)) => reproject_local_pose(
+                    pos,
+                    dir,
+                    prev_eye,
+                    prev_angles,
+                    ctx.local.eye,
+                    ctx.local.view_angles,
+                ),
+                None => (pos, dir),
+            });
+        }
+        return Some(fallback_local_muzzle_pose(
+            ctx.local.eye,
+            ctx.local.view_angles,
+        ));
+    }
+    ctx.anchors.and_then(|a| a.anchor(shooter))
+}
+
+/// Contact point and outward surface normal (Bevy space) for subtle `WP_PLIERS` repair sparks.
+fn tool_spark_pose(
+    ctx: &VfxRouteCtx<'_>,
+    shooter: Option<i32>,
+    fallback_origin_et: glam::Vec3,
+) -> (Vec3, Vec3) {
+    let (start_et, dir_et) = if shooter == Some(ctx.local.client_num) {
+        let axis = etgold_models::angles_to_axis(ctx.local.view_angles);
+        (ctx.local.eye, axis.x_axis)
+    } else if let Some(ent) = shooter.and_then(|n| ctx.entities.iter().find(|e| e.number == n)) {
+        let axis = etgold_models::angles_to_axis(ent.angles);
+        (ent.origin + glam::Vec3::Z * 26.0, axis.x_axis)
+    } else {
+        (fallback_origin_et + glam::Vec3::Z * 26.0, glam::Vec3::X)
+    };
+    if let Some(clip) = ctx.clip {
+        let tr = clip.box_trace(
+            start_et,
+            start_et + dir_et * 64.0,
+            glam::Vec3::ZERO,
+            glam::Vec3::ZERO,
+            0,
+            MASK_SHOT,
+        );
+        if tr.fraction < 1.0 && !tr.start_solid {
+            return (et_pos_to_bevy(tr.end_pos), et_dir_to_bevy(tr.plane_normal));
+        }
+    }
+    let tip_et = start_et + dir_et * 28.0 - glam::Vec3::Z * 4.0;
+    (
+        et_pos_to_bevy(tip_et),
+        et_dir_to_bevy(-dir_et).normalize_or(Vec3::Y),
+    )
 }
 
 /// Weapon (`weapon_t`) held by `entity_num`.
@@ -482,8 +678,23 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
         let dir = et_dir_to_bevy(ev.direction_or_end);
         let spawn = match ev.kind {
             VfxKind::MuzzleFlash | VfxKind::FlameStream => {
-                // Shooter from the paired `EV_FIRE_WEAPON` sound; the flash rides its `tag_flash`.
-                let shooter = crate::render::weapons::muzzle_flash_shooter(out, ev.origin);
+                // Shooter from the paired `EV_FIRE_WEAPON` sound (or origin fallback for tools);
+                // firearm flashes ride `tag_flash` anchored to the live camera in first person.
+                let shooter = resolve_flash_shooter(out, ctx, ev.origin);
+                let weapon_id = shooter.map_or(0, |n| shooter_weapon(ctx, n));
+                if ev.kind == VfxKind::MuzzleFlash {
+                    if weapon_id == WP_PLIERS {
+                        let (spark_pos, spark_normal) = tool_spark_pose(ctx, shooter, ev.origin);
+                        routed.vfx.push(SpawnVfxEvent::ToolSparks {
+                            pos: spark_pos,
+                            normal: spark_normal,
+                        });
+                        continue;
+                    }
+                    if is_non_firearm_weapon(weapon_id) {
+                        continue;
+                    }
+                }
                 // `CG_FireWeapon`: `weap->ejectBrassFunc` of the shooter's `.weap`.
                 if ev.kind == VfxKind::MuzzleFlash
                     && gore.brass_lifetime_secs().is_some()
@@ -497,15 +708,18 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     });
                 }
                 let (pos, dir) = shooter
-                    .and_then(|n| ctx.anchors.and_then(|a| a.anchor(n)))
+                    .and_then(|n| resolve_muzzle_pose(ctx, n))
                     .unwrap_or((pos, dir));
                 if ev.kind == VfxKind::FlameStream {
                     SpawnVfxEvent::FlamethrowerJet { pos, dir }
                 } else {
+                    let follow_local_muzzle =
+                        shooter == Some(ctx.local.client_num) && ctx.local.first_person;
                     SpawnVfxEvent::MuzzleFlash {
                         pos,
                         dir,
-                        weapon_id: shooter.map_or(0, |n| shooter_weapon(ctx, n)),
+                        weapon_id,
+                        follow_local_muzzle,
                     }
                 }
             }
@@ -515,7 +729,18 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     continue;
                 }
                 let start = if ev.kind == VfxKind::BulletTracer {
-                    snap_to_muzzle(ctx.anchors, pos)
+                    let local_shot = ctx.local.first_person
+                        && (ev.origin.distance_squared(ctx.local.origin)
+                            < TRACER_TAG_SNAP * TRACER_TAG_SNAP
+                            || ev.origin.distance_squared(ctx.local.eye)
+                                < TRACER_TAG_SNAP * TRACER_TAG_SNAP);
+                    if local_shot
+                        && let Some((muzzle, _)) = resolve_muzzle_pose(ctx, ctx.local.client_num)
+                    {
+                        muzzle
+                    } else {
+                        snap_to_muzzle(ctx.anchors, pos)
+                    }
                 } else {
                     pos
                 };
@@ -580,8 +805,8 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             VfxKind::SmokePlume => {
                 // A puff paired with its shooter's sound (`EV_WEAP_OVERHEAT`) rises from the
                 // overheated barrel's `tag_flash` and lingers ~3 s.
-                let muzzle = crate::render::weapons::muzzle_flash_shooter(out, ev.origin)
-                    .and_then(|n| ctx.anchors.and_then(|a| a.anchor(n)));
+                let muzzle = resolve_flash_shooter(out, ctx, ev.origin)
+                    .and_then(|n| resolve_muzzle_pose(ctx, n));
                 let duration = if ev.duration_ms > 0 {
                     ev.duration_ms as f32 / 1000.0
                 } else {
@@ -602,7 +827,10 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
             VfxKind::BrassEject => {
                 // `CG_MachineGunEjectBrass`: out of the breech, sideways and up. Shooters with a
                 // known `.weap` already ejected their brass with the muzzle flash.
-                let shooter = crate::render::weapons::muzzle_flash_shooter(out, ev.origin);
+                let shooter = resolve_flash_shooter(out, ctx, ev.origin);
+                if shooter.is_some_and(|n| is_non_firearm_weapon(shooter_weapon(ctx, n))) {
+                    continue;
+                }
                 if shooter.is_some_and(|n| {
                     ctx.anchors.is_some_and(|a| {
                         a.third_person_brass.contains_key(&n)
@@ -612,20 +840,26 @@ pub fn route_cgame_vfx(out: &CGameOutput, ctx: &VfxRouteCtx<'_>, rng: &mut u32) 
                     continue;
                 }
                 let roll = next_roll(rng);
-                match shooter.and_then(|n| ctx.anchors.and_then(|a| a.anchor(n))) {
+                let carrier_vel = if shooter == Some(ctx.local.client_num) {
+                    et_dir_to_bevy(ctx.local.velocity)
+                } else {
+                    Vec3::ZERO
+                };
+                match shooter.and_then(|n| resolve_muzzle_pose(ctx, n)) {
                     Some((muzzle, forward)) => {
                         let forward = forward.normalize_or(Vec3::Z);
                         let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
                         SpawnVfxEvent::ShellCasing {
                             pos: muzzle - forward * 12.0 + right * 2.0,
                             vel: right * (55.0 + roll * 50.0) + Vec3::Y * (95.0 + roll * 60.0)
-                                - forward * 10.0,
+                                - forward * 10.0
+                                + carrier_vel,
                             model: BrassModel::SmallGun,
                         }
                     }
                     None => SpawnVfxEvent::ShellCasing {
                         pos: pos + Vec3::Y * 16.0,
-                        vel: Vec3::new(0.0, 110.0 + roll * 40.0, 0.0) + dir * 60.0,
+                        vel: Vec3::new(0.0, 110.0 + roll * 40.0, 0.0) + dir * 60.0 + carrier_vel,
                         model: BrassModel::SmallGun,
                     },
                 }
@@ -1015,5 +1249,163 @@ mod tests {
         assert!(!is_spark_tint([0.72, 0.66, 0.56, 0.95]));
         assert!(is_fire_tint([1.0, 0.65, 0.2, 1.0]));
         assert!(!is_fire_tint([0.65, 0.6, 0.52, 0.9]));
+    }
+
+    #[test]
+    fn pliers_and_non_firearm_tools_suppress_muzzle_flash_and_emit_tool_sparks() {
+        let origin = glam::Vec3::new(100.0, 50.0, 24.0);
+        let mut out = CGameOutput::new();
+        // Pliers emit no fire sound in stock weapon defs; origin matching still identifies local.
+        out.vfx.push(CGameVfxEvent {
+            origin,
+            ..vfx(VfxKind::MuzzleFlash, 1.0, [1.0, 0.82, 0.45, 1.0])
+        });
+
+        let mut c = ctx();
+        c.local = LocalShooter {
+            client_num: 2,
+            weapon: i32::from(WP_PLIERS),
+            origin,
+            eye: origin + glam::Vec3::Z * 26.0,
+            view_angles: glam::Vec3::new(0.0, 90.0, 0.0),
+            ..LocalShooter::default()
+        };
+        let routed = route_cgame_vfx(&out, &c, &mut 1);
+        assert_eq!(routed.vfx.len(), 1);
+        assert!(
+            matches!(routed.vfx[0], SpawnVfxEvent::ToolSparks { .. }),
+            "WP_PLIERS must route to subtle ToolSparks, got {:?}",
+            routed.vfx
+        );
+
+        // Other non-firearm tools (knife, syringe, binoculars, medkit, ammo, smoke) emit no flash.
+        for tool in [1, 11, 12, 19, 20, 22, 29, 44, 48] {
+            c.local.weapon = tool;
+            let routed = route_cgame_vfx(&out, &c, &mut 1);
+            assert!(
+                routed.vfx.is_empty(),
+                "non-firearm weapon {tool} must emit no gunfire flash, got {:?}",
+                routed.vfx
+            );
+        }
+
+        // Real firearms (MP40 = 3) still emit a MuzzleFlash.
+        c.local.weapon = 3;
+        let routed = route_cgame_vfx(&out, &c, &mut 1);
+        assert!(matches!(
+            routed.vfx.as_slice(),
+            [SpawnVfxEvent::MuzzleFlash {
+                weapon_id: 3,
+                follow_local_muzzle: true,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn local_first_person_firing_vfx_reprojects_to_live_camera_while_strafing() {
+        use crate::render::weapons::FirstPersonBrass;
+
+        let prev_eye = glam::Vec3::new(0.0, 0.0, 50.0);
+        let strafe_delta_et = glam::Vec3::new(14.0, 0.0, 0.0);
+        let cur_eye = prev_eye + strafe_delta_et;
+        let angles = glam::Vec3::new(0.0, 90.0, 0.0); // Facing North (+Y ET / -Z Bevy)
+
+        let prev_muzzle_bevy = et_pos_to_bevy(prev_eye + glam::Vec3::new(4.0, 22.0, -3.0));
+        let prev_brass_et = prev_eye + glam::Vec3::new(6.0, 12.0, -4.0);
+        let mut anchors = MuzzleAnchors::default();
+        anchors.first_person = Some((1, prev_muzzle_bevy, Vec3::NEG_Z));
+        anchors.first_person_brass = Some(FirstPersonBrass {
+            client: 1,
+            func: EjectBrassFunc::MachineGun,
+            weapon: 3,
+            points: [prev_brass_et, prev_brass_et],
+            axis: etgold_models::angles_to_axis(angles),
+            velocity: glam::Vec3::ZERO,
+            origin: glam::Vec3::ZERO,
+            third_person_offset: glam::Vec3::ZERO,
+        });
+
+        let lagged_snapshot_origin = glam::Vec3::new(-40.0, 0.0, 24.0);
+        let mut out = CGameOutput::new();
+        out.audio.push(etgold_cgame::CGameAudioEvent::Spatial {
+            sound_path: "sound/weapons/mp40/mp40_fire.wav".into(),
+            origin: lagged_snapshot_origin,
+            entity_num: Some(1),
+            volume: 1.0,
+            max_distance: 1250.0,
+        });
+        out.vfx.push(CGameVfxEvent {
+            origin: lagged_snapshot_origin,
+            ..vfx(VfxKind::MuzzleFlash, 1.0, [1.0, 0.82, 0.45, 1.0])
+        });
+        out.vfx.push(CGameVfxEvent {
+            origin: lagged_snapshot_origin,
+            ..vfx(VfxKind::SmokePlume, 0.4, [0.85, 0.85, 0.85, 0.65])
+        });
+
+        let route_ctx = VfxRouteCtx {
+            anchors: Some(&anchors),
+            local: LocalShooter {
+                client_num: 1,
+                weapon: 3,
+                origin: cur_eye - glam::Vec3::Z * 26.0,
+                eye: cur_eye,
+                view_angles: angles,
+                velocity: glam::Vec3::new(320.0, 0.0, 0.0),
+                yaw: 90.0,
+                first_person: true,
+                prev_camera: Some((prev_eye, angles)),
+            },
+            ..ctx()
+        };
+        let routed = route_cgame_vfx(&out, &route_ctx, &mut 1);
+        let expected_muzzle = prev_muzzle_bevy + et_pos_to_bevy(strafe_delta_et);
+        let expected_brass = et_pos_to_bevy(prev_brass_et + strafe_delta_et);
+
+        let flash = routed
+            .vfx
+            .iter()
+            .find_map(|v| match v {
+                SpawnVfxEvent::MuzzleFlash {
+                    pos,
+                    follow_local_muzzle,
+                    ..
+                } => Some((*pos, *follow_local_muzzle)),
+                _ => None,
+            })
+            .expect("local muzzle flash");
+        assert!(
+            (flash.0 - expected_muzzle).length() < 1e-3,
+            "flash must re-project to live strafed muzzle: got {}, want {expected_muzzle}",
+            flash.0
+        );
+        assert!(flash.1, "local first-person flash must follow live muzzle");
+
+        let brass_pos = routed
+            .vfx
+            .iter()
+            .find_map(|v| match v {
+                SpawnVfxEvent::ShellCasing { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .expect("local shell casing");
+        assert!(
+            (brass_pos - expected_brass).length() < 1e-3,
+            "brass must re-project to live strafed breech: got {brass_pos}, want {expected_brass}"
+        );
+
+        let smoke_pos = routed
+            .vfx
+            .iter()
+            .find_map(|v| match v {
+                SpawnVfxEvent::SmokePuff { pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .expect("local barrel smoke");
+        assert!(
+            (smoke_pos - expected_muzzle).length() < 1e-3,
+            "barrel smoke must start at live strafed muzzle"
+        );
     }
 }

@@ -963,6 +963,27 @@ pub fn script_speaker_command_from_cgame(ev: &CGameAudioEvent) -> Option<ScriptS
     })
 }
 
+/// Maps a cgame audio event into a [`PlaySoundEvent`], keeping sounds emitted by the local view
+/// entity (`local_client_num`) non-spatial / head-locked (`origin: None`), matching W:ET
+/// `S_Spatialize` (`if (ch->entnum == listener_number)`) so local gunfire and movement cues
+/// never pan sideways when strafing.
+#[must_use]
+pub fn play_sound_from_cgame_for_listener(
+    ev: &CGameAudioEvent,
+    local_client_num: i32,
+) -> Option<PlaySoundEvent> {
+    let mut play = crate::audio::play_sound_from_cgame(ev)?;
+    if local_client_num >= 0
+        && let PlaySoundEvent::Entity {
+            entity_num, origin, ..
+        } = &mut play
+        && *entity_num == local_client_num
+    {
+        *origin = None;
+    }
+    Some(play)
+}
+
 /// `PostUpdate`: routes cgame audio / VFX / decal output and HUD feeds (alerts, chat, kill feed).
 /// Muzzle flashes carry the shooter's weapon and ride its `tag_flash`; impact sparks take the
 /// struck surface's material; water splashes spawn splash rings.
@@ -981,13 +1002,16 @@ pub fn route_cgame_output_system(
     mut rng: Local<u32>,
     anchors: Option<Res<crate::render::weapons::MuzzleAnchors>>,
     mut splashes: MessageWriter<crate::render::splash::WaterSplashEvent>,
+    mut prev_local_camera: Local<Option<(glam::Vec3, glam::Vec3)>>,
 ) {
     if !frame.active {
+        *prev_local_camera = None;
         return;
     }
     let out = &frame.output;
     let gore = gore.map(|g| *g).unwrap_or_default();
     let clip = session.link.clipmap.clone();
+    let ps = session.cgame.prediction.predicted_player_state();
 
     // Only touch the HUD when there are alerts, so change detection is not tripped every frame.
     if !out.alerts.is_empty() {
@@ -999,7 +1023,7 @@ pub fn route_cgame_output_system(
     for ev in &out.audio {
         if let Some(cmd) = script_speaker_command_from_cgame(ev) {
             speakers.write(cmd);
-        } else if let Some(play) = crate::audio::play_sound_from_cgame(ev) {
+        } else if let Some(play) = play_sound_from_cgame_for_listener(ev, ps.client_num) {
             sounds.write(play);
         }
     }
@@ -1010,8 +1034,29 @@ pub fn route_cgame_output_system(
         ));
     }
 
+    // Live predicted camera pose for zero-lag first-person muzzle / brass / barrel-smoke VFX.
+    let (eye, view_angles, third_person) = out
+        .render
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            etgold_cgame::CGameRenderEvent::CameraUpdate {
+                origin,
+                angles_deg,
+                third_person,
+                ..
+            } => Some((*origin, *angles_deg, *third_person)),
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            (
+                ps.origin + glam::Vec3::Z * ps.viewheight as f32,
+                ps.viewangles,
+                false,
+            )
+        });
+
     // VFX / decal routing (`CG_Bullet` / `CG_MissileHitWall` client half): `vfx::routing`.
-    let ps = session.cgame.prediction.predicted_player_state();
     let route_ctx = crate::vfx::routing::VfxRouteCtx {
         clip: clip.as_deref(),
         gore,
@@ -1021,10 +1066,16 @@ pub fn route_cgame_output_system(
             client_num: ps.client_num,
             weapon: ps.weapon,
             origin: ps.origin,
+            eye,
+            view_angles,
+            velocity: ps.velocity,
             yaw: ps.viewangles.y,
+            first_person: !third_person,
+            prev_camera: *prev_local_camera,
         },
     };
     let routed = crate::vfx::routing::route_cgame_vfx(out, &route_ctx, &mut rng);
+    *prev_local_camera = Some((eye, view_angles));
     vfx.write_batch(routed.vfx);
     decals.write_batch(routed.decals);
     splashes.write_batch(routed.splashes);
@@ -1655,5 +1706,69 @@ mod tests {
             .collect();
         assert_eq!(decal_events.len(), 1);
         assert_eq!(decal_events[0].kind, DecalKind::BulletHoleMetal);
+    }
+
+    #[test]
+    fn local_client_gunfire_audio_plays_non_spatially_while_remote_stays_spatial() {
+        let local_client = 3;
+        let local_shot = CGameAudioEvent::Spatial {
+            sound_path: "sound/weapons/mp40/mp40_fire.wav".into(),
+            origin: glam::Vec3::new(120.0, 240.0, 64.0),
+            entity_num: Some(local_client),
+            volume: 1.0,
+            max_distance: 1250.0,
+        };
+        match play_sound_from_cgame_for_listener(&local_shot, local_client) {
+            Some(PlaySoundEvent::Entity {
+                entity_num,
+                channel,
+                origin,
+                ..
+            }) => {
+                assert_eq!(entity_num, local_client);
+                assert_eq!(channel, crate::audio::SoundChannel::Weapon);
+                assert_eq!(
+                    origin, None,
+                    "local player gunfire must play head-locked (non-spatial)"
+                );
+            }
+            other => panic!("expected head-locked Entity sound, got {other:?}"),
+        }
+
+        let remote_shot = CGameAudioEvent::Spatial {
+            sound_path: "sound/weapons/mp40/mp40_fire.wav".into(),
+            origin: glam::Vec3::new(500.0, 240.0, 64.0),
+            entity_num: Some(7),
+            volume: 1.0,
+            max_distance: 1250.0,
+        };
+        match play_sound_from_cgame_for_listener(&remote_shot, local_client) {
+            Some(PlaySoundEvent::Entity {
+                entity_num, origin, ..
+            }) => {
+                assert_eq!(entity_num, 7);
+                assert!(
+                    origin.is_some(),
+                    "remote player gunfire must stay 3D spatialized"
+                );
+            }
+            other => panic!("expected spatial Entity sound, got {other:?}"),
+        }
+
+        let local_channel = CGameAudioEvent::ChannelSound {
+            entity_num: local_client,
+            channel: etgold_cgame::CHAN_WEAPON,
+            flags: 0,
+            sound_path: "sound/weapons/mp40/mp40_reload.wav".into(),
+            origin: Some(glam::Vec3::new(120.0, 240.0, 64.0)),
+            volume: 1.0,
+            max_distance: 1250.0,
+        };
+        match play_sound_from_cgame_for_listener(&local_channel, local_client) {
+            Some(PlaySoundEvent::Entity { origin, .. }) => {
+                assert_eq!(origin, None, "local ChannelSound must play non-spatially");
+            }
+            other => panic!("expected head-locked ChannelSound, got {other:?}"),
+        }
     }
 }
