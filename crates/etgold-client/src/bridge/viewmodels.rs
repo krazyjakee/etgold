@@ -358,6 +358,18 @@ pub fn apply_cgame_feeds(hud: &mut HudViewModel, out: &CGameOutput) -> Vec<Strin
                 hud.center_print = Some(message);
                 hud.center_print_ttl = ttl;
             }
+            HudAlertChannel::ObjectivePrint => {
+                // `CG_ObjectivePrint` ("You are near ..."): refreshed every frame while near,
+                // gone 250 ms later; never over a server centerprint, never in the console.
+                if hud
+                    .center_print
+                    .as_deref()
+                    .is_none_or(|current| current == message)
+                {
+                    hud.center_print = Some(message);
+                    hud.center_print_ttl = alert.duration_ms.max(0) as f32 / 1000.0;
+                }
+            }
             HudAlertChannel::Chat => {
                 // Chat lines are printed formatted by `apply_cgame_hud_feeds`.
                 if !out.chat.iter().any(|c| c.text.trim_end() == message) {
@@ -1293,6 +1305,37 @@ mod tests {
         let mut ft = FireteamViewModel::default();
         build_fireteam(&mut ft, &state, (87, 125));
         assert!(!ft.in_fireteam);
+    }
+
+    /// #262: `CG_ObjectivePrint` shows while near and never covers a server centerprint.
+    #[test]
+    fn objective_print_uses_the_free_centerprint_slot_briefly() {
+        let near = |text: &str| CGameOutput {
+            alerts: vec![CGameHudAlert {
+                channel: HudAlertChannel::ObjectivePrint,
+                message: text.to_owned(),
+                team: None,
+                duration_ms: 250,
+                icon: None,
+            }],
+            ..CGameOutput::default()
+        };
+        let mut hud = HudViewModel::default();
+        let console = apply_cgame_feeds(&mut hud, &near("You are near the Old City Wall"));
+        assert!(console.is_empty());
+        assert_eq!(
+            hud.center_print.as_deref(),
+            Some("You are near the Old City Wall")
+        );
+        assert!((hud.center_print_ttl - 0.25).abs() < 1e-6);
+
+        hud.center_print = Some("Axis have breached the wall!".to_owned());
+        hud.center_print_ttl = 3.0;
+        apply_cgame_feeds(&mut hud, &near("You are near the Old City Wall"));
+        assert_eq!(
+            hud.center_print.as_deref(),
+            Some("Axis have breached the wall!")
+        );
     }
 
     #[test]

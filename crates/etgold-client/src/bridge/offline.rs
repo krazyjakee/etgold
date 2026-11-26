@@ -3,7 +3,11 @@
 //! same usercmd the network path sends ([`InputState::last_user_cmd`], built from the player's
 //! binds and `sensitivity` / `m_*` / `cl_mouseAccel` / `j_*` cvars).
 //!
-//! - Walking, jumping, crouching, prone, ladders, water, stairs and gravity come from `Pmove`.
+//! - Walking, jumping, crouching, prone, ladders, water, stairs and gravity come from `Pmove`,
+//!   against the world and the map's solid inline brush entities (doors, bridges, walls,
+//!   constructibles) where the renderer places them.
+//! - The eye follows the cgame view: lean roll and offset (`leanf`), stair-step and landing
+//!   smoothing (`EV_STEP_*` / `EV_FALL_*`).
 //! - `/noclip` toggles `PM_NOCLIP` flight; like the game module it needs cheats (`/devmap`).
 //! - Connecting, playing a demo or `/disconnect` hand the camera back to the free-cam.
 //! - The Map Explorer (and [`OfflinePlayer::viewer_only`]) keeps the free-flying viewer.
@@ -12,11 +16,11 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use etgold_bsp::{BspEntity, BspMap};
-use etgold_cgame::usercmd_to_pmove_input;
+use etgold_cgame::{EntityEvent, ViewState, usercmd_to_pmove_input};
 use etgold_cvar::{CmdArgs, CvarRegistry};
 use etgold_physics::{
-    ClipMap, MASK_PLAYERSOLID, PmType, PmoveConfig, PmovePlayerState, STAND_MAXS, STAND_MINS,
-    STAND_VIEWHEIGHT, pmove,
+    ClipMap, CompositeWorld, DynamicEntityCollider, MASK_PLAYERSOLID, MAX_PS_EVENTS, PmType,
+    PmoveConfig, PmovePlayerState, STAND_MAXS, STAND_MINS, STAND_VIEWHEIGHT, angle_vectors, pmove,
 };
 use tracing::{info, warn};
 
@@ -77,8 +81,55 @@ struct SpawnedPlayer {
     ps: PmovePlayerState,
     bsp: Arc<BspMap>,
     clip: Arc<ClipMap>,
+    /// The map's solid inline brush entities ([`offline_brush_colliders`]).
+    brushes: Vec<DynamicEntityCollider>,
+    /// Stair-step / landing eye smoothing (`cg.stepChange`, `cg.landChange`).
+    view: ViewState,
     /// Camera transform written last frame, to notice external teleports.
     camera: Option<Transform>,
+}
+
+/// First entity number given to the offline brush colliders (after the client slots).
+const FIRST_BRUSH_ENTITY: i32 = 64;
+/// `ENTITYNUM_MAX_NORMAL`: brush colliders past it are dropped.
+const MAX_BRUSH_ENTITY: i32 = 1021;
+
+/// The map's inline brush entities offline, placed like the renderer places them
+/// (`bsp_loader`): every `*N` submodel except triggers and `func_invisible_user`, at its
+/// `origin`, rotated by `angles` only for the movers the game seeds `s.apos` for. Without a
+/// game module they stay where they spawn (doors closed, constructibles shown).
+fn offline_brush_colliders(bsp: &BspMap, clip: &ClipMap) -> Vec<DynamicEntityCollider> {
+    const ANGLED_CLASSES: [&str; 3] = ["script_mover", "func_pendulum", "func_train_rotating"];
+    let mut colliders = Vec::new();
+    for (index, ent) in bsp.entities.iter().enumerate() {
+        let Some(model_idx) = ent.inline_model_index().filter(|&m| m > 0) else {
+            continue;
+        };
+        let classname = ent.classname().unwrap_or_default();
+        if classname.starts_with("trigger_") || classname == "func_invisible_user" {
+            continue;
+        }
+        if clip.model_bounds(model_idx).is_none() {
+            continue;
+        }
+        let Some(entity_num) = i32::try_from(index)
+            .ok()
+            .map(|i| FIRST_BRUSH_ENTITY + i)
+            .filter(|&n| n <= MAX_BRUSH_ENTITY)
+        else {
+            break;
+        };
+        let angled = ANGLED_CLASSES
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(classname));
+        colliders.push(DynamicEntityCollider::InlineModel {
+            entity_num,
+            model_idx,
+            origin: ent.origin().unwrap_or(glam::Vec3::ZERO),
+            angles_deg: ent.angles().filter(|_| angled).unwrap_or(glam::Vec3::ZERO),
+        });
+    }
+    colliders
 }
 
 impl OfflinePlayer {
@@ -273,7 +324,8 @@ fn spawn_player_state(
     ps
 }
 
-/// `pmove_fixed` / `pmove_msec` from the cvar store (defaults otherwise).
+/// `pmove_fixed` / `pmove_msec`, `cg_activateLean` and the local game's `g_fixedphysics` /
+/// `g_fixedphysicsfps` from the cvar store (defaults otherwise).
 fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
     let mut config = PmoveConfig::default();
     if let Some(reg) = cvars {
@@ -283,15 +335,43 @@ fn offline_pmove_config(cvars: Option<&CvarRegistry>) -> PmoveConfig {
         if let Some(msec) = reg.get_i32("pmove_msec") {
             config.pmove_msec = msec.clamp(8, 33);
         }
+        if let Some(lean) = reg.get_i32("cg_activateLean") {
+            config.activate_lean = lean != 0;
+        }
+        if let Some(fixed) = reg.get_bool("g_fixedphysics") {
+            config.fixed_physics = fixed;
+        }
+        if let Some(fps) = reg.get_i32("g_fixedphysicsfps").filter(|&fps| fps > 0) {
+            config.fixed_physics_fps = fps;
+        }
     }
     config
 }
 
-/// Camera transform at the player's eye (`origin + viewheight`, view angles).
-fn eye_transform(ps: &PmovePlayerState) -> Transform {
-    let eye = ps.origin + glam::Vec3::new(0.0, 0.0, ps.view_height as f32);
-    Transform::from_translation(et_to_bevy_pos(eye))
-        .with_rotation(et_angles_to_bevy_quat(ps.view_angles))
+/// Feeds the predictable events `pmove` raised since `event_sequence` to the eye smoothing
+/// (`CG_CheckPlayerstateEvents` -> `EV_STEP_*` / `EV_FALL_*`).
+fn smooth_view_height(view: &mut ViewState, ps: &PmovePlayerState, event_sequence: i32, time: i32) {
+    let first = event_sequence.max(ps.event_sequence - MAX_PS_EVENTS as i32);
+    for seq in first..ps.event_sequence {
+        let event = ps.events[(seq as usize) & (MAX_PS_EVENTS - 1)];
+        if let Some(reaction) = EntityEvent::from_raw(event).view_height_event() {
+            view.on_view_height_event(reaction, time, false);
+        }
+    }
+}
+
+/// Camera transform at the player's eye (`CG_OffsetFirstPersonView`): `origin + viewheight`
+/// plus the step / landing offset `view_z`, rolled by `leanf / 2` and moved `leanf` along the
+/// rolled right vector.
+fn eye_transform(ps: &PmovePlayerState, view_z: f32) -> Transform {
+    let mut eye = ps.origin + glam::Vec3::new(0.0, 0.0, ps.view_height as f32 + view_z);
+    let mut angles = ps.view_angles;
+    if ps.leanf != 0.0 {
+        angles.z += ps.leanf / 2.0;
+        let (_, right, _) = angle_vectors(angles);
+        eye += right * ps.leanf;
+    }
+    Transform::from_translation(et_to_bevy_pos(eye)).with_rotation(et_angles_to_bevy_quat(angles))
 }
 
 /// Whether something other than this module moved the camera (map load, scripted placement).
@@ -407,11 +487,19 @@ fn drive_player(
             cmd.server_time,
             &mut session.noclip,
         );
-        info!(map = %session.map, origin = ?ps.origin, "offline player spawned");
+        let brushes = offline_brush_colliders(bsp, &clip);
+        info!(
+            map = %session.map,
+            origin = ?ps.origin,
+            brushes = brushes.len(),
+            "offline player spawned"
+        );
         session.player = Some(SpawnedPlayer {
             ps,
             bsp: Arc::clone(bsp),
             clip,
+            brushes,
+            view: ViewState::default(),
             camera: None,
         });
     }
@@ -436,15 +524,22 @@ fn drive_player(
     } else {
         let mut cmd = cmd;
         cmd.weapon = player.ps.weapon;
-        pmove(
-            &mut player.ps,
-            &cmd,
-            player.clip.as_ref(),
-            &offline_pmove_config(cvars),
+        let world = CompositeWorld {
+            clipmap: player.clip.as_ref(),
+            entities: &player.brushes,
+        };
+        let event_sequence = player.ps.event_sequence;
+        pmove(&mut player.ps, &cmd, &world, &offline_pmove_config(cvars));
+        smooth_view_height(
+            &mut player.view,
+            &player.ps,
+            event_sequence,
+            cmd.server_time,
         );
     }
 
-    let eye = eye_transform(&player.ps);
+    let view_z = player.view.step_and_land_offset(player.ps.command_time);
+    let eye = eye_transform(&player.ps, view_z);
     for (mut transform, _) in cameras.iter_mut() {
         if transform.translation != eye.translation || transform.rotation != eye.rotation {
             transform.translation = eye.translation;
@@ -464,7 +559,7 @@ mod tests {
         BspPlane, BspShader, BspVisData, LUMP_COUNT, LightGrid, LumpDirEntry,
     };
     use etgold_cvar::CvarFlags;
-    use etgold_physics::{CONTENTS_SOLID, ENTITYNUM_NONE};
+    use etgold_physics::{CONTENTS_SOLID, ENTITYNUM_NONE, bg_add_predictable_event};
 
     use super::*;
     use crate::cmd::{CmdSystems, EtCmdPlugin};
@@ -833,6 +928,101 @@ mod tests {
         let offline = app.world().resource::<OfflinePlayer>();
         assert!(!offline.is_active());
         assert!(!offline.drives_camera());
+    }
+
+    /// [`floor_and_wall`] with the wall moved into inline model `*1`, owned by a `classname`
+    /// entity (a door, or a trigger).
+    fn floor_and_brush_entity(classname: &str) -> BspMap {
+        let mut bsp = floor_and_wall();
+        bsp.models[0].num_brushes = 1;
+        bsp.models.push(BspModel {
+            mins: glam::Vec3::new(128.0, -1024.0, 0.0),
+            maxs: glam::Vec3::new(192.0, 1024.0, 256.0),
+            first_face: 0,
+            num_faces: 0,
+            first_brush: 1,
+            num_brushes: 1,
+        });
+        bsp.leaf_brushes = vec![0];
+        for leaf in &mut bsp.leaves {
+            leaf.num_leaf_brushes = 1;
+        }
+        let mut door = HashMap::new();
+        door.insert("classname".to_owned(), classname.to_owned());
+        door.insert("model".to_owned(), "*1".to_owned());
+        bsp.entities
+            .push(etgold_bsp::BspEntity { properties: door });
+        bsp
+    }
+
+    /// Walks `+forward` for a while and returns how far the player got.
+    fn walk_forward(bsp: BspMap) -> f32 {
+        let (mut app, _) = offline_app(bsp, false);
+        app.world_mut()
+            .write_message(ConsoleCommandEvent("bind i +forward".to_owned()));
+        run(&mut app, 120);
+        key(&mut app, KeyCode::KeyI, "i", true);
+        run(&mut app, 260);
+        ps(&app).origin.x
+    }
+
+    /// #263: inline brush entities (doors, walls, bridges) block the offline player; triggers
+    /// do not.
+    #[test]
+    fn inline_brush_entities_block_the_offline_player() {
+        let door = floor_and_brush_entity("func_door");
+        let clip = ClipMap::from_bsp(&door);
+        assert_eq!(offline_brush_colliders(&door, &clip).len(), 1);
+        let wall_contact = 128.0 - STAND_MAXS.x;
+        let x = walk_forward(door);
+        assert!(
+            x <= wall_contact + 0.5 && x > wall_contact - 2.0,
+            "the door must stop the player: {x}"
+        );
+
+        let trigger = floor_and_brush_entity("trigger_multiple");
+        let clip = ClipMap::from_bsp(&trigger);
+        assert!(offline_brush_colliders(&trigger, &clip).is_empty());
+        assert!(walk_forward(trigger) > 192.0, "triggers are not solid");
+    }
+
+    /// #263: the offline eye leans like `CG_OffsetFirstPersonView` and smooths stair steps.
+    #[test]
+    fn offline_eye_leans_and_smooths_steps() {
+        let mut ps = PmovePlayerState {
+            origin: glam::Vec3::new(0.0, 0.0, 24.0),
+            view_height: 40,
+            ..PmovePlayerState::default()
+        };
+        let upright = eye_transform(&ps, 0.0);
+        ps.leanf = 20.0;
+        let leaning = eye_transform(&ps, 0.0);
+        let eye = bevy_to_et_pos(leaning.translation);
+        // Rolled right vector at yaw 0 is -Y (and slightly down): the eye moves right.
+        assert!(eye.y < -19.0 && eye.z < 64.0, "{eye:?}");
+        assert!(leaning.rotation.angle_between(upright.rotation) > 0.1);
+
+        let mut view = ViewState::default();
+        bg_add_predictable_event(&mut ps, etgold_physics::EV_STEP_16, 0);
+        smooth_view_height(&mut view, &ps, 0, 1000);
+        let dip = view.step_and_land_offset(1000);
+        assert!((dip + 16.0).abs() < 1e-3, "{dip}");
+        assert_eq!(view.step_and_land_offset(1500), 0.0);
+    }
+
+    /// #263: `cg_activateLean` and the local game's fixed physics reach offline `Pmove`.
+    #[test]
+    fn offline_pmove_config_reads_lean_and_fixed_physics() {
+        let mut reg = CvarRegistry::new();
+        let _ = reg.register("cg_activateLean", "1", CvarFlags::ARCHIVE);
+        let _ = reg.register("g_fixedphysics", "1", CvarFlags::empty());
+        let _ = reg.register("g_fixedphysicsfps", "333", CvarFlags::empty());
+        let config = offline_pmove_config(Some(&reg));
+        assert!(config.activate_lean);
+        assert!(config.fixed_physics);
+        assert_eq!(config.fixed_physics_fps, 333);
+        let defaults = offline_pmove_config(None);
+        assert!(!defaults.activate_lean && !defaults.fixed_physics);
     }
 
     #[test]

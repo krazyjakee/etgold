@@ -10,8 +10,9 @@ use glam::Vec3;
 use crate::clipmap::TraceResult;
 use crate::contents::{CONTENTS_BODY, CONTENTS_CORPSE, ENTITYNUM_NONE};
 use crate::pmove::{
-    DT_BACK, DT_FORWARD, EntityFlags, PM_JUMP_DELAY, PRONEDELAY_JUMP, PRONEDELAY_TOGGLE, PmFlags,
-    PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState, PmoveWorld,
+    DT_BACK, DT_FORWARD, EntityFlags, ForcedWeaponSelect, PM_JUMP_DELAY, PRONEDELAY_JUMP,
+    PRONEDELAY_TOGGLE, PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState,
+    PmoveWorld,
 };
 use crate::slide::{DEAD_SQUARE_MAXS, pm_step_slide_move};
 use crate::weapon::{
@@ -440,23 +441,20 @@ pub fn pm_check_prone<W: PmoveWorld + ?Sized>(
             i32::from(input.forward_move).abs() + i32::from(input.right_move).abs() > 10;
         if user_input && spd > 40.0 && !ps.eflags.contains(EntityFlags::PRONE_MOVING) {
             ps.eflags.insert(EntityFlags::PRONE_MOVING);
+            if !config.game.is_legacy() && weapon_has_type(ps.weapon, WEAPON_TYPE_SCOPED) {
+                // Vanilla: starting to crawl takes the scope down. Record the switch for
+                // `cg.weaponSelect` too, so the next usercmds ask for the unscoped rifle
+                // instead of switching straight back.
+                let weapon = ps.weapon;
+                let alt = weapon_entry(weapon).weap_alts;
+                pm_begin_weapon_change(ps, input, pml, weapon, alt, false);
+                ps.forced_weapon_select = Some(ForcedWeaponSelect {
+                    weapon: alt,
+                    during_firing: None,
+                });
+            }
         } else if !user_input && spd < 20.0 && ps.eflags.contains(EntityFlags::PRONE_MOVING) {
             ps.eflags.remove(EntityFlags::PRONE_MOVING);
-        }
-        if !config.game.is_legacy()
-            && ps.eflags.contains(EntityFlags::PRONE_MOVING)
-            && weapon_has_type(ps.weapon, WEAPON_TYPE_SCOPED)
-        {
-            // Vanilla: no crawling with the scope up.
-            let weapon = ps.weapon;
-            pm_begin_weapon_change(
-                ps,
-                input,
-                pml,
-                weapon,
-                weapon_entry(weapon).weap_alts,
-                false,
-            );
         }
 
         ps.mins = STAND_MINS;

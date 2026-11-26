@@ -6,14 +6,16 @@
 //! server, [`normalize_snapshot`] runs on every incoming snapshot (`CGameModule::on_snapshot`):
 //! weapon numbers (`ps.weapon`, `ps.nextWeapon`, `ps.weapons`, the `ammo` / `ammoclip` slots,
 //! entity `weapon`), `stats[]` and `powerups[]` (playerstate and entity bits) are moved to their
-//! ET:Legacy slots, so prediction, HUD, events and rendering see one layout.
+//! ET:Legacy slots, and `entity_event_t` numbers (playerstate / entity events and temp-entity
+//! `eType = ET_EVENTS + event`, plus the obituary's `meansOfDeath_t`) to the internal numbering
+//! ([`EntityEvent`]), so prediction, HUD, events and rendering see one layout.
 //! `usercmd_t.weapon` goes back out through [`GameProfile::weapon_to_wire`].
 
 use etgold_net::{EntityState, PlayerState, ProtocolProfile, Snapshot};
 pub use etgold_physics::GameProfile;
 use etgold_physics::{HOLDBREATHTIME, MAX_SPRINT_TIME, STAT_AIRLEFT, STAT_SPRINTTIME};
 
-use crate::events::ET_EVENTS_ETMAIN;
+use crate::events::{ET_EVENTS_ETMAIN, ET_EVENTS_LEGACY, EntityEvent};
 
 /// `ET_PLAYER`.
 const ET_PLAYER: i32 = 1;
@@ -22,7 +24,10 @@ const ET_MISSILE: i32 = 3;
 /// `ET_CORPSE`.
 const ET_CORPSE: i32 = 41;
 
-/// The entity-event dialect ([`crate::EventDispatcher::with_profile`]) of `game`'s module.
+/// The wire entity-event dialect of `game`'s module, for decoding un-normalized snapshots
+/// ([`EntityEvent::from_raw_for_profile`], [`crate::EventDispatcher::with_profile`]).
+/// [`normalize_snapshot`] output is always in the internal ([`ProtocolProfile::EtLegacy`])
+/// numbering.
 #[must_use]
 pub const fn event_profile(game: GameProfile) -> ProtocolProfile {
     match game {
@@ -113,6 +118,10 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
     ps.stats[STAT_AIRLEFT] = HOLDBREATHTIME as i16;
     ps.stats[STAT_SPRINTTIME] = MAX_SPRINT_TIME as i16;
 
+    for event in &mut ps.events {
+        *event = EntityEvent::internal_raw_from_wire(*event, game);
+    }
+
     let wire_powerups = ps.powerups;
     ps.powerups.fill(0);
     for (index, &value) in wire_powerups.iter().enumerate() {
@@ -127,7 +136,8 @@ pub fn normalize_player_state(ps: &mut PlayerState, game: GameProfile) {
 
 /// Converts an entity state from `game`'s numbering to the internal (ET:Legacy) one: the
 /// `weapon` of players, corpses, missiles and temp-entity events (other entity types reuse the
-/// field for frame times and flags) and the powerup bits of players and corpses.
+/// field for frame times and flags), the powerup bits of players and corpses, and the event
+/// numbers (`event`, `events[]`, temp-entity `eType`).
 pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
     if game.is_legacy() {
         return;
@@ -139,6 +149,23 @@ pub fn normalize_entity_state(es: &mut EntityState, game: GameProfile) {
     if player {
         es.next_weapon = game.weapon_from_wire(es.next_weapon);
         es.powerups = remap_powerup_bits(es.powerups, game);
+    }
+
+    // Vanilla's `ET_EVENTS` is ET:Legacy's `ET_AIRSTRIKE_PLANE`; temp entities move to the
+    // internal base and event number.
+    if es.e_type >= ET_EVENTS_ETMAIN {
+        es.e_type = ET_EVENTS_LEGACY
+            + EntityEvent::internal_raw_from_wire(es.e_type - ET_EVENTS_ETMAIN, game);
+        // Vanilla numbers `meansOfDeath_t` with five more entries (`MOD_ROCKET`, ...).
+        if es.e_type == ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw() {
+            es.event_parm = game.means_of_death_from_wire(es.event_parm).unwrap_or(0);
+        }
+    }
+    if es.event != 0 {
+        es.event = EntityEvent::internal_raw_from_wire(es.event, game);
+    }
+    for event in &mut es.events {
+        *event = EntityEvent::internal_raw_from_wire(*event, game);
     }
 }
 
@@ -187,6 +214,64 @@ mod tests {
         assert_eq!(ps.powerups[4], 7);
         assert_eq!(ps.powerups[11], 9000);
         assert_eq!(ps.powerups[3], 0);
+    }
+
+    #[test]
+    fn etmain_events_move_to_the_internal_numbering() {
+        use crate::events::EV_EVENT_BITS;
+
+        // #306: a vanilla jump, water touch and weapon fire in the playerstate ring.
+        let mut ps = PlayerState {
+            events: [24, 25, 40, 1],
+            ..PlayerState::default()
+        };
+        normalize_player_state(&mut ps, GameProfile::Etmain);
+        assert_eq!(
+            ps.events,
+            [
+                EntityEvent::Jump.as_raw(),
+                EntityEvent::WaterTouch.as_raw(),
+                EntityEvent::FireWeapon.as_raw(),
+                EntityEvent::Footstep.as_raw(),
+            ]
+        );
+
+        // `/kill`: the obituary temp entity (vanilla ET_EVENTS 61 + EV_OBITUARY 70) and the
+        // victim's EV_DEATH3 (69) with toggle bits.
+        let mut obituary = EntityState {
+            e_type: ET_EVENTS_ETMAIN + 70,
+            event_parm: 37, // vanilla MOD_SUICIDE
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut obituary, GameProfile::Etmain);
+        assert_eq!(
+            obituary.e_type,
+            ET_EVENTS_LEGACY + EntityEvent::Obituary.as_raw()
+        );
+        assert_eq!(
+            crate::events::MeansOfDeath::from_i32(obituary.event_parm),
+            crate::events::MeansOfDeath::Suicide
+        );
+        let mut victim = EntityState {
+            e_type: ET_PLAYER,
+            event: 69 | 0x100,
+            events: [63, 0, 0, 0],
+            ..EntityState::default()
+        };
+        normalize_entity_state(&mut victim, GameProfile::Etmain);
+        assert_eq!(victim.event & !EV_EVENT_BITS, EntityEvent::Death3.as_raw());
+        assert_eq!(victim.event & EV_EVENT_BITS, 0x100);
+        assert_eq!(victim.events[0], EntityEvent::Bullet.as_raw());
+
+        // ET:Legacy events are already internal.
+        let mut legacy = EntityState {
+            e_type: ET_EVENTS_LEGACY + 68,
+            event: 24,
+            ..EntityState::default()
+        };
+        let before = legacy;
+        normalize_entity_state(&mut legacy, GameProfile::Legacy);
+        assert_eq!(legacy, before);
     }
 
     #[test]

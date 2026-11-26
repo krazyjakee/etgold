@@ -405,6 +405,10 @@ pub enum HudAlertChannel {
     Popup,
     /// Objective status announcement (dynamite planted/defused, spawn captured).
     Objective,
+    /// `CG_ObjectivePrint` ("You are near the Old City Wall"): re-sent every frame the
+    /// predicted player is next to an objective trigger (`CG_TouchTriggerPrediction`) and
+    /// fading out 250 ms after the last one.
+    ObjectivePrint,
     /// Chat / console print line.
     Chat,
     /// Top-of-screen rotating banner (`bp`, `CG_AddToBannerPrint`).
@@ -608,6 +612,16 @@ const fn cheat_cvar(name: &'static str, default: &'static str) -> CGameCvarDef {
     }
 }
 
+const fn systeminfo_cvar(name: &'static str, default: &'static str) -> CGameCvarDef {
+    CGameCvarDef {
+        name,
+        default,
+        archive: false,
+        userinfo: false,
+        cheat: false,
+    }
+}
+
 /// View, zoom and weapon-switching cvars read by `CGameRuntime::update_cvars`, with their
 /// ET:Legacy defaults; hosts register any that are missing. `cg_uinfo` is written by the
 /// cgame (`CVAR_ROM | CVAR_USERINFO`).
@@ -635,6 +649,11 @@ pub const CGAME_CVARS: &[CGameCvarDef] = &[
     cvar("cg_predictItems", "1"),
     cvar("cg_activateLean", "0"),
     cvar("cg_locations", "3"),
+    // Prediction (`CG_UpdateCvars`): `pmove_fixed` / `pmove_msec` are `CVAR_SYSTEMINFO` (the
+    // server's values win), `cg_errordecay` is `CVAR_CHEAT`.
+    systeminfo_cvar("pmove_fixed", "0"),
+    systeminfo_cvar("pmove_msec", "8"),
+    cheat_cvar("cg_errordecay", "100"),
     CGameCvarDef {
         name: "cg_uinfo",
         default: "0",

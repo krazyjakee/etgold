@@ -11,12 +11,12 @@ use etgold_physics::{
     Buttons, CONTENTS_BODY, CONTENTS_SOLID, CONTENTS_WATER, ChargeTimes, ClipMap, CompositeWorld,
     DynamicEntityCollider, ENTITYNUM_NONE, EV_CHANGE_WEAPON, EV_FALL_DMG_25, EV_FALL_SHORT,
     EV_FILL_CLIP, EV_FIRE_WEAPON, EV_FIRE_WEAPON_LASTSHOT, EV_FIRE_WEAPON_MG42, EV_FOOTSTEP,
-    EV_NOAMMO, EV_WATER_CLEAR, EV_WATER_TOUCH, EV_WATER_UNDER, EV_WEAP_OVERHEAT, EntityFlags,
-    FOOTSTEP_METAL, FOOTSTEP_NORMAL, MASK_PLAYERSOLID, MAX_SPRINT_TIME, PW_ADRENALINE, PmFlags,
-    PmType, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAT_AIRLEFT, STAT_HEALTH,
-    STAT_PLAYER_CLASS, SURF_METAL, WButtons, WP_DUMMY_MG42, WeaponState, bg_add_predictable_event,
-    owns_weapon, pm_adjust_aim_spread_scale, pm_correct_all_solid, pm_update_view_angles,
-    pm_update_view_angles_with_world, pmove, pmove_final_time, weapon_entry,
+    EV_JUMP, EV_NOAMMO, EV_WATER_CLEAR, EV_WATER_TOUCH, EV_WATER_UNDER, EV_WEAP_OVERHEAT,
+    EntityFlags, FOOTSTEP_METAL, FOOTSTEP_NORMAL, MASK_PLAYERSOLID, MAX_SPRINT_TIME, PW_ADRENALINE,
+    PmFlags, PmType, PmoveConfig, PmoveInput, PmovePlayerState, PmoveWorld, STAT_AIRLEFT,
+    STAT_HEALTH, STAT_PLAYER_CLASS, SURF_METAL, WButtons, WP_DUMMY_MG42, WeaponState,
+    bg_add_predictable_event, owns_weapon, pm_adjust_aim_spread_scale, pm_correct_all_solid,
+    pm_update_view_angles, pm_update_view_angles_with_world, pmove, pmove_final_time, weapon_entry,
 };
 use etgold_physics::{
     ForcedWeaponSelect, GameProfile, GroundState, PmoveLocals, STAT_SPRINTTIME, SURF_SLICK,
@@ -1589,7 +1589,7 @@ fn etmain_skips_the_legacy_only_pmove_rules() {
     // first.
     let order = |game| {
         let mut ps = armed(3, 30, 90);
-        let ticks = run_ticks(&mut ps, &cm, &game_config(game), 1..=400, |_| PmoveInput {
+        let ticks = run_ticks(&mut ps, &cm, &game_config(game), 1..=1500, |_| PmoveInput {
             buttons: Buttons::ATTACK,
             forward_move: 127,
             weapon: 3,
@@ -1712,6 +1712,175 @@ fn etmain_prone_checks_the_body_in_place_unsets_the_mg_and_unscopes_crawling() {
         assert!(ps.eflags.contains(EntityFlags::PRONE_MOVING));
         assert_eq!(ps.next_weapon == 31, unscoped, "{game:?}");
     }
+}
+
+/// #261 / #306: vanilla `PM_CheckJump` raises `EV_JUMP`; ET:Legacy dropped the event.
+#[test]
+fn etmain_jump_raises_ev_jump() {
+    let cm = floor_map(0);
+    for (game, jumps) in [(GameProfile::Etmain, 1), (GameProfile::Legacy, 0)] {
+        let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+        let events = run(&mut ps, &cm, &game_config(game), 1..=10, |tick| {
+            PmoveInput {
+                up_move: if tick == 2 { 127 } else { 0 },
+                ..PmoveInput::default()
+            }
+        });
+        assert_eq!(count(&events, EV_JUMP), jumps, "{game:?} {events:?}");
+        assert!(ps.velocity.z != 0.0 || ps.ground_entity_num == ENTITYNUM_NONE);
+    }
+}
+
+/// #261: vanilla truncates `ps->bobCycle` to an integer every slice, so footsteps come later
+/// than with ET:Legacy's carried fraction; vanilla prone bobs slowly (and silently) right away.
+#[test]
+fn etmain_bob_cycle_drops_the_fraction_every_slice() {
+    let cm = floor_map(0);
+    let run_steps = |game| {
+        let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+        let events = run(&mut ps, &cm, &game_config(game), 1..=1000, |_| PmoveInput {
+            forward_move: 127,
+            ..PmoveInput::default()
+        });
+        (count(&events, EV_FOOTSTEP), ps)
+    };
+    let (vanilla_steps, ps) = run_steps(GameProfile::Etmain);
+    assert_eq!(ps.ext.bob_cycle, ps.bob_cycle as f32, "no fraction carried");
+    let (legacy_steps, _) = run_steps(GameProfile::Legacy);
+    // 8 ms slices: 0.4 * 8 = 3.2 per slice; vanilla advances 3.
+    assert!(
+        vanilla_steps < legacy_steps,
+        "vanilla {vanilla_steps} vs legacy {legacy_steps}"
+    );
+
+    let mut ps = player(Vec3::new(0.0, 0.0, STANDING_Z));
+    ps.ground_entity_num = 1022; // ENTITYNUM_WORLD
+    ps.bob_cycle = 10;
+    let input = PmoveInput {
+        server_time: BASE_TIME + 8,
+        forward_move: 127,
+        ..PmoveInput::default()
+    };
+    let pml = PmoveLocals {
+        msec: 8,
+        ..PmoveLocals::default()
+    };
+    let ground = GroundState::default();
+    let mut vanilla = ps.clone();
+    etgold_physics::pm_footsteps(
+        &mut vanilla,
+        &input,
+        &pml,
+        &ground,
+        &game_config(GameProfile::Etmain),
+    );
+    assert_eq!(vanilla.bob_cycle, 13);
+    // Just gone prone (inside ET:Legacy's extended prone time): vanilla bobs prone (0.2).
+    ps.eflags.insert(EntityFlags::PRONE);
+    ps.ext.prone_time = BASE_TIME;
+    ps.ext.extend_prone_time = 1000;
+    let mut vanilla = ps.clone();
+    etgold_physics::pm_footsteps(
+        &mut vanilla,
+        &input,
+        &pml,
+        &ground,
+        &game_config(GameProfile::Etmain),
+    );
+    assert_eq!(vanilla.bob_cycle, 11);
+    let mut legacy = ps;
+    etgold_physics::pm_footsteps(
+        &mut legacy,
+        &input,
+        &pml,
+        &ground,
+        &game_config(GameProfile::Legacy),
+    );
+    assert_eq!(
+        legacy.bob_cycle, 13,
+        "ET:Legacy runs until the prone settles"
+    );
+}
+
+/// #261: vanilla's predicted breath lives in `pmext->airleft`; it is mirrored into the internal
+/// `stats[STAT_AIRLEFT]` slot for the HUD.
+#[test]
+fn etmain_breath_is_mirrored_into_the_airleft_stat() {
+    let mut b = MapBuilder::new();
+    let floor = b.shader(0, CONTENTS_SOLID);
+    let water = b.shader(0, CONTENTS_WATER);
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, -64.0),
+        Vec3::new(2048.0, 2048.0, 0.0),
+        floor,
+    );
+    b.add_box(
+        Vec3::new(-2048.0, -2048.0, 0.0),
+        Vec3::new(2048.0, 2048.0, 200.0),
+        water,
+    );
+    let cm = b.build();
+    let cfg = game_config(GameProfile::Etmain);
+    let mut ps = player(Vec3::new(0.0, 0.0, 100.0));
+    ps.ground_entity_num = ENTITYNUM_NONE;
+    // The snapshot (normalized) always shows a full breath on vanilla.
+    ps.stats[STAT_AIRLEFT] = 12_000;
+    run(&mut ps, &cm, &cfg, 1..=250, |_| PmoveInput::default());
+    assert!(ps.ext.air_left < 12_000, "{}", ps.ext.air_left);
+    assert_eq!(ps.stats[STAT_AIRLEFT], ps.ext.air_left);
+}
+
+/// #261: vanilla's crawl unscope happens when the crawl starts and also moves
+/// `cg.weaponSelect`, so the next usercmds do not switch straight back to the scope.
+#[test]
+fn etmain_crawl_unscope_records_the_weapon_select() {
+    let cm = floor_map(0);
+    let pml = PmoveLocals {
+        msec: 8,
+        frametime: 0.008,
+        forward: Vec3::X,
+        right: -Vec3::Y,
+        ..PmoveLocals::default()
+    };
+    let mut ps = armed(41, 10, 100);
+    give(&mut ps, 31);
+    ps.eflags.insert(EntityFlags::PRONE);
+    ps.pm_flags.insert(PmFlags::DUCKED);
+    ps.ext.prone_time = BASE_TIME - 5000;
+    ps.velocity = Vec3::new(60.0, 0.0, 0.0);
+    let input = PmoveInput {
+        server_time: BASE_TIME + 8,
+        forward_move: 127,
+        weapon: 41,
+        ..PmoveInput::default()
+    };
+    let cfg = game_config(GameProfile::Etmain);
+    assert!(pm_check_prone(
+        &mut ps,
+        &input,
+        &cm,
+        &cfg,
+        &pml,
+        MASK_PLAYERSOLID
+    ));
+    assert_eq!(
+        ps.forced_weapon_select,
+        Some(ForcedWeaponSelect {
+            weapon: 31,
+            during_firing: None
+        })
+    );
+    // Already crawling: no second switch.
+    ps.forced_weapon_select = None;
+    assert!(pm_check_prone(
+        &mut ps,
+        &input,
+        &cm,
+        &cfg,
+        &pml,
+        MASK_PLAYERSOLID
+    ));
+    assert_eq!(ps.forced_weapon_select, None);
 }
 
 #[test]

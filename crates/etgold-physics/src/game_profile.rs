@@ -1,17 +1,19 @@
 //! Game-module dialect the server runs ([`GameProfile`]): vanilla W:ET 2.60b `etmain` (and the
 //! mods built on its game source) or ET:Legacy's `legacy` mod.
 //!
-//! The two modules number `weapon_t`, `statIndex_t` and `powerup_t` differently and use
+//! The two modules number `weapon_t`, `statIndex_t`, `powerup_t` and `entity_event_t`
+//! differently and use
 //! different weapon tables and `PmoveSingle` rules. Everything in ETGold works in the
 //! ET:Legacy numbering and stats layout; the cgame converts an `etmain` server's playerstates
 //! and entity states on ingest ([`GameProfile::weapon_from_wire`],
-//! [`GameProfile::stat_index_from_wire`], [`GameProfile::powerup_index_from_wire`]) and
+//! [`GameProfile::stat_index_from_wire`], [`GameProfile::powerup_index_from_wire`],
+//! [`GameProfile::event_from_wire`]) and
 //! `usercmd_t.weapon` on the way out ([`GameProfile::weapon_to_wire`]). The physics reads
 //! [`crate::PmoveConfig::game`] for the weapon tables and movement rules.
 //!
 //! The vanilla values come from W:ET 2.60b `bg_public.h` (`weapon_t` 822-850,
-//! `statIndex_t` 612-621, `powerup_t` 697-717) as cited by the compatibility audit; ET:Legacy's
-//! `bg_public.h` only documents its own layout.
+//! `statIndex_t` 612-621, `powerup_t` 697-717, `entity_event_t` 957-1089) as cited by the
+//! compatibility audit; ET:Legacy's `bg_public.h` only documents its own layout.
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +39,14 @@ const ETMAIN_WP_NUM_WEAPONS: i32 = 50;
 const LEGACY_FIRST_NEW_WEAPON: i32 = 48;
 /// ET:Legacy `WP_NUM_WEAPONS`.
 const LEGACY_WP_NUM_WEAPONS: i32 = 56;
+/// Vanilla `EV_JUMP`: the first event ET:Legacy renumbered (it dropped `EV_JUMP`).
+const ETMAIN_EV_JUMP: i32 = 24;
+/// Vanilla `EV_VENOM`, also dropped by ET:Legacy.
+const ETMAIN_EV_VENOM: i32 = 62;
+/// Vanilla `EV_MAX_EVENTS` (`EV_MEDIC_CALL = 129` is the last vanilla event).
+const ETMAIN_EV_MAX_EVENTS: i32 = 130;
+/// ET:Legacy `EV_MEDIC_CALL`, its last event shared with vanilla.
+const LEGACY_EV_MEDIC_CALL: i32 = 127;
 
 impl GameProfile {
     /// Detects the game module from the serverinfo `gamename` (set by the game module itself;
@@ -112,6 +122,70 @@ impl GameProfile {
         match self.wire_weapon(weapon) {
             Some(wire) => wire,
             None => 0,
+        }
+    }
+
+    /// The internal `entity_event_t` number for an event number sent by this server (toggle
+    /// bits already stripped), or `None` past the server's `EV_MAX_EVENTS`.
+    ///
+    /// Vanilla numbers `EV_JUMP` at 24 and `EV_VENOM` at 62, both dropped by ET:Legacy, which
+    /// kept every other vanilla slot (commenting out the unused ones). So vanilla 25 .. 61 are
+    /// ET:Legacy 24 .. 60, vanilla 63 .. `EV_MEDIC_CALL` (129) are ET:Legacy 61 .. 127, and the
+    /// two dropped events get the internal-only [`crate::EV_JUMP`] / [`crate::EV_VENOM`].
+    #[must_use]
+    pub const fn event_from_wire(self, wire: i32) -> Option<i32> {
+        match self {
+            Self::Legacy => Some(wire),
+            Self::Etmain => match wire {
+                0..ETMAIN_EV_JUMP => Some(wire),
+                ETMAIN_EV_JUMP => Some(crate::EV_JUMP),
+                25..ETMAIN_EV_VENOM => Some(wire - 1),
+                ETMAIN_EV_VENOM => Some(crate::EV_VENOM),
+                63..ETMAIN_EV_MAX_EVENTS => Some(wire - 2),
+                _ => None,
+            },
+        }
+    }
+
+    /// The event number this server uses for an internal `entity_event_t` number, or `None`
+    /// for events it does not have (ET:Legacy's `EV_SHOVE_SOUND` .. on `etmain`).
+    #[must_use]
+    pub const fn event_to_wire(self, event: i32) -> Option<i32> {
+        match self {
+            Self::Legacy => Some(event),
+            Self::Etmain => match event {
+                0..ETMAIN_EV_JUMP => Some(event),
+                crate::EV_JUMP => Some(ETMAIN_EV_JUMP),
+                crate::EV_VENOM => Some(ETMAIN_EV_VENOM),
+                24..=60 => Some(event + 1),
+                61..=LEGACY_EV_MEDIC_CALL => Some(event + 2),
+                _ => None,
+            },
+        }
+    }
+
+    /// The internal (ET:Legacy `meansOfDeath_t`) value of a means of death sent by this server
+    /// (`EV_OBITUARY`'s `eventParm`), or `None` for vanilla MODs ET:Legacy dropped
+    /// (`MOD_ROCKET`, `MOD_SNOOPERSCOPE`, `MOD_CROSS`, `MOD_GRABBER`, `MOD_TRIPMINE`) and
+    /// values past the server's `MOD_NUM_MODS`.
+    #[must_use]
+    pub const fn means_of_death_from_wire(self, wire: i32) -> Option<i32> {
+        match self {
+            Self::Legacy => Some(wire),
+            Self::Etmain => match wire {
+                0..=4 => Some(wire),
+                // MOD_KNIFE (6) .. MOD_GARAND (12), after MOD_ROCKET.
+                6..=12 => Some(wire - 1),
+                // MOD_SILENCER (14) .. MOD_GRENADE_PINEAPPLE (20), after MOD_SNOOPERSCOPE.
+                14..=20 => Some(wire - 2),
+                // MOD_MAPMORTAR (22) .. MOD_KICKED (24), after MOD_CROSS.
+                22..=24 => Some(wire - 3),
+                // MOD_DYNAMITE (26) .. MOD_SATCHEL (46), after MOD_GRABBER.
+                26..=46 => Some(wire - 4),
+                // MOD_SMOKEBOMB (48) .. MOD_SWITCHTEAM (64), after MOD_TRIPMINE.
+                48..=64 => Some(wire - 5),
+                _ => None,
+            },
         }
     }
 
@@ -226,6 +300,80 @@ mod tests {
             assert_eq!(l.weapon_from_wire(w), w);
             assert_eq!(l.weapon_to_wire(w), w);
         }
+    }
+
+    #[test]
+    fn etmain_events_skip_jump_and_venom_and_round_trip() {
+        let e = GameProfile::Etmain;
+        for (vanilla, internal) in [
+            (0, 0),   // EV_NONE
+            (23, 23), // EV_FALL_DMG_50
+            (24, crate::EV_JUMP),
+            (25, 24), // EV_WATER_TOUCH
+            (34, 33), // EV_EMPTYCLIP (commented out in ET:Legacy, slot kept)
+            (40, 39), // EV_FIRE_WEAPON
+            (61, 60), // EV_RAILTRAIL
+            (62, crate::EV_VENOM),
+            (63, 61),   // EV_BULLET
+            (70, 68),   // EV_OBITUARY
+            (71, 69),   // EV_STOPSTREAMINGSOUND
+            (126, 124), // EV_POPUPMESSAGE
+            (129, 127), // EV_MEDIC_CALL
+        ] {
+            assert_eq!(
+                e.event_from_wire(vanilla),
+                Some(internal),
+                "vanilla {vanilla}"
+            );
+            assert_eq!(
+                e.event_to_wire(internal),
+                Some(vanilla),
+                "internal {internal}"
+            );
+        }
+        assert_eq!(e.event_from_wire(130), None);
+        assert_eq!(e.event_from_wire(-1), None);
+        // ET:Legacy-only EV_SHOVE_SOUND .. EV_PLAYER_REVIVE.
+        for legacy_only in 128..134 {
+            assert_eq!(e.event_to_wire(legacy_only), None);
+        }
+        for wire in 0..ETMAIN_EV_MAX_EVENTS {
+            let internal = e.event_from_wire(wire).expect("vanilla event");
+            assert_eq!(e.event_to_wire(internal), Some(wire));
+        }
+        let l = GameProfile::Legacy;
+        for raw in 0..134 {
+            assert_eq!(l.event_from_wire(raw), Some(raw));
+            assert_eq!(l.event_to_wire(raw), Some(raw));
+        }
+    }
+
+    #[test]
+    fn etmain_means_of_death_skip_the_dropped_vanilla_mods() {
+        let e = GameProfile::Etmain;
+        for (vanilla, legacy) in [
+            (1, 1),   // MOD_MACHINEGUN
+            (6, 5),   // MOD_KNIFE
+            (12, 11), // MOD_GARAND
+            (14, 12), // MOD_SILENCER
+            (24, 21), // MOD_KICKED
+            (37, 33), // MOD_SUICIDE
+            (41, 37), // MOD_CARBINE
+            (46, 42), // MOD_SATCHEL
+            (48, 43), // MOD_SMOKEBOMB
+            (55, 50), // MOD_K43
+            (64, 59), // MOD_SWITCHTEAM
+        ] {
+            assert_eq!(
+                e.means_of_death_from_wire(vanilla),
+                Some(legacy),
+                "{vanilla}"
+            );
+        }
+        for dropped in [5, 13, 21, 25, 47, 65] {
+            assert_eq!(e.means_of_death_from_wire(dropped), None, "{dropped}");
+        }
+        assert_eq!(GameProfile::Legacy.means_of_death_from_wire(37), Some(37));
     }
 
     #[test]

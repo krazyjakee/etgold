@@ -439,6 +439,28 @@ impl ClipMap {
     /// Build a [`ClipMap`] from a [`BspMap`] with a custom Bezier patch subdivision level.
     #[must_use]
     pub fn from_bsp_with_patch_subdivisions(bsp: &BspMap, patch_subdivisions: usize) -> Self {
+        Self::from_bsp_with_options(bsp, patch_subdivisions, false)
+    }
+
+    /// Build a [`ClipMap`] the way a client connected to a server with the given patch-plane
+    /// mode does: `vanilla_patch_planes` is `CM_UseVanillaOptimization()`, i.e. the server's
+    /// `cm_optimizePatchPlanes` ([`vanilla_patch_planes_for_server`]). Vanilla 2.60b servers
+    /// dedupe the patch bevel planes differently, and prediction must collide with the same
+    /// curved surfaces as the server.
+    #[must_use]
+    pub fn from_bsp_for_server(bsp: &BspMap, vanilla_patch_planes: bool) -> Self {
+        Self::from_bsp_with_options(
+            bsp,
+            DEFAULT_COLLISION_PATCH_SUBDIVISIONS,
+            vanilla_patch_planes,
+        )
+    }
+
+    fn from_bsp_with_options(
+        bsp: &BspMap,
+        patch_subdivisions: usize,
+        vanilla_patch_planes: bool,
+    ) -> Self {
         let planes: Vec<ClipPlane> = bsp
             .planes
             .iter()
@@ -546,9 +568,15 @@ impl ClipMap {
             points.clear();
             points.extend(control_verts.iter().map(|v| v.position));
 
-            if let Some(patch) =
-                PatchCollide::from_control_points(&points, width, height, contents, surface_flags)
-            {
+            if let Some(patch) = PatchCollide::generate(
+                &points,
+                width,
+                height,
+                true,
+                vanilla_patch_planes,
+                contents,
+                surface_flags,
+            ) {
                 let patch_idx = patches.len();
                 patches.push(patch);
                 face_to_patch[face_idx] = Some(patch_idx);
@@ -2428,6 +2456,24 @@ fn trace_bounding_box_through_capsule(
         trace.plane_normal = plane.normal;
         trace.plane_dist = plane.dist;
     }
+}
+
+/// `cl_optimizedPatchServer` (ET:Legacy `CL_SystemInfoChanged`): a client assumes the
+/// vanilla 2.60b patch-plane optimization unless the server's `CS_SYSTEMINFO` carries
+/// `cm_optimizePatchPlanes 0` (ET:Legacy servers always send the key). `systeminfo` is the
+/// raw `\key\value` info string.
+#[must_use]
+pub fn vanilla_patch_planes_for_server(systeminfo: &str) -> bool {
+    let mut parts = systeminfo
+        .strip_prefix('\\')
+        .unwrap_or(systeminfo)
+        .split('\\');
+    while let (Some(key), Some(value)) = (parts.next(), parts.next()) {
+        if key.eq_ignore_ascii_case("cm_optimizePatchPlanes") {
+            return value.trim().parse::<i32>().unwrap_or(0) != 0;
+        }
+    }
+    true
 }
 
 /// Compute id Tech 3 `(forward, right, up)` unit basis vectors from Euler `angles_deg`

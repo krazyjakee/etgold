@@ -28,7 +28,10 @@ use crate::contents::{
     MASK_PLAYERSOLID, MASK_WATER, SURF_LADDER, SURF_SLICK, SURF_SNOW,
 };
 use crate::pm_debug::print as dbg;
-use crate::pm_events::{pm_crash_land, pm_footsteps, pm_set_movement_dir, pm_water_events};
+use crate::pm_events::{
+    EV_JUMP, bg_add_predictable_event, pm_crash_land, pm_footsteps, pm_set_movement_dir,
+    pm_water_events,
+};
 use crate::pmove::{
     Buttons, EXTENDEDPRONE_TIME, EntityFlags, GroundState, INV_BINOCS, PERS_HWEAPON_USE, PERS_TEAM,
     PM_JUMP_DELAY, PmFlags, PmType, PmoveConfig, PmoveInput, PmoveLocals, PmovePlayerState,
@@ -488,6 +491,10 @@ impl<W: PmoveWorld + ?Sized> Pm<'_, W> {
         self.ps.pm_flags.insert(PmFlags::JUMP_HELD);
         self.ps.ground_entity_num = ENTITYNUM_NONE;
         self.ps.velocity.z = self.config.jump_velocity;
+        // Vanilla `etmain` announces the jump (`PM_AddEvent(EV_JUMP)`); ET:Legacy dropped it.
+        if !self.config.game.is_legacy() {
+            bg_add_predictable_event(self.ps, EV_JUMP, 0);
+        }
         play_jump_anim(self.ps, &self.cmd);
         true
     }
