@@ -30,6 +30,11 @@
 //   Q3_VISUAL_LAB     any Visual Lab (M7) experimental feature active on the material
 //   Q3_SDR_GRADING    `r_gamma` / `r_intensity` graded in-shader for SDR (Classic) cameras (#208)
 //   Q3_GPU_WAVES      `rgbGen wave` / `alphaGen wave` evaluated from `globals.time`
+//   Q3_FOG_VOLUMES    localized BSP fog volumes projected onto the surface (`RB_FogPass`, #279)
+//   Q3_ENTITY_COLOR   `rgbGen` / `alphaGen entity` from the instance `MeshTag` (#278)
+//
+// The same module is the material's prepass shader (depth / normal prepass and shadows): the
+// prepass entry points at the end cut alpha-tested surfaces out exactly like the main pass.
 
 import bevy_pbr::{
     render::{
@@ -37,16 +42,24 @@ import bevy_pbr::{
         pbr_functions::alpha_discard,
         pbr_fragment::pbr_input_from_standard_material,
         mesh_view_bindings::{view, globals},
+        mesh_functions,
     },
     decal::clustered::apply_decals,
 };
+import bevy_render::globals::Globals;
 
 @if(PREPASS_PIPELINE)
-import bevy_pbr::{
-    prepass::io::{VertexOutput, FragmentOutput},
-    deferred::functions::deferred_output,
+import bevy_pbr::prepass::io::{VertexOutput, FragmentOutput};
+@if(PREPASS_PIPELINE && DEFERRED_PREPASS)
+import bevy_pbr::deferred::functions::deferred_output;
+@if(PREPASS_PIPELINE && !DEFERRED_PREPASS)
+import bevy_pbr::render::{
+    pbr_bindings,
+    pbr_functions,
+    pbr_prepass_functions,
+    mesh_bindings::mesh,
 };
-@else
+@if(!PREPASS_PIPELINE)
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_functions::{apply_pbr_lighting, main_pass_post_lighting_processing},
@@ -115,6 +128,21 @@ struct Q3EnhancedUniform {
     base_tc_offset: vec4<f32>,
     // Stage extensions: [0] = base stage, [1..3] = layers 0..2
     stage_ext: array<Q3StageExt, 4>,
+    // x = active fog volume count, y = volume set generation
+    fog_info: vec4<u32>,
+    fog_volumes: array<Q3FogVolume, 8>,
+};
+
+// Localized BSP fog volume (id Tech 3 Z-up world space, `Q3FogVolumeUniform`).
+struct Q3FogVolume {
+    // xyz = brush mins, w = tcScale (1 / depthForOpaque)
+    mins: vec4<f32>,
+    // xyz = brush maxs, w = 1 when the volume has a visible fog surface
+    maxs: vec4<f32>,
+    // visible side plane: xyz = outward normal, w = distance
+    surface: vec4<f32>,
+    // rgb = fogParms colour (display space)
+    color: vec4<f32>,
 };
 
 struct Q3StageExt {
@@ -161,6 +189,8 @@ const Q3_FLAG_ET_GAMMA_LIGHT: u32 = 1u << 15u;
 const Q3_FLAG_BAKED_LIGHT: u32 = 1u << 16u;
 const Q3_FLAG_NEEDS_ENV_UV: u32 = 1u << 17u;
 const Q3_FLAG_ALPHA_LT128: u32 = 1u << 19u;
+const Q3_FLAG_FOG_PASS: u32 = 1u << 23u;
+const Q3_FLAG_FOG_ONLY: u32 = 1u << 25u;
 
 const Q3_EXT_TCGEN_VECTOR: u32 = 1u << 0u;
 const Q3_EXT_TCGEN_LIGHTMAP: u32 = 1u << 1u;
@@ -170,6 +200,10 @@ const Q3_EXT_ALPHA_SPECULAR: u32 = 1u << 4u;
 const Q3_EXT_ALPHA_PORTAL: u32 = 1u << 5u;
 const Q3_EXT_ALPHA_NORMALZFADE: u32 = 1u << 6u;
 const Q3_EXT_POST_BLEND: u32 = 1u << 7u;
+const Q3_EXT_RGB_ENTITY: u32 = 1u << 8u;
+const Q3_EXT_RGB_ONE_MINUS_ENTITY: u32 = 1u << 9u;
+const Q3_EXT_ALPHA_ENTITY: u32 = 1u << 10u;
+const Q3_EXT_ALPHA_ONE_MINUS_ENTITY: u32 = 1u << 11u;
 
 const Q3_EXP_IBL: u32                 = 1u << 0u;
 const Q3_EXP_DIR_LIGHTGRID: u32       = 1u << 1u;
@@ -232,6 +266,86 @@ var q3_ceiling_sampler: sampler;
 var q3_height_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(110)
 var q3_height_sampler: sampler;
+
+// Prepass / deferred view layout: globals live at binding 1 (`prepass_view_layout_*`), not at
+// the forward pass's `mesh_view_bindings::globals` slot.
+@if(PREPASS_PIPELINE)
+@group(0) @binding(1) var<uniform> q3_prepass_globals: Globals;
+
+// Stage clock: `globals.time` (or the material's frozen `runtime.x`) minus the `remapShader`
+// `timeOffset` (`light_params.w`, #286).
+fn q3_stage_time() -> f32 {
+    var t = 0.0;
+@if(PREPASS_PIPELINE)
+    t = q3_prepass_globals.time;
+@if(!PREPASS_PIPELINE)
+    t = globals.time;
+    return select(t, q3.runtime.x, q3.runtime.x >= 0.0) - q3.light_params.w;
+}
+
+// Entity `shaderRGBA` of the instance (`MeshTag`, stored bit-inverted so untagged meshes read
+// opaque white; CPU mirror: `entity_color_from_mesh_tag`).
+fn q3_entity_color(instance_index: u32) -> vec4<f32> {
+    var c = vec4<f32>(1.0);
+@if(Q3_ENTITY_COLOR && VERTEX_OUTPUT_INSTANCE_INDEX)
+    c = unpack4x8unorm(~mesh_functions::get_tag(instance_index));
+    return c;
+}
+
+// ET `R_CreateFogImage` texel (16x16; S = distance, T = depth), as an alpha in [0, 1].
+fn q3_fog_texel(x: i32, y: i32) -> f32 {
+    if x <= 0 {
+        return 0.0;
+    }
+    if x >= 15 {
+        return 1.0;
+    }
+    let a = floor(270.0 * (f32(x) / 16.0) * (f32(y) / 16.0));
+    return min(a, 255.0) / 255.0;
+}
+
+// `tr.fogImage` lookup (`GL_LINEAR`, `GL_CLAMP_TO_EDGE`; CPU mirror: `fog_image_alpha`).
+fn q3_fog_image(st: vec2<f32>) -> f32 {
+    let p = st * 16.0 - vec2<f32>(0.5);
+    let i = floor(p);
+    let f = p - i;
+    let x0 = clamp(i32(i.x), 0, 15);
+    let x1 = clamp(i32(i.x) + 1, 0, 15);
+    let y0 = clamp(i32(i.y), 0, 15);
+    let y1 = clamp(i32(i.y) + 1, 0, 15);
+    let a = mix(q3_fog_texel(x0, y0), q3_fog_texel(x1, y0), f.x);
+    let b = mix(q3_fog_texel(x0, y1), q3_fog_texel(x1, y1), f.x);
+    return mix(a, b, f.y);
+}
+
+// ET:Legacy `RB_CalcFogTexCoords` + `RB_FogPass` for the fog volume containing `pos_et`:
+// rgb = fog colour, a = blend alpha (0 outside every volume, or while the viewer is inside the
+// volume: the camera fog of `render/fog.rs` covers that case). CPU mirror: `brush_fog`.
+fn q3_brush_fog(pos_et: vec3<f32>, eye_et: vec3<f32>, forward_et: vec3<f32>) -> vec4<f32> {
+    let count = min(q3.fog_info.x, 8u);
+    for (var i = 0u; i < count; i++) {
+        let v = q3.fog_volumes[i];
+        if any(pos_et < v.mins.xyz - vec3<f32>(1.0)) || any(pos_et > v.maxs.xyz + vec3<f32>(1.0)) {
+            continue;
+        }
+        if all(eye_et >= v.mins.xyz) && all(eye_et <= v.maxs.xyz) {
+            return vec4<f32>(0.0);
+        }
+        let tc_scale = v.mins.w;
+        let s = dot(pos_et - eye_et, forward_et) * tc_scale;
+        var t = 0.0;
+        var eye_t = 1.0;
+        if v.maxs.w > 0.5 {
+            t = (v.surface.w - dot(pos_et, v.surface.xyz)) * tc_scale;
+            eye_t = (v.surface.w - dot(eye_et, v.surface.xyz)) * tc_scale;
+        }
+        if eye_t >= 0.0 {
+            t += eye_t;
+        }
+        return vec4<f32>(v.color.rgb, q3_fog_image(vec2<f32>(s, t)));
+    }
+    return vec4<f32>(0.0);
+}
 
 // Bevy Y-up -> id Tech 3 Z-up (inverse of `et_to_bevy_pos`: (x, y, z) -> (x, z, -y)).
 fn q3_bevy_to_et(v: vec3<f32>) -> vec3<f32> {
@@ -423,6 +537,7 @@ fn q3_ext_gen(
     vcol: vec4<f32>,
     pos_et: vec3<f32>,
     n_et: vec3<f32>,
+    ent: vec4<f32>,
 ) -> vec4<f32> {
     var c = c_in;
     let f = ext.modes.x;
@@ -430,6 +545,19 @@ fn q3_ext_gen(
         // ET inverts the gamma-space vertex colour.
         let inv = vec3<f32>(1.0) - q3_srgb_encode(min(vcol.rgb, vec3<f32>(1.0)));
         c = vec4<f32>(c.rgb * q3_srgb_decode(inv), c.a);
+    }
+    // `rgbGen` / `alphaGen entity`: the entity's display-space `shaderRGBA` (#278).
+    if (f & Q3_EXT_RGB_ENTITY) != 0u {
+        c = vec4<f32>(c.rgb * q3_srgb_decode(ent.rgb), c.a);
+    }
+    if (f & Q3_EXT_RGB_ONE_MINUS_ENTITY) != 0u {
+        c = vec4<f32>(c.rgb * q3_srgb_decode(vec3<f32>(1.0) - ent.rgb), c.a);
+    }
+    if (f & Q3_EXT_ALPHA_ENTITY) != 0u {
+        c.a *= ent.a;
+    }
+    if (f & Q3_EXT_ALPHA_ONE_MINUS_ENTITY) != 0u {
+        c.a *= 1.0 - ent.a;
     }
     if (f & (Q3_EXT_ALPHA_SPECULAR | Q3_EXT_ALPHA_PORTAL | Q3_EXT_ALPHA_NORMALZFADE)) == 0u {
         return c;
@@ -506,8 +634,9 @@ fn q3_layer_src(
     color: vec4<f32>,
     pos_et: vec3<f32>,
     n_et: vec3<f32>,
+    ent: vec4<f32>,
 ) -> vec4<f32> {
-    var c = q3_ext_gen(ext, texel * color, vcol, pos_et, n_et);
+    var c = q3_ext_gen(ext, texel * color, vcol, pos_et, n_et, ent);
     let f = layer.modes.z;
     if (f & Q3_LAYER_RGB_VERTEX) != 0u {
         c = vec4<f32>(c.rgb * min(vcol.rgb, vec3<f32>(1.0)), c.a);
@@ -842,13 +971,14 @@ fn q3_pom_uv_offset(
     return clamp(cur_uv - uv, vec2<f32>(-0.04), vec2<f32>(0.04));
 }
 
+@if(!PREPASS_PIPELINE || DEFERRED_PREPASS)
 @fragment
 fn fragment(
     vertex_output: VertexOutput,
     @builtin(front_facing) is_front: bool,
 ) -> FragmentOutput {
     var in = vertex_output;
-    let time_sec = select(globals.time, q3.runtime.x, q3.runtime.x >= 0.0);
+    let time_sec = q3_stage_time();
     var exp_flags = 0u;
 @if(Q3_VISUAL_LAB) {
     exp_flags = q3.exp_info.x;
@@ -862,6 +992,9 @@ fn fragment(
     vcol = in.color;
     in.color = vec4<f32>(1.0);
 }
+    var ent_rgba = vec4<f32>(1.0);
+@if(VERTEX_OUTPUT_INSTANCE_INDEX)
+    ent_rgba = q3_entity_color(in.instance_index);
 
     var uv0 = vec2<f32>(0.0);
     var uv_lm = vec2<f32>(0.0);
@@ -983,7 +1116,7 @@ fn fragment(
     if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
         base.a *= 1.0 - vcol.a;
     }
-    base = q3_ext_gen(q3.stage_ext[0], base, vcol, pos_et, n_et);
+    base = q3_ext_gen(q3.stage_ext[0], base, vcol, pos_et, n_et, ent_rgba);
 @if(Q3_DISTANCE_CULL) {
     if (q3.flags & Q3_FLAG_DISTANCE_CULL) != 0u {
         base.a *= min(cull_fade, 1.0);
@@ -1006,15 +1139,15 @@ fn fragment(
 @if(Q3_EXTRA_LAYERS) {
     if q3.light_params.y > 0.5 {
         if (q3.layers[0].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            layer_srcs[0] = q3_layer_src(q3.layers[0], q3.stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et);
+            layer_srcs[0] = q3_layer_src(q3.layers[0], q3.stage_ext[1], texel0, vcol, q3_layer_color(0u, time_sec), pos_et, n_et, ent_rgba);
             q3_apply_layer(q3.layers[0], q3.stage_ext[1], layer_srcs[0], &composite, &in_gamma, &post_light);
         }
         if (q3.layers[1].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            layer_srcs[1] = q3_layer_src(q3.layers[1], q3.stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et);
+            layer_srcs[1] = q3_layer_src(q3.layers[1], q3.stage_ext[2], texel1, vcol, q3_layer_color(1u, time_sec), pos_et, n_et, ent_rgba);
             q3_apply_layer(q3.layers[1], q3.stage_ext[2], layer_srcs[1], &composite, &in_gamma, &post_light);
         }
         if (q3.layers[2].modes.z & Q3_LAYER_ACTIVE) != 0u {
-            layer_srcs[2] = q3_layer_src(q3.layers[2], q3.stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et);
+            layer_srcs[2] = q3_layer_src(q3.layers[2], q3.stage_ext[3], texel2, vcol, q3_layer_color(2u, time_sec), pos_et, n_et, ent_rgba);
             q3_apply_layer(q3.layers[2], q3.stage_ext[3], layer_srcs[2], &composite, &in_gamma, &post_light);
         }
         post_blend = q3_has_post_blend();
@@ -1279,6 +1412,11 @@ fn fragment(
         );
         base_is_gamma = false;
     }
+    // `r_overBrightBits` (#285): ET shifts baked light down by `tr.overbrightBits` and scales the
+    // display back up by `2^bits` (`R_SetColorMappings`), so lit surfaces saturate at `2^bits`
+    // instead of 1. Non-baked surfaces (`identityLighting` = `1 / 2^bits`) are unchanged.
+    let overbright_gain = exp2(q3.light_params.z);
+    let overbright_lin = pow(overbright_gain, 2.2);
     if et_gamma_light {
         var light_lin = vec3<f32>(1.0);
         if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
@@ -1292,6 +1430,9 @@ fn fragment(
             albedo_g = q3_srgb_encode(albedo_g);
         }
         var lit_g = albedo_g * light_g;
+        if q3.light_params.z > 0.0 {
+            lit_g = min(lit_g, vec3<f32>(1.0)) * overbright_gain;
+        }
         if q3.light_params.y > 0.5 {
             lit_g += q3_srgb_encode(post_light);
         }
@@ -1309,12 +1450,16 @@ fn fragment(
         }
         pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
     } else if (q3.flags & Q3_FLAG_VERTEX_LIGHT) != 0u {
-        var lit = (pbr_input.material.base_color.rgb * vcol.rgb + post_light) * et_unit_light;
+        var lit = (pbr_input.material.base_color.rgb * vcol.rgb * overbright_lin + post_light)
+            * et_unit_light;
         if post_blend {
             lit = q3_post_blend_linear(lit, et_unit_light, layer_srcs);
         }
         pbr_input.material.base_color = vec4<f32>(lit, pbr_input.material.base_color.a);
     } else {
+        if (q3.flags & Q3_FLAG_HAS_LIGHTMAP) != 0u {
+            pbr_input.lightmap_light *= overbright_lin;
+        }
         pbr_input.material.emissive = vec4<f32>(
             pbr_input.material.emissive.rgb + post_light * et_unit_light,
             pbr_input.material.emissive.a,
@@ -1367,8 +1512,169 @@ fn fragment(
     let straight_alpha = out.color.a;
 @if(!PREPASS_PIPELINE)
     out.color = main_pass_post_lighting_processing(pbr_input, out.color);
+@if(!PREPASS_PIPELINE && Q3_FOG_VOLUMES) {
+    // `RB_FogPass`: blend the volume's fog colour over the finished surface in display space.
+    if (q3.flags & Q3_FLAG_FOG_PASS) != 0u {
+        let eye_et = q3_bevy_to_et(view.world_position);
+        let forward_et = q3_bevy_to_et(-normalize(view.world_from_view[2].xyz));
+        let brush_fog = q3_brush_fog(pos_et, eye_et, forward_et);
+        if (q3.flags & Q3_FLAG_FOG_ONLY) != 0u {
+            // Stageless fog shader surface: nothing but the fog pass.
+            out.color = vec4<f32>(q3_srgb_decode(brush_fog.rgb), brush_fog.a);
+        } else if brush_fog.a > 0.0 {
+            let lit_g = q3_srgb_encode(out.color.rgb);
+            out.color = vec4<f32>(
+                q3_srgb_decode(mix(lit_g, brush_fog.rgb, brush_fog.a)),
+                out.color.a,
+            );
+        }
+    }
+}
 @if(!PREPASS_PIPELINE && Q3_SDR_GRADING)
     out.color = q3_apply_sdr_grading(out.color, straight_alpha, pbr_input.material.flags);
 
     return out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prepass entry points (depth / normal / motion-vector prepass and shadow passes, #278).
+// Mirrors Bevy's `pbr_prepass.wesl` (non-bindless), with the alpha test of the main pass: base
+// `tcGen` / `tcMod`, `alphaGen` and `alphaFunc LT128`, so cutouts match in depth and shadows.
+// ---------------------------------------------------------------------------------------------
+
+@if(PREPASS_PIPELINE && !DEFERRED_PREPASS)
+fn q3_prepass_alpha_discard(in: VertexOutput) {
+@if(MAY_DISCARD) {
+    let flags = pbr_bindings::material.flags;
+    var color = pbr_bindings::material.base_color;
+@if(VERTEX_UVS_A) {
+    var uv = in.uv;
+@if(Q3_TC_MOD) {
+    let base_ext = q3.stage_ext[0].modes.x;
+@if(VERTEX_UVS_B) {
+    if (base_ext & Q3_EXT_TCGEN_LIGHTMAP) != 0u {
+        uv = in.uv_b;
+    }
+}
+    if (base_ext & Q3_EXT_TCGEN_VECTOR) != 0u {
+        uv = q3_tcgen_vector(q3.stage_ext[0], q3_bevy_to_et(in.world_position.xyz));
+    }
+    uv = apply_q3_tcmod(uv, q3_stage_time());
+}
+    uv = (pbr_bindings::material.uv_transform * vec3<f32>(uv, 1.0)).xy;
+    if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_BASE_COLOR_TEXTURE_BIT) != 0u {
+        color = color * textureSampleBias(
+            pbr_bindings::base_color_texture,
+            pbr_bindings::base_color_sampler,
+            uv,
+            view.mip_bias,
+        );
+    }
+}
+    var base_mod = q3.base_color_mod;
+@if(Q3_GPU_WAVES) {
+    base_mod = q3_wave_color(base_mod, q3.wave_funcs.x, q3.rgb_waves[0], q3.alpha_waves[0], q3_stage_time());
+}
+    var a = color.a * base_mod.a;
+@if(VERTEX_COLORS) {
+    if (q3.flags & Q3_FLAG_BASE_ALPHA_VERTEX) != 0u {
+        a *= in.color.a;
+    }
+    if (q3.flags & Q3_FLAG_BASE_ALPHA_ONE_MINUS_VERTEX) != 0u {
+        a *= 1.0 - in.color.a;
+    }
+}
+    let ext = q3.stage_ext[0].modes.x;
+@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+    let ent = q3_entity_color(in.instance_index);
+    if (ext & Q3_EXT_ALPHA_ENTITY) != 0u {
+        a *= ent.a;
+    }
+    if (ext & Q3_EXT_ALPHA_ONE_MINUS_ENTITY) != 0u {
+        a *= 1.0 - ent.a;
+    }
+}
+    if (q3.flags & Q3_FLAG_ALPHA_LT128) != 0u {
+        a = 1.0 - a - 1e-6;
+    }
+    if (q3.flags & Q3_FLAG_BASE_OPAQUE_ALPHA) != 0u {
+        a = 1.0;
+    }
+    pbr_prepass_functions::prepass_alpha_discard(
+        flags,
+        pbr_bindings::material.alpha_cutoff,
+        vec4<f32>(color.rgb, a),
+    );
+}
+}
+
+@if(PREPASS_PIPELINE && !DEFERRED_PREPASS && PREPASS_FRAGMENT)
+@fragment
+fn fragment(
+    in: VertexOutput,
+    @builtin(front_facing) is_front: bool,
+) -> FragmentOutput {
+    let flags = pbr_bindings::material.flags;
+    let uv_transform = pbr_bindings::material.uv_transform;
+
+@if(VISIBILITY_RANGE_DITHER)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+
+    q3_prepass_alpha_discard(in);
+
+    var out: FragmentOutput;
+
+@if(UNCLIPPED_DEPTH_ORTHO_EMULATION)
+    out.frag_depth = in.unclipped_depth;
+
+@if(NORMAL_PREPASS)
+    if (flags & pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT) == 0u {
+        let double_sided = (flags & pbr_types::STANDARD_MATERIAL_FLAGS_DOUBLE_SIDED_BIT) != 0u;
+        let mesh_flags = mesh[in.instance_index].flags;
+        let is_logically_front = pbr_functions::winding_corrected_front_facing(mesh_flags, is_front);
+        let world_normal = pbr_functions::prepare_world_normal(
+            in.world_normal,
+            double_sided,
+            is_logically_front,
+        );
+        var normal = world_normal;
+@if(VERTEX_UVS) {
+@if(VERTEX_TANGENTS) {
+@if(STANDARD_MATERIAL_NORMAL_MAP) {
+@if(STANDARD_MATERIAL_NORMAL_MAP_UV_B)
+        let uv = (uv_transform * vec3(in.uv_b, 1.0)).xy;
+@else
+        let uv = (uv_transform * vec3(in.uv, 1.0)).xy;
+        let Nt = textureSampleBias(
+            pbr_bindings::normal_map_texture,
+            pbr_bindings::normal_map_sampler,
+            uv,
+            view.mip_bias,
+        ).rgb;
+        let TBN = pbr_functions::calculate_tbn_mikktspace(normal, in.world_tangent);
+        normal = pbr_functions::apply_normal_mapping(
+            flags,
+            TBN,
+            double_sided,
+            is_logically_front,
+            Nt,
+        );
+}
+}
+}
+        out.normal = vec4(normal * 0.5 + vec3(0.5), 1.0);
+    } else {
+        out.normal = vec4(in.world_normal * 0.5 + vec3(0.5), 1.0);
+    }
+
+@if(MOTION_VECTOR_PREPASS)
+    out.motion_vector = pbr_prepass_functions::calculate_motion_vector(in.world_position, in.previous_world_position);
+
+    return out;
+}
+
+@if(PREPASS_PIPELINE && !DEFERRED_PREPASS && !PREPASS_FRAGMENT)
+@fragment
+fn fragment(in: VertexOutput) {
+    q3_prepass_alpha_discard(in);
 }
