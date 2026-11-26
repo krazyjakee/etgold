@@ -62,8 +62,12 @@ jobs:
         run: |
           set -euo pipefail
           SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
-          $SUDO apt-get update
-          $SUDO apt-get install -y build-essential pkg-config curl ca-certificates \
+          for attempt in 1 2 3 4 5; do
+            $SUDO apt-get update && break
+            echo "apt-get update failed (attempt $attempt), retrying in 10s..."
+            sleep 10
+          done
+          $SUDO apt-get install -y --no-install-recommends build-essential pkg-config curl ca-certificates \
             libasound2-dev libudev-dev libx11-dev libwayland-dev libxkbcommon-dev
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           if ! command -v rustup >/dev/null 2>&1; then
@@ -120,8 +124,12 @@ jobs:
         run: |
           set -euo pipefail
           SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
-          $SUDO apt-get update
-          $SUDO apt-get install -y build-essential mingw-w64 zip curl ca-certificates
+          for attempt in 1 2 3 4 5; do
+            $SUDO apt-get update && break
+            echo "apt-get update failed (attempt $attempt), retrying in 10s..."
+            sleep 10
+          done
+          $SUDO apt-get install -y --no-install-recommends build-essential mingw-w64 zip curl ca-certificates
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           if ! command -v rustup >/dev/null 2>&1; then
             curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable
@@ -181,8 +189,12 @@ jobs:
         run: |
           set -euo pipefail
           SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
-          $SUDO apt-get update
-          $SUDO apt-get install -y build-essential pkg-config clang llvm cmake \
+          for attempt in 1 2 3 4 5; do
+            $SUDO apt-get update && break
+            echo "apt-get update failed (attempt $attempt), retrying in 10s..."
+            sleep 10
+          done
+          $SUDO apt-get install -y --no-install-recommends build-essential pkg-config clang llvm cmake \
             zlib1g-dev libbz2-dev hfsprogs p7zip-full cpio python3 curl ca-certificates git
           export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
           if ! command -v rustup >/dev/null 2>&1; then
@@ -261,8 +273,12 @@ jobs:
           set -euo pipefail
           SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
           if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
-            $SUDO apt-get update
-            $SUDO apt-get install -y jq curl ca-certificates
+            for attempt in 1 2 3 4 5; do
+              $SUDO apt-get update && break
+              echo "apt-get update failed (attempt $attempt), retrying in 10s..."
+              sleep 10
+            done
+            $SUDO apt-get install -y --no-install-recommends jq curl ca-certificates
           fi
 
       - name: Resolve version
