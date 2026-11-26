@@ -56,8 +56,7 @@ etgold-cgame = { path = "crates/etgold-cgame" }
 etgold-update = { path = "crates/etgold-update" }
 
 # Core / Pure-Rust dependencies
-glam = { version = "0.33.2", features = ["bytemuck", "serde"] }
-bytemuck = { version = "1.25.2", features = ["derive"] }
+glam = { version = "0.33.2", features = ["serde"] }
 bitflags = { version = "2.13.2", features = ["serde"] }
 thiserror = "2.0.21"
 tracing = "0.1.44"
@@ -65,12 +64,11 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 serde = { version = "1.0.229", features = ["derive"] }
 winnow = "1.0.5"
 zip = { version = "9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-flate2 = "1.1.11"
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # Already in the lock graph via bevy_image; pure-Rust zstd for compressed mirror objects (#223).
 ruzstd = "0.9.1"
 md4 = "0.11.0"
 sha2 = "0.11.1"
-digest = "0.11.3"
 crc32fast = "1.5.6"
 socket2 = "0.6.5"
 ureq = "3.5.2"

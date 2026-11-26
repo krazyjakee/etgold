@@ -21,7 +21,7 @@ use crate::ui::console::ConsolePrintEvent;
 use crate::ui::hud::{HudAnchor, HudRoot, spawn_quake_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, HudViewModel, NetGraphHistory, NetGraphSample, Team, UiScreen};
-use crate::ui::theme;
+use crate::ui::theme::{self, HUD_BG, HUD_BORDER};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
 /// `SPEED_US_TO_KPH`.
@@ -31,8 +31,6 @@ pub const SPEED_US_TO_MPH: f32 = 23.44;
 /// Lagometer columns.
 const LAG_COLUMNS: usize = 48;
 const TS_READOUT: f32 = 0.19;
-const HUD_BG: Color = Color::srgba(0.16, 0.2, 0.17, 0.5);
-const HUD_BORDER: Color = Color::srgba(0.5, 0.5, 0.5, 0.5);
 
 /// `CG_SpawnTimerText`: seconds until the enemy spawns, wrapping every `period_s`, counted from
 /// the `timerSet` moment `set_ms` (both relative to `cgs.levelStartTime`). `None` when unset.

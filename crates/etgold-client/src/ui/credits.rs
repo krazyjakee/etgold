@@ -14,7 +14,9 @@ use crate::bridge::ClientGameSession;
 use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::i18n::{self, tr};
 use crate::irc::IrcClient;
-use crate::ui::theme::{egui_colors, et_button, et_ingame_frame, et_menu_frame, et_titlebar};
+use crate::ui::theme::{
+    egui_colors, et_button, et_close_x_button, et_ingame_frame, et_menu_frame, et_titlebar,
+};
 use crate::ui::{CvarStore, UiScreen};
 
 /// Credits sections: `(heading msgid, lines)`.
@@ -195,7 +197,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
             .max_width(win_w)
             .show(ctx, |ui| {
                 et_titlebar(ui, &tr("CREDITS"), |ui| {
-                    if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    if et_close_x_button(ui).clicked() {
                         close = true;
                     }
                 });
@@ -256,7 +258,7 @@ fn render_credits_windows_system(mut contexts: EguiContexts, mut state: ResMut<C
             .max_size([win_w, win_h])
             .show(ctx, |ui| {
                 et_titlebar(ui, &tr("CHANGELOG"), |ui| {
-                    if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    if et_close_x_button(ui).clicked() {
                         close = true;
                     }
                 });

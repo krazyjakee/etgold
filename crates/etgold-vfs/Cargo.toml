@@ -13,7 +13,6 @@ workspace = true
 
 [dependencies]
 crc32fast.workspace = true
-digest.workspace = true
 flate2.workspace = true
 md4.workspace = true
 ruzstd.workspace = true

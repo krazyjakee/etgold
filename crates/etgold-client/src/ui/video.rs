@@ -23,7 +23,7 @@ use crate::cmd::{CmdContext, CmdSystems, CommandRegistry, LocalCommandEvent};
 use crate::config::ConfigState;
 use crate::ui::state::CvarStore;
 use crate::ui::theme::{
-    egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_subwindow, et_titlebar,
+    egui_colors, et_cancel_button, et_ingame_frame, et_primary_button, et_titlebar,
 };
 
 /// `glimp_vidModes`: `r_mode 0..=20`.
@@ -658,23 +658,21 @@ pub fn render_video_confirm_system(
         .show(ctx, |ui| {
             ui.set_min_width(340.0);
             et_titlebar(ui, "KEEP DISPLAY SETTINGS?", |_| {});
-            ui.add_space(6.0);
-            et_subwindow(ui, "DISPLAY CONFIRMATION", |ui| {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Reverting to the previous display settings in {left} s."
-                    ))
-                    .color(egui_colors::TEXT_PARCHMENT),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if et_primary_button(ui, "KEEP", egui::vec2(104.0, 24.0)).clicked() {
-                        keep = true;
-                    }
-                    if et_cancel_button(ui, "REVERT", egui::vec2(104.0, 24.0)).clicked() {
-                        revert = true;
-                    }
-                });
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Reverting to the previous display settings in {left} s."
+                ))
+                .color(egui_colors::TEXT_PARCHMENT),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if et_primary_button(ui, "KEEP", egui::vec2(104.0, 24.0)).clicked() {
+                    keep = true;
+                }
+                if et_cancel_button(ui, "REVERT", egui::vec2(104.0, 24.0)).clicked() {
+                    revert = true;
+                }
             });
         });
     if keep {

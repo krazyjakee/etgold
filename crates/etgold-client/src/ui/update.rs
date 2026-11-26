@@ -18,8 +18,8 @@ use tracing::warn;
 use crate::diagnostics::{CLIENT_VERSION, UpdateState, open_external, start_update_check};
 use crate::i18n::{tr, tr_fmt};
 use crate::ui::theme::{
-    egui_colors, et_button, et_cancel_button, et_ingame_frame, et_menu_frame, et_primary_button,
-    et_subwindow, et_titlebar,
+    egui_colors, et_button, et_cancel_button, et_close_x_button, et_ingame_frame, et_menu_frame,
+    et_primary_button, et_progress_bar, et_subwindow, et_titlebar,
 };
 use crate::ui::{ConsoleState, CvarStore, UiOverlays, UiScreen};
 
@@ -352,7 +352,7 @@ pub fn render_update_menu_system(
             .max_width(width)
             .show(ctx, |ui| {
                 et_titlebar(ui, &tr("ETGOLD UPDATE"), |ui| {
-                    if et_cancel_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                    if et_close_x_button(ui).clicked() {
                         actions.push(MenuAction::Close);
                     }
                 });
@@ -473,19 +473,7 @@ fn render_dialog_body(ui: &mut egui::Ui, phase: &Phase, page: &str, actions: &mu
                 ),
                 _ => (0.0, megabytes(*done)),
             };
-            // Sharp, gold-on-panel bar (like the pak download bar) that reads over the menu
-            // backdrop; egui's default track is near-invisible on the translucent frame.
-            ui.scope(|ui| {
-                ui.visuals_mut().extreme_bg_color = egui_colors::BG_PANEL;
-                ui.add(
-                    egui::ProgressBar::new(fraction)
-                        .text(text)
-                        .fill(egui_colors::ACCENT_GOLD.gamma_multiply(0.55))
-                        .corner_radius(0)
-                        .desired_height(18.0)
-                        .desired_width(ui.available_width()),
-                );
-            });
+            et_progress_bar(ui, fraction, 18.0, text);
             ui.label(
                 egui::RichText::new(tr(
                     "The download is checked against the release's SHA-256 checksums before \

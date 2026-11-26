@@ -1,7 +1,7 @@
 //! Unit tests with synthetic binary builders for `.md3`, `.tag`, `.mdx`, `.mdm`, `.mds`,
 //! `.skin`, and animation configs, plus optional stock `pak0.pk3` integration tests.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use etgold_vfs::{Vfs, VfsConfig};
@@ -1000,15 +1000,24 @@ fn zero_alloc_apis_and_luts_match_reference_paths() {
     assert_eq!(dup_skin.get("u_body"), Some("second.tga"));
 }
 
+fn local_et_dir() -> Option<PathBuf> {
+    std::env::var_os("ETGOLD_ET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("etlegacy")))
+}
+
 #[test]
 fn stock_pak0_models_load_and_evaluate_when_present() {
-    let pak0 = Path::new("/home/krazy/etlegacy/etmain/pak0.pk3");
+    let Some(et_dir) = local_et_dir() else {
+        return;
+    };
+    let pak0 = et_dir.join("etmain/pak0.pk3");
     if !pak0.is_file() {
         return;
     }
 
-    let vfs = Vfs::mount(VfsConfig::new("/home/krazy/etlegacy", "", "etmain"))
-        .expect("mount etlegacy VFS");
+    let vfs = Vfs::mount(VfsConfig::new(et_dir, "", "etmain")).expect("mount etlegacy VFS");
 
     // 1. Stock MD3 + .tag
     let md3 = Md3Model::load_from_vfs(&vfs, "models/mapobjects/blitz_sd/blitzbody.md3")

@@ -25,6 +25,7 @@ use crate::ui::crosshair::parse_et_color;
 use crate::ui::hud::{HudAnchor, HudDynamicIcon, HudRoot};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
 use crate::ui::state::{CvarStore, UiOverlays, UiScreen};
+use crate::ui::theme::{HUD_BG, HUD_BORDER};
 use crate::ui::vfs_assets::{UiVfsImages, ensure_ui_image};
 use crate::ui::virtual_screen::{
     HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
@@ -954,8 +955,8 @@ fn spawn_overlays_system(mut commands: Commands, root: Query<Entity, With<HudRoo
                 border: UiRect::all(Val::Px(1.0)),
                 ..abs_node()
             },
-            BackgroundColor(Color::srgba(0.16, 0.2, 0.17, 0.5)),
-            BorderColor::all(Color::srgba(0.5, 0.5, 0.5, 0.5)),
+            BackgroundColor(HUD_BG),
+            BorderColor::all(HUD_BORDER),
             Visibility::Hidden,
         ))
         .with_children(|bar| {
@@ -982,7 +983,7 @@ fn spawn_overlays_system(mut commands: Commands, root: Query<Entity, With<HudRoo
             HudComponentTag::new("breathbar", BREATHBAR_RECT),
             HudAnchor::auto(BREATHBAR_RECT),
             abs_node(),
-            BackgroundColor(Color::srgba(0.16, 0.2, 0.17, 0.5)),
+            BackgroundColor(HUD_BG),
             Visibility::Hidden,
         ))
         .with_children(|bar| {

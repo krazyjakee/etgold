@@ -40,7 +40,9 @@ use crate::ui::state::{
     ChatChannel, ChatSubmitEvent, CvarStore, GraphicsPreset, GraphicsPresetChangedEvent,
     HudViewModel, PlayerClass, Team, UiOverlays, UiScreen,
 };
-use crate::ui::theme::{self, egui_colors, et_button, et_ingame_frame, et_primary_button};
+use crate::ui::theme::{
+    self, HUD_BG, HUD_BORDER, egui_colors, et_button, et_ingame_frame, et_primary_button,
+};
 use crate::ui::vfs_assets::{
     UiVfsImages, VfsFallback, VfsImageSlot, class_icon_path, crosshair_path, rank_icon_path,
     vfs_image_bundle, weapon_icon_path,
@@ -104,10 +106,6 @@ const TS_HUD: f32 = 0.25;
 const TS_SMALL: f32 = 0.19;
 const TS_POPUP: f32 = 0.22;
 const TS_CHAT: f32 = 0.20;
-
-/// `HUD_Background` / `HUD_Border` (ET:Legacy defaults).
-const HUD_BG: Color = Color::srgba(0.16, 0.2, 0.17, 0.5);
-const HUD_BORDER: Color = Color::srgba(0.5, 0.5, 0.5, 0.5);
 
 /// Root marker for the native `bevy_ui` HUD hierarchy.
 #[derive(Component)]

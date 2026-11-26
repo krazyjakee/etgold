@@ -30,9 +30,9 @@ use crate::ui::state::{
     UiScreen,
 };
 use crate::ui::theme::{
-    egui_colors, et_button, et_compact_titlebar, et_ingame_frame, et_menu_frame, et_primary_button,
-    et_subwindow, et_subwindow_with_header, et_titlebar, label_quake_colored,
-    quake_colored_layout_job,
+    egui_colors, et_button, et_close_x_button, et_compact_titlebar, et_ingame_frame, et_menu_frame,
+    et_primary_button, et_progress_bar, et_subwindow, et_subwindow_with_header, et_tab_button,
+    et_titlebar, label_quake_colored, quake_colored_layout_job,
 };
 use crate::ui::vfs_assets::{UiVfsImages, egui_texture, ensure_levelshot_loaded, mod_icon_path};
 
@@ -583,21 +583,19 @@ fn render_pregame_dialogs(
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
+                ui.set_min_width(280.0);
                 et_titlebar(ui, &tr("EXIT"), |_| {});
-                ui.add_space(6.0);
-                et_subwindow(ui, &tr("CONFIRM EXIT"), |ui| {
-                    ui.set_min_width(280.0);
-                    ui.label(tr("Exit Wolfenstein: Enemy Territory?"));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if et_primary_button(ui, &tr("YES"), egui::vec2(100.0, 24.0)).clicked() {
-                            app_exit.write(AppExit::Success);
-                            pregame.confirm_quit = false;
-                        }
-                        if et_button(ui, &tr("NO"), egui::vec2(100.0, 24.0)).clicked() {
-                            pregame.confirm_quit = false;
-                        }
-                    });
+                ui.add_space(8.0);
+                ui.label(tr("Exit Wolfenstein: Enemy Territory?"));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if et_primary_button(ui, &tr("YES"), egui::vec2(100.0, 24.0)).clicked() {
+                        app_exit.write(AppExit::Success);
+                        pregame.confirm_quit = false;
+                    }
+                    if et_button(ui, &tr("NO"), egui::vec2(100.0, 24.0)).clicked() {
+                        pregame.confirm_quit = false;
+                    }
                 });
             });
         return;
@@ -817,7 +815,7 @@ fn render_map_explorer_modal(
         .max_width(win_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("EXPLORE MAP"), |ui| {
-                if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close = true;
                 }
             });
@@ -1000,7 +998,7 @@ fn render_map_explorer_modal(
                                     "Balanced HDR, ACES tonemapping, Bloom, 4x MSAA, 2K shadows."
                                 }
                                 VisualPreset::Ultra => {
-                                    "Maximum fidelity HDR, SSAO, Bloom, 4K CSM shadows."
+                                    "High fidelity HDR, SSAO, FXAA, Bloom, tighter 2K CSM shadows."
                                 }
                             };
                             ui.label(
@@ -2414,7 +2412,7 @@ fn render_connect_to_ip_modal(
         .max_width(modal_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("CONNECT TO IP"), |ui| {
-                if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close = true;
                 }
             });
@@ -2493,7 +2491,7 @@ fn render_server_info_modal(
         .max_width(modal_w)
         .show(ctx, |ui| {
             et_titlebar(ui, &tr("SERVER INFO"), |ui| {
-                if et_button(ui, "X", egui::vec2(22.0, 18.0)).clicked() {
+                if et_close_x_button(ui).clicked() {
                     close = true;
                 }
             });
@@ -2723,12 +2721,7 @@ fn render_server_browser(
                                     for (source, label) in sources {
                                         let active = extras.source == source;
                                         let size = egui::vec2(src_w, 22.0);
-                                        let resp = if active {
-                                            et_primary_button(ui, &tr(label), size)
-                                        } else {
-                                            et_button(ui, &tr(label), size)
-                                        };
-                                        if resp.clicked() {
+                                        if et_tab_button(ui, &tr(label), active, size).clicked() {
                                             extras.source = source;
                                         }
                                     }
@@ -3248,10 +3241,13 @@ fn render_server_browser(
                                             draw_icon(&mut cell, tex, 13.0);
                                         } else {
                                             cell.label(
-                                                egui::RichText::new("🔒")
-                                                    .size(11.5)
+                                                egui::RichText::new("PW")
+                                                    .size(10.5)
+                                                    .strong()
+                                                    .monospace()
                                                     .color(egui_colors::ACCENT_GOLD),
-                                            );
+                                            )
+                                            .on_hover_text("Password protected");
                                         }
                                     }
                                     if srv.pure {
@@ -3665,11 +3661,7 @@ fn render_download_modal(
                 ),
                 None => format!("{} downloaded", format_bytes(download.bytes_received)),
             };
-            ui.add(
-                egui::ProgressBar::new(frac)
-                    .text(bar_text)
-                    .fill(egui_colors::ACCENT_GOLD),
-            );
+            et_progress_bar(ui, frac, 18.0, bar_text);
 
             ui.add_space(6.0);
             let speed_str = format!("{}/s", format_bytes(download.speed_bytes_per_sec as u64));

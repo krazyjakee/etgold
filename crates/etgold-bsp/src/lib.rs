@@ -25,7 +25,7 @@ pub use types::{
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::PathBuf;
 
     use etgold_vfs::{Vfs, VfsConfig};
     use glam::{Vec2, Vec3};
@@ -560,9 +560,18 @@ mod tests {
         assert!(tessellate_patch(&ctrl, width, height, 0).is_err());
     }
 
+    fn local_et_dir() -> Option<PathBuf> {
+        std::env::var_os("ETGOLD_ET_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("etlegacy")))
+    }
+
     #[test]
     fn loads_local_oasis_bsp_via_vfs_if_present() {
-        let base_dir = Path::new("/home/krazy/etlegacy");
+        let Some(base_dir) = local_et_dir() else {
+            return;
+        };
         let pak0 = base_dir.join("etmain/pak0.pk3");
         if !pak0.is_file() {
             return;
