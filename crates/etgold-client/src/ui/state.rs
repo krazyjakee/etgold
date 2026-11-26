@@ -440,23 +440,27 @@ pub struct DamageHit {
     pub kick: f32,
 }
 
-/// Player under the crosshair (`CG_ScanForCrosshairEntity` -> `CG_DrawCrosshairNames`).
+/// Target under the crosshair (`CG_ScanForCrosshairEntity` -> `CG_DrawCrosshairNames` /
+/// `CG_DrawCrosshairHealthBar`): a player (teammate or disguised Covert Ops) or a named map
+/// interactive (`ET_MOVER` script mover / `ET_CONSTRUCTIBLE_MARKER`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrosshairTarget {
-    /// Client slot.
+    /// Client slot (`0..63`) for players, or entity number for map interactives.
     pub client_num: i32,
     /// Name (Quake colour codes allowed).
     pub name: String,
-    /// Health (`identifyClientHealth` or `tinfo`).
+    /// Health (`identifyClientHealth` / `tinfo` for players, `dl_intensity` for tanks).
     pub health: i32,
-    /// Maximum health for the bar.
+    /// Maximum health for the bar (`0` hides the bar, e.g. constructible markers).
     pub max_health: i32,
-    /// Class (bar icon).
+    /// Class (bar icon for players).
     pub class: PlayerClass,
-    /// Rank (bar insignia).
+    /// Rank (bar insignia for players).
     pub rank: u8,
     /// Team.
     pub team: Team,
+    /// `true` for players (draws class/rank insignia); `false` for map interactives.
+    pub is_player: bool,
 }
 
 /// Popup message filter group (`popupMessageType_t` -> `CG_CheckPMItemFilter`).
@@ -554,7 +558,11 @@ pub struct HudFeedback {
     pub aim_spread: f32,
     /// `ps.groundEntityNum == ENTITYNUM_NONE` (custom crosshair OTG spread).
     pub airborne: bool,
-    /// Player looked at (names / health bar), `None` when not looking at a player.
+    /// Crosshair suppressed by stance or weapon reticle (`EF_PRONE_MOVING` crawling, or aiming a
+    /// deployed mortar `WP_MORTAR_SET` / `WP_MORTAR2_SET`).
+    pub crosshair_suppressed: bool,
+    /// Target looked at (names / health bar), `None` when not looking at a player or named
+    /// interactive.
     pub crosshair_target: Option<CrosshairTarget>,
     /// Predicted velocity length in units/s.
     pub speed_ups: f32,
@@ -603,10 +611,12 @@ pub struct HudViewModel {
     pub max_health: i32,
     /// Sprint stamina fraction (`0.0..=1.0`).
     pub stamina: f32,
-    /// Rounds remaining in the active magazine/clip.
+    /// Rounds remaining in the active magazine/clip (`-1` when hidden).
     pub ammo_clip: i32,
-    /// Reserve ammunition pool.
+    /// Reserve ammunition pool (`-1` for single-count or hidden weapons).
     pub ammo_reserve: i32,
+    /// Rounds remaining in the sidearm magazine for akimbo pairs (`-1` when not akimbo).
+    pub ammo_akimbo: i32,
     /// Display name of the currently equipped weapon.
     pub weapon_name: String,
     /// Overheat fraction (`0.0..=1.0`) for MG42 / Sten / mounted guns.
@@ -666,6 +676,7 @@ impl Default for HudViewModel {
             stamina: 1.0,
             ammo_clip: 0,
             ammo_reserve: 0,
+            ammo_akimbo: -1,
             weapon_name: String::new(),
             weapon_heat: 0.0,
             charge_fraction: 1.0,

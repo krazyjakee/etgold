@@ -14,9 +14,10 @@
 use bevy::prelude::*;
 use etgold_cvar::{CvarFlags, CvarRegistry};
 
+use crate::bridge::world::ZoomOverlayState;
 use crate::ui::hud::{HudAnchor, HudDynamicIcon, HudRoot, HudSized, spawn_quake_text};
 use crate::ui::hud_layout::{HudComponentTag, HudLayout};
-use crate::ui::state::{CvarStore, HudViewModel, PlayerClass, Team, UiScreen};
+use crate::ui::state::{CrosshairTarget, CvarStore, HudViewModel, Team, UiScreen};
 use crate::ui::vfs_assets::{class_icon_path, rank_icon_path, vfs_image_bundle};
 use crate::ui::virtual_screen::{VRect, et_textscale_to_virtual_px};
 
@@ -419,12 +420,19 @@ pub fn register_crosshair_cvars(reg: &mut CvarRegistry) {
 }
 
 /// Whether the crosshair is drawn at all (`CG_DrawCrosshair` early-outs: dead, no weapon,
-/// `cg_drawCrosshair < 0`).
+/// `cg_drawCrosshair < 0`, scoped/binocular/mortar reticles, or crawling `EF_PRONE_MOVING`).
 #[must_use]
-pub fn crosshair_drawn(hud: &HudViewModel, draw_crosshair: i32) -> bool {
+pub fn crosshair_drawn(
+    hud: &HudViewModel,
+    draw_crosshair: i32,
+    zoom: Option<&ZoomOverlayState>,
+) -> bool {
     let spectator = hud.team == Team::Spectator;
+    let reticle_active = zoom.is_some_and(|z| z.scoped || z.binoculars);
     hud.crosshair.visible
         && draw_crosshair >= 0
+        && !reticle_active
+        && !hud.feedback.crosshair_suppressed
         && (spectator || (hud.health > 0 && !hud.weapon_name.is_empty()))
 }
 
@@ -472,6 +480,7 @@ fn update_stock_crosshair_system(
     hud: Res<HudViewModel>,
     cvars: Res<CvarStore>,
     layout: Option<Res<HudLayout>>,
+    zoom: Option<Res<ZoomOverlayState>>,
     mut cached: Local<StockCrosshairCvars>,
     mut icons: Query<(&HudDynamicIcon, &mut HudAnchor, &mut ImageNode)>,
 ) {
@@ -514,7 +523,7 @@ fn update_stock_crosshair_system(
             .clamp(0.0, 1.0);
     }
 
-    let shown = crosshair_drawn(&hud, cached.draw)
+    let shown = crosshair_drawn(&hud, cached.draw, zoom.as_deref())
         && cached.custom.is_none()
         && layout
             .as_ref()
@@ -664,7 +673,7 @@ fn spawn_crosshair_info_system(mut commands: Commands, root: Query<Entity, With<
 /// Last crosshair target seen and when (`cg.crosshairClientNum` / `cg.crosshairEntTime`).
 #[derive(Default)]
 struct TargetMemory {
-    target: Option<(i32, String, i32, i32, PlayerClass, u8)>,
+    target: Option<CrosshairTarget>,
     seen_ms: f64,
     drawn: Option<(String, u8)>,
 }
@@ -733,23 +742,16 @@ fn update_crosshair_info_system(
     if let Some(t) = &hud.feedback.crosshair_target {
         // Refresh in place; the name is only re-cloned when the target changes.
         match &mut memory.target {
-            Some(m) if m.1 == t.name => {
-                m.0 = t.client_num;
-                m.2 = t.health;
-                m.3 = t.max_health;
-                m.4 = t.class;
-                m.5 = t.rank;
+            Some(m) if m.name == t.name => {
+                m.client_num = t.client_num;
+                m.health = t.health;
+                m.max_health = t.max_health;
+                m.class = t.class;
+                m.rank = t.rank;
+                m.team = t.team;
+                m.is_player = t.is_player;
             }
-            slot => {
-                *slot = Some((
-                    t.client_num,
-                    t.name.clone(),
-                    t.health,
-                    t.max_health,
-                    t.class,
-                    t.rank,
-                ));
-            }
+            slot => *slot = Some(t.clone()),
         }
         memory.seen_ms = now;
     }
@@ -767,7 +769,7 @@ fn update_crosshair_info_system(
     let wanted = alpha
         .filter(|_| names)
         .zip(memory.target.as_ref())
-        .map(|(a, t)| (t.1.as_str(), (a * 0.75 * 16.0).round() as u8));
+        .map(|(a, t)| (t.name.as_str(), (a * 0.75 * 16.0).round() as u8));
     let unchanged = match (&memory.drawn, wanted) {
         (Some((old, old_q)), Some((new, q))) => old == new && *old_q == q,
         (None, None) => true,
@@ -797,8 +799,11 @@ fn update_crosshair_info_system(
         memory.drawn = wanted.map(|(name, q)| (name.to_owned(), q));
     }
 
-    // Health bar (`CG_DrawCrosshairHealthBar`).
-    let bar = alpha.filter(|_| info & 1 != 0).zip(memory.target.as_ref());
+    // Health bar (`CG_DrawCrosshairHealthBar`): only shown when target has a health bar
+    // (`max_health > 0`); non-player interactives (tanks) omit class and rank insignia.
+    let bar = alpha
+        .filter(|_| info & 1 != 0)
+        .zip(memory.target.as_ref().filter(|t| t.max_health > 0));
     for mut vis in &mut bar_root {
         vis.set_if_neq(if bar.is_some() {
             Visibility::Inherited
@@ -806,9 +811,14 @@ fn update_crosshair_info_system(
             Visibility::Hidden
         });
     }
-    if let Some((a, &(_, _, health, max_health, class, rank))) = bar {
-        let frac = (health as f32 / max_health.max(1) as f32).clamp(0.0, 1.0);
-        let mut c = color_for_health(health, [1.0, 1.0, 1.0, 0.75]);
+    if let Some((a, target)) = bar {
+        let frac = (target.health as f32 / target.max_health.max(1) as f32).clamp(0.0, 1.0);
+        let color_hp = if target.is_player {
+            target.health
+        } else {
+            (frac * 100.0).round() as i32
+        };
+        let mut c = color_for_health(color_hp, [1.0, 1.0, 1.0, 0.75]);
         c[3] = 0.75 * a;
         let width_val = Val::Percent(frac * 100.0);
         let fill_color = to_color(c);
@@ -824,15 +834,15 @@ fn update_crosshair_info_system(
         for (icon, mut slot, mut image) in &mut bar_icons {
             // Compare before allocating: the icon path rarely changes.
             match icon {
-                CrosshairBarIcon::Class if info & 2 != 0 => {
-                    let path = class_icon_path(class);
+                CrosshairBarIcon::Class if target.is_player && info & 2 != 0 => {
+                    let path = class_icon_path(target.class);
                     if slot.path != path {
                         slot.path = path.to_owned();
                     }
                 }
-                CrosshairBarIcon::Rank if info & 4 != 0 => {
-                    if !rank_path_matches(&slot.path, rank) {
-                        slot.path = rank_icon_path(rank).unwrap_or_default();
+                CrosshairBarIcon::Rank if target.is_player && info & 4 != 0 => {
+                    if !rank_path_matches(&slot.path, target.rank) {
+                        slot.path = rank_icon_path(target.rank).unwrap_or_default();
                     }
                 }
                 _ => {
@@ -939,5 +949,35 @@ mod tests {
         assert!(!stability_bar_visible(1, "MP40", false));
         assert!(stability_bar_visible(2, "MP40", false));
         assert!(!stability_bar_visible(2, "MP40", true));
+    }
+
+    #[test]
+    fn crosshair_suppressed_under_scope_binoculars_mortar_and_crawling() {
+        let mut hud = HudViewModel {
+            team: Team::Allies,
+            health: 100,
+            weapon_name: "Thompson".to_owned(),
+            ..Default::default()
+        };
+        assert!(crosshair_drawn(&hud, 1, None));
+        assert!(!crosshair_drawn(&hud, -1, None));
+
+        let scoped = ZoomOverlayState {
+            scoped: true,
+            ..Default::default()
+        };
+        assert!(!crosshair_drawn(&hud, 1, Some(&scoped)));
+
+        let binoc = ZoomOverlayState {
+            binoculars: true,
+            ..Default::default()
+        };
+        assert!(!crosshair_drawn(&hud, 1, Some(&binoc)));
+
+        // Deployed mortar or prone crawling (`EF_PRONE_MOVING`) sets `crosshair_suppressed`.
+        hud.feedback.crosshair_suppressed = true;
+        assert!(!crosshair_drawn(&hud, 1, None));
+        hud.feedback.crosshair_suppressed = false;
+        assert!(crosshair_drawn(&hud, 1, Some(&ZoomOverlayState::default())));
     }
 }

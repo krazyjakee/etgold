@@ -15,10 +15,18 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
-use etgold_cgame::WeaponId;
+use etgold_cgame::{InterpolatedEntity, MAX_CLIENTS, WeaponId};
 use etgold_cvar::{CvarFlags, CvarRegistry};
+use etgold_physics::contents::{CONTENTS_WATER, MASK_PLAYERSOLID, SURF_LADDER};
+use etgold_physics::weapon::WEAPON_TYPE_MELEE;
+use etgold_physics::{
+    ClipMap, CompositeWorld, DynamicEntityCollider, ENTITYNUM_WORLD, PmFlags, angle_vectors,
+    weapon_entry,
+};
 
 use crate::bridge::ClientGameSession;
+use crate::bridge::net_loop::LiveFrame;
+use crate::bridge::viewmodels::{CrosshairView, crosshair_view_from_render};
 use crate::bridge::world::ZoomOverlayState;
 use crate::render::MapVfsResource;
 use crate::ui::crosshair::parse_et_color;
@@ -31,72 +39,74 @@ use crate::ui::virtual_screen::{
     HAnchor, ScreenRect, VAnchor, VRect, VirtualScreen, et_textscale_to_virtual_px,
 };
 
-/// `hintType_t` values (`bg_public.h`).
+/// `hintType_t` values (`bg_public.h`), re-exported from [`etgold_cgame::cursor_hints`].
 pub mod hint {
+    use etgold_cgame::cursor_hints as h;
+
     /// `HINT_NONE`.
-    pub const NONE: i32 = 0;
+    pub const NONE: i32 = h::HINT_NONE;
     /// `HINT_FORCENONE`.
-    pub const FORCENONE: i32 = 1;
+    pub const FORCENONE: i32 = h::HINT_FORCENONE;
     /// `HINT_ACTIVATE`.
-    pub const ACTIVATE: i32 = 3;
+    pub const ACTIVATE: i32 = h::HINT_ACTIVATE;
     /// `HINT_DOOR`.
-    pub const DOOR: i32 = 4;
+    pub const DOOR: i32 = h::HINT_DOOR;
     /// `HINT_DOOR_ROTATING`.
-    pub const DOOR_ROTATING: i32 = 5;
+    pub const DOOR_ROTATING: i32 = h::HINT_DOOR_ROTATING;
     /// `HINT_DOOR_LOCKED`.
-    pub const DOOR_LOCKED: i32 = 6;
+    pub const DOOR_LOCKED: i32 = h::HINT_DOOR_LOCKED;
     /// `HINT_DOOR_ROTATING_LOCKED`.
-    pub const DOOR_ROTATING_LOCKED: i32 = 7;
+    pub const DOOR_ROTATING_LOCKED: i32 = h::HINT_DOOR_ROTATING_LOCKED;
     /// `HINT_MG42`.
-    pub const MG42: i32 = 8;
+    pub const MG42: i32 = h::HINT_MG42;
     /// `HINT_BREAKABLE`.
-    pub const BREAKABLE: i32 = 9;
+    pub const BREAKABLE: i32 = h::HINT_BREAKABLE;
     /// `HINT_BREAKABLE_DYNAMITE`.
-    pub const BREAKABLE_DYNAMITE: i32 = 10;
+    pub const BREAKABLE_DYNAMITE: i32 = h::HINT_BREAKABLE_DYNAMITE;
     /// `HINT_CHAIR`.
-    pub const CHAIR: i32 = 11;
+    pub const CHAIR: i32 = h::HINT_CHAIR;
     /// `HINT_HEALTH`.
-    pub const HEALTH: i32 = 13;
+    pub const HEALTH: i32 = h::HINT_HEALTH;
     /// `HINT_KNIFE`.
-    pub const KNIFE: i32 = 15;
+    pub const KNIFE: i32 = h::HINT_KNIFE;
     /// `HINT_LADDER`.
-    pub const LADDER: i32 = 16;
+    pub const LADDER: i32 = h::HINT_LADDER;
     /// `HINT_BUTTON`.
-    pub const BUTTON: i32 = 17;
+    pub const BUTTON: i32 = h::HINT_BUTTON;
     /// `HINT_WATER`.
-    pub const WATER: i32 = 18;
+    pub const WATER: i32 = h::HINT_WATER;
     /// `HINT_WEAPON`.
-    pub const WEAPON: i32 = 25;
+    pub const WEAPON: i32 = h::HINT_WEAPON;
     /// `HINT_AMMO`.
-    pub const AMMO: i32 = 26;
+    pub const AMMO: i32 = h::HINT_AMMO;
     /// `HINT_POWERUP`.
-    pub const POWERUP: i32 = 28;
+    pub const POWERUP: i32 = h::HINT_POWERUP;
     /// `HINT_BUILD`.
-    pub const BUILD: i32 = 38;
+    pub const BUILD: i32 = h::HINT_BUILD;
     /// `HINT_DISARM`.
-    pub const DISARM: i32 = 39;
+    pub const DISARM: i32 = h::HINT_DISARM;
     /// `HINT_REVIVE`.
-    pub const REVIVE: i32 = 40;
+    pub const REVIVE: i32 = h::HINT_REVIVE;
     /// `HINT_DYNAMITE`.
-    pub const DYNAMITE: i32 = 41;
+    pub const DYNAMITE: i32 = h::HINT_DYNAMITE;
     /// `HINT_CONSTRUCTIBLE`.
-    pub const CONSTRUCTIBLE: i32 = 42;
+    pub const CONSTRUCTIBLE: i32 = h::HINT_CONSTRUCTIBLE;
     /// `HINT_UNIFORM`.
-    pub const UNIFORM: i32 = 43;
+    pub const UNIFORM: i32 = h::HINT_UNIFORM;
     /// `HINT_LANDMINE`.
-    pub const LANDMINE: i32 = 44;
+    pub const LANDMINE: i32 = h::HINT_LANDMINE;
     /// `HINT_TANK`.
-    pub const TANK: i32 = 45;
+    pub const TANK: i32 = h::HINT_TANK;
     /// `HINT_SATCHELCHARGE`.
-    pub const SATCHELCHARGE: i32 = 46;
+    pub const SATCHELCHARGE: i32 = h::HINT_SATCHELCHARGE;
     /// `HINT_RESTRICTED`.
-    pub const RESTRICTED: i32 = 48;
+    pub const RESTRICTED: i32 = h::HINT_RESTRICTED;
     /// `HINT_BAD_USER`.
-    pub const BAD_USER: i32 = 49;
+    pub const BAD_USER: i32 = h::HINT_BAD_USER;
     /// `HINT_COMPLETED`.
-    pub const COMPLETED: i32 = 50;
+    pub const COMPLETED: i32 = h::HINT_COMPLETED;
     /// `HINT_NO_DARM_FIRST_REVIVE`.
-    pub const NO_DARM_FIRST_REVIVE: i32 = 51;
+    pub const NO_DARM_FIRST_REVIVE: i32 = h::HINT_NO_DARM_FIRST_REVIVE;
 }
 
 /// Powerup slots (`powerup_t`).
@@ -136,6 +146,22 @@ const WEAPON_FIRINGALT: i32 = 8;
 const WEAPON_RELOADING: i32 = 9;
 /// `CURSORHINT_SCALE`.
 const CURSORHINT_SCALE: f32 = 10.0;
+/// `CH_DIST` (`bg_public.h`): max local cursor-hint fallback trace distance.
+const CH_DIST: f32 = 100.0;
+/// `CH_LADDER_DIST` (`bg_public.h`).
+const CH_LADDER_DIST: f32 = 100.0;
+/// `CH_WATER_DIST` (`bg_public.h`).
+const CH_WATER_DIST: f32 = 100.0;
+/// `CH_KNIFE_DIST` (`bg_public.h`).
+const CH_KNIFE_DIST: f32 = 48.0;
+/// `CG_CheckForCursorHints` knife-hint fade lifetime in ms.
+const CH_KNIFE_FADE_MS: i32 = 100;
+/// `STATE_INVISIBLE` (`entState_t`).
+const STATE_INVISIBLE: i32 = 1;
+/// `STATE_UNDERCONSTRUCTION` (`entState_t`).
+const STATE_UNDERCONSTRUCTION: i32 = 2;
+/// `PMF_LADDER`.
+const PMF_LADDER: i32 = PmFlags::LADDER.bits() as i32;
 
 /// Cursor hint icon for a `hintType_t`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,6 +258,228 @@ pub fn cursor_hint_pulse(style: i32, now_ms: f64) -> (f32, f32) {
         0.0
     };
     (scale, alpha)
+}
+
+/// Local first-person cursor hint fallback (`CG_CheckForCursorHints` in `cg_draw.c`):
+/// ladder (`SURF_LADDER` when not already climbing), knife backstab (`WEAPON_TYPE_MELEE`
+/// within `CH_KNIFE_DIST` from behind), or water (`CONTENTS_WATER`).
+///
+/// Returns `(hint_type, fade_ms)` or `None`. Invoked only in first person when the server
+/// provides `HINT_NONE`.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_local_cursor_hint(
+    view: CrosshairView,
+    ps_weapon: i32,
+    ps_pm_flags: i32,
+    ps_view_yaw_deg: f32,
+    cvar_fade_ms: i32,
+    clipmap: Option<&ClipMap>,
+    entities: &[InterpolatedEntity],
+    colliders: &[DynamicEntityCollider],
+) -> Option<(i32, i32)> {
+    if view.third_person {
+        return None;
+    }
+    let (forward, _, _) = angle_vectors(view.angles_deg);
+    let start = view.origin;
+    let end = start + forward * CH_DIST;
+    let empty = ClipMap::empty();
+    let clip = clipmap.unwrap_or(&empty);
+    let world = CompositeWorld {
+        clipmap: clip,
+        entities: colliders,
+    };
+    let tr = world.box_trace(start, end, glam::Vec3::ZERO, glam::Vec3::ZERO, MASK_PLAYERSOLID);
+    let dist = tr.fraction * CH_DIST;
+    if tr.fraction >= 1.0 {
+        if (clip.point_contents(tr.endpos, 0) & CONTENTS_WATER != 0)
+            && (clip.point_contents(start, 0) & CONTENTS_WATER == 0)
+            && dist <= CH_WATER_DIST
+        {
+            return Some((hint::WATER, cvar_fade_ms));
+        }
+        return None;
+    }
+    if tr.entity_num == ENTITYNUM_WORLD {
+        if (tr.surface_flags & SURF_LADDER != 0)
+            && (ps_pm_flags & PMF_LADDER == 0)
+            && dist <= CH_LADDER_DIST
+        {
+            return Some((hint::LADDER, cvar_fade_ms));
+        }
+        return None;
+    }
+    let ent = entities.iter().find(|e| e.number == tr.entity_num)?;
+    if tr.entity_num >= i32::from(MAX_CLIENTS)
+        && matches!(ent.state.powerups, STATE_INVISIBLE | STATE_UNDERCONSTRUCTION)
+    {
+        return None;
+    }
+    if tr.entity_num >= 0
+        && tr.entity_num < i32::from(MAX_CLIENTS)
+        && (weapon_entry(ps_weapon).kind & WEAPON_TYPE_MELEE != 0)
+        && dist <= CH_KNIFE_DIST
+    {
+        let (pforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ps_view_yaw_deg, 0.0));
+        let (eforward, _, _) = angle_vectors(glam::Vec3::new(0.0, ent.angles.y, 0.0));
+        if eforward.dot(pforward) > 0.6 {
+            return Some((hint::KNIFE, CH_KNIFE_FADE_MS));
+        }
+    }
+    None
+}
+
+/// Single-frame inputs to [`CursorHintResolver::update`].
+#[derive(Debug, Clone, Copy)]
+pub struct CursorHintInput {
+    /// Whether a live gameplay session is active.
+    pub active: bool,
+    /// Monotonic session time in milliseconds (`cg.time`).
+    pub now_ms: f64,
+    /// `cg_cursorHints != 0`.
+    pub hints_enabled: bool,
+    /// `cg_cursorHintsFade` in milliseconds.
+    pub fade_ms: i32,
+    /// `cg_cursorHintsAlpha` clamped to `0.0..=1.0`.
+    pub hint_alpha: f32,
+    /// `ps.persistant[PERS_TEAM]`.
+    pub team: i32,
+    /// `ps.stats[STAT_HEALTH]`.
+    pub health: i32,
+    /// `ps.client_num` (resets stale hints when switching followed client / session).
+    pub client_num: i32,
+    /// `ps.server_cursor_hint`.
+    pub server_hint: i32,
+    /// `ps.server_cursor_hint_val`.
+    pub server_hint_val: i32,
+    /// Optional local first-person fallback `(hint_type, fade_ms)` evaluated only when
+    /// `!third_person && server_hint == hint::NONE`.
+    pub local_fallback: Option<(i32, i32)>,
+}
+
+/// Resolved cursor hint shared by `cursorhints`, `cursorhintsbar`, and `cursorhintstext`.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct ResolvedCursorHint {
+    /// Whether a cursor hint is currently within its fade lifetime and enabled.
+    pub visible: bool,
+    /// Candidate VFS icon paths to display (when `visible` and `alpha > 0`).
+    pub icon_paths: Option<&'static [&'static str]>,
+    /// Progress bar fraction (`0.0..=1.0`), `None` when no progress value or dead.
+    pub progress: Option<f32>,
+    /// Optional `cursorhintstext` percentage string (`""` when hidden or no progress).
+    pub text: String,
+    /// `cg_cursorHintsAlpha` (`0.0..=1.0`).
+    pub alpha: f32,
+}
+
+/// Stateful cursor hint resolver (`cg.cursorHintIcon`, `cg.cursorHintTime`,
+/// `cg.cursorHintFade`, `cg.cursorHintValue`, `cg.lastUsedHintIcon`).
+#[derive(Debug, Clone, Default)]
+pub struct CursorHintResolver {
+    last_seen_ms: Option<f64>,
+    fade_ms: i32,
+    last_icon: Option<&'static [&'static str]>,
+    value: i32,
+    last_client_num: Option<i32>,
+    last_now_ms: Option<f64>,
+    was_active: bool,
+}
+
+impl CursorHintResolver {
+    /// Clears all cached cursor hint state (disconnect, map/session change, spectator, disable).
+    pub fn reset(&mut self) {
+        self.last_seen_ms = None;
+        self.fade_ms = 0;
+        self.last_icon = None;
+        self.value = 0;
+        self.last_client_num = None;
+        self.last_now_ms = None;
+    }
+
+    /// Resolves icon, progress bar, and optional text once for all HUD consumers.
+    #[must_use]
+    pub fn update(&mut self, input: &CursorHintInput) -> ResolvedCursorHint {
+        if !input.active {
+            if self.was_active {
+                self.reset();
+                self.was_active = false;
+            }
+            return ResolvedCursorHint::default();
+        }
+        if !self.was_active
+            || self.last_client_num.is_some_and(|c| c != input.client_num)
+            || self.last_now_ms.is_some_and(|prev| input.now_ms < prev)
+        {
+            self.reset();
+        }
+        self.was_active = true;
+        self.last_client_num = Some(input.client_num);
+        self.last_now_ms = Some(input.now_ms);
+
+        if !input.hints_enabled || input.team == TEAM_SPECTATOR {
+            self.last_seen_ms = None;
+            self.fade_ms = 0;
+            self.last_icon = None;
+            self.value = 0;
+            return ResolvedCursorHint::default();
+        }
+
+        let cvar_fade = input.fade_ms.max(0);
+        if input.server_hint == hint::FORCENONE {
+            // Explicit server suppression clears immediately and never runs local fallbacks.
+            self.last_seen_ms = None;
+            self.fade_ms = 0;
+            self.last_icon = None;
+            self.value = 0;
+        } else if input.server_hint != hint::NONE {
+            self.last_seen_ms = Some(input.now_ms);
+            self.fade_ms = cvar_fade;
+            self.value = input.server_hint_val;
+            match cursor_hint_icon(input.server_hint) {
+                HintIcon::None => self.last_icon = None,
+                HintIcon::Keep => {}
+                HintIcon::Paths(paths) => self.last_icon = Some(paths),
+            }
+        } else if let Some((local_hint, local_fade)) = input.local_fallback {
+            self.last_seen_ms = Some(input.now_ms);
+            self.fade_ms = local_fade.max(0);
+            self.value = 0;
+            match cursor_hint_icon(local_hint) {
+                HintIcon::None => self.last_icon = None,
+                HintIcon::Keep => {}
+                HintIcon::Paths(paths) => self.last_icon = Some(paths),
+            }
+        }
+        // Ordinary loss (`HINT_NONE` without a fallback) preserves `last_seen_ms`, `fade_ms`,
+        // `last_icon`, and `value` so icon, bar, and text persist through `cg_cursorHintsFade`.
+
+        let alpha = input.hint_alpha.clamp(0.0, 1.0);
+        let live = cursor_hint_visible(input.now_ms, self.last_seen_ms, f64::from(self.fade_ms));
+        if !live || alpha <= 0.0 {
+            return ResolvedCursorHint {
+                alpha,
+                ..ResolvedCursorHint::default()
+            };
+        }
+        let progress = if input.health > 0 {
+            cursor_hint_progress(self.value)
+        } else {
+            None
+        };
+        let text = if input.health > 0 && self.value > 0 {
+            format!("{:.0}", (self.value as f32 / 255.0 * 100.0).min(100.0))
+        } else {
+            String::new()
+        };
+        ResolvedCursorHint {
+            visible: true,
+            icon_paths: self.last_icon,
+            progress,
+            text,
+            alpha,
+        }
+    }
 }
 
 /// Linear RGBA interpolation (`BAR_LERP_COLOR`).
@@ -394,6 +642,31 @@ pub fn reticle_for(i: &ReticleInputs) -> Reticle {
     Reticle::None
 }
 
+/// Weapon passed to [`reticle_for`] (`CG_DrawScopedReticle` in `cg_draw.c`): non-following
+/// local players use `cg.weaponSelect` while scoped so the reticle does not drop out during
+/// the zoom weapon switch, following/demo views use `snap->ps.weapon`, and deployed mortar
+/// checks use `predictedPlayerState.weapon`.
+#[must_use]
+pub const fn select_reticle_weapon(
+    scoped: bool,
+    following_or_demo: bool,
+    snap_weapon: i32,
+    pred_weapon: i32,
+    weapon_select: i32,
+) -> i32 {
+    if scoped {
+        if following_or_demo {
+            snap_weapon
+        } else if weapon_select != 0 {
+            weapon_select
+        } else {
+            pred_weapon
+        }
+    } else {
+        pred_weapon
+    }
+}
+
 /// What a reticle quad shows.
 #[derive(Debug, Clone, PartialEq)]
 pub enum QuadKind {
@@ -416,6 +689,8 @@ pub struct ReticleQuad {
     pub color: [f32; 4],
     /// Content.
     pub kind: QuadKind,
+    /// Horizontal texture mirror (`ImageNode::flip_x`), e.g. right-side mortar traverse arrow.
+    pub flip_x: bool,
 }
 
 fn fill(x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> ReticleQuad {
@@ -423,6 +698,7 @@ fn fill(x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) -> ReticleQuad {
         rect: ScreenRect { x, y, w, h },
         color,
         kind: QuadKind::Fill,
+        flip_x: false,
     }
 }
 
@@ -558,6 +834,7 @@ pub fn scope_reticle_quads(
         } else {
             QuadKind::Ring
         },
+        flip_x: false,
     });
     q
 }
@@ -584,6 +861,7 @@ pub fn binocular_reticle_quads(w: f32, h: f32, has_image: bool) -> Vec<ReticleQu
             rect: frame,
             color: [1.0; 4],
             kind: QuadKind::Image(RETICLE_BINOC),
+            flip_x: false,
         });
     }
     let lines = [
@@ -730,6 +1008,7 @@ pub fn mortar_reticle_quads(
             rect: centred(&vs, r),
             color,
             kind: QuadKind::Text(text, text_px),
+            flip_x: false,
         });
     }
     mortar_marker_quads(&vs, &mut q, yaw_deg, pitch_deg, markers, target_art);
@@ -841,7 +1120,7 @@ fn mortar_marker_quads(
             targets.push((VRect::new(320.0 - off - 8.0, 256.0, 16.0, 16.0), c));
         }
     }
-    let mut image_slot = |r: Option<(VRect, [f32; 4])>, art: &'static str| {
+    let mut image_slot = |r: Option<(VRect, [f32; 4])>, art: &'static str, flip_x: bool| {
         let (r, c) = r.unwrap_or((VRect::new(0.0, 0.0, 0.0, 0.0), NONE));
         let s = centred(vs, r);
         q.push(ReticleQuad {
@@ -857,14 +1136,17 @@ fn mortar_marker_quads(
             } else {
                 QuadKind::Fill
             },
+            flip_x,
         });
     };
-    image_slot(left_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW);
-    image_slot(right_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW);
+    image_slot(left_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW, false);
+    // Right-side out-of-traverse arrow mirrors horizontally (`-8` width in `cg_draw.c`).
+    image_slot(right_arrow, crate::ui::hud_extras::MORTAR_TARGET_ARROW, true);
     for i in 0..MORTAR_REQUEST_SLOTS {
         image_slot(
             targets.get(i).copied(),
             crate::ui::hud_extras::MORTAR_TARGET,
+            false,
         );
     }
 }
@@ -1047,13 +1329,14 @@ fn load_overlay_images_system(
 /// Snapshot of the player-state fields the overlays read.
 #[derive(Debug, Clone, Copy, Default)]
 struct PsView {
-    hint: i32,
-    hint_val: i32,
     powerups: [i32; 16],
     team: i32,
     health: i32,
     air: i32,
     weapon: i32,
+    snap_weapon: i32,
+    weapon_select: i32,
+    demo_playback: bool,
     weaponstate: i32,
     e_flags: i32,
     pm_flags: i32,
@@ -1069,8 +1352,6 @@ fn ps_view(session: &ClientGameSession) -> Option<PsView> {
         *dst = *src;
     }
     Some(PsView {
-        hint: snap.server_cursor_hint,
-        hint_val: snap.server_cursor_hint_val,
         powerups,
         team: snap.persistant.get(PERS_TEAM).copied().map_or(0, i32::from),
         health: snap.stats.get(STAT_HEALTH).copied().map_or(0, i32::from),
@@ -1080,6 +1361,9 @@ fn ps_view(session: &ClientGameSession) -> Option<PsView> {
             .copied()
             .map_or(HOLDBREATHTIME, i32::from),
         weapon: pred.weapon,
+        snap_weapon: snap.weapon,
+        weapon_select: session.cgame.weapon_selection.weapon_select,
+        demo_playback: session.cgame.demo_playback(),
         weaponstate: pred.weaponstate,
         e_flags: pred.e_flags,
         pm_flags: snap.pm_flags,
@@ -1100,11 +1384,94 @@ fn show(on: bool) -> Visibility {
     }
 }
 
-/// Cursor-hint persistence (`cg.cursorHintTime`, `cg.lastUsedHintIcon`).
-#[derive(Default)]
-struct HintMemory {
-    last_seen_ms: Option<f64>,
-    icon: Option<&'static str>,
+/// Resolves cursor hint type, progress, text, and fade lifetime once per frame into
+/// [`ResolvedCursorHint`] for `cursorhints`, `cursorhintsbar`, and `cursorhintstext` (#379).
+#[allow(clippy::too_many_arguments)]
+fn resolve_cursor_hint_system(
+    screen: Option<Res<State<UiScreen>>>,
+    cvars: Res<CvarStore>,
+    frame: Option<Res<LiveFrame>>,
+    session: Option<Res<ClientGameSession>>,
+    mut resolver: Local<CursorHintResolver>,
+    mut colliders: Local<Vec<DynamicEntityCollider>>,
+    mut resolved: ResMut<ResolvedCursorHint>,
+) {
+    let in_game = screen.is_none_or(|s| *s.get() == UiScreen::InGame);
+    let reg = &cvars.0;
+    let hints_enabled = reg.get_i32("cg_cursorHints").unwrap_or(1) != 0;
+    let fade_ms = reg.get_i32("cg_cursorHintsFade").unwrap_or(50).max(0);
+    let hint_alpha = reg
+        .get_f32("cg_cursorHintsAlpha")
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+
+    let next = if let Some(frame) = frame.as_deref().filter(|f| f.active && in_game)
+        && let Some(session) = session.as_deref()
+        && let Some(snap) = session.cgame.interpolator.snap()
+    {
+        let ps = &snap.player_state;
+        let pred = session.cgame.prediction.predicted_player_state();
+        let team = ps.persistant.get(PERS_TEAM).copied().map_or(0, i32::from);
+        let health = ps.stats.get(STAT_HEALTH).copied().map_or(0, i32::from);
+        let local_fallback = if hints_enabled
+            && team != TEAM_SPECTATOR
+            && ps.server_cursor_hint == hint::NONE
+        {
+            let view = crosshair_view_from_render(&frame.output.render, pred);
+            if view.third_person {
+                None
+            } else {
+                let entities = session.cgame.interpolated_entities();
+                session.cgame.interpolator.build_dynamic_colliders_into(
+                    entities,
+                    ps.client_num,
+                    &mut colliders,
+                );
+                resolve_local_cursor_hint(
+                    view,
+                    ps.weapon,
+                    ps.pm_flags,
+                    ps.viewangles.y,
+                    fade_ms,
+                    session.link.clipmap.as_deref(),
+                    entities,
+                    &colliders,
+                )
+            }
+        } else {
+            None
+        };
+        resolver.update(&CursorHintInput {
+            active: true,
+            now_ms: f64::from(frame.cg_time_ms),
+            hints_enabled,
+            fade_ms,
+            hint_alpha,
+            team,
+            health,
+            client_num: ps.client_num,
+            server_hint: ps.server_cursor_hint,
+            server_hint_val: ps.server_cursor_hint_val,
+            local_fallback,
+        })
+    } else {
+        resolver.update(&CursorHintInput {
+            active: false,
+            now_ms: 0.0,
+            hints_enabled,
+            fade_ms,
+            hint_alpha,
+            team: TEAM_SPECTATOR,
+            health: 0,
+            client_num: 0,
+            server_hint: hint::NONE,
+            server_hint_val: 0,
+            local_fallback: None,
+        })
+    };
+    if *resolved != next {
+        *resolved = next;
+    }
 }
 
 /// Updates cursor hints, the powerup icon, the breath bar and the weapon icon flash.
@@ -1112,11 +1479,10 @@ struct HintMemory {
 fn update_hud_overlays_system(
     time: Res<Time>,
     screen: Option<Res<State<UiScreen>>>,
-    cvars: Res<CvarStore>,
     layout: Res<HudLayout>,
     ui_images: Res<UiVfsImages>,
     session: Option<Res<ClientGameSession>>,
-    mut memory: Local<HintMemory>,
+    cursor_hint: Res<ResolvedCursorHint>,
     mut icon_q: Query<
         (
             &mut ImageNode,
@@ -1165,36 +1531,14 @@ fn update_hud_overlays_system(
         return;
     }
     let now = time.elapsed_secs_f64() * 1000.0;
-    let reg = &cvars.0;
     let ps = session.as_deref().and_then(ps_view);
     let image_of = |paths: &[&'static str]| paths.iter().copied().find(|p| ui_images.contains(p));
 
-    // --- Cursor hints -----------------------------------------------------------------------
-    let hints_on = reg.get_i32("cg_cursorHints").unwrap_or(1) != 0;
-    let fade = f64::from(reg.get_i32("cg_cursorHintsFade").unwrap_or(50).max(0));
-    let hint_alpha = reg
-        .get_f32("cg_cursorHintsAlpha")
-        .unwrap_or(1.0)
-        .clamp(0.0, 1.0);
-    let mut progress = None;
-    if let Some(ps) = ps.filter(|p| hints_on && p.team != TEAM_SPECTATOR) {
-        match cursor_hint_icon(ps.hint) {
-            HintIcon::None => memory.icon = None,
-            HintIcon::Keep => {}
-            HintIcon::Paths(paths) => memory.icon = image_of(paths).or(paths.first().copied()),
-        }
-        if ps.hint != hint::NONE && ps.hint != hint::FORCENONE {
-            memory.last_seen_ms = Some(now);
-        }
-        if ps.health > 0 {
-            progress = cursor_hint_progress(ps.hint_val);
-        }
-    } else {
-        memory.icon = None;
-    }
-    let hint_live = cursor_hint_visible(now, memory.last_seen_ms, fade.max(1.0));
+    // --- Cursor hints (driven from single ResolvedCursorHint) --------------------------------
+    let hint_live = cursor_hint.visible;
+    let hint_alpha = cursor_hint.alpha;
     let active_hint_path = if hint_live {
-        memory.icon.filter(|p| ui_images.contains(p))
+        cursor_hint.icon_paths.and_then(image_of)
     } else {
         None
     };
@@ -1227,6 +1571,7 @@ fn update_hud_overlays_system(
             vis.set_if_neq(Visibility::Hidden);
         }
     }
+    let progress = cursor_hint.progress;
     let bar_on = hint_live && progress.is_some();
     for mut vis in &mut bar_q {
         vis.set_if_neq(show(bar_on));
@@ -1311,15 +1656,16 @@ fn update_hud_overlays_system(
 
 fn same_reticle_topology(a: &[ReticleQuad], b: &[ReticleQuad]) -> bool {
     a.len() == b.len()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| match (&x.kind, &y.kind) {
-                (QuadKind::Fill, QuadKind::Fill)
-                | (QuadKind::Ring, QuadKind::Ring)
-                | (QuadKind::Text(..), QuadKind::Text(..)) => true,
-                (QuadKind::Image(p1), QuadKind::Image(p2)) => p1 == p2,
-                _ => false,
-            })
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.flip_x == y.flip_x
+                && match (&x.kind, &y.kind) {
+                    (QuadKind::Fill, QuadKind::Fill)
+                    | (QuadKind::Ring, QuadKind::Ring)
+                    | (QuadKind::Text(..), QuadKind::Text(..)) => true,
+                    (QuadKind::Image(p1), QuadKind::Image(p2)) => p1 == p2,
+                    _ => false,
+                }
+        })
 }
 
 /// Inputs of the last reticle build in [`update_reticle_system`].
@@ -1391,17 +1737,27 @@ fn update_reticle_system(
     let reg = &cvars.0;
     let ps = session.as_deref().and_then(ps_view);
     let kind = match (ps, zoom.as_deref()) {
-        (Some(p), Some(z)) if in_game => reticle_for(&ReticleInputs {
-            scoped: z.scoped,
-            binoculars: z.binoculars,
-            third_person: z.third_person,
-            alive: p.health > 0,
-            following: p.pm_flags & PMF_FOLLOW != 0 || p.team == TEAM_SPECTATOR,
-            weapon: p.weapon,
-            weaponstate: p.weaponstate,
-            e_flags: p.e_flags,
-            scope_style: reg.get_i32("cg_scopeReticleStyle").unwrap_or(0),
-        }),
+        (Some(p), Some(z)) if in_game => {
+            let following = p.pm_flags & PMF_FOLLOW != 0 || p.team == TEAM_SPECTATOR;
+            let weapon = select_reticle_weapon(
+                z.scoped,
+                following || p.demo_playback,
+                p.snap_weapon,
+                p.weapon,
+                p.weapon_select,
+            );
+            reticle_for(&ReticleInputs {
+                scoped: z.scoped,
+                binoculars: z.binoculars,
+                third_person: z.third_person,
+                alive: p.health > 0,
+                following,
+                weapon,
+                weaponstate: p.weaponstate,
+                e_flags: p.e_flags,
+                scope_style: reg.get_i32("cg_scopeReticleStyle").unwrap_or(0),
+            })
+        }
         _ => Reticle::None,
     };
     let (w, h) = (window.width(), window.height());
@@ -1502,10 +1858,13 @@ fn update_reticle_system(
                             }
                         }
                         QuadKind::Image(_) => {
-                            if let Some(mut img) = img
-                                && img.color != c
-                            {
-                                img.color = c;
+                            if let Some(mut img) = img {
+                                if img.color != c {
+                                    img.color = c;
+                                }
+                                if img.flip_x != q.flip_x {
+                                    img.flip_x = q.flip_x;
+                                }
                             }
                         }
                         QuadKind::Ring => {
@@ -1566,6 +1925,7 @@ fn update_reticle_system(
                                     image: img.handle.clone(),
                                     color: rgba(q.color),
                                     image_mode: NodeImageMode::Stretch,
+                                    flip_x: q.flip_x,
                                     ..default()
                                 },
                             ));
@@ -1605,7 +1965,8 @@ impl Plugin for ContextOverlaysPlugin {
         if let Some(mut cvars) = app.world_mut().get_resource_mut::<CvarStore>() {
             register_overlay_cvars(&mut cvars.0);
         }
-        app.add_plugins(crate::ui::hud_extras::HudExtrasPlugin);
+        app.init_resource::<ResolvedCursorHint>()
+            .add_plugins(crate::ui::hud_extras::HudExtrasPlugin);
         app.add_systems(
             Startup,
             spawn_overlays_system.after(crate::ui::hud::spawn_hud_system),
@@ -1616,8 +1977,11 @@ impl Plugin for ContextOverlaysPlugin {
                 load_overlay_images_system
                     .after(crate::ui::vfs_assets::load_ui_vfs_assets_system)
                     .before(crate::ui::vfs_assets::apply_vfs_image_slots_system),
+                resolve_cursor_hint_system
+                    .before(crate::ui::hud_extras::update_hud_extras_state_system),
                 update_hud_overlays_system
                     .after(crate::ui::hud::update_hud_decor_system)
+                    .after(resolve_cursor_hint_system)
                     .before(crate::ui::hud::layout_hud_system),
                 update_reticle_system,
             ),
@@ -1890,5 +2254,226 @@ mod tests {
         assert!(paths.contains(&"gfx/2d/usableHint"));
         assert!(paths.contains(&RETICLE_SCOPE));
         assert!(paths.contains(&"sprites/objective"));
+    }
+
+    fn hint_input(now_ms: f64, server_hint: i32, server_hint_val: i32) -> CursorHintInput {
+        CursorHintInput {
+            active: true,
+            now_ms,
+            hints_enabled: true,
+            fade_ms: 50,
+            hint_alpha: 1.0,
+            team: 2,
+            health: 100,
+            client_num: 1,
+            server_hint,
+            server_hint_val,
+            local_fallback: None,
+        }
+    }
+
+    #[test]
+    fn cursor_hint_resolver_retains_progress_through_fade_and_handles_special_cases() {
+        let mut r = CursorHintResolver::default();
+        // Active server build hint with ~50% progress.
+        let out = r.update(&hint_input(1000.0, hint::CONSTRUCTIBLE, 128));
+        assert!(out.visible);
+        assert_eq!(out.icon_paths, Some(&["gfx/2d/buildHint"][..]));
+        assert!((out.progress.unwrap() - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(out.text, "50");
+
+        // Ordinary loss (`HINT_NONE`): retains icon, progress, and text within `cg_cursorHintsFade`.
+        let faded = r.update(&hint_input(1030.0, hint::NONE, 0));
+        assert!(faded.visible);
+        assert_eq!(faded.icon_paths, Some(&["gfx/2d/buildHint"][..]));
+        assert!((faded.progress.unwrap() - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(faded.text, "50");
+
+        // Past `cg_cursorHintsFade`: hidden cleanly.
+        let expired = r.update(&hint_input(1050.0, hint::NONE, 0));
+        assert!(!expired.visible);
+        assert!(expired.icon_paths.is_none());
+        assert!(expired.progress.is_none());
+        assert!(expired.text.is_empty());
+
+        // `HINT_COMPLETED` preserves the previous icon while updating progress.
+        let _ = r.update(&hint_input(2000.0, hint::DYNAMITE, 200));
+        let done = r.update(&hint_input(2010.0, hint::COMPLETED, 255));
+        assert!(done.visible);
+        assert_eq!(done.icon_paths, Some(&["gfx/2d/dynamiteHint"][..]));
+        assert_eq!(done.progress, Some(1.0));
+        assert_eq!(done.text, "100");
+
+        // Explicit `HINT_FORCENONE` suppresses immediately and ignores local fallback.
+        let mut forced = hint_input(2020.0, hint::FORCENONE, 0);
+        forced.local_fallback = Some((hint::LADDER, 50));
+        let suppressed = r.update(&forced);
+        assert!(!suppressed.visible);
+        assert!(suppressed.icon_paths.is_none());
+        assert!(suppressed.progress.is_none());
+        assert!(suppressed.text.is_empty());
+
+        // Disabling `cg_cursorHints` suppresses icon, bar, and text.
+        let _ = r.update(&hint_input(3000.0, hint::BUILD, 128));
+        let mut disabled = hint_input(3010.0, hint::BUILD, 128);
+        disabled.hints_enabled = false;
+        let off = r.update(&disabled);
+        assert!(!off.visible && off.progress.is_none() && off.text.is_empty());
+
+        // Spectators clear and suppress hints.
+        let _ = r.update(&hint_input(4000.0, hint::BUILD, 128));
+        let mut spec = hint_input(4010.0, hint::NONE, 0);
+        spec.team = TEAM_SPECTATOR;
+        let spec_out = r.update(&spec);
+        assert!(!spec_out.visible && spec_out.icon_paths.is_none());
+
+        // Session change resets cached hint so nothing leaks across maps/disconnects.
+        let _ = r.update(&hint_input(5000.0, hint::BUILD, 180));
+        let mut inactive = hint_input(5010.0, hint::NONE, 0);
+        inactive.active = false;
+        assert!(!r.update(&inactive).visible);
+        let rejoined = r.update(&hint_input(5020.0, hint::NONE, 0));
+        assert!(!rejoined.visible && rejoined.icon_paths.is_none() && rejoined.text.is_empty());
+
+        // Local fallback applies only when server sends `HINT_NONE`.
+        let mut fallback = hint_input(6000.0, hint::NONE, 0);
+        fallback.local_fallback = Some((hint::LADDER, 50));
+        let fb_out = r.update(&fallback);
+        assert!(fb_out.visible);
+        assert_eq!(fb_out.icon_paths, Some(&["gfx/2d/ladderHint"][..]));
+    }
+
+    #[test]
+    fn local_cursor_hint_knife_fallback_checks_backstab_range_and_first_person() {
+        let view = CrosshairView {
+            origin: glam::Vec3::new(0.0, 0.0, 20.0),
+            angles_deg: glam::Vec3::ZERO,
+            third_person: false,
+        };
+        let target_ent = InterpolatedEntity {
+            number: 4,
+            e_type: 1,
+            e_flags: 0,
+            origin: glam::Vec3::new(40.0, 0.0, 0.0),
+            angles: glam::Vec3::ZERO, // facing +X (same as attacker -> from behind)
+            velocity: glam::Vec3::ZERO,
+            inline_model_index: None,
+            model_index: 0,
+            weapon: 0,
+            client_num: 4,
+            team_num: 1,
+            teleported: false,
+            state: etgold_net::EntityState::default(),
+        };
+        let collider = DynamicEntityCollider::TempBox {
+            entity_num: 4,
+            origin: target_ent.origin,
+            mins: glam::Vec3::new(-18.0, -18.0, -24.0),
+            maxs: glam::Vec3::new(18.0, 18.0, 48.0),
+            contents: etgold_physics::CONTENTS_BODY,
+        };
+        let entities = [target_ent.clone()];
+        // Knife within 48 units from behind -> HINT_KNIFE with 100 ms fade.
+        assert_eq!(
+            resolve_local_cursor_hint(
+                view,
+                WeaponId::Knife.as_i32(),
+                0,
+                0.0,
+                50,
+                None,
+                &entities,
+                &[collider],
+            ),
+            Some((hint::KNIFE, CH_KNIFE_FADE_MS))
+        );
+        // Third person never runs local fallbacks.
+        let mut third = view;
+        third.third_person = true;
+        assert_eq!(
+            resolve_local_cursor_hint(
+                third,
+                WeaponId::Knife.as_i32(),
+                0,
+                0.0,
+                50,
+                None,
+                &entities,
+                &[collider],
+            ),
+            None
+        );
+        // Target facing attacker (yaw 180) does not trigger backstab knife hint.
+        let mut facing_ent = target_ent;
+        facing_ent.angles.y = 180.0;
+        assert_eq!(
+            resolve_local_cursor_hint(
+                view,
+                WeaponId::Knife.as_i32(),
+                0,
+                0.0,
+                50,
+                None,
+                &[facing_ent],
+                &[collider],
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn scope_reticle_uses_weapon_select_and_right_mortar_arrow_mirrors_horizontally() {
+        // #402: local player scoping into K43 uses `weapon_select` (`K43Scope`) before
+        // `pred.weapon` finishes switching from `K43`.
+        let local_weapon = select_reticle_weapon(
+            true,
+            false,
+            WeaponId::K43.as_i32(),
+            WeaponId::K43.as_i32(),
+            WeaponId::K43Scope.as_i32(),
+        );
+        assert_eq!(local_weapon, WeaponId::K43Scope.as_i32());
+        assert_eq!(
+            reticle_for(&ReticleInputs {
+                scoped: true,
+                alive: true,
+                weapon: local_weapon,
+                ..Default::default()
+            }),
+            Reticle::Scope(ScopeStyle::Post)
+        );
+        // Following / demo playback uses `snap_weapon`.
+        let follow_weapon = select_reticle_weapon(
+            true,
+            true,
+            WeaponId::GarandScope.as_i32(),
+            WeaponId::Garand.as_i32(),
+            WeaponId::Thompson.as_i32(),
+        );
+        assert_eq!(follow_weapon, WeaponId::GarandScope.as_i32());
+
+        // Right-side off-axis mortar request arrow is horizontally flipped (`flip_x == true`),
+        // while the left-side arrow stays unflipped (`flip_x == false`).
+        use crate::ui::hud_extras::{MORTAR_TARGET_ARROW, MortarReticleMarkers};
+        let markers = MortarReticleMarkers {
+            mounted_angles: Some((0.0, 90.0)),
+            last_fire: None,
+            // One request left of traverse (`160`), one request right of traverse (`20`).
+            requests: vec![(160.0, 1.0), (20.0, 1.0)],
+        };
+        let quads = mortar_reticle_quads(1280.0, 720.0, 90.0, 0.0, &markers, true);
+        let arrows: Vec<&ReticleQuad> = quads
+            .iter()
+            .filter(|q| q.kind == QuadKind::Image(MORTAR_TARGET_ARROW))
+            .collect();
+        assert_eq!(arrows.len(), 2);
+        assert!(
+            arrows[0].color[3] > 0.0 && !arrows[0].flip_x,
+            "left arrow points left"
+        );
+        assert!(
+            arrows[1].color[3] > 0.0 && arrows[1].flip_x,
+            "right arrow mirrors to point right"
+        );
     }
 }

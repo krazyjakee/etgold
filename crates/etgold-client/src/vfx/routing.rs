@@ -15,6 +15,9 @@
 //! - brass ejects sideways from the shooter's weapon, footprints and blood land on the ground.
 
 use bevy::prelude::*;
+use etgold_cgame::cursor_hints::{
+    HINT_BUILD, HINT_CONSTRUCTIBLE, HINT_DISARM, HINT_DYNAMITE, HINT_LANDMINE,
+};
 use etgold_cgame::{CGameOutput, DecalKind as CgDecalKind, InterpolatedEntity, VfxKind};
 use etgold_physics::ClipMap;
 use etgold_physics::contents::{
@@ -43,11 +46,7 @@ pub const WP_PLIERS: u16 = 21;
 pub const fn is_pliers_interaction_hint(hint: i32) -> bool {
     matches!(
         hint,
-        38   // HINT_BUILD (repair tank / MG42 / vehicle)
-        | 39 // HINT_DISARM (disarm enemy dynamite / landmine)
-        | 41 // HINT_DYNAMITE (arm friendly dynamite)
-        | 42 // HINT_CONSTRUCTIBLE (build constructible objective)
-        | 44 // HINT_LANDMINE (arm friendly landmine)
+        HINT_BUILD | HINT_DISARM | HINT_DYNAMITE | HINT_CONSTRUCTIBLE | HINT_LANDMINE
     )
 }
 

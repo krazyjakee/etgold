@@ -24,8 +24,8 @@ pub mod weapons;
 pub use classes::{
     ClassChargeConfig, NUM_RANKS, PlayerClass, RANK_XP_THRESHOLDS, SK_NUM_SKILLS,
     SKILL_XP_THRESHOLDS, SkillCategory, Team, adrenaline_fov_boost_deg, calculate_charge_fraction,
-    class_recharge_time_ms, primary_weapons_for, rank_for_xp, rank_title, sidearm_for,
-    skill_level_for_xp,
+    class_recharge_time_ms, cursor_hints, entity_types, primary_weapons_for, rank_for_xp,
+    rank_title, sidearm_for, skill_level_for_xp,
 };
 pub use engine_api::{
     CGAME_CVARS, CGameAudioEvent, CGameChatMessage, CGameCvarDef, CGameDecalEvent, CGameError,
@@ -66,11 +66,12 @@ pub use objectives::{
     CS_OID_DATA, CS_OID_TRIGGERS, CS_PLAYERS, CS_SERVERINFO, CS_SHADERS, CS_SHADERSTATE, CS_SOUNDS,
     CS_SYSTEMINFO, CS_TEAMRESTRICTIONS, CS_UPGRADERANGE, CS_VERSIONINFO, CS_VOTE_NO,
     CS_VOTE_STRING, CS_VOTE_TIME, CS_VOTE_YES, CS_WARMUP, CS_WOLFINFO, ConfigstringDecoder,
-    DecodedConfigstring, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo, GT_WOLF_LMS,
-    GameStateKind, MAX_CLIENTS, MAX_MODELS, MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS, MAX_SOUNDS,
-    MapEntityInfo, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry,
-    SkillLevelTable, SpawnPointInfo, TeamInfoEntry, TeamRestrictions, VOTE_DURATION_MS,
-    map_entity_type, parse_map_entities, parse_shader_state, parse_upgrade_range,
+    DecodedConfigstring, ET_GAMEMANAGER, FIRETEAM_NAMES_ALLIES, FIRETEAM_NAMES_AXIS, FireteamInfo,
+    GT_WOLF_LMS, GameStateKind, MAX_CLIENTS, MAX_MODELS, MAX_MULTI_SPAWNTARGETS, MAX_OID_TRIGGERS,
+    MAX_SOUNDS, MapEntityInfo, MatchInfo, ObjectiveMarker, ObjectiveState, PlayerInfo, ScoreEntry,
+    SkillLevelTable, SpawnPointInfo, TeamInfoEntry, TeamLandmineSupply, TeamRestrictions,
+    VOTE_DURATION_MS, extract_int, map_entity_type, parse_map_entities, parse_shader_state,
+    parse_upgrade_range,
 };
 pub use predict::{
     DEFAULT_ERROR_DECAY_MS, MAX_PREDICT_ERROR_UNITS, MIN_PREDICT_ERROR_UNITS, PredictionState,

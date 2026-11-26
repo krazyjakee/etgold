@@ -372,8 +372,89 @@ pub mod entity_types {
     pub const ET_PLAYER: i32 = 1;
     /// Missile / projectile / planted explosive (`ET_MISSILE = 3`).
     pub const ET_MISSILE: i32 = 3;
+    /// Brush mover / door / scripted vehicle (`ET_MOVER = 4`).
+    pub const ET_MOVER: i32 = 4;
+    /// Constructible objective marker (`ET_CONSTRUCTIBLE_MARKER = 34`).
+    pub const ET_CONSTRUCTIBLE_MARKER: i32 = 34;
     /// Smoke / airstrike canister marker (`ET_SMOKER = 42`; `18` is `ET_TRAP`).
     pub const ET_SMOKER: i32 = 42;
+    /// Map script / team landmine game manager entity (`ET_GAMEMANAGER = 49`).
+    pub const ET_GAMEMANAGER: i32 = 49;
+}
+
+/// W:ET / ET:Legacy `hintType_t` cursor hint constants verified against `bg_public.h`.
+///
+/// Shared across `etgold-cgame` and `etgold-client` (HUD cursor hint overlays, hint text,
+/// and Engineer pliers spark routing) so raw hint IDs are never duplicated.
+pub mod cursor_hints {
+    /// `HINT_NONE` (`0`).
+    pub const HINT_NONE: i32 = 0;
+    /// `HINT_FORCENONE` (`1`): server explicitly suppresses any active or local fallback hint.
+    pub const HINT_FORCENONE: i32 = 1;
+    /// `HINT_ACTIVATE` (`3`).
+    pub const HINT_ACTIVATE: i32 = 3;
+    /// `HINT_DOOR` (`4`).
+    pub const HINT_DOOR: i32 = 4;
+    /// `HINT_DOOR_ROTATING` (`5`).
+    pub const HINT_DOOR_ROTATING: i32 = 5;
+    /// `HINT_DOOR_LOCKED` (`6`).
+    pub const HINT_DOOR_LOCKED: i32 = 6;
+    /// `HINT_DOOR_ROTATING_LOCKED` (`7`).
+    pub const HINT_DOOR_ROTATING_LOCKED: i32 = 7;
+    /// `HINT_MG42` (`8`).
+    pub const HINT_MG42: i32 = 8;
+    /// `HINT_BREAKABLE` (`9`).
+    pub const HINT_BREAKABLE: i32 = 9;
+    /// `HINT_BREAKABLE_DYNAMITE` (`10`).
+    pub const HINT_BREAKABLE_DYNAMITE: i32 = 10;
+    /// `HINT_CHAIR` (`11`).
+    pub const HINT_CHAIR: i32 = 11;
+    /// `HINT_HEALTH` (`13`).
+    pub const HINT_HEALTH: i32 = 13;
+    /// `HINT_KNIFE` (`15`).
+    pub const HINT_KNIFE: i32 = 15;
+    /// `HINT_LADDER` (`16`).
+    pub const HINT_LADDER: i32 = 16;
+    /// `HINT_BUTTON` (`17`).
+    pub const HINT_BUTTON: i32 = 17;
+    /// `HINT_WATER` (`18`).
+    pub const HINT_WATER: i32 = 18;
+    /// `HINT_WEAPON` (`25`).
+    pub const HINT_WEAPON: i32 = 25;
+    /// `HINT_AMMO` (`26`).
+    pub const HINT_AMMO: i32 = 26;
+    /// `HINT_POWERUP` (`28`).
+    pub const HINT_POWERUP: i32 = 28;
+    /// `HINT_HOLDABLE` (`29`).
+    pub const HINT_HOLDABLE: i32 = 29;
+    /// `HINT_BUILD` (`38`): repair tank / MG42 / vehicle.
+    pub const HINT_BUILD: i32 = 38;
+    /// `HINT_DISARM` (`39`): disarm enemy dynamite / landmine.
+    pub const HINT_DISARM: i32 = 39;
+    /// `HINT_REVIVE` (`40`).
+    pub const HINT_REVIVE: i32 = 40;
+    /// `HINT_DYNAMITE` (`41`): arm friendly dynamite.
+    pub const HINT_DYNAMITE: i32 = 41;
+    /// `HINT_CONSTRUCTIBLE` (`42`): build constructible objective.
+    pub const HINT_CONSTRUCTIBLE: i32 = 42;
+    /// `HINT_UNIFORM` (`43`).
+    pub const HINT_UNIFORM: i32 = 43;
+    /// `HINT_LANDMINE` (`44`): arm friendly landmine.
+    pub const HINT_LANDMINE: i32 = 44;
+    /// `HINT_TANK` (`45`).
+    pub const HINT_TANK: i32 = 45;
+    /// `HINT_SATCHELCHARGE` (`46`).
+    pub const HINT_SATCHELCHARGE: i32 = 46;
+    /// `HINT_RESTRICTED` (`48`).
+    pub const HINT_RESTRICTED: i32 = 48;
+    /// `HINT_BAD_USER` (`49`).
+    pub const HINT_BAD_USER: i32 = 49;
+    /// `HINT_COMPLETED` (`50`): keep previous hint icon.
+    pub const HINT_COMPLETED: i32 = 50;
+    /// `HINT_NO_DARM_FIRST_REVIVE` (`51`).
+    pub const HINT_NO_DARM_FIRST_REVIVE: i32 = 51;
+    /// `HINT_NUM_HINTS` (`52`).
+    pub const HINT_NUM_HINTS: i32 = 52;
 }
 
 #[cfg(test)]
