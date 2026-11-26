@@ -593,6 +593,19 @@ pub fn et_scale_to_bevy(scale: glam::Vec3) -> Vec3 {
     Vec3::new(scale.x.abs(), scale.z.abs(), scale.y.abs())
 }
 
+/// Reverse id Tech 3 / W:ET clockwise (`CW`) triangle winding to Bevy's counter-clockwise (`CCW`)
+/// front-face convention in place (`[i0, i1, i2]` -> `[i0, i2, i1]`).
+///
+/// Quake 3 / W:ET `.md3`, `.mdc`, `.mdm`, and `.mds` models are authored with CW front faces
+/// (the stock renderer calls `glCullFace(GL_FRONT)`). Because [`et_to_bevy_pos`] is a proper
+/// rotation (`det = +1`), keeping raw model indices makes single-sided `CullMode::Front`
+/// materials cull the outer shell and render vehicles, props, and characters inside out.
+pub fn flip_q3_triangle_winding(indices: &mut [u32]) {
+    for tri in indices.as_chunks_mut::<3>().0 {
+        tri.swap(1, 2);
+    }
+}
+
 /// Convert a Z-up [`EvaluatedMesh`] from `etgold-models` into a Bevy Y-up [`Mesh`].
 #[must_use]
 pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
@@ -612,11 +625,13 @@ pub fn evaluated_mesh_to_bevy_mesh(eval: &EvaluatedMesh) -> Mesh {
         .map(|&n| et_to_bevy_normal(n).to_array())
         .collect();
     let uvs: Vec<[f32; 2]> = eval.uvs.iter().map(|&uv| [uv.x, uv.y]).collect();
+    let mut indices = eval.indices.clone();
+    flip_q3_triangle_winding(&mut indices);
 
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
-    mesh.insert_indices(Indices::U32(eval.indices.clone()));
+    mesh.insert_indices(Indices::U32(indices));
     mesh
 }
 
@@ -755,6 +770,44 @@ mod tests {
         };
         let mesh = evaluated_mesh_to_bevy_mesh(&eval);
         assert_eq!(mesh.count_vertices(), 3);
+        // Q3/W:ET CW model winding is flipped to Bevy CCW front-face winding.
+        let Some(Indices::U32(indices)) = mesh.indices() else {
+            panic!("expected U32 indices");
+        };
+        assert_eq!(indices, &[0, 2, 1]);
+    }
+
+    #[test]
+    fn evaluated_mesh_flips_q3_cw_triangles_to_outward_ccw_winding() {
+        // A Z-up triangle facing +Z with Q3 CW winding: (0,0,0), (0,1,0), (1,0,0).
+        // Cross((p1-p0), (p2-p0)) = (0,1,0) x (1,0,0) = (0,0,-1) (opposite normal +Z).
+        // After CW->CCW flip and et_to_bevy_pos, the Bevy geometric normal must align with +Y.
+        let eval = EvaluatedMesh {
+            positions: vec![
+                glam::Vec3::new(0.0, 0.0, 0.0),
+                glam::Vec3::new(0.0, 1.0, 0.0),
+                glam::Vec3::new(1.0, 0.0, 0.0),
+            ],
+            normals: vec![glam::Vec3::Z; 3],
+            uvs: vec![glam::Vec2::ZERO; 3],
+            indices: vec![0, 1, 2],
+        };
+        let mesh = evaluated_mesh_to_bevy_mesh(&eval);
+        let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        let Some(Indices::U32(idx)) = mesh.indices() else {
+            panic!("indices");
+        };
+        let p0 = Vec3::from_array(pos[idx[0] as usize]);
+        let p1 = Vec3::from_array(pos[idx[1] as usize]);
+        let p2 = Vec3::from_array(pos[idx[2] as usize]);
+        let geom_n = (p1 - p0).cross(p2 - p0).normalize();
+        assert!(
+            geom_n.dot(Vec3::Y) > 0.99,
+            "expected outward +Y CCW normal, got {geom_n:?}"
+        );
     }
 
     #[test]

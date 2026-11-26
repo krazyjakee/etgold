@@ -572,6 +572,67 @@ fn derives_pbr_surface_hints_for_distinct_materials() {
 }
 
 #[test]
+fn puddle_ice_and_riverbed_shaders_are_not_misclassified_as_water() {
+    let script = r#"
+        textures/radar/road_puddle1
+        {
+            surfaceparm trans
+            surfaceparm splash
+            {
+                map textures/effects/envmap_radar.tga
+                tcGen environment
+            }
+            {
+                map textures/liquids_sd/puddle_specular.tga
+                blendFunc GL_SRC_ALPHA GL_ONE
+                tcGen environment
+            }
+            {
+                map textures/temperate_sd/road_puddle1.tga
+                blendFunc GL_SRC_ALPHA GL_ONE_MINUS_SRC_ALPHA
+            }
+            {
+                map $lightmap
+                blendFunc GL_DST_COLOR GL_ZERO
+            }
+        }
+
+        textures/snow_sd/icelake2
+        {
+            surfaceparm slick
+            surfaceparm trans
+            {
+                map textures/snow_sd/icelake2.tga
+                blendFunc blend
+            }
+        }
+
+        textures/fueldump/riverbed
+        {
+            {
+                map textures/stone/mxdebri0_riverbed.tga
+                rgbGen vertex
+            }
+        }
+    "#;
+    let shaders = parse_shader_script(script);
+    assert_eq!(shaders.len(), 3);
+    assert!(
+        !shaders[0].pbr_hint.is_water,
+        "road puddle must not be water"
+    );
+    assert_eq!(shaders[0].pbr_hint.metallic, 0.0);
+    assert!(
+        !shaders[1].pbr_hint.is_water,
+        "slick ice lake must not be water"
+    );
+    assert!(
+        !shaders[2].pbr_hint.is_water,
+        "stone riverbed must not be water"
+    );
+}
+
+#[test]
 fn resilient_against_malformed_scripts_and_unknown_directives() {
     let messy = r#"
         }}}
